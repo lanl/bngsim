@@ -389,6 +389,1286 @@ FLIPS_1915 = {
     ),
 }
 
+
+# ── #1915, part 2: the clock couplings and multi-species residuals ──────────
+#
+# Each point of the nine cases was run 480 times, as part 1's: at the committed
+# atol, at 239 values of d on #1914's grid and at 240 drawn at random. Most of
+# these flips are #1799's short row on the pulses' trailing edges and #1779's
+# weakly coupled runs, which stall on some step sequences and not others. Two
+# more kinds are left out with them: a point that failed every run, but as a
+# stall on some and a time-out on others, which no one strict mark can hold;
+# and a point whose runs came within 1.5 times of the allowance from either
+# side, passing or failing, as #1998's moved state carries the triangle's rows
+# across k with the share. Such a point would keep its outcome here and could
+# change it on another platform's last digits.
+
+WHY.update(
+    {
+        "weak": (
+            "on the runs that failed, the weakly coupled crossing stalled, ran out of time or came "
+            "back with wrong columns (#1779)"
+        ),
+        "weak_type": (
+            "failed every run, but as a stall on some and a time-out on others (#1779): no one "
+            "strict mark holds it"
+        ),
+        "k_clock": (
+            "on the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the "
+            "allowance"
+        ),
+        "near_3284_4": "passed all 480 runs, but at up to 3284 times its tolerance against a median of 4: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_3355_2161": "passed all 480 runs, but at up to 3355 times its tolerance against a median of 2161: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_3393_2434": "passed all 480 runs, but at up to 3393 times its tolerance against a median of 2434: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_3598_2454": "passed all 480 runs, but at up to 3598 times its tolerance against a median of 2454: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_3638_2420": "passed all 480 runs, but at up to 3638 times its tolerance against a median of 2420: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_4291_34": "passed all 480 runs, but at up to 4291 times its tolerance against a median of 34: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_4348_2826": "passed all 480 runs, but at up to 4348 times its tolerance against a median of 2826: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_4684_3443": "passed all 480 runs, but at up to 4684 times its tolerance against a median of 3443: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_514_273": "passed all 480 runs, but at up to 514 times its tolerance against a median of 273: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_584_285": "passed all 480 runs, but at up to 584 times its tolerance against a median of 285: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_600_89": "passed all 480 runs, but at up to 600 times its tolerance against a median of 89: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_610_298": "passed all 480 runs, but at up to 610 times its tolerance against a median of 298: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_859_40": "passed all 480 runs, but at up to 859 times its tolerance against a median of 40: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "nearmark_moved_5044": "failed all 480 runs with #1998's moved state, but at as little as 5044 times its tolerance against a median of 5597: within 1.5 times of the allowance",
+        "nearmark_moved_5508": "failed all 480 runs with #1998's moved state, but at as little as 5508 times its tolerance against a median of 31870: within 1.5 times of the allowance",
+        "nearmark_moved_5876": "failed all 480 runs with #1998's moved state, but at as little as 5876 times its tolerance against a median of 27770: within 1.5 times of the allowance",
+        "nearmark_moved_5880": "failed all 480 runs with #1998's moved state, but at as little as 5880 times its tolerance against a median of 31860: within 1.5 times of the allowance",
+        "nearmark_moved_5892": "failed all 480 runs with #1998's moved state, but at as little as 5892 times its tolerance against a median of 27760: within 1.5 times of the allowance",
+        "nearmark_moved_7409": "failed all 480 runs with #1998's moved state, but at as little as 7409 times its tolerance against a median of 10570: within 1.5 times of the allowance",
+    }
+)
+
+FLIPS_1915.update(
+    {
+        "coupling_sawtooth[a=-1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=none": (11, "plain1996"),
+        "coupling_sawtooth[a=0.7,b=-0.15]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            1,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.7,b=-0.15]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            1,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.7,b=-0.15]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            361,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.7,b=-0.15]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            361,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.7,b=-0.15]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            362,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.7,b=-0.15]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            362,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.7,b=-0.15]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            470,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.7,b=-0.15]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            470,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            128,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            128,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            344,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            338,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            371,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            371,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            471,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            471,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05,w=0.1]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05,w=0.1]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05,w=0.1]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            122,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05,w=0.1]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            122,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05,w=0.1]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            141,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05,w=0.1]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            141,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05,w=0.1]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            329,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05,w=0.1]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            329,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            130,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            130,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            336,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            336,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            371,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            371,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            471,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.05]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            471,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            129,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            137,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            356,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            356,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            358,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            364,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            470,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            470,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            351,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            351,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            5,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            5,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-08,grid=offset31,sens=kx+k_clock+c+w": (
+            7,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-08,grid=u31,sens=kx+k_clock+c+w": (
+            465,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-08,grid=u4,sens=kx+k_clock+c+w": (6, "weak"),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            3,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            3,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            5,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-10,grid=u31,sens=kx+k_clock+c+w": (
+            468,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            7,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (18, "weak"),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            434,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            434,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            2,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            2,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            474,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=u31,sens=kx+k_clock+c+w": (
+            474,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=u4,sens=kx+k_clock+c+w": (
+            474,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            3,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            3,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            2,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+            467,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            444,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            444,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            3,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            3,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-08,grid=offset31,sens=kx+k_clock+c+w": (
+            9,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-08,grid=u31,sens=kx+k_clock+c+w": (
+            463,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-08,grid=u4,sens=kx+k_clock+c+w": (7, "weak"),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            3,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            3,
+            "short",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            5,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-10,grid=u31,sens=kx+k_clock+c+w": (
+            475,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            6,
+            "weak",
+        ),
+        "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (12, "weak"),
+        "coupling_sawtooth[a=1.01,b=0.005,w=0.1]|rtol=1e-06,grid=u4,sens=kx+k_clock+c+w": (
+            33,
+            "weak",
+        ),
+        "coupling_sawtooth[a=1.01,b=0.005]|rtol=1e-06,grid=u4,sens=kx+k_clock+c+w": (31, "weak"),
+        "coupling_sawtooth[a=1.03,b=0.015]|rtol=1e-06,grid=u4,sens=kx+k_clock+c+w": (63, "weak"),
+        "coupling_sawtooth[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_sawtooth[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_sawtooth[a=1.1,b=0.05]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            478,
+            "short",
+        ),
+        "coupling_sawtooth[a=1.1,b=0.05]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            478,
+            "short",
+        ),
+        "coupling_sawtooth[a=2.0,b=0.5]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_sawtooth[a=2.0,b=0.5]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_step[a=-1.0,b=-1.0]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
+            477,
+            "short",
+        ),
+        "coupling_step[a=0.7,b=-0.15]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
+            477,
+            "short",
+        ),
+        "coupling_step[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (
+            479,
+            "short",
+        ),
+        "coupling_step[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
+            477,
+            "short",
+        ),
+        "coupling_step[a=0.9,b=-0.05,k1=30.0]|rtol=1e-10,grid=aligned2,sens=k0+k1+k_clock+c": (
+            479,
+            "short",
+        ),
+        "coupling_step[a=0.9,b=-0.05]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
+            477,
+            "short",
+        ),
+        "coupling_step[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (
+            479,
+            "short",
+        ),
+        "coupling_step[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
+            473,
+            "short",
+        ),
+        "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (
+            1,
+            "k_clock",
+        ),
+        "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=aligned31,sens=k0+k1+k_clock+c": (
+            1,
+            "k_clock",
+        ),
+        "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
+            1,
+            "k_clock",
+        ),
+        "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=u31,sens=k0+k1+k_clock+c": (1, "k_clock"),
+        "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=u4,sens=k0+k1+k_clock+c": (
+            480,
+            "near_600_89",
+        ),
+        "coupling_step[a=0.99,b=-0.005,k1=30.0]|rtol=1e-10,grid=aligned2,sens=k0+k1+k_clock+c": (
+            479,
+            "short",
+        ),
+        "coupling_step[a=0.99,b=-0.005]|rtol=1e-12,grid=u4,sens=k0+k1+k_clock+c": (
+            480,
+            "near_514_273",
+        ),
+        "coupling_step[a=1.01,b=0.005,k1=30.0]|rtol=1e-10,grid=aligned2,sens=k0+k1+k_clock+c": (
+            479,
+            "short",
+        ),
+        "coupling_step[a=1.01,b=0.005,k1=30.0]|rtol=1e-12,grid=u4,sens=k0+k1+k_clock+c": (
+            59,
+            "weak",
+        ),
+        "coupling_step[a=1.01,b=0.005]|rtol=1e-06,grid=u4,sens=k0+k1+k_clock+c": (34, "weak"),
+        "coupling_step[a=1.01,b=0.005]|rtol=1e-08,grid=u4,sens=k0+k1+k_clock+c": (35, "weak"),
+        "coupling_step[a=1.01,b=0.005]|rtol=1e-10,grid=u4,sens=k0+k1+k_clock+c": (44, "weak"),
+        "coupling_step[a=1.01,b=0.005]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
+            0,
+            "weak_type",
+        ),
+        "coupling_step[a=1.01,b=0.005]|rtol=1e-12,grid=u4,sens=k0+k1+k_clock+c": (442, "weak"),
+        "coupling_step[a=1.03,b=0.015]|rtol=1e-06,grid=u4,sens=k0+k1+k_clock+c": (106, "weak"),
+        "coupling_step[a=1.03,b=0.015]|rtol=1e-08,grid=u4,sens=k0+k1+k_clock+c": (98, "weak"),
+        "coupling_step[a=1.03,b=0.015]|rtol=1e-10,grid=u4,sens=k0+k1+k_clock+c": (96, "weak"),
+        "coupling_step[a=1.03,b=0.015]|rtol=1e-12,grid=u4,sens=k0+k1+k_clock+c": (408, "weak"),
+        "coupling_step[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (
+            473,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-12,grid=aligned31,sens=k0+k1+k_clock+c": (
+            470,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
+            467,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.05,k1=30.0]|rtol=1e-10,grid=aligned2,sens=k0+k1+k_clock+c": (
+            479,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.05,k1=30.0]|rtol=1e-10,grid=aligned31,sens=k0+k1+k_clock+c": (
+            478,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.05,k1=30.0]|rtol=1e-10,grid=offset31,sens=k0+k1+k_clock+c": (
+            478,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.05,k1=30.0]|rtol=1e-12,grid=u31,sens=k0+k1+k_clock+c": (
+            3,
+            "moved",
+        ),
+        "coupling_step[a=1.1,b=0.05]|rtol=1e-10,grid=aligned2,sens=k0+k1+k_clock+c": (
+            479,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.05]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (
+            474,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.05]|rtol=1e-12,grid=aligned31,sens=k0+k1+k_clock+c": (
+            468,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.05]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
+            465,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-10,grid=aligned31,sens=k0+k1+k_clock+c": (
+            479,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-10,grid=offset31,sens=k0+k1+k_clock+c": (
+            479,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (
+            468,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-12,grid=aligned31,sens=k0+k1+k_clock+c": (
+            472,
+            "short",
+        ),
+        "coupling_step[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
+            466,
+            "short",
+        ),
+        "coupling_step[a=1.3,b=0.15]|rtol=1e-10,grid=aligned2,sens=k0+k1+k_clock+c": (
+            479,
+            "short",
+        ),
+        "coupling_step[a=1.3,b=0.15]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (
+            474,
+            "short",
+        ),
+        "coupling_step[a=1.3,b=0.15]|rtol=1e-12,grid=aligned31,sens=k0+k1+k_clock+c": (
+            468,
+            "short",
+        ),
+        "coupling_step[a=1.3,b=0.15]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
+            465,
+            "short",
+        ),
+        "coupling_step[a=2.0,b=0.5]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (479, "short"),
+        "coupling_step[a=2.0,b=0.5]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (477, "short"),
+        "coupling_triangle[a=0.7,b=-0.15]|rtol=1e-06,grid=offset31,sens=kx+k_clock+c+w": (
+            215,
+            "short",
+        ),
+        "coupling_triangle[a=0.7,b=-0.15]|rtol=1e-08,grid=offset31,sens=kx+k_clock+c+w": (
+            1,
+            "short",
+        ),
+        "coupling_triangle[a=0.7,b=-0.15]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            58,
+            "short",
+        ),
+        "coupling_triangle[a=0.7,b=-0.15]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "nearmark_moved_7409",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            211,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            474,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            478,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-08,grid=offset31,sens=kx+k_clock+c+w": (
+            478,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            426,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            332,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            434,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            4,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            4,
+            "moved",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            4,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+            4,
+            "moved",
+        ),
+        "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w": (
+            480,
+            "near_3355_2161",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            21,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            1,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            408,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            461,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            478,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            330,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            223,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            200,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            10,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            215,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            477,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            331,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            437,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            442,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            4,
+            "moved",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            2,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            0,
+            "nearmark_moved_5044",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (263, "moved"),
+        "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w": (479, "moved"),
+        "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            446,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            470,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            471,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            333,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            334,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            332,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            1,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            1,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            2,
+            "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+            480,
+            "near_4684_3443",
+        ),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            43,
+            "short",
+        ),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-06,grid=offset31,sens=kx+k_clock+c+w": (
+            265,
+            "short",
+        ),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-08,grid=u31,sens=kx+k_clock+c+w": (11, "weak"),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-08,grid=u4,sens=kx+k_clock+c+w": (5, "weak"),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            2,
+            "weak",
+        ),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-10,grid=u31,sens=kx+k_clock+c+w": (3, "weak"),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.97,b=-0.015]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (26, "weak"),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            478,
+            "short",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            477,
+            "short",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            42,
+            "short",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            348,
+            "short",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            3,
+            "weak",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            1,
+            "weak",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            137,
+            "weak",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=u31,sens=kx+k_clock+c+w": (
+            121,
+            "weak",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=u4,sens=kx+k_clock+c+w": (
+            150,
+            "weak",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            4,
+            "weak",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+            7,
+            "weak",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w": (
+            3,
+            "weak",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            230,
+            "short",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            40,
+            "short",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            1,
+            "weak",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-08,grid=offset31,sens=kx+k_clock+c+w": (
+            8,
+            "weak",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-08,grid=u31,sens=kx+k_clock+c+w": (3, "weak"),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-08,grid=u4,sens=kx+k_clock+c+w": (7, "weak"),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            8,
+            "weak",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-10,grid=u31,sens=kx+k_clock+c+w": (11, "weak"),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-10,grid=u4,sens=kx+k_clock+c+w": (1, "weak"),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (20, "weak"),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            409,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            471,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-08,grid=offset31,sens=kx+k_clock+c+w": (
+            415,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-08,grid=u31,sens=kx+k_clock+c+w": (
+            423,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-08,grid=u4,sens=kx+k_clock+c+w": (
+            399,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            4,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            9,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            6,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-10,grid=u31,sens=kx+k_clock+c+w": (
+            4,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-10,grid=u4,sens=kx+k_clock+c+w": (
+            6,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            2,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            2,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            1,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005,w=0.1]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+            2,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            424,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            360,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-06,grid=offset31,sens=kx+k_clock+c+w": (
+            349,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-06,grid=u31,sens=kx+k_clock+c+w": (329, "weak"),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-06,grid=u4,sens=kx+k_clock+c+w": (336, "weak"),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            2,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-08,grid=offset31,sens=kx+k_clock+c+w": (
+            3,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-08,grid=u31,sens=kx+k_clock+c+w": (2, "weak"),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-08,grid=u4,sens=kx+k_clock+c+w": (2, "weak"),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            2,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            2,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            1,
+            "weak",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-10,grid=u31,sens=kx+k_clock+c+w": (1, "weak"),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (1, "weak"),
+        "coupling_triangle[a=1.01,b=0.005]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w": (
+            0,
+            "weak_type",
+        ),
+        "coupling_triangle[a=1.03,b=0.015]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            181,
+            "weak",
+        ),
+        "coupling_triangle[a=1.03,b=0.015]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            152,
+            "weak",
+        ),
+        "coupling_triangle[a=1.03,b=0.015]|rtol=1e-06,grid=offset31,sens=kx+k_clock+c+w": (
+            149,
+            "weak",
+        ),
+        "coupling_triangle[a=1.03,b=0.015]|rtol=1e-06,grid=u31,sens=kx+k_clock+c+w": (161, "weak"),
+        "coupling_triangle[a=1.03,b=0.015]|rtol=1e-06,grid=u4,sens=kx+k_clock+c+w": (149, "weak"),
+        "coupling_triangle[a=1.03,b=0.015]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            1,
+            "weak",
+        ),
+        "coupling_triangle[a=1.03,b=0.015]|rtol=1e-08,grid=u4,sens=kx+k_clock+c+w": (1, "weak"),
+        "coupling_triangle[a=1.03,b=0.015]|rtol=1e-10,grid=u31,sens=kx+k_clock+c+w": (2, "weak"),
+        "coupling_triangle[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            213,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            3,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            472,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            477,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            478,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            480,
+            "near_4291_34",
+        ),
+        "coupling_triangle[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            472,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            480,
+            "near_4348_2826",
+        ),
+        "coupling_triangle[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+            480,
+            "near_3638_2420",
+        ),
+        "coupling_triangle[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w": (
+            479,
+            "moved",
+        ),
+        "coupling_triangle[a=1.1,b=0.05,w=0.1]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            270,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.05,w=0.1]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.05]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            475,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.05]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            220,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.05]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            476,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.05]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            471,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.05]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            478,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.05]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            478,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.05]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            466,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.05]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            251,
+            "moved",
+        ),
+        "coupling_triangle[a=1.1,b=0.05]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            262,
+            "moved",
+        ),
+        "coupling_triangle[a=1.1,b=0.05]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+            480,
+            "near_3598_2454",
+        ),
+        "coupling_triangle[a=1.1,b=0.05]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w": (479, "moved"),
+        "coupling_triangle[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            39,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            7,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            479,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            269,
+            "moved",
+        ),
+        "coupling_triangle[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            477,
+            "short",
+        ),
+        "coupling_triangle[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            479,
+            "moved",
+        ),
+        "coupling_triangle[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+            480,
+            "near_3393_2434",
+        ),
+        "coupling_triangle[a=1.3,b=0.15]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            0,
+            "nearmark_moved_5508",
+        ),
+        "coupling_triangle[a=2.0,b=0.5,w=0.1]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+            459,
+            "short",
+        ),
+        "coupling_triangle[a=2.0,b=0.5,w=0.1]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            467,
+            "short",
+        ),
+        "coupling_triangle[a=2.0,b=0.5]|rtol=1e-10,grid=u4,sens=kx+k_clock+c+w": (
+            480,
+            "near_3284_4",
+        ),
+        "coupling_triangle[a=2.0,b=0.5]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+            0,
+            "nearmark_moved_5892",
+        ),
+        "coupling_triangle[a=2.0,b=0.5]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+            0,
+            "nearmark_moved_5880",
+        ),
+        "coupling_triangle[a=2.0,b=0.5]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+            0,
+            "nearmark_moved_5876",
+        ),
+        "coupling_window[a=-1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=none": (11, "plain1996"),
+        "coupling_window[a=0.7,b=-0.15]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            2,
+            "short",
+        ),
+        "coupling_window[a=0.7,b=-0.15]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+            2,
+            "short",
+        ),
+        "coupling_window[a=0.7,b=-0.15]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            18,
+            "short",
+        ),
+        "coupling_window[a=0.7,b=-0.15]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            18,
+            "short",
+        ),
+        "coupling_window[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            265,
+            "short",
+        ),
+        "coupling_window[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            265,
+            "short",
+        ),
+        "coupling_window[a=0.9,b=-0.05]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            265,
+            "short",
+        ),
+        "coupling_window[a=0.9,b=-0.05]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            265,
+            "short",
+        ),
+        "coupling_window[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            265,
+            "short",
+        ),
+        "coupling_window[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            265,
+            "short",
+        ),
+        "coupling_window[a=0.97,b=-0.015]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            134,
+            "short",
+        ),
+        "coupling_window[a=0.97,b=-0.015]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            134,
+            "short",
+        ),
+        "coupling_window[a=0.99,b=-0.005]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            136,
+            "short",
+        ),
+        "coupling_window[a=0.99,b=-0.005]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            136,
+            "short",
+        ),
+        "coupling_window[a=1.01,b=0.005,w=0.1]|rtol=1e-06,grid=u4,sens=kx+k_clock+c+w": (
+            4,
+            "weak",
+        ),
+        "coupling_window[a=1.3,b=0.15]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            476,
+            "short",
+        ),
+        "coupling_window[a=1.3,b=0.15]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+            476,
+            "short",
+        ),
+        "residual_feedback[k2=0.15]|rtol=1e-10,grid=u4,sens=k1+k2+kb+w": (480, "near_859_40"),
+        "residual_product[b0=1e-06,th=1e-06]|rtol=1e-12,grid=aligned2,sens=ka+kb+th+k1+k2": (
+            383,
+            "short",
+        ),
+        "residual_product[b0=1e-06,th=1e-06]|rtol=1e-12,grid=aligned31,sens=ka+kb+th+k1+k2": (
+            358,
+            "short",
+        ),
+        "residual_product[k2=2.0]|rtol=1e-12,grid=aligned2,sens=ka+kb+th+k1+k2": (358, "short"),
+        "residual_product[k2=2.0]|rtol=1e-12,grid=aligned31,sens=ka+kb+th+k1+k2": (352, "short"),
+        "residual_product[ka=0.2]|rtol=1e-10,grid=aligned31,sens=ka+kb+th+k1+k2": (479, "short"),
+        "residual_product[ka=0.2]|rtol=1e-12,grid=aligned2,sens=ka+kb+th+k1+k2": (322, "short"),
+        "residual_product[ka=0.2]|rtol=1e-12,grid=aligned31,sens=ka+kb+th+k1+k2": (310, "short"),
+        "residual_product[th=3.0]|rtol=1e-12,grid=aligned2,sens=ka+kb+th+k1+k2": (363, "short"),
+        "residual_product[th=3.0]|rtol=1e-12,grid=aligned31,sens=ka+kb+th+k1+k2": (360, "short"),
+        "residual_product|rtol=1e-12,grid=aligned2,sens=ka+kb+th+k1+k2": (365, "short"),
+        "residual_product|rtol=1e-12,grid=aligned31,sens=ka+kb+th+k1+k2": (356, "short"),
+        "residual_sum[k2=2.0]|rtol=1e-12,grid=aligned2,sens=th+k1+k2+kd1+kd5": (319, "short"),
+        "residual_sum[k2=2.0]|rtol=1e-12,grid=aligned31,sens=th+k1+k2+kd1+kd5": (316, "short"),
+        "residual_sum[th=7.0]|rtol=1e-10,grid=aligned31,sens=th+k1+k2+kd1+kd5": (478, "short"),
+        "residual_sum[th=7.0]|rtol=1e-10,grid=offset31,sens=th+k1+k2+kd1+kd5": (
+            480,
+            "near_610_298",
+        ),
+        "residual_sum[th=7.0]|rtol=1e-10,grid=u31,sens=th+k1+k2+kd1+kd5": (480, "near_584_285"),
+        "residual_sum|rtol=1e-12,grid=aligned2,sens=th+k1+k2+kd1+kd5": (434, "short"),
+        "residual_sum|rtol=1e-12,grid=aligned31,sens=th+k1+k2+kd1+kd5": (437, "short"),
+    }
+)
+
 #: Every case's flips, by key.
 ALL = {
     **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},
@@ -402,10 +1682,11 @@ def for_case(name: str) -> dict[str, str]:
     for k, (passed, kind, runs) in ALL.items():
         if k.split("|", 1)[0].split("[", 1)[0] != name:
             continue
-        head = (
-            f"a coin flip on the step sequence: passed {passed} of {runs} runs"
-            if passed < runs
-            else f"rides on the step sequence: passed all {runs} runs"
-        )
+        if passed == 0:
+            head = f"failed all {runs} runs"
+        elif passed < runs:
+            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"
+        else:
+            head = f"rides on the step sequence: passed all {runs} runs"
         out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"
     return out

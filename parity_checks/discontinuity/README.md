@@ -338,3 +338,86 @@ one, by name. The additive pair, the rate columns at every tie, and an event
 that moves the state across a surface come back right on every run.
 `event_state_reset` and `event_cross_switch` fail nowhere, and
 `coincident_state` only on its flips.
+
+## #1915's clock couplings and multi-species residuals
+
+**The couplings.** A pulse or step on #1776's residual `u = a*time() - b*Tobs`,
+the counter clock `Tobs` at `k_clock`. u runs at `r = a - b*k_clock`, and the clock
+carries a share `phi = -b*k_clock/r` of that rate: 1 for a condition on the clock
+alone, 0 for one on `time()` alone, negative where the clock pulls u back against
+time. Every row holds r at 1, so the crossing sits at t = 25 whatever the
+coupling, and moves only the share (`coupling.share(phi)`: a = 1 - phi,
+b = -phi/k_clock). #1776's fix covers a clock that carries its crossing against
+the state down to a share of about 0.067 (#1779). The rows run from -1 through
+that edge to -0.01, and from 0.01 to 2 on the other side; #1913's
+`clock_*_weak` cases take the weaker couplings at #1779's own rows.
+
+| case | law | rows |
+|---|---|---|
+| `coupling_window` | a window w wide on u | shares -1, -0.3, -0.1, -0.03, -0.01, 0.01, 0.03, 0.1, 0.3 and 2; six of them 0.1 wide; k_clock 0.5 and 8 at shares of -0.1 and 0.1 |
+| `coupling_triangle` | #1779's triangle | as `coupling_window` |
+| `coupling_sawtooth` | #1779's sawtooth | as `coupling_window` |
+| `coupling_gauss` | the corner-free control, a Gaussian | shares -1, -0.01 and 2 |
+| `coupling_step` | a step from k0 to k1 | the ten shares; k1 = 30 at four; k_clock 0.5 and 8 |
+
+**The residuals.** A switch whose surface reads several species, each decaying
+at its own rate, so the crossing time is a formula, or for the sum a root taken
+at 30 digits. The grids' hair is 1e-4 of t*, as `step_state`'s.
+
+| case | surface | rows |
+|---|---|---|
+| `residual_diff` | `A - w*B`, X -> Y switching on it | t* = 11.5, 23 and 2.56; w moving B's scale a million either way; k2 = 2 |
+| `residual_product` | `A*B` | t* = 23, 12 and 9.6; B and th a millionth of A's scale; k2 = 2 |
+| `residual_sum` | the sum of five species | t* = 14.1, early and late; kd1 = 0.04; k2 = 2 |
+| `residual_feedback` | `A - w*B`, switching A's own rate | t* = 11.5 and 2.56; w either way; k2 = 0.15 |
+
+Every closed form is checked against central differences of its own species, and
+against its spec integrated branch by branch on rows 4 wide (a Taylor method at
+30 digits through a pulse 0.003 wide costs gigabytes, and the closed form's width
+is a parameter like any other).
+
+**The judges.** Each case says why, with its numbers, in `Judge.why`.
+- `coupling_triangle` and `coupling_gauss` take `PULSE_JUDGE`, as #1914's pulses.
+- `coupling_sawtooth` takes `sawtooth_coupled`'s judge, k = 1e4: #1998 puts its
+  rows on the jump 3.7e3 times their tolerance at rtol 1e-12, at every share.
+- `coupling_window` takes `PULSE_JUDGE`'s rules at k = 3e3, between its passing
+  points (1.05e3 at most) and #1997's residue past the 0.1-wide pulse (5.89e3 at
+  least).
+- `coupling_step` takes the default k with its convergence rows off, since #1985
+  makes the k_clock column grow 2 to 200 times from rtol 1e-10 to 1e-12.
+- The residuals take the window peak with their convergence rows off: at rtol
+  1e-12 those rows sat on the rule's threshold.
+
+**What the sweep found.** Every point, exclusions included, was run 480 times,
+as part 1's were. 505 marks fail on all 480. Every other point passes on all 480,
+apart from 349 left out in `_cases/_flips.py` with their counts. Of those, 199
+are #1799's short row and 113 #1779's weak coupling, 24 of them failing every
+run, as a stall on some and a time-out on others. The other 37 are #1998's moved
+state, #1985's column, #1996's plain run, and points whose runs came within 1.5
+times of the allowance, or 2 times from a low median.
+
+* **#2007 (new, silent wrong)**: a Gaussian on the coupled residual is stepped
+  over whole at every rtol and share, Y(30) = 0 for 3.93 (`coupling_gauss`),
+  where `gauss_time` and `gauss_clock` stop at its middle.
+* **#2008 (new)**: a state switch on a sum of five species: a column's jump at the
+  crossing stops converging, dX/dkd5 4e-8 to 1.3e-7 of itself off from rtol 1e-8
+  to 1e-12, where a two-species twin falls to 1.5e-9 (`residual_sum`).
+* **#1779**: at shares of 0.03 or less the sensitivity runs stall, time out or
+  return wrong columns, on every pulse and the step; at shares of -0.01 and -0.03
+  the step's dX/dc and dX/dk_clock come back at twice their value at every rtol.
+* **#1996**: at rtol 1e-12 the plain runs of the window and the sawtooth fail
+  with `CV_ERR_FAILURE` just past the leading edge, at every share.
+* **#1997**: past the window, dX/dw keeps a residue of about 1e-4 (0.003 wide)
+  and 2.2e-7 (0.1 wide) where it is 0, over the allowance at rtol 1e-12.
+* **#1998**: at rtol 1e-12 the triangle's apex and edge rows, and the step's at
+  k1 = 30, read a state moved along the flow, 5e3 to 5e4 times their tolerance,
+  more as the share grows.
+* **#1985**: the step's k_clock column stops converging at rtol 1e-12 as the
+  share falls, to 2.4e3 times its tolerance at 0.01.
+* **#1799**: rows on the trailing edge and on the state crossings come back short.
+
+The residuals behave: their crossings on several species are located and their
+columns' jumps applied on every run, at every scale w puts between the species,
+apart from #2008's sum and the short rows. `residual_diff` fails nowhere.
+Shares of 0.1 and more are right on every pulse and the step, outside the
+kinds above.
