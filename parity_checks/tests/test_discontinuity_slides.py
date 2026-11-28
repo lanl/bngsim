@@ -179,6 +179,7 @@ def test_a_slide_s_columns_are_permitted_a_refusal_only_once_it_slides():
     assert ref.permitted(p, ()) is None
     got = ref.permitted(p, ("c",))
     assert got is not None and got.refusal == SL.SLIDE_REFUSAL
+    assert got.match == "held on the surface of a state-dependent rate-law switch"
     # A slide past the window: X catches Y only after t = 30.
     late = dict(p, b=0.6)
     assert not ref.crossings(late, SPAN)
@@ -434,3 +435,19 @@ def test_a_parked_stay_may_be_refused_only_where_its_exit_lies_inside_the_run():
     assert ref.permitted(case.values((("tp", 25.37),)), ("kb",)) is not None
     assert ref.permitted(case.values((("tp", 40.0),)), ("kb",)) is None
     assert ref.permitted(case.values(()), ()) is None
+
+
+@pytest.mark.parametrize("row", SL.PAIR_ROWS, ids=[str(r) for r in SL.PAIR_ROWS])
+def test_the_pair_s_second_weight_holds_s2_on_its_surface(row):
+    """Past t2, Y2 grows at S2's weight w2, read off the closed form, and at the
+    weights w1 and w2 S2' = 0 on its surface: w2*up2 - (1 - w2)*dn2 plus k12 times
+    S1's blend, w1 - (1 - w1). #1634's numbers pin the default row only."""
+    p = dict(SL.PAIR_PARAMS, **row)
+    t1, w1, t2, w2_band, _, _ = SL._PAIR_PARTS(p)
+    x = slide_pair().fn(p, np.array([29.0, 30.0]), "right")[0]
+    w2 = float(x["Y2()"][1] - x["Y2()"][0])
+    s1 = x["S1()"]
+    np.testing.assert_allclose(np.asarray(s1, float), 1.0, rtol=0, atol=1e-15)
+    up2, dn2, k12 = p["up2"], p["dn2"], p["k12"]
+    assert w2 * up2 - (1 - w2) * dn2 + k12 * (w1 - (1 - w1)) == pytest.approx(0.0, abs=1e-13)
+    assert w2 == pytest.approx(w2_band, rel=1e-13)

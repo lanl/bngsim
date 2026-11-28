@@ -1795,6 +1795,10 @@ WHY.update(
             "on the runs that failed, the sensitivity run gave out with CV_CONV_FAILURE instead "
             "of refusing the slide's columns by name (#2028)"
         ),
+        "review_conv": (
+            "passed all 480 runs here, but gave out with CV_CONV_FAILURE at t = 10, the slide's "
+            "exit, on 2 of a review's 5,000 (#2022's and #2026's kind)"
+        ),
         "time_slide_class": (
             "passed all 480 runs here, but its sibling plain runs at rtol 1e-12 give out with "
             "#2022's CV_CONV_FAILURE on some step sequences, and a review's 2,000 draws of each "
@@ -1843,6 +1847,7 @@ FLIPS_1915.update(
         "slide_curved[q=8.0]|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
         "slide_curved|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
         "slide_curved|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
+        "slide_exit[cY=0.2]|rtol=1e-12,grid=u4,sens=none": (480, "review_conv"),
         "slide_exit[cY=0.2]|rtol=1e-12,grid=offset31,sens=none": (479, "exit_offset"),
         "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=aligned31,sens=none": (450, "exit_offset"),
         "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=offset31,sens=none": (472, "exit_offset"),

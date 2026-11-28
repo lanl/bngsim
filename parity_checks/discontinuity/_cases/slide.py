@@ -69,7 +69,7 @@ def _sliding(cf, t_end: float = 30.0):
 #: for millions of steps (#2021, #2023, #1634) and would hold a nightly worker
 #: for minutes; at rtol 1e-6 a few reach a right answer in 3 to 5 s on an M4
 #: Max. The cases whose slides bngsim takes keep 20 s: such a run takes under
-#: 0.01 s at most step sequences, but 3 to 5 s where its analytical-Jacobian
+#: 0.01 s at most step sequences, but 3 to 6 s where its analytical-Jacobian
 #: attempt fails first (#2026), and up to 1.8 s where it chatters (#2030). The
 #: budget covers the run, not the compile.
 CHATTER_TIMEOUT = 1.0
@@ -133,17 +133,17 @@ def _chatter_slice(cols, *rows):
     )
 
 
-def _slice(cols, *rows, plain_rtol=1e-12):
-    """Five points over every rtol, grid and column set; the plain run is on the
-    second row, at ``plain_rtol`` (1e-10 where the plain runs at 1e-12 are a
-    coin flip, #2022)."""
+def _slice(cols, *rows):
+    """Five points over every rtol, grid and column set. The plain run is on the
+    second row at rtol 1e-10: at 1e-12 a single slide's plain run gives out on
+    rare step sequences (#2022, and once in 2,500 on slide_exit)."""
     a, b, c = rows
     pts = [
         point(1e-12, F.Aligned(31), cols, **a),
         point(1e-10, STATE_GRIDS[-1], cols, **b),
         point(1e-8, F.Aligned(2), cols, **c),
         point(1e-6, F.Uniform(31), cols),
-        point(plain_rtol, F.Uniform(4), (), **b),
+        point(1e-10, F.Uniform(4), (), **b),
     ]
     return tuple(pts)
 
@@ -420,9 +420,7 @@ CASES = (
         TIME_SPEC,
         LINE_ROWS,
         (*LINE_COLS, "a"),
-        _slice(
-            (*LINE_COLS, "a"), {"c": -0.1, "k": 0.04}, {"b": 8.0}, {"x0": 4.9}, plain_rtol=1e-10
-        ),
+        _slice((*LINE_COLS, "a"), {"c": -0.1, "k": 0.04}, {"b": 8.0}, {"x0": 4.9}),
         "#1331: the same line on time, a + c*t: the surface reads the state and time.",
     ),
     _case(

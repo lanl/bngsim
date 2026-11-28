@@ -498,13 +498,13 @@ the two pairs) cut a run at 1 s and sweep two grids: their runs chatter for
 millions of steps, and the other grids add only refusals. At rtol 1e-6 a few of
 those runs reach a right answer in 3 to 5 s on an M4 Max; the rest take longer
 or never finish. The other cases keep 20 s, since a run whose analytical-Jacobian
-attempt fails first takes 3 to 5 s (#2026), and a species slide that chatters on
+attempt fails first takes 3 to 6 s (#2026), and a species slide that chatters on
 some step sequences up to 1.8 s (#2030). Otherwise a slide bngsim takes runs in
 under 0.01 s.
 
 **What the sweep found.** Every point, exclusions included, was run 480 times,
 as parts 1 and 2's were. The 132 marks fail on all 480. Every other point passes
-on all 480, apart from 55 left out in `_cases/_flips.py` with their counts. Most
+on all 480, apart from 56 left out in `_cases/_flips.py` with their counts. Most
 are bugs that show on some step sequences only, below; `slide_time`'s plain runs
 at rtol 1e-12 are left out as a class, since a review's 2,000 draws failed even
 the six that passed all 480 here (#2022); 8 are the curved slide's
@@ -531,7 +531,7 @@ points the sweep keeps.
 * **#2025 (new, silent wrong)**: a slide whose lower flow runs out comes off its
   surface about 1e-8 high at rtol 1e-12 on some step sequences, and keeps it
   (`slide_exit`, left out as flips).
-* **#2026 (new)**: a slide that ends inside the run spends 4 to 5 s and fails
+* **#2026 (new)**: a slide that ends inside the run spends 3 to 6 s and fails
   under the analytical Jacobian on some step sequences, where differences take
   160 steps (`slide_species`); the default retry recovers it on most, and gives
   out too on some (left out as a flip).
