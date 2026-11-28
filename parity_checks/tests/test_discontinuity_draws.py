@@ -452,11 +452,11 @@ def test_a_rate_change_is_judged_by_its_q_not_its_p():
 
 def test_the_pooled_rate_weighs_each_sides_runs_and_leaves_loud_points_out():
     keys = [f"min_state[k={i}]|m" for i in range(400)]
-    a = {k: _pt(k, 1 if i < 10 else 0, 480) for i, k in enumerate(keys)}
-    double = {k: _pt(k, 2 if i < 10 else 0, 960) for i, k in enumerate(keys)}
+    a = {k: _pt(k, 1 if i < 100 else 0, 480) for i, k in enumerate(keys)}
+    double = {k: _pt(k, 2 if i < 100 else 0, 960) for i, k in enumerate(keys)}
     assert not ST.compare(a, double, BY_NAME)["pooled"]["suite"]["changed"]
-    half = {k: _pt(k, 1 if i < 10 else 0, 240) for i, k in enumerate(keys)}
-    assert not ST.compare(a, half, BY_NAME)["pooled"]["suite"]["changed"]
+    twice = {k: _pt(k, 2 if i < 100 else 0, 480) for i, k in enumerate(keys)}
+    assert ST.compare(a, twice, BY_NAME)["pooled"]["suite"]["changed"]
     loud = dict(a) | {"min_state[k=x]|m": _pt("min_state[k=x]|m", 400, 480)}
     loud_b = dict(a) | {"min_state[k=x]|m": _pt("min_state[k=x]|m", 300, 480)}
     c = ST.compare(loud, loud_b, BY_NAME)
