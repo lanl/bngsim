@@ -647,6 +647,8 @@ def test_1914s_and_1915s_kind_rules_read_their_keys():
         G.kind_1914("pulse_clock[T0=-49.95]|rtol=1e-12,grid=u4,sens=w", pt("tol:dX()/dw"))
         == "moved"
     )
+    assert G.kind_1914("step_time|rtol=1e-12,grid=u4,sens=k0", pt("timeout")) is None
+    assert G.kind_1914("step_time|rtol=1e-12,grid=u4,sens=k0", pt("tol:X()")) is None
     assert G._weak("coupling_step[a=1.03,b=0.015]|m") and G._weak(
         "coupling_step[a=0.97,b=-0.015]|m"
     )
@@ -730,7 +732,10 @@ def test_a_carrier_must_carry_its_group_across_the_rule(tmp_path, monkeypatch):
     assert any(
         p.startswith(case.converge_key(g)) and "fails on 10 of 10" in p for p in gen.problems
     )
-    # A carrier whose row would hold anyway is refused.
+    # A carrier whose own row would hold is refused, whatever another row does.
+    other_g, other = next((h, ps) for h, ps in group.items() if h != g and not ps[0].sens)
+    for p, srat in zip(other, [5.0, 4.0, 3.0, 700.0], strict=True):
+        runs[case.key(p)] = [("PASS", None, srat, None, "")] * 10
     calm = dict(runs) | {carrier: [("PASS", None, 2.0, None, "")] * 10}
     gen = _gen_step(tmp_path / "c", monkeypatch, calm, carried={carrier: (10, "carrier_x")})
     assert any(p.startswith(carrier) and "holds with it kept" in p for p in gen.problems)
@@ -1013,7 +1018,7 @@ def test_the_pool_leaves_out_points_loud_in_either_record_and_convergence_rows()
     a = {k: _pt(k, 1 if i < 50 else 0, 480) for i, k in enumerate(keys)}
     b = {k: _pt(k, 1 if i < 50 else 0, 480) for i, k in enumerate(keys)}
     b[keys[0]] = _pt(keys[0], 300, 480)
-    conv = _pt("min_state|converge,grid=u4,sens=none", 100, 480)
+    conv = _pt("min_state|converge,grid=u4,sens=none", 5, 480)
     conv.converge = True
     a[conv.key] = b[conv.key] = conv
     c = ST.compare(a, b, BY_NAME)
@@ -1144,6 +1149,11 @@ def test_a_marked_convergence_row_is_not_refused(tmp_path, monkeypatch):
 def test_regeneration_refuses_records_that_do_not_fit(tmp_path, monkeypatch):
     g = _gen(tmp_path / "a", monkeypatch, {})
     assert g.problems == []
+    short = _record(tmp_path / "s", [BY_NAME["min_state"]], {})
+    f = short / "runs" / "x.jsonl"
+    f.write_text("".join(x + "\n" for x in f.read_text().splitlines() if '"i": 9,' not in x))
+    gen = G.generate({"random:7:10": short}, {"min_state": BY_NAME["min_state"]})
+    assert any("holds 9 runs of it, the section 10" in p for p in gen.problems)
     root = _record(tmp_path / "b", [BY_NAME["min_state"]], {}, set_name="random:7:9")
     gen = G.generate({"random:7:10": root}, {"min_state": BY_NAME["min_state"]})
     assert any("holds 'random:7:9'" in p for p in gen.problems)
