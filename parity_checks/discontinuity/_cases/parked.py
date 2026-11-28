@@ -398,7 +398,7 @@ CASES = (
                 {},  # X rises to 0.999 and stays clear of the step
                 {"dl": 0.0},  # X approaches th itself, never reaching it
                 {"k": 2.0, "dl": 0.0},  # faster: in doubles X rounds onto th by t = 18
-                {"dl": 1e-12},  # GH #176's park, 1e-12 under the step
+                {"dl": 1e-12},  # a park 1e-12 under the step, like GH #176's (1e-11 under 50)
                 {"k": 2.0},
             ),
             grids=(_F.Uniform(4), _F.Uniform(31)),

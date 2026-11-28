@@ -307,3 +307,130 @@ def test_a_surface_that_switches_no_flow_is_crossed_not_slid():
     p = {"k": 0.1, "th": 0.5}
     (t,) = Branchwise(spec, expect=1, slides=True).crossings(p, SPAN)
     assert float(t) == pytest.approx(math.log(2) / 0.1, rel=1e-14)
+
+
+# ── The specs, the pair before its second slide, and the joint case's checks ──
+
+
+def _joint_spec():
+    """The pair with Y2 read through the joint branch S1 < 1 && S2 < 2."""
+    base = _pair_spec()
+    return Spec(
+        states=base.states,
+        params=base.params,
+        rhs=lambda x, s, t, p: {**base.rhs(x, s, t, p), "Y2()": s[0] * s[1]},
+        surfaces=base.surfaces,
+        x0=base.x0,
+    )
+
+
+SPEC_CASES = [(name, SL.SPECS[name]) for name in SINGLE] + [
+    ("slide_pair", _pair_spec()),
+    ("slide_pair_joint", _joint_spec()),
+]
+
+
+@pytest.mark.parametrize(("name", "spec"), SPEC_CASES, ids=[n for n, _ in SPEC_CASES])
+def test_each_slide_spec_has_the_model_text_s_flows_on_both_sides_of_every_surface(name, spec):
+    """bngsim's right-hand side against the spec's flows at states scattered
+    about the closed form's path, on both sides of every surface, on every row.
+    A plain run of a slide never leaves its surface (or never ends, #2021, #2023,
+    #1634), so the suite's own spec check, which reads the states a run passes
+    through, cannot see the far side."""
+    import _sweep as S
+
+    case = BY_NAME[name]
+    names = list(S.load(case).species_names)
+    assert set(names) == set(spec.states)
+    rng = np.random.default_rng(1915)
+    for row in case.rows():
+        values = case.values(row)
+        model = S.prepare(case, values)
+        np.testing.assert_allclose(
+            np.asarray(model.get_state(), float)[[names.index(s) for s in spec.states]],
+            spec.start(values),
+            rtol=1e-14,
+            atol=0,
+        )
+        times = np.linspace(0.05, 29.95, 40)
+        path = (
+            case.reference.fn(dict(values), times, "right")[0]
+            if name != "slide_pair_joint"
+            else (slide_pair().fn(dict(values), times, "right")[0])
+        )
+        sides = [set() for _ in spec.surfaces]
+        for i, t in enumerate(times):
+            for _ in range(6):
+                y = {
+                    s: float(np.asarray(path[s])[i]) * (1 + rng.uniform(-0.3, 0.3))
+                    + rng.uniform(0, 0.1)
+                    for s in spec.states
+                }
+                ys = [y[s] for s in spec.states]
+                g = spec.g_values(t, ys, values)
+                if any(abs(v) < 1e-6 for v in g):
+                    continue
+                b = [int(v > 0) for v in g]
+                for k, side in enumerate(b):
+                    sides[k].add(side)
+                want = spec.flows(t, ys, values, b)
+                got = np.asarray(model.rhs([y[s] for s in names], float(t)), float)
+                got = got[[names.index(s) for s in spec.states]]
+                np.testing.assert_allclose(
+                    got, want, rtol=1e-12, atol=1e-12, err_msg=f"{row} t={t}"
+                )
+        assert all(s == {0, 1} for s in sides), (row, sides)
+
+
+@pytest.mark.parametrize("row", SL.PAIR_ROWS, ids=[str(r) for r in SL.PAIR_ROWS])
+def test_the_pair_s_closed_form_agrees_with_filippov_until_its_second_slide(row):
+    """Up to just before S2 reaches its surface only S1 slides, which the
+    branch-by-branch reference follows: every species on every row."""
+    p = dict(SL.PAIR_PARAMS, **row)
+    t1, w1, t2, w2, _, _ = SL._PAIR_PARTS(p)
+    span = (0.0, t2 - 1e-3)
+    t = np.array(sorted(set(np.linspace(*span, 21)) | {t1}))
+    bw = Branchwise(_pair_spec(), expect=1, slides=True)
+    observe = ("S1()", "Y1()", "S2()", "Y2()")
+    a = bw.solve(p, span, t, observe, ())
+    b = slide_pair().fn(p, t, "right")[0]
+    for j, s in enumerate(observe):
+        np.testing.assert_allclose(
+            a.species.lo[:, j], np.asarray(b[s]), rtol=0, atol=1e-13, err_msg=s
+        )
+
+
+def test_the_joint_case_s_invariants_hold_on_its_answer_and_catch_one_moved_off_it():
+    import _judge as J
+
+    case = BY_NAME["slide_pair_joint"]
+    ref = case.reference
+    p = case.values(())
+    t1, w1, t2, w2, _, _ = SL._PAIR_PARTS(p)
+    t = np.linspace(0.0, 30.0, 31)
+    x = {s: np.asarray(v, float) for s, v in slide_pair().fn(dict(p), t, "right")[0].items()}
+    # Y2 grows at 1 before S1 slides, at w1 while only S1 slides, and past t2 at a
+    # joint weight inside the band: here w1*w2, the product a fast chatter gives.
+    y_t2 = t1 + w1 * (t2 - t1)
+    x["Y2()"] = np.where(
+        t > t2, y_t2 + w1 * w2 * (t - t2), np.where(t > t1, t1 + w1 * (t - t1), t)
+    )
+    ok, note = J.judge_invariants(ref.invariants, t, x, p, rtol=1e-8, atol=1e-10, k_state=1e3)
+    assert ok == "PASS", note
+    # 1e-3 off the exact species; Y2 past the band's upper edge, whose width
+    # by t = 30 is (min(w1, w2) - max(0, w1 + w2 - 1))*(30 - t2), about 5.8.
+    for s, by in (("S1()", 1e-3), ("S2()", 1e-3), ("Y1()", 1e-3), ("Y2()", 10.0)):
+        moved = dict(x, **{s: x[s] + np.where(t > 20, by, 0.0)})
+        bad, note = J.judge_invariants(
+            ref.invariants, t, moved, p, rtol=1e-8, atol=1e-10, k_state=1e3
+        )
+        assert bad == "DIFF", (s, note)
+
+
+def test_a_parked_stay_may_be_refused_only_where_its_exit_lies_inside_the_run():
+    case = BY_NAME["parked_on_surface"]
+    ref = case.reference
+    assert ref.permitted(case.values(()), ("kb",)) is not None
+    assert ref.permitted(case.values((("tp", 25.37),)), ("kb",)) is not None
+    assert ref.permitted(case.values((("tp", 40.0),)), ("kb",)) is None
+    assert ref.permitted(case.values(()), ()) is None

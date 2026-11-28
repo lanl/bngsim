@@ -1777,7 +1777,9 @@ FLIPS_1915.update(
 # These flips are three bugs that show on some step sequences only (#2022,
 # #2025, #2028), #2020's short Y, #2026's slide end, and the curved slide's
 # plain runs at rtol 1e-12, which fail every run but as a time-out on some and
-# CV_CONV_FAILURE on others.
+# CV_CONV_FAILURE on others. slide_time's plain runs at rtol 1e-12 are left out
+# as a class: a review's 2,000 draws of the six that passed all 480 here failed
+# each of them 2 to 6 times.
 
 WHY.update(
     {
@@ -1793,6 +1795,11 @@ WHY.update(
             "on the runs that failed, the sensitivity run gave out with CV_CONV_FAILURE instead "
             "of refusing the slide's columns by name (#2028)"
         ),
+        "time_slide_class": (
+            "passed all 480 runs here, but its sibling plain runs at rtol 1e-12 give out with "
+            "#2022's CV_CONV_FAILURE on some step sequences, and a review's 2,000 draws of each "
+            "failed it 2 to 6 times: left out with them as one class"
+        ),
         "slide_end_conv": (
             "on the runs that failed, the run gave out with CV_CONV_FAILURE near the slide's end "
             "(#2026)"
@@ -1807,7 +1814,8 @@ WHY.update(
             "that its group's convergence row failed (#2020's short Y): left out so the row holds"
         ),
         "carrier_2025": (
-            "passed all 480 runs, but on 4 its error rose to 463 times its tolerance, enough that "
+            "passed all 480 runs, but on 4 its error rose to 463 times its tolerance (932 on a "
+            "review's draw), enough that "
             "its group's convergence row failed (#2025's exit offset): left out so the row holds"
         ),
         "chatter_type": (
@@ -1849,6 +1857,12 @@ FLIPS_1915.update(
         "slide_exit|rtol=1e-12,grid=offset31,sens=none": (477, "exit_offset"),
         "slide_exit|rtol=1e-12,grid=u31,sens=none": (390, "exit_offset"),
         "slide_species[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none": (477, "slide_end_conv"),
+        "slide_time|rtol=1e-12,grid=u4,sens=none": (480, "time_slide_class"),
+        "slide_time|rtol=1e-12,grid=u31,sens=none": (480, "time_slide_class"),
+        "slide_time|rtol=1e-12,grid=aligned31,sens=none": (480, "time_slide_class"),
+        "slide_time|rtol=1e-12,grid=offset31,sens=none": (480, "time_slide_class"),
+        "slide_time[x0=4.9]|rtol=1e-12,grid=u4,sens=none": (480, "time_slide_class"),
+        "slide_time[x0=4.9]|rtol=1e-12,grid=aligned2,sens=none": (480, "time_slide_class"),
         "slide_time[b=8.0]|rtol=1e-12,grid=aligned2,sens=none": (328, "time_slide"),
         "slide_time[b=8.0]|rtol=1e-12,grid=aligned31,sens=none": (266, "time_slide"),
         "slide_time[b=8.0]|rtol=1e-12,grid=offset31,sens=none": (238, "time_slide"),

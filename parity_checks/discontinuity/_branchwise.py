@@ -26,7 +26,8 @@ so the reference shares no code with bngsim's switch handling.
 
 It refuses (``ReferenceUnavailable``), rather than guessing, where it cannot
 follow the model: a start exactly on a surface, a crossing the flow only
-grazes, a slide (the flows on both sides point into the surface), two
+grazes, a slide (the flows on both sides point into the surface) unless it is
+asked to follow slides by Filippov's rule, a slide on two surfaces at once, two
 surfaces crossed at one instant (an event's trigger included), a reset that
 lands on a surface or leaves a state trigger true, or a different number of
 crossings than the case declares. The declared count is what catches a surface touched and left
@@ -301,7 +302,7 @@ class Branchwise:
     ``certificate``, a ``Frozen`` record, certifies the crossing structure:
     every solve then checks that it found the certified crossings, in order,
     each inside its interval. ``slides`` follows a slide along one surface by
-    Filippov's rule (``_slide``) instead of refusing it: a crossing where both
+    Filippov's rule (``_sliding``) instead of refusing it: a crossing where both
     sides' flows point into the surface enters a sliding segment, and the
     columns jump into it by the saltation formula with the sliding field as the
     flow past it; the slide ends where one side's flow turns tangent, with no
@@ -496,10 +497,8 @@ class Branchwise:
             # the two flows that keeps g at 0. The columns enter it as at any
             # crossing, with the sliding field as the flow past it, which
             # leaves them tangent to the surface (gx . s + gp = 0).
-            if fns.Fs[k] is None:
-                raise ReferenceUnavailable(
-                    f"no Filippov field along {name!r}: its flows do not differ"
-                )
+            # (A surface whose flows do not differ across it has no field, and
+            # no slide: both its rates then have one sign.)
             f_slide = fns.Fs[k](t_star, *x_star, *pv, *branches)
             s_plus, tau = saltation(s_minus, f_minus, f_slide, gx, gt, gp) if m else ([], [])
             z = x_star + [s_plus[i][q] for i in range(n) for q in range(m)]

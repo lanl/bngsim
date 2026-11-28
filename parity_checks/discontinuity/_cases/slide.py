@@ -3,17 +3,18 @@
 
 Where the flows on both sides of a surface point into it, the state slides along
 it on Filippov's blend of the two, which keeps it on the surface. Each case's
-closed form is that sliding solution written by hand (#1331's list of families,
-#926 and #1634's pair). Each slide on one surface is also checked against its
+closed form is that sliding solution written by hand: #926's constant level,
+#1331's lines, exit and curve (its reversing flow, chained slides and product
+threshold have no case yet), and #1634's pair. Each slide on one surface is also checked against its
 spec integrated branch by branch with Filippov's rule (``Branchwise(slides=True)``).
 A quantity that reads the switch's branch on a slide reads Filippov's weight.
 
 A sensitivity run of a slide may refuse its columns by name, which #1781 lets an
 engine do (``Permitted``); it is refused today. Where it answers, it is judged.
 
-Two slides at once (``slide_pair``, ``slide_chain``) leave each weight fixed by
-its own slide here, so their species have closed forms too; they are swept as
-plain runs only, as their columns' closed forms are not written.
+Two slides at once (``slide_pair``) leave each weight fixed by its own slide
+here, so their species have a closed form too; it is swept as plain runs only,
+as its columns' closed form is not written.
 ``slide_pair_joint`` is the one case with no reference: a species reads both
 slides' joint branch, whose weight Filippov's rule does not fix. It checks the
 other species exactly, that species inside the band Filippov's set allows, and
@@ -55,7 +56,9 @@ def _sliding(cf, t_end: float = 30.0):
     def permits(p, sens):
         if sens and cf.crossings(p, (0.0, t_end)):
             return Permitted(
-                "a slide, whose columns #1781 lets an engine refuse by name", SLIDE_REFUSAL
+                "a slide, whose columns #1781 lets an engine refuse by name",
+                SLIDE_REFUSAL,
+                match="held on the surface of a state-dependent rate-law switch",
             )
         return None
 
@@ -64,10 +67,11 @@ def _sliding(cf, t_end: float = 30.0):
 
 #: The run budget of a case none of whose plain runs slides today: they chatter
 #: for millions of steps (#2021, #2023, #1634) and would hold a nightly worker
-#: for minutes. A slide bngsim takes runs in under 0.01 s on an M4 Max, at most
-#: 7,000 steps; the cases with such slides keep 20 s, since a run whose
-#: analytical-Jacobian attempt fails first takes 4 to 5 s (#2026). The budget
-#: covers the run, not the compile.
+#: for minutes; at rtol 1e-6 a few reach a right answer in 3 to 5 s on an M4
+#: Max. The cases whose slides bngsim takes keep 20 s: such a run takes under
+#: 0.01 s at most step sequences, but 3 to 5 s where its analytical-Jacobian
+#: attempt fails first (#2026), and up to 1.8 s where it chatters (#2030). The
+#: budget covers the run, not the compile.
 CHATTER_TIMEOUT = 1.0
 #: The grids of a case none of whose plain runs slides today.
 CHATTER_GRIDS = (F.Uniform(4), F.Uniform(31))
@@ -129,16 +133,17 @@ def _chatter_slice(cols, *rows):
     )
 
 
-def _slice(cols, *rows, plain=None):
-    """Five points over every rtol, grid and column set; the plain run takes the
-    second row unless ``plain`` names another (one whose run is a coin flip)."""
+def _slice(cols, *rows, plain_rtol=1e-12):
+    """Five points over every rtol, grid and column set; the plain run is on the
+    second row, at ``plain_rtol`` (1e-10 where the plain runs at 1e-12 are a
+    coin flip, #2022)."""
     a, b, c = rows
     pts = [
         point(1e-12, F.Aligned(31), cols, **a),
         point(1e-10, STATE_GRIDS[-1], cols, **b),
         point(1e-8, F.Aligned(2), cols, **c),
         point(1e-6, F.Uniform(31), cols),
-        point(1e-12, F.Uniform(4), (), **(b if plain is None else plain)),
+        point(plain_rtol, F.Uniform(4), (), **b),
     ]
     return tuple(pts)
 
@@ -167,7 +172,7 @@ CONSTANT_SPEC = Spec(
 CONSTANT_ROWS = (
     {},  # reaches 1 at 0.5, then slides with weight 1/3 below
     {"amp": 0.5},  # at 2.0
-    {"dn": 3.0},  # weight 3/4
+    {"dn": 3.0},  # weight 3/5
     {"lv": 12.5},  # at 6.25
     {"amp": 0.04},  # at 25, on a grid point
     {"amp": 0.0394},  # at 25.38, between them
@@ -416,7 +421,7 @@ CASES = (
         LINE_ROWS,
         (*LINE_COLS, "a"),
         _slice(
-            (*LINE_COLS, "a"), {"c": -0.1, "k": 0.04}, {"b": 8.0}, {"x0": 4.9}, plain={"x0": 4.9}
+            (*LINE_COLS, "a"), {"c": -0.1, "k": 0.04}, {"b": 8.0}, {"x0": 4.9}, plain_rtol=1e-10
         ),
         "#1331: the same line on time, a + c*t: the surface reads the state and time.",
     ),
@@ -486,7 +491,8 @@ CASES = (
         NoReference(
             why=(
                 "once both slide, Y2 reads their joint branch, whose Filippov weight only the two "
-                "marginals bound, so Y2 and every column have no single value; S1, S2 and Y1 do"
+                "marginals bound, so Y2 and its columns have no single value; S1, S2 and Y1 do, "
+                "but a run returns every species' columns, so a run with any is owed a refusal"
             ),
             invariants=(
                 *(_exact_species(n) for n in ("S1()", "S2()", "Y1()")),
@@ -515,12 +521,12 @@ CASES = (
 SBML_CHATTER = (
     "SimulationTimeout",
     "#2023: an SBML threshold over state never slides in a plain run; the run chatters past "
-    "the case's 1 s budget",
+    "the case's 1 s budget (at rtol 1e-6 some rows finish right in 3 to 5 s on an M4 Max)",
 )
 CURVED_CHATTER = (
     "SimulationTimeout",
     "#2021: a slide along a curved surface chatters instead of sliding, past the case's 1 s "
-    "budget",
+    "budget (at rtol 1e-6 some rows finish right in 3 to 5 s on an M4 Max)",
 )
 PAIR_CHATTER = (
     "SimulationTimeout",
