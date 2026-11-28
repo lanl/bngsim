@@ -1365,3 +1365,311 @@ def residual_feedback():
         return {"T()": p["k_clock"] * t, "A()": A, "B()": B}, cols
 
     return ClosedForm(fn, lambda p: (tstar(p),))
+
+
+# ── #1915: slides along a surface, by Filippov's rule ───────────────────────
+#
+# Where the flows on both sides of a surface point into it, the state slides
+# along it on the convex blend of the two that keeps it there. Each closed form
+# below is that sliding solution written by hand (#1331's list, #926, #1634),
+# with the columns of the parameters that move it. A quantity that reads the
+# switch's branch reads Filippov's weight of that branch while the state slides.
+
+
+def slide_constant(sfx: str = "()"):
+    """``S' = if(Sobs < lv, amp, -dn)`` from 0, and Y' = [S < lv]: S rises at amp
+    to lv at ``te = lv/amp`` and slides there (the flows amp and -dn point into
+    the surface from both sides), so S = lv. Y reads the branch: past te it
+    grows at Filippov's weight of the lower side, ``w = dn/(amp + dn)``."""
+
+    def fn(p, t, side):
+        amp, dn, lv = p["amp"], p["dn"], p["lv"]
+        te = lv / amp
+        on = past(t, te, side)
+        w = dn / (amp + dn)
+        S = np.where(on, lv, amp * t)
+        Y = np.where(on, te + w * (t - te), t)
+        dte = {"amp": -lv / amp**2, "dn": 0.0, "lv": 1 / amp}
+        dw = {"amp": -dn / (amp + dn) ** 2, "dn": amp / (amp + dn) ** 2, "lv": 0.0}
+        cols = {}
+        for q in ("amp", "dn", "lv"):
+            cols[(f"S{sfx}", q)] = np.where(on, float(q == "lv"), t * (q == "amp"))
+            cols[(f"Y{sfx}", q)] = np.where(on, dte[q] * (1 - w) + (t - te) * dw[q], 0.0)
+            cols[(f"T{sfx}", q)] = np.zeros_like(t)
+        return {f"S{sfx}": S, f"Y{sfx}": Y, f"T{sfx}": p["kc"] * t}, cols
+
+    return ClosedForm(fn, lambda p: (p["lv"] / p["amp"],))
+
+
+def slide_line(reads: str, sfx: str = "()"):
+    """X' = b below a line L(t) = L0 + c*t and -k*X above it, from X = x0 under
+    it; ``reads`` is "species" (L is a species Y = y0 + c*t, L0 = y0, a start
+    and so no column) or "time" (L = a + c*t, L0 = a). X catches the line at
+    ``tc = (L0 - x0)/(b - c)`` and slides on it, X = L, while the upper flow
+    points into it, -k*X < c: for c < 0 until X = -c/k, at ``te = (-c/k - L0)/c``,
+    and from there X = (-c/k)*exp(-k(t - te)) above the line."""
+    L0n = "y0" if reads == "species" else "a"
+
+    def parts(p):
+        L0, c, b, k, x0 = p[L0n], p["c"], p["b"], p["k"], p["x0"]
+        if not (x0 < L0 and b > c):
+            raise ValueError("X must start under the line and rise faster than it")
+        tc = (L0 - x0) / (b - c)
+        te = (-c / k - L0) / c if c < 0 else math.inf
+        if not te > tc:
+            raise ValueError("the slide must begin before it ends")
+        return L0, c, b, k, x0, tc, te
+
+    def fn(p, t, side):
+        L0, c, b, k, x0, tc, te = parts(p)
+        ic, ie = (
+            past(t, tc, side),
+            past(t, te, side) if math.isfinite(te) else np.zeros(t.shape, bool),
+        )
+        L = L0 + c * t
+        Xe = -c / k
+        X = np.where(
+            ie,
+            Xe * np.exp(-k * (t - te)) if math.isfinite(te) else 0.0,
+            np.where(ic, L, x0 + b * t),
+        )
+        names = ("c", "b", "k") + (("a",) if reads == "time" else ())
+        cols = {}
+        for q in names:
+            dL = {"c": t, "a": np.ones_like(t)}.get(q, 0.0 * t)
+            if math.isfinite(te):
+                # te = -1/k - L0/c: dte/dc = L0/c^2, dte/dk = 1/k^2, dte/da = -1/c
+                dte_q = {"c": L0 / c**2, "k": 1 / k**2, "a": -1 / c, "b": 0.0}[q]
+                dlnXe = {"c": 1 / c, "k": -1 / k, "a": 0.0, "b": 0.0}[q]
+                after = X * (dlnXe - (q == "k") * (t - te) + k * dte_q)
+            else:
+                after = 0.0 * t
+            before = t * (q == "b") * np.ones_like(t)
+            cols[(f"X{sfx}", q)] = np.where(ie, after, np.where(ic, dL, before))
+            cols[(f"T{sfx}", q)] = np.zeros_like(t)
+            if reads == "species":
+                cols[(f"Y{sfx}", q)] = t if q == "c" else np.zeros_like(t)
+        out = {f"X{sfx}": X, f"T{sfx}": p["kc"] * t}
+        if reads == "species":
+            out[f"Y{sfx}"] = L
+        return out, cols
+
+    def crossings(p):
+        *_, tc, te = parts(p)
+        return (tc,) if not math.isfinite(te) else (tc, te)
+
+    return ClosedForm(fn, crossings)
+
+
+def slide_exit(sfx: str = "()"):
+    """X' = -k*X above Y and ``p1 - p2*t`` below it, Y' = cY, X under Y at the
+    start. X catches Y at tc, the smaller root of x0 + p1*t - p2*t^2/2 = y0 + cY*t,
+    slides on it while its lower flow outruns Y's, and leaves it downward where
+    that flow runs out, at ``te = (p1 - cY)/p2``: past te,
+    ``X = Y(te) + p1*(t - te) - p2*(t^2 - te^2)/2``."""
+
+    def parts(p):
+        p1, p2, cY, x0, y0 = p["p1"], p["p2"], p["cY"], p["x0"], p["y0"]
+        disc = (p1 - cY) ** 2 - 2 * p2 * (y0 - x0)
+        if not (x0 < y0 and p1 > cY and disc > 0):
+            raise ValueError("X must start under Y and catch it")
+        # The smaller root, written without cancelling (p1 - cY against sqrt(disc)).
+        tc = 2 * (y0 - x0) / ((p1 - cY) + math.sqrt(disc))
+        te = (p1 - cY) / p2
+        return p1, p2, cY, x0, y0, tc, te
+
+    def fn(p, t, side):
+        p1, p2, cY, x0, y0, tc, te = parts(p)
+        ic, ie = past(t, tc, side), past(t, te, side)
+        Y = y0 + cY * t
+        Ye = y0 + cY * te
+        X = np.where(
+            ie,
+            Ye + p1 * (t - te) - p2 * (t**2 - te**2) / 2,
+            np.where(ic, Y, x0 + p1 * t - p2 * t**2 / 2),
+        )
+        cols = {}
+        for q in ("p1", "p2", "cY", "k"):
+            before = {"p1": t, "p2": -(t**2) / 2}.get(q, 0.0 * t)
+            on = t if q == "cY" else 0.0 * t
+            # Past te the dte terms cancel: there p1 - p2*te = cY.
+            after = {"cY": te + 0.0 * t, "p1": t - te, "p2": -(t**2 - te**2) / 2}.get(q, 0.0 * t)
+            cols[(f"X{sfx}", q)] = np.where(ie, after, np.where(ic, on, before))
+            cols[(f"Y{sfx}", q)] = t if q == "cY" else np.zeros_like(t)
+            cols[(f"T{sfx}", q)] = np.zeros_like(t)
+        return {f"X{sfx}": X, f"Y{sfx}": Y, f"T{sfx}": p["kc"] * t}, cols
+
+    return ClosedForm(fn, lambda p: parts(p)[5:7])
+
+
+def slide_curved(sfx: str = "()"):
+    """X' = -k*X above Y^2/q and b below it, Y' = cY, X under the curve at the
+    start. X catches it at tc, the smaller root of x0 + b*t = (y0 + cY*t)^2/q,
+    slides on X = Y^2/q while b outruns the curve's slope 2*Y*cY/q, and leaves
+    it downward where they match, at Y = q*b/(2*cY): past te,
+    ``X = Y(te)^2/q + b*(t - te)``. A curved surface: its gradient reads Y."""
+
+    def parts(p):
+        b, cY, q, x0, y0 = p["b"], p["cY"], p["q"], p["x0"], p["y0"]
+        A, B, C = cY**2, 2 * y0 * cY - q * b, y0**2 - q * x0
+        disc = B * B - 4 * A * C
+        if not (C > 0 and B < 0 and disc > 0):
+            raise ValueError("X must start under the curve and catch it")
+        # The smaller root, written without cancelling (-B against sqrt(disc)).
+        tc = 2 * C / (-B + math.sqrt(disc))
+        te = (q * b / (2 * cY) - y0) / cY
+        return b, cY, q, x0, y0, tc, te
+
+    def fn(p, t, side):
+        b, cY, q, x0, y0, tc, te = parts(p)
+        ic, ie = past(t, tc, side), past(t, te, side)
+        Y = y0 + cY * t
+        Ye = y0 + cY * te
+        X = np.where(ie, Ye**2 / q + b * (t - te), np.where(ic, Y**2 / q, x0 + b * t))
+        cols = {}
+        for v in ("b", "cY", "q", "k"):
+            before = t if v == "b" else 0.0 * t
+            on = {"cY": 2 * Y * t / q, "q": -(Y**2) / q**2}.get(v, 0.0 * t)
+            after = {
+                "cY": 2 * Ye * te / q + 0.0 * t,
+                "q": -(Ye**2) / q**2 + 0.0 * t,
+                "b": t - te,
+            }.get(v, 0.0 * t)
+            cols[(f"X{sfx}", v)] = np.where(ie, after, np.where(ic, on, before))
+            cols[(f"Y{sfx}", v)] = t if v == "cY" else np.zeros_like(t)
+            cols[(f"T{sfx}", v)] = np.zeros_like(t)
+        return {f"X{sfx}": X, f"Y{sfx}": Y, f"T{sfx}": p["kc"] * t}, cols
+
+    return ClosedForm(fn, lambda p: parts(p)[5:7])
+
+
+def slide_pair(sfx: str = "()"):
+    """#1634's two slides that act on each other: S1' = if(S1 < 1, up1, -dn1),
+    S2' = if(S2 < 2, up2, -dn2) + k12*if(S1 < 1, 1, -1), Y1' = [S1 < 1],
+    Y2' = [S2 < 2], all from 0. S1 reaches 1 at t1 = 1/up1 and slides there with
+    weight w1 = dn1/(up1 + dn1) on its lower side; S2 rises at up2 + k12, then at
+    up2 + k12*(2*w1 - 1) from t1, reaches 2 at t2 and slides there too, with
+    w2 from S2' = 0: w2*up2 - (1 - w2)*dn2 + k12*(2*w1 - 1) = 0. Each Y grows at
+    its weight. Both weights are fixed by their own slide, since each flow is
+    a sum of terms in one branch alone, so Filippov's blend is unique here.
+    Species only: its columns are not written."""
+
+    def parts(p):
+        up1, dn1, up2, dn2, k12 = (p[q] for q in ("up1", "dn1", "up2", "dn2", "k12"))
+        t1 = 1 / up1
+        w1 = dn1 / (up1 + dn1)
+        r_before, r_during = up2 + k12, up2 + k12 * (2 * w1 - 1)
+        if r_before * t1 >= 2:
+            raise ValueError("S2 must reach 2 after S1 starts to slide")
+        t2 = t1 + (2 - r_before * t1) / r_during
+        w2 = (dn2 - k12 * (2 * w1 - 1)) / (up2 + dn2)
+        if not (0 < w1 < 1 and 0 < w2 < 1 and r_during > 0):
+            raise ValueError("both slides must hold")
+        return t1, w1, t2, w2, r_before, r_during
+
+    def fn(p, t, side):
+        t1, w1, t2, w2, rb, rd = parts(p)
+        a, b = past(t, t1, side), past(t, t2, side)
+        S1 = np.where(a, 1.0, p["up1"] * t)
+        Y1 = np.where(a, t1 + w1 * (t - t1), t)
+        S2 = np.where(b, 2.0, np.where(a, rb * t1 + rd * (t - t1), rb * t))
+        Y2 = np.where(b, t2 + w2 * (t - t2), t)
+        return {f"S1{sfx}": S1, f"Y1{sfx}": Y1, f"S2{sfx}": S2, f"Y2{sfx}": Y2}, {}
+
+    return ClosedForm(fn, lambda p: parts(p)[0:3:2])
+
+
+# ── #1915: states parked on a surface ───────────────────────────────────────
+#
+# A state that sits exactly on a switch's surface, held there by its own
+# branch's flow being zero (the #1279 and #1451 line). Which branch holds there is
+# the expression's: ``if(X > th, ...)`` is false at X = th.
+
+
+def parked_on_surface():
+    """X starts on its surface, X = th, where ``out = if(Xobs > th, k, 0)`` is 0, so
+    it stays there; Y is made at ``if(Xobs > th, 0, kb)`` meanwhile. At tp the
+    push ``if(time() > tp, kp, 0)`` lifts X off it, and past tp
+    ``X = A + (th - A)*exp(-k(t - tp))`` with A = kp/k > th, while Y stops at
+    kb*tp. A window that ends before tp holds the stay throughout."""
+
+    def fn(p, t, side):
+        th, k, kb, tp, kp = (p[q] for q in ("th", "k", "kb", "tp", "kp"))
+        A = kp / k
+        if not th < A:
+            raise ValueError("the push must carry X above th: kp/k > th")
+        on = past(t, tp, side, ulps=0)
+        E = np.exp(-k * np.where(on, t - tp, 0.0))
+        X = np.where(on, A + (th - A) * E, th)
+        Y = kb * np.where(on, tp, t)
+        cols = {
+            ("X()", "th"): np.where(on, E, 1.0),
+            ("X()", "kp"): np.where(on, (1 - E) / k, 0.0),
+            ("X()", "k"): np.where(on, -kp / k**2 * (1 - E) - (th - A) * (t - tp) * E, 0.0),
+            ("X()", "tp"): np.where(on, (th - A) * k * E, 0.0),
+            ("X()", "kb"): np.zeros_like(t),
+            ("Y()", "kb"): np.where(on, tp, t),
+            ("Y()", "tp"): np.where(on, kb, 0.0),
+        }
+        for q in ("th", "kp", "k"):
+            cols[("Y()", q)] = np.zeros_like(t)
+        for q in ("th", "kp", "k", "tp", "kb"):
+            cols[("T()", q)] = np.zeros_like(t)
+        return {"T()": p["kc"] * t, "X()": X, "Y()": Y}, cols
+
+    return ClosedForm(fn, lambda p: (p["tp"],))
+
+
+def parked_event_onto(a0: float = 10.0):
+    """#1279's first row: A decays from a0 at a, B starts at 1 and is made at
+    ``kp*max(0, q - A)``, an event at te sets B = 0, and Y is made at kb while
+    ``B == 0``. B sits on that equality from te until A falls through q at
+    ``t* = ln(a0/q)/a``, so ``Y = kb*(min(t, t*) - te)`` past te."""
+
+    def fn(p, t, side):
+        a, q, kb, te = p["a"], p["q"], p["kb"], p["te"]
+        ts = math.log(a0 / q) / a
+        if not te < ts:
+            raise ValueError("the event must set B on the surface before A reaches q")
+        ie, i2 = past(t, te, side, ulps=0), past(t, ts, side)
+        A = a0 * np.exp(-a * t)
+        Y = np.where(ie, kb * (np.minimum(t, ts) - te), 0.0)
+        dts = {"a": -math.log(a0 / q) / a**2, "q": -1 / (q * a)}
+        cols = {
+            ("A", "a"): -t * A,
+            ("Y", "a"): np.where(i2, kb * dts["a"], 0.0),
+            ("Y", "q"): np.where(i2, kb * dts["q"], 0.0),
+            ("Y", "kb"): np.where(ie, np.minimum(t, ts) - te, 0.0),
+            ("Y", "te"): np.where(ie, -kb, 0.0),
+        }
+        for qq in ("q", "kb", "te"):
+            cols[("A", qq)] = np.zeros_like(t)
+        return {"A": A, "Y": Y}, cols
+
+    return ClosedForm(fn, lambda p: (p["te"], math.log(a0 / p["q"]) / p["a"]))
+
+
+def parked_asymptote():
+    """X is made at ``k*(th - dl)`` and decays at k from 0, so it rises to
+    ``th - dl`` and never reaches th; Y is made at ``if(Xobs >= th, k1, k2)``, so
+    ``Y = k2*t`` throughout. With dl = 0 X approaches th itself, and in doubles
+    rounds onto it in finite time, where ``Xobs >= th`` would read true: the
+    exact answer stays k2*t."""
+
+    def fn(p, t, side):
+        k, th, dl, k2 = p["k"], p["th"], p["dl"], p["k2"]
+        E = np.exp(-k * t)
+        X = (th - dl) * (1 - E)
+        cols = {
+            ("X()", "k"): (th - dl) * t * E,
+            ("X()", "th"): 1 - E,
+            ("X()", "dl"): -(1 - E),
+            ("X()", "k1"): np.zeros_like(t),
+            ("X()", "k2"): np.zeros_like(t),
+            ("Y()", "k2"): t,
+        }
+        for q in ("k", "th", "dl", "k1"):
+            cols[("Y()", q)] = np.zeros_like(t)
+        return {"X()": X, "Y()": k2 * t}, cols
+
+    return ClosedForm(fn, lambda p: ())

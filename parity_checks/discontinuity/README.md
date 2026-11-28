@@ -87,9 +87,9 @@ opinion.
 |---|---|---|
 | closed form | `_closed_forms.py` | formulas written by hand. `clock_exposure` is lifted from `python/tests/test_clock_carried_crossing.py`'s `_exact` and extended to every time and column; a test holds the two together. `pulse_exposure` generalizes it to a condition on `time()`, on a clock started at `T0`, or on #1776's residual, to more shapes (a window, a Gaussian) and to the width's column, and a test holds it to `clock_exposure` on every row they share. An event is written in as a jump of the species it resets, read through `past()`, so both limits at its time are there. An indicator on time alone is read exactly (`past(..., ulps=0)`), so instants a double apart are two instants; one on the state reads `past()`'s blur of a few ulps, since a run locates such a crossing only to its own accuracy. Each column is checked against a central difference of its own closed form's species, and each family case's closed form against its spec integrated branch by branch |
 | limit | `_reference.py` | a steady state written by hand (`Limit`), for `SteadyState` grids. The run must also report `converged=True` |
-| branch by branch | `_branchwise.py` | the spec integrated one smooth branch at a time by mpmath's Taylor method at 30 digits, with sensitivity columns. Each crossing is located on its branch's own solution, and the columns jump by the saltation formula. An event (`Reset`) sets the state at its trigger's root; every branch is then read afresh, and the columns jump by the reset's own formula (`reset_saltation`, #1915). It refuses rather than guesses at a start on a surface or on a true trigger, a grazing crossing, a slide, coincident surfaces, a reset that lands on a surface, fires another event at once or leaves its own state trigger true, or a crossing count other than the case declares |
-| frozen | `_frozen.py` | enclosures recorded offline by validated integrators. Ariadne certifies the crossing structure, CAPD encloses the columns, and both enclose the species, whose bands must overlap. Both are GPL-3.0, so they are never a dependency: their output is committed as data, tied to its case by a fingerprint. No case needs them yet: every one has a closed form or a branch-by-branch reference. The recorders come with the first case that does (#2006) |
-| none | `_reference.py` | no reference exists yet (some slides). The case checks only invariants and an expected refusal, and says why |
+| branch by branch | `_branchwise.py` | the spec integrated one smooth branch at a time by mpmath's Taylor method at 30 digits, with sensitivity columns. Each crossing is located on its branch's own solution, and the columns jump by the saltation formula. An event (`Reset`) sets the state at its trigger's root; every branch is then read afresh, and the columns jump by the reset's own formula (`reset_saltation`, #1915). With `slides=True` it follows a slide along one surface by Filippov's rule: the sliding field and its weight come from the spec, the columns enter the slide by the saltation formula with that field as the flow past it, and the slide ends with no jump where the weight leaves (0, 1) (#1915). It refuses rather than guesses at a start on a surface or on a true trigger, a grazing crossing, a slide without `slides=True` or on two surfaces at once, a reset that lands on a surface, fires another event at once or leaves its own state trigger true, or a crossing count other than the case declares |
+| frozen | `_frozen.py` | enclosures recorded offline by validated integrators. Ariadne certifies the crossing structure, CAPD encloses the columns, and both enclose the species, whose bands must overlap. Both are GPL-3.0, so they are never a dependency: their output is committed as data, tied to its case by a fingerprint. No case needs them yet: every one has a closed form or a branch-by-branch reference, apart from `slide_pair_joint`, to which a validated integrator could not give one answer either. The recorders come with the first case that does (#2006) |
+| none | `_reference.py` | no reference exists (`slide_pair_joint`: two slides whose joint branch Filippov's rule leaves open). The case checks only invariants and an expected refusal, and says why; `columns_refusal` names a refusal owed by its points with columns only |
 
 **A refusal owed.** Where a column has no derivative (the answer jumps as a
 parameter crosses a value, or has a kink there), no number is right. The
@@ -98,12 +98,14 @@ its name). Such a point passes when the run raises it, and is DIFF when the run
 returns.
 
 **A refusal permitted.** Where a column has a value but the run may decline it,
-the reference says so (`Permitted`, #1915). Today that is an instant an ulp from
+the reference says so (`Permitted`, #1915). Part 1's is an instant an ulp from
 a tie at which the column has none: whether two instants a double apart are kept
 apart is the contract's to say (#1916). Such a point passes when the run raises
 that refusal, and its row's subclass then reads `refused:<class>`, so the
 nightly sees a run that stops refusing, or starts. An answer is judged like any
 other, and a wrong one fails. Neither kind of point is in a convergence group.
+A permit may also name words its refusal's message must hold (`match`), where
+the class alone is too broad: #1548's rest is a plain `SimulationError`.
 
 At a sample taken exactly at a crossing time the columns jump, so a reference
 gives both limits there. Until the contract fixes which side a run owes (#1916),
@@ -437,3 +439,114 @@ columns' jumps applied on every run, at every scale w puts between the species,
 apart from #2008's sum and the short rows. `residual_diff` fails nowhere.
 Shares of 0.1 and more are right on every pulse and the step, outside the
 kinds above.
+
+## #1915's slides and parked states
+
+Where the flows on both sides of a surface point into it, the state slides along
+it on Filippov's blend of the two flows, which keeps it on the surface; a
+quantity that reads the switch's branch there reads Filippov's weight. Each
+slide case's closed form is that sliding solution written by hand (#926, #1331's
+families, #1634's pair), and each slide on one surface is also checked against
+its spec integrated branch by branch with Filippov's rule
+(`Branchwise(slides=True)`): the sliding field, its weight, the columns'
+saltation into the slide and the exit where the weight leaves (0, 1), all
+derived from the spec. A slide that meets a second surface is refused there:
+Filippov's rule leaves a slide on two surfaces at once open.
+
+The parked cases hold a state exactly on its surface, where its own branch's
+flow is 0 (the #1279 and #1451 line).
+
+| case | law | rows |
+|---|---|---|
+| `slide_constant` | #926: S' = if(S < lv, amp, -dn) from 0, and Y' = [S < lv] | the slide from 0.5, 2 and 6.25, from a grid point (25) and between (25.38); weights 1/3 and 3/5 |
+| `slide_species` | #1331: X' = if(X > Y, -k*X, b) under a species line Y = y0 + c*t | rising and falling lines, a slide that ends at 25 and one past the window, caught at 0.53 and 0.067 |
+| `slide_species_sbml` | the same in Antimony, `piecewise(-k*X, X > Y, b)` | as `slide_species` |
+| `slide_time` | the line on time, X > a + c*time() | as `slide_species` |
+| `slide_exit` | the lower flow p1 - p2*t runs out, and X leaves Y downward | exits at 10, 16 and 25 |
+| `slide_curved` | the curve X = Y^2/q, whose gradient reads Y | exits at 16, 26, 26.25 and 28 |
+| `slide_pair` | #1634: S1 slides at 1, its switch moves S2's rate, and S2 slides at 2; Y2 reads S2's branch | #1634's own, k12 = 0.25, dn1 = 2, up2 = 2 with dn2 = 1.5 |
+| `slide_pair_joint` | the pair, with Y2 reading the joint branch S1 < 1 && S2 < 2 | as `slide_pair` |
+| `parked_on_surface` | X starts on its surface, where its own branch's flow is 0; a time switch at tp lifts it off | tp = 5, 25, 25.37 and 40 (past the run), kb, kp |
+| `parked_event_onto` | #1279's first row: an event at te sets B = 0 onto the equality B == 0 that Y's rate reads | te = 1 and 2.5, a, q, kb |
+| `parked_asymptote` | #1451's mechanism without its model: X approaches th - dl from below and never reaches the step | dl = 1e-3, 0 and 1e-12 (a park like GH #176's, which sits 1e-11 under 50) |
+
+**What the frame gains.** `Branchwise(slides=True)`, above. `Permitted.match`,
+the words a permitted refusal's message must hold where its class alone is too
+broad (#1548's rest is a plain `SimulationError`). `NoReference.columns_refusal`,
+a refusal owed by the points with columns only, where the species can be
+checked but the columns have no value. `slide_pair_joint` is the suite's first
+case with no reference: once both slide, Y2 reads their joint branch, whose
+Filippov weight only the two marginals bound, so Y2 and its columns have no
+single value, and a run with any columns returns Y2's. It checks S1, S2 and Y1 exactly, Y2 inside the band Filippov's set
+allows, and that a run with columns refuses them. A validated integrator (#2006)
+would not give it one answer either.
+
+**The refusals.** A sensitivity run of a slide may refuse its columns by name,
+which #1781 lets an engine do: each slide case with columns permits
+`SensitivityRefusedDuringRunError`, its message saying the state is held on the
+surface, once its slide begins (`slide_pair` has no columns, and
+`slide_pair_joint` owes the refusal), and bngsim refuses every one today. A stretch parked on a surface may be refused where its exit
+lies inside the run (#1279's rule), and must be answered where it outlasts it.
+A state at rest within the run's tolerance of a step may be refused as come to
+rest (#1548), and must not take the far branch.
+
+**The judges and budgets.** The single slides take the window peak: their
+entry and exit are crossings on the state, located only to the run's own
+accuracy. The pairs and the parked states take the default. The four cases
+none of whose plain runs slides today (`slide_species_sbml`, `slide_curved` and
+the two pairs) cut a run at 1 s and sweep two grids: their runs chatter for
+millions of steps, and the other grids add only refusals. At rtol 1e-6 a few of
+those runs reach a right answer in 3 to 5 s on an M4 Max; the rest take longer
+or never finish. The other cases keep 20 s, since a run whose analytical-Jacobian
+attempt fails first takes 3 to 6 s (#2026), and a species slide that chatters on
+some step sequences up to 1.8 s (#2030). Otherwise a slide bngsim takes runs in
+under 0.01 s.
+
+**What the sweep found.** Every point, exclusions included, was run 480 times,
+as parts 1 and 2's were. The 132 marks fail on all 480. Every other point passes
+on all 480, apart from 56 left out in `_cases/_flips.py` with their counts. Most
+are bugs that show on some step sequences only, below; `slide_time`'s plain runs
+at rtol 1e-12 are left out as a class, since a review's 2,000 draws failed even
+the six that passed all 480 here (#2022); 8 are the curved slide's
+plain runs at rtol 1e-12, which fail every run but as a time-out on some and
+`CV_CONV_FAILURE` on others; 3 passed every run but carried their group's
+convergence row across the rule. The convergence rows were judged over the
+points the sweep keeps.
+
+* **#2020 (new, silent wrong)**: #1279's model, a plain run: Y, made while B sits
+  on B == 0, comes back short, 0.0145 at rtol 1e-8 on 4 rows, as if B left 0
+  before A reached q (`parked_event_onto`). On some rows and tolerances it is a
+  coin flip.
+* **#2021 (new)**: a slide along a curved surface chatters instead of sliding:
+  17 million steps at rtol 1e-6, a time-out from 1e-8 (`slide_curved`).
+* **#2022 (new)**: a slide along a line in time gives out with `CV_CONV_FAILURE`
+  at rtol 1e-12 on some step sequences, where the same slide on a species line
+  runs in 50 steps (`slide_time`, left out as flips).
+* **#2023 (new)**: an SBML threshold over state never slides in a plain run:
+  #1331's species slide in Antimony chatters, where `.net` slides in 40 steps
+  (`slide_species_sbml`).
+* **#2024**: a plain run's failure message says it integrates forward
+  sensitivities once an earlier run of the same `Model` asked for them, as
+  #1996 noted; #2024 gives the cause. The outcome is a failure either way.
+* **#2025 (new, silent wrong)**: a slide whose lower flow runs out comes off its
+  surface about 1e-8 high at rtol 1e-12 on some step sequences, and keeps it
+  (`slide_exit`, left out as flips).
+* **#2026 (new)**: a slide that ends inside the run spends 3 to 6 s and fails
+  under the analytical Jacobian on some step sequences, where differences take
+  160 steps (`slide_species`); the default retry recovers it on most, and gives
+  out too on some (left out as a flip).
+* **#2030 (new)**: a slide along a species line that outlasts the run chatters
+  for 1.6 million steps at rtol 1e-12 on some step sequences, where the others
+  take 50, and comes back right (`slide_species`; inside the case's budget).
+* **#2028 (new)**: a sensitivity run of a slide gives out with `CV_CONV_FAILURE`
+  on some step sequences instead of refusing its columns by name (`slide_exit`,
+  left out as flips).
+* **#1634**: two slides that act on each other chatter (`slide_pair`,
+  `slide_pair_joint`).
+
+What behaves: a single slide on a line of species or of time, entered, held and
+left, comes back right on every run outside the kinds above, and a sensitivity
+run of a slide refuses its columns by name on all but a few step sequences
+(#2028). The parked states on
+their surfaces, at rest beside one and set onto one by an event, are right, or
+refused as #1279's and #1548's rules permit, outside #2020's short Y.

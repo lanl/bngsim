@@ -26,7 +26,8 @@ so the reference shares no code with bngsim's switch handling.
 
 It refuses (``ReferenceUnavailable``), rather than guessing, where it cannot
 follow the model: a start exactly on a surface, a crossing the flow only
-grazes, a slide (the flows on both sides point into the surface), two
+grazes, a slide (the flows on both sides point into the surface) unless it is
+asked to follow slides by Filippov's rule, a slide on two surfaces at once, two
 surfaces crossed at one instant (an event's trigger included), a reset that
 lands on a surface or leaves a state trigger true, or a different number of
 crossings than the case declares. The declared count is what catches a surface touched and left
@@ -272,6 +273,8 @@ class _Segment:
     branches: tuple[int, ...]
     z_lo: list
     fn: Callable  # mpmath's odefun solution, for t >= t_lo
+    rhs: Callable = None  # the right-hand side it integrates, rhs(t, z)
+    slide: int | None = None  # the surface it slides along, if any
 
 
 @dataclass
@@ -298,7 +301,13 @@ class Branchwise:
     crossings the window holds, or a function of the parameters giving it.
     ``certificate``, a ``Frozen`` record, certifies the crossing structure:
     every solve then checks that it found the certified crossings, in order,
-    each inside its interval."""
+    each inside its interval. ``slides`` follows a slide along one surface by
+    Filippov's rule (``_sliding``) instead of refusing it: a crossing where both
+    sides' flows point into the surface enters a sliding segment, and the
+    columns jump into it by the saltation formula with the sliding field as the
+    flow past it; the slide ends where one side's flow turns tangent, with no
+    jump. A slide that meets another surface or an event is refused: Filippov's
+    rule leaves a slide on two surfaces at once open."""
 
     spec: Spec
     expect: int | Callable[[dict], int]
@@ -306,6 +315,7 @@ class Branchwise:
     scan: int = 400
     floor: float = BRANCHWISE_FLOOR
     certificate: object | None = None
+    slides: bool = False
     kind: str = field(default="branchwise", init=False)
     _cache: dict = field(default_factory=dict, init=False, repr=False)
 
@@ -377,7 +387,7 @@ class Branchwise:
     # The integration.
 
     def _integrate(self, params, t_span, sens) -> _Trajectory:
-        fns = _compiled(self.spec, sens)
+        fns = _compiled(self.spec, sens, self.slides)
         n, m = len(self.spec.states), len(sens)
         surfaces, resets = self.spec.surfaces, self.spec.resets
         with mpmath.workdps(self.dps):
@@ -405,9 +415,29 @@ class Branchwise:
             segments: list[_Segment] = []
             crossings: list[Crossing] = []
             t_lo = t0
+            slide = None
             while True:
-                fn = mpmath.odefun(_rhs(fns, pv, branches), t_lo, list(z))
-                segments.append(_Segment(t_lo, branches, list(z), fn))
+                rhs = (
+                    _rhs(fns, pv, branches)
+                    if slide is None
+                    else _slide_rhs(fns, pv, branches, slide)
+                )
+                fn = mpmath.odefun(rhs, t_lo, list(z))
+                segments.append(_Segment(t_lo, branches, list(z), fn, rhs, slide))
+                if slide is not None:
+                    hit = self._slide_exit(fns, fn, t_lo, scan, pv, branches, slide, armed, n, tie)
+                    if hit is None:
+                        break
+                    side, t_star = hit
+                    # The flow is continuous at the exit (the sliding field is
+                    # the exiting side's flow there), so no column jumps.
+                    z = list(fn(t_star))
+                    branches = tuple(side if j == slide else b for j, b in enumerate(branches))
+                    crossings.append(
+                        Crossing(t_star, slide, surfaces[slide].switch, 2 * side - 1, [])
+                    )
+                    slide, t_lo = None, t_star
+                    continue
                 hit = self._first_crossing(fns, fn, t_lo, scan, pv, branches, armed, n, tie)
                 if hit is None:
                     break
@@ -421,7 +451,7 @@ class Branchwise:
                 x_star = list(zs[:n])
                 s_minus = [[zs[n + i * m + q] for q in range(m)] for i in range(n)]
                 if k >= 0:
-                    z, branches, crossing = self._cross(
+                    z, branches, crossing, slide = self._cross(
                         fns, k, t_star, x_star, s_minus, pv, branches, n, m, tie
                     )
                 else:
@@ -456,15 +486,68 @@ class Branchwise:
         size = abs(gt) + sum(abs(gx[i] * f_minus[i]) for i in range(n))
         if size == 0 or abs(rate_minus) <= tie * size:
             raise ReferenceUnavailable(f"the flow grazes {name!r} at t = {float(t_star)!r}")
-        if rate_plus == 0 or (rate_plus > 0) != (rate_minus > 0):
-            raise ReferenceUnavailable(
-                f"the flows on both sides of {name!r} point into it at "
-                f"t = {float(t_star)!r}: a slide, which needs Filippov's rule (#1915)"
-            )
-        s_plus, tau = saltation(s_minus, f_minus, f_plus, gx, gt, gp) if m else ([], [])
         direction = 1 if rate_minus > 0 else -1
+        if rate_plus == 0 or (rate_plus > 0) != (rate_minus > 0):
+            if not self.slides:
+                raise ReferenceUnavailable(
+                    f"the flows on both sides of {name!r} point into it at "
+                    f"t = {float(t_star)!r}: a slide, which needs Filippov's rule (#1915)"
+                )
+            # Filippov's rule: slide along the surface on the convex blend of
+            # the two flows that keeps g at 0. The columns enter it as at any
+            # crossing, with the sliding field as the flow past it, which
+            # leaves them tangent to the surface (gx . s + gp = 0).
+            # (A surface whose flows do not differ across it has no field, and
+            # no slide: both its rates then have one sign.)
+            f_slide = fns.Fs[k](t_star, *x_star, *pv, *branches)
+            s_plus, tau = saltation(s_minus, f_minus, f_slide, gx, gt, gp) if m else ([], [])
+            z = x_star + [s_plus[i][q] for i in range(n) for q in range(m)]
+            return z, branches, Crossing(t_star, k, name, direction, tau), k
+        s_plus, tau = saltation(s_minus, f_minus, f_plus, gx, gt, gp) if m else ([], [])
         z = x_star + [s_plus[i][q] for i in range(n) for q in range(m)]
-        return z, flipped, Crossing(t_star, k, name, direction, tau)
+        return z, flipped, Crossing(t_star, k, name, direction, tau), None
+
+    def _slide_exit(self, fns, fn, t_lo, scan, pv, branches, k, armed, n, tie):
+        """Where the slide along surface k ends, as ``(side, t*)``: the root of
+        the weight lam on the s_k = 1 side leaving (0, 1), at 1 onto that side
+        and at 0 onto the other; or None if it lasts the window. Refuses a slide
+        that meets another surface, an event, or drifts off its own surface."""
+        name = self.spec.surfaces[k].switch
+        signs = [1 if b else -1 for b in branches]
+        a = t_lo
+        for b in scan:
+            if b <= t_lo:
+                continue
+            xb = fn(b)[:n]
+            lam = fns.lam[k](b, *xb, *pv, *branches)
+            g = fns.g(b, *xb, *pv)
+            scale = 1 + sum(abs(v) for v in xb)
+            if abs(g[k]) > tie * scale:
+                raise ReferenceUnavailable(
+                    f"the slide along {name!r} drifts off it by t = {float(b)!r}"
+                )
+            others = [
+                j for j, v in enumerate(g) if j != k and (v == 0 or (v > 0) != (signs[j] > 0))
+            ]
+            if others or any(armed[r] and v >= 0 for r, v in enumerate(fns.rg(b, *xb, *pv))):
+                raise ReferenceUnavailable(
+                    f"the slide along {name!r} meets another surface or an event by t = {float(b)!r}: "
+                    "a slide on two surfaces at once, which Filippov's rule leaves open"
+                )
+            if not (0 < lam < 1):
+                side = 1 if lam >= 1 else 0
+                lo, hi = a, b
+                tol = mpmath.mpf(10) ** (2 - self.dps) * max(1, abs(b))
+                while hi - lo > tol:
+                    mid = (lo + hi) / 2
+                    lm = fns.lam[k](mid, *fn(mid)[:n], *pv, *branches)
+                    if 0 < lm < 1:
+                        lo = mid
+                    else:
+                        hi = mid
+                return side, (lo + hi) / 2
+            a = b
+        return None
 
     def _reset(self, fns, r, t_star, x_star, s_minus, pv, branches, armed, n, m, tie):
         """Event r at its trigger's root: the state jumps to its assignment,
@@ -578,7 +661,7 @@ class Branchwise:
             return seg.fn(tm)
         # A few ulps before the segment's start, which mpmath cannot integrate
         # back to: one Taylor term is exact far below a double there.
-        dz = traj.fns.aug(seg.t_lo, *seg.z_lo, *traj.pv, *seg.branches)
+        dz = seg.rhs(seg.t_lo, seg.z_lo)
         return [z + d * (tm - seg.t_lo) for z, d in zip(seg.z_lo, dz, strict=True)]
 
 
@@ -602,6 +685,13 @@ def _sides(cross: Sequence[float], t: float) -> tuple[int, int]:
 def _rhs(fns, pv, branches):
     def rhs(t, z):
         return fns.aug(t, *z, *pv, *branches)
+
+    return rhs
+
+
+def _slide_rhs(fns, pv, branches, k):
+    def rhs(t, z):
+        return fns.aug_slide[k](t, *z, *pv, *branches)
 
     return rhs
 
@@ -633,11 +723,34 @@ class _Fns:
     Rx: list = field(default_factory=list)
     Rt: list = field(default_factory=list)
     Rp: list = field(default_factory=list)
+    Fs: list = field(default_factory=list)  # the sliding field along each surface
+    lam: list = field(default_factory=list)  # its weight on that surface's s = 1 side
+    aug_slide: list = field(default_factory=list)
+
+
+def _sliding(sym, k):
+    """Filippov's field along surface k: with f0 and f1 the flows on its two
+    sides (s_k = 0 and 1) and lam = (g_t + g_x f0)/(g_x (f0 - f1)), the blend
+    f0 + lam (f1 - f0) keeps g at 0. Returns (field, lam), or None where the two
+    flows do not differ across the surface: there is no slide along it."""
+    sk = sym.sb[k]
+    F = sympy.Matrix(sym.f)
+    f0, f1 = F.subs(sk, 0), F.subs(sk, 1)
+    g = sym.g[k]
+    gx = sympy.Matrix([[sympy.diff(g, x) for x in sym.xs]])
+    gt = sympy.diff(g, sym.t)
+    across = sympy.simplify((gx * (f0 - f1))[0])
+    if across == 0:
+        return None
+    lam = (gt + (gx * f0)[0]) / across
+    return f0 + lam * (f1 - f0), lam
 
 
 @functools.lru_cache(maxsize=64)
-def _compiled(spec: Spec, sens: tuple[str, ...]) -> _Fns:
-    """The spec's functions lambdified to mpmath, for one set of columns."""
+def _compiled(spec: Spec, sens: tuple[str, ...], slides: bool = False) -> _Fns:
+    """The spec's functions lambdified to mpmath, for one set of columns; with
+    ``slides``, each surface's Filippov field too (a surface whose two sides'
+    flows do not differ across it has none, and is never slid along)."""
     sym = spec.symbolic()
     n, m = len(sym.xs), len(sens)
     q = [sym.ps[spec.params.index(name)] for name in sens]
@@ -649,6 +762,20 @@ def _compiled(spec: Spec, sens: tuple[str, ...]) -> _Fns:
     base = (sym.t, *sym.xs, *sym.ps)
     lam = functools.partial(sympy.lambdify, modules="mpmath", cse=True)
     x0_dp = sympy.Matrix(sym.x0).jacobian(sympy.Matrix(q)).tolist() if m else []
+    fields = [_sliding(sym, k) for k in range(len(sym.g))] if slides else []
+    aug_slide = []
+    for one in fields:
+        if one is None:
+            aug_slide.append(None)
+            continue
+        Fs, _ = one
+        dSs = Fs.jacobian(sympy.Matrix(sym.xs)) * S + Fs.jacobian(sympy.Matrix(q)) if m else None
+        aug_slide.append(
+            lam(
+                (sym.t, *zsyms, *sym.ps, *sym.sb),
+                [*Fs, *([dSs[i, k] for i in range(n) for k in range(m)] if m else [])],
+            )
+        )
     return _Fns(
         f=lam((*base, *sym.sb), sym.f),
         g=lam(base, sym.g),
@@ -670,4 +797,7 @@ def _compiled(spec: Spec, sens: tuple[str, ...]) -> _Fns:
             lam(base, sympy.Matrix(r).jacobian(sympy.Matrix(q)).tolist() if m else [])
             for r in sym.R
         ],
+        Fs=[None if one is None else lam((*base, *sym.sb), list(one[0])) for one in fields],
+        lam=[None if one is None else lam((*base, *sym.sb), one[1]) for one in fields],
+        aug_slide=aug_slide,
     )

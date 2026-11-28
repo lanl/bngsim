@@ -1770,6 +1770,126 @@ FLIPS_1915.update(
     }
 )
 
+
+# ── #1915, part 3: the slides and parked states ─────────────────────────────
+#
+# Each point of the eleven cases was run 480 times, as parts 1 and 2's were.
+# These flips are three bugs that show on some step sequences only (#2022,
+# #2025, #2028), #2020's short Y, #2026's slide end, and the curved slide's
+# plain runs at rtol 1e-12, which fail every run but as a time-out on some and
+# CV_CONV_FAILURE on others. slide_time's plain runs at rtol 1e-12 are left out
+# as a class: a review's 2,000 draws of the six that passed all 480 here failed
+# each of them 2 to 6 times.
+
+WHY.update(
+    {
+        "time_slide": (
+            "on the runs that failed, the slide along a line in time gave out with "
+            "CV_CONV_FAILURE (#2022)"
+        ),
+        "exit_offset": (
+            "on the runs that failed, X came off the slide's surface about 1e-8 high and kept it "
+            "(#2025)"
+        ),
+        "refusal_conv": (
+            "on the runs that failed, the sensitivity run gave out with CV_CONV_FAILURE instead "
+            "of refusing the slide's columns by name (#2028)"
+        ),
+        "review_conv": (
+            "passed all 480 runs here, but gave out with CV_CONV_FAILURE at t = 10, the slide's "
+            "exit, on 2 of a review's 5,000 (#2022's and #2026's kind)"
+        ),
+        "time_slide_class": (
+            "passed all 480 runs here, but its sibling plain runs at rtol 1e-12 give out with "
+            "#2022's CV_CONV_FAILURE on some step sequences, and a review's 2,000 draws of each "
+            "failed it 2 to 6 times: left out with them as one class"
+        ),
+        "slide_end_conv": (
+            "on the runs that failed, the run gave out with CV_CONV_FAILURE near the slide's end "
+            "(#2026)"
+        ),
+        "onto_short": "on the runs that failed, Y came back short in the plain run (#2020)",
+        "onto_type": (
+            "failed every run, with Y short (#2020) on all but one, where it gave out with "
+            "CV_CONV_FAILURE: no one strict mark holds it"
+        ),
+        "carrier_2020": (
+            "passed all 480 runs, but on 14 its error rose to 89.5 times its tolerance, enough "
+            "that its group's convergence row failed (#2020's short Y): left out so the row holds"
+        ),
+        "carrier_2025": (
+            "passed all 480 runs, but on 4 its error rose to 463 times its tolerance (932 on a "
+            "review's draw), enough that "
+            "its group's convergence row failed (#2025's exit offset): left out so the row holds"
+        ),
+        "chatter_type": (
+            "failed every run, as a time-out past the 1 s budget on some and CV_CONV_FAILURE on "
+            "others (#2021): no one strict mark holds it"
+        ),
+    }
+)
+
+FLIPS_1915.update(
+    {
+        "parked_event_onto[q=1.0]|rtol=1e-10,grid=aligned2,sens=none": (45, "onto_short"),
+        "parked_event_onto[te=2.5]|rtol=1e-10,grid=offset31,sens=none": (480, "carrier_2020"),
+        "slide_exit[cY=0.2]|rtol=1e-12,grid=aligned31,sens=none": (480, "carrier_2025"),
+        "slide_exit[cY=0.2]|rtol=1e-12,grid=u31,sens=none": (480, "carrier_2025"),
+        "parked_event_onto[q=1.0]|rtol=1e-12,grid=u4,sens=none": (0, "onto_type"),
+        "parked_event_onto[te=2.5]|rtol=1e-10,grid=aligned2,sens=none": (359, "onto_short"),
+        "parked_event_onto[te=2.5]|rtol=1e-10,grid=aligned31,sens=none": (64, "onto_short"),
+        "parked_event_onto[te=2.5]|rtol=1e-10,grid=u31,sens=none": (64, "onto_short"),
+        "slide_curved[b=3.0]|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
+        "slide_curved[b=3.0]|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
+        "slide_curved[cY=0.4]|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
+        "slide_curved[cY=0.4]|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
+        "slide_curved[q=8.0]|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
+        "slide_curved[q=8.0]|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
+        "slide_curved|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
+        "slide_curved|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
+        "slide_exit[cY=0.2]|rtol=1e-12,grid=u4,sens=none": (480, "review_conv"),
+        "slide_exit[cY=0.2]|rtol=1e-12,grid=offset31,sens=none": (479, "exit_offset"),
+        "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=aligned31,sens=none": (450, "exit_offset"),
+        "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=offset31,sens=none": (472, "exit_offset"),
+        "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=u31,sens=none": (450, "exit_offset"),
+        "slide_exit[p2=0.02]|rtol=1e-10,grid=aligned31,sens=p1+p2+cY+k": (475, "refusal_conv"),
+        "slide_exit[p2=0.02]|rtol=1e-10,grid=offset31,sens=p1+p2+cY+k": (475, "refusal_conv"),
+        "slide_exit[p2=0.02]|rtol=1e-10,grid=u31,sens=p1+p2+cY+k": (475, "refusal_conv"),
+        "slide_exit[p2=0.02]|rtol=1e-12,grid=aligned31,sens=none": (298, "exit_offset"),
+        "slide_exit[p2=0.02]|rtol=1e-12,grid=u31,sens=none": (298, "exit_offset"),
+        "slide_exit[p2=0.02]|rtol=1e-12,grid=u4,sens=none": (479, "exit_offset"),
+        "slide_exit|rtol=1e-12,grid=aligned31,sens=none": (391, "exit_offset"),
+        "slide_exit|rtol=1e-12,grid=offset31,sens=none": (477, "exit_offset"),
+        "slide_exit|rtol=1e-12,grid=u31,sens=none": (390, "exit_offset"),
+        "slide_species[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none": (477, "slide_end_conv"),
+        "slide_time|rtol=1e-12,grid=u4,sens=none": (480, "time_slide_class"),
+        "slide_time|rtol=1e-12,grid=u31,sens=none": (480, "time_slide_class"),
+        "slide_time|rtol=1e-12,grid=aligned31,sens=none": (480, "time_slide_class"),
+        "slide_time|rtol=1e-12,grid=offset31,sens=none": (480, "time_slide_class"),
+        "slide_time[x0=4.9]|rtol=1e-12,grid=u4,sens=none": (480, "time_slide_class"),
+        "slide_time[x0=4.9]|rtol=1e-12,grid=aligned2,sens=none": (480, "time_slide_class"),
+        "slide_time[b=8.0]|rtol=1e-12,grid=aligned2,sens=none": (328, "time_slide"),
+        "slide_time[b=8.0]|rtol=1e-12,grid=aligned31,sens=none": (266, "time_slide"),
+        "slide_time[b=8.0]|rtol=1e-12,grid=offset31,sens=none": (238, "time_slide"),
+        "slide_time[b=8.0]|rtol=1e-12,grid=u31,sens=none": (280, "time_slide"),
+        "slide_time[b=8.0]|rtol=1e-12,grid=u4,sens=none": (277, "time_slide"),
+        "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=aligned2,sens=none": (466, "time_slide"),
+        "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=aligned31,sens=none": (475, "time_slide"),
+        "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=offset31,sens=none": (473, "time_slide"),
+        "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=u31,sens=none": (475, "time_slide"),
+        "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=u4,sens=none": (476, "time_slide"),
+        "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=aligned2,sens=none": (472, "time_slide"),
+        "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=aligned31,sens=none": (469, "time_slide"),
+        "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=offset31,sens=none": (470, "time_slide"),
+        "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=u31,sens=none": (469, "time_slide"),
+        "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none": (472, "time_slide"),
+        "slide_time[x0=4.9]|rtol=1e-12,grid=aligned31,sens=none": (472, "time_slide"),
+        "slide_time[x0=4.9]|rtol=1e-12,grid=offset31,sens=none": (473, "time_slide"),
+        "slide_time[x0=4.9]|rtol=1e-12,grid=u31,sens=none": (476, "time_slide"),
+        "slide_time|rtol=1e-12,grid=aligned2,sens=none": (479, "time_slide"),
+    }
+)
+
 #: Every case's flips, by key.
 ALL = {
     **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},

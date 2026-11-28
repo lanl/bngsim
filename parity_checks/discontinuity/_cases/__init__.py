@@ -16,10 +16,23 @@ from _cases import (
     pulse,
     residual,
     sawtooth,
+    slide,
     step,
 )
 
-_FAMILIES = (pulse, step, sawtooth, bend, event, clock, parked, coincident, coupling, residual)
+_FAMILIES = (
+    pulse,
+    step,
+    sawtooth,
+    bend,
+    event,
+    clock,
+    parked,
+    coincident,
+    coupling,
+    residual,
+    slide,
+)
 
 CASES = tuple(c for m in _FAMILIES for c in m.CASES)
 BY_NAME = {c.name: c for c in CASES}

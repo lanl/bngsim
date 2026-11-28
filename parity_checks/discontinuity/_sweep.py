@@ -312,7 +312,7 @@ def run_point(case: Case, p: Point, *, strict: bool = False) -> Row:
     except Exception as e:
         if refusal is not None and isinstance(e, refusal):
             return _set(row, "PASS", f"refused as owed ({owed.reason}): {_first_line(e)}")
-        if allowed is not None and isinstance(e, allowed):
+        if allowed is not None and isinstance(e, allowed) and permit.match in str(e):
             row.subclass = f"refused:{type(e).__name__}"
             return _set(row, "PASS", f"refused as permitted ({permit.reason}): {_first_line(e)}")
         if strict:
