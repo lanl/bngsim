@@ -181,17 +181,11 @@ def kind_1915_2(key: str, pt: ST.Point) -> str | None:
         return None
     if pt.passed == 0 and len(pt.types) > 1:
         return "weak_type" if _weak(key) else None
-    if (
-        _case(key) == "coupling_step"
-        and "rtol=1e-12" in key
-        and pt.sigs
-        and all(
-            s.startswith("tol:d") and s.split("@", 1)[0].endswith("/dk_clock") for s in pt.sigs
-        )
-    ):
-        return "k_clock"
+    k_clock = _case(key) == "coupling_step" and "rtol=1e-12" in key
 
     def run(sig: str) -> str | None:
+        if k_clock and sig.startswith("tol:d") and sig.split("@", 1)[0].endswith("/dk_clock"):
+            return "k_clock"
         if sig in ("short_row", "late_row"):
             return "short"
         if sig == "cverr" and _sens(key) == "none":

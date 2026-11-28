@@ -150,9 +150,9 @@ back every one of the 11,775 rows (outcome, subclass, note and ratios).
 
 **Read distributions** when the change can: the integrator, CVODES's options,
 the compiler or platform, a new solver option, and #1781's phase 3 above all.
-One run's rows then mix real changes with the rare flips #1914 and #1915
-found, each of which shows on 1 run in 25 to 1 in 480 and moves with the step
-sequence. The flip table is what those runs found, not a bound.
+One run's rows then mix real changes with the flips #1914 and #1915 found:
+points whose outcome changes on some step sequences only, some of them on one
+run in 480. The flip table is what those runs found, not a bound.
 
 `discontinuity_draws.py` runs points at `atol_ratio*(1 + d)` for each d of a
 named draw set, with |d| up to 2.5e-11. Moving atol in its last digits changes
