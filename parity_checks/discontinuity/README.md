@@ -389,24 +389,33 @@ is a parameter like any other).
   1e-12 those rows sat on the rule's threshold.
 
 **What the sweep found.** Every point, exclusions included, was run 480 times,
-as part 1's were. 505 marks fail on all 480. Every other point passes on all 480,
-apart from 349 left out in `_cases/_flips.py` with their counts. Of those, 199
-are #1799's short row and 113 #1779's weak coupling, 24 of them failing every
-run, as a stall on some and a time-out on others. The other 37 are #1998's moved
+as part 1's were. 502 marks fail on all 480. Every other point passes on all 480,
+apart from 356 left out in `_cases/_flips.py` with their counts. Of those, 203
+are #1799's short row and 115 #1779's weak coupling, 24 of them failing every
+run, as a stall on some and a time-out on others. The others are #1998's moved
 state, #1985's column, #1996's plain run, and points whose runs came within 1.5
-times of the allowance, or 2 times from a low median.
+times of the allowance, or 2 times from a low median. A point that fails on
+every run for two reasons, its row moved on some (#1799) and another bug on the
+rest, is marked against the other bug wherever that showed on any run. As for
+part 1, the list is what those runs found, not a bound: a review's 46 to 102
+further draws found 7 more, 3 of them marks that passed once. Across a whole
+sweep of these cases, about 1 run in 10 shows one such point.
 
 * **#2007 (new, silent wrong)**: a Gaussian on the coupled residual is stepped
   over whole at every rtol and share, Y(30) = 0 for 3.93 (`coupling_gauss`),
   where `gauss_time` and `gauss_clock` stop at its middle.
-* **#2008 (new)**: a state switch on a sum of five species: a column's jump at the
-  crossing stops converging, dX/dkd5 4e-8 to 1.3e-7 of itself off from rtol 1e-8
-  to 1e-12, where a two-species twin falls to 1.5e-9 (`residual_sum`).
-* **#1779**: at shares of 0.03 or less the sensitivity runs stall, time out or
-  return wrong columns, on every pulse and the step; at shares of -0.01 and -0.03
-  the step's dX/dc and dX/dk_clock come back at twice their value at every rtol.
-* **#1996**: at rtol 1e-12 the plain runs of the window and the sawtooth fail
-  with `CV_ERR_FAILURE` just past the leading edge, at every share.
+* **#2008 (new)**: a state switch on a sum of species: a column's jump at the
+  crossing stops converging. With five species dX/dkd5 stays 4e-8 to 1.6e-7 of
+  itself off from rtol 1e-8 to 1e-12 (`residual_sum`); at 1e-12 three species
+  hold it at 8e-9 and two at 1.5e-9, so it may be a general plateau that grows
+  with the species the surface reads.
+* **#1779**: at shares of 0.03 or less the runs stall, time out or return wrong
+  columns, plain runs as well as sensitivity runs, on every pulse and the step;
+  at shares of -0.01 and -0.03 the step's dX/dc and dX/dk_clock come back at
+  twice their value from rtol 1e-6 to 1e-10, and its runs time out at 1e-12.
+* **#1996**: at rtol 1e-12 the plain runs of the 0.003-wide window and sawtooth
+  fail with `CV_ERR_FAILURE` just past the leading edge, at 8 and 7 of the 10
+  shares, on 4 rows (and 31 for the window); the 0.1-wide rows pass.
 * **#1997**: past the window, dX/dw keeps a residue of about 1e-4 (0.003 wide)
   and 2.2e-7 (0.1 wide) where it is 0, over the allowance at rtol 1e-12.
 * **#1998**: at rtol 1e-12 the triangle's apex and edge rows, and the step's at

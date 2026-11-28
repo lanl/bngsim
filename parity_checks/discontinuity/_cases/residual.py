@@ -1,7 +1,7 @@
 """Residuals that read several species (issue #1915, phase 0 of #1781).
 
 A switch whose surface reads more than one species: a weighted difference
-``A - w*B`` (w moving the two species' scales 12 decades apart), the same surface
+``A - w*B`` (w moving B's scale a million either way against A's), the same surface
 switching one of its own species' rates, a product ``A*B``, and a sum of five
 species. Each species the surface reads decays at its own rate, so the crossing
 time is a formula, or for the sum a root taken at 30 digits; the references are
@@ -22,7 +22,7 @@ from _closed_forms import (
 )
 
 from _cases import _families as F
-from _cases.pulse import MOVED_ROW, _known
+from _cases.pulse import _known
 from _cases.step import STATE_GRIDS
 
 NET = """\
@@ -69,15 +69,17 @@ RESIDUAL_JUDGE = Judge(
         "changing outcome on 29 to 82 of 240 runs whose atol differed in its last digits "
         "(residual_diff's plain rows at ka = 1, residual_product's at k2 = 2); residual_sum's, "
         "which #2008 fails on every run, lie in groups its marks already hold. Every point outside "
-        "the marks and _flips passes on every run, under 442 times its tolerance, 2.3 times "
-        "under k"
+        "the marks and _flips passes on every run, under 594 times its tolerance, 1.68 times "
+        "under k: residual_sum's own row at rtol 1e-12, which #2008's plateau holds at 504 to "
+        "594 on every run, unmarked. The other cases stay under 320"
     ),
 )
 #: What each mark fails with.
 PLATEAU = (
     AssertionError,
     "#2008: the columns' jump at the crossing on the five species' sum stops converging; at rtol "
-    "1e-12 dX/dkd5 is 2e3 to 6e4 times its tolerance",
+    "1e-12 dX/dkd5 is 1.75e3 to 6e4 times its tolerance. On some step sequences the row on the "
+    "crossing also comes back short of its time (#1799), which the judge reports first",
 )
 
 
@@ -287,7 +289,11 @@ CASES = (
         DIFF_ROWS,
         DIFF_COLS,
         _slice(DIFF_COLS, ({"w": 1e6, "b0": 1e-6}, {"w": 1e-6, "b0": 1e6}, {"ka": 1.0})),
-        "draft",
+        (
+            "A and B decay apart and X -> Y switches its rate where A falls through w*B. The rows "
+            "move the crossing early and late, and w moves B a million either way against A, so "
+            "the surface's two species differ by 1e6 in scale. Every point passes on every run."
+        ),
     ),
     _case(
         "residual_product",
@@ -300,7 +306,11 @@ CASES = (
         PRODUCT_ROWS,
         PRODUCT_COLS,
         _slice(PRODUCT_COLS, ({"b0": 1e-6, "th": 1e-6}, {"th": 3.0}, {"ka": 0.2}), swap=True),
-        "draft",
+        (
+            "A and B decay apart and X -> Y switches where A*B falls through th, a surface whose "
+            "gradient (B, A) reads both species. Its rows on the crossing at rtol 1e-12 come back "
+            "short (#1799) on about one run in four, and are left out; every other point passes."
+        ),
     ),
     _case(
         "residual_sum",
@@ -313,7 +323,12 @@ CASES = (
         SUM_ROWS,
         SUM_COLS,
         _slice(SUM_COLS, ({"th": 7.0}, {"th": 3.5}, {"kd1": 0.04})),
-        "draft",
+        (
+            "Five species decay apart and X -> Y switches where their sum falls through th, its "
+            "crossing a root at 30 digits. At rtol 1e-12 a column's jump at the crossing stops "
+            "converging (#2008): dX/dkd5 fails at the early crossing (th = 7) and at kd1 = 0.04, "
+            "and holds the default row at 0.5 to 0.6 of k."
+        ),
     ),
     _case(
         "residual_feedback",
@@ -326,17 +341,20 @@ CASES = (
         FEEDBACK_ROWS,
         FEEDBACK_COLS,
         _slice(FEEDBACK_COLS, ({"w": 1e6, "b0": 1e-6}, {"w": 1e-6, "b0": 1e6}, {"k1": 1.0})),
-        "draft",
+        (
+            "A switches its own decay rate where it falls through w*B, B decaying at kb: the "
+            "surface reads the species the switch moves. Every point passes on every run but one, "
+            "left out, that came within 2 times of the allowance from a low median."
+        ),
     ),
 )
 
 _SUM_MARKS = {
     (2008, PLATEAU): [
         ({"th": 7.0}, SUM_COLS, ("1e-12",), F.ALL_GRIDS),
-        ({"kd1": 0.04}, SUM_COLS, ("1e-12",), ("u4", "u31", "aligned31", "offset31")),
+        ({"kd1": 0.04}, SUM_COLS, ("1e-12",), F.ALL_GRIDS),
         ({"k2": 2.0}, SUM_COLS, ("1e-12",), ("offset31",)),
     ],
-    (1799, MOVED_ROW): [({"kd1": 0.04}, SUM_COLS, ("1e-12",), ("aligned2",))],
 }
 CASES = tuple(
     F.with_marks(c, _known(c, _SUM_MARKS)) if c.name == "residual_sum" else c for c in CASES

@@ -27,7 +27,7 @@ from _closed_forms import level_step, pulse_exposure
 from _cases import _families as F
 from _cases.pulse import CLOCK_PLAIN, MOVED_ROW, PULSE_JUDGE, _known
 from _cases.sawtooth import CLOCK_SAWTOOTH_JUDGE
-from _cases.step import MOVED_STATE
+from _cases.step import MOVED_STATE as _MOVED_STATE
 
 #: The clock's share of u's rate, by row: #1779's regime is |phi| <= 0.03 or so.
 PHI = (-1.0, -0.3, -0.1, -0.03, -0.01, 0.01, 0.03, 0.1, 0.3, 2.0)
@@ -75,17 +75,24 @@ STEP_JUDGE = Judge(
     why=(
         "#1985: at rtol 1e-12 the k_clock column reaches 19 to 415 times its tolerance at shares "
         "of 0.1 and more, and 2.4e3 at 0.01, where rtol 1e-6 to 1e-10 hold every column within "
-        "29; the default k sits between, 2.4 times over the passing points outside _flips and "
-        "2.4 times under the lowest mark. The convergence rows are off: from 1e-10 to 1e-12 the "
+        "75 (k1 = 30 on offset31); the default k sits between, 2.4 times over the passing points "
+        "outside _flips and 2.4 times under the lowest mark. The convergence rows are off: from 1e-10 to 1e-12 the "
         "error grows 2 to 200 times across the shares, a spread no such rule could split"
     ),
 )
 
-#: What each mark fails with.
+#: What each mark fails with. A point that fails on every run for two reasons,
+#: its row moved on some (#1799) and another bug on the rest, names the other
+#: bug wherever it showed on any of the 480 runs, and #1799 only where it did not.
 WEAK = "#1779: at a share of 0.03 or less, where #1776's fix stops, "
 STALL = ("SimulationError", WEAK + "the run stalls (CVODE makes no progress) or fails")
-CUT = ("SimulationTimeout", WEAK + "the run stalls, cut off by the case's 2 s budget")
+CUT = ("SimulationTimeout", WEAK + "the run stalls or crawls, cut off by the case's 2 s budget")
 WRONG = (AssertionError, WEAK + "the columns come back wrong with no error")
+MOVED_STATE = (
+    AssertionError,
+    _MOVED_STATE[1] + "; on some step sequences the row also comes back short of its time "
+    "(#1799), which the judge reports first",
+)
 W_COLUMN = (
     AssertionError,
     "#1997: past the pulse dX/dw and dY/dw keep a residue that does not fall with rtol, about "
@@ -146,8 +153,9 @@ CASES = (
         WINDOW_JUDGE,
         (
             "A window w wide on u = a*time() - b*Tobs at r = 1, the clock's share of u's rate from "
-            "-1 to 2. At shares of 0.03 or less the sensitivity runs stall, time out or return "
-            "wrong columns (#1779); at rtol 1e-12 the plain runs fail on 4 and 31 rows (#1996), "
+            "-1 to 2. At shares of 0.03 or less the runs stall, time out or return wrong columns, "
+            "plain runs too (#1779); at rtol 1e-12 the plain runs at 8 of the 10 shares fail on 4 "
+            "and 31 rows (#1996), "
             "dX/dw keeps #1997's residue past the pulse, and rows on the trailing edge come back "
             "short (#1799). Shares of 0.1 and more are right elsewhere."
         ),
@@ -174,8 +182,9 @@ CASES = (
         (
             "The sawtooth of #1779 on the coupled residual, under sawtooth_coupled's judge: #1998 "
             "puts its rows on the jump 3.7e3 times their tolerance at rtol 1e-12 at every share, "
-            "inside its k of 1e4. At shares of 0.03 or less the sensitivity runs stall, time out "
-            "or return wrong columns (#1779); at rtol 1e-12 its plain runs on 4 rows fail (#1996)."
+            "inside its k of 1e4. At shares of 0.03 or less the runs stall, time out or return "
+            "wrong columns, plain runs too (#1779); at rtol 1e-12 its plain runs on 4 rows fail at "
+            "7 of the 10 shares (#1996)."
         ),
         pulse_exposure("sawtooth", "coupled"),
         _slice(offset=2.0),
@@ -199,7 +208,7 @@ CASES = (
         (
             "A step from k0 to k1 on the coupled residual. At shares of -0.01 and -0.03 the "
             "sensitivity runs return dX/dc and dX/dk_clock at twice their value past the step "
-            "at every rtol (#1779's 1.0 relative error), and time out at 1e-12; at 1e-12 the "
+            "from rtol 1e-6 to 1e-10 (#1779's 1.0 relative error), and time out at 1e-12; at 1e-12 the "
             "k_clock column stops converging as the share falls (#1985), and at k1 = 30 the row on "
             "the step reads #1998's moved state."
         ),
@@ -232,7 +241,7 @@ _MARKS = {
             (share(-0.01, w=0.1), _COLS["sawtooth"], ("1e-12",), F.ALL_GRIDS),
             (share(-0.01, w=0.1), (), ("1e-12",), ("offset31", "u31", "u4")),
             (share(-0.03), _COLS["sawtooth"], ("1e-10", "1e-12"), F.ALL_GRIDS),
-            (share(0.01), _COLS["sawtooth"], ("1e-10", "1e-12"), ("u4",)),
+            (share(0.01), _COLS["sawtooth"], ("1e-12",), ("u4",)),
             (share(0.01), (), ("1e-10",), F.ALL_GRIDS),
             (share(0.01), (), ("1e-12",), ("u31",)),
             (share(0.01, w=0.1), _COLS["sawtooth"], ("1e-12",), ("u4",)),
@@ -304,12 +313,6 @@ _MARKS = {
                 ("1e-06", "1e-08", "1e-10"),
                 ("aligned2", "aligned31", "offset31", "u31"),
             ),
-            (
-                share(0.01, k1=30.0),
-                _COLS["step"],
-                ("1e-12",),
-                ("aligned2", "aligned31", "offset31", "u31"),
-            ),
         ],
         (1985, K_CLOCK): [
             (share(0.01), _COLS["step"], ("1e-12",), ("aligned2", "aligned31", "offset31", "u31")),
@@ -317,6 +320,12 @@ _MARKS = {
         (1998, MOVED_STATE): [
             (
                 share(-0.1, k1=30.0),
+                _COLS["step"],
+                ("1e-12",),
+                ("aligned2", "aligned31", "offset31"),
+            ),
+            (
+                share(0.01, k1=30.0),
                 _COLS["step"],
                 ("1e-12",),
                 ("aligned2", "aligned31", "offset31"),
@@ -337,12 +346,7 @@ _MARKS = {
             (share(-0.01), _COLS["triangle"], ("1e-08",), ("aligned31",)),
             (share(-0.01), _COLS["triangle"], ("1e-10",), ("u4",)),
             (share(-0.01, w=0.1), _COLS["triangle"], ("1e-12",), ("u4",)),
-            (
-                share(-0.03),
-                _COLS["triangle"],
-                ("1e-10",),
-                ("aligned2", "aligned31", "offset31", "u4"),
-            ),
+            (share(-0.03), _COLS["triangle"], ("1e-10",), ("aligned2", "offset31", "u4")),
             (share(-0.03), _COLS["triangle"], ("1e-08",), ("aligned31", "offset31", "u31")),
             (share(0.01), _COLS["triangle"], ("1e-12",), ("u4",)),
             (share(0.03), _COLS["triangle"], ("1e-08",), ("offset31",)),
