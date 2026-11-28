@@ -491,6 +491,21 @@ def _paths() -> list[str]:
     return [str(HERE), str(HERE.parent), str(HERE.parent / "rr_parity")]
 
 
+def drawn(case, d: float):
+    """The case at draw d: atol moved to ``atol_ratio*(1 + d)``, which the
+    sweep turns into ``rtol*(atol_ratio*(1 + d))``, and nothing left out."""
+    return dataclasses.replace(case, atol_ratio=case.atol_ratio * (1 + d), exclude={})
+
+
+def run_draw(case, pts, d: float, options=None) -> list:
+    """Every point of ``pts`` (one case row's, in the sweep's order) at draw
+    d, as the nightly runs each."""
+    import _sweep as S
+
+    c = drawn(case, d)
+    return [S.run_point(c, p, options=options) for p in pts]
+
+
 def _job(spec: dict) -> None:
     """A job's process: one case row over its chunk of draws, one line per
     draw, appended and flushed as each draw finishes."""
@@ -511,8 +526,7 @@ def _job(spec: dict) -> None:
         with open(spec["out"], "a") as f:
             for i, dhex in zip(spec["indices"], spec["ds"], strict=True):
                 d = float.fromhex(dhex)
-                c = dataclasses.replace(case, atol_ratio=case.atol_ratio * (1 + d), exclude={})
-                rows = [S.run_point(c, p, options=options) for p in pts]
+                rows = run_draw(case, pts, d, options)
                 line = encode(spec["row_id"], case.name, i, d, spec["keys"], rows, ids)
                 f.write(json.dumps(line) + "\n")
                 f.flush()
