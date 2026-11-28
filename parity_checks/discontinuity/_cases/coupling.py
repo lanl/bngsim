@@ -173,7 +173,7 @@ CASES = (
             "out. At shares of 0.03 or less the sensitivity runs stall or time out (#1779)."
         ),
         pulse_exposure("triangle", "coupled"),
-        _slice(offset=-0.03, last=2.0),
+        _slice(offset=-1.0, last=2.0),
     ),
     _case(
         "sawtooth",
@@ -346,7 +346,6 @@ _MARKS = {
             (share(-0.01), _COLS["triangle"], ("1e-08",), ("aligned31",)),
             (share(-0.01), _COLS["triangle"], ("1e-10",), ("u4",)),
             (share(-0.01, w=0.1), _COLS["triangle"], ("1e-12",), ("u4",)),
-            (share(-0.03), _COLS["triangle"], ("1e-08",), ("aligned31", "offset31", "u31")),
             (share(0.01), _COLS["triangle"], ("1e-12",), ("u4",)),
             (share(0.03), _COLS["triangle"], ("1e-08",), ("offset31",)),
             (share(0.03), _COLS["triangle"], ("1e-10", "1e-12"), ("u4",)),

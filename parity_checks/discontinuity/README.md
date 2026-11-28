@@ -389,22 +389,27 @@ is a parameter like any other).
   1e-12 those rows sat on the rule's threshold.
 
 **What the sweep found.** Every point, exclusions included, was run 480 times,
-as part 1's were. 499 marks fail on all 480. Every other point passes on all 480,
-apart from 360 left out in `_cases/_flips.py` with their counts. Of those, 204
-are #1799's short row and 118 #1779's weak coupling, 24 of them failing every
+as part 1's were. 496 marks fail on all 480. Every other point passes on all 480,
+apart from 366 left out in `_cases/_flips.py` with their counts. Of those, 205
+are #1799's short row and 121 #1779's weak coupling, 24 of them failing every
 run, as a stall on some and a time-out on others. The others are #1998's moved
 state, #1985's column, #1996's plain run, and points whose runs came within 1.5
 times of the allowance, or 2 times from a low median. A point that fails on
 every run for two reasons, its row moved on some (#1799) and another bug on the
 rest, is marked against the other bug wherever that showed on any run. As for
-part 1, the list is what those runs found, not a bound: a review's two rounds of
-45 to 120 further draws found 9 more, 4 of them marks that passed once (two marks
-beside one of those are left out with it). Across a whole sweep of these cases,
-about 1 run in 10 to 1 in 20 shows one such point.
+part 1, the list is what those runs found, not a bound: a review's three rounds of
+45 to 120 further draws found 12 more, 5 of them marks that passed once, and the
+triangle's weak stalls at a share of -0.03, three of which passed once, are left
+out as a group. Across a whole sweep of these cases, about 1 run in 10 to 1 in
+20 shows one such point.
 
 * **#2007 (new, silent wrong)**: a Gaussian on the coupled residual is stepped
   over whole at every rtol and share, Y(30) = 0 for 3.93 (`coupling_gauss`),
   where `gauss_time` and `gauss_clock` stop at its middle.
+* **#2027 (new, silent wrong)**: on some step sequences a plain run of the
+  0.1-wide triangle at a share of 2 comes back 1.73e-6 short past the pulse at
+  rtol 1e-10, 4.4e-7 of Y (`coupling_triangle`, left out as a flip: it failed on
+  1 of a review's 45 draws).
 * **#2008 (new)**: a state switch on a sum of five species: a column's jump at
   the crossing stops converging. dX/dkd5 stays 4e-8 to 1.6e-7 of itself off from
   rtol 1e-8 to 1e-12 (`residual_sum`), 3.6e-10 at most in absolute terms at 1e-12,
