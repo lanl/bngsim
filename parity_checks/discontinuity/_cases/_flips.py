@@ -421,6 +421,11 @@ WHY.update(
             "failed all 480 runs here as #1779's weakly coupled stall, but passed on one of the "
             "review's"
         ),
+        "review_sibling_weak": (
+            "failed all 480 runs here and all of the review's as #1779's weakly coupled stall, but "
+            "its siblings on the aligned grids, the same row and rtol, each passed on one of the "
+            "review's: left out with them"
+        ),
         "review_pass_moved": (
             "failed all 480 runs here with #1998's moved state on the step, but passed on one of "
             "the review's"
@@ -885,6 +890,10 @@ FLIPS_1915.update(
         "coupling_step[a=1.03,b=0.015]|rtol=1e-08,grid=u4,sens=k0+k1+k_clock+c": (98, "weak"),
         "coupling_step[a=1.03,b=0.015]|rtol=1e-10,grid=u4,sens=k0+k1+k_clock+c": (96, "weak"),
         "coupling_step[a=1.03,b=0.015]|rtol=1e-12,grid=u4,sens=k0+k1+k_clock+c": (408, "weak"),
+        "coupling_step[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-10,grid=aligned2,sens=k0+k1+k_clock+c": (
+            480,
+            "review_short",
+        ),
         "coupling_step[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (
             473,
             "short",
@@ -1431,11 +1440,23 @@ FLIPS_1915.update(
             "weak",
         ),
         "coupling_triangle[a=1.03,b=0.015]|rtol=1e-08,grid=u4,sens=kx+k_clock+c+w": (1, "weak"),
+        "coupling_triangle[a=1.03,b=0.015]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
+            0,
+            "review_pass_weak",
+        ),
         "coupling_triangle[a=1.03,b=0.015]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
             0,
             "review_pass_weak",
         ),
+        "coupling_triangle[a=1.03,b=0.015]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
+            0,
+            "review_sibling_weak",
+        ),
         "coupling_triangle[a=1.03,b=0.015]|rtol=1e-10,grid=u31,sens=kx+k_clock+c+w": (2, "weak"),
+        "coupling_triangle[a=1.03,b=0.015]|rtol=1e-10,grid=u4,sens=kx+k_clock+c+w": (
+            0,
+            "review_sibling_weak",
+        ),
         "coupling_triangle[a=1.1,b=0.0125,k_clock=8.0]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
             213,
             "short",

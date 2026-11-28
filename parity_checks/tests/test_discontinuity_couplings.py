@@ -74,7 +74,7 @@ COUPLING_ROWS = [
     (name, K.share(phi, **({} if name == "coupling_step" else {"w": 4.0}), **extra))
     for name in ("coupling_window", "coupling_triangle", "coupling_sawtooth", "coupling_step")
     for phi, extra in ((-1.0, {}), (2.0, {}), (-0.01, {}), (0.1, {"k_clock": 8.0}))
-]
+] + [("coupling_gauss", K.share(phi, w=4.0)) for phi in (-1.0, 2.0, -0.01)]
 
 
 @pytest.mark.parametrize(("name", "row"), COUPLING_ROWS, ids=[f"{n}{r}" for n, r in COUPLING_ROWS])
@@ -141,3 +141,25 @@ def test_a_residual_crossing_moves_with_every_parameter_its_surface_reads():
         obs = "A()" if name == "residual_feedback" else "X()"
         moved = [q for q in case.axes.sens[-1] if abs(float(cols[(obs, q)][0])) > 1e-6]
         assert len(moved) >= 3, (name, moved)
+
+
+@pytest.mark.parametrize("phi", (-1.0, 2.0, -0.01, 0.3))
+def test_the_coupled_step_s_columns_are_the_derivatives_of_its_species(phi):
+    """level_step("coupled") at four shares, every column (a and b too), by central
+    differences away from the step: #1914's test runs its time and clock spellings."""
+    case = BY_NAME["coupling_step"]
+    cf, p = case.reference, case.values(tuple(sorted(K.share(phi).items())))
+    t = _times(cf, p)
+    x, got = cf.fn(dict(p), t, "right")
+    for q in ("k0", "k1", "k_clock", "c", "a", "b"):
+        h = 1e-6 * max(abs(p[q]), 1e-2)
+        xu = cf.fn(dict(p, **{q: p[q] + h}), t, "right")[0]
+        xd = cf.fn(dict(p, **{q: p[q] - h}), t, "right")[0]
+        for s in x:
+            fd = (np.asarray(xu[s]) - np.asarray(xd[s])) / (2 * h)
+            col = np.broadcast_to(np.asarray(got[(s, q)], float), t.shape)
+            scale = float(np.abs(fd).max())
+            if scale == 0:
+                assert np.abs(col).max() <= 1e-12, f"d{s}/d{q} should be 0"
+                continue
+            np.testing.assert_allclose(col, fd, rtol=0, atol=1e-5 * scale, err_msg=f"d{s}/d{q}")

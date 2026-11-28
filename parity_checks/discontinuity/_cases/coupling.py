@@ -184,7 +184,7 @@ CASES = (
             "puts its rows on the jump 3.7e3 times their tolerance at rtol 1e-12 at every share, "
             "inside its k of 1e4. At shares of 0.03 or less the runs stall, time out or return "
             "wrong columns, plain runs too (#1779); at rtol 1e-12 its plain runs on 4 rows fail at "
-            "7 of the 10 shares (#1996)."
+            "7 of the 10 shares (#1996), and at an eighth (2) on all but 11 of 480 runs."
         ),
         pulse_exposure("sawtooth", "coupled"),
         _slice(offset=2.0),
@@ -346,7 +346,6 @@ _MARKS = {
             (share(-0.01), _COLS["triangle"], ("1e-08",), ("aligned31",)),
             (share(-0.01), _COLS["triangle"], ("1e-10",), ("u4",)),
             (share(-0.01, w=0.1), _COLS["triangle"], ("1e-12",), ("u4",)),
-            (share(-0.03), _COLS["triangle"], ("1e-10",), ("aligned2", "offset31", "u4")),
             (share(-0.03), _COLS["triangle"], ("1e-08",), ("aligned31", "offset31", "u31")),
             (share(0.01), _COLS["triangle"], ("1e-12",), ("u4",)),
             (share(0.03), _COLS["triangle"], ("1e-08",), ("offset31",)),
