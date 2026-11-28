@@ -389,16 +389,16 @@ is a parameter like any other).
   1e-12 those rows sat on the rule's threshold.
 
 **What the sweep found.** Every point, exclusions included, was run 480 times,
-as part 1's were. 496 marks fail on all 480. Every other point passes on all 480,
-apart from 366 left out in `_cases/_flips.py` with their counts. Of those, 205
-are #1799's short row and 121 #1779's weak coupling, 24 of them failing every
+as part 1's were. 495 marks fail on all 480. Every other point passes on all 480,
+apart from 370 left out in `_cases/_flips.py` with their counts. Of those, 208
+are #1799's short row and 122 #1779's weak coupling, 24 of them failing every
 run, as a stall on some and a time-out on others. The others are #1998's moved
 state, #1985's column, #1996's plain run, and points whose runs came within 1.5
 times of the allowance, or 2 times from a low median. A point that fails on
 every run for two reasons, its row moved on some (#1799) and another bug on the
 rest, is marked against the other bug wherever that showed on any run. As for
-part 1, the list is what those runs found, not a bound: a review's three rounds of
-45 to 120 further draws found 12 more, 5 of them marks that passed once, and the
+part 1, the list is what those runs found, not a bound: a review's four rounds of
+45 to 120 further draws found 17 more, 6 of them marks that passed once, and the
 triangle's weak stalls at a share of -0.03, three of which passed once, are left
 out as a group. Across a whole sweep of these cases, about 1 run in 10 to 1 in
 20 shows one such point.

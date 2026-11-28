@@ -396,10 +396,9 @@ _MARKS = {
             (
                 share(-0.03),
                 _COLS["window"],
-                ("1e-08",),
+                ("1e-06", "1e-08"),
                 ("aligned2", "aligned31", "offset31", "u31"),
             ),
-            (share(-0.03), _COLS["window"], ("1e-06",), F.ALL_GRIDS),
         ],
         (1799, MOVED_ROW): [
             (share(0.3), _COLS["window"], ("1e-06", "1e-12"), ("aligned2", "aligned31")),

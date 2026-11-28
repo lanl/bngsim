@@ -418,8 +418,8 @@ WHY.update(
             "allowance"
         ),
         "review_pass_weak": (
-            "failed all 480 runs here as #1779's weakly coupled stall, but passed on one of the "
-            "review's"
+            "failed all 480 runs here as #1779's weak coupling (a stall, or wrong columns), but "
+            "passed on one of the review's"
         ),
         "review_group_weak": (
             "failed all 480 runs here as #1779's weakly coupled stall, but the triangle's stalls at "
@@ -805,6 +805,14 @@ FLIPS_1915.update(
             478,
             "short",
         ),
+        "coupling_sawtooth[a=1.3,b=0.15]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
+            480,
+            "review_short",
+        ),
+        "coupling_sawtooth[a=1.3,b=0.15]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
+            480,
+            "review_short",
+        ),
         "coupling_sawtooth[a=2.0,b=0.5]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
             479,
             "short",
@@ -1063,6 +1071,10 @@ FLIPS_1915.update(
         "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
             479,
             "short",
+        ),
+        "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
+            480,
+            "review_short",
         ),
         "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
             1,
@@ -1698,6 +1710,10 @@ FLIPS_1915.update(
         "coupling_window[a=1.01,b=0.005,w=0.1]|rtol=1e-06,grid=u4,sens=kx+k_clock+c+w": (
             4,
             "weak",
+        ),
+        "coupling_window[a=1.03,b=0.015]|rtol=1e-06,grid=u4,sens=kx+k_clock+c+w": (
+            0,
+            "review_pass_weak",
         ),
         "coupling_window[a=1.3,b=0.15]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
             480,
