@@ -451,3 +451,6 @@ def test_the_pair_s_second_weight_holds_s2_on_its_surface(row):
     up2, dn2, k12 = p["up2"], p["dn2"], p["k12"]
     assert w2 * up2 - (1 - w2) * dn2 + k12 * (w1 - (1 - w1)) == pytest.approx(0.0, abs=1e-13)
     assert w2 == pytest.approx(w2_band, rel=1e-13)
+    # and Y2's level, not only its slope: it reads S2's branch alone, below its
+    # surface until t2, so Y2 = t2 + w2*(t - t2) past it.
+    assert float(x["Y2()"][1]) == pytest.approx(t2 + w2 * (30.0 - t2), rel=1e-13)
