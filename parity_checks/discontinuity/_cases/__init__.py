@@ -5,9 +5,21 @@ A family's cases live in a module of their own; add it to ``_FAMILIES``."""
 
 from __future__ import annotations
 
-from _cases import _flips, bend, clock, coincident, event, parked, pulse, sawtooth, step
+from _cases import (
+    _flips,
+    bend,
+    clock,
+    coincident,
+    coupling,
+    event,
+    parked,
+    pulse,
+    residual,
+    sawtooth,
+    step,
+)
 
-_FAMILIES = (pulse, step, sawtooth, bend, event, clock, parked, coincident)
+_FAMILIES = (pulse, step, sawtooth, bend, event, clock, parked, coincident, coupling, residual)
 
 CASES = tuple(c for m in _FAMILIES for c in m.CASES)
 BY_NAME = {c.name: c for c in CASES}

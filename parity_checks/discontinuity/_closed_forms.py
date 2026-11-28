@@ -1203,3 +1203,165 @@ def clock_reset(x0: float = 10.0):
         return tuple(sorted(out))
 
     return ClosedForm(fn, crossings)
+
+
+# ── #1915: residuals that read several species ──────────────────────────────
+#
+# A switch whose surface reads more than one species: a weighted difference, a
+# product, a sum. Each species the surface reads decays at its own rate, so the
+# crossing time is a formula (or, for the sum, a root at 30 digits), and X -> Y
+# switches its rate there. Every model keeps the witness clock T = k_clock*t.
+
+
+def _switched_exposure(t, on, ts, k1, k2, dts):
+    """E = k1*min(t, t*) + k2*(t - t*)+, and its derivatives: by k1, k2 and,
+    through t*, by each parameter ``dts`` names."""
+    E = np.where(on, k1 * ts + k2 * (t - ts), k1 * t)
+    dE = {"k1": np.where(on, ts, t), "k2": np.where(on, t - ts, 0.0)}
+    for q, d in dts.items():
+        dE[q] = dE.get(q, 0.0) + np.where(on, (k1 - k2) * d, 0.0)
+    return E, dE
+
+
+def _decays(p, t, names):
+    """Species that decay apart: {name: (amount, rate)} -> values and columns."""
+    out, cols = {}, {}
+    for s, (amount, rate) in names.items():
+        v = p[amount] * np.exp(-p[rate] * t)
+        out[s] = v
+        cols[(s, rate)] = -t * v
+    return out, cols
+
+
+def _gated(p, t, side, ts, dts, decays, x0, params):
+    on = past(t, ts, side)
+    E, dE = _switched_exposure(t, on, ts, p["k1"], p["k2"], dts)
+    X = x0 * np.exp(-E)
+    species, dec = _decays(p, t, decays)
+    species.update({"T()": p["k_clock"] * t, "X()": X, "Y()": x0 - X})
+    cols = {}
+    for q in params:
+        d = dE.get(q, 0.0)
+        cols[("X()", q)] = np.broadcast_to(-X * d, t.shape) * 1.0
+        cols[("Y()", q)] = np.broadcast_to(X * d, t.shape) * 1.0
+        cols[("T()", q)] = np.zeros_like(t)
+        for s in decays:
+            cols[(s, q)] = dec.get((s, q), np.zeros_like(t))
+    return species, cols
+
+
+def residual_diff(x0: float = 10.0):
+    """A = a0*exp(-ka t) and B = b0*exp(-kb t) decay apart, and X -> Y at
+    ``if(Aobs > w*Bobs, k1, k2)``: a surface A - w*B on two species, of scales
+    w apart. A falls through w*B at ``t* = ln(a0/(w*b0))/(ka - kb)``."""
+
+    def tstar(p):
+        return math.log(p["a0"] / (p["w"] * p["b0"])) / (p["ka"] - p["kb"])
+
+    def fn(p, t, side):
+        ts, r = tstar(p), p["ka"] - p["kb"]
+        dts = {"ka": -ts / r, "kb": ts / r, "w": -1.0 / (p["w"] * r)}
+        return _gated(
+            p,
+            t,
+            side,
+            ts,
+            dts,
+            {"A()": ("a0", "ka"), "B()": ("b0", "kb")},
+            x0,
+            ("ka", "kb", "w", "k1", "k2"),
+        )
+
+    return ClosedForm(fn, lambda p: (tstar(p),))
+
+
+def residual_product(x0: float = 10.0):
+    """A and B decay apart, and X -> Y at ``if(Aobs*Bobs > th, k1, k2)``: the
+    product a0*b0*exp(-(ka + kb) t) falls through th at
+    ``t* = ln(a0*b0/th)/(ka + kb)``. The surface's gradient (B, A) reads both."""
+
+    def tstar(p):
+        return math.log(p["a0"] * p["b0"] / p["th"]) / (p["ka"] + p["kb"])
+
+    def fn(p, t, side):
+        ts, r = tstar(p), p["ka"] + p["kb"]
+        dts = {"ka": -ts / r, "kb": -ts / r, "th": -1.0 / (p["th"] * r)}
+        return _gated(
+            p,
+            t,
+            side,
+            ts,
+            dts,
+            {"A()": ("a0", "ka"), "B()": ("b0", "kb")},
+            x0,
+            ("ka", "kb", "th", "k1", "k2"),
+        )
+
+    return ClosedForm(fn, lambda p: (tstar(p),))
+
+
+#: residual_sum's species: (amount, rate) parameter names, A1 to A5.
+SUM_SPECIES = {f"A{i}()": (f"a{i}", f"kd{i}") for i in range(1, 6)}
+
+
+def residual_sum(x0: float = 10.0):
+    """Five species decaying apart, A_i = a_i*exp(-kd_i t), and X -> Y at
+    ``if(Sobs > th, k1, k2)`` with S their sum: a surface on five species. S
+    falls through th at t*, the root of S(t) = th, taken at 30 digits; then
+    dt*/dq = -(dS/dq)/S'(t*): 1/S' for th, t*·A_j(t*)/S' for kd_j."""
+    import mpmath
+
+    def tstar(p):
+        with mpmath.workdps(30):
+            terms = [(mpmath.mpf(p[a]), mpmath.mpf(p[k])) for a, k in SUM_SPECIES.values()]
+            th = mpmath.mpf(p["th"])
+            S = lambda t: sum(a * mpmath.exp(-k * t) for a, k in terms) - th  # noqa: E731
+            if not (S(0) > 0 and S(1000) < 0):
+                raise ValueError("S must start above th and fall through it")
+            return float(mpmath.findroot(S, (mpmath.mpf(0), mpmath.mpf(1000)), solver="anderson"))
+
+    def fn(p, t, side):
+        ts = tstar(p)
+        A = {s: p[a] * math.exp(-p[k] * ts) for s, (a, k) in SUM_SPECIES.items()}
+        dS = -sum(p[k] * A[s] for s, (_, k) in SUM_SPECIES.items())
+        dts = {"th": 1.0 / dS}
+        dts.update({k: ts * A[s] / dS for s, (_, k) in SUM_SPECIES.items()})
+        params = ("th", "k1", "k2", *(k for _, k in SUM_SPECIES.values()))
+        return _gated(p, t, side, ts, dts, SUM_SPECIES, x0, params)
+
+    return ClosedForm(fn, lambda p: (tstar(p),))
+
+
+def residual_feedback():
+    """A decays at ``if(Aobs > w*Bobs, k1, k2)`` and B at kb: A switches its own
+    rate on a surface it shares with B. With k1 > kb it falls through w*B at
+    ``t* = ln(a0/(w*b0))/(k1 - kb)``, and with k2 > kb it stays below, so
+    ``ln A = ln(w*b0) - kb*t* - k2*(t - t*)`` past t*."""
+
+    def tstar(p):
+        return math.log(p["a0"] / (p["w"] * p["b0"])) / (p["k1"] - p["kb"])
+
+    def fn(p, t, side):
+        k1, k2, kb, w = p["k1"], p["k2"], p["kb"], p["w"]
+        ts, r = tstar(p), k1 - kb
+        dts = {"k1": -ts / r, "kb": ts / r, "w": -1.0 / (w * r), "k2": 0.0}
+        on = past(t, ts, side)
+        lnA_after = math.log(w * p["b0"]) - kb * ts - k2 * (t - ts)
+        A = np.where(on, np.exp(lnA_after), p["a0"] * np.exp(-k1 * t))
+        B = p["b0"] * np.exp(-kb * t)
+        cols = {}
+        for q in ("k1", "k2", "kb", "w"):
+            after = (
+                (q == "w") / w
+                - (q == "kb") * ts
+                - kb * dts[q]
+                - (q == "k2") * (t - ts)
+                + k2 * dts[q]
+            )
+            before = -(q == "k1") * t
+            cols[("A()", q)] = A * np.where(on, after, before)
+            cols[("B()", q)] = -t * B if q == "kb" else np.zeros_like(t)
+            cols[("T()", q)] = np.zeros_like(t)
+        return {"T()": p["k_clock"] * t, "A()": A, "B()": B}, cols
+
+    return ClosedForm(fn, lambda p: (tstar(p),))
