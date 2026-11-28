@@ -609,6 +609,13 @@ def test_near_misses_follow_1915s_rules():
     assert G.near_mark(pt([1200.0] + [3000.0] * 9, failed=10)) == (1200.0, 3000.0)
     assert G.near_mark(pt([1600.0] * 10, failed=10)) is None
     assert G.near_mark(pt([1200.0] * 10, failed=9)) is None
+    # Over the runs its ratio judged: the rest came back short (#1799).
+    assert G.near_mark(_pt("x|1", 10, 10, [1200.0, 3000.0])) == (1200.0, 2100.0)
+    mixed = _pt("x|1", 10, 10, [1200.0, 3000.0])
+    mixed.sigs.clear()
+    mixed.sigs.update({"short_row": 8, "tol:dX()/dw": 2})
+    assert set(G._beside_short(mixed).sigs) == {"tol:dX()/dw"}
+    assert G._beside_short(pt([1.0])).sigs == {}
 
 
 def test_1914s_and_1915s_kind_rules_read_their_keys():
@@ -838,3 +845,393 @@ def test_a_record_selects_its_points():
     assert all(
         case.key(p).startswith("step_clock|rtol=1e-06,") for _, _, ps in one.values() for p in ps
     )
+
+
+# ── The supervisor ──────────────────────────────────────────────────────────
+
+FEW = "step_time|rtol=1e-06,grid=u4,*"
+
+
+def _few():
+    return D.select([BY_NAME["step_time"]], "all", FEW)
+
+
+def test_a_record_runs_resumes_and_reruns_what_its_jobs_lost(tmp_path):
+    root = tmp_path / "rec"
+    rows = _few()
+    n = sum(len(p) for _, _, p in rows.values())
+    assert n >= 2
+    out = D.run_record(root, rows, "runs1914", [0, 1], workers=1, chunk=2, log=lambda m: None)
+    assert out == {"ran": 2, "lost": 0, "seconds": out["seconds"]}
+    again = D.run_record(root, rows, "runs1914", [0, 1], workers=1, chunk=2, log=lambda m: None)
+    assert again["ran"] == 0
+    _, pts = ST.points(root, {"step_time": BY_NAME["step_time"]})
+    assert {p.n for p in pts.values() if not p.converge} == {2}
+    # The nightly's own run is draw 0.
+    line = next(x for x in D.read_lines(root) if x["i"] == 0)
+    keys = json.loads((root / "keys.json").read_text())[line["keys"]]
+    for j, k in enumerate(keys):
+        case = BY_NAME["step_time"]
+        p = next(q for q in case._product() if case.key(q) == k)
+        assert D.OUTCOME[line["o"][j]] == S.run_point(case, p).outcome
+
+
+def test_a_job_past_its_memory_cap_loses_its_draw_and_a_retry_runs_it(tmp_path):
+    root = tmp_path / "rec"
+    rows = _few()
+    out = D.run_record(
+        root, rows, "runs1914", [0, 1], workers=1, chunk=2, job_gb=1e-6, log=lambda m: None
+    )
+    assert out["lost"] == 2
+    _, pts = ST.points(root, {"step_time": BY_NAME["step_time"]})
+    pt = next(p for p in pts.values() if not p.converge)
+    assert pt.lost == 2 and pt.types == {("EXCEPTION", "memory"): 2}
+    assert D.run_record(root, rows, "runs1914", [0, 1], workers=1, log=lambda m: None)["ran"] == 0
+    out = D.run_record(
+        root, rows, "runs1914", [0, 1], workers=1, retry_lost=True, log=lambda m: None
+    )
+    assert out["ran"] == 2 and out["lost"] == 0
+    _, pts = ST.points(root, {"step_time": BY_NAME["step_time"]})
+    assert all(p.lost == 0 and p.n == 2 for p in pts.values() if not p.converge)
+
+
+def test_a_job_that_stalls_loses_its_draw(tmp_path, monkeypatch):
+    monkeypatch.setattr(D, "draw_cap", lambda case, n: 0.0)
+    root = tmp_path / "rec"
+    out = D.run_record(root, _few(), "runs1914", [0], workers=1, log=lambda m: None)
+    assert out["lost"] == 1
+    line = next(D.read_lines(root))
+    assert line["lost"] == "job" and set(line["o"]) == {"T"}
+
+
+def test_a_lost_line_never_lands_on_a_line_its_job_left_unfinished(tmp_path):
+    f = tmp_path / "a.jsonl"
+    f.write_text(json.dumps({"i": 0}) + "\n" + '{"i": 1, "o": "PP')
+    D._drop_unfinished(f)
+    assert f.read_text() == json.dumps({"i": 0}) + "\n"
+    D._drop_unfinished(tmp_path / "none.jsonl")
+
+
+def test_a_draw_keeps_the_points_the_sweep_leaves_out():
+    case = BY_NAME["pulse_clock"]
+    assert case.exclude
+    assert len(D.drawn(case, 1e-12).points()) == len(case._product()) > len(case.points())
+
+
+# ── Identity ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "field", ["schema", "set", "build_id", "suite", "options", "env", "values"]
+)
+def test_a_record_holds_one_build_options_environment_and_suite(tmp_path, field):
+    head = {k: "x" for k in D.IDENTITY} | {"values": ["0x0p+0"]}
+    D.open_record(tmp_path, head)
+    with pytest.raises(D.RecordError, match=field):
+        D.open_record(tmp_path, {**head, field: "y"})
+
+
+def test_lines_from_another_build_are_refused_unless_asked_for(tmp_path):
+    case = BY_NAME["min_state"]
+    root = _record(tmp_path, [case], {})
+    f = root / "runs" / "x.jsonl"
+    lines = f.read_text().splitlines()
+    first = json.loads(lines[0])
+    first["build_id"] = "other"
+    f.write_text("\n".join([json.dumps(first), *lines[1:]]) + "\n")
+    with pytest.raises(D.RecordError, match="another build"):
+        ST.points(root, {case.name: case})
+    rec, _ = ST.points(root, {case.name: case}, allow_foreign=True)
+    assert len(rec.foreign) == 1
+
+
+def test_the_suite_digest_reads_every_module_that_decides_a_run(tmp_path):
+    import shutil
+
+    copy = tmp_path / "d"
+    shutil.copytree(Path(D.__file__).parent, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    base = D.suite_digest(copy)
+    assert base == D.suite_digest(Path(D.__file__).parent)
+    (copy / "_cases" / "step.py").write_text((copy / "_cases" / "step.py").read_text() + "\n# x\n")
+    assert D.suite_digest(copy) != base
+    (copy / "_cases" / "step.py").write_text(
+        (Path(D.__file__).parent / "_cases" / "step.py").read_text()
+    )
+    (copy / "_flipgen.py").write_text("# x\n")
+    assert D.suite_digest(copy) == base
+
+
+def test_options_are_kept_as_json_reads_them_back():
+    head = D.header("d0", [0.0], {"sim": {"a": (1, 2)}, "run": {}}, [BY_NAME["step_time"]])
+    assert head["options"] == {"sim": {"a": [1, 2]}, "run": {}}
+
+
+# ── More of the comparison ──────────────────────────────────────────────────
+
+
+def test_the_comparisons_other_lists():
+    a = {
+        "x|1": _pt("x|1", 0, 100, [100.0] * 100),
+        "x|2": _pt("x|2", 5, 100),
+        "x|3": _pt("x|3", 2, 100),
+    }
+    b = {
+        "x|1": _pt("x|1", 0, 100, [100.0] * 99 + [600.0]),
+        "x|2": _pt("x|2", 100, 100),
+        "x|3": _pt("x|3", 0, 100),
+    }
+    b["x|2"].types.clear()
+    b["x|2"].sigs.clear()
+    b["x|2"].types[("TIMEOUT", None)] = 100
+    b["x|2"].sigs["timeout"] = 100
+    c = ST.compare(a, b, BY_NAME)
+    assert [r["key"] for r in c["tail_reaches"]] == ["x|1"]
+    assert [r["key"] for r in c["now_always_fail"]] == ["x|2"]
+    assert [r["key"] for r in c["now_always_pass"]] == ["x|3"]
+    assert {r["key"]: r["types"] for r in c["new_types"]} == {"x|2": ["TIMEOUT/None", "timeout"]}
+    assert {r["key"] for r in c["gone_types"]} == {"x|2", "x|3"}
+    # A tail that already reached half the allowance does not reach it anew.
+    a2 = {"x|1": _pt("x|1", 0, 100, [100.0] * 99 + [550.0])}
+    assert ST.compare(a2, {"x|1": b["x|1"]}, BY_NAME)["tail_reaches"] == []
+
+
+def test_a_shift_in_the_tail_alone_is_reported():
+    import random
+
+    rng = random.Random(9)
+    base = sorted(10 ** rng.uniform(0, 1) for _ in range(400))
+    moved = [r * 1.5 for r in base[:392]] + [r * 6 for r in base[392:]]
+    qa = ST.Point("x|1", "min_state", ratios=base).quantiles()
+    qb = ST.Point("x|1", "min_state", ratios=moved).quantiles()
+    assert qb["median"] / qa["median"] < 2 < qb["p99"] / qa["p99"]
+    c = ST.compare({"x|1": _pt("x|1", 0, 400, base)}, {"x|1": _pt("x|1", 0, 400, moved)}, BY_NAME)
+    assert [r["key"] for r in c["ratio_shift"]] == ["x|1"]
+
+
+def test_the_pool_leaves_out_points_loud_in_either_record_and_convergence_rows():
+    keys = [f"min_state[k={i}]|m" for i in range(300)]
+    a = {k: _pt(k, 1 if i < 50 else 0, 480) for i, k in enumerate(keys)}
+    b = {k: _pt(k, 1 if i < 50 else 0, 480) for i, k in enumerate(keys)}
+    b[keys[0]] = _pt(keys[0], 300, 480)
+    conv = _pt("min_state|converge,grid=u4,sens=none", 100, 480)
+    conv.converge = True
+    a[conv.key] = b[conv.key] = conv
+    c = ST.compare(a, b, BY_NAME)
+    assert c["pooled"]["suite"]["points"] == 299 and not c["pooled"]["suite"]["changed"]
+
+
+def test_a_columns_k_is_its_own_when_a_record_is_rejudged(tmp_path):
+    case = BY_NAME["min_state"]
+    k = case.key(next(p for p in case.points() if p.sens))
+    runs = {k: [("DIFF", None, 10.0, 1200.0, "columns 1.2e3x tol")] * 10}
+    root = _record(tmp_path, [case], runs)
+    looser_species = dataclasses.replace(
+        case, judge=Judge(k_state=5e3, converge=False, why="a test")
+    )
+    assert ST.points(root, {case.name: looser_species})[1][k].passed == 0
+    looser_cols = dataclasses.replace(case, judge=Judge(k_sens=5e3, converge=False, why="a test"))
+    assert ST.points(root, {case.name: looser_cols})[1][k].passed == 10
+
+
+def test_a_noreference_case_cannot_be_rejudged(tmp_path):
+    case = BY_NAME["slide_pair_joint"]
+    root = _record(tmp_path, [case], {})
+    tighter = dataclasses.replace(case, judge=Judge(k_state=10.0, why="a test"))
+    with pytest.raises(D.RecordError, match="invariants"):
+        ST.points(root, {case.name: tighter})
+
+
+def test_a_convergence_row_is_judged_only_at_draws_that_ran_its_whole_group(tmp_path):
+    case = BY_NAME["step_time"]
+    root = _record(tmp_path, [case], {})
+    f = root / "runs" / "x.jsonl"
+    lines = [json.loads(x) for x in f.read_text().splitlines()]
+    base = next(x for x in lines if x["row"] == "step_time" and x["i"] == 9)
+    keys = json.loads((root / "keys.json").read_text())[base["keys"]]
+    group = case.groups(case.points(()))
+    g, pts = next(iter(group.items()))
+    drop = keys.index(case.key(pts[0]))
+    keep = [j for j in range(len(keys)) if j != drop]
+    short_keys = [keys[j] for j in keep]
+    D.add_keys(root, [short_keys])
+    base.update(
+        keys=D.keys_id(short_keys),
+        o="".join(base["o"][j] for j in keep),
+        sr=[base["sr"][j] for j in keep],
+        cr=[base["cr"][j] for j in keep],
+        j="".join(base["j"][j] for j in keep),
+        s=[base["s"][j] for j in keep],
+        sub={},
+        n={},
+    )
+    f.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    _, stats = ST.points(root, {case.name: case})
+    assert stats[case.converge_key(g)].n == 9
+    assert stats[case.key(pts[0])].n == 9
+
+
+# ── More of the generator ───────────────────────────────────────────────────
+
+
+def _band_section():
+    return dataclasses.replace(_section(band=True), cases=("step_time",))
+
+
+def _gen_case(tmp_path, monkeypatch, runs, case="step_time", band=True, carried=None, rule=None):
+    sec = dataclasses.replace(_section(band=band), cases=(case,))
+    monkeypatch.setattr(G, "I", _input(sec, carried=carried))
+    monkeypatch.setitem(G.KIND_RULES, "t", rule or (lambda key, pt: "moved"))
+    root = _record(tmp_path, [BY_NAME[case]], runs)
+    return G.generate({"random:7:10": root}, {case: BY_NAME[case]})
+
+
+def test_a_mark_must_fail_as_one_type_and_outside_the_band(tmp_path, monkeypatch):
+    case = BY_NAME["step_time"]
+    runs = _fail_marks(case)
+    two, near = list(runs)[:2]
+    runs[two] = [("TIMEOUT", None, None, None, "")] + runs[two][1:]
+    runs[near] = [("DIFF", None, 1200.0, None, "species 1.2e3x tol")] + runs[near][1:]
+    g = _gen_case(tmp_path, monkeypatch, runs)
+    assert any(p.startswith(two) and "failed as" in p for p in g.problems)
+    assert any(p.startswith(near) and "within 1.5 times" in p for p in g.problems)
+
+
+def test_a_near_mark_is_measured_and_named_by_its_failure(tmp_path, monkeypatch):
+    case = BY_NAME["step_time"]
+    runs = _fail_marks(case)
+    k = next(case.key(p) for p in case.points() if case.key(p) not in case.known)
+    runs[k] = [("DIFF", None, 1300.0, None, "worst dX()/dc at t=1: 2 vs 1, 1.3e3x tol")] + [
+        ("DIFF", None, 4000.0, None, "worst dX()/dc at t=1: 2 vs 1, 4e3x tol")
+    ] * 9
+    g = _gen_case(tmp_path, monkeypatch, runs)
+    assert g.entries["t"][k] == (0, "nearmark_moved_1300")
+    assert (
+        "as little as 1300 times its tolerance against a median of 4000"
+        in g.why["t"]["nearmark_moved_1300"]
+    )
+
+
+def test_carried_entries_the_record_contradicts_each_way(tmp_path, monkeypatch):
+    a, b, c = _keys(3)
+    runs = {a: [_pass()] * 10, b: [_short()] * 10, c: [_short()] + [_pass()] * 9}
+    carried = {a: (0, "review_pass_weak"), b: (10, "carrier_x"), c: (5, "review_short")}
+    g = _gen(tmp_path, monkeypatch, runs, carried=carried)
+    assert any(p.startswith(a) and "failing every run" in p for p in g.problems)
+    assert any(p.startswith(b) and "a carrier, but failed" in p for p in g.problems)
+    assert any(p.startswith(c) and "a record measures" in p for p in g.problems)
+
+
+def test_a_marked_convergence_row_is_not_refused(tmp_path, monkeypatch):
+    case = BY_NAME["step_time"]
+    group = case.groups(case.points())
+    g, pts = next((g, ps) for g, ps in group.items() if not ps[0].sens)
+    runs = _fail_marks(case)
+    for p, srat in zip(pts, [5.0, 4.0, 3.0, 700.0], strict=True):
+        runs[case.key(p)] = [("PASS", None, srat, None, "")] * 10
+    from _case import Known
+
+    marked = dataclasses.replace(
+        case, known={**case.known, case.converge_key(g): Known(1, reason="x")}
+    )
+    sec = dataclasses.replace(_section(), cases=("step_time",))
+    monkeypatch.setattr(G, "I", _input(sec))
+    monkeypatch.setitem(G.KIND_RULES, "t", lambda key, pt: "moved")
+    root = _record(tmp_path, [marked], runs)
+    gen = G.generate({"random:7:10": root}, {"step_time": marked})
+    assert not [p for p in gen.problems if "convergence row" in p]
+
+
+def test_regeneration_refuses_records_that_do_not_fit(tmp_path, monkeypatch):
+    g = _gen(tmp_path / "a", monkeypatch, {})
+    assert g.problems == []
+    root = _record(tmp_path / "b", [BY_NAME["min_state"]], {}, set_name="random:7:9")
+    gen = G.generate({"random:7:10": root}, {"min_state": BY_NAME["min_state"]})
+    assert any("holds 'random:7:9'" in p for p in gen.problems)
+    root = _record(tmp_path / "c", [BY_NAME["min_state"]], {})
+    head = json.loads((root / "record.json").read_text())
+    head["options"] = {"sim": {"jacobian": "fd"}, "run": {}}
+    (root / "record.json").write_text(json.dumps(head))
+    gen = G.generate({"random:7:10": root}, {"min_state": BY_NAME["min_state"]})
+    assert any("solver options" in p for p in gen.problems)
+    root2 = _record(tmp_path / "d", [BY_NAME["min_state"]], {})
+    head = json.loads((root2 / "record.json").read_text())
+    head["build_id"] = "other"
+    (root2 / "record.json").write_text(json.dumps(head))
+    for line_file in (root2 / "runs").glob("*.jsonl"):
+        line_file.write_text(
+            line_file.read_text().replace('"build_id": "b"', '"build_id": "other"')
+        )
+    gen = G.generate({"random:7:10": root, "other": root2}, {"min_state": BY_NAME["min_state"]})
+    assert any("different builds" in p for p in gen.problems)
+
+
+def test_a_lost_run_is_never_read_as_a_kind(tmp_path, monkeypatch):
+    (a,) = _keys(1)
+    runs = {a: [("TIMEOUT", "job", None, None, "the job made no progress")] + [_pass()] * 9}
+    g = _gen(tmp_path, monkeypatch, runs)
+    assert any(p.startswith(a) and "lost by their jobs" in p for p in g.problems)
+    pt = ST.Point(a, "min_state", n=10, passed=9)
+    pt.sigs["lost:job"] = 1
+    for rule in G.KIND_RULES.values():
+        assert rule(a, pt) is None
+
+
+def test_part_rules_hold_each_kind_to_its_failure():
+    def pt(key, sigs, passed=5, types=None):
+        p = ST.Point(key, _case(key), n=10, passed=passed)
+        p.sigs.update(sigs)
+        for t in types or [("DIFF", None)]:
+            p.types[t] += 1
+        return p
+
+    def _case(key):
+        return key.split("|", 1)[0].split("[", 1)[0]
+
+    k1 = "event_clock_reset[w=4.0]|rtol=1e-12,grid=u31,sens=kx+kc+c+w+tau"
+    assert G.kind_1915_1(k1, pt(k1, {"tol:dX()/dkc@x": 3})) == "short_edge"
+    k2 = "event_clock_reset|rtol=1e-10,grid=u4,sens=kx+kc+c+w+tau"
+    assert G.kind_1915_1(k2, pt(k2, {"tol:dX()/dw": 3})) == "residue"
+    assert G.kind_1915_1(k2, pt(k2, {"tol:X()": 3})) == "located"
+    assert G.kind_1915_1(k2, pt(k2, {"short_row": 3})) == "short"
+    assert G.kind_1915_1(k2, pt(k2, {"timeout": 3})) is None
+    k3 = "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=u31,sens=k0+k1+k_clock+c"
+    assert G.kind_1915_2(k3, pt(k3, {"tol:dX()/dk_clock": 3})) == "k_clock"
+    assert G.kind_1915_2(k3, pt(k3, {"timeout": 3})) == "weak"
+    two = [("TIMEOUT", None), ("EXCEPTION", "solver")]
+    assert G.kind_1915_2(k3, pt(k3, {"timeout": 5, "conv": 5}, passed=0, types=two)) == "weak_type"
+    strong = k3.replace("a=0.97,b=-0.015", "a=1.1,b=0.05")
+    assert (
+        G.kind_1915_2(strong, pt(strong, {"timeout": 5, "conv": 5}, passed=0, types=two)) is None
+    )
+    k4 = "slide_time[b=8.0]|rtol=1e-12,grid=u31,sens=none"
+    assert G.kind_1915_3(k4, pt(k4, {"conv": 3})) == "time_slide"
+    assert G.kind_1915_3(k4, pt(k4, {"tol:X()": 3})) is None
+    k5 = "slide_exit|rtol=1e-12,grid=u31,sens=none"
+    assert G.kind_1915_3(k5, pt(k5, {"tol:X()": 3})) == "exit_offset"
+    k6 = "slide_exit[p2=0.02]|rtol=1e-10,grid=u31,sens=p1+p2+cY+k"
+    assert G.kind_1915_3(k6, pt(k6, {"conv": 3})) == "refusal_conv"
+    k7 = "parked_event_onto[q=1.0]|rtol=1e-12,grid=u4,sens=none"
+    assert (
+        G.kind_1915_3(
+            k7,
+            pt(
+                k7,
+                {"tol:Y()": 9, "conv": 1},
+                passed=0,
+                types=[("DIFF", None), ("EXCEPTION", "solver")],
+            ),
+        )
+        == "onto_type"
+    )
+    assert G.kind_1915_3(k7, pt(k7, {"tol:Y()": 3})) == "onto_short"
+    k8 = "slide_curved|rtol=1e-12,grid=u4,sens=none"
+    assert (
+        G.kind_1915_3(k8, pt(k8, {"timeout": 5, "conv": 5}, passed=0, types=two)) == "chatter_type"
+    )
+
+
+def test_check_reads_the_kinds_texts_too():
+    text = Path(_flips.__file__).read_text()
+    kind = next(iter(_flips.WHY))
+    changed = text + f"\nWHY[{kind!r}] = 'another text'\n"
+    assert any(d.startswith(f"WHY[{kind!r}]") for d in G.check(changed))

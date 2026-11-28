@@ -188,10 +188,13 @@ time: a run that loops and grows can take a machine down within a minute.
 the options, the judges), each case row's keys, and one JSONL line per case row
 and draw, written as each draw finishes. Rerunning `record` resumes it. A record
 holds one build, one set of options and one version of the suite, and refuses
-another; every line carries the digests its job saw, so a change made while the
-draws run shows when the record is read. A job is one case row over a chunk of
-draws in a fresh process; one that dies, stalls past its cap or passes its
-memory cap has that draw recorded as lost, as the nightly reports a lost job.
+another. Every line carries the digests its job saw, and `summary`, `compare`
+and `flips` refuse a record whose lines mix builds or versions of the suite: it
+was changed while its draws ran (`status` counts such lines). A job is one case
+row over a chunk of draws in a fresh process; one that dies, stalls past its cap
+or passes its memory cap has that draw recorded as lost, as the nightly reports
+a lost job. A resumed record keeps a lost draw; `record --retry-lost` runs it
+again, and a reader takes the new run in its place.
 
 **Each point's distribution** (`_draws_stats.py`, keyed as the nightly's
 verdicts): its runs, how many passed, its outcomes and failure types, the
@@ -212,7 +215,11 @@ draw by draw from the stored ratios, over the points the sweep keeps.
   reads as within the draws);
 * **the pooled rate of rare failures**, per family and for the suite, over the
   points failing on under 5% of runs in both: a change of the rare-flip rate no
-  single point can show;
+  single point can show. The points of one case row run on the same draws, so
+  their rare failures are not quite independent, and the test is a little
+  liberal: over 4,000 random halvings of #1914's record its p fell under 0.01 on
+  1.35% of them and under 0.05 on 6.2%. Read a pooled p near the threshold as
+  weak evidence;
 * **ratio shifts** (Mann–Whitney on log ratios at the same rate, and a 2-fold
   move of the median or 99th percentile), and tails that now reach half the
   allowance.
@@ -253,10 +260,12 @@ runs' signatures, by each section's rules), the type flips, and the near misses
 by #1915's rules. It carries what a record of these sets cannot give: 38 points
 a review's own draws found, which kept one outcome on all of this set's runs
 here, and 3 carriers, left out so their group's convergence row holds; each is
-checked against the record. It refuses to write a table with a mark that passed
-or failed as two types, an unmarked point that fails every run, a convergence
-row of the kept points that fails on a draw, or a flip whose failure no rule
-names: a new kind of failure is a finding to file.
+checked against the record. It refuses to write a table from records of two
+builds, from a record made with solver options, or from one with lost runs, and
+a table with a mark that passed or failed as two types, an unmarked point that
+fails every run, a convergence row of the kept points that fails on a draw, or
+a flip whose failure no rule names: each rule names a kind only for the failure
+its text describes, so a new kind of failure is a finding to file.
 
 ## What the seed found
 

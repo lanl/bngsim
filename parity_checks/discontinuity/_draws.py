@@ -312,7 +312,9 @@ def header(set_name: str, ds: list[float], options: Mapping, cases, label: str =
         "build": build,
         "build_id": build["id"],
         "suite": suite_digest(),
-        "options": {"sim": dict(options.get("sim", {})), "run": dict(options.get("run", {}))},
+        "options": json.loads(
+            json.dumps({"sim": dict(options.get("sim", {})), "run": dict(options.get("run", {}))})
+        ),
         "env": _env(),
         "judges": _judges(cases),
         "host": {
@@ -400,6 +402,10 @@ def encode(row_id: str, case: str, i: int, d: float, keys: list[str], rows, ids:
     }
 
 
+#: The subclasses a lost draw's runs carry, one per way a job is lost.
+LOST = ("job", "memory", "dead")
+
+
 def lost_line(row_id: str, case: str, i: int, d: float, keys: list[str], why: str, ids: dict):
     """A draw its job did not finish: every point lost, as the nightly reports
     a lost job's rows."""
@@ -475,11 +481,15 @@ def add_keys(root: Path, lists: Iterable[list[str]]) -> None:
     path.write_text(json.dumps(have) + "\n")
 
 
-def done_pairs(root: Path) -> dict[tuple[str, int], set[str]]:
-    """The keys each (row, draw) already holds."""
+def done_pairs(root: Path, retry_lost: bool = False) -> dict[tuple[str, int], set[str]]:
+    """The keys each (row, draw) already holds. With ``retry_lost`` a draw
+    recorded as lost counts as not run, so it runs again; a reader then takes
+    the run in place of the lost one."""
     keys = json.loads((root / "keys.json").read_text()) if (root / "keys.json").exists() else {}
     out: dict[tuple[str, int], set[str]] = {}
     for line in read_lines(root):
+        if retry_lost and line.get("lost"):
+            continue
         out.setdefault((line["row"], line["i"]), set()).update(keys.get(line["keys"], ()))
     return out
 
@@ -573,6 +583,18 @@ def _lines_in(path: Path) -> list[int]:
     return out
 
 
+def _drop_unfinished(path: Path) -> None:
+    """Cut a job's file back to its last whole line: a job killed while it
+    wrote a line leaves text a lost line must not be appended to."""
+    if not path.exists():
+        return
+    data = path.read_bytes()
+    end = data.rfind(b"\n") + 1
+    if end != len(data):
+        with open(path, "r+b") as f:
+            f.truncate(end)
+
+
 def draw_cap(case, n_points: int) -> float:
     """The longest a job may go without finishing a draw: every point cut at
     the case's timeout twice over, and five minutes for the references."""
@@ -590,6 +612,7 @@ def run_record(
     job_gb: float = 4.0,
     options: Mapping | None = None,
     label: str = "",
+    retry_lost: bool = False,
     log=print,
 ) -> dict:
     """Run every (row, draw) of the selection the record lacks. Returns a
@@ -602,7 +625,7 @@ def run_record(
     head = header(set_name, ds, options, cases.values(), label)
     head = open_record(root, head)
     add_keys(root, ([case.key(p) for p in pts] for case, _, pts in rows.values()))
-    done = done_pairs(root)
+    done = done_pairs(root, retry_lost)
     todo: list[dict] = []
     for row_id, (case, row, pts) in rows.items():
         keys = [case.key(p) for p in pts]
@@ -661,6 +684,7 @@ def run_record(
                 why,
                 {"build_id": head["build_id"], "suite": head["suite"]},
             )
+            _drop_unfinished(Path(spec["out"]))
             with open(spec["out"], "a") as f:
                 f.write(json.dumps(line) + "\n")
             finished += 1

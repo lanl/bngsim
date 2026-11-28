@@ -111,6 +111,7 @@ def cmd_record(args) -> int:
         job_gb=args.job_gb,
         options=options,
         label=args.label,
+        retry_lost=args.retry_lost,
         log=lambda msg: print(msg, flush=True),
     )
     print(json.dumps(out))
@@ -135,7 +136,7 @@ def _all_cases() -> dict:
 def cmd_status(args) -> int:
     import _draws_stats as ST
 
-    rec, pts = ST.points(Path(args.dir), _all_cases())
+    rec, pts = ST.points(Path(args.dir), _all_cases(), allow_foreign=True)
     head = rec.header
     by_case: dict[str, list[int]] = {}
     for pt in pts.values():
@@ -204,9 +205,13 @@ def cmd_compare(args) -> int:
     cases = _all_cases()
     ra, a = ST.points(Path(args.a), cases, _range(args.a_draws))
     rb, b = ST.points(Path(args.b), cases, _range(args.b_draws))
-    for name in ("set", "suite"):
-        if ra.header[name] != rb.header[name]:
-            print(f"note: the records differ in their {name}", file=sys.stderr)
+    for name in ("set", "suite", "host", "env"):
+        if ra.header.get(name) != rb.header.get(name):
+            print(
+                f"note: the records differ in their {name}: {ra.header.get(name)} and "
+                f"{rb.header.get(name)}",
+                file=sys.stderr,
+            )
     cmp = ST.compare(a, b, cases, q=args.q)
     md = ST.report_md(cmp, ra.header["label"] or args.a, rb.header["label"] or args.b)
     if args.json:
@@ -290,6 +295,7 @@ def main(argv=None) -> int:
     r.add_argument("--sim-option", type=_option, action="append", help="NAME=VALUE for Simulator")
     r.add_argument("--run-option", type=_option, action="append", help="NAME=VALUE for run()")
     r.add_argument("--label", default="")
+    r.add_argument("--retry-lost", action="store_true", help="run again the draws their jobs lost")
     r.set_defaults(fn=cmd_record)
 
     st = sub.add_parser("status", help="how far a record has got")

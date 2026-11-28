@@ -77,12 +77,34 @@ def _sens(key: str) -> str:
     return key.rsplit("sens=", 1)[1].split(",", 1)[0]
 
 
+def _columns(pt: ST.Point) -> bool:
+    """Every failing run failed by a sensitivity column's error."""
+    return bool(pt.sigs) and all(s.startswith("tol:d") for s in pt.sigs)
+
+
+def _species(pt: ST.Point) -> bool:
+    """Every failing run failed by a species' error."""
+    return bool(pt.sigs) and all(
+        s.startswith("tol:") and not s.startswith("tol:d") for s in pt.sigs
+    )
+
+
+def _lost(pt: ST.Point) -> bool:
+    return any(s.startswith("lost:") for s in pt.sigs)
+
+
 def kind_1914(key: str, pt: ST.Point) -> str | None:
-    """#1914's generator's rules, as it ran them."""
+    """#1914's generator's rules, as it ran them, each held to the failure it
+    names: CV_ERR_FAILURE (#1996 in a plain run), a row come back short
+    (#1799), or a column's error, named by where it shows."""
+    if _lost(pt):
+        return None
     if _only(pt, "cverr"):
         return "plain1996" if _sens(key) == "none" else "sens_cverr"
     if _only(pt, "short_row", "late_row"):
         return "short"
+    if not _columns(pt):
+        return None
     if key.startswith("abs_state"):
         return "abs"
     if key.startswith("step_clock[T0"):
@@ -112,22 +134,19 @@ def kind_1915_1(key: str, pt: ST.Point) -> str | None:
     """#1915 part 1's: a row on a stop come back short (#1799); in
     ``event_clock_reset`` a column past the pulse left with a residue (#1997)
     or, on a uniform grid, the row on the leading edge come back short with
-    the columns past it; otherwise a crossing on the state located off in time
-    (#2005)."""
-    name = _case(key)
+    the columns past it; a species off where a crossing on the state was
+    located off in time (#2005)."""
+    if _lost(pt):
+        return None
     if _only(pt, "short_row"):
         return "short"
-    if name == "event_clock_reset":
-        cols = {s.split(":", 1)[1].split("@", 1)[0] for s in pt.sigs if s.startswith("tol:d")}
-        if "grid=u31" in key and pt.sigs and all(s.endswith("@x") for s in pt.sigs):
+    if _case(key) == "event_clock_reset" and _columns(pt):
+        if "grid=u31" in key and all(s.endswith("@x") for s in pt.sigs):
             return "short_edge"
-        if (
-            cols
-            and all(c.endswith(("/dw", "/dc")) for c in cols)
-            and len(cols) == len([s for s in pt.sigs if s.startswith("tol:")])
-        ):
+        cols = {s.split(":", 1)[1].split("@", 1)[0] for s in pt.sigs}
+        if all(c.endswith(("/dw", "/dc")) for c in cols):
             return "residue"
-    if all(s.startswith("tol:") and not s.startswith("tol:d") for s in pt.sigs):
+    if _species(pt):
         return "located"
     return None
 
@@ -153,9 +172,24 @@ def _weak(key: str) -> bool:
 
 def kind_1915_2(key: str, pt: ST.Point) -> str | None:
     """#1915 part 2's, as most of a point's failing runs failed: a row on a
-    stop come back short (#1799); a plain run's CV_ERR_FAILURE (#1996); at a
-    weak share a stall, time-out or wrong column (#1779); otherwise a column
-    off at a crossing the clock carries (#1998's moved state)."""
+    stop come back short (#1799); a plain run's CV_ERR_FAILURE (#1996);
+    ``coupling_step``'s k_clock column off at rtol 1e-12 (#1985); at a weak
+    share a stall, time-out or wrong column (#1779); otherwise a column off at
+    a crossing the clock carries (#1998's moved state). A type flip at a weak
+    share is #1779's."""
+    if _lost(pt):
+        return None
+    if pt.passed == 0 and len(pt.types) > 1:
+        return "weak_type" if _weak(key) else None
+    if (
+        _case(key) == "coupling_step"
+        and "rtol=1e-12" in key
+        and pt.sigs
+        and all(
+            s.startswith("tol:d") and s.split("@", 1)[0].endswith("/dk_clock") for s in pt.sigs
+        )
+    ):
+        return "k_clock"
 
     def run(sig: str) -> str | None:
         if sig in ("short_row", "late_row"):
@@ -168,25 +202,37 @@ def kind_1915_2(key: str, pt: ST.Point) -> str | None:
             return "moved"
         return None
 
-    if pt.passed == 0 and len(pt.types) > 1:
-        return "weak_type"
     return _most(pt, run)
 
 
 def kind_1915_3(key: str, pt: ST.Point) -> str | None:
-    """#1915 part 3's, by case."""
+    """#1915 part 3's, by case, each held to the failure its text names."""
+    if _lost(pt):
+        return None
     name = _case(key)
     typeflip = pt.passed == 0 and len(pt.types) > 1
+    conv = _only(pt, "conv")
     if name == "parked_event_onto":
-        return "onto_type" if typeflip else "onto_short"
-    if name == "slide_curved" and typeflip:
+        if (
+            typeflip
+            and "conv" in pt.sigs
+            and all(
+                s == "conv" or (s.startswith("tol:") and not s.startswith("tol:d"))
+                for s in pt.sigs
+            )
+        ):
+            return "onto_type"
+        return "onto_short" if _species(pt) else None
+    if name == "slide_curved" and typeflip and _only(pt, "timeout", "conv"):
         return "chatter_type"
     if name == "slide_exit":
-        return "exit_offset" if _sens(key) == "none" else "refusal_conv"
+        if _sens(key) == "none":
+            return "exit_offset" if _species(pt) else None
+        return "refusal_conv" if conv else None
     if name == "slide_species":
-        return "slide_end_conv"
+        return "slide_end_conv" if conv else None
     if name == "slide_time":
-        return "time_slide"
+        return "time_slide" if conv else None
     return None
 
 
@@ -222,13 +268,26 @@ def _median(rs) -> float:
 
 
 def near_mark(pt: ST.Point) -> tuple[float, float] | None:
-    """(min, median) of a point that failed every run by its ratio, but on
-    some run within ``BAND`` of k."""
+    """(min, median), over the runs its ratio judged, of a point that failed
+    every run but on one of those came within ``BAND`` of k."""
     rs = pt.ratios
-    if not rs or pt.passed or len(rs) != pt.n:
+    if not rs or pt.passed:
         return None
     mn = min(rs)
     return (mn, _median(rs)) if mn < BAND * pt.k else None
+
+
+def _beside_short(pt: ST.Point) -> ST.Point:
+    """A point that failed for two reasons, its row come back short (#1799)
+    on some runs and another bug on the rest, read as the other bug's, as
+    #1915 marked such points."""
+    rest = {s: n for s, n in pt.sigs.items() if s not in ("short_row", "late_row")}
+    if not rest or len(rest) == len(pt.sigs):
+        return pt
+    other = ST.Point(pt.key, pt.case, n=pt.n, passed=pt.passed, k=pt.k)
+    other.sigs.update(rest)
+    other.types.update(pt.types)
+    return other
 
 
 def _n(x: float) -> str:
@@ -239,9 +298,20 @@ def _n(x: float) -> str:
 
 
 def generate(records: dict[str, object], cases: dict) -> Generated:
-    """The flip table from ``records`` (draw set name -> record directory)."""
+    """The flip table from ``records`` (draw set name -> record directory).
+    The records must be of one build, with no solver options, and every one
+    of their runs must have run: a table describes the default engine of one
+    build."""
     g = Generated()
     by_set: dict[str, dict[str, ST.Point]] = {}
+    builds = {}
+    for name, root in records.items():
+        head = ST.header_of(root)
+        builds[name] = head["build_id"]
+        if head.get("options", {}).get("sim") or head.get("options", {}).get("run"):
+            g.problems.append(f"the record of {name!r} ran with solver options {head['options']}")
+    if len(set(builds.values())) > 1:
+        g.problems.append(f"the records are of different builds: {builds}")
     for sec in I.SECTIONS:
         if sec.set not in records:
             g.problems.append(f"section {sec.name}: no record of draw set {sec.set!r} was given")
@@ -275,6 +345,12 @@ def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
                     f"{key}: the record holds {have} runs of it, the section {n_runs}"
                 )
                 continue
+            if pt.lost:
+                g.problems.append(
+                    f"{key}: {pt.lost} of its runs were lost by their jobs; run them again "
+                    "(record --retry-lost)"
+                )
+                continue
             if key in case.known:
                 if pt.passed:
                     g.problems.append(f"{key}: marked, but passed {pt.passed} of {pt.n} runs")
@@ -304,7 +380,7 @@ def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
                 g.source[key] = "override" if key in I.KIND_OVERRIDES else "measured"
             elif pt.passed == 0:
                 nm = near_mark(pt) if sec.band else None
-                tag = I.KIND_OVERRIDES.get(key) or (rule(key, pt) if rule else None)
+                tag = I.KIND_OVERRIDES.get(key) or (rule(key, _beside_short(pt)) if rule else None)
                 if nm and tag in I.NEAR_MARK_PHRASE:
                     kind = f"nearmark_{tag}_{_n(nm[0])}"
                     why[kind] = (
@@ -406,7 +482,9 @@ def _converge_check(g: Generated, records: dict, cases: dict) -> None:
                 continue
             with_it = {**kept, c: kept[c] | {key}}
             _, pts2 = ST.points(records[sec.set], {c: sub[c]}, kept=with_it)
-            if not any(p.converge and p.passed != p.n for p in pts2.values()):
+            point = next(p for p in sub[c]._product() if sub[c].key(p) == key)
+            row = pts2.get(sub[c].converge_key(point.group))
+            if row is None or row.passed == row.n:
                 g.problems.append(f"{key}: a carrier, but its group's row holds with it kept")
 
 

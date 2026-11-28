@@ -141,6 +141,7 @@ class Point:
     ratios: list[float] = field(default_factory=list)  # judged runs, in draw order
     fracs: list[float] = field(default_factory=list)  # the same, over the allowance
     k: float = 0.0  # max(k_state, k_sens), the near-miss rule's k
+    lost: int = 0  # runs a job lost (TIMEOUT job, EXCEPTION dead or memory)
     known: int | None = None
     converge: bool = False
 
@@ -184,7 +185,13 @@ def _judge_of(case, header: dict) -> tuple[float, float, bool]:
             f"{case.name}'s judge reads its peak over {case.judge.peak!r} now and "
             f"{was.get('peak')!r} in the record: its ratios need new draws"
         )
-    return k_state, k_sens, (k_state, k_sens) != (was["k_state"], was["k_sens"])
+    rejudge = (k_state, k_sens) != (was["k_state"], was["k_sens"])
+    if rejudge and getattr(case.reference, "kind", "") == "none":
+        raise D.RecordError(
+            f"{case.name}'s k changed, and its invariants' ratios are not in the record: "
+            "it needs new draws"
+        )
+    return k_state, k_sens, rejudge
 
 
 def _outcome(o, sr, cr, judged, k_state, k_sens, rejudge) -> str:
@@ -197,13 +204,22 @@ def _outcome(o, sr, cr, judged, k_state, k_sens, rejudge) -> str:
 
 
 def points(
-    root: Path, cases: dict, draws: tuple[int, int] | None = None, kept: dict | None = None
+    root: Path,
+    cases: dict,
+    draws: tuple[int, int] | None = None,
+    kept: dict | None = None,
+    allow_foreign: bool = False,
 ) -> tuple[Record, dict[str, Point]]:
     """Every point a record holds, and the convergence row of every group of
     kept points it holds whole, keyed as the nightly's verdicts. ``draws``
     (A, B) reads draw indices A <= i < B only. ``kept`` (case name to its set
     of kept keys) stands in for each case's own ``points()`` when the
-    convergence groups are formed: the flip table being regenerated, say."""
+    convergence groups are formed: the flip table being regenerated, say.
+
+    A record with lines from another build or version of the suite than its
+    header's is refused, unless ``allow_foreign`` (``status`` reads it to say
+    so). A draw a resumed record ran twice counts once, its first run; a lost
+    draw run again counts as its run."""
     import _judge as J
 
     root = Path(root)
@@ -216,22 +232,17 @@ def points(
     ratio_at: dict[str, dict[int, float | None]] = {}
     judges: dict[str, tuple[float, float, bool]] = {}
     foreign: list[tuple[str, int]] = []
-    for line in D.read_lines(root):
+    lost_lines: list[dict] = []
+
+    def take(line: dict, case) -> None:
         i = int(line["i"])
-        if draws is not None and not (draws[0] <= i < draws[1]):
-            continue
-        case = cases.get(line["case"])
-        if case is None:
-            continue
-        if line.get("build_id") != head["build_id"] or line.get("suite") != head["suite"]:
-            foreign.append((line["row"], i))
         if case.name not in judges:
             judges[case.name] = _judge_of(case, head)
         k_state, k_sens, rejudge = judges[case.name]
         for j, key in enumerate(keys_by_id[line["keys"]]):
             mask = seen.setdefault(key, bytearray(n_set))
             if mask[i]:
-                continue  # a draw a resumed record ran twice: the first counts
+                continue
             mask[i] = 1
             pt = out.get(key)
             if pt is None:
@@ -242,6 +253,8 @@ def points(
             o = _outcome(D.OUTCOME[line["o"][j]], sr, cr, judged, k_state, k_sens, rejudge)
             pt.n += 1
             pt.outcomes[o] += 1
+            if sub in D.LOST:
+                pt.lost += 1
             if o == "PASS":
                 pt.passed += 1
             else:
@@ -256,6 +269,28 @@ def points(
             if case.judge.converge:
                 ratio = max(sr, cr or 0.0) if o in ("PASS", "DIFF") and sr is not None else None
                 ratio_at.setdefault(key, {})[i] = ratio
+
+    for line in D.read_lines(root):
+        i = int(line["i"])
+        if draws is not None and not (draws[0] <= i < draws[1]):
+            continue
+        case = cases.get(line["case"])
+        if case is None:
+            continue
+        if line.get("build_id") != head["build_id"] or line.get("suite") != head["suite"]:
+            foreign.append((line["row"], i))
+        if line.get("lost"):
+            lost_lines.append(line)  # read last: a run of the same draw takes its place
+            continue
+        take(line, case)
+    for line in lost_lines:
+        take(line, cases[line["case"]])
+    if foreign and not allow_foreign:
+        raise D.RecordError(
+            f"{root}: {len(foreign)} lines come from another build or version of the suite than "
+            f"its header's (the first: {foreign[0][0]}, draw {foreign[0][1]}): it was changed while "
+            "its draws ran. Make a new record."
+        )
     for case in cases.values():
         if not case.judge.converge:
             continue
