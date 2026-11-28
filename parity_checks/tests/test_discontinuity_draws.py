@@ -158,6 +158,17 @@ def test_a_line_keeps_each_runs_outcome_ratios_and_failing_note():
     )
 
 
+def test_a_lost_draw_reads_as_the_nightly_reads_a_lost_job_and_a_steady_state_as_unjudged():
+    keys = ["a", "b"]
+    stalled = D.lost_line("r", "c", 4, 0.0, keys, "job", {"build_id": "b", "suite": "s"})
+    assert stalled["o"] == "TT" and set(stalled["sub"].values()) == {"job"}
+    dead = D.lost_line("r", "c", 4, 0.0, keys, "dead", {"build_id": "b", "suite": "s"})
+    assert dead["o"] == "EE" and set(dead["sub"].values()) == {"dead"}
+    # A steady state that reports converged=False is DIFF whatever its ratio.
+    ss = _row("DIFF", "steady_state reports converged=False; species 1x tol", sr=1.0, cr=None)
+    assert D.encode("r", "c", 0, 0.0, ["a"], [ss], {})["j"] == "0"
+
+
 def test_a_record_skips_a_line_its_job_died_writing_and_refuses_a_broken_one(tmp_path):
     (tmp_path / "runs").mkdir()
     f = tmp_path / "runs" / "a.jsonl"
@@ -281,6 +292,28 @@ def test_a_new_k_rejudges_a_record_and_a_new_peak_needs_new_draws(tmp_path):
     window = dataclasses.replace(case, judge=Judge(peak="window", converge=False, why="a test"))
     with pytest.raises(D.RecordError, match="peak"):
         ST.points(root, {case.name: window})
+
+
+def test_a_ratio_rounded_onto_k_keeps_its_verdict_while_k_is_unchanged(tmp_path):
+    case = BY_NAME["min_state"]
+    k = case.key(case.points()[0])
+    edge = {k: [("DIFF", None, 1000.0, None, "species 1e3x tol")] * 10}
+    assert ST.points(_record(tmp_path, [case], edge), {case.name: case})[1][k].passed == 0
+
+
+def test_a_convergence_row_reads_the_columns_ratio(tmp_path):
+    case = BY_NAME["step_time"]
+    group = case.groups(case.points())
+    g, pts = next((g, ps) for g, ps in group.items() if ps[0].sens)
+    # Species fall with rtol; the columns stop falling at 1e-10.
+    runs = {}
+    for p, (srat, crat) in zip(
+        pts, [(5.0, 5.0), (4.0, 4.0), (3.0, 100.0), (2.0, 900.0)], strict=True
+    ):
+        runs[case.key(p)] = [("PASS", None, srat, crat, "")] * 10
+    _, stats = ST.points(_record(tmp_path, [case], runs), {case.name: case})
+    row = stats[case.converge_key(g)]
+    assert row.converge and row.outcomes == {"DIFF": 10}
 
 
 def test_a_draw_run_twice_counts_once(tmp_path):
@@ -407,6 +440,40 @@ def test_a_comparison_flags_a_rate_beyond_the_draws_and_not_one_within_them():
     assert [r["key"] for r in back["now_always_pass"]] == ["x|1"]
 
 
+def test_a_rate_change_is_judged_by_its_q_not_its_p():
+    keys = [f"x|{i}" for i in range(300)]
+    a = {k: _pt(k, 0, 480) for k in keys}
+    b = {k: _pt(k, 9 if i == 0 else 0, 480) for i, k in enumerate(keys)}
+    assert ST.fisher(0, 480, 9, 471) < 0.01
+    c = ST.compare(a, b, BY_NAME)
+    assert c["rate_changed"] == []  # p < 0.01 alone, but q over 300 points is not
+    assert [r["key"] for r in c["new_types"]] == ["x|0"]
+
+
+def test_the_pooled_rate_weighs_each_sides_runs_and_leaves_loud_points_out():
+    keys = [f"min_state[k={i}]|m" for i in range(400)]
+    a = {k: _pt(k, 1 if i < 10 else 0, 480) for i, k in enumerate(keys)}
+    double = {k: _pt(k, 2 if i < 10 else 0, 960) for i, k in enumerate(keys)}
+    assert not ST.compare(a, double, BY_NAME)["pooled"]["suite"]["changed"]
+    half = {k: _pt(k, 1 if i < 10 else 0, 240) for i, k in enumerate(keys)}
+    assert not ST.compare(a, half, BY_NAME)["pooled"]["suite"]["changed"]
+    loud = dict(a) | {"min_state[k=x]|m": _pt("min_state[k=x]|m", 400, 480)}
+    loud_b = dict(a) | {"min_state[k=x]|m": _pt("min_state[k=x]|m", 300, 480)}
+    c = ST.compare(loud, loud_b, BY_NAME)
+    assert c["pooled"]["suite"]["points"] == 400 and not c["pooled"]["suite"]["changed"]
+
+
+def test_a_shift_under_twofold_is_not_reported_however_significant():
+    import random
+
+    rng = random.Random(5)
+    tight = [10 ** rng.uniform(1, 1.05) for _ in range(200)]
+    moved = [r * 1.3 for r in tight]
+    assert ST.mann_whitney(tight, moved) < 1e-10
+    c = ST.compare({"x|1": _pt("x|1", 0, 200, tight)}, {"x|1": _pt("x|1", 0, 200, moved)}, BY_NAME)
+    assert c["ratio_shift"] == []
+
+
 def test_the_pooled_rate_sees_rare_failures_no_point_can():
     keys = [f"min_state[k={i}]|m" for i in range(400)]
     a = {k: _pt(k, 1 if i < 10 else 0, 480) for i, k in enumerate(keys)}
@@ -530,6 +597,60 @@ def test_the_band_names_its_near_misses_from_the_record(tmp_path, monkeypatch):
     assert "up to 700 times its tolerance against a median of 100" in g.why["t"]["near_700_100"]
 
 
+def test_near_misses_follow_1915s_rules():
+    def pt(rs, failed=0):
+        return _pt("x|1", failed, len(rs), rs)
+
+    assert G.near(pt([100.0] * 9 + [600.0]), band=False) == (600.0, 100.0)
+    assert G.near(pt([500.0] * 9 + [600.0]), band=False) is None  # its median is high
+    assert G.near(pt([500.0] * 9 + [700.0]), band=True) == (700.0, 500.0)  # past k/1.5
+    assert G.near(pt([500.0] * 9 + [650.0]), band=True) is None
+    assert G.near(pt([400.0] * 10), band=False) is None
+    assert G.near_mark(pt([1200.0] + [3000.0] * 9, failed=10)) == (1200.0, 3000.0)
+    assert G.near_mark(pt([1600.0] * 10, failed=10)) is None
+    assert G.near_mark(pt([1200.0] * 10, failed=9)) is None
+
+
+def test_1914s_and_1915s_kind_rules_read_their_keys():
+    def pt(*sigs):
+        p = _pt("x|1", 3, 10)
+        p.sigs.clear()
+        for s_ in sigs:
+            p.sigs[s_] = 1
+        return p
+
+    assert (
+        G.kind_1914("pulse_clock[c=12.5]|rtol=1e-12,grid=u4,sens=none", pt("cverr")) == "plain1996"
+    )
+    assert (
+        G.kind_1914("pulse_clock[c=12.5]|rtol=1e-12,grid=u4,sens=kx", pt("cverr")) == "sens_cverr"
+    )
+    assert (
+        G.kind_1914("step_clock[c=1.0]|rtol=1e-12,grid=u4,sens=k0", pt("tol:dX()/dc")) == "moved"
+    )
+    assert (
+        G.kind_1914("step_clock[T0=-49.95]|rtol=1e-12,grid=u4,sens=k0", pt("tol:dX()/dc"))
+        == "short_past"
+    )
+    assert (
+        G.kind_1914("pulse_clock[T0=-49.95]|rtol=1e-10,grid=u4,sens=w", pt("tol:dX()/dw"))
+        == "lost"
+    )
+    assert (
+        G.kind_1914("pulse_clock[T0=-49.95]|rtol=1e-12,grid=u4,sens=w", pt("tol:dX()/dw"))
+        == "moved"
+    )
+    assert G._weak("coupling_step[a=1.03,b=0.015]|m") and G._weak(
+        "coupling_step[a=0.97,b=-0.015]|m"
+    )
+    assert not G._weak("coupling_step[a=1.1,b=0.05]|m") and not G._weak("step_clock[a=1.0]|m")
+    key = "coupling_triangle[a=1.1,b=0.05]|rtol=1e-12,grid=u31,sens=kx"
+    assert G.kind_1915_2(key, pt("tol:dX()/dw@x")) == "moved"
+    assert (
+        G.kind_1915_2(key.replace("a=1.1,b=0.05", "a=1.01,b=0.005"), pt("tol:dX()/dw@x")) == "weak"
+    )
+
+
 def test_regeneration_refuses_what_it_cannot_read(tmp_path, monkeypatch):
     a, b, c = _keys(3)
     runs = {
@@ -560,6 +681,52 @@ def test_a_carried_entry_the_record_contradicts_is_refused(tmp_path, monkeypatch
     )
     assert g.entries["t"][b] == (10, "review_short") and g.source[b] == "carried"
     assert [p for p in g.problems if a in p] and not [p for p in g.problems if b in p]
+
+
+def _gen_step(tmp_path, monkeypatch, runs, carried=None):
+    sec = dataclasses.replace(_section(), cases=("step_time",))
+    monkeypatch.setattr(G, "I", _input(sec, carried=carried))
+    monkeypatch.setitem(G.KIND_RULES, "t", lambda key, pt: "short")
+    root = _record(tmp_path, [BY_NAME["step_time"]], runs)
+    return G.generate({"random:7:10": root}, {"step_time": BY_NAME["step_time"]})
+
+
+def _fail_marks(case):
+    return {
+        k: [("DIFF", None, 5e3, None, "species 5e3x tol")] * 10
+        for k in case.known
+        if "|converge" not in k
+    }
+
+
+def test_a_mark_that_passes_is_refused(tmp_path, monkeypatch):
+    case = BY_NAME["step_time"]
+    runs = _fail_marks(case)
+    mark = next(iter(runs))
+    runs[mark] = [_pass()] + runs[mark][1:]
+    g = _gen_step(tmp_path, monkeypatch, runs)
+    assert [p for p in g.problems if p.startswith(mark) and "marked, but passed 1" in p]
+
+
+def test_a_carrier_must_carry_its_group_across_the_rule(tmp_path, monkeypatch):
+    case = BY_NAME["step_time"]
+    group = case.groups(case.points())
+    g, pts = next((g, ps) for g, ps in group.items() if not ps[0].sens)
+    runs = _fail_marks(case)
+    for p, srat in zip(pts, [5.0, 4.0, 3.0, 700.0], strict=True):
+        runs[case.key(p)] = [("PASS", None, srat, None, "")] * 10
+    carrier = case.key(pts[-1])
+    gen = _gen_step(tmp_path / "a", monkeypatch, runs, carried={carrier: (10, "carrier_x")})
+    assert gen.entries["t"][carrier] == (10, "carrier_x") and gen.problems == []
+    # Without the carrier left out, its row fails on every draw.
+    gen = _gen_step(tmp_path / "b", monkeypatch, runs)
+    assert any(
+        p.startswith(case.converge_key(g)) and "fails on 10 of 10" in p for p in gen.problems
+    )
+    # A carrier whose row would hold anyway is refused.
+    calm = dict(runs) | {carrier: [("PASS", None, 2.0, None, "")] * 10}
+    gen = _gen_step(tmp_path / "c", monkeypatch, calm, carried={carrier: (10, "carrier_x")})
+    assert any(p.startswith(carrier) and "holds with it kept" in p for p in gen.problems)
 
 
 def test_the_rendered_table_reads_back_as_written(tmp_path, monkeypatch):
