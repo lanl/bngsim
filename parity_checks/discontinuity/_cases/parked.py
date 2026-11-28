@@ -12,10 +12,23 @@ lands).
 
 from __future__ import annotations
 
+import dataclasses as _dc
+
 from _branchwise import Spec, Surface
 from _case import Axes, Case, Judge, Known, SteadyState, Switch, Uniform, point
-from _closed_forms import parked_zero_window, slow_threshold
-from _reference import Limit
+from _closed_forms import (
+    parked_asymptote,
+    parked_event_onto,
+    parked_on_surface,
+    parked_zero_window,
+    slow_threshold,
+)
+from _reference import Limit, Permitted
+
+from _cases import _families as _F
+from _cases.pulse import _known
+from _cases.residual import _net
+from _cases.step import STATE_GRIDS
 
 # ── #1796: a slowly approached threshold, through steady_state() ────────────
 #
@@ -226,4 +239,200 @@ CASES = (
             "dY/da = dY/dq = 0 for -6.44 and -1. The == spelling is refused."
         ),
     ),
+)
+
+
+# ── #1915: states parked exactly on a surface (the #1279 and #1451 line) ─────
+
+
+#: #1279's rule: a stretch on a surface may be refused only where its exit lies
+#: inside the run.
+EXIT_INSIDE = "#1279: a stretch on a surface whose exit lies inside the run may be refused by name"
+
+
+def _permit(cf, fn):
+    return _dc.replace(cf, permits=fn)
+
+
+ON_PARAMS = {"th": 3.0, "k": 0.2, "kb": 1.0, "tp": 5.0, "kp": 1.0, "kc": 2.0}
+ON = _net(
+    ON_PARAMS,
+    ["out() if(Xobs>th,k,0)", "push() if(time()>tp,kp,0)", "fy() if(Xobs>th,0,kb)"],
+    ["T() 0", "X() th", "Y() 0"],
+    ["0 1 kc", "2 0 out", "0 2 push", "0 3 fy"],
+    ["Xobs 2"],
+)
+ON_COLS = ("kb", "tp", "kp", "k", "th")
+
+EVENT_ONTO = """\
+species A, B, Y; A = 10; B = 1; Y = 0
+a = 0.5; q = 2; kb = 1; kp = 1; te = 1
+J1: A -> ; a*A
+J2: -> B; kp*piecewise(q - A, q - A > 0, 0)
+J3: -> Y; piecewise(kb, B == 0, 0)
+E1: at (time >= te): B = 0
+"""
+ONTO_COLS = ("a", "q", "kb", "te")
+
+ASYM_PARAMS = {"k": 1.0, "th": 1.0, "dl": 1e-3, "k1": 1.0, "k2": 0.1}
+ASYM = _net(
+    ASYM_PARAMS,
+    ["fin() k*(th-dl)", "fy() if(Xobs>=th,k1,k2)"],
+    ["X() 0", "Y() 0"],
+    ["0 1 fin", "1 0 k", "0 2 fy"],
+    ["Xobs 1"],
+)
+ASYM_COLS = ("k", "k2", "k1")
+
+CASES = (
+    *CASES,
+    Case(
+        name="parked_on_surface",
+        family="parked",
+        model=ON,
+        fmt="net",
+        switches=(Switch("X>th", "state", "jump"), Switch("push", "time", "jump")),
+        params=ON_PARAMS,
+        t_span=(0.0, 30.0),
+        observe=("T()", "X()", "Y()"),
+        reference=_permit(
+            parked_on_surface(),
+            lambda p, sens: (
+                Permitted(EXIT_INSIDE, "SensitivityRefusedForParametersError")
+                if sens and p["tp"] < 30.0
+                else None
+            ),
+        ),
+        axes=Axes(
+            params=(
+                {},  # X sits on th until the push at 5
+                {"tp": 25.0},
+                {"tp": 25.37},
+                {"tp": 40.0},  # the stay outlasts the run: no exit inside it
+                {"kb": 2.5},
+                {"kp": 3.0},
+            ),
+            grids=_F.GRIDS,
+            sens=((), ON_COLS),
+        ),
+        slice=(
+            point(1e-12, _F.Aligned(31), ON_COLS),
+            point(1e-10, _F.Offset(31), ON_COLS, tp=40.0),
+            point(1e-8, _F.Aligned(2), ON_COLS, tp=25.37),
+            point(1e-6, _F.Uniform(31), ON_COLS, kp=3.0),
+            point(1e-12, _F.Uniform(4), (), tp=25.0),
+        ),
+        judge=Judge(),
+        note=(
+            "X starts exactly on its surface, X = th, where its own branch's flow is 0, so it stays "
+            "there while Y is made at kb; a time switch at tp lifts it off. Which branch holds on "
+            "the surface is the expression's: if(X > th, ...) is false there. Every column has a "
+            "value; a sensitivity run may refuse them where the stay's exit lies inside the run "
+            "(#1279), and must give them where the stay outlasts it."
+        ),
+    ),
+    Case(
+        name="parked_event_onto",
+        family="parked",
+        model=EVENT_ONTO,
+        fmt="antimony",
+        switches=(
+            Switch("B==0", "state", "jump"),
+            Switch("q-A>0", "state", "bend"),
+            Switch("E1", "time", "jump"),
+        ),
+        params={"a": 0.5, "q": 2.0, "kb": 1.0, "kp": 1.0, "te": 1.0},
+        t_span=(0.0, 30.0),
+        observe=("A", "Y"),
+        reference=_permit(
+            parked_event_onto(),
+            lambda p, sens: (
+                Permitted(EXIT_INSIDE, "SensitivityRefusedDuringRunError", match="branches on")
+                if sens
+                else None
+            ),
+        ),
+        axes=Axes(
+            params=({}, {"te": 2.5}, {"a": 0.2}, {"q": 1.0}, {"kb": 3.0}),
+            grids=STATE_GRIDS,
+            sens=((), ONTO_COLS),
+        ),
+        slice=(
+            point(1e-12, _F.Aligned(31), ONTO_COLS),
+            point(1e-10, STATE_GRIDS[-1], ONTO_COLS, te=2.5),
+            point(1e-8, _F.Aligned(2), ONTO_COLS, a=0.2),
+            point(1e-6, _F.Uniform(31), ONTO_COLS, q=1.0),
+            point(1e-12, _F.Uniform(4), (), kb=3.0),
+        ),
+        judge=Judge(),
+        note=(
+            "#1279's first row: an event sets B = 0 onto the equality B == 0 that Y's rate reads, "
+            "and B sits on it until A falls through q. Y = kb*(min(t, t*) - te); #1279 found its "
+            "columns came back 0 with no warning, and a sensitivity run now refuses them, which "
+            "#1279's rule permits as the stay's exit lies inside the run."
+        ),
+    ),
+    Case(
+        name="parked_asymptote",
+        family="parked",
+        model=ASYM,
+        fmt="net",
+        switches=(Switch("X>=th", "state", "jump"),),
+        params=ASYM_PARAMS,
+        t_span=(0.0, 30.0),
+        observe=("X()", "Y()"),
+        reference=_permit(
+            parked_asymptote(),
+            lambda p, sens: (
+                Permitted(
+                    "#1548: a state at rest within the run's tolerance of the step may be refused by name",
+                    "SimulationError",
+                    match="come to rest on the surface",
+                )
+                if p["dl"] <= 1e-9 * p["th"]
+                else None
+            ),
+        ),
+        axes=Axes(
+            params=(
+                {},  # X rises to 0.999 and stays clear of the step
+                {"dl": 0.0},  # X approaches th itself, never reaching it
+                {"k": 2.0, "dl": 0.0},  # faster: in doubles X rounds onto th by t = 18
+                {"dl": 1e-12},  # GH #176's park, 1e-12 under the step
+                {"k": 2.0},
+            ),
+            grids=(_F.Uniform(4), _F.Uniform(31)),
+            sens=((), ASYM_COLS),
+        ),
+        slice=(
+            point(1e-12, _F.Uniform(31), ASYM_COLS),
+            point(1e-10, _F.Uniform(4), ASYM_COLS, dl=0.0),
+            point(1e-8, _F.Uniform(31), (), k=2.0, dl=0.0),
+            point(1e-6, _F.Uniform(4), (), dl=1e-12),
+        ),
+        judge=Judge(),
+        note=(
+            "#1451's mechanism without its model: X approaches th - dl from below and never reaches "
+            "the step, so Y = k2*t. With dl at 0 or 1e-12 the state rests inside every tolerance of "
+            "the step: a run may refuse it as come to rest (#1548), and must not take the far "
+            "branch."
+        ),
+    ),
+)
+
+#: What parked_event_onto's marks fail with.
+ONTO_SHORT = (
+    AssertionError,
+    "#2020: Y, made while B sits on B == 0, comes back short in a plain run, as if B left 0 "
+    "before A reached q",
+)
+_ONTO_MARKS = {
+    (2020, ONTO_SHORT): [
+        ({}, (), ("1e-08",), ("u4",)),
+        ({"a": 0.2}, (), ("1e-10",), ("aligned2",)),
+        ({"kb": 3.0}, (), ("1e-08",), ("aligned31", "u31")),
+    ],
+}
+CASES = tuple(
+    _F.with_marks(c, _known(c, _ONTO_MARKS)) if c.name == "parked_event_onto" else c for c in CASES
 )

@@ -176,6 +176,9 @@ class Permitted:
 
     reason: str
     refusal: str | type = SENSITIVITY_REFUSAL
+    #: Text the refusal's message must hold, where its class alone is too broad
+    #: (a refusal that is a plain SimulationError, as #1548's rest is).
+    match: str = ""
 
 
 #: ``permits(params, sens) -> Permitted | None``.
@@ -364,20 +367,26 @@ class NoReference:
     why: str
     invariants: tuple[Invariant, ...] = ()
     expect_refusal: type[BaseException] | str | None = None
+    #: A refusal owed by a point with columns only (``expect_refusal`` is owed by
+    #: every point): where the species can be checked but the columns have no
+    #: value, as on a slide whose Filippov blend is not unique (#1915).
+    columns_refusal: type[BaseException] | str | None = None
     kind: str = field(default="none", init=False)
 
     def crossings(self, params: dict, t_span) -> tuple[float, ...]:
         return ()
 
     def owed(self, params: dict, sens: Sequence[str]) -> Owed | None:
-        if self.expect_refusal is None:
-            return None
-        return Owed(self.why, self.expect_refusal)
+        if self.expect_refusal is not None:
+            return Owed(self.why, self.expect_refusal)
+        if sens and self.columns_refusal is not None:
+            return Owed(self.why, self.columns_refusal)
+        return None
 
     def check_case(self, case) -> None:
         from _case import CaseError
 
         if not self.why:
             raise CaseError(f"case {case.name!r}: NoReference must say why there is none")
-        if not self.invariants and self.expect_refusal is None:
+        if not self.invariants and self.expect_refusal is None and self.columns_refusal is None:
             raise CaseError(f"case {case.name!r}: NoReference checks nothing")
