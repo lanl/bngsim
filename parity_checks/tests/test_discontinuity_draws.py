@@ -1654,3 +1654,21 @@ def test_1914s_rule_names_a_point_that_failed_two_ways_for_both():
     why = {k: v for s in I.SECTIONS for k, v in s.why.items()}
     for kind in ("short", "lost", "moved", "abs", "plain1996", "short_past"):
         assert why[kind].startswith(G.ON_FAILED), kind
+
+
+def test_a_near_miss_reports_the_run_nearest_its_own_allowance():
+    """A species ratio of 600 is 0.6 of k_state; a column ratio of 45 is 0.9 of
+    k_sens = 50. The near miss is the column's run, and its ratio is 45."""
+    p = ST.Point("x|1", "clock_step", n=10, passed=10, k=1e3)
+    runs = [(600.0, 5.0), (1.0, 45.0)] + [(1.0, 5.0)] * 8
+    p.ratios = [max(s, c) for s, c in runs]
+    p.fracs = [max(s / 1e3, c / 50.0) for s, c in runs]
+    assert G.near(p, band=False) == (45.0, 5.0)
+
+
+def test_check_names_a_changed_count_of_1912s_cases():
+    text = Path(_flips.__file__).read_text()
+    key = next(iter(_flips.FLIPS_1912))
+    passed, kind = _flips.FLIPS_1912[key]
+    changed = text + f"\nFLIPS_1912[{key!r}] = ({passed - 1}, {kind!r})\n"
+    assert any(d.startswith(f"FLIPS_1912[{key!r}]") for d in G.check(changed))
