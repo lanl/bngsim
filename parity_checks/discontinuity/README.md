@@ -33,6 +33,12 @@ each point's outcome distribution, and compares two records. It is on demand,
 like the corpus A/B, and in no CI leg. "Judging a change by distributions" says
 when to read it instead of the nightly's rows.
 
+`discontinuity_amici.py` runs the suite's points through AMICI as well, under
+the same draws, and gives each point a verdict: a bug of bngsim's switch
+design, a limit both engines share, or AMICI's own failure. AMICI is in no
+dependency and no CI leg; "AMICI on the suite" below has the run and what it
+found.
+
 ## A case
 
 A case is a `Case` in `_cases/<family>.py` (`_case.py` documents each field):
@@ -296,6 +302,251 @@ a table with a mark that passed or failed as two types, an unmarked point that
 fails every run, a convergence row of the kept points that fails on a draw, or
 a flip whose failure no rule names: each rule names a kind only for the failure
 its text describes, so a new kind of failure is a finding to file.
+
+## AMICI on the suite (#2036)
+
+AMICI already integrates a rate-law switch the way #1781 proposes bngsim
+should: each switch has a branch variable, flipped only at a located root, and
+the run restarts at the crossing. Both engines run on CVODES. So the suite's
+points run through AMICI, judged against the same references under the same
+atol draws, split what phase 0 found in two. A point bngsim gets wrong and
+AMICI right is a bug of bngsim's switch design, and phase 3's target. A point
+both get wrong in the same way is a limit of CVODES, which the contract (#1916)
+should state as owed. AMICI is in no dependency and no CI leg: the records are
+made on demand, and what they show is committed as data under `amici-verdicts/`.
+
+```bash
+D=parity_checks/discontinuity
+.venv/bin/python $D/discontinuity_amici.py build
+.venv/bin/python $D/discontinuity_amici.py plan --fast fast.keys --slow slow.keys
+.venv/bin/python $D/discontinuity_draws.py record /tmp/draws/bn --set runs1915 --keys-from fast.keys --workers 12 --chunk 48
+.venv/bin/python $D/discontinuity_draws.py record /tmp/draws/bn --set runs1915 --keys-from slow.keys --draws 0:24 --workers 12
+.venv/bin/python $D/discontinuity_draws.py record /tmp/draws/am --engine amici --set runs1915 --keys-from fast.keys --workers 12 --chunk 48
+.venv/bin/python $D/discontinuity_draws.py record /tmp/draws/am --engine amici --set runs1915 --keys-from slow.keys --draws 0:24 --workers 12
+.venv/bin/python $D/discontinuity_amici.py attribute /tmp/draws/bn /tmp/draws/am --write
+```
+
+`build` builds every case in AMICI, four at a time, and names those it cannot
+be given. `plan` runs each point once on each engine, failing runs included,
+and sets apart the points either takes 50 ms or more on: AMICI's runs on the
+triangles struggle for seconds before they fail, and a record keeps no time
+for a run that fails. Those points run on the first 24 draws of `runs1915`,
+the rest on all 480, one engine at a time so that no run is starved into a
+time-out. `attribute` gives each point its verdict and writes the data.
+`probe KEY --draw I` shows both engines' runs of one point at one draw, and
+AMICI's a decade tighter, for the hand reads. `compare` reads the two records
+as any two, with bngsim as A.
+
+**How a point reaches AMICI** (`_amici.py`, whose docstring has the details):
+
+- **The model.** A `.net` case is written as SBML by `net_to_sbml`, an
+  Antimony case converted as `Model.from_antimony_string` converts it. Every
+  id takes the prefix `bs_`: AMICI renames only the ids it reserves, and
+  `x0`, the name of a function it generates, broke `slide_species`'s build.
+- **The values.** Each row's values are set with no parameter scaling, so
+  each is the suite's double, and they stay so through the run: AMICI
+  recomputes a log-scaled parameter as `exp(log(v))` when it runs, which is
+  not `v` for 45% of the swept values (25.0 among them) and would move a
+  crossing by an ulp. The values AMICI holds are read back, before the run
+  and after it, to the bit.
+- **The tolerances.** The state's atol is the suite's at the draw. AMICI takes
+  one absolute tolerance for all the columns of a run, where the judge holds
+  each column to its own, `atol/|p|` (atol at p = 0). So each parameter a case
+  takes a column of is written, in every formula that reads it, as
+  `q__s * q__u + q__z`: the run sets `q__s` to the value, `q__u` to 1 and
+  `q__z` to 0, so the formula is the value to the bit, and takes the column of
+  `q__u`, `v·dx/dq`, which atol holds to exactly `atol/|v|` (at v = 0 the
+  column of `q__z`, `dx/dq`, at atol). One run carries every column, as
+  bngsim's does. The relative tolerance is the run's, the corrector
+  staggered, the columns in the error test, as in bngsim.
+- **The output times** are the grid's, from the window's start; AMICI reports
+  at exactly the times asked, so it cannot move a row as #1799 does.
+- **A failure** names its CVODES flag as bngsim's notes do, so one kind of
+  failure reads the same in both records (`CV_TOO_CLOSE` is AMICI's -27). A
+  run past the case's budget is a TIMEOUT, as bngsim's is, and AMICI's own
+  check that a restart could not take its first step is the kind
+  `amici:restart`.
+
+**What AMICI is not given**, listed with why in
+`amici-verdicts/coverage.json` (208 points, and the 7 convergence rows of their
+groups): the three cases with a table function, which SBML has no form for
+(`table_*`); an event with an execution delay, which AMICI refuses
+(`event_unlisted_value`); the steady states; the diffrax points; and the
+points that owe a refusal, since AMICI has none to give. A permitted refusal is
+judged like any answer: AMICI answers.
+
+**The verdict** of a point comes from the two distributions
+(`_attribute.py`):
+
+| verdict | when |
+|---|---|
+| `pass` | neither engine fails on any run |
+| `design` | bngsim fails more often than AMICI, beyond what the draws allow, and AMICI on at most 5% of its runs: phase 3's target |
+| `integrator` | both fail, in the same way, at rates the draws do not separate, and AMICI is right on the point's controls: a limit #1916 should state as owed |
+| `both` | both fail, and AMICI is right on the controls, but not as one limit: in different ways, or at rates the draws separate; each engine's own failure, to read by hand |
+| `amici` | AMICI fails more often than bngsim, beyond the draws, and bngsim on at most 5% of its runs: AMICI's own failure |
+| `no_oracle` | both fail, and AMICI fails the point's controls too: no second opinion here |
+| `no_control` | both fail, and bngsim passes no other point of the row on every run: nothing vouches for AMICI there |
+| `rare` | one engine fails, too seldom or on too few runs for the draws to say it fails more |
+
+"Beyond the draws" is Fisher's exact test under Benjamini–Hochberg at
+q = 0.01, as `compare` uses it, on the first draws of the set both records ran
+the point on: a point one ran on all 480 and the other on the first 24 is read
+on those 24 in both. **Both fail** is every point where each engine fails on
+some run and neither one-sided verdict holds: a point bngsim fails on every
+run and AMICI on 412 of 480 is no bug of bngsim's alone. The **controls** of a
+point are the other points of its case row that bngsim passes on every run:
+those of its grid and tolerance (another set of columns), else of its grid,
+else of the row. AMICI is right on them when it fails on at most 1% of their
+runs. Most points have one: of the 747 points both engines fail on some run,
+534 have one control, usually the same grid and tolerance's plain run, and 124
+none. A `design` verdict needs no controls, since AMICI's runs then pass the
+point's own exact reference.
+
+**The same way** is a failure kind both engines show: a wrong answer in the
+same column, with median ratios (over all the point's judged runs) within 10
+times of each other; the same CVODES flag; a row recorded at another time. A
+restart that cannot take its first step is two kinds: bngsim's is CVODES making
+no progress (`stall`), AMICI's its own check that CVODES found the root again
+at once (`amici:restart`). A run past its budget is no shared kind: the two
+budgets differ (bngsim's is wall time, AMICI's `max_time` CPU time), and a
+time-out on both says the case is slow for both, not that CVODES cannot
+integrate it.
+
+The committed data, `amici-verdicts/`: `records.json` (the two records, the
+rule, the pooled rare failures), `coverage.json`, one `verdicts/<family>.jsonl`
+per family (each point's counts, failure kinds, median ratios, controls and
+q), and `REPORT.md`, rendered from them. The hyphen is on purpose: the tests
+put this directory on the path, and a directory named `amici` there imports as
+a namespace package in place of AMICI wherever AMICI is not installed. A test
+recomputes every verdict, every point's controls and every q from the lines,
+and renders the report again. The data is a snapshot of the commit the records
+were made at, which `records.json` names: a change to the suite or to the arm
+is judged by making the records again, not by this file.
+
+**What it found.** The records: bngsim at df117083, AMICI 1.0.1 (667b17b6b,
+not the commit `amici_parity` pins; SUNDIALS 7.1.1) at ce5a81f1's arm, both on
+`runs1915`, each point read on all 480 draws but the 541 points and
+convergence rows either engine takes 50 ms or more on, read on the first 24.
+`amici-verdicts/REPORT.md` has every table. AMICI is given 1,113 of the
+suite's 1,142 marks (1,111 of its 1,140 point marks, and both convergence-row
+marks):
+
+- **636 are bngsim's switch design, phase 3's target.** bngsim fails them
+  beyond the draws, and AMICI fails 9 of them on 1 run of 480 and the rest on
+  none. On one failing run of each issue's marks, probed by hand, AMICI is
+  right at that run's atol and a decade tighter too. They are every mark of
+  #1995 (65: the restart that cannot take its first step), #1989 and #1802
+  (27), #2008 (11), #1804 (4), #1991 (2) and #1984 (1); most of #1779's (235
+  of 278), #1997's (119 of 144), #2007's (72 of 120), #1996's (23 of 36) and
+  #1985's (13 of 16); 18 of #1998's 45, every one on a step or a sawtooth; and
+  46 of #1799's 120. Those last hold by construction: AMICI reports every row
+  at the time asked, so it cannot move one as #1799 does. They show that a
+  design reporting at the asked time is free of #1799, not that CVODES is.
+- **None is a limit both engines share, by this rule.** The 3 points it calls
+  one are flips of `gauss_clock` at rtol 1e-12: both engines miss dX/dw at the
+  pulse by about 4e3 times its tolerance (medians 4,480 and 4,220) on 211 and
+  202 of their 480 runs, the narrow pulse's floor #1781's comment of
+  2026-11-28 named. That is the contract's (#1916) to state as owed.
+- **80 fail on both engines, but not as one limit,** AMICI right on their
+  controls:
+  - 26 are #1779's and #1996's at rtol 1e-12 on `coupling_window` and
+    `coupling_sawtooth`. bngsim makes no progress past the crossing (`stall`)
+    or fails just past it (`CV_ERR_FAILURE`), and AMICI's restart there cannot
+    take its first step, a decade tighter as well. Neither engine gets past
+    the crossing, but each gives out by its own check.
+  - 26 are #1799's rows moved on `triangle_time` and `coupling_triangle`, where
+    AMICI fails at the corner (`CV_ERR_FAILURE`, `CV_TOO_MUCH_WORK`).
+  - 12 are #1998's at the triangles' corners at rtol 1e-12: bngsim's dX/dw is
+    wrong, and AMICI runs out of steps or of time.
+  - 9 are #1997's on `coupling_window` at rtol 1e-12: bngsim's dX/dw is wrong
+    or a row moved, and AMICI's restart gives out.
+  - 3 are #1985's on `clock_step` at rtol 1e-12 on the u4 grid with columns.
+    bngsim misses a column at the end of the window on every run, by a median
+    80 to 110 times its tolerance. AMICI misses one on 123 of 480 runs, by a
+    median 38 times, and probed a decade tighter it is no closer. CVODES's
+    columns have a floor there that AMICI reaches a quarter of the time and
+    bngsim always.
+  - 4 are #1779's on `coupling_triangle`, where AMICI runs past the 2 s budget
+    on all 24 runs and bngsim does too, or stalls.
+- **397 have no second opinion.** On 273, AMICI fails the rows' own passing
+  points as well. They are the instants a double apart (#1646, #2003, #2004,
+  and 32 of #1799's on `coincident_and` and `coincident_sum`), where AMICI
+  fails every run, plain ones too, with the flag #1646 names, `CV_TOO_CLOSE`:
+  what two instants an ulp apart are owed is the contract's to say (#2003).
+  The rest are the slides (#2021, #2023); the triangles' corners (14 of
+  #1779's, 15 of #1998's, 16 of #1799's); restarts at rtol 1e-12 that AMICI
+  cannot take on the plain runs either (11 of #1779's, 16 of #1997's, 1 of
+  #1996's); the parked states (#1798, #2020); and #1805 and #1807. On 124,
+  bngsim passes no other point of the rows on every run: #1634's slides (64),
+  #2007's narrow pulses on coarse grids (48), #1836's late switch (8) and
+  #1627's events a double apart (4).
+
+**Where AMICI fails** (3,003 points and convergence rows it fails beyond the
+draws more often than bngsim, while bngsim fails on at most 5% of their runs:
+2,777 points, 2,711 of them points bngsim passes on every run, and 226
+convergence rows; most of them in whole rows): every slide (it has no sliding
+mode, and its restart gives out); every tie a double apart; the triangles'
+corners (`CV_ERR_FAILURE`); narrow pulses on coarse grids, stepped over whole;
+a crossing that lands on an output time, where its restart gives out (as
+AMICI_KNOWN_ISSUES describes); states parked on a surface, and equalities read
+as true after the state leaves; the equality and touch events
+(`event_double_apart`, `event_touch_tie`), missed as AMICI_KNOWN_ISSUES's
+class 5 says; `periodic_window`, never taken; and `counter_onset_sbml`, whose
+right-hand side fails at t = 0.
+
+**The rare failures are mostly bngsim's.** Over the points that fail on under
+5% of their runs, bngsim's failing runs outnumber AMICI's on the clocks (314
+against 3, of 1.04 million runs each), the events (181 against 13), the steps
+(140 against 4), the sawtooths (101 against 9) and the pulses (22 against 0):
+the flips #1914 and #1915 found there come from bngsim's design, not from
+CVODES. On the bends (10 against 89), residuals (3 against 99) and parked
+states (0 against 21) it is the other way round, and on the ties the two are
+even (30 against 39).
+
+**How the arm got here.** Three earlier AMICI records were each wrong in a way
+found by checking them, not by their verdicts: a log scale on the columns (AMICI
+ran on `exp(log(v))`, 25 - 3.6e-15 for 25), one tolerance for every column at
+the tightest's (AMICI gave up on 64 points it answers at their own), and one run
+per column (a row on a crossing got its species and a column from runs that
+located the crossing a hair apart). Under the rule above, all four give the
+same verdict on 11,434 of the 12,138 points and convergence rows; the earlier
+three differ from the last on 212, 285 and 404 (44, 80 and 17 marks). The
+last's control: on all 5,681 points with no column, the verdict is the same as
+the second record's, which ran the same values with no parameter rewritten,
+apart from 9 whose controls moved; AMICI's failure counts move on 49 of them
+(the ties a double apart and the parked states), where writing a column's
+parameter as an expression reorders AMICI's arithmetic in its last bit. The arm
+has changed since only where no run reads it (a special case libSBML already
+covered, and bngsim's own AMICI cache restored after a build): it writes the
+same SBML on all 60 cases it converts.
+
+**What the bngsim record found besides.** 36 points the nightly keeps fail on
+some of their 480 runs, 24 of them in #1912's and #1913's cases, which no draw
+set had covered before:
+
+- `clock_step` (11, at rtol 1e-10): #1799's short row, or dX/dc or
+  dX/dk_clock off, on 9 to 94 of 480 runs;
+- `clock_step_weak` (6) and `clock_sawtooth_weak` (1): the k_clock column
+  wrong on most runs, though the nightly's own run passes. `clock_step_weak`'s
+  dX/dk_clock is wrong on 149 to 413 of 480 runs, at twice its value on the run
+  probed (#1779's kind), and `clock_sawtooth_weak[a=3.0,b=0.05]`'s comes back
+  at 2035 for -0.042 on 455;
+- `clock_sawtooth_weak` (4 more, plain runs at rtol 1e-9: 1.0 to 1.1 times the
+  allowance on 3 to 8 runs) and `clock_triangle_weak` (2, time-outs on 57 of
+  480 runs and 9 of 24).
+
+The other 12 are in the family cases, each on 1 or 2 runs: `abs_state` (5,
+#1999's column at the corner), `pulse_clock` and `step_clock` (3 each, #1799's
+short row) and `triangle_time` (1, dX/dc). 20 marks passed on some runs, and 2
+convergence rows of `step_state` failed on some. Marking or leaving out any of
+them would change nightly rows, so they are as they were, for #2037.
+
+**Speed, in passing.** On these small models a run takes about the same time
+in either engine without columns. With columns bngsim is slower at the same
+number of steps: in every `run()` its Python layer derives each switch
+condition's crossing again in SymPy (#1781's comment of 2026-11-28), which
+#1781's later phases remove.
 
 ## What the seed found
 

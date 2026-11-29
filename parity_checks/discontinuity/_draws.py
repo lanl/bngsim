@@ -212,8 +212,9 @@ def _tree_digest(root: Path, files: Iterable[Path]) -> str:
     return h.hexdigest()[:16]
 
 
-#: The suite's modules that decide no run's outcome: the record's own analysis,
-#: the CLI, and the flip table (draws run with ``exclude={}``).
+#: The suite's modules that decide no bngsim run's outcome: the record's own
+#: analysis, the CLI, the flip table (draws run with ``exclude={}``), and the
+#: AMICI arm, which is part of an AMICI record's build instead (#2036).
 NOT_IN_SUITE_DIGEST = frozenset(
     {
         "_draws_stats.py",
@@ -222,6 +223,9 @@ NOT_IN_SUITE_DIGEST = frozenset(
         "discontinuity_run.py",
         "_cases/_flips.py",
         "_cases/_flips_input.py",
+        "_amici.py",
+        "_attribute.py",
+        "discontinuity_amici.py",
     }
 )
 
@@ -301,8 +305,31 @@ def _judges(cases) -> dict[str, dict]:
 IDENTITY = ("schema", "set", "build_id", "suite", "options", "env")
 
 
+def engine_identity(engine: str | None) -> dict:
+    """The build a record's runs depend on: bngsim's (``build_identity``), or
+    for another engine its arm's (``_amici.identity``, which holds bngsim's
+    too: its converter writes the SBML, and its judge reads the runs)."""
+    if engine is None:
+        return build_identity()
+    if engine == "amici":
+        import _amici
+
+        return _amici.identity()
+    raise ValueError(f"no engine {engine!r}")
+
+
+def record_options(options: Mapping) -> dict:
+    """A record's options as its header holds them: ``sim`` and ``run``, and
+    ``engine`` only where one is named, so a bngsim record's header is as it
+    was before engines (#2036)."""
+    out = {"sim": dict(options.get("sim") or {}), "run": dict(options.get("run") or {})}
+    if options.get("engine") is not None:
+        out["engine"] = str(options["engine"])
+    return json.loads(json.dumps(out))
+
+
 def header(set_name: str, ds: list[float], options: Mapping, cases, label: str = "") -> dict:
-    build = build_identity()
+    build = engine_identity(options.get("engine"))
     return {
         "schema": SCHEMA,
         "label": label,
@@ -312,9 +339,7 @@ def header(set_name: str, ds: list[float], options: Mapping, cases, label: str =
         "build": build,
         "build_id": build["id"],
         "suite": suite_digest(),
-        "options": json.loads(
-            json.dumps({"sim": dict(options.get("sim", {})), "run": dict(options.get("run", {}))})
-        ),
+        "options": record_options(options),
         "env": _env(),
         "judges": _judges(cases),
         "host": {
@@ -530,8 +555,12 @@ def _job(spec: dict) -> None:
         row = tuple((k, float(v)) for k, v in spec["row"])
         by_key = {case.key(p): p for p in case._product(row)}
         pts = [by_key[k] for k in spec["keys"]]
-        options = S.Options(sim=spec["options"]["sim"], run=spec["options"]["run"])
-        ids = {"build_id": build_identity()["id"], "suite": suite_digest(Path(spec["paths"][0]))}
+        engine = spec["options"].get("engine")
+        options = S.Options(sim=spec["options"]["sim"], run=spec["options"]["run"], engine=engine)
+        ids = {
+            "build_id": engine_identity(engine)["id"],
+            "suite": suite_digest(Path(spec["paths"][0])),
+        }
         S.warm(case, row, options)
         with open(spec["out"], "a") as f:
             for i, dhex in zip(spec["indices"], spec["ds"], strict=True):
@@ -620,7 +649,7 @@ def run_record(
     tally: draws run, lost, and how long it took."""
     import multiprocessing as mp
 
-    options = {"sim": {}, "run": {}, **(options or {})}
+    options = record_options(options or {})
     ds = draw_set(set_name)
     cases = {case.name: case for case, _, _ in rows.values()}
     head = header(set_name, ds, options, cases.values(), label)
