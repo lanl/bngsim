@@ -447,12 +447,30 @@ def test_a_parameter_the_suite_sets_that_amici_does_not_hold_free_is_out(monkeyp
         ],
         cached=True,
     )
+    seen = []
+
+    def build(amici, text):
+        seen.append(CA.CACHE_DIR)
+        return eng
+
     monkeypatch.setattr(CA, "_import_amici", lambda: None)
-    monkeypatch.setattr(CA, "build_engine", lambda amici, text: eng)
+    monkeypatch.setattr(CA, "build_engine", build)
+    own = CA.CACHE_DIR
     with pytest.raises(A.CannotExpress, match="k_clock"):
         A._build(case)  # k_clock is no column of step_time's, and not free here
     eng.free_ids = [*eng.free_ids, "bs_k_clock"]
     assert A._build(case).columns == frozenset({"c", "k0", "k1"})
+    # Each build goes to the suite's cache, and bngsim's own check gets its
+    # cache back after it, failed builds too.
+    assert seen == [A.CACHE, A.CACHE] and CA.CACHE_DIR is own
+
+    def fails(amici, text):
+        raise RuntimeError("no compiler")
+
+    monkeypatch.setattr(CA, "build_engine", fails)
+    with pytest.raises(RuntimeError, match="no compiler"):
+        A._build(case)
+    assert CA.CACHE_DIR is own
 
 
 def test_a_column_the_model_sets_by_a_rule_or_an_event_is_refused():
@@ -675,6 +693,29 @@ def test_the_cli_refuses_bngsim_options_on_amici_and_reads_a_keys_file(tmp_path)
     with pytest.raises(SystemExit, match="lists no key"):
         CLI._keys_from(str(f))
     assert CLI._keys_from(None) is None
+
+
+def test_a_keys_file_says_how_many_of_its_keys_match_no_point(tmp_path, monkeypatch, capsys):
+    import discontinuity_draws as CLI
+
+    case = BY_NAME["step_time"]
+    keys = [case.key(p) for p in case._product()]
+    f = tmp_path / "k"
+    f.write_text(f"{keys[0]}\n{keys[1]}\nstep_time|rtol=1e-7,grid=u4,sens=none\n")
+    ran = {}
+
+    def run_record(root, rows, set_name, indices, **kw):
+        ran["keys"] = {k for _, _, pts in rows.values() for k in (case.key(p) for p in pts)}
+        return {"ran": 0, "lost": 0, "seconds": 0}
+
+    monkeypatch.setattr(D, "run_record", run_record)
+    args = ["record", str(tmp_path / "r"), "--set", "d0", "--cases", "step_time"]
+    assert CLI.main([*args, "--keys-from", str(f)]) == 0
+    assert ran["keys"] == {keys[0], keys[1]}
+    assert "--keys-from: 1 of its 3 keys match no point" in capsys.readouterr().out
+    f.write_text(f"{keys[0]}\n")
+    assert CLI.main([*args, "--keys-from", str(f)]) == 0
+    assert "match no point" not in capsys.readouterr().out
 
 
 def test_a_job_runs_its_draws_on_the_engine_its_record_names(tmp_path, monkeypatch):
