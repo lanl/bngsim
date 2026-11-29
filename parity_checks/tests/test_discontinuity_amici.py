@@ -1291,6 +1291,7 @@ def test_the_same_way_is_a_shared_kind_and_for_a_wrong_answer_a_like_size():
     [
         ((10, 0), (10, 0), 1.0, True, True, True, "pass"),
         ((10, 10), (10, 0), 1e-4, False, False, False, "design"),
+        ((480, 480), (480, 0), 0.01, False, False, False, "rare"),  # q at Q is not beyond
         ((480, 480), (480, 24), 1e-4, False, False, False, "design"),  # AMICI on 5%
         ((480, 480), (480, 25), 1e-4, True, True, True, "both"),  # rates the draws separate
         ((480, 200), (480, 210), 0.6, True, True, True, "integrator"),
