@@ -136,6 +136,53 @@ def test_a_net_the_converter_cannot_write_whole_is_out_without_amici():
         A.engine(case)
 
 
+def test_a_net_the_converter_writes_only_in_part_is_out(monkeypatch):
+    import bngsim.convert as cv
+
+    class Out:
+        dropped, lossy, output_text = [], ["a table function"], "<sbml/>"
+
+    monkeypatch.setattr(cv, "net_to_sbml", lambda *a, **k: Out())
+    with pytest.raises(A.CannotExpress, match="only in part"):
+        A.sbml_of(BY_NAME["step_time"])
+
+
+def test_a_case_amici_cannot_be_given_is_not_tried_again_in_one_process(monkeypatch):
+    case = BY_NAME["table_index_function"]
+    monkeypatch.setattr(A, "_FAILED", {})
+    calls = []
+    real = A.sbml_of
+
+    def counting(c):
+        calls.append(c.name)
+        return real(c)
+
+    monkeypatch.setattr(A, "sbml_of", counting)
+    for _ in range(3):
+        with pytest.raises(A.CannotExpress, match="net_to_sbml"):
+            A.engine(case)
+    assert calls == ["table_index_function"]
+
+
+def test_a_records_coverage_merges_each_selection_it_runs(tmp_path):
+    A.write_coverage(
+        tmp_path,
+        {
+            "cases": {"a": {"in": True, "build_seconds": 1.0, "cached": True}},
+            "points_out": {"a|x": "why"},
+        },
+    )
+    A.write_coverage(
+        tmp_path,
+        {"cases": {"b": {"in": False, "why": "no"}}, "points_out": {"b|y": "case out: no"}},
+    )
+    cover = json.loads((tmp_path / A.COVERAGE).read_text())
+    assert cover == {
+        "cases": {"a": {"in": True, "build_seconds": 1.0}, "b": {"in": False, "why": "no"}},
+        "points_out": {"a|x": "why", "b|y": "case out: no"},
+    }
+
+
 def test_a_net_and_an_antimony_case_reach_sbml():
     import libsbml
 
@@ -621,6 +668,20 @@ def test_a_rare_failure_on_one_side_is_rare(pair):
     assert make({k: [_wrong()] + [_ok()] * 9}, {})["lines"][k]["verdict"] == "rare"
 
 
+def test_a_points_q_is_benjamini_hochbergs_over_every_point_compared(pair):
+    case, keys, make = pair
+    runs_b = {keys[3]: [_wrong()] * 10, keys[4]: [_wrong()] * 3 + [_ok()] * 7}
+    res = make(runs_b, {})
+    lines = res["lines"]
+    p = {
+        k: ST.fisher(x["b"][1], x["b"][0] - x["b"][1], x["a"][1], x["a"][0] - x["a"][1])
+        for k, x in lines.items()
+    }
+    q = ST.bh(p)
+    for k in (keys[3], keys[4]):
+        assert lines[k]["q"] == T._sig(q[k]) != T._sig(p[k])
+
+
 def test_points_neither_engine_fails_pass(pair):
     case, keys, make = pair
     res = make({}, {})
@@ -741,6 +802,9 @@ def test_a_points_controls_are_its_row_and_grids_passing_points_else_its_rows():
     }
     ctrl = T.controls(lines)
     assert ctrl["c[r=1]|rtol=1e-8,grid=u4,sens=none"] == ["c[r=1]|rtol=1e-6,grid=u4,sens=none"]
+    # A point is never its own control: u4's one passing point falls back to
+    # the row's others.
+    assert ctrl["c[r=1]|rtol=1e-6,grid=u4,sens=none"] == ["c[r=1]|rtol=1e-6,grid=u31,sens=none"]
     assert ctrl["c[r=1]|rtol=1e-8,grid=aligned2,sens=none"] == [
         "c[r=1]|rtol=1e-6,grid=u31,sens=none",
         "c[r=1]|rtol=1e-6,grid=u4,sens=none",
