@@ -196,8 +196,9 @@ SECTIONS = (
             ),
             "time_slide_exit": (
                 "on the runs that failed, the slide along a line in time gave out with CV_CONV_FAILURE "
-                "(#2022) on most, and on the rest came off the slide at its end, t = 25, about 1.1e-7 "
-                "low and kept it, with no error (#2025's kind)"
+                "(#2022) on most; on the rest the analytical Jacobian gave out, the finite-difference "
+                "retry ran to the end, and X came off the slide at its end, t = 25, up to 1.4e-7 low "
+                "and kept it, with no error (an offset of #2025's kind)"
             ),
             "onto_short": "on the runs that failed, Y came back short in the plain run (#2020)",
             "onto_type": "failed every run, with Y short (#2020) on all but one, where it gave out with CV_ERR_FAILURE: no one strict mark holds it",
