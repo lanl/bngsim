@@ -155,8 +155,9 @@ record says what kind of crossing it is:
 In both, the plain run goes on as a crossing, and G10's guard catches a
 re-crossing at once.
 
-Where "zero to within its rounding" lies is a number for #1917's tolerance
-table, with the test that pins it.
+Where "zero to within its rounding" lies is a number for [#1917's tolerance
+table](tolerance-table.md#the-numbers-the-contract-leaves-to-this-table), with
+the test that pins it.
 
 ## The guarantees
 
@@ -551,7 +552,8 @@ crossing), its branch is chosen from the two flows, as the record classifies
 them. Start from the branch the condition as written gives, W, and call the
 other O. Each flow either carries the state off the surface to one side, or
 holds it on the surface (a normal speed `ġ` zero to within its rounding, a
-number for #1917's table):
+number for [#1917's
+table](tolerance-table.md#the-numbers-the-contract-leaves-to-this-table)):
 
 1. W's flow carries it to O's side, and O's flow carries it on into O's side:
    O's branch, and the state crosses;
@@ -781,8 +783,10 @@ plan").
 - **A solver option selects the new engine**, not an environment variable, and
   the old engine stays the default until the new one is at parity or better.
 - **Every number the engine needs to decide a crossing** (when `ġ` is zero, D6's
-  rule, when two state crossings are one instant) is an entry in #1917's
-  tolerance table, with its derivation and the test that pins it.
+  rule, when two state crossings are one instant) is an entry in
+  [#1917's tolerance
+  table](tolerance-table.md#the-numbers-the-contract-leaves-to-this-table),
+  with its derivation and the test that pins it.
 - **One deliberate re-baseline** of the nightly, with the comparison below as its
   reason.
 
