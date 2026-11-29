@@ -883,7 +883,8 @@ def render_md(result: dict, label: str = "", limit: int = 40) -> str:
     if result["alerts"]["incomplete"]:
         n_left = len(result.get("left_out", []))
         against = (
-            f"{result['n_baseline'] - n_left} the baseline still holds of its {result['n_baseline']}"
+            f"{result['n_baseline'] - n_left} of the {result['n_baseline']} it is compared with, "
+            f"the other {n_left} left out of the committed baseline"
             if n_left
             else f"{result['n_baseline']} in the baseline"
         )

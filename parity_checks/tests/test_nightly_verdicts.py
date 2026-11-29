@@ -1330,7 +1330,9 @@ def test_the_coverage_floor_does_not_count_rows_the_baseline_left_out():
     r = V.diff(BASE, fresh_with(B_ode=None, C_ode=None), left_out={"A|ode", "B|ode"})
     assert r["alerts"]["incomplete"] == 1
     # The report quotes the count the floor read.
-    assert "3 cases against 4 the baseline still holds of its 5" in V.render_md(r, "x")
+    assert "3 cases against 4 of the 5 it is compared with, the other 1 left out" in V.render_md(
+        r, "x"
+    )
     assert "3 cases against 5 in the baseline" in V.render_md(
         V.diff(BASE, fresh_with(B_ode=None, C_ode=None)), "x"
     )
