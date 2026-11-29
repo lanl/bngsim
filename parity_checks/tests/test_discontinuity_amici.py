@@ -827,12 +827,24 @@ def test_a_selection_without_amici_is_restricted_by_point_kind_and_by_case(monke
 
 
 def _record(
-    root, case, runs, engine=None, n=10, set_name=None, suite="s", lost=(), only=None, inner=None
+    root,
+    case,
+    runs,
+    engine=None,
+    n=10,
+    set_name=None,
+    suite="s",
+    lost=(),
+    only=None,
+    inner=None,
+    keep=None,
 ):
     """A record of ``case``'s points over n draws: ``runs[key]`` is a list of
     (outcome, subclass, ratio, note) per draw; every other point passes at a
     ratio of 1. ``only`` (row id to the draws it ran) runs a row on some draws
-    only; ``inner`` is the bngsim build an AMICI record names."""
+    only, and ``keep`` (key to the draws it ran) a point, as ``plan`` sends
+    some of a row's points to the first draws alone; ``inner`` is the bngsim
+    build an AMICI record names."""
     set_name = set_name or f"random:7:{n}"
     ds = D.draw_set(set_name)
     head = {
@@ -857,11 +869,12 @@ def _record(
     D.open_record(root, head)
     lists, lines = [], []
     for row in case.rows():
-        keys = [case.key(p) for p in case._product(row)]
-        lists.append(keys)
+        row_keys = [case.key(p) for p in case._product(row)]
         for i, d in enumerate(ds):
             if only is not None and case.row_id(row) in only and i not in only[case.row_id(row)]:
                 continue
+            keys = [k for k in row_keys if keep is None or k not in keep or i in keep[k]]
+            lists.append(keys)
             o, sub, sr, notes, judged = "", {}, [], {}, ""
             for j, k in enumerate(keys):
                 out, s, ratio, note = runs.get(k, [("PASS", None, 1.0, "")] * len(ds))[i]
@@ -1074,6 +1087,28 @@ def test_a_convergence_row_is_read_on_the_draws_its_group_ran_in_both(tmp_path):
     assert conv and all(x["a"][0] == x["b"][0] == 1 for x in mine)
     members = T._members(cases)
     assert all(len(members[x["key"]]) >= 2 for x in conv)
+
+
+@pytest.mark.parametrize("split", ["bngsim", "amici"])
+def test_a_convergence_row_runs_on_the_draws_all_its_points_ran(tmp_path, split):
+    """One record runs a group's tightest point on the first 4 draws alone, as
+    plan sends a slow point there: the group's convergence row ran on those 4,
+    and the other record's is read on them too."""
+    case = BY_NAME["step_time"]
+    cases = {case.name: case}
+    row = case.rows()[0]
+    members = T._members(cases)
+    conv = next(k for k in members if k.startswith("step_time|"))
+    tight = members[conv][-1]  # the group's tightest tolerance
+    kw = {"keep": {tight: range(4)}}
+    bn = _record(tmp_path / "bn", case, {}, **(kw if split == "bngsim" else {}))
+    am = _record(tmp_path / "am", case, {}, engine="amici", **(kw if split == "amici" else {}))
+    lines = T.attribute(bn, am, cases)["lines"]
+    assert lines[conv]["b"][0] == lines[conv]["a"][0] == 4
+    assert lines[tight]["b"][0] == lines[tight]["a"][0] == 4
+    loose = members[conv][0]
+    assert lines[loose]["b"][0] == lines[loose]["a"][0] == 10
+    assert case.row_id(row) == "step_time"
 
 
 def test_every_point_amici_holds_no_run_of_says_why(tmp_path, monkeypatch):
