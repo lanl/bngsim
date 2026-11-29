@@ -4,7 +4,8 @@
 An on-demand tool, like the corpus A/B: it is in no CI leg and no nightly.
 
     record DIR --set S      run the chosen points under draw set S into DIR,
-                            resuming a record that is already there
+                            resuming a record that is already there; with
+                            --engine amici, on AMICI instead (#2036)
     status DIR              how far a record has got
     summary DIR             each point's outcome counts and ratio quantiles
     compare A B             two records' distributions, point by point
@@ -56,7 +57,30 @@ def _options(args) -> dict:
     bad = sorted(set(sim) & RESERVED_SIM) + sorted(set(run) & RESERVED_RUN)
     if bad:
         raise SystemExit(f"the sweep sets {bad} itself; a record may not override them")
-    return {"sim": sim, "run": run}
+    engine = getattr(args, "engine", None)
+    if engine and (sim or run):
+        raise SystemExit(
+            f"--sim-option and --run-option are bngsim's; the {engine} engine takes none"
+        )
+    out = {"sim": sim, "run": run}
+    if engine:
+        out["engine"] = engine
+    return out
+
+
+def _keys_from(path: str | None) -> set[str] | None:
+    """The point keys a file lists, one a line (blank lines and # comments
+    skipped), or None."""
+    if not path:
+        return None
+    keys = set()
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            keys.add(line)
+    if not keys:
+        raise SystemExit(f"--keys-from {path}: lists no key")
+    return keys
 
 
 def _cases(args):
@@ -92,6 +116,20 @@ def cmd_record(args) -> int:
 
     options = _options(args)
     rows = D.select(_cases(args), args.points, args.keys)
+    wanted = _keys_from(args.keys_from)
+    if wanted is not None:
+        rows = {
+            rid: (case, row, [p for p in pts if case.key(p) in wanted])
+            for rid, (case, row, pts) in rows.items()
+            if any(case.key(p) in wanted for p in pts)
+        }
+    cover = None
+    if options.get("engine") == "amici":
+        import _amici as A
+
+        print("checking which cases AMICI can be given (building those not cached)", flush=True)
+        rows, cover = A.restrict(rows, log=lambda m: print(m, flush=True))
+        print(f"left out for AMICI: {len(cover['points_out'])} points", flush=True)
     if not rows:
         raise SystemExit("the selection holds no point")
     for case, _, pts in rows.values():
@@ -101,6 +139,11 @@ def cmd_record(args) -> int:
             if options["run"] and isinstance(p.grid, SteadyState):
                 raise SystemExit(f"{case.key(p)}: run options do not apply to steady states")
     n = len(D.draw_set(args.set))
+    if cover is not None:
+        import _amici as A
+
+        Path(args.dir).mkdir(parents=True, exist_ok=True)
+        A.write_coverage(Path(args.dir), cover)
     out = D.run_record(
         Path(args.dir),
         rows,
@@ -143,9 +186,16 @@ def cmd_status(args) -> int:
         if not pt.converge:
             by_case.setdefault(pt.case, []).append(pt.n)
     print(f"{args.dir}: {head['label'] or '(no label)'}")
+    b = head["build"]
+    who = (
+        f"AMICI {b['amici']} ({(b.get('amici_commit') or '?')[:9]}, SUNDIALS {b.get('sundials')}) "
+        f"with bngsim {b['bngsim']['bngsim']}"
+        if b.get("engine")
+        else f"bngsim {b['bngsim']}"
+    )
     print(
-        f"  set {head['set']['name']} ({head['set']['n']} draws), bngsim {head['build']['bngsim']} "
-        f"at {head['build'].get('git_rev') or '?'}{' (dirty)' if head['build'].get('git_dirty') else ''}"
+        f"  set {head['set']['name']} ({head['set']['n']} draws), {who} "
+        f"at {b.get('git_rev') or '?'}{' (dirty)' if b.get('git_dirty') else ''}"
         f", options {head['options']}"
     )
     lost = sum(
@@ -289,6 +339,12 @@ def main(argv=None) -> int:
     r.add_argument("--families", help="comma-separated families")
     r.add_argument("--points", default="all", help="all, kept, marked, flips or slice")
     r.add_argument("--keys", help="a glob on the point keys")
+    r.add_argument("--keys-from", help="a file of point keys, one a line: run only those")
+    r.add_argument(
+        "--engine",
+        choices=("amici",),
+        help="run the points on AMICI instead of bngsim, judged by the same rule (#2036)",
+    )
     r.add_argument("--workers", type=int, default=12)
     r.add_argument("--chunk", type=int, default=24, help="draws per job")
     r.add_argument("--job-gb", type=float, default=4.0, help="memory cap per job")

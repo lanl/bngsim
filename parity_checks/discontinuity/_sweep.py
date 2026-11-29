@@ -23,6 +23,7 @@ loudly) and REFERENCE_FAILED (the reference could not answer: not a finding).
 from __future__ import annotations
 
 import builtins
+import contextlib
 import importlib.util
 import tempfile
 import time
@@ -48,19 +49,40 @@ CODEGEN = {"ode": None, "ode-compiled": True, "ode-interpreted": False}
 NO_JAX = "JAX not installed"
 
 
+#: The engines a draw record may run a point on instead of bngsim (#2036).
+OTHER_ENGINES = ("amici",)
+
+
 @dataclass
 class Options:
     """Solver options a draw record passes on (``discontinuity_draws.py``,
     #2002): ``sim`` to ``Simulator(...)`` for an ODE engine, ``run`` to
-    ``Simulator.run`` for a time course. The nightly and the PR slice pass
-    none, and every call is then exactly as written below."""
+    ``Simulator.run`` for a time course. ``engine`` runs the point on another
+    engine instead, judged by the same rule: ``"amici"``, the AMICI arm
+    (``_amici.py``, #2036), which takes no bngsim options. The nightly and the
+    PR slice pass none, and every call is then exactly as written below."""
 
     sim: Mapping[str, object] = field(default_factory=dict)
     run: Mapping[str, object] = field(default_factory=dict)
+    engine: str | None = None
 
     def check(self, p) -> None:
         """Raise ``ValueError`` where point ``p`` cannot take these options:
-        ``run_diffrax`` takes neither, and a steady state has no ``run``."""
+        ``run_diffrax`` takes neither, a steady state has no ``run``, and
+        another engine takes no bngsim options and runs only the time courses
+        of the ODE engines."""
+        if self.engine is not None:
+            if self.engine not in OTHER_ENGINES:
+                raise ValueError(f"engine {self.engine!r} is not one of {OTHER_ENGINES}")
+            if self.sim or self.run:
+                raise ValueError(
+                    f"bngsim's solver options do not apply to the {self.engine} engine"
+                )
+            if p.engine == "diffrax" or isinstance(p.grid, SteadyState):
+                raise ValueError(
+                    f"the {self.engine} engine runs the time courses of the ODE engines only"
+                )
+            return
         if p.engine == "diffrax" and (self.sim or self.run):
             raise ValueError("solver options do not apply to the diffrax engine")
         if isinstance(p.grid, SteadyState) and self.run:
@@ -70,6 +92,17 @@ class Options:
 class EngineUnavailable(RuntimeError):
     """The engine a point asks for is not installed here (JAX, for diffrax).
     The PR slice skips the point; the nightly provisions every engine."""
+
+
+class EngineFailure(RuntimeError):
+    """A run another engine could not finish (``Options.engine``, #2036),
+    classified by that engine's arm: the row's outcome, its subclass, and the
+    note, which names a CVODES flag as bngsim's notes do."""
+
+    def __init__(self, outcome: str, subclass: str | None, note: str):
+        super().__init__(note)
+        self.outcome = outcome
+        self.subclass = subclass
 
 
 def resolve(raises) -> type[BaseException]:
@@ -181,6 +214,8 @@ def prepare(case: Case, values: dict[str, float]) -> bngsim.Model:
 
 
 def _failure(e: BaseException) -> tuple[str, str | None]:
+    if isinstance(e, EngineFailure):
+        return e.outcome, e.subclass
     if isinstance(e, bngsim.SimulationTimeout):
         return "TIMEOUT", None
     if isinstance(e, REFUSALS):
@@ -223,10 +258,15 @@ def execute(
     the time course takes the case's ``timeout``: ``steady_state`` and
     ``run_diffrax`` take none, and are bounded by their own step limits and by
     the nightly's cap on a job. ``options`` (a draw record's) are passed on
-    where ``Options.check`` allows them."""
+    where ``Options.check`` allows them; with an ``engine``, the point runs on
+    that engine (``_amici.execute``)."""
     window = case.window(case.values(p.row))
     opts = options or Options()
     opts.check(p)
+    if opts.engine == "amici":
+        import _amici
+
+        return _amici.execute(case, p, request, atol)
     if isinstance(p.grid, SteadyState):
         sim = bngsim.Simulator(model, method="ode", codegen=CODEGEN[p.engine], **opts.sim)
         ss = sim.steady_state(
@@ -517,7 +557,14 @@ def run_row(case: Case, row: tuple, *, on_point=None) -> list[Row]:
 def warm(case: Case, row: tuple = (), options: Options | None = None) -> None:
     """Compile the case's code for every column set and engine it sweeps, by a
     short run of each, with ``options``' Simulator settings. What fails here is
-    left for the points themselves to report."""
+    left for the points themselves to report. On another engine, its model is
+    built instead (``_amici.engine``)."""
+    if options is not None and options.engine == "amici":
+        import _amici
+
+        with contextlib.suppress(Exception):  # the points report it
+            _amici.engine(case)
+        return
     sim_opts = dict((options or Options()).sim)
     t0, t1 = case.window(case.values(row))
     short = (t0, t0 + 1e-3 * (t1 - t0))

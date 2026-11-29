@@ -331,16 +331,21 @@ def _n(x: float) -> str:
 
 def generate(records: dict[str, object], cases: dict) -> Generated:
     """The flip table from ``records`` (draw set name -> record directory).
-    The records must be of one build, with no solver options, and every one
-    of their runs must have run: a table describes the default engine of one
-    build."""
+    The records must be of one build, with no solver options and no other
+    engine (an AMICI record, #2036), and every one of their runs must have
+    run: a table describes bngsim's default engine of one build."""
     g = Generated()
     by_set: dict[str, dict[str, ST.Point]] = {}
     builds = {}
     for name, root in records.items():
         head = ST.header_of(root)
         builds[name] = head["build_id"]
-        if head.get("options", {}).get("sim") or head.get("options", {}).get("run"):
+        opts = head.get("options", {})
+        if opts.get("engine"):
+            g.problems.append(
+                f"the record of {name!r} ran on the {opts['engine']} engine, not bngsim"
+            )
+        elif opts.get("sim") or opts.get("run"):
             g.problems.append(f"the record of {name!r} ran with solver options {head['options']}")
     if len(set(builds.values())) > 1:
         g.problems.append(f"the records are of different builds: {builds}")
