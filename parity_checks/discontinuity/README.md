@@ -324,7 +324,9 @@ column groups on aligned2, aligned31 and u31 lost theirs, #1998's at rtol
 their key and judge fewer points, their group having lost a flip or a carrier
 (`step_clock[c=12.5,k_clock=0.5]` on aligned2, `[c=200.0,k_clock=8.0]` and
 `[c=50.74]` on aligned31, and `step_state`'s two); each holds on every draw.
-No other row's outcome or subclass changed, and one row's mark names another issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and #1985's now (below). The sweep has 11,727 rows.
+No other row's outcome or subclass changed, and one row's mark names another
+issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and
+#1985's now (below). The sweep has 11,727 rows.
 
 - **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
   one outcome on every run, none near its allowance. The four clock cases did
@@ -647,9 +649,10 @@ condition's crossing again in SymPy (#1781's comment of 2026-11-28), which
 Three bugs, each marked against its issue when the seed was written. They show
 on macOS arm64 and on the nightly's Linux x86_64 alike, at the same ratios. Under
 #2037's draws, on a grid with a row at or past the crossing, each passed on
-some step sequences: those points are in the flip table. #1985 keeps its marks
-where no row is there, and #1984 has no mark left ("Judging a change by
-distributions"):
+some step sequences: those points are in the flip table. #1985 keeps five
+marks, the points that failed every run (u4 on each row, and two on offset31
+where #1985's columns fail most runs and #1799's short row the rest). #1984 and
+#1799 have no mark left in `clock_step` ("Judging a change by distributions"):
 
 * **#1984**: `clock_step[a=1.0,b=-1.0]` at rtol 1e-10 on `Aligned(2)`, with rows
   at t = 0, 25 (the crossing) and 30 only. From the crossing on, `dX/dk_clock`
@@ -664,7 +667,9 @@ distributions"):
   split without flapping.
 * **#1799**: `clock_step[a=2.5,b=0.5]` at rtol 1e-12. The row asked for at
   t = 25, the crossing, comes back at t = 24.999999999999996. A sensitivity run
-  records a row up to 1e-12 short of the time asked for.
+  records a row up to 1e-12 short of the time asked for. Under #2037's draws it
+  does so on some step sequences only, beside #1985's columns on most: its
+  aligned points are in the flip table, and offset31's is marked #1985.
 
 ## #1913's cases: the open bugs in #1781's area
 
@@ -777,9 +782,9 @@ nightly's diff is that and not a regression.
   comes back about 1e-7 of itself off at rtol 1e-10, up to 2.9e3 times its
   tolerance (2e-9 to 2e-7 of itself at rtol 1e-10 and 1e-12 over #2037's 545
   runs). Those points are left out, and its convergence rows are off.
-* **#2000 (new)**: on one run of 263 (and two more of #2037's 545), `pulse_clock`'s w column loses its jump at
-  the trailing edge, -1010.9 for 0 from there to t = 30; it may be #1984's kind.
-  That point is left out.
+* **#2000 (new)**: on one run of 263 (and two more of #2037's 545),
+  `pulse_clock`'s w column loses its jump at the trailing edge, -1010.9 for 0
+  from there to t = 30; it may be #1984's kind. That point is left out.
 
 `min_state` fails nowhere.
 
