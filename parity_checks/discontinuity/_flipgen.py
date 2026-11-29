@@ -277,7 +277,8 @@ def kind_1912(key: str, pt: ST.Point) -> str | None:
     """#1912's and #1913's, as most of a point's failing runs failed, each
     held to the failure its text names. ``clock_step``: a row on the crossing
     come back short (#1799); at rtol 1e-12 the k_clock column at the crossing
-    past the allowance (#1985); otherwise a column off past the crossing, its
+    past the allowance (#1985), or the c column beside it past it by its error
+    alone, #1985's floor on the crossing's other column; otherwise a column off past the crossing, its
     jump lost (#1984), except on the uniform grid, whose check lets a row on
     the crossing come back short by a few ulps, holding the column past it
     (#1799) on some of those runs. The weakly coupled clock cases (#1779): a
@@ -296,8 +297,14 @@ def kind_1912(key: str, pt: ST.Point) -> str | None:
             if not sig.startswith("tol:d"):
                 return None
             col = sig.split("@", 1)[0]
-            if rtol12 and col.endswith("/dk_clock"):
-                return "k_clock"
+            if rtol12:
+                return (
+                    "k_clock"
+                    if col.endswith("/dk_clock")
+                    else "c_floor"
+                    if col.endswith("/dc")
+                    else None
+                )
             return "lost1984_or_short" if uniform else "lost1984"
 
         return _most(pt, run)

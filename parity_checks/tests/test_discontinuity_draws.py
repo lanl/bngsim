@@ -1543,7 +1543,10 @@ def test_1912s_rule_names_clock_steps_kinds_by_tolerance_and_grid():
     # At rtol 1e-12 the k_clock column is #1985's; another column is not.
     assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dk_clock@x": 3})) == "k_clock"
     assert G.kind_1912(k12, _pt12(k12, {"tol:dY()/dk_clock": 3})) == "k_clock"
-    assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dc": 3})) == "lost1984"
+    # Its c column there is the same floor, not a lost jump; another, nothing.
+    assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dc@x": 3})) == "c_floor"
+    assert G.kind_1912(k12, _pt12(k12, {"tol:dY()/dc": 3})) == "c_floor"
+    assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dkx": 3})) is None
     assert G.kind_1912(k12, _pt12(k12, {"short_row": 5, "tol:dX()/dk_clock@x": 2})) == (
         "short+k_clock"
     )

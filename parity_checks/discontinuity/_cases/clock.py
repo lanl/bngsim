@@ -185,10 +185,13 @@ def _marks(shape: str, table, literal: bool = False) -> dict:
 # The step at b = +-1e-10 keeps #1779's 42% in its k_clock column, but that
 # column is 5.6e-11: below its absolute tolerance at rtol 1e-6 and 1e-9, and
 # 473 (222) times it at 1e-11, inside k = 1e3. Its convergence row is what fails.
+# The triangle at b = 0.01 is in the flip table (#2037): with columns it
+# passed 2 of #1915's 480 runs at rtol 1e-9, and at 1e-11 it stalls on some and
+# runs out of time on others, which no one strict mark holds.
 TRIANGLE_MARKS = _marks(
     "triangle",
     {
-        **{(b, r, True): STALL for b in (0.05, 0.03, 0.01) for r in ("1e-09", "1e-11")},
+        **{(b, r, True): STALL for b in (0.05, 0.03) for r in ("1e-09", "1e-11")},
     },
 )
 STEP_MARKS = {
@@ -206,10 +209,12 @@ STEP_MARKS = {
         for a, b in ((3.0, 1e-10), (1.0, -1e-10))
     },
 }
+# The sawtooth's columns at rtol 1e-6 are wrong on most runs but right on some
+# (26 to 59 of #1915's 480 at b = 0.08, 0.03 and 0.01, and at b = 0.05): they
+# are in the flip table, which names their wrong columns (#2037).
 SAWTOOTH_MARKS = _marks(
     "sawtooth",
     {
-        **{(b, "1e-06", True): WRONG for b in (0.08, 0.03, 0.01)},
         **{(b, "1e-09", True): STALL for b in (0.08, 0.05)},
         **{(b, "1e-09", True): CUT for b in (0.03, 0.01, 1e-3, 1e-4, 1e-6, 0.0, -1e-10)},
         **{(b, "1e-09", True): WRONG for b in (1e-10, -1e-6, -1e-4)},
