@@ -146,7 +146,8 @@ off) says why in `Judge.why`.
 change to the suite itself (a case, a reference, a judge), or to code no run of
 the suite reaches. The same build on the same runner is deterministic: a
 record's draw at d = 0 is the nightly's own run, and on macOS arm64 it gives
-back every one of the 11,775 rows (outcome, subclass, note and ratios).
+back every one of the 11,775 rows, each point's outcome, subclass, note and
+ratios and each convergence row's outcome.
 
 **Read distributions** when the change can: the integrator, CVODES's options,
 the compiler or platform, a new solver option, and #1781's phase 3 above all.
@@ -174,6 +175,21 @@ to `Simulator(...)` or `run(...)` (`_sweep.Options`; with none, every call is
 the nightly's). Run the whole command under a watchdog that kills its process
 group past a memory cap, as well as the tool's own caps on each job's memory and
 time: a run that loops and grows can take a machine down within a minute.
+
+**What a record costs** (an M4 Max, 12 workers, one per performance core):
+
+| record | points | draws | time |
+|---|---|---|---|
+| #1914's 14 cases (`runs1914`) | 3,000 | 263 | 4.6 min |
+| #1915's 27 cases (`runs1915`) | 8,100 | 480 | 3.0 h |
+| the whole suite (`d0`) | 11,798 | 1 | 78 s |
+| the whole suite (`runs1915`, estimated) | 11,798 | 480 | about 5 h |
+
+About 84% of a draw's time is runs cut by their case's budget, nearly all of
+them marks that time out on every run (#1779's weak couplings at 2 and 10 s,
+the chattering slides at 1 s). Draw those with fewer draws (`--points marked
+--draws 0:24`) where their outcome is all that is asked. Use 12 workers, not 16:
+an efficiency core runs slower, and a run near its budget could time out there.
 
 **The draw sets** (`_draws.SETS`), each pinned by a digest in a test:
 
@@ -254,7 +270,16 @@ state (#1916); the record and the comparison are the evidence.
 
 `--check` compares the table it would write with the committed one by what it
 means (every count, kind, text and `for_case`), and `--write` writes
-`_cases/_flips.py`; edit `_cases/_flips_input.py`, not the table. From the
+`_cases/_flips.py`; edit `_cases/_flips_input.py`, not the table.
+
+Regenerated from fresh records of both sets (main at 541ac0be, macOS arm64),
+every one of the table's 568 keys and counts came back. Six kinds the records'
+failing runs contradicted were corrected: a residue that is #2005's located
+crossing, a slide exit's lone CV_CONV_FAILURE that had been read as #2025's
+offset, and four `slide_time` points whose failing runs also come off the
+slide's end low (below). Three texts were widened to say what all their runs
+show. Eight flips whose kind no rule tells from its runs' signatures are carried
+with what their runs showed (`KIND_OVERRIDES`). From the
 records, `_flipgen.py` measures each entry's count, its kind (from its failing
 runs' signatures, by each section's rules), the type flips, and the near misses
 by #1915's rules. It carries what a record of these sets cannot give: 38 points
@@ -654,7 +679,11 @@ points the sweep keeps.
   17 million steps at rtol 1e-6, a time-out from 1e-8 (`slide_curved`).
 * **#2022 (new)**: a slide along a line in time gives out with `CV_CONV_FAILURE`
   at rtol 1e-12 on some step sequences, where the same slide on a species line
-  runs in 50 steps (`slide_time`, left out as flips).
+  runs in 50 steps (`slide_time`, left out as flips). On a few of them the
+  analytical Jacobian gives out, the finite-difference retry runs to the end,
+  and X comes off the slide's end up to 1.4e-7 low and keeps it, with no error
+  (#2002's records: 2 to 4 of 480 runs of `slide_time[c=-0.1,k=0.04]`'s plain
+  points at rtol 1e-12).
 * **#2023 (new)**: an SBML threshold over state never slides in a plain run:
   #1331's species slide in Antimony chatters, where `.net` slides in 40 steps
   (`slide_species_sbml`).
