@@ -303,48 +303,52 @@ def draws_of(root: Path) -> dict[str, set[int]]:
     return out
 
 
+def _members(cases: dict) -> dict[str, list[str]]:
+    """Each convergence row's key, and the keys of the points of its group."""
+    out: dict[str, list[str]] = {}
+    for case in cases.values():
+        if not case.judge.converge:
+            continue
+        for row in case.rows():
+            for group, pts in case.groups(case.points(row)).items():
+                out[case.converge_key(group)] = [case.key(p) for p in pts]
+    return out
+
+
 def common_draws(bngsim: Path, amici: Path, b: dict, a: dict, cases: dict) -> tuple[dict, dict]:
     """Both records' points read over the first draws of the set both ran: a
     point one record ran on all of the set and the other on its first m draws
     is read on those m in both, and a point either ran on draws with a gap (a
     record stopped and resumed) on the draws before the first gap both share.
-    A convergence row runs on the draws every point of its group ran, so one
-    whose two counts differ is read again on fewer first draws until both ran
-    all of them. A point or a row the two ran on no first draw in common is
-    refused."""
+    A convergence row's draws are those every point of its group ran. A point
+    or a row the two ran on no first draw in common is refused."""
     db, da = draws_of(bngsim), draws_of(amici)
-    pending: dict[str, int] = {}
+    members = _members(cases)
+    by_m: dict[int, list[str]] = {}
     for k in sorted(set(b) & set(a)):
         if b[k].converge:
-            if b[k].n != a[k].n:
-                pending[k] = min(b[k].n, a[k].n)
+            if k not in members:
+                raise PairError(f"{k}: no convergence group of the suite's has this key")
+            sb = set.intersection(*(db.get(x, set()) for x in members[k]))
+            sa = set.intersection(*(da.get(x, set()) for x in members[k]))
+        else:
+            sb, sa = db[k], da[k]
+        if sb == sa:
             continue
-        if db[k] == da[k]:
-            continue
-        common, m = db[k] & da[k], 0
+        common, m = sb & sa, 0
         while m in common:
             m += 1
-        pending[k] = m
-    b, a = dict(b), dict(a)
-    while pending:
-        if min(pending.values()) == 0:
-            k = min(pending, key=lambda x: (pending[x], x))
+        if not m:
             raise PairError(f"{k}: the records ran it on no first draw of the set in common")
-        by_m: dict[int, list[str]] = {}
-        for k, m in pending.items():
-            by_m.setdefault(m, []).append(k)
-        pending = {}
-        for m, ks in sorted(by_m.items()):
-            _, bm = ST.points(bngsim, cases, draws=(0, m))
-            _, am = ST.points(amici, cases, draws=(0, m))
-            for k in ks:
-                nb, na = (bm[k].n if k in bm else 0), (am[k].n if k in am else 0)
-                if nb == na == m:
-                    b[k], a[k] = bm[k], am[k]
-                elif b[k].converge:
-                    pending[k] = min(nb, na)
-                else:
-                    raise PairError(f"{k}: read over draws 0:{m}, its counts still differ")
+        by_m.setdefault(m, []).append(k)
+    b, a = dict(b), dict(a)
+    for m, ks in sorted(by_m.items()):
+        _, bm = ST.points(bngsim, cases, draws=(0, m))
+        _, am = ST.points(amici, cases, draws=(0, m))
+        for k in ks:
+            if not (k in bm and k in am and bm[k].n == am[k].n == m):
+                raise PairError(f"{k}: read over draws 0:{m}, the records do not hold {m} runs")
+            b[k], a[k] = bm[k], am[k]
     return b, a
 
 

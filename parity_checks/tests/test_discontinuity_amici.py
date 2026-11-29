@@ -1059,6 +1059,23 @@ def test_a_point_is_read_over_the_draws_both_records_ran(tmp_path):
         T.attribute(bn, am, cases)
 
 
+def test_a_convergence_row_is_read_on_the_draws_its_group_ran_in_both(tmp_path):
+    """Two records stopped and resumed at other draws, nine runs each: the
+    convergence row's counts agree, but its draws do not. Both read on the
+    first draw alone, as the row's points are."""
+    case = BY_NAME["step_time"]
+    cases = {case.name: case}
+    row = case.row_id(case.rows()[0])
+    bn = _record(tmp_path / "bn", case, {}, only={row: (0, 1, *range(3, 10))})
+    am = _record(tmp_path / "am", case, {}, engine="amici", only={row: (0, *range(2, 10))})
+    lines = T.attribute(bn, am, cases)["lines"]
+    mine = [x for k, x in lines.items() if k.startswith("step_time|")]
+    conv = [x for x in mine if "|converge," in x["key"]]
+    assert conv and all(x["a"][0] == x["b"][0] == 1 for x in mine)
+    members = T._members(cases)
+    assert all(len(members[x["key"]]) >= 2 for x in conv)
+
+
 def test_every_point_amici_holds_no_run_of_says_why(tmp_path, monkeypatch):
     case = BY_NAME["step_time"]
     cases = {case.name: case}
