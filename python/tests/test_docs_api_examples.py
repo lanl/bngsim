@@ -117,9 +117,16 @@ _RESULT_FACTORIES = frozenset({"run", "run_until", "simulate"})
 
 
 def _markdown_files() -> list[Path]:
-    """Every prose file with Python examples, README first."""
+    """Every prose file with Python examples, README first.
+
+    Not the copies a local ``sphinx-build`` writes under ``docs/_build`` (it is
+    git-ignored, and CI never has one): run from there, a page reads its files
+    from the wrong directory, and the agent guide's copy is held to rules the
+    guide's own test applies otherwise, so every check failed on a machine
+    that had built the docs."""
+    build = _ROOT / "docs" / "_build"
     files = [_ROOT / name for name in _SCANNED]
-    files += sorted((_ROOT / "docs").rglob("*.md"))
+    files += sorted(f for f in (_ROOT / "docs").rglob("*.md") if build not in f.parents)
     return [f for f in files if f.exists()]
 
 
