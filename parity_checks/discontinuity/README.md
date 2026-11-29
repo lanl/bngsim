@@ -312,7 +312,10 @@ ever ran them at (main at 43cfa329, macOS arm64). Its records were made at
 suite a445969f; the branch changed only marks, slices, notes and the table
 after them, none of which a draw reads. The table went from 568 entries to
 629, and 51 nightly rows left the sweep: 30 points it kept that changed
-outcome on some runs, and 21 marks that passed on some.
+outcome on some runs, and 21 marks that passed on some. Three convergence
+rows are new: a group that holds a mark has none, and `step_clock[k1=30.0]`'s
+column groups on aligned2, aligned31 and u31 lost theirs, #1998's at rtol
+1e-12, to the table. Each passed all 545 runs. No other row changed.
 
 - **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
   one outcome on every run, none near its allowance. The four clock cases did
