@@ -349,6 +349,111 @@ def test_the_cli_refuses_bngsim_options_on_amici_and_reads_a_keys_file(tmp_path)
     assert CLI._keys_from(None) is None
 
 
+def test_a_job_runs_its_draws_on_the_engine_its_record_names(tmp_path, monkeypatch):
+    """A job's process passes the record's engine to every draw, and writes the
+    engine's build id on each line."""
+    case = BY_NAME["step_time"]
+    p = point(1e-6, Uniform(4))
+    seen = []
+    monkeypatch.setattr(S, "warm", lambda *a, **k: None)
+    monkeypatch.setattr(D, "engine_identity", lambda engine: {"id": f"id-{engine}"})
+
+    def fake(c, pts, d, options=None):
+        seen.append(options)
+        return [S.Row(case.row_id(()), p.method, "PASS", extra={"state_ratio": 1.0})]
+
+    monkeypatch.setattr(D, "run_draw", fake)
+    out = tmp_path / "job.jsonl"
+    spec = {
+        "row_id": case.row_id(()),
+        "case": case.name,
+        "row": [],
+        "keys": [case.key(p)],
+        "indices": [0],
+        "ds": [(0.0).hex()],
+        "options": D.record_options({"engine": "amici"}),
+        "paths": D._paths(),
+        "out": str(out),
+    }
+    D._job(spec)
+    assert [o.engine for o in seen] == ["amici"] and not seen[0].sim and not seen[0].run
+    assert json.loads(out.read_text())["build_id"] == "id-amici"
+
+
+def test_record_on_amici_leaves_out_what_amici_is_not_given(tmp_path, monkeypatch):
+    import discontinuity_draws as CLI
+
+    calls = {}
+
+    def restrict(rows, log=print):
+        calls["rows"] = sum(len(pts) for _, _, pts in rows.values())
+        keep = {rid: v for rid, v in list(rows.items())[:1]}
+        return keep, {
+            "cases": {"step_time": {"in": True, "build_seconds": 1.0}},
+            "points_out": {"x|y": "no"},
+        }
+
+    def run_record(root, rows, set_name, indices, **kw):
+        calls["options"] = kw["options"]
+        calls["kept"] = len(rows)
+        return {"ran": 0, "lost": 0, "seconds": 0}
+
+    monkeypatch.setattr(A, "restrict", restrict)
+    monkeypatch.setattr(D, "run_record", run_record)
+    assert (
+        CLI.main(
+            [
+                "record",
+                str(tmp_path / "r"),
+                "--set",
+                "d0",
+                "--cases",
+                "step_time",
+                "--engine",
+                "amici",
+            ]
+        )
+        == 0
+    )
+    assert calls["options"] == {"sim": {}, "run": {}, "engine": "amici"} and calls["kept"] == 1
+    assert calls["rows"] == len(BY_NAME["step_time"]._product())
+    cover = json.loads((tmp_path / "r" / A.COVERAGE).read_text())
+    assert cover["points_out"] == {"x|y": "no"}
+
+
+def test_a_selection_without_amici_is_restricted_by_point_kind_and_by_case(monkeypatch):
+    rows = D.select([BY_NAME["coincident_and"], BY_NAME["table_index_function"]])
+    built = []
+
+    def coverage(cases, log=print):
+        built.extend(c.name for c in cases)
+        return {
+            c.name: (
+                {"in": True} if c.name == "coincident_and" else {"in": False, "why": "no tfun"}
+            )
+            for c in cases
+        }
+
+    monkeypatch.setattr(A, "coverage", coverage)
+    kept, cover = A.restrict(rows, log=lambda m: None)
+    case = BY_NAME["coincident_and"]
+    owed = {
+        case.key(p)
+        for p in case._product()
+        if case.reference.owed(case.values(p.row), p.sens) is not None
+    }
+    tfun = {
+        BY_NAME["table_index_function"].key(p) for p in BY_NAME["table_index_function"]._product()
+    }
+    assert set(cover["points_out"]) == owed | tfun
+    assert all(
+        v.startswith("case out: no tfun") for k, v in cover["points_out"].items() if k in tfun
+    )
+    kept_keys = {case.key(p) for c, _, pts in kept.values() for p in pts}
+    assert kept_keys == {case.key(p) for p in case._product()} - owed
+    assert sorted(built) == ["coincident_and", "table_index_function"]
+
+
 # ── Synthetic records ───────────────────────────────────────────────────────
 
 
@@ -492,8 +597,13 @@ def test_both_failing_in_different_ways_is_both(pair):
 def test_one_column_ten_times_worse_in_one_engine_is_not_one_limit(pair):
     case, keys, make = pair
     k = keys[3]
-    res = make({k: [_wrong(ratio=1e6)] * 10}, {k: [_wrong(ratio=5e3)] * 10})
-    assert res["lines"][k]["verdict"] == "both"
+    res = make({k: [_wrong(ratio=6.2e4)] * 10}, {k: [_wrong(ratio=5e3)] * 10})
+    assert res["lines"][k]["verdict"] == "both"  # 12.4 times apart
+
+
+def test_the_rule_is_the_comparisons():
+    assert T.Q == ST.Q == 0.01
+    assert T.SAME_RATIO == 10.0
 
 
 def test_both_failing_where_amici_fails_the_controls_has_no_oracle(pair):
@@ -541,6 +651,24 @@ def test_records_with_lost_runs_are_refused(tmp_path):
     am = _record(tmp_path / "am", case, {}, engine="amici")
     with pytest.raises(T.PairError, match="lost"):
         T.attribute(bn, am, {case.name: case})
+
+
+def test_plan_sets_apart_the_points_past_half_their_budget_at_d0(tmp_path):
+    import discontinuity_amici as CLI
+
+    case = BY_NAME["step_time"]
+    keys = [case.key(p) for p in case._product(case.rows()[0])]
+    root = _record(tmp_path / "r", case, {keys[0]: [("TIMEOUT", None, None, "past")] * 10}, n=10)
+    # Every run took 1 ms (``_record``); one takes 0.6 of the case's budget.
+    lines = [json.loads(x) for x in (root / "runs" / "x.jsonl").read_text().splitlines()]
+    for line in lines:
+        if line["row"] == case.row_id(case.rows()[0]) and line["i"] == 0:
+            line["s"][1] = 0.6 * case.timeout
+            line["s"][2] = 0.4 * case.timeout
+    (root / "runs" / "x.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    bound, every = CLI.budget_bound(root, {case.name: case})
+    assert keys[0] in bound and keys[1] in bound and keys[2] not in bound
+    assert set(keys) <= every
 
 
 def test_the_flip_table_is_never_written_from_an_amici_record(tmp_path):
