@@ -1631,3 +1631,26 @@ def test_a_near_miss_is_read_against_each_runs_own_allowance():
     assert G.near(pt([5.0] * 10, state=600.0), band=True) is None
     assert G.near_mark(pt([70.0] + [90.0] * 9, failed=10)) == (70.0, 90.0)
     assert G.near_mark(pt([80.0] * 10, failed=10)) is None
+
+
+def test_1914s_rule_names_a_point_that_failed_two_ways_for_both():
+    """#2037: on #1915's runs a #1914 point failed as #1799's short row on 9
+    runs and as #2000's lost w column on 1; the rule reads each run, most
+    first, and a run it cannot name leaves the point unnamed."""
+    lost_key = "pulse_clock[T0=-49.95]|rtol=1e-10,grid=aligned31,sens=w"
+    moved_key = "step_clock[k1=30.0]|rtol=1e-12,grid=aligned2,sens=k0"
+    assert G.kind_1914(lost_key, _pt12(lost_key, {"short_row": 9, "tol:dY()/dw": 1})) == (
+        "short+lost"
+    )
+    assert G.kind_1914(moved_key, _pt12(moved_key, {"tol:dX()/dk1": 5, "short_row": 2})) == (
+        "moved+short"
+    )
+    assert G.kind_1914(moved_key, _pt12(moved_key, {"late_row": 3})) == "short"
+    plain = "pulse_clock[c=12.5]|rtol=1e-12,grid=u4,sens=none"
+    assert G.kind_1914(plain, _pt12(plain, {"cverr": 3, "short_row": 1})) == "plain1996+short"
+    assert G.kind_1914(moved_key, _pt12(moved_key, {"short_row": 3, "timeout": 1})) is None
+    assert G.kind_1914(moved_key, _pt12(moved_key, {"short_row": 2, "tol:dX()/dk1": 2})) is None
+    # The texts of #1914's kinds a mixed kind joins all open alike.
+    why = {k: v for s in I.SECTIONS for k, v in s.why.items()}
+    for kind in ("short", "lost", "moved", "abs", "plain1996", "short_past"):
+        assert why[kind].startswith(G.ON_FAILED), kind
