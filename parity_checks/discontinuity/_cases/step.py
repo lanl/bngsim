@@ -96,11 +96,12 @@ CASES = (
             point(1e-8, Uniform(4), ()),
             point(1e-8, Aligned(2), COLS),
         ),
-        # #1985 shows at rtol 1e-12, at 75-364x its tolerance (macOS arm64 and
-        # Linux x86_64 alike), where rtol 1e-6 to 1e-10 hold every column
+        # #1985 shows at rtol 1e-12, at 93-286x its tolerance on the nightly's
+        # run (macOS arm64 and Linux x86_64 alike) and 75-364x over #2037's
+        # draws (macOS arm64), where rtol 1e-6 to 1e-10 hold every column
         # within 31x. A limit of 50 sits between the two. On some step
         # sequences a grid with a row at or past the crossing holds the column
-        # at 14-34x instead (#2037), and those points are in the flip table.
+        # at 14-36x instead (#2037), and those points are in the flip table.
         # The convergence rows are off: #1985 grows by 4x to 46x from rtol
         # 1e-10 to 1e-12 across the groups, a spread no such rule could split
         # without flapping, and the limit carries the check instead.
@@ -116,16 +117,18 @@ CASES = (
         ),
         # The marks are the points that failed all of #1915's 480 runs (#2037).
         # The others at rtol 1e-12, and #1984's point (rows at 0, 25 and 30,
-        # whose columns come back exactly 0 from the crossing on at rtol 1e-10
-        # on 57 of those runs), are in the flip table: each passed on some.
+        # which failed 57 of those runs: 47 with the columns exactly 0 from the
+        # crossing on, 10 with the row there short), are in the flip table:
+        # each passed on some.
         known={
-            # Asked for a row at t = 25, the crossing, the sensitivity run
-            # records it from an ulp or so short, as 24.999999999999996 (macOS
-            # and Linux), or #1985's column fails beside it.
+            # Fails every run: #1985's columns on 292 of #1915's 480, and on
+            # the other 188 the row asked for at t = 25, the crossing, comes
+            # back an ulp or so short, as 24.999999999999996 (#1799).
             "clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c": Known(
-                1799,
+                1985,
                 AssertionError,
-                "a sensitivity run records the row at the crossing an ulp short",
+                "the k_clock column stops converging at rtol 1e-12, or the row at the crossing "
+                "comes back an ulp short (#1799)",
             ),
             **{
                 f"{row}|rtol=1e-12,grid={g},sens=kx+k_clock+c": Known(

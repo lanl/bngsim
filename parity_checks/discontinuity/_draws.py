@@ -126,7 +126,10 @@ def _runs1914_1915() -> list[float]:
     not run, in that set's order: 263 + 282 = 545 runs, every atol either set
     ever ran #1914's cases at. Two draws give one atol when ``1 + d`` rounds to
     one double, as #1915's 192 and #1914's do (``_grid1915``), so a draw is
-    told by ``1 + d``, not by d."""
+    told by ``1 + d``, not by d. A case's atol, ``rtol*(atol_ratio*(1 + d))``,
+    rounds again, so two values of ``1 + d`` can still give one atol at some
+    rtol: at rtol 1e-10, draws 11 and 484 do, and there a point has 543
+    distinct runs. No distinct atol is dropped."""
     first = SETS["runs1914"]()
     held = {1 + d for d in first}
     rest = []

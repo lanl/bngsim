@@ -249,7 +249,8 @@ SECTIONS = (
         why={
             "lost1984": "on the runs that failed, the c column's jump at the crossing was lost, with no error (#1984): dX/dc came back exactly 0 at every row from there on, for 2.45 at t = 26 on the [a=2.5,b=0.5] row",
             "lost1984_or_short": "on the runs that failed, the c column's jump at the crossing was lost, with no error (#1984), dX/dc coming back exactly 0 at every row from there on (for 2.45 at t = 26 on the [a=2.5,b=0.5] row); or its row on the crossing came back a few ulps short, too few for the uniform grid's check, holding a column past the crossing (#1799), dX/dc = 6.67 for 0",
-            "k_clock_or_short": "on the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance, 75 to 364 times its tolerance; or its row on the crossing came back a few ulps short, too few for the uniform grid's check, holding the column past the crossing (#1799), dX/dk_clock = 250 for 0 at t = 25",
+            "k_clock_or_short": "on the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance, about 105 times its tolerance at the row past the crossing; or its row on the crossing came back a few ulps short, too few for the uniform grid's check, holding the column past the crossing (#1799), dX/dk_clock = 250 for 0 at t = 25, 2.7e12 times",
+            "held1799": "on the runs that failed, its row on the crossing came back a few ulps short, too few for the uniform grid's check, holding the column past the crossing (#1799): dX/dk_clock = 250 for 0 at t = 25",
             "c_floor": "on the runs that failed, the c column at or just past the crossing came back 69 to 191 times its tolerance at rtol 1e-12, past k_sens = 50, by its error alone and not a lost jump: #1985's floor on the crossing's other column (dX/dc = 6.666666665 for 6.666666667 at t = 25)",
             "weak_twice": "on the runs that failed, the k_clock columns came back at twice their value at t = 30, with no error (#1779's weakly coupled crossing): dX/dk_clock = 0.0344 for 0.0172 at b = 0.03, 0.0581 for 0.0290 at b = 0.05 and 0.0949 for 0.0475 at b = 0.08, on every run that failed",
             "weak_cols": "on the runs that failed, the k_clock columns came back wrong with no error, of the other sign and about 5e4 times their size at t = 30 (#1779's weakly coupled crossing): dX/dk_clock = 2035 for -0.042 at b = 0.05, 400 for -0.0081 at b = 0.01 and 3301 for -0.070 at b = 0.08",
@@ -396,6 +397,17 @@ NEAR_TEXT = {
 #: its runs' signatures: the kind it was given when its runs were read by hand
 #: (#2002 read each against fresh draws; a probe is named where it decided).
 KIND_OVERRIDES: dict[str, tuple[str, str]] = {
+    "clock_step|rtol=1e-10,grid=u31,sens=kx+k_clock+c": (
+        "held1799",
+        "all 11 failing runs read dX/dk_clock = 250 for 0 at t = 25, the row a few ulps short "
+        "holding the column past the crossing; none lost the jump, which the uniform grid's "
+        "rule would also name",
+    ),
+    "clock_step[a=1.0,b=-1.0]|rtol=1e-10,grid=u31,sens=kx+k_clock+c": (
+        "lost1984",
+        "all 51 failing runs read dX/dc = 0 for 1.226 at t = 26, the jump lost; none held a "
+        "column past the crossing, which the uniform grid's rule would also name",
+    ),
     "triangle_time|rtol=1e-10,grid=offset31,sens=kx+c+w": (
         "roundoff1837",
         "its one failing run (#2037's d = 4.57e-12) warned RoundoffStepWarning at t = 24.9985 "

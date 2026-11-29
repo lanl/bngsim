@@ -133,7 +133,8 @@ CASES = (
         (
             "#1776's sawtooth: u = a*time() - b*Tobs runs at r = a - b*k_clock, and c is placed "
             "so the pulse starts at t = 25. a = 3, b = 1 is #1776's own model; its plain run at rtol "
-            "1e-12 on n_points 4 fails as #1996 does on 251 of 263 runs (left out), and at "
+            "1e-12 on n_points 4 fails as #1996 does on 531 of #2037's 545 runs (left out), and "
+            "at "
             "a = 1, b = -1 on every run. #1998's moved state puts its rows on the jump at 3.7e3 to "
             "7.2e3 times their tolerance, inside this case's k of 1e4. Its columns are those of "
             "kx, k_clock, c and w; a and b, which the rows move, have none."

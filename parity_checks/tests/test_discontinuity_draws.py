@@ -1553,6 +1553,12 @@ def test_1912s_rule_names_clock_steps_kinds_by_tolerance_and_grid():
     assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dc@x": 3})) == "c_floor"
     assert G.kind_1912(k12, _pt12(k12, {"tol:dY()/dc": 3})) == "c_floor"
     assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dkx": 3})) is None
+    # A c column past the floor's size is no floor: left for a hand read.
+    big = _pt12(k12, {"tol:dX()/dc@x": 3})
+    big.ratios = [150.0, 2.7e10]
+    assert G.kind_1912(k12, big) is None
+    big.ratios = [150.0, 190.9]
+    assert G.kind_1912(k12, big) == "c_floor"
     assert G.kind_1912(k12, _pt12(k12, {"short_row": 5, "tol:dX()/dk_clock@x": 2})) == (
         "short+k_clock"
     )
@@ -1672,3 +1678,23 @@ def test_check_names_a_changed_count_of_1912s_cases():
     passed, kind = _flips.FLIPS_1912[key]
     changed = text + f"\nFLIPS_1912[{key!r}] = ({passed - 1}, {kind!r})\n"
     assert any(d.startswith(f"FLIPS_1912[{key!r}]") for d in G.check(changed))
+
+
+def test_the_near_rules_take_the_median_and_the_lowest_run_by_allowance():
+    """Columns held to k_sens = 50 beside species to 1e3. A point whose species
+    lead its ratios and whose columns lead its allowance is read by the
+    allowance: its median there (0.6) is within two thirds of its nearest run
+    (0.92), though its median ratio (100) is past two thirds of that run's 46.
+    A mark failing every run is near by its run at 1.45 of its allowance (a
+    species ratio of 1450), not by its lowest ratio (a column at 76, 1.52)."""
+
+    def point(runs, passed):
+        p = ST.Point("x|1", "clock_step", n=len(runs), passed=passed, k=1e3)
+        p.ratios = [max(s, c) for s, c in runs]
+        p.fracs = [max(s / 1e3, c / 50.0) for s, c in runs]
+        return p
+
+    near = point([(100.0, 30.0)] * 3 + [(1.0, 46.0), (1.0, 5.0)], passed=5)
+    assert G.near(near, band=False) == (46.0, 100.0)
+    mark = point([(1.0, 76.0), (1450.0, 1.0), (1.0, 90.0)], passed=0)
+    assert G.near_mark(mark) == (1450.0, 90.0)

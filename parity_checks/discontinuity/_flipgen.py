@@ -275,6 +275,12 @@ def kind_1915_3(key: str, pt: ST.Point) -> str | None:
     return None
 
 
+#: ``clock_step``'s c column at rtol 1e-12 is read as #1985's floor only on a
+#: point whose judged runs all stay under this many times their tolerance: the
+#: floor reads 69 to 191, and a lost jump (#1984) about 1e9 or more. The
+#: signature does not say which, so a point past it is left for a hand read.
+C_FLOOR_MAX = 1e3
+
 #: #1912's weakly coupled clock cases: #1779's crossing, which the clock
 #: carries far faster than its species.
 WEAK_CLOCK = ("clock_step_weak", "clock_sawtooth_weak", "clock_triangle_weak")
@@ -290,7 +296,8 @@ def kind_1912(key: str, pt: ST.Point) -> str | None:
     a few ulps short holding it past (#1799); otherwise a column off past the crossing, its
     jump lost (#1984), except on the uniform grid, whose check lets a row on
     the crossing come back short by a few ulps, holding the column past it
-    (#1799) on some of those runs. The weakly coupled clock cases (#1779): a
+    (#1799): there either, as a signature cannot tell them apart, and a point
+    whose runs all show one is read by hand (``KIND_OVERRIDES``). The weakly coupled clock cases (#1779): a
     stall, cut off by the case's limit or giving out; a column wrong with no
     error; a plain run's species past the allowance."""
     if _lost(pt):
@@ -310,7 +317,8 @@ def kind_1912(key: str, pt: ST.Point) -> str | None:
                 if col.endswith("/dk_clock"):
                     held = uniform and not sig.endswith("@x")
                     return "k_clock_or_short" if held else "k_clock"
-                return "c_floor" if col.endswith("/dc") else None
+                floor = col.endswith("/dc") and max(pt.ratios, default=0.0) < C_FLOOR_MAX
+                return "c_floor" if floor else None
             return "lost1984_or_short" if uniform else "lost1984"
 
         return _most(pt, run)
@@ -349,7 +357,9 @@ def near(pt: ST.Point, band: bool) -> tuple[float, float] | None:
     species' ratio over k_state or its columns' over k_sens, whichever is
     nearer), so a case whose two k differ (#2037: ``clock_step``'s k_sens of
     50 beside a k_state of 1e3) is read by the one its run is near; the
-    numbers returned are that run's ratio and the median ratio."""
+    numbers returned are that run's ratio and the median ratio. Where the two
+    k are equal that run has the largest ratio, as a text's "at up to" says;
+    where they differ it need not (no such case has a near entry yet)."""
     fs = pt.fracs
     if not fs or len(fs) != len(pt.ratios):
         return None
