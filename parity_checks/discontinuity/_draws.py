@@ -122,19 +122,25 @@ def random_set(seed: int, n: int) -> list[float]:
 
 
 def _runs1914_1915() -> list[float]:
-    """#2037: ``runs1914``, then each draw of ``runs1915`` it does not hold, in
-    that set's order: 263 + 420 = 683 runs, every draw either set ever ran on
-    #1914's cases."""
+    """#2037: ``runs1914``, then each draw of ``runs1915`` whose atol it does
+    not run, in that set's order: 263 + 282 = 545 runs, every atol either set
+    ever ran #1914's cases at. Two draws give one atol when ``1 + d`` rounds to
+    one double, as #1915's 192 and #1914's do (``_grid1915``), so a draw is
+    told by ``1 + d``, not by d."""
     first = SETS["runs1914"]()
-    held = set(first)
-    rest = [d for d in dict.fromkeys(SETS["runs1915"]()) if d not in held]
+    held = {1 + d for d in first}
+    rest = []
+    for d in SETS["runs1915"]():
+        if 1 + d not in held:
+            held.add(1 + d)
+            rest.append(d)
     return first + rest
 
 
 #: The named sets. ``runs1914`` is the 263 runs #1914's flips were first counted
 #: over (d = 1e-12 is in both ``sym24`` and ``up23``, so it runs twice);
 #: ``runs1915`` the 480 that ``_flips.FLIPS_1915`` and ``_flips.FLIPS_1912``
-#: count; ``runs1914_1915`` the 683 that ``_flips.FLIPS`` counts (#2037).
+#: count; ``runs1914_1915`` the 545 that ``_flips.FLIPS`` counts (#2037).
 SETS: dict[str, Callable[[], list[float]]] = {
     "d0": lambda: [0.0],
     "sym24": _sym24,
