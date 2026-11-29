@@ -1130,6 +1130,9 @@ def test_every_point_amici_holds_no_run_of_says_why(tmp_path, monkeypatch):
     assert out[keys[0]] == "owes a refusal" and out[keys[1]] == "a steady state"
     assert all(out[k] == "not run in the AMICI record" for k in keys[2:])
     assert set(keys) <= set(res["only_bngsim"]) and not set(out) & set(res["lines"])
+    conv = [k for k in res["only_bngsim"] if "|converge," in k]
+    assert conv and all(out[k] == T.CONVERGE_OUT for k in conv)
+    assert set(res["only_bngsim"]) <= set(out)
 
 
 def test_an_amici_record_of_another_bngsim_build_is_refused(tmp_path):
@@ -1278,6 +1281,9 @@ def test_the_same_way_is_a_shared_kind_and_for_a_wrong_answer_a_like_size():
     assert T.same_way(["wrong:X()"], ["wrong:X()"], None, 1e3)
     assert not T.same_way(["wrong:X()"], ["wrong:Y()"], 1e3, 1e3)
     assert not T.same_way([], ["cvode:cverr"], None, None)
+    # A time-out on both says the case is slow for both, not one limit.
+    assert not T.same_way(["budget"], ["budget"], None, None)
+    assert T.same_way(["budget", "row"], ["budget", "row"], None, None)
 
 
 @pytest.mark.parametrize(
@@ -1286,7 +1292,9 @@ def test_the_same_way_is_a_shared_kind_and_for_a_wrong_answer_a_like_size():
         ((10, 0), (10, 0), 1.0, True, True, True, "pass"),
         ((10, 10), (10, 0), 1e-4, False, False, False, "design"),
         ((480, 480), (480, 24), 1e-4, False, False, False, "design"),  # AMICI on 5%
-        ((480, 480), (480, 25), 1e-4, True, True, True, "integrator"),  # on more
+        ((480, 480), (480, 25), 1e-4, True, True, True, "both"),  # rates the draws separate
+        ((480, 200), (480, 210), 0.6, True, True, True, "integrator"),
+        ((480, 200), (480, 210), 0.01, True, True, True, "integrator"),  # q at Q
         ((480, 480), (480, 412), 1e-4, False, True, True, "no_oracle"),
         ((480, 480), (480, 412), 1e-4, True, True, False, "both"),
         ((10, 0), (10, 10), 1e-4, True, True, False, "amici"),
@@ -1397,9 +1405,7 @@ def test_every_case_or_point_amici_was_not_given_says_why():
     assert all(cover["points_out"].values())
     data = T.read()
     assert not set(cover["points_out"]) & set(data["lines"])
-    missing = [
-        k for k in data["only_bngsim"] if "|converge," not in k and k not in cover["points_out"]
-    ]
+    missing = [k for k in data["only_bngsim"] if k not in cover["points_out"]]
     assert not missing, missing[:5]
 
 

@@ -12,11 +12,11 @@ The README's "AMICI on the suite" says how each verdict is decided and what the 
 
 |  | points | pass | design | integrator | both | amici | no_oracle | no_control | rare |
 |---|---|---|---|---|---|---|---|---|---|
-| marks | 1113 | 0 | 636 | 4 | 76 | 0 | 273 | 124 | 0 |
-| flips | 568 | 29 | 165 | 9 | 87 | 99 | 90 | 0 | 89 |
+| marks | 1113 | 0 | 636 | 0 | 80 | 0 | 273 | 124 | 0 |
+| flips | 568 | 29 | 165 | 3 | 93 | 99 | 90 | 0 | 89 |
 | other points | 9911 | 7160 | 17 | 0 | 0 | 2678 | 2 | 0 | 54 |
 | convergence rows | 546 | 300 | 0 | 0 | 0 | 226 | 0 | 0 | 20 |
-| all | 12138 | 7489 | 818 | 13 | 163 | 3003 | 365 | 124 | 163 |
+| all | 12138 | 7489 | 818 | 3 | 173 | 3003 | 365 | 124 | 163 |
 
 ## Marks by issue
 
@@ -25,7 +25,7 @@ The README's "AMICI on the suite" says how each verdict is decided and what the 
 | #1627 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 |
 | #1634 | 64 | 0 | 0 | 0 | 0 | 0 | 0 | 64 | 0 |
 | #1646 | 56 | 0 | 0 | 0 | 0 | 0 | 56 | 0 | 0 |
-| #1779 | 278 | 0 | 235 | 2 | 16 | 0 | 25 | 0 | 0 |
+| #1779 | 278 | 0 | 235 | 0 | 18 | 0 | 25 | 0 | 0 |
 | #1798 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 |
 | #1799 | 120 | 0 | 46 | 0 | 26 | 0 | 48 | 0 | 0 |
 | #1802 | 5 | 0 | 5 | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -34,7 +34,7 @@ The README's "AMICI on the suite" says how each verdict is decided and what the 
 | #1807 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 |
 | #1836 | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 8 | 0 |
 | #1984 | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| #1985 | 16 | 0 | 13 | 2 | 1 | 0 | 0 | 0 | 0 |
+| #1985 | 16 | 0 | 13 | 0 | 3 | 0 | 0 | 0 | 0 |
 | #1989 | 22 | 0 | 22 | 0 | 0 | 0 | 0 | 0 | 0 |
 | #1991 | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
 | #1995 | 65 | 0 | 65 | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -121,16 +121,16 @@ The README's "AMICI on the suite" says how each verdict is decided and what the 
 | time_slide | 15 | 0 | 0 | 0 | 0 | 10 | 5 | 0 | 0 |
 | time_slide_class | 6 | 0 | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
 | time_slide_exit | 4 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
-| weak | 84 | 1 | 24 | 5 | 28 | 1 | 20 | 0 | 5 |
+| weak | 84 | 1 | 24 | 0 | 33 | 1 | 20 | 0 | 5 |
 | weak+short | 5 | 0 | 0 | 0 | 3 | 0 | 2 | 0 | 0 |
-| weak_type | 24 | 0 | 1 | 1 | 5 | 0 | 17 | 0 | 0 |
+| weak_type | 24 | 0 | 1 | 0 | 6 | 0 | 17 | 0 | 0 |
 
 ## By family
 
 | family | points | pass | design | integrator | both | amici | no_oracle | no_control | rare |
 |---|---|---|---|---|---|---|---|---|---|
 | bend | 1030 | 651 | 0 | 0 | 34 | 290 | 26 | 0 | 29 |
-| clock | 3400 | 2119 | 520 | 8 | 117 | 430 | 109 | 48 | 49 |
+| clock | 3400 | 2119 | 520 | 0 | 125 | 430 | 109 | 48 | 49 |
 | coincident | 1673 | 861 | 0 | 0 | 10 | 671 | 124 | 0 | 7 |
 | event | 831 | 728 | 70 | 0 | 0 | 9 | 0 | 4 | 20 |
 | parked | 603 | 108 | 3 | 0 | 0 | 479 | 11 | 0 | 2 |
@@ -138,7 +138,7 @@ The README's "AMICI on the suite" says how each verdict is decided and what the 
 | residual | 840 | 791 | 22 | 0 | 0 | 14 | 3 | 0 | 10 |
 | sawtooth | 680 | 609 | 52 | 0 | 1 | 6 | 3 | 0 | 9 |
 | slide | 1108 | 0 | 0 | 0 | 0 | 961 | 83 | 64 | 0 |
-| step | 999 | 888 | 64 | 2 | 1 | 15 | 0 | 8 | 21 |
+| step | 999 | 888 | 64 | 0 | 3 | 15 | 0 | 8 | 21 |
 
 ## Where AMICI fails
 
@@ -293,16 +293,6 @@ Points both engines fail in the same way where AMICI is right on the controls.
 
 | point | mark or flip | bngsim failed | AMICI failed | shared kinds | bngsim median | AMICI median |
 |---|---|---|---|---|---|---|
-| `clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=u4,sens=kx+k_clock+c` | #1985 | 480/480 | 123/480 | wrong:dX()/dc, wrong:dY()/dc | 110.0 | 38.4 |
-| `clock_step|rtol=1e-12,grid=u4,sens=kx+k_clock+c` | #1985 | 480/480 | 123/480 | wrong:dX()/dk_clock, wrong:dY()/dk_clock | 80.2 | 38.5 |
-| `coupling_triangle[a=1.01,b=0.005]|rtol=1e-06,grid=offset31,sens=kx+k_clock+c+w` | weak | 9/24 | 24/24 | budget | 6.56 |  |
-| `coupling_triangle[a=1.01,b=0.005]|rtol=1e-06,grid=u31,sens=kx+k_clock+c+w` | weak | 3/24 | 24/24 | budget | 6.55 |  |
-| `coupling_triangle[a=1.01,b=0.005]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w` | weak_type | 24/24 | 24/24 | budget |  |  |
-| `coupling_triangle[a=1.01,b=0.005]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w` | weak | 24/24 | 24/24 | budget |  |  |
-| `coupling_triangle[a=1.03,b=0.015]|rtol=1e-06,grid=offset31,sens=kx+k_clock+c+w` | weak | 17/24 | 24/24 | budget | 6.55 |  |
-| `coupling_triangle[a=1.03,b=0.015]|rtol=1e-06,grid=u31,sens=kx+k_clock+c+w` | weak | 13/24 | 24/24 | budget | 6.55 |  |
-| `coupling_triangle[a=1.03,b=0.015]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w` | #1779 | 24/24 | 24/24 | budget |  |  |
-| `coupling_triangle[a=1.03,b=0.015]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w` | #1779 | 24/24 | 24/24 | budget |  |  |
 | `gauss_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w` | moved | 211/480 | 202/480 | wrong:dX()/dw, wrong:dY()/dw | 4480.0 | 4220.0 |
 | `gauss_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w` | moved | 211/480 | 202/480 | wrong:dX()/dw, wrong:dY()/dw | 4480.0 | 4220.0 |
 | `gauss_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w` | moved | 211/480 | 202/480 | wrong:dX()/dw, wrong:dY()/dw | 4480.0 | 4220.0 |
@@ -331,8 +321,9 @@ Points both engines fail in the same way where AMICI is right on the controls.
 | table_kink_switch_time | net_to_sbml cannot write it: ConversionError: function 'g': expression uses function call(s) 'tfun_g' that net2sbml cannot translate to MathML. |
 | table_step_switch_time | net_to_sbml cannot write it: ConversionError: function 'tf': expression uses function call(s) 'tfun_tf' that net2sbml cannot translate to MathML. |
 
-| points left out | why |
+| left out | why |
 |---|---|
+| 7 | a convergence row whose points are left out |
 | 20 | a steady state: AMICI's steady-state solver is another method |
 | 6 | bngsim's diffrax engine, which no AMICI run stands for |
 | 26 | its case is out |

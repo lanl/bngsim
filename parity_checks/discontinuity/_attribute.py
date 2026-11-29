@@ -14,11 +14,12 @@ verdict         when
 ``design``      bngsim fails more often than AMICI, beyond what the draws allow,
                 and AMICI fails on at most ``RATE`` of its runs: a bug of
                 bngsim's switch design, phase 3's target
-``integrator``  both fail, in the same way, and AMICI is right on the point's
-                controls: a limit of CVODES that the contract (#1916) should
-                state as owed
-``both``        both fail, in different ways, and AMICI is right on the
-                controls: each engine's own failure, to read by hand
+``integrator``  both fail, in the same way, at rates the draws do not
+                separate, and AMICI is right on the point's controls: a limit
+                of CVODES that the contract (#1916) should state as owed
+``both``        both fail, and AMICI is right on the controls, but not as one
+                limit: in different ways, or at rates the draws separate; each
+                engine's own failure, to read by hand
 ``amici``       AMICI fails more often than bngsim, beyond the draws, and
                 bngsim fails on at most ``RATE`` of its runs: AMICI's own
                 failure
@@ -50,17 +51,17 @@ needs no controls, since AMICI's runs then pass the point's own exact
 reference.
 
 **The same way** is a failure kind both engines show on the point
-(``kinds``): a wrong answer in the same column, the same CVODES flag, a run past
-its budget, a row recorded at another time. A restart that cannot take its
-first step is not one kind across the engines: bngsim's is CVODES making no
-progress (``stall``), AMICI's its own check that CVODES found a root again at
-once (``amici:restart``). For a wrong answer the two engines' median ratios
-must also lie within ``SAME_RATIO`` of each other: a shared column ten times
-worse in one engine is not one limit.
+(``kinds``): a wrong answer in the same column, the same CVODES flag, a row
+recorded at another time. A restart that cannot take its first step is not one
+kind across the engines: bngsim's is CVODES making no progress (``stall``),
+AMICI's its own check that CVODES found a root again at once
+(``amici:restart``). For a wrong answer the two engines' median ratios must
+also lie within ``SAME_RATIO`` of each other: a shared column ten times worse
+in one engine is not one limit.
 
-The two budgets differ in kind: bngsim's ``timeout`` is wall time, AMICI's
-``max_time`` CPU time, so a run past its budget is a like failure only where
-the runs share the machine as the records did, one engine at a time.
+A run past its budget is no shared kind either. The two budgets differ (bngsim's
+``timeout`` is wall time, AMICI's ``max_time`` CPU time), and a time-out on both
+says the case is slow for both, not that CVODES cannot integrate it.
 
 The verdicts are written as data (``write``), one JSON line per point, by
 family, with each engine's counts and kinds, the controls, and the q value; a
@@ -92,6 +93,8 @@ CONTROL_RATE = 0.01
 SAME_RATIO = 10.0
 #: The verdicts, in the order the report lists them.
 VERDICTS = ("pass", "design", "integrator", "both", "amici", "no_oracle", "no_control", "rare")
+#: Why a convergence row has no AMICI run: points of its group have none.
+CONVERGE_OUT = "a convergence row whose points are left out"
 #: Where the committed verdicts live.
 OUT = D.HERE / "amici"
 
@@ -132,7 +135,7 @@ def kinds(pt: ST.Point) -> list[str]:
 
 def same_way(b_kinds: Iterable[str], a_kinds: Iterable[str], b_median, a_median) -> bool:
     """Whether two engines failed a point in the same way (see the module)."""
-    shared = set(b_kinds) & set(a_kinds)
+    shared = (set(b_kinds) & set(a_kinds)) - {"budget"}
     if any(not k.startswith("wrong:") for k in shared):
         return True
     if not shared:
@@ -164,7 +167,7 @@ def verdict(
             return "no_control"
         if not credible:
             return "no_oracle"
-        return "integrator" if same else "both"
+        return "integrator" if same and q >= Q else "both"
     return "rare"
 
 
@@ -353,8 +356,12 @@ def common_draws(bngsim: Path, amici: Path, b: dict, a: dict, cases: dict) -> tu
 
 
 def not_compared(b: dict, a: dict, cases: dict, cover: Mapping, A) -> dict[str, str]:
-    """Every point of the bngsim record the AMICI record holds no run of, with
-    why: the AMICI record's own reasons, else the arm's (``point_out``)."""
+    """Every point and convergence row of the bngsim record the AMICI record
+    holds no run of, with why: for a point the AMICI record's own reasons, else
+    the arm's (``point_out``); for a convergence row, that points of its group
+    are left out. (Every point both records hold has a first draw in common,
+    or ``common_draws`` refuses it, so a row whose points all have AMICI runs
+    has one too.)"""
     out = dict(cover.get("points_out", {}))
     for k in sorted(set(b) - set(a)):
         if b[k].converge or k in out:
@@ -363,6 +370,9 @@ def not_compared(b: dict, a: dict, cases: dict, cover: Mapping, A) -> dict[str, 
         p = next((p for p in case._product() if case.key(p) == k), None)
         why = A.point_out(case, p) if p is not None else None
         out[k] = why or "not run in the AMICI record"
+    for k in sorted(set(b) - set(a)):
+        if b[k].converge and k not in out:
+            out[k] = CONVERGE_OUT
     return out
 
 
@@ -607,7 +617,7 @@ def report_md(data: Mapping) -> str:
         w if not w.startswith("case out:") else "its case is out"
         for w in cover["points_out"].values()
     )
-    out += ["", *_table(["points left out", "why"], [[n, w] for w, n in sorted(why.items())])]
+    out += ["", *_table(["left out", "why"], [[n, w] for w, n in sorted(why.items())])]
     if data.get("only_bngsim"):
         out += ["", f"{len(data['only_bngsim'])} points of the bngsim record have no AMICI run."]
     return "\n".join(out) + "\n"

@@ -76,7 +76,7 @@
 {"key":"clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=offset31,sens=none","b":[480,0],"a":[480,0],"ctrl":[5,2400,0],"verdict":"pass"}
 {"key":"clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=u31,sens=kx+k_clock+c","b":[480,417],"a":[480,1],"mark":1985,"q":2.51e-201,"bk":["wrong:dX()/dc","wrong:dX()/dk_clock","wrong:dY()/dc"],"ak":["wrong:dX()/dkx"],"bm":93.3,"am":16.6,"ctrl":[1,480,0],"verdict":"design"}
 {"key":"clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=u31,sens=none","b":[480,0],"a":[480,0],"ctrl":[5,2400,0],"verdict":"pass"}
-{"key":"clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=u4,sens=kx+k_clock+c","b":[480,480],"a":[480,123],"mark":1985,"q":3.47e-156,"bk":["wrong:dX()/dc","wrong:dX()/dk_clock","wrong:dY()/dc","wrong:dY()/dk_clock"],"ak":["wrong:dX()/dc","wrong:dY()/dc"],"bm":110.0,"am":38.4,"ctrl":[1,480,0],"verdict":"integrator"}
+{"key":"clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=u4,sens=kx+k_clock+c","b":[480,480],"a":[480,123],"mark":1985,"q":3.47e-156,"bk":["wrong:dX()/dc","wrong:dX()/dk_clock","wrong:dY()/dc","wrong:dY()/dk_clock"],"ak":["wrong:dX()/dc","wrong:dY()/dc"],"bm":110.0,"am":38.4,"ctrl":[1,480,0],"verdict":"both"}
 {"key":"clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=u4,sens=none","b":[480,0],"a":[480,0],"ctrl":[6,2880,0],"verdict":"pass"}
 {"key":"clock_step|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c","b":[480,0],"a":[480,0],"ctrl":[1,480,0],"verdict":"pass"}
 {"key":"clock_step|rtol=1e-06,grid=aligned2,sens=none","b":[480,0],"a":[480,0],"ctrl":[1,480,0],"verdict":"pass"}
@@ -116,7 +116,7 @@
 {"key":"clock_step|rtol=1e-12,grid=offset31,sens=none","b":[480,0],"a":[480,0],"ctrl":[5,2400,0],"verdict":"pass"}
 {"key":"clock_step|rtol=1e-12,grid=u31,sens=kx+k_clock+c","b":[480,282],"a":[480,1],"mark":1985,"q":1.32e-108,"bk":["wrong:dX()/dk_clock","wrong:dY()/dk_clock"],"ak":["wrong:dX()/dkx"],"bm":105.0,"am":16.5,"ctrl":[1,480,0],"verdict":"design"}
 {"key":"clock_step|rtol=1e-12,grid=u31,sens=none","b":[480,0],"a":[480,0],"ctrl":[5,2400,0],"verdict":"pass"}
-{"key":"clock_step|rtol=1e-12,grid=u4,sens=kx+k_clock+c","b":[480,480],"a":[480,123],"mark":1985,"q":3.47e-156,"bk":["wrong:dX()/dk_clock","wrong:dY()/dk_clock"],"ak":["wrong:dX()/dk_clock","wrong:dY()/dk_clock"],"bm":80.2,"am":38.5,"ctrl":[1,480,0],"verdict":"integrator"}
+{"key":"clock_step|rtol=1e-12,grid=u4,sens=kx+k_clock+c","b":[480,480],"a":[480,123],"mark":1985,"q":3.47e-156,"bk":["wrong:dX()/dk_clock","wrong:dY()/dk_clock"],"ak":["wrong:dX()/dk_clock","wrong:dY()/dk_clock"],"bm":80.2,"am":38.5,"ctrl":[1,480,0],"verdict":"both"}
 {"key":"clock_step|rtol=1e-12,grid=u4,sens=none","b":[480,0],"a":[480,0],"ctrl":[6,2880,0],"verdict":"pass"}
 {"key":"cube_switch[c=1.0000000599999967]|rtol=1e-10,grid=u2,sens=none,engine=ode-compiled","b":[480,480],"a":[480,0],"mark":1989,"q":3.02e-287,"bk":["wrong:Y()"],"ak":[],"bm":13100000.0,"am":896.0,"ctrl":[0,0,0],"verdict":"design"}
 {"key":"cube_switch[c=1.0000000599999967]|rtol=1e-10,grid=u2,sens=none,engine=ode-interpreted","b":[480,480],"a":[480,0],"mark":1989,"q":3.02e-287,"bk":["wrong:Y()"],"ak":[],"bm":13100000.0,"am":896.0,"ctrl":[0,0,0],"verdict":"design"}
