@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import _amici as A
@@ -226,6 +227,77 @@ def test_every_column_is_held_to_the_tightest_tolerance_the_judge_applies():
     assert A.column_atol(1e-8, ("b",), values) == 1e-8  # the judge's rule at p = 0
     assert A.column_atol(1e-8, ("b", "c"), values) == 1e-8  # |p| = 0.5 is looser than p = 0
     assert A.column_atol(1e-8, ("a", "c"), values) == 1e-8 / 2.0
+
+
+class _FakeRd:
+    def __init__(self, ts, x, sx, steps):
+        self.ts, self.x, self.sx = ts, x, sx
+        self.numsteps = [0, steps]
+        self.num_rhs_evals = [0, 2 * steps]
+        self.num_err_test_fails = [0, 0]
+        self.num_non_lin_solv_conv_fails = [0, 0]
+
+
+def test_a_point_with_columns_runs_once_per_column_each_at_its_own_tolerance(monkeypatch):
+    case = BY_NAME["step_time"]
+    p = point(1e-8, Uniform(4), ("k0", "k1", "c"))
+    built = types.SimpleNamespace(
+        names={"T()": "bs_T", "X()": "bs_X", "Y()": "bs_Y"},
+        engine=types.SimpleNamespace(state_ids=["bs_T", "bs_X", "bs_Y"]),
+        free_ids=["bs_k0", "bs_k1", "bs_k_clock", "bs_c"],
+    )
+    monkeypatch.setattr(A, "engine", lambda c: built)
+    calls = []
+
+    def simulate(b, q, values, times, t0, atol, column, budget):
+        calls.append((column, A.column_atol(atol, (column,), values) if column else None, budget))
+        ts = np.asarray(times)
+        n = len(calls)
+        x = np.full((len(ts), 3), float(n))  # each run's states differ
+        sx = np.full((len(ts), 1, 3), 10.0 * n)
+        return _FakeRd(ts, x, sx, steps=n)
+
+    monkeypatch.setattr(A, "_simulate", simulate)
+    ran = A.execute(case, p, {"n_points": 4}, 1e-10)
+    values = case.values(())
+    assert [c for c, _, _ in calls] == ["k0", "k1", "c"]
+    assert [a for _, a, _ in calls] == [1e-10 / values[q] for q in ("k0", "k1", "c")]
+    budgets = [b for _, _, b in calls]
+    assert case.timeout - 1 < budgets[0] <= case.timeout and budgets == sorted(
+        budgets, reverse=True
+    )
+    assert np.all(ran.species == 1.0)  # the first run's states
+    assert ran.sens.shape == (4, 3, 3) and [float(ran.sens[0, 0, j]) for j in range(3)] == [
+        10.0,
+        20.0,
+        30.0,
+    ]
+    assert ran.work["n_steps"] == 1 + 2 + 3 and ran.sens_params == ["k0", "k1", "c"]
+    calls.clear()
+    plain = A.execute(case, point(1e-8, Uniform(4)), {"n_points": 4}, 1e-10)
+    assert [c for c, _, _ in calls] == [None] and plain.sens is None
+
+
+def test_the_first_failing_column_run_is_the_points_failure(monkeypatch):
+    case = BY_NAME["step_time"]
+    built = types.SimpleNamespace(
+        names={}, engine=types.SimpleNamespace(state_ids=[]), free_ids=[]
+    )
+    monkeypatch.setattr(A, "engine", lambda c: built)
+    seen = []
+
+    def simulate(b, q, values, times, t0, atol, column, budget):
+        seen.append(column)
+        if column == "k1":
+            raise A.failure(-3, "AMICI_ERR_FAILURE", [], 25.0, budget)
+        return _FakeRd(
+            np.asarray(times), np.zeros((len(times), 0)), np.zeros((len(times), 1, 0)), 1
+        )
+
+    monkeypatch.setattr(A, "_simulate", simulate)
+    with pytest.raises(S.EngineFailure, match="CV_ERR_FAILURE"):
+        A.execute(case, point(1e-8, Uniform(4), ("k0", "k1", "c")), {"n_points": 4}, 1e-10)
+    assert seen == ["k0", "k1"]
 
 
 def test_amicis_columns_are_put_in_bngsims_layout():

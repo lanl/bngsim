@@ -34,15 +34,18 @@ crossing by an ulp. The values AMICI holds are read back before the run and
 after it, and one that differs by a bit is a fault of the harness, not a run.
 
 **Tolerances.** The state's ``atol`` is the suite's, as ``run_point`` computes
-it at the draw. AMICI takes one absolute tolerance for every column, so it is
-given the tightest the judge applies to any of the point's columns
-(``column_atol``: ``atol/|p|``, ``_judge._col_atol``'s rule, and ``atol`` for
-p = 0). Every column is held at least as tight as the judge asks, and those of
-smaller parameters tighter, by up to the ratio of the largest ``|p|`` to
-theirs. bngsim holds a column to ``atol·max(1, |x0|)/|p|``, CVODES's own rule
-for each column apart from the state's size. The relative tolerance is the
-run's, for the columns too; the corrector is staggered, as bngsim's default
-is; both engines hold the columns in the error test.
+it at the draw. AMICI takes one absolute tolerance for all the columns of a
+run, and the judge holds each column to its own, ``atol/|p|`` (``atol`` at
+p = 0, ``_judge._col_atol``'s rule). So a point with columns runs once per
+column, each at its own (``column_atol``), and the species are the first
+run's. One run with the tightest column's tolerance for all would hold the
+others tighter than the judge asks, by up to the ratio of the largest ``|p|``
+to theirs, and at rtol 1e-12 AMICI gives up on 64 points it answers at their
+own (measured on the points whose verdict that moved). bngsim holds a column
+to ``atol·max(1, |x0|)/|p|`` in one run with all of them, CVODES's own rule
+apart from the state's size. The relative tolerance is the run's, for the
+columns too; the corrector is staggered, as bngsim's default is; both engines
+hold the columns in the error test.
 
 **Output times.** A ``Uniform(n)`` grid becomes ``n`` uniform times over the
 window; the others pass their sample times as asked, the window's start first.
@@ -382,32 +385,29 @@ def set_parameters(model, free_ids: Sequence[str], values: Mapping[str, float]) 
     held_values(model, free_ids, values)
 
 
-def execute(case, p, request: Mapping, atol: float):
-    """Run point ``p`` in AMICI: the ``_sweep.Ran`` it reports, or an
-    ``AmiciFailure`` raised."""
+def _simulate(built, p, values, times, t0: float, atol: float, column: str | None, budget: float):
+    """One AMICI run of point ``p``: the states alone, or with one column at
+    the judge's tolerance for it. Returns AMICI's ``ReturnData``, or raises an
+    ``AmiciFailure``."""
     import amici.sim.sundials as ss
     from bngsim._check_amici import _amici_log_to
 
-    built = engine(case)
     model = built.model
-    values = case.values(p.row)
-    window = case.window(values)
-    times = timepoints(request, window)
     set_parameters(model, built.free_ids, values)
-    model.set_t0(float(window[0]))
+    model.set_t0(t0)
     model.set_timepoints(times)
     solver = model.create_solver()
     solver.set_relative_tolerance(float(p.rtol))
     solver.set_absolute_tolerance(float(atol))
     solver.set_max_steps(MAX_STEPS)
-    solver.set_max_time(float(case.timeout))
-    if p.sens:
-        model.set_parameter_list([built.free_ids.index(PREFIX + q) for q in p.sens])
+    solver.set_max_time(budget)
+    if column is not None:
+        model.set_parameter_list([built.free_ids.index(PREFIX + column)])
         solver.set_sensitivity_order(ss.SensitivityOrder_first)
         solver.set_sensitivity_method(ss.SensitivityMethod_forward)
         solver.set_internal_sensitivity_method(ss.InternalSensitivityMethod_staggered)
         solver.set_relative_tolerance_fsa(float(p.rtol))
-        solver.set_absolute_tolerance_fsa(column_atol(float(atol), p.sens, values))
+        solver.set_absolute_tolerance_fsa(column_atol(float(atol), (column,), values))
     else:
         solver.set_sensitivity_order(ss.SensitivityOrder_none)
     errors: list[str] = []
@@ -417,18 +417,56 @@ def execute(case, p, request: Mapping, atol: float):
     held_values(model, built.free_ids, values)  # AMICI may recompute them as it runs
     status = int(rd.status)
     if status != 0:
-        raise failure(status, status_name(status), errors, _t_last(rd), float(case.timeout))
+        raise failure(status, status_name(status), errors, _t_last(rd), budget)
+    return rd
+
+
+def execute(case, p, request: Mapping, atol: float):
+    """Run point ``p`` in AMICI: the ``_sweep.Ran`` it reports, or an
+    ``AmiciFailure`` raised.
+
+    A point with columns runs once per column, each at the judge's tolerance
+    for it (``column_atol``): AMICI takes one absolute tolerance for all its
+    columns, and the judge holds each to its own ``atol/|p|``. The species are
+    the first run's; the runs share the case's budget; the first run that fails
+    is the point's failure."""
+    built = engine(case)
+    values = case.values(p.row)
+    window = case.window(values)
+    times = timepoints(request, window)
+    t0 = float(window[0])
+    budget = float(case.timeout)
+    start = time.perf_counter()
+    runs = []
+    for column in p.sens or (None,):
+        left = budget - (time.perf_counter() - start)
+        if left <= 0:
+            raise AmiciFailure(
+                "TIMEOUT",
+                None,
+                f"AMICI's runs of the columns passed the case's budget of {budget:g} s",
+            )
+        runs.append(_simulate(built, p, values, times, t0, atol, column, left))
+    first = runs[0]
     back = {sid: name for name, sid in built.names.items()}
     states = [back.get(sid, f"~{sid}") for sid in built.engine.state_ids]
-    sens = unscale(np.asarray(rd.sx, dtype=float)) if p.sens else None
+    sens = (
+        np.concatenate([unscale(np.asarray(rd.sx, dtype=float)) for rd in runs], axis=2)
+        if p.sens
+        else None
+    )
+    work: dict[str, int] = {}
+    for rd in runs:
+        for k, v in _work(rd).items():
+            work[k] = work.get(k, 0) + v
     return S.Ran(
-        times=np.asarray(rd.ts, dtype=float),
-        species=np.asarray(rd.x, dtype=float),
+        times=np.asarray(first.ts, dtype=float),
+        species=np.asarray(first.x, dtype=float),
         names=states,
         sens=sens,
         sens_params=list(p.sens),
         converged=True,
-        work=_work(rd),
+        work=work,
         backend=ENGINE,
     )
 
