@@ -73,6 +73,16 @@ def test_the_union_set_runs_each_atol_of_both_sets_once_past_1914s():
     assert len(rest) == 282 and len(set(grid[25:217]) - set(first)) == 136
 
 
+def test_the_union_set_runs_an_atol_the_second_set_repeats_once(monkeypatch):
+    sets = {
+        "runs1914": lambda: [0.0, 1e-12, 1e-12],
+        "runs1915": lambda: [0.0, 2e-12, 2e-12 + 1e-30, 3e-12, 2e-12],
+    }
+    monkeypatch.setattr(D, "SETS", {**D.SETS, **sets})
+    assert 1 + 2e-12 == 1 + (2e-12 + 1e-30)
+    assert D._runs1914_1915() == [0.0, 1e-12, 1e-12, 2e-12, 3e-12]
+
+
 def test_1914s_set_runs_one_atol_twice_and_starts_at_the_nightlys():
     ds = D.draw_set("runs1914")
     assert ds[0] == 0.0

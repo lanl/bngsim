@@ -310,7 +310,7 @@ def kind_1912(key: str, pt: ST.Point) -> str | None:
                 return {"clock_step_weak": "weak_twice", "clock_sawtooth_weak": "weak_cols"}.get(
                     name
                 )
-            if sig.startswith("tol:") and not sig.startswith("tol:d") and _sens(key) == "none":
+            if sig.startswith("tol:") and _sens(key) == "none":
                 return "weak_plain"
             return None
 
