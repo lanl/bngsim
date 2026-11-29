@@ -108,4 +108,5 @@ about/limitations
 development/building
 development/extending
 development/sensitivity-terms
+development/integrator-contract
 ```
