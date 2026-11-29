@@ -290,10 +290,11 @@ def engine(case) -> Built:
 
 
 def _build(case) -> Built:
+    # The SBML first: a case the converter cannot write is out with no AMICI.
+    text, names = prefixed(sbml_of(case), case.fmt)
     from bngsim import _check_amici as CA
 
     amici = CA._import_amici()
-    text, names = prefixed(sbml_of(case), case.fmt)
     # The suite's builds are kept apart from those of bngsim's own check.
     CA.CACHE_DIR = CACHE
     t0 = time.perf_counter()
