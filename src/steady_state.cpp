@@ -579,6 +579,7 @@ static double compute_residual(SteadyStateRhs &rhs, const double *y, int ns,
 static ResidualSubspace ss_with_masked_inputs(const NetworkModel &model, ResidualSubspace sub) {
     sub.inputs.clear();
     sub.held_inputs.clear();
+    sub.inputs_and_kept.clear();
     if (!sub.masked)
         return sub;
     const int ns = model.n_species();
@@ -3393,11 +3394,19 @@ static const char *ss_fill_state_jacobian(SteadyStateRhs &rhs, const double *y, 
 // Whether every rate of `set` at `y` is what rounding left of the terms it
 // was summed from (issue #1526): |f_j| within kFdNoiseFactor of its roundoff
 // floor, the measure param_fd_widen calls a response noise by. The terms are
-// read off row j of the Jacobian (rhs_term_scale), on differences where
-// there is no closed form: a size, not a derivative. f and its terms scale
-// together, so the answer is the same in any units. A rate of exactly 0
-// passes, and a rate that is not a number, or whose row is not finite, does
-// not. The model's state is left as it was.
+// read off row j of the Jacobian, Σ_k |∂f_j/∂y_k|·|y_k| as rhs_term_scale
+// sums a row, on differences where there is no closed form: a size, not a
+// derivative. Only the rows of `set` are wanted, so only those are summed,
+// over the entries the Jacobian's pattern has in those rows (the pattern
+// `set` was read off: ss_with_masked_inputs): the closed form through its
+// sparse values, and the differences one column at a time over the columns
+// such a row reads. This function fills no n x n matrix, at any size: it is
+// asked above kNewtonDistanceMost unknowns. (A model whose compiled fill is
+// the dense one goes through that fill's own buffer, SteadyStateRhs::
+// fill_sparse_jacobian.) f and its terms scale together, so the answer is
+// the same in any units. A rate of exactly 0 passes, and a rate that is not
+// a number, or whose row is not finite, does not. The model's state is left
+// as it was.
 static bool ss_rates_are_rounding(NetworkModel &model, SteadyStateRhs &rhs,
                                   const SteadyStateOptions &opts, const ResidualSubspace &sub,
                                   const double *y, const std::vector<int> &set) {
@@ -3413,21 +3422,67 @@ static bool ss_rates_are_rounding(NetworkModel &model, SteadyStateRhs &rhs,
     }
     if (all_zero)
         return true;
-    // The analytical fill takes its observables from `y`, but the FD fallback
-    // runs the RHS: the model is put on the state first and handed back after
-    // (certify_root_stability).
-    std::vector<double> saved(un);
-    model.get_state_into(saved.data());
+    const auto &sp = model.jacobian_sparsity();
+    if (sp.n != ns || sp.col_ptrs.size() != un + 1)
+        return false; // no pattern to read the rows off
+    // Where each species of `set` is in `terms`; -1 for the rest.
+    std::vector<int> slot(un, -1);
+    for (size_t k = 0; k < set.size(); ++k)
+        slot[static_cast<size_t>(set[k])] = static_cast<int>(k);
+    std::vector<double> terms(set.size(), 0.0);
+    // The analytical fill takes its observables from `y`, but the differences
+    // run the RHS: the model is put on the state first and handed back after
+    // (ss_newton_distance), also where a fill throws.
+    struct RestoreState {
+        NetworkModel &model;
+        std::vector<double> saved;
+        ~RestoreState() { model.set_state_from(saved.data()); }
+    } restore{model, std::vector<double>(un)};
+    model.get_state_into(restore.saved.data());
     model.set_state_from(y);
-    std::vector<double> J(un * un, 0.0);
-    ss_fill_state_jacobian(rhs, y, ns, sub, ss_want_analytical_jacobian(opts.jacobian), J.data(),
-                           nullptr, /*exact=*/false);
-    model.set_state_from(saved.data());
-    std::vector<double> terms;
-    rhs_term_scale(J.data(), y, ns, terms);
-    for (int j : set) {
-        const auto uj = static_cast<size_t>(j);
-        if (!(std::abs(f[uj]) <= kFdNoiseFactor * roundoff_floor(f[uj], terms[uj])))
+    if (ss_want_analytical_jacobian(opts.jacobian) && rhs.has_analytical_jacobian()) {
+        std::vector<double> vals(static_cast<size_t>(sp.col_ptrs[un]), 0.0);
+        rhs.fill_sparse_jacobian(0.0, y, vals.data());
+        for (size_t col = 0; col < un; ++col) {
+            const double y_col = std::abs(y[col]);
+            if (y_col == 0.0)
+                continue;
+            for (auto k = sp.col_ptrs[col]; k < sp.col_ptrs[col + 1]; ++k) {
+                const int at = slot[static_cast<size_t>(sp.row_indices[static_cast<size_t>(k)])];
+                if (at >= 0)
+                    terms[static_cast<size_t>(at)] +=
+                        std::abs(vals[static_cast<size_t>(k)]) * y_col;
+            }
+        }
+    } else {
+        // The quotients fd_dense_state_jacobian takes, at its step, for the
+        // columns a row of `set` reads.
+        const double y_scale = state_probe_scale(y, ns, sub.excluded);
+        std::vector<double> f1(un, 0.0);
+        std::vector<double> y_pert(y, y + ns);
+        for (size_t col = 0; col < un; ++col) {
+            const double y_col = std::abs(y[col]);
+            if (y_col == 0.0)
+                continue;
+            bool read = false;
+            for (auto k = sp.col_ptrs[col]; k < sp.col_ptrs[col + 1] && !read; ++k)
+                read = slot[static_cast<size_t>(sp.row_indices[static_cast<size_t>(k)])] >= 0;
+            if (!read)
+                continue;
+            const double h = fd_probe(y[col], state_fd_step(y[col], y_scale), &y_pert[col]);
+            rhs.eval(0.0, y_pert.data(), f1.data());
+            y_pert[col] = y[col];
+            for (auto k = sp.col_ptrs[col]; k < sp.col_ptrs[col + 1]; ++k) {
+                const auto row = static_cast<size_t>(sp.row_indices[static_cast<size_t>(k)]);
+                const int at = slot[row];
+                if (at >= 0)
+                    terms[static_cast<size_t>(at)] += std::abs((f1[row] - f[row]) / h) * y_col;
+            }
+        }
+    }
+    for (size_t k = 0; k < set.size(); ++k) {
+        const auto uj = static_cast<size_t>(set[k]);
+        if (!(std::abs(f[uj]) <= kFdNoiseFactor * roundoff_floor(f[uj], terms[k])))
             return false;
     }
     return true;

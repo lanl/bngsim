@@ -1489,6 +1489,90 @@ def test_above_512_unknowns_an_input_within_100_roundings_of_its_terms_is_at_res
     assert ss.concentrations[1] == pytest.approx(2e12, abs=0.05)
 
 
+@pytest.mark.parametrize(("short", "taken"), [(5e-3, True), (0.05, False)])
+def test_above_512_unknowns_the_rounding_of_a_rate_on_a_differenced_jacobian(
+    tmp_path, short, taken
+):
+    # The two nearer cases of the test above with jacobian="fd": the terms a
+    # rate is held against are then summed from difference quotients, taken
+    # for the columns the inputs' rows read, where the closed form gives
+    # the terms through its sparse values. The same bar, 2.2e-4, and the same
+    # verdicts: 5e-3 short is the answer as it stands, 0.05 short is not.
+    m = 1e12 - short
+    text = LARGE_INPUT.replace("1 M() 0", f"1 M() {m!r}").replace(
+        "2 X() 4e9", f"2 X() {2.0 * m!r}"
+    )
+    assert "M() 0" not in text and "4e9" not in text
+    path = tmp_path / "wide.net"
+    path.write_text(_fillers_at_rest(_beside_fillers(text, 520)), encoding="utf-8")
+    model = bngsim.Model.from_net(str(path))
+    names = list(model.species_names)
+    ss = bngsim.Simulator(model, method="ode", jacobian="fd").steady_state(
+        mask=[name != "M()" for name in names], method="newton", criterion="residual"
+    )
+    assert ss.converged
+    assert (ss.concentrations[0] == m) == taken
+    assert ss.concentrations[0] == pytest.approx(1e12, abs=0.025)
+
+
+# M at its rest value, 1e12 (M' = k0 - k1 M is 0 there); N' = ka M - kb N,
+# to N* = M; X' = ks N - kd X, to 2 N. N's row reads two columns, and its
+# terms are ka M + kb N = 2e10.
+INPUT_READING_AN_INPUT = """begin parameters
+    1 k0 1.0e10
+    2 k1 1.0e-2
+    3 ka 1.0e-2
+    4 kb 1.0e-2
+    5 ks 1.0
+    6 kd 0.5
+end parameters
+begin species
+    1 M() 1.0e12
+    2 N() {n!r}
+    3 X() {x!r}
+end species
+begin reactions
+    1 0 1 k0
+    2 1 0 k1
+    3 1 1,2 ka
+    4 2 0 kb
+    5 2 2,3 ks
+    6 3 0 kd
+end reactions
+"""
+
+
+@pytest.mark.parametrize("jacobian", ["auto", "fd"])
+@pytest.mark.parametrize(("short", "taken"), [(0.033, True), (0.06, False)])
+def test_above_512_unknowns_the_rounding_of_a_rate_is_of_every_term_its_row_reads(
+    tmp_path, jacobian, short, taken
+):
+    # Beside 520 species at rest, started with N `short` of 1e12 and X at
+    # 2 N (X' exactly 0); M and N are left out. N' = kb short. The rounding
+    # of N's terms, 2e10, is 4.4e-6, so N is at rest where |N'| <= 4.4e-4:
+    # 3.3e-4 at 0.033 short, where the start is the answer as it stands, and
+    # 6e-4 at 0.06, where it is not. Summed over one of the two columns the
+    # row reads, the terms are 1e10 and the bar 2.2e-4, under both rates. On
+    # differences each column is taken from the state itself: a quotient
+    # for N's column that still carried M's step read ka - kb = 0 there.
+    n = 1e12 - short
+    path = tmp_path / "wide.net"
+    text = INPUT_READING_AN_INPUT.format(n=n, x=2.0 * n)
+    path.write_text(_fillers_at_rest(_beside_fillers(text, 520)), encoding="utf-8")
+    model = bngsim.Model.from_net(str(path))
+    names = list(model.species_names)
+    ss = bngsim.Simulator(model, method="ode", jacobian=jacobian).steady_state(
+        mask=[name not in ("M()", "N()") for name in names],
+        method="newton",
+        criterion="residual",
+    )
+    assert ss.converged
+    assert (ss.concentrations[1] == n) == taken
+    # Within the 0.044 the bar allows (4.4e-4 over kb), with a tenth over.
+    assert ss.concentrations[1] == pytest.approx(1e12, abs=0.05)
+    assert ss.concentrations[2] == pytest.approx(2e12, abs=0.1)
+
+
 def _b341_in_units(scale: float) -> str:
     # G, I and B written as scale times themselves, which is the same model:
     # R0 -> scale R0, si -> si/scale, alpha -> scale^2 alpha, r1 -> r1/scale,
