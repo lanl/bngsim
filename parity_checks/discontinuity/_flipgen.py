@@ -126,14 +126,17 @@ MIXED = "+"
 def _most(pt: ST.Point, run_kind: Callable[[str], str | None]) -> str | None:
     """The kinds a point's failing runs show, each run's kind read from its
     signature, most first and joined by ``MIXED`` where there are several;
-    None if any run's is unnamed."""
+    None if any run's is unnamed, or if two kinds tie for the most."""
     kinds: dict[str, int] = {}
     for sig, n in pt.sigs.items():
         k = run_kind(sig)
         if k is None:
             return None
         kinds[k] = kinds.get(k, 0) + n
-    return MIXED.join(sorted(kinds, key=lambda k: (-kinds[k], k))) if kinds else None
+    order = sorted(kinds, key=lambda k: (-kinds[k], k))
+    if len(order) > 1 and kinds[order[0]] == kinds[order[1]]:
+        return None  # a tie: no kind failed on most of the runs
+    return MIXED.join(order) if kinds else None
 
 
 #: How a kind's text opens, which a mixed kind's text reads past.

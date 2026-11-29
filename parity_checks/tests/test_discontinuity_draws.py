@@ -1441,3 +1441,40 @@ def test_a_mixed_kind_gets_its_joined_text_in_the_table(tmp_path, monkeypatch):
     assert g.why["t"]["short+moved"].startswith(
         "on most of the runs that failed, its row came back short; on the others, a moved"
     )
+
+
+def test_most_names_every_kind_by_its_runs_and_refuses_what_it_cannot():
+    def pt(sigs):
+        p = ST.Point("x|1", "x", n=20, passed=0)
+        p.sigs.update(sigs)
+        return p
+
+    def run(s):
+        return {"short_row": "short", "tol:dX/dw": "moved", "tol:dY/dw": "moved"}.get(s)
+
+    # A kind spread over two signatures is summed: 3 + 3 moved runs beat 5 short.
+    assert G._most(pt({"tol:dX/dw": 3, "tol:dY/dw": 3, "short_row": 5}), run) == "moved+short"
+    # A run no rule names leaves the point unnamed, beside named ones too.
+    assert G._most(pt({"short_row": 5, "timeout": 1}), run) is None
+    # A tie names no kind as most.
+    assert G._most(pt({"short_row": 3, "tol:dX/dw": 3}), run) is None
+    assert G._most(pt({}), run) is None
+
+
+def test_a_mixed_kind_no_text_joins_is_a_problem(tmp_path, monkeypatch):
+    (a,) = _keys(1)
+    runs = {a: [_short()] * 3 + [("TIMEOUT", None, None, None, "")] + [_pass()] * 6}
+    sec = dataclasses.replace(
+        _section(),
+        why={"short": "on the runs that failed, its row came back short", "stall": "a stall"},
+    )
+    monkeypatch.setattr(G, "I", _input(sec))
+    monkeypatch.setitem(
+        G.KIND_RULES,
+        "t",
+        lambda key, pt: G._most(pt, lambda s: "short" if s == "short_row" else "stall"),
+    )
+    root = _record(tmp_path, [BY_NAME["min_state"]], runs)
+    g = G.generate({"random:7:10": root}, {"min_state": BY_NAME["min_state"]})
+    assert a not in g.entries["t"]
+    assert any(p.startswith(a) and "which no text joins" in p for p in g.problems)
