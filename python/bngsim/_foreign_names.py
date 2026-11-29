@@ -556,8 +556,7 @@ FOREIGN_NAMES: tuple[ForeignName, ...] = tuple(
         (
             "t_eval",
             "sample_times=t_eval",
-            "SciPy integrates from t_span[0]; a BNGsim run starts at the first sample time, so "
-            "put the start time first.",
+            "With t_span too, run() integrates from t_span[0], as SciPy does.",
         ),
         ("method", "bngsim.Simulator(model, method=...)", _BUILT),
         (

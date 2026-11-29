@@ -20,6 +20,12 @@ interrupt.
 ``run``, ``run_batch``, ``run_replicates``, ``parameter_scan`` and
 ``compute_all_sensitivities`` (issue #1523: the last checked neither the span
 nor the count, and ``n_points=0`` there killed the interpreter).
+
+:func:`sample_grid` and :func:`drop_added_rows` are the two forms together
+(issue #2012): an interval and the times to report in it, as SciPy's
+``t_span`` and ``t_eval`` are. ``run``, ``NfsimSession.simulate`` and
+``RuleMonkeySession.simulate`` take both, and each used to drop the interval
+without a word and start at the first sample time.
 """
 
 from __future__ import annotations
@@ -132,6 +138,78 @@ def _number_for_t_span(t: Any, n_points: object) -> str:
     else:
         return text + "."
     return text + f": a run from {start!r} to {end!r} is t_span=({start!r}, {end!r})."
+
+
+#: :meth:`bngsim.Simulator.run`'s interval when it is given none. The keyword's
+#: default is ``None`` (issue #2012), so that a ``t_span`` the caller passed
+#: beside ``sample_times`` can be told from this one, which they did not.
+DEFAULT_T_SPAN: tuple[float, float] = (0.0, 100.0)
+
+
+def sample_grid(
+    times: list[float], t_start: float | None, t_end: float | None, *, span: str
+) -> tuple[list[float], int, int]:
+    """The grid a run walks to report at *times* over ``[t_start, t_end]`` (issue #2012).
+
+    *times* is :func:`normalize_sample_times`'s list. An end given as ``None``
+    is the sample times' own, so with neither the grid is *times* and the run
+    starts at the first sample time, as a run given only ``sample_times`` always
+    has. A start before the first sample time is put first in the grid, and an
+    end after the last is put last, so that one solve integrates the whole
+    interval: ``run(t_span=(0, 10), sample_times=[5, 10])`` integrates from 0,
+    as SciPy's ``solve_ivp(f, (0, 10), y0, t_eval=[5, 10])`` does, where it
+    used to start at 5 from the state meant for 0.
+
+    Returns ``(grid, lead, trail)``: ``lead`` and ``trail`` (each 0 or 1) say
+    whether the start and the end were put in, and :func:`drop_added_rows`
+    takes their rows out of the run's result. *span* names the interval as the
+    caller gave it, for the refusal of a sample time outside it.
+
+    Raises
+    ------
+    UsageError
+        If an end is not finite, or a sample time lies outside the interval.
+    """
+    from bngsim._exceptions import UsageError
+
+    lo = times[0] if t_start is None else require_finite_time("t_start", t_start)
+    hi = times[-1] if t_end is None else require_finite_time("t_end", t_end)
+    outside = [t for t in times if not lo <= t <= hi]
+    if outside:
+        raise UsageError(
+            f"sample time {outside[0]!r} lies outside {span}: the run integrates over "
+            "that interval and reports at the sample times, so each must lie in it. "
+            "Widen the interval, or leave it out and the sample times set it.",
+            code="usage.conflicting_arguments",
+            details={"interval": [lo, hi], "outside": outside[:10], "n_outside": len(outside)},
+        )
+    lead = int(lo < times[0])
+    trail = int(hi > times[-1])
+    return [lo] * lead + times + [hi] * trail, lead, trail
+
+
+def segment_text(t_start: float | None, t_end: float | None) -> str:
+    """A session segment's interval as its caller gave it, for
+    :func:`sample_grid`'s refusal: ``"the segment t_start=0.0 and t_end=10.0
+    give"``."""
+    given = [f"{n}={v!r}" for n, v in (("t_start", t_start), ("t_end", t_end)) if v is not None]
+    return f"the segment {' and '.join(given)} give{'s' if len(given) == 1 else ''}"
+
+
+def drop_added_rows(core: Any, n_grid: int, lead: int, trail: int) -> None:
+    """Take the rows :func:`sample_grid` put in the grid out of the core result
+    *core* of a run over that grid, in place, through every block it holds.
+
+    The start's row is always there, since every backend records its first
+    row. The end's is there only where the run reached it: a steady-state stop
+    (``run(steady_state=True)``) ends the result at the row it stopped on,
+    which is never the first (the solve checks for a steady state from the
+    second row on)."""
+    if not (lead or trail):
+        return
+    n = int(core.n_times)
+    end = n - 1 if trail and n == n_grid else n
+    core.keep_rows(min(lead, end), end)
 
 
 def require_finite_time(name: str, t: float) -> float:

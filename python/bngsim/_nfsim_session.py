@@ -35,7 +35,12 @@ from bngsim._exceptions import (
 from bngsim._extension_handle import raise_cannot_pickle, raise_cannot_shallow_copy
 from bngsim._result import Result
 from bngsim._rounding import round_half_up
-from bngsim._sample_times import normalize_sample_times
+from bngsim._sample_times import (
+    drop_added_rows,
+    normalize_sample_times,
+    sample_grid,
+    segment_text,
+)
 
 logger = logging.getLogger("bngsim")
 
@@ -379,12 +384,17 @@ class NfsimSession:
             Number of output time points (including endpoints). Required
             unless ``sample_times`` is given.
         sample_times : list[float], optional
-            Explicit output instants (GH #184). When provided, overrides
-            ``t_start`` / ``t_end`` / ``n_points``: the returned
-            :attr:`Result.time` array equals these times exactly (sorted
-            ascending, treated as absolute), instead of a uniform grid.
-            The live NFsim clock advances from the current session time by
-            the span of the list, so this works mid-protocol (after
+            Explicit output instants (GH #184), in place of ``n_points``:
+            the returned :attr:`Result.time` array equals these times
+            exactly (sorted ascending, treated as absolute), instead of a
+            uniform grid. The segment runs from ``t_start`` to ``t_end``
+            where they are given, and each sample time must lie between
+            them (issue #2012): ``simulate(0, 10, sample_times=[5, 10])``
+            reports at 5 and at 10 of a segment from 0. An end left out is
+            the sample times' own, so without either the segment starts at
+            the first sample time and ends at the last. The live NFsim
+            clock advances from the current session time by the span of
+            the segment, so this works mid-protocol (after
             ``setConcentration`` / a prior segment), continuing the same
             trajectory. Must contain at least two finite points. Mutually
             exclusive with ``relative_time`` (sample_times are absolute).
@@ -441,10 +451,13 @@ class NfsimSession:
             if timeout_seconds < 0.0:
                 raise UsageError(f"timeout must be non-negative or None, got {timeout!r}")
 
-        # Resolve the output schedule. Explicit sample_times (GH #184) override
-        # t_start/t_end/n_points; the C++ core ignores those in that branch but
-        # still takes them as positional args, so pass the resolved endpoints.
+        # Resolve the output schedule. Explicit sample_times (GH #184) take
+        # n_points' place; the C++ core ignores t_start/t_end/n_points in that
+        # branch but still takes them as positional args, so pass the grid's.
+        # A t_start or t_end given beside them is the segment (issue #2012),
+        # walked as part of the grid and dropped from the result after.
         explicit_times: list[float] = []
+        lead = trail = 0
         if sample_times is not None:
             if relative_time:
                 raise UsageError(
@@ -452,7 +465,12 @@ class NfsimSession:
                     "sample_times are treated as absolute output instants.",
                     code="usage.conflicting_arguments",
                 )
-            explicit_times = normalize_sample_times(sample_times)
+            explicit_times, lead, trail = sample_grid(
+                normalize_sample_times(sample_times),
+                t_start,
+                t_end,
+                span=segment_text(t_start, t_end),
+            )
             t_start = explicit_times[0]
             t_end = explicit_times[-1]
             n_points = len(explicit_times)
@@ -479,6 +497,7 @@ class NfsimSession:
             raise
         except RuntimeError as e:
             raise SimulationError(f"NFsim simulation failed: {e}") from e
+        drop_added_rows(core_result, len(explicit_times), lead, trail)
         result = Result(core_result)
         result._seed = self._seed
         return result

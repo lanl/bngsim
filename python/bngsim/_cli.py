@@ -418,8 +418,9 @@ def _window_arguments(
             "--sample-times",
             type=_floats,
             default=None,
-            help="increasing output times, separated by commas, in place of --t-start, "
-            "--t-end and --n-points",
+            help="increasing output times, separated by commas, in place of --n-points; "
+            "with --t-start or --t-end, the run integrates from --t-start to --t-end and "
+            "reports at these times, which must lie between them",
         )
 
 
@@ -1160,13 +1161,8 @@ def _validate(args: argparse.Namespace) -> None:
                 "--t-end",
             )
         if sample_times is not None:
-            for flag, value in (
-                ("--t-end", args.t_end),
-                ("--t-start", args.t_start),
-                ("--n-points", args.n_points),
-            ):
-                if value is not None:
-                    _refuse(f"--sample-times sets the times; it takes no {flag}", flag)
+            if args.n_points is not None:
+                _refuse("--sample-times sets the times; it takes no --n-points", "--n-points")
             times = sample_times
             if any(b <= a for a, b in zip(times, times[1:], strict=False)):
                 _refuse("--sample-times must increase", "--sample-times", value=times)
@@ -1182,6 +1178,24 @@ def _validate(args: argparse.Namespace) -> None:
                     _refuse(f"{flag} is an ODE run's; a {method} run takes none", flag)
         if getattr(args, "xml", None) is not None and method not in _NETWORK_FREE:
             _refuse(f"--xml is for the network-free methods nf and rm, not {method}", "--xml")
+            # Issue #2012 — --t-start and --t-end beside them are the interval
+            # the run integrates, as run(t_span=..., sample_times=...) takes it.
+            if args.t_start is not None and args.t_start > times[0]:
+                _refuse(
+                    f"--t-start {args.t_start:g} comes after the first of --sample-times, "
+                    f"{times[0]:g}: the run integrates from --t-start and reports at the "
+                    "sample times",
+                    "--t-start",
+                    value=args.t_start,
+                )
+            if args.t_end is not None and args.t_end < times[-1]:
+                _refuse(
+                    f"--t-end {args.t_end:g} comes before the last of --sample-times, "
+                    f"{times[-1]:g}: the run integrates to --t-end and reports at the "
+                    "sample times",
+                    "--t-end",
+                    value=args.t_end,
+                )
         if args.poplevel is not None and method != "psa":
             _refuse(f"--poplevel is psa's, not {method}'s", "--poplevel")
         if method == "psa" and args.poplevel is None:
@@ -1594,6 +1608,13 @@ def _do_run(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     if args.replicates is not None:
         # run_replicates bounds each replicate by its timeout: share the
         # command's limit among them, so all N together keep it.
+        if args.t_start is not None or args.t_end is not None:
+            # The interval the run integrates, with the sample times reported in
+            # it (issue #2012); an end not given is the sample times' own.
+            kw["t_span"] = (
+                args.sample_times[0] if args.t_start is None else args.t_start,
+                args.sample_times[-1] if args.t_end is None else args.t_end,
+            )
         kw["timeout"] = args.timeout / args.replicates
         rows = sim.run_replicates(args.replicates, **kw)
         assert isinstance(rows, list)

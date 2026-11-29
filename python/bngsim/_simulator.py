@@ -101,8 +101,11 @@ from bngsim._result import (
     _warnings_held,
 )
 from bngsim._sample_times import (
+    DEFAULT_T_SPAN,
+    drop_added_rows,
     normalize_sample_times,
     require_finite_time,
+    sample_grid,
     validate_time_span,
 )
 from bngsim._seed import _DEFAULT_EVENT_SEED, _check_seed, _resolve_seed, derived_seeds
@@ -6139,7 +6142,7 @@ class Simulator:
     @_notices.collected
     def run(
         self,
-        t_span: tuple[float, float] = (0.0, 100.0),
+        t_span: tuple[float, float] | None = None,
         n_points: int = 101,
         # Issue #1700: catch-alls for a wrong call only, so the error can name the
         # keyword it meant (RoadRunner's run(0, 10, 11), BioNetGen's t_end= and
@@ -6170,25 +6173,34 @@ class Simulator:
 
         Parameters
         ----------
-        t_span : tuple[float, float]
-            ``(t_start, t_end)`` time interval.
+        t_span : tuple[float, float], optional
+            ``(t_start, t_end)`` time interval. Default ``(0, 100)``. With
+            ``sample_times`` too, the run integrates over ``t_span`` and
+            reports at ``sample_times``, as SciPy's ``solve_ivp`` does
+            with ``t_span`` and ``t_eval`` (issue #2012).
         n_points : int
             Number of output time points (including t_start).
         sample_times : list[float], optional
-            Explicit output time points. When provided, overrides
-            ``t_span`` and ``n_points``. Must contain at least 2
-            values, all finite. Values are sorted automatically.
-            A time may repeat, as replicate measurements do
-            (``[0, 0, 0, 5, 5, 5]``): each copy is a row of its own,
+            Explicit output time points, in place of ``n_points``. Must
+            contain at least 2 values, all finite. Values are sorted
+            automatically. A time may repeat, as replicate measurements
+            do (``[0, 0, 0, 5, 5, 5]``): each copy is a row of its own,
             and the copies are equal.
 
-            The override covers the interval, not just the output
-            grid: the run starts at the first sample time and ends at
-            the last, so ``sample_times=[5.0, 10.0]`` integrates over
+            With ``t_span`` given too, the run integrates from
+            ``t_span[0]`` to ``t_span[1]`` and reports at these times,
+            each of which must lie in ``t_span`` (one outside it raises
+            :class:`bngsim.UsageError`): ``run(t_span=(0, 10),
+            sample_times=[5, 10])`` reports the state at 5 and at 10 of a
+            run from 0, and leaves the model at 10.
+
+            Without ``t_span``, the sample times set the interval as well
+            as the grid: the run starts at the first sample time and ends
+            at the last, so ``sample_times=[5.0, 10.0]`` integrates over
             ``[5, 10]`` from the model's live state, which is its initial
             conditions on a first run, and never sees ``[0, 5]``. Pass
-            the start time as the first entry whenever the pre-history
-            matters.
+            ``t_span``, or the start time as the first entry, whenever the
+            pre-history matters.
         seed : int, optional
             Random seed for stochastic methods. When omitted (or
             ``None``), bngsim draws a fresh seed from system entropy
@@ -6366,7 +6378,8 @@ class Simulator:
         ValueError
             If t_span, n_points or sample_times are invalid (a time that is
             not finite, ``t_end <= t_start``, ``n_points < 2``, fewer than two
-            sample times; for an ODE run, a grid of three or more points
+            sample times, a sample time outside a ``t_span`` given with them;
+            for an ODE run, a grid of three or more points
             whose length is past the largest double, or a run whose step or
             clock CVODE takes past it before the run ends, which it cannot
             step through), if ``start`` is
@@ -6388,21 +6401,41 @@ class Simulator:
         began = time.perf_counter()  # the record's wall time (issue #1703)
         times = TimeSpec()
         sorted_times: list[float] | None = None
+        # Issue #2012 — the rows the grid holds that the caller did not ask
+        # for: t_span's start before the first sample time, its end after the
+        # last.
+        lead = trail = n_grid = 0
 
         # Issue #1504 — every time finite, before anything is sorted or run: a
         # NaN or inf target sent CVODE toward a time it never reaches, inside one
         # CVode call that `timeout=` cannot interrupt.
         if sample_times is not None:
             sorted_times = normalize_sample_times(sample_times)
-            times.sample_times = sorted_times
-            times.t_start = sorted_times[0]
-            times.t_end = sorted_times[-1]
-            times.n_points = len(sorted_times)
+            # Issue #2012 — a t_span given beside them is the interval, and the
+            # sample times what is reported in it, as SciPy's t_span and t_eval
+            # are. It was dropped without a word, and the run started at the
+            # first sample time from the state meant for t_span[0].
+            span: tuple[float, float] | None = None
+            if t_span is not None:
+                span = validate_time_span(t_span, 101)[:2]
+            grid, lead, trail = sample_grid(
+                sorted_times,
+                None if span is None else span[0],
+                None if span is None else span[1],
+                span=f"t_span={span!r}",
+            )
+            n_grid = len(grid)
+            times.sample_times = grid
+            times.t_start = grid[0]
+            times.t_end = grid[-1]
+            times.n_points = n_grid
             t_start = times.t_start
             t_end = times.t_end
-            n_points = times.n_points
+            n_points = len(sorted_times)
         else:
-            t_start, t_end, n_points = validate_time_span(t_span, n_points)
+            t_start, t_end, n_points = validate_time_span(
+                DEFAULT_T_SPAN if t_span is None else t_span, n_points
+            )
             times.t_start = t_start
             times.t_end = t_end
             times.n_points = n_points
@@ -6753,6 +6786,16 @@ class Simulator:
             self._undo_start_reset(undo_reset)
             raise
 
+        # Issue #2012 — the run walked t_span's ends to integrate all of it;
+        # the caller asked for the sample times only. Dropped from the core, so
+        # every block the Result reads (state, raw expressions, the .gdat
+        # writer) holds the same rows. Where the solve left off is read first:
+        # t_span[1], or the row a steady-state stop ended on.
+        left_off: float | None = None
+        if lead or trail:
+            left_off = float(core_result.time[-1])
+            drop_added_rows(core_result, n_grid, lead, trail)
+
         # Stamp the seed on the Result when it identifies the realization (any
         # stochastic method) or drives ODE equal-priority event tie-breaking
         # (GH #242). An event-free ODE run stays seed-less (Result.seed is None),
@@ -6801,9 +6844,11 @@ class Simulator:
         # ``result.time[-1]`` rather than ``t_span[1]``: it is where the solve
         # actually left off, which is the same number for an ordinary run and
         # the right one when ``sample_times`` or ``steady_state=True`` decides
-        # the final output time instead.
+        # the final output time instead. A run given both reports at sample
+        # times and goes on to t_span[1] (issue #2012): the state is that
+        # time's, after the last row reported.
         if result.n_times:
-            self._current_time = float(result.time[-1])
+            self._current_time = float(result.time[-1]) if left_off is None else left_off
             # Issue #1701 — and the model records the state the run left with
             # its time, which the next run's start is compared with. Only where
             # the run wrote its end state back: a network-free run starts from
