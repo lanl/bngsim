@@ -714,22 +714,41 @@ def test_records_with_lost_runs_are_refused(tmp_path):
         T.attribute(bn, am, {case.name: case})
 
 
-def test_plan_sets_apart_the_points_past_half_their_budget_at_d0(tmp_path):
+def test_plan_sets_apart_a_point_either_engine_takes_long_on_failing_or_not():
     import discontinuity_amici as CLI
 
-    case = BY_NAME["step_time"]
-    keys = [case.key(p) for p in case._product(case.rows()[0])]
-    root = _record(tmp_path / "r", case, {keys[0]: [("TIMEOUT", None, None, "past")] * 10}, n=10)
-    # Every run took 1 ms (``_record``); one takes 0.6 of the case's budget.
-    lines = [json.loads(x) for x in (root / "runs" / "x.jsonl").read_text().splitlines()]
-    for line in lines:
-        if line["row"] == case.row_id(case.rows()[0]) and line["i"] == 0:
-            line["s"][1] = 0.6 * case.timeout
-            line["s"][2] = 0.4 * case.timeout
-    (root / "runs" / "x.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
-    bound, every = CLI.budget_bound(root, {case.name: case})
-    assert keys[0] in bound and keys[1] in bound and keys[2] not in bound
-    assert set(keys) <= every
+    times = {
+        "a|1": [0.001, 0.002],
+        "a|2": [0.001, 0.06],  # AMICI's slow failure, as on the triangles
+        "a|3": [0.2, None],  # a point AMICI is not given
+        "a|4": [0.0499, 0.0499],
+        "a|5": [0.05, 0.001],
+    }
+    fast, slow = CLI.split_by_time(times)
+    assert fast == {"a|1", "a|4"} and slow == {"a|2", "a|3", "a|5"}
+    assert CLI.SLOW_SECONDS == 0.05
+    assert CLI.split_by_time(times, 0.1) == ({"a|1", "a|2", "a|4", "a|5"}, {"a|3"})
+
+
+def test_plan_times_each_point_on_both_engines_where_amici_is_given_it(monkeypatch):
+    import discontinuity_amici as CLI
+
+    case = BY_NAME["coincident_and"]
+    calls = []
+    monkeypatch.setattr(S, "warm", lambda *a, **k: None)
+    monkeypatch.setattr(A, "engine", lambda c: None)
+
+    def run(c, p, options=None):
+        calls.append((case.key(p), None if options is None else options.engine))
+        return None
+
+    monkeypatch.setattr(S, "run_point", run)
+    times = CLI._time_case("coincident_and")
+    owed = {case.key(p) for p in case._product() if A.point_out(case, p) is not None}
+    assert owed and set(times) == {case.key(p) for p in case._product()}
+    assert all(times[k][1] is None for k in owed)
+    assert all(times[k][1] is not None for k in set(times) - owed)
+    assert {k for k, e in calls if e == "amici"} == set(times) - owed
 
 
 def test_the_flip_table_is_never_written_from_an_amici_record(tmp_path):

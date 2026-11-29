@@ -8,9 +8,10 @@ draws, gives each point its verdict, and probes a point by hand.
 
     build                   build every case in AMICI (cached), N at a time,
                             and say which AMICI cannot be given
-    plan BN AM              from two records' d = 0 runs, the points either
-                            engine ran past its budget, and the others, as
-                            key files for record --keys-from
+    plan                    time each point once on both engines, failures
+                            included, and write the points either takes 50 ms
+                            or more on, and the others, as key files for
+                            record --keys-from
     attribute BN AM         each point's verdict from a bngsim record and an
                             AMICI record; --write commits them under amici/
     probe KEY --draw I      both engines' runs of one point at one draw, with
@@ -72,40 +73,75 @@ def cmd_build(args) -> int:
 
 # ── plan ────────────────────────────────────────────────────────────────────
 
+#: A point that takes this long on either engine, failing or not, runs on few
+#: draws: the triangles' AMICI runs struggle for seconds before they fail, and
+#: a record keeps no time for a run that fails.
+SLOW_SECONDS = 0.05
 
-def budget_bound(root: Path, cases: dict) -> tuple[set[str], set[str]]:
-    """``(bound, every)``: the points of a record whose run at draw 0 passed
-    its case's budget (a TIMEOUT, or a job lost) or took half of it, and every
-    point it ran at draw 0."""
-    import _draws as D
 
-    keys = json.loads((Path(root) / "keys.json").read_text())
-    bound, every = set(), set()
-    for line in D.read_lines(Path(root)):
-        if int(line["i"]) != 0:
-            continue
-        budget = float(cases[line["case"]].timeout)
-        for j, k in enumerate(keys[line["keys"]]):
-            every.add(k)
-            o = D.OUTCOME[line["o"][j]]
-            s = line["s"][j]
-            if o == "TIMEOUT" or line.get("lost") or (s is not None and s >= 0.5 * budget):
-                bound.add(k)
-    return bound, every
+def _time_case(name: str) -> dict[str, list[float | None]]:
+    """``{key: [bngsim's seconds, AMICI's seconds]}`` for every time course of
+    case ``name`` at d = 0, each point once on each engine after the case is
+    compiled, judging included (a record pays for it too); None where AMICI is
+    not given the point."""
+    for p in (HERE, HERE.parent, HERE.parent / "rr_parity"):
+        if str(p) not in sys.path:
+            sys.path.insert(0, str(p))
+    import time
+
+    import _amici as A
+    import _sweep as S
+    from _cases import BY_NAME
+
+    case = BY_NAME[name]
+    amici = S.Options(engine="amici")
+    try:
+        A.engine(case)
+        given = True
+    except A.CannotExpress:
+        given = False
+    out: dict[str, list[float | None]] = {}
+    for row in case.rows():
+        S.warm(case, row)
+        for p in case._product(row):
+            t = time.perf_counter()
+            S.run_point(case, p)
+            times: list[float | None] = [time.perf_counter() - t, None]
+            if given and A.point_out(case, p) is None:
+                t = time.perf_counter()
+                S.run_point(case, p, options=amici)
+                times[1] = time.perf_counter() - t
+            out[case.key(p)] = times
+    return out
+
+
+def split_by_time(times: dict[str, list[float | None]], slow: float = SLOW_SECONDS):
+    """``(fast, slow)``: the points both engines run in under ``slow`` seconds,
+    and the others."""
+    bound = {k for k, ts in times.items() if any(t is not None and t >= slow for t in ts)}
+    return set(times) - bound, bound
 
 
 def cmd_plan(args) -> int:
-    cases = _cases()
-    bb, eb = budget_bound(Path(args.bngsim), cases)
-    ba, ea = budget_bound(Path(args.amici), cases)
-    every = eb & ea
-    slow = (bb | ba) & every
-    fast = every - slow
+    import multiprocessing as mp
+
+    from _cases import CASES
+
+    names = [c.name for c in CASES if not c.steady]
+    if args.cases:
+        names = [n for n in args.cases.split(",") if n]
+    times: dict[str, list[float | None]] = {}
+    with mp.get_context("spawn").Pool(args.workers, maxtasksperchild=1) as pool:
+        for got in pool.imap_unordered(_time_case, names):
+            times.update(got)
+    fast, slow = split_by_time(times, args.seconds)
     for path, keys in ((args.fast, fast), (args.slow, slow)):
         Path(path).write_text("".join(k + "\n" for k in sorted(keys)))
+    if args.times:
+        Path(args.times).write_text(json.dumps(times, indent=0, sort_keys=True) + "\n")
     print(
-        f"{len(every)} points both records ran at draw 0: {len(fast)} within budget "
-        f"(to {args.fast}), {len(slow)} past half of it on either engine (to {args.slow})"
+        f"{len(times)} points timed: {len(fast)} under {args.seconds:g} s on both engines "
+        f"(to {args.fast}), {len(slow)} at or over it on either (to {args.slow})"
     )
     return 0
 
@@ -185,11 +221,13 @@ def main(argv=None) -> int:
     b.add_argument("--workers", type=int, default=4)
     b.set_defaults(fn=cmd_build)
 
-    p = sub.add_parser("plan", help="split the points by their budget at d = 0")
-    p.add_argument("bngsim")
-    p.add_argument("amici")
-    p.add_argument("--fast", required=True, help="write the points within budget here")
-    p.add_argument("--slow", required=True, help="write the budget-bound points here")
+    p = sub.add_parser("plan", help="split the points by how long each engine takes on them")
+    p.add_argument("--fast", required=True, help="write the points both engines run quickly here")
+    p.add_argument("--slow", required=True, help="write the others here")
+    p.add_argument("--seconds", type=float, default=SLOW_SECONDS, help="the line between them")
+    p.add_argument("--cases", help="comma-separated case names (default: every time course)")
+    p.add_argument("--workers", type=int, default=12)
+    p.add_argument("--times", help="write each point's two times here")
     p.set_defaults(fn=cmd_plan)
 
     a = sub.add_parser("attribute", help="each point's verdict from two records")
