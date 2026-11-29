@@ -200,18 +200,24 @@ def kind_1915_2(key: str, pt: ST.Point) -> str | None:
 
 
 def kind_1915_3(key: str, pt: ST.Point) -> str | None:
-    """#1915 part 3's, by case, each held to the failure its text names."""
+    """#1915 part 3's, by case, each held to the failure its text names: a
+    parked state's Y short (#2020), and once CVODE gives out too a type flip;
+    a curved slide's time-outs and CV_CONV_FAILURE (#2021); a slide's exit off
+    (#2025) or its CV_CONV_FAILURE there; a slide's refusal given out instead
+    (#2028); a slide end's CV_CONV_FAILURE (#2026); a slide on a line in time
+    giving out (#2022), and on some runs coming off its end off as well."""
     if _lost(pt):
         return None
     name = _case(key)
     typeflip = pt.passed == 0 and len(pt.types) > 1
     conv = _only(pt, "conv")
+    solver = {"conv", "cverr"}
     if name == "parked_event_onto":
         if (
             typeflip
-            and "conv" in pt.sigs
+            and pt.sigs.keys() & solver
             and all(
-                s == "conv" or (s.startswith("tol:") and not s.startswith("tol:d"))
+                s in solver or (s.startswith("tol:") and not s.startswith("tol:d"))
                 for s in pt.sigs
             )
         ):
@@ -221,12 +227,18 @@ def kind_1915_3(key: str, pt: ST.Point) -> str | None:
         return "chatter_type"
     if name == "slide_exit":
         if _sens(key) == "none":
-            return "exit_offset" if _species(pt) else None
+            return "exit_offset" if _species(pt) else "exit_conv" if conv else None
         return "refusal_conv" if conv else None
     if name == "slide_species":
         return "slide_end_conv" if conv else None
     if name == "slide_time":
-        return "time_slide" if conv else None
+        if conv:
+            return "time_slide"
+        if "conv" in pt.sigs and all(
+            s == "conv" or (s.startswith("tol:") and not s.startswith("tol:d")) for s in pt.sigs
+        ):
+            return "time_slide_exit"
+        return None
     return None
 
 
@@ -363,7 +375,7 @@ def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
                 continue
             entry = None
             if 0 < pt.passed < pt.n or (pt.passed == 0 and len(pt.types) > 1):
-                kind = I.KIND_OVERRIDES.get(key) or (rule(key, pt) if rule else None)
+                kind = _override(key) or (rule(key, pt) if rule else None)
                 if kind is None:
                     g.problems.append(
                         f"{key}: passed {pt.passed} of {pt.n}, failing as {dict(pt.sigs)}: no rule "
@@ -374,7 +386,7 @@ def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
                 g.source[key] = "override" if key in I.KIND_OVERRIDES else "measured"
             elif pt.passed == 0:
                 nm = near_mark(pt) if sec.band else None
-                tag = I.KIND_OVERRIDES.get(key) or (rule(key, _beside_short(pt)) if rule else None)
+                tag = _override(key) or (rule(key, _beside_short(pt)) if rule else None)
                 if nm and tag in I.NEAR_MARK_PHRASE:
                     kind = f"nearmark_{tag}_{_n(nm[0])}"
                     why[kind] = (
@@ -420,6 +432,12 @@ def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
             g.problems.append(f"{key}: has a near miss's text, but the record shows no near miss")
     g.entries[sec.name] = out
     g.why[sec.name] = why
+
+
+def _override(key: str) -> str | None:
+    """The kind a flip was given by reading its runs, where no rule tells it."""
+    o = I.KIND_OVERRIDES.get(key)
+    return o[0] if isinstance(o, tuple) else o
 
 
 def _section_of(key: str) -> str | None:
@@ -496,7 +514,8 @@ def render(g: Generated) -> str:
     out = [f'"""{I.DOC}"""', "", "from __future__ import annotations", ""]
     declared: set[str] = set()
     for sec in I.SECTIONS:
-        out.append(sec.comment.rstrip("\n") if sec.comment else "")
+        if sec.comment:
+            out.append(sec.comment.rstrip("\n"))
         if sec.runs_name not in declared:
             out += [
                 f"#: {I.RUNS_DOC[sec.runs_name]}",

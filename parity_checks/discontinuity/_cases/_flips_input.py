@@ -12,7 +12,8 @@ records (``discontinuity_draws.py flips``); edit this, not ``_flips.py``.
 * ``NEAR_TEXT``: near misses the records measure, whose reasons were written by
   hand when they were found.
 * ``KIND_OVERRIDES``: a flip whose kind no rule in ``_flipgen.KIND_RULES``
-  tells from its runs: the kind it was given when it was read by hand.
+  tells from its runs' signatures: the kind it was given when its runs were
+  read, and what they showed.
 """
 
 from __future__ import annotations
@@ -40,6 +41,10 @@ The list is what those runs found, not a bound: a point outside it can still
 change outcome on another step sequence, at about 1 run in 250 or rarer for the
 kinds here. A single new row of these kinds in the nightly's diff, after a
 change that moves the step sequence, is that and not a regression.
+
+This table is written by ``discontinuity_draws.py flips`` from draw records of
+these runs (``runs1914`` and ``runs1915``, #2002): edit ``_flips_input.py`` and
+regenerate it, rather than editing it here.
 """
 
 #: The runs each count is over, by the name the table gives it.
@@ -120,10 +125,10 @@ SECTIONS = (
         comment="# ── #1915: coincident surfaces and events ───────────────────────────────────\n#\n# Every point of #1915's seven cases, exclusions included, was run 480 times: at\n# the committed atol and at ``atol_ratio*(1 + d)`` for 239 values of d on a grid\n# up to 2.5e-11 in size (24 spread over |d| <= 1e-12, 192 at\n# +-(m*0.2603e-12 + 0.0137e-12) for m = 1..96, and 23 from 1e-12 to 2.5e-11\n# alternating in sign), and for 240 drawn at random (seed 4242): half uniform in\n# +-2.5e-11, half log-uniform in size from 1e-14 to 2.5e-11. The rule is #1914's,\n# and so is the caveat: the list is what those runs found, not a bound. The\n# random set found 13 points the grid had not; a review's 100 further draws\n# found 5 more, and its next 440 found 5 more, each failing or coming close once\n# there (counted below as passing all 480 of these runs). Across a whole sweep\n# of these cases, between 1 run in 25 and 1 in 440 shows one such point.",
         why={
             "residue": "on the runs that failed, a column past the clock pulse came back off where it is 0 by more than the allowance (#1997's residue, which these rows carry at rtol 1e-12 on every run)",
-            "located": "on the runs that failed, a crossing on the state was located off in time, about 1e-8 at rtol 1e-12 and up to 1.7e-7 in a sensitivity run at rtol 1e-10, and the species near it came back off by more than the allowance (#2005)",
+            "located": "on the runs that failed, a crossing on the state was located off in time, about 1e-8 at rtol 1e-12 and up to 1.7e-7 in a sensitivity run at rtol 1e-10, and the species near it, or their columns, came back off by more than the allowance (#2005)",
             "review_located": "passed all 480 runs here, but failed on one of the review's: a crossing on the state located off in time, and the species near it off by more than the allowance (#2005)",
             "review_short": "passed all 480 runs here, but failed on one of the review's: its row on the crossing came back short of its time (#1799)",
-            "short_edge": "on the runs that failed, its row on the pulse's leading edge came back short of its time (#1799), holding the columns past the edge: dX/dkc = -18.75 or dX/dc = 1.25 for 0 at t = 25",
+            "short_edge": "on the runs that failed, its row on one of the pulse's edges came back short of its time (#1799), holding the columns past the edge: dX/dkc = -18.75 or dX/dc = 1.25 for 0 at the leading edge, t = 25, or dX/dw = 0 for 0.758 at the trailing edge, t = 27",
             "near816": "passed all 480 runs here, but on one of the review's at 816 times its tolerance, 0.82 of the allowance, against a median of 52",
             "near801": "passed all 480 runs here, but on one of the review's at 801 times its tolerance, 0.80 of the allowance, against a median of 23",
         },
@@ -185,8 +190,17 @@ SECTIONS = (
             "review_conv": "passed all 480 runs here, but gave out with CV_CONV_FAILURE at t = 10, the slide's exit, on 2 of a review's 5,000 (#2022's and #2026's kind)",
             "time_slide_class": "passed all 480 runs here, but its sibling plain runs at rtol 1e-12 give out with #2022's CV_CONV_FAILURE on some step sequences, and a review's 2,000 draws of each failed it 2 to 6 times: left out with them as one class",
             "slide_end_conv": "on the runs that failed, the run gave out with CV_CONV_FAILURE near the slide's end (#2026)",
+            "exit_conv": (
+                "on the run that failed, it gave out with CV_CONV_FAILURE at t = 10, the slide's exit "
+                "(#2022's and #2026's kind)"
+            ),
+            "time_slide_exit": (
+                "on the runs that failed, the slide along a line in time gave out with CV_CONV_FAILURE "
+                "(#2022) on most, and on the rest came off the slide at its end, t = 25, about 1.1e-7 "
+                "low and kept it, with no error (#2025's kind)"
+            ),
             "onto_short": "on the runs that failed, Y came back short in the plain run (#2020)",
-            "onto_type": "failed every run, with Y short (#2020) on all but one, where it gave out with CV_CONV_FAILURE: no one strict mark holds it",
+            "onto_type": "failed every run, with Y short (#2020) on all but one, where it gave out with CV_ERR_FAILURE: no one strict mark holds it",
             "carrier_2020": "passed all 480 runs, but on 14 its error rose to 89.5 times its tolerance, enough that its group's convergence row failed (#2020's short Y): left out so the row holds",
             "carrier_2025": "passed all 480 runs, but on 4 its error rose to 463 times its tolerance (932 on a review's draw), enough that its group's convergence row failed (#2025's exit offset): left out so the row holds",
             "chatter_type": "failed every run, as a time-out past the 1 s budget on some and CV_CONV_FAILURE on others (#2021): no one strict mark holds it",
@@ -325,8 +339,45 @@ NEAR_TEXT = {
     "pulse_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": "on one run the w column past the trailing edge came back 4.1e-6 off where it is 0 (#1997), 0.80 of the allowance, against a median of 0.31",
 }
 
-#: key: kind, for a flip no rule tells.
-KIND_OVERRIDES: dict[str, str] = {}
+#: key: (kind, what its runs showed), for a flip whose kind no rule tells from
+#: its runs' signatures: the kind it was given when its runs were read by hand
+#: (#2002 read each against fresh draws; a probe is named where it decided).
+KIND_OVERRIDES: dict[str, tuple[str, str]] = {
+    "coincident_state[th2=2.9997]|rtol=1e-12,grid=u4,sens=k0+d1+d2": (
+        "located",
+        "its failing draw's species come back 6.1e-9 off past the crossings at t = 2.0066, 619 "
+        "times their tolerance, and dX/dk0 past the allowance",
+    ),
+    "coincident_state[th2=2.9997]|rtol=1e-12,grid=u4,sens=k0+d1+d2+th1+th2": (
+        "located",
+        "the same draw: species 619 times their tolerance, dX/dth2 past the allowance",
+    ),
+    "event_clock_reset[tau=10.37]|rtol=1e-10,grid=offset31,sens=kx+kc+c+w+tau": (
+        "located",
+        "its failing run's species at 1.66e3 times their tolerance",
+    ),
+    "event_clock_reset[tau=20.0]|rtol=1e-10,grid=u4,sens=kx+kc+c+w+tau": (
+        "located",
+        "its failing run's species at 1.18e3 times their tolerance",
+    ),
+    "event_clock_reset[w=4.0]|rtol=1e-08,grid=u31,sens=kx+kc+c+w+tau": (
+        "short_edge",
+        "the row at the trailing edge, t = 27, came back short on all 25 failing draws",
+    ),
+    "event_clock_reset[w=4.0]|rtol=1e-10,grid=u31,sens=kx+kc+c+w+tau": (
+        "short_edge",
+        "the row at the trailing edge, t = 27, came back short on all 33 failing draws",
+    ),
+    "event_clock_reset[w=4.0]|rtol=1e-12,grid=u31,sens=kx+kc+c+w+tau": (
+        "short_edge",
+        "160 of its 166 failing runs hold dX/dc = 1.25 or dX/dkc = -18.75 for 0 at t = 25",
+    ),
+    "event_clock_reset[w=4.0]|rtol=1e-12,grid=u4,sens=kx+kc+c+w+tau": (
+        "located",
+        "its failing draw's X and Y come back 4.6e-9 off past the pulse, the columns inside; "
+        "#1915 named it residue",
+    ),
+}
 
 #: How a near mark's text names its failure, by the kind its runs show.
 NEAR_MARK_PHRASE = {"moved": "with #1998's moved state"}

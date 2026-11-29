@@ -1234,10 +1234,27 @@ def test_part_rules_hold_each_kind_to_its_failure():
         == "onto_type"
     )
     assert G.kind_1915_3(k7, pt(k7, {"tol:Y()": 3})) == "onto_short"
+    assert G.kind_1915_3(k5, pt(k5, {"conv": 1})) == "exit_conv"
+    k9 = "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none"
+    assert G.kind_1915_3(k9, pt(k9, {"conv": 4, "tol:X()": 4})) == "time_slide_exit"
+    assert G.kind_1915_3(k9, pt(k9, {"conv": 4, "tol:dX()/dk": 4})) is None
+    err = [("DIFF", None), ("EXCEPTION", "solver")]
+    assert (
+        G.kind_1915_3(k7, pt(k7, {"tol:Y()": 9, "cverr": 1}, passed=0, types=err)) == "onto_type"
+    )
+    assert G.kind_1915_3(k7, pt(k7, {"tol:dY()/dq": 9, "cverr": 1}, passed=0, types=err)) is None
     k8 = "slide_curved|rtol=1e-12,grid=u4,sens=none"
     assert (
         G.kind_1915_3(k8, pt(k8, {"timeout": 5, "conv": 5}, passed=0, types=two)) == "chatter_type"
     )
+
+
+def test_every_kind_override_names_its_kind_and_what_its_runs_showed():
+    kinds = {w for sec in I.SECTIONS for w in sec.why}
+    for key, (kind, why) in I.KIND_OVERRIDES.items():
+        assert kind in kinds and len(why) > 30, key
+        assert _flips.ALL[key][1] == kind, key
+        assert key not in I.CARRIED and key not in I.NEAR_TEXT
 
 
 def test_check_reads_the_kinds_texts_too():
