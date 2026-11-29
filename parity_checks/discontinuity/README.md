@@ -304,6 +304,81 @@ fails every run, a convergence row of the kept points that fails on a draw, or
 a flip whose failure no rule names: each rule names a kind only for the failure
 its text describes, so a new kind of failure is a finding to file.
 
+**#2037: the whole suite under draws.** Until #2037 the table covered #1914's
+and #1915's cases only. Now every point of all 65 cases, exclusions included,
+has run under draws: #1912's and #1913's 24 cases on `runs1915`'s 480, as
+#1915's were, and #1914's 14 on `runs1914_1915`'s 545, every atol either set
+ever ran them at (main at 43cfa329, macOS arm64). Its records were made at
+suite a445969f; the branch changed only marks, slices, notes and the table
+after them, none of which a draw reads. The table went from 568 entries to
+629, and 51 nightly rows left the sweep: 30 points it kept that changed
+outcome on some runs, and 21 marks that passed on some.
+
+- **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
+  one outcome on every run, none near its allowance. The four clock cases did
+  not.
+  - `clock_step` (22): at rtol 1e-10 its row on the crossing comes back short
+    on some step sequences (#1799), and on others the c column's jump is lost,
+    dX/dc exactly 0 from the crossing on, with no error (#1984). On the
+    uniform grid the short row is too few ulps short for the grid's check
+    and holds the column past the crossing instead (dX/dc = 6.67 for 0). At
+    rtol 1e-12 #1985's floor fails most runs, the k_clock column at 75 to 364
+    times its tolerance and the c column beside it at 69 to 191, but on 13 to
+    41% of them a row at or past the crossing holds the columns at 14 to 34,
+    under k_sens = 50: 10 of its 16 marks passed on some. On the uniform grid
+    31 of those runs are #1799's instead, a row a few ulps short holding
+    dX/dk_clock at 250 for 0. #1984 has no mark
+    left: its point passed 423 of 480 runs, and whether a run loses the jump
+    rides on where the step sequence puts the crossing beside the row, so no
+    point of it fails on every run. The table names it on 9 points. #1985
+    keeps its 4 marks that failed all 480 (u4 on each row, and offset31 at
+    a = 1, b = -1); their closest run was 1.50 times k_sens.
+  - `clock_step_weak` (6, the 10 hand-written exclusions' 6): the k_clock
+    columns come back at exactly twice their value at t = 30 on 149 to 413 of
+    the 480 runs, with no error (#1779), the nightly's own run at rtol 1e-9
+    among them on macOS.
+  - `clock_sawtooth_weak` (9): with columns at rtol 1e-6 its k_clock columns
+    come back of the other sign and about 5e4 times their size on 421 to 455
+    runs, with no error (#1779): dX/dk_clock = 2035 for -0.042 at b = 0.05.
+    Three marks among them passed on 26 to 59 runs. Four plain runs at 1e-9
+    come back with Y about 3.1e-6 high on 3 to 8 runs, 1.0e3 to 1.1e3 times
+    their tolerance where their other runs hold a median of 6; one more
+    passed all 480 but rose to 668.
+  - `clock_triangle_weak` (4): stalls on some step sequences, cut off at
+    10 s on 57 and 89 runs at b = 0.03 and 0.05 where the runs that passed
+    took 0.6 s or less; b = 0.01's marks passed 2 runs at rtol 1e-9 and at
+    1e-11 failed as a stall on some runs and a time-out on others.
+- **#1914's cases** (`FLIPS`, 68 entries to 88): 66 of the 68 kept their kinds
+  over the 282 new runs, and every count is now of 545. 12 points it kept changed
+  outcome on 1 or 2 runs: `abs_state` (5, #1999's kd column at the corner,
+  2e-9 to 2e-7 of itself off), `pulse_clock` and `step_clock` (3 each,
+  #1799's short row) and `triangle_time` (1, a roundoff step: CVODE's
+  t + h == t at the pulse's leading edge, which bngsim warns of, #1837, and
+  the c column off from there). 5 marks passed on 1 run: `step_clock[k1=30.0]`
+  at rtol 1e-12 (#1998, offset31 keeps its mark) and `sawtooth_coupled[a=1.0,
+  b=-1.0]` at 1e-6 (#1799). The other two: `pulse_clock[T0=-49.95,
+  c=0.04999999999999716]` at rtol 1e-10 on aligned31 failed as #1799's short
+  row on 9 runs and as #2000's lost w column on 1, so #1914's rule now reads
+  runs one by one, as #1915's do (no point failed two ways on #1914's own
+  runs); and at 1e-12 on aligned31, a near miss before, it failed once as a
+  short row. One kept point passed all 545 but rose to 0.76 of its allowance
+  (#1997's residue, `NEAR_TEXT`), and two convergence rows of
+  `step_state` failed on one draw each: on one its rtol 1e-10 point rose to 129
+  times its tolerance, a crossing located off in time (#2005's kind); on the
+  other its rtol 1e-8 point came in at 9.8 against its median of 37, so that
+  1e-10's usual 102 reads as a rise. Each such point is carried out (`CARRIED`,
+  `carrier_located` and `carrier_low`) so its row holds on every draw.
+- **#1915's cases** (`FLIPS_1915`, 500 entries) came back as they were.
+
+The near rules now read each run against its own allowance (`Point.fracs`):
+`clock_step` holds its columns to k_sens = 50 beside a k_state of 1e3, and
+read against the larger k its #1985 marks looked within 1.5 times of it, while
+a column near 50 would have gone unseen. `clock_step` and `cube_switch` are the
+only cases whose two k differ, both new to the table, so no other entry moved.
+Four slices took a point the table now leaves out; each takes a neighbour that
+kept its outcome on every run (`abs_state`, `clock_step`, `sawtooth_coupled`,
+`step_clock`).
+
 ## AMICI on the suite (#2036)
 
 AMICI already integrates a rate-law switch the way #1781 proposes bngsim
@@ -540,8 +615,8 @@ set had covered before:
 The other 12 are in the family cases, each on 1 or 2 runs: `abs_state` (5,
 #1999's column at the corner), `pulse_clock` and `step_clock` (3 each, #1799's
 short row) and `triangle_time` (1, dX/dc). 20 marks passed on some runs, and 2
-convergence rows of `step_state` failed on some. Marking or leaving out any of
-them would change nightly rows, so they are as they were, for #2037.
+convergence rows of `step_state` failed on some. #2037 measured them all again
+on fresh records and left them out ("Judging a change by distributions").
 
 **Speed, in passing.** On these small models a run takes about the same time
 in either engine without columns. With columns bngsim is slower at the same

@@ -1,19 +1,21 @@
-"""The coin flips of #1914's family cases and #1915's coincident surfaces and
-events: points whose outcome changes as the step sequence moves by an ulp or so,
-left out of the sweep and the slice with their counts (issues #1914 and #1915,
-phase 0 of #1781). #1915's are below #1914's, with their own count of runs.
+"""The coin flips of the discontinuity suite: points whose outcome changes
+as the step sequence moves by an ulp or so, left out of the sweep and the slice
+with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
+family cases come first, #1915's below them with their own count of runs, and
+#1912's and #1913's cases last, on #1915's runs.
 
-Every point of the 14 family cases was run 263 times: at the committed atol,
-and at ``atol_ratio*(1 + d)`` for 262 values of d up to 2.5e-11 in size (24
-spread over |d| <= 1e-12, 23 from 1e-12 to 2.3e-11, 192 at
-+-(m*0.2603e-12 + 0.0137e-12) for m = 1..96, and the review's 23). Each such
-change moves the step sequence and nothing else. A point here changed outcome
+Every point of the 14 family cases was run 545 times (#2037): at the committed
+atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
+first 263 are #1914's own (24 spread over |d| <= 1e-12, 23 from 1e-12 to
+2.3e-11, 192 at +-(m*0.2603e-12 + 0.0137e-12) for m = 1..96, and the review's
+23); the other 282 are the runs of #1915's 480 (below) at an atol those do not run. Each
+such change moves the step sequence and nothing else. A point here changed outcome
 over those runs, or passed all of them but on one rose to within 2 times its
 allowance from a median at most two thirds of that: an excursion of #1997 or
 #1999 that another step sequence may carry past it. Every other point kept its
 outcome on every run, every mark failing and every other point passing. Most
 are #1799's short row, which shows on some step sequences only; the count is how
-many of the 263 passed.
+many of the 545 passed.
 
 The list is what those runs found, not a bound: a point outside it can still
 change outcome on another step sequence, at about 1 run in 250 or rarer for the
@@ -21,186 +23,223 @@ kinds here. A single new row of these kinds in the nightly's diff, after a
 change that moves the step sequence, is that and not a regression.
 
 This table is written by ``discontinuity_draws.py flips`` from draw records of
-these runs (``runs1914`` and ``runs1915``, #2002): edit ``_flips_input.py`` and
+these runs (``runs1914_1915`` and ``runs1915``, #2002): edit ``_flips_input.py`` and
 regenerate it, rather than editing it here.
 """
 
 from __future__ import annotations
 
-#: How many runs each point was read over.
-RUNS = 263
+#: How many runs each #1914 point was read over.
+RUNS = 545
 
 #: Why the failing runs failed, by kind.
 WHY = {
     "short": "on the runs that failed, its row on a stop came back short of its time (#1799)",
     "plain1996": "on the runs that failed, it failed as #1996 does",
     "sens_cverr": "on the run that failed, CVODE gave out with CV_ERR_FAILURE just past the step",
-    "abs": "on the runs that failed, the kd column at the corner came back about 1e-7 of itself off (#1999)",
+    "abs": "on the runs that failed, the kd column at the corner came back off, by up to about 2e-7 of itself (#1999)",
     "moved": "on the runs that failed, #1998's moved state sat on or beside a crossing",
-    "lost": "on the run that failed, the w column's jump at the trailing edge was lost, -1010.9 for 0 from there to t = 30 (#2000, which may be #1984's kind)",
+    "lost": "on the runs that failed, the w column's jump at the trailing edge was lost, -1010.9 for 0 from there to t = 30 (#2000, which may be #1984's kind)",
     "short_past": "on the runs that failed, its row on the step came back short of its time (#1799), holding the column past the step: dX/dk_clock = -9.23 for 0",
+    "roundoff1837": "on the run that failed, CVODE took steps too small to move its clock at the pulse's leading edge, t = 24.9985, where the doubles are 3.55e-15 apart (t + h == t; bngsim warns of it with RoundoffStepWarning, #1837), and the c column came back off from there: dX/dc = 2595.990 for 2596.003 at t = 25, and -0.0102 for 0 past the pulse",
+    "carrier_located": "passed all 545 runs, but on one (d = -7.09e-12) Y at the crossing came back 1.05e-7 short of its threshold of 7, 129 times its tolerance against a median of 3.9 (a crossing on the state located off in time, #2005's kind), enough that its group's convergence row failed: left out so the row holds",
+    "carrier_low": "passed all 545 runs, but on one (d = -3.26e-13) its dX/dk2 came back at 9.8 times its tolerance against a median of 37, low enough that the rtol 1e-10 point's usual 102 counts as a rise of more than 10 times and its group's convergence row failed: left out so the row holds",
+    "short+lost": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, the w column's jump at the trailing edge was lost, -1010.9 for 0 from there to t = 30 (#2000, which may be #1984's kind)",
+    "moved+short": "on most of the runs that failed, #1998's moved state sat on or beside a crossing; on the others, its row on a stop came back short of its time (#1799)",
 }
 
 #: key: (runs passed, a kind of ``WHY`` or the reason itself).
 FLIPS = {
-    "abs_state[kd=0.05,th=5.0]|rtol=1e-10,grid=aligned31,sens=kx+th+kd": (261, "abs"),
-    "abs_state[kd=0.05,th=5.0]|rtol=1e-10,grid=offset31,sens=kx+th+kd": (261, "abs"),
-    "abs_state[kd=2.0,kx=0.7]|rtol=1e-10,grid=aligned2,sens=kx+th+kd": (258, "abs"),
-    "abs_state[kd=2.0,kx=0.7]|rtol=1e-10,grid=aligned31,sens=kx+th+kd": (258, "abs"),
-    "abs_state[kd=2.0,kx=0.7]|rtol=1e-10,grid=offset31,sens=kx+th+kd": (261, "abs"),
+    "abs_state[kd=0.05,th=5.0]|rtol=1e-10,grid=aligned2,sens=kx+th+kd": (544, "abs"),
+    "abs_state[kd=0.05,th=5.0]|rtol=1e-10,grid=aligned31,sens=kx+th+kd": (543, "abs"),
+    "abs_state[kd=0.05,th=5.0]|rtol=1e-10,grid=offset31,sens=kx+th+kd": (543, "abs"),
+    "abs_state[kd=2.0,kx=0.7]|rtol=1e-10,grid=aligned2,sens=kx+th+kd": (537, "abs"),
+    "abs_state[kd=2.0,kx=0.7]|rtol=1e-10,grid=aligned31,sens=kx+th+kd": (537, "abs"),
+    "abs_state[kd=2.0,kx=0.7]|rtol=1e-10,grid=offset31,sens=kx+th+kd": (538, "abs"),
+    "abs_state[kd=2.0,kx=0.7]|rtol=1e-12,grid=aligned2,sens=kx+th+kd": (543, "abs"),
+    "abs_state[kd=2.0,kx=0.7]|rtol=1e-12,grid=aligned31,sens=kx+th+kd": (543, "abs"),
     "abs_state[kd=2.0,kx=0.7]|rtol=1e-12,grid=offset31,sens=kx+th+kd": (
-        263,
+        545,
         "on one run the kd column beside the corner came back 854 times its tolerance (#1999), 0.85 of the allowance, against a median of 20",
     ),
+    "abs_state|rtol=1e-12,grid=aligned2,sens=kx+th+kd": (544, "abs"),
+    "abs_state|rtol=1e-12,grid=aligned31,sens=kx+th+kd": (544, "abs"),
     "gauss_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
-        156,
+        312,
         "moved",
     ),
     "gauss_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
-        156,
+        312,
         "moved",
     ),
     "gauss_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
-        156,
+        312,
         "moved",
     ),
     "pulse_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
-        261,
+        543,
+        "short",
+    ),
+    "pulse_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
+        544,
         "short",
     ),
     "pulse_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
-        259,
+        539,
         "short",
     ),
     "pulse_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
-        261,
-        "short",
+        535,
+        "short+lost",
     ),
     "pulse_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
-        262,
+        543,
         "lost",
     ),
+    "pulse_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-10,grid=u4,sens=kx+k_clock+c+w": (
+        545,
+        "on one run of #2037's (d = -1.55e-12) the w column at t = 30 came back 3.9e-4 off where it is 0 (#1997), 3.8e3 times its tolerance, 0.76 of the allowance, against a median of 8.9, its species at 2.9e3",
+    ),
     "pulse_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
-        263,
+        545,
         "on one run the w column on the trailing edge came back 2.7e-6 off where it is 0 (#1997), 0.54 of the allowance, against a median of 0.31",
     ),
     "pulse_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
-        263,
-        "on one run the w column on the trailing edge came back 3.3e-6 off where it is 0 (#1997), 0.65 of the allowance, against a median of 0.31",
+        544,
+        "short",
     ),
     "pulse_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
-        168,
+        341,
         "moved",
     ),
     "pulse_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
-        263,
+        545,
         "on one run the w column past the trailing edge came back 4.1e-6 off where it is 0 (#1997), 0.80 of the allowance, against a median of 0.31",
     ),
-    "pulse_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u4,sens=none": (12, "plain1996"),
-    "pulse_clock[c=50.74]|rtol=1e-12,grid=u4,sens=none": (21, "plain1996"),
+    "pulse_clock[c=12.5,k_clock=0.5]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (544, "short"),
+    "pulse_clock[c=12.5,k_clock=0.5]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
+        544,
+        "short",
+    ),
+    "pulse_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u4,sens=none": (22, "plain1996"),
+    "pulse_clock[c=50.74]|rtol=1e-12,grid=u4,sens=none": (27, "plain1996"),
     "sawtooth_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
-        258,
+        532,
         "short",
     ),
     "sawtooth_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (
-        257,
+        532,
         "short",
     ),
     "sawtooth_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
-        245,
+        515,
         "short",
     ),
     "sawtooth_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
-        253,
+        525,
         "short",
     ),
     "sawtooth_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
-        168,
+        341,
         "moved",
     ),
-    "sawtooth_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u4,sens=none": (12, "plain1996"),
-    "sawtooth_clock[c=50.74]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (147, "moved"),
-    "sawtooth_clock[c=50.74]|rtol=1e-12,grid=u4,sens=none": (21, "plain1996"),
-    "sawtooth_clock[w=4.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (250, "short"),
-    "sawtooth_clock[w=4.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (254, "short"),
-    "sawtooth_clock[w=4.0]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (256, "short"),
-    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (261, "short"),
-    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (261, "short"),
-    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (260, "short"),
-    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (260, "short"),
-    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (262, "short"),
-    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (262, "short"),
-    "sawtooth_coupled[w=0.1]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (262, "short"),
-    "sawtooth_coupled[w=0.1]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (262, "short"),
-    "sawtooth_coupled|rtol=1e-12,grid=u4,sens=none": (12, "plain1996"),
+    "sawtooth_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u4,sens=none": (22, "plain1996"),
+    "sawtooth_clock[c=50.74]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (295, "moved"),
+    "sawtooth_clock[c=50.74]|rtol=1e-12,grid=u4,sens=none": (27, "plain1996"),
+    "sawtooth_clock[w=4.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (525, "short"),
+    "sawtooth_clock[w=4.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (527, "short"),
+    "sawtooth_clock[w=4.0]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (528, "short"),
+    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (1, "short"),
+    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (1, "short"),
+    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (543, "short"),
+    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (543, "short"),
+    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (541, "short"),
+    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (541, "short"),
+    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (539, "short"),
+    "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (539, "short"),
+    "sawtooth_coupled[w=0.1]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (544, "short"),
+    "sawtooth_coupled[w=0.1]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (544, "short"),
+    "sawtooth_coupled|rtol=1e-12,grid=u4,sens=none": (14, "plain1996"),
     "step_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-10,grid=aligned2,sens=k0+k1+k_clock+c": (
-        262,
+        544,
         "short",
     ),
     "step_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (
-        228,
+        478,
         "short",
     ),
     "step_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=aligned31,sens=k0+k1+k_clock+c": (
-        256,
+        525,
         "short",
     ),
     "step_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
-        251,
+        517,
         "short",
     ),
     "step_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=u31,sens=k0+k1+k_clock+c": (
-        259,
+        532,
         "short_past",
     ),
-    "step_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (259, "short"),
+    "step_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (544, "short"),
+    "step_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (537, "short"),
     "step_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (
-        262,
+        544,
+        "short",
+    ),
+    "step_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=aligned31,sens=k0+k1+k_clock+c": (
+        544,
         "short",
     ),
     "step_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
-        261,
+        540,
         "short",
     ),
-    "step_clock[c=50.74]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (262, "short"),
-    "step_clock[k1=30.0]|rtol=1e-10,grid=aligned2,sens=k0+k1+k_clock+c": (262, "short"),
-    "step_clock[k1=30.0]|rtol=1e-10,grid=offset31,sens=k0+k1+k_clock+c": (262, "short"),
-    "step_clock[k1=30.0]|rtol=1e-10,grid=u4,sens=k0+k1+k_clock+c": (262, "sens_cverr"),
-    "step_clock|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (262, "short"),
+    "step_clock[c=50.74]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (544, "short"),
+    "step_clock[c=50.74]|rtol=1e-12,grid=aligned31,sens=k0+k1+k_clock+c": (543, "short"),
+    "step_clock[k1=30.0]|rtol=1e-10,grid=aligned2,sens=k0+k1+k_clock+c": (544, "short"),
+    "step_clock[k1=30.0]|rtol=1e-10,grid=offset31,sens=k0+k1+k_clock+c": (544, "short"),
+    "step_clock[k1=30.0]|rtol=1e-10,grid=u4,sens=k0+k1+k_clock+c": (544, "sens_cverr"),
+    "step_clock[k1=30.0]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (1, "moved+short"),
+    "step_clock[k1=30.0]|rtol=1e-12,grid=aligned31,sens=k0+k1+k_clock+c": (1, "moved"),
+    "step_clock[k1=30.0]|rtol=1e-12,grid=u31,sens=k0+k1+k_clock+c": (1, "moved"),
+    "step_clock|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (542, "short"),
+    "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none": (545, "carrier_located"),
+    "step_state[k2=5.0]|rtol=1e-08,grid=offset31,sens=k1+k2+th": (545, "carrier_low"),
     "triangle_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
-        256,
+        529,
         "short",
     ),
     "triangle_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
-        257,
+        529,
         "short",
     ),
     "triangle_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
-        147,
+        295,
         "moved",
     ),
     "triangle_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
-        147,
+        294,
         "moved",
     ),
-    "triangle_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (147, "moved"),
+    "triangle_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (295, "moved"),
     "triangle_clock[c=200.0,k_clock=8.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
-        262,
+        540,
         "short",
     ),
     "triangle_clock[c=200.0,k_clock=8.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
-        262,
+        540,
         "short",
     ),
-    "triangle_clock[c=50.74]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (259, "short"),
-    "triangle_clock[w=0.1]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (260, "short"),
-    "triangle_clock[w=0.1]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (262, "short"),
-    "triangle_clock[w=0.1]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (258, "short"),
-    "triangle_clock[w=4.0]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (262, "moved"),
-    "triangle_clock[w=4.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (262, "moved"),
-    "triangle_clock[w=4.0]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (262, "moved"),
-    "triangle_clock|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (259, "short"),
-    "triangle_clock|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (262, "short"),
+    "triangle_clock[c=50.74]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (536, "short"),
+    "triangle_clock[w=0.1]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (537, "short"),
+    "triangle_clock[w=0.1]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (544, "short"),
+    "triangle_clock[w=0.1]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (538, "short"),
+    "triangle_clock[w=4.0]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (544, "moved"),
+    "triangle_clock[w=4.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (544, "moved"),
+    "triangle_clock[w=4.0]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (544, "moved"),
+    "triangle_clock|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (536, "short"),
+    "triangle_clock|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (540, "short"),
+    "triangle_time|rtol=1e-10,grid=offset31,sens=kx+c+w": (544, "roundoff1837"),
 }
 
 
@@ -217,7 +256,7 @@ FLIPS = {
 # found 5 more, and its next 440 found 5 more, each failing or coming close once
 # there (counted below as passing all 480 of these runs). Across a whole sweep
 # of these cases, between 1 run in 25 and 1 in 440 shows one such point.
-#: How many runs each #1915 point was read over.
+#: How many runs each #1915 point, and each of #1912's and #1913's, was read over.
 RUNS_1915 = 480
 
 WHY.update(
@@ -376,13 +415,13 @@ WHY.update(
         "review_group_weak": "failed all 480 runs here as #1779's weakly coupled stall, but the triangle's stalls at a share of -0.03 passed on 3 of the review's draws across their grids and tolerances (at rtol 1e-10 twice and 1e-8 once): left out as a group",
         "review_2027": "passed all 480 runs here, but failed on one of the review's: the plain run's Y came back 1.7e-6 short past the pulse (#2027)",
         "review_pass_moved": "failed all 480 runs here with #1998's moved state on the step, but passed on one of the review's",
+        "moved+short": "on most of the runs that failed, #1998's moved state sat on or beside a crossing; on the others, its row on a stop came back short of its time (#1799)",
         "near_3284_4": "passed all 480 runs, but at up to 3284 times its tolerance against a median of 4: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "nearmark_moved_5876": "failed all 480 runs with #1998's moved state, but at as little as 5876 times its tolerance against a median of 27770: within 1.5 times of the allowance",
         "nearmark_moved_5892": "failed all 480 runs with #1998's moved state, but at as little as 5892 times its tolerance against a median of 27760: within 1.5 times of the allowance",
         "nearmark_moved_5880": "failed all 480 runs with #1998's moved state, but at as little as 5880 times its tolerance against a median of 31860: within 1.5 times of the allowance",
         "nearmark_moved_5508": "failed all 480 runs with #1998's moved state, but at as little as 5508 times its tolerance against a median of 31870: within 1.5 times of the allowance",
         "near_3598_2454": "passed all 480 runs, but at up to 3598 times its tolerance against a median of 2454: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "moved+short": "on most of the runs that failed, #1998's moved state sat on or beside a crossing; on the others, its row on a stop came back short of its time (#1799)",
         "weak+short": "on most of the runs that failed, the weakly coupled crossing stalled, ran out of time or came back with wrong columns (#1779); on the others, its row on a stop came back short of its time (#1799)",
         "short+moved": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, #1998's moved state sat on or beside a crossing",
         "nearmark_moved_5044": "failed all 480 runs, 217 of them with #1998's moved state and the rest with its row on a stop come back short (#1799), but at as little as 5044 times its tolerance against a median of 5597 over those 217: within 1.5 times of the allowance",
@@ -1807,10 +1846,102 @@ FLIPS_1915.update(
 )
 
 
+# ── #1912's and #1913's cases (#2037) ─────────────────────────────────────
+#
+# Each point of the 24 cases, exclusions included, was run 480 times, as #1915's
+# were: at the committed atol, at 239 values of d on #1914's grid and at 240
+# drawn at random. The rule is #1915's part 2's, band included.
+WHY.update(
+    {
+        "lost1984": "on the runs that failed, the c column's jump at the crossing was lost, with no error (#1984): dX/dc came back exactly 0 at every row from there on, for 2.45 at t = 26 on the [a=2.5,b=0.5] row",
+        "lost1984_or_short": "on the runs that failed, the c column's jump at the crossing was lost, with no error (#1984), dX/dc coming back exactly 0 at every row from there on (for 2.45 at t = 26 on the [a=2.5,b=0.5] row); or its row on the crossing came back a few ulps short, too few for the uniform grid's check, holding a column past the crossing (#1799), dX/dc = 6.67 for 0",
+        "k_clock_or_short": "on the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance, 75 to 364 times its tolerance; or its row on the crossing came back a few ulps short, too few for the uniform grid's check, holding the column past the crossing (#1799), dX/dk_clock = 250 for 0 at t = 25",
+        "c_floor": "on the runs that failed, the c column at or just past the crossing came back 69 to 191 times its tolerance at rtol 1e-12, past k_sens = 50, by its error alone and not a lost jump: #1985's floor on the crossing's other column (dX/dc = 6.666666665 for 6.666666667 at t = 25)",
+        "weak_twice": "on the runs that failed, the k_clock columns came back at twice their value at t = 30, with no error (#1779's weakly coupled crossing): dX/dk_clock = 0.0344 for 0.0172 at b = 0.03, 0.0581 for 0.0290 at b = 0.05 and 0.0949 for 0.0475 at b = 0.08, on every run that failed",
+        "weak_cols": "on the runs that failed, the k_clock columns came back wrong with no error, of the other sign and about 5e4 times their size at t = 30 (#1779's weakly coupled crossing): dX/dk_clock = 2035 for -0.042 at b = 0.05, 400 for -0.0081 at b = 0.01 and 3301 for -0.070 at b = 0.08",
+        "weak_stall": "on the runs that failed, the weakly coupled crossing stalled (#1779): CVODE made no progress, or the run was cut off by the case's 10 s limit, where the runs that passed took a second or less",
+        "weak_plain": "on the runs that failed, the plain run's Y came back about 3.1e-6 high at t = 30, 1.0e3 to 1.1e3 times its tolerance, where its other runs hold a median of 6: a step sequence on which the weakly coupled crossing goes wrong without its columns (the case marks its plain runs at rtol 1e-11 against #1779)",
+        "k_clock+k_clock_or_short": "on most of the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance; on the others, #1985's k_clock column at rtol 1e-12 came back past the allowance, 75 to 364 times its tolerance; or its row on the crossing came back a few ulps short, too few for the uniform grid's check, holding the column past the crossing (#1799), dX/dk_clock = 250 for 0 at t = 25",
+        "k_clock+short": "on most of the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance; on the others, its row on a stop came back short of its time (#1799)",
+        "k_clock+c_floor": "on most of the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance; on the others, the c column at or just past the crossing came back 69 to 191 times its tolerance at rtol 1e-12, past k_sens = 50, by its error alone and not a lost jump: #1985's floor on the crossing's other column (dX/dc = 6.666666665 for 6.666666667 at t = 25)",
+        "lost1984+short": "on most of the runs that failed, the c column's jump at the crossing was lost, with no error (#1984): dX/dc came back exactly 0 at every row from there on, for 2.45 at t = 26 on the [a=2.5,b=0.5] row; on the others, its row on a stop came back short of its time (#1799)",
+        "short+k_clock": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, #1985's k_clock column at rtol 1e-12 came back past the allowance",
+        "k_clock+short+c_floor": "on most of the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance; on the others, its row on a stop came back short of its time (#1799), or the c column at or just past the crossing came back 69 to 191 times its tolerance at rtol 1e-12, past k_sens = 50, by its error alone and not a lost jump: #1985's floor on the crossing's other column (dX/dc = 6.666666665 for 6.666666667 at t = 25)",
+        "c_floor+k_clock": "on most of the runs that failed, the c column at or just past the crossing came back 69 to 191 times its tolerance at rtol 1e-12, past k_sens = 50, by its error alone and not a lost jump: #1985's floor on the crossing's other column (dX/dc = 6.666666665 for 6.666666667 at t = 25); on the others, #1985's k_clock column at rtol 1e-12 came back past the allowance",
+        "weak_cols+weak_stall": "on most of the runs that failed, the k_clock columns came back wrong with no error, of the other sign and about 5e4 times their size at t = 30 (#1779's weakly coupled crossing): dX/dk_clock = 2035 for -0.042 at b = 0.05, 400 for -0.0081 at b = 0.01 and 3301 for -0.070 at b = 0.08; on the others, the weakly coupled crossing stalled (#1779): CVODE made no progress, or the run was cut off by the case's 10 s limit, where the runs that passed took a second or less",
+        "near_668_15": "passed all 480 runs, but at up to 668 times its tolerance against a median of 15: within 2 times of the allowance from a low median, or within 1.5 times of it",
+    }
+)
+
+#: key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.
+FLIPS_1912 = {
+    "clock_sawtooth_weak[a=3.0,b=0.0001]|rtol=1e-09,grid=u4,sens=none": (474, "weak_plain"),
+    "clock_sawtooth_weak[a=3.0,b=0.001]|rtol=1e-09,grid=u4,sens=none": (477, "weak_plain"),
+    "clock_sawtooth_weak[a=3.0,b=0.01]|rtol=1e-06,grid=u4,sens=kx+k_clock": (59, "weak_cols"),
+    "clock_sawtooth_weak[a=3.0,b=0.01]|rtol=1e-09,grid=u4,sens=none": (472, "weak_plain"),
+    "clock_sawtooth_weak[a=3.0,b=0.03]|rtol=1e-06,grid=u4,sens=kx+k_clock": (
+        26,
+        "weak_cols+weak_stall",
+    ),
+    "clock_sawtooth_weak[a=3.0,b=0.05]|rtol=1e-06,grid=u4,sens=kx+k_clock": (25, "weak_cols"),
+    "clock_sawtooth_weak[a=3.0,b=0.08]|rtol=1e-06,grid=u4,sens=kx+k_clock": (
+        31,
+        "weak_cols+weak_stall",
+    ),
+    "clock_sawtooth_weak[a=3.0,b=1e-06]|rtol=1e-09,grid=u4,sens=none": (476, "weak_plain"),
+    "clock_sawtooth_weak[a=3.0,b=1e-10]|rtol=1e-09,grid=u4,sens=none": (480, "near_668_15"),
+    "clock_step[a=1.0,b=-1.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c": (423, "lost1984+short"),
+    "clock_step[a=1.0,b=-1.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c": (
+        386,
+        "lost1984+short",
+    ),
+    "clock_step[a=1.0,b=-1.0]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c": (386, "lost1984+short"),
+    "clock_step[a=1.0,b=-1.0]|rtol=1e-10,grid=u31,sens=kx+k_clock+c": (429, "lost1984_or_short"),
+    "clock_step[a=1.0,b=-1.0]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c": (
+        103,
+        "k_clock+short+c_floor",
+    ),
+    "clock_step[a=1.0,b=-1.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c": (
+        78,
+        "k_clock+short+c_floor",
+    ),
+    "clock_step[a=1.0,b=-1.0]|rtol=1e-12,grid=u31,sens=kx+k_clock+c": (78, "c_floor+k_clock"),
+    "clock_step[a=2.5,b=0.5]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c": (418, "lost1984+short"),
+    "clock_step[a=2.5,b=0.5]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c": (389, "lost1984+short"),
+    "clock_step[a=2.5,b=0.5]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c": (389, "lost1984+short"),
+    "clock_step[a=2.5,b=0.5]|rtol=1e-10,grid=u31,sens=kx+k_clock+c": (401, "lost1984_or_short"),
+    "clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c": (93, "short+k_clock"),
+    "clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c": (
+        63,
+        "k_clock+short+c_floor",
+    ),
+    "clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=u31,sens=kx+k_clock+c": (63, "k_clock+c_floor"),
+    "clock_step_weak[a=3.0,b=0.03]|rtol=1e-06,grid=u4,sens=kx+k_clock": (76, "weak_twice"),
+    "clock_step_weak[a=3.0,b=0.03]|rtol=1e-09,grid=u4,sens=kx+k_clock": (331, "weak_twice"),
+    "clock_step_weak[a=3.0,b=0.05]|rtol=1e-06,grid=u4,sens=kx+k_clock": (68, "weak_twice"),
+    "clock_step_weak[a=3.0,b=0.05]|rtol=1e-09,grid=u4,sens=kx+k_clock": (205, "weak_twice"),
+    "clock_step_weak[a=3.0,b=0.08]|rtol=1e-06,grid=u4,sens=kx+k_clock": (67, "weak_twice"),
+    "clock_step_weak[a=3.0,b=0.08]|rtol=1e-09,grid=u4,sens=kx+k_clock": (175, "weak_twice"),
+    "clock_step|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c": (471, "short"),
+    "clock_step|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c": (456, "short"),
+    "clock_step|rtol=1e-10,grid=offset31,sens=kx+k_clock+c": (456, "short"),
+    "clock_step|rtol=1e-10,grid=u31,sens=kx+k_clock+c": (469, "lost1984_or_short"),
+    "clock_step|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c": (153, "k_clock+short"),
+    "clock_step|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c": (101, "k_clock+short"),
+    "clock_step|rtol=1e-12,grid=offset31,sens=kx+k_clock+c": (101, "k_clock+short"),
+    "clock_step|rtol=1e-12,grid=u31,sens=kx+k_clock+c": (198, "k_clock+k_clock_or_short"),
+    "clock_triangle_weak[a=3.0,b=0.01]|rtol=1e-09,grid=u4,sens=kx+k_clock": (2, "weak_stall"),
+    "clock_triangle_weak[a=3.0,b=0.01]|rtol=1e-11,grid=u4,sens=kx+k_clock": (0, "weak_stall"),
+    "clock_triangle_weak[a=3.0,b=0.03]|rtol=1e-06,grid=u4,sens=kx+k_clock": (423, "weak_stall"),
+    "clock_triangle_weak[a=3.0,b=0.05]|rtol=1e-06,grid=u4,sens=kx+k_clock": (391, "weak_stall"),
+}
+
+
 #: Every case's flips, by key.
 ALL = {
     **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},
     **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},
+    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},
 }
 
 

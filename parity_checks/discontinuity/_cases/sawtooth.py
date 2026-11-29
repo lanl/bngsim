@@ -16,7 +16,6 @@ from _cases import _families as F
 from _cases.pulse import (
     CLOCK_PLAIN,
     CLOCK_ROWS,
-    MOVED_ROW,
     PULSE_JUDGE,
     STALL,
     T0_ROW,
@@ -124,7 +123,8 @@ CASES = (
         COUPLED_ROWS,
         (
             point(1e-12, F.Uniform(4), (), a=1.0, b=-1.0),
-            point(1e-6, F.Aligned(2), COLS["coupled"], a=1.0, b=-1.0),
+            # a = 1, b = -1 at 1e-6 on Aligned(2) is in the flip table (#2037).
+            point(1e-6, F.Aligned(2), COLS["coupled"], a=2.5, b=0.5),
             point(1e-12, F.Aligned(31), COLS["coupled"]),
             point(1e-10, F.Offset(31), COLS["coupled"], a=2.5, b=0.5),
             point(1e-8, F.Uniform(31), COLS["coupled"], w=0.1),
@@ -140,7 +140,8 @@ CASES = (
         ),
         {
             (1996, CLOCK_PLAIN): [({"a": 1.0, "b": -1.0}, (), ("1e-12",), ("u4",))],
-            (1799, MOVED_ROW): [({"a": 1.0, "b": -1.0}, COLS["coupled"], ("1e-06",), F.ALIGNED)],
+            # #1799's rows at a = 1, b = -1, rtol 1e-6 on the aligned grids passed
+            # 1 of #2037's 545 runs each: they are in the flip table.
         },
         derive=lambda p: {"c": 25.0 * (p["a"] - p["b"] * p["k_clock"])},
     ),

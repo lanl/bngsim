@@ -797,7 +797,7 @@ def test_the_input_describes_the_committed_table():
     for sec in I.SECTIONS:
         g.entries[sec.name] = {}
         g.why[sec.name] = {}
-    for k, v in {**_flips.FLIPS, **_flips.FLIPS_1915}.items():
+    for k, v in {**_flips.FLIPS, **_flips.FLIPS_1915, **_flips.FLIPS_1912}.items():
         g.entries[sec_of[k.split("|", 1)[0].split("[", 1)[0]]][k] = v
     generated_why = set(_flips.WHY) - {w for s in I.SECTIONS for w in s.why}
     for w in generated_why:
@@ -1543,6 +1543,12 @@ def test_1912s_rule_names_clock_steps_kinds_by_tolerance_and_grid():
     # At rtol 1e-12 the k_clock column is #1985's; another column is not.
     assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dk_clock@x": 3})) == "k_clock"
     assert G.kind_1912(k12, _pt12(k12, {"tol:dY()/dk_clock": 3})) == "k_clock"
+    # On the uniform grid a k_clock column off the crossing's row may be a row a
+    # few ulps short holding it past (#1799); at the crossing it is #1985's.
+    u12 = u10.replace("1e-10", "1e-12")
+    assert G.kind_1912(u12, _pt12(u12, {"tol:dX()/dk_clock": 3})) == "k_clock_or_short"
+    assert G.kind_1912(u12, _pt12(u12, {"tol:dX()/dk_clock@x": 3})) == "k_clock"
+    assert G.kind_1912(u12, _pt12(u12, {"tol:dX()/dc": 3})) == "c_floor"
     # Its c column there is the same floor, not a lost jump; another, nothing.
     assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dc@x": 3})) == "c_floor"
     assert G.kind_1912(k12, _pt12(k12, {"tol:dY()/dc": 3})) == "c_floor"

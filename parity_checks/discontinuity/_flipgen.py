@@ -94,24 +94,31 @@ def _lost(pt: ST.Point) -> bool:
 
 
 def kind_1914(key: str, pt: ST.Point) -> str | None:
-    """#1914's generator's rules, as it ran them, each held to the failure it
-    names: CV_ERR_FAILURE (#1996 in a plain run), a row come back short
+    """#1914's generator's rules, each held to the failure it names, read run
+    by run as #1915's are, so a point whose failing runs failed two ways is
+    named for both, most first (#2037; no entry of #1914's own runs failed two
+    ways): CV_ERR_FAILURE (#1996 in a plain run), a row come back short
     (#1799), or a column's error, named by where it shows."""
     if _lost(pt):
         return None
-    if _only(pt, "cverr"):
-        return "plain1996" if _sens(key) == "none" else "sens_cverr"
-    if _only(pt, "short_row", "late_row"):
-        return "short"
-    if not _columns(pt):
-        return None
-    if key.startswith("abs_state"):
-        return "abs"
-    if key.startswith("step_clock[T0"):
-        return "short_past"
-    if key.startswith("pulse_clock[T0") and "rtol=1e-10" in key:
-        return "lost"
-    return "moved"
+    plain = _sens(key) == "none"
+
+    def run(sig: str) -> str | None:
+        if sig == "cverr":
+            return "plain1996" if plain else "sens_cverr"
+        if sig in ("short_row", "late_row"):
+            return "short"
+        if not sig.startswith("tol:d"):
+            return None
+        if key.startswith("abs_state"):
+            return "abs"
+        if key.startswith("step_clock[T0"):
+            return "short_past"
+        if key.startswith("pulse_clock[T0") and "rtol=1e-10" in key:
+            return "lost"
+        return "moved"
+
+    return _most(pt, run)
 
 
 def _case(key: str) -> str:
@@ -278,7 +285,9 @@ def kind_1912(key: str, pt: ST.Point) -> str | None:
     held to the failure its text names. ``clock_step``: a row on the crossing
     come back short (#1799); at rtol 1e-12 the k_clock column at the crossing
     past the allowance (#1985), or the c column beside it past it by its error
-    alone, #1985's floor on the crossing's other column; otherwise a column off past the crossing, its
+    alone, #1985's floor on the crossing's other column, and on the uniform
+    grid a k_clock column off a row at the crossing either of those or a row
+    a few ulps short holding it past (#1799); otherwise a column off past the crossing, its
     jump lost (#1984), except on the uniform grid, whose check lets a row on
     the crossing come back short by a few ulps, holding the column past it
     (#1799) on some of those runs. The weakly coupled clock cases (#1779): a
@@ -298,13 +307,10 @@ def kind_1912(key: str, pt: ST.Point) -> str | None:
                 return None
             col = sig.split("@", 1)[0]
             if rtol12:
-                return (
-                    "k_clock"
-                    if col.endswith("/dk_clock")
-                    else "c_floor"
-                    if col.endswith("/dc")
-                    else None
-                )
+                if col.endswith("/dk_clock"):
+                    held = uniform and not sig.endswith("@x")
+                    return "k_clock_or_short" if held else "k_clock"
+                return "c_floor" if col.endswith("/dc") else None
             return "lost1984_or_short" if uniform else "lost1984"
 
         return _most(pt, run)

@@ -238,12 +238,14 @@ def _triangle(reads):
     )
 
 
-def _state_slice(cols):
+def _state_slice(cols, **row12):
+    """The state cases' slice; ``row12`` moves its rtol 1e-12 point off the
+    default row, where that one is in the flip table."""
     return (
         point(1e-6, Uniform(4), cols),
         point(1e-8, Uniform(31), ()),
         point(1e-10, Aligned(2), cols),
-        point(1e-12, Aligned(31), cols),
+        point(1e-12, Aligned(31), cols, **row12),
         point(1e-8, Offset(31), cols),
     )
 
@@ -308,7 +310,9 @@ CASES = (
             grids=F.GRIDS,
             sens=((), ABS_COLS),
         ),
-        slice=_state_slice(ABS_COLS),
+        # abs_state's default row at rtol 1e-12 on Aligned(31) is in the flip table
+        # (#2037): its slice takes th = 9 there, which passed all 545 runs.
+        slice=_state_slice(ABS_COLS, th=9.0),
         judge=Judge(
             converge=False,
             why=(
