@@ -118,16 +118,38 @@ def _case(key: str) -> str:
     return key.split("|", 1)[0].split("[", 1)[0]
 
 
+#: Joins the kinds of a point whose failing runs failed in more than one way,
+#: most first: ``short+moved``.
+MIXED = "+"
+
+
 def _most(pt: ST.Point, run_kind: Callable[[str], str | None]) -> str | None:
-    """The kind most of a point's failing runs show, each run's kind read from
-    its signature; None if any run's is unnamed."""
+    """The kinds a point's failing runs show, each run's kind read from its
+    signature, most first and joined by ``MIXED`` where there are several;
+    None if any run's is unnamed."""
     kinds: dict[str, int] = {}
     for sig, n in pt.sigs.items():
         k = run_kind(sig)
         if k is None:
             return None
         kinds[k] = kinds.get(k, 0) + n
-    return max(sorted(kinds), key=lambda k: kinds[k]) if kinds else None
+    return MIXED.join(sorted(kinds, key=lambda k: (-kinds[k], k))) if kinds else None
+
+
+#: How a kind's text opens, which a mixed kind's text reads past.
+ON_FAILED = "on the runs that failed, "
+
+
+def mixed_why(kind: str, why: dict[str, str]) -> str | None:
+    """The text of a mixed kind, from its parts' texts: the first on most of
+    the runs that failed, the others on the rest. None where a part has no
+    text that opens as ``ON_FAILED`` does."""
+    parts = kind.split(MIXED)
+    texts = [why.get(k, "") for k in parts]
+    if any(not t.startswith(ON_FAILED) for t in texts):
+        return None
+    rest = [t[len(ON_FAILED) :] for t in texts]
+    return f"on most of the runs that failed, {rest[0]}; on the others, " + ", or ".join(rest[1:])
 
 
 def kind_1915_1(key: str, pt: ST.Point) -> str | None:
@@ -383,6 +405,12 @@ def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
                         "names this kind"
                     )
                     continue
+                if MIXED in kind:
+                    text = mixed_why(kind, {**_all_why(), **why})
+                    if text is None:
+                        g.problems.append(f"{key}: its runs failed as {kind}, which no text joins")
+                        continue
+                    why[kind] = text
                 entry = (pt.passed, kind)
                 g.source[key] = "override" if key in I.KIND_OVERRIDES else "measured"
             elif pt.passed == 0:
@@ -446,6 +474,13 @@ def _override(key: str) -> str | None:
     """The kind a flip was given by reading its runs, where no rule tells it."""
     o = I.KIND_OVERRIDES.get(key)
     return o[0] if isinstance(o, tuple) else o
+
+
+def _all_why() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for sec in I.SECTIONS:
+        out.update(sec.why)
+    return out
 
 
 def _section_of(key: str) -> str | None:

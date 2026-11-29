@@ -767,7 +767,11 @@ def test_the_input_describes_the_committed_table():
         g.entries[sec_of[k.split("|", 1)[0].split("[", 1)[0]]][k] = v
     generated_why = set(_flips.WHY) - {w for s in I.SECTIONS for w in s.why}
     for w in generated_why:
-        assert w.startswith(("near_", "nearmark_")), w
+        assert w.startswith(("near_", "nearmark_")) or G.MIXED in w, w
+        if G.MIXED in w:
+            assert _flips.WHY[w] == G.mixed_why(
+                w, {k: v for sec in I.SECTIONS for k, v in sec.why.items()}
+            )
         user = next(k for k, (_, kind, _) in _flips.ALL.items() if kind == w)
         g.why[sec_of[user.split("|", 1)[0].split("[", 1)[0]]][w] = _flips.WHY[w]
     assert G.check(G.render(g)) == []
@@ -1387,3 +1391,53 @@ def test_a_near_mark_says_how_many_of_its_runs_its_ratio_judged(tmp_path, monkey
     assert gen.entries["t"][k] == (0, "nearmark_moved_1300")
     text = gen.why["t"]["nearmark_moved_1300"]
     assert "4 of them with #1998's moved state" in text and "over those 4" in text
+
+
+def test_a_point_whose_runs_failed_two_ways_is_named_for_both():
+    def pt(key, sigs):
+        p = ST.Point(key, "x", n=10, passed=4)
+        p.sigs.update(sigs)
+        p.types[("DIFF", None)] = sum(sigs.values())
+        return p
+
+    key = "coupling_triangle[a=1.1,b=0.05]|rtol=1e-12,grid=aligned31,sens=kx"
+    assert G.kind_1915_2(key, pt(key, {"tol:dX()/dw@x": 5, "short_row": 1})) == "moved+short"
+    assert G.kind_1915_2(key, pt(key, {"tol:dX()/dw@x": 1, "short_row": 5})) == "short+moved"
+    assert G.kind_1915_2(key, pt(key, {"short_row": 6})) == "short"
+    why = {
+        "short": "on the runs that failed, its row came back short",
+        "moved": "on the runs that failed, a moved state",
+    }
+    assert G.mixed_why("moved+short", why) == (
+        "on most of the runs that failed, a moved state; on the others, its row came back short"
+    )
+    assert G.mixed_why("moved+lost", why) is None
+    assert G.mixed_why("moved+short", {**why, "short": "passed all, but"}) is None
+
+
+def test_a_mixed_kind_gets_its_joined_text_in_the_table(tmp_path, monkeypatch):
+    a, b = _keys(2)
+    runs = {
+        a: [_short()] * 3
+        + [("DIFF", None, 2e3, None, "worst dX()/dk at t=1: 2 vs 1, 2e3x tol")]
+        + [_pass()] * 6
+    }
+    sec = dataclasses.replace(
+        _section(),
+        why={
+            "short": "on the runs that failed, its row came back short",
+            "moved": "on the runs that failed, a moved state",
+        },
+    )
+    monkeypatch.setattr(G, "I", _input(sec))
+    monkeypatch.setitem(
+        G.KIND_RULES,
+        "t",
+        lambda key, pt: G._most(pt, lambda s: "short" if s == "short_row" else "moved"),
+    )
+    root = _record(tmp_path, [BY_NAME["min_state"]], runs)
+    g = G.generate({"random:7:10": root}, {"min_state": BY_NAME["min_state"]})
+    assert g.problems == [] and g.entries["t"] == {a: (6, "short+moved")}
+    assert g.why["t"]["short+moved"].startswith(
+        "on most of the runs that failed, its row came back short; on the others, a moved"
+    )

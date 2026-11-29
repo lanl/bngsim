@@ -279,7 +279,11 @@ crossing, a slide exit's lone CV_CONV_FAILURE that had been read as #2025's
 offset, and four `slide_time` points whose failing runs also come off the
 slide's end low (below). Five texts were made to say what all their runs show:
 `located`, `short_edge` and `weak_type` widened, `onto_type`'s CVODE flag
-corrected, and a near mark's runs judged by its ratio counted. Eight flips whose kind no rule tells from its runs' signatures are carried
+corrected, and a near mark's runs judged by its ratio counted. And 25 of part
+2's points whose failing runs failed in two ways, named before by the way most
+failed, are now named for both (`short+moved`: #1799's short row on most of
+them, #1998's moved state on the others), each such kind's text joining its
+parts'. Eight flips whose kind no rule tells from its runs' signatures are carried
 with what their runs showed (`KIND_OVERRIDES`). From the
 records, `_flipgen.py` measures each entry's count, its kind (from its failing
 runs' signatures, by each section's rules), the type flips, and the near misses

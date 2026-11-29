@@ -382,6 +382,9 @@ WHY.update(
         "nearmark_moved_5880": "failed all 480 runs with #1998's moved state, but at as little as 5880 times its tolerance against a median of 31860: within 1.5 times of the allowance",
         "nearmark_moved_5508": "failed all 480 runs with #1998's moved state, but at as little as 5508 times its tolerance against a median of 31870: within 1.5 times of the allowance",
         "near_3598_2454": "passed all 480 runs, but at up to 3598 times its tolerance against a median of 2454: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "moved+short": "on most of the runs that failed, #1998's moved state sat on or beside a crossing; on the others, its row on a stop came back short of its time (#1799)",
+        "weak+short": "on most of the runs that failed, the weakly coupled crossing stalled, ran out of time or came back with wrong columns (#1779); on the others, its row on a stop came back short of its time (#1799)",
+        "short+moved": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, #1998's moved state sat on or beside a crossing",
         "nearmark_moved_5044": "failed all 480 runs, 217 of them with #1998's moved state and the rest with its row on a stop come back short (#1799), but at as little as 5044 times its tolerance against a median of 5597 over those 217: within 1.5 times of the allowance",
         "nearmark_moved_7409": "failed all 480 runs with #1998's moved state, but at as little as 7409 times its tolerance against a median of 10570: within 1.5 times of the allowance",
         "near_3393_2434": "passed all 480 runs, but at up to 3393 times its tolerance against a median of 2434: within 2 times of the allowance from a low median, or within 1.5 times of it",
@@ -390,8 +393,10 @@ WHY.update(
         "near_4348_2826": "passed all 480 runs, but at up to 4348 times its tolerance against a median of 2826: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "near_4684_3443": "passed all 480 runs, but at up to 4684 times its tolerance against a median of 3443: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "near_3355_2161": "passed all 480 runs, but at up to 3355 times its tolerance against a median of 2161: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "short+weak": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, the weakly coupled crossing stalled, ran out of time or came back with wrong columns (#1779)",
         "near_514_273": "passed all 480 runs, but at up to 514 times its tolerance against a median of 273: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "near_600_89": "passed all 480 runs, but at up to 600 times its tolerance against a median of 89: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "k_clock+short": "on most of the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance; on the others, its row on a stop came back short of its time (#1799)",
         "near_584_285": "passed all 480 runs, but at up to 584 times its tolerance against a median of 285: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "near_610_298": "passed all 480 runs, but at up to 610 times its tolerance against a median of 298: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "near_859_40": "passed all 480 runs, but at up to 859 times its tolerance against a median of 40: within 2 times of the allowance from a low median, or within 1.5 times of it",
@@ -571,11 +576,11 @@ FLIPS_1915.update(
         ),
         "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
             5,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
             5,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-08,grid=offset31,sens=kx+k_clock+c+w": (
             7,
@@ -588,11 +593,11 @@ FLIPS_1915.update(
         "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-08,grid=u4,sens=kx+k_clock+c+w": (6, "weak"),
         "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
             3,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
             3,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.97,b=-0.015]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
             5,
@@ -633,11 +638,11 @@ FLIPS_1915.update(
         ),
         "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
             2,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
             2,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
             474,
@@ -653,11 +658,11 @@ FLIPS_1915.update(
         ),
         "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
             3,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
             3,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
             2,
@@ -677,11 +682,11 @@ FLIPS_1915.update(
         ),
         "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
             3,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
             3,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-08,grid=offset31,sens=kx+k_clock+c+w": (
             9,
@@ -694,11 +699,11 @@ FLIPS_1915.update(
         "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-08,grid=u4,sens=kx+k_clock+c+w": (7, "weak"),
         "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
             3,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
             3,
-            "short",
+            "short+weak",
         ),
         "coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
             5,
@@ -805,7 +810,7 @@ FLIPS_1915.update(
         ),
         "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (
             1,
-            "k_clock",
+            "k_clock+short",
         ),
         "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=u31,sens=k0+k1+k_clock+c": (1, "k_clock"),
         "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=u4,sens=k0+k1+k_clock+c": (
@@ -992,7 +997,7 @@ FLIPS_1915.update(
         ),
         "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
             4,
-            "moved",
+            "moved+short",
         ),
         "coupling_triangle[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
             4,
@@ -1044,7 +1049,7 @@ FLIPS_1915.update(
         ),
         "coupling_triangle[a=0.9,b=-0.05,w=0.1]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
             200,
-            "short",
+            "short+moved",
         ),
         "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
             10,
@@ -1072,11 +1077,11 @@ FLIPS_1915.update(
         ),
         "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
             4,
-            "moved",
+            "moved+short",
         ),
         "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
             2,
-            "short",
+            "short+moved",
         ),
         "coupling_triangle[a=0.9,b=-0.05]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
             0,
@@ -1118,7 +1123,7 @@ FLIPS_1915.update(
         ),
         "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
             1,
-            "short",
+            "short+moved",
         ),
         "coupling_triangle[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
             1,
@@ -1194,15 +1199,15 @@ FLIPS_1915.update(
         ),
         "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
             3,
-            "weak",
+            "weak+short",
         ),
         "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (
             1,
-            "weak",
+            "weak+short",
         ),
         "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (
             137,
-            "weak",
+            "weak+short",
         ),
         "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-10,grid=u31,sens=kx+k_clock+c+w": (
             121,
@@ -1222,7 +1227,7 @@ FLIPS_1915.update(
         ),
         "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
             4,
-            "weak",
+            "weak+short",
         ),
         "coupling_triangle[a=0.99,b=-0.005,w=0.1]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
             7,
@@ -1242,7 +1247,7 @@ FLIPS_1915.update(
         ),
         "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
             1,
-            "weak",
+            "weak+short",
         ),
         "coupling_triangle[a=0.99,b=-0.005]|rtol=1e-08,grid=aligned31,sens=kx+k_clock+c+w": (
             0,
@@ -1517,7 +1522,7 @@ FLIPS_1915.update(
         ),
         "coupling_triangle[a=1.1,b=0.05]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
             251,
-            "moved",
+            "moved+short",
         ),
         "coupling_triangle[a=1.1,b=0.05]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
             262,
@@ -1550,7 +1555,7 @@ FLIPS_1915.update(
         ),
         "coupling_triangle[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
             269,
-            "moved",
+            "moved+short",
         ),
         "coupling_triangle[a=1.1,b=0.2,k_clock=0.5]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
             477,
