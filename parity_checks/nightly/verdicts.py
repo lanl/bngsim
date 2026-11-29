@@ -881,9 +881,15 @@ def render_md(result: dict, label: str = "", limit: int = 40) -> str:
     lines.append("")
 
     if result["alerts"]["incomplete"]:
+        n_left = len(result.get("left_out", []))
+        against = (
+            f"{result['n_baseline'] - n_left} the baseline still holds of its {result['n_baseline']}"
+            if n_left
+            else f"{result['n_baseline']} in the baseline"
+        )
         lines += [
-            f"**Incomplete run:** {result['n_fresh']} cases against {result['n_baseline']} in the "
-            "baseline. The comparison covers too little to call green.",
+            f"**Incomplete run:** {result['n_fresh']} cases against {against}. The comparison "
+            "covers too little to call green.",
             "",
         ]
     if result["regressed"]:
