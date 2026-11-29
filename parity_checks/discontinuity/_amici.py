@@ -26,24 +26,23 @@ function it generates (``x0``) breaks its build. A species keeps its name, by
 which a ``.net`` case observes it.
 
 **Parameters.** Each row's values are set on AMICI's model with no parameter
-scaling, so each is the double the suite gives, and the scaling is switched
-afterwards: AMICI's setters take scaled values, and ``exp(log(v))`` is not
-``v`` for most doubles (25.0 among them), which would move a crossing by an
-ulp. The values AMICI then holds are read back, and one that differs by a bit
-is a fault of the harness, not a run.
+scaling, so each is the double the suite gives, and they stay unscaled through
+the run. A log scale would give each column the judge's tolerance (below), but
+AMICI recomputes a log-scaled parameter as ``exp(log(v))`` when it runs, and
+that is not ``v`` for 45% of the swept values, 25.0 among them, which moves a
+crossing by an ulp. The values AMICI holds are read back before the run and
+after it, and one that differs by a bit is a fault of the harness, not a run.
 
 **Tolerances.** The state's ``atol`` is the suite's, as ``run_point`` computes
-it at the draw. A column whose parameter is positive is integrated on a
-natural-log scale with ``atol_fsa = atol``: CVODES then holds it to ``atol/|p|``,
-the tolerance the judge applies (``_judge._col_atol``) and CVODES's own rule
-for scaled sensitivities, and its ``dx/d ln p`` is divided by p again. A column
-at p = 0 is held to ``atol``, as the judge holds it; one at p < 0 to ``atol``
-too, tighter than the judge's ``atol/|p|``, since a log scale needs p > 0.
-bngsim further scales a column's tolerance by its state's initial size where
-that exceeds 1, which AMICI does not, so AMICI is held tighter on those states.
-The relative tolerance is the run's, for the columns too; the corrector is
-staggered, as bngsim's default is; both engines hold the columns in the error
-test.
+it at the draw. AMICI takes one absolute tolerance for every column, so it is
+given the tightest the judge applies to any of the point's columns
+(``column_atol``: ``atol/|p|``, ``_judge._col_atol``'s rule, and ``atol`` for
+p = 0). Every column is held at least as tight as the judge asks, and those of
+smaller parameters tighter, by up to the ratio of the largest ``|p|`` to
+theirs. bngsim holds a column to ``atol·max(1, |x0|)/|p|``, CVODES's own rule
+for each column apart from the state's size. The relative tolerance is the
+run's, for the columns too; the corrector is staggered, as bngsim's default
+is; both engines hold the columns in the error test.
 
 **Output times.** A ``Uniform(n)`` grid becomes ``n`` uniform times over the
 window; the others pass their sample times as asked, the window's start first.
@@ -349,48 +348,38 @@ def timepoints(request: Mapping, window: tuple[float, float]) -> list[float]:
     return times
 
 
-def log_scaled(
-    free_ids: Sequence[str], sens: Sequence[str], values: Mapping[str, float]
-) -> list[bool]:
-    """For each of AMICI's free parameters, whether it is integrated on a
-    natural-log scale: a column the point asks for, at a positive value."""
-    want = {PREFIX + q for q in sens if float(values[q]) > 0}
-    return [fid in want for fid in free_ids]
+def column_atol(atol: float, sens: Sequence[str], values: Mapping[str, float]) -> float:
+    """The one absolute tolerance AMICI holds every column of a point to: the
+    tightest the judge applies to any of them, ``atol/|p|`` (``atol`` for
+    p = 0)."""
+    return min(atol / abs(float(values[q])) if float(values[q]) != 0 else atol for q in sens)
 
 
-def unscale(sx: np.ndarray, sens: Sequence[str], values: Mapping[str, float]) -> np.ndarray:
-    """AMICI's ``sx`` (time, column, state), each log-scaled column ``dx/d ln
-    p``, as bngsim's layout (time, state, column) of ``dx/dp``."""
-    out = np.transpose(np.asarray(sx, dtype=float), (0, 2, 1)).copy()
-    for j, q in enumerate(sens):
-        v = float(values[q])
-        if v > 0:
-            out[:, :, j] /= v
-    return out
+def unscale(sx: np.ndarray) -> np.ndarray:
+    """AMICI's ``sx`` (time, column, state) in bngsim's layout (time, state,
+    column)."""
+    return np.transpose(np.asarray(sx, dtype=float), (0, 2, 1)).copy()
 
 
-def set_parameters(
-    model, free_ids: Sequence[str], values: Mapping[str, float], sens: Sequence[str]
-):
-    """Each value exactly, then the columns' scales; the values AMICI holds
-    are read back."""
-    import amici.sim.sundials as ss
-
-    model.set_parameter_scale([ss.ParameterScaling_none] * len(free_ids))
-    for name, v in values.items():
-        model.set_free_parameter_by_id(PREFIX + name, float(v))
-    model.set_parameter_scale(
-        [
-            ss.ParameterScaling_ln if ln else ss.ParameterScaling_none
-            for ln in log_scaled(free_ids, sens, values)
-        ]
-    )
+def held_values(model, free_ids: Sequence[str], values: Mapping[str, float]) -> None:
+    """Raise where AMICI holds another value than the suite set, to the bit."""
     held = dict(zip(free_ids, (float(v) for v in model.get_unscaled_parameters()), strict=True))
     moved = {
         n: (float(v), held[PREFIX + n]) for n, v in values.items() if held[PREFIX + n] != float(v)
     }
     if moved:
         raise RuntimeError(f"AMICI holds other values than the suite set: {moved}")
+
+
+def set_parameters(model, free_ids: Sequence[str], values: Mapping[str, float]) -> None:
+    """Each value exactly, with no parameter scaling; the values AMICI holds
+    are read back."""
+    import amici.sim.sundials as ss
+
+    model.set_parameter_scale([ss.ParameterScaling_none] * len(free_ids))
+    for name, v in values.items():
+        model.set_free_parameter_by_id(PREFIX + name, float(v))
+    held_values(model, free_ids, values)
 
 
 def execute(case, p, request: Mapping, atol: float):
@@ -404,7 +393,7 @@ def execute(case, p, request: Mapping, atol: float):
     values = case.values(p.row)
     window = case.window(values)
     times = timepoints(request, window)
-    set_parameters(model, built.free_ids, values, p.sens)
+    set_parameters(model, built.free_ids, values)
     model.set_t0(float(window[0]))
     model.set_timepoints(times)
     solver = model.create_solver()
@@ -418,19 +407,20 @@ def execute(case, p, request: Mapping, atol: float):
         solver.set_sensitivity_method(ss.SensitivityMethod_forward)
         solver.set_internal_sensitivity_method(ss.InternalSensitivityMethod_staggered)
         solver.set_relative_tolerance_fsa(float(p.rtol))
-        solver.set_absolute_tolerance_fsa(float(atol))
+        solver.set_absolute_tolerance_fsa(column_atol(float(atol), p.sens, values))
     else:
         solver.set_sensitivity_order(ss.SensitivityOrder_none)
     errors: list[str] = []
     with _amici_log_to(errors), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         rd = model.simulate(solver=solver)
+    held_values(model, built.free_ids, values)  # AMICI may recompute them as it runs
     status = int(rd.status)
     if status != 0:
         raise failure(status, status_name(status), errors, _t_last(rd), float(case.timeout))
     back = {sid: name for name, sid in built.names.items()}
     states = [back.get(sid, f"~{sid}") for sid in built.engine.state_ids]
-    sens = unscale(np.asarray(rd.sx, dtype=float), p.sens, values) if p.sens else None
+    sens = unscale(np.asarray(rd.sx, dtype=float)) if p.sens else None
     return S.Ran(
         times=np.asarray(rd.ts, dtype=float),
         species=np.asarray(rd.x, dtype=float),
@@ -443,14 +433,49 @@ def execute(case, p, request: Mapping, atol: float):
     )
 
 
+#: AMICI's simulation statuses (``amici/defines.h``), by name: AMICI's module
+#: holds other constants with the same values (``AMICI_PREEQUILIBRATE`` is -1,
+#: as ``AMICI_TOO_MUCH_WORK`` is), so a status is named from this list only.
+STATUSES = (
+    "AMICI_RECOVERABLE_ERROR",
+    "AMICI_UNRECOVERABLE_ERROR",
+    "AMICI_TOO_MUCH_WORK",
+    "AMICI_TOO_MUCH_ACC",
+    "AMICI_ERR_FAILURE",
+    "AMICI_CONV_FAILURE",
+    "AMICI_LSETUP_FAIL",
+    "AMICI_RHSFUNC_FAIL",
+    "AMICI_FIRST_RHSFUNC_ERR",
+    "AMICI_RTFUNC_FAIL",
+    "AMICI_LINESEARCH_FAIL",
+    "AMICI_CONSTR_FAIL",
+    "AMICI_ILL_INPUT",
+    "AMICI_BAD_T",
+    "AMICI_BAD_DKY",
+    "AMICI_FIRST_QRHSFUNC_ERR",
+    "AMICI_SRHSFUNC_FAIL",
+    "AMICI_FIRST_SRHSFUNC_ERR",
+    "AMICI_REPTD_SRHSFUNC_ERR",
+    "AMICI_UNREC_SRHSFUNC_ERR",
+    "AMICI_ERROR",
+    "AMICI_NO_STEADY_STATE",
+    "AMICI_DAMPING_FACTOR_ERROR",
+    "AMICI_SINGULAR_JACOBIAN",
+    "AMICI_NOT_IMPLEMENTED",
+    "AMICI_MAX_TIME_EXCEEDED",
+    "AMICI_NOT_RUN",
+    "AMICI_T_OVERFLOW",
+)
+
+
 def status_name(status: int) -> str:
-    """AMICI's name for a status, from its own constants (``AMICI_*``); a raw
-    CVODES flag AMICI passes on is named by ``CV_FLAGS``. (AMICI's
+    """AMICI's name for a simulation status (``STATUSES``, valued from AMICI's
+    module); a raw CVODES flag AMICI passes on is named by ``CV_FLAGS``. (AMICI's
     ``simulation_status_to_str`` prints to stdout for a status it cannot name.)"""
     import amici.sim.sundials as ss
 
-    for n in dir(ss):
-        if n.startswith("AMICI_") and getattr(ss, n) == status and isinstance(getattr(ss, n), int):
+    for n in STATUSES:
+        if getattr(ss, n, None) == status:
             return n
     return CV_FLAGS.get(status, str(status))
 

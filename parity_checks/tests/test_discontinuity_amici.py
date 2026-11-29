@@ -219,15 +219,20 @@ def test_output_times_are_the_grids_from_the_windows_start():
         A.timepoints({"sample_times": [1.0, 2.0]}, window)
 
 
-def test_a_positive_column_is_log_scaled_and_divided_back_by_its_value():
-    free = ["bs_a", "bs_b", "bs_c", "bs_d"]
-    values = {"a": 2.0, "b": 0.0, "c": -0.5, "d": 4.0}
-    assert A.log_scaled(free, ("a", "b", "c"), values) == [True, False, False, False]
+def test_every_column_is_held_to_the_tightest_tolerance_the_judge_applies():
+    values = {"a": 2.0, "b": 0.0, "c": -0.5, "d": 25.0}
+    assert A.column_atol(1e-8, ("a",), values) == 1e-8 / 2.0
+    assert A.column_atol(1e-8, ("a", "d"), values) == 1e-8 / 25.0
+    assert A.column_atol(1e-8, ("b",), values) == 1e-8  # the judge's rule at p = 0
+    assert A.column_atol(1e-8, ("b", "c"), values) == 1e-8  # |p| = 0.5 is looser than p = 0
+    assert A.column_atol(1e-8, ("a", "c"), values) == 1e-8 / 2.0
+
+
+def test_amicis_columns_are_put_in_bngsims_layout():
     sx = np.arange(2 * 3 * 2, dtype=float).reshape(2, 3, 2)  # (time, column, state)
-    out = A.unscale(sx, ("a", "b", "c"), values)
+    out = A.unscale(sx)
     assert out.shape == (2, 2, 3)  # (time, state, column)
-    assert np.array_equal(out[:, :, 0], sx[:, 0, :] / 2.0)
-    assert np.array_equal(out[:, :, 1], sx[:, 1, :]) and np.array_equal(out[:, :, 2], sx[:, 2, :])
+    assert np.array_equal(out[:, :, 1], sx[:, 1, :])
 
 
 # ── Failures ────────────────────────────────────────────────────────────────
@@ -279,6 +284,15 @@ def test_a_failed_run_reads_as_bngsims_failure_of_the_same_kind(
     assert (e.outcome, e.subclass) == (outcome, subclass)
     assert S._failure(e) == (outcome, subclass)
     assert ST.signature(outcome, subclass, S._first_line(e)) == sig
+
+
+def test_a_status_is_named_from_amicis_statuses_not_its_other_constants():
+    pytest.importorskip("amici")
+    assert A.status_name(-1) == "AMICI_TOO_MUCH_WORK"  # not AMICI_PREEQUILIBRATE, also -1
+    assert A.status_name(-99) == "AMICI_ERROR"
+    assert A.status_name(-1000) == "AMICI_MAX_TIME_EXCEEDED"
+    assert A.status_name(-27) == "CV_TOO_CLOSE"  # a raw CVODES flag
+    assert A.status_name(-12345) == "-12345"
 
 
 def test_a_case_amici_cannot_be_given_is_unsupported():
@@ -854,18 +868,13 @@ def test_written_verdicts_read_back_and_render_the_same_report(pair, tmp_path):
 
 # ── The committed verdicts ──────────────────────────────────────────────────
 
-COMMITTED = T.OUT.exists()
-needs_data = pytest.mark.skipif(not COMMITTED, reason="no committed AMICI verdicts yet")
 
-
-@needs_data
 def test_every_committed_verdict_follows_from_its_line():
     lines = T.read()["lines"]
     wrong = [k for k, x in lines.items() if T.verdict_of(x) != x["verdict"]]
     assert not wrong, wrong[:5]
 
 
-@needs_data
 def test_every_committed_lines_controls_and_q_follow_from_the_lines():
     data = T.read()
     lines = data["lines"]
@@ -887,12 +896,10 @@ def test_every_committed_lines_controls_and_q_follow_from_the_lines():
     assert data["rule"] == {"q": T.Q, "same_ratio": T.SAME_RATIO}
 
 
-@needs_data
 def test_the_committed_report_is_rendered_from_the_committed_lines():
     assert (T.OUT / "REPORT.md").read_text() == T.report_md(T.read())
 
 
-@needs_data
 def test_the_committed_records_are_bngsim_and_amici_of_one_set_and_suite():
     recs = T.read()["records"]
     assert recs["amici"]["build"]["engine"] == "amici" and "engine" not in recs["bngsim"]["build"]
@@ -900,7 +907,6 @@ def test_the_committed_records_are_bngsim_and_amici_of_one_set_and_suite():
     assert recs["amici"]["suite"] == recs["bngsim"]["suite"]
 
 
-@needs_data
 def test_every_case_or_point_amici_was_not_given_says_why():
     cover = T.read()["coverage"]
     assert all(c["why"] for c in cover["cases"].values() if not c["in"])
@@ -930,8 +936,11 @@ def test_amici_runs_a_switch_and_its_columns_as_the_reference_says(amici_cache):
         r = S.run_point(case, p, options=opts)
         assert r.outcome == "PASS", r.note
         assert r.backend == "amici"
+    # The values AMICI ran with, after a run with columns: a log-scaled
+    # parameter is recomputed as exp(log(v)) as AMICI runs, which is not 25.0.
     built = A.engine(case)
     held = dict(zip(built.free_ids, built.model.get_unscaled_parameters(), strict=True))
     assert all(held[A.PREFIX + k] == v for k, v in case.values(()).items())
+    assert case.values(())["c"] == 25.0
     ident = A.identity()
     assert ident["engine"] == "amici" and ident["sundials"] != "?" and ident["id"]
