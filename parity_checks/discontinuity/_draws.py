@@ -614,6 +614,7 @@ def run_record(
     label: str = "",
     retry_lost: bool = False,
     log=print,
+    target=None,
 ) -> dict:
     """Run every (row, draw) of the selection the record lacks. Returns a
     tally: draws run, lost, and how long it took."""
@@ -663,7 +664,7 @@ def run_record(
         seq += 1
         out = root / "runs" / f"{os.getpid()}-{seq:06d}.jsonl"
         job = {**spec, "out": str(out)}
-        p = ctx.Process(target=_job, args=(job,), daemon=False)
+        p = ctx.Process(target=target or _job, args=(job,), daemon=False)
         p.start()
         running.append({"spec": job, "proc": p, "last": time.monotonic(), "n": 0})
 

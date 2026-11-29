@@ -154,7 +154,7 @@ SECTIONS = (
         comment="# ── #1915, part 2: the clock couplings and multi-species residuals ──────────\n#\n# Each point of the nine cases was run 480 times, as part 1's: at the committed\n# atol, at 239 values of d on #1914's grid and at 240 drawn at random. Most of\n# these flips are #1799's short row on the pulses' trailing edges and #1779's\n# weakly coupled runs, which stall on some step sequences and not others. Two\n# more kinds are left out with them: a point that failed every run, but as a\n# stall on some and a time-out on others, which no one strict mark can hold;\n# and a point whose runs came within 1.5 times of the allowance from either\n# side, passing or failing, as #1998's moved state carries the triangle's rows\n# across k with the share. Such a point would keep its outcome here and could\n# change it on another platform's last digits.",
         why={
             "weak": "on the runs that failed, the weakly coupled crossing stalled, ran out of time or came back with wrong columns (#1779)",
-            "weak_type": "failed every run, but as a stall on some and a time-out on others (#1779): no one strict mark holds it",
+            "weak_type": "failed every run at a weak share (#1779), but in two ways, as two of a stall, a time-out and its row on a stop come back short (#1799): no one strict mark holds it",
             "k_clock": "on the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance",
             "review_pass_weak": "failed all 480 runs here as #1779's weak coupling (a stall, or wrong columns), but passed on one of the review's",
             "review_group_weak": "failed all 480 runs here as #1779's weakly coupled stall, but the triangle's stalls at a share of -0.03 passed on 3 of the review's draws across their grids and tolerances (at rtol 1e-10 twice and 1e-8 once): left out as a group",
@@ -196,7 +196,7 @@ SECTIONS = (
             ),
             "time_slide_exit": (
                 "on the runs that failed, the slide along a line in time gave out with CV_CONV_FAILURE "
-                "(#2022) on most; on the rest the analytical Jacobian gave out, the finite-difference "
+                "(#2022) on half or more; on the rest the analytical Jacobian gave out, the finite-difference "
                 "retry ran to the end, and X came off the slide at its end, t = 25, up to 1.4e-7 low "
                 "and kept it, with no error (an offset of #2025's kind)"
             ),

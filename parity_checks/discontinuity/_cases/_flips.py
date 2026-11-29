@@ -370,7 +370,7 @@ FLIPS_1915 = {
 WHY.update(
     {
         "weak": "on the runs that failed, the weakly coupled crossing stalled, ran out of time or came back with wrong columns (#1779)",
-        "weak_type": "failed every run, but as a stall on some and a time-out on others (#1779): no one strict mark holds it",
+        "weak_type": "failed every run at a weak share (#1779), but in two ways, as two of a stall, a time-out and its row on a stop come back short (#1799): no one strict mark holds it",
         "k_clock": "on the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance",
         "review_pass_weak": "failed all 480 runs here as #1779's weak coupling (a stall, or wrong columns), but passed on one of the review's",
         "review_group_weak": "failed all 480 runs here as #1779's weakly coupled stall, but the triangle's stalls at a share of -0.03 passed on 3 of the review's draws across their grids and tolerances (at rtol 1e-10 twice and 1e-8 once): left out as a group",
@@ -382,7 +382,7 @@ WHY.update(
         "nearmark_moved_5880": "failed all 480 runs with #1998's moved state, but at as little as 5880 times its tolerance against a median of 31860: within 1.5 times of the allowance",
         "nearmark_moved_5508": "failed all 480 runs with #1998's moved state, but at as little as 5508 times its tolerance against a median of 31870: within 1.5 times of the allowance",
         "near_3598_2454": "passed all 480 runs, but at up to 3598 times its tolerance against a median of 2454: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "nearmark_moved_5044": "failed all 480 runs with #1998's moved state, but at as little as 5044 times its tolerance against a median of 5597: within 1.5 times of the allowance",
+        "nearmark_moved_5044": "failed all 480 runs, 217 of them with #1998's moved state and the rest with its row on a stop come back short (#1799), but at as little as 5044 times its tolerance against a median of 5597 over those 217: within 1.5 times of the allowance",
         "nearmark_moved_7409": "failed all 480 runs with #1998's moved state, but at as little as 7409 times its tolerance against a median of 10570: within 1.5 times of the allowance",
         "near_3393_2434": "passed all 480 runs, but at up to 3393 times its tolerance against a median of 2434: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "near_3638_2420": "passed all 480 runs, but at up to 3638 times its tolerance against a median of 2420: within 2 times of the allowance from a low median, or within 1.5 times of it",
@@ -1731,7 +1731,7 @@ WHY.update(
         "time_slide_class": "passed all 480 runs here, but its sibling plain runs at rtol 1e-12 give out with #2022's CV_CONV_FAILURE on some step sequences, and a review's 2,000 draws of each failed it 2 to 6 times: left out with them as one class",
         "slide_end_conv": "on the runs that failed, the run gave out with CV_CONV_FAILURE near the slide's end (#2026)",
         "exit_conv": "on the run that failed, it gave out with CV_CONV_FAILURE at t = 10, the slide's exit (#2022's and #2026's kind)",
-        "time_slide_exit": "on the runs that failed, the slide along a line in time gave out with CV_CONV_FAILURE (#2022) on most; on the rest the analytical Jacobian gave out, the finite-difference retry ran to the end, and X came off the slide at its end, t = 25, up to 1.4e-7 low and kept it, with no error (an offset of #2025's kind)",
+        "time_slide_exit": "on the runs that failed, the slide along a line in time gave out with CV_CONV_FAILURE (#2022) on half or more; on the rest the analytical Jacobian gave out, the finite-difference retry ran to the end, and X came off the slide at its end, t = 25, up to 1.4e-7 low and kept it, with no error (an offset of #2025's kind)",
         "onto_short": "on the runs that failed, Y came back short in the plain run (#2020)",
         "onto_type": "failed every run, with Y short (#2020) on all but one, where it gave out with CV_ERR_FAILURE: no one strict mark holds it",
         "carrier_2020": "passed all 480 runs, but on 14 its error rose to 89.5 times its tolerance, enough that its group's convergence row failed (#2020's short Y): left out so the row holds",

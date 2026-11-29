@@ -1208,7 +1208,9 @@ def test_part_rules_hold_each_kind_to_its_failure():
     assert G.kind_1915_2(k3, pt(k3, {"tol:dX()/dk_clock": 3})) == "k_clock"
     assert G.kind_1915_2(k3, pt(k3, {"timeout": 3})) == "weak"
     two = [("TIMEOUT", None), ("EXCEPTION", "solver")]
-    assert G.kind_1915_2(k3, pt(k3, {"timeout": 5, "conv": 5}, passed=0, types=two)) == "weak_type"
+    assert (
+        G.kind_1915_2(k3, pt(k3, {"timeout": 5, "stall": 5}, passed=0, types=two)) == "weak_type"
+    )
     strong = k3.replace("a=0.97,b=-0.015", "a=1.1,b=0.05")
     assert (
         G.kind_1915_2(strong, pt(strong, {"timeout": 5, "conv": 5}, passed=0, types=two)) is None
@@ -1262,3 +1264,126 @@ def test_check_reads_the_kinds_texts_too():
     kind = next(iter(_flips.WHY))
     changed = text + f"\nWHY[{kind!r}] = 'another text'\n"
     assert any(d.startswith(f"WHY[{kind!r}]") for d in G.check(changed))
+
+
+# ── Review round 2 ──────────────────────────────────────────────────────────
+
+
+def _die(spec):
+    """A job that dies at once, as a crash would."""
+    import os
+
+    os._exit(1)
+
+
+def test_a_dead_job_has_its_draw_recorded_as_lost(tmp_path):
+    root = tmp_path / "rec"
+    out = D.run_record(
+        root, _few(), "runs1914", [0, 1], workers=1, chunk=2, log=lambda m: None, target=_die
+    )
+    assert out == {"ran": 2, "lost": 2, "seconds": out["seconds"]}
+    assert {x["lost"] for x in D.read_lines(root)} == {"dead"}
+
+
+def test_a_flip_selection_is_the_cases_flips():
+    case = BY_NAME["coupling_step"]
+    chosen = {case.key(p) for _, _, ps in D.select([case], "flips").values() for p in ps}
+    assert chosen == {
+        k for k in _flips.ALL if k.split("|", 1)[0].split("[", 1)[0] == "coupling_step"
+    }
+
+
+def test_options_reach_a_steady_states_simulator(monkeypatch):
+    seen = []
+    real = S.bngsim.Simulator
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(S.bngsim, "Simulator", spy)
+    case = BY_NAME["steady_counter_window"]
+    p = case.points()[0]
+    S.run_point(case, p, options=S.Options(sim={"jacobian": "fd"}))
+    assert seen and seen[-1].get("jacobian") == "fd"
+
+
+def test_a_columns_fraction_of_the_allowance_is_over_its_own_k(tmp_path):
+    case = BY_NAME["min_state"]
+    k = case.key(next(p for p in case.points() if p.sens))
+    runs = {k: [("PASS", None, 10.0, 500.0, "")] * 10}
+    split = dataclasses.replace(case, judge=Judge(k_sens=2000.0, converge=False, why="a test"))
+    root = _record(tmp_path, [split], runs)
+    pt = ST.points(root, {case.name: split})[1][k]
+    assert pt.fracs == [0.25] * 10
+
+
+def test_a_convergence_row_reads_no_ratio_from_a_run_that_raised(tmp_path):
+    case = BY_NAME["step_time"]
+    group = case.groups(case.points())
+    g, pts = next((g, ps) for g, ps in group.items() if not ps[0].sens)
+    runs = {}
+    for p, srat in zip(pts, [5.0, 4.0, 3.0, 700.0], strict=True):
+        runs[case.key(p)] = [("PASS", None, srat, None, "")] * 10
+    runs[case.key(pts[-1])] = [("EXCEPTION", "solver", 700.0, None, "CV_ERR_FAILURE")] * 10
+    _, stats = ST.points(_record(tmp_path, [case], runs), {case.name: case})
+    assert stats[case.converge_key(g)].outcomes == {"PASS": 10}
+
+
+def test_the_convergence_check_leaves_out_what_the_case_itself_excludes(tmp_path, monkeypatch):
+    case = BY_NAME["step_time"]
+    group = case.groups(case.points())
+    g, pts = next((g, ps) for g, ps in group.items() if not ps[0].sens)
+    runs = _fail_marks(case)
+    for p, srat in zip(pts, [5.0, 4.0, 3.0, 700.0], strict=True):
+        runs[case.key(p)] = [("PASS", None, srat, None, "")] * 10
+    left_out = dataclasses.replace(case, exclude={case.key(pts[-1]): "left out by the case"})
+    sec = dataclasses.replace(_section(), cases=("step_time",))
+    monkeypatch.setattr(G, "I", _input(sec))
+    monkeypatch.setitem(G.KIND_RULES, "t", lambda key, pt: "moved")
+    root = _record(tmp_path, [left_out], runs)
+    gen = G.generate({"random:7:10": root}, {"step_time": left_out})
+    assert not [p for p in gen.problems if "convergence row" in p]
+
+
+def test_part_rules_refuse_failures_their_texts_do_not_name():
+    def pt(key, sigs, passed=5, types=None):
+        p = ST.Point(key, "x", n=10, passed=passed)
+        p.sigs.update(sigs)
+        for t in types or [("DIFF", None)]:
+            p.types[t] += 1
+        return p
+
+    k1 = "slide_species[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none"
+    assert G.kind_1915_3(k1, pt(k1, {"conv": 2})) == "slide_end_conv"
+    assert G.kind_1915_3(k1, pt(k1, {"tol:X()": 2})) is None
+    k2 = "slide_exit[p2=0.02]|rtol=1e-10,grid=u31,sens=p1+p2+cY+k"
+    assert G.kind_1915_3(k2, pt(k2, {"tol:dX()/dk": 2})) is None
+    k3 = "slide_curved|rtol=1e-12,grid=u4,sens=none"
+    two = [("TIMEOUT", None), ("DIFF", None)]
+    assert G.kind_1915_3(k3, pt(k3, {"timeout": 5, "tol:X()": 5}, passed=0, types=two)) is None
+    k4 = "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=u31,sens=k0+k1+k_clock+c"
+    stall_short = [("EXCEPTION", "SimulationError"), ("DIFF", None)]
+    assert (
+        G.kind_1915_2(k4, pt(k4, {"stall": 9, "short_row": 1}, passed=0, types=stall_short))
+        == "weak_type"
+    )
+    assert G.kind_1915_2(k4, pt(k4, {"stall": 9, "conv": 1}, passed=0, types=stall_short)) is None
+
+
+def test_a_near_mark_says_how_many_of_its_runs_its_ratio_judged(tmp_path, monkeypatch):
+    case = BY_NAME["step_time"]
+    runs = _fail_marks(case)
+    k = next(case.key(p) for p in case.points() if case.key(p) not in case.known)
+    runs[k] = [_short()] * 6 + [
+        ("DIFF", None, 1300.0, None, "worst dX()/dc at t=1: 2 vs 1, 1e3x tol")
+    ] * 4
+    gen = _gen_case(
+        tmp_path,
+        monkeypatch,
+        runs,
+        rule=lambda key, pt: "moved" if "short_row" not in pt.sigs else "short",
+    )
+    assert gen.entries["t"][k] == (0, "nearmark_moved_1300")
+    text = gen.why["t"]["nearmark_moved_1300"]
+    assert "4 of them with #1998's moved state" in text and "over those 4" in text

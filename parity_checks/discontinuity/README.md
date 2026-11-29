@@ -277,8 +277,9 @@ every one of the table's 568 keys and counts came back. Six kinds the records'
 failing runs contradicted were corrected: a residue that is #2005's located
 crossing, a slide exit's lone CV_CONV_FAILURE that had been read as #2025's
 offset, and four `slide_time` points whose failing runs also come off the
-slide's end low (below). Three texts were widened to say what all their runs
-show. Eight flips whose kind no rule tells from its runs' signatures are carried
+slide's end low (below). Five texts were made to say what all their runs show:
+`located`, `short_edge` and `weak_type` widened, `onto_type`'s CVODE flag
+corrected, and a near mark's runs judged by its ratio counted. Eight flips whose kind no rule tells from its runs' signatures are carried
 with what their runs showed (`KIND_OVERRIDES`). From the
 records, `_flipgen.py` measures each entry's count, its kind (from its failing
 runs' signatures, by each section's rules), the type flips, and the near misses

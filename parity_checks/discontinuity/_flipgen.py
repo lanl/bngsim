@@ -180,7 +180,8 @@ def kind_1915_2(key: str, pt: ST.Point) -> str | None:
     if _lost(pt):
         return None
     if pt.passed == 0 and len(pt.types) > 1:
-        return "weak_type" if _weak(key) else None
+        weak_ways = {"stall", "timeout", "short_row", "late_row"}
+        return "weak_type" if _weak(key) and set(pt.sigs) <= weak_ways else None
     k_clock = _case(key) == "coupling_step" and "rtol=1e-12" in key
 
     def run(sig: str) -> str | None:
@@ -389,10 +390,17 @@ def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
                 tag = _override(key) or (rule(key, _beside_short(pt)) if rule else None)
                 if nm and tag in I.NEAR_MARK_PHRASE:
                     kind = f"nearmark_{tag}_{_n(nm[0])}"
+                    judged = len(pt.ratios)
+                    on = (
+                        f"failed all {n_runs} runs {I.NEAR_MARK_PHRASE[tag]}"
+                        if judged == pt.n
+                        else f"failed all {n_runs} runs, {judged} of them {I.NEAR_MARK_PHRASE[tag]} "
+                        f"and the rest with its row on a stop come back short (#1799)"
+                    )
+                    over = "" if judged == pt.n else f" over those {judged}"
                     why[kind] = (
-                        f"failed all {n_runs} runs {I.NEAR_MARK_PHRASE[tag]}, but at as little as "
-                        f"{_n(nm[0])} times its tolerance against a median of {_n(nm[1])}: within "
-                        f"{BAND:g} times of the allowance"
+                        f"{on}, but at as little as {_n(nm[0])} times its tolerance against a median "
+                        f"of {_n(nm[1])}{over}: within {BAND:g} times of the allowance"
                     )
                     entry = (0, kind)
                     g.source[key] = "measured"
