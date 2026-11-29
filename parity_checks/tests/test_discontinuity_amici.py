@@ -244,6 +244,114 @@ def test_each_columns_parameter_is_written_in_place_as_scale_times_unit_plus_shi
     )
 
 
+def test_a_formula_still_reading_a_column_after_the_rewrite_is_refused(monkeypatch):
+    import libsbml
+
+    monkeypatch.setattr(libsbml.ASTNode, "replaceArgument", lambda self, name, arg: None)
+    text, _ = A.prefixed(_SBML, "net")
+    with pytest.raises(A.CannotExpress, match="still reads"):
+        A.unit_columns(text, ["k"])
+
+
+class _FakeModel:
+    """The calls the arm makes of an AMICI model, holding values as AMICI does,
+    and moving one as it runs where asked."""
+
+    def __init__(self, free, moves=None):
+        self.free = list(free)
+        self.vals = dict.fromkeys(self.free, 0.0)
+        self.moves = moves or {}
+
+    def set_parameter_scale(self, scale):
+        pass
+
+    def set_free_parameter_by_id(self, pid, v):
+        self.vals[pid] = float(v)
+
+    def get_unscaled_parameters(self):
+        return [self.vals[k] for k in self.free]
+
+    def simulate(self, solver=None):
+        self.vals.update(self.moves)
+
+
+def test_a_value_amici_does_not_hold_to_the_bit_is_a_harness_fault():
+    pytest.importorskip("amici")
+    built = types.SimpleNamespace(
+        columns=frozenset({"c"}), free_ids=["bs_c__s", "bs_c__u", "bs_c__z", "bs_k"]
+    )
+    model = _FakeModel(built.free_ids)
+    A.set_parameters(model, built, {"c": 25.0, "k": 0.5})
+    assert model.vals == {"bs_c__s": 25.0, "bs_c__u": 1.0, "bs_c__z": 0.0, "bs_k": 0.5}
+    model.vals["bs_c__s"] = 25.0 - 3.552713678800501e-15
+    with pytest.raises(RuntimeError, match="other values"):
+        A.held_values(model, built.free_ids, A.held(built, {"c": 25.0, "k": 0.5}))
+    A.held_values(model, built.free_ids, {"bs_k": 0.5})  # the others still hold
+
+
+def test_a_value_amici_moves_as_it_runs_is_caught_after_the_run(monkeypatch):
+    """execute reads the values back after the run: AMICI recomputed a
+    log-scaled parameter as exp(log(v)) when it ran (#2036's first record)."""
+    pytest.importorskip("amici")
+    case = BY_NAME["step_time"]
+    free = [
+        "bs_k0__s",
+        "bs_k0__u",
+        "bs_k0__z",
+        "bs_k1__s",
+        "bs_k1__u",
+        "bs_k1__z",
+        "bs_k_clock",
+        "bs_c__s",
+        "bs_c__u",
+        "bs_c__z",
+    ]
+    model = _FakeModel(free, moves={"bs_c__s": 25.0 - 3.552713678800501e-15})
+
+    class _Solver:
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    model.create_solver = _Solver
+    model.set_t0 = model.set_timepoints = model.set_parameter_list = lambda *a: None
+    built = types.SimpleNamespace(
+        engine=types.SimpleNamespace(model=model, state_ids=[]),
+        names={},
+        free_ids=free,
+        columns=frozenset({"c", "k0", "k1"}),
+        model=model,
+    )
+    monkeypatch.setattr(A, "engine", lambda c: built)
+    with pytest.raises(RuntimeError, match="other values"):
+        A.execute(case, point(1e-8, Uniform(4)), {"n_points": 4}, 1e-10)
+
+
+def test_a_parameter_the_suite_sets_that_amici_does_not_hold_free_is_out(monkeypatch):
+    import bngsim._check_amici as CA
+
+    case = BY_NAME["step_time"]
+    eng = types.SimpleNamespace(
+        free_ids=[
+            "bs_k0__s",
+            "bs_k0__u",
+            "bs_k0__z",
+            "bs_k1__s",
+            "bs_k1__u",
+            "bs_k1__z",
+            "bs_c__s",
+            "bs_c__u",
+            "bs_c__z",
+        ],
+        cached=True,
+    )
+    monkeypatch.setattr(CA, "_import_amici", lambda: None)
+    monkeypatch.setattr(CA, "build_engine", lambda amici, text: eng)
+    with pytest.raises(A.CannotExpress, match="k_clock"):
+        A._build(case)  # k_clock is no column of step_time's, and not free here
+    eng.free_ids = [*eng.free_ids, "bs_k_clock"]
+    assert A._build(case).columns == frozenset({"c", "k0", "k1"})
+
+
 def test_a_column_the_model_sets_by_a_rule_or_an_event_is_refused():
     text, _ = A.prefixed(_SBML, "net")
     with pytest.raises(A.CannotExpress, match="no constant parameter"):

@@ -303,13 +303,9 @@ def unit_columns(sbml: str, columns: Sequence[str]) -> str:
         for e in elements:
             if not (hasattr(e, "isSetMath") and e.isSetMath()):
                 continue
-            math = e.getMath()
-            if math.isName() and math.getName() == pid:
-                e.setMath(formula)
-            else:
-                math = math.deepCopy()
-                math.replaceArgument(pid, formula)
-                e.setMath(math)
+            math = e.getMath().deepCopy()
+            math.replaceArgument(pid, formula)  # the root too, where it is the name
+            e.setMath(math)
         model.removeParameter(pid)
     left = sorted(
         q
