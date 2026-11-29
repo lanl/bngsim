@@ -10161,7 +10161,10 @@ class Simulator:
               1e-8: the scalar is no tolerance for a model in small units, nor
               ``"auto"`` for a species that starts large and settles small.
             - ``"residual"``: ``||f(y)||_2 / n_species < tol``, BNG2.pl's test
-              alone, kept for comparisons with ``run_network``. The norm is in
+              alone, kept for comparisons with ``run_network``. (With a
+              ``mask`` that leaves out a species a kept one reads, the left-out
+              species is asked to be at rest as well, by a Newton step that
+              measures the kept species too: see ``mask``.) The norm is in
               the model's units of concentration per unit time, so a model in
               molar units, or a slow one, passes it far from its steady state:
               the cubic ``X' = -k·x·(x - 0.3)·(x - 1)`` at a scale of 1e-9 came
@@ -10201,7 +10204,11 @@ class Simulator:
             Which species the convergence test covers (issue #74). A boolean
             array of length ``n_species`` (``True`` = keep), or the species
             names to keep. ``None`` (default) tests every species, which is the
-            BNG2.pl parity criterion. See the accumulator note below.
+            BNG2.pl parity criterion. A left-out species that a kept one
+            reads, directly or through other left-out species, is not
+            measured by the test but has to be at rest before a Newton root,
+            the start, or a stop under ``criterion="residual"`` is taken
+            (issue #1526). See the accumulator note below.
 
         Returns
         -------
@@ -10229,6 +10236,26 @@ class Simulator:
         accumulator contributes a structurally zero Jacobian *column* and makes
         both systems singular at every seed. Excluded species come back with a
         NaN ``dY_ss/dp`` row: no steady value, no steady-state gradient.
+
+        A mask says which species are measured, not which move (issue #1526).
+        An excluded species that a kept one reads, directly or through other
+        excluded species, is an input of the kept ones: while it moves, the
+        kept species are at rest only for now. A Newton root, the start, and a
+        stop under ``criterion="residual"`` are taken only where every such
+        input is at rest: the Newton step from the state moves no input and no
+        kept species by more than its tolerance (``rtol·|y_i| + atol_i``), and
+        an input whose rate reads no species, which that step holds, has a rate
+        of 0. Where the step cannot be had (above 512 unknowns, for one, or
+        through a singular Jacobian) the rate is within 100 times the rounding
+        floor of its terms. Under ``"residual"`` inputs whose own residual is
+        under ``tol`` pass as well; so do inputs under ``"scaled"`` above 512
+        unknowns, an input whose rate reads no species aside. A read is an
+        entry of the Jacobian's pattern (a reaction at a rate constant of 0
+        still makes one), and a ``$``-fixed species is no input. The inputs do
+        not enter ``ss.residual``, ``n_residual_species`` or
+        ``excluded_species``. A Newton solve with no integration first
+        (``steady_states``, or ``steady_state_batch`` with
+        ``newton_burst=False``) does not ask.
 
         When a solve fails, ``ss.unconverged_pure_sinks`` names any accumulator
         that was in the test and is carrying flux — that is a structural floor,
@@ -14331,8 +14358,11 @@ class SteadyStateResult:
         rather than inferring from a residual that moved.
     excluded_species : list[int]
         0-based indices the mask excluded, ascending; empty without a mask.
-        Their concentrations are returned but their settling was never tested,
-        and their ``sensitivity`` rows are NaN.
+        The concentrations of these are returned but are not measured by the
+        convergence test, and the ``sensitivity`` rows are NaN. Those a
+        kept species reads are asked to be at rest where a Newton root, the
+        start or a ``"residual"`` stop is taken (see ``steady_state``'s
+        ``mask``).
     unconverged_pure_sinks : list[str]
         On a *failed* solve, the write-only accumulator species that were in the
         convergence test and are carrying flux at the returned state — the

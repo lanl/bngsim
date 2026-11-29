@@ -102,9 +102,12 @@ The residual is a rate, in the model's units. A model in molar units, or a
 slow one, can pass `tol` far from its steady state. The run test catches that.
 
 `criterion="residual"` keeps the residual test alone, for comparisons with
-`run_network`. It takes no run and no Newton step, and
+`run_network`. It takes no run and, with no mask, no Newton step, and
 `ss.continued_run_distance` and `ss.newton_distance` are NaN. It is also the
-test `run(steady_state=True)` uses.
+test `run(steady_state=True)` uses. With `mask=`, it also waits for the
+species the mask leaves out that a kept one reads, by a Newton step that
+measures the kept species too (see
+[Accumulator species](#accumulator-species-mask)).
 
 ```python
 ss = sim.steady_state()
@@ -289,6 +292,49 @@ What the mask changes:
 - Newton and the sensitivity solve leave the excluded species out. They must:
   an accumulator makes both systems singular. Excluded species are held where
   integration left them.
+- An excluded species that a kept one reads, directly or through other
+  excluded species, is an input of the kept ones. A read is an entry of the
+  Jacobian's pattern, so a reaction whose rate constant is 0 still makes
+  one. While an input moves, the kept species are at rest only for now: in
+  `0 -> M`, `M -> 0`, `M -> M + X`, `X -> 0` with only `X` kept, `X` is at
+  rest at the start because `M` has not risen yet.
+  So a Newton root, the start, and a stop under `criterion="residual"` are
+  taken only where every such input is at rest too. The inputs are at rest
+  where the Newton step from the state moves no input, and no kept species, by
+  more than its tolerance, `rtol·|y_i| + atol_i`, as the default criterion
+  asks of the kept species: the answer does not depend on the model's units.
+  (The kept species are in the measure because the step is one step of the
+  whole system, and can cancel an input's rate by moving a kept species. So
+  with inputs that are over `tol`, `criterion="residual"` asks more of the
+  kept species under a mask than it does with none.) An input whose rate reads
+  no species (a counter made at a constant rate) is held by that step, and is
+  asked for a rate of 0. Where the step cannot be had (above 512 unknowns, for
+  one, or through a Jacobian that is singular), an input is at rest where its
+  rate is within 100 times the rounding floor of its terms; an input in a fast
+  exchange can pass that test while it still moves along the exchange's slow
+  direction. Under `criterion="residual"`, inputs whose own residual is under
+  `tol` are at rest as well, a counter included, as the kept species are by
+  that test. The same holds under the default criterion above 512 unknowns,
+  where a counter is still asked for a rate of 0.
+  A `$`-fixed species is no input, and neither is anything a kept species
+  reads only through one. Nothing is added to `ss.excluded_species` or taken
+  from it.
+- A Newton solve with no integration first (`steady_states()`, or
+  `steady_state_batch(..., newton_burst=False)`) does not ask the inputs: it
+  holds the excluded species at the starting values and returns the root of
+  the kept ones for those values. The polish that follows a solve under the
+  default criterion holds the excluded species too, and the run test, which
+  integrates every species, then judges the state it leaves. Above 512
+  unknowns, where an input is not at rest, a run is taken on from the state
+  before the polish.
+- Under the default criterion the run test integrates the inputs with
+  everything else and decides as it does without a mask. A kept species that
+  comes to rest while an input it reads never does (a pool that grows
+  without end, read through a law that saturates) is converged there, as it
+  was. The state returned can be a later one than it was: the march does not
+  stop while a counter a kept species reads is moving, and runs to `max_time`
+  beside one that never stops. Under `criterion="residual"` such a kept
+  species is not converged: no run vouches for it.
 - An excluded species has a NaN sensitivity row. It has no steady value, so
   it has no steady-state derivative. An observable or function that reads it
   is NaN too.
