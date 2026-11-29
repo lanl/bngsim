@@ -27,7 +27,7 @@ import importlib.util
 import tempfile
 import time
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -46,6 +46,25 @@ CODEGEN = {"ode": None, "ode-compiled": True, "ode-interpreted": False}
 #: The reason a diffrax point skips where JAX is absent: one ``python/tests``'
 #: conftest already declares.
 NO_JAX = "JAX not installed"
+
+
+@dataclass
+class Options:
+    """Solver options a draw record passes on (``discontinuity_draws.py``,
+    #2002): ``sim`` to ``Simulator(...)`` for an ODE engine, ``run`` to
+    ``Simulator.run`` for a time course. The nightly and the PR slice pass
+    none, and every call is then exactly as written below."""
+
+    sim: Mapping[str, object] = field(default_factory=dict)
+    run: Mapping[str, object] = field(default_factory=dict)
+
+    def check(self, p) -> None:
+        """Raise ``ValueError`` where point ``p`` cannot take these options:
+        ``run_diffrax`` takes neither, and a steady state has no ``run``."""
+        if p.engine == "diffrax" and (self.sim or self.run):
+            raise ValueError("solver options do not apply to the diffrax engine")
+        if isinstance(p.grid, SteadyState) and self.run:
+            raise ValueError("run options apply to time courses, not to steady_state()")
 
 
 class EngineUnavailable(RuntimeError):
@@ -191,15 +210,25 @@ class Ran:
     backend: str | None
 
 
-def execute(case: Case, model: bngsim.Model, p: Point, request: dict, atol: float) -> Ran:
+def execute(
+    case: Case,
+    model: bngsim.Model,
+    p: Point,
+    request: dict,
+    atol: float,
+    options: Options | None = None,
+) -> Ran:
     """Run one point on its engine: a time course or a steady state with
     ``Simulator(method="ode")``, or a time course with ``run_diffrax``. Only
     the time course takes the case's ``timeout``: ``steady_state`` and
     ``run_diffrax`` take none, and are bounded by their own step limits and by
-    the nightly's cap on a job."""
+    the nightly's cap on a job. ``options`` (a draw record's) are passed on
+    where ``Options.check`` allows them."""
     window = case.window(case.values(p.row))
+    opts = options or Options()
+    opts.check(p)
     if isinstance(p.grid, SteadyState):
-        sim = bngsim.Simulator(model, method="ode", codegen=CODEGEN[p.engine])
+        sim = bngsim.Simulator(model, method="ode", codegen=CODEGEN[p.engine], **opts.sim)
         ss = sim.steady_state(
             method=p.grid.method, rtol=p.rtol, atol=atol, mask=list(case.steady_mask) or None
         )
@@ -239,9 +268,15 @@ def execute(case: Case, model: bngsim.Model, p: Point, request: dict, atol: floa
             backend="diffrax",
         )
     sim = bngsim.Simulator(
-        model, method="ode", sensitivity_params=list(p.sens) or None, codegen=CODEGEN[p.engine]
+        model,
+        method="ode",
+        sensitivity_params=list(p.sens) or None,
+        codegen=CODEGEN[p.engine],
+        **opts.sim,
     )
-    res = sim.run(t_span=window, rtol=p.rtol, atol=atol, timeout=case.timeout, **request)
+    res = sim.run(
+        t_span=window, rtol=p.rtol, atol=atol, timeout=case.timeout, **request, **opts.run
+    )
     return Ran(
         times=np.asarray(res.time, dtype=float),
         species=np.asarray(res.species, dtype=float),
@@ -254,10 +289,12 @@ def execute(case: Case, model: bngsim.Model, p: Point, request: dict, atol: floa
     )
 
 
-def run_point(case: Case, p: Point, *, strict: bool = False) -> Row:
+def run_point(
+    case: Case, p: Point, *, strict: bool = False, options: Options | None = None
+) -> Row:
     """Run one point and judge it. With ``strict`` (the PR slice) bngsim's
     exceptions and the reference's refusals propagate, so a test sees their
-    types; otherwise they become rows.
+    types; otherwise they become rows. ``options`` go to ``execute``.
 
     Each stage fails as itself: preparing the model is the harness's (a
     ``set_param`` that raises is never an expected refusal), the run is
@@ -301,7 +338,7 @@ def run_point(case: Case, p: Point, *, strict: bool = False) -> Row:
         t0 = time.perf_counter()
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            res = execute(case, model, p, request, atol)
+            res = execute(case, model, p, request, atol, options)
         row.seconds = time.perf_counter() - t0
         seen = sorted({type(w.message).__name__ for w in caught if isinstance(w.message, Warning)})
     except EngineUnavailable as e:
@@ -477,10 +514,11 @@ def run_row(case: Case, row: tuple, *, on_point=None) -> list[Row]:
     return rows
 
 
-def warm(case: Case, row: tuple = ()) -> None:
+def warm(case: Case, row: tuple = (), options: Options | None = None) -> None:
     """Compile the case's code for every column set and engine it sweeps, by a
-    short run of each. What fails here is left for the points themselves to
-    report."""
+    short run of each, with ``options``' Simulator settings. What fails here is
+    left for the points themselves to report."""
+    sim_opts = dict((options or Options()).sim)
     t0, t1 = case.window(case.values(row))
     short = (t0, t0 + 1e-3 * (t1 - t0))
     for sens in case.axes.sens:
@@ -499,6 +537,7 @@ def warm(case: Case, row: tuple = ()) -> None:
                         method="ode",
                         sensitivity_params=list(sens) or None,
                         codegen=CODEGEN[engine],
+                        **sim_opts,
                     )
                     sim.run(t_span=short, n_points=2, rtol=1e-6, timeout=case.timeout)
             except Exception:  # noqa: BLE001, S112 - the points report it

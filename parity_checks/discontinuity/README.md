@@ -28,6 +28,11 @@ nightly diffs it against `parity_checks/nightly/baselines/discontinuity.json` as
 diffs every other leg (`parity_checks/nightly/README.md`). The suite's own tests
 are `parity_checks/tests/test_discontinuity_*.py`.
 
+`discontinuity_draws.py` runs the suite's points under many atol draws, records
+each point's outcome distribution, and compares two records. It is on demand,
+like the corpus A/B, and in no CI leg. "Judging a change by distributions" says
+when to read it instead of the nightly's rows.
+
 ## A case
 
 A case is a `Case` in `_cases/<family>.py` (`_case.py` documents each field):
@@ -63,8 +68,9 @@ A case is a `Case` in `_cases/<family>.py` (`_case.py` documents each field):
   and fails on others as atol moves in its last digits (by 1 part in 1e12 to 2.5
   in 1e11), or one that passed every such run but came within 2 times of its
   allowance on one, from a median well below it. No mark can hold such a point,
-  and it would flap from night to night. #1914's family cases take theirs from
-  `_cases/_flips.py`, which says how they were measured;
+  and it would flap from night to night. #1914's and #1915's cases take theirs
+  from `_cases/_flips.py`, which `discontinuity_draws.py flips` writes from draw
+  records (below);
 * **its known failures**: a point that fails on main for a filed bug names the
   issue (`Known`), and the narrowest type it fails with, as a class or as the
   name of one of bngsim's (`"SimulationError"`, `"SimulationTimeout"` for a
@@ -133,6 +139,163 @@ A group holding a marked point has no convergence row, since its marks already
 say it is broken, and the fix that clears them moves the row too. A case whose
 judge is not the default (another `k`, the window peak, the convergence rows
 off) says why in `Judge.why`.
+
+## Judging a change by distributions (#2002)
+
+**Read the nightly row by row** when the change cannot move a step sequence: a
+change to the suite itself (a case, a reference, a judge), or to code no run of
+the suite reaches. The same build on the same runner is deterministic: a
+record's draw at d = 0 is the nightly's own run, and on macOS arm64 it gives
+back every one of the 11,775 rows, each point's outcome, subclass, note and
+ratios and each convergence row's outcome.
+
+**Read distributions** when the change can: the integrator, CVODES's options,
+the compiler or platform, a new solver option, and #1781's phase 3 above all.
+One run's rows then mix real changes with the flips #1914 and #1915 found:
+points whose outcome changes on some step sequences only, some of them on one
+run in 480. The flip table is what those runs found, not a bound.
+
+`discontinuity_draws.py` runs points at `atol_ratio*(1 + d)` for each d of a
+named draw set, with |d| up to 2.5e-11. Moving atol in its last digits changes
+the step sequence and nothing else, and atol is computed as the suite computes
+it, `rtol*(atol_ratio*(1 + d))`; another rounding moves the step sequence
+(#2027 reproduces only with the suite's form). Excluded points run too.
+
+```bash
+.venv/bin/python parity_checks/discontinuity/discontinuity_draws.py record /tmp/draws/main --set runs1915 --workers 12
+.venv/bin/python parity_checks/discontinuity/discontinuity_draws.py status /tmp/draws/main
+.venv/bin/python parity_checks/discontinuity/discontinuity_draws.py summary /tmp/draws/main
+.venv/bin/python parity_checks/discontinuity/discontinuity_draws.py compare /tmp/draws/main /tmp/draws/new --md cmp.md
+```
+
+`record` takes `--cases`, `--families`, `--points` (`all`, `kept`, `marked`,
+`flips`, `slice`), `--keys GLOB` and `--draws A:B` to run part of the suite or
+of a set, and `--sim-option` / `--run-option NAME=VALUE` to pass a solver option
+to `Simulator(...)` or `run(...)` (`_sweep.Options`; with none, every call is
+the nightly's). Run the whole command under a watchdog that kills its process
+group past a memory cap, as well as the tool's own caps on each job's memory and
+time: a run that loops and grows can take a machine down within a minute.
+
+**What a record costs** (an M4 Max, 12 workers, one per performance core):
+
+| record | points | draws | time |
+|---|---|---|---|
+| #1914's 14 cases (`runs1914`) | 3,000 | 263 | 4.6 min |
+| #1915's 27 cases (`runs1915`) | 8,100 | 480 | 3.0 h |
+| the whole suite (`d0`) | 11,798 | 1 | 78 s |
+| the whole suite (`runs1915`, estimated) | 11,798 | 480 | about 5 h |
+
+About 84% of a draw's time is runs cut by their case's budget, nearly all of
+them marks that time out on every run (#1779's weak couplings at 2 and 10 s,
+the chattering slides at 1 s). Draw those with fewer draws (`--points marked
+--draws 0:24`) where their outcome is all that is asked. Use 12 workers, not 16:
+an efficiency core runs slower, and a run near its budget could time out there.
+
+**The draw sets** (`_draws.SETS`), each pinned by a digest in a test:
+
+| set | draws | what it is |
+|---|---|---|
+| `d0` | 1 | the nightly's own run |
+| `runs1914` | 263 | #1914's runs: d = 0, `sym24` (24 over \|d\| <= 1e-12), `up23` (1e-12 to 2.3e-11), `m192` (+-(m·0.2603e-12 + 0.0137e-12)) and `review23_1914`, its review's 23. d = 1e-12 runs twice |
+| `runs1915` | 480 | #1915's runs: `grid1915` (240, d = 0 first) and `random4242` (240) |
+| `random:SEED:N` | N | fresh draws by #1915's random rule, for a new round |
+
+**A record** is a directory: a header (the set, the build, the suite's digest,
+the options, the judges), each case row's keys, and one JSONL line per case row
+and draw, written as each draw finishes. Rerunning `record` resumes it. A record
+holds one build, one set of options and one version of the suite, and refuses
+another. Every line carries the digests its job saw, and `summary`, `compare`
+and `flips` refuse a record whose lines mix builds or versions of the suite: it
+was changed while its draws ran (`status` counts such lines). A job is one case
+row over a chunk of draws in a fresh process; one that dies, stalls past its cap
+or passes its memory cap has that draw recorded as lost, as the nightly reports
+a lost job. A resumed record keeps a lost draw; `record --retry-lost` runs it
+again, and a reader takes the new run in its place.
+
+**Each point's distribution** (`_draws_stats.py`, keyed as the nightly's
+verdicts): its runs, how many passed, its outcomes and failure types, the
+signatures of its failing runs, and its ratio's min, median, 99th percentile and
+max, raw and as a fraction of the allowance. A changed k re-judges a record
+without new draws; a changed `peak` needs them. Convergence rows are recomputed
+draw by draw from the stored ratios, over the points the sweep keeps.
+
+**Comparing two records.** Per point and per convergence row in both:
+
+* **the failure rate changed beyond the draws**: Fisher's exact test, with
+  Benjamini–Hochberg's false discovery rate at q = 0.01 over every point
+  compared. At 480 draws a side, a point that never failed must fail on at
+  least 8 runs of the other for p < 0.01 alone, and on 15 to 21 for p of 1e-4 to
+  1e-6;
+* points that **now always pass** or **now always fail**, and **failure types**
+  new or gone, whatever their count (each row gives its q, so one rare flip
+  reads as within the draws);
+* **the pooled rate of rare failures**, per family and for the suite, over the
+  points failing on under 5% of runs in both: a change of the rare-flip rate no
+  single point can show. The points of one case row run on the same draws, so
+  their rare failures are not quite independent, and the test is a little
+  liberal: over 4,000 random halvings of #1914's record its p fell under 0.01 on
+  1.35% of them and under 0.05 on 6.2%. Read a pooled p near the threshold as
+  weak evidence;
+* **ratio shifts** (Mann–Whitney on log ratios at the same rate, and a 2-fold
+  move of the median or 99th percentile), and tails that now reach half the
+  allowance.
+
+Two halves of one record of the same build (#1914's cases, draws 0:132 against
+132:263) show no rate change and no ratio shift beyond the draws, and a pooled
+p of 0.09; their unconditional lists hold 15 points that "now always pass" and
+12 new failure types, each a single rare flip.
+
+**How phase 3's engine is to be judged.** Record main and the new engine on
+the same machine and draw set, the new engine by its solver option
+(`--sim-option` or `--run-option`), and compare them:
+
+* a point whose failure rate rose beyond the draws is a regression to explain;
+* a point that now always passes is a fix, whose mark comes out once the
+  nightly agrees;
+* a failure type new to a point is a new kind of failure, even on one run:
+  each is filed or explained, never read as noise;
+* the pooled rate says whether the engine is more or less stable as a whole;
+* the ratio shifts and tails say where its accuracy moved.
+
+Then the nightly is re-baselined once, deliberately, as #1781's plan says,
+with the comparison as its reason. What counts as passing is the contract's to
+state (#1916); the record and the comparison are the evidence.
+
+**The flip table is regenerated from records.**
+
+```bash
+.venv/bin/python parity_checks/discontinuity/discontinuity_draws.py flips \
+    --record runs1914=/tmp/draws/r1914 --record runs1915=/tmp/draws/r1915 --check
+```
+
+`--check` compares the table it would write with the committed one by what it
+means (every count, kind, text and `for_case`), and `--write` writes
+`_cases/_flips.py`; edit `_cases/_flips_input.py`, not the table.
+
+Regenerated from fresh records of both sets (main at 541ac0be, macOS arm64),
+every one of the table's 568 keys and counts came back. Six kinds the records'
+failing runs contradicted were corrected: a residue that is #2005's located
+crossing, a slide exit's lone CV_CONV_FAILURE that had been read as #2025's
+offset, and four `slide_time` points whose failing runs also come off the
+slide's end low (below). Five texts were made to say what all their runs show:
+`located`, `short_edge` and `weak_type` widened, `onto_type`'s CVODE flag
+corrected, and a near mark's runs judged by its ratio counted. And 25 of part
+2's points whose failing runs failed in two ways, named before by the way most
+failed, are now named for both (`short+moved`: #1799's short row on most of
+them, #1998's moved state on the others), each such kind's text joining its
+parts'. Eight flips whose kind no rule tells from its runs' signatures are carried
+with what their runs showed (`KIND_OVERRIDES`). From the
+records, `_flipgen.py` measures each entry's count, its kind (from its failing
+runs' signatures, by each section's rules), the type flips, and the near misses
+by #1915's rules. It carries what a record of these sets cannot give: 38 points
+a review's own draws found, which kept one outcome on all of this set's runs
+here, and 3 carriers, left out so their group's convergence row holds; each is
+checked against the record. It refuses to write a table from records of two
+builds, from a record made with solver options, or from one with lost runs, and
+a table with a mark that passed or failed as two types, an unmarked point that
+fails every run, a convergence row of the kept points that fails on a draw, or
+a flip whose failure no rule names: each rule names a kind only for the failure
+its text describes, so a new kind of failure is a finding to file.
 
 ## What the seed found
 
@@ -521,7 +684,11 @@ points the sweep keeps.
   17 million steps at rtol 1e-6, a time-out from 1e-8 (`slide_curved`).
 * **#2022 (new)**: a slide along a line in time gives out with `CV_CONV_FAILURE`
   at rtol 1e-12 on some step sequences, where the same slide on a species line
-  runs in 50 steps (`slide_time`, left out as flips).
+  runs in 50 steps (`slide_time`, left out as flips). On a few of them the
+  analytical Jacobian gives out, the finite-difference retry runs to the end,
+  and X comes off the slide's end up to 1.4e-7 low and keeps it, with no error
+  (#2002's records: 2 to 4 of 480 runs of `slide_time[c=-0.1,k=0.04]`'s plain
+  points at rtol 1e-12).
 * **#2023 (new)**: an SBML threshold over state never slides in a plain run:
   #1331's species slide in Antimony chatters, where `.net` slides in 40 steps
   (`slide_species_sbml`).

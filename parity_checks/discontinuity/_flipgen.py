@@ -1,0 +1,632 @@
+"""Regenerating ``_cases/_flips.py`` from draw records (issue #2002).
+
+``_cases/_flips.py`` lists the points left out of the sweep because their
+outcome rides on the step sequence, each with how many of its runs passed and
+why the others failed. This writes it from what records measured, section by
+section (#1914's cases from a record of ``runs1914``, #1915's from one of
+``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
+give: the prose, the texts of each failure kind, and the entries no record of
+these sets can reproduce.
+
+**Measured, per point of a section's cases** (marks aside), over the
+section's N draws:
+
+* passed on some runs and failed on others: a **flip**, its kind from the
+  signatures of its failing runs (``KIND_RULES``, or a per-key override);
+* failed on every run, but as two types or more: a **type flip**, which no one
+  strict mark holds;
+* passed on every run, but came close: a **near miss**. The rule is #1915's:
+  some run's ratio past half the larger k, from a median at most two thirds of
+  that run's. From #1915's part 2 on (``Section.band``), also any run past
+  k/1.5, and a point failing every run by its ratio with some run under 1.5k (a
+  **near mark**): such a point could change outcome on another platform's last
+  digits.
+
+**Carried** (``CARRIED``): flips a review's own draws found, which these sets
+do not hold, and the carriers, points left out so their group's convergence
+row holds. Each is checked against the record: a review's find must have kept
+one outcome on every run here, and a carrier must pass every run, its group's
+convergence row failing on some draw with it kept and holding on all without.
+
+**Checked, and refused as problems**: a mark that passed on some run, or failed
+as two types; a point that failed every run by one type but is not marked; a
+convergence row of the kept points that fails on some draw; a flip whose
+signatures no rule names (a new kind of failure is a finding to file, not an
+entry to write blind); a carried entry the record contradicts.
+
+``check`` compares a generated module with the committed one by what it
+means: ``RUNS``, ``RUNS_1915``, ``WHY``, ``FLIPS``, ``FLIPS_1915``, ``ALL``
+and every case's ``for_case``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import _draws_stats as ST
+from _cases import _flips_input as I
+
+#: The near-miss rule's fraction of k, and the cap on the median against the
+#: run that came close.
+NEAR_HALF = 0.5
+NEAR_MEDIAN = 2 / 3
+#: The band from #1915's part 2 on: within this factor of k, either side.
+BAND = 1.5
+
+
+@dataclass
+class Generated:
+    #: Per section name: key -> (passed, kind).
+    entries: dict[str, dict[str, tuple[int, str]]] = field(default_factory=dict)
+    #: Per section name: the WHY texts generated from the record (near misses).
+    why: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: How each entry came: "measured", "override", "carried", "near_text".
+    source: dict[str, str] = field(default_factory=dict)
+    problems: list[str] = field(default_factory=list)
+
+
+# ── Kinds ───────────────────────────────────────────────────────────────────
+
+
+def _only(pt: ST.Point, *sigs: str) -> bool:
+    return bool(pt.sigs) and set(pt.sigs) <= set(sigs)
+
+
+def _sens(key: str) -> str:
+    return key.rsplit("sens=", 1)[1].split(",", 1)[0]
+
+
+def _columns(pt: ST.Point) -> bool:
+    """Every failing run failed by a sensitivity column's error."""
+    return bool(pt.sigs) and all(s.startswith("tol:d") for s in pt.sigs)
+
+
+def _species(pt: ST.Point) -> bool:
+    """Every failing run failed by a species' error."""
+    return bool(pt.sigs) and all(
+        s.startswith("tol:") and not s.startswith("tol:d") for s in pt.sigs
+    )
+
+
+def _lost(pt: ST.Point) -> bool:
+    return any(s.startswith("lost:") for s in pt.sigs)
+
+
+def kind_1914(key: str, pt: ST.Point) -> str | None:
+    """#1914's generator's rules, as it ran them, each held to the failure it
+    names: CV_ERR_FAILURE (#1996 in a plain run), a row come back short
+    (#1799), or a column's error, named by where it shows."""
+    if _lost(pt):
+        return None
+    if _only(pt, "cverr"):
+        return "plain1996" if _sens(key) == "none" else "sens_cverr"
+    if _only(pt, "short_row", "late_row"):
+        return "short"
+    if not _columns(pt):
+        return None
+    if key.startswith("abs_state"):
+        return "abs"
+    if key.startswith("step_clock[T0"):
+        return "short_past"
+    if key.startswith("pulse_clock[T0") and "rtol=1e-10" in key:
+        return "lost"
+    return "moved"
+
+
+def _case(key: str) -> str:
+    return key.split("|", 1)[0].split("[", 1)[0]
+
+
+#: Joins the kinds of a point whose failing runs failed in more than one way,
+#: most first: ``short+moved``.
+MIXED = "+"
+
+
+def _most(pt: ST.Point, run_kind: Callable[[str], str | None]) -> str | None:
+    """The kinds a point's failing runs show, each run's kind read from its
+    signature, most first and joined by ``MIXED`` where there are several;
+    None if any run's is unnamed, or if two kinds tie for the most."""
+    kinds: dict[str, int] = {}
+    for sig, n in pt.sigs.items():
+        k = run_kind(sig)
+        if k is None:
+            return None
+        kinds[k] = kinds.get(k, 0) + n
+    order = sorted(kinds, key=lambda k: (-kinds[k], k))
+    if len(order) > 1 and kinds[order[0]] == kinds[order[1]]:
+        return None  # a tie: no kind failed on most of the runs
+    return MIXED.join(order) if kinds else None
+
+
+#: How a kind's text opens, which a mixed kind's text reads past.
+ON_FAILED = "on the runs that failed, "
+
+
+def mixed_why(kind: str, why: dict[str, str]) -> str | None:
+    """The text of a mixed kind, from its parts' texts: the first on most of
+    the runs that failed, the others on the rest. None where a part has no
+    text that opens as ``ON_FAILED`` does."""
+    parts = kind.split(MIXED)
+    texts = [why.get(k, "") for k in parts]
+    if any(not t.startswith(ON_FAILED) for t in texts):
+        return None
+    rest = [t[len(ON_FAILED) :] for t in texts]
+    return f"on most of the runs that failed, {rest[0]}; on the others, " + ", or ".join(rest[1:])
+
+
+def kind_1915_1(key: str, pt: ST.Point) -> str | None:
+    """#1915 part 1's: a row on a stop come back short (#1799); in
+    ``event_clock_reset`` a column past the pulse left with a residue (#1997)
+    or, on a uniform grid, the row on the leading edge come back short with
+    the columns past it; a species off where a crossing on the state was
+    located off in time (#2005)."""
+    if _lost(pt):
+        return None
+    if _only(pt, "short_row"):
+        return "short"
+    if _case(key) == "event_clock_reset" and _columns(pt):
+        if "grid=u31" in key and all(s.endswith("@x") for s in pt.sigs):
+            return "short_edge"
+        cols = {s.split(":", 1)[1].split("@", 1)[0] for s in pt.sigs}
+        if all(c.endswith(("/dw", "/dc")) for c in cols):
+            return "residue"
+    if _species(pt):
+        return "located"
+    return None
+
+
+def _values(key: str) -> dict[str, float]:
+    head = key.split("|", 1)[0]
+    if "[" not in head:
+        return {}
+    return {
+        k: float(v) for k, v in (kv.split("=", 1) for kv in head.split("[", 1)[1][:-1].split(","))
+    }
+
+
+#: #1779's weak couplings: a share of the residual's rate the clock carries of
+#: 0.03 or less in size (a coupling row holds a = 1 - share).
+WEAK_SHARE = 0.03
+
+
+def _weak(key: str) -> bool:
+    a = _values(key).get("a")
+    return _case(key).startswith("coupling_") and a is not None and abs(1 - a) <= WEAK_SHARE + 1e-9
+
+
+def kind_1915_2(key: str, pt: ST.Point) -> str | None:
+    """#1915 part 2's, as most of a point's failing runs failed: a row on a
+    stop come back short (#1799); a plain run's CV_ERR_FAILURE (#1996);
+    ``coupling_step``'s k_clock column off at rtol 1e-12 (#1985); at a weak
+    share a stall, time-out or wrong column (#1779); otherwise a column off at
+    a crossing the clock carries (#1998's moved state). A type flip at a weak
+    share is #1779's."""
+    if _lost(pt):
+        return None
+    if pt.passed == 0 and len(pt.types) > 1:
+        weak_ways = {"stall", "timeout", "short_row", "late_row"}
+        return "weak_type" if _weak(key) and set(pt.sigs) <= weak_ways else None
+    k_clock = _case(key) == "coupling_step" and "rtol=1e-12" in key
+
+    def run(sig: str) -> str | None:
+        if k_clock and sig.startswith("tol:d") and sig.split("@", 1)[0].endswith("/dk_clock"):
+            return "k_clock"
+        if sig in ("short_row", "late_row"):
+            return "short"
+        if sig == "cverr" and _sens(key) == "none":
+            return "plain1996"
+        if _weak(key) and (sig in ("timeout", "stall", "conv", "cverr") or sig.startswith("tol:")):
+            return "weak"
+        if sig.startswith("tol:d"):
+            return "moved"
+        return None
+
+    return _most(pt, run)
+
+
+def kind_1915_3(key: str, pt: ST.Point) -> str | None:
+    """#1915 part 3's, by case, each held to the failure its text names: a
+    parked state's Y short (#2020), and once CVODE gives out too a type flip;
+    a curved slide's time-outs and CV_CONV_FAILURE (#2021); a slide's exit off
+    (#2025) or its CV_CONV_FAILURE there; a slide's refusal given out instead
+    (#2028); a slide end's CV_CONV_FAILURE (#2026); a slide on a line in time
+    giving out (#2022), and on some runs coming off its end off as well."""
+    if _lost(pt):
+        return None
+    name = _case(key)
+    typeflip = pt.passed == 0 and len(pt.types) > 1
+    conv = _only(pt, "conv")
+    solver = {"conv", "cverr"}
+    if name == "parked_event_onto":
+        if (
+            typeflip
+            and pt.sigs.keys() & solver
+            and all(
+                s in solver or (s.startswith("tol:") and not s.startswith("tol:d"))
+                for s in pt.sigs
+            )
+        ):
+            return "onto_type"
+        return "onto_short" if _species(pt) else None
+    if name == "slide_curved" and typeflip and _only(pt, "timeout", "conv"):
+        return "chatter_type"
+    if name == "slide_exit":
+        if _sens(key) == "none":
+            return "exit_offset" if _species(pt) else "exit_conv" if conv else None
+        return "refusal_conv" if conv else None
+    if name == "slide_species":
+        return "slide_end_conv" if conv else None
+    if name == "slide_time":
+        if conv:
+            return "time_slide"
+        if "conv" in pt.sigs and all(
+            s == "conv" or (s.startswith("tol:") and not s.startswith("tol:d")) for s in pt.sigs
+        ):
+            return "time_slide_exit"
+        return None
+    return None
+
+
+KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
+    "1914": kind_1914,
+    "1915-1": kind_1915_1,
+    "1915-2": kind_1915_2,
+    "1915-3": kind_1915_3,
+}
+
+
+# ── Near misses ─────────────────────────────────────────────────────────────
+
+
+def near(pt: ST.Point, band: bool) -> tuple[float, float] | None:
+    """(max, median) of a point that passed every run but came close, or
+    None."""
+    rs = pt.ratios
+    if not rs or pt.k <= 0:
+        return None
+    mx, med = max(rs), _median(rs)
+    if mx > NEAR_HALF * pt.k and med <= NEAR_MEDIAN * mx and len(set(rs)) > 1:
+        return mx, med
+    if band and mx > pt.k / BAND:
+        return mx, med
+    return None
+
+
+def _median(rs) -> float:
+    s = sorted(rs)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+
+def near_mark(pt: ST.Point) -> tuple[float, float] | None:
+    """(min, median), over the runs its ratio judged, of a point that failed
+    every run but on one of those came within ``BAND`` of k."""
+    rs = pt.ratios
+    if not rs or pt.passed:
+        return None
+    mn = min(rs)
+    return (mn, _median(rs)) if mn < BAND * pt.k else None
+
+
+def _beside_short(pt: ST.Point) -> ST.Point:
+    """A point that failed for two reasons, its row come back short (#1799)
+    on some runs and another bug on the rest, read as the other bug's, as
+    #1915 marked such points."""
+    rest = {s: n for s, n in pt.sigs.items() if s not in ("short_row", "late_row")}
+    if not rest or len(rest) == len(pt.sigs):
+        return pt
+    other = ST.Point(pt.key, pt.case, n=pt.n, passed=pt.passed, k=pt.k)
+    other.sigs.update(rest)
+    other.types.update(pt.types)
+    return other
+
+
+def _n(x: float) -> str:
+    return f"{x:.0f}"
+
+
+# ── Generating ──────────────────────────────────────────────────────────────
+
+
+def generate(records: dict[str, object], cases: dict) -> Generated:
+    """The flip table from ``records`` (draw set name -> record directory).
+    The records must be of one build, with no solver options, and every one
+    of their runs must have run: a table describes the default engine of one
+    build."""
+    g = Generated()
+    by_set: dict[str, dict[str, ST.Point]] = {}
+    builds = {}
+    for name, root in records.items():
+        head = ST.header_of(root)
+        builds[name] = head["build_id"]
+        if head.get("options", {}).get("sim") or head.get("options", {}).get("run"):
+            g.problems.append(f"the record of {name!r} ran with solver options {head['options']}")
+    if len(set(builds.values())) > 1:
+        g.problems.append(f"the records are of different builds: {builds}")
+    for sec in I.SECTIONS:
+        if sec.set not in records:
+            g.problems.append(f"section {sec.name}: no record of draw set {sec.set!r} was given")
+            continue
+        if sec.set not in by_set:
+            head = ST.header_of(records[sec.set])
+            if head["set"]["name"] != sec.set:
+                g.problems.append(
+                    f"the record given for {sec.set!r} holds {head['set']['name']!r}"
+                )
+                continue
+            _, by_set[sec.set] = ST.points(records[sec.set], cases)
+        _section(g, sec, by_set[sec.set], cases)
+    _converge_check(g, records, cases)
+    return g
+
+
+def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
+    out: dict[str, tuple[int, str]] = {}
+    why: dict[str, str] = {}
+    n_runs = I.RUNS[sec.runs_name]
+    rule = KIND_RULES.get(sec.name)
+    for name in sec.cases:
+        case = cases[name]
+        for p in case._product():
+            key = case.key(p)
+            pt = pts.get(key)
+            if pt is None or pt.n != n_runs:
+                have = 0 if pt is None else pt.n
+                g.problems.append(
+                    f"{key}: the record holds {have} runs of it, the section {n_runs}"
+                )
+                continue
+            if pt.lost:
+                g.problems.append(
+                    f"{key}: {pt.lost} of its runs were lost by their jobs; run them again "
+                    "(record --retry-lost)"
+                )
+                continue
+            if key in case.known:
+                if pt.passed:
+                    g.problems.append(f"{key}: marked, but passed {pt.passed} of {pt.n} runs")
+                elif len(pt.types) > 1:
+                    g.problems.append(f"{key}: marked, but failed as {sorted(pt.types)}")
+                elif sec.band and near_mark(pt):
+                    g.problems.append(f"{key}: marked, but within {BAND} times of k on a run")
+                continue
+            if key in I.CARRIED:
+                passed, kind = I.CARRIED[key]
+                wrong = _carried_wrong(key, passed, kind, pt)
+                if wrong:
+                    g.problems.append(wrong)
+                out[key] = (passed, kind)
+                g.source[key] = "carried"
+                continue
+            entry = None
+            if 0 < pt.passed < pt.n or (pt.passed == 0 and len(pt.types) > 1):
+                kind = _override(key) or (rule(key, pt) if rule else None)
+                if kind is None:
+                    g.problems.append(
+                        f"{key}: passed {pt.passed} of {pt.n}, failing as {dict(pt.sigs)}: no rule "
+                        "names this kind"
+                    )
+                    continue
+                if MIXED in kind:
+                    text = mixed_why(kind, {**_all_why(), **why})
+                    if text is None:
+                        g.problems.append(f"{key}: its runs failed as {kind}, which no text joins")
+                        continue
+                    why[kind] = text
+                entry = (pt.passed, kind)
+                g.source[key] = "override" if key in I.KIND_OVERRIDES else "measured"
+            elif pt.passed == 0:
+                nm = near_mark(pt) if sec.band else None
+                tag = _override(key) or (rule(key, _beside_short(pt)) if rule else None)
+                if nm and tag in I.NEAR_MARK_PHRASE:
+                    kind = f"nearmark_{tag}_{_n(nm[0])}"
+                    judged = len(pt.ratios)
+                    on = (
+                        f"failed all {n_runs} runs {I.NEAR_MARK_PHRASE[tag]}"
+                        if judged == pt.n
+                        else f"failed all {n_runs} runs, {judged} of them {I.NEAR_MARK_PHRASE[tag]} "
+                        f"and the rest with its row on a stop come back short (#1799)"
+                    )
+                    over = "" if judged == pt.n else f" over those {judged}"
+                    why[kind] = (
+                        f"{on}, but at as little as {_n(nm[0])} times its tolerance against a median "
+                        f"of {_n(nm[1])}{over}: within {BAND:g} times of the allowance"
+                    )
+                    entry = (0, kind)
+                    g.source[key] = "measured"
+                else:
+                    g.problems.append(
+                        f"{key}: failed all {pt.n} runs as {sorted(pt.types)}, and is not marked"
+                    )
+                    continue
+            else:
+                nr = near(pt, sec.band)
+                if nr is None:
+                    continue
+                if key in I.NEAR_TEXT:
+                    entry = (pt.n, I.NEAR_TEXT[key])
+                    g.source[key] = "near_text"
+                elif sec.band:
+                    kind = f"near_{_n(nr[0])}_{_n(nr[1])}"
+                    why[kind] = (
+                        f"passed all {n_runs} runs, but at up to {_n(nr[0])} times its tolerance "
+                        f"against a median of {_n(nr[1])}: within 2 times of the allowance from a "
+                        f"low median, or within {BAND:g} times of it"
+                    )
+                    entry = (pt.n, kind)
+                    g.source[key] = "measured"
+                else:
+                    g.problems.append(
+                        f"{key}: passed all {pt.n} runs, but rose to {nr[0]:.4g} times its "
+                        f"tolerance against a median of {nr[1]:.4g}: a near miss with no text"
+                    )
+                    continue
+            out[key] = entry
+    for key in I.CARRIED:
+        if _section_of(key) == sec.name and key not in out:
+            g.problems.append(f"{key}: carried, but not a point of the section's cases")
+    for key in I.NEAR_TEXT:
+        if _section_of(key) == sec.name and g.source.get(key) != "near_text":
+            g.problems.append(f"{key}: has a near miss's text, but the record shows no near miss")
+    g.entries[sec.name] = out
+    g.why[sec.name] = why
+
+
+def _override(key: str) -> str | None:
+    """The kind a flip was given by reading its runs, where no rule tells it."""
+    o = I.KIND_OVERRIDES.get(key)
+    return o[0] if isinstance(o, tuple) else o
+
+
+def _all_why() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for sec in I.SECTIONS:
+        out.update(sec.why)
+    return out
+
+
+def _section_of(key: str) -> str | None:
+    case = key.split("|", 1)[0].split("[", 1)[0]
+    for sec in I.SECTIONS:
+        if case in sec.cases:
+            return sec.name
+    return None
+
+
+def _carried_wrong(key: str, passed: int, kind: str, pt: ST.Point) -> str | None:
+    """Why the record contradicts a carried entry, or None."""
+    if kind.startswith("carrier"):
+        return None if pt.passed == pt.n else f"{key}: a carrier, but failed {pt.failed} runs"
+    if passed == pt.n and pt.passed != pt.n:
+        return f"{key}: carried as passing every run here, but failed {pt.failed} of {pt.n}"
+    if passed == 0 and pt.passed:
+        return f"{key}: carried as failing every run here, but passed {pt.passed} of {pt.n}"
+    if 0 < passed < pt.n:
+        return f"{key}: carried with {passed} of {pt.n}; a record measures those"
+    return None
+
+
+def _converge_check(g: Generated, records: dict, cases: dict) -> None:
+    """Every convergence row of the points the generated table keeps must
+    hold on every draw; a carrier's row must fail on some draw with it kept."""
+    left = {k for ents in g.entries.values() for k in ents}
+    for sec in I.SECTIONS:
+        if sec.set not in records:
+            continue
+        secs = [c for c in sec.cases if cases[c].judge.converge]
+        if not secs:
+            continue
+        sub = {c: cases[c] for c in secs}
+        kept = {
+            c: {
+                k
+                for p in cases[c]._product()
+                if (k := cases[c].key(p)) not in left
+                and (k not in cases[c].exclude or k in _flips_keys())
+            }
+            for c in secs
+        }
+        _, pts = ST.points(records[sec.set], sub, kept=kept)
+        for key, pt in pts.items():
+            if pt.converge and pt.passed != pt.n and pt.known is None:
+                g.problems.append(
+                    f"{key}: the convergence row of the kept points fails on {pt.failed} of {pt.n} "
+                    f"draws ({dict(pt.sigs)})"
+                )
+        for key, (_, kind) in I.CARRIED.items():
+            c = key.split("|", 1)[0].split("[", 1)[0]
+            if not kind.startswith("carrier") or c not in sub:
+                continue
+            with_it = {**kept, c: kept[c] | {key}}
+            _, pts2 = ST.points(records[sec.set], {c: sub[c]}, kept=with_it)
+            point = next(p for p in sub[c]._product() if sub[c].key(p) == key)
+            row = pts2.get(sub[c].converge_key(point.group))
+            if row is None or row.passed == row.n:
+                g.problems.append(f"{key}: a carrier, but its group's row holds with it kept")
+
+
+def _flips_keys() -> set[str]:
+    from _cases import _flips
+
+    return set(_flips.ALL)
+
+
+# ── Writing and checking ────────────────────────────────────────────────────
+
+
+def render(g: Generated) -> str:
+    """The module's text."""
+    out = [f'"""{I.DOC}"""', "", "from __future__ import annotations", ""]
+    declared: set[str] = set()
+    for sec in I.SECTIONS:
+        if sec.comment:
+            out.append(sec.comment.rstrip("\n"))
+        if sec.runs_name not in declared:
+            out += [
+                f"#: {I.RUNS_DOC[sec.runs_name]}",
+                f"{sec.runs_name} = {I.RUNS[sec.runs_name]}",
+                "",
+            ]
+            declared.add(sec.runs_name)
+        why = {**sec.why, **g.why.get(sec.name, {})}
+        if "WHY" not in declared:
+            out.append("#: Why the failing runs failed, by kind.")
+            out.append("WHY = " + _dict(why))
+            declared.add("WHY")
+        else:
+            out.append("WHY.update(" + _dict(why) + ")")
+        out.append("")
+        ents = dict(sorted(g.entries.get(sec.name, {}).items()))
+        if sec.flips_name not in declared:
+            if sec.flips_doc:
+                out.append(f"#: {sec.flips_doc}")
+            out.append(f"{sec.flips_name} = " + _dict(ents))
+            declared.add(sec.flips_name)
+        else:
+            out.append(f"{sec.flips_name}.update(" + _dict(ents) + ")")
+        out.append("")
+        out.append("")
+    out.append(I.TAIL.strip("\n"))
+    return "\n".join(out) + "\n"
+
+
+def _dict(d: dict) -> str:
+    if not d:
+        return "{}"
+    body = "".join(f"    {k!r}: {v!r},\n" for k, v in d.items())
+    return "{\n" + body + "}"
+
+
+def check(text: str, committed=None, cases=None) -> list[str]:
+    """How a generated module differs from the committed one in what it means."""
+    if committed is None:
+        from _cases import _flips as committed
+    ns: dict = {}
+    exec(compile(text, "<generated _flips.py>", "exec"), ns)  # noqa: S102 - our own text
+    out = []
+    for name in ("RUNS", "RUNS_1915"):
+        if ns.get(name) != getattr(committed, name):
+            out.append(f"{name}: {ns.get(name)!r} for {getattr(committed, name)!r}")
+    for name in ("WHY", "FLIPS", "FLIPS_1915", "ALL"):
+        a, b = ns.get(name, {}), getattr(committed, name)
+        for k in sorted(set(a) | set(b)):
+            if a.get(k) != b.get(k):
+                out.append(f"{name}[{k!r}]: {_short(a.get(k))} for {_short(b.get(k))}")
+    names = cases or sorted({k.split("|", 1)[0].split("[", 1)[0] for k in committed.ALL})
+    for c in names:
+        if ns["for_case"](c) != committed.for_case(c):
+            out.append(f"for_case({c!r}) differs")
+    return out
+
+
+def _short(v) -> str:
+    s = repr(v)
+    return s if len(s) < 120 else s[:117] + "..."
+
+
+def tally(g: Generated) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for s in g.source.values():
+        out[s] = out.get(s, 0) + 1
+    return out

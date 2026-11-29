@@ -237,7 +237,7 @@ def test_the_event_closed_forms_owe_a_refusal_only_at_their_tie():
 
 
 def _fake(converged, species):
-    def execute(case, model, p, request, atol):
+    def execute(case, model, p, request, atol, options=None):
         return S.Ran(
             times=np.array([np.inf]),
             species=np.asarray([species], dtype=float),
