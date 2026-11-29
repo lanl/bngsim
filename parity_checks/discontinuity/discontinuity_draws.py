@@ -118,6 +118,13 @@ def cmd_record(args) -> int:
     rows = D.select(_cases(args), args.points, args.keys)
     wanted = _keys_from(args.keys_from)
     if wanted is not None:
+        have = {case.key(p) for case, _, pts in rows.values() for p in pts}
+        stray = len(wanted - have)
+        if stray:
+            print(
+                f"--keys-from: {stray} of its {len(wanted)} keys match no point of the selection",
+                flush=True,
+            )
         rows = {
             rid: (case, row, [p for p in pts if case.key(p) in wanted])
             for rid, (case, row, pts) in rows.items()

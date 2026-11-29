@@ -11,40 +11,56 @@ failure:
 verdict         when
 ==============  =============================================================
 ``pass``        neither engine fails on any run
-``design``      bngsim fails more often than AMICI, beyond what the draws allow:
-                a bug of bngsim's switch design, phase 3's target
-``integrator``  both fail, at rates the draws do not separate, in the same way,
-                and AMICI is right on the point's controls: a limit of CVODES
-                that the contract (#1916) should state as owed
-``both``        both fail, at rates the draws do not separate, in different
-                ways, and AMICI is right on the controls: each engine's own
-                failure, to read by hand
-``amici``       AMICI fails more often than bngsim, beyond the draws: AMICI's
-                own failure
-``no_oracle``   both fail, at rates the draws do not separate, and AMICI fails
-                the point's controls too: AMICI is no second opinion here
+``design``      bngsim fails more often than AMICI, beyond what the draws allow,
+                and AMICI fails on at most ``RATE`` of its runs: a bug of
+                bngsim's switch design, phase 3's target
+``integrator``  both fail, in the same way, and AMICI is right on the point's
+                controls: a limit of CVODES that the contract (#1916) should
+                state as owed
+``both``        both fail, in different ways, and AMICI is right on the
+                controls: each engine's own failure, to read by hand
+``amici``       AMICI fails more often than bngsim, beyond the draws, and
+                bngsim fails on at most ``RATE`` of its runs: AMICI's own
+                failure
+``no_oracle``   both fail, and AMICI fails the point's controls too: AMICI is no
+                second opinion here
+``no_control``  both fail, and bngsim passes no other point of the row on every
+                run: nothing vouches for AMICI there
 ``rare``        one engine fails, too seldom or on too few runs for the draws to
                 say it fails more
 ==============  =============================================================
 
 **Beyond the draws** is Fisher's exact test on the two records' (failed,
 passed) counts, with Benjamini–Hochberg's false discovery rate at ``Q`` over
-every point compared (``_draws_stats.fisher``, ``bh``).
+every point compared (``_draws_stats.fisher``, ``bh``). The counts are over
+the first draws of the set both records ran the point on: where one record ran
+a point on all of the set and the other on its first draws only, both are read
+on those.
 
-**The controls** of a point are the points of the same case row and grid,
-another tolerance or column set, that bngsim passes on every run; where that
-grid has none, the row's on any grid. AMICI is right on them when it passes
-every one on every run. A point whose row has no control is judged as one AMICI
-is not right on: nothing vouches for it there. A ``design`` verdict needs no
-controls, since AMICI's runs then pass the point's own exact reference more
-often than bngsim's.
+**Both fail** is any point where each engine fails on some run and the other
+verdicts do not apply: a one-sided verdict needs the engine that fails less to
+fail on at most ``RATE`` of its runs, so a point bngsim fails on every run and
+AMICI on 412 of 480 is no bug of bngsim's alone.
+
+**The controls** of a point are the points of the same case row that bngsim
+passes on every run: those of the same grid and tolerance (another column
+set), else of the same grid, else of the row. AMICI is right on them when it
+fails on at most ``CONTROL_RATE`` of their runs, pooled. A ``design`` verdict
+needs no controls, since AMICI's runs then pass the point's own exact
+reference.
 
 **The same way** is a failure kind both engines show on the point
-(``kinds``): a wrong answer in the same column, a solver failure (CVODES gave
-out, or a restart could not take its first step), a run past its budget, a row
-recorded at another time. For a wrong answer the two engines' median ratios
+(``kinds``): a wrong answer in the same column, the same CVODES flag, a run past
+its budget, a row recorded at another time. A restart that cannot take its
+first step is not one kind across the engines: bngsim's is CVODES making no
+progress (``stall``), AMICI's its own check that CVODES found a root again at
+once (``amici:restart``). For a wrong answer the two engines' median ratios
 must also lie within ``SAME_RATIO`` of each other: a shared column ten times
 worse in one engine is not one limit.
+
+The two budgets differ in kind: bngsim's ``timeout`` is wall time, AMICI's
+``max_time`` CPU time, so a run past its budget is a like failure only where
+the runs share the machine as the records did, one engine at a time.
 
 The verdicts are written as data (``write``), one JSON line per point, by
 family, with each engine's counts and kinds, the controls, and the q value; a
@@ -65,23 +81,29 @@ import _draws_stats as ST
 
 #: The false discovery rate a verdict's "beyond the draws" controls.
 Q = 0.01
+#: A one-sided verdict (``design``, ``amici``) needs the engine that fails less
+#: to fail on at most this share of its runs.
+RATE = 0.05
+#: AMICI is right on a point's controls when it fails on at most this share of
+#: their runs, pooled.
+CONTROL_RATE = 0.01
 #: Two wrong answers in one column are one limit when their median ratios lie
 #: within this factor of each other.
 SAME_RATIO = 10.0
 #: The verdicts, in the order the report lists them.
-VERDICTS = ("pass", "design", "integrator", "both", "amici", "no_oracle", "rare")
+VERDICTS = ("pass", "design", "integrator", "both", "amici", "no_oracle", "no_control", "rare")
 #: Where the committed verdicts live.
 OUT = D.HERE / "amici"
 
 
 # ── Failure kinds ───────────────────────────────────────────────────────────
 
-_SOLVER = {"cverr", "too_close", "conv", "too_much_work", "stall"}
+_CVODE = {"cverr", "too_close", "conv", "too_much_work"}
 _ROW = {"short_row", "late_row", "moved_row"}
 
 
 def kind_of(signature: str) -> str | None:
-    """The coarse kind of failure a run's signature (``_draws_stats.signature``)
+    """The kind of failure a run's signature (``_draws_stats.signature``)
     names, so that two engines' failures of one kind meet; None for a lost run,
     which is no failure of the engine's."""
     if signature.startswith("lost:"):
@@ -92,8 +114,10 @@ def kind_of(signature: str) -> str | None:
         return "wrong:?"
     if signature in _ROW:
         return "row"
-    if signature in _SOLVER or signature.startswith("EXCEPTION:"):
-        return "solver"
+    if signature in _CVODE:
+        return "cvode:" + signature
+    if signature == "EXCEPTION:amici:restart":
+        return "amici:restart"
     if signature == "timeout" or signature.startswith("TIMEOUT:"):
         return "budget"
     if signature == "owed_returned":
@@ -118,16 +142,26 @@ def same_way(b_kinds: Iterable[str], a_kinds: Iterable[str], b_median, a_median)
     return max(b_median, a_median) / min(b_median, a_median) <= SAME_RATIO
 
 
-def verdict(b: tuple[int, int], a: tuple[int, int], q: float, credible: bool, same: bool) -> str:
+def verdict(
+    b: tuple[int, int],
+    a: tuple[int, int],
+    q: float,
+    credible: bool,
+    controlled: bool,
+    same: bool,
+) -> str:
     """The verdict from each engine's (runs, failed), the point's q value,
-    whether AMICI is right on its controls, and whether the two fail in the
-    same way."""
+    whether the point has controls and AMICI is right on them, and whether the
+    two fail in the same way."""
     (nb, fb), (na, fa) = b, a
     if fb == 0 and fa == 0:
         return "pass"
-    if q < Q:
-        return "design" if fb / nb > fa / na else "amici"
+    rb, ra = fb / nb, fa / na
+    if q < Q and min(rb, ra) <= RATE:
+        return "design" if rb > ra else "amici"
     if fb and fa:
+        if not controlled:
+            return "no_control"
         if not credible:
             return "no_oracle"
         return "integrator" if same else "both"
@@ -137,11 +171,12 @@ def verdict(b: tuple[int, int], a: tuple[int, int], q: float, credible: bool, sa
 # ── Keys ────────────────────────────────────────────────────────────────────
 
 
-def split_key(key: str) -> tuple[str, str]:
-    """``(row id, grid label)`` of a point's or a convergence row's key."""
+def split_key(key: str) -> tuple[str, str, str]:
+    """``(row id, grid label, rtol)`` of a point's or a convergence row's key
+    (rtol "" for a convergence row)."""
     row, method = key.split("|", 1)
-    grid = next((part[5:] for part in method.split(",") if part.startswith("grid=")), "")
-    return row, grid
+    parts = dict(part.split("=", 1) for part in method.split(",") if "=" in part)
+    return row, parts.get("grid", ""), parts.get("rtol", "")
 
 
 def controls(lines: Mapping[str, Mapping]) -> dict[str, list[str]]:
@@ -153,11 +188,17 @@ def controls(lines: Mapping[str, Mapping]) -> dict[str, list[str]]:
             by_row.setdefault(split_key(k)[0], []).append(k)
     out: dict[str, list[str]] = {}
     for k in lines:
-        row, grid = split_key(k)
+        row, grid, rtol = split_key(k)
         passing = [c for c in by_row.get(row, []) if c != k and lines[c]["b"][1] == 0]
         same_grid = [c for c in passing if split_key(c)[1] == grid]
-        out[k] = sorted(same_grid or passing)
+        same_rtol = [c for c in same_grid if rtol and split_key(c)[2] == rtol]
+        out[k] = sorted(same_rtol or same_grid or passing)
     return out
+
+
+def control_counts(lines: Mapping[str, Mapping], cs: list[str]) -> list[int]:
+    """``[controls, AMICI's runs on them, AMICI's failing runs on them]``."""
+    return [len(cs), sum(lines[c]["a"][0] for c in cs), sum(lines[c]["a"][1] for c in cs)]
 
 
 # ── Attributing two records ─────────────────────────────────────────────────
@@ -181,6 +222,11 @@ def _check_pair(hb: dict, ha: dict) -> None:
             raise PairError(
                 f"the records differ in their {name}: {hb.get(name)} and {ha.get(name)}"
             )
+    inner = (ha.get("build", {}).get("bngsim") or {}).get("id")
+    if inner is not None and inner != hb.get("build_id"):
+        raise PairError(
+            f"the AMICI record's bngsim (build {inner}) is not the bngsim record's ({hb.get('build_id')})"
+        )
 
 
 def attribute(bngsim: Path, amici: Path, cases: dict, q: float = Q) -> dict:
@@ -192,6 +238,7 @@ def attribute(bngsim: Path, amici: Path, cases: dict, q: float = Q) -> dict:
     rb, b = ST.points(Path(bngsim), cases)
     ra, a = ST.points(Path(amici), cases)
     _check_pair(rb.header, ra.header)
+    b, a = common_draws(Path(bngsim), Path(amici), b, a, cases)
     lost = [k for pts in (b, a) for k, p in sorted(pts.items()) if p.lost]
     if lost:
         raise PairError(
@@ -226,14 +273,19 @@ def attribute(bngsim: Path, amici: Path, cases: dict, q: float = Q) -> dict:
         lines[k] = line
     ctrl = controls(lines)
     for k, line in lines.items():
-        cs = ctrl[k]
-        line["ctrl"] = [len(cs), sum(1 for c in cs if lines[c]["a"][1])]
+        line["ctrl"] = control_counts(lines, ctrl[k])
         line["verdict"] = verdict_of(line)
     cover = _coverage(Path(amici), A)
+    cover["points_out"] = not_compared(b, a, cases, cover, A)
     pooled = ST.compare(b, a, cases, q=q)["pooled"]
     return {
         "records": {"bngsim": _head(rb.header), "amici": _head(ra.header)},
-        "rule": {"q": q, "same_ratio": SAME_RATIO},
+        "rule": {
+            "q": q,
+            "same_ratio": SAME_RATIO,
+            "rate": RATE,
+            "control_rate": CONTROL_RATE,
+        },
         "lines": lines,
         "coverage": cover,
         "pooled": pooled,
@@ -241,13 +293,84 @@ def attribute(bngsim: Path, amici: Path, cases: dict, q: float = Q) -> dict:
     }
 
 
+def draws_of(root: Path) -> dict[str, set[int]]:
+    """The draw indices a record ran each point on (lost runs included)."""
+    keys = json.loads((Path(root) / "keys.json").read_text())
+    out: dict[str, set[int]] = {}
+    for line in D.read_lines(Path(root)):
+        for k in keys[line["keys"]]:
+            out.setdefault(k, set()).add(int(line["i"]))
+    return out
+
+
+def common_draws(bngsim: Path, amici: Path, b: dict, a: dict, cases: dict) -> tuple[dict, dict]:
+    """Both records' points read over the first draws of the set both ran: a
+    point one record ran on all of the set and the other on its first m draws
+    is read on those m in both, and a point either ran on draws with a gap (a
+    record stopped and resumed) on the draws before the first gap both share.
+    A convergence row runs on the draws every point of its group ran, so one
+    whose two counts differ is read again on fewer first draws until both ran
+    all of them. A point or a row the two ran on no first draw in common is
+    refused."""
+    db, da = draws_of(bngsim), draws_of(amici)
+    pending: dict[str, int] = {}
+    for k in sorted(set(b) & set(a)):
+        if b[k].converge:
+            if b[k].n != a[k].n:
+                pending[k] = min(b[k].n, a[k].n)
+            continue
+        if db[k] == da[k]:
+            continue
+        common, m = db[k] & da[k], 0
+        while m in common:
+            m += 1
+        pending[k] = m
+    b, a = dict(b), dict(a)
+    while pending:
+        if min(pending.values()) == 0:
+            k = min(pending, key=lambda x: (pending[x], x))
+            raise PairError(f"{k}: the records ran it on no first draw of the set in common")
+        by_m: dict[int, list[str]] = {}
+        for k, m in pending.items():
+            by_m.setdefault(m, []).append(k)
+        pending = {}
+        for m, ks in sorted(by_m.items()):
+            _, bm = ST.points(bngsim, cases, draws=(0, m))
+            _, am = ST.points(amici, cases, draws=(0, m))
+            for k in ks:
+                nb, na = (bm[k].n if k in bm else 0), (am[k].n if k in am else 0)
+                if nb == na == m:
+                    b[k], a[k] = bm[k], am[k]
+                elif b[k].converge:
+                    pending[k] = min(nb, na)
+                else:
+                    raise PairError(f"{k}: read over draws 0:{m}, its counts still differ")
+    return b, a
+
+
+def not_compared(b: dict, a: dict, cases: dict, cover: Mapping, A) -> dict[str, str]:
+    """Every point of the bngsim record the AMICI record holds no run of, with
+    why: the AMICI record's own reasons, else the arm's (``point_out``)."""
+    out = dict(cover.get("points_out", {}))
+    for k in sorted(set(b) - set(a)):
+        if b[k].converge or k in out:
+            continue
+        case = cases[b[k].case]
+        p = next((p for p in case._product() if case.key(p) == k), None)
+        why = A.point_out(case, p) if p is not None else None
+        out[k] = why or "not run in the AMICI record"
+    return out
+
+
 def verdict_of(line: Mapping) -> str:
     """A line's verdict, from the fields it holds."""
     nb, fb = line["b"]
     na, fa = line["a"]
-    credible = line["ctrl"][0] > 0 and line["ctrl"][1] == 0
+    n, runs, failed = line["ctrl"]
+    controlled = n > 0
+    credible = controlled and failed <= CONTROL_RATE * runs
     same = same_way(line.get("bk", ()), line.get("ak", ()), line.get("bm"), line.get("am"))
-    return verdict((nb, fb), (na, fa), float(line.get("q", 1.0)), credible, same)
+    return verdict((nb, fb), (na, fa), float(line.get("q", 1.0)), credible, controlled, same)
 
 
 def _sig(x: float) -> float:
@@ -354,10 +477,14 @@ def report_md(data: Mapping) -> str:
         f"- bngsim: {bn['build'].get('bngsim')} at {bn['build'].get('git_rev')} ({bn['label']})",
         f"- AMICI: {am['build'].get('amici')} at {am['build'].get('amici_commit')}, SUNDIALS "
         f"{am['build'].get('sundials')}, the arm at {am['build'].get('arm_digest')} ({am['label']})",
-        f"- draw set {bn['set']['name']} ({bn['set']['n']} draws; runs per point: "
+        f"- draw set {bn['set']['name']} ({bn['set']['n']} draws); each point read over the "
+        "draws both records ran: "
         + ", ".join(f"{n} on {c}" for n, c in sorted(draws.items(), reverse=True))
-        + f"); suite {bn['suite']}; {bn['host']['cpu']}",
-        f"- q = {data['rule']['q']}, same way within {data['rule']['same_ratio']:g}x",
+        + f"; suite {bn['suite']}; {bn['host']['cpu']}",
+        f"- q = {data['rule']['q']}; a one-sided verdict needs the engine that fails less to "
+        f"fail on at most {data['rule']['rate']:g} of its runs; AMICI is right on the controls "
+        f"where it fails on at most {data['rule']['control_rate']:g} of their runs; same way "
+        f"within {data['rule']['same_ratio']:g}x",
         "",
         "## Verdicts",
         "",
@@ -408,19 +535,21 @@ def report_md(data: Mapping) -> str:
         "",
         "## Where AMICI fails",
         "",
-        "Points whose verdict is `amici` or `no_oracle`, by case and AMICI's failure kinds.",
+        "Points whose verdict is `amici`, `no_oracle` or `no_control`, by case and AMICI's failure kinds.",
         "",
     ]
     where: dict[tuple[str, str], list[dict]] = {}
     for x in lines:
-        if x["verdict"] in ("amici", "no_oracle"):
+        if x["verdict"] in ("amici", "no_oracle", "no_control"):
             case = x["key"].split("|", 1)[0].split("[", 1)[0]
             where.setdefault((case, ", ".join(x.get("ak", []))), []).append(x)
     rows = []
     for (case, ks), ls in sorted(where.items()):
         c = _counts(ls)
-        rows.append([case, ks, len(ls), c.get("amici", 0), c.get("no_oracle", 0)])
-    out += _table(["case", "AMICI's kinds", "points", "amici", "no_oracle"], rows)
+        rows.append(
+            [case, ks, len(ls), c.get("amici", 0), c.get("no_oracle", 0), c.get("no_control", 0)]
+        )
+    out += _table(["case", "AMICI's kinds", "points", "amici", "no_oracle", "no_control"], rows)
     out += [
         "",
         "## Integrator limits",

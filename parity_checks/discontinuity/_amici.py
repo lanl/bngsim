@@ -383,10 +383,14 @@ def _build(case) -> Built:
     from bngsim import _check_amici as CA
 
     amici = CA._import_amici()
-    # The suite's builds are kept apart from those of bngsim's own check.
-    CA.CACHE_DIR = CACHE
+    # The suite's builds are kept apart from those of bngsim's own check, which
+    # gets its own cache back once this one is built.
+    held_dir, CA.CACHE_DIR = CA.CACHE_DIR, CACHE
     t0 = time.perf_counter()
-    eng = CA.build_engine(amici, text)
+    try:
+        eng = CA.build_engine(amici, text)
+    finally:
+        CA.CACHE_DIR = held_dir
     if isinstance(eng, str):
         raise CannotExpress(eng)
     missing = [o for o in case.observe if o not in names]

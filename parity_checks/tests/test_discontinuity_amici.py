@@ -326,6 +326,109 @@ def test_a_value_amici_moves_as_it_runs_is_caught_after_the_run(monkeypatch):
         A.execute(case, point(1e-8, Uniform(4)), {"n_points": 4}, 1e-10)
 
 
+_STEP_FREE = [
+    "bs_k0__s",
+    "bs_k0__u",
+    "bs_k0__z",
+    "bs_k1__s",
+    "bs_k1__u",
+    "bs_k1__z",
+    "bs_k_clock",
+    "bs_c__s",
+    "bs_c__u",
+    "bs_c__z",
+]
+
+
+def _recording_engine(status):
+    """step_time's engine as a fake AMICI model that records every setting
+    the arm makes, and returns a run of ``status``."""
+    calls = []
+
+    class _Solver:
+        def __getattr__(self, name):
+            return lambda *a: calls.append((name, *a))
+
+    class _Model(_FakeModel):
+        def create_solver(self):
+            return _Solver()
+
+        def set_t0(self, t):
+            calls.append(("set_t0", t))
+
+        def set_timepoints(self, ts):
+            calls.append(("set_timepoints", list(ts)))
+
+        def set_parameter_list(self, ix):
+            calls.append(("set_parameter_list", list(ix)))
+
+        def simulate(self, solver=None):
+            ts = np.linspace(5.0, 30.0, 4)
+            return types.SimpleNamespace(
+                status=status, ts=ts, x=np.ones((4, 1)), sx=np.ones((4, 3, 1))
+            )
+
+    model = _Model(_STEP_FREE)
+    built = types.SimpleNamespace(
+        engine=types.SimpleNamespace(model=model, state_ids=["bs_X"]),
+        names={"X": "bs_X"},
+        free_ids=_STEP_FREE,
+        columns=frozenset({"c", "k0", "k1"}),
+        model=model,
+    )
+    return built, calls
+
+
+def test_execute_sets_the_solver_as_the_point_asks_from_the_windows_start(monkeypatch):
+    """Each tolerance, the budget, the window's start (5 here, not 0), the
+    output times and, with columns, the forward staggered method on the
+    columns' unit parameters."""
+    pytest.importorskip("amici")
+    import dataclasses
+
+    import amici.sim.sundials as ss
+
+    case = dataclasses.replace(BY_NAME["step_time"], t_span=(5.0, 30.0))
+    values = case.values(())
+    assert all(values[q] != 0 for q in ("k0", "k1", "c"))
+    built, calls = _recording_engine(0)
+    monkeypatch.setattr(A, "engine", lambda c: built)
+    r = A.execute(case, point(1e-8, Uniform(4), ("k0", "k1", "c")), {"n_points": 4}, 3e-11)
+    assert calls == [
+        ("set_t0", 5.0),
+        ("set_timepoints", [5.0, 5.0 + 25.0 / 3, 5.0 + 50.0 / 3, 30.0]),
+        ("set_relative_tolerance", 1e-8),
+        ("set_absolute_tolerance", 3e-11),
+        ("set_max_steps", A.MAX_STEPS),
+        ("set_max_time", float(case.timeout)),
+        ("set_parameter_list", [_STEP_FREE.index(f"bs_{q}__u") for q in ("k0", "k1", "c")]),
+        ("set_sensitivity_order", ss.SensitivityOrder_first),
+        ("set_sensitivity_method", ss.SensitivityMethod_forward),
+        ("set_internal_sensitivity_method", ss.InternalSensitivityMethod_staggered),
+        ("set_relative_tolerance_fsa", 1e-8),
+        ("set_absolute_tolerance_fsa", 3e-11),
+    ]
+    assert r.names == ["X"] and r.sens_params == ["k0", "k1", "c"] and r.backend == "amici"
+    # Each unit column is v * dx/dq, divided back by v.
+    assert r.sens.shape == (4, 1, 3)
+    assert np.array_equal(r.sens[0, 0], [1 / values["k0"], 1 / values["k1"], 1 / values["c"]])
+    calls.clear()
+    A.execute(case, point(1e-6, Uniform(4)), {"n_points": 4}, 1e-9)
+    assert ("set_sensitivity_order", ss.SensitivityOrder_none) in calls
+    assert not [c for c in calls if c[0] == "set_parameter_list" or c[0].endswith("_fsa")]
+
+
+def test_a_run_that_stops_short_raises_amicis_failure(monkeypatch):
+    pytest.importorskip("amici")
+    case = BY_NAME["step_time"]
+    built, _ = _recording_engine(-3)
+    monkeypatch.setattr(A, "engine", lambda c: built)
+    with pytest.raises(A.AmiciFailure) as e:
+        A.execute(case, point(1e-8, Uniform(4)), {"n_points": 4}, 1e-10)
+    assert (e.value.outcome, e.value.subclass) == ("EXCEPTION", "solver")
+    assert "CV_ERR_FAILURE" in str(e.value)
+
+
 def test_a_parameter_the_suite_sets_that_amici_does_not_hold_free_is_out(monkeypatch):
     import bngsim._check_amici as CA
 
@@ -682,10 +785,13 @@ def test_a_selection_without_amici_is_restricted_by_point_kind_and_by_case(monke
 # ── Synthetic records ───────────────────────────────────────────────────────
 
 
-def _record(root, case, runs, engine=None, n=10, set_name=None, suite="s", lost=()):
+def _record(
+    root, case, runs, engine=None, n=10, set_name=None, suite="s", lost=(), only=None, inner=None
+):
     """A record of ``case``'s points over n draws: ``runs[key]`` is a list of
     (outcome, subclass, ratio, note) per draw; every other point passes at a
-    ratio of 1."""
+    ratio of 1. ``only`` (row id to the draws it ran) runs a row on some draws
+    only; ``inner`` is the bngsim build an AMICI record names."""
     set_name = set_name or f"random:7:{n}"
     ds = D.draw_set(set_name)
     head = {
@@ -695,7 +801,11 @@ def _record(root, case, runs, engine=None, n=10, set_name=None, suite="s", lost=
         "values": [d.hex() for d in ds],
         "build": {"bngsim": "0"}
         if engine is None
-        else {"engine": engine, "amici": "1", "bngsim": {"bngsim": "0"}},
+        else {
+            "engine": engine,
+            "amici": "1",
+            "bngsim": {"bngsim": "0", **({"id": inner} if inner else {})},
+        },
         "build_id": engine or "b",
         "suite": suite,
         "options": D.record_options({"engine": engine}),
@@ -709,6 +819,8 @@ def _record(root, case, runs, engine=None, n=10, set_name=None, suite="s", lost=
         keys = [case.key(p) for p in case._product(row)]
         lists.append(keys)
         for i, d in enumerate(ds):
+            if only is not None and case.row_id(row) in only and i not in only[case.row_id(row)]:
+                continue
             o, sub, sr, notes, judged = "", {}, [], {}, ""
             for j, k in enumerate(keys):
                 out, s, ratio, note = runs.get(k, [("PASS", None, 1.0, "")] * len(ds))[i]
@@ -810,7 +922,8 @@ def test_both_failing_alike_with_amici_right_on_the_controls_is_an_integrator_li
     res = make({k: [_wrong(ratio=4e3)] * 10}, {k: [_wrong(ratio=6e3)] * 10})
     line = res["lines"][k]
     assert line["verdict"] == "integrator"
-    assert line["ctrl"][0] > 0 and line["ctrl"][1] == 0
+    n, runs, failed = line["ctrl"]
+    assert n > 0 and runs == 10 * n and failed == 0
 
 
 def test_both_failing_in_different_ways_is_both(pair):
@@ -829,15 +942,112 @@ def test_one_column_ten_times_worse_in_one_engine_is_not_one_limit(pair):
 def test_the_rule_is_the_comparisons():
     assert T.Q == ST.Q == 0.01
     assert T.SAME_RATIO == 10.0
+    assert T.RATE == 0.05 and T.CONTROL_RATE == 0.01
 
 
 def test_both_failing_where_amici_fails_the_controls_has_no_oracle(pair):
     case, keys, make = pair
-    k, ctrl = keys[3], keys[2]  # the same row and grid, another tolerance
-    assert T.split_key(k)[1] == T.split_key(ctrl)[1]
+    k, ctrl = keys[3], keys[23]  # the same row, grid and tolerance, with columns
+    assert T.split_key(k) == T.split_key(ctrl)
     res = make({k: [_wrong()] * 10}, {k: [_wrong()] * 10, ctrl: [_cverr()] * 10})
+    assert res["lines"][k]["ctrl"] == [1, 10, 10]
     assert res["lines"][k]["verdict"] == "no_oracle"
     assert res["lines"][ctrl]["verdict"] == "amici"
+
+
+def test_a_control_at_another_tolerance_does_not_vouch_while_one_at_the_points_does(pair):
+    case, keys, make = pair
+    k = keys[3]
+    res = make({k: [_wrong()] * 10}, {k: [_wrong()] * 10, keys[2]: [_cverr()] * 10})
+    assert res["lines"][k]["ctrl"] == [1, 10, 0]  # keys[23] alone
+    assert res["lines"][k]["verdict"] == "integrator"
+
+
+def test_a_control_amici_fails_on_one_run_in_ten_does_not_vouch(pair):
+    case, keys, make = pair
+    k = keys[3]
+    res = make({k: [_wrong()] * 10}, {k: [_wrong()] * 10, keys[23]: [_cverr()] + [_ok()] * 9})
+    assert res["lines"][k]["ctrl"] == [1, 10, 1]
+    assert res["lines"][k]["verdict"] == "no_oracle"
+
+
+def test_both_failing_where_bngsim_passes_nothing_else_of_the_row_has_no_control(pair):
+    case, keys, make = pair
+    k = keys[3]
+    res = make({kk: [_wrong()] * 10 for kk in keys}, {k: [_wrong()] * 10})
+    assert res["lines"][k]["ctrl"] == [0, 0, 0]
+    assert res["lines"][k]["verdict"] == "no_control"
+    assert res["lines"][keys[4]]["verdict"] == "design"
+
+
+def test_a_one_sided_verdict_needs_the_other_engine_to_fail_on_at_most_one_run_in_20(pair):
+    case, keys, make = pair
+    k = keys[3]
+    res = make({k: [_wrong()] * 40}, {k: [_wrong()] * 2 + [_ok()] * 38}, n=40)
+    assert res["lines"][k]["a"] == [40, 2] and res["lines"][k]["verdict"] == "design"
+    res = make({k: [_wrong()] * 40}, {k: [_wrong()] * 3 + [_ok()] * 37}, n=40)
+    assert res["lines"][k]["q"] < T.Q  # beyond the draws, but AMICI fails 3 of 40
+    # Both fail, then: AMICI's median is a passing run's ratio, 5e3 times
+    # below bngsim's, so not in the same way.
+    assert res["lines"][k]["am"] == 1.0 and res["lines"][k]["verdict"] == "both"
+
+
+def test_a_point_is_read_over_the_draws_both_records_ran(tmp_path):
+    case = BY_NAME["step_time"]
+    cases = {case.name: case}
+    row = case.row_id(case.rows()[0])
+    k = case.key(case._product(case.rows()[0])[3])
+    other = case.key(case._product(case.rows()[1])[3])
+    # bngsim fails k on draws 4 to 9 only; AMICI ran its row on draws 0 to 3.
+    bn = _record(tmp_path / "bn", case, {k: [_ok()] * 4 + [_wrong()] * 6, other: [_wrong()] * 10})
+    am = _record(tmp_path / "am", case, {}, engine="amici", only={row: range(4)})
+    lines = T.attribute(bn, am, cases)["lines"]
+    assert lines[k]["b"] == [4, 0] and lines[k]["a"] == [4, 0] and lines[k]["verdict"] == "pass"
+    assert lines[other]["b"] == [10, 10] and lines[other]["verdict"] == "design"
+    # A record stopped and resumed: draws 0 to 2, then 5 and 6. Both are read
+    # on the first three.
+    am = _record(
+        tmp_path / "am2", case, {k: [_wrong()] * 10}, engine="amici", only={row: (0, 1, 2, 5, 6)}
+    )
+    lines = T.attribute(bn, am, cases)["lines"]
+    assert lines[k]["a"] == [3, 3] and lines[k]["b"] == [3, 0]
+    conv = [x for kk, x in lines.items() if "|converge," in kk and kk.startswith("step_time|")]
+    assert conv and all(x["a"][0] == x["b"][0] == 3 for x in conv)
+    am = _record(tmp_path / "am3", case, {}, engine="amici", only={row: range(2, 6)})
+    with pytest.raises(T.PairError, match="no first draw"):
+        T.attribute(bn, am, cases)
+
+
+def test_every_point_amici_holds_no_run_of_says_why(tmp_path, monkeypatch):
+    case = BY_NAME["step_time"]
+    cases = {case.name: case}
+    row = case.rows()[0]
+    keys = [case.key(p) for p in case._product(row)]
+    bn = _record(tmp_path / "bn", case, {})
+    am = _record(tmp_path / "am", case, {}, engine="amici", only={case.row_id(row): ()})
+    (am / A.COVERAGE).write_text(
+        json.dumps({"cases": {}, "points_out": {keys[0]: "owes a refusal"}})
+    )
+    real = A.point_out
+    monkeypatch.setattr(
+        A, "point_out", lambda c, p: "a steady state" if c.key(p) == keys[1] else real(c, p)
+    )
+    res = T.attribute(bn, am, cases)
+    out = res["coverage"]["points_out"]
+    assert out[keys[0]] == "owes a refusal" and out[keys[1]] == "a steady state"
+    assert all(out[k] == "not run in the AMICI record" for k in keys[2:])
+    assert set(keys) <= set(res["only_bngsim"]) and not set(out) & set(res["lines"])
+
+
+def test_an_amici_record_of_another_bngsim_build_is_refused(tmp_path):
+    case = BY_NAME["step_time"]
+    cases = {case.name: case}
+    bn = _record(tmp_path / "bn", case, {})
+    am = _record(tmp_path / "am", case, {}, engine="amici", inner="b")
+    T.attribute(bn, am, cases)  # the bngsim record's own build
+    am = _record(tmp_path / "am2", case, {}, engine="amici", inner="other")
+    with pytest.raises(T.PairError, match="bngsim record's"):
+        T.attribute(bn, am, cases)
 
 
 def test_a_rare_failure_on_one_side_is_rare(pair):
@@ -947,11 +1157,15 @@ def test_the_flip_table_is_never_written_from_an_amici_record(tmp_path):
         ("diff", "wrong:?"),
         ("short_row", "row"),
         ("late_row", "row"),
-        ("cverr", "solver"),
-        ("too_close", "solver"),
-        ("stall", "solver"),
-        ("EXCEPTION:amici:restart", "solver"),
+        ("moved_row", "row"),
+        ("cverr", "cvode:cverr"),
+        ("too_close", "cvode:too_close"),
+        ("conv", "cvode:conv"),
+        ("too_much_work", "cvode:too_much_work"),
+        ("stall", "stall"),
+        ("EXCEPTION:amici:restart", "amici:restart"),
         ("timeout", "budget"),
+        ("TIMEOUT:x", "budget"),
         ("owed_returned", "owed"),
         ("lost:dead", None),
         ("converge:DIFF", "converge:DIFF"),
@@ -962,35 +1176,45 @@ def test_each_signature_has_its_kind(sig, kind):
 
 
 def test_the_same_way_is_a_shared_kind_and_for_a_wrong_answer_a_like_size():
-    assert T.same_way(["solver"], ["solver", "wrong:X()"], None, None)
+    assert T.same_way(["cvode:cverr"], ["cvode:cverr", "wrong:X()"], None, None)
+    assert not T.same_way(["cvode:cverr"], ["cvode:too_close"], None, None)
+    # bngsim's restart making no progress is not AMICI's own restart check.
+    assert not T.same_way(["stall"], ["amici:restart"], None, None)
     assert T.same_way(["wrong:X()"], ["wrong:X()"], 1e3, 9e3)
     assert not T.same_way(["wrong:X()"], ["wrong:X()"], 1e3, 1.1e4)
     assert T.same_way(["wrong:X()"], ["wrong:X()"], None, 1e3)
     assert not T.same_way(["wrong:X()"], ["wrong:Y()"], 1e3, 1e3)
-    assert not T.same_way([], ["solver"], None, None)
+    assert not T.same_way([], ["cvode:cverr"], None, None)
 
 
 @pytest.mark.parametrize(
-    ("b", "a", "q", "credible", "same", "want"),
+    ("b", "a", "q", "credible", "controlled", "same", "want"),
     [
-        ((10, 0), (10, 0), 1.0, True, True, "pass"),
-        ((10, 10), (10, 0), 1e-4, False, False, "design"),
-        ((10, 10), (10, 2), 1e-3, False, False, "design"),
-        ((10, 0), (10, 10), 1e-4, True, False, "amici"),
-        ((10, 3), (10, 4), 0.9, True, True, "integrator"),
-        ((10, 3), (10, 4), 0.9, True, False, "both"),
-        ((10, 3), (10, 4), 0.9, False, True, "no_oracle"),
-        ((10, 1), (10, 0), 1.0, True, True, "rare"),
-        ((10, 0), (10, 1), 1.0, False, True, "rare"),
+        ((10, 0), (10, 0), 1.0, True, True, True, "pass"),
+        ((10, 10), (10, 0), 1e-4, False, False, False, "design"),
+        ((480, 480), (480, 24), 1e-4, False, False, False, "design"),  # AMICI on 5%
+        ((480, 480), (480, 25), 1e-4, True, True, True, "integrator"),  # on more
+        ((480, 480), (480, 412), 1e-4, False, True, True, "no_oracle"),
+        ((480, 480), (480, 412), 1e-4, True, True, False, "both"),
+        ((10, 0), (10, 10), 1e-4, True, True, False, "amici"),
+        ((480, 24), (480, 480), 1e-4, False, False, False, "amici"),
+        ((480, 25), (480, 480), 1e-4, False, False, False, "no_control"),
+        ((10, 3), (10, 4), 0.9, True, True, True, "integrator"),
+        ((10, 3), (10, 4), 0.9, True, True, False, "both"),
+        ((10, 3), (10, 4), 0.9, False, True, True, "no_oracle"),
+        ((10, 3), (10, 4), 0.9, False, False, True, "no_control"),
+        ((10, 1), (10, 0), 1.0, True, True, True, "rare"),
+        ((10, 0), (10, 1), 1.0, False, False, True, "rare"),
     ],
 )
-def test_each_verdict(b, a, q, credible, same, want):
-    assert T.verdict(b, a, q, credible, same) == want
+def test_each_verdict(b, a, q, credible, controlled, same, want):
+    assert T.verdict(b, a, q, credible, controlled, same) == want
 
 
-def test_a_points_controls_are_its_row_and_grids_passing_points_else_its_rows():
+def test_a_points_controls_are_its_grid_and_tolerances_else_its_grids_else_its_rows():
     lines = {
         "c[r=1]|rtol=1e-6,grid=u4,sens=none": {"b": [1, 0]},
+        "c[r=1]|rtol=1e-8,grid=u4,sens=c": {"b": [1, 0]},
         "c[r=1]|rtol=1e-8,grid=u4,sens=none": {"b": [1, 1]},
         "c[r=1]|rtol=1e-6,grid=u31,sens=none": {"b": [1, 0]},
         "c[r=1]|rtol=1e-8,grid=aligned2,sens=none": {"b": [1, 1]},
@@ -998,25 +1222,27 @@ def test_a_points_controls_are_its_row_and_grids_passing_points_else_its_rows():
         "c[r=2]|rtol=1e-6,grid=u4,sens=none": {"b": [1, 1]},
     }
     ctrl = T.controls(lines)
-    assert ctrl["c[r=1]|rtol=1e-8,grid=u4,sens=none"] == ["c[r=1]|rtol=1e-6,grid=u4,sens=none"]
-    # A point is never its own control: u4's one passing point falls back to
-    # the row's others.
-    assert ctrl["c[r=1]|rtol=1e-6,grid=u4,sens=none"] == ["c[r=1]|rtol=1e-6,grid=u31,sens=none"]
+    assert ctrl["c[r=1]|rtol=1e-8,grid=u4,sens=none"] == ["c[r=1]|rtol=1e-8,grid=u4,sens=c"]
+    # A point is never its own control: u4's other passing point, at another
+    # tolerance, stands in.
+    assert ctrl["c[r=1]|rtol=1e-6,grid=u4,sens=none"] == ["c[r=1]|rtol=1e-8,grid=u4,sens=c"]
     assert ctrl["c[r=1]|rtol=1e-8,grid=aligned2,sens=none"] == [
         "c[r=1]|rtol=1e-6,grid=u31,sens=none",
         "c[r=1]|rtol=1e-6,grid=u4,sens=none",
+        "c[r=1]|rtol=1e-8,grid=u4,sens=c",
     ]
-    assert ctrl["c[r=1]|converge,grid=u4,sens=none"] == ["c[r=1]|rtol=1e-6,grid=u4,sens=none"]
+    assert ctrl["c[r=1]|converge,grid=u4,sens=none"] == [
+        "c[r=1]|rtol=1e-6,grid=u4,sens=none",
+        "c[r=1]|rtol=1e-8,grid=u4,sens=c",
+    ]
     assert ctrl["c[r=2]|rtol=1e-6,grid=u4,sens=none"] == []
-    line = {
-        "b": [10, 5],
-        "a": [10, 5],
-        "q": 1.0,
-        "ctrl": [0, 0],
-        "bk": ["solver"],
-        "ak": ["solver"],
-    }
-    assert T.verdict_of(line) == "no_oracle"  # no control vouches for AMICI
+    lines = {k: {**x, "a": [10, int("sens=c" in k)]} for k, x in lines.items()}
+    assert T.control_counts(lines, ctrl["c[r=1]|rtol=1e-8,grid=aligned2,sens=none"]) == [3, 30, 1]
+    line = {"b": [10, 5], "a": [10, 5], "q": 1.0, "bk": ["cvode:cverr"], "ak": ["cvode:cverr"]}
+    assert T.verdict_of({**line, "ctrl": [0, 0, 0]}) == "no_control"
+    assert T.verdict_of({**line, "ctrl": [3, 30, 0]}) == "integrator"
+    assert T.verdict_of({**line, "ctrl": [3, 1000, 10]}) == "integrator"  # 1% vouches
+    assert T.verdict_of({**line, "ctrl": [3, 1000, 11]}) == "no_oracle"
 
 
 def test_written_verdicts_read_back_and_render_the_same_report(pair, tmp_path):
@@ -1043,11 +1269,7 @@ def test_every_committed_lines_controls_and_q_follow_from_the_lines():
     data = T.read()
     lines = data["lines"]
     ctrl = T.controls(lines)
-    bad = [
-        k
-        for k, x in lines.items()
-        if x["ctrl"] != [len(ctrl[k]), sum(1 for c in ctrl[k] if lines[c]["a"][1])]
-    ]
+    bad = [k for k, x in lines.items() if x["ctrl"] != T.control_counts(lines, ctrl[k])]
     assert not bad, bad[:5]
     p = {
         k: ST.fisher(x["b"][1], x["b"][0] - x["b"][1], x["a"][1], x["a"][0] - x["a"][1])
@@ -1057,7 +1279,12 @@ def test_every_committed_lines_controls_and_q_follow_from_the_lines():
     bad = [k for k, x in lines.items() if "q" in x and x["q"] != T._sig(q[k])]
     assert not bad, bad[:5]
     assert all("q" in x for x in lines.values() if x["b"][1] or x["a"][1])
-    assert data["rule"] == {"q": T.Q, "same_ratio": T.SAME_RATIO}
+    assert data["rule"] == {
+        "q": T.Q,
+        "same_ratio": T.SAME_RATIO,
+        "rate": T.RATE,
+        "control_rate": T.CONTROL_RATE,
+    }
 
 
 def test_the_committed_report_is_rendered_from_the_committed_lines():
@@ -1075,8 +1302,12 @@ def test_every_case_or_point_amici_was_not_given_says_why():
     cover = T.read()["coverage"]
     assert all(c["why"] for c in cover["cases"].values() if not c["in"])
     assert all(cover["points_out"].values())
-    lines = T.read()["lines"]
-    assert not set(cover["points_out"]) & set(lines)
+    data = T.read()
+    assert not set(cover["points_out"]) & set(data["lines"])
+    missing = [
+        k for k in data["only_bngsim"] if "|converge," not in k and k not in cover["points_out"]
+    ]
+    assert not missing, missing[:5]
 
 
 # ── With AMICI ──────────────────────────────────────────────────────────────

@@ -5,277 +5,287 @@ The README's "AMICI on the suite" says how each verdict is decided and what the 
 
 - bngsim: 0.18.0 at df1170833e8b79749d51e2643f7bd541e02b55c7 (bngsim df117083 (#2036))
 - AMICI: 1.0.1 at 667b17b6bfc16a28f95fc5ef9564c3e2c4db2126, SUNDIALS 7.1.1, the arm at 4838e0da25253a30 (AMICI 1.0.1 667b17b6b (#2036))
-- draw set runs1915 (480 draws; runs per point: 480 on 11597, 24 on 541); suite d99c50322d163a55; Apple M4 Max
-- q = 0.01, same way within 10x
+- draw set runs1915 (480 draws); each point read over the draws both records ran: 480 on 11597, 24 on 541; suite d99c50322d163a55; Apple M4 Max
+- q = 0.01; a one-sided verdict needs the engine that fails less to fail on at most 0.05 of its runs; AMICI is right on the controls where it fails on at most 0.01 of their runs; same way within 10x
 
 ## Verdicts
 
-|  | points | pass | design | integrator | both | amici | no_oracle | rare |
-|---|---|---|---|---|---|---|---|---|
-| marks | 1113 | 0 | 641 | 28 | 20 | 0 | 424 | 0 |
-| flips | 568 | 28 | 165 | 6 | 30 | 162 | 87 | 90 |
-| other points | 9911 | 7160 | 17 | 0 | 0 | 2680 | 0 | 54 |
-| convergence rows | 546 | 300 | 0 | 0 | 0 | 226 | 0 | 20 |
-| all | 12138 | 7488 | 823 | 34 | 50 | 3068 | 511 | 164 |
+|  | points | pass | design | integrator | both | amici | no_oracle | no_control | rare |
+|---|---|---|---|---|---|---|---|---|---|
+| marks | 1113 | 0 | 636 | 4 | 76 | 0 | 273 | 124 | 0 |
+| flips | 568 | 29 | 165 | 9 | 87 | 99 | 90 | 0 | 89 |
+| other points | 9911 | 7160 | 17 | 0 | 0 | 2678 | 2 | 0 | 54 |
+| convergence rows | 546 | 300 | 0 | 0 | 0 | 226 | 0 | 0 | 20 |
+| all | 12138 | 7489 | 818 | 13 | 163 | 3003 | 365 | 124 | 163 |
 
 ## Marks by issue
 
-| issue | marks | pass | design | integrator | both | amici | no_oracle | rare |
-|---|---|---|---|---|---|---|---|---|
-| #1627 | 4 | 0 | 0 | 0 | 0 | 0 | 4 | 0 |
-| #1634 | 64 | 0 | 0 | 0 | 0 | 0 | 64 | 0 |
-| #1646 | 56 | 0 | 0 | 0 | 0 | 0 | 56 | 0 |
-| #1779 | 278 | 0 | 235 | 16 | 1 | 0 | 26 | 0 |
-| #1798 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 0 |
-| #1799 | 120 | 0 | 46 | 0 | 8 | 0 | 66 | 0 |
-| #1802 | 5 | 0 | 5 | 0 | 0 | 0 | 0 | 0 |
-| #1804 | 4 | 0 | 4 | 0 | 0 | 0 | 0 | 0 |
-| #1805 | 4 | 0 | 0 | 0 | 0 | 0 | 4 | 0 |
-| #1807 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 0 |
-| #1836 | 8 | 0 | 0 | 0 | 0 | 0 | 8 | 0 |
-| #1984 | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
-| #1985 | 16 | 0 | 16 | 0 | 0 | 0 | 0 | 0 |
-| #1989 | 22 | 0 | 22 | 0 | 0 | 0 | 0 | 0 |
-| #1991 | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 |
-| #1995 | 65 | 0 | 65 | 0 | 0 | 0 | 0 | 0 |
-| #1996 | 36 | 0 | 23 | 12 | 0 | 0 | 1 | 0 |
-| #1997 | 144 | 0 | 121 | 0 | 9 | 0 | 14 | 0 |
-| #1998 | 45 | 0 | 18 | 0 | 2 | 0 | 25 | 0 |
-| #2003 | 12 | 0 | 0 | 0 | 0 | 0 | 12 | 0 |
-| #2004 | 24 | 0 | 0 | 0 | 0 | 0 | 24 | 0 |
-| #2007 | 120 | 0 | 72 | 0 | 0 | 0 | 48 | 0 |
-| #2008 | 11 | 0 | 11 | 0 | 0 | 0 | 0 | 0 |
-| #2020 | 4 | 0 | 0 | 0 | 0 | 0 | 4 | 0 |
-| #2021 | 24 | 0 | 0 | 0 | 0 | 0 | 24 | 0 |
-| #2023 | 40 | 0 | 0 | 0 | 0 | 0 | 40 | 0 |
+| issue | marks | pass | design | integrator | both | amici | no_oracle | no_control | rare |
+|---|---|---|---|---|---|---|---|---|---|
+| #1627 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 |
+| #1634 | 64 | 0 | 0 | 0 | 0 | 0 | 0 | 64 | 0 |
+| #1646 | 56 | 0 | 0 | 0 | 0 | 0 | 56 | 0 | 0 |
+| #1779 | 278 | 0 | 235 | 2 | 16 | 0 | 25 | 0 | 0 |
+| #1798 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 |
+| #1799 | 120 | 0 | 46 | 0 | 26 | 0 | 48 | 0 | 0 |
+| #1802 | 5 | 0 | 5 | 0 | 0 | 0 | 0 | 0 | 0 |
+| #1804 | 4 | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
+| #1805 | 4 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 |
+| #1807 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 |
+| #1836 | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 8 | 0 |
+| #1984 | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| #1985 | 16 | 0 | 13 | 2 | 1 | 0 | 0 | 0 | 0 |
+| #1989 | 22 | 0 | 22 | 0 | 0 | 0 | 0 | 0 | 0 |
+| #1991 | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| #1995 | 65 | 0 | 65 | 0 | 0 | 0 | 0 | 0 | 0 |
+| #1996 | 36 | 0 | 23 | 0 | 12 | 0 | 1 | 0 | 0 |
+| #1997 | 144 | 0 | 119 | 0 | 9 | 0 | 16 | 0 | 0 |
+| #1998 | 45 | 0 | 18 | 0 | 12 | 0 | 15 | 0 | 0 |
+| #2003 | 12 | 0 | 0 | 0 | 0 | 0 | 12 | 0 | 0 |
+| #2004 | 24 | 0 | 0 | 0 | 0 | 0 | 24 | 0 | 0 |
+| #2007 | 120 | 0 | 72 | 0 | 0 | 0 | 0 | 48 | 0 |
+| #2008 | 11 | 0 | 11 | 0 | 0 | 0 | 0 | 0 | 0 |
+| #2020 | 4 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 |
+| #2021 | 24 | 0 | 0 | 0 | 0 | 0 | 24 | 0 | 0 |
+| #2023 | 40 | 0 | 0 | 0 | 0 | 0 | 40 | 0 | 0 |
 
 ## Flips by kind
 
-| kind | flips | pass | design | integrator | both | amici | no_oracle | rare |
-|---|---|---|---|---|---|---|---|---|
-| abs | 5 | 0 | 0 | 0 | 0 | 3 | 0 | 2 |
-| carrier_2020 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| carrier_2025 | 2 | 0 | 0 | 0 | 0 | 2 | 0 | 0 |
-| chatter_type | 8 | 0 | 0 | 0 | 0 | 0 | 8 | 0 |
-| exit_conv | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| exit_offset | 9 | 0 | 0 | 0 | 0 | 9 | 0 | 0 |
-| k_clock | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 |
-| k_clock+short | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
-| located | 9 | 0 | 0 | 0 | 0 | 0 | 0 | 9 |
-| lost | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
-| moved | 20 | 0 | 3 | 3 | 0 | 13 | 1 | 0 |
-| moved+short | 4 | 0 | 0 | 0 | 0 | 2 | 2 | 0 |
-| near801 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| near816 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| near_3284_4 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| near_3355_2161 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| near_3393_2434 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| near_3598_2454 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| near_3638_2420 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| near_4291_34 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| near_4348_2826 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| near_4684_3443 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| near_514_273 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| near_584_285 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| near_600_89 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| near_610_298 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| near_859_40 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| nearmark_moved_5044 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| nearmark_moved_5508 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| nearmark_moved_5876 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| nearmark_moved_5880 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| nearmark_moved_5892 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| nearmark_moved_7409 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| on one run it rose to 695 times its tolerance, 0.70 of the allowance, against a median of 49 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| on one run it rose to 773 times its tolerance, 0.77 of the allowance, against a median of 3 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| on one run its species rose to 527 times their tolerance, 0.53 of the allowance, against a median of 20 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| on one run its species rose to 818 times their tolerance, 0.82 of the allowance, against a median of 20 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| on one run the kd column beside the corner came back 854 times its tolerance (#1999), 0.85 of the allowance, against a median of 20 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| on one run the w column on the trailing edge came back 2.7e-6 off where it is 0 (#1997), 0.54 of the allowance, against a median of 0.31 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| on one run the w column on the trailing edge came back 3.3e-6 off where it is 0 (#1997), 0.65 of the allowance, against a median of 0.31 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
-| on one run the w column past the pulse came back 1.6e-6 off where it is 0 (#1997's residue), 539 times its tolerance, 0.54 of the allowance, against a median of 55 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| on one run the w column past the trailing edge came back 4.1e-6 off where it is 0 (#1997), 0.80 of the allowance, against a median of 0.31 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| onto_short | 4 | 0 | 0 | 0 | 0 | 4 | 0 | 0 |
-| onto_type | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| passed all 480 runs here, but on one of the review's at 578 times its tolerance, 0.58 of the allowance, against a median of 50 here | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 44 here | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 57 here | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| passed all 480 runs here, but on one of the review's at 908 times its tolerance, 0.91 of the allowance, against a median of 114 here | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| plain1996 | 7 | 0 | 6 | 0 | 0 | 1 | 0 | 0 |
-| refusal_conv | 3 | 0 | 0 | 0 | 0 | 3 | 0 | 0 |
-| residue | 7 | 0 | 1 | 0 | 0 | 0 | 0 | 6 |
-| review_2027 | 2 | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
-| review_conv | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| review_group_weak | 5 | 0 | 0 | 0 | 3 | 0 | 2 | 0 |
-| review_located | 2 | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
-| review_pass_moved | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
-| review_pass_weak | 4 | 0 | 2 | 0 | 0 | 0 | 2 | 0 |
-| review_short | 11 | 6 | 0 | 0 | 0 | 2 | 0 | 3 |
-| sens_cverr | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| short | 263 | 1 | 107 | 0 | 13 | 69 | 11 | 62 |
-| short+moved | 3 | 0 | 0 | 0 | 0 | 1 | 2 | 0 |
-| short+weak | 12 | 0 | 12 | 0 | 0 | 0 | 0 | 0 |
-| short_edge | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 |
-| short_past | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
-| slide_end_conv | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
-| time_slide | 15 | 0 | 0 | 0 | 0 | 15 | 0 | 0 |
-| time_slide_class | 6 | 0 | 0 | 0 | 0 | 6 | 0 | 0 |
-| time_slide_exit | 4 | 0 | 0 | 0 | 0 | 4 | 0 | 0 |
-| weak | 84 | 0 | 24 | 2 | 12 | 12 | 28 | 6 |
-| weak+short | 5 | 0 | 0 | 0 | 1 | 1 | 3 | 0 |
-| weak_type | 24 | 0 | 1 | 1 | 1 | 0 | 21 | 0 |
+| kind | flips | pass | design | integrator | both | amici | no_oracle | no_control | rare |
+|---|---|---|---|---|---|---|---|---|---|
+| abs | 5 | 0 | 0 | 0 | 0 | 3 | 0 | 0 | 2 |
+| carrier_2020 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| carrier_2025 | 2 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
+| chatter_type | 8 | 0 | 0 | 0 | 0 | 0 | 8 | 0 | 0 |
+| exit_conv | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| exit_offset | 9 | 0 | 0 | 0 | 0 | 3 | 6 | 0 | 0 |
+| k_clock | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| k_clock+short | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| located | 9 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 9 |
+| lost | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| moved | 20 | 0 | 3 | 3 | 5 | 7 | 2 | 0 | 0 |
+| moved+short | 4 | 0 | 0 | 0 | 1 | 0 | 3 | 0 | 0 |
+| near801 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| near816 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| near_3284_4 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| near_3355_2161 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| near_3393_2434 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| near_3598_2454 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| near_3638_2420 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| near_4291_34 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| near_4348_2826 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| near_4684_3443 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| near_514_273 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| near_584_285 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| near_600_89 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| near_610_298 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| near_859_40 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| nearmark_moved_5044 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 |
+| nearmark_moved_5508 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 |
+| nearmark_moved_5876 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 |
+| nearmark_moved_5880 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 |
+| nearmark_moved_5892 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 |
+| nearmark_moved_7409 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
+| on one run it rose to 695 times its tolerance, 0.70 of the allowance, against a median of 49 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| on one run it rose to 773 times its tolerance, 0.77 of the allowance, against a median of 3 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| on one run its species rose to 527 times their tolerance, 0.53 of the allowance, against a median of 20 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| on one run its species rose to 818 times their tolerance, 0.82 of the allowance, against a median of 20 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| on one run the kd column beside the corner came back 854 times its tolerance (#1999), 0.85 of the allowance, against a median of 20 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| on one run the w column on the trailing edge came back 2.7e-6 off where it is 0 (#1997), 0.54 of the allowance, against a median of 0.31 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| on one run the w column on the trailing edge came back 3.3e-6 off where it is 0 (#1997), 0.65 of the allowance, against a median of 0.31 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| on one run the w column past the pulse came back 1.6e-6 off where it is 0 (#1997's residue), 539 times its tolerance, 0.54 of the allowance, against a median of 55 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| on one run the w column past the trailing edge came back 4.1e-6 off where it is 0 (#1997), 0.80 of the allowance, against a median of 0.31 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| onto_short | 4 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 |
+| onto_type | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
+| passed all 480 runs here, but on one of the review's at 578 times its tolerance, 0.58 of the allowance, against a median of 50 here | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 44 here | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 57 here | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| passed all 480 runs here, but on one of the review's at 908 times its tolerance, 0.91 of the allowance, against a median of 114 here | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| plain1996 | 7 | 0 | 6 | 0 | 0 | 0 | 1 | 0 | 0 |
+| refusal_conv | 3 | 0 | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
+| residue | 7 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 6 |
+| review_2027 | 2 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| review_conv | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| review_group_weak | 5 | 0 | 0 | 0 | 4 | 0 | 1 | 0 | 0 |
+| review_located | 2 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| review_pass_moved | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| review_pass_weak | 4 | 0 | 2 | 0 | 0 | 0 | 2 | 0 | 0 |
+| review_short | 11 | 6 | 0 | 0 | 0 | 2 | 0 | 0 | 3 |
+| sens_cverr | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| short | 263 | 1 | 107 | 0 | 35 | 43 | 15 | 0 | 62 |
+| short+moved | 3 | 0 | 0 | 0 | 1 | 0 | 2 | 0 | 0 |
+| short+weak | 12 | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 0 |
+| short_edge | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| short_past | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| slide_end_conv | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| time_slide | 15 | 0 | 0 | 0 | 0 | 10 | 5 | 0 | 0 |
+| time_slide_class | 6 | 0 | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
+| time_slide_exit | 4 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
+| weak | 84 | 1 | 24 | 5 | 28 | 1 | 20 | 0 | 5 |
+| weak+short | 5 | 0 | 0 | 0 | 3 | 0 | 2 | 0 | 0 |
+| weak_type | 24 | 0 | 1 | 1 | 5 | 0 | 17 | 0 | 0 |
 
 ## By family
 
-| family | points | pass | design | integrator | both | amici | no_oracle | rare |
-|---|---|---|---|---|---|---|---|---|
-| bend | 1030 | 651 | 0 | 0 | 9 | 294 | 47 | 29 |
-| clock | 3400 | 2118 | 522 | 31 | 32 | 474 | 173 | 50 |
-| coincident | 1673 | 861 | 0 | 0 | 8 | 671 | 126 | 7 |
-| event | 831 | 728 | 70 | 0 | 0 | 9 | 4 | 20 |
-| parked | 603 | 108 | 3 | 0 | 0 | 483 | 7 | 2 |
-| pulse | 974 | 734 | 87 | 3 | 0 | 128 | 6 | 16 |
-| residual | 840 | 791 | 22 | 0 | 0 | 14 | 3 | 10 |
-| sawtooth | 680 | 609 | 52 | 0 | 1 | 8 | 1 | 9 |
-| slide | 1108 | 0 | 0 | 0 | 0 | 972 | 136 | 0 |
-| step | 999 | 888 | 67 | 0 | 0 | 15 | 8 | 21 |
+| family | points | pass | design | integrator | both | amici | no_oracle | no_control | rare |
+|---|---|---|---|---|---|---|---|---|---|
+| bend | 1030 | 651 | 0 | 0 | 34 | 290 | 26 | 0 | 29 |
+| clock | 3400 | 2119 | 520 | 8 | 117 | 430 | 109 | 48 | 49 |
+| coincident | 1673 | 861 | 0 | 0 | 10 | 671 | 124 | 0 | 7 |
+| event | 831 | 728 | 70 | 0 | 0 | 9 | 0 | 4 | 20 |
+| parked | 603 | 108 | 3 | 0 | 0 | 479 | 11 | 0 | 2 |
+| pulse | 974 | 734 | 87 | 3 | 0 | 128 | 6 | 0 | 16 |
+| residual | 840 | 791 | 22 | 0 | 0 | 14 | 3 | 0 | 10 |
+| sawtooth | 680 | 609 | 52 | 0 | 1 | 6 | 3 | 0 | 9 |
+| slide | 1108 | 0 | 0 | 0 | 0 | 961 | 83 | 64 | 0 |
+| step | 999 | 888 | 64 | 2 | 1 | 15 | 0 | 8 | 21 |
 
 ## Where AMICI fails
 
-Points whose verdict is `amici` or `no_oracle`, by case and AMICI's failure kinds.
+Points whose verdict is `amici`, `no_oracle` or `no_control`, by case and AMICI's failure kinds.
 
-| case | AMICI's kinds | points | amici | no_oracle |
-|---|---|---|---|---|
-| abs_state | solver | 11 | 11 | 0 |
-| clock_triangle_weak | wrong:Y() | 24 | 18 | 6 |
-| coincident_and | converge:SKIP | 23 | 23 | 0 |
-| coincident_and | solver | 180 | 152 | 28 |
-| coincident_state | solver | 44 | 42 | 2 |
-| coincident_state | solver, wrong:dX()/dd2, wrong:dY()/dd2 | 38 | 38 | 0 |
-| coincident_state | solver, wrong:dX()/dth2 | 17 | 17 | 0 |
-| coincident_state | solver, wrong:dX()/dth2, wrong:dY()/dth2 | 19 | 19 | 0 |
-| coincident_state | wrong:dX()/dd2, wrong:dY()/dd2 | 42 | 42 | 0 |
-| coincident_state | wrong:dX()/dth2 | 2 | 2 | 0 |
-| coincident_state | wrong:dX()/dth2, wrong:dY()/dth2 | 2 | 2 | 0 |
-| coincident_sum | converge:DIFF | 10 | 10 | 0 |
-| coincident_sum | converge:SKIP | 20 | 20 | 0 |
-| coincident_sum | solver | 120 | 80 | 40 |
-| coincident_sum | wrong:dX()/dc2 | 28 | 28 | 0 |
-| coincident_sum | wrong:dX()/dc2, wrong:dY()/dc2 | 12 | 12 | 0 |
-| counter_onset_sbml | converge:SKIP | 1 | 1 | 0 |
-| counter_onset_sbml | solver | 6 | 4 | 2 |
-| coupling_gauss | wrong:Y() | 48 | 0 | 48 |
-| coupling_sawtooth | solver | 56 | 41 | 15 |
-| coupling_triangle | budget | 135 | 106 | 29 |
-| coupling_triangle | budget, solver | 1 | 1 | 0 |
-| coupling_triangle | solver | 182 | 141 | 41 |
-| coupling_triangle | wrong:Y() | 160 | 144 | 16 |
-| coupling_window | solver | 34 | 18 | 16 |
-| decay_bend | converge:DIFF | 3 | 3 | 0 |
-| decay_bend | solver | 2 | 2 | 0 |
-| event_double_apart | converge:DIFF | 1 | 1 | 0 |
-| event_double_apart | wrong:D | 6 | 2 | 4 |
-| event_touch_tie | converge:DIFF | 2 | 2 | 0 |
-| event_touch_tie | wrong:X | 4 | 4 | 0 |
-| gauss_clock | wrong:Y() | 48 | 48 | 0 |
-| gauss_time | wrong:Y() | 72 | 72 | 0 |
-| late_switch | solver | 4 | 0 | 4 |
-| late_switch | wrong:X() | 2 | 0 | 2 |
-| late_switch | wrong:dX()/dsigma | 2 | 0 | 2 |
-| min_state | solver | 4 | 4 | 0 |
-| parked_asymptote | solver | 12 | 12 | 0 |
-| parked_asymptote | wrong:Y() | 24 | 24 | 0 |
-| parked_asymptote | wrong:dY()/dk | 1 | 1 | 0 |
-| parked_asymptote | wrong:dY()/dk, wrong:dY()/dk1 | 2 | 2 | 0 |
-| parked_event_onto | converge:DIFF | 21 | 21 | 0 |
-| parked_event_onto | solver | 2 | 2 | 0 |
-| parked_event_onto | solver, wrong:Y | 29 | 28 | 1 |
-| parked_event_onto | solver, wrong:Y, wrong:dY/da | 20 | 20 | 0 |
-| parked_event_onto | solver, wrong:Y, wrong:dY/da, wrong:dY/dkb | 5 | 5 | 0 |
-| parked_event_onto | solver, wrong:Y, wrong:dY/da, wrong:dY/dkb, wrong:dY/dq | 2 | 2 | 0 |
-| parked_event_onto | solver, wrong:Y, wrong:dY/da, wrong:dY/dq | 4 | 4 | 0 |
-| parked_event_onto | solver, wrong:Y, wrong:dY/dkb | 6 | 6 | 0 |
-| parked_event_onto | solver, wrong:dY/da | 1 | 1 | 0 |
-| parked_event_onto | wrong:Y | 118 | 114 | 4 |
-| parked_event_onto | wrong:Y, wrong:dY/da | 2 | 2 | 0 |
-| parked_event_onto | wrong:Y, wrong:dY/dkb | 7 | 7 | 0 |
-| parked_event_onto | wrong:dY/da | 2 | 2 | 0 |
-| parked_event_onto | wrong:dY/da, wrong:dY/dq | 2 | 2 | 0 |
-| parked_on_surface | converge:DIFF | 25 | 25 | 0 |
-| parked_on_surface | wrong:X() | 40 | 40 | 0 |
-| parked_on_surface | wrong:Y() | 96 | 96 | 0 |
-| parked_on_surface | wrong:Y(), wrong:dY()/dkb | 16 | 16 | 0 |
-| parked_on_surface | wrong:dX()/dtp | 48 | 48 | 0 |
-| parked_zero_window | converge:DIFF, converge:SKIP | 1 | 1 | 0 |
-| parked_zero_window | solver, wrong:Y() | 2 | 2 | 0 |
-| parked_zero_window | solver, wrong:Y(), wrong:dY()/da, wrong:dY()/dq | 2 | 0 | 2 |
-| periodic_window | wrong:X() | 6 | 2 | 4 |
-| pulse_clock | solver | 4 | 2 | 2 |
-| residual_product | solver | 16 | 13 | 3 |
-| residual_sum | solver | 1 | 1 | 0 |
-| sawtooth_clock | solver | 5 | 4 | 1 |
-| sawtooth_coupled | solver | 4 | 4 | 0 |
-| slide_constant | converge:DIFF | 6 | 6 | 0 |
-| slide_constant | converge:DIFF, converge:SKIP | 2 | 2 | 0 |
-| slide_constant | converge:SKIP | 22 | 22 | 0 |
-| slide_constant | solver | 172 | 172 | 0 |
-| slide_constant | solver, wrong:S() | 7 | 7 | 0 |
-| slide_constant | solver, wrong:dS()/damp | 1 | 1 | 0 |
-| slide_constant | solver, wrong:dS()/damp, wrong:dS()/ddn | 2 | 2 | 0 |
-| slide_constant | solver, wrong:dS()/ddn | 5 | 5 | 0 |
-| slide_constant | wrong:S() | 22 | 22 | 0 |
-| slide_constant | wrong:dS()/damp | 9 | 9 | 0 |
-| slide_constant | wrong:dS()/ddn | 22 | 22 | 0 |
-| slide_curved | solver | 32 | 11 | 21 |
-| slide_curved | solver, wrong:X() | 11 | 0 | 11 |
-| slide_curved | solver, wrong:dX()/db | 6 | 6 | 0 |
-| slide_curved | solver, wrong:dX()/db, wrong:dX()/dk | 4 | 4 | 0 |
-| slide_curved | solver, wrong:dX()/dk | 11 | 11 | 0 |
-| slide_exit | converge:DIFF, converge:SKIP | 17 | 17 | 0 |
-| slide_exit | converge:SKIP | 3 | 3 | 0 |
-| slide_exit | solver | 33 | 33 | 0 |
-| slide_exit | solver, wrong:X() | 64 | 64 | 0 |
-| slide_exit | solver, wrong:dX()/dk | 63 | 63 | 0 |
-| slide_pair | solver | 22 | 0 | 22 |
-| slide_pair | solver, wrong:S1() | 5 | 0 | 5 |
-| slide_pair | solver, wrong:S2() | 5 | 0 | 5 |
-| slide_pair_joint | solver | 23 | 0 | 23 |
-| slide_pair_joint | solver, wrong:? | 9 | 0 | 9 |
-| slide_species | converge:DIFF | 4 | 4 | 0 |
-| slide_species | converge:DIFF, converge:SKIP | 14 | 14 | 0 |
-| slide_species | converge:SKIP | 7 | 7 | 0 |
-| slide_species | solver | 51 | 51 | 0 |
-| slide_species | solver, wrong:X() | 54 | 54 | 0 |
-| slide_species | solver, wrong:dX()/db | 1 | 1 | 0 |
-| slide_species | solver, wrong:dX()/db, wrong:dX()/dk | 10 | 10 | 0 |
-| slide_species | solver, wrong:dX()/dk | 46 | 46 | 0 |
-| slide_species | wrong:X() | 18 | 18 | 0 |
-| slide_species | wrong:dX()/db, wrong:dX()/dk | 2 | 2 | 0 |
-| slide_species | wrong:dX()/dk | 18 | 18 | 0 |
-| slide_species_sbml | solver | 20 | 9 | 11 |
-| slide_species_sbml | solver, wrong:X | 26 | 0 | 26 |
-| slide_species_sbml | solver, wrong:dX/db, wrong:dX/dk | 5 | 5 | 0 |
-| slide_species_sbml | solver, wrong:dX/dk | 23 | 23 | 0 |
-| slide_species_sbml | wrong:X | 3 | 0 | 3 |
-| slide_species_sbml | wrong:dX/db, wrong:dX/dk | 1 | 1 | 0 |
-| slide_species_sbml | wrong:dX/dk | 2 | 2 | 0 |
-| slide_time | converge:DIFF, converge:SKIP | 5 | 5 | 0 |
-| slide_time | converge:SKIP | 20 | 20 | 0 |
-| slide_time | solver | 152 | 152 | 0 |
-| slide_time | solver, wrong:X() | 21 | 21 | 0 |
-| slide_time | solver, wrong:dX()/db | 3 | 3 | 0 |
-| slide_time | solver, wrong:dX()/db, wrong:dX()/dk | 1 | 1 | 0 |
-| slide_time | solver, wrong:dX()/dk | 21 | 21 | 0 |
-| slide_time | wrong:X() | 1 | 1 | 0 |
-| slide_time | wrong:dX()/dk | 1 | 1 | 0 |
-| step_state | converge:DIFF | 14 | 14 | 0 |
-| step_time | converge:DIFF | 1 | 1 | 0 |
-| switch_event | solver | 240 | 184 | 56 |
-| time_window | converge:DIFF | 4 | 4 | 0 |
-| triangle_clock | solver | 113 | 98 | 15 |
-| triangle_clock | wrong:Y() | 64 | 64 | 0 |
-| triangle_time | solver | 80 | 48 | 32 |
-| triangle_time | wrong:Y() | 64 | 64 | 0 |
+| case | AMICI's kinds | points | amici | no_oracle | no_control |
+|---|---|---|---|---|---|
+| abs_state | cvode:cverr | 11 | 11 | 0 | 0 |
+| clock_triangle_weak | wrong:Y() | 24 | 16 | 8 | 0 |
+| coincident_and | converge:SKIP | 23 | 23 | 0 | 0 |
+| coincident_and | cvode:too_close | 180 | 152 | 28 | 0 |
+| coincident_state | EXCEPTION:amici:AMICI_ERROR, amici:restart, wrong:dX()/dd2, wrong:dY()/dd2 | 1 | 1 | 0 | 0 |
+| coincident_state | EXCEPTION:amici:AMICI_ERROR, amici:restart, wrong:dX()/dth2, wrong:dY()/dth2 | 1 | 1 | 0 | 0 |
+| coincident_state | EXCEPTION:amici:AMICI_ERROR, wrong:dX()/dd2, wrong:dY()/dd2 | 2 | 2 | 0 | 0 |
+| coincident_state | amici:restart | 42 | 42 | 0 | 0 |
+| coincident_state | amici:restart, wrong:dX()/dd2, wrong:dY()/dd2 | 35 | 35 | 0 | 0 |
+| coincident_state | amici:restart, wrong:dX()/dth2 | 17 | 17 | 0 | 0 |
+| coincident_state | amici:restart, wrong:dX()/dth2, wrong:dY()/dth2 | 18 | 18 | 0 | 0 |
+| coincident_state | wrong:dX()/dd2, wrong:dY()/dd2 | 42 | 42 | 0 | 0 |
+| coincident_state | wrong:dX()/dth2 | 2 | 2 | 0 | 0 |
+| coincident_state | wrong:dX()/dth2, wrong:dY()/dth2 | 2 | 2 | 0 | 0 |
+| coincident_sum | converge:DIFF | 10 | 10 | 0 | 0 |
+| coincident_sum | converge:SKIP | 20 | 20 | 0 | 0 |
+| coincident_sum | cvode:too_close | 120 | 80 | 40 | 0 |
+| coincident_sum | wrong:dX()/dc2 | 28 | 28 | 0 | 0 |
+| coincident_sum | wrong:dX()/dc2, wrong:dY()/dc2 | 12 | 12 | 0 | 0 |
+| counter_onset_sbml | EXCEPTION:solver | 6 | 4 | 2 | 0 |
+| counter_onset_sbml | converge:SKIP | 1 | 1 | 0 | 0 |
+| coupling_gauss | wrong:Y() | 48 | 0 | 0 | 48 |
+| coupling_sawtooth | amici:restart | 56 | 41 | 15 | 0 |
+| coupling_triangle | budget | 93 | 93 | 0 | 0 |
+| coupling_triangle | budget, cvode:cverr | 1 | 1 | 0 | 0 |
+| coupling_triangle | cvode:cverr | 162 | 115 | 47 | 0 |
+| coupling_triangle | wrong:Y() | 160 | 141 | 19 | 0 |
+| coupling_window | amici:restart | 36 | 18 | 18 | 0 |
+| decay_bend | converge:DIFF | 3 | 3 | 0 | 0 |
+| decay_bend | cvode:cverr | 2 | 2 | 0 | 0 |
+| event_double_apart | converge:DIFF | 1 | 1 | 0 | 0 |
+| event_double_apart | wrong:D | 6 | 2 | 0 | 4 |
+| event_touch_tie | converge:DIFF | 2 | 2 | 0 | 0 |
+| event_touch_tie | wrong:X | 4 | 4 | 0 | 0 |
+| gauss_clock | wrong:Y() | 48 | 48 | 0 | 0 |
+| gauss_time | wrong:Y() | 72 | 72 | 0 | 0 |
+| late_switch | amici:restart | 4 | 0 | 0 | 4 |
+| late_switch | wrong:X() | 2 | 0 | 0 | 2 |
+| late_switch | wrong:dX()/dsigma | 2 | 0 | 0 | 2 |
+| min_state | cvode:cverr | 4 | 4 | 0 | 0 |
+| parked_asymptote | EXCEPTION:solver | 12 | 12 | 0 | 0 |
+| parked_asymptote | wrong:Y() | 24 | 24 | 0 | 0 |
+| parked_asymptote | wrong:dY()/dk | 1 | 1 | 0 | 0 |
+| parked_asymptote | wrong:dY()/dk, wrong:dY()/dk1 | 2 | 2 | 0 | 0 |
+| parked_event_onto | EXCEPTION:amici:AMICI_ERROR, wrong:Y, wrong:dY/dkb | 1 | 1 | 0 | 0 |
+| parked_event_onto | EXCEPTION:solver | 2 | 2 | 0 | 0 |
+| parked_event_onto | EXCEPTION:solver, wrong:Y | 15 | 15 | 0 | 0 |
+| parked_event_onto | EXCEPTION:solver, wrong:Y, wrong:dY/da | 20 | 20 | 0 | 0 |
+| parked_event_onto | EXCEPTION:solver, wrong:Y, wrong:dY/da, wrong:dY/dkb | 5 | 5 | 0 | 0 |
+| parked_event_onto | EXCEPTION:solver, wrong:Y, wrong:dY/da, wrong:dY/dkb, wrong:dY/dq | 2 | 2 | 0 | 0 |
+| parked_event_onto | EXCEPTION:solver, wrong:Y, wrong:dY/da, wrong:dY/dq | 4 | 4 | 0 | 0 |
+| parked_event_onto | EXCEPTION:solver, wrong:Y, wrong:dY/dkb | 5 | 5 | 0 | 0 |
+| parked_event_onto | EXCEPTION:solver, wrong:dY/da | 1 | 1 | 0 | 0 |
+| parked_event_onto | amici:restart, wrong:Y | 14 | 13 | 1 | 0 |
+| parked_event_onto | converge:DIFF | 21 | 21 | 0 | 0 |
+| parked_event_onto | wrong:Y | 118 | 110 | 8 | 0 |
+| parked_event_onto | wrong:Y, wrong:dY/da | 2 | 2 | 0 | 0 |
+| parked_event_onto | wrong:Y, wrong:dY/dkb | 7 | 7 | 0 | 0 |
+| parked_event_onto | wrong:dY/da | 2 | 2 | 0 | 0 |
+| parked_event_onto | wrong:dY/da, wrong:dY/dq | 2 | 2 | 0 | 0 |
+| parked_on_surface | converge:DIFF | 25 | 25 | 0 | 0 |
+| parked_on_surface | wrong:X() | 40 | 40 | 0 | 0 |
+| parked_on_surface | wrong:Y() | 96 | 96 | 0 | 0 |
+| parked_on_surface | wrong:Y(), wrong:dY()/dkb | 16 | 16 | 0 | 0 |
+| parked_on_surface | wrong:dX()/dtp | 48 | 48 | 0 | 0 |
+| parked_zero_window | EXCEPTION:solver, wrong:Y(), wrong:dY()/da, wrong:dY()/dq | 2 | 0 | 2 | 0 |
+| parked_zero_window | amici:restart, wrong:Y() | 2 | 2 | 0 | 0 |
+| parked_zero_window | converge:DIFF, converge:SKIP | 1 | 1 | 0 | 0 |
+| periodic_window | wrong:X() | 6 | 2 | 4 | 0 |
+| pulse_clock | amici:restart | 4 | 2 | 2 | 0 |
+| residual_product | EXCEPTION:amici:AMICI_ERROR | 16 | 13 | 3 | 0 |
+| residual_sum | EXCEPTION:amici:AMICI_ERROR | 1 | 1 | 0 | 0 |
+| sawtooth_clock | EXCEPTION:amici:AMICI_ERROR | 1 | 0 | 1 | 0 |
+| sawtooth_clock | amici:restart | 4 | 3 | 1 | 0 |
+| sawtooth_coupled | amici:restart | 4 | 3 | 1 | 0 |
+| slide_constant | amici:restart | 172 | 172 | 0 | 0 |
+| slide_constant | amici:restart, wrong:S() | 7 | 7 | 0 | 0 |
+| slide_constant | amici:restart, wrong:dS()/damp | 1 | 1 | 0 | 0 |
+| slide_constant | amici:restart, wrong:dS()/damp, wrong:dS()/ddn | 2 | 2 | 0 | 0 |
+| slide_constant | amici:restart, wrong:dS()/ddn | 5 | 5 | 0 | 0 |
+| slide_constant | converge:DIFF | 6 | 6 | 0 | 0 |
+| slide_constant | converge:DIFF, converge:SKIP | 2 | 2 | 0 | 0 |
+| slide_constant | converge:SKIP | 22 | 22 | 0 | 0 |
+| slide_constant | wrong:S() | 22 | 22 | 0 | 0 |
+| slide_constant | wrong:dS()/damp | 9 | 9 | 0 | 0 |
+| slide_constant | wrong:dS()/ddn | 22 | 22 | 0 | 0 |
+| slide_curved | amici:restart | 32 | 11 | 21 | 0 |
+| slide_curved | amici:restart, wrong:X() | 11 | 0 | 11 | 0 |
+| slide_curved | amici:restart, wrong:dX()/db | 6 | 6 | 0 | 0 |
+| slide_curved | amici:restart, wrong:dX()/db, wrong:dX()/dk | 4 | 4 | 0 | 0 |
+| slide_curved | amici:restart, wrong:dX()/dk | 11 | 11 | 0 | 0 |
+| slide_exit | amici:restart | 33 | 32 | 1 | 0 |
+| slide_exit | amici:restart, wrong:X() | 64 | 59 | 5 | 0 |
+| slide_exit | amici:restart, wrong:dX()/dk | 63 | 63 | 0 | 0 |
+| slide_exit | converge:DIFF, converge:SKIP | 17 | 17 | 0 | 0 |
+| slide_exit | converge:SKIP | 3 | 3 | 0 | 0 |
+| slide_pair | amici:restart | 22 | 0 | 0 | 22 |
+| slide_pair | amici:restart, wrong:S1() | 5 | 0 | 0 | 5 |
+| slide_pair | amici:restart, wrong:S2() | 5 | 0 | 0 | 5 |
+| slide_pair_joint | amici:restart | 23 | 0 | 0 | 23 |
+| slide_pair_joint | amici:restart, wrong:? | 9 | 0 | 0 | 9 |
+| slide_species | EXCEPTION:amici:AMICI_ERROR, amici:restart, wrong:X() | 4 | 4 | 0 | 0 |
+| slide_species | EXCEPTION:amici:AMICI_ERROR, amici:restart, wrong:dX()/dk | 4 | 4 | 0 | 0 |
+| slide_species | amici:restart | 51 | 51 | 0 | 0 |
+| slide_species | amici:restart, wrong:X() | 50 | 50 | 0 | 0 |
+| slide_species | amici:restart, wrong:dX()/db | 1 | 1 | 0 | 0 |
+| slide_species | amici:restart, wrong:dX()/db, wrong:dX()/dk | 10 | 10 | 0 | 0 |
+| slide_species | amici:restart, wrong:dX()/dk | 42 | 42 | 0 | 0 |
+| slide_species | converge:DIFF | 4 | 4 | 0 | 0 |
+| slide_species | converge:DIFF, converge:SKIP | 14 | 14 | 0 | 0 |
+| slide_species | converge:SKIP | 7 | 7 | 0 | 0 |
+| slide_species | wrong:X() | 18 | 18 | 0 | 0 |
+| slide_species | wrong:dX()/db, wrong:dX()/dk | 2 | 2 | 0 | 0 |
+| slide_species | wrong:dX()/dk | 18 | 18 | 0 | 0 |
+| slide_species_sbml | amici:restart | 20 | 9 | 11 | 0 |
+| slide_species_sbml | amici:restart, wrong:X | 26 | 0 | 26 | 0 |
+| slide_species_sbml | amici:restart, wrong:dX/db, wrong:dX/dk | 5 | 5 | 0 | 0 |
+| slide_species_sbml | amici:restart, wrong:dX/dk | 23 | 23 | 0 | 0 |
+| slide_species_sbml | wrong:X | 3 | 0 | 3 | 0 |
+| slide_species_sbml | wrong:dX/db, wrong:dX/dk | 1 | 1 | 0 | 0 |
+| slide_species_sbml | wrong:dX/dk | 2 | 2 | 0 | 0 |
+| slide_time | amici:restart | 152 | 147 | 5 | 0 |
+| slide_time | amici:restart, wrong:X() | 21 | 21 | 0 | 0 |
+| slide_time | amici:restart, wrong:dX()/db | 3 | 3 | 0 | 0 |
+| slide_time | amici:restart, wrong:dX()/db, wrong:dX()/dk | 1 | 1 | 0 | 0 |
+| slide_time | amici:restart, wrong:dX()/dk | 21 | 21 | 0 | 0 |
+| slide_time | converge:DIFF, converge:SKIP | 5 | 5 | 0 | 0 |
+| slide_time | converge:SKIP | 20 | 20 | 0 | 0 |
+| slide_time | wrong:X() | 1 | 1 | 0 | 0 |
+| slide_time | wrong:dX()/dk | 1 | 1 | 0 | 0 |
+| step_state | converge:DIFF | 14 | 14 | 0 | 0 |
+| step_time | converge:DIFF | 1 | 1 | 0 | 0 |
+| switch_event | cvode:too_close | 240 | 184 | 56 | 0 |
+| time_window | converge:DIFF | 4 | 4 | 0 | 0 |
+| triangle_clock | cvode:cverr | 62 | 52 | 10 | 0 |
+| triangle_clock | cvode:too_much_work | 42 | 42 | 0 | 0 |
+| triangle_clock | wrong:Y() | 64 | 64 | 0 | 0 |
+| triangle_time | cvode:cverr | 38 | 22 | 16 | 0 |
+| triangle_time | cvode:too_much_work | 26 | 26 | 0 | 0 |
+| triangle_time | wrong:Y() | 64 | 64 | 0 | 0 |
 
 ## Integrator limits
 
@@ -283,37 +293,16 @@ Points both engines fail in the same way where AMICI is right on the controls.
 
 | point | mark or flip | bngsim failed | AMICI failed | shared kinds | bngsim median | AMICI median |
 |---|---|---|---|---|---|---|
-| `coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w` | weak | 468/480 | 24/24 | solver | 3700.0 |  |
-| `coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-12,grid=u31,sens=none` | #1779 | 480/480 | 480/480 | solver |  |  |
-| `coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w` | #1779 | 480/480 | 24/24 | solver |  |  |
-| `coupling_sawtooth[a=0.99,b=-0.005]|rtol=1e-12,grid=u4,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
-| `coupling_sawtooth[a=1.01,b=0.005]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w` | #1779 | 480/480 | 24/24 | solver |  |  |
-| `coupling_sawtooth[a=1.01,b=0.005]|rtol=1e-12,grid=u31,sens=none` | #1779 | 480/480 | 480/480 | solver |  |  |
-| `coupling_sawtooth[a=1.01,b=0.005]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w` | #1779 | 480/480 | 24/24 | solver |  |  |
-| `coupling_sawtooth[a=1.01,b=0.005]|rtol=1e-12,grid=u4,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
+| `clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=u4,sens=kx+k_clock+c` | #1985 | 480/480 | 123/480 | wrong:dX()/dc, wrong:dY()/dc | 110.0 | 38.4 |
+| `clock_step|rtol=1e-12,grid=u4,sens=kx+k_clock+c` | #1985 | 480/480 | 123/480 | wrong:dX()/dk_clock, wrong:dY()/dk_clock | 80.2 | 38.5 |
+| `coupling_triangle[a=1.01,b=0.005]|rtol=1e-06,grid=offset31,sens=kx+k_clock+c+w` | weak | 9/24 | 24/24 | budget | 6.56 |  |
+| `coupling_triangle[a=1.01,b=0.005]|rtol=1e-06,grid=u31,sens=kx+k_clock+c+w` | weak | 3/24 | 24/24 | budget | 6.55 |  |
 | `coupling_triangle[a=1.01,b=0.005]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w` | weak_type | 24/24 | 24/24 | budget |  |  |
 | `coupling_triangle[a=1.01,b=0.005]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w` | weak | 24/24 | 24/24 | budget |  |  |
+| `coupling_triangle[a=1.03,b=0.015]|rtol=1e-06,grid=offset31,sens=kx+k_clock+c+w` | weak | 17/24 | 24/24 | budget | 6.55 |  |
+| `coupling_triangle[a=1.03,b=0.015]|rtol=1e-06,grid=u31,sens=kx+k_clock+c+w` | weak | 13/24 | 24/24 | budget | 6.55 |  |
 | `coupling_triangle[a=1.03,b=0.015]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w` | #1779 | 24/24 | 24/24 | budget |  |  |
 | `coupling_triangle[a=1.03,b=0.015]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w` | #1779 | 24/24 | 24/24 | budget |  |  |
-| `coupling_window[a=0.9,b=-0.0125,k_clock=8.0]|rtol=1e-12,grid=u31,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=0.9,b=-0.05]|rtol=1e-12,grid=u31,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=0.9,b=-0.2,k_clock=0.5]|rtol=1e-12,grid=u31,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=0.97,b=-0.015]|rtol=1e-12,grid=u31,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=0.99,b=-0.005]|rtol=1e-12,grid=aligned2,sens=none` | #1779 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=0.99,b=-0.005]|rtol=1e-12,grid=aligned31,sens=none` | #1779 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=0.99,b=-0.005]|rtol=1e-12,grid=u31,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=0.99,b=-0.005]|rtol=1e-12,grid=u4,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=1.01,b=0.005]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w` | #1779 | 480/480 | 24/24 | solver |  |  |
-| `coupling_window[a=1.01,b=0.005]|rtol=1e-12,grid=aligned2,sens=none` | #1779 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=1.01,b=0.005]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w` | #1779 | 480/480 | 24/24 | solver |  |  |
-| `coupling_window[a=1.01,b=0.005]|rtol=1e-12,grid=aligned31,sens=none` | #1779 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=1.01,b=0.005]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w` | #1779 | 480/480 | 24/24 | solver |  |  |
-| `coupling_window[a=1.01,b=0.005]|rtol=1e-12,grid=u31,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=1.01,b=0.005]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w` | #1779 | 480/480 | 24/24 | solver |  |  |
-| `coupling_window[a=1.01,b=0.005]|rtol=1e-12,grid=u4,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=1.03,b=0.015]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w` | #1779 | 480/480 | 24/24 | solver |  |  |
-| `coupling_window[a=1.03,b=0.015]|rtol=1e-12,grid=u31,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
-| `coupling_window[a=1.3,b=0.15]|rtol=1e-12,grid=u4,sens=none` | #1996 | 480/480 | 480/480 | solver |  |  |
 | `gauss_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w` | moved | 211/480 | 202/480 | wrong:dX()/dw, wrong:dY()/dw | 4480.0 | 4220.0 |
 | `gauss_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w` | moved | 211/480 | 202/480 | wrong:dX()/dw, wrong:dY()/dw | 4480.0 | 4220.0 |
 | `gauss_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w` | moved | 211/480 | 202/480 | wrong:dX()/dw, wrong:dY()/dw | 4480.0 | 4220.0 |
@@ -322,8 +311,8 @@ Points both engines fail in the same way where AMICI is right on the controls.
 
 | family | points | bngsim failed/runs | AMICI failed/runs | p | changed |
 |---|---|---|---|---|---|
-| bend | 655 | 10/314400 | 89/313032 | 2.68e-17 | True |
-| clock | 2175 | 338/1044000 | 3/1043088 | 2.98e-96 | True |
+| bend | 655 | 10/313032 | 89/313032 | 5.52e-17 | True |
+| clock | 2175 | 314/1043088 | 3/1043088 | 3.98e-89 | True |
 | coincident | 798 | 30/383040 | 39/383040 | 0.336 | False |
 | event | 753 | 181/361440 | 13/361440 | 5.03e-39 | True |
 | parked | 91 | 0/43680 | 21/43680 | 9.54e-07 | True |
@@ -331,7 +320,7 @@ Points both engines fail in the same way where AMICI is right on the controls.
 | residual | 805 | 3/386400 | 99/386400 | 6.98e-26 | True |
 | sawtooth | 623 | 101/299040 | 9/299040 | 7.84e-21 | True |
 | step | 771 | 140/370080 | 4/370080 | 1.59e-36 | True |
-| suite | 7383 | 825/3543840 | 277/3541560 | 1.08e-63 | True |
+| suite | 7383 | 801/3541560 | 277/3541560 | 1.6e-59 | True |
 
 ## What AMICI was not given
 
@@ -344,6 +333,7 @@ Points both engines fail in the same way where AMICI is right on the controls.
 
 | points left out | why |
 |---|---|
+| 20 | a steady state: AMICI's steady-state solver is another method |
 | 6 | bngsim's diffrax engine, which no AMICI run stands for |
 | 26 | its case is out |
 | 156 | owes a refusal (SensitivityUnsupportedError): AMICI has none to give |
