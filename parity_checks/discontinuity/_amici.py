@@ -13,7 +13,7 @@ returns, so ``_sweep.run_point`` judges AMICI's run against the same reference
 by the same rule. ``_sweep.Options(engine="amici")`` routes a point here; with
 no engine, nothing here is imported. AMICI is no dependency of bngsim or of the
 suite, and runs in no CI leg: a record is made on demand, and its results are
-committed as data (``amici/``).
+committed as data (``amici-verdicts/``).
 
 **The model.** A ``.net`` case reaches AMICI as the SBML
 ``bngsim.convert.net_to_sbml`` writes for it; one the converter cannot write

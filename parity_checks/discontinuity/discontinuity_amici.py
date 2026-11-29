@@ -13,7 +13,7 @@ draws, gives each point its verdict, and probes a point by hand.
                             or more on, and the others, as key files for
                             record --keys-from
     attribute BN AM         each point's verdict from a bngsim record and an
-                            AMICI record; --write commits them under amici/
+                            AMICI record; --write commits them under amici-verdicts/
     probe KEY --draw I      both engines' runs of one point at one draw, with
                             AMICI's log, and AMICI a decade tighter
 
@@ -235,7 +235,7 @@ def main(argv=None) -> int:
     a.add_argument("amici")
     a.add_argument("--q", type=float, default=0.01)
     a.add_argument("--write", action="store_true", help="write the verdicts under --out")
-    a.add_argument("--out", default=str(HERE / "amici"))
+    a.add_argument("--out", default=str(HERE / "amici-verdicts"))
     a.set_defaults(fn=cmd_attribute)
 
     pr = sub.add_parser("probe", help="both engines' runs of one point at one draw")

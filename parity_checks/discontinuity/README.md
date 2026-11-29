@@ -313,7 +313,7 @@ atol draws, split what phase 0 found in two. A point bngsim gets wrong and
 AMICI right is a bug of bngsim's switch design, and phase 3's target. A point
 both get wrong in the same way is a limit of CVODES, which the contract (#1916)
 should state as owed. AMICI is in no dependency and no CI leg: the records are
-made on demand, and what they show is committed as data under `amici/`.
+made on demand, and what they show is committed as data under `amici-verdicts/`.
 
 ```bash
 D=parity_checks/discontinuity
@@ -367,12 +367,13 @@ as any two, with bngsim as A.
   check that a restart could not take its first step is the kind
   `amici:restart`.
 
-**What AMICI is not given**, listed with why in `amici/coverage.json` (208
-points, and the 7 convergence rows of their groups): the three cases with a
-table function, which SBML has no form for (`table_*`); an event with an
-execution delay, which AMICI refuses (`event_unlisted_value`); the steady
-states; the diffrax points; and the points that owe a refusal, since AMICI has
-none to give. A permitted refusal is judged like any answer: AMICI answers.
+**What AMICI is not given**, listed with why in
+`amici-verdicts/coverage.json` (208 points, and the 7 convergence rows of their
+groups): the three cases with a table function, which SBML has no form for
+(`table_*`); an event with an execution delay, which AMICI refuses
+(`event_unlisted_value`); the steady states; the diffrax points; and the
+points that owe a refusal, since AMICI has none to give. A permitted refusal is
+judged like any answer: AMICI answers.
 
 **The verdict** of a point comes from the two distributions
 (`_attribute.py`):
@@ -412,21 +413,24 @@ budgets differ (bngsim's is wall time, AMICI's `max_time` CPU time), and a
 time-out on both says the case is slow for both, not that CVODES cannot
 integrate it.
 
-The committed data, `amici/`: `records.json` (the two records, the rule, the
-pooled rare failures), `coverage.json`, one `verdicts/<family>.jsonl` per
-family (each point's counts, failure kinds, median ratios, controls and q),
-and `REPORT.md`, rendered from them. A test recomputes every verdict, every
-point's controls and every q from the lines, and renders the report again.
-The data is a snapshot of the commit the records were made at, which
-`records.json` names: a change to the suite or to the arm is judged by making
-the records again, not by this file.
+The committed data, `amici-verdicts/`: `records.json` (the two records, the
+rule, the pooled rare failures), `coverage.json`, one `verdicts/<family>.jsonl`
+per family (each point's counts, failure kinds, median ratios, controls and
+q), and `REPORT.md`, rendered from them. The hyphen is on purpose: the tests
+put this directory on the path, and a directory named `amici` there imports as
+a namespace package in place of AMICI wherever AMICI is not installed. A test
+recomputes every verdict, every point's controls and every q from the lines,
+and renders the report again. The data is a snapshot of the commit the records
+were made at, which `records.json` names: a change to the suite or to the arm
+is judged by making the records again, not by this file.
 
 **What it found.** The records: bngsim at df117083, AMICI 1.0.1 (667b17b6b,
 not the commit `amici_parity` pins; SUNDIALS 7.1.1) at ce5a81f1's arm, both on
 `runs1915`, each point read on all 480 draws but the 541 points and
 convergence rows either engine takes 50 ms or more on, read on the first 24.
-`amici/REPORT.md` has every table. AMICI is given 1,113 of the suite's 1,142
-marks (1,111 of its 1,140 point marks, and both convergence-row marks):
+`amici-verdicts/REPORT.md` has every table. AMICI is given 1,113 of the
+suite's 1,142 marks (1,111 of its 1,140 point marks, and both convergence-row
+marks):
 
 - **636 are bngsim's switch design, phase 3's target.** bngsim fails them
   beyond the draws, and AMICI fails 9 of them on 1 run of 480 and the rest on

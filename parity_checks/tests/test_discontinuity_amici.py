@@ -1389,6 +1389,25 @@ def test_every_committed_lines_controls_and_q_follow_from_the_lines():
     }
 
 
+def test_no_directory_on_the_tests_path_stands_in_for_amici():
+    """A directory named ``amici`` beside the harness's modules imports as a
+    namespace package where AMICI is not installed, so every AMICI test of the
+    session runs instead of skipping, and fails (#2038's first CI run). The
+    data lives under ``amici-verdicts``, a name no ``import`` can reach."""
+    import importlib.machinery
+
+    repo = Path(__file__).resolve().parents[2]
+    stand_ins = []
+    for entry in sys.path:
+        path = Path(entry or ".").resolve()
+        if "site-packages" in path.parts or not path.is_relative_to(repo):
+            continue
+        if importlib.machinery.PathFinder.find_spec("amici", [str(path)]) is not None:
+            stand_ins.append(str(path))
+    assert not stand_ins
+    assert T.OUT.name == "amici-verdicts" and (T.OUT / "REPORT.md").is_file()
+
+
 def test_the_committed_report_is_rendered_from_the_committed_lines():
     assert (T.OUT / "REPORT.md").read_text() == T.report_md(T.read())
 

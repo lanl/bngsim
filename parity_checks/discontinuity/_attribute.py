@@ -95,8 +95,10 @@ SAME_RATIO = 10.0
 VERDICTS = ("pass", "design", "integrator", "both", "amici", "no_oracle", "no_control", "rare")
 #: Why a convergence row has no AMICI run: points of its group have none.
 CONVERGE_OUT = "a convergence row whose points are left out"
-#: Where the committed verdicts live.
-OUT = D.HERE / "amici"
+#: Where the committed verdicts live: a name no ``import`` can reach, since the
+#: tests put this directory on the path, and a directory ``amici`` there would
+#: import as a namespace package in place of AMICI where AMICI is not installed.
+OUT = D.HERE / "amici-verdicts"
 
 
 # ── Failure kinds ───────────────────────────────────────────────────────────
