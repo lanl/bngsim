@@ -42,12 +42,12 @@ too, apart from the count. "Keeping it current", at the end, has the commands.
   (`kStateSwitchHoldAfter`, `kStateSwitchHoldStepGap`,
   `kStateSwitchHoldMaxSpecies`).
 - **Half go with the switch handling phase 3 replaces.** 54 belong to a
-  mechanism the contract retires, such as the restart past the surface, the stall carry,
-  the zero hold, the landing ladder, the numerical judgement of jump against
-  bend, the restart test, the holds and the held slides. 22 come back as a
-  number of the same kind that the new engine needs; the next section lists
-  those the contract asks for. 31 stay. 18 of them are not about switches: the
-  far start, the clamp's codes, message caps, the wall-clock budget, the
+  mechanism the contract retires, such as the restart past the surface, the
+  stall carry, the zero hold, the landing ladder, the numerical judgement of
+  jump against bend, the restart test, the holds and the held slides. 22 come
+  back as a number of the same kind that the new engine needs; the next section
+  lists those the contract asks for. 31 stay. 18 of them are not about switches:
+  the far start, the clamp's codes, message caps, the wall-clock budget, the
   sensitivity error floor and an event assignment's derivative. The other 13
   stay only while what they serve does: the look's two CVODES growth limits and
   the window screen's golden ratio, #1025's four record caps and `kReadsTime`,
@@ -110,11 +110,11 @@ then. No test checks that today, and it stays open.
   time or of a residual, ε·max(abs(t), 1), a band of the run's tolerance, a share
   of a step or of what is left of a stretch, a count.
 - **What it guards**: the decision it sets, and what went wrong without it.
-- **How it was set**: **derived** (an argument gives the value, or the limits
-  it must sit between: a rounding bound, CVODES's own constant, a mathematical
-  constant), **measured** (a sweep or measured runs, whose numbers are given), **set by a case** (chosen to make
-  one case pass, with no argument beyond it) or **none stated** (no reason in the
-  code, the commits or the issues).
+- **How it was set**: **derived** (an argument gives the value, or the limits it
+  must sit between: a rounding bound, CVODES's own constant, a mathematical
+  constant), **measured** (a sweep or measured runs, whose numbers are given),
+  **set by a case** (chosen to make one case pass, with no argument beyond it)
+  or **none stated** (no reason in the code, the commits or the issues).
 - **First needed by**: the issue or PR that added it, and the case it was added
   for. "Before the public history" means it is in the first public commit
   (2026-07-04).
@@ -372,8 +372,8 @@ This table covers one file. On the ODE path, others read more:
   `test_sens_staggered_corrector_restore.py::test_the_model_still_reaches_the_upstream_defect`
   sets it. By the rule above it goes, unless that test keeps it.
 - `BNGSIM_LAPACK_DENSE`: read in `src/lapack_dense_linsol.cpp`, beside its own
-  tuning variables and constants, and set by the parity runners' `lapack` combination. It is
-  also a CMake option.
+  tuning variables and constants, and set by the parity runners' `lapack`
+  combination. It is also a CMake option.
 - `src/model.cpp` and `src/model_dual.cpp` read `BNGSIM_JAC_DEBUG`,
   `BNGSIM_JAC_NO_SELFCHECK` and `BNGSIM_NO_DUAL_NUMBERS`, and `python/bngsim/`
   reads about twenty more, the code generator's among them. Step 4's typed
