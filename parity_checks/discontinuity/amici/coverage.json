@@ -1,0 +1,446 @@
+{
+ "cases": {
+  "abs_state": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "clock_sawtooth_literal": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "clock_sawtooth_weak": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "clock_step": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "clock_step_weak": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "clock_triangle_weak": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "coincident_and": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "coincident_state": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "coincident_sum": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "counter_onset_sbml": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "coupling_gauss": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "coupling_sawtooth": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "coupling_step": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "coupling_triangle": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "coupling_window": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "cube_switch": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "decay_bend": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "diffrax_gaussian": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "event_clock_reset": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "event_cross_switch": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "event_double_apart": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "event_row_short": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "event_state_reset": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "event_touch_tie": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "event_trigger_step": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "event_unlisted_value": {
+   "in": false,
+   "why": "AMICI could not build it: SBMLException: Events with execution delays are currently not supported in AMICI."
+  },
+  "gauss_clock": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "gauss_time": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "late_switch": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "min_state": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "parked_asymptote": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "parked_event_onto": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "parked_on_surface": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "parked_zero_window": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "periodic_window": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "pulse_clock": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "pulse_time": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "residual_diff": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "residual_feedback": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "residual_product": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "residual_sum": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "sawtooth_clock": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "sawtooth_coupled": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "sawtooth_time": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "slide_constant": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "slide_curved": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "slide_exit": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "slide_pair": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "slide_pair_joint": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "slide_species": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "slide_species_sbml": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "slide_time": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "slow_threshold_run": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "step_clock": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "step_state": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "step_time": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "switch_event": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "table_index_function": {
+   "in": false,
+   "why": "net_to_sbml cannot write it: ConversionError: function 'F': expression uses function call(s) 'tfun_F' that net2sbml cannot translate to MathML."
+  },
+  "table_kink_switch_time": {
+   "in": false,
+   "why": "net_to_sbml cannot write it: ConversionError: function 'g': expression uses function call(s) 'tfun_g' that net2sbml cannot translate to MathML."
+  },
+  "table_step_switch_time": {
+   "in": false,
+   "why": "net_to_sbml cannot write it: ConversionError: function 'tf': expression uses function call(s) 'tfun_tf' that net2sbml cannot translate to MathML."
+  },
+  "time_window": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "triangle_clock": {
+   "build_seconds": 0.0,
+   "in": true
+  },
+  "triangle_time": {
+   "build_seconds": 0.0,
+   "in": true
+  }
+ },
+ "points_out": {
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-06,grid=aligned2,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-06,grid=aligned31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-06,grid=offset31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-06,grid=u31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-06,grid=u4,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-08,grid=aligned2,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-08,grid=aligned31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-08,grid=offset31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-08,grid=u31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-08,grid=u4,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-10,grid=aligned2,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-10,grid=aligned31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-10,grid=offset31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-10,grid=u31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-10,grid=u4,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-12,grid=aligned2,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-12,grid=aligned31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-12,grid=offset31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-12,grid=u31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and[c1=25.37,c2=25.37]|rtol=1e-12,grid=u4,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-06,grid=aligned2,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-06,grid=aligned31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-06,grid=offset31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-06,grid=u31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-06,grid=u4,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-08,grid=aligned2,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-08,grid=aligned31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-08,grid=offset31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-08,grid=u31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-08,grid=u4,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-10,grid=aligned2,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-10,grid=aligned31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-10,grid=offset31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-10,grid=u31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-10,grid=u4,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-12,grid=aligned2,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-12,grid=aligned31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-12,grid=offset31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-12,grid=u31,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_and|rtol=1e-12,grid=u4,sens=k0+d1+c1+c2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-06,grid=aligned2,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-06,grid=aligned31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-06,grid=offset31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-06,grid=u31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-06,grid=u4,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-08,grid=aligned2,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-08,grid=aligned31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-08,grid=offset31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-08,grid=u31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-08,grid=u4,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-10,grid=aligned2,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-10,grid=aligned31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-10,grid=offset31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-10,grid=u31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-10,grid=u4,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-12,grid=aligned2,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-12,grid=aligned31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-12,grid=offset31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-12,grid=u31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state[th1=6.0,th2=6.0]|rtol=1e-12,grid=u4,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-06,grid=aligned2,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-06,grid=aligned31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-06,grid=offset31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-06,grid=u31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-06,grid=u4,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-08,grid=aligned2,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-08,grid=aligned31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-08,grid=offset31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-08,grid=u31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-08,grid=u4,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-10,grid=aligned2,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-10,grid=aligned31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-10,grid=offset31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-10,grid=u31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-10,grid=u4,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-12,grid=aligned2,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-12,grid=aligned31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-12,grid=offset31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-12,grid=u31,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "coincident_state|rtol=1e-12,grid=u4,sens=k0+d1+d2+th1+th2": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "diffrax_gaussian[s=0.5]|rtol=1e-06,grid=u3,sens=none,engine=diffrax": "bngsim's diffrax engine, which no AMICI run stands for",
+  "diffrax_gaussian[s=0.5]|rtol=1e-08,grid=u3,sens=none,engine=diffrax": "bngsim's diffrax engine, which no AMICI run stands for",
+  "diffrax_gaussian[s=0.5]|rtol=1e-10,grid=u3,sens=none,engine=diffrax": "bngsim's diffrax engine, which no AMICI run stands for",
+  "diffrax_gaussian|rtol=1e-06,grid=u3,sens=none,engine=diffrax": "bngsim's diffrax engine, which no AMICI run stands for",
+  "diffrax_gaussian|rtol=1e-08,grid=u3,sens=none,engine=diffrax": "bngsim's diffrax engine, which no AMICI run stands for",
+  "diffrax_gaussian|rtol=1e-10,grid=u3,sens=none,engine=diffrax": "bngsim's diffrax engine, which no AMICI run stands for",
+  "event_touch_tie[tau=2.5]|rtol=1e-08,grid=sampled4,sens=tau": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "event_touch_tie[tau=2.5]|rtol=1e-10,grid=sampled4,sens=tau": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "event_unlisted_value|rtol=1e-06,grid=u101,sens=none": "case out: AMICI could not build it: SBMLException: Events with execution delays are currently not supported in AMICI.",
+  "event_unlisted_value|rtol=1e-06,grid=u2,sens=none": "case out: AMICI could not build it: SBMLException: Events with execution delays are currently not supported in AMICI.",
+  "event_unlisted_value|rtol=1e-08,grid=u101,sens=none": "case out: AMICI could not build it: SBMLException: Events with execution delays are currently not supported in AMICI.",
+  "event_unlisted_value|rtol=1e-08,grid=u2,sens=none": "case out: AMICI could not build it: SBMLException: Events with execution delays are currently not supported in AMICI.",
+  "event_unlisted_value|rtol=1e-10,grid=u101,sens=none": "case out: AMICI could not build it: SBMLException: Events with execution delays are currently not supported in AMICI.",
+  "event_unlisted_value|rtol=1e-10,grid=u2,sens=none": "case out: AMICI could not build it: SBMLException: Events with execution delays are currently not supported in AMICI.",
+  "slide_pair_joint[dn1=2.0]|rtol=1e-06,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn1=2.0]|rtol=1e-06,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn1=2.0]|rtol=1e-08,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn1=2.0]|rtol=1e-08,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn1=2.0]|rtol=1e-10,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn1=2.0]|rtol=1e-10,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn1=2.0]|rtol=1e-12,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn1=2.0]|rtol=1e-12,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-06,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-06,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-08,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-08,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-10,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-10,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-12,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-12,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[k12=0.25]|rtol=1e-06,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[k12=0.25]|rtol=1e-06,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[k12=0.25]|rtol=1e-08,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[k12=0.25]|rtol=1e-08,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[k12=0.25]|rtol=1e-10,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[k12=0.25]|rtol=1e-10,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[k12=0.25]|rtol=1e-12,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint[k12=0.25]|rtol=1e-12,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint|rtol=1e-06,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint|rtol=1e-06,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint|rtol=1e-08,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint|rtol=1e-08,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint|rtol=1e-10,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint|rtol=1e-10,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint|rtol=1e-12,grid=u31,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "slide_pair_joint|rtol=1e-12,grid=u4,sens=up1+dn1": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-06,grid=aligned2,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-06,grid=aligned31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-06,grid=offset31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-06,grid=u31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-06,grid=u4,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-08,grid=aligned2,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-08,grid=aligned31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-08,grid=offset31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-08,grid=u31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-08,grid=u4,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-10,grid=aligned2,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-10,grid=aligned31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-10,grid=offset31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-10,grid=u31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-10,grid=u4,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-12,grid=aligned2,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-12,grid=aligned31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-12,grid=offset31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-12,grid=u31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event[a=0.0,d=5.0]|rtol=1e-12,grid=u4,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-06,grid=aligned2,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-06,grid=aligned31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-06,grid=offset31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-06,grid=u31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-06,grid=u4,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-08,grid=aligned2,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-08,grid=aligned31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-08,grid=offset31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-08,grid=u31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-08,grid=u4,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-10,grid=aligned2,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-10,grid=aligned31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-10,grid=offset31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-10,grid=u31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-10,grid=u4,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-12,grid=aligned2,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-12,grid=aligned31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-12,grid=offset31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-12,grid=u31,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "switch_event|rtol=1e-12,grid=u4,sens=k0+k1+a+d+c+te": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "table_index_function|rtol=1e-08,grid=aligned6,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'F': expression uses function call(s) 'tfun_F' that net2sbml cannot translate to MathML.",
+  "table_index_function|rtol=1e-08,grid=u5001,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'F': expression uses function call(s) 'tfun_F' that net2sbml cannot translate to MathML.",
+  "table_index_function|rtol=1e-08,grid=u6,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'F': expression uses function call(s) 'tfun_F' that net2sbml cannot translate to MathML.",
+  "table_index_function|rtol=1e-12,grid=aligned6,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'F': expression uses function call(s) 'tfun_F' that net2sbml cannot translate to MathML.",
+  "table_index_function|rtol=1e-12,grid=u5001,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'F': expression uses function call(s) 'tfun_F' that net2sbml cannot translate to MathML.",
+  "table_index_function|rtol=1e-12,grid=u6,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'F': expression uses function call(s) 'tfun_F' that net2sbml cannot translate to MathML.",
+  "table_kink_switch_time[tau=3.3]|rtol=1e-08,grid=sampled5,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'g': expression uses function call(s) 'tfun_g' that net2sbml cannot translate to MathML.",
+  "table_kink_switch_time[tau=3.3]|rtol=1e-08,grid=sampled5,sens=tau": "case out: net_to_sbml cannot write it: ConversionError: function 'g': expression uses function call(s) 'tfun_g' that net2sbml cannot translate to MathML.",
+  "table_kink_switch_time[tau=3.3]|rtol=1e-10,grid=sampled5,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'g': expression uses function call(s) 'tfun_g' that net2sbml cannot translate to MathML.",
+  "table_kink_switch_time[tau=3.3]|rtol=1e-10,grid=sampled5,sens=tau": "case out: net_to_sbml cannot write it: ConversionError: function 'g': expression uses function call(s) 'tfun_g' that net2sbml cannot translate to MathML.",
+  "table_kink_switch_time|rtol=1e-08,grid=sampled5,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'g': expression uses function call(s) 'tfun_g' that net2sbml cannot translate to MathML.",
+  "table_kink_switch_time|rtol=1e-08,grid=sampled5,sens=tau": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "table_kink_switch_time|rtol=1e-10,grid=sampled5,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'g': expression uses function call(s) 'tfun_g' that net2sbml cannot translate to MathML.",
+  "table_kink_switch_time|rtol=1e-10,grid=sampled5,sens=tau": "owes a refusal (SensitivityUnsupportedError): AMICI has none to give",
+  "table_step_switch_time[tau=3.3]|rtol=1e-08,grid=sampled16,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'tf': expression uses function call(s) 'tfun_tf' that net2sbml cannot translate to MathML.",
+  "table_step_switch_time[tau=3.3]|rtol=1e-08,grid=sampled16,sens=tau": "case out: net_to_sbml cannot write it: ConversionError: function 'tf': expression uses function call(s) 'tfun_tf' that net2sbml cannot translate to MathML.",
+  "table_step_switch_time[tau=3.3]|rtol=1e-10,grid=sampled16,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'tf': expression uses function call(s) 'tfun_tf' that net2sbml cannot translate to MathML.",
+  "table_step_switch_time[tau=3.3]|rtol=1e-10,grid=sampled16,sens=tau": "case out: net_to_sbml cannot write it: ConversionError: function 'tf': expression uses function call(s) 'tfun_tf' that net2sbml cannot translate to MathML.",
+  "table_step_switch_time|rtol=1e-08,grid=sampled16,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'tf': expression uses function call(s) 'tfun_tf' that net2sbml cannot translate to MathML.",
+  "table_step_switch_time|rtol=1e-08,grid=sampled16,sens=tau": "case out: net_to_sbml cannot write it: ConversionError: function 'tf': expression uses function call(s) 'tfun_tf' that net2sbml cannot translate to MathML.",
+  "table_step_switch_time|rtol=1e-10,grid=sampled16,sens=none": "case out: net_to_sbml cannot write it: ConversionError: function 'tf': expression uses function call(s) 'tfun_tf' that net2sbml cannot translate to MathML.",
+  "table_step_switch_time|rtol=1e-10,grid=sampled16,sens=tau": "case out: net_to_sbml cannot write it: ConversionError: function 'tf': expression uses function call(s) 'tfun_tf' that net2sbml cannot translate to MathML."
+ }
+}
