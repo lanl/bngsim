@@ -372,13 +372,15 @@ def test_a_steady_state_lists_its_largest_columns_first(tmp_path):
     assert block["n_columns"] == 5 and block["n_left_out"] == 3
 
 
-def test_a_steady_state_not_converged_exits_0_and_says_so():
-    # Growth with no bound has no steady state: the call returns, not converged.
+def test_a_steady_state_not_converged_exits_7_and_says_so():
+    # Growth with no bound has no steady state: the call returns, not converged,
+    # and the command prints what it found and exits 7 (issue #2011), where it
+    # used to exit 0 under a command named steady-state.
     run = _bngsim("steady-state", BIRTH_DEATH, "--set", "kdeg=0", "--max-time", "10")
-    assert run.returncode == 0, run.stderr
+    assert run.returncode == _cli.EXIT_NOT_CONVERGED, run.stderr
     assert "NOT CONVERGED" in run.stdout
     d = _json(_bngsim("steady-state", BIRTH_DEATH, "--set", "kdeg=0", "--max-time", "10",
-                      "--json"))  # fmt: skip
+                      "--json"), _cli.EXIT_NOT_CONVERGED)  # fmt: skip
     m = Model.load(BIRTH_DEATH)
     m.set_param("kdeg", 0.0)
     ss = Simulator(m).steady_state(max_time=10.0)
@@ -412,8 +414,9 @@ def test_steady_state_batch_gives_statistics_of_the_rows_that_converged(tmp_path
 
 def test_a_row_that_does_not_converge_is_named_and_left_out_of_the_statistics():
     rows = [{"kdeg": 0.5}, {"kdeg": 0.0}, {"kdeg": 2.0}]
+    # One row not converged: the command exits 7, and still says which (#2011).
     d = _json(_bngsim("steady-state-batch", BIRTH_DEATH, "--params", json.dumps(rows),
-                      "--max-time", "200", "--json"))  # fmt: skip
+                      "--max-time", "200", "--json"), _cli.EXIT_NOT_CONVERGED)  # fmt: skip
     m = Model.load(BIRTH_DEATH)
     found = Simulator(m).steady_state_batch(rows, max_time=200.0)
     f = d["result"]
@@ -460,6 +463,13 @@ def test_steady_states_lists_each_root_and_the_species_that_tell_them_apart(tmp_
     with np.load(out, allow_pickle=False) as a:
         assert np.array_equal(a["states"], found.states)
         assert np.array_equal(a["basins"], found.basins)
+
+
+def test_steady_states_with_no_root_exits_7():
+    # Growth with no bound has no steady state for the search to find (#2011).
+    d = _json(_bngsim("steady-states", BIRTH_DEATH, "--set", "kdeg=0", "--n-starts", "5",
+                      "--seed", "1", "--json"), _cli.EXIT_NOT_CONVERGED)  # fmt: skip
+    assert d["result"]["n_roots"] == 0 and d["result"]["n_failed"] == 5
 
 
 def test_steady_states_lists_the_species_that_differ_between_roots(tmp_path):

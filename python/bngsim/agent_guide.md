@@ -250,7 +250,8 @@ digest, the arrays to `--out`; `check` also `result.check()`; `run-until`,
 `run-batch`, `parameter-scan`, `steady-state`, `steady-state-batch`,
 `steady-states` and `run-bngl` the call so named. `--json` gives one JSON
 object on standard output, an error JSON on standard error, and the exit
-code says which kind (`--help` lists them).
+code says which kind (`--help` lists them; 7: no steady state found, JSON
+still printed).
 
 | to | needs | capability |
 |---|---|---|
