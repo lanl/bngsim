@@ -1,0 +1,1138 @@
+---
+summary: "For contributors: what bngsim's ODE integrator owes at a rate-law switch crossing, what it refuses, and which phase-0 cases check each guarantee. A draft for sign-off (#1916)."
+---
+
+# The integrator's contract at a switch crossing
+
+**Status: decided, signed off when it merges** (#1916, phase 1.1 of
+[#1781](https://github.com/lanl/bngsim/issues/1781)). Phase 3's engine is built
+against this record, and phase 3's children are filed once it merges. Its
+thirteen decisions, D1 to D13, were taken by the maintainer on 2026-11-29, each
+as proposed, D8 after a count of the corpora. They are listed at the end with the
+options not taken. A guarantee that rests on one names it.
+
+This page states what the integrator owes. It does not describe what the engine
+does today: [Forward-sensitivity terms](sensitivity-terms.md) does that, term by
+term. Each guarantee below says where today's engine falls short, and which
+phase-0 cases check it. The evidence is phase 0's suite,
+`parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks; its
+`README.md` has every case and finding), and the run of the same points through
+AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
+named as in `parity_checks/discontinuity/_cases/`.
+
+**Scope.** The ODE integrator, by every path that runs it: plain runs and
+forward-sensitivity runs, the compiled and interpreted right-hand sides, the JAX
+path and the steady-state solver. SSA and the network-free engines take no ODE
+steps, and are outside it.
+
+## The design it serves
+
+Today a rate law that switches on the state re-reads its condition from the live
+state at every right-hand-side evaluation, inside CVODES's step. Which branch a
+step uses then depends on which side of the surface a floating-point state sits.
+#1781 replaces that with the design Modelica tools and AMICI use:
+
+1. each switch has a branch variable, which records the branch in force;
+2. the right-hand side reads the branch variable, never a live comparison;
+3. the branch variable changes only at a located crossing, and the run restarts
+   exactly there;
+4. the sensitivity columns jump by one formula, a pure function of a record of
+   the crossing;
+5. a slide is followed explicitly, or refused by name.
+
+#1922's pass reads every switch off the expression tree (#1918) and classifies
+it two ways. By what its condition reads:
+
+- a **time switch** reads only time and parameters: a pulse, a dosing window,
+  `floor` or `%` of time. Its crossing times can be worked out before the run;
+- a **clock switch** reads a counter clock, a species made at a constant rate and
+  changed otherwise only by events, alone or with time (#1776's residual
+  `a*time() - b*Tobs`). Where #1922 recognizes the clock, its crossings are
+  scheduled like a time switch's (D7);
+- a **state switch** reads any other species. Only it needs a root function.
+
+And by what happens at its surface: a **jump**, where the right-hand side jumps,
+or a **bend**, where only its derivative does (`max`, `min`, `abs`).
+
+The suite declares each of its switches `time` or `state` (`Switch.reads` in
+`_case.py`), and #1922's pass is to be checked against those declarations. Every
+clock switch in it is declared `state`, so a clock switch the pass schedules
+under D7 is a difference the pass must account for, not a wrong declaration.
+
+## Words used here
+
+- **Switch**: one comparison or kink in a rate law, a function or an event
+  trigger: `if`, `piecewise`, `max`, `min`, `abs`, `floor`, `%`, and the
+  comparisons inside functions.
+- **Surface**: the switch's root function, `g(x, t, p) = 0`. Its condition is a
+  sign of g. A `floor` or `%` switch has one surface per integer its argument
+  passes.
+- **Branch**: which side of the surface is in force. The right-hand side is
+  `f(t, x, p; b)` for the vector b of every switch's branch. A `floor` switch's
+  branch is an integer, `floor(u)`, and a `u % m` switch's is `floor(u/m)`; each
+  steps by one at each crossing.
+  `f⁻` and `f⁺` are the flows just before and just after a crossing.
+- **Crossing**: an instant at which a branch changes. It is **located** when a
+  scheduled stop or the root finder has found it.
+- **Instant**: one value of t, a double. A **batch** is everything applied at one
+  instant.
+- **Event**: an SBML or Antimony event, which sets the state at its trigger. (A
+  BNGL action runs between runs, never inside one.)
+- **Column**: a forward-sensitivity column, `s = ∂x/∂p` for one parameter p.
+- **Saltation**: the jump of the columns at a crossing, from the theory of
+  non-smooth systems.
+- **Slide**: the flows on both sides of a surface point into it, so the state
+  stays on it.
+- **Parked**: the state sits exactly on its surface, where the flow of the branch
+  it is on moves it neither way.
+- **Row**: one output time the caller asked for. The suite's grids of rows are
+  `u4` and `u31` (4 and 31 uniform times), `aligned2` and `aligned31` (the
+  window's ends, or 31 uniform times, plus one row on each crossing), `offset31`
+  (31 uniform times, plus a row a hair either side of each crossing) and
+  `sampled` (times the case gives).
+- **Mark**: a point the suite holds as a strict expected failure, naming the
+  issue that fails it. It comes out when the bug is fixed.
+- **On every draw**: on every run of a point at `atol·(1 + d)` for each d of a
+  draw set, |d| up to 2.5e-11. Moving atol in its last digits changes only the
+  steps CVODES takes, so a guarantee kept on every draw does not ride on the step
+  sequence (#2002).
+- **Bngsim's design, a limit**: #2036's verdicts. A point is *bngsim's design*
+  when bngsim fails it more often than AMICI beyond what the draws allow (Fisher's
+  exact test at a false discovery rate of 1%), and AMICI on at most 5% of its
+  runs. It is *a limit* when both fail it in the same way at rates the draws do
+  not separate, and AMICI is right on the point's controls.
+
+Three words say what a run gives at a point:
+
+- **owed**: the run returns the right answer, within the allowance of G11, on
+  every draw;
+- **refused**: the run raises a named error instead. A refusal is *owed* where no
+  answer exists, as for a column with no derivative, and *permitted* where this
+  record lets the engine decline one that does (the suite's `Owed` and
+  `Permitted`);
+- **a limit**: as above, a failure CVODES itself shows. A limit is stated so that
+  phase 3 does not count it against itself.
+
+## The crossing record
+
+At each crossing the engine builds one record, and the column jump of G5 reads
+nothing else. The record is a plain value, built and tested on its own.
+
+| field | what it holds |
+|---|---|
+| switch, kind | which switch, and #1922's classes for it: time, clock or state; jump or bend |
+| `t*` | the instant, a double |
+| `x` | the state at `t*`, the same on both sides of a switch. For an event, `x⁻` and `x⁺ = h(x⁻, p, t*)` |
+| `b⁻`, `b⁺` | the branch vector before and after |
+| `f⁻`, `f⁺` | the flows `f(t*, x, p; b⁻)` and `f(t*, x, p; b⁺)`, both at the same state |
+| `g_x`, `g_t`, `g_p` | the surface's partials at `(t*, x)` |
+| `ġ⁻`, `ġ⁺` | `g_x·f⁻ + g_t` and `g_x·f⁺ + g_t`: how fast each side's flow moves across the surface |
+| `s⁻` | the columns at `t*`, from before |
+| `τ` | `∂t*/∂p`, one per column (for an event's trigger, as [Forward-sensitivity terms](sensitivity-terms.md) §3 gives it) |
+| for an event | its assignment `h` and the partials `h_x`, `h_p`, `h_t`, its priority and its place in the batch ([Forward-sensitivity terms](sensitivity-terms.md) §3 and §4) |
+
+`τ` comes from the switch's class:
+
+```
+time switch (and clock switch, D7)   t* = T(p), worked out from the expression   τ = ∂T/∂p, exact
+state switch                         g(x(t*), t*, p) = 0                         τ = −(g_p + g_x·s⁻) / ġ⁻
+```
+
+With g oriented so that the state approaches from `g < 0`, `ġ⁻ > 0`, and the
+record says what kind of crossing it is:
+
+- **transversal**: `ġ⁺ > 0` too, so the state crosses (G3, G5);
+- **a slide**: `ġ⁺ < 0`, so both flows point into the surface (G8);
+- **grazing**: `ġ⁻` is zero to within its rounding, so `τ` is unbounded, and
+  the columns of a jump that such a crossing's parameters move have no
+  derivative (G5);
+- **at the edge of a slide**: `ġ⁺` is zero to within its rounding. `τ` is
+  finite and the entry jump is the same whether the state crosses or slides, but
+  the columns after it turn on how long a slide would last. The run may refuse
+  the columns of a jump that such a crossing's parameters move, a conservative
+  rule, until #1917's tests show where they have a value.
+
+In both, the plain run goes on as a crossing, and G10's guard catches a
+re-crossing at once.
+
+Where "zero to within its rounding" lies is a number for #1917's tolerance
+table, with the test that pins it.
+
+## The guarantees
+
+### G1. A branch holds between crossings
+
+**Owed (D8).** Every evaluation inside a step reads one branch vector: the
+right-hand side, its Jacobian and the sensitivity right-hand side. The vector
+changes only at a located crossing. The step that brackets a crossing is cut
+there, and the next step starts on the new branch. So CVODES always integrates a
+smooth function, no error test sees a branch change, and the Jacobian is the
+Jacobian of the branch in force. Which branch a step uses never depends on which
+side of the surface a floating-point state sits. The branch in force is
+evaluated a little past its own surface (G3). Where it is not finite there, it
+is evaluated at the surface while the state is past it (D8).
+
+What G1 retires (from #1781): the restart placed δt past the surface (#82,
+#187), the kept time and its column terms (#1455, #1776), the stall carries and
+their ulp reaches (#928, #1229), the zero holds and the landing ladders (the
+retries of a restart at other distances from the surface; #1279, #763),
+the numerical judgement of jump against bend (#763), and the slide detector's
+band (#926, #1331, #1452, #1634).
+
+**Today.** Every evaluation of the right-hand side compares each condition
+against the live state, in the compiled and the interpreted right-hand side
+alike, so a step can change branch inside itself. A state switch is a CVODES
+root on its signed residual (`Model.state_switch_root_conditions`,
+`register_roots`), and these keep the runs right (all in
+`src/cvode_simulator.cpp`):
+
+- the restart past the surface (`restart_past_surface`, sensitivity runs): the
+  time is kept at `t*` and the state moved to `x + δt·f`, with δt from
+  `256·ε·max(|t*|, 1)`, grown 8 times over for up to 6 tries;
+- the kept time's column terms (`columns_for_kept_time`, #1455) and the moved
+  restart (`restart_state`, #1776, each move capped at 16 times `|δt·f|`);
+- the stall carry (`carry_across_stalled_state_switch`, #928, #1229), which moves
+  the species a residual reads by 16 ulp, then 64, then 256;
+- the zero hold, which reports a residual that is exactly 0.0 as 2⁻⁴⁹ on the old
+  side (#897), and the hold after 4 declined crossings (`StateSwitchHold`, #908);
+- the judgement of jump against bend, for each reaction that reads the switch,
+  against a set of roundoff and slack constants (`kStateSwitch*`, #763);
+- the slide band (`refuse_slide_along_state_switch`, #926, #1452).
+
+`BNGSIM_STATE_SWITCH_HOLD=0` turns the holds and slides off.
+
+**Checked by.** The cases where the live re-read shows: `cube_switch` (#1802: a
+compiled run never takes `Aobs^3 > c`), `abs_state` (#1999: the corner's column
+off on some step sequences) and `coupling_triangle` (#2027, on one step sequence
+of 45). The suite's draw records measure G1 as a whole: a point whose outcome
+changes from draw to draw rides on the step sequence (`_cases/_flips.py` holds
+568). Over the points that fail on under 5% of their runs, bngsim's failing runs
+outnumber AMICI's on the clocks (314 against 3, of 1.04 million runs each), the
+events (181 against 13), the steps (140 against 4), the sawtooths (101 against 9)
+and the pulses (22 against 0). On the bends (10 against 89), the residuals (3
+against 99) and the parked states (0 against 21) it is the other way round. So
+the target design is not better everywhere, and phase 3 is judged against main,
+not against AMICI (see "How phase 3 is judged").
+
+### G2. A time crossing is a scheduled stop, hit exactly
+
+**Owed (D11).** A time switch is never a root where the pass can solve its
+condition; where it cannot, its crossings are solved numerically before the run
+if the pass can bracket them all, and found by a root on t otherwise (D11). Its
+crossing times are worked out
+from its expression before the run (#1922), every period of a periodic condition
+included, and the run stops at each one exactly, whatever the output grid, the
+tolerance or the step it would otherwise take. The instant is the double the
+crossing time `T(p)` evaluates to, and the branch flips there to the side its
+condition holds on just after it, whatever the condition as written gives at
+that double. For `time() > c` the instant is c itself; for `3*time() > c` it is
+the double c/3 rounds to. `τ` is the exact derivative of `T(p)`: no root search,
+and no root tolerance. A narrow pulse on time is never stepped over. A `floor`
+or `%` of time steps its branch at each integer its argument passes.
+
+The stops the engine places today at the middle of a smooth narrow pulse (#1286)
+are scheduled stops too, though no branch flips there.
+
+A crossing time that an event moves is scheduled again at the event: an event
+that resets a clock, or sets a value a switch reads. So stops can be added and
+moved during a run, which delays will need as well (below). A clock switch
+#1922 recognizes is scheduled the same way (D7).
+
+**Today.** Time switches, clock thresholds, periodic schedules, table knots and
+smooth pulses are worked out in Python before each run (`_apply_crossing_stops`
+in `_simulator.py`; for the columns, `_apply_switch_time_sens` in
+`_simulator.py` and `compute_switch_time_sens` in `_switch_sensitivity.py`, in
+SymPy, again on every run) and handed to the engine, which arms
+`CVodeSetStopTime` on the next. Two switch times within 64 ulp are one instant
+(`kSwitchInstantUlps`). At a clock's threshold the counter is landed on
+`nextafter(thr)` (`land_clock_on_threshold`), and each branch is read by nudging
+the clock 64 ulp either side. The recognizer that lets a switch on a counter be
+read as time plus an offset (`_unit_rate_clock_indices`) keeps only a species
+whose rate is 1 for the whole run by construction: a constant rate, and no event
+that assigns it (`_structurally_unit_rate`, #733).
+
+**Checked by.**
+- On time: `time_window`, `pulse_time`, `step_time`, `sawtooth_time`,
+  `triangle_time`, `coincident_sum`, `coincident_and` and `switch_event`;
+  `table_index_function` (#1657: a table function indexed by `h() = time()` gets
+  no stops, and A(50) is 0 for 10), `periodic_window` (#1805: refused for every
+  parameter, though none moves the window), `table_step_switch_time` and
+  `table_kink_switch_time` (#1797: a switch time on a table's breakpoint).
+- On a clock (D7): `pulse_clock`, `step_clock`, `sawtooth_clock`,
+  `sawtooth_coupled`, `triangle_clock`, `clock_step`, `clock_triangle_weak`,
+  `clock_step_weak`, `clock_sawtooth_weak` and `clock_sawtooth_literal` (#1779),
+  `coupling_window`, `coupling_triangle`, `coupling_sawtooth` and `coupling_step`
+  (#1779, #1996, #1997, #1998), `counter_onset_sbml` (#1807) and
+  `event_clock_reset` (a reset moves the schedule).
+- A value an event sets that a switch reads: `event_unlisted_value` (#1626: a
+  window on a species an event sets to a value not known before the run is
+  stepped over).
+- Smooth-pulse stops: `gauss_time` and `gauss_clock` (right today),
+  `coupling_gauss` (#2007: on #1776's residual the pulse is stepped over whole,
+  Y(30) = 0 for 3.93) and `diffrax_gaussian` (#1795, the JAX path).
+- The steady-state path: `steady_counter_window` (#1794).
+
+AMICI puts most of these marks on bngsim's design: 235 of #1779's 278, 119 of
+#1997's 144, 72 of #2007's 120 and 23 of #1996's 36.
+
+### G3. A state crossing is located, and the run restarts exactly there
+
+**Owed (D8).** The root finder locates a state switch's crossing. CVODES returns
+it as the far end of a bracket no wider than 100 unit roundoffs of `|t| + |h|`
+(`cv_ttol` and `cvRootfind` in CVODES's `cvodes.c`), so the located `t*` lies at
+or just past the crossing of the run's own solution, and the step that found it
+was taken on the old branch. That solution is off by the run's own error, so
+`t*` is known only to about `rtol·|x|/|ẋ|` of the true crossing. The run
+restarts at exactly `(t*, x(t*))`, the state CVODES's interpolant gives at that
+time, on the branch G9's rule gives: no restart δt past the surface, no kept
+time, and no state moved along the flow. Across a switch the state is
+continuous, `x⁺ = x⁻` to the bit.
+
+A crossing is located where the run's solution crosses, not a fixed amount late
+(#1989), and not off in time on some step sequences beyond the run's own error
+(#2005).
+
+**Today.** A plain run restarts on the located root, unmoved, but only where a
+test says the flow carries the state across (`flow_carries_state_switch`) or
+another root or stop shares the instant. Before that it may integrate the
+crossing step again, up to 3 times (`retake_crossing_step`). A sensitivity run
+restarts at the kept time `t*` from `x + δt·f`, moved further where a residual
+the clock carries is still on the near side (G1's list). That moved state, with
+the time kept, is #1998.
+
+**Checked by.** `step_state`, `min_state`, `abs_state`, `decay_bend`,
+`triangle_clock` (the corners on the clock, which AMICI fails too),
+`residual_diff`, `residual_product`, `residual_sum` (#2008 on the sum of five
+species) and `residual_feedback`, `coincident_state` (#2005, flips), `cube_switch`
+and `slow_threshold_run` (#1989), `late_switch` (#1836: late in a long run, where
+the doubles are coarse), `event_state_reset`, `event_trigger_step` (#1804) and
+`event_cross_switch`. Every family model keeps a witness clock, `T = T0 + k·t`
+exactly, so a state moved off its time shows directly (#1998: at each crossing a
+counter clock carries, a sensitivity run moves the whole state about 256·ε·t
+along the flow and keeps the time). #1998's 45 marks are on `step_clock`,
+`sawtooth_clock`, `triangle_clock`, `coupling_triangle` and `coupling_step`, and
+AMICI puts 18 of them on bngsim's design.
+
+### G4. A restart makes progress
+
+**Owed.** After a restart the run takes its first step. A restart that cannot
+take one, or makes no progress, is a bug of the engine, not a refusal it may
+give, apart from the limits G11 states.
+
+**Today.** #1995: a sensitivity run makes no progress at a time switch's stop
+once the rate jumps by 30 there at rtol 1e-12, and sooner on narrow pulses.
+#1996: a plain run of a narrow jump pulse on a counter clock fails with
+`CV_ERR_FAILURE` just past its leading edge at rtol 1e-11 and 1e-12, where the
+same pulse on `time()` is right. #1779's weak couplings stall past their
+crossings or time out.
+
+**Checked by.** `step_time`, `pulse_time` and `sawtooth_time` (#1995: AMICI puts
+all 65 marks on bngsim's design); `pulse_clock`, `sawtooth_clock`,
+`sawtooth_coupled`, `coupling_window` and `coupling_sawtooth` (#1996: 23 of 36
+design); `clock_triangle_weak`, `clock_step_weak`, `clock_sawtooth_weak` and
+`clock_sawtooth_literal` (#1779's stalls and time-outs). At rtol 1e-12 on
+`coupling_window` and `coupling_sawtooth`, 26 of #1779's and #1996's marks fail
+on both engines: neither gets past the crossing, each by its own check. Those
+are not one limit by #2036's rule, so they stay phase 3's to explain.
+
+### G5. The columns jump by the saltation formula
+
+**Owed.** At each crossing the sensitivity columns jump by a pure function of the
+record:
+
+```
+a jump    s⁺ = s⁻ + (f⁻ − f⁺)·τ
+a bend    s⁺ = s⁻                       #1922 reads it off the expression: no numerical test
+an event  assigned row k:    s⁺_k = h_x·(s⁻ + f⁻·τ) + h_p + h_t·τ − f⁺_k·τ
+          unassigned row k:  s⁺_k = s⁻_k + (f⁻_k − f⁺_k)·τ
+```
+
+`f⁻` and `f⁺` are read at the same state for a switch, and at `x⁻` and `x⁺` for
+an event, as [Forward-sensitivity terms](sensitivity-terms.md) §3 to §5 write
+them. The function reads only the record: no solver state, and no probes of the
+right-hand side nudged a few ulp either side. It is tested on its own, against
+records written by hand. It must not reuse the suite's `_branchwise.saltation`,
+or the suite's reference stops being a second opinion.
+
+No crossing loses its jump (#1984, #2000), carries another instant's jump
+(#2003), or leaves a residue past a pulse (#1997). A crossing no column moves
+(`τ = 0`) needs no jump. A grazing jump that a column moves has no derivative
+there, and the run owes the refusal of that column (D12). At the edge of a slide
+the run may refuse it (the crossing record says when). At a bend the column
+exists, grazing or not.
+
+**Today.** At a state switch, `τ` comes from central differences of the
+residual, each a step of 1e-6 of what it moves (`residual_flow`,
+`residual_shift`, `residual_dtstar`), and a crossing is refused as tangent where
+`|ġ|` is under 1e-8 of its terms (`kTransversalityRelFloor`). `f⁻` and `f⁺` are
+read at `x ± δt·f` and carried back to the surface from ±2δt, and whether the
+crossing jumps is judged for each reaction that reads it (#763, #917;
+[Forward-sensitivity terms](sensitivity-terms.md) §5). A crossing read as
+continuous gets no jump, and the same δt restart. At a time or clock switch,
+`apply_switch_sensitivity_jump` reads `f⁻` and `f⁺` by nudging the clock 64 ulp,
+with `τ` from SymPy before the run. An event's jump is
+`apply_event_sensitivity_jump`.
+
+**Checked by.** Every column point at a jump: `time_window`, `pulse_time`,
+`pulse_clock` (#1997, #2000), `step_time`, `step_clock`, `step_state`,
+`sawtooth_time`, `sawtooth_clock`, `sawtooth_coupled`, `clock_step` (#1984: a
+row on the crossing loses the jump, silently), `coupling_window`,
+`coupling_sawtooth`, `coupling_step`, `residual_diff`, `residual_product`,
+`residual_sum`, `residual_feedback`, `coincident_sum` (#2003),
+`table_step_switch_time`, `clock_step_weak`, `clock_sawtooth_weak` and
+`clock_sawtooth_literal`, whose columns come back wrong (#1779), and the events' own jumps: `event_state_reset`,
+`event_cross_switch`, `event_clock_reset` and `event_trigger_step` (#1804's
+`dB/dT0 = -(T0+1)/T0` for -1). At a bend, no jump: `triangle_time`,
+`triangle_clock`, `coupling_triangle`, `clock_triangle_weak` (#1779),
+`min_state`, `abs_state` (#1999), `decay_bend` and `counter_onset_sbml`
+(#1807). Where a column has no value, a
+refusal owed: `table_kink_switch_time` (a switch time on a table's kink). The
+suite's branch-by-branch reference applies the same formulas at 30 digits, by
+its own code (`_branchwise.py`).
+
+### G6. A row is reported at the time asked
+
+**Owed (D1).** A row asked for at t reports the solution at t: the double asked
+for, never the time of a stop near it (#1799). Rows do not move crossings or
+stops, and a row within roundoff of the start or of a restart is owed like any
+other (#1646: a sensitivity run refuses one today, or fails with `CV_TOO_CLOSE`
+at the next). At a row exactly on a crossing the two sides differ (the columns
+jump there, and the species too at an event), and the row reports the side D1
+decides. A row a double from a crossing is on its own side of it (D2).
+
+**Today.** Today's side depends on the kind of crossing. A probe of one plain
+and one sensitivity point per case (rtol 1e-8, the `aligned31` grid, the first
+row, main at 43cfa329) gave the right-hand limit at every time switch
+(`time_window`, `pulse_time`, `step_time`, `switch_event`, …) and at the clock
+crossings of `pulse_clock`, `step_clock`, `coupling_window` and `coupling_step`;
+the left-hand limit at every state crossing (`step_state`, the four `residual_*`
+cases, `coincident_state`) and at `clock_step`'s crossing on #1776's residual;
+and both within one run at a state event (`event_state_reset`'s plain run: one
+row left, five right). A run locates a state crossing at or just past its own
+crossing (G3), which puts a row at the true time before it. #1799: a
+sensitivity run records a row up to 1e-12 short of the time asked, on a stop or
+a crossing the clock carries: it takes the row at the time the run stands
+(`t_row` in `CvodeSimulator::run`).
+
+**Checked by.** Every `sampled` grid, whose times are each checked to the bit:
+`table_step_switch_time`, `table_kink_switch_time`, `late_switch`,
+`event_touch_tie`, `event_row_short` and `event_trigger_step`. Every `aligned`
+and `offset` grid, with a row on each crossing and a hair either side: #1799's
+120 marks lie on `gauss_time`, `gauss_clock`, `triangle_time`, `step_state`,
+`sawtooth_coupled`, `clock_step`, `coincident_and`, `coincident_sum`,
+`event_clock_reset`, `event_row_short`, `coupling_window` and
+`coupling_triangle`, and `clock_step`'s `aligned2` grid holds #1984. #1646's
+marks are on `coincident_sum` and `switch_event`, where two rows sit a double
+apart. AMICI reports every row at the time asked, so it cannot move one: that
+shows a design reporting at the asked time is free of #1799, not that CVODES is.
+
+### G7. One instant, one batch
+
+**Owed.** Everything that happens at one instant is applied as one batch:
+
+1. **Gather** every scheduled stop at the instant and every root CVODES reports
+   there. State crossings within the root finder's tolerance of each other are
+   one instant.
+2. **Flip the located crossings.** Each takes its new branch from the crossing,
+   not by reading its condition again at `t*` (where `time() > c` still reads
+   false): a time switch the side that holds just after `t*`, a state switch the
+   side G9's rule gives from its record, which also says whether it crosses,
+   slides or parks.
+3. **Fire the events**, highest priority first, ties broken at random by the
+   run's seeded generator, each assignment reading the state its
+   `useValuesFromTriggerTime` names ([Forward-sensitivity
+   terms](sensitivity-terms.md) §4).
+4. **Read again every state switch whose inputs the events changed**, the ones
+   flipped in step 2 included, at the state the events left: a switch whose
+   state is off its surface takes the branch its condition gives, and one on its
+   surface the branch G9's rule gives. An event can move the state across a
+   surface with no root (`event_cross_switch`), or back across one just
+   crossed. A time switch, and a clock switch under D7, is not read again: its
+   branch follows its schedule (G2). Where an event changed a value it reads,
+   the schedule is worked out again and the branch set to what it gives just
+   after this instant: an event that lowers c below the time in `time() > c`
+   flips it now.
+5. **Repeat 3 and 4** while the batch makes another trigger true (a cascade),
+   within the events' own guards (G10).
+6. **Jump the columns once**, by the composition of the batch's events and flips
+   ([Forward-sensitivity terms](sensitivity-terms.md) §4, then §5's
+   coincident-event form): the flows before the batch on the old branches at
+   `x⁻`, and the flows after it on the new branches at `x⁺`, a slide's flow
+   being its sliding field `f_s` (G8).
+7. **Schedule again** every stop the batch moved (G2), and restart once, at this
+   instant, each slide in its sliding mode.
+
+Where the result depends on the order of two crossings at one instant, a column
+that moves one of them has no derivative there, and the run owes its refusal
+(D12). Where the order does not matter, as in the additive pair of
+`coincident_sum`, it owes the answer. Two instants a double apart are D2's.
+
+**Today.** State-switch roots returned together are one batch (#153), refused
+where their `τ` differ by more than 1e-4 (`kStateSwitchTauAgreeTol`). Time and
+clock crossings within 64 ulp are one instant, applied in turn and summed
+(`same_instant`; `_same_instant` and `_instant_groups` in Python), and stops are
+merged (`merge_crossing_stops`). Events fire first (`process_firing_batch`, then
+`cascade_triggered_events`), then the state-switch batch. An event and a state
+switch on one instant, an event rising inside the restart step, and two events
+whose `τ` differ are refused. No code handles two instants a double apart:
+#1627 and #2003 appear only as the suite's marks.
+
+**Checked by.** `coincident_sum` (#2003, #1646, #1799), `coincident_and` (a
+refusal owed at the tie, and one permitted a double from it), `coincident_state`
+(a refusal owed at `th1 = th2`), `switch_event` (#2004, #1646; a refusal owed at
+`te = c`), `event_touch_tie` (#1618: a refusal owed at `tau = 2.5`, and the run
+returns a value), `event_double_apart` (#1627: two events a double apart share
+one stop, and an equality never fires), `event_cross_switch`, `event_clock_reset`
+and `parked_event_onto` (an event lands the state on an equality). In #1915's
+coincident cases every tie that owes a refusal gets one today, by name; #1618's
+touch event is the exception. AMICI gives no second opinion on the instants a
+double apart: it fails every run of them, plain ones too, with `CV_TOO_CLOSE`.
+
+### G8. A slide is followed by Filippov's rule, or refused by name
+
+**Owed (D4, D5).** A crossing whose record is a slide is not crossed. The run
+enters a sliding mode at `t*`, on Filippov's blend of the two flows:
+
+```
+f_s = (1 − λ)·f⁻ + λ·f⁺,    λ = ġ⁻ / (ġ⁻ − ġ⁺),    so that g_x·f_s + g_t = 0
+```
+
+The state follows `f_s` and stays on the surface. A quantity that reads the
+switch's branch reads its weight: λ for the after branch, `1 − λ` for the before
+branch (`slide_constant`'s `Y' = [S < lv]` reads the before branch, and grows at
+`dn/(amp + dn)`). The slide ends where λ leaves (0, 1), where one side's flow
+turns tangent, and the state leaves on that side's branch. The columns:
+
+```
+entering        s⁺ = s⁻ + (f⁻ − f_s)·τ
+on the slide    s' = (∂f_s/∂x)·s + ∂f_s/∂p,   f_s and λ differentiated as functions of (x, t, p)
+leaving         s⁺ = s⁻
+```
+
+On the slide the columns stay tangent to the surface, `g_x·s + g_p = 0`, which
+an engine can check as it goes. That is the rule the suite's branch-by-branch
+reference applies (`Branchwise(slides=True)`). Until the engine computes it, a
+sensitivity run may refuse the columns by name once a slide begins
+(`SensitivityRefusedDuringRunError`, its message saying the state is held on the
+surface), as the suite permits today. A plain run of a slide on one surface is
+owed, and never chatters (G10).
+
+A slide on two surfaces at once is owed where the flows read the two branches
+apart, so that each surface's own weight fixes the motion: in `slide_pair`, S2's
+rate is `if(S2 < 2, up2, -dn2) + k12·if(S1 < 1, 1, -1)`. Where a flow reads the
+joint branch (`slide_pair_joint`'s `S1 < 1 && S2 < 2`), Filippov's rule leaves
+its weight open between `max(0, w1 + w2 − 1)` and `min(w1, w2)`, and the run is
+refused by name, plain runs and columns alike, until #1634's rule lands (D5).
+
+**Today.** A plain run finds a slide from a band of 10√N tolerances about the
+surface (`refuse_slide_along_state_switch`, #926, #1452), read 64 ulp out and
+widened up to 12 times, and follows it on the blend `w = a_lo/(a_lo − a_hi)`
+(`held_slide_rhs`), up to 4 slides at once if they are apart. An SBML model's
+threshold never takes that path (#2023). A sensitivity run refuses a slide
+(`SensitivityRefusedDuringRunError`: it "slides along the switching surface, on
+neither branch").
+
+**Checked by.** `slide_constant`, `slide_species`, `slide_species_sbml` (#2023:
+an SBML threshold over the state never slides), `slide_time` (#2022:
+`CV_CONV_FAILURE` at rtol 1e-12 on some step sequences), `slide_exit` (#2025: off
+the surface 1.25e-8 high; #2028: `CV_CONV_FAILURE` in place of the refusal),
+`slide_curved` (#2021: chatters for 17 million steps), `slide_pair` and
+`slide_pair_joint` (#1634: two slides that act on each other chatter; the joint
+case has no reference, and its columns owe a refusal). AMICI has no sliding mode
+and fails every slide, so the references are the closed forms and the
+branch-by-branch Filippov reference alone.
+
+### G9. A state on its surface is on the side its branch says
+
+**Owed.** A state exactly on a surface is not ambiguous: the branch variable says
+which side the run is on. Wherever a switch's state is on its surface at an
+instant (at the start, where an event leaves it, or at its own located
+crossing), its branch is chosen from the two flows, as the record classifies
+them. Start from the branch the condition as written gives, W, and call the
+other O. Each flow either carries the state off the surface to one side, or
+holds it on the surface (a normal speed `ġ` zero to within its rounding, a
+number for #1917's table):
+
+1. W's flow carries it to O's side, and O's flow carries it on into O's side:
+   O's branch, and the state crosses;
+2. W's flow carries it to O's side, and O's flow points back into the surface:
+   a slide (G8);
+3. W's flow carries it to O's side, and O's flow holds it: parked on O's
+   branch;
+4. W's flow carries it into W's own side, and O's flow points into the surface
+   or holds it: W's branch, and the state leaves on W's side;
+5. W's flow holds it, and O's flow points into the surface or holds it: parked
+   on W's branch;
+6. W's flow carries it into W's side or holds it, while O's flow carries it
+   into O's side: more than one solution leaves the surface, and the condition
+   as written decides (D13).
+
+Switches located together are classified together: each one's flows are read
+with the others on the branches this rule gives them, and where that leaves a
+slide on two surfaces at once, G8 and D5 apply.
+
+On its surface means g is 0 to the bit at the start or after an event, and at a
+located crossing within the root finder's bracket. A parked state stays on its
+branch, and no band, zero hold or landing ladder decides which. It leaves when
+something takes it off (a time switch, an event, its own flow turning), and its
+leaving is a crossing like any other (G3). An equality, `B == 0`, holds exactly
+while the state sits on it, and flips where the state leaves. A state that comes
+near a threshold and never reaches it never takes the far branch (#1451), and a
+slow approach is not a rest (#1991).
+
+Refusals permitted, as the suite permits them today: a stretch parked on a
+surface whose exit lies inside the run may refuse the columns that move its exit
+(#1279's rule), and must be answered where it outlasts the run. One test of rest
+stays, for #1548's refusal: a state at rest within the run's tolerance of a
+surface, closer than G11's accuracy can tell apart from it, may be refused as
+come to rest, and must never take the far branch silently.
+
+**Today.** Beside G1's zero hold and hold, an equality is rooted only while its
+residual is exactly 0.0, and an exit no stop covers is refused
+(`judge_held_equality_exit`, #1279). #1548's rest refusal
+(`refuse_rest_on_state_switch`) refuses a state within 4√N tolerances of a
+surface that no side's flow carries off, where the rate law jumps. #1451 has no
+code of its own.
+
+**Checked by.** `parked_on_surface`, `parked_event_onto` (#2020: Y comes back
+0.0145 short, as if B left 0 early), `parked_zero_window` (#1798: a zero-width
+window the state sits on loses its exit's columns), `parked_asymptote` (#1451's
+mechanism, and #1548's permitted refusal at a gap of 1e-12), `slow_threshold_run`
+(#1991, #1989) and `steady_slow_threshold` (#1796). AMICI fails the parked
+states, reading equalities as true after the state leaves, so it gives no second
+opinion here.
+
+### G10. Chattering and Zeno behaviour end in a named refusal
+
+**Owed (D6).** A run never spends its budget flipping one switch back and forth.
+That happens two ways:
+
+- **chattering**: a slide that is not followed, so the branch flips at every
+  step. Under G8 that is a slide the record misread: a curved surface, or a flow
+  nearly tangent on one side;
+- **Zeno behaviour**: one switch's crossings accumulate toward an instant, each
+  gap a fraction of the last, so that infinitely many fall before it.
+
+The engine counts each switch's crossings. When they accumulate by D6's rule,
+the run is refused by name, with the switch, the instant and the count. The
+guard must never trip on crossings that are many but spread out:
+`event_state_reset`'s 16 firings and `periodic_window`'s periods. Events keep
+their own guards (D6).
+
+**Today.** A rate-law switch has no count of its crossings: G1's holds and the
+slide band are the only defence, and a slide they miss chatters until the run's
+budget runs out, as a `SimulationTimeout` or too much work. Events have two
+guards. An event that fires 50 times as a clamp goes dormant (`CHATTER_LIMIT`,
+GH #95), and 100,000 batches in a row, each within CVODES's root tolerance of the
+last, raise a `SimulationError` that names Zeno behaviour (`CASCADE_LIMIT`,
+#1158). The steady-state solver drops its roots after 1,000 restarts
+(`MAX_ROOT_RESTARTS`).
+
+**Checked by.** The chattering slides: `slide_curved` (#2021),
+`slide_species_sbml` (#2023: 45.6 million steps at rtol 1e-6), `slide_species`
+(#2030: 1.6 million steps on some step sequences, where others take 50),
+`slide_pair` and `slide_pair_joint` (#1634). Not to trip: `event_state_reset` and
+`periodic_window`. No case has Zeno behaviour yet, nor one switch crossed many
+times over a run (below, "What no case checks yet").
+
+### G11. The accuracy owed, and the floor
+
+**Owed (D3).** Each species and each column within the case's allowance: the
+largest distance from the reference over the window, in units of
+`atol + rtol·peak` (for a column, `atol/|p|`), within k, which is 1e3 unless the
+case states another with its reason (`Judge.why`); and the convergence rows,
+where the case keeps them: the error falls as rtol does. A judge above the
+default is owed only where it measures a floor, and every one is reviewed once
+phase 3 lands (D3).
+
+**The floor, a limit.** Measured on the suite:
+
+- At rtol 1e-12, the narrow pulses' passing points reach 2.15e3 to 2.33e3 times
+  their tolerance, and the Gaussian on the clock, which has no switch at all,
+  2.13e3. So the narrow pulses take k = 5e3 at every rtol, and a switch's error
+  smaller than that is out of the suite's reach at rtol 1e-12.
+- The one limit AMICI shares, by #2036's rule: `gauss_clock`'s dX/dw at rtol
+  1e-12 on its `u31`, `aligned31` and `offset31` grids. Over all their runs, the
+  two engines' medians are 4,480 and 4,220 times its tolerance, just under the
+  case's k = 5e3, and they go past it on 211 and 202 of 480 runs.
+- `clock_step`'s columns at rtol 1e-12 on the `u4` grid (#1985): CVODES's columns
+  have a floor there that AMICI reaches on 123 of 480 runs and bngsim on all. The
+  floor is a limit; reaching it on every run is bngsim's.
+
+A state crossing is located only to the run's own accuracy (G3), so a row a hair
+from one may read either side. The suite's `offset31` grids take a hair of 1e-4
+of `t*` on state crossings for that reason.
+
+**Checked by.** Every case's judge and convergence rows; `gauss_time` and
+`gauss_clock` for the floor; `clock_step` and `coupling_step` (#1985) and
+`late_switch` (#1836) for columns that stop converging.
+
+### G12. Every path keeps the same branch rules
+
+**Owed (D9).** The compiled right-hand side (generated C), the interpreter
+(ExprTk), the JAX path (`run_diffrax`, `differentiable_solve`) and the
+steady-state solver (`steady_state()`, by integration and by Newton) all read
+#1922's one switch table, keep the same branch rules (`>` against `>=`, `==`,
+G9's rule on a surface), and stop at the same crossings. So do the loaders: a
+model read from `.net`, SBML or Antimony gives the same table. A path that
+cannot follow a switch refuses it by name, and never steps over it.
+
+- **Compiled and interpreted** are one engine with two emitters of the same tree
+  (#1919, #1921), so every evaluation uses the same branch.
+- **Steady state by integration** runs the time-course engine, so a crossing on
+  the way to rest is a crossing.
+- **Steady state by Newton** solves on a fixed branch vector. Its root is a
+  steady state only if every surface's sign there agrees with the branch it was
+  solved on. Where one does not, it is solved again on the branches the signs
+  give, and refused by name when they do not settle (D9).
+- **JAX** splits a run at its time switches today and refuses state switches and
+  events (`_diffrax_solver.py`). It owes the same stops as the ODE path, the
+  smooth-pulse stops included (#1795), and refuses state switches by name until
+  a later child gives it located crossings (D9).
+
+**Today.** The compiled and interpreted paths differ only in the right-hand
+side. Both compare live, and the generated C matches ExprTk to the bit
+(`-ffp-contract=off`); the roots, stops, restart tests and probes use the ExprTk
+evaluator on both. `run_diffrax` splits the run at the same time stops, ending
+each piece a double before its switch, reads `if()` as `jnp.where`, and refuses
+events and state switches. `differentiable_solve` runs the CVODES path.
+`steady_state()` by integration roots the state switches and restarts unmoved,
+with no time stops; by Newton it compares live, with no roots.
+
+**Checked by.** `cube_switch`, the one case run both compiled and interpreted
+(#1802: the compiled run never takes the switch; #1989 on both);
+`diffrax_gaussian` (#1795, a smooth pulse with no switch); `steady_counter_window`
+(#1794: `steady_state()` steps over a window on a clock, A = 1.0 for 0.368,
+`converged=True`) and `steady_slow_threshold` (#1796: it stalls one ulp short of
+a slowly approached threshold); `counter_onset_sbml` (#1807: the SBML loader's
+extra root breaks a clock pulse's onset column) and `slide_species_sbml` (#2023)
+for the loaders. Every other case runs the default `ode` path only (below).
+
+## Refusals
+
+A refusal is told apart by its type, or, where its class is a plain
+`SimulationError`, by its stable code or its message (#1548's rest, D6's guard).
+The classes are in `python/bngsim/_exceptions.py` and the codes in
+`docs/reference/error-codes.md`. The suite holds an owed refusal only to
+`SensitivityUnsupportedError` or a subclass; this record owes the narrower
+classes below (D12).
+
+| where | owed or permitted | class (code) | guarantee | cases |
+|---|---|---|---|---|
+| a column at a tie whose order decides the result, or a switch time on a table's kink | owed | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), D12 | G5, G7 | `coincident_and`, `coincident_state`, `switch_event`, `event_touch_tie` (#1618: it returns a value), `table_kink_switch_time` (#1797: it returns -0.875) |
+| a column of a grazing jump that it moves (`ġ⁻` zero) | owed | `SensitivityRefusedForParametersError`, D12 | G5 | none yet |
+| a column of a jump at the edge of a slide that it moves (`ġ⁺` zero) | permitted | `SensitivityRefusedForParametersError` | G5 | none yet |
+| a column of a parameter that moves a state across a surface more than one solution leaves | owed | `SensitivityRefusedForParametersError`, D12 | G9, D13 | none yet |
+| a column an ulp from such a tie, where it has a value | permitted (D2) | `SensitivityRefusedForParametersError` | G7 | `coincident_and`, `coincident_state`, `switch_event` |
+| the columns of a slide, until the engine computes them | permitted (D4) | `SensitivityRefusedDuringRunError` (`sens.refused_during_run`) | G8 | `slide_constant`, `slide_species`, `slide_species_sbml`, `slide_time`, `slide_exit`, `slide_curved` |
+| a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |
+| the columns of a parked stretch whose exit lies inside the run | permitted | `SensitivityRefusedForParametersError` (`parked_on_surface`), or `SensitivityRefusedDuringRunError` naming the branch it holds (`parked_event_onto`) | G9 | `parked_on_surface`, `parked_event_onto` |
+| a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
+| chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides |
+| a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with a code of its own, naming the switch | G1 | none yet |
+| a switch a path cannot follow | owed | that path's refusal (D9) | G12 | none yet (the JAX path's refusal of a state switch is in no case) |
+
+A refusal is never a way out of a point the engine owes. A plain run of a
+transversal crossing, the columns of a tie whose order does not matter, and a
+slide's plain run are all owed.
+
+## Beyond phase 3: delays and algebraic constraints
+
+Both are out of #1781's scope. The contract names what they will ask of the
+crossing handling, so that phase 3 does not shut them out.
+
+**Delays** (#525 for SBML's `delay()`, #505 for BNGL; the SBML loader refuses
+`delay()` today, in `_check_unsupported_constructs`). A jump at `t*` in a delayed
+input comes back at `t* + τ_d`, `t* + 2τ_d` and so on: a delay solver's breaking
+points. They are scheduled stops added during the run, which G2's scheduler must
+take, as it takes a stop an event moves. #1922 marks a switch that reads a
+delayed value.
+
+**Algebraic constraints** (#2032 for SBML's algebraic rules and fast reactions on
+IDAS, #2033 for BNGL; lanl/ssys's GMA and S-system recasts need them too; bngsim
+builds no IDAS today). A restart in a semi-explicit index-1 system
+`x' = f(x, z, t, p; b)`, `0 = c(x, z, t, p; b)`, with a surface
+`g(x, z, t, p) = 0`, owes more than in an ODE:
+
+- x is continuous, and z is solved again on the new branch for consistency
+  (IDAS's `IDACalcIC`), so z may jump;
+- the record holds `z⁻` and `z⁺`. The surface may read z, so its rate takes z's
+  along the constraint: `ġ⁻ = g_x·f⁻ + g_z·ż⁻ + g_t`, with
+  `ż⁻ = −c_z⁻¹·(c_x·f⁻ + c_t)` on the old branch, and
+  `τ = −(g_p + g_x·s_x⁻ + g_z·s_z⁻) / ġ⁻`;
+- the x columns jump by G5's formula, with `f⁻` and `f⁺` read at `(x, z⁻)` and
+  `(x, z⁺)`, and the z columns are solved from the new branch's constraint,
+  `c_x·s_x⁺ + c_z·s_z⁺ + c_p = 0`;
+- a flip after which the constraint has no solution (`c_z` singular) is refused
+  by name.
+
+This is a sketch for #2032 to derive and test, not a guarantee. What phase 3
+owes now is the interface: it writes the crossing handling against one that
+CVODES and IDAS can both sit under (#1781's comment "Decisions for after this
+plan").
+
+## What phase 3 keeps besides
+
+- **The switch analysis is done once per model.** A run's own work at a
+  crossing is numeric. Today every sensitivity run on a model with a time switch
+  solves each crossing again in SymPy (`compute_switch_time_sens`), about 80% of
+  a `coupling_window` run (#1781's comment "Measured while running AMICI on the
+  suite").
+- **A solver option selects the new engine**, not an environment variable, and
+  the old engine stays the default until the new one is at parity or better.
+- **Every number the engine needs to decide a crossing** (when `ġ` is zero, D6's
+  rule, when two state crossings are one instant) is an entry in #1917's
+  tolerance table, with its derivation and the test that pins it.
+- **One deliberate re-baseline** of the nightly, with the comparison below as its
+  reason.
+
+## How phase 3 is judged against this record
+
+The suite's README, "How phase 3's engine is to be judged", sets out the method:
+record main and the new engine on the same machine and draw set, the new engine
+by its solver option, and compare the two records. What counts as passing
+(D10):
+
+- every point AMICI puts on bngsim's design (636 marks, 165 flips and 17 other
+  points) passes on every draw, or what is left of its failure is filed;
+- no point's failure rate rises beyond the draws, unless a decision here moves it
+  (D1's side, D2's instants), and each such point is listed;
+- every failure type new to a point is filed or explained, even on one run;
+- the pooled rate of rare failures is no higher than main's in any family;
+- the limits of G11 are not counted;
+- the corpora's parity with BNG, RoadRunner and AMICI holds or improves;
+- runs are no slower, and sensitivity runs on switch models are compared with
+  #2036's AMICI runs.
+
+The bar is main, not AMICI. Where AMICI does worse than bngsim, the new engine
+must not inherit its failures: on the bends, the residuals and the parked states
+AMICI's rare failures outnumber bngsim's, and it fails every slide, every tie a
+double apart, the triangles' corners and a crossing that lands on an output time
+(the README's "Where AMICI fails").
+
+## Decisions
+
+The maintainer took each decision on 2026-11-29 as proposed, and D8 as (b) once
+the corpora were counted. The options not taken stay listed with each, and why.
+
+**D1. What a row exactly on a crossing reports** (G6). At a row on a jump whose
+time a column moves, the column has no derivative at all: moving the parameter
+moves the crossing to one side of the row or the other, so the two limits are
+the two one-sided derivatives. By the suite's own rule a refusal would be owed.
+At a bend the two limits agree, and there is nothing to decide.
+
+*On a crossing whose instant is known to the bit* (a time crossing, a clock
+crossing under D7, a fixed-time event). Options:
+- (a) the right-hand limit: the state and columns after everything the instant
+  applies. It is what bngsim gives today at time switches and at most clock
+  crossings (G6), and what a run restarted at `t*` holds;
+- (b) the left-hand limit, before anything the instant applies;
+- (c) the side the condition gives at that instant as written: `time() > c` is
+  false at c, so the left; `time() >= c` the right;
+- (d) refuse the columns that move the crossing, at that row only.
+
+*Decided: (a).* (d) is the strict reading, but a fit with data at a dose time
+would be refused, and a gradient-based fit can use a one-sided derivative. With
+(a), the suite's judge accepts only the right-hand side at such crossings.
+
+*On a state crossing or a state-triggered event*, located only to the run's own
+accuracy (G3), the run's located `t*` may fall on either side of the time asked.
+Options:
+- (a) either limit is right, the species included at an event, as the suite's
+  judge accepts today;
+- (b) the side the run's own located crossing puts the row on, with that
+  crossing's time reported beside the row;
+- (c) the right-hand limit, by moving the row's reading to the far side when it
+  falls within the location's accuracy.
+
+*Decided: (a).* (c) would read the right-hand side for a row the true solution
+has not reached.
+
+**D2. Two instants a double apart** (G6, G7). Options:
+- (a) two instants, applied in time order, the second without a CVODES step, so
+  that CVODES's `CV_TOO_CLOSE` (its refusal of a step too short to take) never
+  reaches the caller: a row on each reports its own side;
+- (b) one instant: crossings within a few ulps are merged;
+- (c) two instants, with the columns that move one across the other refused
+  there.
+
+*Decided: (a)* for time crossings and fixed-time events, whose doubles are
+exact, with the refusal an ulp from a tie still permitted where the column has no
+value at the tie (`coincident_and`). State crossings within the root finder's
+tolerance stay one instant. Under (a), #1627 (two events a double apart share one
+stop) and #2003 (the row on one carries the other's jump) stay bugs. Under (b),
+#2003's row is right and its marks come out, and #1627's case is the one that is
+wrong.
+
+**D3. The accuracy owed above the default** (G11). The judges above k = 1e3
+today, each with its reason in its case's `Judge.why`:
+- the narrow pulses' k = 5e3 with the window peak, at every rtol, set from
+  passing points that reach 2.15e3 to 2.33e3 at rtol 1e-12;
+- the clock sawtooths' k = 1e4, where #1998's rows on the jump sit at 3.0e3 to
+  7.2e3 and the highest passing point at 6.2e3 to 7.8e3;
+- `coupling_window`'s 3e3, between its passing points (1.05e3 at most) and
+  #1997's residue (5.89e3 at least);
+- `cube_switch`'s k_state = 1e5, since one ulp of A moves its crossing by 2.2e-8;
+- the convergence rows turned off in many cases, each for its stated reason.
+
+Options:
+- (a) owe k = 1e3, except where a case states more from measured runs or a limit
+  both engines share; once phase 3 lands, review every judge above the default
+  against the new engine's records, keep it where it is the floor, and tighten
+  it where it sat above a bngsim bug;
+- (b) the judges as they stand are the contract, for good;
+- (c) at rtol 1e-12, a narrow feature is owed only that it returns or refuses,
+  with no accuracy judged.
+
+*Decided: (a).* The review is a later child of phase 3.
+
+**D4. What phase 3 does on one surface's slide** (G8). Options:
+- (a) the sliding mode in plain runs; the columns refused by name once a slide
+  begins, their rule a later child;
+- (b) both in phase 3;
+- (c) every slide refused by name, plain runs too, as AMICI in effect does.
+
+*Decided: (a).* bngsim follows some slides today, and (c) would refuse runs it
+answers.
+
+**D5. A flow that reads the joint branch of two slides** (G8, #1634). Options:
+- (a) refused by name, plain runs and columns alike, until #1634's rule lands as a
+  later child;
+- (b) the bilinear rule #1634 proposes now: solve both weights together, so the
+  joint branch's weight is `w1·w2`. bngsim's chatter lands there already: a review
+  of #1915 found `slide_pair_joint`'s Y2 growing at exactly `w1·w2` at rtol 1e-4.
+  The case then gets a closed form;
+- (c) refuse every slide on two surfaces, `slide_pair` included.
+
+*Decided: (a), with (b) as the later child.* Piecewise-linear gene-network
+models, built from steep switches on several thresholds, slide along the
+intersections of their thresholds: a real modelling style, if rare in rule-based
+models.
+
+**D6. The chattering and Zeno guard** (G10). The rule's shape:
+- (a) a crossing of the same switch again within the root finder's tolerance of
+  its last one is first taken as a slide the record misread, and the run enters
+  the sliding mode; the run is refused only if the slide cannot hold either.
+  This needs D4's sliding mode; under D4 (c), such a re-crossing is refused;
+- (b) K crossings of one switch whose gaps shrink geometrically, or fall under a
+  floor scaled to the run's time resolution, are Zeno behaviour, and refused.
+
+The refusal's type:
+- (i) a `SimulationError` with a code of its own (`solver.chattering`), and the
+  switch, the instant and the count in its details;
+- (ii) a new class under `SimulationError`.
+
+And the events' own guards, apart from it: an event that fires 50 times as a
+clamp goes dormant (GH #95), and 100,000 batches at one instant are refused as
+Zeno behaviour (#1158).
+
+*Decided: (a) and (b), with (i), and the events' guards kept as they are.*
+bngsim's codes already tell failures apart without a class for each; the
+sensitivity refusals are classes because `compute_all_sensitivities` retries by
+type. K and the floor are #1917's. #95's dormant event is a silent rule that
+keeps decay-to-zero clamps from firing forever, and changing it would move
+models that run today.
+
+**D7. Whether a clock switch is scheduled** (G2). Options:
+- (a) yes, where #1922 recognizes the clock from the tree, at any constant rate
+  (as `_structurally_unit_rate` does today for a rate of 1): its crossings are
+  worked out from `T0 + k·t` before the run, and again after any event that sets
+  the clock or its rate. Anything else is a state switch;
+- (b) no: every clock switch is a state switch, with a root.
+
+*Decided: (a).* #1781's comment "Two additions to the plan" lists clocks with
+the switches that need no root. It makes #1776's residual a scheduled stop with
+an exact `t*`, whatever its coupling, which is #1779's case, and #1998's moved
+state cannot arise. The witness clocks still check that the state keeps its
+time.
+
+**D8. A branch that is not finite past its own surface** (G1, G3). Under G1 the
+old branch is integrated up to its surface, and CVODES evaluates it a little past
+(the located root is the bracket's far end, and the step that finds it was taken
+on the old branch). `if(X > 0, X^0.5, 0)` is then evaluated at a negative X.
+Today the live comparison never takes that branch there. Options:
+- (a) a value that is not finite is CVODES's recoverable error, and the engine
+  locates the crossing from the last good state; a run that cannot is refused,
+  naming the switch;
+- (b) #1922 marks such a branch, and the engine evaluates it only on its own
+  side, as Modelica's `noEvent` does;
+- (c) such switches are refused by the new engine.
+
+*Decided: (b), counted first.* A text scan of the corpora (2026-11-29; it read
+the expressions and ran nothing) counted the switches the integration reads whose
+condition reads the state, and among them the branches not finite past their
+surfaces:
+
+- BioModels: of 1,323 models, 207 have such switches, and one has such a
+  branch: BIOMD0000000373's `sqrt(abs(x))`, twice. Under G1, `abs` holds its
+  branch past its kink, so the root sees a negative number;
+- BNGL (the 282 distinct models with functions that bng_parity runs): 52 have
+  such switches, and none has such a branch. Eight of RuleHub's examples divide
+  by `max(X, 0.01)` or `max(X, 0.001)`, which stays finite past the kink unless
+  one step carries X to 0;
+- singular on the surface itself, as under today's engine: two
+  (MODEL0478740924, whose pole sits inside an `exp` that IEEE arithmetic keeps
+  finite, and BNGL's `poly`, `1/npoly^2`).
+
+The scan matched patterns (a guard such as `if(X > 0, X^0.5, 0)`, and a clamp
+such as `sqrt(max(X, 0))`); it did not follow a clamp into a user function's
+body, and it left out 38 SBML and 6 BNGL expressions it could not read.
+
+(b) is done so that G1 still holds. #1922 marks a branch that is not finite past
+its own surface, a guard or a clamp alike. While the state is past the surface,
+the engine evaluates that branch at the surface: a clamp of the species for a
+surface on one species (`X^0.5` read at X = 0), a projection onto the surface
+otherwise. The branch never flips inside a step, and the crossing is located and
+restarted exactly. The cost is a corner in the held branch's extension, which may
+cost the step that brackets the crossing a rejection or two. A branch not finite
+on the surface itself (a log, or a division by what vanishes there) cannot be
+helped this way, and is refused by name. A mark the pass misses fails as a
+non-finite value, which the engine reports by name, never as a silent wrong.
+
+(a) needs new machinery to locate a crossing no step can reach, the kind #1781
+removes; `noEvent`'s form of (b) gives up G1 for those switches; (c) refuses
+models that run today.
+
+**D9. How far each path comes under the contract in phase 3** (G12). Options:
+- (a) the compiled and interpreted paths in full (they are one engine);
+  steady state by integration through the engine; Newton's root accepted only on
+  a branch vector its own signs agree with, else solved again on the branches
+  they give, and refused by name when they do not settle; JAX keeps its splits at
+  time and clock crossings, gains the smooth-pulse stops (#1795), and refuses
+  state switches by name, its located crossings a later child;
+- (b) every path in full in phase 3, JAX's state switches included.
+
+*Decided: (a).*
+
+**D10. What counts as passing for phase 3** (above). *Decided:* the list in "How
+phase 3 is judged against this record".
+
+**D11. A time condition the pass cannot solve** (G2). A time condition with no
+crossing time in closed form, or one whose crossings the pass cannot all
+bracket. Options:
+- (a) a root on t, owed what a state crossing is owed (G3): located to the root
+  finder's tolerance, and a pair of crossings inside one step can be missed;
+- (b) a numerical solve before the run, to the double, where the pass can
+  bracket every crossing (a periodic condition, a monotone piece), and (a)
+  elsewhere;
+- (c) refused by name.
+
+*Decided: (b).* `periodic_window`'s `sin(10*time()) > 0.99` has a closed form,
+and is refused today for no reason a parameter gives (#1805).
+
+**D12. The refusal classes** (Refusals). The suite holds an owed refusal only to
+`SensitivityUnsupportedError` or a subclass. Options:
+- (a) the narrowest class that names the cause, as the table lists:
+  `SensitivityRefusedForParametersError` wherever a smaller set of columns may
+  run, since `compute_all_sensitivities` retries one column at a time by that
+  type;
+- (b) only the base class owed; the subclass left to the engine.
+
+*Decided: (a).*
+
+**D13. A state on a surface that more than one solution leaves** (G9's sixth
+case), at the start or where an event leaves it: both flows carry it away, or one
+holds it while the other carries it away. Options:
+- (a) the condition as written decides: the state leaves on its side, or stays
+  parked, as today's live comparison reads it;
+- (b) refused by name, since the model's answer is not unique.
+
+*Decided: (a).* A column of a parameter that moves the state across the
+surface there has no derivative, and its refusal is owed as at a tie (D12).
+
+## What no case checks yet
+
+Phase 3 adds a case for each of these before it relies on the guarantee:
+
+- a grazing crossing, whose moving columns are refused (G5);
+- Zeno behaviour, and one switch crossed many times over a run (G10);
+- a state that starts on a surface, or that an event leaves on one, that more
+  than one solution leaves (D13);
+- two state switches located at one instant whose classifications depend on each
+  other (G9);
+- a branch that is not finite past its surface (D8), BIOMD0000000373's
+  `sqrt(abs(x))` the corpus's one;
+- a time condition with no closed form (D11);
+- an event that lands a state exactly on a surface whose flows carry it across
+  (G9);
+- the compiled and interpreted paths side by side, beyond `cube_switch` (G12);
+- the JAX path on any switch, and the steady-state solver beyond two cases (G12);
+- a state switch within the run's tolerance of an event's time, and a state
+  switch and a time switch on one instant (#945 and #946, closed, whose own
+  tests are outside the suite);
+- a periodic condition on a clock, and `floor` or `%` of a state;
+- a model with thousands of switches, for the cost of the root function and the
+  batch (#1781's "many switches" risk, #1727).
+
+## The cases, and the guarantees each checks
+
+Generated from the "Checked by" paragraphs above: each case lists the guarantees
+whose paragraph names it. "Marks today" counts its marks by the issue each names.
+
+| case | family | guarantees | marks today |
+|---|---|---|---|
+| `time_window` | pulse | G2, G5 | none |
+| `table_index_function` | pulse | G2 | #1657 (6) |
+| `periodic_window` | pulse | G2, G10 | #1805 (4) |
+| `diffrax_gaussian` | pulse | G2, G12 | #1795 (6) |
+| `pulse_time` | pulse | G2, G4, G5 | #1995 (25) |
+| `pulse_clock` | pulse | G2, G4, G5 | #1996 (5), #1997 (40) |
+| `gauss_time` | pulse | G2, G6, G11 | #1799 (8) |
+| `gauss_clock` | pulse | G2, G6, G11 | #1799 (8) |
+| `clock_step` | step | G2, G5, G6, G11 | #1799 (3), #1984 (1), #1985 (12) |
+| `table_step_switch_time` | step | G2, G5, G6 | #1797 (2) |
+| `table_kink_switch_time` | step | G2, G5, G6 | #1797 (2) |
+| `cube_switch` | step | G1, G3, G12 | #1802 (5), #1989 (21) |
+| `late_switch` | step | G3, G6, G11 | #1836 (8) |
+| `step_time` | step | G2, G4, G5 | #1995 (5) |
+| `step_clock` | step | G2, G3, G5 | #1998 (4) |
+| `step_state` | step | G3, G5, G6 | #1799 (2) |
+| `sawtooth_time` | sawtooth | G2, G4, G5 | #1995 (35) |
+| `sawtooth_clock` | sawtooth | G2, G3, G4, G5 | #1996 (2), #1998 (4) |
+| `sawtooth_coupled` | sawtooth | G2, G4, G5, G6 | #1799 (2), #1996 (1) |
+| `decay_bend` | bend | G3, G5 | none |
+| `triangle_time` | bend | G2, G5, G6 | #1799 (40) |
+| `triangle_clock` | bend | G2, G3, G5 | #1998 (16) |
+| `min_state` | bend | G3, G5 | none |
+| `abs_state` | bend | G1, G3, G5 | none |
+| `event_touch_tie` | event | G6, G7 | #1618 (2) |
+| `event_unlisted_value` | event | G2 | #1626 (3) |
+| `event_double_apart` | event | G7 | #1627 (4) |
+| `event_row_short` | event | G6 | #1799 (2) |
+| `event_trigger_step` | event | G3, G5, G6 | #1804 (4) |
+| `event_state_reset` | event | G3, G5, G10 | none |
+| `event_cross_switch` | event | G3, G5, G7 | none |
+| `event_clock_reset` | event | G2, G5, G6, G7 | #1799 (16), #1997 (21) |
+| `clock_triangle_weak` | clock | G2, G4, G5 | #1779 (6) |
+| `clock_step_weak` | clock | G2, G4, G5 | #1779 (5) |
+| `clock_sawtooth_weak` | clock | G2, G4, G5 | #1779 (41) |
+| `clock_sawtooth_literal` | clock | G2, G4, G5 | #1779 (5) |
+| `steady_counter_window` | clock | G2, G12 | #1794 (4) |
+| `counter_onset_sbml` | clock | G2, G5, G12 | #1807 (2) |
+| `steady_slow_threshold` | parked | G9, G12 | #1796 (4) |
+| `slow_threshold_run` | parked | G3, G9 | #1989 (1), #1991 (2) |
+| `parked_zero_window` | parked | G9 | #1798 (2) |
+| `parked_on_surface` | parked | G9 | none |
+| `parked_event_onto` | parked | G7, G9 | #2020 (4) |
+| `parked_asymptote` | parked | G9 | none |
+| `coincident_sum` | coincident | G2, G5, G6, G7 | #1646 (24), #1799 (4), #2003 (12) |
+| `coincident_and` | coincident | G2, G6, G7 | #1799 (28) |
+| `coincident_state` | coincident | G3, G7 | none |
+| `switch_event` | coincident | G2, G6, G7 | #1646 (32), #2004 (24) |
+| `coupling_window` | clock | G2, G4, G5, G6 | #1779 (92), #1799 (4), #1996 (19), #1997 (83) |
+| `coupling_triangle` | clock | G1, G2, G3, G5, G6 | #1779 (12), #1799 (3), #1998 (11) |
+| `coupling_sawtooth` | clock | G2, G4, G5 | #1779 (79), #1996 (9) |
+| `coupling_gauss` | clock | G2 | #2007 (120) |
+| `coupling_step` | clock | G2, G3, G5, G11 | #1779 (38), #1985 (4), #1998 (10) |
+| `residual_diff` | residual | G3, G5 | none |
+| `residual_product` | residual | G3, G5 | none |
+| `residual_sum` | residual | G3, G5 | #2008 (11) |
+| `residual_feedback` | residual | G3, G5 | none |
+| `slide_constant` | slide | G8 | none |
+| `slide_species` | slide | G8, G10 | none |
+| `slide_species_sbml` | slide | G8, G10, G12 | #2023 (40) |
+| `slide_time` | slide | G8 | none |
+| `slide_exit` | slide | G8 | none |
+| `slide_curved` | slide | G8, G10 | #2021 (24) |
+| `slide_pair` | slide | G8, G10 | #1634 (32) |
+| `slide_pair_joint` | slide | G8, G10 | #1634 (32) |
