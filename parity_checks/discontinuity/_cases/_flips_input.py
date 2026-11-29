@@ -20,22 +20,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-DOC = """The coin flips of #1914's family cases and #1915's coincident surfaces and
-events: points whose outcome changes as the step sequence moves by an ulp or so,
-left out of the sweep and the slice with their counts (issues #1914 and #1915,
-phase 0 of #1781). #1915's are below #1914's, with their own count of runs.
+DOC = """The coin flips of the discontinuity suite: points whose outcome changes
+as the step sequence moves by an ulp or so, left out of the sweep and the slice
+with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
+family cases come first, #1915's below them with their own count of runs, and
+#1912's and #1913's cases last, on #1915's runs.
 
-Every point of the 14 family cases was run 263 times: at the committed atol,
-and at ``atol_ratio*(1 + d)`` for 262 values of d up to 2.5e-11 in size (24
-spread over |d| <= 1e-12, 23 from 1e-12 to 2.3e-11, 192 at
-+-(m*0.2603e-12 + 0.0137e-12) for m = 1..96, and the review's 23). Each such
-change moves the step sequence and nothing else. A point here changed outcome
+Every point of the 14 family cases was run 545 times (#2037): at the committed
+atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
+first 263 are #1914's own (24 spread over |d| <= 1e-12, 23 from 1e-12 to
+2.3e-11, 192 at +-(m*0.2603e-12 + 0.0137e-12) for m = 1..96, and the review's
+23); the other 282 are the runs of #1915's 480 (below) at an atol those do not run. Each
+such change moves the step sequence and nothing else. A point here changed outcome
 over those runs, or passed all of them but on one rose to within 2 times its
 allowance from a median at most two thirds of that: an excursion of #1997 or
 #1999 that another step sequence may carry past it. Every other point kept its
 outcome on every run, every mark failing and every other point passing. Most
 are #1799's short row, which shows on some step sequences only; the count is how
-many of the 263 passed.
+many of the 545 passed.
 
 The list is what those runs found, not a bound: a point outside it can still
 change outcome on another step sequence, at about 1 run in 250 or rarer for the
@@ -43,15 +45,15 @@ kinds here. A single new row of these kinds in the nightly's diff, after a
 change that moves the step sequence, is that and not a regression.
 
 This table is written by ``discontinuity_draws.py flips`` from draw records of
-these runs (``runs1914`` and ``runs1915``, #2002): edit ``_flips_input.py`` and
+these runs (``runs1914_1915`` and ``runs1915``, #2002): edit ``_flips_input.py`` and
 regenerate it, rather than editing it here.
 """
 
 #: The runs each count is over, by the name the table gives it.
-RUNS = {"RUNS": 263, "RUNS_1915": 480}
+RUNS = {"RUNS": 545, "RUNS_1915": 480}
 RUNS_DOC = {
-    "RUNS": "How many runs each point was read over.",
-    "RUNS_1915": "How many runs each #1915 point was read over.",
+    "RUNS": "How many runs each #1914 point was read over.",
+    "RUNS_1915": "How many runs each #1915 point, and each of #1912's and #1913's, was read over.",
 }
 
 
@@ -75,7 +77,7 @@ class Section:
 SECTIONS = (
     Section(
         name="1914",
-        set="runs1914",
+        set="runs1914_1915",
         runs_name="RUNS",
         flips_name="FLIPS",
         cases=(
@@ -207,6 +209,49 @@ SECTIONS = (
             "chatter_type": "failed every run, as a time-out past the 1 s budget on some and CV_CONV_FAILURE on others (#2021): no one strict mark holds it",
         },
         flips_doc="",
+    ),
+    Section(
+        name="1912",
+        set="runs1915",
+        runs_name="RUNS_1915",
+        flips_name="FLIPS_1912",
+        cases=(
+            "time_window",
+            "table_index_function",
+            "periodic_window",
+            "diffrax_gaussian",
+            "clock_step",
+            "table_step_switch_time",
+            "table_kink_switch_time",
+            "cube_switch",
+            "late_switch",
+            "decay_bend",
+            "event_touch_tie",
+            "event_unlisted_value",
+            "event_double_apart",
+            "event_row_short",
+            "event_trigger_step",
+            "clock_triangle_weak",
+            "clock_step_weak",
+            "clock_sawtooth_weak",
+            "clock_sawtooth_literal",
+            "steady_counter_window",
+            "counter_onset_sbml",
+            "steady_slow_threshold",
+            "slow_threshold_run",
+            "parked_zero_window",
+        ),
+        band=True,
+        comment="# ── #1912's and #1913's cases (#2037) ─────────────────────────────────────\n#\n# Each point of the 24 cases, exclusions included, was run 480 times, as #1915's\n# were: at the committed atol, at 239 values of d on #1914's grid and at 240\n# drawn at random. The rule is #1915's part 2's, band included.",
+        why={
+            "lost1984": "on the runs that failed, the column's jump at the crossing was lost from there on, with no error (#1984): dX/dc = 0 for 2.45 at t = 26",
+            "lost1984_or_short": "on the runs that failed, the column's jump at the crossing was lost from there on, with no error (#1984), dX/dc = 0 for 2.45 at t = 26; or its row on the crossing came back a few ulps short, too few for the uniform grid's check, holding the column past the crossing (#1799), dX/dc = 6.67 for 0",
+            "weak_twice": "on the runs that failed, the k_clock columns came back at twice their value at t = 30, with no error (#1779's weakly coupled crossing): dX/dk_clock = 0.0949 for 0.0475 at b = 0.08",
+            "weak_cols": "on the runs that failed, the k_clock columns came back wrong with no error, of the other sign and about 5e4 times their size at t = 30 (#1779's weakly coupled crossing): dX/dk_clock = 2035 for -0.042 at b = 0.05, 400 for -0.0081 at b = 0.01 and 3301 for -0.070 at b = 0.08",
+            "weak_stall": "on the runs that failed, the weakly coupled crossing stalled (#1779): CVODE made no progress, or the run was cut off by the case's 10 s limit, where the runs that passed took a second or less",
+            "weak_plain": "on the runs that failed, the plain run's species came back just past the allowance (#1779's weakly coupled crossing)",
+        },
+        flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
     ),
 )
 
@@ -384,4 +429,4 @@ KIND_OVERRIDES: dict[str, tuple[str, str]] = {
 NEAR_MARK_PHRASE = {"moved": "with #1998's moved state"}
 
 #: The table's last lines, as written.
-TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'
+TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'

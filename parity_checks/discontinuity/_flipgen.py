@@ -3,8 +3,8 @@
 ``_cases/_flips.py`` lists the points left out of the sweep because their
 outcome rides on the step sequence, each with how many of its runs passed and
 why the others failed. This writes it from what records measured, section by
-section (#1914's cases from a record of ``runs1914``, #1915's from one of
-``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
+section (#1914's cases from a record of ``runs1914_1915``, #1915's and #1912's
+and #1913's from one of ``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
 give: the prose, the texts of each failure kind, and the entries no record of
 these sets can reproduce.
 
@@ -35,7 +35,7 @@ signatures no rule names (a new kind of failure is a finding to file, not an
 entry to write blind); a carried entry the record contradicts.
 
 ``check`` compares a generated module with the committed one by what it
-means: ``RUNS``, ``RUNS_1915``, ``WHY``, ``FLIPS``, ``FLIPS_1915``, ``ALL``
+means: ``RUNS``, ``RUNS_1915``, ``WHY``, ``FLIPS``, ``FLIPS_1915``, ``FLIPS_1912``, ``ALL``
 and every case's ``for_case``.
 """
 
@@ -268,11 +268,62 @@ def kind_1915_3(key: str, pt: ST.Point) -> str | None:
     return None
 
 
+#: #1912's weakly coupled clock cases: #1779's crossing, which the clock
+#: carries far faster than its species.
+WEAK_CLOCK = ("clock_step_weak", "clock_sawtooth_weak", "clock_triangle_weak")
+
+
+def kind_1912(key: str, pt: ST.Point) -> str | None:
+    """#1912's and #1913's, as most of a point's failing runs failed, each
+    held to the failure its text names. ``clock_step``: a row on the crossing
+    come back short (#1799); at rtol 1e-12 the k_clock column at the crossing
+    past the allowance (#1985); otherwise a column off past the crossing, its
+    jump lost (#1984), except on the uniform grid, whose check lets a row on
+    the crossing come back short by a few ulps, holding the column past it
+    (#1799) on some of those runs. The weakly coupled clock cases (#1779): a
+    stall, cut off by the case's limit or giving out; a column wrong with no
+    error; a plain run's species past the allowance."""
+    if _lost(pt):
+        return None
+    name = _case(key)
+    if name == "clock_step":
+        rtol12 = "rtol=1e-12" in key
+        uniform = "grid=u31" in key or "grid=u4" in key
+
+        def run(sig: str) -> str | None:
+            if sig in ("short_row", "late_row"):
+                return "short"
+            if not sig.startswith("tol:d"):
+                return None
+            col = sig.split("@", 1)[0]
+            if rtol12 and col.endswith("/dk_clock"):
+                return "k_clock"
+            return "lost1984_or_short" if uniform else "lost1984"
+
+        return _most(pt, run)
+    if name in WEAK_CLOCK:
+
+        def weak(sig: str) -> str | None:
+            if sig in ("timeout", "stall", "cverr", "conv"):
+                return "weak_stall"
+            if sig.startswith("tol:d") and sig.split("@", 1)[0].endswith("/dk_clock"):
+                return {"clock_step_weak": "weak_twice", "clock_sawtooth_weak": "weak_cols"}.get(
+                    name
+                )
+            if sig.startswith("tol:") and not sig.startswith("tol:d") and _sens(key) == "none":
+                return "weak_plain"
+            return None
+
+        return _most(pt, weak)
+    return None
+
+
 KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
     "1914": kind_1914,
     "1915-1": kind_1915_1,
     "1915-2": kind_1915_2,
     "1915-3": kind_1915_3,
+    "1912": kind_1912,
 }
 
 
@@ -613,8 +664,8 @@ def check(text: str, committed=None, cases=None) -> list[str]:
     for name in ("RUNS", "RUNS_1915"):
         if ns.get(name) != getattr(committed, name):
             out.append(f"{name}: {ns.get(name)!r} for {getattr(committed, name)!r}")
-    for name in ("WHY", "FLIPS", "FLIPS_1915", "ALL"):
-        a, b = ns.get(name, {}), getattr(committed, name)
+    for name in ("WHY", "FLIPS", "FLIPS_1915", "FLIPS_1912", "ALL"):
+        a, b = ns.get(name, {}), getattr(committed, name, {})
         for k in sorted(set(a) | set(b)):
             if a.get(k) != b.get(k):
                 out.append(f"{name}[{k!r}]: {_short(a.get(k))} for {_short(b.get(k))}")

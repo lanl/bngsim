@@ -74,9 +74,9 @@ A case is a `Case` in `_cases/<family>.py` (`_case.py` documents each field):
   and fails on others as atol moves in its last digits (by 1 part in 1e12 to 2.5
   in 1e11), or one that passed every such run but came within 2 times of its
   allowance on one, from a median well below it. No mark can hold such a point,
-  and it would flap from night to night. #1914's and #1915's cases take theirs
-  from `_cases/_flips.py`, which `discontinuity_draws.py flips` writes from draw
-  records (below);
+  and it would flap from night to night. Every case takes its own from
+  `_cases/_flips.py`, which `discontinuity_draws.py flips` writes from draw
+  records (below; #1912's and #1913's cases since #2037);
 * **its known failures**: a point that fails on main for a filed bug names the
   issue (`Known`), and the narrowest type it fails with, as a class or as the
   name of one of bngsim's (`"SimulationError"`, `"SimulationTimeout"` for a
@@ -157,7 +157,7 @@ ratios and each convergence row's outcome.
 
 **Read distributions** when the change can: the integrator, CVODES's options,
 the compiler or platform, a new solver option, and #1781's phase 3 above all.
-One run's rows then mix real changes with the flips #1914 and #1915 found:
+One run's rows then mix real changes with the flips the draws found:
 points whose outcome changes on some step sequences only, some of them on one
 run in 480. The flip table is what those runs found, not a bound.
 
@@ -204,6 +204,7 @@ an efficiency core runs slower, and a run near its budget could time out there.
 | `d0` | 1 | the nightly's own run |
 | `runs1914` | 263 | #1914's runs: d = 0, `sym24` (24 over \|d\| <= 1e-12), `up23` (1e-12 to 2.3e-11), `m192` (+-(m·0.2603e-12 + 0.0137e-12)) and `review23_1914`, its review's 23. d = 1e-12 runs twice |
 | `runs1915` | 480 | #1915's runs: `grid1915` (240, d = 0 first) and `random4242` (240) |
+| `runs1914_1915` | 545 | #2037's, for #1914's cases: `runs1914`, then the 282 of `runs1915` at an atol it does not run. A draw is told by `1 + d`: 136 of `grid1915`'s 192 differ from `m192` in d's last bits but not in atol, and do not run again |
 | `random:SEED:N` | N | fresh draws by #1915's random rule, for a new round |
 
 **A record** is a directory: a header (the set, the build, the suite's digest,
@@ -271,7 +272,7 @@ state (#1916); the record and the comparison are the evidence.
 
 ```bash
 .venv/bin/python parity_checks/discontinuity/discontinuity_draws.py flips \
-    --record runs1914=/tmp/draws/r1914 --record runs1915=/tmp/draws/r1915 --check
+    --record runs1914_1915=/tmp/draws/u --record runs1915=/tmp/draws/r1915 --check
 ```
 
 `--check` compares the table it would write with the committed one by what it
