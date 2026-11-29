@@ -246,10 +246,10 @@ SECTIONS = (
         why={
             "lost1984": "on the runs that failed, the column's jump at the crossing was lost from there on, with no error (#1984): dX/dc = 0 for 2.45 at t = 26",
             "lost1984_or_short": "on the runs that failed, the column's jump at the crossing was lost from there on, with no error (#1984), dX/dc = 0 for 2.45 at t = 26; or its row on the crossing came back a few ulps short, too few for the uniform grid's check, holding the column past the crossing (#1799), dX/dc = 6.67 for 0",
-            "weak_twice": "on the runs that failed, the k_clock columns came back at twice their value at t = 30, with no error (#1779's weakly coupled crossing): dX/dk_clock = 0.0949 for 0.0475 at b = 0.08",
+            "weak_twice": "on the runs that failed, the k_clock columns came back at twice their value at t = 30, with no error (#1779's weakly coupled crossing): dX/dk_clock = 0.0344 for 0.0172 at b = 0.03, 0.0581 for 0.0290 at b = 0.05 and 0.0949 for 0.0475 at b = 0.08, on every run that failed",
             "weak_cols": "on the runs that failed, the k_clock columns came back wrong with no error, of the other sign and about 5e4 times their size at t = 30 (#1779's weakly coupled crossing): dX/dk_clock = 2035 for -0.042 at b = 0.05, 400 for -0.0081 at b = 0.01 and 3301 for -0.070 at b = 0.08",
             "weak_stall": "on the runs that failed, the weakly coupled crossing stalled (#1779): CVODE made no progress, or the run was cut off by the case's 10 s limit, where the runs that passed took a second or less",
-            "weak_plain": "on the runs that failed, the plain run's species came back just past the allowance (#1779's weakly coupled crossing)",
+            "weak_plain": "on the runs that failed, the plain run's Y came back about 3.1e-6 high at t = 30, 1.0e3 to 1.1e3 times its tolerance, where its other runs hold a median of 6: a step sequence on which the weakly coupled crossing goes wrong without its columns (the case marks its plain runs at rtol 1e-11 against #1779)",
         },
         flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
     ),

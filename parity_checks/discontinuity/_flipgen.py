@@ -332,14 +332,19 @@ KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
 
 def near(pt: ST.Point, band: bool) -> tuple[float, float] | None:
     """(max, median) of a point that passed every run but came close, or
-    None."""
-    rs = pt.ratios
-    if not rs or pt.k <= 0:
+    None. Each run is read against its own allowance (``Point.fracs``: its
+    species' ratio over k_state or its columns' over k_sens, whichever is
+    nearer), so a case whose two k differ (#2037: ``clock_step``'s k_sens of
+    50 beside a k_state of 1e3) is read by the one its run is near; the
+    numbers returned are that run's ratio and the median ratio."""
+    fs = pt.fracs
+    if not fs or len(fs) != len(pt.ratios):
         return None
-    mx, med = max(rs), _median(rs)
-    if mx > NEAR_HALF * pt.k and med <= NEAR_MEDIAN * mx and len(set(rs)) > 1:
+    top = max(range(len(fs)), key=fs.__getitem__)
+    mx, med = pt.ratios[top], _median(pt.ratios)
+    if fs[top] > NEAR_HALF and _median(fs) <= NEAR_MEDIAN * fs[top] and len(set(fs)) > 1:
         return mx, med
-    if band and mx > pt.k / BAND:
+    if band and fs[top] > 1 / BAND:
         return mx, med
     return None
 
@@ -352,12 +357,13 @@ def _median(rs) -> float:
 
 def near_mark(pt: ST.Point) -> tuple[float, float] | None:
     """(min, median), over the runs its ratio judged, of a point that failed
-    every run but on one of those came within ``BAND`` of k."""
-    rs = pt.ratios
-    if not rs or pt.passed:
+    every run but on one of those came within ``BAND`` of its allowance, each
+    run read against its own (``near``)."""
+    fs = pt.fracs
+    if not fs or pt.passed or len(fs) != len(pt.ratios):
         return None
-    mn = min(rs)
-    return (mn, _median(rs)) if mn < BAND * pt.k else None
+    low = min(range(len(fs)), key=fs.__getitem__)
+    return (pt.ratios[low], _median(pt.ratios)) if fs[low] < BAND else None
 
 
 def _beside_short(pt: ST.Point) -> ST.Point:

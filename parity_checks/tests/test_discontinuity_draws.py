@@ -1600,3 +1600,25 @@ def test_1912s_section_is_measured_on_1915s_runs_with_its_texts():
         assert "#1779" in sec.why[kind], kind
     for kind in ("weak_twice", "weak_cols"):
         assert "with no error" in sec.why[kind], kind
+
+
+def test_a_near_miss_is_read_against_each_runs_own_allowance():
+    """#2037: ``clock_step`` holds species to k_state = 1e3 and columns to
+    k_sens = 50. A run's column ratio of 45 is 0.9 of its allowance: near,
+    though under a tenth of the larger k; a mark failing at 70 is within 1.5
+    times of its allowance, and one at 80 is not."""
+
+    def pt(cols, failed=0, state=1.0):
+        p = ST.Point("x|1", "clock_step", n=len(cols), passed=len(cols) - failed, k=1e3)
+        p.ratios = [max(state, c) for c in cols]
+        p.fracs = [max(state / 1e3, c / 50.0) for c in cols]
+        return p
+
+    assert G.near(pt([45.0] * 10), band=True) == (45.0, 45.0)
+    assert G.near(pt([45.0] * 10), band=False) is None  # its median is high
+    assert G.near(pt([5.0] * 9 + [45.0]), band=False) == (45.0, 5.0)
+    assert G.near(pt([5.0] * 9 + [20.0]), band=True) is None  # 0.4 of 50
+    # A species ratio of 600 is 0.6 of k_state: under the band, beside columns at 5.
+    assert G.near(pt([5.0] * 10, state=600.0), band=True) is None
+    assert G.near_mark(pt([70.0] + [90.0] * 9, failed=10)) == (70.0, 90.0)
+    assert G.near_mark(pt([80.0] * 10, failed=10)) is None
