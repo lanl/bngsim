@@ -1291,34 +1291,51 @@ def test_a_row_left_out_of_the_baseline_since_that_night_is_reported_not_alerted
     now = fresh_with(A_ode=None)
     assert V.left_out(then, now) == {"A|ode"}
     assert V.left_out(then, then) == set()
-    # (One case of five is under the coverage floor's 90%; the floor is not
-    # what this tests, so it is lowered here.)
-    r = V.diff(BASE, now, left_out=V.left_out(then, now), min_fraction=0.5)
-    assert r["n_alerts"] == 0 and r["regressed"] == []
-    assert r["changed"] == [
-        {
-            "case": "A|ode",
-            "before": "PASS",
-            "after": "MISSING",
-            "note": "[left out of the committed baseline since then]",
-        }
+    r = V.diff(BASE, now, left_out=V.left_out(then, now))
+    assert r["n_alerts"] == 0 and r["regressed"] == [] and r["changed"] == []
+    assert r["left_out"] == [
+        {"case": "A|ode", "before": "PASS", "after": "MISSING", "note": V.LEFT_OUT_NOTE}
     ]
-    assert "left out of the committed baseline since then" in V.render_md(r, "x")
+    assert "Not in the committed baseline, which held them that night" in V.render_md(r, "x")
     # Without it, the missing row is the regression the comparison exists for.
-    assert V.diff(BASE, now, min_fraction=0.5)["alerts"]["regressed"] == 1
+    assert V.diff(BASE, now)["alerts"]["regressed"] == 1
     # A case the baseline still holds, missing tonight, still alerts.
-    r = V.diff(BASE, fresh_with(A_ode=None, B_ode=None), left_out={"A|ode"})
+    r = V.diff(BASE, fresh_with(A_ode=None, B_ode=None), left_out={"A|ode"}, min_fraction=0.5)
     assert [x["case"] for x in r["regressed"]] == ["B|ode"]
     # A failing row left out is listed the same way, not under "dropped".
     r = V.diff(BASE, fresh_with(C_ode=None), left_out={"C|ode"})
-    assert r["dropped"] == [] and r["changed"][0]["case"] == "C|ode"
+    assert r["dropped"] == [] and r["left_out"][0]["case"] == "C|ode"
+
+
+def test_a_left_out_row_that_still_runs_and_regresses_still_alerts():
+    # The baseline dropped A, but the suite still runs it and it now fails: that
+    # is a regression, whatever the baseline holds.
+    r = V.diff(BASE, fresh_with(A_ode=rec("DIFF")), left_out={"A|ode"})
+    assert [x["case"] for x in r["regressed"]] == ["A|ode"] and r["left_out"] == []
+
+
+def test_the_coverage_floor_does_not_count_rows_the_baseline_left_out():
+    # Two of five left out: three of five tonight is under 90%, but all three of
+    # the cases still covered ran.
+    tonight = fresh_with(A_ode=None, B_ode=None)
+    assert V.diff(BASE, tonight)["alerts"]["incomplete"] == 1
+    r = V.diff(BASE, tonight, left_out={"A|ode", "B|ode"})
+    assert r["alerts"]["incomplete"] == 0 and r["n_alerts"] == 0
+    # Only rows missing tonight are subtracted: a left-out row that still runs
+    # is coverage, and a missing row the baseline holds is coverage lost.
+    r = V.diff(BASE, fresh_with(A_ode=None, B_ode=None), left_out={"A|ode"})
+    assert r["alerts"]["incomplete"] == 1
+    # A and B left out, A still runs: only B is subtracted, so three of the
+    # four covered is under 90% once C is missing too.
+    r = V.diff(BASE, fresh_with(B_ode=None, C_ode=None), left_out={"A|ode", "B|ode"})
+    assert r["alerts"]["incomplete"] == 1
 
 
 def test_cli_reads_the_rows_the_baseline_left_out(tmp_path):
     last_night = _write(tmp_path, "prev.json", BASE)
     tonight = _write(tmp_path, "tonight.json", fresh_with(A_ode=None))
     then = _write(tmp_path, "then.json", BASE)
-    args = ["diff", "--baseline", last_night, "--fresh", tonight, "--min-fraction", "0.5"]
+    args = ["diff", "--baseline", last_night, "--fresh", tonight]
     assert V.main(args) == 1
     assert V.main([*args, "--baseline-then", then, "--baseline-now", tonight]) == 0
     # Both files are needed: either alone excuses nothing.

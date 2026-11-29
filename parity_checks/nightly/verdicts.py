@@ -416,10 +416,15 @@ def rebaselined(then: dict, now: dict) -> dict[str, dict]:
 
 
 def left_out(then: dict, now: dict) -> set[str]:
-    """The cases the committed baseline dropped between two of its versions: a
-    pull request that leaves a row out of its suite (a flip table's, #2037)
+    """The cases the committed baseline dropped between two of its versions, as
+    a pull request that leaves a row out of its suite (a flip table's, #2037)
     records the baseline without it."""
     return set(then["cases"]) - set(now["cases"])
+
+
+#: Why a case missing tonight is not alerted on: the committed baseline held it
+#: as of the earlier night's commit and holds it no longer.
+LEFT_OUT_NOTE = "not in the committed baseline, which held it that night"
 
 
 def _verdict(rec: dict) -> tuple:
@@ -496,11 +501,17 @@ def diff(
 
     ``left_out`` names the cases the committed baseline dropped since ``base``
     was run (:func:`left_out`). Between two nights, such a case missing tonight
-    was left out of its suite by a reviewed pull request, as a flip table leaves
-    out a point whose outcome rides on the step sequence: it is reported, not
-    alerted, on that pull request's own run and on the first night after it
-    merges. A case missing tonight that the baseline still holds alerts as
-    before.
+    is listed under ``left_out``, reported and not alerted, and the coverage
+    floor does not count it: a pull request that leaves a row out of its suite,
+    as a flip table leaves out a point whose outcome rides on the step
+    sequence, records the baseline without it, and would otherwise alert on its
+    own run and on the first night after it merges. The rule trusts that the
+    baseline was recorded on review, as ``rebaselined`` does; it does not read
+    the suite. A case missing tonight that the baseline still holds alerts as
+    before, and so does a left-out case that still runs and regresses. (On a
+    run from a checkout older than ``base``'s night, a case added since then is
+    in ``left_out`` too, which the note's wording allows for: it was alerted on
+    before, as missing, which was no truer.)
 
     ``baseline_now`` is the committed baseline. It matters only where ``base``
     judged against the live reference and ``fresh`` replayed the reference
@@ -537,6 +548,7 @@ def diff(
     b, f = base["cases"], fresh["cases"]
 
     regressed, new_crash, improved, changed, new, dropped = [], [], [], [], [], []
+    excused: list[dict] = []
     for cid in sorted(set(b) | set(f)):
         br, fr = b.get(cid), f.get(cid)
         if br is None:
@@ -546,7 +558,7 @@ def diff(
         if fr is None:
             item = {"case": cid, "before": _label(br), "after": "MISSING", "note": ""}
             if cid in left_out:
-                changed.append({**item, "note": "[left out of the committed baseline since then]"})
+                excused.append({**item, "note": LEFT_OUT_NOTE})
             else:
                 (regressed if bo in good else dropped).append(item)
             continue
@@ -664,7 +676,9 @@ def diff(
                 backend_miss.append({"case": c, "after": be, "note": f"expected {expect_backend}"})
 
     n_base, n_fresh = len(b), len(f)
-    incomplete = n_fresh == 0 or (n_base > 0 and n_fresh < min_fraction * n_base)
+    # A case the baseline left out since then is not coverage lost.
+    n_covered = n_base - len(excused)
+    incomplete = n_fresh == 0 or (n_covered > 0 and n_fresh < min_fraction * n_covered)
 
     alerts = {
         "regressed": len(regressed),
@@ -697,6 +711,7 @@ def diff(
         "changed": changed,
         "new": new,
         "dropped": dropped,
+        "left_out": excused,
         "thresholds": {
             "work_ratio": work_ratio,
             "work_total_ratio": work_total_ratio,
@@ -940,8 +955,9 @@ def render_md(result: dict, label: str = "", limit: int = 40) -> str:
         ("changed", "Changed, not alerted (between failing states, or for the [reason] given)"),
         ("new", "New cases (not in baseline)"),
         ("dropped", "Failing cases no longer in the run"),
+        ("left_out", "Not in the committed baseline, which held them that night: not alerted"),
     ):
-        rows = result[name]
+        rows = result.get(name, [])
         if rows:
             lines += [f"<details><summary>{title}: {len(rows)}</summary>", ""]
             cols = (

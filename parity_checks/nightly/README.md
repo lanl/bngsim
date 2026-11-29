@@ -87,7 +87,9 @@ baseline re-recorded since that night's commit, which tonight matches, is report
 there and not alerted: it was reviewed when it was recorded, as a pull request that
 makes a check stricter records the rows it moves. So is a row the baseline left out
 since then, missing tonight, as a pull request that leaves points out of a suite
-records the baseline without them (#2037's flip table). So is solver work the baseline
+records the baseline without them (#2037's flip table): it is listed apart, and the
+coverage floor does not count it. A left-out row that still runs and regresses
+alerts as ever. So is solver work the baseline
 re-recorded, where tonight does not exceed it: such a case is left out of that
 night's work comparison, per case and in the totals. In that night-to-night
 comparison a flip into or out of TIMEOUT is reported, not alerted: two single nights
