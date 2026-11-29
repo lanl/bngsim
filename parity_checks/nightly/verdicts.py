@@ -415,6 +415,13 @@ def rebaselined(then: dict, now: dict) -> dict[str, dict]:
     }
 
 
+def left_out(then: dict, now: dict) -> set[str]:
+    """The cases the committed baseline dropped between two of its versions: a
+    pull request that leaves a row out of its suite (a flip table's, #2037)
+    records the baseline without it."""
+    return set(then["cases"]) - set(now["cases"])
+
+
 def _verdict(rec: dict) -> tuple:
     return rec["outcome"], rec.get("subclass")
 
@@ -455,6 +462,7 @@ def diff(
     timeout_flips_info: bool = False,
     phases_may_differ: bool = False,
     rebaselined: dict[str, dict] | None = None,
+    left_out: set[str] | None = None,
     baseline_now: dict | None = None,
 ) -> dict:
     """Compare two verdict files of the same kind. Returns a JSON-able result.
@@ -486,6 +494,14 @@ def diff(
     goes for solver work: a case whose work was re-recorded, and which tonight
     does not exceed, is left out of the work comparison (``rebaselined_work``).
 
+    ``left_out`` names the cases the committed baseline dropped since ``base``
+    was run (:func:`left_out`). Between two nights, such a case missing tonight
+    was left out of its suite by a reviewed pull request, as a flip table leaves
+    out a point whose outcome rides on the step sequence: it is reported, not
+    alerted, on that pull request's own run and on the first night after it
+    merges. A case missing tonight that the baseline still holds alerts as
+    before.
+
     ``baseline_now`` is the committed baseline. It matters only where ``base``
     judged against the live reference and ``fresh`` replayed the reference
     archive, as when a replay follows the weekly live night (issue #1599). The
@@ -505,6 +521,7 @@ def diff(
     """
     flaky = flaky or {}
     rebaselined = rebaselined or {}
+    left_out = left_out or set()
     committed = (baseline_now or {}).get("cases") or {}
     src_b, src_f = reference_source(base), reference_source(fresh)
     after_live = (
@@ -528,7 +545,10 @@ def diff(
         bo = br["outcome"]
         if fr is None:
             item = {"case": cid, "before": _label(br), "after": "MISSING", "note": ""}
-            (regressed if bo in good else dropped).append(item)
+            if cid in left_out:
+                changed.append({**item, "note": "[left out of the committed baseline since then]"})
+            else:
+                (regressed if bo in good else dropped).append(item)
             continue
         fo = fr["outcome"]
         item = {"case": cid, "before": _label(br), "after": _label(fr), "note": fr.get("note", "")}
@@ -950,6 +970,14 @@ def _rebaselined_from(then: str, now: str) -> dict[str, dict]:
     return rebaselined(load_verdicts(Path(then)), load_verdicts(Path(now)))
 
 
+def _left_out_from(then: str, now: str) -> set[str]:
+    """:func:`left_out` between two committed baseline files; nothing when either
+    is not given or not there."""
+    if not (then and now and Path(then).exists() and Path(now).exists()):
+        return set()
+    return left_out(load_verdicts(Path(then)), load_verdicts(Path(now)))
+
+
 def _cmd_diff(args) -> int:
     fresh = load_verdicts(Path(args.fresh))
     base_path = Path(args.baseline)
@@ -992,6 +1020,7 @@ def _cmd_diff(args) -> int:
         timeout_flips_info=args.timeout_flips_info,
         phases_may_differ=args.phases_may_differ,
         rebaselined=_rebaselined_from(args.baseline_then, args.baseline_now),
+        left_out=_left_out_from(args.baseline_then, args.baseline_now),
         baseline_now=(
             load_verdicts(Path(args.baseline_now))
             if args.baseline_now and Path(args.baseline_now).exists()
@@ -1143,7 +1172,8 @@ def main(argv=None) -> int:
         default="",
         help="the committed baseline as of the --baseline run's commit; with "
         "--baseline-now, a change into a verdict the baseline re-recorded since "
-        "then is reported, not alerted",
+        "then, or a case it left out since then and missing tonight, is reported, "
+        "not alerted",
     )
     d.add_argument(
         "--baseline-now",

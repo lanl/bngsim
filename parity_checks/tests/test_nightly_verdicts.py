@@ -1281,3 +1281,48 @@ def test_gate_fails_a_new_case_the_harness_cannot_score():
     baseline would match itself on every later run."""
     r = V.gate(SBML_BASE, sbml_with(c00006=srec("harness_error")))
     assert _gate_classes(r) == {"harness_error": ["00006"]} and r["n_fix"] == 1
+
+
+def test_a_row_left_out_of_the_baseline_since_that_night_is_reported_not_alerted():
+    # #2037: a flip table leaves A out of its suite and the baseline is recorded
+    # without it. Against the night before, A is missing tonight, which the pull
+    # request reviewed: on its own run and on the first night after it merges.
+    then = BASE
+    now = fresh_with(A_ode=None)
+    assert V.left_out(then, now) == {"A|ode"}
+    assert V.left_out(then, then) == set()
+    # (One case of five is under the coverage floor's 90%; the floor is not
+    # what this tests, so it is lowered here.)
+    r = V.diff(BASE, now, left_out=V.left_out(then, now), min_fraction=0.5)
+    assert r["n_alerts"] == 0 and r["regressed"] == []
+    assert r["changed"] == [
+        {
+            "case": "A|ode",
+            "before": "PASS",
+            "after": "MISSING",
+            "note": "[left out of the committed baseline since then]",
+        }
+    ]
+    assert "left out of the committed baseline since then" in V.render_md(r, "x")
+    # Without it, the missing row is the regression the comparison exists for.
+    assert V.diff(BASE, now, min_fraction=0.5)["alerts"]["regressed"] == 1
+    # A case the baseline still holds, missing tonight, still alerts.
+    r = V.diff(BASE, fresh_with(A_ode=None, B_ode=None), left_out={"A|ode"})
+    assert [x["case"] for x in r["regressed"]] == ["B|ode"]
+    # A failing row left out is listed the same way, not under "dropped".
+    r = V.diff(BASE, fresh_with(C_ode=None), left_out={"C|ode"})
+    assert r["dropped"] == [] and r["changed"][0]["case"] == "C|ode"
+
+
+def test_cli_reads_the_rows_the_baseline_left_out(tmp_path):
+    last_night = _write(tmp_path, "prev.json", BASE)
+    tonight = _write(tmp_path, "tonight.json", fresh_with(A_ode=None))
+    then = _write(tmp_path, "then.json", BASE)
+    args = ["diff", "--baseline", last_night, "--fresh", tonight, "--min-fraction", "0.5"]
+    assert V.main(args) == 1
+    assert V.main([*args, "--baseline-then", then, "--baseline-now", tonight]) == 0
+    # Both files are needed: either alone excuses nothing.
+    assert V.main([*args, "--baseline-then", then]) == 1
+    assert V.main([*args, "--baseline-now", tonight]) == 1
+    missing = str(tmp_path / "absent.json")
+    assert V.main([*args, "--baseline-then", missing, "--baseline-now", tonight]) == 1
