@@ -324,7 +324,7 @@ column groups on aligned2, aligned31 and u31 lost theirs, #1998's at rtol
 their key and judge fewer points, their group having lost a flip or a carrier
 (`step_clock[c=12.5,k_clock=0.5]` on aligned2, `[c=200.0,k_clock=8.0]` and
 `[c=50.74]` on aligned31, and `step_state`'s two); each holds on every draw.
-No other row's outcome, subclass or mark changed.
+No other row's outcome or subclass changed, and one row's mark names another issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and #1985's now (below). The sweep has 11,727 rows.
 
 - **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
   one outcome on every run, none near its allowance. The four clock cases did
