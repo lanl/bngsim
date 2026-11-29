@@ -220,91 +220,75 @@ def test_output_times_are_the_grids_from_the_windows_start():
         A.timepoints({"sample_times": [1.0, 2.0]}, window)
 
 
-def test_every_column_is_held_to_the_tightest_tolerance_the_judge_applies():
-    values = {"a": 2.0, "b": 0.0, "c": -0.5, "d": 25.0}
-    assert A.column_atol(1e-8, ("a",), values) == 1e-8 / 2.0
-    assert A.column_atol(1e-8, ("a", "d"), values) == 1e-8 / 25.0
-    assert A.column_atol(1e-8, ("b",), values) == 1e-8  # the judge's rule at p = 0
-    assert A.column_atol(1e-8, ("b", "c"), values) == 1e-8  # |p| = 0.5 is looser than p = 0
-    assert A.column_atol(1e-8, ("a", "c"), values) == 1e-8 / 2.0
+def test_each_columns_parameter_is_written_in_place_as_scale_times_unit_plus_shift():
+    import libsbml
 
-
-class _FakeRd:
-    def __init__(self, ts, x, sx, steps):
-        self.ts, self.x, self.sx = ts, x, sx
-        self.numsteps = [0, steps]
-        self.num_rhs_evals = [0, 2 * steps]
-        self.num_err_test_fails = [0, 0]
-        self.num_non_lin_solv_conv_fails = [0, 0]
-
-
-def test_a_point_with_columns_runs_once_per_column_each_at_its_own_tolerance(monkeypatch):
-    case = BY_NAME["step_time"]
-    p = point(1e-8, Uniform(4), ("k0", "k1", "c"))
-    built = types.SimpleNamespace(
-        names={"T()": "bs_T", "X()": "bs_X", "Y()": "bs_Y"},
-        engine=types.SimpleNamespace(state_ids=["bs_T", "bs_X", "bs_Y"]),
-        free_ids=["bs_k0", "bs_k1", "bs_k_clock", "bs_c"],
+    text, _ = A.prefixed(_SBML, "net")
+    out = A.unit_columns(text, ["k", "x0"])
+    m = libsbml.readSBMLFromString(out).getModel()
+    assert m.getParameter("bs_k") is None and m.getParameter("bs_x0") is None
+    for q, v in (("k", 0.5), ("x0", 1.0)):
+        got = [m.getParameter(f"bs_{q}{x}").getValue() for x in (A.SCALE, A.UNIT, A.SHIFT)]
+        assert got == [v, 1.0, 0.0]
+        assert all(m.getParameter(f"bs_{q}{x}").getConstant() for x in (A.SCALE, A.UNIT, A.SHIFT))
+    # A formula that is the parameter alone, and one that reads it among others.
+    ia = libsbml.formulaToL3String(m.getInitialAssignmentBySymbol("bs_X").getMath())
+    assert ia == "bs_x0__s * bs_x0__u + bs_x0__z"
+    law = libsbml.formulaToL3String(m.getReaction("bs_r").getKineticLaw().getMath())
+    assert law == "bs_f(bs_k__s * bs_k__u + bs_k__z) * bs_X"
+    trigger = libsbml.formulaToL3String(m.getEvent("bs_e").getTrigger().getMath())
+    assert "bs_k__s * bs_k__u + bs_k__z" in trigger
+    # The function's own argument is not a model parameter, and is left alone.
+    assert (
+        libsbml.formulaToL3String(m.getFunctionDefinition("bs_f").getMath()) == "lambda(k, k * 2)"
     )
-    monkeypatch.setattr(A, "engine", lambda c: built)
-    calls = []
-
-    def simulate(b, q, values, times, t0, atol, column, budget):
-        calls.append((column, A.column_atol(atol, (column,), values) if column else None, budget))
-        ts = np.asarray(times)
-        n = len(calls)
-        x = np.full((len(ts), 3), float(n))  # each run's states differ
-        sx = np.full((len(ts), 1, 3), 10.0 * n)
-        return _FakeRd(ts, x, sx, steps=n)
-
-    monkeypatch.setattr(A, "_simulate", simulate)
-    ran = A.execute(case, p, {"n_points": 4}, 1e-10)
-    values = case.values(())
-    assert [c for c, _, _ in calls] == ["k0", "k1", "c"]
-    assert [a for _, a, _ in calls] == [1e-10 / values[q] for q in ("k0", "k1", "c")]
-    budgets = [b for _, _, b in calls]
-    assert case.timeout - 1 < budgets[0] <= case.timeout and budgets == sorted(
-        budgets, reverse=True
-    )
-    assert np.all(ran.species == 1.0)  # the first run's states
-    assert ran.sens.shape == (4, 3, 3) and [float(ran.sens[0, 0, j]) for j in range(3)] == [
-        10.0,
-        20.0,
-        30.0,
-    ]
-    assert ran.work["n_steps"] == 1 + 2 + 3 and ran.sens_params == ["k0", "k1", "c"]
-    calls.clear()
-    plain = A.execute(case, point(1e-8, Uniform(4)), {"n_points": 4}, 1e-10)
-    assert [c for c, _, _ in calls] == [None] and plain.sens is None
 
 
-def test_the_first_failing_column_run_is_the_points_failure(monkeypatch):
-    case = BY_NAME["step_time"]
-    built = types.SimpleNamespace(
-        names={}, engine=types.SimpleNamespace(state_ids=[]), free_ids=[]
-    )
-    monkeypatch.setattr(A, "engine", lambda c: built)
-    seen = []
-
-    def simulate(b, q, values, times, t0, atol, column, budget):
-        seen.append(column)
-        if column == "k1":
-            raise A.failure(-3, "AMICI_ERR_FAILURE", [], 25.0, budget)
-        return _FakeRd(
-            np.asarray(times), np.zeros((len(times), 0)), np.zeros((len(times), 1, 0)), 1
-        )
-
-    monkeypatch.setattr(A, "_simulate", simulate)
-    with pytest.raises(S.EngineFailure, match="CV_ERR_FAILURE"):
-        A.execute(case, point(1e-8, Uniform(4), ("k0", "k1", "c")), {"n_points": 4}, 1e-10)
-    assert seen == ["k0", "k1"]
+def test_a_column_the_model_sets_by_a_rule_or_an_event_is_refused():
+    text, _ = A.prefixed(_SBML, "net")
+    with pytest.raises(A.CannotExpress, match="no constant parameter"):
+        A.unit_columns(text, ["amt"])  # an event sets it
+    with pytest.raises(A.CannotExpress, match="no constant parameter"):
+        A.unit_columns(text, ["nope"])
 
 
-def test_amicis_columns_are_put_in_bngsims_layout():
+def test_the_row_sets_each_columns_scale_unit_and_shift_and_every_other_value_as_itself():
+    built = types.SimpleNamespace(columns=frozenset({"c"}))
+    assert A.held(built, {"c": 25.0, "k": 0.5}) == {
+        "bs_c__s": 25.0,
+        "bs_c__u": 1.0,
+        "bs_c__z": 0.0,
+        "bs_k": 0.5,
+    }
+
+
+def test_a_column_is_taken_of_the_unit_or_at_zero_of_the_shift_and_divided_back():
+    values = {"a": 2.0, "b": 0.0, "c": -0.5}
+    assert A.column_ids(None, ("a", "b", "c"), values) == ["bs_a__u", "bs_b__z", "bs_c__u"]
     sx = np.arange(2 * 3 * 2, dtype=float).reshape(2, 3, 2)  # (time, column, state)
-    out = A.unscale(sx)
+    out = A.unscale(sx, ("a", "b", "c"), values)
     assert out.shape == (2, 2, 3)  # (time, state, column)
+    assert np.array_equal(out[:, :, 0], sx[:, 0, :] / 2.0)
     assert np.array_equal(out[:, :, 1], sx[:, 1, :])
+    assert np.array_equal(out[:, :, 2], sx[:, 2, :] / -0.5)
+
+
+def test_every_case_with_columns_writes_them_in_place_and_reads_back_whole():
+    """The rewrite on every case's own SBML: every column's parameter gone
+    from every formula, no case refused, and a case's other parameters kept."""
+    import libsbml
+
+    for case in [c for c in BY_NAME.values() if not c.steady and any(c.axes.sens)]:
+        try:
+            text, _ = A.prefixed(A.sbml_of(case), case.fmt)
+        except A.CannotExpress:
+            continue  # a case the converter cannot write
+        cols = A.columns_of(case)
+        out = A.unit_columns(text, cols)
+        m = libsbml.readSBMLFromString(out).getModel()
+        assert all(m.getParameter(A.PREFIX + q) is None for q in cols), case.name
+        rest = [k for k in case.params if k not in cols]
+        assert all(m.getParameter(A.PREFIX + k) is not None for k in rest), case.name
 
 
 # ── Failures ────────────────────────────────────────────────────────────────
@@ -1011,8 +995,9 @@ def test_amici_runs_a_switch_and_its_columns_as_the_reference_says(amici_cache):
     # The values AMICI ran with, after a run with columns: a log-scaled
     # parameter is recomputed as exp(log(v)) as AMICI runs, which is not 25.0.
     built = A.engine(case)
-    held = dict(zip(built.free_ids, built.model.get_unscaled_parameters(), strict=True))
-    assert all(held[A.PREFIX + k] == v for k, v in case.values(()).items())
-    assert case.values(())["c"] == 25.0
+    got = dict(zip(built.free_ids, built.model.get_unscaled_parameters(), strict=True))
+    want = A.held(built, case.values(()))
+    assert want["bs_c__s"] == 25.0 and all(got[k] == v for k, v in want.items())
+    assert sorted(built.columns) == ["c", "k0", "k1"]
     ident = A.identity()
     assert ident["engine"] == "amici" and ident["sundials"] != "?" and ident["id"]

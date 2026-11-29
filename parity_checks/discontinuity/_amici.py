@@ -26,24 +26,26 @@ function it generates (``x0``) breaks its build. A species keeps its name, by
 which a ``.net`` case observes it.
 
 **Parameters.** Each row's values are set on AMICI's model with no parameter
-scaling, so each is the double the suite gives, and they stay unscaled through
-the run. A log scale would give each column the judge's tolerance (below), but
-AMICI recomputes a log-scaled parameter as ``exp(log(v))`` when it runs, and
-that is not ``v`` for 45% of the swept values, 25.0 among them, which moves a
-crossing by an ulp. The values AMICI holds are read back before the run and
-after it, and one that differs by a bit is a fault of the harness, not a run.
+scaling, so each is the double the suite gives. A log scale would hold each
+column to its own tolerance, but AMICI recomputes a log-scaled parameter as
+``exp(log(v))`` when it runs, which is not ``v`` for 45% of the swept values,
+25.0 among them, and moves a crossing by an ulp. The values AMICI holds are
+read back before the run and after it, to the bit; one that differs is a
+fault of the harness, not a run.
 
 **Tolerances.** The state's ``atol`` is the suite's, as ``run_point`` computes
 it at the draw. AMICI takes one absolute tolerance for all the columns of a
 run, and the judge holds each column to its own, ``atol/|p|`` (``atol`` at
-p = 0, ``_judge._col_atol``'s rule). So a point with columns runs once per
-column, each at its own (``column_atol``), and the species are the first
-run's. One run with the tightest column's tolerance for all would hold the
-others tighter than the judge asks, by up to the ratio of the largest ``|p|``
-to theirs, and at rtol 1e-12 AMICI gives up on 64 points it answers at their
-own (measured on the points whose verdict that moved). bngsim holds a column
-to ``atol·max(1, |x0|)/|p|`` in one run with all of them, CVODES's own rule
-apart from the state's size. The relative tolerance is the run's, for the
+p = 0, ``_judge._col_atol``'s rule). So each parameter a case takes a column of
+is written as ``q__s * q__u + q__z`` wherever a formula reads it
+(``unit_columns``): the run sets
+``q__s`` to the value, ``q__u`` to 1 and ``q__z`` to 0, so ``q`` is the value to
+the bit, and takes the column of ``q__u``, ``v·dx/dq``, which ``atol`` holds to
+exactly ``atol/|v|`` (at v = 0 the column of ``q__z``, ``dx/dq``, at ``atol``).
+One run carries every column, as bngsim's does: one run per column puts a
+row on a crossing on two sides at once, its species from one run and a column
+from another. bngsim holds a column to ``atol·max(1, |x0|)/|p|``, CVODES's own
+rule apart from the state's size. The relative tolerance is the run's, for the
 columns too; the corrector is staggered, as bngsim's default is; both engines
 hold the columns in the error test.
 
@@ -253,6 +255,91 @@ def prefixed(sbml: str, fmt: str) -> tuple[str, dict[str, str]]:
     return str(libsbml.writeSBMLToString(doc)), names
 
 
+#: The three parameters each column's parameter ``q`` is written in, as
+#: ``q = q__s * q__u + q__z`` (``unit_columns``).
+SCALE, UNIT, SHIFT = "__s", "__u", "__z"
+
+
+def unit_columns(sbml: str, columns: Sequence[str]) -> str:
+    """``sbml`` (prefixed) with each of ``columns``' parameters ``q`` written,
+    wherever a formula reads it, as ``q__s * q__u + q__z``, three new constant
+    parameters, and ``q`` itself removed. The run sets ``q__s`` to the row's
+    value, ``q__u`` to 1 and ``q__z`` to 0, so the formula is that value to the
+    bit (``v·1 + 0`` is ``v`` in floating point). AMICI takes one absolute
+    tolerance for all the columns of a run, and the judge holds each column to
+    its own, ``atol/|p|``: the column of ``q__u`` is ``v·dx/dq``, which an
+    absolute tolerance ``atol`` holds to exactly that, and at v = 0 the column
+    of ``q__z`` is ``dx/dq``, held to ``atol`` as the judge holds it. The
+    formula is written in place, not through an assignment rule: AMICI 1.0.1's
+    code for an event assignment cannot read a rule's expression."""
+    import libsbml
+
+    doc = libsbml.readSBMLFromString(sbml)
+    model = doc.getModel()
+    ruled = {r.getVariable() for r in model.getListOfRules() if r.isSetVariable()}
+    ruled |= {ia.getSymbol() for ia in model.getListOfInitialAssignments()}
+    for ev in model.getListOfEvents():
+        ruled |= {ea.getVariable() for ea in ev.getListOfEventAssignments()}
+    els = doc.getListOfAllElements()
+    elements = [els.get(i) for i in range(els.getSize())]
+    taken = {e.getId() for e in elements if e.isSetId()}
+    for q in columns:
+        pid = PREFIX + q
+        par = model.getParameter(pid)
+        if par is None or pid in ruled:
+            raise CannotExpress(
+                f"the column {q} is no constant parameter of the model AMICI reads"
+            )
+        names = [pid + SCALE, pid + UNIT, pid + SHIFT]
+        clash = [n for n in names if n in taken]
+        if clash:
+            raise CannotExpress(f"its ids already hold the names {clash}")
+        for n, v in zip(names, (par.getValue(), 1.0, 0.0), strict=True):
+            new = model.createParameter()
+            new.setId(n)
+            new.setValue(float(v))
+            new.setConstant(True)
+        formula = libsbml.parseL3Formula(f"{names[0]} * {names[1]} + {names[2]}")
+        for e in elements:
+            if not (hasattr(e, "isSetMath") and e.isSetMath()):
+                continue
+            math = e.getMath()
+            if math.isName() and math.getName() == pid:
+                e.setMath(formula)
+            else:
+                math = math.deepCopy()
+                math.replaceArgument(pid, formula)
+                e.setMath(math)
+        model.removeParameter(pid)
+    left = sorted(
+        q
+        for q in columns
+        for e in elements
+        if hasattr(e, "isSetMath") and e.isSetMath() and PREFIX + q in _names(e.getMath())
+    )
+    if left:
+        raise CannotExpress(f"a formula still reads {left} after it was written in place")
+    return str(libsbml.writeSBMLToString(doc))
+
+
+def _names(node) -> set[str]:
+    """Every name a math node reads, a function it calls among them."""
+    import libsbml
+
+    out, stack = set(), [node]
+    while stack:
+        n = stack.pop()
+        if n.isName() or n.getType() == libsbml.AST_FUNCTION:
+            out.add(n.getName())
+        stack.extend(n.getChild(i) for i in range(n.getNumChildren()))
+    return out
+
+
+def columns_of(case) -> list[str]:
+    """Every parameter a case takes a column of, on any point."""
+    return sorted({q for sens in case.axes.sens for q in sens})
+
+
 @dataclass
 class Built:
     """AMICI's model of one case, and how its states map to the suite's
@@ -263,6 +350,7 @@ class Built:
     seconds: float
     cached: bool
     free_ids: list[str] = field(default_factory=list)
+    columns: frozenset[str] = frozenset()  # written as q__s * q__u + q__z
 
     @property
     def model(self):
@@ -294,6 +382,8 @@ def engine(case) -> Built:
 def _build(case) -> Built:
     # The SBML first: a case the converter cannot write is out with no AMICI.
     text, names = prefixed(sbml_of(case), case.fmt)
+    columns = columns_of(case)
+    text = unit_columns(text, columns)
     from bngsim import _check_amici as CA
 
     amici = CA._import_amici()
@@ -306,12 +396,28 @@ def _build(case) -> Built:
     missing = [o for o in case.observe if o not in names]
     if missing:
         raise CannotExpress(f"AMICI's model has no species {missing} to observe")
-    not_free = sorted(k for k in case.params if PREFIX + k not in eng.free_ids)
+    free = set(eng.free_ids)
+    not_free = sorted(
+        k
+        for k in case.params
+        if not (
+            {PREFIX + k + x for x in (SCALE, UNIT, SHIFT)} <= free
+            if k in columns
+            else PREFIX + k in free
+        )
+    )
     if not_free:
         raise CannotExpress(
             f"AMICI holds {not_free} as expressions, not parameters the suite can set"
         )
-    return Built(eng, names, time.perf_counter() - t0, bool(eng.cached), list(eng.free_ids))
+    return Built(
+        eng,
+        names,
+        time.perf_counter() - t0,
+        bool(eng.cached),
+        list(eng.free_ids),
+        frozenset(columns),
+    )
 
 
 # ── What is out ─────────────────────────────────────────────────────────────
@@ -351,122 +457,107 @@ def timepoints(request: Mapping, window: tuple[float, float]) -> list[float]:
     return times
 
 
-def column_atol(atol: float, sens: Sequence[str], values: Mapping[str, float]) -> float:
-    """The one absolute tolerance AMICI holds every column of a point to: the
-    tightest the judge applies to any of them, ``atol/|p|`` (``atol`` for
-    p = 0)."""
-    return min(atol / abs(float(values[q])) if float(values[q]) != 0 else atol for q in sens)
+def held(built, values: Mapping[str, float]) -> dict[str, float]:
+    """What AMICI's free parameters must hold for the row ``values``: each
+    value as itself, or as a column's ``q__s``, with ``q__u`` = 1, ``q__z`` = 0."""
+    out: dict[str, float] = {}
+    for name, v in values.items():
+        if name in built.columns:
+            pid = PREFIX + name
+            out.update({pid + SCALE: float(v), pid + UNIT: 1.0, pid + SHIFT: 0.0})
+        else:
+            out[PREFIX + name] = float(v)
+    return out
 
 
-def unscale(sx: np.ndarray) -> np.ndarray:
-    """AMICI's ``sx`` (time, column, state) in bngsim's layout (time, state,
-    column)."""
-    return np.transpose(np.asarray(sx, dtype=float), (0, 2, 1)).copy()
+def column_ids(built, sens: Sequence[str], values: Mapping[str, float]) -> list[str]:
+    """The parameter AMICI takes each column of: ``q__u``, or ``q__z`` where
+    the row's value is 0."""
+    return [PREFIX + q + (UNIT if float(values[q]) != 0 else SHIFT) for q in sens]
 
 
-def held_values(model, free_ids: Sequence[str], values: Mapping[str, float]) -> None:
-    """Raise where AMICI holds another value than the suite set, to the bit."""
-    held = dict(zip(free_ids, (float(v) for v in model.get_unscaled_parameters()), strict=True))
-    moved = {
-        n: (float(v), held[PREFIX + n]) for n, v in values.items() if held[PREFIX + n] != float(v)
-    }
+def unscale(sx: np.ndarray, sens: Sequence[str], values: Mapping[str, float]) -> np.ndarray:
+    """AMICI's ``sx`` (time, column, state) as bngsim's ``dx/dp`` (time, state,
+    column): a ``q__u`` column is ``v·dx/dq``, and is divided by v."""
+    out = np.transpose(np.asarray(sx, dtype=float), (0, 2, 1)).copy()
+    for j, q in enumerate(sens):
+        v = float(values[q])
+        if v != 0:
+            out[:, :, j] /= v
+    return out
+
+
+def held_values(model, free_ids: Sequence[str], want: Mapping[str, float]) -> None:
+    """Raise where AMICI holds another value than ``want`` (``held``), to the bit."""
+    got = dict(zip(free_ids, (float(v) for v in model.get_unscaled_parameters()), strict=True))
+    moved = {n: (v, got[n]) for n, v in want.items() if got[n] != v}
     if moved:
         raise RuntimeError(f"AMICI holds other values than the suite set: {moved}")
 
 
-def set_parameters(model, free_ids: Sequence[str], values: Mapping[str, float]) -> None:
+def set_parameters(model, built, values: Mapping[str, float]) -> None:
     """Each value exactly, with no parameter scaling; the values AMICI holds
     are read back."""
     import amici.sim.sundials as ss
 
-    model.set_parameter_scale([ss.ParameterScaling_none] * len(free_ids))
-    for name, v in values.items():
-        model.set_free_parameter_by_id(PREFIX + name, float(v))
-    held_values(model, free_ids, values)
+    want = held(built, values)
+    model.set_parameter_scale([ss.ParameterScaling_none] * len(built.free_ids))
+    for pid, v in want.items():
+        model.set_free_parameter_by_id(pid, v)
+    held_values(model, built.free_ids, want)
 
 
-def _simulate(built, p, values, times, t0: float, atol: float, column: str | None, budget: float):
-    """One AMICI run of point ``p``: the states alone, or with one column at
-    the judge's tolerance for it. Returns AMICI's ``ReturnData``, or raises an
-    ``AmiciFailure``."""
+def execute(case, p, request: Mapping, atol: float):
+    """Run point ``p`` in AMICI: the ``_sweep.Ran`` it reports, or an
+    ``AmiciFailure`` raised. One run, with every column the point asks for,
+    each held to the judge's tolerance for it (``unit_columns``)."""
     import amici.sim.sundials as ss
     from bngsim._check_amici import _amici_log_to
 
+    built = engine(case)
     model = built.model
-    set_parameters(model, built.free_ids, values)
-    model.set_t0(t0)
+    values = case.values(p.row)
+    window = case.window(values)
+    times = timepoints(request, window)
+    budget = float(case.timeout)
+    set_parameters(model, built, values)
+    model.set_t0(float(window[0]))
     model.set_timepoints(times)
     solver = model.create_solver()
     solver.set_relative_tolerance(float(p.rtol))
     solver.set_absolute_tolerance(float(atol))
     solver.set_max_steps(MAX_STEPS)
     solver.set_max_time(budget)
-    if column is not None:
-        model.set_parameter_list([built.free_ids.index(PREFIX + column)])
+    if p.sens:
+        model.set_parameter_list(
+            [built.free_ids.index(c) for c in column_ids(built, p.sens, values)]
+        )
         solver.set_sensitivity_order(ss.SensitivityOrder_first)
         solver.set_sensitivity_method(ss.SensitivityMethod_forward)
         solver.set_internal_sensitivity_method(ss.InternalSensitivityMethod_staggered)
         solver.set_relative_tolerance_fsa(float(p.rtol))
-        solver.set_absolute_tolerance_fsa(column_atol(float(atol), (column,), values))
+        solver.set_absolute_tolerance_fsa(float(atol))
     else:
         solver.set_sensitivity_order(ss.SensitivityOrder_none)
     errors: list[str] = []
     with _amici_log_to(errors), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         rd = model.simulate(solver=solver)
-    held_values(model, built.free_ids, values)  # AMICI may recompute them as it runs
+    held_values(model, built.free_ids, held(built, values))  # AMICI may recompute them
     status = int(rd.status)
     if status != 0:
         raise failure(status, status_name(status), errors, _t_last(rd), budget)
-    return rd
-
-
-def execute(case, p, request: Mapping, atol: float):
-    """Run point ``p`` in AMICI: the ``_sweep.Ran`` it reports, or an
-    ``AmiciFailure`` raised.
-
-    A point with columns runs once per column, each at the judge's tolerance
-    for it (``column_atol``): AMICI takes one absolute tolerance for all its
-    columns, and the judge holds each to its own ``atol/|p|``. The species are
-    the first run's; the runs share the case's budget; the first run that fails
-    is the point's failure."""
-    built = engine(case)
-    values = case.values(p.row)
-    window = case.window(values)
-    times = timepoints(request, window)
-    t0 = float(window[0])
-    budget = float(case.timeout)
-    start = time.perf_counter()
-    runs = []
-    for column in p.sens or (None,):
-        left = budget - (time.perf_counter() - start)
-        if left <= 0:
-            raise AmiciFailure(
-                "TIMEOUT",
-                None,
-                f"AMICI's runs of the columns passed the case's budget of {budget:g} s",
-            )
-        runs.append(_simulate(built, p, values, times, t0, atol, column, left))
-    first = runs[0]
     back = {sid: name for name, sid in built.names.items()}
     states = [back.get(sid, f"~{sid}") for sid in built.engine.state_ids]
-    sens = (
-        np.concatenate([unscale(np.asarray(rd.sx, dtype=float)) for rd in runs], axis=2)
-        if p.sens
-        else None
-    )
-    work: dict[str, int] = {}
-    for rd in runs:
-        for k, v in _work(rd).items():
-            work[k] = work.get(k, 0) + v
+    sens = unscale(np.asarray(rd.sx, dtype=float), p.sens, values) if p.sens else None
     return S.Ran(
-        times=np.asarray(first.ts, dtype=float),
-        species=np.asarray(first.x, dtype=float),
+        times=np.asarray(rd.ts, dtype=float),
+        species=np.asarray(rd.x, dtype=float),
         names=states,
         sens=sens,
         sens_params=list(p.sens),
         converged=True,
-        work=work,
+        work=_work(rd),
         backend=ENGINE,
     )
 
