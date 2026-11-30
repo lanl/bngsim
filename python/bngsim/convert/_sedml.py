@@ -970,6 +970,8 @@ class _SbmlTargets:
         # the element holds does not move; and for each id one reads, those.
         self.initially_assigned: set[str] = set()
         self.assignment_reads: dict[str, set[str]] = {}
+        # Each assignmentRule's variable, to the ids it reads (issue #1829).
+        self.rule_reads: dict[str, set[str]] = {}
         # Each parameter's or species' initialAssignment that SED-ML math can
         # say again (issue #1733): its MathML, as text, whose names are all
         # parameters of the SBML.
@@ -998,6 +1000,10 @@ class _SbmlTargets:
                     self.assignment_reads.setdefault((ci.text or "").strip(), set()).add(symbol)
                 math = _find(e, "math")
                 maths[symbol] = math[0] if math is not None and len(math) == 1 else None
+            elif _local(e.tag) == "assignmentRule" and e.get("variable"):
+                self.rule_reads[e.get("variable") or ""] = {
+                    (ci.text or "").strip() for ci in _findall_local(e, "ci")
+                }
         # A size the SBML computes (an initial assignment or a rule on the
         # compartment), or leaves out, is no number here (issue #1662).
         computed = {
@@ -1047,6 +1053,29 @@ class _SbmlTargets:
                 continue
             if all((ci.text or "").strip() in param_ids for ci in _findall_local(body, "ci")):
                 self.assignments[symbol] = ET.tostring(body, encoding="unicode")
+
+    def assignment_expressions(self) -> dict[str, str]:
+        """Each parameter an initialAssignment or an assignmentRule computes, by
+        the protocol's name for it, to the names it reads (as text): what a
+        value read through it reads too (issue #1829)."""
+        # params maps a name and its id alike to the id: the name is the key
+        # that differs from it. Keyed by both, and reading both, so that a
+        # protocol that writes either is followed.
+        name_of = {sid: name for name, sid in self.params.items() if name != sid}
+        out: dict[str, str] = {}
+        reads_of = {
+            s: {n for n, by in self.assignment_reads.items() if s in by}
+            for s in self.initially_assigned
+        }
+        for variable, read in self.rule_reads.items():
+            reads_of[variable] = reads_of.get(variable, set()) | read
+        for symbol, read in reads_of.items():
+            text = " ".join(sorted(read | {name_of[n] for n in read if n in name_of}))
+            # A name may be another parameter's id, or shared: merge, not replace.
+            for key in (symbol, name_of.get(symbol)):
+                if key is not None:
+                    out[key] = " ".join(sorted(set(out.get(key, "").split()) | set(text.split())))
+        return out
 
     def species_id(self, pattern: str) -> str | None:
         """The SBML id of the species a BNGL pattern names, as BNG2.pl and the
@@ -1948,6 +1977,8 @@ class _ProtocolWriter:
             Experiment,
             StateChange,
             _evenly_spaced,
+            _function_bodies,
+            _puts_back_at_a_moment,
             _saved_before_generation,
         )
 
@@ -1970,7 +2001,21 @@ class _ProtocolWriter:
         # that changed what it saved undone by the actions that made it, where
         # the protocol has those (issue #1668); `unknown` are the saves it does
         # not, whose values are the model's as declared.
-        before = _saved_before_generation(protocol.steps[:generation])
+        # The parameters the network declares by an expression, which a saved
+        # addConcentration reads through (issue #1829): the model's, or, with
+        # none given, the names each initialAssignment of the SBML reads.
+        model = self.targets.model
+        expressions: dict[str, str] | None = None
+        if model is not None:
+            expressions = {
+                n: e for n, e in zip(model.param_names, model.param_expressions, strict=True) if e
+            }
+            if _puts_back_at_a_moment(protocol.steps[:generation]):
+                # And the functions a value calls (f() = 2*q), as the runner reads them.
+                expressions = {**_function_bodies(model), **expressions}
+        elif self.targets.read:
+            expressions = self.targets.assignment_expressions()
+        before = _saved_before_generation(protocol.steps[:generation], expressions=expressions)
         self._undeclared = {
             self.targets.species_id(step.target or "") if self.targets.read else None
             for step in protocol.steps[:generation]
@@ -1979,7 +2024,11 @@ class _ProtocolWriter:
         }
         unknown: set[tuple[str, str]] = set()
         for label, back in before.conc.items():
-            changes = self._changes(back)
+            # An addConcentration put back with the parameters of its moment
+            # around it (issue #1829) is a sequence of changes, which SED-ML's
+            # changes to one model, made at once, cannot say.
+            sequenced = back is not None and any(s.kind == "set_parameter" for s in back)
+            changes = None if sequenced else self._changes(back)
             if changes is None:
                 unknown.add(("concentrations", label))
             else:
@@ -2025,10 +2074,12 @@ class _ProtocolWriter:
                             self._say(
                                 "SED-ML's standard elements cannot go back to the "
                                 f"concentrations of {_state_change_text(step)}: what it goes "
-                                "back to is the model's declared amounts, which an action "
-                                "before the network was generated changed, and the network "
-                                "holds only the changed ones; the standard elements go back "
-                                "to the network as generated, and run_protocol refuses it"
+                                "back to is not in the network, the model's declared amounts "
+                                "that an action before generation changed, or an amount an "
+                                "action made from the parameters of its own moment, which "
+                                "SED-ML's changes, made at once, cannot set again; the "
+                                "standard elements go back to the network as generated, and "
+                                "run_protocol refuses it"
                             )
                         lead, pending = None, self._moved(list(params.values()), params)
                 elif step.kind == "reset_parameters":

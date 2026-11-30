@@ -235,13 +235,12 @@ for feature, why in caps["missing"].items():
 ```
 
 From a shell, `python -m bngsim doctor` prints the same, with the Python,
-platform and C compiler. `python -m bngsim inspect MODEL` prints
-`Model.load(MODEL).describe()`; `run MODEL --t-end T` a run's record and
+platform and C compiler. `inspect MODEL` (a file or a BioModels id) prints
+the model's `describe()`; `run MODEL --t-end T` a run's record and
 digest, the arrays to `--out`; `check` also `result.check()` (`--require`);
-`run-until`,
-`run-batch`, `parameter-scan`, `steady-state`, `steady-state-batch`,
-`steady-states` and `run-bngl` the call so named. `--json` gives one JSON
-object on standard output, errors as JSON on standard error, and an exit code
+`run-until`, `run-batch`, `parameter-scan`, `steady-state`,
+`steady-state-batch`, `steady-states` and `run-bngl` the call so named.
+`--json` gives one JSON object on stdout, errors as JSON on stderr, and an exit code
 per outcome (`--help` lists them; 7, no steady state, still prints the JSON).
 
 | to | needs | capability |

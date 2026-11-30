@@ -557,13 +557,21 @@ class Model:
         path = Path(path)
         suffix = path.suffix.lower()
         factory = _LOAD_DISPATCH.get(suffix)
-        if factory is None and not path.exists():
+        # A link of that name, even one to nothing, is a file the
+        # caller named, not an id (as the bngsim command decides).
+        if factory is None and not path.exists() and not path.is_symlink():
             from bngsim._biomodels import ID
 
             if ID.match(path.name):
+                from bngsim._error_codes import use_call
+
                 raise ModelError(
                     f"{path.name!r} is a BioModels id, not a file: "
-                    f"Model.from_biomodels({path.name!r}) fetches it"
+                    f"Model.from_biomodels({path.name!r}) fetches it, as the bngsim "
+                    "command does given the bare id as MODEL",
+                    code="model.biomodels_id",
+                    details={"id": path.name, "path": str(path)},
+                    remedies=[use_call("Model.from_biomodels", path.name)],
                 )
         if factory is None:
             known = ", ".join(sorted(_LOAD_DISPATCH))
