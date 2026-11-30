@@ -208,12 +208,23 @@ jobs:
           python -m pip install --upgrade pip
           # BNGSIM_ENABLE_MIR=ON builds the vendored MIR backend; KLU off (and
           # REQUIRE_KLU off, overriding the pyproject default) skips SuiteSparse.
+          # antimony publishes no Linux aarch64 wheel (SUPPORT_MATRIX.md), and the
+          # [test] extra asks for it, so that leg installs the extra without it.
+          if [ "$RUNNER_OS" = Linux ] && [ "$RUNNER_ARCH" = ARM64 ]; then
+            target=.
+          else
+            target=".[test]"
+          fi
           python -m pip install -v \
             --config-settings=cmake.define.BNGSIM_ENABLE_MIR=ON \
             --config-settings=cmake.define.BNGSIM_ENABLE_KLU=OFF \
             --config-settings=cmake.define.BNGSIM_REQUIRE_KLU=OFF \
             --config-settings=cmake.define.BNGSIM_BUILD_TESTS=OFF \
-            ".[test]"
+            "$target"
+          if [ "$target" = . ]; then
+            python -c "import tomllib; t = tomllib.load(open('pyproject.toml', 'rb'))['project']['optional-dependencies']['test']; print('\n'.join(r for r in t if not r.startswith('antimony')))" > "$RUNNER_TEMP/test-requirements.txt"
+            python -m pip install -r "$RUNNER_TEMP/test-requirements.txt"
+          fi
           if [ "$RUNNER_OS" != Windows ] && command -v ccache >/dev/null; then ccache --show-stats; fi
 
       - name: Show build / capability info
