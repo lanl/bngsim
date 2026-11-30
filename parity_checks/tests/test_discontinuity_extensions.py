@@ -6,6 +6,7 @@ Every rule is shown to fail on the defect it is there to see."""
 from __future__ import annotations
 
 import dataclasses
+import math
 
 import _closed_forms as CF
 import _judge as J
@@ -18,6 +19,7 @@ from _case import (
     CaseError,
     Judge,
     Known,
+    Offset,
     Point,
     Sampled,
     SteadyState,
@@ -189,11 +191,11 @@ def test_a_known_failure_named_by_its_class_marks_the_slice_with_that_class():
 # ── Refusals owed ───────────────────────────────────────────────────────────
 
 
-def _owing(name, refusal="SensitivityUnsupportedError", code=""):
+def _owing(name, refusal="SensitivityUnsupportedError", code=None):
     base = BY_NAME[name].reference
-    return ClosedForm(
-        base.fn, base.crossings_fn, owes=lambda p, sens: Owed("no derivative", refusal, code)
-    )
+    # With no code given, Owed's own default: no code owed.
+    owed = Owed("no derivative", refusal) if code is None else Owed("no derivative", refusal, code)
+    return ClosedForm(base.fn, base.crossings_fn, owes=lambda p, sens: owed)
 
 
 def test_a_refusal_owed_by_its_code_passes_only_with_that_code():
@@ -314,6 +316,44 @@ def test_the_gap_closed_forms_owe_what_the_contract_does():
                 assert (owed.refusal, owed.code) == ("SimulationError", "solver.branch_not_finite")
             else:
                 assert owed is None, (kd, cols)
+
+
+def test_the_gap_cases_take_the_state_grids_hair_and_their_drains_columns_by_q():
+    """#2046 part 1: a state switch's crossing is located only to the run's
+    accuracy, so its offset grid takes step.py's hair of 1e-4 of t*; the
+    q = 1/2 drains sweep plain runs only (their columns' error is the square
+    root of the root's tolerance), and the q = 3/2 drains and the log their
+    columns."""
+    from _cases import gap
+
+    for c in gap.CASES:
+        offsets = [g for g in c.axes.grids if isinstance(g, Offset)]
+        if any(sw.reads == "state" for sw in c.switches):
+            assert offsets and all(g.shift == 1e-4 for g in offsets), c.name
+        else:
+            assert not offsets, c.name
+    for name, (_, _, _, q) in gap.DRAIN_LAWS.items():
+        want = ((),) if q == 0.5 else ((), gap.DRAIN_COLS)
+        assert BY_NAME[name].axes.sens == want, name
+
+
+def test_the_drain_specs_read_each_law_on_its_own_side_and_stay_finite_past_it():
+    """Each drain's spec flow, by hand: X^q (log X) on X > 0's branch, 0 on the
+    other, |X|^q on both for abs; and the old branch read past the surface,
+    as the branch-by-branch reference reads it (G1), stays finite (D8)."""
+    from _cases import gap
+
+    p = {"kd": 1.0, "x0": 10.0}
+    for name, (_, _, _, q) in gap.DRAIN_LAWS.items():
+        spec = BY_NAME[name].spec
+
+        def flow(x, s, spec=spec):
+            return float(spec.rhs({"X()": x, "Y()": 0.0}, (s,), 0.0, p)["Y()"])
+
+        on = math.log(4.0) if q is None else 4.0**q
+        assert flow(4.0, 1) == pytest.approx(on), name
+        assert flow(-4.0, 0) == pytest.approx(on if name.startswith("abs") else 0.0), name
+        assert math.isfinite(flow(-4.0, 1)), name
 
 
 def test_a_steady_state_must_be_right_and_say_it_converged(monkeypatch):
