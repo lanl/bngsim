@@ -149,17 +149,22 @@ _FALLBACK = (
 #: What a toolchain that cannot build leaves to an install with MIR compiled in,
 #: as the published wheels have (issue #1852).
 _FALLBACK_MIR = (
-    "Codegen compiles with the in-process MIR JIT instead: the same results, from "
-    "somewhat slower code. Set BNGSIM_CODEGEN_JIT=cc to make that an error instead."
+    "Codegen compiles with the in-process MIR JIT instead, unless "
+    "BNGSIM_CODEGEN_JIT=cc: the same results, from somewhat slower code. With "
+    "BNGSIM_CODEGEN_JIT=cc, models at or above BNGSIM_CODEGEN_THRESHOLD species run "
+    "on the interpreted RHS, and codegen=True and forward sensitivities raise "
+    "CodegenToolchainError."
 )
 
 
 def _fallback() -> str:
-    """What happens instead of a build the toolchain cannot make: the MIR JIT
-    where :func:`bngsim._codegen.mir_fallback_available`, else :data:`_FALLBACK`."""
-    from bngsim import _codegen as cg
+    """What happens instead of a build the toolchain cannot make: the MIR JIT in
+    an install that has it, else :data:`_FALLBACK`."""
+    from bngsim._bngsim_core import HAS_MIR
 
-    return _FALLBACK_MIR if cg.mir_fallback_available() else _FALLBACK
+    # On HAS_MIR, not on the setting: a verdict is kept, and must stay true when
+    # BNGSIM_CODEGEN_JIT changes after it.
+    return _FALLBACK_MIR if HAS_MIR else _FALLBACK
 
 
 def _report(message: str, first: bool) -> None:
@@ -259,7 +264,16 @@ def check() -> tuple[list[str] | None, str | None]:
     # A compiler that is not there is found before a build generates its source,
     # not after (issue #1852): where MIR builds instead, that source would be
     # generated a second time.
-    return compiler, known_broken(compiler) or record_missing(compiler)
+    return compiler, known_broken(compiler) or (
+        None if _on_windows() else record_missing(compiler)
+    )
+
+
+def _on_windows() -> bool:
+    """Whether this is Windows, where the missing-compiler check waits for the
+    build to fail: ``shutil.which`` on Python 3.10 and 3.11 does not add
+    ``.exe`` to a ``CC`` path with a folder in it, which CreateProcess runs."""
+    return os.name == "nt"
 
 
 def known_broken(compiler: list[str]) -> str | None:

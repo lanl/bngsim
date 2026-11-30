@@ -762,7 +762,8 @@ def test_a_cc_that_cannot_be_split_says_so(clean, monkeypatch):
     compiler, verdict = tc.check()
     assert compiler is None
     assert "No closing quotation" in verdict and "CC='cc -DNAME=\"unclosed'" in verdict
-    assert tc.peek() == (None, str(verdict).split(" Models at or above")[0])
+    # What follows the reason depends on whether the build has MIR (issue #1852).
+    assert tc.peek() == (None, str(verdict).split(" " + tc._fallback())[0])
 
 
 @posix_only

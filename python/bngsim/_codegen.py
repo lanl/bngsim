@@ -171,7 +171,9 @@ def mir_fallback_available() -> bool:
     return bool(HAS_MIR) and _codegen_jit_setting() != "cc"
 
 
-def prepare_model_codegen_artifact(model, jit_backend: str) -> tuple[str, Path | str | None]:
+def prepare_model_codegen_artifact(
+    model, jit_backend: str, *, check_fallback: bool = False
+) -> tuple[str, Path | str | None]:
     """Build a model's codegen artifact with the backend asked for, and say which
     backend built it: ``("mir", source)`` for the MIR JIT (the C source, which
     the core compiles in-process) and ``("", path)`` for the ``cc`` library.
@@ -188,6 +190,13 @@ def prepare_model_codegen_artifact(model, jit_backend: str) -> tuple[str, Path |
     the Command Line Tools) and :func:`mir_fallback_available`, the model is
     built for the MIR JIT instead (issue #1852). The toolchain's verdict is kept,
     so later builds reach it without running the compiler again.
+
+    MirJit compiles the source when the run starts, and a failure there raises
+    from ``run()``. ``check_fallback`` compiles a fallback's source once here
+    instead, so that automatic codegen, an optimisation that runs interpreted
+    when its build fails, does so for a MIR build that fails too (running out
+    of address space under a cap, say) rather than failing the run: the
+    artifact is then ``None``, with the failure in :func:`last_codegen_error`.
     """
     if jit_backend:
         return jit_backend, prepare_model_codegen_source(model)
@@ -200,7 +209,17 @@ def prepare_model_codegen_artifact(model, jit_backend: str) -> tuple[str, Path |
     # The verdict was logged once, at INFO, when it was reached, and says MIR
     # builds instead (_codegen_toolchain._report).
     logger.debug("No C toolchain can build codegen here; using the MIR JIT: %s", failed)
-    return "mir", prepare_model_codegen_source(model)
+    source = prepare_model_codegen_source(model)
+    if source is not None and check_fallback:
+        from bngsim._bngsim_core import _mir_jit_compile
+
+        try:
+            _mir_jit_compile(source)
+        except RuntimeError as e:
+            _notices.log(logger, "codegen.failed", "Model codegen failed: %s", e)
+            _record_codegen_error(e)
+            return "mir", None
+    return "mir", source
 
 
 # Default seconds before the cc invocation is killed. Large reaction networks

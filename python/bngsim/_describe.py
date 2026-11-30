@@ -304,8 +304,12 @@ def _forward_sensitivities(model: Model, limit: int | None) -> dict[str, Any]:
                     "code": "no_compiler",
                     "message": (broken or "No C compiler found.")
                     + " Forward sensitivities compile the model, with a C compiler or "
-                    "the in-process MIR JIT, which the published wheels carry and this "
-                    "install was built without.",
+                    "the in-process MIR JIT, which the published wheels carry"
+                    + (
+                        ", and which BNGSIM_CODEGEN_JIT=cc turns off."
+                        if HAS_MIR
+                        else " and this install was built without."
+                    ),
                 }
             )
         else:

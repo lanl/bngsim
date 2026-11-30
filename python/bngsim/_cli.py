@@ -980,14 +980,19 @@ def _compiler_report(toolchain: Any) -> dict[str, Any]:
 
     compiler, problem = toolchain.peek()
     builds: bool | None = None
+    inconclusive = False
     if compiler is not None and problem is None:
         ok, detail = toolchain._probe(compiler)
         builds = ok
         if ok is False:
             problem = toolchain._broken_message(compiler, detail)
         elif ok is None:
+            # A probe that proved nothing (it timed out) leaves cc to be tried.
+            inconclusive = True
             problem = f"the compiler could not be tried: {detail}"
-    fallback = "mir" if problem is not None and mir_fallback_available() else None
+    fallback = (
+        "mir" if problem is not None and not inconclusive and mir_fallback_available() else None
+    )
     return {"command": compiler, "builds": builds, "problem": problem, "fallback": fallback}
 
 

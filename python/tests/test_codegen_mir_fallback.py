@@ -31,7 +31,9 @@ import numpy as np
 import pytest
 from bngsim._bngsim_core import ModelBuilder
 
-needs_mir = pytest.mark.skipif(not bngsim.HAS_MIR, reason="runs MIR: skipped without the MIR backend")
+needs_mir = pytest.mark.skipif(
+    not bngsim.HAS_MIR, reason="runs MIR: skipped without the MIR backend"
+)
 posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX-specific: `false` as CC")
 
 
@@ -224,6 +226,72 @@ def test_doctor_says_mir_builds_where_no_compiler_can(no_compiler, monkeypatch):
     assert _cli._compiler_report(tc)["fallback"] is None
 
 
+def test_an_automatic_fallback_that_mir_cannot_compile_runs_interpreted(no_compiler, monkeypatch):
+    """Automatic codegen is an optimisation: when its build fails the run goes
+    interpreted. MirJit compiles in run(), where a failure (address space run
+    out under a cap) raised instead, so the automatic path compiles the
+    fallback's source once at construction. codegen=True does not: its failure
+    is the caller's to see."""
+    monkeypatch.setattr(cg, "mir_fallback_available", lambda: True)
+    monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "1")
+    compiled: list[int] = []
+
+    def fails(source, *args, **kwargs):
+        compiled.append(1)
+        raise RuntimeError("MirJit: out of address space")
+
+    monkeypatch.setattr(core, "_mir_jit_compile", fails)
+    sim = bngsim.Simulator(_decay(), method="ode")
+    assert sim.codegen_backend == "exprtk"
+    assert compiled == [1]
+    res = sim.run(t_span=(0, 10), n_points=3)
+    np.testing.assert_allclose(res.species[-1, 0], 100 * np.exp(-1.0), rtol=1e-5)
+
+
+def test_the_verdict_says_what_happens_whatever_the_setting_later(no_compiler, monkeypatch):
+    """A verdict is kept, so its text must hold when BNGSIM_CODEGEN_JIT changes
+    after it is reached: it names both outcomes on a MIR build."""
+    monkeypatch.setattr(core, "HAS_MIR", True)
+    _, verdict = tc.check()
+    assert "MIR JIT instead, unless BNGSIM_CODEGEN_JIT=cc" in verdict
+    assert "raise CodegenToolchainError" in verdict
+    monkeypatch.setattr(tc, "_verdicts", {})
+    monkeypatch.setattr(core, "HAS_MIR", False)
+    _, verdict = tc.check()
+    assert "MIR" not in verdict
+
+
+def test_a_missing_cc_path_is_left_to_the_build_on_windows(clean, monkeypatch):
+    """On Python 3.10 and 3.11 for Windows, shutil.which does not add .exe to a
+    CC path with a folder in it, which CreateProcess runs; so Windows does not
+    judge CC missing before the build runs it."""
+    monkeypatch.setenv("CC", str(clean / "bin" / "gcc"))
+    monkeypatch.setattr(tc, "_on_windows", lambda: True)
+    assert tc.check()[1] is None
+    monkeypatch.setattr(tc, "_on_windows", lambda: False)
+    assert "not an executable on PATH" in tc.check()[1]
+
+
+def test_describe_under_the_cc_setting_on_a_mir_build(no_compiler, monkeypatch):
+    monkeypatch.setattr(core, "HAS_MIR", True)
+    monkeypatch.setenv("BNGSIM_CODEGEN_JIT", "cc")
+    sens = _decay().describe()["methods"]["forward_sensitivities"]
+    assert sens["status"] == "unavailable"
+    assert "BNGSIM_CODEGEN_JIT=cc turns off" in sens["reasons"][0]["message"]
+    assert "built without" not in sens["reasons"][0]["message"]
+
+
+def test_doctor_claims_no_fallback_from_a_probe_that_proved_nothing(clean, monkeypatch):
+    from bngsim import _cli
+
+    monkeypatch.setattr(cg, "mir_fallback_available", lambda: True)
+    monkeypatch.setattr(tc, "peek", lambda: (["cc"], None))
+    monkeypatch.setattr(tc, "_probe", lambda compiler: (None, "the probe build ran past 60 s"))
+    report = _cli._compiler_report(tc)
+    assert report["builds"] is None and report["problem"] is not None
+    assert report["fallback"] is None
+
+
 # ─── Runs (MIR compiles the source) ──────────────────────────────────────────
 
 
@@ -284,6 +352,14 @@ def test_a_later_simulator_takes_the_mir_source_the_model_carries(no_compiler):
     model = _decay()
     assert bngsim.Simulator(model, method="ode", codegen=True).codegen_backend == "mir"
     assert bngsim.Simulator(model, method="ode").codegen_backend == "mir"
+
+
+@needs_mir
+def test_the_cc_setting_does_not_take_a_mir_source_the_model_carries(no_compiler, monkeypatch):
+    model = _decay()
+    assert bngsim.Simulator(model, method="ode", codegen=True).codegen_backend == "mir"
+    monkeypatch.setenv("BNGSIM_CODEGEN_JIT", "cc")
+    assert bngsim.Simulator(model, method="ode").codegen_backend == "exprtk"
 
 
 @needs_mir

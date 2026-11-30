@@ -54,6 +54,7 @@ from bngsim._codegen import (
     _codegen_jit_backend,
     last_codegen_decline,
     last_codegen_error,
+    mir_fallback_available,
     output_sens_support_of_artifact,
     prepare_model_codegen_artifact,
     read_sens_decline_note,
@@ -1710,7 +1711,7 @@ class Simulator:
                         # (issue #1852); jit_backend follows it, so the reuse
                         # below takes the artifact this built.
                         jit_backend, _cg_artifact = prepare_model_codegen_artifact(
-                            model, jit_backend
+                            model, jit_backend, check_fallback=True
                         )
                         if _cg_artifact is not None:
                             if jit_backend:
@@ -1806,9 +1807,13 @@ class Simulator:
         codegen_reusable = codegen is not False and (model_codegen_has_sens or not want_sens_run)
         # Issue #1852: a JIT source is taken with no JIT asked for too where the
         # model carries no .so, since an earlier build fell back to MIR for want
-        # of a C toolchain; taking neither left the run on the interpreter.
+        # of a C toolchain; taking neither left the run on the interpreter. Not
+        # under BNGSIM_CODEGEN_JIT=cc, which asks for the compiler alone.
         if (
-            (jit_backend or not getattr(model, "_codegen_so_path", ""))
+            (
+                jit_backend
+                or (not getattr(model, "_codegen_so_path", "") and mir_fallback_available())
+            )
             and not self._codegen_c_source
             and dispatch == "ode"
             and codegen_reusable
