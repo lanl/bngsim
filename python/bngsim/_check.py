@@ -1735,12 +1735,17 @@ def _not_settable(model: Any, pid: str) -> str | None:
     parameter of the file that no rule and no initial assignment sets."""
     from bngsim._check_amici import LOCAL_PREFIX
 
+    # A plain id is the global's where the file has one (bngsim names a local
+    # parameter of the same id _lp_<reaction>_<id>); the prefixed form is
+    # always a local's.
+    plain = model.getParameter(pid) is not None or model.getCompartment(pid) is not None
     for r in model.getListOfReactions():
         if not r.isSetKineticLaw():
             continue
         law = r.getKineticLaw()
         for q in list(law.getListOfLocalParameters()) + list(law.getListOfParameters()):
-            if pid in (q.getId(), f"{LOCAL_PREFIX}{r.getId()}_{q.getId()}"):
+            ids = [f"{LOCAL_PREFIX}{r.getId()}_{q.getId()}"] + ([] if plain else [q.getId()])
+            if pid in ids:
                 return f"it is reaction {r.getId()}'s local parameter {q.getId()}"
     if model.getCompartment(pid) is not None:
         return "it is a compartment's size"

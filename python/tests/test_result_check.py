@@ -498,6 +498,39 @@ def test_the_second_engine_is_not_given_what_the_file_sets_itself(tmp_path, set_
     assert "applied" not in c
 
 
+def test_a_global_parameter_beside_a_local_of_its_id_is_given(tmp_path):
+    # J2's local k shadows the global k there; bngsim names it _lp_J2_k, and
+    # the global k is the global's, given to libRoadRunner like any other.
+    pytest.importorskip("roadrunner")
+    import libsbml
+
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          compartment c = 1
+          species A in c, B in c
+          k = 0.5
+          A = 10; B = 0
+          J1: A -> B; k*A
+          J2: B -> ; k*B
+        end
+        """,
+    )
+    doc = libsbml.readSBMLFromFile(str(path))
+    local = doc.getModel().getReaction("J2").getKineticLaw().createLocalParameter()
+    local.setId("k"), local.setValue(0.2)
+    libsbml.writeSBMLToFile(doc, str(path))
+    model = doc.getModel()
+    assert _check._not_settable(model, "k") is None
+    assert _check._not_settable(model, "_lp_J2_k") == "it is reaction J2's local parameter k"
+    m = bngsim.Model.load(str(path))
+    assert {"k", "_lp_J2_k"} <= set(m.param_names)
+    m.set_param("k", 0.7)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 4), n_points=9))
+    assert c["status"] == "pass" and c["applied"]["parameters"] == {"k": 0.7}, c
+
+
 def test_only_a_global_parameter_no_rule_or_assignment_sets_is_given(tmp_path):
     # The reasons a moved parameter is not given, read from the file. A
     # parameter a rule or an initial assignment sets is a derived one of

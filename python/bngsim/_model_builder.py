@@ -319,16 +319,23 @@ class ModelBuilder:
         if self._calls is not None:
             from bngsim._model import _record_source
 
-            _record_source(model, SOURCE_FORMAT, text=source_text(self._calls))
+            try:
+                text = source_text(self._calls)
+            except (TypeError, ValueError):
+                # An argument the core took that JSON cannot hold: the model
+                # stands, with no source to build it again from.
+                return model
+            _record_source(model, SOURCE_FORMAT, text=text)
         return model
 
 
 def source_text(calls: list[list[Any]]) -> str:
-    """The source text of a builder that took *calls*: JSON, keys sorted, so
+    """The source text of a builder that took *calls*: JSON, each dict in the
+    order it was given (an event's assignments, an observable's species), so
+    the calls made again build the model with its parts in their order, and
     the same calls give the same text and sha256."""
     return json.dumps(
         {"format": SOURCE_FORMAT, "version": SOURCE_VERSION, "calls": calls},
-        sort_keys=True,
         separators=(",", ":"),
     )
 
@@ -356,12 +363,18 @@ def replay(text: str | bytes) -> Model:
             remedies=[],
         )
     b = ModelBuilder()
-    for name, args, kwargs in doc["calls"]:
-        if name not in _CALLS:
+    for entry in doc["calls"]:
+        try:
+            name, args, kwargs = entry
+            known = isinstance(name, str) and name in _CALLS
+            known = known and isinstance(args, list) and isinstance(kwargs, dict)
+        except (TypeError, ValueError):
+            name, known = entry, False
+        if not known:
             raise UsageError(
                 f"A ModelBuilder source names a call {name!r} that is not one of its own.",
                 code="rerun.unsupported",
-                details={"reason": "builder_source", "call": name},
+                details={"reason": "builder_source", "call": repr(name)},
                 remedies=[],
             )
         getattr(b, name)(*args, **kwargs)

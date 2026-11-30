@@ -281,3 +281,42 @@ def test_replay_reads_only_a_builders_own_calls():
     bad = _model_builder.source_text([["build", [], {}]])
     with pytest.raises(UsageError, match="'build' that is not one of its own"):
         _model_builder.replay(bad)
+
+
+def test_the_source_keeps_each_dict_in_the_order_it_was_given():
+    # Sorted, an event's assignments and an observable's species came back in
+    # another order than the builder was given them, so the calls made again
+    # built another model than the run's.
+    from bngsim import _model_builder
+
+    b = bngsim.ModelBuilder()
+    b.add_species("A", 5)
+    b.add_species("B", 1)
+    b.add_observable("W", {"B": 2, "A": 1})
+    b.add_event("time() >= 1", {"B": "A", "A": "0"})
+    m = b.build()
+    calls = json.loads(m._source_text)["calls"]
+    assert list(calls[2][1][1]) == ["B", "A"] and list(calls[3][1][1]) == ["B", "A"]
+    assert "sets B, A" in str(m.describe())
+    assert str(_model_builder.replay(m._source_text).describe()) == str(m.describe())
+
+
+def test_a_source_that_cannot_be_written_or_read_is_no_source(monkeypatch):
+    from bngsim import _model_builder
+    from bngsim._exceptions import UsageError
+
+    # A source JSON cannot hold: the model stands, with no source.
+    def unwritable(calls):
+        raise TypeError("not JSON serializable")
+
+    with monkeypatch.context() as m:
+        m.setattr(_model_builder, "source_text", unwritable)
+        built = _guide_example()
+    assert built._source is None
+    assert bngsim.Simulator(built).run(t_span=(0, 1), n_points=2).record["model"]["format"] is None
+    # A call entry of another shape is refused, not run.
+    for calls in ([["add_parameter"]], [[1, [], {}]], [["add_parameter", "k", {}]], ["x"]):
+        text = json.dumps({"format": "builder", "version": 1, "calls": calls})
+        with pytest.raises(UsageError) as e:
+            _model_builder.replay(text)
+        assert e.value.code == "rerun.unsupported"
