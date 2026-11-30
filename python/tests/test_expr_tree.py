@@ -59,8 +59,13 @@ from bngsim._expr_tree import (
     walk,
 )
 
-REPO = Path(__file__).resolve().parents[2]
-TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _net_corpus  # noqa: E402
+
+# The source checkout, through the rig as _net_corpus finds it (#578): under
+# run_tests.sh this file runs from a copy in a temporary directory.
+REPO = _net_corpus.ROOT
+TESTS = REPO / "python" / "tests"
 
 
 # ─── An ExprTk probe: the engine evaluating text ──────────────────────────────
@@ -1067,23 +1072,20 @@ def _is_sbml(path: Path) -> bool:
     return b"<sbml" in data and b"ListOfMoleculeTypes" not in data
 
 
-_MODEL_DIRS = (
-    "tests/data",
-    "benchmarks/models/net",
-    "parity_checks/fd_sens/models",
-    "python/bngsim/examples/models",
-)
-_MODELS = sorted(
-    str(p.relative_to(REPO))
-    for d in _MODEL_DIRS
-    for p in [*(REPO / d).rglob("*.net"), *filter(_is_sbml, (REPO / d).rglob("*.xml"))]
-    if "discontinuity" not in p.parts
-)
+# The .net files are the shared corpus every reader sweep runs over, the ones
+# git tracks (_net_corpus: CI has those alone); the SBML, the models tests/data
+# and the examples hold.
+_NETS = [p for p in _net_corpus.TRACKED if "discontinuity" not in p.parts]
+_SBML = [
+    *filter(_is_sbml, (REPO / "tests" / "data").rglob("*.xml")),
+    *(REPO / "python" / "bngsim" / "examples" / "models").glob("*.sbml"),
+]
+_MODELS = sorted(str(p.relative_to(REPO)) for p in [*_NETS, *_SBML])
 
 
 def test_the_corpus_here_is_large_enough_to_mean_something():
     assert sum(p.endswith(".net") for p in _MODELS) >= 150
-    assert sum(p.endswith(".xml") for p in _MODELS) >= 15
+    assert sum(not p.endswith(".net") for p in _MODELS) >= 20
 
 
 @pytest.mark.parametrize("model", _MODELS)
