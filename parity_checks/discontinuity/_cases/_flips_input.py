@@ -382,7 +382,7 @@ SECTIONS = (
                 "passed all 480 runs at 43.7 times its tolerance at rtol 1e-12, every run alike: "
                 "xr's column comes back 4.4e-11 off at every rtol (dX/dxr = 1.0000000000437586 "
                 "for 1 just after the event, 2.000000000087517 for 2 once X has crossed th), "
-                "the event assignment's column taken by a central difference (#NEWASSIGN), "
+                "the event assignment's column taken by a central difference (#2096), "
                 "which reads 0.0005 to 0.44 times its tolerance at rtol 1e-6 to 1e-10; past its "
                 "convergence row's floor of 30 on every draw: left out so the row holds"
             ),

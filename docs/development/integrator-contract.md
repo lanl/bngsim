@@ -17,7 +17,7 @@ term. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
 `parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
 this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; since its
-part 2, 88, 14,923 and 1,964; its
+part 2, 88, 15,040 and 1,988; its
 `README.md` has every case and finding), and the run of the same points through
 AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
 named as in `parity_checks/discontinuity/_cases/`.
@@ -1205,7 +1205,7 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `abs_pow` | bend | G1 | #2081 (15) |
 | `log_surface` | step | G1 | #2055 (53) |
 | `surface_start` | parked | G8, G9 | #2055 (72) |
-| `surface_event` | event | G8, G9 | #2023 (12), #2056 (120) |
+| `surface_event` | event | G8, G9 | #2023 (12), #2056 (144) |
 | `joint_pair` | coincident | G7, G9 | #1799 (1), #2055 (31) |
 | `kepler_time` | step | G2 | #2052 (48), #2082 (48) |
 | `quasi_time` | step | G2 | #2055 (32), #2082 (32) |
