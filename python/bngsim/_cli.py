@@ -62,6 +62,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
+import itertools
 import json
 import math
 import os
@@ -345,7 +346,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--budget",
         type=_seconds,
         default=_DEFAULT_TIMEOUT,
-        help=f"seconds for all the checks' reruns (default {_DEFAULT_TIMEOUT:g})",
+        help=f"seconds for all the checks' reruns (default {_DEFAULT_TIMEOUT:g}); with "
+        "--deadline, no more than the deadline leaves",
     )
     _add_run_calls(sub, common)
     sub.add_parser("cache", help="the codegen artifact cache (bngsim cache --help)")
@@ -1795,21 +1797,47 @@ def _sensitivity_names_from(args: argparse.Namespace) -> Iterator[None]:
 def _written_whole(path: str) -> Iterator[str]:
     """A name to write *path* at, put in place only once the file is whole: a
     command its --deadline ends (issue #2016), or that fails while writing,
-    leaves the file that was there, not a file cut short."""
+    leaves the file that was there, not a file cut short.
+
+    The file *path* names is the one replaced, through a link, and keeps its
+    mode. Where a rename cannot stand for writing the file (a second hard link
+    to it, a folder this command cannot add a file to), it is written in place,
+    as it was before."""
     from bngsim import _phases
 
-    head, tail = os.path.split(path)
-    base, ext = os.path.splitext(tail)
-    # The format is read from the suffix, so the name keeps it.
-    tmp = os.path.join(head, f".{base}.{os.getpid()}.partial{ext}")
+    real = os.path.realpath(path)
+    try:
+        st: os.stat_result | None = os.stat(real)
+    except OSError:
+        st = None
+    if st is not None and st.st_nlink > 1:
+        yield path
+        return
+    # Short, whatever the name's length; the format is read from the suffix.
+    tmp = os.path.join(
+        os.path.dirname(real),
+        f".bngsim-{os.getpid()}-{next(_PARTIALS)}.partial{os.path.splitext(real)[1]}",
+    )
+    try:
+        # 0o666 less the umask, as open(path, "w") makes a new file.
+        os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+    except OSError:
+        yield path
+        return
     with _phases.scratch(tmp):
         try:
             yield tmp
-            os.replace(tmp, path)
+            if st is not None:
+                os.chmod(tmp, stat.S_IMODE(st.st_mode))
+            os.replace(tmp, real)
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
             raise
+
+
+#: Numbers the --out files written under a temporary name, within a process.
+_PARTIALS = itertools.count()
 
 
 def _write_out(result: Any, args: argparse.Namespace) -> str | None:
@@ -1906,10 +1934,22 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
     payload, lines = _run_payload(result, args, extra)
     from bngsim import _phases
 
+    budget = _check_budget(args)
     with _phases.phase("check"):
-        report = result.check(checks, require=require, budget=_check_budget(args))
+        report = result.check(checks, require=require, budget=budget)
     payload["check"] = dict(report)
     lines.append(str(report))
+    if budget < args.budget:
+        # The deadline, not --budget, was the limit: say so where the report
+        # says to pass a larger budget (issue #2016).
+        payload["budget"] = {"given": float(args.budget), "used": budget, "cut_by": "--deadline"}
+        if any(c.get("status") == "timeout" for c in payload["check"].get("checks", [])):
+            note = (
+                f" The budget was {budget:.3g} s, what --deadline {args.deadline:g} left of "
+                f"--budget {args.budget:g}: a later --deadline gives the checks more time."
+            )
+            payload["check"]["next"] = (payload["check"].get("next") or "") + note
+            lines.append(note.strip())
     text = "\n".join(lines) + "\n"
     if not report["ok"]:
         raise _CheckNotOk(payload, text)
@@ -2603,17 +2643,18 @@ def _end_with(error: BaseException) -> None:
     from bngsim import _phases
 
     _ENDING.acquire()  # never released: the process ends here
-    _phases.stop_children()
-    for stream in (sys.stdout, sys.stderr):
-        with contextlib.suppress(Exception):
-            stream.flush()
-    _flush_c_stdio()
-    # Not fd 2 itself: a build (AMICI's) may have pointed it at its log.
-    fd, log = (_STDERR[0] if _STDERR[0] >= 0 else 2), ""
-    if _HELD:
-        fd, held = _HELD[-1]
-        log = _read_all(held)
     try:
+        with contextlib.suppress(Exception):
+            _phases.stop_children()
+        for stream in (sys.stdout, sys.stderr):
+            with contextlib.suppress(Exception):
+                stream.flush()
+        _flush_c_stdio()
+        # Not fd 2 itself: a build (AMICI's) may have pointed it at its log.
+        fd, log = (_STDERR[0] if _STDERR[0] >= 0 else 2), ""
+        if _HELD:
+            fd, held = _HELD[-1]
+            log = _read_all(held)
         _write_fd(fd, _error_text(error, _AS_JSON[0], log))
     finally:
         os._exit(EXIT_TIMEOUT)

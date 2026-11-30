@@ -14,6 +14,7 @@ test can see it is gone when the command is.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -252,7 +253,8 @@ def test_nothing_is_counted_unless_a_command_turns_it_on():
     assert _phases.snapshot() == (None, {})
 
 
-def test_a_child_is_stopped_only_while_it_runs():
+def test_a_child_is_stopped_only_while_it_runs(monkeypatch):
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
     stopped = []
     try:
         _phases.begin("run")
@@ -435,7 +437,8 @@ def test_phases_are_marked_on_the_thread_that_began_counting():
     assert seen == ["generate"]
 
 
-def test_no_child_starts_once_the_command_is_stopping(tmp_path):
+def test_no_child_starts_once_the_command_is_stopping(tmp_path, monkeypatch):
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
     started = []
     junk = tmp_path / "half-built"
     junk.mkdir()
@@ -500,3 +503,122 @@ def test_check_keeps_its_budget_where_the_deadline_leaves_more():
         _phases.end()
     args.deadline = None
     assert _cli._check_budget(args) == 30.0
+
+
+# ─── Review round 2 ─────────────────────────────────────────────────────────
+
+
+@posix_only
+@pytest.mark.parametrize("limit", ["--deadline", "--timeout"])
+def test_a_process_the_command_inherited_is_left_alone(tmp_path, limit):
+    # As `bash -c 'bngsim ... 2> >(tee log >&2)'` hands bngsim its tee: a child
+    # the process had before the command began is not the command's to stop.
+    pidfile = tmp_path / "inherited.pid"
+    script = f"""
+import subprocess, time, bngsim
+inherited = subprocess.Popen(
+    ["sleep", "120"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+)
+open({str(pidfile)!r}, "w").write(str(inherited.pid))
+bngsim.Simulator.steady_state = lambda self, **k: time.sleep(60)
+"""
+    run, _ = _bngsim("steady-state", DECAY, limit, "3", "--json", script=script)
+    pid = int(pidfile.read_text())
+    try:
+        assert run.returncode == _cli.EXIT_TIMEOUT
+        assert json.loads(run.stderr)["code"] == "run.timeout"
+        os.kill(pid, 0)  # still running
+    finally:
+        with contextlib.suppress(OSError):
+            os.kill(pid, 9)
+
+
+def test_stopping_survives_a_cleanup_that_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    later = tmp_path / "later"
+    later.mkdir()
+    ran = []
+
+    def boom(*a):
+        raise OSError("ESTALE")
+
+    try:
+        _phases.begin("run")
+        monkeypatch.setattr(_phases, "_at_stop", [boom, lambda: ran.append(1)])
+        with (
+            _phases.started(lambda: "c", boom),
+            _phases.scratch(tmp_path / "gone"),
+            _phases.scratch(later),
+        ):
+            _phases.stop_children()
+    finally:
+        _phases.end()
+    assert not later.exists() and ran == [1]
+
+
+def _run_out(out: Path) -> subprocess.CompletedProcess:
+    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--out", str(out), "--json")
+    assert run.returncode == 0, run.stderr
+    return run
+
+
+@posix_only
+def test_out_through_a_link_writes_the_file_it_names(tmp_path):
+    target = tmp_path / "target.csv"
+    target.write_text("old\n")
+    link = tmp_path / "link.csv"
+    link.symlink_to(target)
+    _run_out(link)
+    assert link.is_symlink() and target.read_text().startswith("time")
+
+
+@posix_only
+def test_out_with_a_second_hard_link_updates_both_names(tmp_path):
+    one, two = tmp_path / "one.csv", tmp_path / "two.csv"
+    one.write_text("old\n")
+    os.link(one, two)
+    _run_out(one)
+    assert two.read_text() == one.read_text() and one.read_text().startswith("time")
+
+
+@posix_only
+def test_out_keeps_the_files_mode(tmp_path):
+    out = tmp_path / "run.csv"
+    out.write_text("old\n")
+    out.chmod(0o600)
+    _run_out(out)
+    assert (out.stat().st_mode & 0o777) == 0o600
+
+
+@posix_only
+def test_out_in_a_folder_it_cannot_add_to_is_written_in_place(tmp_path):
+    folder = tmp_path / "ro"
+    folder.mkdir()
+    out = folder / "run.csv"
+    out.write_text("old\n")
+    folder.chmod(0o555)
+    try:
+        _run_out(out)
+        assert out.read_text().startswith("time")
+    finally:
+        folder.chmod(0o755)
+
+
+def test_out_with_a_long_name_is_written(tmp_path):
+    out = tmp_path / ("x" * 240 + ".csv")
+    _run_out(out)
+    assert out.read_text().startswith("time")
+    assert sorted(p.name for p in tmp_path.iterdir()) == [out.name]
+
+
+def test_check_says_the_deadline_cut_its_budget():
+    run, _ = _bngsim(
+        "check", DECAY, "--t-end", "1", "--deadline", "12", "--json", script=_SLOW_RERUNS
+    )
+    assert run.returncode == _cli.EXIT_CHECK_FAILED, run.stderr
+    d = json.loads(run.stdout)
+    assert d["budget"]["given"] == 600.0 and d["budget"]["cut_by"] == "--deadline"
+    assert 0 < d["budget"]["used"] < 12
+    assert "a later --deadline gives the checks more time" in d["check"]["next"]
+    plain, _ = _bngsim("check", DECAY, "--t-end", "1", "--json")
+    assert "budget" not in json.loads(plain.stdout)

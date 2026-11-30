@@ -50,6 +50,13 @@ _keys = [0]
 _owner = [0]
 #: Set once the command is stopping its children: none may start after.
 _stopping = [False]
+#: The processes this one already had as children when counting began (a
+#: shell's ``tee`` that ``exec`` handed it): not the command's to stop. ``None``
+#: where nothing is counting, or they cannot be listed.
+_inherited: list[set[int] | None] = [None]
+#: What to do as the command ends at its deadline beyond removing scratch: the
+#: cleanups an ``atexit`` handler would make, which ``os._exit`` skips.
+_at_stop: list[Callable[[], None]] = []
 
 
 def _charge(now: float) -> None:
@@ -64,6 +71,7 @@ def begin(name: str) -> None:
         _active[0] = True
         _owner[0] = threading.get_ident()
         _stopping[0] = False
+        _inherited[0] = _children_of(os.getpid())
         _stack[:] = [name]
         _spent.clear()
         _spent[name] = 0.0
@@ -75,6 +83,7 @@ def end() -> None:
     with _lock:
         _active[0] = False
         _stopping[0] = False
+        _inherited[0] = None
         _stack.clear()
         _spent.clear()
 
@@ -173,54 +182,84 @@ def scratch(path: str | os.PathLike[str]) -> Iterator[None]:
             _scratch.pop(key, None)
 
 
+def at_stop(cleanup: Callable[[], None]) -> None:
+    """Run *cleanup* when the command ends at its deadline, as ``atexit`` would
+    at a normal exit."""
+    with _lock:
+        _at_stop.append(cleanup)
+
+
 def stop_children() -> None:
     """End every child process registered, and any registered after this, and
-    remove the scratch paths registered: the command ends at its deadline."""
+    remove the scratch paths registered: the command ends at its deadline.
+    Where a command is counting, also kill what remains of the processes it
+    started that no caller registered (AMICI's build), and nothing it
+    inherited. Nothing here raises: the command must still end."""
     with _lock:
         _stopping[0] = True
         stops = list(_children.values())
         _children.clear()
+        inherited = _inherited[0]
+        paths = list(_scratch.values())
+        _scratch.clear()
+        cleanups = list(_at_stop)
+    # Listed before the stops run: a stop that kills a parent (a compile's
+    # supervisor) leaves a child the listing could no longer reach.
+    started = _started_since(inherited)
     for stop in stops:
         with contextlib.suppress(Exception):
             stop()
-    _kill_descendants()
-    with _lock:
-        paths = list(_scratch.values())
-        _scratch.clear()
+    for pid in [*started, *_started_since(inherited)]:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
     for path in paths:
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path, ignore_errors=True)
-        else:
-            with contextlib.suppress(OSError):
+        with contextlib.suppress(Exception):
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
                 path.unlink()
+    for cleanup in cleanups:
+        with contextlib.suppress(Exception):
+            cleanup()
 
 
-def _kill_descendants() -> None:
-    """Kill every process this one started that is still running, and theirs:
-    a child no caller registered, such as a compile AMICI's build starts. POSIX
-    only, through ``pgrep -P``; elsewhere, and where it is missing, nothing."""
+def _children_of(pid: int) -> set[int] | None:
+    """The processes whose parent is *pid*, or ``None`` where they cannot be
+    listed (not POSIX, no ``pgrep``)."""
     if os.name != "posix" or shutil.which("pgrep") is None:
-        return
-    seen: set[int] = set()
-    todo = [os.getpid()]
+        return None
+    try:
+        out = subprocess.run(
+            ["pgrep", "-P", str(pid)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=5,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {int(word) for word in out.split()}
+
+
+def _started_since(inherited: set[int] | None) -> list[int]:
+    """This process's descendants, but for the children it had when counting
+    began and theirs; empty where those were not listed."""
+    if inherited is None:
+        return []
     found: list[int] = []
+    todo = [os.getpid()]
     while todo:
         parent = todo.pop()
-        try:
-            out = subprocess.run(
-                ["pgrep", "-P", str(parent)], capture_output=True, text=True, timeout=5
-            ).stdout
-        except (OSError, subprocess.SubprocessError):
-            return
-        for word in out.split():
-            pid = int(word)
-            if pid not in seen:
-                seen.add(pid)
+        children = _children_of(parent)
+        if children is None:
+            break
+        for pid in sorted(children):
+            if parent == os.getpid() and pid in inherited:
+                continue
+            if pid not in found:
                 found.append(pid)
                 todo.append(pid)
-    for pid in found:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(pid, signal.SIGKILL)
+    return found
 
 
 def kill_group(proc: subprocess.Popen) -> None:

@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import functools
 import hashlib
 import os
 import re
@@ -93,6 +94,10 @@ def _session_dir() -> Path:
     if _SESSION_DIR is None:
         _SESSION_DIR = Path(tempfile.mkdtemp(prefix="bngsim-networks-"))
         atexit.register(shutil.rmtree, _SESSION_DIR, True)
+        from bngsim import _phases
+
+        # A command's --deadline ends with os._exit, which runs no atexit (#2016).
+        _phases.at_stop(functools.partial(shutil.rmtree, _SESSION_DIR, True))
     return _SESSION_DIR
 
 
