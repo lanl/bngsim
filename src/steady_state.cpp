@@ -475,6 +475,15 @@ struct ResidualSubspace {
     std::vector<char> keep;    // per-species selector, length ns
     bool masked = false;       // false ⇒ every species (BNG2.pl parity)
 
+    // Issue #1526: the masked species a kept one reads, and the ones among these the
+    // "scaled" criterion's Newton step holds. Filled by ss_with_masked_inputs;
+    // both empty with no mask.
+    std::vector<int> inputs;      // ascending
+    std::vector<int> held_inputs; // ascending, a subset of `inputs`
+    // `inputs` and `included` together, ascending: the species the Newton step
+    // that asks the inputs is measured over (ss_inputs_within_tolerance).
+    std::vector<int> inputs_and_kept;
+
     bool includes(int i) const { return keep[static_cast<size_t>(i)] != 0; }
 };
 
@@ -543,6 +552,125 @@ static double compute_residual(SteadyStateRhs &rhs, const double *y, int ns,
     return (n > 0) ? std::sqrt(sumsq) / static_cast<double>(n) : 0.0;
 }
 
+// ── A mask says which species are measured, not which move (issue #1526) ─────
+//
+// A masked species that a kept one reads is an input of the kept equations.
+// While it moves, the kept species are at rest only for now: with 0 -> M,
+// M -> 0, M -> M + X, X -> 0 and only X kept, X' = ks M - kd X is 0 at
+// M = X = 0 with M' = 1, and X = 0 was returned, converged, for a steady
+// state of 2. The same under-tol residual holds for as long as the input is
+// on its way, not for one step: with three masked stages before the kept
+// one, D' ~ t^3/6 stays under tol = 1e-9 until t = 1.8e-3.
+//
+// The inputs are the masked species from which a chain of reads leads to a kept
+// species, read off the Jacobian's pattern (entry (i, j): f_i reads y_j). A
+// $-fixed species is not one, and no chain passes through it: its value does
+// not change, so nothing behind it reaches the kept species. This is not
+// ss_distance_system's set of species that move. That set leaves out a species
+// whose own rate reads nothing (a counter made at a constant rate), which a
+// kept species can read like any other: with T' = 1 and X' = ks T - kd X the
+// kept residual is 0 at the start and X grows without bound. And it holds
+// masked species that read each other where no kept species reads either, on
+// which the kept ones do not wait.
+//
+// `held_inputs` are the inputs that set does leave out (an empty row of the
+// pattern): the "scaled" criterion's Newton step holds each at its value,
+// so the step says nothing of where such an input takes the kept species.
+static ResidualSubspace ss_with_masked_inputs(const NetworkModel &model, ResidualSubspace sub) {
+    sub.inputs.clear();
+    sub.held_inputs.clear();
+    sub.inputs_and_kept.clear();
+    if (!sub.masked)
+        return sub;
+    const int ns = model.n_species();
+    const auto un = static_cast<size_t>(ns);
+    const auto &sp = model.jacobian_sparsity();
+    if (sp.n != ns || sp.col_ptrs.size() != un + 1)
+        return sub; // no pattern to read: as before #1526
+    const auto &species = model.species();
+    // What each species' rate reads: the pattern by row.
+    std::vector<std::vector<int>> read_by(un);
+    for (int j = 0; j < ns; ++j) {
+        const auto uj = static_cast<size_t>(j);
+        for (auto k = sp.col_ptrs[uj]; k < sp.col_ptrs[uj + 1]; ++k) {
+            const auto i = sp.row_indices[static_cast<size_t>(k)];
+            if (i >= 0 && i < ns)
+                read_by[static_cast<size_t>(i)].push_back(j);
+        }
+    }
+    // Back from the kept species along the reads, never through a $-fixed one.
+    std::vector<char> reached(un, 0);
+    std::vector<int> queue;
+    for (int i : sub.included) {
+        if (!species[i].fixed) {
+            reached[static_cast<size_t>(i)] = 1;
+            queue.push_back(i);
+        }
+    }
+    for (size_t at = 0; at < queue.size(); ++at) {
+        for (int j : read_by[static_cast<size_t>(queue[at])]) {
+            const auto uj = static_cast<size_t>(j);
+            if (reached[uj] || species[j].fixed)
+                continue;
+            reached[uj] = 1;
+            queue.push_back(j);
+        }
+    }
+    for (int j : sub.excluded) {
+        const auto uj = static_cast<size_t>(j);
+        if (!reached[uj])
+            continue;
+        sub.inputs.push_back(j);
+        if (read_by[uj].empty())
+            sub.held_inputs.push_back(j);
+    }
+    if (!sub.inputs.empty()) {
+        std::set_union(sub.inputs.begin(), sub.inputs.end(), sub.included.begin(),
+                       sub.included.end(), std::back_inserter(sub.inputs_and_kept));
+    }
+    return sub;
+}
+
+// Whether every rate of `set` at y is what rounding left of the terms it was
+// summed from (issue #1526). Defined with the rounding floor it uses, below.
+static bool ss_rates_are_rounding(NetworkModel &model, SteadyStateRhs &rhs,
+                                  const SteadyStateOptions &opts, const ResidualSubspace &sub,
+                                  const double *y, const std::vector<int> &set);
+
+// Whether every rate of `set` at y is 0. True of an empty set.
+static bool ss_rates_are_zero(SteadyStateRhs &rhs, const double *y, int ns,
+                              const std::vector<int> &set) {
+    if (set.empty())
+        return true;
+    std::vector<double> f(static_cast<size_t>(ns), 0.0);
+    rhs.eval(0.0, y, f.data());
+    for (int j : set) {
+        if (!(f[static_cast<size_t>(j)] == 0.0))
+            return false;
+    }
+    return true;
+}
+
+// The kept residual, as compute_residual gives it, and through `over_set` the
+// same norm over `set` (0 for an empty one), from one evaluation of f.
+static double ss_residual_and(SteadyStateRhs &rhs, const double *y, int ns,
+                              const ResidualSubspace &sub, const std::vector<int> &set,
+                              double *over_set) {
+    std::vector<double> f(static_cast<size_t>(ns), 0.0);
+    rhs.eval(0.0, y, f.data());
+    double sumsq = 0.0;
+    for (int i : sub.included) {
+        sumsq += f[static_cast<size_t>(i)] * f[static_cast<size_t>(i)];
+    }
+    double over = 0.0;
+    for (int j : set) {
+        over += f[static_cast<size_t>(j)] * f[static_cast<size_t>(j)];
+    }
+    *over_set = set.empty() ? 0.0 : std::sqrt(over) / static_cast<double>(set.size());
+    const size_t n = sub.included.size();
+    return (n > 0) ? std::sqrt(sumsq) / static_cast<double>(n) : 0.0;
+}
+
 // Issue #1001: the most unknowns the Newton step of the "scaled" criterion is
 // taken for. Above it, as #997's checks, the step is not taken (a dense
 // factorization of the reduced Jacobian) and the residual test applies.
@@ -551,7 +679,7 @@ static constexpr int kNewtonDistanceMost = 512;
 // Defined with the factorization it uses, below.
 static double ss_newton_distance(NetworkModel &model, SteadyStateRhs &rhs,
                                  const SteadyStateOptions &opts, const ResidualSubspace &sub,
-                                 const double *y);
+                                 const double *y, const std::vector<int> *over = nullptr);
 
 // Whether a solve may stop at a state (issue #1001): where a march, a burst
 // or a polish ends, and where the solve starts. Under either criterion the
@@ -572,6 +700,98 @@ static bool ss_accepts(NetworkModel &model, SteadyStateRhs &rhs, const SteadySta
     }
     const double distance = ss_newton_distance(model, rhs, opts, sub, y);
     return std::isnan(distance) || distance <= 1.0;
+}
+
+// ── Whether the masked inputs are at rest (issue #1526) ─────────────────────
+//
+// Asked of a state before it is taken with a masked input unmeasured: a Newton
+// root, the start, and a stop under "residual". The measure is the "scaled"
+// criterion's, under either criterion: the Newton step from the state, on the
+// system's own equations (ss_distance_system), moves no input and no kept
+// species by more than its tolerance (ss_newton_distance over both), and each
+// input that step holds, a counter whose rate reads nothing, has a rate of 0.
+// The kept species are in the measure because the step is one step of the
+// whole system: over the inputs alone it passed an input whose rate the step
+// cancels by moving a kept species, which "residual" asks by its residual
+// only. BIOMD0000000341 with I masked starts at (250, 2.8, 37) with G' and
+// B' at 0 to rounding and I' = 1.31; the step moves I by 1.5e-15 and B by
+// 0.04 (dI'/dB is 32.7), and the start came back converged for (100, 10,
+// 300). It is not tol,
+// which is a number in the model's units and says nothing of a species a mask
+// leaves out, often because its rate cannot come under tol:
+//
+//   - In small units every rate is under tol. With G of BIOMD0000000341
+//     masked, the root I = B = 0 has dG/dt = 504; in units 1e-12 times smaller
+//     that is 5.04e-10, and (249.994, 0, 0) came back converged and 'stable'
+//     under "scaled" as it had before the inputs were asked. The step takes G
+//     350 from there in any units. A counter at T' = 1e-12 passed at the
+//     start the same way.
+//   - In large units no rate is. With A + B <-> C at 1e9 the flux is 7e11, and
+//     f(A), f(B) and f(C) are whole multiples of 1.2e-4, one unit in the last
+//     place of the flux, at the steady state itself; at a state the
+//     integrator left, 7e-3. A march that waited for 1e-9 ended unconverged
+//     at the steady state with a kept residual of 0. The step from there
+//     moves C by 1e-8, of 1e9.
+//
+// Where the step cannot be had, the inputs are at rest where every rate is
+// what rounding left of its terms (ss_rates_are_rounding), which the first
+// case fails and the second, at the steady state, passes. That is above
+// kNewtonDistanceMost unknowns, where the step is not taken, and where the
+// system's matrix is singular and the step reads +inf: three such pools
+// beside E + S -> E with E at 0, whose rows of the Jacobian are parallel,
+// were unconverged at the steady state with every pool's rate at 7.8e-3.
+static bool ss_inputs_within_tolerance(NetworkModel &model, SteadyStateRhs &rhs,
+                                       const SteadyStateOptions &opts, const ResidualSubspace &sub,
+                                       const double *y) {
+    if (sub.inputs.empty())
+        return true;
+    if (!ss_rates_are_zero(rhs, y, model.n_species(), sub.held_inputs))
+        return false;
+    const double distance = ss_newton_distance(model, rhs, opts, sub, y, &sub.inputs_and_kept);
+    if (std::isfinite(distance))
+        return distance <= 1.0;
+    return ss_rates_are_rounding(model, rhs, opts, sub, y, sub.inputs);
+}
+
+// Whether the masked inputs let a state the dynamics did not lead to be
+// taken: a Newton root, or the start. Where the criterion is the residual
+// test ("residual", and "scaled" above kNewtonDistanceMost unknowns), inputs
+// whose residual is under tol, the test the kept species are held to, are at
+// rest as well. That norm is over the inputs alone, as the kept one is over
+// the kept species alone. Under "scaled" not an input the step holds, which
+// is at rest at a rate of 0.
+static bool ss_inputs_let_a_root(NetworkModel &model, SteadyStateRhs &rhs,
+                                 const SteadyStateOptions &opts, const ResidualSubspace &sub,
+                                 const double *y, double tol) {
+    if (sub.inputs.empty())
+        return true;
+    if (!opts.criterion_by_distance) {
+        const int ns = model.n_species();
+        if (opts.criterion == "scaled" && !ss_rates_are_zero(rhs, y, ns, sub.held_inputs))
+            return false;
+        double inputs_resid = 0.0;
+        ss_residual_and(rhs, y, ns, sub, sub.inputs, &inputs_resid);
+        if (inputs_resid < tol)
+            return true;
+    }
+    return ss_inputs_within_tolerance(model, rhs, opts, sub, y);
+}
+
+// Whether the masked inputs let a march or a burst stop at y. Under
+// "residual" the residual test is the verdict, so as for a root: no run is
+// taken on from the state, and nothing else says the kept species stay at
+// rest. Under "scaled" the verdict is the run test's, which integrates every
+// species, and the Newton step that says where to stop moves the inputs it
+// can. So only the inputs that step holds: with one of those moving, the step
+// put the kept species at the root for the input's value now, and the march
+// stopped at its first step (T' = 1, X' = ks T^4/(K + T^4) - kd X ended at
+// X = 2.8e-36, unconverged, where X is 2 by t = 100).
+static bool ss_inputs_let_a_stop(NetworkModel &model, SteadyStateRhs &rhs,
+                                 const SteadyStateOptions &opts, const ResidualSubspace &sub,
+                                 const double *y, double tol) {
+    if (opts.criterion != "scaled")
+        return ss_inputs_let_a_root(model, rhs, opts, sub, y, tol);
+    return ss_rates_are_zero(rhs, y, model.n_species(), sub.held_inputs);
 }
 
 // A steady state must be finite and (up to a small scale-relative slack)
@@ -1342,6 +1562,13 @@ class SteadyStateMarcher {
         std::vector<double> passed;
         double passed_resid = 0.0;
         bool passed_asked = false;
+        // Issue #1526: the least the masked inputs' residual has been (a
+        // march that waits for these); and this march's steps at which the
+        // kept species passed and the inputs' residual did not, with the
+        // count the inputs are next asked at.
+        double best_inputs_resid = std::numeric_limits<double>::infinity();
+        long inputs_steps = 0;
+        long inputs_check_at = 1;
 
         while (t_ < t_stop) {
             // `tout` is NOT the budget (issue #235). In CV_ONE_STEP CVODE returns
@@ -1371,17 +1598,38 @@ class SteadyStateMarcher {
 
             // compute_residual evaluates f at y through the same backend the
             // integrator just used, refreshing observables/functions internally.
-            double resid = compute_residual(rhs_, y_data, ns_, sub_);
-            bool reached = resid < tol;
+            // Issue #1526: a stop by the residual test waits for the masked
+            // inputs too, by the tolerance this march is taken to. Both norms
+            // come from the one evaluation of f.
+            double inputs_resid = 0.0;
+            double resid = waits_for_inputs_ ? ss_residual_and(rhs_, y_data, ns_, sub_, sub_.inputs,
+                                                               &inputs_resid)
+                                             : compute_residual(rhs_, y_data, ns_, sub_);
+            bool reached = resid < tol && inputs_resid < tol;
+            // Inputs over tol at a state the kept species pass may be at
+            // rest all the same, which no step brings under tol
+            // (ss_inputs_within_tolerance). Asked at the first such step and
+            // then at each doubling of the count, as the criterion's step is
+            // below: the test factors a Jacobian.
+            if (waits_for_inputs_ && resid < tol && !reached &&
+                (++inputs_steps >= inputs_check_at || flag == CV_TSTOP_RETURN)) {
+                inputs_check_at = 2 * inputs_steps;
+                reached = ss_inputs_within_tolerance(model_, rhs_, opts_, sub_, y_data);
+            }
             asked = false;
             if (by_distance_) {
                 reached = false;
                 if (++distance_steps_ >= distance_check_at_ || flag == CV_TSTOP_RETURN) {
                     distance_check_at_ = 2 * distance_steps_;
-                    reached = ss_accepts(model_, rhs_, opts_, sub_, y_data, resid);
+                    reached = stops_at(y_data, resid);
                     asked = true;
                 }
-                if (resid < tol) {
+                // Issue #1526: not a state a masked input the step holds is
+                // moving at. With T' = 1 and X' = ks T - kd X, the first step
+                // passed (X' = 5e-10) and came back as the march's state from
+                // t = 50, where X is 96.
+                if (resid < tol &&
+                    ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y_data, opts_.tol)) {
                     passed.assign(y_data, y_data + ns_);
                     passed_resid = resid;
                     passed_asked = asked;
@@ -1413,8 +1661,46 @@ class SteadyStateMarcher {
                 break;
             }
 
-            if (resid < best_resid * (1.0 - STAGNATION_RTOL)) {
-                best_resid = resid;
+            // Issue #1526: a march that waits for masked inputs is making
+            // progress while the inputs' residual falls. Read off the kept residual
+            // alone, a kept species at rest beside two masked ones ringing
+            // down over 400 time units was "not settling" after 2,000 steps,
+            // and came back unconverged 2.8e-7 from a steady state the same
+            // model reaches with no mask. Each residual is read against its
+            // own least: read off the larger of the two, kept species still
+            // ringing down beside inputs whose rates are rounding (1e-2, and
+            // not falling) stalled the same way. And the inputs' residual
+            // counts only at a step the kept species pass, which is where a
+            // march waits for its inputs. Until then its progress is the
+            // kept residual's, as with no mask: counted at every step, the
+            // creep of one masked species kept a march from being called
+            // stalled that had to be. ltype_calcium_discontinuous_jacobian
+            // with its first species masked marched 1,105,643 steps along
+            // its switch to a state that is not the steady one (0.0027 for
+            // 0.0131), where the stall after 2,000 is what sends the solve
+            // to difference quotients, which reach it in 603; and a network
+            // that does not settle took 106,791 steps of a max_time of 10
+            // for 2,460. At a step the kept species pass, the progress is the
+            // inputs' alone. The kept residual going on falling under tol is
+            // not progress: hawse_reduced_boolean with only its 16th species
+            // kept, which comes to rest while the species it reads never do,
+            // marched 10,024,846 steps of a max_time of 100 on a kept
+            // residual falling from 1e-9 to 7e-44, and is given up on after
+            // 1,520,862, the steps that bring that species under tol. Nor is
+            // the kept residual's least taken at such a step, where a rate
+            // that changes sign is under tol for one step and over it again
+            // at the next.
+            bool falling = false;
+            if (waits_for_inputs_ && resid < tol) {
+                falling = inputs_resid < best_inputs_resid * (1.0 - STAGNATION_RTOL);
+                if (falling)
+                    best_inputs_resid = inputs_resid;
+            } else {
+                falling = resid < best_resid * (1.0 - STAGNATION_RTOL);
+                if (falling)
+                    best_resid = resid;
+            }
+            if (falling) {
                 stagnant = 0;
             } else if (++stagnant >= STAGNATION_STEPS) {
                 stagnant = 0;
@@ -1444,6 +1730,7 @@ class SteadyStateMarcher {
                 }
                 CVodeSetStopTime(cvode_mem_, t_stop);
                 best_resid = std::numeric_limits<double>::infinity();
+                best_inputs_resid = std::numeric_limits<double>::infinity();
             }
         }
 
@@ -1481,7 +1768,7 @@ class SteadyStateMarcher {
             // asks at 4096 and 8192, at a state within its tolerance (0.88),
             // and came back unconverged.
             if (by_distance_ && !asked) {
-                converged = ss_accepts(model_, rhs_, opts_, sub_, y_data, *residual_out);
+                converged = stops_at(y_data, *residual_out);
             }
             // Stopped at a state the residual test refuses, the march returns
             // the last state it passed, asked there, where it was not, whether
@@ -1502,8 +1789,7 @@ class SteadyStateMarcher {
             if (by_distance_ && !converged && !passed.empty() && !(*residual_out < tol)) {
                 std::copy(passed.begin(), passed.end(), y_data);
                 *residual_out = passed_resid;
-                converged = !passed_asked &&
-                            ss_accepts(model_, rhs_, opts_, sub_, passed.data(), passed_resid);
+                converged = !passed_asked && stops_at(passed.data(), passed_resid);
                 if (!reinit_here()) {
                     integrator_failed_ = true;
                 }
@@ -1578,6 +1864,14 @@ class SteadyStateMarcher {
     // it is asked at the first, second, fourth, eighth... step of the march,
     // and where it stops.
     void accept_by_distance() { by_distance_ = opts_.criterion_by_distance; }
+
+    // Whether the march may stop at y where the criterion is asked
+    // (accept_by_distance): the criterion's own test, and the masked inputs
+    // such a stop waits for at rest (issue #1526).
+    bool stops_at(const double *y, double resid) {
+        return ss_accepts(model_, rhs_, opts_, sub_, y, resid) &&
+               ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y, opts_.tol);
+    }
 
     // Whether such a run used up its steps.
     bool out_of_steps() const { return step_budget_ >= 0 && steps_taken_ >= step_budget_; }
@@ -1726,6 +2020,16 @@ class SteadyStateMarcher {
     SteadyStateRhs &rhs_;
     const SteadyStateOptions &opts_;
     const ResidualSubspace &sub_;
+    // Issue #1526: whether a stop of this march by the residual test waits
+    // for the masked inputs: where that test is the solve's verdict (the
+    // "residual" criterion) and the mask leaves an input out. Under "scaled"
+    // above kNewtonDistanceMost unknowns the march stops by the residual test
+    // too, with no step to say where, and the run test decides: it stops as
+    // it did. Waiting there for an input 7.5e-7 short of its rest left a
+    // state the polish, with the input held, moved by less than a tolerance,
+    // which the run test then refused, where the run taken on first had
+    // carried both to rest.
+    const bool waits_for_inputs_ = opts_.criterion != "scaled" && !sub_.inputs.empty();
     // accept_by_distance (issue #1001): on, and the step the next check is at.
     bool by_distance_ = false;
     long distance_steps_ = 0;
@@ -2741,11 +3045,23 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
 
     auto restore = [&]() { model.set_state_from(ic.data()); };
 
-    // Accept a KINSOL result only if it converged to a finite, physical root.
-    auto accept = [&](const SteadyStateResult &r) {
+    // Accept a KINSOL result only if it converged to a finite, physical root,
+    // and one the dynamics can vouch for (issue #1526): KINSOL holds every
+    // species the mask leaves out where the seed has it, so a root of the kept
+    // equations is a steady state only where the masked inputs are at rest
+    // too (ss_inputs_let_a_root). With G of
+    // BIOMD0000000341 masked, I = B = 0 is a root for every G;
+    // two bursts agreed on it and (249.994, 0, 0) came back, converged and
+    // 'stable', with dG/dt = 504, for (100, 10, 300). A root turned down
+    // costs nothing but the attempt: the march goes on.
+    auto root_of_the_kept = [&](const SteadyStateResult &r) {
         return r.converged && r.method_used == "newton" &&
                ss_accepts(model, rhs, opts, sub, r.concentrations.data(), r.residual) &&
                ss_state_is_physical(r.concentrations, ss_negative_slack(opts));
+    };
+    auto accept = [&](const SteadyStateResult &r) {
+        return root_of_the_kept(r) &&
+               ss_inputs_let_a_root(model, rhs, opts, sub, r.concentrations.data(), opts.tol);
     };
 
     // How many burst-seeded roots the stability certificate turned down, carried
@@ -2775,6 +3091,14 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
     // there is nothing else to fall back to. An unstable verdict is reported
     // instead of acted on — "you handed me an equilibrium the system cannot sit
     // on" is the useful answer, and it is one the caller could not previously get.
+    //
+    // Issue #1526: where a masked input is moving at the start, the kept
+    // species are at rest only until it arrives (X = 0 with dM/dt = 1), and
+    // integration would not return this state. `accept` turns the root down
+    // then, and the ladder below integrates. `start_waits_for_inputs`: the
+    // start is a root of the kept equations, turned down for its inputs
+    // alone.
+    bool start_waits_for_inputs = false;
     if (ss_accepts(model, rhs, opts, sub, ic.data(), r0)) {
         SteadyStateResult r;
         try {
@@ -2789,6 +3113,7 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
             restore();
             return finish(std::move(r));
         }
+        start_waits_for_inputs = root_of_the_kept(r);
     }
 
     constexpr double AGREE_RTOL = 1e-4; // seed-stability tolerance (see header)
@@ -2830,14 +3155,32 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
     SteadyStateMarcher marcher(model, rhs, opts, sub);
     ladder = &marcher;
 
-    for (int rung = 0; rung < MAX_RUNGS; ++rung) {
+    // Issue #1526: a burst target of 0 is one no march reaches. It is what a
+    // start turned down for its inputs alone leaves where the criterion is
+    // the step's (the bursts' floor is 0 there, and tol elsewhere) and the
+    // kept residual is exactly 0 at the start (X = 0 while M is on its way):
+    // the burst was then a march to the end of max_time, or to where the
+    // kept residual stopped falling. hawse_reduced_boolean with only its
+    // 16th species kept took 12,877,345 steps of a max_time of 100 there,
+    // its kept residual still falling beside species that never settle.
+    // The ladder has no rung to offer such a start, and goes to its last
+    // march, the one method="integration" runs: 1 step and the run test on
+    // that model. So does every such start where the criterion is the
+    // step's, whatever its kept residual: the run test is the verdict there,
+    // and a tenth of a residual of rounding size is a target as far out of
+    // reach. MODEL1712050008 with only S4_c kept starts with a kept residual
+    // of 8.9e-16, and came back unconverged from a burst of 2,735 steps, for
+    // the 1 step method="integration" takes.
+    const bool no_rung = start_waits_for_inputs && opts.criterion_by_distance;
+    for (int rung = 0; rung < MAX_RUNGS && !no_rung; ++rung) {
         // Tier 1: continue integrating from the previous rung's end state to bt.
         double burst_residual = 0.0;
         const bool burst_converged = marcher.march(bt, &burst_residual);
         SteadyStateResult burst = marcher.make_result(burst_converged, burst_residual);
         seed = burst.concentrations;
 
-        if (ss_accepts(model, rhs, opts, sub, burst.concentrations.data(), burst.residual)) {
+        if (ss_accepts(model, rhs, opts, sub, burst.concentrations.data(), burst.residual) &&
+            ss_inputs_let_a_stop(model, rhs, opts, sub, burst.concentrations.data(), opts.tol)) {
             // Integration itself reached the parity tolerance — done. (Under
             // "scaled", a burst out of time may stop at a state that is; the
             // residual test leaves the burst's own verdict as it was.)
@@ -3046,6 +3389,103 @@ static const char *ss_fill_state_jacobian(SteadyStateRhs &rhs, const double *y, 
     fd_dense_state_jacobian([&](double t, const double *yy, double *f) { rhs.eval(t, yy, f); }, 0.0,
                             y, ns, sub.excluded, J);
     return "finite-difference";
+}
+
+// Whether every rate of `set` at `y` is what rounding left of the terms it
+// was summed from (issue #1526): |f_j| within kFdNoiseFactor of its roundoff
+// floor, the measure param_fd_widen calls a response noise by. The terms are
+// read off row j of the Jacobian, Σ_k |∂f_j/∂y_k|·|y_k| as rhs_term_scale
+// sums a row, on differences where there is no closed form: a size, not a
+// derivative. Only the rows of `set` are wanted, so only those are summed,
+// over the entries the Jacobian's pattern has in those rows (the pattern
+// `set` was read off: ss_with_masked_inputs): the closed form through its
+// sparse values, and the differences one column at a time over the columns
+// such a row reads. This function fills no n x n matrix, at any size: it is
+// asked above kNewtonDistanceMost unknowns. (A model whose compiled fill is
+// the dense one goes through that fill's own buffer, SteadyStateRhs::
+// fill_sparse_jacobian.) f and its terms scale together, so the answer is
+// the same in any units. A rate of exactly 0 passes, and a rate that is not
+// a number, or whose row is not finite, does not. The model's state is left
+// as it was.
+static bool ss_rates_are_rounding(NetworkModel &model, SteadyStateRhs &rhs,
+                                  const SteadyStateOptions &opts, const ResidualSubspace &sub,
+                                  const double *y, const std::vector<int> &set) {
+    const int ns = model.n_species();
+    const auto un = static_cast<size_t>(ns);
+    std::vector<double> f(un, 0.0);
+    rhs.eval(0.0, y, f.data());
+    bool all_zero = true;
+    for (int j : set) {
+        if (!std::isfinite(f[static_cast<size_t>(j)]))
+            return false;
+        all_zero = all_zero && f[static_cast<size_t>(j)] == 0.0;
+    }
+    if (all_zero)
+        return true;
+    const auto &sp = model.jacobian_sparsity();
+    if (sp.n != ns || sp.col_ptrs.size() != un + 1)
+        return false; // no pattern to read the rows off
+    // Where each species of `set` is in `terms`; -1 for the rest.
+    std::vector<int> slot(un, -1);
+    for (size_t k = 0; k < set.size(); ++k)
+        slot[static_cast<size_t>(set[k])] = static_cast<int>(k);
+    std::vector<double> terms(set.size(), 0.0);
+    // The analytical fill takes its observables from `y`, but the differences
+    // run the RHS: the model is put on the state first and handed back after
+    // (ss_newton_distance), also where a fill throws.
+    struct RestoreState {
+        NetworkModel &model;
+        std::vector<double> saved;
+        ~RestoreState() { model.set_state_from(saved.data()); }
+    } restore{model, std::vector<double>(un)};
+    model.get_state_into(restore.saved.data());
+    model.set_state_from(y);
+    if (ss_want_analytical_jacobian(opts.jacobian) && rhs.has_analytical_jacobian()) {
+        std::vector<double> vals(static_cast<size_t>(sp.col_ptrs[un]), 0.0);
+        rhs.fill_sparse_jacobian(0.0, y, vals.data());
+        for (size_t col = 0; col < un; ++col) {
+            const double y_col = std::abs(y[col]);
+            if (y_col == 0.0)
+                continue;
+            for (auto k = sp.col_ptrs[col]; k < sp.col_ptrs[col + 1]; ++k) {
+                const int at = slot[static_cast<size_t>(sp.row_indices[static_cast<size_t>(k)])];
+                if (at >= 0)
+                    terms[static_cast<size_t>(at)] +=
+                        std::abs(vals[static_cast<size_t>(k)]) * y_col;
+            }
+        }
+    } else {
+        // The quotients fd_dense_state_jacobian takes, at its step, for the
+        // columns a row of `set` reads.
+        const double y_scale = state_probe_scale(y, ns, sub.excluded);
+        std::vector<double> f1(un, 0.0);
+        std::vector<double> y_pert(y, y + ns);
+        for (size_t col = 0; col < un; ++col) {
+            const double y_col = std::abs(y[col]);
+            if (y_col == 0.0)
+                continue;
+            bool read = false;
+            for (auto k = sp.col_ptrs[col]; k < sp.col_ptrs[col + 1] && !read; ++k)
+                read = slot[static_cast<size_t>(sp.row_indices[static_cast<size_t>(k)])] >= 0;
+            if (!read)
+                continue;
+            const double h = fd_probe(y[col], state_fd_step(y[col], y_scale), &y_pert[col]);
+            rhs.eval(0.0, y_pert.data(), f1.data());
+            y_pert[col] = y[col];
+            for (auto k = sp.col_ptrs[col]; k < sp.col_ptrs[col + 1]; ++k) {
+                const auto row = static_cast<size_t>(sp.row_indices[static_cast<size_t>(k)]);
+                const int at = slot[row];
+                if (at >= 0)
+                    terms[static_cast<size_t>(at)] += std::abs((f1[row] - f[row]) / h) * y_col;
+            }
+        }
+    }
+    for (size_t k = 0; k < set.size(); ++k) {
+        const auto uj = static_cast<size_t>(set[k]);
+        if (!(std::abs(f[uj]) <= kFdNoiseFactor * roundoff_floor(f[uj], terms[k])))
+            return false;
+    }
+    return true;
 }
 
 // Restrict the full column-major J to the unknown species `idx`, projecting the
@@ -3752,7 +4192,9 @@ static std::vector<double> ss_backward_columns(SteadyStateRhs &rhs, const double
 // f is 0 on the unknowns, which is a root whatever J is there (a catalyst at 0
 // leaves J singular at every state it holds still). +inf where J is singular
 // at a state that is not one. NaN where the step is not taken (more unknowns
-// than kNewtonDistanceMost). The model's state is left as it was.
+// than kNewtonDistanceMost). The model's state is left as it was. `over`
+// names the species the step is measured over in place of the covered ones
+// (issue #1526: the masked inputs).
 //
 // A differenced Jacobian is taken both ways, and the larger of the two steps is
 // the distance. One-sided across a rate law that switches, `if(X<1, 0.1,
@@ -3770,7 +4212,7 @@ static std::vector<double> ss_backward_columns(SteadyStateRhs &rhs, const double
 // estimate does not see.
 static double ss_newton_distance(NetworkModel &model, SteadyStateRhs &rhs,
                                  const SteadyStateOptions &opts, const ResidualSubspace &sub,
-                                 const double *y) {
+                                 const double *y, const std::vector<int> *over) {
     const int ns = model.n_species();
     const auto un = static_cast<size_t>(ns);
     const SsDistanceSystem system = ss_distance_system(model, sub);
@@ -3846,11 +4288,13 @@ static double ss_newton_distance(NetworkModel &model, SteadyStateRhs &rhs,
         }
         return delta;
     };
-    // The step's size in each covered species' tolerance.
+    // The step's size in each measured species' tolerance: the covered
+    // ones, or those of `over`.
+    const std::vector<int> &measured = over != nullptr ? *over : sub.included;
     const auto size_of = [&](const std::vector<double> &delta) {
         const double largest = ss_largest_species(model, opts, y, delta.data());
         double distance = 0.0;
-        for (int i : sub.included) {
+        for (int i : measured) {
             if (model.species()[i].fixed)
                 continue;
             const double d = delta[static_cast<size_t>(i)];
@@ -6663,7 +7107,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     // Which species the convergence test covers (issue #74). Validated up front
     // so a wrong-length mask is a clear error rather than a solve that quietly
     // tested the wrong species.
-    const ResidualSubspace sub = make_subspace(opts, ns);
+    const ResidualSubspace sub = ss_with_masked_inputs(model, make_subspace(opts, ns));
 
     // The solvers read the state as concentrations: an SSA run's counts are
     // read at the size each compartment has now (issue #1754). From c = 3.9,
@@ -6821,6 +7265,12 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
         // dynamics taken on first where the polish would move a species more
         // than its tolerance. A Jacobian singular at the state reads an
         // infinite step and is not polished.
+        //
+        // Issue #1526: the polish holds every species the mask leaves out, a
+        // masked input included. The run test below integrates every species
+        // from the state the polish leaves, and gives the verdict. Above
+        // kNewtonDistanceMost unknowns the polish is taken directly only
+        // where the masked inputs are at rest (below).
         if (std::isnan(result.newton_distance) || result.newton_distance <= kPolishFurthest) {
             std::vector<double> held(static_cast<size_t>(ns));
             model.get_state_into(held.data());
@@ -6898,7 +7348,9 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                             adopt(p, after);
                     }
                 } else if (p.converged && p.residual < before_residual &&
-                           went(result.concentrations, p.concentrations) <= 1.0) {
+                           went(result.concentrations, p.concentrations) <= 1.0 &&
+                           ss_inputs_let_a_root(model, rhs, *effective, sub,
+                                                result.concentrations.data(), effective->tol)) {
                     adopt(p, step_at(p));
                 } else {
                     // No step says how far the root is, and the polish would
@@ -6919,6 +7371,14 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                     // which came back 0.9995 for 1 with converged=True; a rate
                     // rule; a dilution). An accumulator the mask leaves out
                     // goes on with the run, as it would on any run.
+                    //
+                    // Issue #1526: so too where a masked input is not at
+                    // rest. The polish holds it, moves the kept species less
+                    // than a tolerance to the root for the input's value
+                    // now, and the run test refuses that state: the issue's
+                    // model with M slow (k0 = k1 = 1e-3) beside 520 species
+                    // at rest came back unconverged at X = 2e-9, two steps
+                    // from its start.
                     std::vector<double> end;
                     const double moved = ss_continued_run_once(model, rhs, *effective, sub,
                                                                result.concentrations, 1.0, &end);
