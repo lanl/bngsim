@@ -821,8 +821,8 @@ from bngsim._bngsim_core import _MirJit, _mir_jit_compile
 
 class MBI(ctypes.Structure):  # MEMORY_BASIC_INFORMATION
     _fields_ = [("BaseAddress", ctypes.c_void_p), ("AllocationBase", ctypes.c_void_p),
-                ("AllocationProtect", wintypes.DWORD), ("PartitionId", wintypes.WORD),
-                ("RegionSize", ctypes.c_size_t), ("State", wintypes.DWORD),
+                ("AllocationProtect", wintypes.DWORD), ("RegionSize", ctypes.c_size_t),
+                ("State", wintypes.DWORD),
                 ("Protect", wintypes.DWORD), ("Type", wintypes.DWORD)]
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -860,6 +860,14 @@ SOURCE = "double f (double x) { return x * x + 1.0; }\n"
 N = 20
 allocations, mappings = _mir_jit_compile(SOURCE)  # also the first compile, done before counting
 out = {"allocations": allocations, "mappings": mappings}
+# Control for the abandoned leg: refusing code mapping 0 as well as failing the last
+# allocation reports the mapping, so a mapping is made before that allocation and an
+# abandoned context has code to give back.
+try:
+    _mir_jit_compile(SOURCE, allocations - 1, 0)
+    out["mapping_before_last_allocation"] = False
+except RuntimeError as e:
+    out["mapping_before_last_allocation"] = "no address space to map code" in str(e)
 
 # A finished context: the code of f is executable while its MirJit lives, and
 # not once it is gone.
@@ -900,13 +908,18 @@ def test_a_finished_or_abandoned_mir_context_gives_its_code_memory_back():
     memory where it was. Before the fix, VirtualFree failed for every code
     mapping, so all of it stayed committed (issue #2106)."""
     done = subprocess.run(
-        [sys.executable, "-c", _CODE_RELEASE_PROBE], capture_output=True, text=True, timeout=600
+        [sys.executable, "-c", _CODE_RELEASE_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env=dict(os.environ, PYTHON_JIT="0"),  # CPython's JIT maps executable memory too
     )
     assert done.returncode == 0, (done.returncode, done.stdout[-200:], done.stderr[-2000:])
     got = json.loads(done.stdout.strip().splitlines()[-1])
     shown = json.dumps(got)  # a str, so pytest does not shorten it
     # Controls: the probe sees MIR's code, and the failures happened.
     assert got["mappings"] >= 1 and got["f_executable_alive"] and got["bytes_alive"] > 0, shown
+    assert got["mapping_before_last_allocation"], shown
     assert got["abandoned"] == 20, shown
     assert not got["f_executable_after"], shown
     assert got["bytes_after_finished"] == 0, shown

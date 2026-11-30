@@ -333,8 +333,9 @@ inline MIR_alloc_t mir_alloc() {
 // that is the default allocator's own mem_unmap. On Windows that one calls
 // VirtualFree with the mapping's length and MEM_RELEASE, which takes a length of
 // 0 only and fails otherwise (vnmakarov/mir#496), so no context ever gave its
-// code memory back (issue #2106). Every mapping it made is a VirtualAlloc of
-// its own (Windows reserves no code space), so releasing at its base is whole.
+// code memory back (issue #2106). MIR and MirCodeMaps only ever release a
+// whole mapping, at the address mem_map returned, which is what a length of 0
+// releases.
 inline int mir_release_code(void *addr, size_t len) {
 #ifdef _WIN32
     (void)len;

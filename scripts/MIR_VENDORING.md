@@ -221,6 +221,13 @@ These behaviors are required by `mir_jit.hpp` and recorded under
   `local_carries` records each deliberate BNGsim edit, and both
   `vendor_mir.py --check` and `test_mir_vendoring.py` verify every recorded
   carry is *still applied* — see "Local Carries" below.
+- **Code release on Windows (issue #2106).** MIR's default `mem_unmap` on
+  Windows passes a mapping's length to `VirtualFree` with `MEM_RELEASE`, which
+  fails for any length but 0 (vnmakarov/mir#496). `mir_release_code` in
+  `mir_jit.hpp` therefore releases MIR's code itself on Windows, with a length
+  of 0. On a refresh, check whether upstream has fixed #496, in which case
+  `mir_release_code` can call the default again, and whether `default_mem_map`
+  still makes one `VirtualAlloc` per mapping, which a length of 0 relies on.
 
 ## Local Carries
 
