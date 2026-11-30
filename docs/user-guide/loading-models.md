@@ -134,7 +134,9 @@ The main fields:
 
 - **`source`**: the format, the absolute path and the SHA-256 of the file (or
   of the text, for a string load). A `.bngl` load adds the generated `.net`; a
-  BioModels load adds the id and version. A model built in Python has none.
+  BioModels load adds the id and version. A model built with
+  `ModelBuilder` has the format `"builder"`, no path, and the SHA-256 of the
+  builder's calls, which are its source: a rerun or a check makes them again.
 - **`species_values`**: what a species' number means. For SBML and Antimony it
   is a concentration, the amount divided by the compartment size, as
   `get_concentration` and `Result.species` give it. A species declared as an

@@ -171,26 +171,35 @@ uses another simulator. It applies only where, among other things:
   file, so the check is `unsupported`), and no edit to it is recorded;
 - libRoadRunner is installed (`pip install bngsim[roadrunner]`) and can run
   the model;
-- the run started from the file's initial state, at the file's parameters;
-- the run is a plain run over a `t_span`, not one at `sample_times=` or one
+- the run started from the model's initial state, not from where another run
+  ended or from a species set by `set_concentration`;
+- each parameter the run changed is a global parameter of the file that no
+  rule and no initial assignment sets, so that libRoadRunner can be given it
+  (a compartment's size or a reaction's local parameter is not);
+- the run is over a time span, at `n_points` or `sample_times=`, not one
   stopped at a steady state;
 - the file has not changed since it was loaded.
 
-Otherwise the check is `skip` or `unsupported`, and its note says why. Here a
-parameter changed after loading:
+Otherwise the check is `skip` or `unsupported`, and its note says why. A
+parameter changed after loading is given to libRoadRunner, which reads the
+file and then computes what the file derives from that parameter, as
+`set_param` has BNGsim do:
 
 ```python
 sbml_model = bngsim.examples.load("binding", format="sbml")
 sbml_model.set_param("kf", 0.02)
 changed = bngsim.Simulator(sbml_model).run(t_span=(0, 10), n_points=11)
 report = changed.check(["second_engine"])
-print([(c["name"], c["status"]) for c in report["checks"]])  # [('second_engine', 'skip')]
-print(report["ok"])  # False
+print([(c["name"], c["status"]) for c in report["checks"]])  # [('second_engine', 'pass')]
+print(report["checks"][0]["applied"])  # {'parameters': {'kf': 0.02}, 'sample_times': None}
+print(report["ok"])  # True
 ```
 
-The check's note gives the reason: here, that `kf` is 0.02 where the file has
-0.01. Where libRoadRunner is not installed, it says that instead. A report
-whose only check could not run is not ok, since no check passed.
+The verdict's `applied` names what libRoadRunner ran at beyond the file, and
+its note ends by saying so; a verdict that judged nothing (a `skip` or a
+`no_base`) has neither. Where libRoadRunner is not installed, the
+check is a `skip` that says that instead, and a report whose only check could
+not run is not ok, since no check passed.
 
 ## Require the checks you will report
 

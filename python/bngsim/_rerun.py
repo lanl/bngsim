@@ -9,7 +9,8 @@ conditions or from where the last run started, with the same seed or a new
 one, with the parameters as they were or as they are).
 
 The rerun builds the model again from its source, a file whose sha256 must
-still match or the text a string load kept, and never reads or changes the
+still match, the text a string load kept, or the calls a ``ModelBuilder``
+took (issue #2013), and never reads or changes the
 model the run used. Where the record cannot promise the same run (a part it
 lacks, a model changed on disk, a run it does not hold all of), the rerun
 refuses with a code rather than run something else.
@@ -130,8 +131,9 @@ def _check_refusals(result: Result, rec: dict[str, Any]) -> None:
     if model is not None and model.get("format") is None:
         raise _unsupported(
             "no_source",
-            "This run's model was built in Python (ModelBuilder or the like), not "
-            "loaded from a file or text, so there is no source to build it again from.",
+            "This run's model was built in Python with no source to build it again from: "
+            "not loaded from a file or text, and not by a ModelBuilder whose calls all "
+            "succeeded (Model(_core=...), or a builder call that raised partway).",
         )
     if model is None:
         raise _missing("model")
@@ -234,6 +236,11 @@ def build_model(result: Result, source: dict[str, Any]) -> Model:
     data = text.encode("utf-8") if isinstance(text, str) else bytes(text)
     if hashlib.sha256(data).hexdigest() != sha:  # pragma: no cover - kept beside its hash
         raise _missing("model source text matching its sha256")
+    if fmt == "builder":
+        # The calls a ModelBuilder took, made again (issue #2013).
+        from bngsim._model_builder import replay
+
+        return replay(text)
     if fmt == "antimony":
         # libantimony takes the bytes as given, as the load did.
         return Model.from_antimony_string(text, compartment_sizes=sizes)  # type: ignore[arg-type]

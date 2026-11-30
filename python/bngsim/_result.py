@@ -865,8 +865,10 @@ class Result:
           commit the compiled extension was built from (``None`` where the
           build did not record one).
         * ``model``: where the model came from, as :meth:`Model.describe`'s
-          ``source`` gives it (``format``, ``path`` and the file's ``sha256``,
-          ``None`` each for a model built in Python), and two keys
+          ``source`` gives it (``format``, ``path`` and the file's ``sha256``;
+          for a :class:`~bngsim.ModelBuilder` model, ``"builder"``, no path,
+          and the sha256 of the builder's calls, which are its source; ``None``
+          each for a model built in Python with no source), and two keys
           ``describe()`` does not have: ``edits``, the calls that changed the
           model's equations or data after its load (``"add_table_function"``),
           which its source does not hold; and ``tables_sha256``, a hash of its
@@ -1015,7 +1017,9 @@ class Result:
             record cannot make again (``details["reason"]``: a stack, a
             network-free run, stop conditions, carried or declared
             sensitivities, sensitivities the rebuilt model seeds otherwise, a
-            model changed after its load or built in Python);
+            model changed after its load, or one built in Python with no
+            source: a ``ModelBuilder`` model's calls are its source, unless a
+            call raised partway);
             ``rerun.unknown_setting`` for a setting it does not change.
         ModelError
             ``rerun.model_changed`` where the model file's sha256 differs from
@@ -3528,8 +3532,12 @@ class Result:
               is present.
             - ``"second_engine"``: the model run in libRoadRunner, where it is
               installed, for an SBML or Antimony model run from its initial
-              state at the file's parameters. The other checks all read the
-              model as bngsim loaded it; only this one does not.
+              state over a time span. A parameter the run changed is given to
+              libRoadRunner where it is a global parameter of the file that no
+              rule and no initial assignment sets, and so are its sample times
+              (issue #2014); the verdict's ``applied`` names them. The other
+              checks all read the model as bngsim loaded it; only this one
+              does not.
             - ``"sensitivity"``: the forward sensitivities of the tolerance
               check's runs at ``rtol/10`` and ``rtol/100`` (atol alike),
               against this run's (issues #1893, #1967). Each series (one
@@ -3691,7 +3699,10 @@ class Result:
             ``checks``
             (in the order run, each with ``name``, ``status``, ``value``,
             ``worst_column``, ``changed`` (the setting changed) and
-            ``note``), ``n_pass``, ``n_diff``, ``n_info`` (checks that
+            ``note``; the two engine checks, where they pass or find a diff,
+            also give ``applied``, the run's ``parameters`` that are not the
+            file's and its ``sample_times``, which the other engine ran at),
+            ``n_pass``, ``n_diff``, ``n_info`` (checks that
             judged nothing) and ``next``, what to do. An ``ok`` report whose
             checks include one that did not run names it and its reason in
             ``next``, and says there whether another simulator checked the
@@ -3873,8 +3884,9 @@ class Result:
         from bngsim._rerun import source_text
         from bngsim._version import __version__ as _bngsim_version
 
-        # The model's text, where it was loaded from a string, which rerun()
-        # builds it from: kept as the bytes it hashes to, a str as UTF-8, so
+        # The model's text, where it was loaded from a string (or a
+        # ModelBuilder's calls, issue #2013), which rerun() builds it from:
+        # kept as the bytes it hashes to, a str as UTF-8, so
         # text of any encoding is written whole. Made before the file is opened.
         held_text = source_text(self)
         text_bytes = (

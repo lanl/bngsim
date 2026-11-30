@@ -365,7 +365,7 @@ Run the model again with ``Simulator.run``.
 (code-rerun-unsupported)=
 ### `rerun.unsupported`
 
-Raised as `UsageError`. The record cannot promise the same run (``details['reason']``): a stack of runs, a network-free run, stop conditions, carried or declared sensitivities, sensitivities seeded otherwise on the rebuilt model, a model changed after its load, or one built in Python with no source.
+Raised as `UsageError`. The record cannot promise the same run (``details['reason']``): a stack of runs, a network-free run, stop conditions, carried or declared sensitivities, sensitivities seeded otherwise on the rebuilt model, a model changed after its load, or one built in Python with no source (through the core's builder, or by a `ModelBuilder` call that raised partway; a `ModelBuilder` model's calls are otherwise its source).
 
 Rerun one row of a stack; run the others again with ``Simulator.run``.
 

@@ -307,12 +307,268 @@ def test_the_second_engine_says_why_it_did_not_run(monkeypatch):
         live = sim.run(t_span=(0, 1), n_points=3)
     (c,) = live.check("second_engine")["checks"]
     assert c["status"] == "skip" and "initial state" in c["note"]
-    m2 = examples.load("chain", format="sbml")
-    m2.set_param("k1", 2.0)
-    (c,) = (
-        Simulator(m2, method="ode").run(t_span=(0, 1), n_points=3).check("second_engine")["checks"]
+
+
+# ─── The second engine at the run's parameters and times (issue #2014) ───────
+
+
+def _sbml(tmp_path: Path, text: str) -> Path:
+    """An SBML file of the Antimony model *text*."""
+    antimony = pytest.importorskip("antimony")
+    antimony.clearPreviousLoads()
+    assert antimony.loadAntimonyString(text) >= 0, antimony.getLastError()
+    path = tmp_path / "model.xml"
+    path.write_text(antimony.getSBMLString(antimony.getMainModuleName()), encoding="utf-8")
+    return path
+
+
+def _second(r: Result) -> dict:
+    (c,) = r.check(["second_engine"])["checks"]
+    return c
+
+
+def _runs_at_twice(monkeypatch, name: str) -> None:
+    """Every run bngsim makes, the check's reruns among them, integrates at
+    twice the value of parameter *name* its model holds, and records the
+    value the model holds: bngsim applying another value than the one it
+    reports. Its own checks agree with it; a reference given the reported
+    value must not. Nothing of libRoadRunner's is changed."""
+    real_run = Simulator.run
+
+    def run(self, *a, **kw):
+        model = self._model
+        held = float(model.get_param(name))
+        model.set_param(name, 2.0 * held)
+        try:
+            out = real_run(self, *a, **kw)
+        finally:
+            model.set_param(name, held)
+        names = list(out._run_params[0])
+        out._run_params = (names, [float(model.get_param(n)) for n in names])
+        return out
+
+    monkeypatch.setattr(Simulator, "run", run)
+
+
+def test_the_second_engine_runs_at_the_runs_parameters_and_names_them(monkeypatch):
+    # The checking guide's example: with kf moved, only bngsim-against-bngsim
+    # checks ran, so a scan, a dose or a fit was never checked by another
+    # engine (issue #2014).
+    pytest.importorskip("roadrunner")
+    m = examples.load("binding", format="sbml")
+    m.set_param("kf", 0.02)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 10), n_points=21))
+    assert c["status"] == "pass", c
+    assert c["applied"] == {"parameters": {"kf": 0.02}, "sample_times": None}
+    assert c["note"].endswith("; libRoadRunner was given the run's kf = 0.02"), c["note"]
+    # A run at the file's own parameters is given nothing.
+    c = _second(_run("binding"))
+    assert c["status"] == "pass" and c["applied"] == {"parameters": {}, "sample_times": None}
+    assert "was given" not in c["note"]
+    # A verdict that judged nothing says nothing of what the engine was given.
+    m = examples.load("binding", format="sbml")
+    m.set_param("kf", 0.02)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 10), n_points=11, rtol=0.1, atol=10.0))
+    assert c["status"] == "no_base" and "applied" not in c and "was given" not in c["note"], c
+    # What a require= caller reads of what makes the check run is file_run's.
+    told = _check.WHAT_RUNS_IT["second_engine"]
+    assert "sample_times" in told and "no rule and no initial assignment" in told
+    # bngsim running at another kf than the record says is a diff: the
+    # reference ran at the record's value.
+    _runs_at_twice(monkeypatch, "kf")
+    m = examples.load("binding", format="sbml")
+    m.set_param("kf", 0.02)
+    r = Simulator(m, method="ode").run(t_span=(0, 10), n_points=21)
+    assert r.record["run"]["parameters"]["kf"] == 0.02
+    by = _by_name(r.check(["tolerance", "second_engine"]))
+    assert by["tolerance"]["status"] == "pass", by["tolerance"]
+    c = by["second_engine"]
+    assert c["status"] == "diff" and c["applied"]["parameters"] == {"kf": 0.02}, c
+
+
+def test_the_second_engine_computes_what_the_file_derives_from_a_moved_parameter(tmp_path):
+    # k1 sets k3 by an initial assignment, k2 sets A's start by one, and kd
+    # follows k1 by a rule. libRoadRunner given k1's value alone keeps k3 at
+    # what the file's k1 made it; given k1's initial value and reset, it
+    # computes k3, A and kd from the run's values, as set_param has bngsim do.
+    roadrunner = pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          compartment c = 2.5
+          species A in c, B in c
+          const k1 = 0.3; const k2 = 0.1
+          k3 = 2*k1
+          kd := k1/3
+          A = 40*k2; B = 0
+          J1: A -> B; k3*A
+          J2: B -> ; kd*B
+        end
+        """,
     )
-    assert c["status"] == "skip" and "k1" in c["note"]
+    m = bngsim.Model.load(str(path))
+    m.set_param("k1", 0.5)
+    m.set_param("k2", 0.2)
+    r = Simulator(m, method="ode").run(t_span=(0, 4), n_points=9)
+    assert m.get_param("k3") == 1.0 and r.species["A"][0] == 8.0
+    c = _second(r)
+    assert c["status"] == "pass", c
+    assert c["applied"]["parameters"] == {"k1": 0.5, "k2": 0.2}
+    # The model tells the two ways apart: set by its current value, k1 leaves
+    # k3 at 0.6, and A decays visibly slower.
+    rr = roadrunner.RoadRunner(str(path))
+    rr.setValue("k1", 0.5)
+    rr.setValue("k2", 0.2)
+    rr.reset()
+    naive = np.asarray(rr.simulate(0, 4, 9, ["[A]"]), dtype=float)[:, 0]
+    assert rr["k3"] == pytest.approx(0.6)
+    assert abs(naive[-1] - r.species["A"][-1]) > 0.1 * r.species["A"][-1]
+
+
+def test_the_second_engine_is_compared_at_the_runs_sample_times(monkeypatch):
+    roadrunner = pytest.importorskip("roadrunner")
+    asked: list = []
+    real = roadrunner.RoadRunner.simulate
+    off_at: list[float] = []
+
+    def simulate(self, *a, **kw):
+        asked.append(kw.get("times"))
+        out = np.array(real(self, *a, **kw), dtype=float)
+        out[np.isin(out[:, 0], off_at), 1:] *= 1.01
+        return out
+
+    monkeypatch.setattr(roadrunner.RoadRunner, "simulate", simulate)
+    m = examples.load("binding", format="sbml")
+    m.set_param("kf", 0.02)
+    r = Simulator(m, method="ode").run(t_span=(0, 10), sample_times=[0, 3, 7, 10])
+    c = _second(r)
+    assert c["status"] == "pass", c
+    assert asked == [[0.0, 3.0, 7.0, 10.0]]
+    assert c["applied"] == {"parameters": {"kf": 0.02}, "sample_times": [0.0, 3.0, 7.0, 10.0]}
+    assert c["note"].endswith("libRoadRunner was given the run's kf = 0.02, its 4 sample times")
+    # A first sample past the start: libRoadRunner starts where the run did,
+    # and that row is not compared.
+    asked.clear()
+    m.reset()
+    r = Simulator(m, method="ode").run(t_span=(0, 10), sample_times=[3, 7, 10])
+    assert list(r.time) == [3.0, 7.0, 10.0]
+    c = _second(r)
+    assert c["status"] == "pass" and asked == [[0.0, 3.0, 7.0, 10.0]], c
+    # Each sample is judged: libRoadRunner 1% off at t = 7 alone is a diff.
+    off_at.append(7.0)
+    assert _second(r)["status"] == "diff"
+
+
+@pytest.mark.parametrize(
+    ("set_", "why"),
+    [
+        ("k3", "a derived parameter was pinned by set_param (k3), which the file sets"),
+        ("c", "c = 2 is not the file's 2.5, and it is a compartment's size"),
+        (
+            "_lp_J1_kl",
+            "_lp_J1_kl = 2 is not the file's 1, and it is reaction J1's local parameter",
+        ),
+    ],
+)
+def test_the_second_engine_is_not_given_what_the_file_sets_itself(tmp_path, set_, why):
+    # A parameter a rule sets cannot be set at all (set_param refuses it),
+    # and one a rate rule sets is a species of bngsim's.
+    pytest.importorskip("roadrunner")
+    import libsbml
+
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          compartment c = 2.5
+          species A in c
+          k1 = 0.3
+          k3 = 2*k1
+          kl = 1
+          A = 10
+          J1: A -> ; kl*k3*A
+        end
+        """,
+    )
+    # kl made J1's local parameter, which Antimony does not write.
+    doc = libsbml.readSBMLFromFile(str(path))
+    model = doc.getModel()
+    local = model.getReaction("J1").getKineticLaw().createLocalParameter()
+    local.setId("kl"), local.setValue(1.0)
+    model.removeParameter("kl")
+    libsbml.writeSBMLToFile(doc, str(path))
+    m = bngsim.Model.load(str(path))
+    assert set_ in m.param_names
+    m.set_param(set_, 2.0, force_override=True)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 4), n_points=5))
+    assert c["status"] == "skip" and why in c["note"], c
+    assert "applied" not in c
+
+
+def test_a_global_parameter_beside_a_local_of_its_id_is_given(tmp_path):
+    # J2's local k shadows the global k there; bngsim names it _lp_J2_k, and
+    # the global k is the global's, given to libRoadRunner like any other.
+    pytest.importorskip("roadrunner")
+    import libsbml
+
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          compartment c = 1
+          species A in c, B in c
+          k = 0.5
+          A = 10; B = 0
+          J1: A -> B; k*A
+          J2: B -> ; k*B
+        end
+        """,
+    )
+    doc = libsbml.readSBMLFromFile(str(path))
+    local = doc.getModel().getReaction("J2").getKineticLaw().createLocalParameter()
+    local.setId("k"), local.setValue(0.2)
+    libsbml.writeSBMLToFile(doc, str(path))
+    model = doc.getModel()
+    assert _check._not_settable(model, "k") is None
+    assert _check._not_settable(model, "_lp_J2_k") == "it is reaction J2's local parameter k"
+    m = bngsim.Model.load(str(path))
+    assert {"k", "_lp_J2_k"} <= set(m.param_names)
+    m.set_param("k", 0.7)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 4), n_points=9))
+    assert c["status"] == "pass" and c["applied"]["parameters"] == {"k": 0.7}, c
+
+
+def test_only_a_global_parameter_no_rule_or_assignment_sets_is_given(tmp_path):
+    # The reasons a moved parameter is not given, read from the file. A
+    # parameter a rule or an initial assignment sets is a derived one of
+    # bngsim's, which set_param pins (or refuses), so file_run meets these
+    # only on a model it reads otherwise; they hold all the same.
+    import libsbml
+
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          compartment c = 2.5
+          species A in c
+          k1 = 0.3
+          k3 = 2*k1
+          kd := k1/3
+          kr = 0.2
+          kr' = 0.01
+          A = 10
+          J1: A -> ; k3*kd*kr*A
+        end
+        """,
+    )
+    doc = libsbml.readSBMLFromFile(str(path)).getModel()
+    assert _check._not_settable(doc, "k1") is None
+    assert _check._not_settable(doc, "k3") == "the file sets it by an initial assignment"
+    assert _check._not_settable(doc, "kd") == "the file sets it by a rule"
+    assert _check._not_settable(doc, "kr") == "the file sets it by a rule"
+    assert _check._not_settable(doc, "c") == "it is a compartment's size"
+    assert _check._not_settable(doc, "_V0_c") == "the file has no global parameter of that id"
 
 
 # ─── What ok does not say, and require= (issue #2009) ────────────────────────
@@ -591,6 +847,18 @@ def test_require_refuses_a_name_it_does_not_know(bad):
     assert e.value.details["accepted"][0] == "tolerance"
 
 
+def _sourceless() -> bngsim.Model:
+    """``A -> 0`` at k = 0.5, built through the core's builder: a model whose
+    record holds no source, so no rerun of a run of it can be made."""
+    from bngsim._bngsim_core import ModelBuilder as CoreBuilder
+
+    b = CoreBuilder()
+    b.add_parameter("k", 0.5)
+    a = b.add_species("A", 100.0)
+    b.add_reaction([a], [], "elementary", "k")
+    return bngsim.Model(_core=b.build())
+
+
 def _budget_spent_and_not(run: Result, name: str) -> tuple[dict, dict]:
     spent = _by_name(run.check([name], budget=1e-9))[name]
     spare = _by_name(run.check([name]))[name]
@@ -606,9 +874,9 @@ def _budget_spent_and_not(run: Result, name: str) -> tuple[dict, dict]:
         ("ode", "replicates"),
         ("steady", "grid"),
         ("fd_jacobian", "jacobian"),
-        ("builder", "grid"),
-        ("builder", "tolerance"),
-        ("sample_times", "second_engine"),
+        ("no_source", "grid"),
+        ("no_source", "tolerance"),
+        ("steady", "second_engine"),
         ("ode", "sensitivity"),
         ("ode", "sensitivity_fd"),
         ("ode", "sensitivity_second_engine"),
@@ -626,14 +894,8 @@ def test_a_check_that_does_not_apply_says_so_however_little_budget_is_left(case,
         )
     elif case == "steady":
         run = _run("chain", steady_state=True, t_span=(0, 200))
-    elif case == "sample_times":
-        run = _run(t_span=None, sample_times=[0.0, 1.0, 2.0])
-    elif case == "builder":
-        b = bngsim.ModelBuilder()
-        b.add_parameter("k", 0.5)
-        b.add_species("A", 100)
-        b.add_reaction(["A"], [], rate="k")
-        run = Simulator(b.build(), method="ode").run(t_span=(0, 2), n_points=3)
+    elif case == "no_source":
+        run = Simulator(_sourceless(), method="ode").run(t_span=(0, 2), n_points=3)
     elif case == "fd_jacobian":
         run = Simulator(examples.load("chain", format="sbml"), method="ode", jacobian="fd").run(
             t_span=(0, 20), n_points=21
@@ -641,9 +903,9 @@ def test_a_check_that_does_not_apply_says_so_however_little_budget_is_left(case,
     else:
         run = _run()
     spent, spare = _budget_spent_and_not(run, name)
-    # A model built in Python cannot be made again: tolerance says its tighter
-    # run raised, grid that there is no rerun. Either way, not a timeout.
-    assert spare["status"] in ("skip", "unsupported", "exception"), spare
+    # A model built with no source cannot be made again: each check that
+    # needed a rerun is unsupported (issue #2013). Either way, not a timeout.
+    assert spare["status"] in ("skip", "unsupported"), spare
     assert (spent["status"], spent["note"]) == (spare["status"], spare["note"])
 
 
@@ -663,11 +925,7 @@ def test_a_build_without_klu_skips_the_linear_solver_check_whatever_the_budget(m
 def test_a_required_check_on_a_run_that_cannot_be_made_again_is_told_so():
     # The note says why no rerun can be made; "it runs for an ODE run over two
     # or more time points" would describe the run it is.
-    b = bngsim.ModelBuilder()
-    b.add_parameter("k", 0.5)
-    b.add_species("A", 100)
-    b.add_reaction(["A"], [], rate="k")
-    run = Simulator(b.build(), method="ode").run(t_span=(0, 2), n_points=3)
+    run = Simulator(_sourceless(), method="ode").run(t_span=(0, 2), n_points=3)
     rep = run.check(["grid"], require=["grid"])
     assert "grid is unsupported (no rerun:" in rep["next"]
     assert "it needs a run its record can make again" in rep["next"]

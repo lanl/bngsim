@@ -4,17 +4,43 @@ Every loader builds its model through the C++ ``ModelBuilder``.
 :class:`ModelBuilder` is the same builder for a model written in Python: it
 names species by name, gives each species an observable of the same name, and
 returns a :class:`bngsim.Model` that runs like a loaded one.
+
+Every public call takes plain data, so the calls a builder took, with their
+arguments, are the model's source (issue #2013): :meth:`ModelBuilder.build`
+records them as JSON text, as a string load records its text, with its
+sha256, and :func:`replay` builds the same model from that text. So
+:meth:`bngsim.Result.rerun` and :meth:`bngsim.Result.check` work on a built
+model as on a loaded one, a saved Result included. A call that raised after
+it had changed the model under construction leaves no source that could
+build it again, and the model then has none.
 """
 
 from __future__ import annotations
 
+import json
+import numbers
 import re
 from collections.abc import Iterable, Mapping
+from typing import Any
 
 from bngsim._bngsim_core import ModelBuilder as _CoreBuilder
 from bngsim._model import Model
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+#: The record's ``model.format`` of a model a :class:`ModelBuilder` built.
+SOURCE_FORMAT = "builder"
+#: The version of the source text's layout.
+SOURCE_VERSION = 1
+#: The calls a source may hold, the public ones that change the model.
+_CALLS = (
+    "add_parameter",
+    "add_species",
+    "add_observable",
+    "add_function",
+    "add_reaction",
+    "add_event",
+)
 
 
 class ModelBuilder:
@@ -53,8 +79,27 @@ class ModelBuilder:
         # Each hidden function's name, and the rate= or law= it was made from.
         self._hidden: dict[str, str] = {}
         self._built = False
+        # Each call that changed the model, as [name, args, kwargs] of plain
+        # data; None once a call raised partway, which no record replays.
+        self._calls: list[list[Any]] | None = []
+
+    def _changing(self, call: list[Any], change: Any) -> None:
+        """Run *change*, which changes the model under construction, and keep
+        *call* once it has; a change that raises partway leaves the builder
+        with no source. A call changes nothing of the builder's before it gets
+        here (no name kept, no hidden name drawn), so a call that raises
+        before it leaves the names a replay draws as they were."""
+        try:
+            change()
+        except BaseException:
+            self._calls = None
+            raise
+        if self._calls is not None:
+            self._calls.append(call)
 
     def _new_name(self, name: str, what: str) -> None:
+        """Refuse *name* where a call may not add it; the call keeps it in
+        its change, once the core has taken it."""
         if self._built:
             from bngsim._exceptions import NotSupportedError
 
@@ -72,7 +117,6 @@ class ModelBuilder:
             from bngsim._exceptions import InvalidModelError
 
             raise InvalidModelError(f"{name!r} is already defined")
-        self._names.add(name)
 
     def _index(self, name: str) -> int:
         try:
@@ -101,8 +145,14 @@ class ModelBuilder:
     def add_parameter(self, name: str, value: float) -> None:
         """Add a parameter with a value."""
         self._new_name(name, "parameter")
-        self._core.add_parameter(name, float(value))
-        self._rate_names.add(name)
+        value = float(value)
+
+        def change() -> None:
+            self._core.add_parameter(name, value)
+            self._names.add(name)
+            self._rate_names.add(name)
+
+        self._changing(["add_parameter", [name, value], {}], change)
 
     def add_species(self, name: str, initial: float = 0.0, *, fixed: bool = False) -> None:
         """Add a species with its initial amount, and an observable of the same name.
@@ -110,21 +160,40 @@ class ModelBuilder:
         A ``fixed`` species keeps its amount: reactions read it but don't change it.
         """
         self._new_name(name, "species")
-        index = self._core.add_species(name, float(initial), fixed)
-        self._species[name] = index
-        self._core.add_observable(name, [(index, 1.0)])
+        initial, fixed = float(initial), bool(fixed)
+
+        def change() -> None:
+            index = self._core.add_species(name, initial, fixed)
+            self._names.add(name)
+            self._species[name] = index
+            self._core.add_observable(name, [(index, 1.0)])
+
+        self._changing(["add_species", [name, initial], {"fixed": fixed}], change)
 
     def add_observable(self, name: str, species: Iterable[str] | Mapping[str, float]) -> None:
         """Add an observable: a sum of species, or a weighted sum given as a dict."""
         self._new_name(name, "observable")
-        weights = species if isinstance(species, Mapping) else {s: 1.0 for s in species}
-        self._core.add_observable(name, [(self._index(s), float(w)) for s, w in weights.items()])
+        given = species if isinstance(species, Mapping) else {s: 1.0 for s in species}
+        weights = {str(s): float(w) for s, w in given.items()}
+        pairs = [(self._index(s), w) for s, w in weights.items()]
+
+        def change() -> None:
+            self._core.add_observable(name, pairs)
+            self._names.add(name)
+
+        self._changing(["add_observable", [name, weights], {}], change)
 
     def add_function(self, name: str, expression: str) -> None:
         """Add a function of parameters, species, observables, other functions and ``time()``."""
         self._new_name(name, "function")
-        self._core.add_function(name, expression)
-        self._rate_names.add(name)
+        expression = _text(expression, "add_function takes an expression")
+
+        def change() -> None:
+            self._core.add_function(name, expression)
+            self._names.add(name)
+            self._rate_names.add(name)
+
+        self._changing(["add_function", [name, expression], {}], change)
 
     def add_reaction(
         self,
@@ -164,29 +233,43 @@ class ModelBuilder:
                 "give add_reaction either rate= or law=, not both",
                 code="usage.conflicting_arguments",
             )
-        if isinstance(rate, (int, float)):
-            rate = repr(float(rate))
-        if isinstance(law, (int, float)):
-            law = repr(float(law))
+        # A number of any kind (NumPy's too) is a number, kept as a float in
+        # the source and given to the core as its repr; anything else is an
+        # expression, which must be a string.
+        key, value = ("rate", rate) if law is None else ("law", law)
+        given: dict[str, Any]
+        if isinstance(value, numbers.Real):
+            given, text = {key: float(value)}, repr(float(value))
+        else:
+            given, text = {key: value}, _text(value, f"{key}= takes a number or an expression")
         if self._built:
             from bngsim._exceptions import NotSupportedError
 
             raise NotSupportedError(
                 "this ModelBuilder has built its model; start a new one",
             )
-        r = [self._index(s) for s in _names(reactants, "reactants")]
-        p = [self._index(s) for s in _names(products, "products")]
-        if law is not None:
-            self._core.add_reaction(
-                r, p, "functional", self._hidden_function(law, "law"), apply_species_factor=False
-            )
-            return
-        assert rate is not None
-        if rate in self._rate_names:
-            # A parameter or a function: the core reads either by its name.
-            self._core.add_reaction(r, p, "elementary", rate)
-        else:
-            self._core.add_reaction(r, p, "functional", self._hidden_function(rate, "rate"))
+        reactant_names = _names(reactants, "reactants")
+        product_names = _names(products, "products")
+        r = [self._index(s) for s in reactant_names]
+        p = [self._index(s) for s in product_names]
+
+        def change() -> None:
+            if key == "law":
+                self._core.add_reaction(
+                    r,
+                    p,
+                    "functional",
+                    self._hidden_function(text, "law"),
+                    apply_species_factor=False,
+                )
+                return
+            if text in self._rate_names:
+                # A parameter or a function: the core reads either by its name.
+                self._core.add_reaction(r, p, "elementary", text)
+            else:
+                self._core.add_reaction(r, p, "functional", self._hidden_function(text, "rate"))
+
+        self._changing(["add_reaction", [reactant_names, product_names], given], change)
 
     def add_event(
         self,
@@ -208,16 +291,21 @@ class ModelBuilder:
             raise NotSupportedError(
                 "this ModelBuilder has built its model; start a new one",
             )
-        if name is None:
-            name = self._hidden_name("event")
-        else:
+        if name is not None:
             self._new_name(name, "event")
-        self._core.add_event(
-            name,
-            trigger,
-            [(self._index(s), str(value)) for s, value in assignments.items()],
-            delay=float(delay),
-        )
+        trigger = _text(trigger, "add_event takes a trigger, an expression")
+        values = {str(s): str(v) for s, v in assignments.items()}
+        pairs = [(self._index(s), v) for s, v in values.items()]
+        delay = float(delay)
+
+        def change() -> None:
+            # A hidden name is drawn here, once every argument is read.
+            event = name if name is not None else self._hidden_name("event")
+            self._core.add_event(event, trigger, pairs, delay=delay)
+            if name is not None:
+                self._names.add(name)
+
+        self._changing(["add_event", [trigger, values], {"delay": delay, "name": name}], change)
 
     def build(self) -> Model:
         """The model. A builder builds one model."""
@@ -243,7 +331,106 @@ class ModelBuilder:
                         "parameter, species, observable or function"
                     ) from None
             raise
-        return Model(_core=core)
+        model = Model(_core=core)
+        if self._calls is not None:
+            from bngsim._model import _record_source
+
+            try:
+                text = source_text(self._calls)
+            except (TypeError, ValueError):
+                # An argument the core took that JSON cannot hold: the model
+                # stands, with no source to build it again from.
+                return model
+            _record_source(model, SOURCE_FORMAT, text=text)
+        return model
+
+
+def source_text(calls: list[list[Any]]) -> str:
+    """The source text of a builder that took *calls*: JSON, each dict in the
+    order it was given (an event's assignments, an observable's species), so
+    the calls made again build the model with its parts in their order, and
+    the same calls give the same text and sha256."""
+    return json.dumps(
+        {"format": SOURCE_FORMAT, "version": SOURCE_VERSION, "calls": calls},
+        separators=(",", ":"),
+    )
+
+
+def replay(text: str | bytes) -> Model:
+    """The model a builder's source *text* (:func:`source_text`) builds: each
+    call made again, in order, on a new :class:`ModelBuilder`."""
+    from bngsim._exceptions import UsageError
+
+    try:
+        doc = json.loads(text)
+        ok = (
+            doc.get("format") == SOURCE_FORMAT
+            and doc.get("version") == SOURCE_VERSION
+            and isinstance(doc.get("calls"), list)
+        )
+    except (ValueError, AttributeError, RecursionError):
+        ok = False
+    if not ok:
+        raise UsageError(
+            "This is not the source of a model a ModelBuilder built, in a layout this "
+            "bngsim reads.",
+            code="rerun.unsupported",
+            details={"reason": "builder_source"},
+            remedies=[],
+        )
+    b = ModelBuilder()
+    for entry in doc["calls"]:
+        try:
+            name, args, kwargs = entry
+            known = isinstance(name, str) and name in _CALLS
+            known = known and isinstance(args, list) and isinstance(kwargs, dict)
+        except (TypeError, ValueError):
+            name, known = entry, False
+        if not known:
+            raise UsageError(
+                f"A ModelBuilder source names a call {name!r} that is not one of its own.",
+                code="rerun.unsupported",
+                details={"reason": "builder_source", "call": repr(name)},
+                remedies=[],
+            )
+        try:
+            getattr(b, name)(*args, **kwargs)
+        except Exception as e:
+            raise _unreplayable(name, e) from e
+    try:
+        return b.build()
+    except Exception as e:
+        raise _unreplayable("build", e) from e
+
+
+def _unreplayable(call: str, e: Exception) -> Exception:
+    """The refusal of a source whose *call* (or the build) raised *e* when
+    made again. A source this bngsim wrote replays whole, so one that does not
+    was written otherwise (by hand, or in another layout), or meets a defect
+    here; either way no model it describes can be promised to be the run's,
+    and the error is named."""
+    from bngsim._exceptions import UsageError
+
+    return UsageError(
+        f"A ModelBuilder source's {call} call could not be made again ({type(e).__name__}: {e}).",
+        code="rerun.unsupported",
+        details={"reason": "builder_source", "call": call},
+        remedies=[],
+    )
+
+
+def _text(value: Any, takes: str) -> str:
+    """*value*, an expression, as a call takes it: a string. *takes* says
+    what the call takes ("add_function takes an expression"). Checked before
+    the call changes anything, so a value of another type costs the builder
+    nothing, not its source."""
+    if not isinstance(value, str):
+        from bngsim._exceptions import ArgumentTypeError
+
+        raise ArgumentTypeError(
+            f'{takes} given as a string such as "2*k", not a value of type {type(value).__name__}'
+        )
+    return value
 
 
 def _names(species: Iterable[str], what: str) -> list[str]:
