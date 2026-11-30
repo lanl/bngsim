@@ -305,9 +305,10 @@ def test_sensitivities_run_with_no_compiler(no_compiler, caplog):
         err = _sens_error(sim)
     assert sim.codegen_backend == "mir"
     assert err < 1e-5
-    toolchain = [r for r in caplog.records if "not an executable on PATH" in r.getMessage()]
+    # The verdict's reason differs by platform ("not an executable on PATH", or
+    # on Windows "No C compiler found"); what it says happens instead does not.
+    toolchain = [r for r in caplog.records if "MIR JIT instead" in r.getMessage()]
     assert toolchain and all(r.levelno == logging.INFO for r in toolchain)
-    assert "MIR JIT instead" in toolchain[0].getMessage()
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
