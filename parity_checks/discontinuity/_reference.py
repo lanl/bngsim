@@ -34,10 +34,13 @@ The kinds:
   expected refusal are checked.
 
 **A refusal owed.** Where a column has no derivative (the run's answer jumps
-as the parameter crosses a value, or has a kink there), no number is right,
-and the run owes a typed refusal. A ``ClosedForm`` says where with ``owes``,
-an ``Owed`` naming the refusal by its class name, since no reference imports
-bngsim; the driver resolves the name and holds the run to it.
+as the parameter crosses a value, or has a kink there), or a run has no answer
+the contract owes (D6's Zeno behaviour, D8's branch not finite on its own
+surface), no number is right, and the run owes a typed refusal. A
+``ClosedForm`` says where with ``owes``, an ``Owed`` naming the refusal by its
+class name, since no reference imports bngsim, and, where that class is a plain
+``SimulationError``, by the stable code it must carry (``Owed.code``, #2046);
+the driver resolves the name and holds the run to both.
 
 **A refusal permitted.** Where a column has a value but the run may decline
 it (``Permitted``, #1915): an instant an ulp from a tie whose columns have none

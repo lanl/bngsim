@@ -474,26 +474,20 @@ LOG_SOLVER = (
     "#2055: the run fails with a solver code (CV_CONV_FAILURE, or no progress), where D8 owes "
     "solver.branch_not_finite",
 )
-COLS_OF = {"graze_exact": (GRAZE_COLS, ("c",)), "many_crossings": (MANY_COLS,)}
+GRAZE_SENS = (GRAZE_COLS, ("c",))
 
 MARKS = {
     "graze_exact": {
         (2055, GRAZE_RETURNED): [
-            *(({}, cols, ALL, ("u4",)) for cols in COLS_OF["graze_exact"]),
-            *(
-                (GRAZE_ROW, cols, ALL, ("u4", "u31", "offset31"))
-                for cols in COLS_OF["graze_exact"]
-            ),
+            *(({}, cols, ALL, ("u4",)) for cols in GRAZE_SENS),
+            *((GRAZE_ROW, cols, ALL, ("u4", "u31", "offset31")) for cols in GRAZE_SENS),
         ],
         (2055, GRAZE_REST): [
             *(
                 ({}, cols, ALL, ("u31", "aligned2", "aligned31", "offset31"))
-                for cols in COLS_OF["graze_exact"]
+                for cols in GRAZE_SENS
             ),
-            *(
-                (GRAZE_ROW, cols, ALL, ("aligned2", "aligned31"))
-                for cols in COLS_OF["graze_exact"]
-            ),
+            *((GRAZE_ROW, cols, ALL, ("aligned2", "aligned31")) for cols in GRAZE_SENS),
         ],
     },
     "zeno_time": {

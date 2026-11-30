@@ -1738,19 +1738,22 @@ def test_2046s_rule_holds_each_kind_to_its_failure():
     log = "log_surface|rtol=1e-08,grid=u31,sens=kd+x0"
     two = (("EXCEPTION", "SimulationError"), ("EXCEPTION", "solver"))
     sigs = {"EXCEPTION:SimulationError": 7, "conv": 2, "stall": 1}
-    assert G.kind_2046_1(log, pt(log, sigs, passed=0, types=two)) == "d8_type"
-    # Held to the run.failed its text names.
-    spans = pt(log, sigs, passed=0, types=two)
-    spans.example["EXCEPTION:SimulationError"] = "CVODES returned ... that does not span it"
-    assert G.kind_2046_1(log, spans) == "d8_type"
-    rest = pt(log, sigs, passed=0, types=two)
-    rest.example["EXCEPTION:SimulationError"] = "the state has come to rest on the surface"
-    assert G.kind_2046_1(log, rest) is None
-    assert G.kind_2046_1(log, pt(log, sigs, passed=0, types=two[:1])) is None
-    assert G.kind_2046_1(log, pt(log, {**sigs, "timeout": 1}, passed=0, types=two)) is None
-    assert G.kind_2046_1(log, pt(log, sigs, passed=3, types=two)) is None
+
+    def d8(key, sigs=sigs, passed=0, types=two, note="CVODES returned ... that does not span it"):
+        p = pt(key, sigs, passed=passed, types=types)
+        if note is not None:
+            p.example["EXCEPTION:SimulationError"] = note
+        return p
+
+    assert G.kind_2046_1(log, d8(log)) == "d8_type"
+    # Held to the run.failed its text names, and with no note to read, not named.
+    assert G.kind_2046_1(log, d8(log, note="the state has come to rest on the surface")) is None
+    assert G.kind_2046_1(log, d8(log, note=None)) is None
+    assert G.kind_2046_1(log, d8(log, types=two[:1])) is None
+    assert G.kind_2046_1(log, d8(log, sigs={**sigs, "timeout": 1})) is None
+    assert G.kind_2046_1(log, d8(log, passed=3)) is None
     other = log.replace("log_surface", "guard_pow")
-    assert G.kind_2046_1(other, pt(other, sigs, passed=0, types=two)) is None
+    assert G.kind_2046_1(other, d8(other)) is None
     why = {k: v for s in I.SECTIONS for k, v in s.why.items()}
     for kind in ("short", "dq_column", "short_or_dq", "d8_type", "carrier_floor"):
         assert kind in why, kind

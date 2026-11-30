@@ -369,7 +369,7 @@ def kind_2046_1(key: str, pt: ST.Point) -> str | None:
         # first note of each signature only, so this reads that note; a point
         # whose run.failed runs mixed causes would pass on it, and #2046's
         # record was read in full (all 9,265 such notes span nothing)
-        and "does not span it" in pt.example.get("EXCEPTION:SimulationError", "does not span it")
+        and "does not span it" in pt.example.get("EXCEPTION:SimulationError", "")
     ):
         return "d8_type"
     return None
