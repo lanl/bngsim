@@ -38,8 +38,9 @@ _active = [False]
 _stack: list[str] = []
 #: Seconds charged to each phase, in the order each was first entered.
 _spent: dict[str, float] = {}
-#: When the innermost phase last started counting.
+#: When the innermost phase last started counting, and when counting began.
 _since = [0.0]
+_began = [0.0]
 #: The stop of each child process running, by a key :func:`child` hands out.
 _children: dict[int, Callable[[], None]] = {}
 #: The scratch paths to remove when the command ends at its deadline.
@@ -66,7 +67,7 @@ def begin(name: str) -> None:
         _stack[:] = [name]
         _spent.clear()
         _spent[name] = 0.0
-        _since[0] = time.monotonic()
+        _since[0] = _began[0] = time.monotonic()
 
 
 def end() -> None:
@@ -107,6 +108,12 @@ def phase(name: str) -> Iterator[None]:
             if _active[0] and _stack and _stack[-1] == name:
                 _charge(time.monotonic())
                 _stack.pop()
+
+
+def elapsed() -> float | None:
+    """Seconds since counting began, or ``None`` when nothing is counting."""
+    with _lock:
+        return time.monotonic() - _began[0] if _active[0] else None
 
 
 def snapshot() -> tuple[str | None, dict[str, float]]:

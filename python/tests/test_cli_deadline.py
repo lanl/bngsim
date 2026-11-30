@@ -455,3 +455,48 @@ def test_no_child_starts_once_the_command_is_stopping(tmp_path):
     with _phases.started(lambda: started.append("after"), lambda p: None):
         pass
     assert started == ["after"]
+
+
+#: The first run is real; every rerun a check makes takes 60 s unless its
+#: timeout is shorter, and then raises at the timeout, as a run does.
+_SLOW_RERUNS = """
+import time, bngsim
+from bngsim import SimulationTimeout
+real = bngsim.Simulator.run
+calls = []
+def run(self, *a, timeout=None, **k):
+    calls.append(1)
+    if len(calls) == 1:
+        return real(self, *a, timeout=timeout, **k)
+    wait = 60.0 if timeout is None else min(60.0, timeout)
+    time.sleep(wait)
+    raise SimulationTimeout("stand-in rerun", timeout=wait, elapsed=wait)
+bngsim.Simulator.run = run
+"""
+
+
+def test_check_fits_its_reruns_in_the_deadline_and_reports():
+    # The default --budget is 600 s; the deadline leaves about 10.
+    run, elapsed = _bngsim(
+        "check", DECAY, "--t-end", "1", "--deadline", "12", "--json", script=_SLOW_RERUNS
+    )
+    assert run.returncode == _cli.EXIT_CHECK_FAILED, (run.returncode, run.stderr)
+    assert elapsed < 12 + ALLOWANCE
+    d = json.loads(run.stdout)
+    assert d["record"]["run"]["method"] == "ode"
+    statuses = {c["name"]: c["status"] for c in d["check"]["checks"]}
+    assert "timeout" in statuses.values(), statuses
+
+
+def test_check_keeps_its_budget_where_the_deadline_leaves_more():
+    args = _cli._build_parser().parse_args(["check", DECAY, "--t-end", "1", "--budget", "30"])
+    args.deadline = 1000.0
+    try:
+        _phases.begin("run")
+        assert _cli._check_budget(args) == 30.0
+        args.deadline = 20.0
+        assert 0 < _cli._check_budget(args) <= 20.0 - 2.0
+    finally:
+        _phases.end()
+    args.deadline = None
+    assert _cli._check_budget(args) == 30.0

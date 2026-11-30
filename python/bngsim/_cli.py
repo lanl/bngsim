@@ -1907,13 +1907,33 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
     from bngsim import _phases
 
     with _phases.phase("check"):
-        report = result.check(checks, require=require, budget=args.budget)
+        report = result.check(checks, require=require, budget=_check_budget(args))
     payload["check"] = dict(report)
     lines.append(str(report))
     text = "\n".join(lines) + "\n"
     if not report["ok"]:
         raise _CheckNotOk(payload, text)
     return payload, text
+
+
+#: What --deadline keeps back from the check's reruns, for the report and the
+#: output after them: at most this, and a tenth of the deadline below 50 s.
+_DEADLINE_RESERVE = 5.0
+
+
+def _check_budget(args: argparse.Namespace) -> float:
+    """``--budget``, or the time ``--deadline`` leaves less a reserve where that
+    is shorter (issue #2016): the run and the report of the checks that fit come
+    back, with those that do not as ``timeout``, rather than the deadline
+    ending the command with neither."""
+    from bngsim import _phases
+
+    spent = _phases.elapsed()
+    if args.deadline is None or spent is None:
+        return float(args.budget)
+    reserve = min(_DEADLINE_RESERVE, 0.1 * args.deadline)
+    # check() takes a budget > 0: none left is one too short for any rerun.
+    return max(min(float(args.budget), args.deadline - spent - reserve), 1e-3)
 
 
 def _require_known(require: list[str]) -> None:
