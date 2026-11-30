@@ -36,7 +36,7 @@ disagree, trust `VENDOR.json`.
   of MIR going into the published wheels (issue #1852). Upstream's 45 commits in
   between include aarch64 and x86-64 code-generation fixes. Each of the five
   carries re-applied as its own diff against `439a90a2`, with no conflict and no
-  offset.
+  fuzz (at offsets of 3 to 71 lines).
 - `bngsim/third_party/mir/README.md.bngsim` is the BNGsim-specific note that lives
   alongside the tree (why it's here, what is built, the header-free-source rule).
   MIR's own upstream `README.md` is preserved next to it.
@@ -211,11 +211,11 @@ These behaviors are required by `mir_jit.hpp` and recorded under
   has an `equal`). `MirJit` refuses every import outside the prelude's table
   before linking; re-check on a pin bump that `MIR_link` still resolves imports
   only through the resolver.
-- **Find the JIT'd function by iteration.** `MIR_get_global_item` is declared in
-  `mir.h` but not defined at the pinned commit; `MirJit` locates the function by
+- **Find the JIT'd function by iteration.** `MirJit` locates the function by
   scanning `module->items` for the matching `MIR_func_item` (the version-stable
-  approach `c2mir-driver` uses). If a refresh starts defining
-  `MIR_get_global_item`, the scan still works — but verify before relying on it.
+  approach `c2mir-driver` uses). `MIR_get_global_item`, declared but not defined
+  at `439a90a2`, is defined at `dc2c763f`, but it matches an item of any kind by
+  name (an import or an export too), so the scan stays.
 - **Single-maintainer upstream.** MIR is effectively single-maintainer and pinned
   to an immutable commit. Refresh deliberately.
 - **Local carries: five** (see "Current carries" below): two for issue

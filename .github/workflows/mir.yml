@@ -28,7 +28,8 @@ name: mir-jit
 # The GitHub `windows-latest` *runner* is not that box, though. It ships MinGW
 # gcc on PATH, so `_CC = which("cc") or which("clang") or which("gcc")` resolves
 # and the `needs_cc` cc-baseline tests do NOT skip there — measured, 0 skipped on
-# every leg. All four legs therefore assert the strong property, cc-vs-MIR
+# each leg measured then (the Linux aarch64 leg, added for #1490, came later).
+# The legs therefore assert the strong property, cc-vs-MIR
 # bit-identity on the same generated source, not just the compiler-free
 # MIR-vs-ExprTk comparison. (An earlier version of this comment claimed the
 # cc-baseline tests skip on Windows and that MIR-vs-ExprTk was the whole of the
@@ -160,8 +161,8 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest    # manylinux-class x86_64
-          - os: ubuntu-24.04-arm # Linux aarch64: the manylinux aarch64 wheels, and upstream's
-                                 # Linux-aarch64-only fixes (plain char) at the #1490 pin
+          - os: ubuntu-24.04-arm # Linux aarch64 (#1490): no MIR job ran there, and upstream's
+                                 # plain-char fix at the new pin is Linux aarch64 only
           - os: macos-15-intel   # macOS x86_64 (Intel)
           - os: macos-15         # macOS arm64 (Apple Silicon); macos-14 retires 2026-11-02
           - os: windows-latest   # Windows x86_64 (issue #3)
