@@ -175,6 +175,14 @@ class TestSessionSampleTimes:
         at = [whole_grid.index(2.5), whole_grid.index(5.0)]
         assert np.array_equal(np.asarray(r.observables), np.asarray(whole.observables)[at])
 
+    def test_the_segment_goes_on_to_t_end(self, session_cls, nfsim_xml):
+        if not hasattr(session_cls, "current_time"):
+            pytest.skip(f"{session_cls.__name__} has no current_time to read")
+        with session_cls(_xml(nfsim_xml)) as s:
+            s.initialize(seed=7)
+            s.simulate(0.0, 10.0, sample_times=[2.5, 5.0])
+            assert s.current_time == pytest.approx(10.0)
+
     @pytest.mark.parametrize("ends", [{"t_start": 3.0}, {"t_end": 4.0}])
     def test_a_sample_time_outside_the_segment_is_refused(self, session_cls, nfsim_xml, ends):
         with session_cls(_xml(nfsim_xml)) as s:

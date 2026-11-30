@@ -945,23 +945,39 @@ class _Context:
         if self.fine_exc is not None:
             raise self.fine_exc
         if self.fine is None:
+            inner: slice | None = None
             if self.run.get("sample_times") is not None:
                 t = np.asarray(self.result._time, dtype=float)
+                # Issue #2012: a run given a t_span beside its sample times also
+                # integrated before the first of them and after the last. Those
+                # stretches are refined like the rest, and cut from the finer
+                # run after, which then holds the run's rows and those between.
+                t0, t1 = float(self.run["t_start"]), float(self.run["t_end"])
+                lead, trail = bool(t0 < t[0]), bool(t1 > t[-1])
+                knots = np.concatenate([[t0] if lead else [], t, [t1] if trail else []])
                 pieces = [
                     np.linspace(a, b, GRID_FACTOR + 1)[:-1]
-                    for a, b in zip(t[:-1], t[1:], strict=True)
+                    for a, b in zip(knots[:-1], knots[1:], strict=True)
                 ]
-                fine = np.concatenate([*pieces, t[-1:]])
+                fine = np.concatenate([*pieces, knots[-1:]])
                 changes: dict[str, Any] = {"sample_times": [float(v) for v in fine]}
+                if lead or trail:
+                    first = GRID_FACTOR if lead else 0
+                    inner = slice(first, first + (t.size - 1) * GRID_FACTOR + 1)
             else:
                 changes = {"n_points": (int(self.run["n_points"]) - 1) * GRID_FACTOR + 1}
             try:
-                self.fine = self.rerun(**changes)
+                again = self.rerun(**changes)
             except _Out:
                 raise
             except Exception as e:
                 self.fine_exc = e
                 raise
+            if inner is not None:
+                from bngsim._simulator import Simulator
+
+                again = Simulator._select_rows(again, inner)
+            self.fine = again
         return self.fine
 
     def local_between(self, view: Any, shape: tuple[int, ...]) -> NDArray[np.float64] | None:

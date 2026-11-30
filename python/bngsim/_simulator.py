@@ -6192,7 +6192,10 @@ class Simulator:
             each of which must lie in ``t_span`` (one outside it raises
             :class:`bngsim.UsageError`): ``run(t_span=(0, 10),
             sample_times=[5, 10])`` reports the state at 5 and at 10 of a
-            run from 0, and leaves the model at 10.
+            run from 0, and leaves the model at 10. Stop conditions are
+            checked at the reported rows only, so one that holds only after
+            the last sample time is not seen, though the run goes on to
+            ``t_span[1]``.
 
             Without ``t_span``, the sample times set the interval as well
             as the grid: the run starts at the first sample time and ends
@@ -12566,7 +12569,16 @@ class Simulator:
 
     @staticmethod
     def _truncate_result(result: Result, n: int) -> Result:
-        """Return a result truncated to the first n time points.
+        """Return a result truncated to the first n time points (see
+        :meth:`_select_rows`)."""
+        return Simulator._select_rows(result, slice(0, n))
+
+    @staticmethod
+    def _select_rows(result: Result, rows: slice) -> Result:
+        """Return a result holding the time points *rows* selects, a slice
+        of its time axis: the first n of them where a stop condition cut the
+        run, or the reported rows of :meth:`Result.check`'s finer grid run
+        (issue #2012).
 
         Everything the run produced survives the cut (GH #559): every per-time
         block is sliced, and every scalar or metadata field is carried over
@@ -12594,7 +12606,7 @@ class Simulator:
                 return arr
             if arr.shape[0] != n_times:
                 return arr
-            return arr[:n].copy()
+            return arr[rows].copy()
 
         def cut_map(m):
             """Same, for the {species_idx: per-sample array} varvol maps."""

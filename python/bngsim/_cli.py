@@ -414,7 +414,10 @@ def _engine_arguments(p: argparse.ArgumentParser, *, xml: bool = True) -> None:
 def _window_arguments(
     p: argparse.ArgumentParser, *, sample_times: bool = False, each: str = ""
 ) -> None:
-    p.add_argument("--t-start", type=float, default=None, help=f"the start time{each} (default 0)")
+    start = "0, or the first of --sample-times" if sample_times else "0"
+    p.add_argument(
+        "--t-start", type=float, default=None, help=f"the start time{each} (default {start})"
+    )
     p.add_argument("--t-end", type=float, default=None, help=f"the end time{each}")
     p.add_argument(
         "--n-points",
@@ -1180,6 +1183,10 @@ def _validate(args: argparse.Namespace) -> None:
                 _refuse("--sample-times must increase", "--sample-times", value=times)
             # Issue #2012 — --t-start and --t-end beside them are the interval
             # the run integrates, as run(t_span=..., sample_times=...) takes it.
+            # A comparison with NaN is false, so the ends are asked first.
+            for flag, value in (("--t-start", args.t_start), ("--t-end", args.t_end)):
+                if value is not None and not math.isfinite(value):
+                    _refuse(f"{flag} must be finite, got {value}", flag, value=str(value))
             if args.t_start is not None and args.t_start > times[0]:
                 _refuse(
                     f"--t-start {args.t_start:g} comes after the first of --sample-times, "

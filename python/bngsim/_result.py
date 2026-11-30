@@ -994,7 +994,12 @@ class Result:
             sparse Jacobian to give KLU). Every other setting is kept:
             ``rerun(rtol=1e-10)`` keeps the absolute tolerances the run was
             given. A new ``method`` drops the settings of the old one it does
-            not take (an ODE run's tolerances under ``"ssa"``).
+            not take (an ODE run's tolerances under ``"ssa"``). New
+            ``sample_times`` are reported from a run over the recorded
+            interval, which goes on to the last of them where that is later;
+            one before the run's start raises :class:`UsageError` unless a
+            ``t_span`` is given too, since the start state was recorded at
+            that time (issue #2012).
 
         Returns
         -------

@@ -97,13 +97,15 @@ def test_the_model_is_left_at_the_end_of_t_span(decay):
 def test_every_block_holds_only_the_reported_rows(decay, tmp_path):
     # The rows are dropped from the solve's core result, which the state, the
     # sensitivities and the .gdat writer read as well as the species.
-    r = Simulator(decay, sensitivity_params=["k"]).run(
+    r = Simulator(decay, sensitivity_params=["k"], sensitivity_ic=["A()"]).run(
         t_span=(0, 10), sample_times=[5, 10], start="initial", **TOL
     )
     t = np.array([5.0, 10.0])
+    # dA/dk = -A0 t e^(-k t) and dA/dA0 = e^(-k t), for a run from 0.
     np.testing.assert_allclose(
         np.asarray(r.sensitivities)[:, 0, 0], -A0 * t * np.exp(-K * t), rtol=1e-6
     )
+    np.testing.assert_allclose(np.asarray(r.sensitivities_ic)[:, 0, 0], np.exp(-K * t), rtol=1e-6)
     np.testing.assert_array_equal(np.asarray(r.state), np.asarray(r.species))
     gdat = tmp_path / "decay.gdat"
     r.to_gdat(gdat)
@@ -127,6 +129,20 @@ def test_a_steady_state_stop_ends_on_the_row_it_stopped_at(decay):
     assert sim.current_time == 100.0
 
 
+def test_a_steady_state_at_the_first_sample_time_leaves_that_row(decay):
+    # The solve checks for a steady state from the second row of its grid on,
+    # which is the first sample time once t_span[0] is put before it. At t = 40,
+    # |dA/dt| = k A = 1e-7 is under the bound, and A = 2e-7 is still resolved.
+    sim = Simulator(decay)
+    r = sim.run(
+        t_span=(0, 1000), sample_times=[40, 500], steady_state=True, steady_state_tol=1e-6,
+        start="initial", **TOL,
+    )  # fmt: skip
+    np.testing.assert_array_equal(r.time, [40])
+    np.testing.assert_allclose(_a(r), _decay_from(0.0, [40]), rtol=1e-4)
+    assert sim.current_time == 40.0
+
+
 def test_rerun_and_check_make_the_same_run_again(decay):
     r = Simulator(decay).run(t_span=(0, 10), sample_times=[5, 10], start="initial", **TOL)
     assert (r.record["run"]["t_start"], r.record["run"]["t_end"]) == (0.0, 10.0)
@@ -146,6 +162,49 @@ def test_rerun_at_new_sample_times_keeps_the_runs_interval(decay):
     )
 
 
+def test_rerun_at_sample_times_past_the_runs_end_runs_on_to_them(decay):
+    # As a rerun at sample times always did: the interval reaches the last.
+    r = Simulator(decay).run(t_span=(0, 10), n_points=11, start="initial", **TOL)
+    again = r.rerun(sample_times=[0, 5, 20])
+    np.testing.assert_allclose(_a(again), _decay_from(0.0, [0, 5, 20]), rtol=1e-6)
+    assert again.record["run"]["t_end"] == 20.0
+
+
+def test_rerun_at_a_sample_time_before_the_runs_start_is_refused(decay):
+    # The start state was recorded at t = 5; at 0 it would not be the state.
+    r = Simulator(decay).run(sample_times=[5, 10], start="initial", **TOL)
+    with pytest.raises(bngsim.UsageError, match="keeps the run's start, t = 5") as e:
+        r.rerun(sample_times=[0, 5, 10])
+    assert e.value.code == "usage.conflicting_arguments"
+    # Given a t_span too, the rerun starts from that state where it says.
+    again = r.rerun(t_span=(0, 10), sample_times=[0, 5, 10])
+    np.testing.assert_allclose(_a(again), _decay_from(0.0, [0, 5, 10]), rtol=1e-8)
+
+
+def test_the_grid_check_refines_the_interval_outside_the_sample_times(decay, monkeypatch):
+    # The grid check reruns at 8x the points. A run given a t_span beside its
+    # sample times integrated [0, 5] and [10, 12] too, so those are refined.
+    seen = []
+    rerun = bngsim.Result.rerun
+
+    def spy(self, **changes):
+        out = rerun(self, **changes)
+        if "sample_times" in changes:
+            seen.append((list(changes["sample_times"]), out.n_times))
+        return out
+
+    monkeypatch.setattr(bngsim.Result, "rerun", spy)
+    r = Simulator(decay).run(t_span=(0, 12), sample_times=[5, 10], start="initial", **TOL)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        report = r.check(["grid"])
+    assert report["ok"], report
+    ((times, n),) = seen
+    assert times[0] == 0.0 and times[-1] == 12.0
+    assert sum(0 < t < 5 for t in times) == 7 and sum(10 < t < 12 for t in times) == 7
+    assert n == 25
+
+
 @pytest.mark.parametrize("method, kwargs", [("ssa", {}), ("psa", {"poplevel": 10})])
 def test_a_stochastic_run_is_the_trajectory_of_the_grid_from_t_span_start(method, kwargs):
     model = examples.load("binding")
@@ -156,6 +215,18 @@ def test_a_stochastic_run_is_the_trajectory_of_the_grid_from_t_span_start(method
         grid = sim.run(sample_times=[0, 2.5, 5, 7, 10], start="initial", seed=3)
     np.testing.assert_array_equal(both.time, [2.5, 5, 7])
     np.testing.assert_array_equal(np.asarray(both.species), np.asarray(grid.species)[1:4])
+
+
+def test_an_ssa_runs_reaction_statistics_keep_the_reported_rows():
+    model = examples.load("binding")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sim = Simulator(model, method="ssa", reaction_stats=True)
+        both = sim.run(t_span=(0, 10), sample_times=[2.5, 5, 7], start="initial", seed=3)
+        grid = sim.run(sample_times=[0, 2.5, 5, 7, 10], start="initial", seed=3)
+    counts = np.asarray(both.reaction_firing_counts)
+    assert counts.shape[0] == 3
+    np.testing.assert_array_equal(counts, np.asarray(grid.reaction_firing_counts)[1:4])
 
 
 def _has(flag: str) -> bool:

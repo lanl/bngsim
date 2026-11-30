@@ -394,6 +394,15 @@ def _run_options(run: dict[str, Any], method: str, changes: dict[str, Any]) -> d
         opts.pop("n_points", None)
     elif "n_points" in changes:
         opts.pop("sample_times", None)
+    if "sample_times" in changes and "t_span" not in changes:
+        # Issue #2012: run() given a t_span beside sample times integrates over
+        # it, so new sample times are reported from a run over the recorded
+        # interval. It keeps its start, where the state it started from was
+        # recorded (_check_changes refuses a time before it), and its end reaches
+        # past a sample time beyond it, as a rerun at sample times always ran on
+        # to the last of them.
+        last = max(float(t) for t in changes["sample_times"])
+        opts["t_span"] = (run["t_start"], max(float(run["t_end"]), last))
     if method != "ode":
         for key in _ODE_ONLY:
             if key not in changes:
@@ -479,11 +488,37 @@ def _check_changes(run: dict[str, Any], changes: dict[str, Any]) -> None:
         and not {"sample_times", "n_points"} & set(changes)
     ):
         raise UsageError(
-            "This run was made at sample_times, which a new t_span does not move: pass "
-            "sample_times, or n_points to sample the new span evenly.",
+            "This run was made at sample_times, which a new t_span keeps: pass "
+            "sample_times too, or n_points to sample the new span evenly.",
             code="usage.conflicting_arguments",
             details={"arguments": ["t_span", "sample_times"]},
             remedies=[pass_argument("sample_times"), pass_argument("n_points")],
+        )
+
+
+def _check_sample_times(run: dict[str, Any], changes: dict[str, Any]) -> None:
+    """Refuse new sample times that start before the run did, where no t_span
+    says when the rerun starts (issue #2012). The rerun starts from the state
+    the run started from, recorded at its ``t_start``: before that time, the
+    state would be applied where it was not the state, which is the silence
+    issue #2012 removed from run()."""
+    from bngsim._error_codes import pass_argument
+    from bngsim._exceptions import UsageError
+    from bngsim._sample_times import normalize_sample_times
+
+    if "sample_times" not in changes or "t_span" in changes:
+        return
+    times = normalize_sample_times(changes["sample_times"])
+    start = float(run["t_start"])
+    early = [t for t in times if t < start]
+    if early:
+        raise UsageError(
+            f"Result.rerun(sample_times=...) keeps the run's start, t = {start:g}, where the "
+            f"state it started from was recorded, and {early[0]:g} comes before it. Pass "
+            "t_span=(t_start, t_end) too to run from that state at another time.",
+            code="usage.conflicting_arguments",
+            details={"arguments": ["sample_times"], "t_start": start, "before": early[:10]},
+            remedies=[pass_argument("t_span")],
         )
 
 
@@ -549,6 +584,7 @@ def _rerun(
         # The Simulator's own spelling, so "ODE" is "ode" (and keeps its settings).
         changes = {**changes, "method": normalize_method(changes["method"])[0]}
     _check_refusals(result, rec)
+    _check_sample_times(run, changes)
     method = changes.get("method", run["method"])
     model = build_model(result, rec["model"])
     _put_start(model, rec)
