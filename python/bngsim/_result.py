@@ -3656,7 +3656,8 @@ class Result:
             recorded ``timeout`` still applies where it is shorter). A check
             that does not fit reports ``"timeout"``, none is dropped, and the
             report is then not ``ok``. A check is held to the budget at its
-            first rerun, not before it starts (issue #2009): one that the
+            first rerun (the engine checks: before the model file is loaded
+            again), not before it starts (issue #2009): one that the
             record and the build show does not apply is ``"skip"`` or
             ``"unsupported"`` however little budget is left, as with time to
             spare, and one whose reruns another check already made gives its

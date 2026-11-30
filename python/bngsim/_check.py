@@ -928,6 +928,8 @@ def _required_next(out: Report, names: list[str], *, budget_said: bool = False) 
         if status == "timeout" and budget_said:
             said.append(f"{name} is timeout ({note})." + tail)
             continue
+        if status == "timeout":
+            budget_said = True
         if note.startswith("no rerun:"):
             # Nothing about this run would make it run: no rerun of it can be
             # made, which the note says (a model built in Python, a stack, ...).
@@ -1709,11 +1711,8 @@ def same_as_file(ctx: _Context, name: str, engine: str) -> dict[str, Any] | None
         return _verdict(
             name, "skip", note="the record names no model file (a model loaded from text)"
         )
-    # What the record says is said above, whatever the budget; reading the
-    # file and loading the model again is work, which a spent budget stops.
-    ctx._left()
     sha256 = model.get("sha256")
-    if path and sha256:
+    if sha256:
         try:
             data = Path(path).read_bytes()
         except OSError as e:
@@ -1722,6 +1721,9 @@ def same_as_file(ctx: _Context, name: str, engine: str) -> dict[str, Any] | None
             )
         if hashlib.sha256(data).hexdigest() != sha256:
             return _verdict(name, "skip", note=FILE_CHANGED)
+    # What the record and the file's bytes say is said above, whatever the
+    # budget; loading the model again is work, which a spent budget stops.
+    ctx._left()
     import warnings
 
     import bngsim
@@ -1731,14 +1733,10 @@ def same_as_file(ctx: _Context, name: str, engine: str) -> dict[str, Any] | None
         with warnings.catch_warnings():
             # The run's own load warned of what the file's reading leaves out.
             warnings.simplefilter("ignore", ConversionWarning)
-            fresh = bngsim.Model.load(path) if path else None
+            fresh = bngsim.Model.load(path)
     except Exception as e:  # noqa: BLE001
         return _verdict(
             name, "skip", note=f"the model file could not be read again: {_first_line(e)}"
-        )
-    if fresh is None:
-        return _verdict(
-            name, "skip", note="the record names no model file (a model loaded from text)"
         )
     held = ctx.run.get("parameters") or {}
     for p in fresh.param_names:

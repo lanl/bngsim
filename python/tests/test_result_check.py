@@ -691,6 +691,27 @@ def test_a_spent_budget_stops_the_second_engine_before_it_loads_the_file(monkeyp
     assert loads == []
 
 
+def test_a_model_file_changed_after_the_load_is_a_skip_whatever_the_budget(tmp_path):
+    # The file's bytes decide it, read before the budget is tested: the same
+    # skip with the budget spent as with time to spare.
+    import shutil
+
+    path = tmp_path / "chain.xml"
+    shutil.copy(examples.path("chain", "sbml"), path)
+    run = Simulator(bngsim.Model.load(str(path)), method="ode").run(t_span=(0, 20), n_points=21)
+    path.write_text(path.read_text() + "\n<!-- changed after the load -->\n")
+    spent, spare = _budget_spent_and_not(run, "second_engine")
+    assert spare["status"] == "skip", spare  # changed, or libRoadRunner not installed
+    assert (spent["status"], spent["note"]) == (spare["status"], spare["note"])
+
+
+def test_two_required_checks_that_timed_out_say_to_raise_the_budget_once():
+    rep = _run().check(["tolerance"], require=["tolerance", "jacobian"], budget=1e-9)
+    assert rep["required_not_passed"] == ["tolerance", "jacobian"]
+    assert rep["next"].count("pass a larger budget=") == 1
+    assert "jacobian is timeout" in rep["next"]
+
+
 def test_a_check_that_applies_still_times_out():
     spent, spare = _budget_spent_and_not(_run(), "jacobian")
     assert spare["status"] == "pass" and spent["status"] == "timeout"
