@@ -28,7 +28,8 @@ name: native-tests
 # registered suite through `ctest` rather than one named target, so any binary
 # added with add_test() in tests/CMakeLists.txt is picked up here without
 # editing this workflow: test_bngsim, test_validation, test_lapack_dense_linsol,
-# test_dense_eigenvalues, test_c_api, test_seed_count_rounding.
+# test_dense_eigenvalues, test_c_api, test_seed_count_rounding,
+# test_crossing_record.
 #
 # Scope: Linux only, and deliberately lean. KLU, NFsim and RuleMonkey are all
 # OFF — the tests run here link none of them, and skipping the vendored builds
@@ -187,8 +188,8 @@ jobs:
           # floor (issue #584). CTEST_FLOOR had sat at 5 against 6 registered
           # binaries, so one binary could go missing unnoticed, which is the
           # case point 1 says it exists to catch.
-          # ctest ends a clean run "100% tests passed, 0 tests failed out of 6"
-          # on ubuntu-24.04 and "100% tests passed out of 6" on ubuntu-26.04,
+          # ctest ends a clean run "100% tests passed, 0 tests failed out of N"
+          # on ubuntu-24.04 and "100% tests passed out of N" on ubuntu-26.04,
           # which ubuntu-latest began to give in Nov 2026; read N from either.
           total="$(grep -oE 'tests (passed|failed) out of [0-9]+' /tmp/ctest.log \
             | tail -1 | grep -oE '[0-9]+$' || true)"

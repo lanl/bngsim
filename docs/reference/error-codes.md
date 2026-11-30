@@ -96,6 +96,34 @@ Raised as `ModelError`. ``Model.load`` cannot tell a file's format from its suff
 
 Rename the file to a suffix in ``details['expected']``, or call the loader for its format, such as ``Model.from_sbml``.
 
+(code-model-biomodels-id)=
+### `model.biomodels_id`
+
+Raised as `ModelError`. ``Model.load`` was given a BioModels id, such as ``BIOMD0000000010``, and no file of that name exists.
+
+Call ``Model.from_biomodels(details['id'])``. The ``bngsim`` command takes the id as MODEL and fetches it.
+
+(code-model-biomodels-not-found)=
+### `model.biomodels_not_found`
+
+Raised as `ModelError`. BioModels has no such entry, or no such released version of it.
+
+Check the id, and ``details['version']`` when one was asked for.
+
+(code-model-biomodels-not-sbml)=
+### `model.biomodels_not_sbml`
+
+Raised as `ModelError`. A BioModels entry's main file is not SBML (MATLAB, Python, an archive), so BNGsim cannot load it.
+
+``details['file']`` names the file. Use another entry, or convert the model to SBML yourself.
+
+(code-model-fetch-failed)=
+### `model.fetch_failed`
+
+Raised as `ModelError`. A BioModels entry could not be fetched and no cached copy was used: no network, a host BioModels refuses, an error on its side, or a download whose sha256 is not the one BioModels publishes.
+
+``details['reason']`` says why and ``details['cache_dir']`` where copies are kept. Follow ``remedies`` where there is one (a cached version, or no refresh), try again later, or download the SBML file yourself and load it by its path.
+
 (code-model-unsupported-construct)=
 ### `model.unsupported_construct`
 
@@ -365,7 +393,7 @@ Run the model again with ``Simulator.run``.
 (code-rerun-unsupported)=
 ### `rerun.unsupported`
 
-Raised as `UsageError`. The record cannot promise the same run (``details['reason']``): a stack of runs, a network-free run, stop conditions, carried or declared sensitivities, sensitivities seeded otherwise on the rebuilt model, a model changed after its load, or one built in Python with no source.
+Raised as `UsageError`. The record cannot promise the same run (``details['reason']``): a stack of runs, a network-free run, stop conditions, carried or declared sensitivities, sensitivities seeded otherwise on the rebuilt model, a model changed after its load, or one built in Python with no source (through the core's builder, or by a `ModelBuilder` call that raised partway; a `ModelBuilder` model's calls are otherwise its source).
 
 Rerun one row of a stack; run the others again with ``Simulator.run``.
 

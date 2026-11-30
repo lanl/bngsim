@@ -817,13 +817,24 @@ def _text(d: dict[str, Any]) -> str:
     lines: list[str] = []
     src = d["source"]
     if src.get("format") is None:
-        lines.append("Model built in Python (no source file recorded)")
+        lines.append("Model built in Python (no source recorded)")
+    elif src.get("format") == "builder":
+        sha = src.get("sha256")
+        lines.append(
+            "Model built in Python with ModelBuilder (its calls are its source"
+            + (f", sha256 {sha[:12]})" if sha else ")")
+        )
     else:
         where = src.get("path") or "a string"
         sha = src.get("sha256")
         lines.append(
             f"Model from {src['format']}: {where}" + (f" (sha256 {sha[:12]})" if sha else "")
         )
+        if src.get("biomodels_id"):
+            lines.append(
+                f"  BioModels {src['biomodels_id']}, version {src.get('biomodels_version')}, "
+                f"file {src.get('biomodels_file')}"
+            )
         if src.get("network"):
             lines.append(f"  network: {src['network']}")
         if src.get("compartment_sizes"):

@@ -174,9 +174,9 @@ WHAT_RUNS_IT = {
     "backend": "an ODE run with both paths here: a C compiler for the compiled one, and no "
     "forward sensitivities, which only compiled code computes",
     "second_engine": "an SBML or Antimony model loaded from a file, unchanged since its "
-    "load, run over a plain "
-    "t_span from the file's initial state at the file's own parameters, with libRoadRunner "
-    "installed (pip install 'bngsim[roadrunner]')",
+    "load, run over a time span (t_span or sample_times) from its initial state, each "
+    "parameter the run changed a global parameter of the file that no rule and no initial "
+    "assignment sets, with libRoadRunner installed (pip install 'bngsim[roadrunner]')",
     "sensitivity": "an ODE run that computed forward sensitivities (Simulator("
     "sensitivity_params=...) or sensitivity_ic=...) and did not stop at a steady state",
     "sensitivity_fd": "an ODE run that computed forward sensitivities and did not stop at a "
@@ -1118,7 +1118,7 @@ class _Context:
         except _Out:
             return _verdict(name, "timeout", note="the budget ran out before this check finished")
         except Exception as e:  # noqa: BLE001 - a check that raises is a finding
-            if getattr(e, "code", None) in ("rerun.unsupported", "rerun.not_recorded"):
+            if getattr(e, "code", None) in _REFUSED:
                 # The run cannot be made again from its record (a network-free
                 # run, a stop condition, ...): the check does not apply.
                 return _verdict(name, "unsupported", note=f"no rerun: {_first_line(e)}")
@@ -1154,6 +1154,11 @@ class _Context:
             except _Out:
                 raise
             except Exception as e:  # noqa: BLE001 - recorded on every check's note
+                if getattr(e, "code", None) in _REFUSED:
+                    # No rerun of the run can be made: each check that needed
+                    # one is unsupported (run_check), not an exception or a
+                    # check with no base (issue #2013).
+                    raise
                 self.tol_error = f"{type(e).__name__}: {_first_line(e)}"
                 return self.tol_error
             self.tight = tight
@@ -1682,30 +1687,123 @@ class _Context:
         )
 
 
+#: The codes of a rerun's refusal: the record cannot promise the same run.
+_REFUSED = ("rerun.unsupported", "rerun.not_recorded")
+
 #: A model file whose bytes are not the ones its run's model was loaded from.
 FILE_CHANGED = "the model file changed after the run's model was loaded from it"
 
 
-def same_as_file(ctx: _Context, name: str, engine: str) -> dict[str, Any] | None:
-    """Why another *engine* cannot make the run again from the model file
-    alone, as the check *name*'s skip verdict, or None where it can: the run
+class FileRun:
+    """How another engine makes a run again from its model file (issue
+    #2014): the run's parameters that are not the file's, by the file's ids,
+    which the engine sets through its own API, and the run's output times
+    where it was given ``sample_times``. :func:`file_run` makes one."""
+
+    def __init__(self, parameters: dict[str, float], times: list[float] | None) -> None:
+        self.parameters = parameters
+        self.times = times
+
+    def applied(self) -> dict[str, Any]:
+        """The verdict's ``applied``: what the engine was given beyond the file."""
+        return {"parameters": dict(self.parameters), "sample_times": self.times}
+
+    def stamp(self, v: dict[str, Any], engine: str) -> dict[str, Any]:
+        """*v* with ``applied`` and its note's clause where the engine's run
+        was judged (``pass`` or ``diff``); a verdict it gave none (a skip, an
+        engine that could not run) says nothing of values it never ran at."""
+        if v.get("status") in ("pass", "diff"):
+            v["applied"] = self.applied()
+            v["note"] += self.said(engine)
+        return v
+
+    def said(self, engine: str) -> str:
+        """The note's clause on what *engine* was given, or ``""``."""
+        parts = [f"{p} = {v:g}" for p, v in self.parameters.items()]
+        if self.times is not None:
+            parts.append(f"its {len(self.times)} sample times")
+        if not parts:
+            return ""
+        return f"; {engine} was given the run's " + ", ".join(parts)
+
+
+def _not_a_file(engine: str, fmt: Any) -> str:
+    """Why *engine*, which reads SBML and Antimony, cannot read a model of
+    format *fmt*."""
+    if fmt == "builder":
+        return (
+            f"the model was built in Python with ModelBuilder, so there is no file for "
+            f"{engine} to read"
+        )
+    return f"{engine} reads SBML and Antimony; this model is {fmt!r}"
+
+
+def _not_settable(model: Any, pid: str) -> str | None:
+    """Why the parameter *pid* of a run cannot be set by its id in another
+    engine reading the libSBML *model*, or None where it can: a global
+    parameter of the file that no rule and no initial assignment sets."""
+    from bngsim._check_amici import LOCAL_PREFIX
+
+    # A plain id is the global's where the file has one (bngsim names a local
+    # parameter of the same id _lp_<reaction>_<id>); the prefixed form is
+    # always a local's.
+    plain = model.getParameter(pid) is not None or model.getCompartment(pid) is not None
+    for r in model.getListOfReactions():
+        if not r.isSetKineticLaw():
+            continue
+        law = r.getKineticLaw()
+        for q in list(law.getListOfLocalParameters()) + list(law.getListOfParameters()):
+            ids = [f"{LOCAL_PREFIX}{r.getId()}_{q.getId()}"] + ([] if plain else [q.getId()])
+            if pid in ids:
+                return f"it is reaction {r.getId()}'s local parameter {q.getId()}"
+    if model.getCompartment(pid) is not None:
+        return "it is a compartment's size"
+    if model.getParameter(pid) is None:
+        return "the file has no global parameter of that id"
+    if model.getInitialAssignmentBySymbol(pid) is not None:
+        return "the file sets it by an initial assignment"
+    if model.getRuleByVariable(pid) is not None:
+        return "the file sets it by a rule"
+    return None
+
+
+def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
+    """How another *engine* makes the run again from the model file alone, or
+    the check *name*'s skip verdict where it cannot. It can where the run
     started from the model's initial state, of a model unchanged since its
     load, from a file whose bytes are still the ones it was loaded from (the
-    record's sha256), over a plain ``t_span``, at the file's own parameters
-    (none pinned) and from the file's initial state. Shared by
+    record's sha256), over a time span (``t_span`` or ``sample_times``, not a
+    steady state), with no derived parameter pinned, and where each of the
+    run's parameters is the file's or one the engine is given: a global
+    parameter of the file that no rule and no initial assignment sets (issue
+    #2014). A parameter that follows one of those through an expression
+    follows it in both engines, and the run must have started from the
+    initial state the file gives at the run's parameters. Shared by
     :func:`_second_engine` and the AMICI check (:mod:`bngsim._check_amici`),
     whose runs read the file and nothing the session did to the model."""
     import hashlib
 
     model = ctx.rec.get("model") or {}
     if ctx.run.get("started_from") != "initial":
-        return _verdict(name, "skip", note="the run did not start from the model's initial state")
+        return _verdict(
+            name,
+            "skip",
+            note=f"the run did not start from the model's initial state (it continued another "
+            f"run, or a species was set): {engine} is given the run's parameters and sample "
+            "times, not a start of its own",
+        )
     if model.get("edits"):
         return _verdict(name, "skip", note="the model was changed after its load")
-    if ctx.run.get("sample_times") is not None or ctx.run.get("steady_state"):
-        return _verdict(name, "skip", note=f"only a plain t_span run is made again in {engine}")
-    if ctx.run.get("parameters_pinned"):
-        return _verdict(name, "skip", note="a derived parameter was pinned by set_param")
+    if ctx.run.get("steady_state"):
+        return _verdict(name, "skip", note=f"a steady-state run is not made again in {engine}")
+    pinned = ctx.run.get("parameters_pinned")
+    if pinned:
+        return _verdict(
+            name,
+            "skip",
+            note=f"a derived parameter was pinned by set_param ({', '.join(pinned)}), which the "
+            f"file sets by a rule or an initial assignment that {engine} would follow",
+        )
     path = model.get("path")
     if not path:
         return _verdict(
@@ -1724,8 +1822,6 @@ def same_as_file(ctx: _Context, name: str, engine: str) -> dict[str, Any] | None
     # What the record and the file's bytes say is said above, whatever the
     # budget; loading the model again is work, which a spent budget stops.
     ctx._left()
-    import warnings
-
     import bngsim
     from bngsim._exceptions import ConversionWarning
 
@@ -1739,13 +1835,45 @@ def same_as_file(ctx: _Context, name: str, engine: str) -> dict[str, Any] | None
             name, "skip", note=f"the model file could not be read again: {_first_line(e)}"
         )
     held = ctx.run.get("parameters") or {}
-    for p in fresh.param_names:
-        if p in held and held[p] is not None:
-            a, b = float(held[p]), float(fresh.get_param(p))
-            if not (a == b or (math.isnan(a) and math.isnan(b))):
+
+    def differs(p: str) -> tuple[float, float] | None:
+        if p not in held or held[p] is None:
+            return None
+        a, b = float(held[p]), float(fresh.get_param(p))
+        return None if a == b or (math.isnan(a) and math.isnan(b)) else (a, b)
+
+    primary = set(fresh.primary_param_names)
+    moved = {p: ab for p in fresh.param_names if p in primary for ab in [differs(p)] if ab}
+    given: dict[str, float] = {}
+    if moved:
+        from bngsim._check_amici import _sbml_text
+
+        sbml, why = _sbml_text(str(path), str(model.get("format")), sha256)
+        if sbml is None:
+            return _verdict(name, "skip", note=why)
+        import libsbml
+
+        doc = libsbml.readSBMLFromString(sbml).getModel()
+        for p, (a, b) in moved.items():
+            why_not = _not_settable(doc, p)
+            if why_not:
                 return _verdict(
-                    name, "skip", note=f"the run's parameter {p} = {a:g} is not the file's {b:g}"
+                    name,
+                    "skip",
+                    note=f"the run's parameter {p} = {a:g} is not the file's {b:g}, and "
+                    f"{why_not}, so {engine} is not given it",
                 )
+            fresh.set_param(p, a)
+            given[p] = a
+    for p in fresh.param_names:
+        ab = differs(p)
+        if ab:
+            return _verdict(
+                name,
+                "skip",
+                note=f"the run's parameter {p} = {ab[0]:g} is not the {ab[1]:g} the file gives it "
+                "at the run's parameters",
+            )
     start = ctx.run.get("start_state")
     if start is None or not np.allclose(
         np.asarray(start, dtype=float),
@@ -1754,23 +1882,27 @@ def same_as_file(ctx: _Context, name: str, engine: str) -> dict[str, Any] | None
         atol=0.0,
         equal_nan=True,
     ):
-        return _verdict(name, "skip", note="the run did not start from the file's initial state")
-    return None
+        return _verdict(
+            name,
+            "skip",
+            note="the run did not start from the file's initial state at its parameters",
+        )
+    times = None
+    if ctx.run.get("sample_times") is not None:
+        times = [float(t) for t in np.asarray(ctx.result._time, dtype=float)]
+    return FileRun(given, times)
 
 
 def _second_engine(ctx: _Context) -> dict[str, Any]:
     """The run made again in libRoadRunner, from the model file, where it can be
-    made the same: an SBML or Antimony model, unchanged since its load, run
-    from its initial state at the file's own parameters."""
+    made the same (:func:`file_run`): an SBML or Antimony model, unchanged
+    since its load, run from its initial state, with the run's parameters
+    where they are not the file's and its sample times."""
     name = "second_engine"
     model = ctx.rec.get("model") or {}
     fmt = model.get("format")
     if fmt not in ("sbml", "antimony"):
-        return _verdict(
-            name,
-            "unsupported",
-            note=f"libRoadRunner reads SBML and Antimony; this model is {fmt!r}",
-        )
+        return _verdict(name, "unsupported", note=_not_a_file("libRoadRunner", fmt))
     try:
         import roadrunner
     except ImportError:
@@ -1780,15 +1912,21 @@ def _second_engine(ctx: _Context) -> dict[str, Any]:
             note="libRoadRunner is not installed (pip install 'bngsim[roadrunner]'): the model as "
             "bngsim read it was not checked against an independent reader",
         )
-    skip = same_as_file(ctx, name, "libRoadRunner")
-    if skip:
-        return skip
+    run = file_run(ctx, name, "libRoadRunner")
+    if not isinstance(run, FileRun):
+        return run
+    return run.stamp(_rr_compare(ctx, roadrunner, run), "libRoadRunner")
+
+
+def _rr_compare(ctx: _Context, roadrunner: Any, run: FileRun) -> dict[str, Any]:
+    name = "second_engine"
+    model = ctx.rec.get("model") or {}
     path = model.get("path")
     # libRoadRunner's run is not bounded by the budget: it does not start once
     # the budget is spent (the AMICI check does the same before its build).
     ctx._left()
     try:
-        if fmt == "antimony":
+        if model.get("format") == "antimony":
             from bngsim._sbml_loader import antimony_file_sbml
 
             sbml = antimony_file_sbml(str(path), warn=False)
@@ -1799,24 +1937,39 @@ def _second_engine(ctx: _Context) -> dict[str, Any]:
         missing = [s for s in ctx.names if s not in ids]
         if missing:
             return _verdict(name, "skip", note=f"libRoadRunner has no species {missing[0]!r}")
+        if run.parameters:
+            # A parameter's initial value, set and then reset to, so that what
+            # the file computes from it at the start (an initial assignment of
+            # a species or a parameter) is computed from the run's value, as
+            # set_param has bngsim do; setting its current value alone leaves
+            # a parameter's initial assignment as the file's value made it.
+            for p, value in run.parameters.items():
+                rr.setValue(f"init({p})", float(value))
+            rr.reset()
         assert ctx.rtol is not None and ctx.atol is not None
         rr.integrator.relative_tolerance = float(ctx.rtol)
         rr.integrator.absolute_tolerance = (
             float(ctx.atols.min()) if ctx.atols.size else float(ctx.atol)
         )
         sel = ["time"] + [f"[{s}]" for s in ctx.names]
-        out = rr.simulate(
-            float(ctx.run["t_start"]), float(ctx.run["t_end"]), int(ctx.run["n_points"]), sel
-        )
-        x = np.asarray(out, dtype=float)[:, 1:]
+        t_start = float(ctx.run["t_start"])
+        if run.times is None:
+            out = rr.simulate(t_start, float(ctx.run["t_end"]), int(ctx.run["n_points"]), sel)
+            x = np.asarray(out, dtype=float)[:, 1:]
+        else:
+            # libRoadRunner starts at the first time it is given, so a run
+            # whose first sample is past its start is given the start too.
+            lead = not run.times or run.times[0] > t_start
+            times = [t_start, *run.times] if lead else list(run.times)
+            out = rr.simulate(times=times, selections=sel)
+            x = np.asarray(out, dtype=float)[1 if lead else 0 :, 1:]
     except Exception as e:  # noqa: BLE001 - the other engine's failure is not bngsim's
         return _verdict(
             name,
             "skip",
             note=f"libRoadRunner could not run it: {type(e).__name__}: {_first_line(e)}",
         )
-    v = ctx.compare_x(name, x, {"engine": f"libRoadRunner {roadrunner.__version__}"})
-    return v
+    return ctx.compare_x(name, x, {"engine": f"libRoadRunner {roadrunner.__version__}"})
 
 
 def _no_klu(result: Result, rec: dict[str, Any]) -> str:

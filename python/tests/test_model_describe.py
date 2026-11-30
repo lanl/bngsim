@@ -732,7 +732,7 @@ def test_a_model_built_in_python_has_no_source():
     b.add_reaction([x], [], "elementary", "k")
     d = bngsim.Model(_core=b.build()).describe()
     assert d["source"] == {"format": None, "path": None, "sha256": None}
-    assert str(d).splitlines()[0] == "Model built in Python (no source file recorded)"
+    assert str(d).splitlines()[0] == "Model built in Python (no source recorded)"
     assert "Species values carry no stated units." in str(d)
 
 

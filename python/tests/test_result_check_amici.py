@@ -207,6 +207,14 @@ class _ClosedForm:
         self.nan_in_reference = False
         #: Applied to the run at the run's own tolerance only.
         self.loose_edit = None
+        #: Each (id, value) the check gave a free parameter.
+        self.set_to: list[tuple[str, float]] = []
+
+    def set_parameter(self, k: int, value: float) -> None:
+        self.set_to.append((self.free_ids[k], float(value)))
+        self.free_values[k] = float(value)
+        if self.free_ids[k] == "amici_k":
+            self.k = float(value)
 
     @property
     def asked(self) -> dict:
@@ -215,7 +223,15 @@ class _ClosedForm:
 
     def simulate(self, ids, t0, times, *, rtol, atol, atol_sens, method):
         self.calls.append(
-            dict(ids=list(ids), t0=t0, rtol=rtol, atol=atol, atol_sens=atol_sens, method=method)
+            dict(
+                ids=list(ids),
+                t0=t0,
+                times=[float(x) for x in times],
+                rtol=rtol,
+                atol=atol,
+                atol_sens=atol_sens,
+                method=method,
+            )
         )
         if self.fail and (self.fail != "tight" or len(self.calls) > 1):
             failure = "status -1 (AMICI_TOO_MUCH_WORK)" if self.fail == "tight" else self.fail
@@ -277,7 +293,7 @@ def test_without_amici_it_skips_and_says_why(monkeypatch):
         raise AssertionError("the model file was read again with no AMICI to read it")
 
     # Without AMICI the model file is not read again.
-    monkeypatch.setattr(_check, "same_as_file", not_reached)
+    monkeypatch.setattr(_check, "file_run", not_reached)
     monkeypatch.setattr(_check_amici, "_sbml_text", not_reached)
     rep = _decay().check(["sensitivity", NAME])
     v = _by_name(rep)[NAME]
@@ -312,17 +328,6 @@ def test_a_run_another_engine_cannot_make_again_from_the_file_is_skipped(tmp_pat
     r = Simulator(m, method="ode", sensitivity_params=["k"]).run(t_span=(0, 5), n_points=6)
     (v,) = r.check([NAME])["checks"]
     assert v["status"] == "skip" and "file's initial state" in v["note"], v
-    # A parameter that is not the file's.
-    m = Model.load(str(sbml))
-    m.set_param("k", 0.7)
-    r = Simulator(m, method="ode", sensitivity_params=["k"]).run(t_span=(0, 5), n_points=6)
-    (v,) = r.check([NAME])["checks"]
-    assert v["status"] == "skip" and "k = 0.7" in v["note"], v
-    # Sample times.
-    m = Model.load(str(sbml))
-    r = Simulator(m, method="ode", sensitivity_params=["k"]).run(sample_times=[0, 1, 2, 4])
-    (v,) = r.check([NAME])["checks"]
-    assert v["status"] == "skip" and "plain t_span run is made again in AMICI" in v["note"]
     # A model loaded from text names no file.
     m = Model.from_sbml_string(sbml.read_text())
     r = Simulator(m, method="ode", sensitivity_params=["k"]).run(t_span=(0, 5), n_points=6)
@@ -359,7 +364,7 @@ def test_a_pinned_derived_parameter_and_a_file_changed_mid_check_are_skipped(
     assert v["status"] == "skip" and "pinned by set_param" in v["note"], v
     # The file is read once more for AMICI, and checked again then.
     r = _decay(path)
-    monkeypatch.setattr(_check, "same_as_file", lambda ctx, name, engine: None)
+    monkeypatch.setattr(_check, "file_run", lambda ctx, name, engine: _check.FileRun({}, None))
     path.write_text(path.read_text() + "\n", encoding="utf-8")
     (v,) = r.check([NAME])["checks"]
     assert v["status"] == "skip" and v["note"] == _check.FILE_CHANGED, v
@@ -371,9 +376,9 @@ def test_the_shared_file_check_refuses_a_changed_file(tmp_path):
     path.write_bytes(Path(examples.path("decay", format="sbml")).read_bytes())
     r = _decay(path)
     ctx = _check._Context(r, r.record, None)
-    assert _check.same_as_file(ctx, "second_engine", "libRoadRunner") is None
+    assert isinstance(_check.file_run(ctx, "second_engine", "libRoadRunner"), _check.FileRun)
     path.write_text(path.read_text() + "\n", encoding="utf-8")
-    v = _check.same_as_file(ctx, "second_engine", "libRoadRunner")
+    v = _check.file_run(ctx, "second_engine", "libRoadRunner")
     assert v["status"] == "skip" and v["note"] == _check.FILE_CHANGED, v
 
 
@@ -613,6 +618,47 @@ def test_the_scan_names_what_switches(tmp_path, where, formula, what):
     else:
         assert why is not None and f" has {what}: " in why, why
     assert "no model" in _check_amici.not_comparable(None)
+
+
+# ─── At the run's parameters and times (issue #2014) ─────────────────────────
+
+
+def _decay_at(k: float, **run) -> Result:
+    m = Model.load(str(examples.path("decay", format="sbml")))
+    m.set_param("k", k)
+    sim = Simulator(m, method="ode", sensitivity_params=["k"])
+    return sim.run(**({"t_span": (0, 10), "n_points": 11} | run))
+
+
+def test_amici_is_given_the_runs_parameters_and_sample_times(engine):
+    # The closed form AMICI stands in with answers at the k it is given: at
+    # the file's 0.5 it would be another run's answer.
+    fake = engine(_ClosedForm({"A": A0}))
+    (v,) = _decay_at(0.7).check([NAME])["checks"]
+    assert v["status"] == "pass", v
+    assert fake.set_to == [("amici_k", 0.7)] and fake.k == 0.7
+    assert v["applied"] == {"parameters": {"k": 0.7}, "sample_times": None}
+    assert v["note"].endswith("; AMICI was given the run's k = 0.7"), v["note"]
+    # Sample times: AMICI runs from the run's start to its rows.
+    fake = engine(_ClosedForm({"A": A0}))
+    r = _decay_at(0.7, t_span=(0, 10), n_points=None, sample_times=[1, 4, 9])
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "pass", v
+    assert (fake.asked["t0"], fake.asked["times"]) == (0.0, [1.0, 4.0, 9.0])
+    assert v["applied"] == {"parameters": {"k": 0.7}, "sample_times": [1.0, 4.0, 9.0]}
+    # An AMICI the value never reached reads k as the file's, and the column
+    # is not judged against it.
+    fake = engine(_ClosedForm({"A": A0}))
+    fake.set_parameter = lambda k, value: None
+    (v,) = _decay_at(0.7).check([NAME])["checks"]
+    assert v["status"] == "skip" and "AMICI reads it as 0.5, the run as 0.7" in v["note"], v
+    # Nor is a run whose parameter AMICI holds no free parameter for.
+    engine(_ClosedForm({"A": A0}, free={"amici_kk": 1.0}))
+    (v,) = _decay_at(0.7).check([NAME])["checks"]
+    assert v["status"] == "skip", v
+    assert v["note"] == "AMICI has no free parameter for k, which the run sets to 0.7", v
+    # AMICI ran at nothing, so the verdict says it was given nothing.
+    assert "applied" not in v
 
 
 # ─── The rule, against a closed form ─────────────────────────────────────────
@@ -2026,7 +2072,8 @@ def test_the_files_second_reading_shows_no_warning_the_load_gave(tmp_path, monke
         warnings.simplefilter("error", ConversionWarning)
         assert _sbml_loader.antimony_file_sbml(path, warn=False)
         assert _check_amici._sbml_text(str(path), "antimony", None)[0]
-        assert _check.same_as_file(ctx, "second_engine", "libRoadRunner") is None
+        run = _check.file_run(ctx, "second_engine", "libRoadRunner")
+        assert isinstance(run, _check.FileRun)
     # second_engine asks the same of its reading.
     asked = []
     real = _sbml_loader.antimony_file_sbml
@@ -2526,6 +2573,17 @@ def _amici():
     except ImportError as e:
         pytest.skip(f"could not import 'amici.sim.sundials': {e}")
     return ss
+
+
+def test_amici_runs_at_the_runs_parameter_and_sample_times(_amici):
+    # issue #2014: before, any set_param or sample_times= was a skip.
+    r = _decay_at(0.8, t_span=(0, 5), n_points=None, sample_times=[1, 2.5, 5])
+    t = np.asarray(r.time)
+    exact = -t * A0 * np.exp(-0.8 * t)
+    assert np.allclose(np.asarray(r.sensitivities)[:, 0, 0], exact, rtol=1e-6, atol=1e-8)
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "pass", v
+    assert v["applied"] == {"parameters": {"k": 0.8}, "sample_times": [1.0, 2.5, 5.0]}
 
 
 def test_amici_agrees_with_the_closed_form_and_a_shared_defect_fails(_amici, monkeypatch, capfd):
