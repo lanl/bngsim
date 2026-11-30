@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
+
 import bngsim
 import numpy as np
 import pytest
@@ -137,3 +141,143 @@ def test_mistakes_are_named():
     b.build()
     with pytest.raises(RuntimeError, match="built its model"):
         b.add_parameter("k2", 1)
+
+
+# ─── A built model reruns and is checked from its calls (issue #2013) ────────
+
+
+def _guide_example():
+    # The agent guide's builder example.
+    b = bngsim.ModelBuilder()
+    b.add_parameter("k", 0.5)
+    b.add_species("A", 100)
+    b.add_reaction(["A"], [], rate="k")
+    return b.build()
+
+
+def test_the_guides_built_model_reruns_and_its_check_is_ok():
+    # check() of it was a tolerance "exception" and a grid "unsupported": a
+    # rerun had no source to build the model from.
+    r = bngsim.Simulator(_guide_example()).run(t_span=(0, 2), n_points=3)
+    assert np.allclose(r.observables["A"], 100 * np.exp(-0.5 * r.time), rtol=1e-6)
+    source = r.record["model"]
+    assert source["format"] == "builder" and source["path"] is None
+    assert len(source["sha256"]) == 64
+    np.testing.assert_array_equal(r.rerun().observables["A"], r.observables["A"])
+    rep = r.check()
+    assert rep["ok"] is True, rep["next"]
+    assert [c["status"] for c in rep["checks"]] == ["pass", "pass"]
+    (c,) = r.check(["second_engine"])["checks"]
+    assert c["status"] == "unsupported" and "built in Python with ModelBuilder" in c["note"]
+    # The same calls are the same source.
+    assert _guide_example()._source == r._model_info.source
+    assert str(_guide_example().describe()).startswith(
+        f"Model built in Python with ModelBuilder (its calls are its source, sha256 "
+        f"{source['sha256'][:12]})"
+    )
+
+
+def test_a_saved_result_of_a_built_model_reruns_in_a_new_process(tmp_path):
+    pytest.importorskip("h5py")
+    r = bngsim.Simulator(_guide_example()).run(t_span=(0, 2), n_points=3)
+    path = tmp_path / "decay.h5"
+    r.save(path)
+    code = (
+        "import json, bngsim\n"
+        f"r = bngsim.Result.load({str(path)!r})\n"
+        "again = r.rerun()\n"
+        "print(json.dumps({'A': again.observables['A'].tolist(), 'ok': r.check()['ok'],\n"
+        "                  'format': r.record['model']['format']}))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert got["format"] == "builder" and got["ok"] is True
+    np.testing.assert_array_equal(got["A"], r.observables["A"])
+
+
+def _with_function_observable_and_events():
+    b = bngsim.ModelBuilder()
+    b.add_parameter("k", 0.4)
+    b.add_parameter("v", 3.0)
+    b.add_species("A", 50)
+    b.add_species("B", 0)
+    b.add_species("S", 10, fixed=True)
+    b.add_function("supply", "v*S/(1 + A)")
+    b.add_observable("Total", {"A": 1, "B": 2})
+    # A call that raises before it changes the model leaves the source whole:
+    # the hidden name an event draws, and the next hidden function's after
+    # it, are drawn the same way when the calls are made again.
+    with pytest.raises(bngsim.InvalidModelError):
+        b.add_event("time() >= 3", {"Z": "1"})
+    b.add_reaction([], ["A"], law="supply")
+    b.add_reaction(["A"], ["B"], rate="k")
+    b.add_reaction(["B"], [], rate="0.1*k")
+    b.add_event("time() >= 2", {"A": "A + 20"})
+    b.add_event("time() >= 4", {"B": 0.5}, delay=0.5, name="drain")
+    return b.build()
+
+
+def test_a_built_model_with_a_function_an_observable_and_events_reruns_the_same():
+    r = bngsim.Simulator(_with_function_observable_and_events()).run(t_span=(0, 6), n_points=61)
+    t, a, b = r.time, r.observables["A"], r.observables["B"]
+    np.testing.assert_allclose(r.observables["Total"], a + 2 * b, rtol=1e-12)
+    # The events fired: A up by 20 at t = 2, B set to 0.5 at t = 4.5 (from
+    # about 50, the row it is set at).
+    i2, i45 = np.searchsorted(t, [2.0, 4.5])
+    assert a[i2 + 1] - a[i2 - 1] > 15
+    assert b[i45] == 0.5 and b[i45 - 1] > 40
+    # The calls made again build the model the builder built, to the names it
+    # gave what it hid.
+    from bngsim import _model_builder
+
+    built = _with_function_observable_and_events()
+    assert str(_model_builder.replay(built._source_text).describe()) == str(built.describe())
+    # The call that raised drew no name: the law hides as _rate1, the event as
+    # _event3 (functions and events share one count).
+    assert "_rate1 =" in str(built.describe()) and "_event3:" in str(built.describe())
+    again = r.rerun()
+    for name in ("A", "B", "S", "Total"):
+        np.testing.assert_array_equal(again.observables[name], r.observables[name])
+    rep = r.check()
+    assert rep["ok"] is True, rep["next"]
+
+
+def test_a_run_whose_record_holds_no_source_is_unsupported_by_every_check():
+    # A builder call that raised after it had changed the model keeps no
+    # source: no list of calls builds what the builder holds.
+    b = bngsim.ModelBuilder()
+    b.add_parameter("k", 0.5)
+    b.add_species("A", 100)
+    core = b._core
+
+    class Failing:
+        def __getattr__(self, name):
+            return getattr(core, name)
+
+        def add_reaction(self, *a, **kw):
+            raise RuntimeError("the core refused it")
+
+    b._core = Failing()
+    with pytest.raises(RuntimeError):
+        b.add_reaction(["A"], [], rate="2*k")  # its hidden function was added
+    b._core = core
+    b.add_reaction(["A"], [], rate="k")
+    r = bngsim.Simulator(b.build()).run(t_span=(0, 2), n_points=3)
+    assert r.record["model"]["format"] is None
+    rep = r.check("all")
+    statuses = {c["name"]: c["status"] for c in rep["checks"]}
+    assert set(statuses.values()) == {"unsupported"}, rep["checks"]
+    assert rep["ok"] is False
+
+
+def test_replay_reads_only_a_builders_own_calls():
+    from bngsim import _model_builder
+    from bngsim._exceptions import UsageError
+
+    for text in ("{}", "not json", '{"format": "builder", "version": 99, "calls": []}'):
+        with pytest.raises(UsageError) as e:
+            _model_builder.replay(text)
+        assert e.value.code == "rerun.unsupported"
+    bad = _model_builder.source_text([["build", [], {}]])
+    with pytest.raises(UsageError, match="'build' that is not one of its own"):
+        _model_builder.replay(bad)

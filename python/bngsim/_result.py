@@ -865,8 +865,10 @@ class Result:
           commit the compiled extension was built from (``None`` where the
           build did not record one).
         * ``model``: where the model came from, as :meth:`Model.describe`'s
-          ``source`` gives it (``format``, ``path`` and the file's ``sha256``,
-          ``None`` each for a model built in Python), and two keys
+          ``source`` gives it (``format``, ``path`` and the file's ``sha256``;
+          for a :class:`~bngsim.ModelBuilder` model, ``"builder"``, no path,
+          and the sha256 of the builder's calls, which are its source; ``None``
+          each for a model built in Python with no source), and two keys
           ``describe()`` does not have: ``edits``, the calls that changed the
           model's equations or data after its load (``"add_table_function"``),
           which its source does not hold; and ``tables_sha256``, a hash of its
@@ -1015,7 +1017,9 @@ class Result:
             record cannot make again (``details["reason"]``: a stack, a
             network-free run, stop conditions, carried or declared
             sensitivities, sensitivities the rebuilt model seeds otherwise, a
-            model changed after its load or built in Python);
+            model changed after its load, or one built in Python with no
+            source: a ``ModelBuilder`` model's calls are its source, unless a
+            call raised partway);
             ``rerun.unknown_setting`` for a setting it does not change.
         ModelError
             ``rerun.model_changed`` where the model file's sha256 differs from
@@ -3879,8 +3883,9 @@ class Result:
         from bngsim._rerun import source_text
         from bngsim._version import __version__ as _bngsim_version
 
-        # The model's text, where it was loaded from a string, which rerun()
-        # builds it from: kept as the bytes it hashes to, a str as UTF-8, so
+        # The model's text, where it was loaded from a string (or a
+        # ModelBuilder's calls, issue #2013), which rerun() builds it from:
+        # kept as the bytes it hashes to, a str as UTF-8, so
         # text of any encoding is written whole. Made before the file is opened.
         held_text = source_text(self)
         text_bytes = (

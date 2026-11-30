@@ -806,6 +806,18 @@ def test_require_refuses_a_name_it_does_not_know(bad):
     assert e.value.details["accepted"][0] == "tolerance"
 
 
+def _sourceless() -> bngsim.Model:
+    """``A -> 0`` at k = 0.5, built through the core's builder: a model whose
+    record holds no source, so no rerun of a run of it can be made."""
+    from bngsim._bngsim_core import ModelBuilder as CoreBuilder
+
+    b = CoreBuilder()
+    b.add_parameter("k", 0.5)
+    a = b.add_species("A", 100.0)
+    b.add_reaction([a], [], "elementary", "k")
+    return bngsim.Model(_core=b.build())
+
+
 def _budget_spent_and_not(run: Result, name: str) -> tuple[dict, dict]:
     spent = _by_name(run.check([name], budget=1e-9))[name]
     spare = _by_name(run.check([name]))[name]
@@ -821,8 +833,8 @@ def _budget_spent_and_not(run: Result, name: str) -> tuple[dict, dict]:
         ("ode", "replicates"),
         ("steady", "grid"),
         ("fd_jacobian", "jacobian"),
-        ("builder", "grid"),
-        ("builder", "tolerance"),
+        ("no_source", "grid"),
+        ("no_source", "tolerance"),
         ("steady", "second_engine"),
         ("ode", "sensitivity"),
         ("ode", "sensitivity_fd"),
@@ -841,12 +853,8 @@ def test_a_check_that_does_not_apply_says_so_however_little_budget_is_left(case,
         )
     elif case == "steady":
         run = _run("chain", steady_state=True, t_span=(0, 200))
-    elif case == "builder":
-        b = bngsim.ModelBuilder()
-        b.add_parameter("k", 0.5)
-        b.add_species("A", 100)
-        b.add_reaction(["A"], [], rate="k")
-        run = Simulator(b.build(), method="ode").run(t_span=(0, 2), n_points=3)
+    elif case == "no_source":
+        run = Simulator(_sourceless(), method="ode").run(t_span=(0, 2), n_points=3)
     elif case == "fd_jacobian":
         run = Simulator(examples.load("chain", format="sbml"), method="ode", jacobian="fd").run(
             t_span=(0, 20), n_points=21
@@ -854,9 +862,9 @@ def test_a_check_that_does_not_apply_says_so_however_little_budget_is_left(case,
     else:
         run = _run()
     spent, spare = _budget_spent_and_not(run, name)
-    # A model built in Python cannot be made again: tolerance says its tighter
-    # run raised, grid that there is no rerun. Either way, not a timeout.
-    assert spare["status"] in ("skip", "unsupported", "exception"), spare
+    # A model built with no source cannot be made again: each check that
+    # needed a rerun is unsupported (issue #2013). Either way, not a timeout.
+    assert spare["status"] in ("skip", "unsupported"), spare
     assert (spent["status"], spent["note"]) == (spare["status"], spare["note"])
 
 
@@ -876,11 +884,7 @@ def test_a_build_without_klu_skips_the_linear_solver_check_whatever_the_budget(m
 def test_a_required_check_on_a_run_that_cannot_be_made_again_is_told_so():
     # The note says why no rerun can be made; "it runs for an ODE run over two
     # or more time points" would describe the run it is.
-    b = bngsim.ModelBuilder()
-    b.add_parameter("k", 0.5)
-    b.add_species("A", 100)
-    b.add_reaction(["A"], [], rate="k")
-    run = Simulator(b.build(), method="ode").run(t_span=(0, 2), n_points=3)
+    run = Simulator(_sourceless(), method="ode").run(t_span=(0, 2), n_points=3)
     rep = run.check(["grid"], require=["grid"])
     assert "grid is unsupported (no rerun:" in rep["next"]
     assert "it needs a run its record can make again" in rep["next"]

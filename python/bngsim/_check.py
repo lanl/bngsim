@@ -1118,7 +1118,7 @@ class _Context:
         except _Out:
             return _verdict(name, "timeout", note="the budget ran out before this check finished")
         except Exception as e:  # noqa: BLE001 - a check that raises is a finding
-            if getattr(e, "code", None) in ("rerun.unsupported", "rerun.not_recorded"):
+            if getattr(e, "code", None) in _REFUSED:
                 # The run cannot be made again from its record (a network-free
                 # run, a stop condition, ...): the check does not apply.
                 return _verdict(name, "unsupported", note=f"no rerun: {_first_line(e)}")
@@ -1154,6 +1154,11 @@ class _Context:
             except _Out:
                 raise
             except Exception as e:  # noqa: BLE001 - recorded on every check's note
+                if getattr(e, "code", None) in _REFUSED:
+                    # No rerun of the run can be made: each check that needed
+                    # one is unsupported (run_check), not an exception or a
+                    # check with no base (issue #2013).
+                    raise
                 self.tol_error = f"{type(e).__name__}: {_first_line(e)}"
                 return self.tol_error
             self.tight = tight
@@ -1682,6 +1687,9 @@ class _Context:
         )
 
 
+#: The codes of a rerun's refusal: the record cannot promise the same run.
+_REFUSED = ("rerun.unsupported", "rerun.not_recorded")
+
 #: A model file whose bytes are not the ones its run's model was loaded from.
 FILE_CHANGED = "the model file changed after the run's model was loaded from it"
 
@@ -1708,6 +1716,17 @@ class FileRun:
         if not parts:
             return ""
         return f"; {engine} was given the run's " + ", ".join(parts)
+
+
+def _not_a_file(engine: str, fmt: Any) -> str:
+    """Why *engine*, which reads SBML and Antimony, cannot read a model of
+    format *fmt*."""
+    if fmt == "builder":
+        return (
+            f"the model was built in Python with ModelBuilder, so there is no file for "
+            f"{engine} to read"
+        )
+    return f"{engine} reads SBML and Antimony; this model is {fmt!r}"
 
 
 def _not_settable(model: Any, pid: str) -> str | None:
@@ -1869,11 +1888,7 @@ def _second_engine(ctx: _Context) -> dict[str, Any]:
     model = ctx.rec.get("model") or {}
     fmt = model.get("format")
     if fmt not in ("sbml", "antimony"):
-        return _verdict(
-            name,
-            "unsupported",
-            note=f"libRoadRunner reads SBML and Antimony; this model is {fmt!r}",
-        )
+        return _verdict(name, "unsupported", note=_not_a_file("libRoadRunner", fmt))
     try:
         import roadrunner
     except ImportError:

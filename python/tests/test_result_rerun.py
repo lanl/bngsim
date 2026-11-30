@@ -484,12 +484,16 @@ def test_a_stack_and_calls_that_record_no_run(net_path: Path) -> None:
     assert _code(e) == ("rerun.not_recorded", {"missing": "run"})
 
 
-def test_a_model_built_in_python() -> None:
-    builder = bngsim.ModelBuilder()
+def test_a_model_built_in_python_with_no_source() -> None:
+    # Through the core's builder: no calls kept. A ModelBuilder model reruns
+    # from its calls (issue #2013, test_model_builder.py).
+    from bngsim._bngsim_core import ModelBuilder as CoreBuilder
+
+    builder = CoreBuilder()
     builder.add_parameter("k", 0.5)
-    builder.add_species("A", 10.0)
-    builder.add_reaction(["A"], [], rate="k")
-    r = Simulator(builder.build()).run(t_span=(0, 1), n_points=2)
+    a = builder.add_species("A", 10.0)
+    builder.add_reaction([a], [], "elementary", "k")
+    r = Simulator(Model(_core=builder.build())).run(t_span=(0, 1), n_points=2)
     with pytest.raises(UsageError) as e:
         r.rerun()
     assert _code(e) == ("rerun.unsupported", {"reason": "no_source"})

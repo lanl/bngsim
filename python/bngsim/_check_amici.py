@@ -923,11 +923,10 @@ def check(ctx: _Context) -> dict[str, Any]:
     model = ctx.rec.get("model") or {}
     fmt = model.get("format")
     if fmt not in ("sbml", "antimony"):
-        return _verdict(
-            NAME,
-            "unsupported",
-            note=f"AMICI reads SBML (and Antimony as SBML); this model is {fmt!r}",
-        )
+        note = f"AMICI reads SBML (and Antimony as SBML); this model is {fmt!r}"
+        if fmt == "builder":
+            note = _check._not_a_file("AMICI", fmt)
+        return _verdict(NAME, "unsupported", note=note)
     if model.get("compartment_sizes"):
         return _verdict(
             NAME,
