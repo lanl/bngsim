@@ -85,8 +85,14 @@ def test_the_closed_form_holds_and_both_tiers_pass_on_a_correct_run():
     assert json.loads(json.dumps(rep, allow_nan=False)) == rep
 
 
-def test_the_default_set_adds_the_tolerance_tier_for_a_sensitivity_run_only():
-    assert [c["name"] for c in _decay().check()["checks"]] == ["tolerance", "grid", "sensitivity"]
+def test_the_default_set_adds_both_sensitivity_tiers_for_a_sensitivity_run_only():
+    assert [c["name"] for c in _decay().check()["checks"]] == [
+        "tolerance",
+        "grid",
+        "sensitivity",
+        "sensitivity_fd",
+    ]
+    assert _check.DEFAULT_SENSITIVITY == ("sensitivity", "sensitivity_fd")
     plain = Simulator(examples.load("decay", format="net"), method="ode").run(
         t_span=(0, 10), n_points=11
     )
@@ -114,6 +120,226 @@ def test_a_run_stopped_at_a_steady_state_is_not_judged():
     rep = r.check(["sensitivity", "sensitivity_fd"])
     assert {c["status"] for c in rep["checks"]} == {"unsupported"}
     assert "steady state" in rep["checks"][0]["note"]
+
+
+# ─── The quotient is in the default set (issue #2010) ────────────────────────
+
+
+def test_a_column_wrong_at_every_tolerance_makes_the_default_report_not_ok(monkeypatch):
+    """Issue #2010: the tolerance tier reruns the same sensitivity code, so a
+    column wrong the same way at every tolerance passes it. Issue #1937's
+    column of exact zeros is one; a solve zeroed in the run and in every rerun
+    alike stands in for it, so this case does not go away when #1937 is fixed.
+    """
+    _every_solve_off(monkeypatch, 0, 0.0)  # dA/dk is exact zeros, everywhere
+    r = _decay()
+    assert not np.any(np.asarray(r._sensitivities)[:, :, 0])
+    rep = r.check()
+    by = _by_name(rep)
+    assert by["sensitivity"]["status"] == "pass"  # it cannot see this
+    assert by["sensitivity_fd"]["status"] == "diff"
+    assert rep["ok"] is False and "sensitivity_fd" in rep["next"]
+    # Which is what the default set was before: the fix is that it now runs.
+    was = r.check(["tolerance", "grid", "sensitivity"])
+    assert was["ok"] is True, "the old default set saw nothing wrong"
+    # And a caller who requires the quotient is told so in one key.
+    asked = r.check(require=["sensitivity_fd"])
+    assert asked["ok"] is False and asked["required_not_passed"] == ["sensitivity_fd"]
+
+
+def test_a_genuinely_zero_column_passes():
+    # A parameter no reaction reads: dA/dunused is exactly 0, and the quotient
+    # is 0 too. The column is judged, not passed over.
+    m = Model.from_antimony_string("J1: A -> ; k*A; A = 100; k = 0.5; unused = 3")
+    r = Simulator(m, method="ode", sensitivity_params=["k", "unused"]).run(
+        t_span=(0, 10), n_points=11
+    )
+    assert not np.any(np.asarray(r._sensitivities)[:, :, 1])
+    rep = r.check()
+    v = _by_name(rep)["sensitivity_fd"]
+    assert v["status"] == "pass" and v["n_judged"] == 2 and v["not_judged"] == {}
+    assert rep["ok"] is True
+
+
+def test_issue_1937s_own_model_is_judged_before_and_after_its_fix(tmp_path):
+    # The model issue #2010 was filed from: A0 = 2j is ExprTk's implicit
+    # product, which the sensitivity readers miss, so dAtot/dj comes back as
+    # exact zeros (#1937). Written to hold either way: while #1937 is open the
+    # quotient is the only check that sees the zeros; once it is fixed the
+    # column is 2*exp(-t/2) and the report is ok.
+    path = tmp_path / "implicit.net"
+    path.write_text(
+        "begin parameters\n    1 j 2.0\n    2 A0 2j\n    3 kd 0.5\nend parameters\n"
+        "begin species\n    1 A() A0\nend species\n"
+        "begin reactions\n    1 1 0 kd\nend reactions\n"
+        "begin groups\n    1 Atot 1\nend groups\n",
+        encoding="utf-8",
+    )
+    r = Simulator(Model.from_net(path), method="ode", sensitivity_params=["j"]).run(
+        sample_times=[0, 1, 2]
+    )
+    t = np.asarray(r.time)
+    assert np.allclose(r.observables["Atot"], 4.0 * np.exp(-0.5 * t))  # the run is right
+    column = np.asarray(r.sensitivities_observables)[:, 0, 0]
+    rep = r.check()
+    by = _by_name(rep)
+    if not np.any(column):  # issue #1937, still open
+        assert by["sensitivity"]["status"] == "pass"
+        assert by["sensitivity_fd"]["status"] == "diff"
+        assert rep["ok"] is False and "sensitivity_fd" in rep["next"]
+    else:  # issue #1937 fixed: dAtot/dj is 2*exp(-t/2)
+        assert np.allclose(column, 2.0 * np.exp(-0.5 * t), rtol=1e-6)
+        assert rep["ok"] is True, str(rep)
+
+
+def test_an_ok_report_names_the_columns_a_passing_check_did_not_judge():
+    # A parameter at 0 gives the quotient no step size: its column is not
+    # judged, and an ok report says so, with require= or without.
+    m = Model.from_antimony_string("J1: A -> ; k*A; A = 100; k = 0.5; p0 = 0")
+    r = Simulator(m, method="ode", sensitivity_params=["k", "p0"]).run(t_span=(0, 10), n_points=11)
+    rep = r.check(require=["sensitivity_fd"])
+    v = _by_name(rep)["sensitivity_fd"]
+    assert v["status"] == "pass" and list(v["not_judged"]) == ["p0"]
+    assert rep["ok"] is True
+    assert "sensitivity_fd did not judge p0 (p0: its value is 0" in rep["next"]
+
+
+def test_a_required_quotient_that_timed_out_is_said_before_what_did_not_run(monkeypatch):
+    # The rest of the report is ok: the required sentence leads, and the
+    # checks that did not run follow it, rather than a NOT OK report opening
+    # with "No check moved the answer past its bound".
+    real = _rerun.perturbed
+    calls = []
+
+    def perturbed(result, **kw):
+        calls.append(kw)
+        if len(calls) > 5:  # the base run and the first column's four
+            from bngsim._exceptions import SimulationError
+
+            raise SimulationError("timed out", code="sim.timeout")
+        return real(result, **kw)
+
+    monkeypatch.setattr(_rerun, "perturbed", perturbed)
+    sim = Simulator(
+        examples.load("decay", format="net"),
+        method="ode",
+        sensitivity_params=["k", "A0"],
+        sensitivity_ic=["A()"],
+    )
+    rep = sim.run(t_span=(0, 10), n_points=11).check(
+        ["tolerance", "second_engine"], require=["sensitivity_fd"], budget=600
+    )
+    assert _by_name(rep)["sensitivity_fd"]["status"] == "timeout"
+    assert rep["next"].startswith("sensitivity_fd was required and did not pass")
+    assert "sensitivity_fd did not reach A0, A()" in rep["next"]
+    assert rep["next"].index("did not reach") < rep["next"].index("second_engine did not run")
+
+
+def test_a_budget_spent_before_the_quotient_names_every_column_it_could_step():
+    # The budget is gone before the quotient's first run: every column it
+    # could step is not reached, and named; one at 0 is not judged, not "not
+    # reached" (issue #2010).
+    m = Model.from_antimony_string("J1: A -> ; k*A; A = 100; k = 0.5; p0 = 0")
+    r = Simulator(m, method="ode", sensitivity_params=["k", "p0"]).run(t_span=(0, 10), n_points=11)
+    rep = r.check(budget=1e-9)
+    v = _by_name(rep)["sensitivity_fd"]
+    assert v["status"] == "timeout"
+    assert v["timed_out"] == ["k"] and v["n_timed_out"] == 1
+    assert list(v["not_judged"]) == ["p0"]
+    assert "sensitivity_fd did not reach k." in rep["next"]
+
+
+def test_a_quotient_with_no_column_it_can_step_skips_whatever_the_budget():
+    # Every value is 0: the record says no column can be stepped, so the
+    # verdict is the same skip with the budget spent as with time to spare.
+    m = Model.from_antimony_string("J1: A -> ; k*A; A = 100; k = 0.5; p0 = 0; q0 = 0")
+    r = Simulator(m, method="ode", sensitivity_params=["p0", "q0"]).run(
+        t_span=(0, 10), n_points=11
+    )
+    spare = _by_name(r.check(["sensitivity_fd"]))["sensitivity_fd"]
+    spent = _by_name(r.check(["sensitivity_fd"], budget=1e-9))["sensitivity_fd"]
+    assert spare["status"] == "skip" and spare["n_judged"] == 0
+    assert list(spare["not_judged"]) == ["p0", "q0"] and spare["timed_out"] == []
+    assert spent == spare
+    judged = _by_name(_decay().check(["sensitivity_fd"]))["sensitivity_fd"]
+    assert set(judged) <= set(spare), set(judged) - set(spare)
+
+
+def test_a_check_whose_reruns_another_made_gives_its_verdict_from_them(monkeypatch):
+    # The sensitivity tier reads the tolerance check's runs: once they are
+    # made, a spent budget does not make it a timeout, as it costs nothing.
+    real = _check._Context._left
+
+    def left(self):
+        if self.tight100 is not None:  # the tolerance check has made both runs
+            raise _check._Out
+        return real(self)
+
+    monkeypatch.setattr(_check._Context, "_left", left)
+    rep = _decay().check(["tolerance", "sensitivity"], budget=600)
+    assert [c["status"] for c in rep["checks"]] == ["pass", "pass"]
+    # And one that needs a rerun of its own still times out.
+    rep = _decay().check(["tolerance", "sensitivity", "sensitivity_fd"], budget=600)
+    assert _by_name(rep)["sensitivity_fd"]["status"] == "timeout"
+    assert _by_name(rep)["sensitivity_fd"]["n_judged"] == 0
+
+
+def test_the_columns_not_reached_are_named_behind_another_check_s_diff(monkeypatch):
+    # The tolerance check moves (its run 5% off), and the quotient runs out
+    # of budget after its first column: next leads with the tolerance's
+    # sentence and still names the quotient's columns.
+    real_rerun = Result.rerun
+
+    def rerun(self, **changes):
+        out = real_rerun(self, **changes)
+        if changes.get("rtol") is not None and changes["rtol"] < self.record["run"]["rtol"]:
+            out = copy.copy(out)
+            out._species = np.asarray(out._species, dtype=float) * 1.05
+        return out
+
+    real = _rerun.perturbed
+    calls = []
+
+    def perturbed(result, **kw):
+        calls.append(kw)
+        if len(calls) > 5:  # the base run and k's four
+            from bngsim._exceptions import SimulationError
+
+            raise SimulationError("timed out", code="sim.timeout")
+        return real(result, **kw)
+
+    monkeypatch.setattr(Result, "rerun", rerun)
+    monkeypatch.setattr(_rerun, "perturbed", perturbed)
+    rep = _decay().check(["tolerance", "sensitivity_fd"], budget=600)
+    by = _by_name(rep)
+    assert by["tolerance"]["status"] == "diff"
+    assert by["sensitivity_fd"]["timed_out"] == ["A0", "A()"]
+    assert rep["next"].startswith("The answer moves when the tolerance is tightened")
+    assert rep["next"].endswith("sensitivity_fd did not reach A0, A().")
+
+
+def test_a_quotient_diff_also_names_the_columns_it_did_not_reach(monkeypatch):
+    # The first column disagrees, the budget runs out after it: a diff, whose
+    # sentence comes first, and the columns not reached after it.
+    _every_solve_off(monkeypatch, 0, 0.0)
+    r = _decay()
+    real = _rerun.perturbed
+    calls = []
+
+    def perturbed(result, **kw):
+        calls.append(kw)
+        if len(calls) > 5:  # the base run and k's four
+            from bngsim._exceptions import SimulationError
+
+            raise SimulationError("timed out", code="sim.timeout")
+        return real(result, **kw)
+
+    monkeypatch.setattr(_rerun, "perturbed", perturbed)
+    rep = r.check(["sensitivity_fd"], budget=600)
+    v = rep["checks"][0]
+    assert v["status"] == "diff" and v["timed_out"] == ["A0", "A()"]
+    assert rep["next"].startswith("The forward sensitivities disagree with a difference quotient")
+    assert "sensitivity_fd did not reach A0, A()." in rep["next"]
 
 
 # ─── The tolerance tier ──────────────────────────────────────────────────────
@@ -729,6 +955,15 @@ def test_a_budget_that_runs_out_names_the_columns_it_did_not_reach(monkeypatch):
     v = rep["checks"][0]
     assert v["status"] == "timeout" and rep["ok"] is False
     assert v["timed_out"] == ["A0", "A()"] and v["n_judged"] == 1
+    assert v["n_timed_out"] == 2
+    # next names them too, and require= says the report is not the one asked
+    # for (issues #2009, #2010).
+    assert "sensitivity_fd did not reach A0, A()" in rep["next"]
+    calls.clear()
+    asked = r.check(["sensitivity_fd"], require=["sensitivity_fd"], budget=600)
+    assert asked["ok"] is False and asked["required_not_passed"] == ["sensitivity_fd"]
+    assert "pass a larger budget=" in asked["next"]
+    assert "sensitivity_fd did not reach A0, A()" in asked["next"]
 
 
 @pytest.mark.parametrize(

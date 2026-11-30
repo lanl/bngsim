@@ -56,6 +56,15 @@ check does not apply to this run), ``exception`` (the changed run raised),
 ``timeout`` (the ``budget`` ran out) and ``info`` (the check reports numbers and
 judges nothing: the replicates check of a stochastic run, which neither passes
 nor fails, so a report whose only check it is, is never ok).
+
+``ok`` says that nothing which ran moved the answer, not that every check ran:
+a ``skip`` or an ``unsupported`` check leaves it True. So a report that is ok
+with a check that did not run names that check and its reason in ``next``, and
+``independent`` says whether another simulator checked the run at all
+(:data:`INDEPENDENT`; every other check compares bngsim with itself). A caller
+who needs more than that passes ``require=``: those checks are run, the report
+is ok only where every one of them passed, and ``next`` says why each did not
+and what would make it run (:data:`WHAT_RUNS_IT`, issue #2009).
 """
 
 from __future__ import annotations
@@ -126,8 +135,9 @@ DEFAULT_REPLICATES = 10
 #: judged against its drift.
 DETERMINISTIC = ("tolerance", "grid", "jacobian", "linear_solver", "backend", "second_engine")
 STOCHASTIC = ("replicates",)
-#: The checks of a run's forward sensitivities (issue #1893): what ``"all"``
-#: adds for a run that computed them. ``sensitivity`` judges the tolerance
+#: The checks of a run's forward sensitivities (issue #1893), all of which
+#: ``"all"`` runs for a run that computed them; :data:`DEFAULT_SENSITIVITY`
+#: names the two the default runs. ``sensitivity`` judges the tolerance
 #: check's run; ``sensitivity_fd`` makes a difference quotient;
 #: ``sensitivity_second_engine`` makes the run in AMICI, where it is installed
 #: (issue #1923, :mod:`bngsim._check_amici`).
@@ -136,7 +146,59 @@ SENSITIVITY = ("sensitivity", "sensitivity_fd", "sensitivity_second_engine")
 #: of a run that computed sensitivities, :data:`DEFAULT_SENSITIVITY` too.
 DEFAULT_DETERMINISTIC = ("tolerance", "grid")
 DEFAULT_STOCHASTIC = ("replicates",)
-DEFAULT_SENSITIVITY = ("sensitivity",)
+#: The sensitivity checks a run that computed them gets by default. The
+#: quotient is in it (issue #2010): the tolerance tier reruns the same
+#: sensitivity code at a tighter tolerance, so a column wrong the same way at
+#: every tolerance passes it, and the quotient is the one default check that
+#: differentiates the trajectories instead. It costs four runs per column and
+#: one more, which ``budget=`` bounds.
+DEFAULT_SENSITIVITY = ("sensitivity", "sensitivity_fd")
+
+#: The checks that compare bngsim with another simulator. A report is
+#: ``independent`` only where one of them passed: every other check compares
+#: bngsim with itself (issue #2009).
+INDEPENDENT = ("second_engine", "sensitivity_second_engine")
+
+#: What each check needs of a run to run at all, as ``next`` says it to a
+#: caller whose ``require=`` named a check that did not run (issue #2009).
+#: Every name in :data:`DETERMINISTIC`, :data:`SENSITIVITY` and
+#: :data:`STOCHASTIC` has an entry, which a test pins, so a check added there
+#: says what would make it run.
+WHAT_RUNS_IT = {
+    "tolerance": "an ODE run whose record gives the rtol and atol it ran at",
+    "grid": "an ODE run over two or more time points that did not stop at a steady state",
+    "jacobian": "an ODE run that did not already use a difference-quotient Jacobian",
+    "linear_solver": "an ODE run whose record says which linear solver ran, where the other "
+    "one can run the model (KLU needs the model's sparse Jacobian pattern, and a build with "
+    "KLU in it)",
+    "backend": "an ODE run with both paths here: a C compiler for the compiled one, and no "
+    "forward sensitivities, which only compiled code computes",
+    "second_engine": "an SBML or Antimony model loaded from a file, unchanged since its "
+    "load, run over a plain "
+    "t_span from the file's initial state at the file's own parameters, with libRoadRunner "
+    "installed (pip install 'bngsim[roadrunner]')",
+    "sensitivity": "an ODE run that computed forward sensitivities (Simulator("
+    "sensitivity_params=...) or sensitivity_ic=...) and did not stop at a steady state",
+    "sensitivity_fd": "an ODE run that computed forward sensitivities and did not stop at a "
+    "steady state, with a column it can step: a primary parameter or initial amount whose "
+    "value is not 0 (a derived parameter's column is a partial derivative no set_param "
+    "moves), and a budget that reaches it, at four runs per column and one more",
+    "sensitivity_second_engine": "a sensitivity run second_engine could make again from the "
+    "file, of a model with no event and no switch in its math, with AMICI installed (pip "
+    "install amici)",
+    "replicates": "a stochastic run (method='ssa' or 'psa') whose record gives its seed",
+}
+
+#: What to do about a required check that ran and still did not pass, by its
+#: status (issue #2009). A ``skip`` or an ``unsupported`` check did not run, and
+#: takes :data:`WHAT_RUNS_IT` instead. A ``diff`` is a finding, which the
+#: report's own sentence gives whether the check was required or not, and
+#: ``info`` is the replicates check's alone, which ``require=`` refuses.
+WHAT_TO_DO = {
+    "timeout": "pass a larger budget=",
+    "exception": "its note says what the changed run raised",
+    "no_base": "it had nothing to judge the run against, for the reason its note gives",
+}
 
 _STATUSES = ("pass", "diff", "skip", "unsupported", "exception", "no_base", "timeout", "info")
 _NOT_OK = ("diff", "exception", "timeout")
@@ -376,6 +438,7 @@ def check(
     result: Result,
     *,
     checks: Any = None,
+    require: Any = None,
     budget: float | None = None,
     replicates: int = DEFAULT_REPLICATES,
 ) -> Report:
@@ -419,11 +482,17 @@ def check(
                 details={"checks": bad, "accepted": list(known)},
             )
         names = list(dict.fromkeys(names))
+    required = _required(require, known)
+    # require= adds its checks to the ones asked for (issue #2009).
+    names += [n for n in required if n not in names]
     deadline = None if budget is None else time.monotonic() + float(budget)
 
     out = Report()
     out["check_version"] = CHECK_VERSION
     out["ok"] = False
+    out["independent"] = False
+    out["required"] = required
+    out["required_not_passed"] = []
     out["method"] = method
     out["stochastic"] = stochastic
     out["rtol"] = None
@@ -472,14 +541,77 @@ def check(
     return _finish(out, roundoff, unseen=ctx.between_unseen())
 
 
-def _finish(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> Report:
+def _required(require: Any, known: tuple[str, ...]) -> list[str]:
+    """``require=``'s checks, in the order they run (issue #2009): the report
+    is ok only where every one of them passed. ``replicates`` is refused, as it
+    judges nothing and so never passes, and ``"all"``, as it would require
+    checks a run cannot have."""
+    if require is None:
+        return []
+    takes = [n for n in known if n != "replicates"]
+    given: list[Any] | None
+    if isinstance(require, str):
+        given = [require]
+    else:
+        try:
+            given = None if isinstance(require, dict) else list(require)
+        except TypeError:
+            given = None
+        if given is None or not all(isinstance(n, str) for n in given):
+            from bngsim._exceptions import ArgumentTypeError
+
+            raise ArgumentTypeError(
+                f"check(require=...) takes a check name or a list of them, got {require!r}",
+                details={"require": repr(require), "accepted": takes},
+            )
+    names: list[str] = list(given)
+    if "replicates" in names:
+        raise UsageError(
+            "check(require=...) cannot take 'replicates': it reports numbers and judges "
+            "nothing, so no report passes it. A stochastic answer is a mean over replicates, "
+            "checked against a closed form or another simulator.",
+            code="usage.invalid_argument",
+            details={"require": ["replicates"], "accepted": takes},
+        )
+    if "all" in names:
+        raise UsageError(
+            "check(require=...) takes the names of the checks the report must have passed, "
+            f"not 'all' (which would require checks a run cannot have): {', '.join(takes)}.",
+            code="usage.invalid_argument",
+            details={"require": ["all"], "accepted": takes},
+        )
+    bad = [n for n in names if n not in known]
+    if bad:
+        raise UsageError(
+            f"check(require=...) does not know {bad[0]!r}: it takes names from "
+            f"{', '.join(takes)}.",
+            code="usage.invalid_argument",
+            details={"require": bad, "accepted": takes},
+        )
+    return [n for n in known if n in names]
+
+
+def _ok_alone(out: Report) -> bool:
+    """Whether the report is ok on its checks alone, before ``require=``: a
+    check passed, none moved the answer, raised or ran out of budget, and the
+    run is converged."""
     statuses = [c["status"] for c in out["checks"]]
-    out["ok"] = (
+    return (
         bool(statuses)
         and "pass" in statuses
         and not any(s in _NOT_OK for s in statuses)
         and out.get("converged") is not False
     )
+
+
+def _finish(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> Report:
+    statuses = [c["status"] for c in out["checks"]]
+    by = {c["name"]: c["status"] for c in out["checks"]}
+    # Only another simulator's agreement makes a run checked independently:
+    # every other check compares bngsim with itself (issue #2009).
+    out["independent"] = any(by.get(n) == "pass" for n in INDEPENDENT)
+    out["required_not_passed"] = [n for n in out["required"] if by.get(n) != "pass"]
+    out["ok"] = _ok_alone(out) and not out["required_not_passed"]
     out["n_pass"] = statuses.count("pass")
     out["n_diff"] = statuses.count("diff")
     out["n_info"] = statuses.count(INFO)
@@ -498,8 +630,68 @@ ROUNDOFF_NEXT = (
 
 
 def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> str:
-    """What to do next, in one sentence. *roundoff*: the run took steps
-    where t + h == t."""
+    """What to do next. *roundoff*: the run took steps where t + h == t.
+
+    A required check that did not pass and is no diff is said after any
+    trouble the other checks find (a diff, a run not converged, a check that
+    raised or ran out of budget), and otherwise first, after only a column
+    not resolved (issue #2009's item 3) and before what did not run. A
+    required check that is a diff is a finding, which the report's own
+    sentence gives where it is the first diff, and is named after it where it
+    is not. So no ``require=`` hides a finding, and no finding hides why a
+    required check did not pass (issue #2009)."""
+    required = out.get("required_not_passed") or []
+    status = {c["name"]: c["status"] for c in out["checks"]}
+    first_diff = next((c["name"] for c in out["checks"] if c["status"] == "diff"), None)
+    also = [n for n in required if status.get(n) == "diff" and n != first_diff]
+    moved = ""
+    if also:
+        one = len(also) == 1
+        moved = (
+            f" {', '.join(also)} {'was' if one else 'were'} required and moved the answer "
+            f"too: read {'its note' if one else 'their notes'}."
+        )
+    missing = [n for n in required if status.get(n) != "diff"]
+    if not missing:
+        return _with_not_reached(out, _next_alone(out, roundoff, unseen=unseen) + moved)
+    gone = set(missing)
+    rest = Report(out)
+    rest["checks"] = [c for c in out["checks"] if c["name"] not in gone]
+    rest["required_not_passed"] = []
+    rest["ok"] = _ok_alone(rest)
+    trouble = rest.get("converged") is False or any(
+        c["status"] in (*_NOT_OK, "no_base", INFO) for c in rest["checks"]
+    )
+    if trouble:
+        lead = _next_alone(rest, roundoff, unseen=unseen) + moved
+        asked = _required_next(out, missing, budget_said="pass a larger budget=" in lead)
+        said = lead + " " + asked
+    elif not rest["ok"]:
+        # Nothing else ran to say anything of: the required checks are all.
+        said = _required_next(out, missing)
+    else:
+        asked = _required_next(out, missing)
+        lead, tail = _ok_next(rest, unseen)
+        said = asked + tail if lead == PLAIN_NEXT else lead + " " + asked + tail
+    return _with_not_reached(out, said)
+
+
+def _with_not_reached(out: Report, said: str) -> str:
+    """*said*, and the columns a timed-out check did not reach where it does
+    not name them already: a diff elsewhere leads ``next``, and the quotient's
+    columns are still named (issue #2010)."""
+    timed = [c for c in out["checks"] if c["status"] in ("timeout", "diff")]
+    extra = _not_reached([c for c in timed if _not_reached([c]).strip() not in said])
+    return said + extra
+
+
+#: What ``next`` says of a report on which nothing moved the answer, and
+#: nothing more is to be said.
+PLAIN_NEXT = "No check moved the answer past its bound."
+
+
+def _next_alone(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> str:
+    """What the report's checks say to do next, ``require=`` aside."""
     diffs = [c for c in out["checks"] if c["status"] == "diff"]
     if diffs and diffs[0]["name"] == "tolerance":
         if roundoff:
@@ -519,14 +711,14 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
             "The sensitivities that disagree with a difference quotient are not converged at "
             "the run's tolerance: rerun at a tighter rtol and atol (result.rerun(rtol=..., "
             "atol=...)) and check that run's sensitivities."
-        )
+        ) + _not_reached(diffs[:1])
     if diffs and diffs[0]["name"] == "sensitivity_fd":
         return (
             "The forward sensitivities disagree with a difference quotient of the trajectories "
             "(sensitivity_fd): on a model bngsim accepts, that is a bug worth reporting at "
             "https://github.com/lanl/bngsim/issues, with json.dumps(report), result.record and "
             "the model file. Do not report those sensitivities."
-        )
+        ) + _not_reached(diffs[:1])
     if diffs and diffs[0]["name"] == "sensitivity_second_engine":
         if diffs[0].get("diff_not_converged"):
             return (
@@ -589,15 +781,23 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
             "json.dumps(report), result.record and the model file. Do not report the "
             "number as resolved."
         )
-    timed = [c["name"] for c in out["checks"] if c["status"] == "timeout"]
+    timed = [c for c in out["checks"] if c["status"] == "timeout"]
     if timed:
+        names = ", ".join(c["name"] for c in timed)
         return (
-            f"The budget ran out before {', '.join(timed)}: the result is not checked until "
-            "they run; pass a larger budget=."
+            f"The budget ran out before {names}: the result is not checked until "
+            "they run; pass a larger budget=." + _not_reached(timed)
         )
     if any(c["status"] == "exception" for c in out["checks"]):
         return "A changed run raised: read its note before relying on the result."
     if any(c["status"] == "no_base" for c in out["checks"]) or out.get("converged") is False:
+        if out.get("converged") is None:
+            # No drift: the run at a tenfold tighter tolerance raised, which
+            # says nothing of whether the run is converged.
+            return (
+                "The run at a tenfold tighter tolerance raised, so no path could be judged "
+                "against it: read the checks' notes before relying on the result."
+            )
         if roundoff:
             return ROUNDOFF_NEXT
         return (
@@ -613,6 +813,14 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
         )
     if not out["ok"]:
         return "No check could run on this result: see each check's note."
+    lead, tail = _ok_next(out, unseen)
+    return lead + tail
+
+
+def _ok_next(out: Report, unseen: str | None) -> tuple[str, str]:
+    """An ok report's ``next``, in two parts: its lead (that nothing moved the
+    answer, and any column the run does not resolve) and what follows it (the
+    columns judged between the points, and what did not run)."""
     between = ""
     if out.get("n_between"):
         n = out["n_between"]
@@ -655,9 +863,84 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
         return (
             f"No check moved the answer past its bound, but {names} {where}, which the run "
             f"does not resolve, and {'was' if one else 'were'} judged only against the run's "
-            f"largest values: to report {it}, {todo}, and check that." + between
+            f"largest values: to report {it}, {todo}, and check that.",
+            between + _did_not_run(out),
         )
-    return "No check moved the answer past its bound." + between
+    return PLAIN_NEXT, between + _did_not_run(out)
+
+
+def _not_reached(timed: list[dict[str, Any]]) -> str:
+    """The columns a timed-out check did not reach, as ``next`` names them: the
+    difference quotient's, which stops at a column and names the rest
+    (issue #2010)."""
+    said = []
+    for c in timed:
+        shown = list(c.get("timed_out") or [])
+        if not shown:
+            continue
+        more = int(c.get("n_timed_out") or len(shown)) - len(shown)
+        names = ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+        said.append(f"{c['name']} did not reach {names}")
+    return f" {'; '.join(said)}." if said else ""
+
+
+def _did_not_run(out: Report) -> str:
+    """The checks that did not run, with their reasons, and whether another
+    simulator checked the run: what an ok report's ``next`` adds, since ``ok``
+    says only that nothing which ran moved the answer (issue #2009)."""
+    gone = [c for c in out["checks"] if c["status"] in ("skip", "unsupported")]
+    # A sensitivity check that passed may still have left columns out (a value
+    # at 0, a derived parameter; AMICI's initial amounts): those have no
+    # checked value, whatever require= asked for.
+    partly = [c for c in out["checks"] if c["status"] == "pass" and c.get("not_judged")]
+    if not gone and not partly:
+        return ""
+    parts = [f"{c['name']} did not run" + (f" ({c['note']})" if c["note"] else "") for c in gone]
+    for c in partly:
+        left = dict(c["not_judged"])
+        first, why = next(iter(left.items()))
+        more = int(c.get("n_columns_not_judged") or len(left)) - len(left)
+        names = ", ".join(left) + (f" and {more} more" if more > 0 else "")
+        parts.append(f"{c['name']} did not judge {names} ({first}: {why})")
+    said = "; ".join(parts)
+    passed = {c["name"] for c in out["checks"] if c["status"] == "pass"}
+    indep = [n for n in INDEPENDENT if n in passed]
+    if indep:
+        return f" {' and '.join(indep)} compared the model with another simulator, and {said}."
+    return f" Every check that ran compared bngsim with itself: {said}."
+
+
+def _required_next(out: Report, names: list[str], *, budget_said: bool = False) -> str:
+    """Why each of the required checks *names* did not pass, and what would
+    make it run (issue #2009). *budget_said*: the sentence before this one
+    already says to pass a larger budget, so a timeout does not say it again."""
+    by = {c["name"]: c for c in out["checks"]}
+    said = []
+    for name in names:
+        c = by.get(name) or {}
+        status = str(c.get("status") or "not run")
+        note = str(c.get("note") or "")
+        tail = ""
+        if status == "timeout" and c.get("timed_out") is not None:
+            # The quotient's note tells what it did reach, which is not the
+            # reason it did not pass; the columns it did not are (issue #2010).
+            note, tail = "the budget ran out before it finished", _not_reached([c])
+        if status == "timeout" and budget_said:
+            said.append(f"{name} is timeout ({note})." + tail)
+            continue
+        if status == "timeout":
+            budget_said = True
+        if note.startswith("no rerun:"):
+            # Nothing about this run would make it run: no rerun of it can be
+            # made, which the note says (a model built in Python, a stack, ...).
+            what = "it needs a run its record can make again, and this one is not"
+        else:
+            what = WHAT_TO_DO.get(status) or f"it runs for {WHAT_RUNS_IT[name]}"
+        said.append(f"{name} is {status}" + (f" ({note})" if note else "") + f"; {what}." + tail)
+    one = len(said) == 1
+    return f"{', '.join(names)} {'was' if one else 'were'} required and did not pass. " + " ".join(
+        said
+    )
 
 
 def _verdict(
@@ -785,7 +1068,16 @@ class _Context:
         changes["timeout"] = left
         return True
 
+    def _refusal(self) -> None:
+        """Raise what any rerun of this run raises, whatever the budget: the
+        record alone decides it (a model built in Python, a stack, no run),
+        so a check that cannot run says why, not that the budget ran out."""
+        from bngsim import _rerun
+
+        _rerun._check_refusals(self.result, self.rec)
+
     def rerun(self, **changes: Any) -> Result:
+        self._refusal()
         bound = self._budget_bound(changes)
         try:
             with warnings.catch_warnings():
@@ -805,6 +1097,7 @@ class _Context:
         """:func:`bngsim._rerun.perturbed`, within the budget as :meth:`rerun`."""
         from bngsim import _rerun
 
+        self._refusal()
         bound = self._budget_bound(changes)
         try:
             return _rerun.perturbed(self.result, **changes)
@@ -814,9 +1107,13 @@ class _Context:
             raise
 
     def run_check(self, name: str, replicates: int) -> dict[str, Any]:
+        # The budget is not tested here but at each rerun (and before another
+        # engine starts): a check that does not apply to the run says so, as
+        # it would with time to spare, rather than time out, which would tell
+        # a caller who required it to pass a larger budget that cannot make it
+        # run (issue #2009).
         fn = getattr(self, f"check_{name}")
         try:
-            self._left()
             return fn() if name != "replicates" else fn(replicates)
         except _Out:
             return _verdict(name, "timeout", note="the budget ran out before this check finished")
@@ -1228,6 +1525,20 @@ class _Context:
             )
         other = "dense" if used == "klu" else "klu"
         changed = {"linear_solver": other}
+        from bngsim._simulator import _HAS_KLU
+
+        if other == "klu" and (
+            not _HAS_KLU or (self.rec.get("backend") or {}).get("jacobian") == "jax"
+        ):
+            # What KLU cannot run, the build and the record say without a run:
+            # the same skip whatever budget is left (issue #2009).
+            return _verdict(
+                "linear_solver",
+                "skip",
+                note=f"KLU cannot run here, so there is no other solver to compare: "
+                f"{_no_klu(self.result, self.rec)}",
+                changed=changed,
+            )
         from bngsim._exceptions import SparseJacobianUnavailableError
 
         try:
@@ -1396,8 +1707,12 @@ def same_as_file(ctx: _Context, name: str, engine: str) -> dict[str, Any] | None
     if ctx.run.get("parameters_pinned"):
         return _verdict(name, "skip", note="a derived parameter was pinned by set_param")
     path = model.get("path")
+    if not path:
+        return _verdict(
+            name, "skip", note="the record names no model file (a model loaded from text)"
+        )
     sha256 = model.get("sha256")
-    if path and sha256:
+    if sha256:
         try:
             data = Path(path).read_bytes()
         except OSError as e:
@@ -1406,6 +1721,9 @@ def same_as_file(ctx: _Context, name: str, engine: str) -> dict[str, Any] | None
             )
         if hashlib.sha256(data).hexdigest() != sha256:
             return _verdict(name, "skip", note=FILE_CHANGED)
+    # What the record and the file's bytes say is said above, whatever the
+    # budget; loading the model again is work, which a spent budget stops.
+    ctx._left()
     import warnings
 
     import bngsim
@@ -1415,14 +1733,10 @@ def same_as_file(ctx: _Context, name: str, engine: str) -> dict[str, Any] | None
         with warnings.catch_warnings():
             # The run's own load warned of what the file's reading leaves out.
             warnings.simplefilter("ignore", ConversionWarning)
-            fresh = bngsim.Model.load(path) if path else None
+            fresh = bngsim.Model.load(path)
     except Exception as e:  # noqa: BLE001
         return _verdict(
             name, "skip", note=f"the model file could not be read again: {_first_line(e)}"
-        )
-    if fresh is None:
-        return _verdict(
-            name, "skip", note="the record names no model file (a model loaded from text)"
         )
     held = ctx.run.get("parameters") or {}
     for p in fresh.param_names:
@@ -1470,6 +1784,9 @@ def _second_engine(ctx: _Context) -> dict[str, Any]:
     if skip:
         return skip
     path = model.get("path")
+    # libRoadRunner's run is not bounded by the budget: it does not start once
+    # the budget is spent (the AMICI check does the same before its build).
+    ctx._left()
     try:
         if fmt == "antimony":
             from bngsim._sbml_loader import antimony_file_sbml
@@ -1536,6 +1853,8 @@ def text(r: dict[str, Any]) -> str:
     head = f"{verdict}: {r.get('n_pass', 0)} passed, {r.get('n_diff', 0)} moved the answer"
     if r.get("n_info"):
         head += f", {r['n_info']} judged nothing"
+    if r.get("required_not_passed"):
+        head += f", {len(r['required_not_passed'])} required check(s) did not pass"
     if r.get("n_not_resolved"):
         head += f", {r['n_not_resolved']} species not resolved"
     if r.get("n_between"):

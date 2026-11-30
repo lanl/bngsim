@@ -64,17 +64,33 @@ numbers.
 | `diff` | It did. Read the check's `note`, and `report["next"]`. |
 | `skip` | The check could not run on this result. Its `note` says why. |
 | `unsupported` | The check does not apply to this kind of run or model. |
-| `no_base` | No species is converged at the run's tolerance, so there is nothing to judge a rerun against. |
-| `timeout` | The `budget=` you gave ran out before the check finished. |
+| `no_base` | No species is converged at the run's tolerance, or the run at a tighter tolerance raised, so there is nothing to judge a rerun against. |
+| `timeout` | The `budget=` you gave ran out before the check finished. A check the record shows does not apply is `skip` or `unsupported` however little budget is left. |
 | `exception` | The changed run raised. Its `note` has the error. |
 | `info` | The check reports numbers and judges nothing: it neither passes nor fails. Only `replicates`, a stochastic run's check, gives it. |
 
 `report["ok"]` is True when at least one check passed, none is `diff`,
-`timeout` or `exception`, and the run is converged. **A `skip` or an
-`unsupported` check does not make a report not ok.** So `ok` says that nothing
-that ran moved the answer. It does not say that every check ran. Read the
-statuses. An `info` check is no pass either, so a report whose only check is
-`info`, as a stochastic run's is, is not ok.
+`timeout` or `exception`, the run is converged, and every check `require=`
+named passed. **A `skip` or an `unsupported` check does not make a report not
+ok.** So `ok` says that nothing that ran moved the answer. It does not say that
+every check ran. An `info` check is no pass either, so a report whose only
+check is `info`, as a stochastic run's is, is not ok.
+
+An ok report with a check that did not run says so in `next`, names the check
+and its reason, and says whether another simulator was involved:
+
+```python
+all_checks = result.check("all")
+print(all_checks["ok"])  # True
+print(all_checks["independent"])  # False
+print(all_checks["next"])  # ... Every check that ran compared bngsim with itself: ... second_engine did not run ...
+```
+
+`report["independent"]` is True only where `second_engine` or
+`sensitivity_second_engine` passed: they are the only checks that compare
+BNGsim with another simulator. Every other check compares BNGsim with itself.
+To make a report that is not ok unless a check ran and passed, say so with
+`require=`, below.
 
 ## A check that fails
 
@@ -176,22 +192,58 @@ The check's note gives the reason: here, that `kf` is 0.02 where the file has
 0.01. Where libRoadRunner is not installed, it says that instead. A report
 whose only check could not run is not ok, since no check passed.
 
+## Require the checks you will report
+
+`require=` names the checks the report must have passed to be ok. They are run
+whether or not `checks` names them, and a required check that did not pass
+makes the report not ok. A `diff` is a finding, which `next` gives as it does
+any; one that is `skip`, `unsupported`, `timeout`, `exception` or `no_base`
+gets its reason and what would make it run in `next`:
+
+```python
+asked = result.check("all", require=["second_engine"])
+print(asked["ok"])  # False
+print(asked["required_not_passed"])  # ['second_engine']
+print(asked["next"])  # second_engine was required and did not pass ...
+```
+
+This is how to ask that another simulator agreed, which `ok` alone never says.
+Use it for whatever you are about to report: `require=["sensitivity_fd"]`
+before reporting a sensitivity, `require=["second_engine"]` before writing
+"checked against libRoadRunner". `require="all"` is refused — it would require
+checks a given run cannot have — and so is `require=["replicates"]`, which
+judges nothing and so never passes.
+
 ## Sensitivities
 
-A run that computed forward sensitivities also gets a `sensitivity` check by
-default: its sensitivities at a tenth and a hundredth of the tolerance.
+A run that computed forward sensitivities gets two more checks by default:
+`sensitivity`, its sensitivities at a tenth and a hundredth of the tolerance,
+and `sensitivity_fd`, a central difference quotient.
 
 ```python
 sens = bngsim.Simulator(model, sensitivity_params=["kf", "kr"])
 s = sens.run(t_span=(0, 10), n_points=11, start="initial")
 report = s.check()
-print([(c["name"], c["status"]) for c in report["checks"]])  # [('tolerance', 'pass'), ('grid', 'pass'), ('sensitivity', 'pass')]
+print([(c["name"], c["status"]) for c in report["checks"]])  # [('tolerance', 'pass'), ('grid', 'pass'), ('sensitivity', 'pass'), ('sensitivity_fd', 'pass')]
 ```
 
-`s.check("all")` adds two more:
+`sensitivity` reruns the same sensitivity code at a tighter tolerance, so a
+column that is wrong the same way at every tolerance passes it.
+`sensitivity_fd` differentiates the trajectories instead — it moves each
+parameter by 0.1% and 0.2% of itself, both ways, and runs the model with the
+sensitivities off — so it is the one default check that reads nothing of the
+sensitivity code. It costs four runs per column and one more, which `budget=`
+bounds; the columns a budget does not reach are named in the verdict's
+`timed_out` and in `next`, and the verdict is then a `timeout`, which is never
+ok (or a `diff`, where a column it reached disagrees). A column it cannot step
+— a value at 0, or a derived parameter once the quotient reaches it — is not
+judged: the verdict names it in `not_judged` (and counts them all in
+`n_columns_not_judged`), and an ok report's `next` names it too. Run the
+quotient before you report a sensitivity, with `require=["sensitivity_fd"]`, so
+that a report whose quotient judged no column, or did not run, is not ok.
 
-- **`sensitivity_fd`**: the sensitivities against central difference
-  quotients of runs at a tighter tolerance.
+`s.check("all")` adds one more:
+
 - **`sensitivity_second_engine`**: the sensitivities against AMICI's, where
   AMICI is installed. It applies to a model `second_engine` could run that has
   no event and no switch in its math. AMICI at a tenth of the run's tolerance
@@ -233,10 +285,11 @@ form or with another simulator, allowing for the standard errors.
 ## From the command line
 
 `bngsim check` makes the run and then the checks, and prints the same report.
-It exits 6 when the report is not ok:
+It exits 6 when the report is not ok, `--require` included:
 
 ```bash
 bngsim check model.xml --t-end 100 --checks all --json
+bngsim check model.xml --t-end 100 --require second_engine --json
 ```
 
 ## Before you call a result checked
@@ -244,7 +297,8 @@ bngsim check model.xml --t-end 100 --checks all --json
 Whether you are a person or an agent reporting a result:
 
 1. **Read every status, not only `ok`.** A `skip` or `unsupported` check did
-   not run. Say which checks ran.
+   not run. Say which checks ran, or name them in `require=` and let the
+   report fail.
 2. **A `diff` is a finding.** Follow `report["next"]`. Do not report the number
    as resolved.
 3. **Species in `not_resolved` have no checked value.** Rerun with a smaller
@@ -258,14 +312,11 @@ Whether you are a person or an agent reporting a result:
 6. **Keep the evidence.** Save `json.dumps(report)` beside `result.record`.
 
 ```python
-def checked_against_libroadrunner(report: dict) -> bool:
-    """True only where libRoadRunner ran the model and agreed."""
-    statuses = {c["name"]: c["status"] for c in report["checks"]}
-    return report["ok"] and statuses.get("second_engine") == "pass"
-
-
-print(checked_against_libroadrunner(result.check("all")))  # False
+checked = result.check("all", require=["second_engine"])
+print(checked["ok"])  # False
+print(checked["independent"])  # False
 ```
 
 The answer here is False because the model is a `.net` file, which
-libRoadRunner does not read.
+libRoadRunner does not read: `second_engine` is `unsupported`, so the report
+is not ok and `next` says what would make it run.

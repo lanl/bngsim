@@ -319,9 +319,22 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Run a model as `bngsim run` does, then make the run again with "
         "one setting changed and say whether the answer moved (Result.check()). "
         "Exits 6 when the check is not ok, as it always is for a stochastic run, "
-        "whose check judges nothing.",
+        "whose check judges nothing, and whenever a check --require names did not "
+        "pass. A report that is ok with a check that did not run says so in its "
+        "next line: ok means that nothing which ran moved the answer.",
     )
     check.add_argument("--checks", default=None, help=_checks_help())
+    check.add_argument(
+        "--require",
+        action="append",
+        default=None,
+        metavar="CHECK[,CHECK...]",
+        help="check names the report must have passed to be ok, and so for the command to "
+        "exit 0: they are run whether --checks names them or not, and any one of them that "
+        "did not pass exits 6, with its reason and what would make it run in the report's "
+        "next line. --require second_engine is how to ask that another simulator agreed, "
+        "which ok alone never says. Repeat the option or separate the names with commas",
+    )
     check.add_argument(
         "--budget",
         type=_seconds,
@@ -342,8 +355,8 @@ def _checks_help() -> str:
 
     names = ", ".join((*_check.DETERMINISTIC, *_check.STOCHASTIC, *_check.SENSITIVITY))
     return (
-        f"'all', or check names separated by commas ({names}); default: the cheap ones "
-        f"for the method ({', '.join(_check.DEFAULT_DETERMINISTIC)} for an ODE run, "
+        f"'all', or check names separated by commas ({names}); default: by the method "
+        f"({', '.join(_check.DEFAULT_DETERMINISTIC)} for an ODE run, "
         f"{', '.join(_check.DEFAULT_STOCHASTIC)} for a stochastic one), and "
         f"{', '.join(_check.DEFAULT_SENSITIVITY)} too for a run with sensitivities"
     )
@@ -1769,16 +1782,39 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
         checks = [c.strip() for c in checks.split(",") if c.strip()]
         if not checks:
             _refuse("--checks takes 'all' or names separated by commas", "--checks")
+    require: Any = None
+    if args.require is not None:
+        require = [n.strip() for part in args.require for n in part.split(",") if n.strip()]
+        if not require:
+            _refuse("--require takes check names separated by commas", "--require")
+        _require_known(require)
     _validate(args)
     result, extra = _do_run(args)
     payload, lines = _run_payload(result, args, extra)
-    report = result.check(checks, budget=args.budget)
+    report = result.check(checks, require=require, budget=args.budget)
     payload["check"] = dict(report)
     lines.append(str(report))
     text = "\n".join(lines) + "\n"
     if not report["ok"]:
         raise _CheckNotOk(payload, text)
     return payload, text
+
+
+def _require_known(require: list[str]) -> None:
+    """``--require``'s names, checked before the run, as ``Result.check`` would
+    check them after it; a refusal names the option, not the keyword."""
+    from bngsim import _check
+    from bngsim._exceptions import UsageError
+
+    known = (*_check.DETERMINISTIC, *_check.SENSITIVITY, *_check.STOCHASTIC)
+    try:
+        _check._required(require, known)
+    except UsageError as error:
+        raise UsageError(
+            str(error).replace("check(require=...)", "--require"),
+            code=error.code,
+            details={**dict(error.details or {}), "argument": "--require"},
+        ) from error
 
 
 # ─── The run calls beyond run() (issue #1890) ───────────────────────────────

@@ -722,12 +722,95 @@ def _fd_tolerance(ctx: _Context) -> float:
     return max(1.0, rtol / min(max(rtol / FD_TIGHTER, FD_RTOL_LEAST), FD_RTOL_MOST))
 
 
+def _unsteppable(cols: _Columns) -> dict[str, str]:
+    """The columns the quotient cannot step, by what the record says alone,
+    each with the reason (a derived parameter is known only by trying)."""
+    out: dict[str, str] = {}
+    for j, label in enumerate(cols.names):
+        v = cols.theta[j]
+        if v is None or not math.isfinite(v):
+            out[label] = "the record gives it no finite value"
+        elif v == 0.0:
+            out[label] = "its value is 0, so no step size follows from it"
+        elif j >= len(cols.params) and label not in cols.state_index:
+            out[label] = "not in the run's start state"
+    return out
+
+
+def _empty_fd(cols: _Columns) -> dict[str, Any]:
+    """The quotient verdict's keys for a verdict that judged no column."""
+    n_sp, n_cols = cols.atol.shape
+    entry = _columns_entry(cols, np.full(n_sp * n_cols, -1.0))
+    return {
+        **entry,
+        "columns": [],
+        "n_judged": 0,
+        "allowance": None,
+        "n_not_converged": 0,
+        "diff_not_converged": False,
+        "n_not_resolved": 0,
+        "not_resolved": [],
+        "n_refused": 0,
+    }
+
+
 def check_sensitivity_fd(ctx: _Context) -> dict[str, Any]:
     """The ``"sensitivity_fd"`` check: see the module docstring."""
     name = "sensitivity_fd"
     skip = _skip(ctx, name)
     if skip:
         return skip
+    cols = _context(ctx)
+    static = _unsteppable(cols)
+    changed: dict[str, Any] = {**ctx._tighter(_fd_tolerance(ctx)), "step": FD_STEP}
+    changed["sensitivities"] = None
+    if len(static) == len(cols.names):
+        # No column it can step, which the record says without a run: the
+        # same skip whatever budget is left (issue #2009).
+        first = next(iter(static.items()))
+        return _verdict(
+            name,
+            "skip",
+            note=f"no column judged by a difference quotient, of {len(cols.names)}; "
+            f"{len(static)} column(s) not judged ({first[0]}: {first[1]})",
+            changed=changed,
+            extra={
+                "margin": 0.0,
+                **_empty_fd(cols),
+                "not_judged": dict(list(static.items())[:MAX_NAMED]),
+                "n_columns_not_judged": len(static),
+                "timed_out": [],
+                "n_timed_out": 0,
+            },
+        )
+    try:
+        return _quotient(ctx, name)
+    except _Out:
+        # The budget ran out before the quotient's first column: every column
+        # it could step is one it did not reach, and is named, as one past
+        # the first is where it runs out between them (issue #2010).
+        timed = [n for n in cols.names if n not in static]
+        return _verdict(
+            name,
+            "timeout",
+            note="the budget ran out before the quotient's runs; it did not reach "
+            f"{len(timed)} column(s), from {timed[0]} on",
+            changed=changed,
+            extra={
+                "margin": None,
+                **_empty_fd(cols),
+                "timed_out": timed[:MAX_NAMED],
+                "n_timed_out": len(timed),
+                "not_judged": dict(list(static.items())[:MAX_NAMED]),
+                "n_columns_not_judged": len(static),
+            },
+        )
+
+
+def _quotient(ctx: _Context, name: str) -> dict[str, Any]:
+    """:func:`check_sensitivity_fd` once it applies; raises
+    :class:`bngsim._check._Out` where the budget runs out before its first
+    column."""
     err = ctx._ensure_drift()
     if err:
         return _verdict(
@@ -825,7 +908,11 @@ def check_sensitivity_fd(ctx: _Context) -> dict[str, Any]:
             p2 = run_at(at[2])
             m2 = run_at(at[3])
         except _Out:
-            timed_out = [n for n in cols.names[j:] if n not in not_judged]
+            static = _unsteppable(cols)
+            timed_out = [n for n in cols.names[j:] if n not in not_judged and n not in static]
+            for n in cols.names[j + 1 :]:
+                if n in static:
+                    not_judged[n] = static[n]
             break
         except UsageError as e:
             if (getattr(e, "details", None) or {}).get("reason") != "derived_parameter":
@@ -985,7 +1072,9 @@ def check_sensitivity_fd(ctx: _Context) -> dict[str, Any]:
         **entry,
         "n_judged": n_judged,
         "not_judged": dict(list(not_judged.items())[:MAX_NAMED]),
+        "n_columns_not_judged": len(not_judged),
         "timed_out": timed_out[:MAX_NAMED],
+        "n_timed_out": len(timed_out),
         "allowance": None if accuracy is None else _num(accuracy),
         "n_not_converged": n_out,
         "diff_not_converged": unconverged_only,

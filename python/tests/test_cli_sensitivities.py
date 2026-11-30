@@ -340,8 +340,9 @@ def test_check_all_of_a_sensitivity_run_adds_the_sensitivity_checks():
 
 
 def test_check_exits_6_on_a_difference_quotient_diff():
-    # A sensitivity 2% off the truth, and the states right: the difference
-    # quotient catches it. The run is patched; the command line is not.
+    # A sensitivity 2% off the truth, and the states right: only the difference
+    # quotient catches it, and it is in the default set (issue #2010). The run
+    # is patched; the command line is not.
     script = (
         "import copy, numpy as np, bngsim\n"
         "S = bngsim.Simulator\n"
@@ -355,12 +356,17 @@ def test_check_exits_6_on_a_difference_quotient_diff():
         "S.run = wrong\n"
     )
     args = ["check", DECAY, *_WINDOW, "--sensitivity-params", "k", "--json"]
-    ok = _json(_bngsim(*args, script=script))
-    assert [c["name"] for c in ok["check"]["checks"]][-1] == "sensitivity"
-    bad = _json(
+    bad = _json(_bngsim(*args, script=script), _cli.EXIT_CHECK_FAILED)
+    by_name = {c["name"]: c["status"] for c in bad["check"]["checks"]}
+    assert by_name["sensitivity"] == "pass" and by_name["sensitivity_fd"] == "diff"
+    # The tiers that rerun the sensitivity code see nothing: the default before
+    # issue #2010, which a caller who wants it back names.
+    ok = _json(_bngsim(*args, "--checks", "tolerance,grid,sensitivity", script=script))
+    assert ok["check"]["ok"] is True
+    alone = _json(
         _bngsim(*args, "--checks", "sensitivity_fd", script=script), _cli.EXIT_CHECK_FAILED
     )
-    assert bad["check"]["checks"][0]["status"] == "diff"
+    assert alone["check"]["checks"][0]["status"] == "diff"
 
 
 # ─── Help ────────────────────────────────────────────────────────────────────

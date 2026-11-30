@@ -1596,6 +1596,7 @@ def _judge(
         **entry,
         "n_judged": n_judged,
         "not_judged": dict(list(not_judged.items())[:MAX_NAMED]),
+        "n_columns_not_judged": len(not_judged),
         "state_margin": _num(state_margin),
         "state_diff": state_diff,
         "species_not_compared": dict(list(species_not_compared.items())[:MAX_NAMED]),

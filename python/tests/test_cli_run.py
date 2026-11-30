@@ -325,6 +325,49 @@ def test_check_takes_named_checks_and_a_budget():
     assert "tighter" in error["message"]
 
 
+def test_check_require_exits_6_where_a_required_check_did_not_run():
+    # A .net model: libRoadRunner reads SBML and Antimony, so second_engine is
+    # unsupported. Nothing moved the answer, so the report is ok without
+    # --require; the ask is what makes the command exit 6 (issue #2009).
+    ok = _json(_bngsim("check", BIRTH_DEATH, "--t-end", "5", "--n-points", "6", "--json"))
+    assert ok["check"]["ok"] is True and ok["check"]["independent"] is False
+    d = _json(
+        _bngsim(
+            "check", BIRTH_DEATH, "--t-end", "5", "--n-points", "6",
+            "--require", "second_engine", "--json",
+        ),
+        _cli.EXIT_CHECK_FAILED,
+    )  # fmt: skip
+    assert d["check"]["required"] == ["second_engine"]
+    assert d["check"]["required_not_passed"] == ["second_engine"]
+    assert "second_engine was required and did not pass" in d["check"]["next"]
+    # The required check runs whether --checks names it or not.
+    assert [c["name"] for c in d["check"]["checks"]] == ["tolerance", "grid", "second_engine"]
+    text = _bngsim("check", BIRTH_DEATH, "--t-end", "5", "--require", "second_engine")
+    assert text.returncode == _cli.EXIT_CHECK_FAILED and "NOT OK" in text.stdout
+
+
+def test_check_require_takes_commas_and_repeats_and_refuses_a_wrong_name():
+    d = _json(
+        _bngsim(
+            "check", BIRTH_DEATH, "--t-end", "5", "--n-points", "6", "--checks", "grid",
+            "--require", "tolerance,grid", "--require", "jacobian", "--json",
+        )
+    )  # fmt: skip
+    assert d["check"]["required"] == ["tolerance", "grid", "jacobian"]
+    assert [c["name"] for c in d["check"]["checks"]] == ["tolerance", "grid", "jacobian"]
+    assert d["check"]["ok"] is True and d["check"]["required_not_passed"] == []
+    # A wrong name is refused before the run, naming the option.
+    error = _error(
+        _bngsim("check", BIRTH_DEATH, "--t-end", "5", "--require", "tighter", "--json"),
+        _cli.EXIT_USAGE,
+        "usage.invalid_argument",
+    )
+    assert error["message"].startswith("--require does not know 'tighter'"), error
+    assert error["details"]["argument"] == "--require"
+    assert "--require" in _bngsim("check", "--help").stdout
+
+
 def test_check_all_on_a_stochastic_run_reports_replicates_and_is_not_ok():
     # Its one check reports and judges nothing, so the run is not checked: the
     # report is not ok, and the command exits 6.
