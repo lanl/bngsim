@@ -1249,9 +1249,13 @@ rows (15,040 in all).
   sin(w·T) > thr, are lost whole in plain runs: X(10) 0.15 to 0.25 for 0.285 at
   every rtol, with no warning, where the same window on `time()` is right. A
   lost window adds nothing from its opening edge to its closing edge, with a row
-  asked for on each edge (aligned2) or on neither (68 marks; 16 entries, on
+  asked for on each edge (aligned2) or on neither (66 marks; 16 entries, on
   which some step sequences get every window). On aligned2 the column runs come
   back with those rows short as well (#1799, 32 marks).
+* **#2098 (new)**: a state switch's column jump takes dt*/dθ from finite
+  differences, so over the 64 crossings of `periodic_clock[thr=0.5]` its thr
+  column stops converging near 3e-9 of itself at rtol 1e-12, 2.76e3 times its
+  tolerance, while X is right (2 marks).
 * **#2092 (new)**: at `joint_pair`'s tie, p's and q's columns, which move
   neither crossing, are refused on some step sequences at rtol 1e-8 and on many
   at 1e-10 and 1e-12: their crossing times' derivatives, both 0 to rounding, read
@@ -1275,7 +1279,7 @@ rows (15,040 in all).
   a border of the kinds (36); where W's flow carries the state to O's side, te's
   column, which has a value, is refused (24); on the slide, te's, xr's and th's
   columns are refused as by parameters, not as a slide (24); `state_time_sum`'s
-  columns are refused at its tie at rtol 1e-8 (4).
+  thr, k and th columns are refused at its tie at rtol 1e-8 (4).
 * **#2052** (phase 3.5, D11's solve before the run): `kepler_time`'s e and M
   columns are refused as unsupported (48).
 * **#2082**: `kepler_time`'s and `quasi_time`'s k0 and k1 columns, which move no
@@ -1294,8 +1298,9 @@ product and sum ties' rows there, at rtol 1e-10, between 1e-8 and that floor
 floor's jumps with no root today (1).
 
 What behaves: G9's six kinds in plain runs, at the start and after an event,
-with k0's and k1's columns saying which branch held on every kind, the slide at
-the start included; two switches located together and classified together in plain runs;
+with k0's and k1's columns saying which branch held, but for the slide, whose
+columns are refused by name (as D4 permits) and whose plain run after an event
+chatters (#2023); two switches located together and classified together in plain runs;
 the time conditions with no closed form in plain runs; #945's and #946's ties,
 refused where owed and answered where not, but for the rare misses above; and
 `floor` and `%` of a state in plain runs.

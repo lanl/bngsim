@@ -660,6 +660,7 @@ _CASES = (
 
 #: Issues filed for part 2's findings.
 CLOCK_WINDOWS = 2091
+SWITCH_DIFFERENCES = 2098
 
 S_RETURNED = (
     AssertionError,
@@ -726,15 +727,22 @@ Q_COLS = (
 )
 T_REFUSED = (
     "SensitivityRefusedForParametersError",
-    "#2056: at the tie at rtol 1e-8 the state crossing is located within 5e-8 of the time "
-    "switch, and every column is refused, where the two read separate rate laws and their "
-    "order does not matter (G7)",
+    "#2056: at the tie at rtol 1e-8, thr's, k's and th's columns are refused, the state "
+    "crossing read as within 5e-8 of the time switch, or the state as on its surface at the "
+    "switch time a parameter moves, where the two read separate rate laws and their order does "
+    "not matter (G7)",
 )
 P_MISSED = (
     AssertionError,
     f"#{CLOCK_WINDOWS}: the run loses some of the clock's narrow windows whole, the source off "
     "from a window's opening edge to its closing edge, rows on both edges or none, or locates "
     "their edges off, and returns X short with no warning; on time() it is right",
+)
+P_DTHR = (
+    AssertionError,
+    f"#{SWITCH_DIFFERENCES}: X is right, and dX/dthr stops converging near 3e-9 of itself over "
+    "the window's 64 crossings: each crossing's column jump takes dt*/dthr from finite "
+    "differences",
 )
 I_REFUSED = (
     "SensitivityUnsupportedError",
@@ -954,6 +962,9 @@ MARKS = {
         ],
     },
     "periodic_clock": {
+        (SWITCH_DIFFERENCES, P_DTHR): [
+            ({"thr": 0.5}, ("kc", "T0", "w", "thr"), ("1e-12",), ("u31", "u4")),
+        ],
         (CLOCK_WINDOWS, P_MISSED): [
             ({}, (), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
             ({}, ("c", "kd"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
@@ -973,7 +984,7 @@ MARKS = {
             ({"thr": 0.5}, (), ("1e-06",), ("u4",)),
             ({"thr": 0.5}, ("c", "kd"), ("1e-10",), ("u31", "u4")),
             ({"thr": 0.5}, ("c", "kd"), ("1e-06",), ("u4",)),
-            ({"thr": 0.5}, ("kc", "T0", "w", "thr"), ("1e-10", "1e-12"), ("u31", "u4")),
+            ({"thr": 0.5}, ("kc", "T0", "w", "thr"), ("1e-10",), ("u31", "u4")),
             ({"thr": 0.5}, ("kc", "T0", "w", "thr"), ("1e-06",), ("u4",)),
         ],
         (1799, MOVED_ROW): [

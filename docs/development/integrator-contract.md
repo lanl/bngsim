@@ -282,7 +282,9 @@ that assigns it (`_structurally_unit_rate`, #733).
   window on a clock (#2091: a plain run loses some of its narrow windows whole,
   the source off from a window's opening edge to its closing edge, with a row on
   each edge or none, and returns X short with no warning, where the same window
-  on `time()` is right).
+  on `time()` is right; on its wide windows, thr's column stops converging near
+  3e-9 of itself over 64 crossings, as the column jump takes dt*/dθ from finite
+  differences, #2098).
 - A value an event sets that a switch reads: `event_unlisted_value` (#1626: a
   window on a species an event sets to a value not known before the run is
   stepped over).
@@ -514,8 +516,9 @@ an event's instant) and `state_time_and` (on a time switch's, in one product),
 whose columns owe a refusal at the tie and get it on all but 1 to 4 of 480 step
 sequences at rtol 1e-12, where the tie goes unseen and one order's columns come
 back (#2093); and `state_time_sum` (the same in separate rate laws), whose
-columns are owed and come back right, except at rtol 1e-8, where the crossing is
-located within 5e-8 of the time switch and they are refused (#2056). `joint_pair`:
+columns are owed and come back right, except at rtol 1e-8, where thr's, k's and
+th's are refused, the crossing read as within 5e-8 of the time switch or the
+state as on its surface at the switch time (#2056). `joint_pair`:
 two state switches located together, whose thresholds' columns owe a refusal at
 the tie (returned today, #2055), and whose other columns, which move neither
 crossing, are refused on some step sequences at rtol 1e-8 and on many at 1e-10
@@ -577,8 +580,8 @@ the surface 1.25e-8 high; #2028: `CV_CONV_FAILURE` in place of the refusal),
 `slide_pair_joint` (#1634: two slides that act on each other chatter; the joint
 case has no reference, and its columns owe a refusal); `surface_start`'s slide (a
 state that starts on the surface, followed today) and `surface_event`'s (one an
-event leaves there, in Antimony, which chatters: #2023; its columns are refused
-as by parameters, not as a slide, #2056). AMICI has no sliding mode
+event leaves there, in Antimony, which chatters: #2023; its te's, xr's and th's
+columns are refused as by parameters, not as a slide, #2056). AMICI has no sliding mode
 and fails every slide, so the references are the closed forms and the
 branch-by-branch Filippov reference alone.
 
@@ -643,13 +646,15 @@ mechanism, and #1548's permitted refusal at a gap of 1e-12), `slow_threshold_run
 `surface_start` (a state that starts on its surface) and `surface_event` (one
 that an event leaves there; its `cross` row is an event that lands a state on a
 surface its flows carry it across). Their plain runs are right, and k0's and
-k1's columns say which branch held. A column that moves the state off the
+k1's columns say which branch held, on every kind but the slide: there the
+columns are refused by name (as D4 permits), and after an event, in Antimony,
+the plain run chatters (#2023). A column that moves the state off the
 surface comes back one-sided, where it has no derivative and its refusal is
 owed, except on the slide (#2055 at the start, #2056 after an event), and so
 does a flow's column (a's or b's) on a border of the kinds, which sorts the state
 into a neighbouring kind; where W's flow carries the state to O's side, te's
-column, which has a value, is refused (#2056). `joint_pair`: two switches located together, classified
-together. AMICI fails the parked
+column, which has a value, is refused (#2056). `joint_pair`: two switches
+located together, classified together. AMICI fails the parked
 states, reading equalities as true after the state leaves, so it gives no second
 opinion here.
 
@@ -1212,6 +1217,6 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `state_event_tie` | coincident | G7 | none |
 | `state_time_sum` | coincident | G7 | #2056 (4) |
 | `state_time_and` | coincident | G7 | none |
-| `periodic_clock` | clock | G2 | #1799 (32), #2091 (68) |
+| `periodic_clock` | clock | G2 | #1799 (32), #2091 (66), #2098 (2) |
 | `floor_state` | step | G3 | #2055 (32) |
 | `mod_state` | step | G3 | #2055 (32) |
