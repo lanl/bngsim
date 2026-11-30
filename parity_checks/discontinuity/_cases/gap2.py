@@ -212,6 +212,17 @@ QUASI_SPEC = _drain_spec(
 # instant from it, as the closed form computes t*).
 
 
+#: #2046 part 3's near ties: the event or the time switch a millionth of a time
+#: unit either side of the state crossing (2.2e-7 of t*), within the run's own
+#: accuracy at rtol 1e-6 and 1e-8, where main refuses the columns the order
+#: decides, and outside it at 1e-10 and 1e-12, where it answers them.
+NEAR = 1e-6
+
+
+def _near_rows(offset: str) -> tuple[dict, dict]:
+    return ({offset: NEAR}, {offset: -NEAR})
+
+
 def _at_tstar(p: dict, offset: str) -> float:
     return (math.log(10.0) - math.log(p["th"])) / p["k"] + p[offset]
 
@@ -353,7 +364,7 @@ def _tie_case(name: str) -> Case:
         reference=state_time(product),
         spec=_tie_spec(product),
         axes=Axes(
-            params=({}, {"dthr": 1.0}, {"dthr": -1.0}),
+            params=({}, {"dthr": 1.0}, {"dthr": -1.0}, *_near_rows("dthr")),
             grids=STATE_GRIDS,
             sens=((), ("k2", "k3"), ("thr", "k", "th")),
         ),
@@ -363,13 +374,17 @@ def _tie_case(name: str) -> Case:
             point(1e-10, Aligned(2), ("k2", "k3")),
             point(1e-12, STATE_OFFSET, ("thr", "k", "th"), dthr=1.0),
             point(1e-8, Aligned(2), ("thr", "k", "th"), dthr=-1.0),
+            point(1e-6, Uniform(31), ("thr", "k", "th"), dthr=NEAR),
+            point(1e-12, Aligned(2), ("thr", "k", "th"), dthr=-NEAR),
         ),
         timeout=20.0,
         note=(
             f"#946's shape on a state that is no clock (#946's S = 0.5*t is a counter, which D7 "
             f"schedules): X decays through th at t*, U grows at k2 once time() > thr, and V at k3 "
             f"{'once both hold, their product in one rate law' if product else 'once X < th, in a rate law of its own'}. "
-            f"The base row puts thr on t*. "
+            f"The base row puts thr on t*, and two rows {NEAR:g} either side of it, within the "
+            "run's own accuracy at loose rtol: there a column the order decides may be refused, "
+            "never returned in the wrong order (#2046's near tie). "
             + (
                 "As a product the order of the two decides V, so a column of thr, k or th "
                 "owes its refusal there (D12)."
@@ -602,7 +617,7 @@ _CASES = (
         observe=("X", "Z", "W"),
         reference=state_event_tie(),
         axes=Axes(
-            params=({}, {"dtau": 1.0}, {"dtau": -1.0}),
+            params=({}, {"dtau": 1.0}, {"dtau": -1.0}, *_near_rows("dtau")),
             grids=STATE_GRIDS,
             sens=((), ("q", "r"), ("tau", "k", "th")),
         ),
@@ -612,6 +627,8 @@ _CASES = (
             point(1e-10, Aligned(2), ("q", "r")),
             point(1e-12, STATE_OFFSET, ("tau", "k", "th"), dtau=1.0),
             point(1e-8, Aligned(2), ("tau", "k", "th"), dtau=-1.0),
+            point(1e-6, Uniform(31), ("tau", "k", "th"), dtau=NEAR),
+            point(1e-12, Aligned(2), ("tau", "k", "th"), dtau=-NEAR),
         ),
         timeout=20.0,
         note=(
@@ -619,7 +636,9 @@ _CASES = (
             "schedules): X decays through th at t*, W grows at q*Z while X < th, and an event "
             "at tau halves Z. The base row puts tau on t*, which the run locates only to its own "
             "accuracy: their order decides W's columns of tau, k and th, which owe their "
-            "refusal (D12)."
+            f"refusal (D12). Two rows put tau {NEAR:g} either side of t*, within the run's own "
+            "accuracy at loose rtol: there those columns may be refused, never returned in the "
+            "wrong order (#2046's near tie)."
         ),
     ),
     *(_tie_case(n) for n in TIE_LAWS),
