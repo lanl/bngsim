@@ -911,7 +911,9 @@ class _Parser:
         """The operator ``t`` is where an operator may stand, or None."""
         if t.kind == _OP:
             return _OPERATOR_SPELLING.get(t.value)
-        if t.kind == _ID and t.value in _LOGIC_WORDS and t.value not in self.declared:
+        # A declared name never stands here: the commutative inserter has put
+        # a '*' before it, as before any name that follows an operand.
+        if t.kind == _ID and t.value in _LOGIC_WORDS:
             return t.value
         return None
 
@@ -1187,10 +1189,11 @@ def _print_node(n: Node, kids: list[str]) -> str:
     if isinstance(n, Time):
         return "time()"
     if isinstance(n, Neg):
-        # The operand reaches over a power and nothing looser. One that
-        # starts with a sign is bracketed, since ExprTk joins '--' into '+'.
+        # The operand reaches over a power and nothing looser. A negation
+        # under it is bracketed too (its level is 11), so the text never holds
+        # '--', which ExprTk would join into '+'.
         text = kids[0]
-        if _level(n.operand) < 12 or text.startswith("-"):
+        if _level(n.operand) < 12:
             text = _bracket(text)
         return "-" + text
     if isinstance(n, Arith):

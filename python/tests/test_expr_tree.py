@@ -342,6 +342,17 @@ def test_trees_are_the_shapes_exprtk_builds():
     assert parse("1.0") == Num("1.0") and parse("1.0").value == 1.0
 
 
+def test_walk_goes_parents_first_left_to_right():
+    order = [to_exprtk(n) for n in walk(parse("a+b*c-f(x,2)"))]
+    assert order == ["a+b*c-f(x,2)", "a+b*c", "a", "b*c", "b", "c", "f(x,2)", "x", "2"]
+
+
+def test_different_trees_hash_apart(probe):
+    trees = {parse(text) for text, _ in READINGS}
+    assert len({hash(t) for t in trees}) == len(trees)
+    assert hash(parse("a+b")) != hash(parse("a+c")) != hash(parse("a-c"))
+
+
 def test_bracket_kinds_must_match():
     for text in ("(a]", "[a)", "{a)", "(a", "a)", "max(a]"):
         with pytest.raises(ExpressionSyntaxError):
@@ -387,6 +398,9 @@ REFUSALS = [
     ("x << 2", "shift operator"),
     ("x +", "operand expected"),
     ("2e", "malformed number"),
+    ("2ex", "malformed number"),
+    ("2e+x", "malformed number"),
+    ("1e-", "malformed number"),
     ("1e3.5", "malformed number"),
     ("1.2.3", "malformed number"),
     ("x @ y", "character '@'"),
