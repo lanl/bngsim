@@ -34,6 +34,7 @@ SET_DIGESTS = {
     "grid1915": (240, "8065a57b51b64ef2"),
     "random4242": (240, "e2e91a578e56c291"),
     "runs1915": (480, "6f86478f59a3cdc5"),
+    "runs1914_1915": (545, "681276168a0dc381"),
 }
 
 
@@ -45,8 +46,41 @@ def test_each_named_set_holds_its_values(name):
 
 
 def test_the_flip_tables_count_their_sets_runs():
-    assert len(D.draw_set("runs1914")) == _flips.RUNS == I.RUNS["RUNS"]
+    assert len(D.draw_set("runs1914_1915")) == _flips.RUNS == I.RUNS["RUNS"]
     assert len(D.draw_set("runs1915")) == _flips.RUNS_1915 == I.RUNS["RUNS_1915"]
+    by_set = {sec.set: I.RUNS[sec.runs_name] for sec in I.SECTIONS}
+    assert by_set == {"runs1914_1915": 545, "runs1915": 480}
+
+
+def test_the_union_set_runs_each_atol_of_both_sets_once_past_1914s():
+    """#2037: ``runs1914_1915`` is ``runs1914`` as it was, then each atol of
+    ``runs1915`` that one does not run, once: a draw is told by ``1 + d``, so
+    #1915's 192, whose d differ from #1914's in their last bits only, are not
+    run again."""
+    ds = D.draw_set("runs1914_1915")
+    first = D.draw_set("runs1914")
+    assert ds[: len(first)] == first
+    rest = ds[len(first) :]
+    seen = {1 + d for d in first}
+    for d in rest:
+        assert 1 + d not in seen
+        seen.add(1 + d)
+    assert seen == {1 + d for d in first} | {1 + d for d in D.draw_set("runs1915")}
+    assert rest == [d for d in D.draw_set("runs1915") if 1 + d in {1 + x for x in rest}]
+    grid = D.draw_set("grid1915")
+    assert not set(grid[25:217]) & set(rest)
+    # 136 of the 192 differ from #1914's in d, none in atol, and none runs again.
+    assert len(rest) == 282 and len(set(grid[25:217]) - set(first)) == 136
+
+
+def test_the_union_set_runs_an_atol_the_second_set_repeats_once(monkeypatch):
+    sets = {
+        "runs1914": lambda: [0.0, 1e-12, 1e-12],
+        "runs1915": lambda: [0.0, 2e-12, 2e-12 + 1e-30, 3e-12, 2e-12],
+    }
+    monkeypatch.setattr(D, "SETS", {**D.SETS, **sets})
+    assert 1 + 2e-12 == 1 + (2e-12 + 1e-30)
+    assert D._runs1914_1915() == [0.0, 1e-12, 1e-12, 2e-12, 3e-12]
 
 
 def test_1914s_set_runs_one_atol_twice_and_starts_at_the_nightlys():
@@ -763,7 +797,7 @@ def test_the_input_describes_the_committed_table():
     for sec in I.SECTIONS:
         g.entries[sec.name] = {}
         g.why[sec.name] = {}
-    for k, v in {**_flips.FLIPS, **_flips.FLIPS_1915}.items():
+    for k, v in {**_flips.FLIPS, **_flips.FLIPS_1915, **_flips.FLIPS_1912}.items():
         g.entries[sec_of[k.split("|", 1)[0].split("[", 1)[0]]][k] = v
     generated_why = set(_flips.WHY) - {w for s in I.SECTIONS for w in s.why}
     for w in generated_why:
@@ -1478,3 +1512,189 @@ def test_a_mixed_kind_no_text_joins_is_a_problem(tmp_path, monkeypatch):
     g = G.generate({"random:7:10": root}, {"min_state": BY_NAME["min_state"]})
     assert a not in g.entries["t"]
     assert any(p.startswith(a) and "which no text joins" in p for p in g.problems)
+
+
+# ── #2037: #1912's and #1913's cases ────────────────────────────────────────
+
+
+def _pt12(key, sigs, passed=5, types=None):
+    p = ST.Point(key, key.split("|", 1)[0].split("[", 1)[0], n=10, passed=passed)
+    p.sigs.update(sigs)
+    for t in types or [("DIFF", None)]:
+        p.types[t] += 1
+    return p
+
+
+def test_1912s_rule_names_clock_steps_kinds_by_tolerance_and_grid():
+    k10 = "clock_step[a=2.5,b=0.5]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c"
+    u10 = k10.replace("aligned31", "u31")
+    u4 = k10.replace("aligned31", "u4")
+    k12 = k10.replace("1e-10", "1e-12")
+    rule = G.KIND_RULES["1912"]
+    assert rule is G.kind_1912
+    assert G.kind_1912(k10, _pt12(k10, {"short_row": 3})) == "short"
+    assert G.kind_1912(k10, _pt12(k10, {"late_row": 3})) == "short"
+    # A column off past the crossing is #1984's lost jump where the grid's
+    # check catches a short row, and either where a uniform grid's does not.
+    assert G.kind_1912(k10, _pt12(k10, {"tol:dX()/dc": 3})) == "lost1984"
+    assert G.kind_1912(k10, _pt12(k10, {"tol:dX()/dk_clock@x": 3})) == "lost1984"
+    assert G.kind_1912(u10, _pt12(u10, {"tol:dX()/dc": 3})) == "lost1984_or_short"
+    assert G.kind_1912(u4, _pt12(u4, {"tol:dX()/dc": 3})) == "lost1984_or_short"
+    # At rtol 1e-12 the k_clock column is #1985's; another column is not.
+    assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dk_clock@x": 3})) == "k_clock"
+    assert G.kind_1912(k12, _pt12(k12, {"tol:dY()/dk_clock": 3})) == "k_clock"
+    # On the uniform grid a k_clock column off the crossing's row may be a row a
+    # few ulps short holding it past (#1799); at the crossing it is #1985's.
+    u12 = u10.replace("1e-10", "1e-12")
+    assert G.kind_1912(u12, _pt12(u12, {"tol:dX()/dk_clock": 3})) == "k_clock_or_short"
+    assert G.kind_1912(u12, _pt12(u12, {"tol:dX()/dk_clock@x": 3})) == "k_clock"
+    assert G.kind_1912(u12, _pt12(u12, {"tol:dX()/dc": 3})) == "c_floor"
+    # Its c column there is the same floor, not a lost jump; another, nothing.
+    assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dc@x": 3})) == "c_floor"
+    assert G.kind_1912(k12, _pt12(k12, {"tol:dY()/dc": 3})) == "c_floor"
+    assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dkx": 3})) is None
+    # A c column past the floor's size is no floor: left for a hand read.
+    big = _pt12(k12, {"tol:dX()/dc@x": 3})
+    big.ratios = [150.0, 2.7e10]
+    assert G.kind_1912(k12, big) is None
+    big.ratios = [150.0, 190.9]
+    assert G.kind_1912(k12, big) == "c_floor"
+    assert G.kind_1912(k12, _pt12(k12, {"short_row": 5, "tol:dX()/dk_clock@x": 2})) == (
+        "short+k_clock"
+    )
+    assert G.kind_1912(k12, _pt12(k12, {"short_row": 2, "tol:dX()/dk_clock@x": 5})) == (
+        "k_clock+short"
+    )
+    # A failure no text names is left unnamed: a finding, not an entry.
+    assert G.kind_1912(k10, _pt12(k10, {"tol:X()": 3})) is None
+    assert G.kind_1912(k10, _pt12(k10, {"cverr": 3})) is None
+    assert G.kind_1912(k10, _pt12(k10, {"lost:job": 1, "short_row": 3})) is None
+
+
+def test_1912s_rule_names_the_weak_clocks_kinds_by_case():
+    step = "clock_step_weak[a=3.0,b=0.08]|rtol=1e-06,grid=u4,sens=kx+k_clock"
+    saw = step.replace("clock_step_weak", "clock_sawtooth_weak")
+    tri = step.replace("clock_step_weak", "clock_triangle_weak")
+    plain = "clock_sawtooth_weak[a=3.0,b=0.001]|rtol=1e-09,grid=u4,sens=none"
+    assert G.kind_1912(step, _pt12(step, {"tol:dX()/dk_clock": 3})) == "weak_twice"
+    assert G.kind_1912(saw, _pt12(saw, {"tol:dY()/dk_clock": 3})) == "weak_cols"
+    # The triangle's columns are not known to go wrong: unnamed.
+    assert G.kind_1912(tri, _pt12(tri, {"tol:dX()/dk_clock": 3})) is None
+    # Only the k_clock column is named.
+    assert G.kind_1912(saw, _pt12(saw, {"tol:dX()/dkx": 3})) is None
+    for sig in ("timeout", "stall", "cverr", "conv"):
+        assert G.kind_1912(tri, _pt12(tri, {sig: 3})) == "weak_stall"
+    assert G.kind_1912(saw, _pt12(saw, {"timeout": 2, "tol:dX()/dk_clock": 5})) == (
+        "weak_cols+weak_stall"
+    )
+    assert G.kind_1912(plain, _pt12(plain, {"tol:Y()": 3})) == "weak_plain"
+    # A species off in a run with columns is not the plain run's kind.
+    assert G.kind_1912(saw, _pt12(saw, {"tol:Y()": 3})) is None
+    assert G.kind_1912(plain, _pt12(plain, {"short_row": 3})) is None
+
+
+def test_1912s_rule_names_no_kind_in_the_other_cases():
+    for c in ("time_window", "decay_bend", "event_row_short", "clock_sawtooth_literal"):
+        key = f"{c}|rtol=1e-10,grid=u4,sens=none"
+        for sig in ("short_row", "tol:X()", "timeout", "tol:dX()/dk_clock"):
+            assert G.kind_1912(key, _pt12(key, {sig: 3})) is None, (c, sig)
+
+
+def test_1912s_section_is_measured_on_1915s_runs_with_its_texts():
+    sec = next(s for s in I.SECTIONS if s.name == "1912")
+    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
+    assert sec.flips_name == "FLIPS_1912"
+    covered = {c for s in I.SECTIONS for c in s.cases}
+    assert covered == set(BY_NAME), set(BY_NAME) - covered
+    assert sum(len(s.cases) for s in I.SECTIONS) == len(BY_NAME)
+    assert len(sec.cases) == 24
+    why = {k: v for s in I.SECTIONS for k, v in s.why.items()}
+    for kind in ("short", "k_clock", *sec.why):
+        assert why[kind].startswith(G.ON_FAILED), kind
+    for kind in ("weak_twice", "weak_cols", "weak_stall", "weak_plain"):
+        assert "#1779" in sec.why[kind], kind
+    for kind in ("weak_twice", "weak_cols"):
+        assert "with no error" in sec.why[kind], kind
+
+
+def test_a_near_miss_is_read_against_each_runs_own_allowance():
+    """#2037: ``clock_step`` holds species to k_state = 1e3 and columns to
+    k_sens = 50. A run's column ratio of 45 is 0.9 of its allowance: near,
+    though under a tenth of the larger k; a mark failing at 70 is within 1.5
+    times of its allowance, and one at 80 is not."""
+
+    def pt(cols, failed=0, state=1.0):
+        p = ST.Point("x|1", "clock_step", n=len(cols), passed=len(cols) - failed, k=1e3)
+        p.ratios = [max(state, c) for c in cols]
+        p.fracs = [max(state / 1e3, c / 50.0) for c in cols]
+        return p
+
+    assert G.near(pt([45.0] * 10), band=True) == (45.0, 45.0)
+    assert G.near(pt([45.0] * 10), band=False) is None  # its median is high
+    assert G.near(pt([5.0] * 9 + [45.0]), band=False) == (45.0, 5.0)
+    assert G.near(pt([5.0] * 9 + [20.0]), band=True) is None  # 0.4 of 50
+    # A species ratio of 600 is 0.6 of k_state: under the band, beside columns at 5.
+    assert G.near(pt([5.0] * 10, state=600.0), band=True) is None
+    assert G.near_mark(pt([70.0] + [90.0] * 9, failed=10)) == (70.0, 90.0)
+    assert G.near_mark(pt([80.0] * 10, failed=10)) is None
+
+
+def test_1914s_rule_names_a_point_that_failed_two_ways_for_both():
+    """#2037: on #1915's runs a #1914 point failed as #1799's short row on 9
+    runs and as #2000's lost w column on 1; the rule reads each run, most
+    first, and a run it cannot name leaves the point unnamed."""
+    lost_key = "pulse_clock[T0=-49.95]|rtol=1e-10,grid=aligned31,sens=w"
+    moved_key = "step_clock[k1=30.0]|rtol=1e-12,grid=aligned2,sens=k0"
+    assert G.kind_1914(lost_key, _pt12(lost_key, {"short_row": 9, "tol:dY()/dw": 1})) == (
+        "short+lost"
+    )
+    assert G.kind_1914(moved_key, _pt12(moved_key, {"tol:dX()/dk1": 5, "short_row": 2})) == (
+        "moved+short"
+    )
+    assert G.kind_1914(moved_key, _pt12(moved_key, {"late_row": 3})) == "short"
+    plain = "pulse_clock[c=12.5]|rtol=1e-12,grid=u4,sens=none"
+    assert G.kind_1914(plain, _pt12(plain, {"cverr": 3, "short_row": 1})) == "plain1996+short"
+    assert G.kind_1914(moved_key, _pt12(moved_key, {"short_row": 3, "timeout": 1})) is None
+    assert G.kind_1914(moved_key, _pt12(moved_key, {"short_row": 2, "tol:dX()/dk1": 2})) is None
+    # The texts of #1914's kinds a mixed kind joins all open alike.
+    why = {k: v for s in I.SECTIONS for k, v in s.why.items()}
+    for kind in ("short", "lost", "moved", "abs", "plain1996", "short_past"):
+        assert why[kind].startswith(G.ON_FAILED), kind
+
+
+def test_a_near_miss_reports_the_run_nearest_its_own_allowance():
+    """A species ratio of 600 is 0.6 of k_state; a column ratio of 45 is 0.9 of
+    k_sens = 50. The near miss is the column's run, and its ratio is 45."""
+    p = ST.Point("x|1", "clock_step", n=10, passed=10, k=1e3)
+    runs = [(600.0, 5.0), (1.0, 45.0)] + [(1.0, 5.0)] * 8
+    p.ratios = [max(s, c) for s, c in runs]
+    p.fracs = [max(s / 1e3, c / 50.0) for s, c in runs]
+    assert G.near(p, band=False) == (45.0, 5.0)
+
+
+def test_check_names_a_changed_count_of_1912s_cases():
+    text = Path(_flips.__file__).read_text()
+    key = next(iter(_flips.FLIPS_1912))
+    passed, kind = _flips.FLIPS_1912[key]
+    changed = text + f"\nFLIPS_1912[{key!r}] = ({passed - 1}, {kind!r})\n"
+    assert any(d.startswith(f"FLIPS_1912[{key!r}]") for d in G.check(changed))
+
+
+def test_the_near_rules_take_the_median_and_the_lowest_run_by_allowance():
+    """Columns held to k_sens = 50 beside species to 1e3. A point whose species
+    lead its ratios and whose columns lead its allowance is read by the
+    allowance: its median there (0.6) is within two thirds of its nearest run
+    (0.92), though its median ratio (100) is past two thirds of that run's 46.
+    A mark failing every run is near by its run at 1.45 of its allowance (a
+    species ratio of 1450), not by its lowest ratio (a column at 76, 1.52)."""
+
+    def point(runs, passed):
+        p = ST.Point("x|1", "clock_step", n=len(runs), passed=passed, k=1e3)
+        p.ratios = [max(s, c) for s, c in runs]
+        p.fracs = [max(s / 1e3, c / 50.0) for s, c in runs]
+        return p
+
+    near = point([(100.0, 30.0)] * 3 + [(1.0, 46.0), (1.0, 5.0)], passed=5)
+    assert G.near(near, band=False) == (46.0, 100.0)
+    mark = point([(1.0, 76.0), (1450.0, 1.0), (1.0, 90.0)], passed=0)
+    assert G.near_mark(mark) == (1450.0, 90.0)

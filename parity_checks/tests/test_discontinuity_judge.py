@@ -169,10 +169,11 @@ def test_a_point_is_judged_against_its_reference_and_a_wrong_reference_fails_it(
 
 def test_a_known_point_keeps_its_true_outcome_and_names_its_issue():
     case = BY_NAME["clock_step"]
-    key = next(k for k, v in sorted(case.known.items()) if v.issue == 1799)
+    key = next(k for k, v in sorted(case.known.items()) if v.issue == 1985)
     p = next(q for q in case.points() if case.key(q) == key)
     row = S.run_point(case, p)
-    assert row.extra["known"] == 1799 and row.note.startswith("known #1799")
+    assert row.outcome == "DIFF"
+    assert row.extra["known"] == 1985 and row.note.startswith("known #1985")
 
 
 def test_a_run_must_report_the_sample_times_it_was_given_to_the_bit():

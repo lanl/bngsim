@@ -115,7 +115,7 @@ def _clock_spec(shape: str, literal: tuple[float, float] | None = None) -> Spec:
     )
 
 
-def _clock_case(shape, rows, known, slice_, note, exclude=None):
+def _clock_case(shape, rows, known, slice_, note):
     spec = _clock_spec(shape)
     return Case(
         name=f"clock_{shape}_weak",
@@ -142,7 +142,6 @@ def _clock_case(shape, rows, known, slice_, note, exclude=None):
         slice=slice_,
         judge=Judge() if shape == "step" else WINDOW_JUDGE,
         known=known,
-        exclude=exclude or {},
         timeout=10.0,
         note=note,
     )
@@ -186,10 +185,13 @@ def _marks(shape: str, table, literal: bool = False) -> dict:
 # The step at b = +-1e-10 keeps #1779's 42% in its k_clock column, but that
 # column is 5.6e-11: below its absolute tolerance at rtol 1e-6 and 1e-9, and
 # 473 (222) times it at 1e-11, inside k = 1e3. Its convergence row is what fails.
+# The triangle at b = 0.01 is in the flip table (#2037): with columns it
+# passed 2 of #1915's 480 runs at rtol 1e-9, and at 1e-11 it stalls on some and
+# runs out of time on others, which no one strict mark holds.
 TRIANGLE_MARKS = _marks(
     "triangle",
     {
-        **{(b, r, True): STALL for b in (0.05, 0.03, 0.01) for r in ("1e-09", "1e-11")},
+        **{(b, r, True): STALL for b in (0.05, 0.03) for r in ("1e-09", "1e-11")},
     },
 )
 STEP_MARKS = {
@@ -207,10 +209,12 @@ STEP_MARKS = {
         for a, b in ((3.0, 1e-10), (1.0, -1e-10))
     },
 }
+# The sawtooth's columns at rtol 1e-6 are wrong on most runs but right on some
+# (26 to 59 of #1915's 480 at b = 0.08, 0.03 and 0.01, and at b = 0.05): they
+# are in the flip table, which names their wrong columns (#2037).
 SAWTOOTH_MARKS = _marks(
     "sawtooth",
     {
-        **{(b, "1e-06", True): WRONG for b in (0.08, 0.03, 0.01)},
         **{(b, "1e-09", True): STALL for b in (0.08, 0.05)},
         **{(b, "1e-09", True): CUT for b in (0.03, 0.01, 1e-3, 1e-4, 1e-6, 0.0, -1e-10)},
         **{(b, "1e-09", True): WRONG for b in (1e-10, -1e-6, -1e-4)},
@@ -234,42 +238,10 @@ def _p(rtol, b=None, cols=True):
     return point(rtol, Uniform(4), CLOCK_COLS if cols else (), **row)
 
 
-#: Points whose outcome is a coin flip: each passed on some and failed on
-#: others of 12 runs whose atol differed by 1 part in 1e12, which moves the step
-#: sequence by an ulp (macOS arm64). No mark can hold them, and they would flap
-#: from night to night. Left out, a regression that made them fail every time
-#: would not be seen here; #1779 stays in view at rtol 1e-11 and through the
-#: convergence rows at b = +-1e-10.
-def _flip(passed: int, of: int = 12, extra: str = "", rare: bool = False) -> str:
-    return (
-        f"a{' rare' if rare else ''} coin flip on the step sequence: passed {passed} of {of} "
-        f"runs whose atol differed by 1 part in 1e12{extra}"
-    )
-
-
-STEP_EXCLUDE = {
-    _key("step", b, r, True): _flip(n)
-    for (b, r), n in {
-        (0.08, "1e-06"): 3,
-        (0.08, "1e-09"): 3,
-        (0.05, "1e-06"): 1,
-        (0.05, "1e-09"): 4,
-        (0.03, "1e-06"): 3,
-        (0.03, "1e-09"): 7,
-    }.items()
-}
-SAWTOOTH_EXCLUDE = {
-    _key("sawtooth", 0.05, "1e-06", True): _flip(1),
-    _key("sawtooth", 1e-3, "1e-09", False): _flip(
-        12, extra=", after failing 2 of 8 such runs before", rare=True
-    ),
-}
-TRIANGLE_EXCLUDE = {
-    _key("triangle", 0.05, "1e-06", True): _flip(5, extra=", the others cut off at 10 s"),
-    _key("triangle", 0.03, "1e-06", True): _flip(
-        11, extra=", the other cut off at 10 s (and 10 of 10 in another set)", rare=True
-    ),
-}
+# The points whose outcome rides on the step sequence are left out by the flip
+# table (``_cases/_flips.py``), with their counts over #1915's 480 runs (#2037):
+# no mark can hold them, and they would flap from night to night. #1779 stays
+# in view at rtol 1e-11 and through the convergence rows at b = +-1e-10.
 
 # The slices hold points whose outcome held on every such draw, and none whose
 # failure type varies (the triangle at b = 0.01 and rtol 1e-11 stalls as "no
@@ -448,18 +420,14 @@ CASES = (
         _NOTE.format(shape="triangle")
         + " Judged by each column's window peak: inside the pulse the k_clock column runs "
         "about 3e4 times its end value.",
-        TRIANGLE_EXCLUDE,
     ),
-    _clock_case(
-        "step", STEP_ROWS, STEP_MARKS, STEP_SLICE, _NOTE.format(shape="step"), STEP_EXCLUDE
-    ),
+    _clock_case("step", STEP_ROWS, STEP_MARKS, STEP_SLICE, _NOTE.format(shape="step")),
     _clock_case(
         "sawtooth",
         SAWTOOTH_ROWS,
         SAWTOOTH_MARKS,
         SAWTOOTH_SLICE,
         _NOTE.format(shape="sawtooth") + " Judged by each column's window peak, as the triangle.",
-        SAWTOOTH_EXCLUDE,
     ),
     _literal_case("sawtooth"),
     Case(

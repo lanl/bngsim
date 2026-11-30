@@ -3,8 +3,8 @@
 ``_cases/_flips.py`` lists the points left out of the sweep because their
 outcome rides on the step sequence, each with how many of its runs passed and
 why the others failed. This writes it from what records measured, section by
-section (#1914's cases from a record of ``runs1914``, #1915's from one of
-``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
+section (#1914's cases from a record of ``runs1914_1915``, #1915's and #1912's
+and #1913's from one of ``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
 give: the prose, the texts of each failure kind, and the entries no record of
 these sets can reproduce.
 
@@ -35,7 +35,7 @@ signatures no rule names (a new kind of failure is a finding to file, not an
 entry to write blind); a carried entry the record contradicts.
 
 ``check`` compares a generated module with the committed one by what it
-means: ``RUNS``, ``RUNS_1915``, ``WHY``, ``FLIPS``, ``FLIPS_1915``, ``ALL``
+means: ``RUNS``, ``RUNS_1915``, ``WHY``, ``FLIPS``, ``FLIPS_1915``, ``FLIPS_1912``, ``ALL``
 and every case's ``for_case``.
 """
 
@@ -94,24 +94,31 @@ def _lost(pt: ST.Point) -> bool:
 
 
 def kind_1914(key: str, pt: ST.Point) -> str | None:
-    """#1914's generator's rules, as it ran them, each held to the failure it
-    names: CV_ERR_FAILURE (#1996 in a plain run), a row come back short
+    """#1914's generator's rules, each held to the failure it names, read run
+    by run as #1915's are, so a point whose failing runs failed two ways is
+    named for both, most first (#2037; no entry of #1914's own runs failed two
+    ways): CV_ERR_FAILURE (#1996 in a plain run), a row come back short
     (#1799), or a column's error, named by where it shows."""
     if _lost(pt):
         return None
-    if _only(pt, "cverr"):
-        return "plain1996" if _sens(key) == "none" else "sens_cverr"
-    if _only(pt, "short_row", "late_row"):
-        return "short"
-    if not _columns(pt):
-        return None
-    if key.startswith("abs_state"):
-        return "abs"
-    if key.startswith("step_clock[T0"):
-        return "short_past"
-    if key.startswith("pulse_clock[T0") and "rtol=1e-10" in key:
-        return "lost"
-    return "moved"
+    plain = _sens(key) == "none"
+
+    def run(sig: str) -> str | None:
+        if sig == "cverr":
+            return "plain1996" if plain else "sens_cverr"
+        if sig in ("short_row", "late_row"):
+            return "short"
+        if not sig.startswith("tol:d"):
+            return None
+        if key.startswith("abs_state"):
+            return "abs"
+        if key.startswith("step_clock[T0"):
+            return "short_past"
+        if key.startswith("pulse_clock[T0") and "rtol=1e-10" in key:
+            return "lost"
+        return "moved"
+
+    return _most(pt, run)
 
 
 def _case(key: str) -> str:
@@ -268,11 +275,76 @@ def kind_1915_3(key: str, pt: ST.Point) -> str | None:
     return None
 
 
+#: ``clock_step``'s c column at rtol 1e-12 is read as #1985's floor only on a
+#: point whose judged runs all stay under this many times their tolerance: the
+#: floor reads 69 to 191, and a lost jump (#1984) about 1e9 or more. The
+#: signature does not say which, so a point past it is left for a hand read.
+C_FLOOR_MAX = 1e3
+
+#: #1912's weakly coupled clock cases: #1779's crossing, which the clock
+#: carries far faster than its species.
+WEAK_CLOCK = ("clock_step_weak", "clock_sawtooth_weak", "clock_triangle_weak")
+
+
+def kind_1912(key: str, pt: ST.Point) -> str | None:
+    """#1912's and #1913's, as most of a point's failing runs failed, each
+    held to the failure its text names. ``clock_step``: a row on the crossing
+    come back short (#1799); at rtol 1e-12 the k_clock column at the crossing
+    past the allowance (#1985), or the c column beside it past it by its error
+    alone, #1985's floor on the crossing's other column, and on the uniform
+    grid a k_clock column off a row at the crossing either of those or a row
+    a few ulps short holding it past (#1799); otherwise a column off past the crossing, its
+    jump lost (#1984), except on the uniform grid, whose check lets a row on
+    the crossing come back short by a few ulps, holding the column past it
+    (#1799): there either, as a signature cannot tell them apart, and a point
+    whose runs all show one is read by hand (``KIND_OVERRIDES``). The weakly coupled clock cases (#1779): a
+    stall, cut off by the case's limit or giving out; a column wrong with no
+    error; a plain run's species past the allowance."""
+    if _lost(pt):
+        return None
+    name = _case(key)
+    if name == "clock_step":
+        rtol12 = "rtol=1e-12" in key
+        uniform = "grid=u31" in key or "grid=u4" in key
+
+        def run(sig: str) -> str | None:
+            if sig in ("short_row", "late_row"):
+                return "short"
+            if not sig.startswith("tol:d"):
+                return None
+            col = sig.split("@", 1)[0]
+            if rtol12:
+                if col.endswith("/dk_clock"):
+                    held = uniform and not sig.endswith("@x")
+                    return "k_clock_or_short" if held else "k_clock"
+                floor = col.endswith("/dc") and max(pt.ratios, default=0.0) < C_FLOOR_MAX
+                return "c_floor" if floor else None
+            return "lost1984_or_short" if uniform else "lost1984"
+
+        return _most(pt, run)
+    if name in WEAK_CLOCK:
+
+        def weak(sig: str) -> str | None:
+            if sig in ("timeout", "stall", "cverr", "conv"):
+                return "weak_stall"
+            if sig.startswith("tol:d") and sig.split("@", 1)[0].endswith("/dk_clock"):
+                return {"clock_step_weak": "weak_twice", "clock_sawtooth_weak": "weak_cols"}.get(
+                    name
+                )
+            if sig.startswith("tol:") and _sens(key) == "none":
+                return "weak_plain"
+            return None
+
+        return _most(pt, weak)
+    return None
+
+
 KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
     "1914": kind_1914,
     "1915-1": kind_1915_1,
     "1915-2": kind_1915_2,
     "1915-3": kind_1915_3,
+    "1912": kind_1912,
 }
 
 
@@ -281,14 +353,21 @@ KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
 
 def near(pt: ST.Point, band: bool) -> tuple[float, float] | None:
     """(max, median) of a point that passed every run but came close, or
-    None."""
-    rs = pt.ratios
-    if not rs or pt.k <= 0:
+    None. Each run is read against its own allowance (``Point.fracs``: its
+    species' ratio over k_state or its columns' over k_sens, whichever is
+    nearer), so a case whose two k differ (#2037: ``clock_step``'s k_sens of
+    50 beside a k_state of 1e3) is read by the one its run is near; the
+    numbers returned are that run's ratio and the median ratio. Where the two
+    k are equal that run has the largest ratio, as a text's "at up to" says;
+    where they differ it need not (no such case has a near entry yet)."""
+    fs = pt.fracs
+    if not fs or len(fs) != len(pt.ratios):
         return None
-    mx, med = max(rs), _median(rs)
-    if mx > NEAR_HALF * pt.k and med <= NEAR_MEDIAN * mx and len(set(rs)) > 1:
+    top = max(range(len(fs)), key=fs.__getitem__)
+    mx, med = pt.ratios[top], _median(pt.ratios)
+    if fs[top] > NEAR_HALF and _median(fs) <= NEAR_MEDIAN * fs[top] and len(set(fs)) > 1:
         return mx, med
-    if band and mx > pt.k / BAND:
+    if band and fs[top] > 1 / BAND:
         return mx, med
     return None
 
@@ -301,12 +380,13 @@ def _median(rs) -> float:
 
 def near_mark(pt: ST.Point) -> tuple[float, float] | None:
     """(min, median), over the runs its ratio judged, of a point that failed
-    every run but on one of those came within ``BAND`` of k."""
-    rs = pt.ratios
-    if not rs or pt.passed:
+    every run but on one of those came within ``BAND`` of its allowance, each
+    run read against its own (``near``)."""
+    fs = pt.fracs
+    if not fs or pt.passed or len(fs) != len(pt.ratios):
         return None
-    mn = min(rs)
-    return (mn, _median(rs)) if mn < BAND * pt.k else None
+    low = min(range(len(fs)), key=fs.__getitem__)
+    return (pt.ratios[low], _median(pt.ratios)) if fs[low] < BAND else None
 
 
 def _beside_short(pt: ST.Point) -> ST.Point:
@@ -613,8 +693,8 @@ def check(text: str, committed=None, cases=None) -> list[str]:
     for name in ("RUNS", "RUNS_1915"):
         if ns.get(name) != getattr(committed, name):
             out.append(f"{name}: {ns.get(name)!r} for {getattr(committed, name)!r}")
-    for name in ("WHY", "FLIPS", "FLIPS_1915", "ALL"):
-        a, b = ns.get(name, {}), getattr(committed, name)
+    for name in ("WHY", "FLIPS", "FLIPS_1915", "FLIPS_1912", "ALL"):
+        a, b = ns.get(name, {}), getattr(committed, name, {})
         for k in sorted(set(a) | set(b)):
             if a.get(k) != b.get(k):
                 out.append(f"{name}[{k!r}]: {_short(a.get(k))} for {_short(b.get(k))}")

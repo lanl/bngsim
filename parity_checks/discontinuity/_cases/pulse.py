@@ -316,7 +316,7 @@ PULSE_JUDGE = Judge(
         "2.13e3, and gauss_time 962, on columns that cancel to 0 past the pulse (c and w); at "
         "1e-10 they reach 776. So k = 5e3 is 2.1 times the worst of them, and the marks of "
         "#1997 and #1998 judged by it lie 1.5 "
-        "times above it at their lowest (triangle_clock on one run of 263) and 2.2 times "
+        "times above it at their lowest (triangle_clock, over #2037's 545 runs) and 2.2 times "
         "otherwise. The convergence rows are off: from 1e-10 to 1e-12 the control's error grows "
         "about 25 to 30 times, which the rule reads as an error that stops falling"
     ),
@@ -518,7 +518,8 @@ CASES = (
         (
             "The control beside triangle_clock: the Gaussian of gauss_time on a counter clock, no "
             "corner and no switch. With the counter at 0.05 its middle row has #1998's moved "
-            "state on 107 of 263 runs whose atol differed by up to 2.5e-11 of itself (left out), "
+            "state on 233 of #2037's 545 runs whose atol differed by up to 2.5e-11 of itself "
+            "(left out), "
             "where triangle_clock's apex rows have it on every run, at 1.2e4 to 6.2e4 times their "
             "tolerance. It has no crossing, so its aligned31 and offset31 grids ask for the same "
             "rows; its rows are the triangles' narrow and 0.1-wide ones."

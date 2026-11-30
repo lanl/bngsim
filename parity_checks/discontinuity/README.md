@@ -74,9 +74,9 @@ A case is a `Case` in `_cases/<family>.py` (`_case.py` documents each field):
   and fails on others as atol moves in its last digits (by 1 part in 1e12 to 2.5
   in 1e11), or one that passed every such run but came within 2 times of its
   allowance on one, from a median well below it. No mark can hold such a point,
-  and it would flap from night to night. #1914's and #1915's cases take theirs
-  from `_cases/_flips.py`, which `discontinuity_draws.py flips` writes from draw
-  records (below);
+  and it would flap from night to night. Every case takes its own from
+  `_cases/_flips.py`, which `discontinuity_draws.py flips` writes from draw
+  records (below; #1912's and #1913's cases since #2037);
 * **its known failures**: a point that fails on main for a filed bug names the
   issue (`Known`), and the narrowest type it fails with, as a class or as the
   name of one of bngsim's (`"SimulationError"`, `"SimulationTimeout"` for a
@@ -152,12 +152,12 @@ off) says why in `Judge.why`.
 change to the suite itself (a case, a reference, a judge), or to code no run of
 the suite reaches. The same build on the same runner is deterministic: a
 record's draw at d = 0 is the nightly's own run, and on macOS arm64 it gives
-back every one of the 11,775 rows, each point's outcome, subclass, note and
-ratios and each convergence row's outcome.
+back every one of the nightly's rows (11,775 when #2002 checked it), each
+point's outcome, subclass, note and ratios and each convergence row's outcome.
 
 **Read distributions** when the change can: the integrator, CVODES's options,
 the compiler or platform, a new solver option, and #1781's phase 3 above all.
-One run's rows then mix real changes with the flips #1914 and #1915 found:
+One run's rows then mix real changes with the flips the draws found:
 points whose outcome changes on some step sequences only, some of them on one
 run in 480. The flip table is what those runs found, not a bound.
 
@@ -204,6 +204,7 @@ an efficiency core runs slower, and a run near its budget could time out there.
 | `d0` | 1 | the nightly's own run |
 | `runs1914` | 263 | #1914's runs: d = 0, `sym24` (24 over \|d\| <= 1e-12), `up23` (1e-12 to 2.3e-11), `m192` (+-(m·0.2603e-12 + 0.0137e-12)) and `review23_1914`, its review's 23. d = 1e-12 runs twice |
 | `runs1915` | 480 | #1915's runs: `grid1915` (240, d = 0 first) and `random4242` (240) |
+| `runs1914_1915` | 545 | #2037's, for #1914's cases: `runs1914`, then the 282 of `runs1915` whose `1 + d` it does not hold. 136 of `grid1915`'s 192 differ from `m192` in d's last bits but not in `1 + d`, and do not run again. A case's atol rounds once more, so at rtol 1e-10 draws 11 and 484 give one atol: a point there has 543 distinct runs |
 | `random:SEED:N` | N | fresh draws by #1915's random rule, for a new round |
 
 **A record** is a directory: a header (the set, the build, the suite's digest,
@@ -271,7 +272,7 @@ state (#1916); the record and the comparison are the evidence.
 
 ```bash
 .venv/bin/python parity_checks/discontinuity/discontinuity_draws.py flips \
-    --record runs1914=/tmp/draws/r1914 --record runs1915=/tmp/draws/r1915 --check
+    --record runs1914_1915=/tmp/draws/u --record runs1915=/tmp/draws/r1915 --check
 ```
 
 `--check` compares the table it would write with the committed one by what it
@@ -289,19 +290,114 @@ corrected, and a near mark's runs judged by its ratio counted. And 25 of part
 2's points whose failing runs failed in two ways, named before by the way most
 failed, are now named for both (`short+moved`: #1799's short row on most of
 them, #1998's moved state on the others), each such kind's text joining its
-parts'. Eight flips whose kind no rule tells from its runs' signatures are carried
-with what their runs showed (`KIND_OVERRIDES`). From the
+parts'. Eight flips whose kind no rule tells from its runs' signatures were
+carried with what their runs showed (`KIND_OVERRIDES`; 11 since #2037). From the
 records, `_flipgen.py` measures each entry's count, its kind (from its failing
 runs' signatures, by each section's rules), the type flips, and the near misses
 by #1915's rules. It carries what a record of these sets cannot give: 38 points
 a review's own draws found, which kept one outcome on all of this set's runs
-here, and 3 carriers, left out so their group's convergence row holds; each is
+here, and 5 carriers (3 then, 2 from #2037), left out so their group's
+convergence row holds; each is
 checked against the record. It refuses to write a table from records of two
 builds, from a record made with solver options, or from one with lost runs, and
 a table with a mark that passed or failed as two types, an unmarked point that
 fails every run, a convergence row of the kept points that fails on a draw, or
 a flip whose failure no rule names: each rule names a kind only for the failure
 its text describes, so a new kind of failure is a finding to file.
+
+**#2037: the whole suite under draws.** Until #2037 the table covered #1914's
+and #1915's cases only. Now every point of all 65 cases, exclusions included,
+has run under draws: #1912's and #1913's 24 cases on `runs1915`'s 480, as
+#1915's were, and #1914's 14 on `runs1914_1915`'s 545, every atol either set
+ever ran them at (main at 43cfa329, macOS arm64). Its records were made at
+suite a445969f. After them the branch changed only what decides no draw's
+outcome or signature: marks (which prefix a failing note with "known #N:",
+which `signature` reads past), slices, notes and judges' texts, the table, and
+the generator. All 68 of main's `FLIPS` counts come back on the union record's
+first 263 draws. The suite's digest has moved, so `record` would not resume
+those records, and `flips` does not ask it to. The table went from 568 entries to
+629, and 51 nightly rows left the sweep: 30 points it kept that changed
+outcome on some runs, and 21 marks that passed on some. Three convergence
+rows are new: a group that holds a mark has none, and `step_clock[k1=30.0]`'s
+column groups on aligned2, aligned31 and u31 lost theirs, #1998's at rtol
+1e-12, to the table. Each passed all 545 runs. Five convergence rows keep
+their key and judge fewer points, their group having lost a flip or a carrier
+(`step_clock[c=12.5,k_clock=0.5]` on aligned2, `[c=200.0,k_clock=8.0]` and
+`[c=50.74]` on aligned31, and `step_state`'s two); each holds on every draw.
+No other row's outcome or subclass changed, and one row's mark names another
+issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and
+#1985's now (below). The sweep has 11,727 rows.
+
+- **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
+  one outcome on every run, none near its allowance. The four clock cases did
+  not.
+  - `clock_step` (22): at rtol 1e-10 its row on the crossing comes back short
+    on some step sequences (#1799), and on others the c column's jump is lost,
+    dX/dc exactly 0 from the crossing on, with no error (#1984). On the
+    uniform grid the short row is too few ulps short for the grid's check
+    and holds the column past the crossing instead (dX/dc = 6.67 for 0). At
+    rtol 1e-12 #1985's floor fails most runs, the k_clock column at 75 to 364
+    times its tolerance and the c column beside it at 69 to 191, but on 13 to
+    41% of them a row at or past the crossing holds the columns at 14 to 36,
+    under k_sens = 50: 10 of its 15 marks there passed on some, and with
+    #1984's 11 came out. On the uniform grid 31 of those runs are #1799's
+    instead, a row a few ulps short holding dX/dk_clock at 250 for 0. On that
+    grid a column's signature cannot tell #1984's lost jump (0 for 2.45) from
+    #1799's held column (6.67 for 0); the two points whose runs all show one
+    are read by hand (`KIND_OVERRIDES`). #1984 has no mark
+    left: its point passed 423 of 480 runs, and whether a run loses the jump
+    rides on where the step sequence puts the crossing beside the row, so no
+    point of it fails on every run. The table names it on 8 points. #1985
+    keeps the 5 marks that failed all 480: u4 on each row, where their closest
+    run was 1.50 times k_sens, and offset31 at a = 1, b = -1 and at a = 2.5,
+    b = 0.5. The last was #1799's mark, but #1985's columns fail it on 292 of
+    those runs and its short row on 188, so it is #1985's now.
+  - `clock_step_weak` (6, the 10 hand-written exclusions' 6): the k_clock
+    columns come back at exactly twice their value at t = 30 on 149 to 413 of
+    the 480 runs, with no error (#1779), the nightly's own run at rtol 1e-9
+    among them on macOS.
+  - `clock_sawtooth_weak` (9): with columns at rtol 1e-6 its k_clock columns
+    come back of the other sign and about 5e4 times their size on 421 to 455
+    runs, with no error (#1779): dX/dk_clock = 2035 for -0.042 at b = 0.05.
+    Three marks among them passed on 26 to 59 runs. Four plain runs at 1e-9
+    come back with Y about 3.1e-6 high on 3 to 8 runs, 1.0e3 to 1.1e3 times
+    their tolerance where their other runs hold a median of 6; one more
+    passed all 480 but rose to 668.
+  - `clock_triangle_weak` (4): stalls on some step sequences, cut off at
+    10 s on 57 and 89 runs at b = 0.03 and 0.05 where the runs that passed
+    took 0.6 s or less; b = 0.01's marks passed 2 runs at rtol 1e-9 and at
+    1e-11 failed as a stall on some runs and a time-out on others.
+- **#1914's cases** (`FLIPS`, 68 entries to 88): 66 of the 68 kept their kinds
+  over the 282 new runs, and every count is now of 545. 12 points it kept changed
+  outcome on 1 or 2 runs: `abs_state` (5, #1999's kd column at the corner,
+  2e-9 to 2e-7 of itself off), `pulse_clock` and `step_clock` (3 each,
+  #1799's short row) and `triangle_time` (1, a roundoff step: CVODE's
+  t + h == t at the pulse's leading edge, which bngsim warns of, #1837, and
+  the c column off from there). 5 marks passed on 1 run: `step_clock[k1=30.0]`
+  at rtol 1e-12 (#1998, offset31 keeps its mark) and `sawtooth_coupled[a=1.0,
+  b=-1.0]` at 1e-6 (#1799). The other two: `pulse_clock[T0=-49.95,
+  c=0.04999999999999716]` at rtol 1e-10 on aligned31 failed as #1799's short
+  row on 9 runs (8 distinct atols: draws 11 and 484 share one) and as #2000's
+  lost w column on 1, so #1914's rule now reads
+  runs one by one, as #1915's do (no point failed two ways on #1914's own
+  runs); and at 1e-12 on aligned31, a near miss before, it failed once as a
+  short row. One kept point passed all 545 but rose to 0.76 of its allowance
+  (#1997's residue, `NEAR_TEXT`), and two convergence rows of
+  `step_state` failed on one draw each: on one its rtol 1e-10 point rose to 129
+  times its tolerance, a crossing located off in time (#2005's kind); on the
+  other its rtol 1e-8 point came in at 9.8 against its median of 37, so that
+  1e-10's usual 102 reads as a rise. Each such point is carried out (`CARRIED`,
+  `carrier_located` and `carrier_low`) so its row holds on every draw.
+- **#1915's cases** (`FLIPS_1915`, 500 entries) came back as they were.
+
+The near rules now read each run against its own allowance (`Point.fracs`):
+`clock_step` holds its columns to k_sens = 50 beside a k_state of 1e3, and
+read against the larger k its #1985 marks looked within 1.5 times of it, while
+a column near 50 would have gone unseen. `clock_step` and `cube_switch` are the
+only cases whose two k differ, both new to the table, so no other entry moved.
+Four slices took a point the table now leaves out; each takes a neighbour that
+kept its outcome on every run (`abs_state`, `clock_step`, `sawtooth_coupled`,
+`step_clock`).
 
 ## AMICI on the suite (#2036)
 
@@ -539,8 +635,8 @@ set had covered before:
 The other 12 are in the family cases, each on 1 or 2 runs: `abs_state` (5,
 #1999's column at the corner), `pulse_clock` and `step_clock` (3 each, #1799's
 short row) and `triangle_time` (1, dX/dc). 20 marks passed on some runs, and 2
-convergence rows of `step_state` failed on some. Marking or leaving out any of
-them would change nightly rows, so they are as they were, for #2037.
+convergence rows of `step_state` failed on some. #2037 measured them all again
+on fresh records and left them out ("Judging a change by distributions").
 
 **Speed, in passing.** On these small models a run takes about the same time
 in either engine without columns. With columns bngsim is slower at the same
@@ -550,21 +646,30 @@ condition's crossing again in SymPy (#1781's comment of 2026-11-28), which
 
 ## What the seed found
 
-Three bugs, each marked against its issue. They show on macOS arm64 and on the
-nightly's Linux x86_64 alike, at the same ratios:
+Three bugs, each marked against its issue when the seed was written. They show
+on macOS arm64 and on the nightly's Linux x86_64 alike, at the same ratios. Under
+#2037's draws, on a grid with a row at or past the crossing, each passed on
+some step sequences: those points are in the flip table. #1985 keeps five
+marks, the points that failed every run (u4 on each row, and two on offset31
+where #1985's columns fail most runs and #1799's short row the rest). #1984 and
+#1799 have no mark left in `clock_step` ("Judging a change by distributions"):
 
 * **#1984**: `clock_step[a=1.0,b=-1.0]` at rtol 1e-10 on `Aligned(2)`, with rows
   at t = 0, 25 (the crossing) and 30 only. From the crossing on, `dX/dk_clock`
   and `dX/dc` come back exactly 0: the step's jump is lost, and nothing warns.
 * **#1985**: every `clock_step` column point at rtol 1e-12 is 93 to 286 times
-  its tolerance, where rtol 1e-6 to 1e-10 hold every column within 31 times. An
+  its tolerance on the nightly's run (75 to 364 over #2037's draws, which
+  pass 13 to 41% of the time on a grid with a row at or past the crossing),
+  where rtol 1e-6 to 1e-10 hold every column within 31 times. An
   output row at or before the crossing does it. The case states `k_sens = 50`
   to catch it, and turns its convergence rows off: from rtol 1e-10 to 1e-12 the
   error grows 4 to 46 times across the groups, which no convergence rule could
   split without flapping.
 * **#1799**: `clock_step[a=2.5,b=0.5]` at rtol 1e-12. The row asked for at
   t = 25, the crossing, comes back at t = 24.999999999999996. A sensitivity run
-  records a row up to 1e-12 short of the time asked for.
+  records a row up to 1e-12 short of the time asked for. Under #2037's draws it
+  does so on some step sequences only, beside #1985's columns on most: its
+  aligned points are in the flip table, and offset31's is marked #1985.
 
 ## #1913's cases: the open bugs in #1781's area
 
@@ -646,8 +751,10 @@ Each says why in its `Judge.why`.
 point of these cases was run 263 times, at the committed atol and at
 `atol_ratio*(1 + d)` for 262 values of d up to 2.5e-11 in size, each of which
 moves the step sequence by an ulp or so (`_cases/_flips.py` lists them). The 64
-points whose outcome changed are left out with their counts, and so are four that
-passed every run but came within 2 times of the allowance on one: most are
+points whose outcome changed were left out with their counts, and so were four
+that passed every run but came within 2 times of the allowance on one. #2037
+ran them 545 times and the table holds 88 now ("Judging a change by
+distributions"); the counts below are #1914's. Most are
 #1799's short row, which shows on some step sequences only. That list is what
 those runs found, not a bound. A point outside it can still change outcome on
 another step sequence, at about 1 run in 250 or rarer for these kinds, so after a
@@ -673,10 +780,11 @@ nightly's diff is that and not a regression.
   (`triangle_time`, both Gaussians, `step_state`, `sawtooth_coupled`).
 * **#1999 (new)**: on some step sequences `abs_state`'s kd column at its corner
   comes back about 1e-7 of itself off at rtol 1e-10, up to 2.9e3 times its
-  tolerance. Those points are left out, and its convergence rows are off.
-* **#2000 (new)**: on one run of 263, `pulse_clock`'s w column loses its jump at
-  the trailing edge, -1010.9 for 0 from there to t = 30; it may be #1984's kind.
-  That point is left out.
+  tolerance (2e-9 to 2e-7 of itself at rtol 1e-10 and 1e-12 over #2037's 545
+  runs). Those points are left out, and its convergence rows are off.
+* **#2000 (new)**: on one run of 263 (and two more of #2037's 545),
+  `pulse_clock`'s w column loses its jump at the trailing edge, -1010.9 for 0
+  from there to t = 30; it may be #1984's kind. That point is left out.
 
 `min_state` fails nowhere.
 

@@ -86,17 +86,22 @@ CASES = (
             grids=(Uniform(4), Uniform(31), Aligned(2), Aligned(31), Offset(31)),
             sens=((), COLS),
         ),
+        # rtol 1e-10 on a grid with a row at the crossing is in the flip table
+        # (#2037): the slice takes it on u4, which has none.
         slice=(
-            point(1e-10, Aligned(31), COLS),
+            point(1e-10, Uniform(4), COLS),
             point(1e-6, Aligned(31), COLS),
             point(1e-12, Offset(31), (), a=1.0, b=-1.0),
             point(1e-8, Uniform(31), COLS, a=2.5, b=0.5),
             point(1e-8, Uniform(4), ()),
             point(1e-8, Aligned(2), COLS),
         ),
-        # Every column point at rtol 1e-12 carries #1985, at 93-286x its
-        # tolerance (macOS arm64 and Linux x86_64 alike), where rtol 1e-6 to 1e-10 hold every column
-        # within 31x. A limit of 50 sits between the two with room either side.
+        # #1985 shows at rtol 1e-12, at 93-286x its tolerance on the nightly's
+        # run (macOS arm64 and Linux x86_64 alike) and 75-364x over #2037's
+        # draws (macOS arm64), where rtol 1e-6 to 1e-10 hold every column
+        # within 31x. A limit of 50 sits between the two. On some step
+        # sequences a grid with a row at or past the crossing holds the column
+        # at 14-36x instead (#2037), and those points are in the flip table.
         # The convergence rows are off: #1985 grows by 4x to 46x from rtol
         # 1e-10 to 1e-12 across the groups, a spread no such rule could split
         # without flapping, and the limit carries the check instead.
@@ -104,42 +109,38 @@ CASES = (
             k_sens=50.0,
             converge=False,
             why=(
-                "#1985: every column point at rtol 1e-12 is 93-286x its tolerance, where 1e-6 "
-                "to 1e-10 hold every column within 31x, so k_sens = 50 sits between the two. "
+                "#1985: a column point at rtol 1e-12 is 75-364x its tolerance on most runs, where "
+                "1e-6 to 1e-10 hold every column within 31x, so k_sens = 50 sits between the two. "
                 "From 1e-10 to 1e-12 the error grows 4x to 46x across the groups, a spread no "
                 "convergence rule could split without flapping, so the limit carries the check."
             ),
         ),
+        # The marks are the points that failed all of #1915's 480 runs (#2037).
+        # The others at rtol 1e-12, and #1984's point (rows at 0, 25 and 30,
+        # which failed 57 of those runs: 47 with the columns exactly 0 from the
+        # crossing on, 10 with the row there short), are in the flip table:
+        # each passed on some.
         known={
-            **{
-                # Asked for a row at t = 25, the crossing, the sensitivity run
-                # records it from one ulp short: 24.999999999999996 (macOS and Linux).
-                f"clock_step[a=2.5,b=0.5]|rtol=1e-12,grid={g},sens=kx+k_clock+c": Known(
-                    1799,
-                    AssertionError,
-                    "a sensitivity run records the row at the crossing an ulp short",
-                )
-                for g in ("aligned2", "aligned31", "offset31")
-            },
+            # Fails every run: #1985's columns on 292 of #1915's 480, and on
+            # the other 188 the row asked for at t = 25, the crossing, comes
+            # back an ulp or so short, as 24.999999999999996 (#1799).
+            "clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c": Known(
+                1985,
+                AssertionError,
+                "the k_clock column stops converging at rtol 1e-12, or the row at the crossing "
+                "comes back an ulp short (#1799)",
+            ),
             **{
                 f"{row}|rtol=1e-12,grid={g},sens=kx+k_clock+c": Known(
                     1985, AssertionError, "the k_clock column stops converging at rtol 1e-12"
                 )
                 for row, grids in (
-                    ("clock_step", ("u4", "u31", "aligned2", "aligned31", "offset31")),
-                    ("clock_step[a=2.5,b=0.5]", ("u4", "u31")),
-                    (
-                        "clock_step[a=1.0,b=-1.0]",
-                        ("u4", "u31", "aligned2", "aligned31", "offset31"),
-                    ),
+                    ("clock_step", ("u4",)),
+                    ("clock_step[a=2.5,b=0.5]", ("u4",)),
+                    ("clock_step[a=1.0,b=-1.0]", ("u4", "offset31")),
                 )
                 for g in grids
             },
-            # Rows at 0, 25 and 30 only: from the crossing on, dX/dk_clock and
-            # dX/dc come back exactly 0 at rtol 1e-10.
-            "clock_step[a=1.0,b=-1.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c": Known(
-                1984, AssertionError, "the step's jump is lost when a row falls on the crossing"
-            ),
         },
         note=(
             "#1776's step: a state switch the clock carries against its species. "
@@ -630,7 +631,8 @@ CASES = (
         "clock",
         STEP_CLOCK_ROWS,
         (
-            point(1e-12, Aligned(2), _SCOLS["clock"], k1=30.0),
+            point(1e-12, Offset(31), _SCOLS["clock"], k1=30.0),
+            point(1e-8, Aligned(2), _SCOLS["clock"], k1=30.0),
             point(1e-12, Uniform(4), _SCOLS["clock"], k1=30.0),
             point(1e-10, Aligned(31), _SCOLS["clock"], **F.at25("clock", T0=-49.95)),
             point(1e-8, Offset(31), _SCOLS["clock"], **F.at25("clock", k_clock=8.0)),
@@ -645,9 +647,11 @@ CASES = (
             "column is 0 there and has decayed to 1e-13 by the next row, so the samples hold no "
             "larger peak. By the window peak (1e-2, just past the step) it would be 112 times its "
             "tolerance, and at rtol 1e-10 the same -1.2e-12 passes. The moved state is an error "
-            "whatever the scale, so the default stands, and the marks are #1998's."
+            "whatever the scale, so the default stands, and the marks are #1998's. On u31 and the "
+            "aligned grids it passed 1 of #2037's 545 runs, which puts those points in the flip "
+            "table; offset31's failed all of them."
         ),
-        {(1998, MOVED_STATE): [({"k1": 30.0}, _SCOLS["clock"], ("1e-12",), F.ON_CROSSING)]},
+        {(1998, MOVED_STATE): [({"k1": 30.0}, _SCOLS["clock"], ("1e-12",), ("offset31",))]},
     ),
     Case(
         name="step_state",

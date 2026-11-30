@@ -121,9 +121,29 @@ def random_set(seed: int, n: int) -> list[float]:
     return out
 
 
-#: The named sets. ``runs1914`` is the 263 runs ``_flips.FLIPS`` counts (d =
-#: 1e-12 is in both ``sym24`` and ``up23``, so it runs twice); ``runs1915`` the
-#: 480 that ``_flips.FLIPS_1915`` counts.
+def _runs1914_1915() -> list[float]:
+    """#2037: ``runs1914``, then each draw of ``runs1915`` whose atol it does
+    not run, in that set's order: 263 + 282 = 545 runs, every atol either set
+    ever ran #1914's cases at. Two draws give one atol when ``1 + d`` rounds to
+    one double, as #1915's 192 and #1914's do (``_grid1915``), so a draw is
+    told by ``1 + d``, not by d. A case's atol, ``rtol*(atol_ratio*(1 + d))``,
+    rounds again, so two values of ``1 + d`` can still give one atol at some
+    rtol: at rtol 1e-10, draws 11 and 484 do, and there a point has 543
+    distinct runs. No distinct atol is dropped."""
+    first = SETS["runs1914"]()
+    held = {1 + d for d in first}
+    rest = []
+    for d in SETS["runs1915"]():
+        if 1 + d not in held:
+            held.add(1 + d)
+            rest.append(d)
+    return first + rest
+
+
+#: The named sets. ``runs1914`` is the 263 runs #1914's flips were first counted
+#: over (d = 1e-12 is in both ``sym24`` and ``up23``, so it runs twice);
+#: ``runs1915`` the 480 that ``_flips.FLIPS_1915`` and ``_flips.FLIPS_1912``
+#: count; ``runs1914_1915`` the 545 that ``_flips.FLIPS`` counts (#2037).
 SETS: dict[str, Callable[[], list[float]]] = {
     "d0": lambda: [0.0],
     "sym24": _sym24,
@@ -134,6 +154,7 @@ SETS: dict[str, Callable[[], list[float]]] = {
     "grid1915": _grid1915,
     "random4242": lambda: random_set(4242, 240),
     "runs1915": lambda: _grid1915() + random_set(4242, 240),
+    "runs1914_1915": _runs1914_1915,
 }
 #: No draw moves atol by more than this (#1914's largest is 2.50025e-11).
 BOUND = 2.5003e-11

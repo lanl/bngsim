@@ -210,7 +210,8 @@ def _triangle(reads):
             "and beside its crossings carry #1998's moved state, at 7.7e3 to 2.5e5 times their "
             "tolerance (1.2e4 to 6.2e4 with the counter at 0.05 across it: #1777's lead); u4, "
             "with no row there, is right, and so are the wider pulses (w = 0.1 and 4). At "
-            "k_clock = 0.5 the state is moved on 116 of 263 runs, so those rows are left out."
+            "k_clock = 0.5 the state is moved on 250 or 251 of #2037's 545 runs, so those rows "
+            "are left out."
         )
         marks = {
             (1998, MOVED_STATE): [
@@ -238,12 +239,14 @@ def _triangle(reads):
     )
 
 
-def _state_slice(cols):
+def _state_slice(cols, **row12):
+    """The state cases' slice; ``row12`` moves its rtol 1e-12 point off the
+    default row, where that one is in the flip table."""
     return (
         point(1e-6, Uniform(4), cols),
         point(1e-8, Uniform(31), ()),
         point(1e-10, Aligned(2), cols),
-        point(1e-12, Aligned(31), cols),
+        point(1e-12, Aligned(31), cols, **row12),
         point(1e-8, Offset(31), cols),
     )
 
@@ -308,13 +311,16 @@ CASES = (
             grids=F.GRIDS,
             sens=((), ABS_COLS),
         ),
-        slice=_state_slice(ABS_COLS),
+        # abs_state's default row at rtol 1e-12 on Aligned(31) is in the flip table
+        # (#2037): its slice takes th = 9 there, which passed all 545 runs.
+        slice=_state_slice(ABS_COLS, th=9.0),
         judge=Judge(
             converge=False,
             why=(
-                "on some step sequences the kd column at the corner comes back about 1e-7 of "
-                "itself off at rtol 1e-10 (#1999), on 2 to 5 of 263 runs whose atol differed by up "
-                "to 2.5e-11 of itself; those points are left out (_flips). The convergence rows "
+                "on some step sequences the kd column at the corner comes back 2e-9 to 2e-7 of "
+                "itself off at rtol 1e-10 and 1e-12 (#1999), on 1 to 8 of #2037's 545 runs whose "
+                "atol differed by up to 2.5e-11 of itself; those points are left out (_flips). "
+                "The convergence rows "
                 "read the same columns, and would ride on whether a run hits it"
             ),
         ),
