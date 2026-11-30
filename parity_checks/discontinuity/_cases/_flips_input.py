@@ -347,7 +347,7 @@ SECTIONS = (
             ),
             "tie_returned": (
                 "on the runs that failed, c1's and c2's columns came back at the tie, where "
-                "their refusal is owed (#2055); on the others the run refused them, as owed"
+                "their refusal is owed and the runs that passed gave it (#2055)"
             ),
             "tie_during": (
                 "on the runs that failed, c1's and c2's columns were refused as during the run, "
@@ -360,15 +360,16 @@ SECTIONS = (
                 "(#2093; #2056)"
             ),
             "window": (
-                "on the runs that failed, X came back off: the clock's narrow windows stepped "
-                "over, or their edges located off in time (#2091)"
+                "on the runs that failed, X came back off: some of the clock's narrow windows "
+                "lost whole, the source off from a window's opening edge to its closing edge, or "
+                "their edges located off in time (#2091)"
             ),
             "carrier_tie_floor": (
                 "passed all 480 runs, at 30 to 70 times its tolerance at rtol 1e-12 (a median "
-                "of 70), where rtol 1e-10 reads 2.7 to 45 (a median of 12): the columns of k and "
-                "th, which move the state crossing, at the floor every case meets at rtol 1e-12 "
-                "(G11), past its convergence row's allowance of ten times 1e-10's on 189 draws: "
-                "left out so the row holds"
+                "of 70), where rtol 1e-10 reads 2.7 to 45 (a median of 12): X's own column of "
+                "k on its smooth decay, dX/dk = -t*X, at the floor every case meets at rtol "
+                "1e-12 (G11), and W's at 30, past its convergence row's allowance of ten times "
+                "1e-10's on 189 draws: left out so the row holds"
             ),
             "carrier_tie_excursion": (
                 "passed all 480 runs, at 3.2 to 41 times its tolerance at rtol 1e-10 (a median "
@@ -378,10 +379,12 @@ SECTIONS = (
                 "row holds"
             ),
             "carrier_landing_floor": (
-                "passed all 480 runs at 43.7 times its tolerance at rtol 1e-12, every run alike "
-                "(dX/dxr = 2.0000000000875 for 2 once X has crossed th), where rtol 1e-10 reads "
-                "0.44: the floor every case meets at rtol 1e-12 (G11), past its convergence "
-                "row's floor of 30 on every draw: left out so the row holds"
+                "passed all 480 runs at 43.7 times its tolerance at rtol 1e-12, every run alike: "
+                "xr's column comes back 4.4e-11 off at every rtol (dX/dxr = 1.0000000000437586 "
+                "for 1 just after the event, 2.000000000087517 for 2 once X has crossed th), "
+                "the event assignment's column taken by a central difference (#NEWASSIGN), "
+                "which reads 0.0005 to 0.44 times its tolerance at rtol 1e-6 to 1e-10; past its "
+                "convergence row's floor of 30 on every draw: left out so the row holds"
             ),
             "carrier_floor_steps": (
                 "passed all 480 runs, at 13 to 34 times its tolerance at rtol 1e-10, where 1e-8 "

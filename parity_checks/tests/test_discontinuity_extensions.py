@@ -372,7 +372,7 @@ def test_the_drain_specs_read_each_law_on_its_own_side_and_stay_finite_past_it()
 #: #2046 part 2's G9 rows, by kind: (a, b) for X' = if(X > th, a, b) on X = th.
 G9_BY_KIND = {
     "cross": (2.0, 1.0),
-    "slide": (-1.0, 1.0),
+    "slide": (-3.0, 1.0),
     "park_o": (0.0, 1.0),
     "leave_w": (-2.0, -1.0),
     "park_w": (-1.0, 0.0),
@@ -410,7 +410,11 @@ def test_a_state_left_on_its_surface_owes_the_refusal_of_what_moves_it_off(name,
             owed = cf.owed(p, cols)
             if kind == "slide":
                 assert owed is None, (kind, cols)
-                assert cf.permitted(p, cols).refusal == "SensitivityRefusedDuringRunError"
+                permit = cf.permitted(p, cols)
+                assert permit.refusal == "SensitivityRefusedDuringRunError"
+                # The class alone would let a refusal by parameters through: it
+                # is a subclass of the slide's.
+                assert permit.match == CF.SLIDE_MATCH
             else:
                 assert owed.refusal == "SensitivityRefusedForParametersError", (kind, cols)
         assert cf.owed(p, ("k0", "k1")) is None, kind
@@ -474,6 +478,31 @@ def test_a_row_on_a_tie_owes_the_time_switchs_right_hand_limit_on_both_sides():
             assert (lo[jump] == hi[jump]).all() == tied, (name, row)
             if tied:
                 assert not (lo[state] == hi[state]).all(), (name, row)
+
+
+def test_the_quasi_periodic_scan_refuses_a_pair_it_could_miss():
+    """``quasi_time``'s roots come from a scan: where c sits just under a peak of
+    sin(t) + sin(w*t), two roots fall a hair apart, possibly inside one cell,
+    and the reference refuses rather than miss them."""
+    w = math.sqrt(2.0)
+    t = np.linspace(0.0, 30.0, 300_001)
+    g = np.sin(t) + np.sin(w * t)
+    i = int(np.argmax(g))
+    peak = float(g[i])
+    cf = CF.quasi_time()
+    with pytest.raises(ReferenceUnavailable, match="margin"):
+        cf.fn({"c": peak - 1e-7, "w": w, "k0": 0.1, "k1": 1.0}, np.array([0.0, 30.0]), "right")
+    assert len(cf.crossings({"c": 0.8, "w": w, "k0": 0.1, "k1": 1.0}, (0.0, 30.0))) == 8
+
+
+def test_two_times_a_few_roundings_apart_are_one_instant():
+    """A tie between two crossings is read within 4 ulps, as ``past()`` reads a
+    row at a crossing: an ulp apart is one instant, 5 ulps apart are two."""
+    t = 1.37
+    assert CF._near(t, np.nextafter(t, 2.0))
+    assert CF._near(t, t + 4 * np.spacing(t))
+    assert not CF._near(t, t + 5 * np.spacing(t))
+    assert CF._near(t, t)
 
 
 def test_the_joint_classification_refuses_where_it_has_two_solutions():

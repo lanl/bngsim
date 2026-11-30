@@ -85,7 +85,7 @@ SURFACE_SPEC = Spec(
 #: surface from below instead and crosses it, a control of its closed form.
 G9_ROWS = (
     {},  # 1 cross: b = 1 carries X to O's side, a = 2 on into it
-    {"a": -1.0},  # 2 slide: a points back into the surface
+    {"a": -3.0},  # 2 slide: a points back into the surface; Filippov's weight on O is 1/4
     {"a": 0.0},  # 3 parked on O's branch
     {"a": -2.0, "b": -1.0},  # 4 W's flow carries it off on W's side
     {"a": -1.0, "b": 0.0},  # 5 parked on W's branch
@@ -471,13 +471,14 @@ _CASES = (
         axes=Axes(
             params=(*G9_ROWS, {"xr": 3.7}),
             grids=(Uniform(4), Uniform(31), STATE_OFFSET),
-            sens=((), ("k0", "k1", "te"), ("a", "b"), ("xr", "th")),
+            sens=((), ("k0", "k1"), ("te",), ("a", "b"), ("xr", "th")),
         ),
         slice=(
             point(1e-6, Uniform(4), ()),
             point(1e-8, Uniform(31), ("a", "b"), a=-2.0, b=-1.0),
-            point(1e-10, STATE_OFFSET, ("k0", "k1", "te"), a=1.0, b=-1.0),
-            point(1e-12, Uniform(4), ("xr", "th"), a=-1.0),
+            point(1e-10, STATE_OFFSET, ("k0", "k1"), a=1.0, b=-1.0),
+            point(1e-8, Uniform(4), ("te",), a=-2.0, b=-1.0),
+            point(1e-12, Uniform(4), ("xr", "th"), a=-3.0),
             point(1e-10, Uniform(4), ("xr", "th"), xr=3.7),
         ),
         timeout=SURFACE_TIMEOUT,
@@ -665,16 +666,34 @@ S_RETURNED = (
     "#2055: a column that moves the state off the surface it starts on comes back one-sided, "
     "where it has no derivative and its refusal is owed (G9, D13, D12)",
 )
+S_BORDER = (
+    AssertionError,
+    "#2055: on a border of G9's kinds at the start, a or b's column, which sorts the state "
+    "into a neighbouring kind, comes back one-sided, where its refusal is owed (G9, D12)",
+)
 E_RETURNED = (
     AssertionError,
     "#2056: a column that moves the state off the surface an event leaves it on comes back "
     "one-sided, where it has no derivative and its refusal is owed (G9, D13, D12)",
 )
+E_BORDER = (
+    AssertionError,
+    "#2056: on a border of G9's kinds where an event leaves the state, a or b's column, which "
+    "sorts the state into a neighbouring kind, comes back one-sided, where its refusal is owed "
+    "(G9, D12)",
+)
 E_TE = (
     "SensitivityRefusedForParametersError",
-    "#2056: every column is refused as soon as te's is asked for, where the event leaves the "
-    "state on its surface and W's flow carries it to O's side; te moves when it lands, not "
-    "where, and its column has a value (G7, G9)",
+    "#2056: te's column is refused where the event leaves the state on its surface and W's "
+    "flow carries it to O's side; te moves when it lands, not where, and its column has a "
+    "value (G7, G9)",
+)
+E_SLIDE_COLS = (
+    "SensitivityRefusedForParametersError",
+    "#2056: on the slide the event leaves the state on, te's, xr's and th's columns are "
+    "refused as by parameters (the state on the surface at an event a parameter moves, or a "
+    "crossing within 5e-8 of an event's time), not as a slide (D4), whose refusal is the one "
+    "permitted",
 )
 E_SLIDE = (
     "SimulationTimeout",
@@ -713,7 +732,8 @@ T_REFUSED = (
 )
 P_MISSED = (
     AssertionError,
-    f"#{CLOCK_WINDOWS}: the run steps over some of the clock's narrow windows, or locates "
+    f"#{CLOCK_WINDOWS}: the run loses some of the clock's narrow windows whole, the source off "
+    "from a window's opening edge to its closing edge, rows on both edges or none, or locates "
     "their edges off, and returns X short with no warning; on time() it is right",
 )
 I_REFUSED = (
@@ -725,113 +745,6 @@ I_REFUSED = (
 ALL = ("1e-06", "1e-08", "1e-10", "1e-12")
 
 MARKS = {
-    "surface_start": {
-        (2055, S_RETURNED): [
-            ({}, ("x0", "th"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
-            ({"a": 0.0}, ("a", "b"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
-            ({"a": 0.0}, ("x0", "th"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
-            (
-                {"a": -2.0, "b": -1.0},
-                ("x0", "th"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("u31", "u4"),
-            ),
-            (
-                {"a": -1.0, "b": 0.0},
-                ("a", "b"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("u31", "u4"),
-            ),
-            (
-                {"a": -1.0, "b": 0.0},
-                ("x0", "th"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("u31", "u4"),
-            ),
-            (
-                {"a": 1.0, "b": -1.0},
-                ("x0", "th"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("u31", "u4"),
-            ),
-            (
-                {"a": 1.0, "b": 0.0},
-                ("a", "b"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("u31", "u4"),
-            ),
-            (
-                {"a": 1.0, "b": 0.0},
-                ("x0", "th"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("u31", "u4"),
-            ),
-        ],
-    },
-    "surface_event": {
-        (2056, E_TE): [
-            (
-                {},
-                ("k0", "k1", "te"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("offset31", "u31", "u4"),
-            ),
-            (
-                {"a": 0.0},
-                ("k0", "k1", "te"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("offset31", "u31", "u4"),
-            ),
-        ],
-        (2056, E_RETURNED): [
-            ({}, ("xr", "th"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("offset31", "u31", "u4")),
-            (
-                {"a": 0.0},
-                ("a", "b"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("offset31", "u31", "u4"),
-            ),
-            (
-                {"a": -2.0, "b": -1.0},
-                ("xr", "th"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("offset31", "u31", "u4"),
-            ),
-            (
-                {"a": -1.0, "b": 0.0},
-                ("a", "b"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("offset31", "u31", "u4"),
-            ),
-            (
-                {"a": -1.0, "b": 0.0},
-                ("xr", "th"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("offset31", "u31", "u4"),
-            ),
-            (
-                {"a": 1.0, "b": -1.0},
-                ("xr", "th"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("offset31", "u31", "u4"),
-            ),
-            (
-                {"a": 1.0, "b": 0.0},
-                ("a", "b"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("offset31", "u31", "u4"),
-            ),
-            (
-                {"a": 1.0, "b": 0.0},
-                ("xr", "th"),
-                ("1e-06", "1e-08", "1e-10", "1e-12"),
-                ("offset31", "u31", "u4"),
-            ),
-        ],
-        (2023, E_SLIDE): [
-            ({"a": -1.0}, (), ("1e-06", "1e-08", "1e-10", "1e-12"), ("offset31", "u31", "u4")),
-        ],
-    },
     "joint_pair": {
         (2055, J_RETURNED): [
             ({}, ("c1", "c2"), ("1e-06", "1e-08"), ("aligned2", "offset31", "u31", "u4")),

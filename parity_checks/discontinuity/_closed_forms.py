@@ -2059,8 +2059,11 @@ G9_KINDS = ("cross", "slide", "park_o", "leave_w", "park_w", "d13")
 #: state on its surface off it: the jump at D13's surface, and the kink of the
 #: other kinds, whose one-sided derivatives differ (D12's class).
 SURFACE_REFUSAL = "SensitivityRefusedForParametersError"
-#: A slide's columns may be refused by name until the engine computes them (D4).
+#: A slide's columns may be refused by name until the engine computes them (D4):
+#: this class, with this text in its message. The class alone is too broad:
+#: ``SensitivityRefusedForParametersError`` is a subclass of it.
 SLIDE_REFUSAL = "SensitivityRefusedDuringRunError"
+SLIDE_MATCH = "held on the surface of a state-dependent rate-law switch"
 
 
 def g9_kind(a: float, b: float) -> str:
@@ -2134,15 +2137,21 @@ def _surface_owes(kind: str | None, moving: set, sens) -> Owed | None:
     hit = moving & set(sens)
     if not hit:
         return None
-    why = (
-        "more than one solution leaves the surface (D13), so the run's answer jumps as it moves"
-        if kind == "d13"
-        else f"its one-sided derivatives differ (G9's {kind})"
-    )
-    return Owed(
-        f"a column that moves a state on its surface off it ({', '.join(sorted(hit))}): {why}",
-        SURFACE_REFUSAL,
-    )
+    off = hit - {"a", "b"}
+    if off:
+        why = (
+            "more than one solution leaves the surface (D13), so the run's answer jumps as it moves"
+            if kind == "d13"
+            else f"its one-sided derivatives differ (G9's {kind})"
+        )
+        what = f"a column that moves a state on its surface off it ({', '.join(sorted(off))})"
+    else:
+        why = "its one-sided derivatives differ, or the answer jumps as it moves"
+        what = (
+            f"a flow's column on a border of G9's kinds ({', '.join(sorted(hit))}), which sorts "
+            f"the state on its surface into a neighbour of {kind}"
+        )
+    return Owed(f"{what}: {why}", SURFACE_REFUSAL)
 
 
 def _border(p: dict, kind: str | None) -> set:
@@ -2198,6 +2207,7 @@ def surface_start(t_end: float = 30.0):
             return Permitted(
                 "a slide, whose columns an engine may refuse by name until it computes them (D4)",
                 SLIDE_REFUSAL,
+                match=SLIDE_MATCH,
             )
         return None
 
@@ -2245,6 +2255,7 @@ def surface_event(t_end: float = 30.0, x_init: float = 1.0):
             return Permitted(
                 "a slide, whose columns an engine may refuse by name until it computes them (D4)",
                 SLIDE_REFUSAL,
+                match=SLIDE_MATCH,
             )
         return None
 
@@ -2407,11 +2418,11 @@ def kepler_time(x0: float = 10.0, t_end: float = 30.0):
     return ClosedForm(fn, crossings)
 
 
-#: ``quasi_time``'s scan step, and how far from 0 every extremum of its
-#: condition must stay: a pair of roots inside one step needs an extremum within
-#: ``max|g''|*h^2/8`` (under 4e-7 here) of 0, so none can hide between samples.
+#: ``quasi_time``'s scan step. Two roots inside one cell of it put g within
+#: ``max|g''|*h^2/2`` of 0 at both of the cell's samples, ``max|g''| = 1 + w^2``,
+#: so where every sample beside an extremum lies twice that from 0, none can
+#: hide between samples.
 QUASI_SCAN = 1e-3
-QUASI_MARGIN = 1e-6
 
 
 def quasi_time(x0: float = 10.0, t_end: float = 30.0):
@@ -2419,7 +2430,7 @@ def quasi_time(x0: float = 10.0, t_end: float = 30.0):
     x0, w irrational: a quasi-periodic condition, neither periodic nor monotone,
     so a pass cannot bracket its crossings and they are roots on t (D11 (a)).
     The reference finds every one by a scan fine enough that no pair can hide
-    (``QUASI_SCAN``), each refined at 30 digits. With ``g = sin(t) + sin(w*t) -
+    (``QUASI_SCAN``, and the margin it checks), each refined at 30 digits. With ``g = sin(t) + sin(w*t) -
     c``, each crossing moves by ``dt/dc = 1/g'`` and ``dt/dw = -t*cos(w*t)/g'``."""
     import mpmath
 
@@ -2432,7 +2443,9 @@ def quasi_time(x0: float = 10.0, t_end: float = 30.0):
         g = np.sin(ts) + np.sin(w * ts) - c
         dg = np.cos(ts) + w * np.cos(w * ts)
         ext = np.nonzero(np.sign(dg[:-1]) != np.sign(dg[1:]))[0]
-        if np.any(np.abs(g[ext]) < QUASI_MARGIN) or abs(g[0]) < QUASI_MARGIN:
+        margin = (1 + w * w) * QUASI_SCAN**2
+        beside = np.concatenate([g[ext], g[ext + 1], g[:1]])
+        if np.any(np.abs(beside) < margin):
             raise ReferenceUnavailable("the condition comes within the scan's margin of 0")
         cells = np.nonzero((g[:-1] > 0) != (g[1:] > 0))[0]
         out = []

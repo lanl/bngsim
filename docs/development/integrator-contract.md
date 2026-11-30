@@ -16,7 +16,8 @@ does today: [Forward-sensitivity terms](sensitivity-terms.md) does that, term by
 term. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
 `parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
-this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; its
+this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; since its
+part 2, 88, 14,923 and 1,964; its
 `README.md` has every case and finding), and the run of the same points through
 AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
 named as in `parity_checks/discontinuity/_cases/`.
@@ -278,9 +279,10 @@ that assigns it (`_structurally_unit_rate`, #733).
   `coupling_window`, `coupling_triangle`, `coupling_sawtooth` and `coupling_step`
   (#1779, #1996, #1997, #1998), `counter_onset_sbml` (#1807) and
   `event_clock_reset` (a reset moves the schedule); `periodic_clock`, a periodic
-  window on a clock (#2091: with few rows asked for, a plain run steps over
-  some of its narrow windows and returns X short, with no warning, where the same
-  window on `time()` is right).
+  window on a clock (#2091: a plain run loses some of its narrow windows whole,
+  the source off from a window's opening edge to its closing edge, with a row on
+  each edge or none, and returns X short with no warning, where the same window
+  on `time()` is right).
 - A value an event sets that a switch reads: `event_unlisted_value` (#1626: a
   window on a species an event sets to a value not known before the run is
   stepped over).
@@ -516,7 +518,8 @@ columns are owed and come back right, except at rtol 1e-8, where the crossing is
 located within 5e-8 of the time switch and they are refused (#2056). `joint_pair`:
 two state switches located together, whose thresholds' columns owe a refusal at
 the tie (returned today, #2055), and whose other columns, which move neither
-crossing, are refused on many step sequences at rtol 1e-10 and 1e-12 (#2092).
+crossing, are refused on some step sequences at rtol 1e-8 and on many at 1e-10
+and 1e-12 (#2092).
 In #1915's
 coincident cases every tie that owes a refusal gets one today, by name; #1618's
 touch event is the exception. AMICI gives no second opinion on the instants a
@@ -574,7 +577,8 @@ the surface 1.25e-8 high; #2028: `CV_CONV_FAILURE` in place of the refusal),
 `slide_pair_joint` (#1634: two slides that act on each other chatter; the joint
 case has no reference, and its columns owe a refusal); `surface_start`'s slide (a
 state that starts on the surface, followed today) and `surface_event`'s (one an
-event leaves there, in Antimony, which chatters: #2023). AMICI has no sliding mode
+event leaves there, in Antimony, which chatters: #2023; its columns are refused
+as by parameters, not as a slide, #2056). AMICI has no sliding mode
 and fails every slide, so the references are the closed forms and the
 branch-by-branch Filippov reference alone.
 
@@ -641,9 +645,10 @@ that an event leaves there; its `cross` row is an event that lands a state on a
 surface its flows carry it across). Their plain runs are right, and k0's and
 k1's columns say which branch held. A column that moves the state off the
 surface comes back one-sided, where it has no derivative and its refusal is
-owed, except on the slide (#2055 at the start, #2056 after an event); and where
-W's flow carries the state to O's side, te's column, which has a value, is
-refused (#2056). `joint_pair`: two switches located together, classified
+owed, except on the slide (#2055 at the start, #2056 after an event), and so
+does a flow's column (a's or b's) on a border of the kinds, which sorts the state
+into a neighbouring kind; where W's flow carries the state to O's side, te's
+column, which has a value, is refused (#2056). `joint_pair`: two switches located together, classified
 together. AMICI fails the parked
 states, reading equalities as true after the state leaves, so it gives no second
 opinion here.
@@ -777,7 +782,7 @@ the narrower classes below (D12).
 | a column of a grazing jump that it moves (`ġ⁻` zero) | owed | `SensitivityRefusedForParametersError`, D12 | G5 | `graze_exact` (its columns are returned today, or refused as come to rest: #2079) |
 | a column of a jump at the edge of a slide that it moves (`ġ⁺` zero) | permitted | `SensitivityRefusedForParametersError` | G5 | none yet |
 | a column of a parameter that moves a state across a surface more than one solution leaves | owed | `SensitivityRefusedForParametersError`, D12 | G9, D13 | `surface_start` and `surface_event`, D13's rows (returned one-sided: #2055, #2056) |
-| a column that moves a state on its surface (at the start, or where an event leaves it) off it, at G9's other kinds, whose one-sided derivatives differ: a kink, which the suite owes a refusal at as at any other (#2046) | owed | `SensitivityRefusedForParametersError`, D12 | G9 | `surface_start` and `surface_event` (returned one-sided: #2055, #2056); on the slide the columns have values, and their refusal is permitted (D4) |
+| a column that moves a state on its surface (at the start, or where an event leaves it) off it, at G9's other kinds, whose one-sided derivatives differ: a kink, which the suite owes a refusal at as at any other (#2046); and a flow's column on a border of the kinds, which sorts the state into a neighbouring kind | owed | `SensitivityRefusedForParametersError`, D12 | G9 | `surface_start` and `surface_event` (returned one-sided: #2055, #2056); on the slide the columns have values, and their refusal is permitted (D4) |
 | a column an ulp from such a tie, where it has a value | permitted (D2) | `SensitivityRefusedForParametersError` | G7 | `coincident_and`, `coincident_state`, `switch_event` |
 | the columns of a slide, until the engine computes them | permitted (D4) | `SensitivityRefusedDuringRunError` (`sens.refused_during_run`) | G8 | `slide_constant`, `slide_species`, `slide_species_sbml`, `slide_time`, `slide_exit`, `slide_curved` |
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |

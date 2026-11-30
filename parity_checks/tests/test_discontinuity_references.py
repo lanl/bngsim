@@ -335,8 +335,8 @@ TSTAR = (math.log(10.0) - math.log(4.0)) / 0.2
 SURFACE_FD = (
     ({"x0": 3.7}, ("a", "b", "k0", "k1", "x0", "th")),
     ({"x0": 6.2, "a": -2.0, "b": -1.0}, ("a", "b", "k0", "k1", "x0", "th")),
-    ({"x0": 3.7, "a": -1.0}, ("a", "b", "k0", "k1", "x0", "th")),
-    ({"a": -1.0}, ("a", "b", "k0", "k1", "x0", "th")),
+    ({"x0": 3.7, "a": -3.0}, ("a", "b", "k0", "k1", "x0", "th")),
+    ({"a": -3.0}, ("a", "b", "k0", "k1", "x0", "th")),
     ({}, ("a", "b", "k0", "k1")),
     ({"a": -2.0, "b": -1.0}, ("a", "b", "k0", "k1")),
     ({"a": 1.0, "b": -1.0}, ("a", "b", "k0", "k1")),
@@ -658,6 +658,33 @@ def test_the_new_closed_forms_agree_with_the_branchwise_reference(name, row, col
     sides = ("species", "species_left") + (("sens", "sens_left") if cols else ())
     for side in sides:
         _close(getattr(a, side), getattr(b, side), 2e-13)
+
+
+@pytest.mark.parametrize("a", [-3.0, -0.5])
+def test_the_surface_slide_agrees_with_filippovs_branchwise_reference(a):
+    """``surface_start``'s slide, reached from below at t = 1.3: Filippov's
+    weight on O's branch is b/(b - a), 1/4 at a = -3 and 2/3 at -0.5, which the
+    branch-by-branch reference (``slides=True``) derives on its own, the columns
+    included."""
+    case = BY_NAME["surface_start"]
+    values = case.values((("a", a), ("x0", 3.7)))
+    span = case.window(values)
+    cf = case.reference
+    cross = cf.crossings(values, span)
+    bw = Branchwise(case.spec, expect=len(cross), slides=True)
+    np.testing.assert_allclose(bw.crossings(values, span), cross, rtol=1e-13)
+    t = np.array(sorted(set(np.linspace(*span, 31)) | {float(c) for c in cross}))
+    cols = ("a", "b", "k0", "k1", "x0", "th")
+    a_, b_ = (
+        bw.solve(values, span, t, case.observe, cols),
+        cf.solve(values, span, t, case.observe, cols),
+    )
+    for side in ("species", "species_left", "sens", "sens_left"):
+        x, y = getattr(a_, side).lo, getattr(b_, side).lo
+        # Each column against its peak, and no less than 1: X's column of a is
+        # 0 here, and the 30-digit reference gives it as a rounding of 0.
+        peak = np.maximum(np.maximum(np.abs(x), np.abs(y)).max(axis=0), 1.0)
+        np.testing.assert_array_less(np.abs(x - y).max(axis=0), 2e-13 * peak, err_msg=side)
 
 
 def test_the_double_apart_events_fire_on_their_own_doubles_in_time_order():
