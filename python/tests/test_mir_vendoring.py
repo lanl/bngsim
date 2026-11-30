@@ -19,7 +19,7 @@ MIR_DIR = BNGSIM_ROOT / "third_party" / "mir"
 MIR_VENDOR_METADATA = MIR_DIR / "VENDOR.json"
 CMAKE_LISTS = BNGSIM_ROOT / "CMakeLists.txt"
 
-PINNED_COMMIT = "439a90a2d7d9f38a70e8d9a6ebeabd900d66e920"
+PINNED_COMMIT = "dc2c763f1c8bc746102ce87933d866335f9e6c06"
 UPSTREAM_REMOTE = "https://github.com/vnmakarov/mir.git"
 
 # The three translation units CMake compiles.

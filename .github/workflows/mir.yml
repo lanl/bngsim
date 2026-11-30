@@ -11,8 +11,8 @@ name: mir-jit
 #
 # The shipped wheels build with MIR OFF, so nothing else in CI exercises the JIT
 # path. This job builds -DBNGSIM_ENABLE_MIR=ON and runs the codegen suite under
-# BNGSIM_CODEGEN_JIT=mir on Linux, macOS x86_64, macOS arm64 (#2) and Windows
-# (#3, the Windows import-resolver work). test_mir_equivalence.py asserts the JIT
+# BNGSIM_CODEGEN_JIT=mir on Linux x86_64 and aarch64 (#1490), macOS x86_64,
+# macOS arm64 (#2) and Windows (#3, the Windows import-resolver work). test_mir_equivalence.py asserts the JIT
 # path is bit-identical to the cc backend (both compile the same C source) and
 # matches the compiler-free ExprTk baseline — the equivalence the issues ask CI
 # to guard.
@@ -160,6 +160,8 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest    # manylinux-class x86_64
+          - os: ubuntu-24.04-arm # Linux aarch64: the manylinux aarch64 wheels, and upstream's
+                                 # Linux-aarch64-only fixes (plain char) at the #1490 pin
           - os: macos-15-intel   # macOS x86_64 (Intel)
           - os: macos-15         # macOS arm64 (Apple Silicon); macos-14 retires 2026-11-02
           - os: windows-latest   # Windows x86_64 (issue #3)

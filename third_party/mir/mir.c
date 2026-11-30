@@ -317,6 +317,7 @@ static const struct insn_desc insn_descs[] = {
   {MIR_JMPI, "jmpi", {MIR_OP_INT, MIR_OP_BOUND}},
   {MIR_CALL, "call", {MIR_OP_BOUND}},
   {MIR_INLINE, "inline", {MIR_OP_BOUND}},
+  {MIR_INLAY, "inlay", {MIR_OP_BOUND}},
   {MIR_JCALL, "jcall", {MIR_OP_BOUND}},
   {MIR_SWITCH, "switch", {MIR_OP_BOUND}},
   {MIR_RET, "ret", {MIR_OP_BOUND}},
@@ -428,7 +429,7 @@ static struct string get_ctx_string (MIR_context_t ctx, MIR_str_t str) {
 }
 
 static const char *get_ctx_str (MIR_context_t ctx, const char *string) {
-  return get_ctx_string (ctx, (MIR_str_t) {strlen (string) + 1, string}).str.s;
+  return get_ctx_string (ctx, (MIR_str_t){strlen (string) + 1, string}).str.s;
 }
 
 static void string_finish (MIR_alloc_t alloc, VARR (string_t) * *strs, HTAB (string_t) * *str_tab) {
@@ -452,7 +453,7 @@ struct alias_ctx {
 
 MIR_alias_t MIR_alias (MIR_context_t ctx, const char *name) {
   return (MIR_alias_t) string_store (ctx, &aliases, &alias_tab,
-                                     (MIR_str_t) {strlen (name) + 1, name})
+                                     (MIR_str_t){strlen (name) + 1, name})
     .num;
 }
 
@@ -626,24 +627,26 @@ static void push_data (MIR_context_t ctx, uint8_t *els, size_t size) {
   for (size_t i = 0; i < size; i++) VARR_PUSH (uint8_t, temp_data, els[i]);
 }
 
-const char *MIR_item_name (MIR_context_t ctx MIR_UNUSED, MIR_item_t item) {
+static const char **item_name_ptr (MIR_item_t item) {
   mir_assert (item != NULL);
   switch (item->item_type) {
-  case MIR_func_item: return item->u.func->name;
-  case MIR_proto_item: return item->u.proto->name;
-  case MIR_import_item: return item->u.import_id;
-  case MIR_export_item: return item->u.export_id;
-  case MIR_forward_item: return item->u.forward_id;
-  case MIR_bss_item: return item->u.bss->name;
-  case MIR_data_item: return item->u.data->name;
-  case MIR_ref_data_item: return item->u.ref_data->name;
-  case MIR_lref_data_item: return item->u.lref_data->name;
-  case MIR_expr_data_item: return item->u.expr_data->name;
-  default: mir_assert (FALSE); return NULL;
+  case MIR_func_item: return &item->u.func->name;
+  case MIR_proto_item: return &item->u.proto->name;
+  case MIR_import_item: return &item->u.import_id;
+  case MIR_export_item: return &item->u.export_id;
+  case MIR_forward_item: return &item->u.forward_id;
+  case MIR_bss_item: return &item->u.bss->name;
+  case MIR_data_item: return &item->u.data->name;
+  case MIR_ref_data_item: return &item->u.ref_data->name;
+  case MIR_lref_data_item: return &item->u.lref_data->name;
+  case MIR_expr_data_item: return &item->u.expr_data->name;
+  default: mir_assert (FALSE);
   }
 }
 
-MIR_func_t MIR_get_item_func (MIR_context_t ctx MIR_UNUSED, MIR_item_t item) {
+const char *MIR_item_name (MIR_context_t ctx, MIR_item_t item) { return *item_name_ptr (item); }
+
+MIR_func_t MIR_get_item_func (MIR_context_t ctx, MIR_item_t item) {
   mir_assert (item != NULL);
   if (item->item_type == MIR_func_item) {
     return item->u.func;
@@ -763,7 +766,7 @@ MIR_context_t _MIR_init (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc) {
   curr_func = NULL;
   curr_label_num = 0;
   if ((ctx->string_ctx = MIR_malloc (alloc, sizeof (struct string_ctx))) == NULL
-      || (ctx->alias_ctx = MIR_malloc (alloc, sizeof (struct string_ctx))) == NULL)
+      || (ctx->alias_ctx = MIR_malloc (alloc, sizeof (struct alias_ctx))) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for ctx");
   string_init (alloc, &strings, &string_tab);
   string_init (alloc, &aliases, &alias_tab);
@@ -1295,13 +1298,17 @@ static MIR_proto_t create_proto (MIR_context_t ctx, const char *name, size_t nre
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for creation of proto %s", name);
   proto->name = get_ctx_str (ctx, name);
   proto->res_types = (MIR_type_t *) ((char *) proto + sizeof (struct MIR_proto));
-  if (nres != 0) memcpy (proto->res_types, res_types, nres * sizeof (MIR_type_t));
+  /* canonicalized like the func's result and var types (new_func_arr): on a
+     host whose long double is double a raw MIR_T_LD here would meet the
+     canonical D register of a call's result or argument operand */
+  for (size_t i = 0; i < nres; i++) proto->res_types[i] = canon_type (res_types[i]);
   proto->nres = (uint32_t) nres;
   proto->vararg_p = vararg_p != 0;
   VARR_CREATE (MIR_var_t, proto->args, ctx->alloc, nargs);
   for (size_t i = 0; i < nargs; i++) {
     arg = args[i];
     arg.name = get_ctx_str (ctx, arg.name);
+    arg.type = canon_type (arg.type);
     VARR_PUSH (MIR_var_t, proto->args, arg);
   }
   return proto;
@@ -1382,9 +1389,6 @@ static MIR_item_t new_func_arr (MIR_context_t ctx, const char *name, size_t nres
     MIR_get_error_func (ctx) (MIR_nested_func_error,
                               "Creating function when previous function %s is not finished",
                               curr_func->name);
-  if (nargs == 0 && vararg_p)
-    MIR_get_error_func (ctx) (MIR_vararg_func_error,
-                              "Variable arg function %s w/o any mandatory argument", name);
   for (size_t i = 0; i < nres; i++)
     if (wrong_type_p (res_types[i]))
       MIR_get_error_func (ctx) (MIR_wrong_type_error, "wrong result type in func %s", name);
@@ -1480,6 +1484,11 @@ static MIR_reg_t new_func_reg (MIR_context_t ctx, MIR_func_t func, MIR_type_t ty
 
   if (func == NULL)
     MIR_get_error_func (ctx) (MIR_reg_type_error, "func can not be NULL for new reg creation");
+  /* MIR_LD_IS_D hosts canonicalize MIR_T_LD to MIR_T_D on data, func vars,
+     memory operands and insn codes; a register was the one typed slot left
+     out, so an ldouble reg asked for by a front end on such a host reached the
+     type check of an i2d as 'ldouble' where 'double' was expected */
+  type = canon_type (type);
   if (type != MIR_T_I64 && type != MIR_T_F && type != MIR_T_D && type != MIR_T_LD)
     MIR_get_error_func (ctx) (MIR_reg_type_error, "wrong type for var %s: got '%s'", name,
                               type_str (ctx, type));
@@ -1586,12 +1595,13 @@ void MIR_finish_func (MIR_context_t ctx) {
       MIR_get_error_func (ctx) (MIR_vararg_func_error, "func %s: mix of RET and JRET insns",
                                 func_name);
     } else if (code == MIR_RET && actual_nops != curr_func->nres) {
+      uint32_t cf_nres = curr_func->nres;
       curr_func = NULL;
       MIR_get_error_func (
         ctx) (MIR_vararg_func_error,
               "func %s: in instruction '%s': number of operands in return does not "
               "correspond number of function returns. Expected %d, got %d",
-              func_name, insn_descs[code].name, curr_func->nres, actual_nops);
+              func_name, insn_descs[code].name, cf_nres, actual_nops);
     } else if (MIR_call_code_p (code)) {
       expr_p = FALSE;
     } else if (code == MIR_BO || code == MIR_UBO || code == MIR_BNO || code == MIR_UBNO) {
@@ -1873,6 +1883,26 @@ static MIR_item_t load_bss_data_section (MIR_context_t ctx, MIR_item_t item, int
   return last_item;
 }
 
+MIR_item_t MIR_get_module_item (MIR_context_t ctx, MIR_module_t module, const char *name) {
+  mir_assert (module != NULL);
+  for (MIR_item_t item = DLIST_HEAD (MIR_item_t, module->items); item != NULL;
+       item = DLIST_NEXT (MIR_item_t, item)) {
+    if (strcmp (MIR_item_name (ctx, item), name) == 0) {
+      return item;
+    }
+  }
+  return NULL;
+}
+
+MIR_item_t MIR_get_global_item (MIR_context_t ctx, const char *name) {
+  for (MIR_module_t module = DLIST_HEAD (MIR_module_t, *MIR_get_module_list (ctx)); module != NULL;
+       module = DLIST_NEXT (MIR_module_t, module)) {
+    MIR_item_t ret = MIR_get_module_item (ctx, module, name);
+    if (ret != NULL) return ret;
+  }
+  return NULL;
+}
+
 static void link_module_lrefs (MIR_context_t ctx, MIR_module_t m) {
   for (MIR_item_t item = DLIST_HEAD (MIR_item_t, m->items); item != NULL;
        item = DLIST_NEXT (MIR_item_t, item)) {
@@ -2123,6 +2153,7 @@ MIR_op_mode_t MIR_insn_op_mode (MIR_context_t ctx, MIR_insn_t insn, size_t nop, 
   case MIR_USE: return insn->ops[nop].mode;
   case MIR_CALL:
   case MIR_INLINE:
+  case MIR_INLAY:
   case MIR_UNSPEC: {
     MIR_op_t proto_op;
     MIR_proto_t proto;
@@ -2804,22 +2835,7 @@ void _MIR_restore_func_insns (MIR_context_t ctx, MIR_item_t func_item) {
   }
 }
 
-static void set_item_name (MIR_item_t item, const char *name) {
-  mir_assert (item != NULL);
-  switch (item->item_type) {
-  case MIR_func_item: item->u.func->name = name; break;
-  case MIR_proto_item: item->u.proto->name = name; break;
-  case MIR_import_item: item->u.import_id = name; break;
-  case MIR_export_item: item->u.export_id = name; break;
-  case MIR_forward_item: item->u.forward_id = name; break;
-  case MIR_bss_item: item->u.bss->name = name; break;
-  case MIR_data_item: item->u.data->name = name; break;
-  case MIR_ref_data_item: item->u.ref_data->name = name; break;
-  case MIR_lref_data_item: item->u.lref_data->name = name; break;
-  case MIR_expr_data_item: item->u.expr_data->name = name; break;
-  default: mir_assert (FALSE);
-  }
-}
+static void set_item_name (MIR_item_t item, const char *name) { *item_name_ptr (item) = name; }
 
 static void change_var_names (MIR_context_t new_ctx, VARR (MIR_var_t) * vars) {
   for (size_t i = 0; i < VARR_LENGTH (MIR_var_t, vars); i++) {
@@ -3076,7 +3092,7 @@ void _MIR_output_data_item_els (MIR_context_t ctx, FILE *f, MIR_item_t item, int
   }
   if (data->el_type == MIR_T_U8 && data->nel != 0 && data->u.els[data->nel - 1] == '\0') {
     fprintf (f, c_p ? "/* " : " # "); /* print possible string as a comment */
-    MIR_output_str (ctx, f, (MIR_str_t) {data->nel, (char *) data->u.els});
+    MIR_output_str (ctx, f, (MIR_str_t){data->nel, (char *) data->u.els});
     if (c_p) fprintf (f, " */");
   }
 }
@@ -4051,16 +4067,22 @@ static void process_inlines (MIR_context_t ctx, MIR_item_t func_item) {
       called_func_item = called_func_item->ref_def;
     if (called_func_item == NULL || called_func_item->item_type != MIR_func_item
         || func_item == called_func_item) { /* Simplify function operand in the inline insn */
+      if (func_insn->code == MIR_INLAY) func_insn->code = MIR_INLINE;
       simplify_op (ctx, func_item, func_insn, 1, FALSE, func_insn->code, FALSE, TRUE);
       continue;
     }
     called_func = called_func_item->u.func;
     called_func_insns_num = DLIST_LENGTH (MIR_insn_t, called_func->insns);
-    if (called_func->first_lref != NULL || called_func->vararg_p || called_func->jret_p
-        || called_func_insns_num > (func_insn->code != MIR_CALL ? MIR_MAX_INSNS_FOR_INLINE
-                                                                : MIR_MAX_INSNS_FOR_CALL_INLINE)
-        || (func_insns_num > MIR_MAX_FUNC_INLINE_GROWTH * original_func_insns_num / 100
-            && func_insns_num > MIR_MAX_CALLER_SIZE_FOR_ANY_GROWTH_INLINE)) {
+    if (called_func->first_lref != NULL || called_func->vararg_p || called_func->jret_p) {
+      if (func_insn->code == MIR_INLAY) func_insn->code = MIR_INLINE;
+      simplify_op (ctx, func_item, func_insn, 1, FALSE, func_insn->code, FALSE, TRUE);
+      continue;
+    }
+    if (func_insn->code != MIR_INLAY
+        && (called_func_insns_num > (func_insn->code != MIR_CALL ? MIR_MAX_INSNS_FOR_INLINE
+                                                                 : MIR_MAX_INSNS_FOR_CALL_INLINE)
+            || (func_insns_num > MIR_MAX_FUNC_INLINE_GROWTH * original_func_insns_num / 100
+                && func_insns_num > MIR_MAX_CALLER_SIZE_FOR_ANY_GROWTH_INLINE))) {
       simplify_op (ctx, func_item, func_insn, 1, FALSE, func_insn->code, FALSE, TRUE);
       continue;
     }
@@ -4818,11 +4840,11 @@ static size_t write_str (MIR_context_t ctx, writer_func_t writer, MIR_str_t str)
   return write_str_tag (ctx, writer, str, TAG_STR1);
 }
 static size_t write_name (MIR_context_t ctx, writer_func_t writer, const char *name) {
-  return write_str_tag (ctx, writer, (MIR_str_t) {strlen (name) + 1, name}, TAG_NAME1);
+  return write_str_tag (ctx, writer, (MIR_str_t){strlen (name) + 1, name}, TAG_NAME1);
 }
 
 static size_t write_reg (MIR_context_t ctx, writer_func_t writer, const char *reg_name) {
-  size_t len = write_str_tag (ctx, writer, (MIR_str_t) {strlen (reg_name) + 1, reg_name}, TAG_REG1);
+  size_t len = write_str_tag (ctx, writer, (MIR_str_t){strlen (reg_name) + 1, reg_name}, TAG_REG1);
 
   output_regs_len += len;
   return len;
@@ -6133,7 +6155,7 @@ static void scan_string (MIR_context_t ctx, token_t *t, int c, int get_char (MIR
   t->code = TC_STR;
   t->u.str
     = string_store (ctx, &strings, &string_tab,
-                    (MIR_str_t) {VARR_LENGTH (char, temp_string), VARR_ADDR (char, temp_string)})
+                    (MIR_str_t){VARR_LENGTH (char, temp_string), VARR_ADDR (char, temp_string)})
         .str;
 }
 
