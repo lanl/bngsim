@@ -326,6 +326,9 @@ def test_a_source_that_cannot_be_written_or_read_is_no_source(monkeypatch):
         [["add_parameter", ["k", "oops"], {}]],
         [["add_species", ["A", 1.0], {}], ["add_event", ["time() >= 1", ["A"]], {}]],
         [["add_species", ["A", 1.0], {}], ["add_reaction", [["A"], []], {}]],
+        # Calls each taken, a model none builds: the build is refused too.
+        [["add_species", ["A", 1.0], {}], ["add_reaction", [["A"], []], {"rate": "nosuch"}]],
+        [["add_function", ["f", "nosuch*2"], {}]],
     ):
         text = json.dumps({"format": "builder", "version": 1, "calls": calls})
         with pytest.raises(UsageError) as e:

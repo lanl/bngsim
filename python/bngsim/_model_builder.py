@@ -186,7 +186,7 @@ class ModelBuilder:
     def add_function(self, name: str, expression: str) -> None:
         """Add a function of parameters, species, observables, other functions and ``time()``."""
         self._new_name(name, "function")
-        expression = _text(expression, "add_function's expression")
+        expression = _text(expression, "add_function takes an expression")
 
         def change() -> None:
             self._core.add_function(name, expression)
@@ -237,9 +237,11 @@ class ModelBuilder:
         # the source and given to the core as its repr; anything else is an
         # expression, which must be a string.
         key, value = ("rate", rate) if law is None else ("law", law)
-        number = isinstance(value, numbers.Real)
-        given: dict[str, Any] = {key: float(value) if number else value}  # type: ignore[arg-type]
-        text = repr(float(value)) if number else _text(value, f"{key}=")  # type: ignore[arg-type]
+        given: dict[str, Any]
+        if isinstance(value, numbers.Real):
+            given, text = {key: float(value)}, repr(float(value))
+        else:
+            given, text = {key: value}, _text(value, f"{key}= takes a number or an expression")
         if self._built:
             from bngsim._exceptions import NotSupportedError
 
@@ -291,7 +293,7 @@ class ModelBuilder:
             )
         if name is not None:
             self._new_name(name, "event")
-        trigger = _text(trigger, "add_event's trigger")
+        trigger = _text(trigger, "add_event takes a trigger, an expression")
         values = {str(s): str(v) for s, v in assignments.items()}
         pairs = [(self._index(s), v) for s, v in values.items()]
         delay = float(delay)
@@ -393,30 +395,40 @@ def replay(text: str | bytes) -> Model:
             )
         try:
             getattr(b, name)(*args, **kwargs)
-        except Exception as e:  # noqa: BLE001 - a call the builder took once
-            # A source this bngsim wrote replays whole; one that does not was
-            # written otherwise (by hand, or by another layout), and no model
-            # it describes can be promised to be the run's.
-            raise UsageError(
-                f"A ModelBuilder source's {name} call could not be made again "
-                f"({type(e).__name__}: {e}).",
-                code="rerun.unsupported",
-                details={"reason": "builder_source", "call": name},
-                remedies=[],
-            ) from e
-    return b.build()
+        except Exception as e:
+            raise _unreplayable(name, e) from e
+    try:
+        return b.build()
+    except Exception as e:
+        raise _unreplayable("build", e) from e
 
 
-def _text(value: Any, what: str) -> str:
-    """*value*, an expression, as a call takes it: a string. Checked before
+def _unreplayable(call: str, e: Exception) -> Exception:
+    """The refusal of a source whose *call* (or the build) raised *e* when
+    made again. A source this bngsim wrote replays whole, so one that does not
+    was written otherwise (by hand, or in another layout), or meets a defect
+    here; either way no model it describes can be promised to be the run's,
+    and the error is named."""
+    from bngsim._exceptions import UsageError
+
+    return UsageError(
+        f"A ModelBuilder source's {call} call could not be made again ({type(e).__name__}: {e}).",
+        code="rerun.unsupported",
+        details={"reason": "builder_source", "call": call},
+        remedies=[],
+    )
+
+
+def _text(value: Any, takes: str) -> str:
+    """*value*, an expression, as a call takes it: a string. *takes* says
+    what the call takes ("add_function takes an expression"). Checked before
     the call changes anything, so a value of another type costs the builder
     nothing, not its source."""
     if not isinstance(value, str):
         from bngsim._exceptions import ArgumentTypeError
 
         raise ArgumentTypeError(
-            f'{what} is an expression, given as a string such as "2*k", not a '
-            f"{type(value).__name__}"
+            f'{takes} given as a string such as "2*k", not a value of type {type(value).__name__}'
         )
     return value
 
