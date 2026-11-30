@@ -403,7 +403,7 @@ def test_a_required_check_that_timed_out_says_to_raise_the_budget():
     assert _by_name(rep)["jacobian"]["status"] == "timeout"
     assert rep["ok"] is False and rep["required_not_passed"] == ["jacobian"]
     assert "jacobian is timeout (the budget ran out before this check finished)" in rep["next"]
-    assert "pass a larger budget=" in rep["next"]
+    assert rep["next"].count("pass a larger budget=") == 1
     # The tolerance check ran out too, unasked: that is said first, as a check
     # of its own that did not finish.
     assert rep["next"].startswith("The budget ran out before tolerance")
@@ -608,6 +608,7 @@ def _budget_spent_and_not(run: Result, name: str) -> tuple[dict, dict]:
         ("fd_jacobian", "jacobian"),
         ("builder", "grid"),
         ("builder", "tolerance"),
+        ("sample_times", "second_engine"),
         ("ode", "sensitivity"),
         ("ode", "sensitivity_fd"),
         ("ode", "sensitivity_second_engine"),
@@ -625,6 +626,8 @@ def test_a_check_that_does_not_apply_says_so_however_little_budget_is_left(case,
         )
     elif case == "steady":
         run = _run("chain", steady_state=True, t_span=(0, 200))
+    elif case == "sample_times":
+        run = _run(t_span=None, sample_times=[0.0, 1.0, 2.0])
     elif case == "builder":
         b = bngsim.ModelBuilder()
         b.add_parameter("k", 0.5)
@@ -655,6 +658,37 @@ def test_a_build_without_klu_skips_the_linear_solver_check_whatever_the_budget(m
     spent, spare = _budget_spent_and_not(run, "linear_solver")
     assert spare["status"] == "skip" and "built without KLU" in spare["note"]
     assert (spent["status"], spent["note"]) == (spare["status"], spare["note"])
+
+
+def test_a_required_check_on_a_run_that_cannot_be_made_again_is_told_so():
+    # The note says why no rerun can be made; "it runs for an ODE run over two
+    # or more time points" would describe the run it is.
+    b = bngsim.ModelBuilder()
+    b.add_parameter("k", 0.5)
+    b.add_species("A", 100)
+    b.add_reaction(["A"], [], rate="k")
+    run = Simulator(b.build(), method="ode").run(t_span=(0, 2), n_points=3)
+    rep = run.check(["grid"], require=["grid"])
+    assert "grid is unsupported (no rerun:" in rep["next"]
+    assert "it needs a run its record can make again" in rep["next"]
+    assert "it runs for" not in rep["next"]
+
+
+def test_a_spent_budget_stops_the_second_engine_before_it_loads_the_file(monkeypatch):
+    # What the record says is said whatever the budget; reading the file and
+    # loading the model again is work the budget stops.
+    loads = []
+    real = bngsim.Model.load
+
+    def load(*a, **kw):
+        loads.append(a)
+        return real(*a, **kw)
+
+    run = _run()
+    monkeypatch.setattr(bngsim.Model, "load", staticmethod(load))
+    v = _by_name(run.check(["second_engine"], budget=1e-9))["second_engine"]
+    assert v["status"] in ("timeout", "skip"), v  # skip: libRoadRunner not installed
+    assert loads == []
 
 
 def test_a_check_that_applies_still_times_out():

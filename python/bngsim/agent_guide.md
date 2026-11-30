@@ -27,7 +27,7 @@ import numpy as np
 
 import bngsim
 
-# A <-> B, forward rate kf, reverse kr, in BioNetGen's .net format.
+# A <-> B (rates kf, kr) in BioNetGen's .net format.
 Path("model.net").write_text(
     """\
 begin parameters
@@ -431,7 +431,8 @@ print(bngsim.Simulator(built).run(t_span=(0, 2), n_points=3).observables["A"][-1
   default set, moves each parameter by 0.1% and differentiates BNGsim's own
   trajectories: no other engine, but none of the sensitivity code, which the
   other checks rerun tighter, so a column wrong at every tolerance passes
-  them. Require it before reporting a sensitivity, and read `next`.
+  them. Require it before reporting a sensitivity (`budget=` bounds it), and
+  read `next`.
 - **A closed form or a steady state agrees**, where one is known.
 - **A stochastic answer comes from an ensemble.** One run is one draw, and
   `check()` judges nothing (never `ok`). Report a mean over replicates, their
@@ -468,8 +469,7 @@ print(r.digest()["observables"]["columns"][0]["monotone"])  # True
 Report it at <https://github.com/lanl/bngsim/issues>, with what it takes to
 run it again:
 
-- the output of `python -m bngsim doctor` (version, build, Python, operating
-  system);
+- the output of `python -m bngsim doctor` (version, build, Python, OS);
 - the model file, or the smallest that shows the problem;
 - the calls, as code that runs, with every `seed`, and `result.record`;
 - what came back, and what was expected and why: a closed form, another

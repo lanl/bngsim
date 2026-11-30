@@ -654,7 +654,6 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
     missing = [n for n in required if status.get(n) != "diff"]
     if not missing:
         return _with_not_reached(out, _next_alone(out, roundoff, unseen=unseen) + moved)
-    asked = _required_next(out, missing)
     gone = set(missing)
     rest = Report(out)
     rest["checks"] = [c for c in out["checks"] if c["name"] not in gone]
@@ -664,11 +663,14 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
         c["status"] in (*_NOT_OK, "no_base", INFO) for c in rest["checks"]
     )
     if trouble:
-        said = _next_alone(rest, roundoff, unseen=unseen) + moved + " " + asked
+        lead = _next_alone(rest, roundoff, unseen=unseen) + moved
+        asked = _required_next(out, missing, budget_said="pass a larger budget=" in lead)
+        said = lead + " " + asked
     elif not rest["ok"]:
         # Nothing else ran to say anything of: the required checks are all.
-        said = asked
+        said = _required_next(out, missing)
     else:
+        asked = _required_next(out, missing)
         lead, tail = _ok_next(rest, unseen)
         said = asked + tail if lead == PLAIN_NEXT else lead + " " + asked + tail
     return _with_not_reached(out, said)
@@ -908,9 +910,10 @@ def _did_not_run(out: Report) -> str:
     return f" Every check that ran compared bngsim with itself: {said}."
 
 
-def _required_next(out: Report, names: list[str]) -> str:
+def _required_next(out: Report, names: list[str], *, budget_said: bool = False) -> str:
     """Why each of the required checks *names* did not pass, and what would
-    make it run (issue #2009)."""
+    make it run (issue #2009). *budget_said*: the sentence before this one
+    already says to pass a larger budget, so a timeout does not say it again."""
     by = {c["name"]: c for c in out["checks"]}
     said = []
     for name in names:
@@ -922,7 +925,15 @@ def _required_next(out: Report, names: list[str]) -> str:
             # The quotient's note tells what it did reach, which is not the
             # reason it did not pass; the columns it did not are (issue #2010).
             note, tail = "the budget ran out before it finished", _not_reached([c])
-        what = WHAT_TO_DO.get(status) or f"it runs for {WHAT_RUNS_IT[name]}"
+        if status == "timeout" and budget_said:
+            said.append(f"{name} is timeout ({note})." + tail)
+            continue
+        if note.startswith("no rerun:"):
+            # Nothing about this run would make it run: no rerun of it can be
+            # made, which the note says (a model built in Python, a stack, ...).
+            what = "it needs a run its record can make again, and this one is not"
+        else:
+            what = WHAT_TO_DO.get(status) or f"it runs for {WHAT_RUNS_IT[name]}"
         said.append(f"{name} is {status}" + (f" ({note})" if note else "") + f"; {what}." + tail)
     one = len(said) == 1
     return f"{', '.join(names)} {'was' if one else 'were'} required and did not pass. " + " ".join(
@@ -1694,6 +1705,13 @@ def same_as_file(ctx: _Context, name: str, engine: str) -> dict[str, Any] | None
     if ctx.run.get("parameters_pinned"):
         return _verdict(name, "skip", note="a derived parameter was pinned by set_param")
     path = model.get("path")
+    if not path:
+        return _verdict(
+            name, "skip", note="the record names no model file (a model loaded from text)"
+        )
+    # What the record says is said above, whatever the budget; reading the
+    # file and loading the model again is work, which a spent budget stops.
+    ctx._left()
     sha256 = model.get("sha256")
     if path and sha256:
         try:

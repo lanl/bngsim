@@ -3490,7 +3490,7 @@ class Result:
         Parameters
         ----------
         checks : None, "all", str or list of str
-            Which checks to run. ``None`` (default) runs the cheap ones that
+            Which checks to run. ``None`` (default) runs the ones that
             catch the common case: ``"tolerance"`` and ``"grid"`` of an ODE
             run (and ``"sensitivity"`` and ``"sensitivity_fd"`` of one that
             computed forward sensitivities, issue #2010),
@@ -3675,7 +3675,9 @@ class Result:
             named passed; never of a stochastic run,
             whose check judges nothing), ``independent`` (whether
             ``second_engine`` or ``sensitivity_second_engine`` passed, the
-            only checks that compare bngsim with another simulator),
+            only checks that compare bngsim with another simulator: the one
+            of the trajectory, the other of the sensitivities, so read which
+            passed),
             ``required`` and ``required_not_passed``,
             ``method``, ``stochastic``,
             ``rtol``, ``atol``, ``drift`` (the largest move of a species at

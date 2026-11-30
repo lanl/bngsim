@@ -64,8 +64,8 @@ numbers.
 | `diff` | It did. Read the check's `note`, and `report["next"]`. |
 | `skip` | The check could not run on this result. Its `note` says why. |
 | `unsupported` | The check does not apply to this kind of run or model. |
-| `no_base` | No species is converged at the run's tolerance, so there is nothing to judge a rerun against. |
-| `timeout` | The `budget=` you gave ran out before the check finished. |
+| `no_base` | No species is converged at the run's tolerance, or the run at a tighter tolerance raised, so there is nothing to judge a rerun against. |
+| `timeout` | The `budget=` you gave ran out before the check finished. A check the record shows does not apply is `skip` or `unsupported` however little budget is left. |
 | `exception` | The changed run raised. Its `note` has the error. |
 | `info` | The check reports numbers and judges nothing: it neither passes nor fails. Only `replicates`, a stochastic run's check, gives it. |
 
