@@ -768,7 +768,8 @@ static int test_a_batch_refuses_an_order_its_record_contradicts() {
     b.fires[2].armed_by = 2; // armed by itself
     CHECK_REFUSED(cr::batch_jump(b));
     b = f_batch(BRead::ArmedByA);
-    b.fires[0].canceled = true; // armed by a fire that did not fire
+    b.fires[1].canceled = true; // C, canceled by A, cannot arm B
+    b.fires[2].armed_by = 1;
     CHECK_REFUSED(cr::batch_jump(b));
     b = f_batch(BRead::Previous);
     b.fires[0].rows = {0, 0};

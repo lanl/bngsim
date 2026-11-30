@@ -525,9 +525,6 @@ inline Columns jump(const Record &record) {
     b.f_after = k == Kind::Slide ? slide_entry(r).f_s : r.f_after;
     b.tau = r.tau;
     if (r.event.has_value()) {
-        if (r.event->canceled) {
-            detail::refuse("a canceled fire has no jump");
-        }
         // Alone at its instant, the event reads the state at its trigger, D₀.
         b.fires.push_back(*r.event);
         b.fires.back().place = 0;
