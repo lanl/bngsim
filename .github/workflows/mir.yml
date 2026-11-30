@@ -210,7 +210,10 @@ jobs:
           # REQUIRE_KLU off, overriding the pyproject default) skips SuiteSparse.
           # antimony publishes no Linux aarch64 wheel (SUPPORT_MATRIX.md), and the
           # [test] extra asks for it, so that leg installs the extra without it,
-          # and does not run test_differential_shapes.py, which needs it.
+          # and does not run the four files whose models are Antimony text (their
+          # tests fail, not skip, without it, as the [test] extra promises it).
+          # The leg is for MIR's aarch64 code generation, which
+          # test_mir_equivalence.py and the rest of the list cover.
           if [ "$RUNNER_OS" = Linux ] && [ "$RUNNER_ARCH" = ARM64 ]; then
             python -m pip install -v \
               --config-settings=cmake.define.BNGSIM_ENABLE_MIR=ON \
@@ -220,7 +223,13 @@ jobs:
               .
             python -c "import tomllib; t = tomllib.load(open('pyproject.toml', 'rb'))['project']['optional-dependencies']['test']; print('\n'.join(r for r in t if not r.startswith('antimony')))" > "$RUNNER_TEMP/test-requirements.txt"
             python -m pip install -r "$RUNNER_TEMP/test-requirements.txt"
-            echo "MIR_LEG_IGNORE=--ignore=python/tests/test_differential_shapes.py" >> "$GITHUB_ENV"
+            {
+              printf 'MIR_LEG_IGNORE='
+              for f in test_differential_shapes test_codegen_jacobian test_codegen_sens_fd_oracle test_steady_state_output_sensitivities; do
+                printf -- '--ignore=python/tests/%s.py ' "$f"
+              done
+              echo
+            } >> "$GITHUB_ENV"
           else
             python -m pip install -v \
               --config-settings=cmake.define.BNGSIM_ENABLE_MIR=ON \
