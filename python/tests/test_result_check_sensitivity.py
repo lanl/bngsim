@@ -261,6 +261,8 @@ def test_a_quotient_with_no_column_it_can_step_skips_whatever_the_budget():
     assert spare["status"] == "skip" and spare["n_judged"] == 0
     assert list(spare["not_judged"]) == ["p0", "q0"] and spare["timed_out"] == []
     assert spent == spare
+    judged = _by_name(_decay().check(["sensitivity_fd"]))["sensitivity_fd"]
+    assert set(judged) <= set(spare), set(judged) - set(spare)
 
 
 def test_a_check_whose_reruns_another_made_gives_its_verdict_from_them(monkeypatch):
@@ -280,6 +282,40 @@ def test_a_check_whose_reruns_another_made_gives_its_verdict_from_them(monkeypat
     rep = _decay().check(["tolerance", "sensitivity", "sensitivity_fd"], budget=600)
     assert _by_name(rep)["sensitivity_fd"]["status"] == "timeout"
     assert _by_name(rep)["sensitivity_fd"]["n_judged"] == 0
+
+
+def test_the_columns_not_reached_are_named_behind_another_check_s_diff(monkeypatch):
+    # The tolerance check moves (its run 5% off), and the quotient runs out
+    # of budget after its first column: next leads with the tolerance's
+    # sentence and still names the quotient's columns.
+    real_rerun = Result.rerun
+
+    def rerun(self, **changes):
+        out = real_rerun(self, **changes)
+        if changes.get("rtol") is not None and changes["rtol"] < self.record["run"]["rtol"]:
+            out = copy.copy(out)
+            out._species = np.asarray(out._species, dtype=float) * 1.05
+        return out
+
+    real = _rerun.perturbed
+    calls = []
+
+    def perturbed(result, **kw):
+        calls.append(kw)
+        if len(calls) > 5:  # the base run and k's four
+            from bngsim._exceptions import SimulationError
+
+            raise SimulationError("timed out", code="sim.timeout")
+        return real(result, **kw)
+
+    monkeypatch.setattr(Result, "rerun", rerun)
+    monkeypatch.setattr(_rerun, "perturbed", perturbed)
+    rep = _decay().check(["tolerance", "sensitivity_fd"], budget=600)
+    by = _by_name(rep)
+    assert by["tolerance"]["status"] == "diff"
+    assert by["sensitivity_fd"]["timed_out"] == ["A0", "A()"]
+    assert rep["next"].startswith("The answer moves when the tolerance is tightened")
+    assert rep["next"].endswith("sensitivity_fd did not reach A0, A().")
 
 
 def test_a_quotient_diff_also_names_the_columns_it_did_not_reach(monkeypatch):

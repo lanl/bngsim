@@ -182,7 +182,9 @@ def test_a_run_klu_cannot_make_is_a_skip_that_says_why(monkeypatch, has_klu: boo
     (c,) = rep["checks"]
     assert c["status"] == "skip", c
     assert c["changed"] == {"linear_solver": "klu"}
-    assert "ran 'dense'" in c["note"]
+    # A build without KLU is known without a run, which the note says; a model
+    # KLU cannot take is known by the run, which ran dense.
+    assert ("ran 'dense'" if has_klu else "KLU cannot run here") in c["note"]
     reason = "built without KLU" if not has_klu else "sparse Jacobian pattern"
     assert reason in c["note"]
     # A skip alone passes nothing; beside a check that passes it is no finding.

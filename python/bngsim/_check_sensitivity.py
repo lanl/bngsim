@@ -737,6 +737,23 @@ def _unsteppable(cols: _Columns) -> dict[str, str]:
     return out
 
 
+def _empty_fd(cols: _Columns) -> dict[str, Any]:
+    """The quotient verdict's keys for a verdict that judged no column."""
+    n_sp, n_cols = cols.atol.shape
+    entry = _columns_entry(cols, np.full(n_sp * n_cols, -1.0))
+    return {
+        **entry,
+        "columns": [],
+        "n_judged": 0,
+        "allowance": None,
+        "n_not_converged": 0,
+        "diff_not_converged": False,
+        "n_not_resolved": 0,
+        "not_resolved": [],
+        "n_refused": 0,
+    }
+
+
 def check_sensitivity_fd(ctx: _Context) -> dict[str, Any]:
     """The ``"sensitivity_fd"`` check: see the module docstring."""
     name = "sensitivity_fd"
@@ -759,8 +776,7 @@ def check_sensitivity_fd(ctx: _Context) -> dict[str, Any]:
             changed=changed,
             extra={
                 "margin": 0.0,
-                "columns": [],
-                "n_judged": 0,
+                **_empty_fd(cols),
                 "not_judged": dict(list(static.items())[:MAX_NAMED]),
                 "n_columns_not_judged": len(static),
                 "timed_out": [],
@@ -781,7 +797,8 @@ def check_sensitivity_fd(ctx: _Context) -> dict[str, Any]:
             f"{len(timed)} column(s), from {timed[0]} on",
             changed=changed,
             extra={
-                "n_judged": 0,
+                "margin": None,
+                **_empty_fd(cols),
                 "timed_out": timed[:MAX_NAMED],
                 "n_timed_out": len(timed),
                 "not_judged": dict(list(static.items())[:MAX_NAMED]),

@@ -3592,8 +3592,10 @@ class Result:
               per column and one more, within ``budget``; the columns the
               budget does not reach are named in ``timed_out`` and in
               ``next``, and the verdict is then a ``timeout`` (or a
-              ``diff``, where a column it reached disagrees). A column it
-              cannot step is ``not_judged``, never ``timed_out``.
+              ``diff``, where a column it reached disagrees). A column at a
+              value of 0 is ``not_judged``, never ``timed_out``; a derived
+              parameter is found only by trying its step, so one the budget
+              did not reach is in ``timed_out``.
             - ``"sensitivity_second_engine"``: the forward sensitivities
               against AMICI's, where AMICI is installed (it is no dependency
               or extra of bngsim: it compiles C++ per model), for a run that

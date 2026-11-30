@@ -228,19 +228,19 @@ print([(c["name"], c["status"]) for c in report["checks"]])  # [('tolerance', 'p
 ```
 
 `sensitivity` reruns the same sensitivity code at a tighter tolerance, so a
-column that is wrong the same way at every tolerance passes it. `sensitivity_fd`
-differentiates the trajectories instead — it moves each parameter by 0.1% and
-0.2% of itself, both ways, and runs the model with the sensitivities off — so it
-is the one default check that reads nothing of the sensitivity code. It costs
-four runs per column and one more, which `budget=` bounds; the columns a budget
-does not reach are named in the verdict's `timed_out` and in `next`, and the
-verdict is then a `timeout`, which is never ok (or a `diff`, where a column it
-reached disagrees). A column it cannot step — a
-value at 0, or a derived parameter — is not judged: the verdict names it in
-`not_judged` (and counts them all in `n_columns_not_judged`), and an ok
-report's `next` names it too. Run the quotient before
-you report a sensitivity, with `require=["sensitivity_fd"]`, so that a report
-whose quotient judged no column, or did not run, is not ok.
+column that is wrong the same way at every tolerance passes it.
+`sensitivity_fd` differentiates the trajectories instead — it moves each
+parameter by 0.1% and 0.2% of itself, both ways, and runs the model with the
+sensitivities off — so it is the one default check that reads nothing of the
+sensitivity code. It costs four runs per column and one more, which `budget=`
+bounds; the columns a budget does not reach are named in the verdict's
+`timed_out` and in `next`, and the verdict is then a `timeout`, which is never
+ok (or a `diff`, where a column it reached disagrees). A column it cannot step
+— a value at 0, or a derived parameter once the quotient reaches it — is not
+judged: the verdict names it in `not_judged` (and counts them all in
+`n_columns_not_judged`), and an ok report's `next` names it too. Run the
+quotient before you report a sensitivity, with `require=["sensitivity_fd"]`, so
+that a report whose quotient judged no column, or did not run, is not ok.
 
 `s.check("all")` adds one more:
 

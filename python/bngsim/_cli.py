@@ -355,8 +355,8 @@ def _checks_help() -> str:
 
     names = ", ".join((*_check.DETERMINISTIC, *_check.STOCHASTIC, *_check.SENSITIVITY))
     return (
-        f"'all', or check names separated by commas ({names}); default: the cheap ones "
-        f"for the method ({', '.join(_check.DEFAULT_DETERMINISTIC)} for an ODE run, "
+        f"'all', or check names separated by commas ({names}); default: by the method "
+        f"({', '.join(_check.DEFAULT_DETERMINISTIC)} for an ODE run, "
         f"{', '.join(_check.DEFAULT_STOCHASTIC)} for a stochastic one), and "
         f"{', '.join(_check.DEFAULT_SENSITIVITY)} too for a run with sensitivities"
     )

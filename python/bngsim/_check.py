@@ -653,7 +653,7 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
         )
     missing = [n for n in required if status.get(n) != "diff"]
     if not missing:
-        return _next_alone(out, roundoff, unseen=unseen) + moved
+        return _with_not_reached(out, _next_alone(out, roundoff, unseen=unseen) + moved)
     asked = _required_next(out, missing)
     gone = set(missing)
     rest = Report(out)
@@ -664,14 +664,23 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
         c["status"] in (*_NOT_OK, "no_base", INFO) for c in rest["checks"]
     )
     if trouble:
-        return _next_alone(rest, roundoff, unseen=unseen) + moved + " " + asked
-    if not rest["ok"]:
+        said = _next_alone(rest, roundoff, unseen=unseen) + moved + " " + asked
+    elif not rest["ok"]:
         # Nothing else ran to say anything of: the required checks are all.
-        return asked
-    lead, tail = _ok_next(rest, unseen)
-    if lead == PLAIN_NEXT:
-        return asked + tail
-    return lead + " " + asked + tail
+        said = asked
+    else:
+        lead, tail = _ok_next(rest, unseen)
+        said = asked + tail if lead == PLAIN_NEXT else lead + " " + asked + tail
+    return _with_not_reached(out, said)
+
+
+def _with_not_reached(out: Report, said: str) -> str:
+    """*said*, and the columns a timed-out check did not reach where it does
+    not name them already: a diff elsewhere leads ``next``, and the quotient's
+    columns are still named (issue #2010)."""
+    timed = [c for c in out["checks"] if c["status"] in ("timeout", "diff")]
+    extra = _not_reached([c for c in timed if _not_reached([c]).strip() not in said])
+    return said + extra
 
 
 #: What ``next`` says of a report on which nothing moved the answer, and
@@ -780,6 +789,13 @@ def _next_alone(out: Report, roundoff: bool = False, *, unseen: str | None = Non
     if any(c["status"] == "exception" for c in out["checks"]):
         return "A changed run raised: read its note before relying on the result."
     if any(c["status"] == "no_base" for c in out["checks"]) or out.get("converged") is False:
+        if out.get("converged") is None:
+            # No drift: the run at a tenfold tighter tolerance raised, which
+            # says nothing of whether the run is converged.
+            return (
+                "The run at a tenfold tighter tolerance raised, so no path could be judged "
+                "against it: read the checks' notes before relying on the result."
+            )
         if roundoff:
             return ROUNDOFF_NEXT
         return (
@@ -1039,7 +1055,16 @@ class _Context:
         changes["timeout"] = left
         return True
 
+    def _refusal(self) -> None:
+        """Raise what any rerun of this run raises, whatever the budget: the
+        record alone decides it (a model built in Python, a stack, no run),
+        so a check that cannot run says why, not that the budget ran out."""
+        from bngsim import _rerun
+
+        _rerun._check_refusals(self.result, self.rec)
+
     def rerun(self, **changes: Any) -> Result:
+        self._refusal()
         bound = self._budget_bound(changes)
         try:
             with warnings.catch_warnings():
@@ -1059,6 +1084,7 @@ class _Context:
         """:func:`bngsim._rerun.perturbed`, within the budget as :meth:`rerun`."""
         from bngsim import _rerun
 
+        self._refusal()
         bound = self._budget_bound(changes)
         try:
             return _rerun.perturbed(self.result, **changes)
@@ -1496,7 +1522,8 @@ class _Context:
             return _verdict(
                 "linear_solver",
                 "skip",
-                note=f"linear_solver={other!r} ran 'dense': {_no_klu(self.result, self.rec)}",
+                note=f"KLU cannot run here, so there is no other solver to compare: "
+                f"{_no_klu(self.result, self.rec)}",
                 changed=changed,
             )
         from bngsim._exceptions import SparseJacobianUnavailableError

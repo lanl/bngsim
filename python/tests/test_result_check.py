@@ -553,6 +553,27 @@ def test_no_base_s_remedy_defers_to_its_note_when_the_tighter_run_raised(monkeyp
     assert "for the reason its note gives" in rep["next"]
 
 
+@pytest.mark.parametrize("require", [None, ["tolerance"]])
+def test_a_tighter_run_that_raised_is_not_called_a_run_not_converged(monkeypatch, require):
+    # The tighter run raising says nothing of convergence; next said "not
+    # converged ... rerun at a tighter rtol", on main as well, where the
+    # tighter rerun is what raised.
+    real = Result.rerun
+
+    def rerun(self, **changes):
+        if changes.get("rtol") is not None and changes["rtol"] < self.record["run"]["rtol"]:
+            raise RuntimeError("boom")
+        return real(self, **changes)
+
+    monkeypatch.setattr(Result, "rerun", rerun)
+    rep = _run().check(["grid"] if require is None else ["tolerance", "grid"], require=require)
+    assert rep["converged"] is None and rep["ok"] is False
+    assert "not converged" not in rep["next"]
+    assert rep["next"].startswith("The run at a tenfold tighter tolerance raised")
+    if require:
+        assert "tolerance was required and did not pass" in rep["next"]
+
+
 def test_an_ok_report_counts_the_columns_past_those_it_names():
     rep = _check.Report(checks=[
         {"name": "sensitivity_fd", "status": "pass", "note": "",
@@ -585,6 +606,8 @@ def _budget_spent_and_not(run: Result, name: str) -> tuple[dict, dict]:
         ("ode", "replicates"),
         ("steady", "grid"),
         ("fd_jacobian", "jacobian"),
+        ("builder", "grid"),
+        ("builder", "tolerance"),
         ("ode", "sensitivity"),
         ("ode", "sensitivity_fd"),
         ("ode", "sensitivity_second_engine"),
@@ -602,6 +625,12 @@ def test_a_check_that_does_not_apply_says_so_however_little_budget_is_left(case,
         )
     elif case == "steady":
         run = _run("chain", steady_state=True, t_span=(0, 200))
+    elif case == "builder":
+        b = bngsim.ModelBuilder()
+        b.add_parameter("k", 0.5)
+        b.add_species("A", 100)
+        b.add_reaction(["A"], [], rate="k")
+        run = Simulator(b.build(), method="ode").run(t_span=(0, 2), n_points=3)
     elif case == "fd_jacobian":
         run = Simulator(examples.load("chain", format="sbml"), method="ode", jacobian="fd").run(
             t_span=(0, 20), n_points=21
@@ -609,7 +638,9 @@ def test_a_check_that_does_not_apply_says_so_however_little_budget_is_left(case,
     else:
         run = _run()
     spent, spare = _budget_spent_and_not(run, name)
-    assert spare["status"] in ("skip", "unsupported"), spare
+    # A model built in Python cannot be made again: tolerance says its tighter
+    # run raised, grid that there is no rerun. Either way, not a timeout.
+    assert spare["status"] in ("skip", "unsupported", "exception"), spare
     assert (spent["status"], spent["note"]) == (spare["status"], spare["note"])
 
 
