@@ -353,7 +353,7 @@ def kind_2046_1(key: str, pt: ST.Point) -> str | None:
     if pt.passed and sigs <= short:
         return "short"
     if name in ("clamp_pow", "abs_pow") and pt.passed:
-        dq = {s for s in sigs if s.startswith("tol:dX()/")}
+        dq = sigs & {"tol:dX()/dkd"}
         if dq and sigs <= short | dq:
             return "short_or_dq" if sigs & short else "dq_column"
     if (

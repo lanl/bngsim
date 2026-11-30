@@ -283,13 +283,15 @@ SECTIONS = (
         comment="# ── #2046, part 1: the contract's gaps (grazing, Zeno, many crossings, D8) ──\n#\n# Each point of the twelve cases was run 480 times, as #1915's were. The rule\n# is #1915's part 2's, band included.",
         why={
             "dq_column": (
-                "on the run that failed, X's own column, dX/dkd = -t, came back 1.04e3 times its "
-                "tolerance at t = 30, on the difference quotient (#2081)"
+                "on the run that failed, X's own column, dX/dkd = -t, came back past its "
+                "allowance (1.04e3 times its tolerance at t = 30 on #2046's record), on the "
+                "difference quotient (#2081)"
             ),
             "short_or_dq": (
                 "on the runs that failed, its row on a stop came back short of its time (#1799); "
-                "on one, X's own column, dX/dkd = -t, came back 1.04e3 times its tolerance at "
-                "t = 30, on the difference quotient (#2081)"
+                "on one, X's own column, dX/dkd = -t, came back past its allowance (1.04e3 "
+                "times its tolerance at t = 30 on #2046's record), on the difference quotient "
+                "(#2081)"
             ),
             "d8_type": (
                 "failed every run, refused as run.failed on some (CVODES returned an output time "
@@ -301,8 +303,9 @@ SECTIONS = (
                 "passed all 480 runs, at most 40.4 times its tolerance, but X never reaches 0 on this "
                 "row (t* = 50): the columns' error at rtol 1e-12 is the floor every case meets "
                 "there (G11), 13 to 19 times their tolerance at the median, and past the "
-                "convergence rule's floor of 30 on up to 98 runs, where 1e-10 reads 3.4: left "
-                "out so its group's convergence row holds"
+                "convergence rule's floor of 30 on 67 to 121 of a point's runs, where 1e-10 "
+                "reads 3.4, so that its group's row failed on up to 98: left out so the row "
+                "holds"
             ),
         },
         flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",

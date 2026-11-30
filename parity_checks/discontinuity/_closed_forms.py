@@ -1923,4 +1923,6 @@ def log_drain(t_end: float = 30.0):
             )
         return None
 
-    return ClosedForm(fn, lambda p: (), owes=owes)
+    # t* is a crossing where the window reaches it, so that the aligned and
+    # offset grids put a row on it and beside it, as for every other switch.
+    return ClosedForm(fn, lambda p: (p["x0"] / p["kd"],) if reaches(p) else (), owes=owes)

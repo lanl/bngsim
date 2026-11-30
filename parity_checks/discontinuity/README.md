@@ -1117,12 +1117,15 @@ which Y and every column read twice, so its error is the problem's own
 conditioning. Over the 480 draws its worst is 2,450 times its tolerance (a plain
 run at rtol 1e-12), 2.04 times under k. `clamp_pow` and `abs_pow` cut a run at
 2 s: their columns run on CVODES's difference quotient, which at rtol 1e-12
-takes 19 to 44 million steps (#2081); the slowest run of theirs that passes
-took 0.19 s.
+takes 59 to 69 million steps with kd's and x0's columns (#2081, which measured
+19 to 44 million with kd's alone); the slowest run of theirs that passes took
+0.19 s.
 
 **What the sweep found.** Every point was run 480 times, on `runs1915`, as
 #1915's were (main at 9aea5838, macOS arm64; records at suite 7546a849, after
-which only marks, slices, texts and the table changed). The 260 marks fail on
+which only marks, slices, texts, the table and the drains' specs changed, none of
+which a draw reads; `log_surface`'s points were run again, 480 times, once its
+t* became a crossing the aligned and offset grids put rows on and beside). The 260 marks fail on
 all 480. Every other point passes on all 480, apart from 50 left out in
 `_cases/_flips.py` (`FLIPS_2046`): 22 of `log_surface`'s column points, which
 fail every run but as `run.failed` on some and with a solver code on the others
@@ -1136,7 +1139,8 @@ abs's column points at rtol 1e-10 that came within 2 times of their allowance;
 one where X's own column came back past it on the difference quotient; and five
 carriers, `guard_pow`'s rtol 1e-12 columns on the row whose X never reaches 0,
 left out so their convergence rows hold (13 to 19 times their tolerance at the
-median, past the rule's floor of 30 on up to 98 runs). The sweep adds 1,122
+median, past the rule's floor of 30 on 67 to 121 of a point's runs, failing its
+group's convergence row on up to 98). The sweep adds 1,122
 rows.
 
 * **#2079 (new)**: a state that touches its threshold and leaves it is
@@ -1148,9 +1152,10 @@ rows.
   switch and as a clock condition, and every column that moves its crossings
   is refused as a tie with itself (`many_crossings`, all 60 column points).
 * **#2081 (new)**: a sensitivity run on CVODES's difference quotient cannot meet
-  rtol 1e-12: 19 to 44 million steps, Y off by 1e4 times its tolerance, on
-  every row of `clamp_pow` and `abs_pow`, the row whose X stays above 0 among
-  them.
+  rtol 1e-12: on every row of `clamp_pow` and `abs_pow`, the row whose X stays
+  above 0 among them, the column runs take 59 to 69 million steps (40 s and
+  more, cut at 2 s); with kd's column alone, #2081 measured 19 to 44 million and
+  Y off by 1e4 times its tolerance.
 * **#2082 (new)**: a column is refused because a parameter not asked for sits
   in a time condition (`zeno_time`'s k column).
 * **#2055 and #2057** (phase 3, owed refusals the engine does not give yet):

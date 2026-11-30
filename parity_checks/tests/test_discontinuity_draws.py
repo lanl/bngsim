@@ -1727,6 +1727,7 @@ def test_2046s_rule_holds_each_kind_to_its_failure():
         assert G.kind_2046_1(k, pt(k, {"short_row": 15, "tol:dX()/dkd": 1})) == "short_or_dq"
         assert G.kind_2046_1(k, pt(k, {"tol:dY()/dkd": 1})) is None
         assert G.kind_2046_1(k, pt(k, {"tol:dX()/dkd": 1, "tol:dY()/dkd": 1})) is None
+        assert G.kind_2046_1(k, pt(k, {"tol:dX()/dx0": 1})) is None
         assert G.kind_2046_1(k, pt(k, {"timeout": 1})) is None
     log = "log_surface|rtol=1e-08,grid=u31,sens=kd+x0"
     two = (("EXCEPTION", "SimulationError"), ("EXCEPTION", "solver"))
