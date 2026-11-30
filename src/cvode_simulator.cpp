@@ -13,10 +13,10 @@
 //
 // Uses Jacobian sparsity computed at model load time for sparse linear solves.
 //
-// The file's named constants, and the BNGSIM_ environment variables it reads,
-// each have a row in docs/development/tolerance-table.md: what it guards, how
-// it was set, and the test that pins it (#1917). A new constant gets a row
-// there and a test that pins it.
+// The file's named numeric constants, and the BNGSIM_ environment variables it
+// reads, each have a row in docs/development/tolerance-table.md: what it
+// guards, how it was set, and which test pins it, if any (#1917). A new
+// constant gets a row there and a test that pins it.
 
 #include "bngsim/atol_vector.hpp"
 #include "bngsim/c_locale_numbers.hpp"
@@ -4017,11 +4017,6 @@ struct ExecutedEventFire {
     std::vector<double> values; // what each assignment wrote, in declaration order
 };
 
-// Scratch for the issue #48 switch-time sensitivity jump: the RHS on either
-// branch at the crossing state, and the state copy whose clock gets nudged
-// across the threshold to select the branch. Owned by run() and sized once,
-// before the integration loop, so a crossing itself allocates nothing.
-
 // Each constant from here to kEventRootSlack has a row in
 // docs/development/tolerance-table.md.
 
@@ -4271,6 +4266,10 @@ inline double event_root_reach(double t) {
            std::max(std::fabs(t), 1.0);
 }
 
+// Scratch for the issue #48 switch-time sensitivity jump: the RHS on either
+// branch at the crossing state, and the state copy whose clock gets nudged
+// across the threshold to select the branch. Owned by run() and sized once,
+// before the integration loop, so a crossing itself allocates nothing.
 struct SwitchJumpScratch {
     std::vector<double> f_minus;
     std::vector<double> f_plus;
