@@ -12,6 +12,11 @@
 // and factorizes the sparse portion.
 //
 // Uses Jacobian sparsity computed at model load time for sparse linear solves.
+//
+// The file's named numeric constants, and the BNGSIM_ environment variables it
+// reads, each have a row in docs/development/tolerance-table.md: what it
+// guards, how it was set, and which test pins it, if any (#1917). A new
+// constant gets a row there and a test that pins it.
 
 #include "bngsim/atol_vector.hpp"
 #include "bngsim/c_locale_numbers.hpp"
@@ -4012,10 +4017,9 @@ struct ExecutedEventFire {
     std::vector<double> values; // what each assignment wrote, in declaration order
 };
 
-// Scratch for the issue #48 switch-time sensitivity jump: the RHS on either
-// branch at the crossing state, and the state copy whose clock gets nudged
-// across the threshold to select the branch. Owned by run() and sized once,
-// before the integration loop, so a crossing itself allocates nothing.
+// Each constant from here to kEventRootSlack has a row in
+// docs/development/tolerance-table.md.
+
 // How many ulp either side of a switch time the clock is nudged to read the
 // two branches there, and so how close two times have to be for the run to
 // treat them as one instant (issue #737). The Python detector groups crossings
@@ -4262,6 +4266,10 @@ inline double event_root_reach(double t) {
            std::max(std::fabs(t), 1.0);
 }
 
+// Scratch for the issue #48 switch-time sensitivity jump: the RHS on either
+// branch at the crossing state, and the state copy whose clock gets nudged
+// across the threshold to select the branch. Owned by run() and sized once,
+// before the integration loop, so a crossing itself allocates nothing.
 struct SwitchJumpScratch {
     std::vector<double> f_minus;
     std::vector<double> f_plus;
@@ -12076,6 +12084,9 @@ void CvodeSimulator::Impl::apply_switch_sensitivity_jump(void *cvode_mem, N_Vect
 // (`if(r>0, r, 0)` against `if(r<0, −r, 0)`, continuous where r = 0), so they
 // return with no jump — and no merge decision — before the second check is
 // reached at all.
+
+// Each constant from here to kSlidesApart has a row in
+// docs/development/tolerance-table.md.
 
 // How far the restart past a crossing the clock carries against the state may
 // move a species to take up the clock's share (issue #1776), in units of what
