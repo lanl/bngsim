@@ -26,7 +26,6 @@ import os
 import platform
 import re
 import shlex
-import signal
 import struct
 import subprocess
 import sys
@@ -5839,21 +5838,9 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
     reparented to PID 1 and keeps compiling, pegging a core for tens of minutes
     on a genome-scale source. We launch each compile in its own session /
     process group (see ``_run_compile``) so the whole tree can be torn down."""
-    if os.name == "posix":
-        # already gone, or reaped between getpgid and killpg
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    else:
-        # CREATE_NEW_PROCESS_GROUP only governs Ctrl-C/Ctrl-Break delivery, not
-        # tree teardown — taskkill /T reaps the MSVC backend children.
-        with contextlib.suppress(FileNotFoundError, OSError):
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                capture_output=True,
-                check=False,
-            )
-    with contextlib.suppress(ProcessLookupError, OSError):
-        proc.kill()  # belt-and-suspenders for the direct child
+    from bngsim._phases import kill_group
+
+    kill_group(proc)
 
 
 # The process each POSIX compile runs under (issue #1552), started as
@@ -5952,6 +5939,10 @@ os._exit(1 if status is None else os.waitstatus_to_exitcode(status))
 #: killing it outright. It kills its compiler at once, so this is only a bound.
 _SUPERVISOR_GRACE_S = 10.0
 
+#: The same wait when a command's --deadline ends it (issue #2016), which is
+#: kept short: the command reports and exits once its children are gone.
+_DEADLINE_GRACE_S = 2.0
+
 
 def _compile_supervisor_python() -> str | None:
     """The interpreter to run :data:`_COMPILE_SUPERVISOR` with, or ``None`` to run
@@ -6022,22 +6013,37 @@ def _run_compile(
         raise
     finally:
         os.close(watch_r)
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except BaseException:
+    from bngsim import _phases
+
+    held = threading.Lock()
+    watch = [watch_w]
+
+    def let_go(grace: float) -> None:
         # Letting go of the pipe is what tells the supervisor to kill the
-        # compile and remove its files.
-        os.close(watch_w)
-        watch_w = -1
+        # compile and remove its files. Once only: a command's deadline
+        # (issue #2016) calls this from another thread.
+        with held:
+            if watch[0] < 0:
+                return
+            os.close(watch[0])
+            watch[0] = -1
         try:
-            proc.wait(timeout=_SUPERVISOR_GRACE_S)
+            proc.wait(timeout=grace)
         except subprocess.TimeoutExpired:
             _kill_process_group(proc)
+
+    try:
+        with _phases.child(lambda: let_go(_DEADLINE_GRACE_S)):
+            stdout, stderr = proc.communicate(timeout=timeout)
+    except BaseException:
+        let_go(_SUPERVISOR_GRACE_S)
         proc.communicate()
         raise
     finally:
-        if watch_w >= 0:
-            os.close(watch_w)
+        with held:
+            if watch[0] >= 0:
+                os.close(watch[0])
+                watch[0] = -1
     if proc.returncode == 127 and stderr.startswith(_SUPERVISOR_SPAWN_FAILED):
         code = int(stderr[len(_SUPERVISOR_SPAWN_FAILED) :].split()[0])
         raise OSError(code, os.strerror(code), cmd[0])
@@ -6072,8 +6078,11 @@ def _run_compile_unsupervised(
         encoding=_toolchain.TOOL_OUTPUT_ENCODING,
         errors="replace",
     )
+    from bngsim import _phases
+
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
+        with _phases.child(lambda: _kill_process_group(proc)):
+            stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill_process_group(proc)
         proc.communicate()  # reap the killed group before propagating
@@ -6277,6 +6286,15 @@ def compile_rhs(c_source: str, model_hash: str) -> Path:
         logger.debug("Using cached codegen lib: %s", so_path)
         return so_path
 
+    from bngsim import _phases
+
+    # A command's --deadline names the compile as where its time went (#2016).
+    with _phases.phase("compile"):
+        return _compile_rhs_uncached(c_source, stem, suffix, so_path)
+
+
+def _compile_rhs_uncached(c_source: str, stem: str, suffix: str, so_path: Path) -> Path:
+    """:func:`compile_rhs` past its cache: build the library and install it."""
     # Compile to process-unique temp paths, then os.replace() into the cached
     # name. Concurrent Dask workers race to build the same model_hash; writing
     # to shared paths risks a compiler reading a half-written .c or a caller

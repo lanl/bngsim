@@ -680,17 +680,31 @@ def _run_bng2(
     Its output goes to ``--outdir``, so ``cwd`` decides only how a relative path
     the model reads (``readFile``) resolves.
     """
+    from bngsim import _phases
+
+    # Kept in this process's group, so a caller that kills the group stops it
+    # too; a command's --deadline (issue #2016) kills it by name. BNG2.pl's
+    # generate_network starts nothing of its own.
     try:
-        proc = subprocess.run(
-            ["perl", str(bng2), "--outdir", str(workdir), str(scratch)],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=str(cwd),
-            env=env,
-            encoding="utf-8",
-            errors="replace",
-        )
+        with _phases.phase("generate"):
+            child = subprocess.Popen(
+                ["perl", str(bng2), "--outdir", str(workdir), str(scratch)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(cwd),
+                env=env,
+                encoding="utf-8",
+                errors="replace",
+            )
+            try:
+                with _phases.child(child.kill):
+                    out, err = child.communicate(timeout=timeout)
+            except BaseException:
+                child.kill()
+                child.communicate()
+                raise
+        proc = subprocess.CompletedProcess(child.args, child.returncode, out, err)
     except subprocess.TimeoutExpired as e:
         raise ModelError(
             f"BNG2.pl generate_network timed out after {timeout}s on {source_name} — "

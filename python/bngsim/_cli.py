@@ -69,6 +69,7 @@ import shlex
 import shutil
 import stat
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from typing import Any, NoReturn
 
@@ -289,6 +290,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     inspect.add_argument("model", metavar="MODEL", help=_MODEL_HELP)
     _biomodels_arguments(inspect)
+    _command_deadline_argument(inspect)
     inspect.add_argument(
         "--limit",
         type=_limit,
@@ -430,6 +432,7 @@ def _biomodels_arguments(p: argparse.ArgumentParser) -> None:
 def _model_arguments(p: argparse.ArgumentParser, *, network: bool = True) -> None:
     p.add_argument("model", metavar="MODEL", help=_MODEL_HELP)
     _biomodels_arguments(p)
+    _command_deadline_argument(p)
     if network:
         p.add_argument(
             "--network",
@@ -528,6 +531,19 @@ def _sensitivity_arguments(p: argparse.ArgumentParser) -> None:
 
 def _timeout_argument(p: argparse.ArgumentParser, help: str) -> None:
     p.add_argument("--timeout", type=_seconds, default=_DEFAULT_TIMEOUT, help=help)
+
+
+def _command_deadline_argument(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--deadline",
+        type=_seconds,
+        default=None,
+        metavar="SECONDS",
+        help="seconds the whole command may take, from its start: loading the model, "
+        "BNG2.pl, compiling the model's code, the run and a check's reruns (default: "
+        "none beyond each one's own limit). Past it, exit 5 with the phase it was in and "
+        "the seconds spent in each, and BNG2.pl or the compiler stopped",
+    )
 
 
 def _digest_arguments(p: argparse.ArgumentParser, *, species: bool = True) -> None:
@@ -765,6 +781,7 @@ def _add_run_calls(sub: Any, common: argparse.ArgumentParser) -> None:
         "generates the network first, under its own limit.",
     )
     bngl.add_argument("model", metavar="MODEL", help="a .bngl file")
+    _command_deadline_argument(bngl)
     _solver_arguments(bngl)
     bngl.add_argument(
         "--allow-lossy",
@@ -1618,6 +1635,9 @@ def _load_for_run(
             _refuse_lost_doses(probe, rows, args, done, held_only=scanned is not None)
     if species and save:
         model.save_concentrations()
+    from bngsim import _phases
+
+    _phases.switch("run")
     return model, done
 
 
@@ -1861,7 +1881,10 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
     _validate(args)
     result, extra = _do_run(args)
     payload, lines = _run_payload(result, args, extra)
-    report = result.check(checks, require=require, budget=args.budget)
+    from bngsim import _phases
+
+    with _phases.phase("check"):
+        report = result.check(checks, require=require, budget=args.budget)
     payload["check"] = dict(report)
     lines.append(str(report))
     text = "\n".join(lines) + "\n"
@@ -2203,6 +2226,9 @@ def _run_bngl(args: argparse.Namespace) -> tuple[Any, str]:
         # too (as bngsim.run_bngl has it).
         warnings.simplefilter("ignore", ConversionWarning)
         model, protocol = Model.from_bngl(args.model, protocol=True)
+        from bngsim import _phases
+
+        _phases.switch("run")
     from bngsim._protocol_run import _check_runnable, _method_of
     from bngsim.convert._protocol import Experiment
 
@@ -2406,7 +2432,9 @@ _AS_JSON: list[bool] = [False]
 
 
 @contextlib.contextmanager
-def _deadline(seconds: float, call: str) -> Iterator[None]:
+def _deadline(
+    seconds: float, call: str, report: Callable[[float], None] | None = None
+) -> Iterator[None]:
     """Bound a call that takes no ``timeout`` of its own by *seconds* of wall
     clock: the steady-state calls, ``run_until`` and ``run_protocol``.
 
@@ -2414,7 +2442,8 @@ def _deadline(seconds: float, call: str) -> Iterator[None]:
     watchdog thread reports a :class:`~bngsim.SimulationTimeout` as the
     command reports any error (exit 5, with what standard error held), and ends
     the process there, the call still running. The call itself runs where it
-    would without a limit, on the main thread."""
+    would without a limit, on the main thread. *report*, given the seconds
+    elapsed, makes that report instead (a command's ``--deadline``)."""
     import threading
     import time
 
@@ -2426,7 +2455,11 @@ def _deadline(seconds: float, call: str) -> Iterator[None]:
         with lock:
             if done[0]:
                 return
-            _expire(call, seconds, time.monotonic() - start)
+            elapsed = time.monotonic() - start
+            if report is not None:
+                report(elapsed)
+            else:
+                _expire(call, seconds, elapsed)
 
     # A limit past what a timer can wait (about 292 years) is no limit.
     watchdog = threading.Timer(min(seconds, threading.TIMEOUT_MAX), expire)
@@ -2440,6 +2473,26 @@ def _deadline(seconds: float, call: str) -> Iterator[None]:
         watchdog.cancel()
 
 
+@contextlib.contextmanager
+def _command_deadline(args: argparse.Namespace) -> Iterator[None]:
+    """Bound the whole command by ``--deadline`` seconds, from before its model
+    is loaded (issue #2016)."""
+    seconds = getattr(args, "deadline", None)
+    if seconds is None:
+        yield
+        return
+    from bngsim import _phases
+
+    _phases.begin("load")
+    try:
+        with _deadline(
+            seconds, "the command", report=lambda elapsed: _expire_command(seconds, elapsed)
+        ):
+            yield
+    finally:
+        _phases.end()
+
+
 def _expire(call: str, seconds: float, elapsed: float) -> None:
     """Report that *call* ran out of time, and end the process. Called on the
     watchdog's thread, with the call still running on the main thread."""
@@ -2451,6 +2504,53 @@ def _expire(call: str, seconds: float, elapsed: float) -> None:
         timeout=seconds,
         elapsed=elapsed,
     )
+    _end_with(error)
+
+
+#: What a command was doing in each phase its --deadline names (issue #2016).
+_DOING = {
+    "load": "loading the model",
+    "generate": "generating the network (BNG2.pl)",
+    "compile": "compiling the model's code",
+    "run": "running",
+    "check": "checking the run",
+}
+
+
+def _expire_command(seconds: float, elapsed: float) -> None:
+    """Report that the command ran past its ``--deadline``, in which phase and
+    after how long in each, and end the process. Called on the watchdog's
+    thread, with the command still running on the main thread."""
+    from bngsim import _phases
+    from bngsim._error_codes import pass_argument
+    from bngsim._exceptions import SimulationTimeout
+
+    phase, spent = _phases.snapshot()
+    phases = {name: round(t, 3) for name, t in spent.items()}
+    where = ", ".join(f"{name} {t:.1f} s" for name, t in phases.items())
+    error = SimulationTimeout(
+        f"the command took longer than {seconds:g} s, its --deadline, and was stopped "
+        f"while {_DOING.get(phase or '', phase or 'starting')} ({where})",
+        timeout=seconds,
+        elapsed=elapsed,
+    )
+    error._details = {**error.details, "limit": "--deadline", "phase": phase, "phases": phases}
+    error._remedies = [pass_argument("--deadline")]
+    _end_with(error)
+
+
+#: Held by the watchdog that ends the process: two limits that run out at once
+#: report one error.
+_ENDING = threading.Lock()
+
+
+def _end_with(error: BaseException) -> None:
+    """Stop the command's child processes, report *error* as the command reports
+    any error (exit 5), and end the process."""
+    from bngsim import _phases
+
+    _ENDING.acquire()  # never released: the process ends here
+    _phases.stop_children()
     for stream in (sys.stdout, sys.stderr):
         with contextlib.suppress(Exception):
             stream.flush()
@@ -2727,7 +2827,8 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 with _stdout_to_stderr() as emit:
                     try:
-                        payload, text = _COMMANDS[args.command](args)
+                        with _command_deadline(args):
+                            payload, text = _COMMANDS[args.command](args)
                     except _NotOk as not_ok:
                         # A finished check that is not ok, or a steady state
                         # not found, is an answer, not an error: it goes to
