@@ -131,26 +131,30 @@ form), its string operators (`in`, `like`, `ilike`), shifts, and comments.
 
 It refuses what the engine refuses of a rate law's own text, with the
 engine's reason: a bracket right after a call (`sin(a)(b)`, which ExprTk would
-read as a second statement, #1415), a symbol ExprTk reserves called as a
-function (`exp(a)` in a model with a parameter `exp`), and a name starting with
-`_` written against a number (`2_pi`). It also refuses three kinds the engine
-takes and misreads:
+read as a second statement, #1415), a symbol the engine reserves called as a
+function (`exp(a)` in a model with a parameter `exp`; the reserved names include
+`u_pi` and the others bngsim's constants are registered under), and a name
+starting with `_` written against a digit (`2_pi`). It also refuses three kinds
+the engine takes:
 
-- a name or a number written against an empty call (`x()k`), which the engine
-  reads as the one name `xk` once it drops the brackets;
+- a name or a number written against a symbol's empty brackets (`x()k`), which
+  the engine reads as the one name `xk` once it drops the brackets: a refusal,
+  or another symbol's value where the model has one named `xk`;
 - a text ExprTk reads as two statements, keeping the second (`a true`,
   `a if(b,1,2)`), the hazard #1415 refused for brackets;
 - comments (`//`, `/* */`, `#`).
 
-Given the model's symbols, it refuses no other text the engine takes. It takes
-two kinds ExprTk refuses:
+It takes two kinds ExprTk refuses:
 
 - a few runs of signs ExprTk's sequence check refuses (`a+++b`), read as their
   signs multiply;
 - a literal past ExprTk's range (`1e400`; ExprTk takes `2e308` as infinity).
 
 Without the model's symbols, it reads `k(3)` and `2x()` as calls, where the
-engine reads a product or refuses.
+engine reads a product or refuses, and it refuses any empty call written against
+a name (`f()k`), since `f` may be a symbol. A model with a symbol named `if`
+reads every printed `if(...)` as that symbol called, and the engine refuses it:
+such a model can be given no printed conditional.
 
 ## How it is checked
 
@@ -160,7 +164,7 @@ engine reads a product or refuses.
   rest on the precedence table the parser and the printer share (with the
   printer's alone, a wrong level for `%` went unseen). The texts are a table of
   each rule above, every expression string of the expression tests (#579's
-  corpus, #464's conditions, the codegen tables: 571 strings), and 1,500 texts a
+  corpus, #464's conditions, the codegen tables: 528 different strings), and 1,500 texts a
   seeded generator writes. A longer run, FUZZ_GEN generated texts with random
   white space, sign runs, juxtapositions, symbols before brackets and every
   operator spelling, and FUZZ_SOUP random strings of tokens, found no value that

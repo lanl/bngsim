@@ -9,18 +9,22 @@ says what the tree is and why.
 
 For each model, [`roundtrip.py`](roundtrip.py):
 
-1. **Text.** Parses every expression the model holds, prints the tree, and
-   parses the print: the two trees must be equal, and printing the second must
-   give the same text. The expressions are the loaded model's (function bodies,
-   the `#333` guard's evaluation texts, derived parameters, event triggers and
-   assignments), and for a `.net` also the file's own (function bodies with
-   their `tfun(...)`, parameter expressions, reaction rates).
+1. **Text.** Parses every expression the model holds, with the model's
+   symbols, and prints the tree twice: as the printer writes it, and with every
+   operator bracketed. Each print must parse back as the same tree, and
+   printing the first again must give the same text. The expressions are the
+   loaded model's (function bodies, the `#333` guard's evaluation texts, derived
+   parameters, event triggers and assignments), and for a `.net` also the
+   file's own (function bodies with their `tfun(...)`, parameter expressions,
+   reaction rates).
 2. **Values.** Evaluates the model's functions at sampled states (the initial
-   state and six draws around it, with exact zeros, at four times), points each
-   function's value at its printed text with
+   state and six draws around it, with exact zeros, at four times). Then it
+   points each function's value at one print and then the other, with
    `NetworkModel.set_function_eval_expression` (ExprTk compiling it through the
-   engine's own preprocessing), and evaluates again: every value must be the
-   same double, any NaN matching any NaN.
+   engine's own preprocessing), and evaluates again each time. Every value must
+   be the same double, any NaN matching any NaN. The bracketed print's shape
+   does not rest on the precedence table the parser and printer share, so a
+   level both have wrong still shows.
 
 The reference is ExprTk itself, so the check reads nothing of the tree's own
 grammar. A positive control: a parser that reads `a-b-c` as `a-(b-c)` and
