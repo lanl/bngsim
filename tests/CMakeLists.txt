@@ -52,6 +52,16 @@ set_target_properties(test_seed_count_rounding PROPERTIES
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME seed_count_rounding_test COMMAND test_seed_count_rounding)
 
+# ─── The crossing record and its pure functions (#1781 phase 3.2, #2049) ────────
+# Header-only (src/crossing_record.hpp needs only the standard library), so the
+# target links nothing: the functions are tested on records written by hand, apart
+# from any engine.
+add_executable(test_crossing_record test_crossing_record.cpp)
+target_include_directories(test_crossing_record PRIVATE ${CMAKE_SOURCE_DIR}/src)
+set_target_properties(test_crossing_record PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME crossing_record_test COMMAND test_crossing_record)
+
 # ─── NFsim library integration test (Phase C.5) ──────────────────────────────
 if(BNGSIM_BUILD_NFSIM)
     # NFsim test data: vendored alongside the source
