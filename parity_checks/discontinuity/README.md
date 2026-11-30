@@ -1101,10 +1101,14 @@ against a closed form or a refusal the contract owes:
 and says which code it carried.
 
 **Why the √ drains have no columns.** X^0.5's slope is infinite at 0, so a
-column's integrand goes as (t* - t)^(-1/2) there: a crossing located CVODES's
-root tolerance (about 5e-13) short of t* moves dY/dkd by t*·sqrt(5e-13/kd),
-7.1e-6 at t* = 10, 3.4e5 times its tolerance at rtol 1e-12, for any engine. The X^1.5 drains are no
-more finite past the surface, and their slope there is finite.
+column's integrand goes as (t* - t)^(-1/2) there: a crossing located a time d
+short of t* moves dY/dkd by t*·sqrt(d/kd). d is wherever the root lands in
+CVODES's bracket, up to 100·uround·(|t| + |h|), so the error is set by the
+root's last bits, as their square root, and not by rtol. On main, the guard's
+dY/dkd at rtol 1e-12 is 1.6e3 times its tolerance at t* = 10 and 2.1e5 times at
+t* = 25 (under 1e3 everywhere at 1e-10), and the clamp's and the abs's columns
+are refused (`sens.unsupported`). The X^1.5 drains are no more finite past the
+surface, and their slope there is finite.
 
 **The judges and budgets.** `graze_close` takes k = 5e3: near a graze each
 crossing is located only to the run's error in X over |X'|, about 312 rtol here,
@@ -1120,7 +1124,11 @@ took 0.19 s.
 which only marks, slices, texts and the table changed). The 260 marks fail on
 all 480. Every other point passes on all 480, apart from 50 left out in
 `_cases/_flips.py` (`FLIPS_2046`): 22 of `log_surface`'s column points, which
-fail every run but as `run.failed` on some and with a solver code on the others;
+fail every run but as `run.failed` on some and with a solver code on the others
+(all 7,453 of the record's `run.failed` notes are CVODES returning an output
+time from a step that does not span it). Both are `SimulationError`s, but the
+table holds a point that fails as two (outcome, subclass) types as a type flip,
+as it does #1915's;
 #1799's short row on a stop, on the drains' aligned and offset grids at rtol
 1e-10 (the clamp's and abs's) and 1e-12 (the guard's); six of the clamp's and
 abs's column points at rtol 1e-10 that came within 2 times of their allowance;

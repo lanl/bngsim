@@ -85,14 +85,6 @@ begin reactions
 end reactions
 """
 
-ZENO_SPEC = Spec(
-    states=("Y()",),
-    params=("T", "k"),
-    rhs=lambda x, s, t, p: {"Y()": p["k"] * s[0]},
-    surfaces=(Surface("sin", lambda x, t, p: sp.sin(1 / (p["T"] - t))),),
-    x0=lambda p: {"Y()": 0},
-)
-
 MANY_NET = """\
 begin parameters
     1 kx 1.0
@@ -176,16 +168,21 @@ DRAIN_LAWS = {
 
 #: X^0.5's slope is infinite at X = 0, so a column's integrand there,
 #: s_X/(2*sqrt(X)), goes as (t* - t)^(-1/2): a crossing located a time d short
-#: of t* moves dY/dkd by about t**sqrt(d/kd), and d is at least CVODES's root
-#: tolerance, 100 ulp of max(|t|, |h|) (5e-13 here). That is 7.1e-6 at t* = 10,
-#: 3.4e5 times the column's tolerance at rtol 1e-12, for any engine. So the
-#: q = 1/2 drains sweep plain runs, and the q = 3/2 ones, whose slope at 0 is
-#: finite and whose branches are no more finite past the surface, the columns.
+#: of t* moves dY/dkd by about t*·sqrt(d/kd). d is wherever the root lands in
+#: CVODES's bracket, up to 100·uround·(|t| + |h|) (2.2e-13 at t = 10), so the
+#: error is set by the root's last bits, as their square root, and not by rtol.
+#: On main 97485c0a, the guard's dY/dkd at t = 30 at rtol 1e-12 is 1.6e3 times
+#: its tolerance where t* = 10 and 2.1e5 times where t* = 25 (under 1e3 on
+#: every row at rtol 1e-10); the clamp's and the abs's columns are refused
+#: (sens.unsupported). So the q = 1/2 drains sweep plain runs, and the q = 3/2
+#: ones, whose slope at 0 is finite and whose branches are no more finite past
+#: the surface, the columns.
 SQRT_COLUMNS = (
     "plain runs only: X^0.5's slope is infinite at X = 0, so a column's integrand goes as "
-    "(t* - t)^(-1/2) there, and a crossing located CVODES's root tolerance short of t* "
-    "(about 5e-13) moves dY/dkd by t*·sqrt(5e-13/kd), 3.4e5 times its tolerance at rtol 1e-12 "
-    "for any engine. The q = 3/2 drains sweep the columns."
+    "(t* - t)^(-1/2) there, and a crossing located a time d short of t*, wherever the root "
+    "lands in CVODES's bracket, moves dY/dkd by t*·sqrt(d/kd): at rtol 1e-12 the guard's is "
+    "1.6e3 times its tolerance at t* = 10 and 2.1e5 times at t* = 25 on main, and the clamp's "
+    "and the abs's columns are refused (sens.unsupported). The q = 3/2 drains sweep the columns."
 )
 
 
