@@ -195,9 +195,10 @@ whose only check could not run is not ok, since no check passed.
 ## Require the checks you will report
 
 `require=` names the checks the report must have passed to be ok. They are run
-whether or not `checks` names them, and a required check that is `skip`,
-`unsupported`, `timeout`, `exception`, `no_base` or `info` makes the report not
-ok, with its reason and what would make it run in `next`:
+whether or not `checks` names them, and a required check that did not pass
+makes the report not ok. A `diff` is a finding, which `next` gives as it does
+any; one that is `skip`, `unsupported`, `timeout`, `exception` or `no_base`
+gets its reason and what would make it run in `next`:
 
 ```python
 asked = result.check("all", require=["second_engine"])
@@ -210,7 +211,8 @@ This is how to ask that another simulator agreed, which `ok` alone never says.
 Use it for whatever you are about to report: `require=["sensitivity_fd"]`
 before reporting a sensitivity, `require=["second_engine"]` before writing
 "checked against libRoadRunner". `require="all"` is refused — it would require
-checks a given run cannot have.
+checks a given run cannot have — and so is `require=["replicates"]`, which
+judges nothing and so never passes.
 
 ## Sensitivities
 
@@ -234,7 +236,8 @@ four runs per column and one more, which `budget=` bounds; the columns a budget
 does not reach are named in the verdict's `timed_out` and in `next`, and the
 verdict is then a `timeout`, which is never ok. A column it cannot step — a
 value at 0, or a derived parameter — is not judged: the verdict names it in
-`not_judged`, and an ok report's `next` names it too. Run the quotient before
+`not_judged` (and counts them all in `n_columns_not_judged`), and an ok
+report's `next` names it too. Run the quotient before
 you report a sensitivity, with `require=["sensitivity_fd"]`, so that a report
 whose quotient judged no column, or did not run, is not ok.
 

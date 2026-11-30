@@ -150,7 +150,7 @@ print(reps.observables.shape)  # (50, 11, 2)
    SBML or Antimony model, `result.species` holds each species' amount divided
    by its compartment's size, however it was declared. A stochastic run
    reports the same quantity, not molecule counts: in a compartment of
-   size 2, an SSA column moves in steps of 0.5. `result.as_roadrunner()` gives
+   size 2, an SSA column moves in steps of 0.5. `result.as_roadrunner(["time", "A"])` gives
    amounts. A `.net`
    model has no compartments, so its columns hold the numbers in the file,
    which a stochastic run treats as molecule counts. `result.record["columns"]`
@@ -424,9 +424,9 @@ print(bngsim.Simulator(built).run(t_span=(0, 2), n_points=3).observables["A"][-1
 - **`ok` is not "checked".** It says that nothing which ran moved the answer,
   not that every check ran: a `skip` or `unsupported` leaves it True. Read
   every status, say which checks ran, and claim "checked against libRoadRunner"
-  only where `second_engine` is `pass` (AMICI: `sensitivity_second_engine`);
-  only then is `independent` True. Name the checks you cite in `require=`: the
-  report is then not `ok` unless each passed, and `next` says why.
+  only where `second_engine` is `pass` (AMICI: `sensitivity_second_engine`),
+  as `independent` says. Name the checks you cite in `require=`: the report is
+  then not `ok` unless each passed, and `next` says why.
 - **A sensitivity needs the difference quotient.** `sensitivity_fd`, in the
   default set, moves each parameter by 0.1% and differentiates BNGsim's own
   trajectories: no other engine, but none of the sensitivity code, which the

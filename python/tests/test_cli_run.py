@@ -350,17 +350,12 @@ def test_check_require_exits_6_where_a_required_check_did_not_run():
 def test_check_require_takes_commas_and_repeats_and_refuses_a_wrong_name():
     d = _json(
         _bngsim(
-            "check", BIRTH_DEATH, "--t-end", "5", "--n-points", "6", "--checks", "tolerance",
-            "--require", "grid,jacobian", "--require", "backend", "--json",
+            "check", BIRTH_DEATH, "--t-end", "5", "--n-points", "6", "--checks", "grid",
+            "--require", "tolerance,grid", "--require", "jacobian", "--json",
         )
     )  # fmt: skip
-    assert d["check"]["required"] == ["grid", "jacobian", "backend"]
-    assert [c["name"] for c in d["check"]["checks"]] == [
-        "tolerance",
-        "grid",
-        "jacobian",
-        "backend",
-    ]
+    assert d["check"]["required"] == ["tolerance", "grid", "jacobian"]
+    assert [c["name"] for c in d["check"]["checks"]] == ["tolerance", "grid", "jacobian"]
     assert d["check"]["ok"] is True and d["check"]["required_not_passed"] == []
     # A wrong name is refused before the run, naming the option.
     error = _error(

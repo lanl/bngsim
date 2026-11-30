@@ -3635,13 +3635,16 @@ class Result:
         require : str or list of str, optional
             The checks this report must have passed for it to be ``ok``
             (issue #2009). They are run whether or not ``checks`` names
-            them, and a required check that is ``"skip"``,
-            ``"unsupported"``, ``"timeout"``, ``"exception"``, ``"no_base"``
-            or ``"info"`` makes the report not ``ok``, with its reason and
-            what would make it run in ``next``. ``require=["second_engine"]``
-            is how a caller asks that another simulator agreed, which ``ok``
-            alone never says; ``"all"`` is refused, since it would require
-            checks a given run cannot have. The names asked for are in
+            them, and a required check that did not pass makes the report
+            not ``ok``: a ``"diff"`` is a finding, which ``next`` gives as
+            it does any, and one that is ``"skip"``, ``"unsupported"``,
+            ``"timeout"``, ``"exception"`` or ``"no_base"`` gets its reason
+            and what would make it run in ``next``.
+            ``require=["second_engine"]`` is how a caller asks that another
+            simulator agreed, which ``ok`` alone never says. ``"all"`` is
+            refused, since it would require checks a given run cannot have,
+            and so is ``"replicates"``, which judges nothing and so never
+            passes. The names asked for are in
             ``required``, and those that did not pass in
             ``required_not_passed``.
         budget : float, optional

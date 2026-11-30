@@ -191,13 +191,12 @@ WHAT_RUNS_IT = {
 #: What to do about a required check that ran and still did not pass, by its
 #: status (issue #2009). A ``skip`` or an ``unsupported`` check did not run, and
 #: takes :data:`WHAT_RUNS_IT` instead. A ``diff`` is a finding, which the
-#: report's own sentence gives whether the check was required or not.
+#: report's own sentence gives whether the check was required or not, and
+#: ``info`` is the replicates check's alone, which ``require=`` refuses.
 WHAT_TO_DO = {
     "timeout": "pass a larger budget=",
     "exception": "its note says what the changed run raised",
     "no_base": "it had nothing to judge the run against, for the reason its note gives",
-    "info": "it reports numbers and judges nothing, so it never passes: a stochastic run is "
-    "one draw, and its answer is a mean over replicates with its standard error",
 }
 
 _STATUSES = ("pass", "diff", "skip", "unsupported", "exception", "no_base", "timeout", "info")
@@ -543,9 +542,12 @@ def check(
 
 def _required(require: Any, known: tuple[str, ...]) -> list[str]:
     """``require=``'s checks, in the order they run (issue #2009): the report
-    is ok only where every one of them passed."""
+    is ok only where every one of them passed. ``replicates`` is refused, as it
+    judges nothing and so never passes, and ``"all"``, as it would require
+    checks a run cannot have."""
     if require is None:
         return []
+    takes = [n for n in known if n != "replicates"]
     if isinstance(require, str):
         names = [require]
     else:
@@ -558,22 +560,30 @@ def _required(require: Any, known: tuple[str, ...]) -> list[str]:
 
             raise ArgumentTypeError(
                 f"check(require=...) takes a check name or a list of them, got {require!r}",
-                details={"require": repr(require), "accepted": list(known)},
+                details={"require": repr(require), "accepted": takes},
             )
+    if "replicates" in names:
+        raise UsageError(
+            "check(require=...) cannot take 'replicates': it reports numbers and judges "
+            "nothing, so no report passes it. A stochastic answer is a mean over replicates, "
+            "checked against a closed form or another simulator.",
+            code="usage.invalid_argument",
+            details={"require": ["replicates"], "accepted": takes},
+        )
     if "all" in names:
         raise UsageError(
             "check(require=...) takes the names of the checks the report must have passed, "
-            f"not 'all' (which would require checks a run cannot have): {', '.join(known)}.",
+            f"not 'all' (which would require checks a run cannot have): {', '.join(takes)}.",
             code="usage.invalid_argument",
-            details={"require": ["all"], "accepted": list(known)},
+            details={"require": ["all"], "accepted": takes},
         )
     bad = [n for n in names if n not in known]
     if bad:
         raise UsageError(
             f"check(require=...) does not know {bad[0]!r}: it takes names from "
-            f"{', '.join(known)}.",
+            f"{', '.join(takes)}.",
             code="usage.invalid_argument",
-            details={"require": bad, "accepted": list(known)},
+            details={"require": bad, "accepted": takes},
         )
     return [n for n in known if n in names]
 
@@ -619,19 +629,28 @@ ROUNDOFF_NEXT = (
 def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> str:
     """What to do next. *roundoff*: the run took steps where t + h == t.
 
-    A required check that did not pass and is no diff (a diff is a finding,
-    which the report's own sentence gives) is said after what the other
-    checks say, where they say more than that nothing moved the answer: a
-    diff, a run not converged, a check that raised or ran out of budget, a
-    column not resolved. So no ``require=`` hides a finding, and no finding
-    hides why a required check did not pass (issue #2009)."""
-    missing = [
-        n
-        for n in out.get("required_not_passed") or []
-        if next((c["status"] for c in out["checks"] if c["name"] == n), None) != "diff"
-    ]
+    A required check that did not pass and is no diff is said after any
+    trouble the other checks find (a diff, a run not converged, a check that
+    raised or ran out of budget), and otherwise first, after only a column
+    not resolved (issue #2009's item 3) and before what did not run. A
+    required check that is a diff is a finding, which the report's own
+    sentence gives where it is the first diff, and is named after it where it
+    is not. So no ``require=`` hides a finding, and no finding hides why a
+    required check did not pass (issue #2009)."""
+    required = out.get("required_not_passed") or []
+    status = {c["name"]: c["status"] for c in out["checks"]}
+    first_diff = next((c["name"] for c in out["checks"] if c["status"] == "diff"), None)
+    also = [n for n in required if status.get(n) == "diff" and n != first_diff]
+    moved = ""
+    if also:
+        one = len(also) == 1
+        moved = (
+            f" {', '.join(also)} {'was' if one else 'were'} required and moved the answer "
+            f"too: read {'its note' if one else 'their notes'}."
+        )
+    missing = [n for n in required if status.get(n) != "diff"]
     if not missing:
-        return _next_alone(out, roundoff, unseen=unseen)
+        return _next_alone(out, roundoff, unseen=unseen) + moved
     asked = _required_next(out, missing)
     gone = set(missing)
     rest = Report(out)
@@ -641,13 +660,15 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
     trouble = rest.get("converged") is False or any(
         c["status"] in (*_NOT_OK, "no_base", INFO) for c in rest["checks"]
     )
-    if not trouble and not rest["ok"]:
+    if trouble:
+        return _next_alone(rest, roundoff, unseen=unseen) + moved + " " + asked
+    if not rest["ok"]:
         # Nothing else ran to say anything of: the required checks are all.
         return asked
-    said = _next_alone(rest, roundoff, unseen=unseen)
-    if said == PLAIN_NEXT:
-        return asked
-    return said + " " + asked
+    lead, tail = _ok_next(rest, unseen)
+    if lead == PLAIN_NEXT:
+        return asked + tail
+    return lead + " " + asked + tail
 
 
 #: What ``next`` says of a report on which nothing moved the answer, and
@@ -771,6 +792,14 @@ def _next_alone(out: Report, roundoff: bool = False, *, unseen: str | None = Non
         )
     if not out["ok"]:
         return "No check could run on this result: see each check's note."
+    lead, tail = _ok_next(out, unseen)
+    return lead + tail
+
+
+def _ok_next(out: Report, unseen: str | None) -> tuple[str, str]:
+    """An ok report's ``next``, in two parts: its lead (that nothing moved the
+    answer, and any column the run does not resolve) and what follows it (the
+    columns judged between the points, and what did not run)."""
     between = ""
     if out.get("n_between"):
         n = out["n_between"]
@@ -813,11 +842,10 @@ def _next_alone(out: Report, roundoff: bool = False, *, unseen: str | None = Non
         return (
             f"No check moved the answer past its bound, but {names} {where}, which the run "
             f"does not resolve, and {'was' if one else 'were'} judged only against the run's "
-            f"largest values: to report {it}, {todo}, and check that."
-            + between
-            + _did_not_run(out)
+            f"largest values: to report {it}, {todo}, and check that.",
+            between + _did_not_run(out),
         )
-    return PLAIN_NEXT + between + _did_not_run(out)
+    return PLAIN_NEXT, between + _did_not_run(out)
 
 
 def _not_reached(timed: list[dict[str, Any]]) -> str:
@@ -1042,13 +1070,44 @@ class _Context:
             self._left()
             return fn() if name != "replicates" else fn(replicates)
         except _Out:
-            return _verdict(name, "timeout", note="the budget ran out before this check finished")
+            # A check that does not apply to the run is unsupported, budget or
+            # not: a timeout would tell a caller who required it to pass a
+            # larger budget, which would not make it run.
+            return self._cannot_apply(name) or _verdict(
+                name, "timeout", note="the budget ran out before this check finished"
+            )
         except Exception as e:  # noqa: BLE001 - a check that raises is a finding
             if getattr(e, "code", None) in ("rerun.unsupported", "rerun.not_recorded"):
                 # The run cannot be made again from its record (a network-free
                 # run, a stop condition, ...): the check does not apply.
                 return _verdict(name, "unsupported", note=f"no rerun: {_first_line(e)}")
             return _verdict(name, "exception", note=f"{type(e).__name__}: {_first_line(e)}")
+
+    def _cannot_apply(self, name: str) -> dict[str, Any] | None:
+        """The verdict of a check that cannot apply to the run, from what the
+        record says alone, with no rerun; None where it may apply."""
+        if name == "replicates":
+            if not self.stochastic:
+                return _verdict(name, "unsupported", note="the run is deterministic")
+            return None
+        if name in SENSITIVITY:
+            from bngsim import _check_sensitivity
+
+            return _check_sensitivity._skip(self, name)
+        skip = self._deterministic(name)
+        if skip:
+            return skip
+        if name == "grid" and self.steady:
+            return _verdict("grid", "unsupported", note="the run stopped at a steady state")
+        if name == "second_engine":
+            fmt = (self.rec.get("model") or {}).get("format")
+            if fmt not in ("sbml", "antimony"):
+                return _verdict(
+                    name,
+                    "unsupported",
+                    note=f"libRoadRunner reads SBML and Antimony; this model is {fmt!r}",
+                )
+        return None
 
     # --- the reference ---------------------------------------------------
 
