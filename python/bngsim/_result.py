@@ -3698,15 +3698,18 @@ class Result:
             names) and ``n_refused`` (series the run reports as not finite
             by design, which are not judged); ``"sensitivity"`` also gives
             ``n_series`` and ``n_floor_held``, and ``"sensitivity_fd"``
-            ``margin``, ``n_judged``, ``not_judged`` (columns, with the
-            reason), ``timed_out`` and ``n_timed_out`` (the columns the
-            budget did not reach, which ``next`` names too),
+            ``margin``, ``n_judged``, ``not_judged`` (the first 20
+            columns, with the reason) and ``n_columns_not_judged`` (all of
+            them; an ok report's ``next`` names them), ``timed_out`` and
+            ``n_timed_out`` (the columns the budget did not reach, which
+            ``next`` names too),
             ``allowance``, ``n_not_converged``
             (series the tolerance check finds not converged, judged on the
             tolerance alone) and ``diff_not_converged`` (a diff in those
             series alone, which ``next`` reads as the tolerance's);
             ``"sensitivity_second_engine"`` gives those of ``margin``,
-            ``n_judged``, ``not_judged``, ``n_not_converged`` and
+            ``n_judged``, ``not_judged``, ``n_columns_not_judged``,
+            ``n_not_converged`` and
             ``diff_not_converged`` too, ``not_converged``,
             ``no_reference`` and ``floor_held`` (series names),
             ``n_judged_deeper``, ``confirmed_tighter`` and ``confirmed_in``

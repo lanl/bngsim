@@ -172,7 +172,8 @@ WHAT_RUNS_IT = {
     "KLU in it)",
     "backend": "an ODE run with both paths here: a C compiler for the compiled one, and no "
     "forward sensitivities, which only compiled code computes",
-    "second_engine": "an SBML or Antimony model, unchanged since its load, run over a plain "
+    "second_engine": "an SBML or Antimony model loaded from a file, unchanged since its "
+    "load, run over a plain "
     "t_span from the file's initial state at the file's own parameters, with libRoadRunner "
     "installed (pip install 'bngsim[roadrunner]')",
     "sensitivity": "an ODE run that computed forward sensitivities (Simulator("
@@ -189,15 +190,12 @@ WHAT_RUNS_IT = {
 
 #: What to do about a required check that ran and still did not pass, by its
 #: status (issue #2009). A ``skip`` or an ``unsupported`` check did not run, and
-#: takes :data:`WHAT_RUNS_IT` instead. ``diff`` is here for completeness over
-#: the statuses: ``_next`` reports a diff, whether it was required or not,
-#: before it reaches a required check that did not pass.
+#: takes :data:`WHAT_RUNS_IT` instead. A ``diff`` is a finding, which the
+#: report's own sentence gives whether the check was required or not.
 WHAT_TO_DO = {
     "timeout": "pass a larger budget=",
     "exception": "its note says what the changed run raised",
-    "diff": "it ran, and the answer moved past its bound: read its note",
-    "no_base": "no column is converged at the run's tolerance, so no path could be judged: "
-    "rerun at a tighter rtol and atol and check that",
+    "no_base": "it had nothing to judge the run against, for the reason its note gives",
     "info": "it reports numbers and judges nothing, so it never passes: a stochastic run is "
     "one draw, and its answer is a mean over replicates with its standard error",
 }
@@ -619,8 +617,46 @@ ROUNDOFF_NEXT = (
 
 
 def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> str:
-    """What to do next, in one sentence. *roundoff*: the run took steps
-    where t + h == t."""
+    """What to do next. *roundoff*: the run took steps where t + h == t.
+
+    A required check that did not pass and is no diff (a diff is a finding,
+    which the report's own sentence gives) is said after what the other
+    checks say, where they say more than that nothing moved the answer: a
+    diff, a run not converged, a check that raised or ran out of budget, a
+    column not resolved. So no ``require=`` hides a finding, and no finding
+    hides why a required check did not pass (issue #2009)."""
+    missing = [
+        n
+        for n in out.get("required_not_passed") or []
+        if next((c["status"] for c in out["checks"] if c["name"] == n), None) != "diff"
+    ]
+    if not missing:
+        return _next_alone(out, roundoff, unseen=unseen)
+    asked = _required_next(out, missing)
+    gone = set(missing)
+    rest = Report(out)
+    rest["checks"] = [c for c in out["checks"] if c["name"] not in gone]
+    rest["required_not_passed"] = []
+    rest["ok"] = _ok_alone(rest)
+    trouble = rest.get("converged") is False or any(
+        c["status"] in (*_NOT_OK, "no_base", INFO) for c in rest["checks"]
+    )
+    if not trouble and not rest["ok"]:
+        # Nothing else ran to say anything of: the required checks are all.
+        return asked
+    said = _next_alone(rest, roundoff, unseen=unseen)
+    if said == PLAIN_NEXT:
+        return asked
+    return said + " " + asked
+
+
+#: What ``next`` says of a report on which nothing moved the answer, and
+#: nothing more is to be said.
+PLAIN_NEXT = "No check moved the answer past its bound."
+
+
+def _next_alone(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> str:
+    """What the report's checks say to do next, ``require=`` aside."""
     diffs = [c for c in out["checks"] if c["status"] == "diff"]
     if diffs and diffs[0]["name"] == "tolerance":
         if roundoff:
@@ -710,22 +746,6 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
             "json.dumps(report), result.record and the model file. Do not report the "
             "number as resolved."
         )
-    if out["required_not_passed"]:
-        asked = _required_next(out)
-        # What the other checks say comes first where it is trouble of its own
-        # (a run not converged, a check that raised or ran out of budget), as a
-        # diff does above: the required check is not the only thing to fix.
-        gone = set(out["required_not_passed"])
-        rest = Report(out)
-        rest["checks"] = [c for c in out["checks"] if c["name"] not in gone]
-        rest["required_not_passed"] = []
-        rest["ok"] = _ok_alone(rest)
-        trouble = rest.get("converged") is False or any(
-            c["status"] in (*_NOT_OK, "no_base", INFO) for c in rest["checks"]
-        )
-        if not trouble:
-            return asked
-        return _next(rest, roundoff, unseen=unseen) + " " + asked
     timed = [c for c in out["checks"] if c["status"] == "timeout"]
     if timed:
         names = ", ".join(c["name"] for c in timed)
@@ -797,7 +817,7 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
             + between
             + _did_not_run(out)
         )
-    return "No check moved the answer past its bound." + between + _did_not_run(out)
+    return PLAIN_NEXT + between + _did_not_run(out)
 
 
 def _not_reached(timed: list[dict[str, Any]]) -> str:
@@ -830,7 +850,9 @@ def _did_not_run(out: Report) -> str:
     for c in partly:
         left = dict(c["not_judged"])
         first, why = next(iter(left.items()))
-        parts.append(f"{c['name']} did not judge {', '.join(left)} ({first}: {why})")
+        more = int(c.get("n_columns_not_judged") or len(left)) - len(left)
+        names = ", ".join(left) + (f" and {more} more" if more > 0 else "")
+        parts.append(f"{c['name']} did not judge {names} ({first}: {why})")
     said = "; ".join(parts)
     passed = {c["name"] for c in out["checks"] if c["status"] == "pass"}
     indep = [n for n in INDEPENDENT if n in passed]
@@ -839,12 +861,12 @@ def _did_not_run(out: Report) -> str:
     return f" Every check that ran compared bngsim with itself: {said}."
 
 
-def _required_next(out: Report) -> str:
-    """Why each required check did not pass, and what would make it run
-    (issue #2009)."""
+def _required_next(out: Report, names: list[str]) -> str:
+    """Why each of the required checks *names* did not pass, and what would
+    make it run (issue #2009)."""
     by = {c["name"]: c for c in out["checks"]}
     said = []
-    for name in out["required_not_passed"]:
+    for name in names:
         c = by.get(name) or {}
         status = str(c.get("status") or "not run")
         note = str(c.get("note") or "")
@@ -855,9 +877,10 @@ def _required_next(out: Report) -> str:
             note, tail = "the budget ran out before it finished", _not_reached([c])
         what = WHAT_TO_DO.get(status) or f"it runs for {WHAT_RUNS_IT[name]}"
         said.append(f"{name} is {status}" + (f" ({note})" if note else "") + f"; {what}." + tail)
-    names = ", ".join(out["required_not_passed"])
     one = len(said) == 1
-    return f"{names} {'was' if one else 'were'} required and did not pass. " + " ".join(said)
+    return f"{', '.join(names)} {'was' if one else 'were'} required and did not pass. " + " ".join(
+        said
+    )
 
 
 def _verdict(

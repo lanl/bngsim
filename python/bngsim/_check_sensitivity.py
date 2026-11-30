@@ -985,6 +985,7 @@ def check_sensitivity_fd(ctx: _Context) -> dict[str, Any]:
         **entry,
         "n_judged": n_judged,
         "not_judged": dict(list(not_judged.items())[:MAX_NAMED]),
+        "n_columns_not_judged": len(not_judged),
         "timed_out": timed_out[:MAX_NAMED],
         "n_timed_out": len(timed_out),
         "allowance": None if accuracy is None else _num(accuracy),

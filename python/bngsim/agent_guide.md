@@ -212,7 +212,7 @@ also the built-in it stands for, so either name catches it:
 `pip install`), `bngsim.MissingFileError` a `FileNotFoundError`,
 `bngsim.UsageError` a `ValueError`, `bngsim.ArgumentTypeError` a `TypeError`,
 `bngsim.NotFoundError` a `KeyError`, `bngsim.NotSupportedError` a
-`NotImplementedError`, `bngsim.InvalidModelError` a `ModelError`, and every
+`NotImplementedError`, `bngsim.InvalidModelError` a `ValueError`, and every
 `bngsim.BngsimError` a `RuntimeError`. A compiled right-hand side that fails to
 build is a `bngsim.CodegenBuildError`; the model runs with `codegen=False`.
 
@@ -243,7 +243,7 @@ digest, the arrays to `--out`; `check` also `result.check()` (`--require`);
 `run-batch`, `parameter-scan`, `steady-state`, `steady-state-batch`,
 `steady-states` and `run-bngl` the call so named. `--json` gives one JSON
 object on standard output, errors as JSON on standard error, and an exit code
-per outcome (`--help` lists them; exit 7 still prints the JSON).
+per outcome (`--help` lists them; 7, no steady state, still prints the JSON).
 
 | to | needs | capability |
 |---|---|---|
@@ -424,14 +424,13 @@ print(bngsim.Simulator(built).run(t_span=(0, 2), n_points=3).observables["A"][-1
 - **`ok` is not "checked".** It says that nothing which ran moved the answer,
   not that every check ran: a `skip` or `unsupported` leaves it True. Read
   every status, say which checks ran, and claim "checked against libRoadRunner"
-  only where `second_engine` is `pass` (AMICI, where
-  `sensitivity_second_engine` is). Name what you will report on in `require=`:
-  the report is then not `ok` unless each one passed, and `next` says what
-  would make it run.
+  only where `second_engine` is `pass` (AMICI: `sensitivity_second_engine`);
+  only then is `independent` True. Name the checks you cite in `require=`: the
+  report is then not `ok` unless each passed, and `next` says why.
 - **A sensitivity needs the difference quotient.** `sensitivity_fd`, in the
-  default set, moves each parameter by 0.1% of itself and differentiates the
-  trajectories, reading nothing of the sensitivity code; the other checks
-  rerun that code at a tighter tolerance, so a column wrong at every
+  default set, moves each parameter by 0.1% and differentiates BNGsim's own
+  trajectories: no other engine, but none of the sensitivity code, which the
+  other checks rerun at a tighter tolerance, so a column wrong at every
   tolerance passes them. Require it before reporting a sensitivity.
 - **A closed form or a steady state agrees**, where one is known.
 - **A stochastic answer comes from an ensemble.** One run is one draw, and
@@ -469,8 +468,8 @@ print(r.digest()["observables"]["columns"][0]["monotone"])  # True
 Report it at <https://github.com/lanl/bngsim/issues>, with what it takes to
 run it again:
 
-- the output of `python -m bngsim doctor` (the version, the build, the Python
-  and the operating system);
+- the output of `python -m bngsim doctor` (version, build, Python, operating
+  system);
 - the model file, or the smallest that shows the problem;
 - the calls, as code that runs, with every `seed`, and `result.record`;
 - what came back, and what was expected and why: a closed form, another

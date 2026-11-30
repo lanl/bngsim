@@ -370,9 +370,8 @@ def test_require_makes_a_report_not_ok_where_the_check_did_not_run():
     assert rep["required"] == ["second_engine"]
     assert rep["required_not_passed"] == ["second_engine"]
     assert rep["ok"] is False and rep["n_diff"] == 0  # the ask failed, not the answer
-    assert str(rep).startswith(
-        "NOT OK: 5 passed, 0 moved the answer, 1 required check(s) did not pass"
-    )
+    head = str(rep).splitlines()[0]
+    assert head.startswith("NOT OK:") and "1 required check(s) did not pass" in head, head
     assert "second_engine was required and did not pass" in rep["next"]
     assert "libRoadRunner reads SBML and Antimony" in rep["next"]  # the reason
     assert "it runs for an SBML or Antimony model" in rep["next"]  # what would make it run
@@ -381,7 +380,7 @@ def test_require_makes_a_report_not_ok_where_the_check_did_not_run():
     pytest.importorskip("roadrunner")
     ok = _run().check("all", require=["second_engine"])
     assert ok["ok"] is True and ok["required_not_passed"] == []
-    assert ok["next"] == "No check moved the answer past its bound."
+    assert ok["next"].startswith(_check.PLAIN_NEXT) and "was required" not in ok["next"]
 
 
 def test_require_runs_the_checks_it_names_and_keeps_their_order():
@@ -465,13 +464,86 @@ def test_requiring_the_replicates_check_can_never_be_met():
     assert "never passes" in rep["next"] and "mean over replicates" in rep["next"]
 
 
-def test_a_diff_outranks_the_required_sentence_in_next():
-    # A diff is a finding about the answer, which comes before an ask that did
-    # not hold; required_not_passed still says which did not.
+def test_a_diff_comes_first_and_the_required_check_still_gets_its_reason():
+    # A diff is a finding about the answer, said first; the required check
+    # that did not run is said after it, so fixing the tolerance is not the
+    # first a caller learns of libRoadRunner not reading the file (Fable's
+    # review of #2009). Without tolerance in the set it read the same.
+    for checks in (None, ["grid"]):
+        rep = _run("binding", fmt="net", rtol=1e-2).check(checks, require=["second_engine"])
+        assert rep["ok"] is False and rep["required_not_passed"] == ["second_engine"]
+        assert "second_engine was required and did not pass" in rep["next"]
+        assert "libRoadRunner reads SBML and Antimony" in rep["next"]
+    assert _by_name(rep)["grid"]["status"] == "no_base"
     rep = _run("binding", fmt="net", rtol=1e-2).check(require=["second_engine"])
     assert _by_name(rep)["tolerance"]["status"] == "diff"
-    assert rep["ok"] is False and rep["required_not_passed"] == ["second_engine"]
-    assert "moves when the tolerance is tightened" in rep["next"]
+    assert rep["next"].startswith("The answer moves when the tolerance is tightened")
+
+
+def test_a_required_check_that_is_itself_a_diff_gets_the_diff_s_sentence(monkeypatch):
+    # The finding's own sentence, once, not a second "did not pass" one.
+    _perturbing(monkeypatch, lambda c: c.get("jacobian") == "fd", 1.05)
+    rep = _run().check(["tolerance"], require=["jacobian"])
+    assert _by_name(rep)["jacobian"]["status"] == "diff"
+    assert rep["required_not_passed"] == ["jacobian"] and rep["ok"] is False
+    assert rep["next"].startswith("Two bngsim paths disagree (jacobian)")
+    assert "was required" not in rep["next"]
+
+
+def test_a_not_resolved_column_is_named_first_when_a_required_check_failed():
+    # Item 3's ordering holds when require= fails as well as on an ok report.
+    r = Simulator(_trace_model(1e-7), method="ode").run(t_span=(0, 30), n_points=31)
+    rep = r.check(["tolerance", "grid"], require=["second_engine"])
+    assert rep["ok"] is False and "I" in rep["not_resolved"]
+    assert rep["next"].index("does not resolve") < rep["next"].index("was required")
+
+
+def test_a_required_check_skipped_on_a_model_from_text_says_it_needs_a_file():
+    # A skip, not unsupported, with or without libRoadRunner: text gives the
+    # second engine no file to read.
+    r = Simulator(_trace_model(1e-7), method="ode").run(t_span=(0, 30), n_points=31)
+    rep = r.check(["tolerance"], require=["second_engine"])
+    assert _by_name(rep)["second_engine"]["status"] == "skip"
+    assert "second_engine is skip" in rep["next"]
+    assert "an SBML or Antimony model loaded from a file" in rep["next"]
+
+
+def test_an_sbml_run_without_libroadrunner_says_no_other_engine_ran(monkeypatch):
+    # Issue #2009's second row: libRoadRunner not installed.
+    monkeypatch.setitem(sys.modules, "roadrunner", None)  # import raises
+    r = _run()
+    rep = r.check("all")
+    assert _by_name(rep)["second_engine"]["status"] == "skip"
+    assert rep["ok"] is True and rep["independent"] is False
+    assert "Every check that ran compared bngsim with itself" in rep["next"]
+    assert "libRoadRunner is not installed" in rep["next"]
+    asked = r.check("all", require=["second_engine"])
+    assert asked["ok"] is False and "libRoadRunner is not installed" in asked["next"]
+
+
+def test_no_base_s_remedy_defers_to_its_note_when_the_tighter_run_raised(monkeypatch):
+    # no_base has two causes; the tighter run raising is no reason to tighten.
+    real = Result.rerun
+
+    def rerun(self, **changes):
+        if changes.get("rtol") is not None and changes["rtol"] < self.record["run"]["rtol"]:
+            raise RuntimeError("boom")
+        return real(self, **changes)
+
+    monkeypatch.setattr(Result, "rerun", rerun)
+    rep = _run().check(["grid"], require=["grid"])
+    assert _by_name(rep)["grid"]["status"] == "no_base"
+    assert "RuntimeError: boom" in rep["next"]
+    assert "for the reason its note gives" in rep["next"]
+
+
+def test_an_ok_report_counts_the_columns_past_those_it_names():
+    rep = _check.Report(checks=[
+        {"name": "sensitivity_fd", "status": "pass", "note": "",
+         "not_judged": {f"p{i}": "its value is 0" for i in range(20)}, "n_columns_not_judged": 23},
+    ])  # fmt: skip
+    said = _check._did_not_run(rep)
+    assert "did not judge p0, p1" in said and "p19 and 3 more (p0: its value is 0)" in said
 
 
 @pytest.mark.parametrize("bad", ["nonsense", ["nonsense"], ["tolerance", "nope"]])
@@ -503,8 +575,9 @@ def test_every_check_says_what_would_make_it_run():
     assert all(_check.WHAT_RUNS_IT[name].strip() for name in known)
     assert not any(_check.WHAT_RUNS_IT[name].endswith(".") for name in known)
     # And a status a required check can hold, other than skip and unsupported
-    # (which did not run, so WHAT_RUNS_IT answers them), has its own line.
-    ran = set(_check._STATUSES) - {"pass", "skip", "unsupported"}
+    # (which did not run, so WHAT_RUNS_IT answers them) and diff (a finding,
+    # which the report's own sentence gives), has its own line.
+    ran = set(_check._STATUSES) - {"pass", "skip", "unsupported", "diff"}
     assert set(_check.WHAT_TO_DO) == ran
     assert all(_check.WHAT_TO_DO[s].strip() for s in ran)
 
