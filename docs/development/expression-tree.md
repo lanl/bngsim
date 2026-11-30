@@ -50,7 +50,7 @@ same tree.
 What a C++ tree would buy, a `.net` model built without Python, is not lost:
 #1921 can print the text at load as the `#333` zero-base logarithm guard already
 rewrites rate laws (`set_function_eval_expression`). The parse is cheap beside
-what codegen does today: 20,000 terms read in about 0.13 s.
+what codegen does today: a sum of 20,000 terms reads in about 0.12 s.
 
 ## What it reads
 
@@ -124,9 +124,14 @@ Text the engine compiles but that is no rate law is refused by name with an
 statements (`;`, `var`, loops, `switch`, `return`, the `if (c) x; else y;`
 form), its string operators (`in`, `like`, `ilike`), shifts, and comments.
 
-The tree reads a few sign runs that ExprTk's sequence check refuses
-(`- --+ -k`); it reads them as their signs multiply. It never refuses a text
-ExprTk takes, other than those named above.
+It never refuses a text ExprTk takes, other than those named above. It takes
+three kinds ExprTk refuses, and ExprTk refuses each again where it is printed:
+
+- a few sign runs ExprTk's sequence check refuses (`- --+ -k`), read as their
+  signs multiply;
+- a number written against a scalar called with empty brackets (`2x()`), where
+  the engine leaves the brackets for ExprTk, which reads a call of a scalar;
+- a literal past ExprTk's range (`1e400`; ExprTk takes `2e308` as infinity).
 
 ## How it is checked
 
@@ -134,10 +139,11 @@ ExprTk takes, other than those named above.
   printed tree to the same double as the text, any NaN matching any NaN: a
   table of each rule above, every expression string of the expression tests
   (#579's corpus, #464's conditions, the codegen tables: 693 strings), and 1,500
-  texts a seeded generator writes. A longer run of the generator, 46,000 texts
-  with random white space, sign runs, juxtapositions and every operator
-  spelling, found no value that differs. Where it found ExprTk refusing a text
-  the tree read, the text held a sign run ExprTk's sequence check refuses.
+  texts a seeded generator writes. A longer run, 40,000 generated texts with
+  random white space, sign runs, juxtapositions and every operator spelling and
+  45,000 random strings of tokens, found no value that differs, and no text
+  ExprTk takes that the tree refuses but comments. Where ExprTk refused a text
+  the tree read, it was one of the three kinds above.
 - **Round trip.** Parse, print and parse again gives the same tree and the same
   text, for those texts, for random trees, and for every expression of every
   model in `tests/data`, `benchmarks/models/net`, `parity_checks/fd_sens` and
