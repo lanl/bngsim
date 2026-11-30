@@ -209,21 +209,25 @@ jobs:
           # BNGSIM_ENABLE_MIR=ON builds the vendored MIR backend; KLU off (and
           # REQUIRE_KLU off, overriding the pyproject default) skips SuiteSparse.
           # antimony publishes no Linux aarch64 wheel (SUPPORT_MATRIX.md), and the
-          # [test] extra asks for it, so that leg installs the extra without it.
+          # [test] extra asks for it, so that leg installs the extra without it,
+          # and does not run test_differential_shapes.py, which needs it.
           if [ "$RUNNER_OS" = Linux ] && [ "$RUNNER_ARCH" = ARM64 ]; then
-            target=.
-          else
-            target=".[test]"
-          fi
-          python -m pip install -v \
-            --config-settings=cmake.define.BNGSIM_ENABLE_MIR=ON \
-            --config-settings=cmake.define.BNGSIM_ENABLE_KLU=OFF \
-            --config-settings=cmake.define.BNGSIM_REQUIRE_KLU=OFF \
-            --config-settings=cmake.define.BNGSIM_BUILD_TESTS=OFF \
-            "$target"
-          if [ "$target" = . ]; then
+            python -m pip install -v \
+              --config-settings=cmake.define.BNGSIM_ENABLE_MIR=ON \
+              --config-settings=cmake.define.BNGSIM_ENABLE_KLU=OFF \
+              --config-settings=cmake.define.BNGSIM_REQUIRE_KLU=OFF \
+              --config-settings=cmake.define.BNGSIM_BUILD_TESTS=OFF \
+              .
             python -c "import tomllib; t = tomllib.load(open('pyproject.toml', 'rb'))['project']['optional-dependencies']['test']; print('\n'.join(r for r in t if not r.startswith('antimony')))" > "$RUNNER_TEMP/test-requirements.txt"
             python -m pip install -r "$RUNNER_TEMP/test-requirements.txt"
+            echo "MIR_LEG_IGNORE=--ignore=python/tests/test_differential_shapes.py" >> "$GITHUB_ENV"
+          else
+            python -m pip install -v \
+              --config-settings=cmake.define.BNGSIM_ENABLE_MIR=ON \
+              --config-settings=cmake.define.BNGSIM_ENABLE_KLU=OFF \
+              --config-settings=cmake.define.BNGSIM_REQUIRE_KLU=OFF \
+              --config-settings=cmake.define.BNGSIM_BUILD_TESTS=OFF \
+              ".[test]"
           fi
           if [ "$RUNNER_OS" != Windows ] && command -v ccache >/dev/null; then ccache --show-stats; fi
 
@@ -325,7 +329,7 @@ jobs:
             python/tests/test_ssa_codegen_false_is_interpreted.py \
             python/tests/test_comma_decimal_locale.py \
             python/tests/test_differential_shapes.py \
-            -rA --tb=short ${{ github.event.inputs.pytest_args }} \
+            -rA --tb=short ${MIR_LEG_IGNORE:-} ${{ github.event.inputs.pytest_args }} \
             2>&1 | tee mir-${{ matrix.os }}.log
 
       # The log is a copy of what the step above printed, which the job's own log
