@@ -224,9 +224,9 @@ jobs:
             python -c "import tomllib; t = tomllib.load(open('pyproject.toml', 'rb'))['project']['optional-dependencies']['test']; print('\n'.join(r for r in t if not r.startswith('antimony')))" > "$RUNNER_TEMP/test-requirements.txt"
             python -m pip install -r "$RUNNER_TEMP/test-requirements.txt"
             {
-              printf 'MIR_LEG_IGNORE='
+              printf 'MIR_LEG_DESELECT='
               for f in test_differential_shapes test_codegen_jacobian test_codegen_sens_fd_oracle test_steady_state_output_sensitivities; do
-                printf -- '--ignore=python/tests/%s.py ' "$f"
+                printf -- '--deselect=python/tests/%s.py ' "$f"
               done
               echo
             } >> "$GITHUB_ENV"
@@ -338,7 +338,7 @@ jobs:
             python/tests/test_ssa_codegen_false_is_interpreted.py \
             python/tests/test_comma_decimal_locale.py \
             python/tests/test_differential_shapes.py \
-            -rA --tb=short ${MIR_LEG_IGNORE:-} ${{ github.event.inputs.pytest_args }} \
+            -rA --tb=short ${MIR_LEG_DESELECT:-} ${{ github.event.inputs.pytest_args }} \
             2>&1 | tee mir-${{ matrix.os }}.log
 
       # The log is a copy of what the step above printed, which the job's own log
