@@ -157,11 +157,15 @@ ClosedFormFn = Callable[
 
 @dataclass(frozen=True)
 class Owed:
-    """No column has a derivative here, so the run owes a refusal: one of
-    bngsim's exception classes by name, or a class (it or a subclass of it)."""
+    """No column has a derivative here, or the run has no answer, so the run
+    owes a refusal: one of bngsim's exception classes by name, or a class (it
+    or a subclass of it). ``code``, where the class alone is too broad (a plain
+    ``SimulationError``, as the contract's D6 and D8 owe, #2046), is the stable
+    code (``BngsimError.code``) the refusal must carry as well."""
 
     reason: str
     refusal: str | type = SENSITIVITY_REFUSAL
+    code: str = ""
 
 
 #: ``owes(params, sens) -> Owed | None``: whether a point with these values and

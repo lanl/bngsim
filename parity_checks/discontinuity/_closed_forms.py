@@ -28,7 +28,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from _reference import ClosedForm, Owed, Permitted, past
+from _reference import ClosedForm, Owed, Permitted, ReferenceUnavailable, past
 
 
 def window_decay(
@@ -1673,3 +1673,252 @@ def parked_asymptote():
         return {"X()": X, "Y()": k2 * t}, cols
 
     return ClosedForm(fn, lambda p: ())
+
+
+# ── #2046, part 1: grazing, Zeno, many crossings, and branches not finite ───
+#
+# The contract's gaps G5 (a grazing jump), G10 (Zeno behaviour, and a switch
+# crossed many times), and D8 (a branch not finite past, or on, its surface).
+
+#: The refusal a column of a grazing jump that it moves owes (G5, D12).
+GRAZE_REFUSAL = "SensitivityRefusedForParametersError"
+
+
+def _graze_cross(p: dict):
+    """``X = a*(T*t - t**2/2)`` meets ``c`` at ``T -+ D``, ``D = sqrt(T**2 - 2c/a)``:
+    the two crossings and D, or None where X stays at or below c."""
+    a, T, c = p["a"], p["T"], p["c"]
+    disc = T * T - 2 * c / a
+    if disc <= 0:
+        return None
+    D = math.sqrt(disc)
+    return T - D, T + D, D
+
+
+def graze_window(t_end: float = 30.0):
+    """``0 -> X`` at ``a*(T - time())`` from X = 0, so ``X = a*(T*t - t**2/2)``,
+    which peaks at ``a*T**2/2`` at t = T; and ``0 -> Y`` at k while ``X > c``.
+    Where c is under the peak, X crosses it rising at ``t1 = T - D`` and falling
+    at ``t2 = T + D``, ``D = sqrt(T**2 - 2c/a)``, and ``Y = k*(min(t, t2) - t1)``
+    past t1; where it is over, Y stays 0. Near the peak D is small and the
+    crossings nearly graze: ``|X'| = a*D`` at each."""
+
+    def fn(p, t, side):
+        a, T, k = p["a"], p["T"], p["k"]
+        t = np.asarray(t, dtype=float)
+        zero = np.zeros_like(t)
+        X = a * (T * t - t * t / 2)
+        cols = {
+            ("X()", "a"): T * t - t * t / 2,
+            ("X()", "T"): a * t,
+            ("X()", "c"): zero,
+            ("X()", "k"): zero,
+        }
+        cr = _graze_cross(p)
+        if cr is None:
+            cols.update({("Y()", q): zero for q in ("a", "T", "c", "k")})
+            return {"X()": X, "Y()": zero}, cols
+        t1, t2, D = cr
+        c = p["c"]
+        dD = {"a": c / (a * a * D), "T": T / D, "c": -1 / (a * D)}
+        dt1 = {"a": -dD["a"], "T": 1 - dD["T"], "c": -dD["c"]}
+        dt2 = {"a": dD["a"], "T": 1 + dD["T"], "c": dD["c"]}
+        on1, on2 = past(t, t1, side), past(t, t2, side)
+        inner = np.where(on2, t2 - t1, np.where(on1, t - t1, 0.0))
+        cols[("Y()", "k")] = inner
+        for q in ("a", "T", "c"):
+            cols[("Y()", q)] = k * np.where(on2, dt2[q] - dt1[q], np.where(on1, -dt1[q], 0.0))
+        return {"X()": X, "Y()": k * inner}, cols
+
+    def crossings(p):
+        cr = _graze_cross(p)
+        return () if cr is None else tuple(x for x in cr[:2] if 0 < x < t_end)
+
+    return ClosedForm(fn, crossings)
+
+
+def graze_exact():
+    """``graze_window`` with c at X's peak, ``c = a*T**2/2`` (the case derives
+    it): X meets c tangentially at t = T, ``X' = 0`` there. A column of a, T or
+    c moves the graze into two crossings or none, so Y has no derivative in it
+    there, and the run owes that column's refusal (G5, D12). A plain run, and a
+    column of k alone, are not swept: their Y is the time X spends above c, so
+    an error e in X near the peak gives ``2*sqrt(2e/a)``, which no tolerance on
+    Y can hold."""
+    base = graze_window()
+
+    def owes(p, sens):
+        moving = {"a", "T", "c"} & set(sens)
+        if moving:
+            return Owed(
+                f"a column of a grazing jump that it moves has no derivative (G5): "
+                f"{', '.join(sorted(moving))}",
+                GRAZE_REFUSAL,
+            )
+        return None
+
+    return ClosedForm(base.fn, lambda p: (p["T"],), owes=owes)
+
+
+#: The code a run owes where a switch's crossings accumulate toward an instant
+#: (the contract's D6, Zeno behaviour).
+CHATTERING_CODE = "solver.chattering"
+
+
+def zeno_time():
+    """``0 -> Y`` at k while ``sin(1/(T - time())) > 0``: the condition changes
+    at ``t = T - 1/(n*pi)`` for every n, so its crossings accumulate at t = T
+    from both sides. No run has an answer past them, and every point owes the
+    contract's D6 refusal: a ``SimulationError`` with the code
+    ``solver.chattering``, naming the switch, the instant and the count."""
+
+    def fn(p, t, side):
+        raise ReferenceUnavailable("crossings that accumulate at t = T have no answer (D6)")
+
+    def owes(p, sens):
+        return Owed(
+            "the switch's crossings accumulate at t = T: Zeno behaviour (D6)",
+            "SimulationError",
+            CHATTERING_CODE,
+        )
+
+    return ClosedForm(fn, lambda p: (), owes=owes)
+
+
+def periodic_crossings(t_end: float = 30.0):
+    """``0 -> X`` at kx from X = 0, so ``X = kx*t`` (a clock, which a restart
+    cannot move: BDF integrates it exactly), and ``0 -> Y`` at k while
+    ``cos(w*X) > c``: a switch on the state, crossed every time ``w*kx*t``
+    passes ``theta + 2*pi*n`` (X falling out of the window) or ``2*pi - theta +
+    2*pi*n`` (back in), ``theta = acos(c)``, so ``w*kx*t_end/pi`` times, evenly.
+    Y is k times the time ``cos(w*X)`` spends above c, and each crossing moves
+    Y's columns by ``d t_c``: ``-t_c/w``, ``-t_c/kx``, or ``+-1/(w*kx)`` times
+    ``d theta``."""
+
+    def cross(p, t_last):
+        r = p["w"] * p["kx"]
+        th = math.acos(p["c"])
+        out = []
+        n = 0
+        while True:
+            for u, sign in ((th + 2 * math.pi * n, 1), (2 * math.pi - th + 2 * math.pi * n, -1)):
+                tc = u / r
+                if tc > t_last:
+                    return out, th
+                out.append((tc, sign))
+            n += 1
+
+    def fn(p, t, side):
+        kx, w, c, k = p["kx"], p["w"], p["c"], p["k"]
+        t = np.asarray(t, dtype=float)
+        zero = np.zeros_like(t)
+        cr, th = cross(p, float(t.max()) + 1.0)
+        dth_dc = -1 / math.sqrt(1 - c * c)
+        r = w * kx
+        # m(t), the time cos(w*X) spends above c up to t: t, less (t - tc) past
+        # a fall out of the window (sign +1), plus (t - tc) past a rise (sign -1).
+        m = t.copy()
+        dm = {"kx": zero.copy(), "w": zero.copy(), "c": zero.copy()}
+        for tc, sign in cr:
+            on = past(t, tc, side)
+            m = m - sign * np.where(on, t - tc, 0.0)
+            dtc = {"kx": -tc / kx, "w": -tc / w, "c": (1 / r if sign > 0 else -1 / r) * dth_dc}
+            for q in dm:
+                dm[q] = dm[q] + np.where(on, sign * dtc[q], 0.0)
+        cols = {("Y()", "k"): m}
+        cols.update({("Y()", q): k * dm[q] for q in dm})
+        cols.update({("X()", "kx"): t, ("X()", "w"): zero, ("X()", "c"): zero, ("X()", "k"): zero})
+        return {"X()": kx * t, "Y()": k * m}, cols
+
+    return ClosedForm(fn, lambda p: tuple(tc for tc, _ in cross(p, t_end)[0]))
+
+
+#: The code a run owes where a branch is not finite on its own surface (the
+#: contract's D8): a log, or a division by what vanishes there.
+BRANCH_NOT_FINITE_CODE = "solver.branch_not_finite"
+
+
+def sqrt_drain(kind: str, t_end: float = 30.0):
+    """``X -> 0`` at kd (constant) from ``X = x0``, so X reaches 0 at ``t* = x0/kd``
+    and goes on below; and ``0 -> Y`` at ``sqrt`` of X on its own side: ``kind``
+    ``"guard"`` (``if(X > 0, X^0.5, 0)``) and ``"clamp"`` (``sqrt(max(X, 0))``)
+    stop at t*, and ``"abs"`` (``sqrt(abs(X))``, BIOMD0000000373's form) turns
+    to ``sqrt(-X)`` past it. Below t*, ``Y = 2/(3kd)*(x0^1.5 - X^1.5)``; past it
+    Y holds ``2/(3kd)*x0^1.5``, plus, for abs, ``2/(3kd)*(-X)^1.5``. Each branch
+    is finite on its own side and not past it (D8): the run reads it there only
+    if it evaluates the old branch beyond the crossing."""
+    if kind not in ("guard", "clamp", "abs"):
+        raise ValueError(f"kind {kind!r} is not guard, clamp or abs")
+
+    def fn(p, t, side):
+        kd, x0 = p["kd"], p["x0"]
+        t = np.asarray(t, dtype=float)
+        ts = x0 / kd
+        X = x0 - kd * t
+        on = past(t, ts, side)
+        before = np.maximum(X, 0.0)
+        after = np.maximum(-X, 0.0)
+        top = 2 / (3 * kd) * x0**1.5
+        Y_in = 2 / (3 * kd) * (x0**1.5 - before**1.5)
+        dYx0_in = (math.sqrt(x0) - np.sqrt(before)) / kd
+        dYkd_in = -Y_in / kd + t * np.sqrt(before) / kd
+        if kind == "abs":
+            Y_out = top + 2 / (3 * kd) * after**1.5
+            dYx0_out = (math.sqrt(x0) - np.sqrt(after)) / kd
+            dYkd_out = -Y_out / kd + t * np.sqrt(after) / kd
+        else:
+            Y_out = np.full_like(t, top)
+            dYx0_out = np.full_like(t, math.sqrt(x0) / kd)
+            dYkd_out = -Y_out / kd
+        Y = np.where(on, Y_out, Y_in)
+        cols = {
+            ("X()", "kd"): -t,
+            ("X()", "x0"): np.ones_like(t),
+            ("Y()", "kd"): np.where(on, dYkd_out, dYkd_in),
+            ("Y()", "x0"): np.where(on, dYx0_out, dYx0_in),
+        }
+        return {"X()": X, "Y()": Y}, cols
+
+    def crossings(p):
+        ts = p["x0"] / p["kd"]
+        return (ts,) if 0 < ts < t_end else ()
+
+    return ClosedForm(fn, crossings)
+
+
+def log_drain(t_end: float = 30.0):
+    """``sqrt_drain``'s X, with ``0 -> Y`` at ``if(X > 0, log(X), 0)``: the
+    branch is not finite on its own surface, where log goes to minus infinity,
+    so evaluating it at the surface cannot help, and every point whose window
+    reaches t* owes the contract's D8 refusal by name: a ``SimulationError``
+    with the code ``solver.branch_not_finite``. Where X stays above 0 in the
+    window, ``Y = (x0*ln(x0) - X*ln(X))/kd - t`` and is owed as a value."""
+
+    def fn(p, t, side):
+        kd, x0 = p["kd"], p["x0"]
+        t = np.asarray(t, dtype=float)
+        X = x0 - kd * t
+        Y = (x0 * math.log(x0) - X * np.log(X)) / kd - t
+        cols = {
+            ("X()", "kd"): -t,
+            ("X()", "x0"): np.ones_like(t),
+            # dY/dx0 = (ln(x0) + 1 - ln(X) - 1)/kd = (ln(x0) - ln(X))/kd;
+            # dY/dkd = -(Y + t)/kd + (ln(X) + 1)*t/kd
+            ("Y()", "x0"): (math.log(x0) - np.log(X)) / kd,
+            ("Y()", "kd"): -(Y + t) / kd + (np.log(X) + 1) * t / kd,
+        }
+        return {"X()": X, "Y()": Y}, cols
+
+    def reaches(p):
+        return p["x0"] / p["kd"] < t_end
+
+    def owes(p, sens):
+        if reaches(p):
+            return Owed(
+                "log(X) is not finite on its own surface, which the window reaches (D8)",
+                "SimulationError",
+                BRANCH_NOT_FINITE_CODE,
+            )
+        return None
+
+    return ClosedForm(fn, lambda p: (), owes=owes)

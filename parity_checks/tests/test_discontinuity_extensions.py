@@ -189,10 +189,46 @@ def test_a_known_failure_named_by_its_class_marks_the_slice_with_that_class():
 # ── Refusals owed ───────────────────────────────────────────────────────────
 
 
-def _owing(name, refusal="SensitivityUnsupportedError"):
+def _owing(name, refusal="SensitivityUnsupportedError", code=""):
     base = BY_NAME[name].reference
     return ClosedForm(
-        base.fn, base.crossings_fn, owes=lambda p, sens: Owed("no derivative", refusal)
+        base.fn, base.crossings_fn, owes=lambda p, sens: Owed("no derivative", refusal, code)
+    )
+
+
+def test_a_refusal_owed_by_its_code_passes_only_with_that_code():
+    # #2046: D6 and D8 owe a plain SimulationError with a code of its own, so
+    # the class alone cannot tell the owed refusal from any other failure.
+    p = point(1e-10, Uniform(2), ("kd",))
+    right = _with(
+        "periodic_window",
+        reference=_owing("periodic_window", "BngsimError", "sens.unsupported"),
+        known={},
+    )
+    row = S.run_point(right, p)
+    assert row.outcome == "PASS" and "refused as owed (no derivative)" in row.note
+    wrong = _with(
+        "periodic_window",
+        reference=_owing("periodic_window", "BngsimError", "solver.chattering"),
+        known={},
+    )
+    row = S.run_point(wrong, p)
+    assert row.outcome == "UNSUPPORTED"
+    assert row.note.startswith("refused as sens.unsupported, where solver.chattering is owed:")
+    # A run that returns names the code owed.
+    case = _with(
+        "time_window", reference=_owing("time_window", "SimulationError", "solver.chattering")
+    )
+    row = S.run_point(case, case.slice[0])
+    assert row.outcome == "DIFF"
+    assert "SimulationError (solver.chattering) was expected: no derivative" in row.note
+    # No code owed: any refusal of the class passes, as before.
+    assert (
+        S.run_point(
+            _with("periodic_window", reference=_owing("periodic_window", "BngsimError"), known={}),
+            p,
+        ).outcome
+        == "PASS"
     )
 
 
