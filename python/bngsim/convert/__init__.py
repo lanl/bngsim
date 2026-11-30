@@ -1781,13 +1781,45 @@ def omex_to_net(
 
         reads = _frozen.names_read(archive.load_full_protocol()) if sed_entries else frozenset()
         if write_actions and dest is not None and sed_entries:
-            from bngsim.convert._protocol import _on_its_network
+            from bngsim.convert._protocol import (
+                _held_as_numbers,
+                _on_its_network,
+                _puts_back_at_a_moment,
+            )
 
             composed = archive.load_full_protocol()
             if not composed.is_empty:
                 # For the .net written here, which holds what the actions
-                # before the protocol's generation point did (issue #1687).
-                actions, notes = _on_its_network(composed)
+                # before the protocol's generation point did (issue #1687). A
+                # saved add reads its parameters through the model's own
+                # expressions (r = 3*q), so they are followed (issue #1829).
+                expressions: dict[str, str] | None = None
+                fixed: frozenset[str] = frozenset()
+                # Read only where a save can need an action's moment: otherwise
+                # nothing is followed, and the archive pays for no load.
+                if _puts_back_at_a_moment(composed.steps[: composed.generation_step or 0]):
+                    from bngsim.convert._sedml import _SbmlTargets
+
+                    # The SBML's own reading, by each parameter's name and id,
+                    # then the model's expressions over it where it loads.
+                    expressions = _SbmlTargets(sbml_path).assignment_expressions()
+                    try:
+                        # Its warnings are sbml_to_net's to give, once, below.
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore")
+                            model = archive.load_model()
+                    except Exception:  # noqa: BLE001 — an enrichment: the SBML's reading stands
+                        pass
+                    else:
+                        expressions.update(
+                            (n, e)
+                            for n, e in zip(
+                                model.param_names, model.param_expressions, strict=True
+                            )
+                            if e
+                        )
+                        fixed = _held_as_numbers(model)
+                actions, notes = _on_its_network(composed, expressions=expressions, fixed=fixed)
                 if notes and strict:
                     raise ConversionError(
                         f"{omex_path.name}: {notes[0]}. Pass strict=False to write the "
