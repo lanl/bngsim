@@ -31,7 +31,9 @@ DECAY = str(bngsim.examples.path("decay", "sbml"))
 #: Python, the watchdog's report, and the children stopped.
 ALLOWANCE = 8.0
 
-posix_only = pytest.mark.skipif(os.name != "posix", reason="the stand-ins are shell scripts")
+posix_only = pytest.mark.skipif(
+    os.name != "posix", reason="POSIX-specific: the stand-ins are /bin/sh scripts"
+)
 
 
 def _bngsim(*args: str, script: str = "", env: dict | None = None, cwd=None):
@@ -107,7 +109,7 @@ def test_a_slow_check_is_stopped_and_named():
 
 
 @posix_only
-@pytest.mark.skipif(shutil.which("perl") is None, reason="needs perl")
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
 def test_a_slow_bng2_is_stopped_with_the_command(tmp_path):
     bng = tmp_path / "bng"
     bng.mkdir()
@@ -133,7 +135,7 @@ def test_a_slow_bng2_is_stopped_with_the_command(tmp_path):
 
 
 @posix_only
-@pytest.mark.skipif(shutil.which("cc") is None, reason="needs a C compiler")
+@pytest.mark.skipif(shutil.which("cc") is None, reason="no C compiler")
 def test_a_slow_compile_is_stopped_and_the_next_command_compiles(tmp_path):
     # The compiler sleeps until `fast` exists, then is cc. A sensitivity run
     # compiles the model's code, here from an empty cache.
