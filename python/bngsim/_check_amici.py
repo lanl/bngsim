@@ -14,10 +14,12 @@ sensitivities, and only where ``import amici`` works: AMICI is no dependency or
 extra of bngsim (it compiles C++ per model, and needs SWIG, a C++ toolchain, a
 BLAS, and Python 3.12 or later from 1.1 on). Elsewhere the check is a ``skip``
 that says why. The run must be one AMICI can make again from the file alone,
-as for ``"second_engine"`` (:func:`bngsim._check.same_as_file`): an SBML or
+as for ``"second_engine"`` (:func:`bngsim._check.file_run`): an SBML or
 Antimony model, unchanged since its load and read from a file whose bytes are
-still the ones bngsim read, run from its initial state at the file's own
-parameters, over a plain ``t_span``. ``budget=`` bounds bngsim's reruns, not
+still the ones bngsim read, run from its initial state over a time span. A
+parameter the run changed is given to AMICI by its id, where it is a global
+parameter of the file that no rule and no initial assignment sets, and the
+verdict's ``applied`` names it (issue #2014). ``budget=`` bounds bngsim's reruns, not
 AMICI's build (about 15 s cold for a small model, minutes for a large one) or
 its runs; a build is cached under ``~/.cache/bngsim/amici`` (or
 ``$BNGSIM_AMICI_CACHE_DIR``), keyed by the SBML text and the AMICI install,
@@ -600,6 +602,15 @@ class Engine:
         self.free_values = [float(v) for v in model.get_unscaled_parameters()]
         self.state_ids = [str(i) for i in model.get_state_ids()]
 
+    def set_parameter(self, k: int, value: float) -> None:
+        """Give free parameter *k* the run's *value*, unscaled, as
+        :meth:`simulate` runs it (issue #2014)."""
+        import amici.sim.sundials as ss
+
+        self.model.set_parameter_scale([ss.ParameterScaling_none] * len(self.free_ids))
+        self.model.set_free_parameter_by_id(self.free_ids[k], float(value))
+        self.free_values[k] = float(value)
+
     def solver(self, *, rtol: float, atol: float, atol_sens: float, method: str) -> Any:
         """AMICI's solver for the run: forward sensitivities, by the run's
         corrector method, at the given tolerances and :data:`MAX_STEPS`."""
@@ -935,10 +946,22 @@ def check(ctx: _Context) -> dict[str, Any]:
             "a BLAS, and from AMICI 1.1 on Python 3.12 or later), so the sensitivities were "
             "not checked against a second engine",
         )
-    skip = _check.same_as_file(ctx, NAME, "AMICI")
-    if skip:
-        return skip
-    sbml, why = _sbml_text(str(model["path"]), str(fmt), model.get("sha256"))
+    run = _check.file_run(ctx, NAME, "AMICI")
+    if not isinstance(run, _check.FileRun):
+        return run
+    v = _from_file(ctx, model, str(fmt), amici, run)
+    v["applied"] = run.applied()
+    if v.get("changed", {}).get("engine"):
+        v["note"] += run.said("AMICI")
+    return v
+
+
+def _from_file(
+    ctx: _Context, model: dict[str, Any], fmt: str, amici: Any, run: _check.FileRun
+) -> dict[str, Any]:
+    """The check, once :func:`bngsim._check.file_run` has said how AMICI makes
+    the run again from the file."""
+    sbml, why = _sbml_text(str(model["path"]), fmt, model.get("sha256"))
     if sbml is None:
         return _verdict(NAME, "skip", note=why)
     import libsbml
@@ -993,7 +1016,7 @@ def check(ctx: _Context) -> dict[str, Any]:
     engine = build_engine(amici, sbml)
     if isinstance(engine, str):
         return _verdict(NAME, "skip", note=engine)
-    return compare(ctx, cols, engine, doc, wanted, not_judged)
+    return compare(ctx, cols, engine, doc, wanted, not_judged, run)
 
 
 def compare(
@@ -1003,9 +1026,11 @@ def compare(
     doc: Any,
     wanted: list[int],
     not_judged: dict[str, str],
+    run: _check.FileRun | None = None,
 ) -> dict[str, Any]:
     """AMICI's run of the model against the run: the columns *wanted* that
-    AMICI has, the species it integrates."""
+    AMICI has, the species it integrates, AMICI given the run's parameters
+    that are not the file's (*run*, issue #2014)."""
     label = _engine_label(engine)
     changed: dict[str, Any] = {"engine": label}
     sbml_model = doc.getModel()
@@ -1014,6 +1039,16 @@ def compare(
     am_by_file = {
         s: k for k, s in enumerate(amici_ids(engine.free_ids, file_ids)) if s is not None
     }
+    for pid, value in (run.parameters if run is not None else {}).items():
+        k = am_by_file.get(pid)
+        if k is None:
+            return _verdict(
+                NAME,
+                "skip",
+                note=f"AMICI has no free parameter for {pid}, which the run sets to {value:g}",
+                changed=changed,
+            )
+        engine.set_parameter(k, value)
     use: list[int] = []
     am_ids: list[str] = []
     values = ctx.run.get("parameters") or {}

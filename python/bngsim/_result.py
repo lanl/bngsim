@@ -3528,8 +3528,12 @@ class Result:
               is present.
             - ``"second_engine"``: the model run in libRoadRunner, where it is
               installed, for an SBML or Antimony model run from its initial
-              state at the file's parameters. The other checks all read the
-              model as bngsim loaded it; only this one does not.
+              state over a time span. A parameter the run changed is given to
+              libRoadRunner where it is a global parameter of the file that no
+              rule and no initial assignment sets, and so are its sample times
+              (issue #2014); the verdict's ``applied`` names them. The other
+              checks all read the model as bngsim loaded it; only this one
+              does not.
             - ``"sensitivity"``: the forward sensitivities of the tolerance
               check's runs at ``rtol/10`` and ``rtol/100`` (atol alike),
               against this run's (issues #1893, #1967). Each series (one
@@ -3691,7 +3695,9 @@ class Result:
             ``checks``
             (in the order run, each with ``name``, ``status``, ``value``,
             ``worst_column``, ``changed`` (the setting changed) and
-            ``note``), ``n_pass``, ``n_diff``, ``n_info`` (checks that
+            ``note``; the two engine checks also give ``applied``, the run's
+            ``parameters`` that are not the file's and its ``sample_times``,
+            which the other engine was given), ``n_pass``, ``n_diff``, ``n_info`` (checks that
             judged nothing) and ``next``, what to do. An ``ok`` report whose
             checks include one that did not run names it and its reason in
             ``next``, and says there whether another simulator checked the
