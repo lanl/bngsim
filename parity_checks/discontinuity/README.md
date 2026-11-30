@@ -329,7 +329,7 @@ their key and judge fewer points, their group having lost a flip or a carrier
 No other row's outcome or subclass changed, and one row's mark names another
 issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and
 #1985's now (below). The sweep had 11,727 rows; #2046's part 1 (below) adds
-1,117, for 12,844, and 55 table entries (`FLIPS_2046`), for 684.
+1,185, for 12,912, and 56 table entries (`FLIPS_2046`), for 685.
 
 - **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
   one outcome on every run, none near its allowance. The four clock cases did
@@ -1124,9 +1124,10 @@ takes 59 to 101 million steps (40 to 70 s) with kd's and x0's columns (#2081, wh
 0.093 s.
 
 **What the sweep found.** Every point was run 480 times, on `runs1915`, as
-#1915's were (main at 97485c0a, macOS arm64; records at suite 23e82565, after
-which only marks, texts and the table changed, none of which a draw reads). The 255 marks fail on
-all 480. Every other point passes on all 480, apart from 55 left out in
+#1915's were (main at 97485c0a, macOS arm64; records at suite 23e82565, and
+`many_crossings` again at 28fbb8ab once k's column joined it, after which only
+marks, texts and the table changed, none of which a draw reads). The 279 marks fail on
+all 480. Every other point passes on all 480, apart from 56 left out in
 `_cases/_flips.py` (`FLIPS_2046`): 27 of `log_surface`'s column points, which
 fail every run but as `run.failed` on some and with a solver code on the others
 (all 9,265 of `log_surface`'s `run.failed` notes in the record are CVODES
@@ -1141,8 +1142,9 @@ one where X's own column came back past it on one run on the difference quotient
 carriers, `guard_pow`'s rtol 1e-12 columns on the row whose X never reaches 0,
 left out so their convergence rows hold (13 to 19 times their tolerance at the
 median, past their convergence row's allowance of 33.8 at rtol 1e-12 on 14 to
-98 of a point's runs, each failing that row). The sweep adds 1,117
-rows.
+98 of a point's runs, each failing that row), and a sixth, `many_crossings`'
+k column at rtol 1e-12 on offset31, at 30.1 times its tolerance a hair over
+the rule's floor of 30. The sweep adds 1,185 rows.
 
 * **#2079 (new)**: a state that touches its threshold and leaves it is
   refused as come to rest on the surface whenever a row falls at or near the
@@ -1151,7 +1153,11 @@ rows.
   returns; marked against #2055, which owes their refusal).
 * **#2080 (new)**: a switch on a counter clock's state is read both as a state
   switch and as a clock condition, and every column that moves its crossings
-  is refused as a tie with itself (`many_crossings`, all 60 column points).
+  is refused as a tie with itself (`many_crossings`, all 60 of kx's, w's and
+  c's column points). k's column, which moves no crossing and #2080 leaves,
+  passes on every uniform and offset grid; with a row on each crossing
+  (aligned2, aligned31) it comes back with those rows moved a few ulps, late on
+  most runs and short on the rest, on all 480 (#1799, 24 points).
 * **#2081 (new)**: a sensitivity run on CVODES's difference quotient cannot meet
   rtol 1e-12: on every row of `clamp_pow` and `abs_pow`, the row whose X stays
   above 0 among them, the column runs take 59 to 101 million steps (40 to 70 s,

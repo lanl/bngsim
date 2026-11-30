@@ -16,7 +16,7 @@ does today: [Forward-sensitivity terms](sensitivity-terms.md) does that, term by
 term. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
 `parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
-this page was signed off; since #2046 part 1, 77, 12,844 and 1,376; its
+this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; its
 `README.md` has every case and finding), and the run of the same points through
 AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
 named as in `parity_checks/discontinuity/_cases/`.
@@ -214,7 +214,7 @@ columns run on the difference quotient, which takes millions of steps at rtol
 `log_surface`, whose plain runs return a value today. The suite's draw records
 measure G1 as a whole: a point whose outcome changes from draw to draw rides on
 the step sequence (`_cases/_flips.py` holds
-684). Over the points that fail on under 5% of their runs, bngsim's failing runs
+685). Over the points that fail on under 5% of their runs, bngsim's failing runs
 outnumber AMICI's on the clocks (314 against 3, of 1.04 million runs each), the
 events (181 against 13), the steps (140 against 4), the sawtooths (101 against 9)
 and the pulses (22 against 0). On the bends (10 against 89), the residuals (3
@@ -651,7 +651,8 @@ plain runs and its k column as unsupported, #2082, where D6 owes
 ratio tends to 1: they fall under D6 (b)'s floor, not under "each gap a fraction
 of the last" above, which no case has yet (below). Not to trip: `event_state_reset`,
 `periodic_window` and `many_crossings`, one switch on a clock's state crossed 300
-times (#2080: its columns are refused as a tie with themselves).
+times (#2080: kx's, w's and c's columns are refused as a tie with themselves;
+k's, with a row on each crossing, comes back with those rows moved, #1799).
 
 ### G11. The accuracy owed, and the floor
 
@@ -1164,7 +1165,7 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `graze_close` | step | G5 | none |
 | `graze_exact` | step | G5 | #2055 (80) |
 | `zeno_time` | step | G10 | #2057 (32) |
-| `many_crossings` | step | G10 | #2080 (60) |
+| `many_crossings` | step | G10 | #1799 (24), #2080 (60) |
 | `guard_sqrt` | bend | G1 | none |
 | `clamp_sqrt` | bend | G1 | none |
 | `abs_sqrt` | bend | G1 | none |

@@ -301,6 +301,13 @@ SECTIONS = (
                 "solver.branch_not_finite (#2055): two (outcome, subclass) types, which no one "
                 "mark of the table's rule holds, though both are SimulationErrors"
             ),
+            "carrier_floor_k": (
+                "passed all 480 runs at 30.1 times its tolerance, a hair over the convergence "
+                "rule's floor of 30, so its group's row failed on every draw (1.47 at rtol "
+                "1e-6 to 2.35 at 1e-10): the rtol 1e-12 floor every case meets (G11), on Y's "
+                "column over the offset grid's 600 rows beside crossings: left out so the row "
+                "holds"
+            ),
             "carrier_floor": (
                 "passed all 480 runs, at most 40.4 times its tolerance, but X never reaches 0 on this "
                 "row (t* = 50): the columns' error at rtol 1e-12 is the floor every case meets "
@@ -435,6 +442,7 @@ CARRIED = {
         f"guard_pow[kd=0.2]|rtol=1e-12,grid={g},sens=kd+x0": (480, "carrier_floor")
         for g in ("u4", "u31", "aligned2", "aligned31", "offset31")
     },
+    "many_crossings[c=0.5]|rtol=1e-12,grid=offset31,sens=k": (480, "carrier_floor_k"),
 }
 
 #: key: the hand-written reason of a near miss the records measure.

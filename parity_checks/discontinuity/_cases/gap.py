@@ -420,9 +420,11 @@ _CASES = (
         note=(
             "A switch on a clock's state, cos(w*X) > c, crossed 300 times over the "
             "window, spread out (0.1 apart at c = 0, 2/15 and 1/15 in turn at c = 0.5): "
-            "G10's guard against Zeno behaviour must not trip on it, and "
-            "each crossing's column jump adds up. X is a clock, which BDF integrates "
-            "exactly, so 300 restarts cannot move the crossings."
+            "G10's guard against Zeno behaviour must not trip on it, and each crossing's "
+            "column jump adds up in kx's, w's and c's columns, which #2080 refuses today. "
+            "k's column moves no crossing: it is checked on every grid, and with a row on "
+            "each crossing comes back with those rows moved (#1799). X is a clock, which "
+            "BDF integrates exactly, so 300 restarts cannot move the crossings."
         ),
     ),
     *(_drain(n) for n in DRAIN_LAWS),
@@ -465,6 +467,11 @@ DQ_STALL = (
     "#2081: the columns run on the difference quotient, which at rtol 1e-12 takes millions of "
     "steps, past the case's 2 s",
 )
+ROW_MOVED = (
+    AssertionError,
+    "#1799: with k's column, a row asked for on a crossing comes back a few ulps from its "
+    "time, late on most runs and short on the rest",
+)
 LOG_RETURNED = (
     AssertionError,
     "#2055: the run returns a value where D8 owes solver.branch_not_finite (today's live "
@@ -496,6 +503,10 @@ MARKS = {
         (2057, ZENO_COLUMN): [(row, ("k",), ALL, ("u4", "u31")) for row in ({}, {"T": 12.5})],
     },
     "many_crossings": {
+        (1799, ROW_MOVED): [
+            (row, ("k",), ALL, ("aligned2", "aligned31"))
+            for row in ({}, {"w": math.pi}, {"c": 0.5})
+        ],
         (2080, READ_TWICE): [
             (row, MANY_COLS, ALL, F.ALL_GRIDS) for row in ({}, {"w": math.pi}, {"c": 0.5})
         ],
