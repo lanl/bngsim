@@ -330,10 +330,10 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="CHECK[,CHECK...]",
         help="check names the report must have passed to be ok, and so for the command to "
-        "exit 0: they are run whether --checks names them or not, and one that is skipped, "
-        "unsupported, timed out or raised exits 6, with the reason in the report's next line. "
-        "--require second_engine is how to ask that another simulator agreed, which ok alone "
-        "never says. Repeat the option or separate the names with commas",
+        "exit 0: they are run whether --checks names them or not, and any one of them that "
+        "did not pass exits 6, with its reason and what would make it run in the report's "
+        "next line. --require second_engine is how to ask that another simulator agreed, "
+        "which ok alone never says. Repeat the option or separate the names with commas",
     )
     check.add_argument(
         "--budget",

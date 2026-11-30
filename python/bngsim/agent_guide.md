@@ -148,8 +148,8 @@ print(reps.observables.shape)  # (50, 11, 2)
    `model.set_concentration("A()", ...)`. Read the names before guessing them.
 5. **A species column is a concentration, in a stochastic run too.** For an
    SBML or Antimony model, `result.species` holds each species' amount divided
-   by its compartment's size, however the species was declared. A stochastic
-   run reports the same quantity, not molecule counts: in a compartment of
+   by its compartment's size, however it was declared. A stochastic run
+   reports the same quantity, not molecule counts: in a compartment of
    size 2, an SSA column moves in steps of 0.5. `result.as_roadrunner()` gives
    amounts. A `.net`
    model has no compartments, so its columns hold the numbers in the file,
@@ -208,13 +208,13 @@ error is about, `remedies` lists fixes a program can act on, and `to_dict()`
 gives all of it as plain data. The codes are listed at
 <https://bngsim.readthedocs.io/en/latest/reference/error-codes.html>. Every bngsim error is
 also the built-in it stands for, so either name catches it:
-`bngsim.DependencyError` an `ImportError` (whose remedy gives the
+`bngsim.DependencyError` an `ImportError` (its remedy gives the
 `pip install`), `bngsim.MissingFileError` a `FileNotFoundError`,
 `bngsim.UsageError` a `ValueError`, `bngsim.ArgumentTypeError` a `TypeError`,
 `bngsim.NotFoundError` a `KeyError`, `bngsim.NotSupportedError` a
 `NotImplementedError`, `bngsim.InvalidModelError` a `ModelError`, and every
-`bngsim.BngsimError` a `RuntimeError`. A build that fails is a
-`bngsim.CodegenBuildError`; the model runs with `codegen=False`.
+`bngsim.BngsimError` a `RuntimeError`. A compiled right-hand side that fails to
+build is a `bngsim.CodegenBuildError`; the model runs with `codegen=False`.
 
 ```python
 try:
@@ -238,8 +238,8 @@ for feature, why in caps["missing"].items():
 From a shell, `python -m bngsim doctor` prints the same, with the Python,
 platform and C compiler. `python -m bngsim inspect MODEL` prints
 `Model.load(MODEL).describe()`; `run MODEL --t-end T` a run's record and
-digest, the arrays to `--out`; `check` also `result.check()`, with
-`--require`; `run-until`,
+digest, the arrays to `--out`; `check` also `result.check()` (`--require`);
+`run-until`,
 `run-batch`, `parameter-scan`, `steady-state`, `steady-state-batch`,
 `steady-states` and `run-bngl` the call so named. `--json` gives one JSON
 object on standard output, errors as JSON on standard error, and an exit code
@@ -439,7 +439,7 @@ print(bngsim.Simulator(built).run(t_span=(0, 2), n_points=3).observables["A"][-1
   number and the seed.
 - **The run started where it was meant to:** `result.started_from`.
 - **What the numbers are and how they were made:** `result.record` says it
-  from the result, not from memory; `result.notices` what the run warned of.
+  from the result, not from memory; `result.notices` lists what the run warned of.
 - **What the values did:** `result.digest()`, not printed arrays.
 
 ```python
