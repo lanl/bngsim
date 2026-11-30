@@ -68,7 +68,7 @@ print(d["methods"]["ssa"]["status"])  # ok
 | to | call |
 |---|---|
 | load a file by its suffix | `bngsim.Model.load(path)` |
-| what the model is, and which methods it admits | `print(model.describe())`; `model.describe()["methods"]["ssa"]` gives a status and the reasons; `model.describe(limit=None)` keeps lists past 50 entries, which are cut |
+| what the model is, and which methods it admits | `print(model.describe())`; `model.describe()["methods"]["ssa"]` gives a status and the reasons; `model.describe(limit=None)` keeps lists past 50 entries |
 | load one format | `Model.from_net(path)`, `Model.from_bngl(path)`, `Model.from_sbml(path)`, `Model.from_antimony(path)` |
 | load text | `Model.from_sbml_string(text)`, `Model.from_antimony_string(text)`; BNGL only from a file |
 | load a BioModels entry | `Model.from_biomodels("BIOMD0000000010")`: fetched once, then cached |
@@ -243,7 +243,7 @@ digest, the arrays to `--out`; `check` also `result.check()` (`--require`);
 `run-batch`, `parameter-scan`, `steady-state`, `steady-state-batch`,
 `steady-states` and `run-bngl` the call so named. `--json` gives one JSON
 object on standard output, errors as JSON on standard error, and an exit code
-per outcome (`--help` lists them).
+per outcome (`--help` lists them; exit 7 still prints the JSON).
 
 | to | needs | capability |
 |---|---|---|
@@ -471,7 +471,7 @@ run it again:
 
 - the output of `python -m bngsim doctor` (the version, the build, the Python
   and the operating system);
-- the model file, or the smallest one that shows the problem;
+- the model file, or the smallest that shows the problem;
 - the calls, as code that runs, with every `seed`, and `result.record`;
 - what came back, and what was expected and why: a closed form, another
   simulator (with its version), or a conservation law.

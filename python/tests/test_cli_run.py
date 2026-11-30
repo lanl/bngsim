@@ -362,12 +362,14 @@ def test_check_require_takes_commas_and_repeats_and_refuses_a_wrong_name():
         "backend",
     ]
     assert d["check"]["ok"] is True and d["check"]["required_not_passed"] == []
+    # A wrong name is refused before the run, naming the option.
     error = _error(
         _bngsim("check", BIRTH_DEATH, "--t-end", "5", "--require", "tighter", "--json"),
         _cli.EXIT_USAGE,
         "usage.invalid_argument",
     )
-    assert "tighter" in error["message"]
+    assert error["message"].startswith("--require does not know 'tighter'"), error
+    assert error["details"]["argument"] == "--require"
     assert "--require" in _bngsim("check", "--help").stdout
 
 

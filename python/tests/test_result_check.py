@@ -400,8 +400,34 @@ def test_a_required_check_that_timed_out_says_to_raise_the_budget():
     rep = _run().check(["tolerance", "jacobian"], require=["jacobian"], budget=1e-9)
     assert _by_name(rep)["jacobian"]["status"] == "timeout"
     assert rep["ok"] is False and rep["required_not_passed"] == ["jacobian"]
-    assert "jacobian is timeout (the budget ran out before it finished)" in rep["next"]
+    assert "jacobian is timeout (the budget ran out before this check finished)" in rep["next"]
     assert "pass a larger budget=" in rep["next"]
+    # The tolerance check ran out too, unasked: that is said first, as a check
+    # of its own that did not finish.
+    assert rep["next"].startswith("The budget ran out before tolerance")
+    assert rep["next"].index("tolerance") < rep["next"].index("jacobian was required")
+
+
+def test_a_run_not_converged_is_said_before_the_required_check():
+    # The required check is not the only thing to fix: what the report would
+    # say without the ask comes first where it is trouble of its own, as a diff
+    # does (the review of #2009's first round).
+    rep = _run("binding", fmt="net", rtol=1e-2).check(["grid"], require=["second_engine"])
+    assert rep["converged"] is False and rep["required_not_passed"] == ["second_engine"]
+    assert rep["next"].startswith("The run is not converged at its own tolerance")
+    assert "second_engine was required and did not pass" in rep["next"]
+
+
+def test_an_ok_report_names_the_columns_a_passing_check_did_not_judge():
+    # A parameter at 0 gives the quotient no step size: its column is not
+    # judged, and an ok report says so, with require= or without.
+    m = bngsim.Model.from_antimony_string("J1: A -> ; k*A; A = 100; k = 0.5; p0 = 0")
+    r = Simulator(m, method="ode", sensitivity_params=["k", "p0"]).run(t_span=(0, 10), n_points=11)
+    rep = r.check(require=["sensitivity_fd"])
+    v = _by_name(rep)["sensitivity_fd"]
+    assert v["status"] == "pass" and list(v["not_judged"]) == ["p0"]
+    assert rep["ok"] is True
+    assert "sensitivity_fd did not judge p0 (p0: its value is 0" in rep["next"]
 
 
 def test_a_required_check_that_raised_is_not_ok_and_next_gives_the_error(monkeypatch):
@@ -454,6 +480,12 @@ def test_require_refuses_a_name_it_does_not_know(bad):
         _run().check(require=bad)
     assert e.value.code == "usage.invalid_argument"
     assert e.value.details["accepted"][0] == "tolerance"
+
+
+@pytest.mark.parametrize("bad", [True, 5, [1], ["tolerance", None]])
+def test_require_of_the_wrong_type_is_a_typed_refusal(bad):
+    with pytest.raises(bngsim.ArgumentTypeError, match=r"check\(require=\.\.\.\) takes a check"):
+        _run().check(require=bad)
 
 
 @pytest.mark.parametrize("bad", ["all", ["all"], ["tolerance", "all"]])

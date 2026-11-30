@@ -232,9 +232,11 @@ differentiates the trajectories instead — it moves each parameter by 0.1% and
 is the one default check that reads nothing of the sensitivity code. It costs
 four runs per column and one more, which `budget=` bounds; the columns a budget
 does not reach are named in the verdict's `timed_out` and in `next`, and the
-verdict is then a `timeout`. Run it before you report a sensitivity, and
-`require=["sensitivity_fd"]` to make a report that did not reach every column
-not ok.
+verdict is then a `timeout`, which is never ok. A column it cannot step — a
+value at 0, or a derived parameter — is not judged: the verdict names it in
+`not_judged`, and an ok report's `next` names it too. Run the quotient before
+you report a sensitivity, with `require=["sensitivity_fd"]`, so that a report
+whose quotient judged no column, or did not run, is not ok.
 
 `s.check("all")` adds one more:
 

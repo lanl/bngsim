@@ -176,11 +176,14 @@ WHAT_RUNS_IT = {
     "t_span from the file's initial state at the file's own parameters, with libRoadRunner "
     "installed (pip install 'bngsim[roadrunner]')",
     "sensitivity": "an ODE run that computed forward sensitivities (Simulator("
-    "sensitivity_params=...) or sensitivity_ic=...)",
-    "sensitivity_fd": "an ODE run that computed forward sensitivities, and a budget that "
-    "reaches a column: the quotient costs four runs per column and one more",
-    "sensitivity_second_engine": "a run second_engine could make again from the file, of a "
-    "model with no event and no switch in its math, with AMICI installed (pip install amici)",
+    "sensitivity_params=...) or sensitivity_ic=...) and did not stop at a steady state",
+    "sensitivity_fd": "an ODE run that computed forward sensitivities and did not stop at a "
+    "steady state, with a column it can step: a primary parameter or initial amount whose "
+    "value is not 0 (a derived parameter's column is a partial derivative no set_param "
+    "moves), and a budget that reaches it, at four runs per column and one more",
+    "sensitivity_second_engine": "a sensitivity run second_engine could make again from the "
+    "file, of a model with no event and no switch in its math, with AMICI installed (pip "
+    "install amici)",
     "replicates": "a stochastic run (method='ssa' or 'psa') whose record gives its seed",
 }
 
@@ -545,7 +548,20 @@ def _required(require: Any, known: tuple[str, ...]) -> list[str]:
     is ok only where every one of them passed."""
     if require is None:
         return []
-    names = [require] if isinstance(require, str) else list(require)
+    if isinstance(require, str):
+        names = [require]
+    else:
+        try:
+            names = list(require)
+        except TypeError:
+            names = [require]
+        if not all(isinstance(n, str) for n in names):
+            from bngsim._exceptions import ArgumentTypeError
+
+            raise ArgumentTypeError(
+                f"check(require=...) takes a check name or a list of them, got {require!r}",
+                details={"require": repr(require), "accepted": list(known)},
+            )
     if "all" in names:
         raise UsageError(
             "check(require=...) takes the names of the checks the report must have passed, "
@@ -564,6 +580,19 @@ def _required(require: Any, known: tuple[str, ...]) -> list[str]:
     return [n for n in known if n in names]
 
 
+def _ok_alone(out: Report) -> bool:
+    """Whether the report is ok on its checks alone, before ``require=``: a
+    check passed, none moved the answer, raised or ran out of budget, and the
+    run is converged."""
+    statuses = [c["status"] for c in out["checks"]]
+    return (
+        bool(statuses)
+        and "pass" in statuses
+        and not any(s in _NOT_OK for s in statuses)
+        and out.get("converged") is not False
+    )
+
+
 def _finish(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> Report:
     statuses = [c["status"] for c in out["checks"]]
     by = {c["name"]: c["status"] for c in out["checks"]}
@@ -571,13 +600,7 @@ def _finish(out: Report, roundoff: bool = False, *, unseen: str | None = None) -
     # every other check compares bngsim with itself (issue #2009).
     out["independent"] = any(by.get(n) == "pass" for n in INDEPENDENT)
     out["required_not_passed"] = [n for n in out["required"] if by.get(n) != "pass"]
-    out["ok"] = (
-        bool(statuses)
-        and "pass" in statuses
-        and not any(s in _NOT_OK for s in statuses)
-        and out.get("converged") is not False
-        and not out["required_not_passed"]
-    )
+    out["ok"] = _ok_alone(out) and not out["required_not_passed"]
     out["n_pass"] = statuses.count("pass")
     out["n_diff"] = statuses.count("diff")
     out["n_info"] = statuses.count(INFO)
@@ -688,7 +711,21 @@ def _next(out: Report, roundoff: bool = False, *, unseen: str | None = None) -> 
             "number as resolved."
         )
     if out["required_not_passed"]:
-        return _required_next(out)
+        asked = _required_next(out)
+        # What the other checks say comes first where it is trouble of its own
+        # (a run not converged, a check that raised or ran out of budget), as a
+        # diff does above: the required check is not the only thing to fix.
+        gone = set(out["required_not_passed"])
+        rest = Report(out)
+        rest["checks"] = [c for c in out["checks"] if c["name"] not in gone]
+        rest["required_not_passed"] = []
+        rest["ok"] = _ok_alone(rest)
+        trouble = rest.get("converged") is False or any(
+            c["status"] in (*_NOT_OK, "no_base", INFO) for c in rest["checks"]
+        )
+        if not trouble:
+            return asked
+        return _next(rest, roundoff, unseen=unseen) + " " + asked
     timed = [c for c in out["checks"] if c["status"] == "timeout"]
     if timed:
         names = ", ".join(c["name"] for c in timed)
@@ -783,11 +820,18 @@ def _did_not_run(out: Report) -> str:
     simulator checked the run: what an ok report's ``next`` adds, since ``ok``
     says only that nothing which ran moved the answer (issue #2009)."""
     gone = [c for c in out["checks"] if c["status"] in ("skip", "unsupported")]
-    if not gone:
+    # A sensitivity check that passed may still have left columns out (a value
+    # at 0, a derived parameter; AMICI's initial amounts): those have no
+    # checked value, whatever require= asked for.
+    partly = [c for c in out["checks"] if c["status"] == "pass" and c.get("not_judged")]
+    if not gone and not partly:
         return ""
-    said = "; ".join(
-        f"{c['name']} did not run" + (f" ({c['note']})" if c["note"] else "") for c in gone
-    )
+    parts = [f"{c['name']} did not run" + (f" ({c['note']})" if c["note"] else "") for c in gone]
+    for c in partly:
+        left = dict(c["not_judged"])
+        first, why = next(iter(left.items()))
+        parts.append(f"{c['name']} did not judge {', '.join(left)} ({first}: {why})")
+    said = "; ".join(parts)
     passed = {c["name"] for c in out["checks"] if c["status"] == "pass"}
     indep = [n for n in INDEPENDENT if n in passed]
     if indep:
@@ -805,8 +849,8 @@ def _required_next(out: Report) -> str:
         status = str(c.get("status") or "not run")
         note = str(c.get("note") or "")
         tail = ""
-        if status == "timeout":
-            # Its own note tells what the check did reach, which is not the
+        if status == "timeout" and c.get("timed_out") is not None:
+            # The quotient's note tells what it did reach, which is not the
             # reason it did not pass; the columns it did not are (issue #2010).
             note, tail = "the budget ran out before it finished", _not_reached([c])
         what = WHAT_TO_DO.get(status) or f"it runs for {WHAT_RUNS_IT[name]}"

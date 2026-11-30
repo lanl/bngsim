@@ -1787,6 +1787,7 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
         require = [n.strip() for part in args.require for n in part.split(",") if n.strip()]
         if not require:
             _refuse("--require takes check names separated by commas", "--require")
+        _require_known(require)
     _validate(args)
     result, extra = _do_run(args)
     payload, lines = _run_payload(result, args, extra)
@@ -1797,6 +1798,23 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
     if not report["ok"]:
         raise _CheckNotOk(payload, text)
     return payload, text
+
+
+def _require_known(require: list[str]) -> None:
+    """``--require``'s names, checked before the run, as ``Result.check`` would
+    check them after it; a refusal names the option, not the keyword."""
+    from bngsim import _check
+    from bngsim._exceptions import UsageError
+
+    known = (*_check.DETERMINISTIC, *_check.SENSITIVITY, *_check.STOCHASTIC)
+    try:
+        _check._required(require, known)
+    except UsageError as error:
+        raise UsageError(
+            str(error).replace("check(require=...)", "--require"),
+            code=error.code,
+            details={**dict(error.details or {}), "argument": "--require"},
+        ) from error
 
 
 # ─── The run calls beyond run() (issue #1890) ───────────────────────────────
