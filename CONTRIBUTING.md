@@ -72,6 +72,11 @@ It builds for whichever interpreter runs it, so run it with the venv's: a bare
 `python` may not exist, or may be a different Python. `--no-sync` keeps uv from
 syncing the venv, and possibly reinstalling BNGsim, before the fast path starts.
 
+It also needs a `ninja` it can find. The tree a `uv sync` built names the one from
+uv's build environment, which uv deletes afterwards, so the script uses one on
+`PATH`, or the venv's from `uv pip install ninja` (a later `uv sync` removes it),
+and says so where there is neither.
+
 That one needs `pybind11` importable in the venv, which is why the `dev` extra
 declares it: `pybind11` is a `[build-system]` requirement, so uv installs it into
 a transient isolated build env and never into `.venv`. On `--extra test` the
