@@ -4,7 +4,7 @@
 outcome rides on the step sequence, each with how many of its runs passed and
 why the others failed. This writes it from what records measured, section by
 section (#1914's cases from a record of ``runs1914_1915``, #1915's, #1912's,
-#1913's and #2046's part 1's from one of ``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
+#1913's and #2046's parts 1 and 2 from one of ``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
 give: the prose, the texts of each failure kind, and the entries no record of
 these sets can reproduce.
 
@@ -375,6 +375,50 @@ def kind_2046_1(key: str, pt: ST.Point) -> str | None:
     return None
 
 
+#: #2046 part 2's tie rows, where both switches, or a state crossing and an
+#: event or a time switch, share an instant.
+JOINT_TIES = ("joint_pair|", "joint_pair[p=2.0,q=-0.5]|", "joint_pair[p=2.0,q=3.0]|")
+EVENT_TIES = ("state_event_tie|", "state_time_and|")
+
+
+def kind_2046_2(key: str, pt: ST.Point) -> str | None:
+    """#2046 part 2's, run by run, each held to the failure its text names: a
+    sensitivity run's row on a stop come back short (#1799); at ``joint_pair``'s
+    tie, p's and q's columns refused where they have values, and c1's and c2's
+    returned where their refusal is owed, or refused as during the run; at
+    ``state_event_tie``'s and ``state_time_and``'s tie, the tie gone unseen and
+    the columns returned; ``periodic_clock``'s X, or a column of it, off where
+    the clock's windows are missed or located off. Any other failure is a
+    finding, not a kind."""
+    if _lost(pt):
+        return None
+    name, sens = _case(key), _sens(key)
+    tie = key.startswith(JOINT_TIES)
+
+    def run(sig: str) -> str | None:
+        if sig == "short_row" and sens != "none":
+            return "short"
+        if name == "joint_pair" and tie and sens == "p+q":
+            refused = (
+                "UNSUPPORTED:SensitivityRefusedForParametersError",
+                "UNSUPPORTED:SensitivityRefusedDuringRunError",
+            )
+            return "pq_refused" if sig in refused else None
+        if name == "joint_pair" and tie and sens == "c1+c2":
+            if sig == "owed_returned" and pt.passed:
+                return "tie_returned"
+            if sig == "UNSUPPORTED:SensitivityRefusedDuringRunError":
+                return "tie_during"
+            return None
+        if key.startswith(EVENT_TIES) and sig == "owed_returned" and pt.passed:
+            return "tie_missed"
+        if name == "periodic_clock" and sig.startswith("tol:"):
+            return "window"
+        return None
+
+    return _most(pt, run)
+
+
 KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
     "1914": kind_1914,
     "1915-1": kind_1915_1,
@@ -382,6 +426,7 @@ KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
     "1915-3": kind_1915_3,
     "1912": kind_1912,
     "2046-1": kind_2046_1,
+    "2046-2": kind_2046_2,
 }
 
 

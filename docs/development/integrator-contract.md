@@ -16,7 +16,8 @@ does today: [Forward-sensitivity terms](sensitivity-terms.md) does that, term by
 term. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
 `parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
-this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; its
+this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; since its
+part 2, 88, 15,040 and 1,988; its
 `README.md` has every case and finding), and the run of the same points through
 AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
 named as in `parity_checks/discontinuity/_cases/`.
@@ -214,7 +215,7 @@ columns run on the difference quotient, which takes millions of steps at rtol
 `log_surface`, whose plain runs return a value today. The suite's draw records
 measure G1 as a whole: a point whose outcome changes from draw to draw rides on
 the step sequence (`_cases/_flips.py` holds
-685). Over the points that fail on under 5% of their runs, bngsim's failing runs
+764). Over the points that fail on under 5% of their runs, bngsim's failing runs
 outnumber AMICI's on the clocks (314 against 3, of 1.04 million runs each), the
 events (181 against 13), the steps (140 against 4), the sawtooths (101 against 9)
 and the pulses (22 against 0). On the bends (10 against 89), the residuals (3
@@ -266,12 +267,25 @@ that assigns it (`_structurally_unit_rate`, #733).
   no stops, and A(50) is 0 for 10), `periodic_window` (#1805: refused for every
   parameter, though none moves the window), `table_step_switch_time` and
   `table_kink_switch_time` (#1797: a switch time on a table's breakpoint).
+- A time condition with no closed form (D11): `kepler_time` (Kepler's equation,
+  monotone, which the pass can bracket and solve before the run) and
+  `quasi_time` (sin t + sin √2·t, quasi-periodic, which it cannot: a root on t).
+  Their plain runs are right; every column is refused as unsupported, those that
+  move the crossings where D11 owes them (#2052, #2055), and k0's and k1's, which
+  move none, because the condition's parameters sit in a time condition (#2082).
 - On a clock (D7): `pulse_clock`, `step_clock`, `sawtooth_clock`,
   `sawtooth_coupled`, `triangle_clock`, `clock_step`, `clock_triangle_weak`,
   `clock_step_weak`, `clock_sawtooth_weak` and `clock_sawtooth_literal` (#1779),
   `coupling_window`, `coupling_triangle`, `coupling_sawtooth` and `coupling_step`
   (#1779, #1996, #1997, #1998), `counter_onset_sbml` (#1807) and
-  `event_clock_reset` (a reset moves the schedule).
+  `event_clock_reset` (a reset moves the schedule); `periodic_clock`, a periodic
+  window on a clock (#2091: a plain run loses some of its windows whole, narrow
+  or a third of the period wide, the source off from a window's opening edge to
+  its closing edge, with a row on each edge or none, and returns X short with no
+  warning, where the same window on `time()` is right; where the wide windows
+  all come back, at rtol 1e-12, thr's column stops converging near 3e-9 of
+  itself over 64 crossings, as the column jump takes dt*/dθ from finite
+  differences, #2098).
 - A value an event sets that a switch reads: `event_unlisted_value` (#1626: a
   window on a species an event sets to a value not known before the run is
   stepped over).
@@ -314,7 +328,9 @@ the time kept, is #1998.
 species) and `residual_feedback`, `coincident_state` (#2005, flips), `cube_switch`
 and `slow_threshold_run` (#1989), `late_switch` (#1836: late in a long run, where
 the doubles are coarse), `event_state_reset`, `event_trigger_step` (#1804) and
-`event_cross_switch`. Every family model keeps a witness clock, `T = T0 + k·t`
+`event_cross_switch`; `floor_state` and `mod_state`, a `floor` and a `%` of a
+decaying state, a surface per integer (their plain runs are right; their columns
+are refused as unsupported, #2055). Every family model keeps a witness clock, `T = T0 + k·t`
 exactly, so a state moved off its time shows directly (#1998: at each crossing a
 counter clock carries, a sensitivity run moves the whole state about 256·ε·t
 along the flow and keeps the time). #1998's 45 marks are on `step_clock`,
@@ -495,7 +511,20 @@ refusal owed at the tie, and one permitted a double from it), `coincident_state`
 `te = c`), `event_touch_tie` (#1618: a refusal owed at `tau = 2.5`, and the run
 returns a value), `event_double_apart` (#1627: two events a double apart share
 one stop, and an equality never fires), `event_cross_switch`, `event_clock_reset`
-and `parked_event_onto` (an event lands the state on an equality). In #1915's
+and `parked_event_onto` (an event lands the state on an equality). #945's and
+#946's shapes on a state that is no clock: `state_event_tie` (a state crossing on
+an event's instant) and `state_time_and` (on a time switch's, in one product),
+whose columns owe a refusal at the tie and get it on all but 4 of 480 step
+sequences at rtol 1e-12, on the 4-row and aligned grids (none on the others),
+where the tie goes unseen and one order's columns come back (#2093); and `state_time_sum` (the same in separate rate laws), whose
+columns are owed and come back right, except at rtol 1e-8, where thr's, k's and
+th's are refused, the crossing read as within 5e-8 of the time switch or the
+state as on its surface at the switch time (#2056). `joint_pair`:
+two state switches located together, whose thresholds' columns owe a refusal at
+the tie (returned today, #2055), and whose other columns, which move neither
+crossing, are refused on some step sequences at rtol 1e-8 and on many at 1e-10
+and 1e-12 (#2092).
+In #1915's
 coincident cases every tie that owes a refusal gets one today, by name; #1618's
 touch event is the exception. AMICI gives no second opinion on the instants a
 double apart: it fails every run of them, plain ones too, with `CV_TOO_CLOSE`.
@@ -550,7 +579,10 @@ an SBML threshold over the state never slides), `slide_time` (#2022:
 the surface 1.25e-8 high; #2028: `CV_CONV_FAILURE` in place of the refusal),
 `slide_curved` (#2021: chatters for 17 million steps), `slide_pair` and
 `slide_pair_joint` (#1634: two slides that act on each other chatter; the joint
-case has no reference, and its columns owe a refusal). AMICI has no sliding mode
+case has no reference, and its columns owe a refusal); `surface_start`'s slide (a
+state that starts on the surface, followed today) and `surface_event`'s (one an
+event leaves there, in Antimony, which chatters: #2023; its te's, xr's and th's
+columns are refused as by parameters, not as a slide, #2056). AMICI has no sliding mode
 and fails every slide, so the references are the closed forms and the
 branch-by-branch Filippov reference alone.
 
@@ -611,7 +643,21 @@ code of its own.
 0.0145 short, as if B left 0 early), `parked_zero_window` (#1798: a zero-width
 window the state sits on loses its exit's columns), `parked_asymptote` (#1451's
 mechanism, and #1548's permitted refusal at a gap of 1e-12), `slow_threshold_run`
-(#1991, #1989) and `steady_slow_threshold` (#1796). AMICI fails the parked
+(#1991, #1989) and `steady_slow_threshold` (#1796). G9's six kinds, each a row:
+`surface_start` (a state that starts on its surface) and `surface_event` (one
+that an event leaves there; its `cross` row is an event that lands a state on a
+surface its flows carry it across). Their plain runs are right, and k0's and
+k1's columns say which branch held, on every kind but the slide: there the
+columns are refused by name (as D4 permits), and after an event, in Antimony,
+the plain run chatters (#2023). A column that moves the state off the
+surface comes back one-sided, where it has no derivative and its refusal is
+owed (#2055 at the start, #2056 after an event), except on the slide, which owes
+none, and after an event at `park_o`, where they are refused as owed, read as a
+crossing within about 5 times rtol of the event; and so
+does a flow's column (a's or b's) on a border of the kinds, which sorts the state
+into a neighbouring kind; where W's flow carries the state to O's side, te's
+column, which has a value, is refused (#2056). `joint_pair`: two switches
+located together, classified together. AMICI fails the parked
 states, reading equalities as true after the state leaves, so it gives no second
 opinion here.
 
@@ -740,10 +786,11 @@ the narrower classes below (D12).
 
 | where | owed or permitted | class (code) | guarantee | cases |
 |---|---|---|---|---|
-| a column at a tie whose order decides the result, or a switch time on a table's kink | owed | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), D12 | G5, G7 | `coincident_and`, `coincident_state`, `switch_event`, `event_touch_tie` (#1618: it returns a value), `table_kink_switch_time` (#1797: it returns -0.875) |
+| a column at a tie whose order decides the result, or a switch time on a table's kink | owed | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), D12 | G5, G7 | `coincident_and`, `coincident_state`, `switch_event`, `event_touch_tie` (#1618: it returns a value), `table_kink_switch_time` (#1797: it returns -0.875), `joint_pair` (returned, #2055), `state_event_tie` and `state_time_and` (returned on 4 of 480 step sequences at rtol 1e-12, on the 4-row and aligned grids, #2093) |
 | a column of a grazing jump that it moves (`ġ⁻` zero) | owed | `SensitivityRefusedForParametersError`, D12 | G5 | `graze_exact` (its columns are returned today, or refused as come to rest: #2079) |
 | a column of a jump at the edge of a slide that it moves (`ġ⁺` zero) | permitted | `SensitivityRefusedForParametersError` | G5 | none yet |
-| a column of a parameter that moves a state across a surface more than one solution leaves | owed | `SensitivityRefusedForParametersError`, D12 | G9, D13 | none yet |
+| a column of a parameter that moves a state across a surface more than one solution leaves | owed | `SensitivityRefusedForParametersError`, D12 | G9, D13 | `surface_start` and `surface_event`, D13's rows (returned one-sided: #2055, #2056) |
+| a column that moves a state on its surface (at the start, or where an event leaves it) off it, at G9's other kinds, whose one-sided derivatives differ: a kink, which the suite owes a refusal at as at any other (#2046); and a flow's column on a border of the kinds, which sorts the state into a neighbouring kind | owed | `SensitivityRefusedForParametersError`, D12 | G9 | `surface_start` and `surface_event` (returned one-sided: #2055, #2056; refused as owed after an event at `park_o`); on the slide the columns have values, and their refusal is permitted (D4) |
 | a column an ulp from such a tie, where it has a value | permitted (D2) | `SensitivityRefusedForParametersError` | G7 | `coincident_and`, `coincident_state`, `switch_event` |
 | the columns of a slide, until the engine computes them | permitted (D4) | `SensitivityRefusedDuringRunError` (`sens.refused_during_run`) | G8 | `slide_constant`, `slide_species`, `slide_species_sbml`, `slide_time`, `slide_exit`, `slide_curved` |
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |
@@ -1044,7 +1091,8 @@ bracket. Options:
 - (c) refused by name.
 
 *Decided: (b).* `periodic_window`'s `sin(10*time()) > 0.99` has a closed form,
-and is refused today for no reason a parameter gives (#1805).
+and is refused today for no reason a parameter gives (#1805). `kepler_time` is
+(b)'s case and `quasi_time` (a)'s (#2046).
 
 **D12. The refusal classes** (Refusals). The suite held an owed refusal only to
 `SensitivityUnsupportedError` or a subclass (since #2046 it also holds one to a
@@ -1066,6 +1114,7 @@ holds it while the other carries it away. Options:
 
 *Decided: (a).* A column of a parameter that moves the state across the
 surface there has no derivative, and its refusal is owed as at a tie (D12).
+Its cases are `surface_start`'s and `surface_event`'s D13 rows (#2046).
 
 ## What no case checks yet
 
@@ -1074,21 +1123,18 @@ Phase 3 adds a case for each of these before it relies on the guarantee:
 - Zeno behaviour whose gaps shrink geometrically, each a fraction of the last (D6
   (b)'s first clause), and Zeno behaviour on a state switch (G10; #2046's
   `zeno_time` is a time switch whose gaps fall under D6 (b)'s floor);
-- a state that starts on a surface, or that an event leaves on one, that more
-  than one solution leaves (D13);
-- two state switches located at one instant whose classifications depend on each
-  other (G9);
-- a time condition with no closed form (D11);
-- an event that lands a state exactly on a surface whose flows carry it across
-  (G9);
 - the compiled and interpreted paths side by side, beyond `cube_switch` (G12);
 - the JAX path on any switch, and the steady-state solver beyond two cases (G12);
-- a state switch within the run's tolerance of an event's time, and a state
-  switch and a time switch on one instant (#945 and #946, closed, whose own
-  tests are outside the suite);
-- a periodic condition on a clock, and `floor` or `%` of a state;
 - a model with thousands of switches, for the cost of the root function and the
-  batch (#1781's "many switches" risk, #1727).
+  batch (#1781's "many switches" risk, #1727);
+- a state switch within the run's tolerance of an event's time, or of a time
+  switch's, but not on it (#945): #2046's `state_event_tie`, `state_time_sum`
+  and `state_time_and` check the exact tie and one time unit either side, and no
+  decision says what a crossing located only to the run's accuracy owes so near
+  an instant;
+- two switches located together whose joint classification has two solutions
+  (`joint_pair`'s (p, q) = (-1, -1), not swept): G9 classifies them together,
+  and no decision says which solution, or which refusal, is owed.
 
 ## The cases, and the guarantees each checks
 
@@ -1105,17 +1151,17 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `pulse_clock` | pulse | G2, G4, G5 | #1996 (5), #1997 (40) |
 | `gauss_time` | pulse | G2, G6, G11 | #1799 (8) |
 | `gauss_clock` | pulse | G2, G6, G11 | #1799 (8) |
-| `clock_step` | step | G2, G5, G6, G11 | #1799 (3), #1984 (1), #1985 (12) |
+| `clock_step` | step | G2, G5, G6, G11 | #1985 (5) |
 | `table_step_switch_time` | step | G2, G5, G6 | #1797 (2) |
 | `table_kink_switch_time` | step | G2, G5, G6 | #1797 (2) |
 | `cube_switch` | step | G1, G3, G12 | #1802 (5), #1989 (21) |
 | `late_switch` | step | G3, G6, G11 | #1836 (8) |
 | `step_time` | step | G2, G4, G5 | #1995 (5) |
-| `step_clock` | step | G2, G3, G5 | #1998 (4) |
+| `step_clock` | step | G2, G3, G5 | #1998 (1) |
 | `step_state` | step | G3, G5, G6 | #1799 (2) |
 | `sawtooth_time` | sawtooth | G2, G4, G5 | #1995 (35) |
 | `sawtooth_clock` | sawtooth | G2, G3, G4, G5 | #1996 (2), #1998 (4) |
-| `sawtooth_coupled` | sawtooth | G2, G4, G5, G6 | #1799 (2), #1996 (1) |
+| `sawtooth_coupled` | sawtooth | G2, G4, G5, G6 | #1996 (1) |
 | `decay_bend` | bend | G3, G5 | none |
 | `triangle_time` | bend | G2, G5, G6 | #1799 (40) |
 | `triangle_clock` | bend | G2, G3, G5 | #1998 (16) |
@@ -1129,9 +1175,9 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `event_state_reset` | event | G3, G5, G10 | none |
 | `event_cross_switch` | event | G3, G5, G7 | none |
 | `event_clock_reset` | event | G2, G5, G6, G7 | #1799 (16), #1997 (21) |
-| `clock_triangle_weak` | clock | G2, G4, G5 | #1779 (6) |
+| `clock_triangle_weak` | clock | G2, G4, G5 | #1779 (4) |
 | `clock_step_weak` | clock | G2, G4, G5 | #1779 (5) |
-| `clock_sawtooth_weak` | clock | G2, G4, G5 | #1779 (41) |
+| `clock_sawtooth_weak` | clock | G2, G4, G5 | #1779 (38) |
 | `clock_sawtooth_literal` | clock | G2, G4, G5 | #1779 (5) |
 | `steady_counter_window` | clock | G2, G12 | #1794 (4) |
 | `counter_onset_sbml` | clock | G2, G5, G12 | #1807 (2) |
@@ -1174,3 +1220,14 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `clamp_pow` | bend | G1 | #2081 (15) |
 | `abs_pow` | bend | G1 | #2081 (15) |
 | `log_surface` | step | G1 | #2055 (53) |
+| `surface_start` | parked | G8, G9 | #2055 (72) |
+| `surface_event` | event | G8, G9 | #2023 (12), #2056 (144) |
+| `joint_pair` | coincident | G7, G9 | #1799 (1), #2055 (31) |
+| `kepler_time` | step | G2 | #2052 (48), #2082 (48) |
+| `quasi_time` | step | G2 | #2055 (32), #2082 (32) |
+| `state_event_tie` | coincident | G7 | none |
+| `state_time_sum` | coincident | G7 | #2056 (4) |
+| `state_time_and` | coincident | G7 | none |
+| `periodic_clock` | clock | G2 | #1799 (32), #2091 (66), #2098 (2) |
+| `floor_state` | step | G3 | #2055 (32) |
+| `mod_state` | step | G3 | #2055 (32) |
