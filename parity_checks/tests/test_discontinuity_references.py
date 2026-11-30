@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -371,6 +372,42 @@ FD_CASES = [
         [0.0, 2.0, 4.0, 5.5, 8.0, 10.0],
         1e-5,
     ),
+    # #2046's part 1, at times away from every crossing.
+    (
+        CF.graze_window(),
+        {"a": 0.02, "T": 25.0, "c": 6.1, "k": 1.0},
+        ("a", "T", "c", "k"),
+        [0.0, 10.0, 22.0, 25.0, 30.0],
+        1e-7,
+    ),
+    (
+        CF.graze_window(),
+        {"a": 0.02, "T": 25.0, "c": 6.24, "k": 1.0},
+        ("a", "T", "c", "k"),
+        [0.0, 23.0, 25.0, 27.0, 30.0],
+        1e-8,
+    ),
+    (
+        CF.periodic_crossings(),
+        {"kx": 1.0, "w": math.pi, "c": 0.0, "k": 1.0},
+        ("kx", "w", "c", "k"),
+        [0.2, 1.0, 2.3, 7.7, 29.9],
+        1e-7,
+    ),
+    (
+        CF.periodic_crossings(),
+        {"kx": 1.0, "w": 10 * math.pi, "c": 0.5, "k": 1.0},
+        ("kx", "w", "c", "k"),
+        [0.01, 0.2, 3.0, 12.01, 29.99],
+        1e-7,
+    ),
+    *(
+        (CF.power_drain(kind, q), {"kd": kd, "x0": 10.0}, ("kd", "x0"), times, 1e-7)
+        for kind in ("guard", "clamp", "abs")
+        for q in (0.5, 1.5)
+        for kd, times in ((1.0, [0.0, 5.0, 9.0, 11.0, 20.0, 30.0]), (0.2, [0.0, 10.0, 30.0]))
+    ),
+    (CF.log_drain(), {"kd": 0.2, "x0": 10.0}, ("kd", "x0"), [0.0, 10.0, 20.0, 30.0], 1e-7),
 ]
 
 
@@ -392,6 +429,42 @@ def test_each_column_is_the_derivative_of_its_closed_forms_species(cf, values, c
             np.testing.assert_allclose(col, fd, rtol=0, atol=1e-5 * scale, err_msg=f"d{s}/d{q}")
 
 
+@pytest.mark.parametrize("kind", ["guard", "clamp", "abs"])
+@pytest.mark.parametrize("q", [0.5, 1.5])
+@pytest.mark.parametrize("kd", [1.0, 0.4, 0.2])
+def test_a_drains_closed_form_is_the_integral_of_its_flow(kind, q, kd):
+    """#2046's drains: Y is the integral of X^q on X's own side (and |X|^q past
+    it for abs), X = x0 - kd*t. Quadrature on each side of t*, in place of the
+    branch-by-branch reference, which takes minutes at 30 digits on a power of
+    a state that reaches 0."""
+    integrate = pytest.importorskip("scipy.integrate")
+    x0, ts = 10.0, 10.0 / kd
+    times = np.array([0.0, 4.0, 9.5, 10.5, 24.0, 26.0, 30.0])
+    x, _ = CF.power_drain(kind, q).fn({"kd": kd, "x0": x0}, times, "right")
+
+    def flow(t):
+        X = x0 - kd * t
+        return X**q if X > 0 else (-X) ** q if kind == "abs" else 0.0
+
+    for t, y in zip(times, x["Y()"], strict=True):
+        edges = [0.0, *([ts] if 0 < ts < t else []), t]
+        want = sum(
+            integrate.quad(flow, a, b, epsabs=0, epsrel=1e-13)[0]
+            for a, b in zip(edges, edges[1:], strict=False)
+        )
+        assert y == pytest.approx(want, rel=1e-11, abs=1e-12), (t, y, want)
+
+
+def test_the_log_drains_closed_form_is_the_integral_of_its_flow():
+    """``log_surface``'s value where X stays above 0 (t* = 50 past the window)."""
+    integrate = pytest.importorskip("scipy.integrate")
+    times = np.array([0.0, 7.0, 19.0, 30.0])
+    x, _ = CF.log_drain().fn({"kd": 0.2, "x0": 10.0}, times, "right")
+    for t, y in zip(times, x["Y()"], strict=True):
+        want = integrate.quad(lambda s: math.log(10.0 - 0.2 * s), 0.0, t, epsrel=1e-13)[0]
+        assert y == pytest.approx(want, rel=1e-11, abs=1e-12), (t, y, want)
+
+
 @pytest.mark.parametrize(
     ("name", "row", "cols"),
     [
@@ -399,6 +472,9 @@ def test_each_column_is_the_derivative_of_its_closed_forms_species(cf, values, c
         ("table_step_switch_time", (("tau", 3.3),), ("tau",)),
         ("table_kink_switch_time", (("tau", 3.3),), ("tau",)),
         ("cube_switch", (("c", 1.0612079999999993), ("eps", 0.01)), ()),
+        ("graze_near", (), ("a", "T", "c", "k")),
+        ("graze_close", (), ("a", "T", "c", "k")),
+        ("many_crossings", (("w", math.pi),), ("kx", "w", "c", "k")),
     ],
 )
 def test_the_new_closed_forms_agree_with_the_branchwise_reference(name, row, cols):

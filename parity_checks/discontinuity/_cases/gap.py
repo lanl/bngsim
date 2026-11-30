@@ -152,18 +152,26 @@ end groups
 
 DRAIN_COLS = ("kd", "x0")
 
+
 #: Each drain's rate law, the flow its spec writes, its switch's effect, and
 #: the power q of X it reads. A spec's flow is read on both sides of the
-#: surface, so a branch's own expression is written through ``Abs`` (s is 0 on
-#: the side where it is not read).
+#: surface, and the branch-by-branch reference reads the old branch a little
+#: past it, as G1 does, so a branch's own expression is written through
+#: ``(X^2)^(q/2)``, |X|^q, which is finite and differentiable there (s is 0 on
+#: the side where it is not read; ``Abs`` would leave SymPy a derivative it
+#: cannot print).
+def _absq(X, q):
+    return (X**2) ** (sp.Rational(q) / 2)
+
+
 DRAIN_LAWS = {
-    "guard_sqrt": ("if(Xobs>0,Xobs^0.5,0)", lambda X, s: s * sp.sqrt(sp.Abs(X)), "bend", 0.5),
-    "clamp_sqrt": ("sqrt(max(Xobs,0))", lambda X, s: s * sp.sqrt(sp.Abs(X)), "bend", 0.5),
-    "abs_sqrt": ("sqrt(abs(Xobs))", lambda X, s: sp.sqrt(s * X + (1 - s) * (-X)), "bend", 0.5),
-    "guard_pow": ("if(Xobs>0,Xobs^1.5,0)", lambda X, s: s * sp.Abs(X) ** 1.5, "bend", 1.5),
-    "clamp_pow": ("max(Xobs,0)^1.5", lambda X, s: s * sp.Abs(X) ** 1.5, "bend", 1.5),
-    "abs_pow": ("abs(Xobs)^1.5", lambda X, s: (s * X + (1 - s) * (-X)) ** 1.5, "bend", 1.5),
-    "log_surface": ("if(Xobs>0,log(Xobs),0)", lambda X, s: s * sp.log(sp.Abs(X)), "jump", None),
+    "guard_sqrt": ("if(Xobs>0,Xobs^0.5,0)", lambda X, s: s * _absq(X, 0.5), "bend", 0.5),
+    "clamp_sqrt": ("sqrt(max(Xobs,0))", lambda X, s: s * _absq(X, 0.5), "bend", 0.5),
+    "abs_sqrt": ("sqrt(abs(Xobs))", lambda X, s: _absq(X, 0.5), "bend", 0.5),
+    "guard_pow": ("if(Xobs>0,Xobs^1.5,0)", lambda X, s: s * _absq(X, 1.5), "bend", 1.5),
+    "clamp_pow": ("max(Xobs,0)^1.5", lambda X, s: s * _absq(X, 1.5), "bend", 1.5),
+    "abs_pow": ("abs(Xobs)^1.5", lambda X, s: _absq(X, 1.5), "bend", 1.5),
+    "log_surface": ("if(Xobs>0,log(Xobs),0)", lambda X, s: s * sp.log(X**2) / 2, "jump", None),
 }
 
 #: X^0.5's slope is infinite at X = 0, so a column's integrand there,
