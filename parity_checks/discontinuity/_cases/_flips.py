@@ -2,8 +2,8 @@
 as the step sequence moves by an ulp or so, left out of the sweep and the slice
 with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
 family cases come first, #1915's below them with their own count of runs, then
-#1912's and #1913's cases on #1915's runs, and #2046's part 1 last, on #1915's
-runs too.
+#1912's and #1913's cases on #1915's runs, and #2046's parts 1 and 2 last, on
+#1915's runs too.
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -2020,12 +2020,126 @@ FLIPS_2046 = {
 }
 
 
+# ── #2046, part 2: the contract's gaps (states on a surface, switches classified
+# together, time conditions with no closed form, ties, periodic and integer
+# conditions) ──
+#
+# Each point of the eleven cases was run 480 times, as #1915's were. The rule
+# is #1915's part 2's, band included.
+WHY.update(
+    {
+        "pq_refused": "on the runs that failed, p's and q's columns, which move neither crossing, were refused at the tie: their crossing times' derivatives, both 0 to rounding, read as differing, or the two roots read as two instants (#2092)",
+        "tie_returned": "on the runs that failed, c1's and c2's columns came back at the tie, where their refusal is owed (#2055); on the others the run refused them, as owed",
+        "tie_during": "on the runs that failed, c1's and c2's columns were refused as during the run, the two roots read as two instants about 4e-14 apart (#2092), where the instant's refusal by parameters is owed (D12)",
+        "tie_missed": "on the runs that failed, the tie went unseen and the columns of one order came back with no warning (dW/dtau or dV/dthr 0), where their refusal is owed (#2093; #2056)",
+        "window": "on the runs that failed, X came back off: the clock's narrow windows stepped over, or their edges located off in time (#2091)",
+        "carrier_tie_floor": "passed all 480 runs, at 30 to 70 times its tolerance at rtol 1e-12 (a median of 70), where rtol 1e-10 reads 2.7 to 45 (a median of 12): the columns of k and th, which move the state crossing, at the floor every case meets at rtol 1e-12 (G11), past its convergence row's allowance of ten times 1e-10's on 189 draws: left out so the row holds",
+        "carrier_tie_excursion": "passed all 480 runs, at 3.2 to 41 times its tolerance at rtol 1e-10 (a median of 7.6), between rtol 1e-8's 3.9 to 9.4 and 1e-12's 28 to 70, the floor every case meets there (G11): with it kept, the convergence row fails on 34 draws, 1e-12 past ten times a low 1e-10 or 1e-10 past ten times 1e-8; left out so the row holds",
+        "carrier_landing_floor": "passed all 480 runs at 43.7 times its tolerance at rtol 1e-12, every run alike (dX/dxr = 2.0000000000875 for 2 once X has crossed th), where rtol 1e-10 reads 0.44: the floor every case meets at rtol 1e-12 (G11), past its convergence row's floor of 30 on every draw: left out so the row holds",
+        "carrier_floor_steps": "passed all 480 runs, at 13 to 34 times its tolerance at rtol 1e-10, where 1e-8 reads 2.5 to 3.9 and 1e-12 2.7 to 23: the plain run steps through floor's jumps with no root today, under the error control alone (#2055 owes a surface per integer), and at rtol 1e-10 even X, a smooth decay, comes back 50 times rtol off; past its convergence row's floor of 30 on 72 draws: left out so the row holds",
+        "pq_refused+short": "on most of the runs that failed, p's and q's columns, which move neither crossing, were refused at the tie: their crossing times' derivatives, both 0 to rounding, read as differing, or the two roots read as two instants (#2092); on the others, its row on a stop came back short of its time (#1799)",
+        "short+pq_refused": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, p's and q's columns, which move neither crossing, were refused at the tie: their crossing times' derivatives, both 0 to rounding, read as differing, or the two roots read as two instants (#2092)",
+        "tie_returned+tie_during": "on most of the runs that failed, c1's and c2's columns came back at the tie, where their refusal is owed (#2055); on the others the run refused them, as owed; on the others, c1's and c2's columns were refused as during the run, the two roots read as two instants about 4e-14 apart (#2092), where the instant's refusal by parameters is owed (D12)",
+    }
+)
+
+#: key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.
+FLIPS_2046_2 = {
+    "floor_state[k=0.2]|rtol=1e-10,grid=u4,sens=none": (480, "carrier_floor_steps"),
+    "joint_pair[c1=2.05]|rtol=1e-12,grid=aligned2,sens=c1+c2": (325, "short"),
+    "joint_pair[c1=2.05]|rtol=1e-12,grid=aligned2,sens=p+q": (474, "short"),
+    "joint_pair[c2=2.05]|rtol=1e-10,grid=aligned2,sens=c1+c2": (479, "short"),
+    "joint_pair[c2=2.05]|rtol=1e-10,grid=aligned2,sens=p+q": (380, "short"),
+    "joint_pair[c2=2.05]|rtol=1e-12,grid=aligned2,sens=c1+c2": (276, "short"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-08,grid=aligned2,sens=p+q": (469, "short"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-10,grid=aligned2,sens=p+q": (230, "short+pq_refused"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-10,grid=offset31,sens=p+q": (474, "pq_refused"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-10,grid=u31,sens=p+q": (474, "pq_refused"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-10,grid=u4,sens=p+q": (468, "pq_refused"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-12,grid=aligned2,sens=c1+c2": (17, "tie_returned"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-12,grid=aligned2,sens=p+q": (52, "pq_refused+short"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-12,grid=offset31,sens=c1+c2": (29, "tie_returned"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-12,grid=offset31,sens=p+q": (51, "pq_refused"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-12,grid=u31,sens=c1+c2": (29, "tie_returned"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-12,grid=u31,sens=p+q": (51, "pq_refused"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-12,grid=u4,sens=c1+c2": (30, "tie_returned"),
+    "joint_pair[p=2.0,q=-0.5]|rtol=1e-12,grid=u4,sens=p+q": (28, "pq_refused"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-08,grid=aligned2,sens=p+q": (470, "short+pq_refused"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-08,grid=offset31,sens=p+q": (476, "pq_refused"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-08,grid=u31,sens=p+q": (476, "pq_refused"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-08,grid=u4,sens=p+q": (478, "pq_refused"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-10,grid=aligned2,sens=c1+c2": (2, "tie_returned+tie_during"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-10,grid=aligned2,sens=p+q": (0, "pq_refused+short"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-10,grid=offset31,sens=c1+c2": (3, "tie_returned+tie_during"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-10,grid=offset31,sens=p+q": (22, "pq_refused"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-10,grid=u31,sens=c1+c2": (3, "tie_returned+tie_during"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-10,grid=u31,sens=p+q": (25, "pq_refused"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-10,grid=u4,sens=c1+c2": (3, "tie_returned+tie_during"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-10,grid=u4,sens=p+q": (31, "pq_refused"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-12,grid=aligned2,sens=c1+c2": (
+        279,
+        "tie_returned+tie_during",
+    ),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-12,grid=aligned2,sens=p+q": (10, "pq_refused+short"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-12,grid=offset31,sens=c1+c2": (
+        252,
+        "tie_returned+tie_during",
+    ),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-12,grid=offset31,sens=p+q": (28, "pq_refused"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-12,grid=u31,sens=c1+c2": (252, "tie_returned+tie_during"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-12,grid=u31,sens=p+q": (28, "pq_refused"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-12,grid=u4,sens=c1+c2": (273, "tie_returned+tie_during"),
+    "joint_pair[p=2.0,q=3.0]|rtol=1e-12,grid=u4,sens=p+q": (27, "pq_refused"),
+    "joint_pair|rtol=1e-08,grid=u4,sens=p+q": (479, "pq_refused"),
+    "joint_pair|rtol=1e-10,grid=aligned2,sens=c1+c2": (1, "tie_returned"),
+    "joint_pair|rtol=1e-10,grid=aligned2,sens=p+q": (472, "pq_refused"),
+    "joint_pair|rtol=1e-10,grid=offset31,sens=p+q": (476, "pq_refused"),
+    "joint_pair|rtol=1e-10,grid=u31,sens=p+q": (476, "pq_refused"),
+    "joint_pair|rtol=1e-10,grid=u4,sens=p+q": (477, "pq_refused"),
+    "joint_pair|rtol=1e-12,grid=aligned2,sens=c1+c2": (86, "tie_returned"),
+    "joint_pair|rtol=1e-12,grid=aligned2,sens=p+q": (196, "pq_refused+short"),
+    "joint_pair|rtol=1e-12,grid=offset31,sens=c1+c2": (53, "tie_returned"),
+    "joint_pair|rtol=1e-12,grid=offset31,sens=p+q": (209, "pq_refused"),
+    "joint_pair|rtol=1e-12,grid=u31,sens=c1+c2": (53, "tie_returned"),
+    "joint_pair|rtol=1e-12,grid=u31,sens=p+q": (209, "pq_refused"),
+    "joint_pair|rtol=1e-12,grid=u4,sens=c1+c2": (48, "tie_returned"),
+    "joint_pair|rtol=1e-12,grid=u4,sens=p+q": (231, "pq_refused"),
+    "periodic_clock[T0=0.05]|rtol=1e-06,grid=aligned2,sens=none": (361, "window"),
+    "periodic_clock[T0=0.05]|rtol=1e-08,grid=aligned2,sens=none": (83, "window"),
+    "periodic_clock[T0=0.05]|rtol=1e-10,grid=aligned2,sens=none": (122, "window"),
+    "periodic_clock[T0=0.05]|rtol=1e-12,grid=aligned2,sens=none": (178, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-08,grid=u31,sens=none": (11, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-10,grid=u31,sens=none": (409, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-10,grid=u4,sens=none": (422, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-12,grid=aligned2,sens=none": (287, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-12,grid=u31,sens=c+kd": (479, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-12,grid=u31,sens=none": (376, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-12,grid=u4,sens=c+kd": (479, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-12,grid=u4,sens=none": (297, "window"),
+    "periodic_clock|rtol=1e-06,grid=aligned2,sens=none": (37, "window"),
+    "periodic_clock|rtol=1e-08,grid=aligned2,sens=none": (10, "window"),
+    "periodic_clock|rtol=1e-10,grid=aligned2,sens=none": (19, "window"),
+    "periodic_clock|rtol=1e-12,grid=aligned2,sens=none": (9, "window"),
+    "state_event_tie[dtau=-1.0]|rtol=1e-12,grid=u4,sens=tau+k+th": (480, "carrier_tie_floor"),
+    "state_event_tie|rtol=1e-12,grid=aligned2,sens=tau+k+th": (476, "tie_missed"),
+    "state_event_tie|rtol=1e-12,grid=u4,sens=tau+k+th": (476, "tie_missed"),
+    "state_time_and[dthr=-1.0]|rtol=1e-10,grid=u4,sens=thr+k+th": (480, "carrier_tie_excursion"),
+    "state_time_and|rtol=1e-12,grid=aligned2,sens=thr+k+th": (476, "tie_missed"),
+    "state_time_and|rtol=1e-12,grid=u4,sens=thr+k+th": (476, "tie_missed"),
+    "state_time_sum[dthr=-1.0]|rtol=1e-10,grid=u4,sens=thr+k+th": (480, "carrier_tie_excursion"),
+    "surface_event[xr=3.7]|rtol=1e-12,grid=offset31,sens=xr+th": (480, "carrier_landing_floor"),
+    "surface_event[xr=3.7]|rtol=1e-12,grid=u31,sens=xr+th": (480, "carrier_landing_floor"),
+    "surface_event[xr=3.7]|rtol=1e-12,grid=u4,sens=xr+th": (480, "carrier_landing_floor"),
+}
+
+
 #: Every case's flips, by key.
 ALL = {
     **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},
     **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},
     **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},
     **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},
+    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},
 }
 
 

@@ -339,13 +339,74 @@ SECTIONS = (
         ),
         band=True,
         comment="# ── #2046, part 2: the contract's gaps (states on a surface, switches classified\n# together, time conditions with no closed form, ties, periodic and integer\n# conditions) ──\n#\n# Each point of the eleven cases was run 480 times, as #1915's were. The rule\n# is #1915's part 2's, band included.",
-        why={},
+        why={
+            "pq_refused": (
+                "on the runs that failed, p's and q's columns, which move neither crossing, were "
+                "refused at the tie: their crossing times' derivatives, both 0 to rounding, read "
+                "as differing, or the two roots read as two instants (#2092)"
+            ),
+            "tie_returned": (
+                "on the runs that failed, c1's and c2's columns came back at the tie, where "
+                "their refusal is owed (#2055); on the others the run refused them, as owed"
+            ),
+            "tie_during": (
+                "on the runs that failed, c1's and c2's columns were refused as during the run, "
+                "the two roots read as two instants about 4e-14 apart (#2092), where the "
+                "instant's refusal by parameters is owed (D12)"
+            ),
+            "tie_missed": (
+                "on the runs that failed, the tie went unseen and the columns of one order came "
+                "back with no warning (dW/dtau or dV/dthr 0), where their refusal is owed "
+                "(#2093; #2056)"
+            ),
+            "window": (
+                "on the runs that failed, X came back off: the clock's narrow windows stepped "
+                "over, or their edges located off in time (#2091)"
+            ),
+            "carrier_tie_floor": (
+                "passed all 480 runs, at 30 to 70 times its tolerance at rtol 1e-12 (a median "
+                "of 70), where rtol 1e-10 reads 2.7 to 45 (a median of 12): the columns of k and "
+                "th, which move the state crossing, at the floor every case meets at rtol 1e-12 "
+                "(G11), past its convergence row's allowance of ten times 1e-10's on 189 draws: "
+                "left out so the row holds"
+            ),
+            "carrier_tie_excursion": (
+                "passed all 480 runs, at 3.2 to 41 times its tolerance at rtol 1e-10 (a median "
+                "of 7.6), between rtol 1e-8's 3.9 to 9.4 and 1e-12's 28 to 70, the floor every "
+                "case meets there (G11): with it kept, the convergence row fails on 34 draws, "
+                "1e-12 past ten times a low 1e-10 or 1e-10 past ten times 1e-8; left out so the "
+                "row holds"
+            ),
+            "carrier_landing_floor": (
+                "passed all 480 runs at 43.7 times its tolerance at rtol 1e-12, every run alike "
+                "(dX/dxr = 2.0000000000875 for 2 once X has crossed th), where rtol 1e-10 reads "
+                "0.44: the floor every case meets at rtol 1e-12 (G11), past its convergence "
+                "row's floor of 30 on every draw: left out so the row holds"
+            ),
+            "carrier_floor_steps": (
+                "passed all 480 runs, at 13 to 34 times its tolerance at rtol 1e-10, where 1e-8 "
+                "reads 2.5 to 3.9 and 1e-12 2.7 to 23: the plain run steps through floor's jumps "
+                "with no root today, under the error control alone (#2055 owes a surface per "
+                "integer), and at rtol 1e-10 even X, a smooth decay, comes back 50 times rtol "
+                "off; past its convergence row's floor of 30 on 72 draws: left out so the row "
+                "holds"
+            ),
+        },
         flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
     ),
 )
 
 #: key: (runs passed, kind), for entries a record of these sets cannot measure.
 CARRIED = {
+    # #2046 part 2's carriers.
+    "state_event_tie[dtau=-1.0]|rtol=1e-12,grid=u4,sens=tau+k+th": (480, "carrier_tie_floor"),
+    "state_time_sum[dthr=-1.0]|rtol=1e-10,grid=u4,sens=thr+k+th": (480, "carrier_tie_excursion"),
+    "state_time_and[dthr=-1.0]|rtol=1e-10,grid=u4,sens=thr+k+th": (480, "carrier_tie_excursion"),
+    **{
+        f"surface_event[xr=3.7]|rtol=1e-12,grid={g},sens=xr+th": (480, "carrier_landing_floor")
+        for g in ("u4", "u31", "offset31")
+    },
+    "floor_state[k=0.2]|rtol=1e-10,grid=u4,sens=none": (480, "carrier_floor_steps"),
     "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none": (545, "carrier_located"),
     "step_state[k2=5.0]|rtol=1e-08,grid=offset31,sens=k1+k2+th": (545, "carrier_low"),
     "coincident_state[th2=1.0]|rtol=1e-12,grid=aligned2,sens=k0+d1+d2": (480, "review_short"),

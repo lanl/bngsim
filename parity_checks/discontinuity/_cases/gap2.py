@@ -29,6 +29,9 @@ from _closed_forms import (
     surface_start,
 )
 
+from _cases import _families as F
+from _cases.pulse import _known
+
 #: A state crossing is located only to the run's own accuracy: its offset grid
 #: takes step.py's hair of 1e-4 of t*. The time crossings take Offset's default.
 STATE_OFFSET = Offset(31, shift=1e-4)
@@ -474,7 +477,8 @@ _CASES = (
             point(1e-6, Uniform(4), ()),
             point(1e-8, Uniform(31), ("a", "b"), a=-2.0, b=-1.0),
             point(1e-10, STATE_OFFSET, ("k0", "k1", "te"), a=1.0, b=-1.0),
-            point(1e-12, Uniform(4), ("xr", "th"), xr=3.7),
+            point(1e-12, Uniform(4), ("xr", "th"), a=-1.0),
+            point(1e-10, Uniform(4), ("xr", "th"), xr=3.7),
         ),
         timeout=SURFACE_TIMEOUT,
         note=(
@@ -511,8 +515,9 @@ _CASES = (
         slice=(
             point(1e-6, Uniform(4), ()),
             point(1e-8, Uniform(31), ("p", "q")),
-            point(1e-10, Aligned(2), ("c1", "c2")),
-            point(1e-12, STATE_OFFSET, ("p", "q"), p=2.0, q=-0.5),
+            point(1e-8, Aligned(2), ("c1", "c2")),
+            point(1e-10, Uniform(4), ("c1", "c2"), p=2.0, q=-0.5),
+            point(1e-12, STATE_OFFSET, ("p", "q"), c1=2.05),
             point(1e-8, STATE_OFFSET, ("c1", "c2"), c2=2.05),
         ),
         timeout=20.0,
@@ -649,4 +654,369 @@ _CASES = (
     *(_integer_case(n) for n in ("floor_state", "mod_state")),
 )
 
-CASES = _CASES
+
+# ── The marks: what each fails with on main, and the issue whose fix flips it ─
+
+#: Issues filed for part 2's findings.
+CLOCK_WINDOWS = 2091
+
+S_RETURNED = (
+    AssertionError,
+    "#2055: a column that moves the state off the surface it starts on comes back one-sided, "
+    "where it has no derivative and its refusal is owed (G9, D13, D12)",
+)
+E_RETURNED = (
+    AssertionError,
+    "#2056: a column that moves the state off the surface an event leaves it on comes back "
+    "one-sided, where it has no derivative and its refusal is owed (G9, D13, D12)",
+)
+E_TE = (
+    "SensitivityRefusedForParametersError",
+    "#2056: every column is refused as soon as te's is asked for, where the event leaves the "
+    "state on its surface and W's flow carries it to O's side; te moves when it lands, not "
+    "where, and its column has a value (G7, G9)",
+)
+E_SLIDE = (
+    "SimulationTimeout",
+    "#2023: an SBML threshold over the state never slides in a plain run, so the slide the "
+    "event leaves the state on chatters past the case's 2 s",
+)
+J_RETURNED = (
+    AssertionError,
+    "#2055: c1's and c2's columns come back at the tie, where moving a threshold moves one "
+    "crossing past the other and their refusal is owed (G9, D12)",
+)
+MOVED_ROW = (
+    AssertionError,
+    "#1799: a sensitivity run records the row on a stop up to 1e-12 from the time asked",
+)
+K_RATE = (
+    "SensitivityUnsupportedError",
+    "#2082: k0's and k1's columns, which move no crossing, are refused because the "
+    "condition's own parameters sit in a time condition bngsim cannot locate",
+)
+K_COLS = (
+    "SensitivityUnsupportedError",
+    "#2052: e's and M's columns are refused as unsupported, where D11 (b) owes them from the "
+    "crossing solved before the run (#2050)",
+)
+Q_COLS = (
+    "SensitivityUnsupportedError",
+    "#2055: c's and w's columns are refused as unsupported, where D11 (a) owes them from the "
+    "crossings a root on t locates",
+)
+T_REFUSED = (
+    "SensitivityRefusedForParametersError",
+    "#2056: at the tie at rtol 1e-8 the state crossing is located within 5e-8 of the time "
+    "switch, and every column is refused, where the two read separate rate laws and their "
+    "order does not matter (G7)",
+)
+P_MISSED = (
+    AssertionError,
+    f"#{CLOCK_WINDOWS}: the run steps over some of the clock's narrow windows, or locates "
+    "their edges off, and returns X short with no warning; on time() it is right",
+)
+I_REFUSED = (
+    "SensitivityUnsupportedError",
+    "#2055: the columns are refused as unsupported (the rate law reads floor or % of the "
+    "state), where a surface per integer owes them (G3)",
+)
+
+ALL = ("1e-06", "1e-08", "1e-10", "1e-12")
+
+MARKS = {
+    "surface_start": {
+        (2055, S_RETURNED): [
+            ({}, ("x0", "th"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
+            ({"a": 0.0}, ("a", "b"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
+            ({"a": 0.0}, ("x0", "th"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
+            (
+                {"a": -2.0, "b": -1.0},
+                ("x0", "th"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("u31", "u4"),
+            ),
+            (
+                {"a": -1.0, "b": 0.0},
+                ("a", "b"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("u31", "u4"),
+            ),
+            (
+                {"a": -1.0, "b": 0.0},
+                ("x0", "th"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("u31", "u4"),
+            ),
+            (
+                {"a": 1.0, "b": -1.0},
+                ("x0", "th"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("u31", "u4"),
+            ),
+            (
+                {"a": 1.0, "b": 0.0},
+                ("a", "b"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("u31", "u4"),
+            ),
+            (
+                {"a": 1.0, "b": 0.0},
+                ("x0", "th"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("u31", "u4"),
+            ),
+        ],
+    },
+    "surface_event": {
+        (2056, E_TE): [
+            (
+                {},
+                ("k0", "k1", "te"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("offset31", "u31", "u4"),
+            ),
+            (
+                {"a": 0.0},
+                ("k0", "k1", "te"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("offset31", "u31", "u4"),
+            ),
+        ],
+        (2056, E_RETURNED): [
+            ({}, ("xr", "th"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("offset31", "u31", "u4")),
+            (
+                {"a": 0.0},
+                ("a", "b"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("offset31", "u31", "u4"),
+            ),
+            (
+                {"a": -2.0, "b": -1.0},
+                ("xr", "th"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("offset31", "u31", "u4"),
+            ),
+            (
+                {"a": -1.0, "b": 0.0},
+                ("a", "b"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("offset31", "u31", "u4"),
+            ),
+            (
+                {"a": -1.0, "b": 0.0},
+                ("xr", "th"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("offset31", "u31", "u4"),
+            ),
+            (
+                {"a": 1.0, "b": -1.0},
+                ("xr", "th"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("offset31", "u31", "u4"),
+            ),
+            (
+                {"a": 1.0, "b": 0.0},
+                ("a", "b"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("offset31", "u31", "u4"),
+            ),
+            (
+                {"a": 1.0, "b": 0.0},
+                ("xr", "th"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("offset31", "u31", "u4"),
+            ),
+        ],
+        (2023, E_SLIDE): [
+            ({"a": -1.0}, (), ("1e-06", "1e-08", "1e-10", "1e-12"), ("offset31", "u31", "u4")),
+        ],
+    },
+    "joint_pair": {
+        (2055, J_RETURNED): [
+            ({}, ("c1", "c2"), ("1e-06", "1e-08"), ("aligned2", "offset31", "u31", "u4")),
+            ({}, ("c1", "c2"), ("1e-10",), ("offset31", "u31", "u4")),
+            (
+                {"p": 2.0, "q": -0.5},
+                ("c1", "c2"),
+                ("1e-06", "1e-08", "1e-10"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+            (
+                {"p": 2.0, "q": 3.0},
+                ("c1", "c2"),
+                ("1e-06", "1e-08"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+        ],
+        (1799, MOVED_ROW): [
+            ({"c2": 2.05}, ("p", "q"), ("1e-12",), ("aligned2",)),
+        ],
+    },
+    "kepler_time": {
+        (2082, K_RATE): [
+            (
+                {},
+                ("k0", "k1"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+            (
+                {"M": 20.0, "e": 0.9},
+                ("k0", "k1"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+            (
+                {"M": 15.37, "e": 0.0},
+                ("k0", "k1"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+        ],
+        (2052, K_COLS): [
+            (
+                {},
+                ("e", "M"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+            (
+                {"M": 20.0, "e": 0.9},
+                ("e", "M"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+            (
+                {"M": 15.37, "e": 0.0},
+                ("e", "M"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+        ],
+    },
+    "quasi_time": {
+        (2082, K_RATE): [
+            (
+                {},
+                ("k0", "k1"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+            (
+                {"c": 1.0},
+                ("k0", "k1"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+        ],
+        (2055, Q_COLS): [
+            (
+                {},
+                ("c", "w"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+            (
+                {"c": 1.0},
+                ("c", "w"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+        ],
+    },
+    "periodic_clock": {
+        (CLOCK_WINDOWS, P_MISSED): [
+            ({}, (), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
+            ({}, ("c", "kd"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
+            ({}, ("kc", "T0", "w", "thr"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
+            ({"kc": 0.5}, (), ("1e-08",), ("u4",)),
+            ({"kc": 0.5}, ("c", "kd"), ("1e-08",), ("u31", "u4")),
+            ({"kc": 0.5}, ("kc", "T0", "w", "thr"), ("1e-06", "1e-10", "1e-12"), ("u31", "u4")),
+            ({"T0": 0.05}, (), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
+            ({"T0": 0.05}, ("c", "kd"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("u31", "u4")),
+            (
+                {"T0": 0.05},
+                ("kc", "T0", "w", "thr"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("u31", "u4"),
+            ),
+            ({"thr": 0.5}, (), ("1e-10",), ("u31", "u4")),
+            ({"thr": 0.5}, (), ("1e-06",), ("u4",)),
+            ({"thr": 0.5}, ("c", "kd"), ("1e-10",), ("u31", "u4")),
+            ({"thr": 0.5}, ("c", "kd"), ("1e-06",), ("u4",)),
+            ({"thr": 0.5}, ("kc", "T0", "w", "thr"), ("1e-10", "1e-12"), ("u31", "u4")),
+            ({"thr": 0.5}, ("kc", "T0", "w", "thr"), ("1e-06",), ("u4",)),
+        ],
+        (1799, MOVED_ROW): [
+            ({}, ("c", "kd"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("aligned2",)),
+            ({}, ("kc", "T0", "w", "thr"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("aligned2",)),
+            ({"kc": 0.5}, ("c", "kd"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("aligned2",)),
+            (
+                {"kc": 0.5},
+                ("kc", "T0", "w", "thr"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2",),
+            ),
+            ({"T0": 0.05}, ("c", "kd"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("aligned2",)),
+            (
+                {"T0": 0.05},
+                ("kc", "T0", "w", "thr"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2",),
+            ),
+            ({"thr": 0.5}, ("c", "kd"), ("1e-06", "1e-08", "1e-10", "1e-12"), ("aligned2",)),
+            (
+                {"thr": 0.5},
+                ("kc", "T0", "w", "thr"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2",),
+            ),
+        ],
+    },
+    "floor_state": {
+        (2055, I_REFUSED): [
+            (
+                {},
+                ("k", "x0", "ky"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+            (
+                {"k": 0.2},
+                ("k", "x0", "ky"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+        ],
+    },
+    "mod_state": {
+        (2055, I_REFUSED): [
+            (
+                {},
+                ("k", "x0", "ky"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+            (
+                {"x0": 10.7},
+                ("k", "x0", "ky"),
+                ("1e-06", "1e-08", "1e-10", "1e-12"),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
+        ],
+    },
+    "state_time_sum": {
+        (2056, T_REFUSED): [
+            ({}, ("thr", "k", "th"), ("1e-08",), ("aligned2", "offset31", "u31", "u4")),
+        ],
+    },
+}
+
+
+def _marked(case: Case) -> Case:
+    table = MARKS.get(case.name)
+    return F.with_marks(case, _known(case, table)) if table else case
+
+
+CASES = tuple(_marked(c) for c in _CASES)

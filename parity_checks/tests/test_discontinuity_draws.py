@@ -1645,6 +1645,57 @@ def test_2046s_part_2_is_measured_on_1915s_runs_in_a_dict_of_its_own():
         assert k.split("|")[0].split("[")[0] in sec.cases, k
 
 
+def test_2046s_part_2_rule_holds_each_kind_to_its_failure():
+    """#2046 part 2's kinds, read run by run: #1799's short row on a
+    sensitivity run; at ``joint_pair``'s tie p's and q's columns refused, and
+    c1's and c2's returned (with some runs refusing them as owed) or refused as
+    during the run; at the event and product ties the tie missed on some runs;
+    ``periodic_clock``'s X off. Anything else is a finding, not a kind."""
+
+    def pt(key, sigs, passed=5, types=(("DIFF", None),)):
+        p = ST.Point(key, key.split("|", 1)[0].split("[", 1)[0], n=10, passed=passed)
+        p.sigs.update(sigs)
+        for t in types:
+            p.types[t] += 1
+        return p
+
+    k = G.kind_2046_2
+    refused = "UNSUPPORTED:SensitivityRefusedForParametersError"
+    during = "UNSUPPORTED:SensitivityRefusedDuringRunError"
+    pq = "joint_pair|rtol=1e-12,grid=u4,sens=p+q"
+    assert k(pq, pt(pq, {refused: 3})) == "pq_refused"
+    assert k(pq, pt(pq, {during: 2, refused: 1})) == "pq_refused"
+    assert k(pq, pt(pq, {refused: 3, "short_row": 1})) == "pq_refused+short"
+    assert k(pq, pt(pq, {"late_row": 1})) is None
+    assert k(pq, pt(pq, {"owed_returned": 1})) is None
+    off = "joint_pair[c2=2.05]|rtol=1e-12,grid=u4,sens=p+q"
+    assert k(off, pt(off, {refused: 1})) is None  # off the tie p and q are owed and given
+    assert k(off, pt(off, {"short_row": 1})) == "short"
+    cc = "joint_pair[p=2.0,q=3.0]|rtol=1e-12,grid=u4,sens=c1+c2"
+    assert k(cc, pt(cc, {"owed_returned": 4})) == "tie_returned"
+    assert k(cc, pt(cc, {"owed_returned": 4}, passed=0)) is None  # no run refused as owed
+    assert k(cc, pt(cc, {"owed_returned": 3, during: 1})) == "tie_returned+tie_during"
+    assert k(cc, pt(cc, {refused: 1})) is None
+    for key in (
+        "state_event_tie|rtol=1e-12,grid=u4,sens=tau+k+th",
+        "state_time_and|rtol=1e-12,grid=aligned2,sens=thr+k+th",
+    ):
+        assert k(key, pt(key, {"owed_returned": 4})) == "tie_missed"
+        assert k(key, pt(key, {"owed_returned": 4}, passed=0)) is None
+    tsum = "state_time_sum|rtol=1e-12,grid=u4,sens=thr+k+th"
+    assert k(tsum, pt(tsum, {"owed_returned": 1})) is None
+    clock = "periodic_clock|rtol=1e-06,grid=aligned2,sens=none"
+    assert k(clock, pt(clock, {"tol:X()@x": 4})) == "window"
+    assert k(clock, pt(clock, {"timeout": 1})) is None
+    assert k(clock, pt(clock, {"short_row": 1})) is None  # a plain run's row
+    plain_short = "surface_start|rtol=1e-12,grid=u4,sens=k0+k1"
+    assert k(plain_short, pt(plain_short, {"tol:Y()": 1})) is None
+    assert G.KIND_RULES["2046-2"] is G.kind_2046_2
+    why = next(s for s in I.SECTIONS if s.name == "2046-2").why
+    for kind in ("pq_refused", "tie_returned", "tie_during", "tie_missed", "window"):
+        assert why[kind].startswith(G.ON_FAILED), kind
+
+
 def test_a_near_miss_is_read_against_each_runs_own_allowance():
     """#2037: ``clock_step`` holds species to k_state = 1e3 and columns to
     k_sens = 50. A run's column ratio of 45 is 0.9 of its allowance: near,
@@ -1716,6 +1767,10 @@ def test_check_names_a_changed_count_of_2046s_cases():
     passed, kind = _flips.FLIPS_2046[key]
     changed = text + f"\nFLIPS_2046[{key!r}] = ({passed - 1}, {kind!r})\n"
     assert any(d.startswith(f"FLIPS_2046[{key!r}]") for d in G.check(changed))
+    key = next(iter(_flips.FLIPS_2046_2))
+    passed, kind = _flips.FLIPS_2046_2[key]
+    changed = text + f"\nFLIPS_2046_2[{key!r}] = ({passed - 1}, {kind!r})\n"
+    assert any(d.startswith(f"FLIPS_2046_2[{key!r}]") for d in G.check(changed))
 
 
 def test_2046s_rule_holds_each_kind_to_its_failure():
