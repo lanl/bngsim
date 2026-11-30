@@ -368,7 +368,7 @@ def replay(text: str | bytes) -> Model:
             and doc.get("version") == SOURCE_VERSION
             and isinstance(doc.get("calls"), list)
         )
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         ok = False
     if not ok:
         raise UsageError(

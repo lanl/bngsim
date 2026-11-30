@@ -326,14 +326,24 @@ def test_a_source_that_cannot_be_written_or_read_is_no_source(monkeypatch):
         [["add_parameter", ["k", "oops"], {}]],
         [["add_species", ["A", 1.0], {}], ["add_event", ["time() >= 1", ["A"]], {}]],
         [["add_species", ["A", 1.0], {}], ["add_reaction", [["A"], []], {}]],
-        # Calls each taken, a model none builds: the build is refused too.
+    ):
+        text = json.dumps({"format": "builder", "version": 1, "calls": calls})
+        with pytest.raises(UsageError) as e:
+            _model_builder.replay(text)
+        assert e.value.code == "rerun.unsupported"
+    # Calls each taken, a model none builds: the build is refused too.
+    for calls in (
         [["add_species", ["A", 1.0], {}], ["add_reaction", [["A"], []], {"rate": "nosuch"}]],
         [["add_function", ["f", "nosuch*2"], {}]],
     ):
         text = json.dumps({"format": "builder", "version": 1, "calls": calls})
         with pytest.raises(UsageError) as e:
             _model_builder.replay(text)
-        assert e.value.code == "rerun.unsupported"
+        assert e.value.code == "rerun.unsupported" and e.value.details["call"] == "build"
+    # Text JSON cannot read at any depth is no source either.
+    with pytest.raises(UsageError) as e:
+        _model_builder.replay("[" * 100_000)
+    assert e.value.code == "rerun.unsupported"
 
 
 def test_a_call_that_raises_before_it_changes_the_model_leaves_no_trace():
