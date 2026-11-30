@@ -1011,9 +1011,12 @@ def _not_as_generated(model: Any, bngl: Path, protocol: ProtocolSpec | None) -> 
                     return False
         return True
 
-    # An action's value read from an observable or a function is read by
-    # BNG2.pl from the amounts of that moment, before generation, and here only
-    # from the .net's, after it: no verdict.
+    # An action's value read from an observable or a function: before
+    # generation BNG2.pl has no network and reads every observable as 0 (issue
+    # #2090), but its setConcentration puts each one's value into the text by
+    # its own rules (a substitution with no word boundary, a bare number made
+    # the species' amount, a function's value at that moment), which this
+    # reading does not copy: no verdict, as before.
     state_names = [*model.observable_names, *model.function_names]
 
     def reads_state(text: str | None) -> bool:
@@ -1783,6 +1786,7 @@ def omex_to_net(
         if write_actions and dest is not None and sed_entries:
             from bngsim.convert._protocol import (
                 _held_as_numbers,
+                _observables_are_zero_before_generation,
                 _on_its_network,
                 _puts_back_at_a_moment,
             )
@@ -1819,7 +1823,26 @@ def omex_to_net(
                             if e
                         )
                         fixed = _held_as_numbers(model)
-                actions, notes = _on_its_network(composed, expressions=expressions, fixed=fixed)
+                # The observables, and what reads one: an action before generation
+                # read them as 0 in BNG2.pl (issue #2090). Read from the SBML only
+                # where a save before generation can be put back.
+                state: frozenset[str] = frozenset()
+                observed: frozenset[str] = frozenset()
+                if _observables_are_zero_before_generation(composed) and any(
+                    isinstance(s, StateChange) and s.kind == "save_concentrations"
+                    for s in composed.steps[: composed.generation_step or 0]
+                ):
+                    from bngsim.convert._sedml import _SbmlTargets as _Targets
+
+                    targets = _Targets(sbml_path)
+                    state, observed = targets.state_names(), targets.observables()
+                actions, notes = _on_its_network(
+                    composed,
+                    expressions=expressions,
+                    fixed=fixed,
+                    state_names=state,
+                    observables=observed,
+                )
                 if notes and strict:
                     raise ConversionError(
                         f"{omex_path.name}: {notes[0]}. Pass strict=False to write the "

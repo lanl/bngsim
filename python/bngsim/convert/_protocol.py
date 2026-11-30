@@ -51,7 +51,7 @@ import math
 import re
 import warnings
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, NamedTuple, overload
 
@@ -619,6 +619,34 @@ def _puts_back_at_a_moment(steps: Sequence[object]) -> bool:
     return any(back != () for back in before.conc.values())
 
 
+#: Actions BNG2.pl builds the network at, which the parser leaves out of the
+#: steps: visualize({type=>"reaction_network"}) (Viz.pm) and writeMDL()
+#: (BNGOutput.pm). Only their names are kept.
+_BUILDS_A_NETWORK = ("visualize", "writeMDL")
+
+
+def _observables_are_zero_before_generation(protocol: ProtocolSpec) -> bool:
+    """Whether every action before the generation point ran with no network,
+    so that BNG2.pl read each observable as 0 (issue #2090). Not where one of
+    :data:`_BUILDS_A_NETWORK` came before it: the network existed from that
+    action on, and where it stood among the others, or whether a
+    ``visualize`` drew the network at all, is not kept."""
+    before = protocol.dropped[: protocol.dropped_before_generation]
+    return not any(name in _BUILDS_A_NETWORK for name in before)
+
+
+def _with_observables_zero(step: StateChange, observables: frozenset[str]) -> StateChange:
+    """*step* with each of *observables* its value names read as 0, as BNG2.pl
+    reads an observable before ``generate_network``, with no network yet
+    (issue #2090)."""
+    if step.value is not None or not step.value_expr:
+        return step
+    text = step.value_expr
+    for name in sorted(observables & set(_NAME.findall(text)), key=len, reverse=True):
+        text = re.sub(rf"(?<![\w.]){re.escape(name)}(?:\(\s*\))?(?!\w)", "(0)", text)
+    return step if text == step.value_expr else replace(step, value_expr=text)
+
+
 def _function_bodies(model: Any) -> dict[str, str]:
     """Each function of *model*, to its body: what a value that calls it
     reads (``f() = 2*q``), for :func:`_saved_before_generation`."""
@@ -668,6 +696,8 @@ def _saved_before_generation(
     expressions: Mapping[str, str] | None = None,
     fixed: frozenset[str] = frozenset(),
     reads_everything: bool = False,
+    state_names: frozenset[str] = frozenset(),
+    observables: frozenset[str] = frozenset(),
 ) -> _SavedBeforeGeneration:
     """:class:`_SavedBeforeGeneration` for *steps*, the steps before a
     protocol's generation point (issue #1668).
@@ -694,7 +724,12 @@ def _saved_before_generation(
     names, and those an action set to an expression, are followed. *fixed*
     names a parameter declared by an expression that the network holds as a
     number, so it does not follow what it reads: a value read through one
-    whose expression reads a moved parameter is not known. *reads_everything*
+    whose expression reads a moved parameter is not known. *state_names* are
+    what reads an observable: before generation BNG2.pl reads every observable
+    as 0, so an action put back that reads one of *observables* is written
+    with it 0, and one that reads another of *state_names* (a rule of an
+    observable, whose formula is not given here) makes the save not known to
+    a writer that sets it again on the network (issue #2090). *reads_everything*
     takes every value to read every parameter an action sets, for a bound
     that needs no expressions (:func:`_puts_back_at_a_moment`)."""
     default = "DEFAULT"  # BNG2.pl's label for an unlabeled save or reset
@@ -860,6 +895,21 @@ def _saved_before_generation(
                 continue
             if not was or was[0][0].kind != "set_concentration":
                 return None  # the amount as declared, which the network does not hold
+            if state_names and any(
+                e[0].value is None
+                and set(_NAME.findall(e[0].value_expr or "")) & (state_names - observables)
+                for e in was
+            ):
+                # It read a rule of an observable before the network existed,
+                # where BNG2.pl reads the observable as 0; set again on the network
+                # it reads the network's amounts, and the rule's formula is not
+                # here to write it so (issue #2090). The runner reads the zeros
+                # itself.
+                return None
+            if observables:
+                # An observable read before the network existed is 0 (issue
+                # #2090): written so, the action is BNG2.pl's on any network.
+                was = tuple((_with_observables_zero(e[0], observables), *e[1:]) for e in was)
             first = was[0][0]
             if (
                 first.value is None
@@ -909,6 +959,8 @@ def _on_its_network(
     *,
     expressions: Mapping[str, str] | None = None,
     fixed: frozenset[str] = frozenset(),
+    state_names: frozenset[str] = frozenset(),
+    observables: frozenset[str] = frozenset(),
 ) -> tuple[ProtocolSpec, list[str]]:
     """*protocol* as an actions block for the network it generated, loaded on
     its own: what :func:`~bngsim.convert.omex_to_net` writes beside its
@@ -923,14 +975,20 @@ def _on_its_network(
     reset the block makes to such a state is returned as a note. *expressions*,
     the parameters the network declares by an expression, and *fixed*, those it
     holds as numbers, are read as :func:`_saved_before_generation` says (issue
-    #1829)."""
+    #1829). *observables* read before the network existed are written as 0,
+    as BNG2.pl reads them; another of *state_names* (a rule of one) makes such
+    a save unknown (issue #2090)."""
     from bngsim._protocol_run import _DEFAULT_LABEL
 
     generation = protocol.generation_step or 0
     if not generation:
         return protocol, []
     before = _saved_before_generation(
-        protocol.steps[:generation], expressions=expressions, fixed=fixed
+        protocol.steps[:generation],
+        expressions=expressions,
+        fixed=fixed,
+        state_names=state_names,
+        observables=observables,
     )
     after = protocol.steps[generation:]
     prelude: list[object] = []
@@ -977,7 +1035,8 @@ def _on_its_network(
             notes.append(
                 f"the actions block goes back to the {what} {state} before the network was "
                 "generated, whose values the network does not hold (the model's as declared, "
-                "or what an action read at its own moment); the network holds what "
+                "what an action read at its own moment, or an observable it read before the "
+                "network existed, which BNG2.pl reads as 0); the network holds what "
                 "an action before generation changed them to, so the block cannot make that "
                 "state, and BNG2.pl, run on the network, goes back to another"
             )

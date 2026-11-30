@@ -1054,6 +1054,36 @@ class _SbmlTargets:
             if all((ci.text or "").strip() in param_ids for ci in _findall_local(body, "ci")):
                 self.assignments[symbol] = ET.tostring(body, encoding="unicode")
 
+    def observables(self) -> frozenset[str]:
+        """The parameters whose rules read a species directly (BNGL's
+        observables, written as rules), by their ids and protocol names."""
+        species = set(self.species.values())
+        found = {v for v, read in self.rule_reads.items() if read & species}
+        name_of = {sid: name for name, sid in self.params.items() if name != sid}
+        return frozenset(found | {name_of[s] for s in found if s in name_of})
+
+    def state_names(self) -> frozenset[str]:
+        """The parameters whose rules read a species, directly or through
+        another rule (an observable, a function of one), by their ids and their
+        protocol names: what a value read before generate_network reads as 0
+        in BNG2.pl (issue #2090)."""
+        species = set(self.species.values())
+        reads = {v: set(r) for v, r in self.rule_reads.items()}
+        for symbol in self.initially_assigned:
+            reads.setdefault(symbol, set()).update(
+                n for n, by in self.assignment_reads.items() if symbol in by
+            )
+        state: set[str] = set()
+        grew = True
+        while grew:
+            grew = False
+            for name, read in reads.items():
+                if name not in state and read & (species | state):
+                    state.add(name)
+                    grew = True
+        name_of = {sid: name for name, sid in self.params.items() if name != sid}
+        return frozenset(state | {name_of[s] for s in state if s in name_of})
+
     def assignment_expressions(self) -> dict[str, str]:
         """Each parameter an initialAssignment or an assignmentRule computes, by
         the protocol's name for it, to the names it reads (as text): what a
@@ -1978,6 +2008,7 @@ class _ProtocolWriter:
             StateChange,
             _evenly_spaced,
             _function_bodies,
+            _observables_are_zero_before_generation,
             _puts_back_at_a_moment,
             _saved_before_generation,
         )
@@ -2015,7 +2046,15 @@ class _ProtocolWriter:
                 expressions = {**_function_bodies(model), **expressions}
         elif self.targets.read:
             expressions = self.targets.assignment_expressions()
-        before = _saved_before_generation(protocol.steps[:generation], expressions=expressions)
+        # Observables read before generation are 0, unless an action BNG2.pl
+        # builds the network at came first (issue #2090).
+        zero_before = self.targets.read and _observables_are_zero_before_generation(protocol)
+        before = _saved_before_generation(
+            protocol.steps[:generation],
+            expressions=expressions,
+            state_names=self.targets.state_names() if zero_before else frozenset(),
+            observables=self.targets.observables() if zero_before else frozenset(),
+        )
         self._undeclared = {
             self.targets.species_id(step.target or "") if self.targets.read else None
             for step in protocol.steps[:generation]
@@ -2074,12 +2113,14 @@ class _ProtocolWriter:
                             self._say(
                                 "SED-ML's standard elements cannot go back to the "
                                 f"concentrations of {_state_change_text(step)}: what it goes "
-                                "back to is not in the network, the model's declared amounts "
-                                "that an action before generation changed, or an amount an "
-                                "action made from the parameters of its own moment, which "
-                                "SED-ML's changes, made at once, cannot set again; the "
-                                "standard elements go back to the network as generated, and "
-                                "run_protocol refuses it"
+                                "back to is not in the network: the model's declared amounts "
+                                "that an action before generation changed, an amount an action "
+                                "made from the parameters of its own moment, or one made from "
+                                "an observable before the network existed, which BNG2.pl reads "
+                                "as 0; SED-ML's changes, made at once on the network, cannot "
+                                "make it again, so the standard elements go back to the network "
+                                "as generated (run_protocol makes the saved state where it can, "
+                                "and refuses it where it cannot)"
                             )
                         lead, pending = None, self._moved(list(params.values()), params)
                 elif step.kind == "reset_parameters":

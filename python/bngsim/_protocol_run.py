@@ -440,6 +440,11 @@ class _Runner:
         # Issue #1701: whether the replay's first run has been asked where it
         # starts. Every later one continues the replay on purpose.
         self._start_asked = False
+        # Set while actions from before generate_network are replayed (#2090).
+        self._before_network = False
+        # Why a save made before generation could not be made again, by kind
+        # and label: what replaying its actions raised.
+        self.unmade: dict[tuple[str, str], str] = {}
         # Species whose amount is still an expression BNG2.pl writes into the
         # network each run reads: index → ("param", name, divisor) or ("expr", text).
         self.symbolic: dict[int, tuple] = {
@@ -479,6 +484,9 @@ class _Runner:
         self.saved_params: dict[
             str, tuple[dict[str, float], set[str], dict[str, str], dict[str, float]] | None
         ] = {}
+        from bngsim.convert._protocol import _observables_are_zero_before_generation
+
+        self._zero_before = _observables_are_zero_before_generation(protocol)
         self._before_generation(protocol.steps[: protocol.generation_step or 0])
 
     # ── bookkeeping ───────────────────────────────────────────────────────
@@ -515,12 +523,21 @@ class _Runner:
         )
         if not before.declared:
             self.declared = None
-        for label, back in before.conc.items():
-            self.saved_conc[label] = self._reached(back, conc=True)
-        for label, back in before.params.items():
-            self.saved_params[label] = self._reached(back, conc=False)
+        # These actions ran before the network existed, where BNG2.pl reads every
+        # observable as 0 (and every function through one): read them so here
+        # too, not from the loaded network's amounts (issue #2090).
+        # Not where an action BNG2.pl builds the network at came first: the
+        # observables were the network's from there on, as main read them.
+        self._before_network = self._zero_before
+        try:
+            for label, back in before.conc.items():
+                self.saved_conc[label] = self._reached(back, conc=True, label=label)
+            for label, back in before.params.items():
+                self.saved_params[label] = self._reached(back, conc=False, label=label)
+        finally:
+            self._before_network = False
 
-    def _reached(self, back: tuple | None, *, conc: bool) -> Any:
+    def _reached(self, back: tuple | None, *, conc: bool, label: str | None = None) -> Any:
         """The concentrations (or the parameters) the loaded model reaches with
         the actions *back* applied, which leaves the model as it was; ``None``
         where *back* is unknown or cannot be applied."""
@@ -541,7 +558,10 @@ class _Runner:
             for step in back:
                 self._change(step)
             return (self._state(), dict(self.symbolic)) if conc else self._param_state()
-        except ConversionError:
+        except ConversionError as exc:
+            if label is not None:
+                # Said where the protocol goes back to it, beside why it cannot.
+                self.unmade[("conc" if conc else "params", label)] = str(exc)
             return None
         finally:
             self._restore_params(*params)
@@ -600,13 +620,18 @@ class _Runner:
         the moment (BNGModel.pm, setConcentration; Observable.pm, evaluate), and
         keeps only the parameters as names. An amount that is still an
         expression is a string there, which Perl reads as 0, so it counts as 0
-        here too."""
+        here too. An action replayed from before ``generate_network`` reads
+        every observable as 0, as BNG2.pl does with no network yet."""
         found = self._state_reads(text)
         if not found:
             return text
         state = self._state()
         for i in self.symbolic:
             state[i] = 0.0  # as BNG2.pl's numification reads it; see the docstring
+        if self._before_network:
+            # Replayed from before generate_network, where BNG2.pl has no network
+            # to read an observable from: every one is 0 (issue #2090).
+            state[:] = 0.0
         observables, functions = self._reads_now(state)
         values = dict(zip(self.model.observable_names, observables, strict=True))
         values.update(functions)
@@ -886,10 +911,12 @@ class _Runner:
                 )
             saved = self.saved_params[label]
             if saved is None:
+                why = self.unmade.get(("params", label))
                 raise ConversionError(
                     f"{_action(change)}: the parameters saved under {label!r} before the "
                     "network was generated were changed before it too, so the loaded "
                     "model does not hold them"
+                    + (f", and making them again from the actions failed: {why}" if why else "")
                 )
             # The saved values agree with the saved expressions: every change
             # brought those up to date before the save.
@@ -902,10 +929,12 @@ class _Runner:
         if label in self.saved_conc:
             snap = self.saved_conc[label]
             if snap is None:
+                why = self.unmade.get(("conc", label))
                 raise ConversionError(
                     f"{where}: the concentrations saved under {label!r} before the network "
                     "was generated were changed before it too, so the loaded model does "
                     "not hold them"
+                    + (f", and making them again from the actions failed: {why}" if why else "")
                 )
         elif label == _DEFAULT_LABEL:
             snap = self.declared
