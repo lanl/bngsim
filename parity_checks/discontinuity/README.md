@@ -327,7 +327,7 @@ their key and judge fewer points, their group having lost a flip or a carrier
 No other row's outcome or subclass changed, and one row's mark names another
 issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and
 #1985's now (below). The sweep had 11,727 rows; #2046's part 1 (below) adds
-1,122, for 12,849, and 50 table entries (`FLIPS_2046`), for 679.
+1,117, for 12,844, and 55 table entries (`FLIPS_2046`), for 684.
 
 - **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
   one outcome on every run, none near its allowance. The four clock cases did
@@ -1122,14 +1122,12 @@ takes 59 to 69 million steps with kd's and x0's columns (#2081, which measured
 0.19 s.
 
 **What the sweep found.** Every point was run 480 times, on `runs1915`, as
-#1915's were (main at 9aea5838, macOS arm64; records at suite 7546a849, after
-which only marks, slices, texts, the table and the drains' specs changed, none of
-which a draw reads; `log_surface`'s points were run again, 480 times, once its
-t* became a crossing the aligned and offset grids put rows on and beside). The 260 marks fail on
-all 480. Every other point passes on all 480, apart from 50 left out in
-`_cases/_flips.py` (`FLIPS_2046`): 22 of `log_surface`'s column points, which
+#1915's were (main at 97485c0a, macOS arm64; records at suite 23e82565, after
+which only marks, texts and the table changed, none of which a draw reads). The 255 marks fail on
+all 480. Every other point passes on all 480, apart from 55 left out in
+`_cases/_flips.py` (`FLIPS_2046`): 27 of `log_surface`'s column points, which
 fail every run but as `run.failed` on some and with a solver code on the others
-(all 7,453 of `log_surface`'s `run.failed` notes in the record are CVODES
+(all 9,265 of `log_surface`'s `run.failed` notes in the record are CVODES
 returning an output time from a step that does not span it). Both are `SimulationError`s, but the
 table holds a point that fails as two (outcome, subclass) types as a type flip,
 as it does #1915's;
@@ -1140,7 +1138,7 @@ one where X's own column came back past it on the difference quotient; and five
 carriers, `guard_pow`'s rtol 1e-12 columns on the row whose X never reaches 0,
 left out so their convergence rows hold (13 to 19 times their tolerance at the
 median, past the rule's floor of 30 on 67 to 121 of a point's runs, failing its
-group's convergence row on up to 98). The sweep adds 1,122
+group's convergence row on up to 98). The sweep adds 1,117
 rows.
 
 * **#2079 (new)**: a state that touches its threshold and leaves it is

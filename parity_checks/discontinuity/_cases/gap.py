@@ -509,13 +509,12 @@ MARKS = {
     "log_surface": {
         (2055, LOG_RETURNED): [(row, (), ALL, F.ALL_GRIDS) for row in ({}, {"kd": 0.4})],
         (2055, LOG_SOLVER): [
-            ({}, DRAIN_COLS, ("1e-12",), ("aligned2",)),
-            ({"kd": 0.4}, DRAIN_COLS, ALL, ("aligned2", "u4")),
+            ({"kd": 0.4}, DRAIN_COLS, ALL, ("u4",)),
             (
                 {"kd": 0.4},
                 DRAIN_COLS,
                 ("1e-06", "1e-08", "1e-12"),
-                ("aligned31", "offset31", "u31"),
+                ("aligned2", "aligned31", "u31"),
             ),
         ],
     },
