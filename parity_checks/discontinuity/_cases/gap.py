@@ -203,8 +203,9 @@ DRAIN_ROWS = ({}, {"kd": 0.4}, {"kd": 0.2})
 
 #: The clamp and abs drains at q = 3/2 run their columns on CVODES's difference
 #: quotient (Max and Abs under a power have no analytic sensitivity right-hand
-#: side), which at rtol 1e-12, with kd's and x0's columns, takes 59 to 69
-#: million steps on every row, the row whose X never reaches 0 among them
+#: side), which at rtol 1e-12, with kd's and x0's columns, takes 59 to 101
+#: million steps (40 to 70 s) on every row, the row whose X never reaches 0
+#: among them
 #: (#2081 measured 19 to 44 million with kd's alone). 2 s cuts those off: the slowest run
 #: of theirs that passes took 0.093 s over #2046's 480 draws (abs_pow, offset31,
 #: rtol 1e-10), 21 times under it.
@@ -247,7 +248,8 @@ def _drain(name: str) -> Case:
         slice=(
             point(1e-6, Uniform(4), ()),
             # log_surface's base row's columns fail as one type on some runs and another on
-            # the rest (in _flips); kd = 0.4's fail as one, and its mark runs here.
+            # the rest (in _flips); kd = 0.4's at rtol 1e-8 on u31 fails as one, and its
+            # mark runs here.
             point(1e-8, Uniform(31), cols, **({"kd": 0.4} if name == "log_surface" else {})),
             point(1e-10, Aligned(2), (), kd=0.4),
             point(1e-12, Aligned(31), ()),
@@ -381,7 +383,9 @@ _CASES = (
         note=(
             "sin(1/(T - t)) changes sign at t = T - 1/(n*pi) for every n: crossings that "
             "accumulate at T from both sides. Every point owes D6's refusal, code "
-            "solver.chattering."
+            "solver.chattering. Their gaps go as 1/(pi*n^2), so the ratio of one to the next "
+            "tends to 1: they fall under D6 (b)'s floor, not its clause of gaps that shrink "
+            "geometrically, which no case has yet; and the switch is on time, not on a state."
         ),
     ),
     Case(

@@ -1739,6 +1739,13 @@ def test_2046s_rule_holds_each_kind_to_its_failure():
     two = (("EXCEPTION", "SimulationError"), ("EXCEPTION", "solver"))
     sigs = {"EXCEPTION:SimulationError": 7, "conv": 2, "stall": 1}
     assert G.kind_2046_1(log, pt(log, sigs, passed=0, types=two)) == "d8_type"
+    # Held to the run.failed its text names.
+    spans = pt(log, sigs, passed=0, types=two)
+    spans.example["EXCEPTION:SimulationError"] = "CVODES returned ... that does not span it"
+    assert G.kind_2046_1(log, spans) == "d8_type"
+    rest = pt(log, sigs, passed=0, types=two)
+    rest.example["EXCEPTION:SimulationError"] = "the state has come to rest on the surface"
+    assert G.kind_2046_1(log, rest) is None
     assert G.kind_2046_1(log, pt(log, sigs, passed=0, types=two[:1])) is None
     assert G.kind_2046_1(log, pt(log, {**sigs, "timeout": 1}, passed=0, types=two)) is None
     assert G.kind_2046_1(log, pt(log, sigs, passed=3, types=two)) is None

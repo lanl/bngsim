@@ -364,6 +364,9 @@ def kind_2046_1(key: str, pt: ST.Point) -> str | None:
         and pt.passed == 0
         and len(pt.types) > 1
         and sigs <= {"EXCEPTION:SimulationError", "conv", "stall"}
+        # the text names the run.failed it saw: an output time from a step that
+        # does not span it, and not, say, #2079's come to rest
+        and "does not span it" in pt.example.get("EXCEPTION:SimulationError", "does not span it")
     ):
         return "d8_type"
     return None

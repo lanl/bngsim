@@ -1089,7 +1089,7 @@ against a closed form or a refusal the contract owes:
 | `graze_near` | X' = a(T - t) rises to a peak of aT²/2 = 6.25 and falls; Y grows at k while X > c | c = 6.1 (two crossings, \|X'\| = 0.077 at each) and 6.3 (the peak missed) |
 | `graze_close` | the same at c = 6.24: crossings 2 apart where \|X'\| = 0.02 | one |
 | `graze_exact` | the same with c = aT²/2, a tangent at t = T: every column of a, T or c owes `SensitivityRefusedForParametersError` (G5, D12) | T = 25 and 12.5 |
-| `zeno_time` | Y grows while sin(1/(T - t)) > 0, whose crossings accumulate at T: every point owes D6's `solver.chattering` | T = 25 and 12.5 |
+| `zeno_time` | Y grows while sin(1/(T - t)) > 0, whose crossings accumulate at T: every point owes D6's `solver.chattering`. Their gaps go as 1/(πn²), under D6 (b)'s floor; gaps that shrink geometrically, D6 (b)'s other clause, have no case yet | T = 25 and 12.5 |
 | `many_crossings` | Y grows while cos(w·X) > c, X a counter clock: 300 crossings over the window (30 at w = π), which G10's guard must not take for Zeno behaviour | w = 10π and π, c = 0 and 0.5 |
 | `guard_sqrt`, `clamp_sqrt`, `abs_sqrt` | X drains through 0 at t* = x0/kd, and Y grows at `if(X>0,X^0.5,0)`, `sqrt(max(X,0))` or `sqrt(abs(X))` (BIOMD0000000373's form): branches not finite past their surface (D8). Plain runs only | t* = 10, 25 and 50 (past the window) |
 | `guard_pow`, `clamp_pow`, `abs_pow` | the same at X^1.5, with the columns | as above |
@@ -1117,7 +1117,7 @@ which Y and every column read twice, so its error is the problem's own
 conditioning. Over the 480 draws its worst is 2,450 times its tolerance (a plain
 run at rtol 1e-12), 2.04 times under k. `clamp_pow` and `abs_pow` cut a run at
 2 s: their columns run on CVODES's difference quotient, which at rtol 1e-12
-takes 59 to 69 million steps with kd's and x0's columns (#2081, which measured
+takes 59 to 101 million steps (40 to 70 s) with kd's and x0's columns (#2081, which measured
 19 to 44 million with kd's alone); the slowest run of theirs that passes took
 0.093 s.
 
@@ -1151,8 +1151,8 @@ rows.
   is refused as a tie with itself (`many_crossings`, all 60 column points).
 * **#2081 (new)**: a sensitivity run on CVODES's difference quotient cannot meet
   rtol 1e-12: on every row of `clamp_pow` and `abs_pow`, the row whose X stays
-  above 0 among them, the column runs take 59 to 69 million steps (40 s and
-  more, cut at 2 s); with kd's column alone, #2081 measured 19 to 44 million and
+  above 0 among them, the column runs take 59 to 101 million steps (40 to 70 s,
+  cut at 2 s); with kd's column alone, #2081 measured 19 to 44 million and
   Y off by 1e4 times its tolerance.
 * **#2082 (new)**: a column is refused because a parameter not asked for sits
   in a time condition (`zeno_time`'s k column).

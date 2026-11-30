@@ -315,6 +315,10 @@ def test_the_gap_closed_forms_owe_what_the_contract_does():
     assert tuple(log.crossings_fn({"kd": 1.0, "x0": 10.0})) == (10.0,)
     assert tuple(log.crossings_fn({"kd": 0.4, "x0": 10.0})) == (25.0,)
     assert tuple(log.crossings_fn({"kd": 0.2, "x0": 10.0})) == ()
+    for kind in ("guard", "clamp", "abs"):
+        drain = CF.power_drain(kind, 1.5)
+        assert tuple(drain.crossings_fn({"kd": 1.0, "x0": 10.0})) == (10.0,), kind
+        assert tuple(drain.crossings_fn({"kd": 0.2, "x0": 10.0})) == (), kind
     for kd, owes in ((1.0, True), (0.4, True), (0.2, False), (10.0 / 30.0, False)):
         for cols in ((), ("kd", "x0")):
             owed = log.owes({"kd": kd, "x0": 10.0}, cols)
