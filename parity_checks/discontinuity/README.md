@@ -1245,17 +1245,19 @@ entries in `_cases/_flips.py` (`FLIPS_2046_2`): 72 that changed outcome, and 7
 carriers left out so their groups' convergence rows hold. The sweep adds 2,128
 rows (15,040 in all).
 
-* **#2091 (new)**: `periodic_clock`'s narrow windows on a counter clock,
-  sin(w·T) > thr, are lost whole in plain runs: X(10) 0.15 to 0.25 for 0.285 at
-  every rtol, with no warning, where the same window on `time()` is right. A
-  lost window adds nothing from its opening edge to its closing edge, with a row
-  asked for on each edge (aligned2) or on neither (66 marks; 16 entries, on
-  which some step sequences get every window). On aligned2 the column runs come
-  back with those rows short as well (#1799, 32 marks).
+* **#2091 (new)**: `periodic_clock`'s windows on a counter clock, sin(w·T) >
+  thr, are lost whole in plain runs, with no warning, where the same window on
+  `time()` is right: the narrow ones (0.0142 wide every 0.314) at every rtol,
+  X(10) 0.15 to 0.25 for 0.285, and the wide ones (thr = 0.5, a third of the
+  period) at rtol 1e-6 and 1e-10. A lost window adds nothing from its opening
+  edge to its closing edge, with a row asked for on each edge (aligned2) or on
+  neither (66 marks; 16 entries, on which some step sequences get every window).
+  On aligned2 the column runs come back with those rows short as well (#1799, 32
+  marks).
 * **#2098 (new)**: a state switch's column jump takes dt*/dθ from finite
   differences, so over the 64 crossings of `periodic_clock[thr=0.5]` its thr
   column stops converging near 3e-9 of itself at rtol 1e-12, 2.76e3 times its
-  tolerance, while X is right (2 marks).
+  tolerance, where X is right (2 marks).
 * **#2092 (new)**: at `joint_pair`'s tie, p's and q's columns, which move
   neither crossing, are refused on some step sequences at rtol 1e-8 and on many
   at 1e-10 and 1e-12: their crossing times' derivatives, both 0 to rounding, read

@@ -644,6 +644,7 @@ _CASES = (
             point(1e-8, Uniform(31), ("c", "kd")),
             point(1e-10, Aligned(2), ("kc", "T0", "w", "thr")),
             point(1e-12, Uniform(31), ("kc", "T0", "w", "thr"), thr=0.5),
+            point(1e-8, Uniform(31), (), thr=0.5),
         ),
         timeout=20.0,
         note=(
@@ -693,8 +694,8 @@ E_SLIDE_COLS = (
     "SensitivityRefusedForParametersError",
     "#2056: on the slide the event leaves the state on, te's, xr's and th's columns are "
     "refused as by parameters (the state on the surface at an event a parameter moves, or a "
-    "crossing within 5e-8 of an event's time), not as a slide (D4), whose refusal is the one "
-    "permitted",
+    "crossing within about 5 times rtol of an event's time), not as a slide (D4), whose "
+    "refusal is the one permitted",
 )
 E_SLIDE = (
     "SimulationTimeout",
@@ -734,9 +735,10 @@ T_REFUSED = (
 )
 P_MISSED = (
     AssertionError,
-    f"#{CLOCK_WINDOWS}: the run loses some of the clock's narrow windows whole, the source off "
-    "from a window's opening edge to its closing edge, rows on both edges or none, or locates "
-    "their edges off, and returns X short with no warning; on time() it is right",
+    f"#{CLOCK_WINDOWS}: the run loses some of the clock's windows whole, narrow or a third of "
+    "the period wide, the source off from a window's opening edge to its closing edge, rows on "
+    "both edges or none, or locates their edges off, and returns X short with no warning; on "
+    "time() it is right",
 )
 P_DTHR = (
     AssertionError,

@@ -279,11 +279,12 @@ that assigns it (`_structurally_unit_rate`, #733).
   `coupling_window`, `coupling_triangle`, `coupling_sawtooth` and `coupling_step`
   (#1779, #1996, #1997, #1998), `counter_onset_sbml` (#1807) and
   `event_clock_reset` (a reset moves the schedule); `periodic_clock`, a periodic
-  window on a clock (#2091: a plain run loses some of its narrow windows whole,
-  the source off from a window's opening edge to its closing edge, with a row on
-  each edge or none, and returns X short with no warning, where the same window
-  on `time()` is right; on its wide windows, thr's column stops converging near
-  3e-9 of itself over 64 crossings, as the column jump takes dt*/dθ from finite
+  window on a clock (#2091: a plain run loses some of its windows whole, narrow
+  or a third of the period wide, the source off from a window's opening edge to
+  its closing edge, with a row on each edge or none, and returns X short with no
+  warning, where the same window on `time()` is right; where the wide windows
+  all come back, at rtol 1e-12, thr's column stops converging near 3e-9 of
+  itself over 64 crossings, as the column jump takes dt*/dθ from finite
   differences, #2098).
 - A value an event sets that a switch reads: `event_unlisted_value` (#1626: a
   window on a species an event sets to a value not known before the run is
@@ -1123,7 +1124,15 @@ Phase 3 adds a case for each of these before it relies on the guarantee:
 - the compiled and interpreted paths side by side, beyond `cube_switch` (G12);
 - the JAX path on any switch, and the steady-state solver beyond two cases (G12);
 - a model with thousands of switches, for the cost of the root function and the
-  batch (#1781's "many switches" risk, #1727).
+  batch (#1781's "many switches" risk, #1727);
+- a state switch within the run's tolerance of an event's time, or of a time
+  switch's, but not on it (#945): #2046's `state_event_tie`, `state_time_sum`
+  and `state_time_and` check the exact tie and one time unit either side, and no
+  decision says what a crossing located only to the run's accuracy owes so near
+  an instant;
+- two switches located together whose joint classification has two solutions
+  (`joint_pair`'s (p, q) = (-1, -1), not swept): G9 classifies them together,
+  and no decision says which solution, or which refusal, is owed.
 
 ## The cases, and the guarantees each checks
 

@@ -360,9 +360,9 @@ SECTIONS = (
                 "(#2093; #2056)"
             ),
             "window": (
-                "on the runs that failed, X came back off: some of the clock's narrow windows "
-                "lost whole, the source off from a window's opening edge to its closing edge, or "
-                "their edges located off in time (#2091)"
+                "on the runs that failed, X came back off: some of the clock's windows lost "
+                "whole, the source off from a window's opening edge to its closing edge, or their "
+                "edges located off in time (#2091)"
             ),
             "carrier_tie_floor": (
                 "passed all 480 runs, at 30 to 70 times its tolerance at rtol 1e-12 (a median "
