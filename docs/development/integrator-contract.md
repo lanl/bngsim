@@ -646,8 +646,9 @@ last, raise a `SimulationError` that names Zeno behaviour (`CASCADE_LIMIT`,
 (#2030: 1.6 million steps on some step sequences, where others take 50),
 `slide_pair` and `slide_pair_joint` (#1634). Zeno behaviour: `zeno_time`, whose
 `sin(1/(T - t))` crossings accumulate at T (refused today as `run.failed`, where
-D6 owes `solver.chattering`); its gaps go as 1/(πn²), under D6 (b)'s floor, so
-it is a time switch and not the geometric case below. Not to trip: `event_state_reset`,
+D6 owes `solver.chattering`). It is a time switch, and its gaps go as 1/(πn²), so
+their ratio tends to 1: they fall under D6 (b)'s floor, not under "each gap a
+fraction of the last" above, which no case has yet (below). Not to trip: `event_state_reset`,
 `periodic_window` and `many_crossings`, one switch on a clock's state crossed 300
 times (#2080: its columns are refused as a tie with themselves).
 
@@ -892,6 +893,8 @@ today, each with its reason in its case's `Judge.why`:
 - `coupling_window`'s 3e3, between its passing points (1.05e3 at most) and
   #1997's residue (5.89e3 at least);
 - `cube_switch`'s k_state = 1e5, since one ulp of A moves its crossing by 2.2e-8;
+- `graze_close`'s 5e3 (#2046), two crossings near a graze where |ġ| = 0.02, each
+  located only to rtol·X/|ġ|, its worst at 2,450 over 480 draws;
 - the convergence rows turned off in many cases, each for its stated reason.
 
 Options:

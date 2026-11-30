@@ -1790,7 +1790,9 @@ def periodic_crossings(t_end: float = 30.0):
     cannot move: BDF integrates it exactly), and ``0 -> Y`` at k while
     ``cos(w*X) > c``: a switch on the state, crossed every time ``w*kx*t``
     passes ``theta + 2*pi*n`` (X falling out of the window) or ``2*pi - theta +
-    2*pi*n`` (back in), ``theta = acos(c)``, so ``w*kx*t_end/pi`` times, evenly.
+    2*pi*n`` (back in), ``theta = acos(c)``, so ``w*kx*t_end/pi`` times, spread
+    out (evenly at c = 0; at c = 0.5 the gaps alternate two thirds and one third
+    of a period of cos(w*kx*t)).
     Y is k times the time ``cos(w*X)`` spends above c, and each crossing moves
     Y's columns by ``d t_c``: ``-t_c/w``, ``-t_c/kx``, or ``+-1/(w*kx)`` times
     ``d theta``."""

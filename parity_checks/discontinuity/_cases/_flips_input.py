@@ -304,10 +304,10 @@ SECTIONS = (
             "carrier_floor": (
                 "passed all 480 runs, at most 40.4 times its tolerance, but X never reaches 0 on this "
                 "row (t* = 50): the columns' error at rtol 1e-12 is the floor every case meets "
-                "there (G11), 13 to 19 times their tolerance at the median, and past the "
-                "convergence rule's floor of 30 on 67 to 121 of a point's runs, where 1e-10 "
-                "reads 3.4, so that its group's row failed on up to 98: left out so the row "
-                "holds"
+                "there (G11), 13 to 19 times their tolerance at the median, and past its "
+                "convergence row's allowance at rtol 1e-12 (33.8, ten times the 3.4 that 1e-10 "
+                "reads) on 14 to 98 of a point's runs, each a run on which that row failed: left "
+                "out so the row holds"
             ),
         },
         flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",

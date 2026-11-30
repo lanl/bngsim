@@ -1138,8 +1138,8 @@ one where X's own column came back past it on one run on the difference quotient
 (and a second beside #1799's short rows, counted with them); and five
 carriers, `guard_pow`'s rtol 1e-12 columns on the row whose X never reaches 0,
 left out so their convergence rows hold (13 to 19 times their tolerance at the
-median, past the rule's floor of 30 on 67 to 121 of a point's runs, failing its
-group's convergence row on up to 98). The sweep adds 1,117
+median, past their convergence row's allowance of 33.8 at rtol 1e-12 on 14 to
+98 of a point's runs, each failing that row). The sweep adds 1,117
 rows.
 
 * **#2079 (new)**: a state that touches its threshold and leaves it is

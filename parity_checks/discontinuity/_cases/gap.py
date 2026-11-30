@@ -418,7 +418,8 @@ _CASES = (
         timeout=30.0,
         note=(
             "A switch on a clock's state, cos(w*X) > c, crossed 300 times over the "
-            "window, evenly: G10's guard against Zeno behaviour must not trip on it, and "
+            "window, spread out (0.1 apart at c = 0, 2/15 and 1/15 in turn at c = 0.5): "
+            "G10's guard against Zeno behaviour must not trip on it, and "
             "each crossing's column jump adds up. X is a clock, which BDF integrates "
             "exactly, so 300 restarts cannot move the crossings."
         ),
