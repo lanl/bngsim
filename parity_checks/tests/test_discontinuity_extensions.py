@@ -455,6 +455,27 @@ def test_the_ties_owe_a_refusal_only_where_the_order_decides():
     assert BY_NAME["surface_event"].timeout == gap2.SURFACE_TIMEOUT
 
 
+def test_a_row_on_a_tie_owes_the_time_switchs_right_hand_limit_on_both_sides():
+    """D1: a row on a time crossing or a fixed-time event owes its right-hand
+    limit, one on a state crossing either. At the tie both are on one row, so
+    the reference's two limits there are the state crossing's, with the time
+    switch's jump (or the event) taken on each; off the tie the time switch's
+    row has both of its own limits."""
+    for name, inst, jump, state in (
+        ("state_time_sum", "thr", ("U()", "thr"), ("V()", "k")),
+        ("state_event_tie", "tau", ("Z", "r"), ("W", "k")),
+    ):
+        case = BY_NAME[name]
+        ref = case.reference
+        for row, tied in (((), True), (tuple(case.axes.params[1].items()), False)):
+            p = case.values(row)
+            t = np.array([p[inst]])
+            (_, lo), (_, hi) = ref.fn(p, t, "left"), ref.fn(p, t, "right")
+            assert (lo[jump] == hi[jump]).all() == tied, (name, row)
+            if tied:
+                assert not (lo[state] == hi[state]).all(), (name, row)
+
+
 def test_the_joint_classification_refuses_where_it_has_two_solutions():
     """(p, q) = (-1, -1): reading X's switch with Z's on its branch and Z's
     with X's has two solutions, (W, O) and (O, W), which the contract does not

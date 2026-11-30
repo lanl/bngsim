@@ -24,8 +24,8 @@ DOC = """The coin flips of the discontinuity suite: points whose outcome changes
 as the step sequence moves by an ulp or so, left out of the sweep and the slice
 with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
 family cases come first, #1915's below them with their own count of runs, then
-#1912's and #1913's cases on #1915's runs, and #2046's part 1 last, on #1915's
-runs too.
+#1912's and #1913's cases on #1915's runs, and #2046's parts 1 and 2 last, on
+#1915's runs too.
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -319,6 +319,29 @@ SECTIONS = (
         },
         flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
     ),
+    Section(
+        name="2046-2",
+        set="runs1915",
+        runs_name="RUNS_1915",
+        flips_name="FLIPS_2046_2",
+        cases=(
+            "surface_start",
+            "surface_event",
+            "joint_pair",
+            "kepler_time",
+            "quasi_time",
+            "state_event_tie",
+            "state_time_sum",
+            "state_time_and",
+            "periodic_clock",
+            "floor_state",
+            "mod_state",
+        ),
+        band=True,
+        comment="# ── #2046, part 2: the contract's gaps (states on a surface, switches classified\n# together, time conditions with no closed form, ties, periodic and integer\n# conditions) ──\n#\n# Each point of the eleven cases was run 480 times, as #1915's were. The rule\n# is #1915's part 2's, band included.",
+        why={},
+        flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
+    ),
 )
 
 #: key: (runs passed, kind), for entries a record of these sets cannot measure.
@@ -519,4 +542,4 @@ KIND_OVERRIDES: dict[str, tuple[str, str]] = {
 NEAR_MARK_PHRASE = {"moved": "with #1998's moved state"}
 
 #: The table's last lines, as written.
-TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'
+TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'

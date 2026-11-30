@@ -1631,6 +1631,20 @@ def test_2046s_section_is_measured_on_1915s_runs_in_a_dict_of_its_own():
         assert _flips.ALL[k][2] == _flips.RUNS_1915, k
 
 
+def test_2046s_part_2_is_measured_on_1915s_runs_in_a_dict_of_its_own():
+    """#2046's part 2: its eleven cases, on #1915's 480 runs, band included,
+    their flips in ``FLIPS_2046_2`` and through it in ``ALL``."""
+    sec = next(s for s in I.SECTIONS if s.name == "2046-2")
+    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
+    assert sec.flips_name == "FLIPS_2046_2"
+    from _cases import gap2
+
+    assert set(sec.cases) == {c.name for c in gap2.CASES}
+    for k in _flips.FLIPS_2046_2:
+        assert _flips.ALL[k][2] == _flips.RUNS_1915, k
+        assert k.split("|")[0].split("[")[0] in sec.cases, k
+
+
 def test_a_near_miss_is_read_against_each_runs_own_allowance():
     """#2037: ``clock_step`` holds species to k_state = 1e3 and columns to
     k_sens = 50. A run's column ratio of 45 is 0.9 of its allowance: near,

@@ -2509,7 +2509,9 @@ def state_event_tie(x0: float = 10.0):
         pieces, ts, tau = parts(p)
         W, cw = _linear(t, side, pieces, names)
         sp, cols = _decay(p, t, x0, "X")
-        ie = past(t, tau.v, side, ulps=0)
+        # The event's row owes its right-hand limit (D1 (a)); at the tie the
+        # row's two limits are the state crossing's, the event applied on each.
+        ie = past(t, tau.v, "right" if _near(ts.v, tau.v) else side, ulps=0)
         Z = np.where(ie, p["r"], 1.0)
         zero = np.zeros_like(t)
         cols.update({("X", q): zero for q in names if q != "k"})
@@ -2558,8 +2560,12 @@ def state_time(product: bool, x0: float = 10.0):
         return U, V, ts, thr
 
     def fn(p, t, side):
-        U, V, _, _ = parts(p)
-        u, cu = _linear(t, side, U, names)
+        U, V, ts, thr = parts(p)
+        # A row on a time crossing owes its right-hand limit (D1 (a)); one on a
+        # state crossing may give either (D1). At the tie both are on one row,
+        # so its two limits are the state crossing's, with the time switch's
+        # jump taken on each.
+        u, cu = _linear(t, "right" if _near(ts.v, thr.v) else side, U, names)
         v, cv = _linear(t, side, V, names)
         sp, cols = _decay(p, t, x0, "X()")
         zero = np.zeros_like(t)
