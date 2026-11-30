@@ -71,7 +71,7 @@ print(d["methods"]["ssa"]["status"])  # ok
 | what the model is, and which methods it admits | `print(model.describe())`; `model.describe()["methods"]["ssa"]` gives a status and the reasons; `model.describe(limit=None)` keeps lists past 50 entries |
 | load one format | `Model.from_net(path)`, `Model.from_bngl(path)`, `Model.from_sbml(path)`, `Model.from_antimony(path)` |
 | load text | `Model.from_sbml_string(text)`, `Model.from_antimony_string(text)`; BNGL only from a file |
-| load a BioModels entry | `Model.from_biomodels("BIOMD0000000010")`: fetched once, then cached |
+| load a BioModels entry | `Model.from_biomodels("BIOMD0000000010")`: fetched once, then cached; from a shell, the id as MODEL: `python -m bngsim run BIOMD0000000010 --t-end 100` |
 | choose the method | `bngsim.Simulator(model, method="ode")`; `"ssa"`, `"psa"`; network-free `"nf"` (NFsim) and `"rm"` (RuleMonkey) also take `xml_path=`; `Simulator.METHODS` lists all |
 | run | `sim.run(t_span=(t0, t1), n_points=n)` or `sim.run(sample_times=[...])`; tolerances `sim.run(t_span=(0, 10), rtol=1e-8, atol=1e-10)` |
 | read a run | `result.time`, `result.species`, `result.observables`, `result.expressions`; each takes a name: `result.observables["A"]` |

@@ -96,6 +96,27 @@ Raised as `ModelError`. ``Model.load`` cannot tell a file's format from its suff
 
 Rename the file to a suffix in ``details['expected']``, or call the loader for its format, such as ``Model.from_sbml``.
 
+(code-model-biomodels-id)=
+### `model.biomodels_id`
+
+Raised as `ModelError`. ``Model.load`` was given a BioModels id, such as ``BIOMD0000000010``, and no file of that name exists.
+
+Call ``Model.from_biomodels(details['id'])``. The ``bngsim`` command takes the id as MODEL and fetches it.
+
+(code-model-biomodels-not-found)=
+### `model.biomodels_not_found`
+
+Raised as `ModelError`. BioModels has no such entry, or no such released version of it.
+
+Check the id, and ``details['version']`` when one was asked for.
+
+(code-model-fetch-failed)=
+### `model.fetch_failed`
+
+Raised as `ModelError`. A BioModels entry could not be fetched and no cached copy was used: no network, a host BioModels refuses, or a download that is not the file BioModels publishes.
+
+``details['reason']`` says why and ``details['cache_dir']`` where copies are kept. Follow ``remedies`` where there is one (a cached version, or no refresh), try again later, or download the SBML file yourself and load it by its path.
+
 (code-model-unsupported-construct)=
 ### `model.unsupported_construct`
 

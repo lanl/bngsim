@@ -317,7 +317,7 @@ def test_a_scan_of_a_parameter_that_seeds_a_species_set_is_refused(tmp_path):
 
 def test_steady_state_prints_the_solvers_verdict_and_the_values():
     d = _json(_bngsim("steady-state", CHAIN, "--species", "--json"))
-    assert list(d) == ["model", "call", "parameters", "result", "out", "set"]
+    assert list(d) == ["model", "source", "call", "parameters", "result", "out", "set"]
     ss = Simulator(Model.load(CHAIN)).steady_state()
     f = d["result"]
     assert f["converged"] is ss.converged is True

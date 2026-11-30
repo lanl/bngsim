@@ -11,7 +11,9 @@ command             Python call behind it
 ``guide``           :func:`bngsim.agent_guide`
 ``skill``           ``bngsim.agent_guide(skill=True)``
 ``examples``        :mod:`bngsim.examples`
-``inspect MODEL``   ``bngsim.Model.load(MODEL).describe()``
+``inspect MODEL``   ``bngsim.Model.load(MODEL).describe()``; a BioModels id as
+                    MODEL is ``Model.from_biomodels(MODEL)``, for every
+                    command that takes MODEL
 ``run MODEL``       ``Simulator(Model.load(MODEL), ...).run(...)``: the
                     run's record and :meth:`~bngsim.Result.digest`, the arrays
                     to ``--out``
@@ -285,7 +287,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "methods it admits and why not (bngsim.Model.load(MODEL).describe()). "
         "Runs nothing. A .bngl file is run through BNG2.pl to generate its network.",
     )
-    inspect.add_argument("model", metavar="MODEL", help="a model file (.xml, .sbml, .net, ...)")
+    inspect.add_argument("model", metavar="MODEL", help=_MODEL_HELP)
+    _biomodels_arguments(inspect)
     inspect.add_argument(
         "--limit",
         type=_limit,
@@ -400,8 +403,33 @@ def _run_arguments(p: argparse.ArgumentParser) -> None:
     _out_arguments(p)
 
 
+#: MODEL's help, wherever a command takes one.
+_MODEL_HELP = (
+    "a model file (.xml, .sbml, .net, .ant, .bngl), or a BioModels id such as "
+    "BIOMD0000000010: fetched once, then cached (Model.from_biomodels); a file of "
+    "that name wins"
+)
+
+
+def _biomodels_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--biomodels-version",
+        type=_positive_int,
+        default=None,
+        metavar="N",
+        help="for a BioModels id: the entry's version (default: the latest, or the "
+        "latest already cached)",
+    )
+    p.add_argument(
+        "--biomodels-refresh",
+        action="store_true",
+        help="for a BioModels id: fetch it again even if a copy is cached, and update the cache",
+    )
+
+
 def _model_arguments(p: argparse.ArgumentParser, *, network: bool = True) -> None:
-    p.add_argument("model", metavar="MODEL", help="a model file (.xml, .sbml, .net, .ant, .bngl)")
+    p.add_argument("model", metavar="MODEL", help=_MODEL_HELP)
+    _biomodels_arguments(p)
     if network:
         p.add_argument(
             "--network",
@@ -1135,10 +1163,53 @@ def _examples(args: argparse.Namespace) -> tuple[Any, str]:
     return {"examples": entries}, "\n".join(lines) + "\n"
 
 
-def _inspect(args: argparse.Namespace) -> tuple[Any, str]:
-    from bngsim import Model
+def _is_biomodels_id(args: argparse.Namespace) -> bool:
+    """Whether MODEL names a BioModels entry: an id, and no file of that name
+    (a file wins, as in ``Model.load``)."""
+    from bngsim._biomodels import ID
 
-    description = Model.load(args.model).describe(limit=args.limit)
+    return bool(ID.match(args.model)) and not os.path.lexists(args.model)
+
+
+def _load_model(args: argparse.Namespace) -> Any:
+    """The model MODEL names: ``Model.load`` of a file, or
+    ``Model.from_biomodels`` of a BioModels id (issue #1971)."""
+    from bngsim import Model
+    from bngsim._exceptions import BngsimError
+
+    if not _is_biomodels_id(args):
+        for given, flag in (
+            (args.biomodels_version is not None, "--biomodels-version"),
+            (args.biomodels_refresh, "--biomodels-refresh"),
+        ):
+            if given:
+                _refuse(f"{flag} is for a BioModels id, and {args.model!r} is not one", flag)
+        return Model.load(args.model)
+    try:
+        return Model.from_biomodels(
+            args.model, version=args.biomodels_version, refresh=args.biomodels_refresh
+        )
+    except BngsimError as error:
+        # Name the command's options where the Python call's keywords are named.
+        flags = {"version": "--biomodels-version", "refresh": "--biomodels-refresh"}
+        remedies = getattr(error, "_remedies", None)
+        if remedies:
+            error._remedies = [
+                {**r, "argument": flags.get(r.get("argument"), r.get("argument"))}
+                if r.get("kind") == "pass_argument"
+                else r
+                for r in remedies
+            ]
+        raise
+
+
+def _model_name(args: argparse.Namespace) -> str:
+    """MODEL as the JSON gives it: a file's absolute path, or the BioModels id."""
+    return args.model if _is_biomodels_id(args) else os.path.abspath(args.model)
+
+
+def _inspect(args: argparse.Namespace) -> tuple[Any, str]:
+    description = _load_model(args).describe(limit=args.limit)
     return dict(description), str(description) + "\n"
 
 
@@ -1510,10 +1581,9 @@ def _load_for_run(
     (``save_concentrations``), so the run starts from its initial state; with
     ``save=False`` it is the model's state alone, where a call that starts from
     that state (``parameter_scan``) starts."""
-    from bngsim import Model
     from bngsim._exceptions import BngsimError, UsageError
 
-    model = Model.load(args.model)
+    model = _load_model(args)
     # Before any --set: what a batch's rows would start from without one.
     probe = model.clone() if rows is not None or scanned is not None else None
     done: dict[str, float] = {}
@@ -1728,7 +1798,7 @@ def _run_payload(
     )
     out = _write_out(result, args)
     payload = {
-        "model": os.path.abspath(args.model),
+        "model": _model_name(args),
         "record": _record.record(result, start_state=False),
         "digest": dict(digest),
         "out": out,
@@ -1984,7 +2054,10 @@ def _steady_payload(
             np.savez(f, **arrays)
         out = os.path.abspath(args.out)
     return {
-        "model": os.path.abspath(args.model),
+        "model": _model_name(args),
+        # Where the model came from (Model.describe()["source"]): a run's record
+        # holds it, and a steady state has no record.
+        "source": None if model._source is None else dict(model._source),
         "call": {"name": call, "kwargs": kwargs},
         "parameters": {n: float(v) for n, v in zip(info.param_names, values, strict=True)},
         "result": form,

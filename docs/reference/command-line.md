@@ -36,6 +36,37 @@ report.
 `bngsim inspect` on a `.bngl` file runs BNG2.pl to generate the network, as
 `Model.load` does, and describes that network.
 
+## A model from BioModels
+
+Every command that takes MODEL also takes a BioModels id, such as
+`BIOMD0000000010`, and loads the entry as `Model.from_biomodels` does: fetched
+once, checked against the sha256 BioModels publishes, then read from the cache
+(`~/.cache/bngsim/biomodels`, or `$BNGSIM_BIOMODELS_CACHE_DIR`) with no network.
+
+```bash
+bngsim inspect BIOMD0000000010
+bngsim run BIOMD0000000010 --t-end 100 --json
+bngsim check BIOMD0000000010 --t-end 100 --biomodels-version 4
+```
+
+- **The id is MODEL as given.** A file of that name in the working folder
+  wins, as in `Model.load`, and a path that ends in an id (`models/BIOMD0000000010`)
+  is never fetched.
+- **The version:** `--biomodels-version N` pins one; left out, the latest, or
+  the latest already cached. `--biomodels-refresh` fetches again and updates
+  the cache. Either one beside a file is a usage error (exit 2).
+- **What the JSON says:** `model` is the id, not a path, and the record's
+  `model` (for `steady-state` and its kin, `source`) gives the id, the
+  version, the file name and its sha256, so the run can be made again exactly.
+- **A fetch that fails** exits 1 with the code `model.fetch_failed`: no
+  network, a host BioModels refuses (it refuses some cloud hosts), or a file
+  that is not the one it publishes. Its details give the `id`, `version`,
+  `host`, `reason`, `cache_dir` and `cached_versions`, and where a version is
+  cached its remedy is `--biomodels-version` with that version. An entry or
+  version BioModels does not have is `model.biomodels_not_found`.
+- **Time.** Fetching is part of loading the model, which `--timeout` does not
+  count; each request to BioModels has a limit of 60 seconds.
+
 ## The skill
 
 `bngsim skill` prints the agent guide as a `SKILL.md` file, for agent tools
@@ -108,7 +139,7 @@ bngsim run-bngl model.bngl --out runs/ --json
 - **`run-until`** registers each `--stop-when EXPR` (repeatable, checked in order; the expression reads the observables, a species as its name with `(` and `)` written `_`, and `t`) and runs from the model's initial state to `--t-end`. `run_until` integrates the whole span, then cuts the run at the first output point where a condition holds, so `--n-points` sets how finely the cut falls, and the whole span counts against `--timeout`. A condition met is the answer asked for, not an error: the command exits 0 and prints the cut run, as the `StopConditionMet` carries it, with `"stop_condition"` naming it (`null` when none held). It takes `--n-points` (default one per unit of time), `--seed`, `--rtol` and `--atol`, as `run_until` does, and no `--t-start`, `--sample-times` or `--steady-state`. Its `--method` is `ode`, `ssa` or `psa`, as for `run-batch` and `parameter-scan`: those calls run no network-free engine.
 - **`run-batch`** runs once per row of `--params`, each from the initial state, and **`parameter-scan`** once per value of `--parameter` (`--par-scan-vals 1,2,5`, or all of `--par-min`, `--par-max` and `--n-scan-pts`, with `--log-scale` to space them geometrically; not both; `--no-reset-conc` starts each value where the last ended). Both print what `run --replicates` prints: the record and digest of the rows stacked (`Result.squeeze`), with `"seeds"` for a stochastic method, and for a scan `"parameter"` and `"values"`. `--out` takes `.npz` or `.h5`, one file for every row. They take no `--sample-times` or `--steady-state`: rows a steady state cuts at their own times do not stack, and `steady-state-batch` is the steady state per parameter set. A species `--set` before a scan is the state each value starts from, so a parameter that seeds another species still doses it; a scan of a parameter that seeds a species the `--set` holds is refused, since no value would move it.
 - **`--params ROWS`** is JSON, a list of `{name: value}` objects, or a `.json`, `.csv` or `.tsv` file: a header of names, then a row of numbers per set. A name the model does not have is a usage error, as in `--set`, and so is a name given twice in one row. A species `--set` becomes the initial state every row starts from, so it is refused beside a row whose parameters set a species' starting value: that row's dose would be dropped.
-- **`steady-state`** prints `{"model", "call", "parameters", "result", "out", "set"}`: `call` is the call's name and the keywords given, `parameters` the model's at the call, and `result` the solver's verdict (`converged`, `criterion`, `method_used`, `residual`, `newton_distance`, `continued_run_distance`, `root_stability`, the largest real part of the eigenvalues, the steps) and the values at the state returned: the observables, and with `--species` the species, the largest `--max-columns` of each (default 20), listed in the model's order. It takes `--method integration` or `newton` (the call's `method`, not the simulation method: a steady state is of the ODEs), `--criterion`, `--tol`, `--max-time`, `--max-steps`, `--rtol` and `--atol`. **It exits 7 when the solve did not converge**, with the same output on standard output: `converged` is `false`, and the values are where the solve stopped, which are not the steady state.
+- **`steady-state`** prints `{"model", "source", "call", "parameters", "result", "out", "set"}`: `source` is where the model came from (`Model.describe()["source"]`), `call` is the call's name and the keywords given, `parameters` the model's at the call, and `result` the solver's verdict (`converged`, `criterion`, `method_used`, `residual`, `newton_distance`, `continued_run_distance`, `root_stability`, the largest real part of the eigenvalues, the steps) and the values at the state returned: the observables, and with `--species` the species, the largest `--max-columns` of each (default 20), listed in the model's order. It takes `--method integration` or `newton` (the call's `method`, not the simulation method: a steady state is of the ODEs), `--criterion`, `--tol`, `--max-time`, `--max-steps`, `--rtol` and `--atol`. **It exits 7 when the solve did not converge**, with the same output on standard output: `converged` is `false`, and the values are where the solve stopped, which are not the steady state.
 - **`steady-state-batch`** solves once per row of `--params` (`--n-workers` threads), and `result` gives how many rows converged, the first unconverged rows, and per column statistics across the rows that converged; it exits 7 when any row did not converge. **`steady-states`** searches from `--n-starts` starts (`--seed`, `--upper`, `--decades`, `--dedupe-rtol`, `--tol`, `--n-workers`), and `result` gives each root's stability, multiplicity and residual, and the value at every root of the species that differ most between them; it exits 7 when the search finds no steady state.
 - **`--out`** of the steady-state commands is a `.npz` file: `species_names`, `concentrations` (a row per parameter set for a batch, with the sets as `param_names` and `params`) or `states` (a row per root), `observable_names` and `observables`, and the rest of each result's arrays.
 - **`run-bngl FILE.bngl`** runs the file's actions as `bngsim.run_bngl` does (`--seed`, `--rtol`, `--atol` a number, `--allow-lossy`; `--seed` is refused for a file with no stochastic run, and `--rtol` and `--atol` for one with no ODE run; an action it cannot run as BNG2.pl would is refused before anything runs, exit 3, and an error an action meets while it runs, such as a species the model lacks, exits 1), and prints `{"model", "runs", "out"}`: each run's `index`, `kind`, `label` (its suffix, or `null`), `method` and `digest`, a scan's `"values"` with a digest of its stack, and a bifurcation's sweep back as `"backward"`. `--out DIR` writes each run's arrays to `DIR/N.npz`, or `N-SUFFIX.npz` for a run with a suffix.

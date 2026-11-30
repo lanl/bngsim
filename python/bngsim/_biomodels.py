@@ -90,8 +90,11 @@ def _fetch(model_id: str, version: int | None) -> tuple[dict[str, Any], bytes]:
         answer = _get(f"{BASE}/{urllib.parse.quote(entry)}?format=json")
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
+            what = f"entry {entry!r}" if version is None else f"version {version} of {model_id}"
             raise ModelError(
-                f"BioModels has no entry {entry!r} ({BASE}/{entry} answered 404)"
+                f"BioModels has no {what} ({BASE}/{entry} answered 404)",
+                code="model.biomodels_not_found",
+                details={"id": model_id, "version": version, "host": BASE},
             ) from None
         raise
     try:
@@ -101,7 +104,11 @@ def _fetch(model_id: str, version: int | None) -> tuple[dict[str, Any], bytes]:
         raise _Unreachable("it answered with a web page, not its API's JSON") from None
     main = (meta.get("files") or {}).get("main") or []
     if not main and version is not None:
-        raise ModelError(f"BioModels has no released version {version} of {model_id}")
+        raise ModelError(
+            f"BioModels has no released version {version} of {model_id}",
+            code="model.biomodels_not_found",
+            details={"id": model_id, "version": version, "host": BASE},
+        )
     if not main:
         raise ModelError(f"BioModels lists no main file for {entry!r}")
     if len(main) > 1:
@@ -111,7 +118,8 @@ def _fetch(model_id: str, version: int | None) -> tuple[dict[str, Any], bytes]:
             names = ", ".join(f["name"] for f in main)
             raise ModelError(
                 f"BioModels lists several main files for {entry!r} ({names}); download "
-                "the one you want and load it with Model.from_sbml(path)"
+                "the one you want and load it by its path (Model.from_sbml(path), or the "
+                "path as the bngsim command's MODEL)"
             )
         main = named
     name = main[0]["name"]
@@ -127,12 +135,12 @@ def _fetch(model_id: str, version: int | None) -> tuple[dict[str, Any], bytes]:
     )
     sha256 = hashlib.sha256(data).hexdigest()
     if published and sha256 != published:
-        raise ModelError(
-            f"the file BioModels sent for {where} ({name}) has sha256 {sha256}, not the "
+        raise _Unreachable(
+            f"the file it sent for {where} ({name}) has sha256 {sha256}, not the "
             f"{published} it publishes for that file; try again later"
         )
     if b"<sbml" not in data[:8192].lower():
-        raise ModelError(f"the file BioModels sent for {where} ({name}) is not SBML")
+        raise _Unreachable(f"the file it sent for {where} ({name}) is not SBML")
     return {"id": model_id, "version": version, "file": name, "sha256": sha256}, data
 
 
@@ -176,21 +184,48 @@ def fetch(
     except (_Unreachable, OSError, TimeoutError, http.client.HTTPException) as exc:
         why = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         entry = model_id if version is None else f"{model_id} version {version}"
+        on_disk: list[int] | None = None
+        remedies: list[dict[str, Any]] = []
         if not cache:
             note = f"With cache=False, the cache in {cache_dir} was not read."
         else:
+            from bngsim._error_codes import pass_argument
+
             on_disk = sorted(
                 int(v)
                 for f in cache_dir.glob(f"{model_id}.*.json")
                 if (v := f.name.split(".")[1]).isdigit()
             )
-            note = f"No copy of it is cached in {cache_dir}."
-            if on_disk:
-                note += f" Cached versions: {', '.join(map(str, on_disk))}; pass version=."
+            if refresh and _read_cached(cache_dir, model_id, version) is not None:
+                # A refresh that fails leaves the copy it would have replaced.
+                note = (
+                    f"A copy of it is cached in {cache_dir}: leave out refresh "
+                    "(--biomodels-refresh to the bngsim command) to use it."
+                )
+            else:
+                note = f"No copy of it is cached in {cache_dir}."
+                if on_disk:
+                    note += (
+                        f" Cached versions: {', '.join(map(str, on_disk))}; pass version= "
+                        "(--biomodels-version to the bngsim command)."
+                    )
+                    if version is None:
+                        remedies.append(pass_argument("version", on_disk[-1]))
         raise ModelError(
             f"could not fetch {entry} from {BASE} ({why}). {note} BioModels refuses "
             "some cloud hosts. You can download the SBML file yourself and load it "
-            "with Model.from_sbml(path)."
+            "by its path (Model.from_sbml(path), or the path as the bngsim command's "
+            "MODEL).",
+            code="model.fetch_failed",
+            details={
+                "id": model_id,
+                "version": version,
+                "host": BASE,
+                "reason": str(why),
+                "cache_dir": str(cache_dir),
+                "cached_versions": on_disk,
+            },
+            remedies=remedies,
         ) from None
     if not cache:
         return {**record, "path": None, "data": data}

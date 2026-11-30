@@ -182,7 +182,9 @@ def test_offline_the_message_lists_the_cached_versions(biomodels):
         bngsim.Model.from_biomodels(ID)
     message = str(exc.value)
     assert "(no network). No copy of it is cached" in message
-    assert "Cached versions: 2; pass version=." in message
+    assert "Cached versions: 2; pass version= (--biomodels-version" in message
+    assert exc.value.code == "model.fetch_failed"
+    assert exc.value.remedies == [{"kind": "pass_argument", "argument": "version", "value": 2}]
     assert "<urlopen" not in message
 
 

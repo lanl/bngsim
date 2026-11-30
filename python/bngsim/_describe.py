@@ -824,6 +824,11 @@ def _text(d: dict[str, Any]) -> str:
         lines.append(
             f"Model from {src['format']}: {where}" + (f" (sha256 {sha[:12]})" if sha else "")
         )
+        if src.get("biomodels_id"):
+            lines.append(
+                f"  BioModels {src['biomodels_id']}, version {src.get('biomodels_version')}, "
+                f"file {src.get('biomodels_file')}"
+            )
         if src.get("network"):
             lines.append(f"  network: {src['network']}")
         if src.get("compartment_sizes"):

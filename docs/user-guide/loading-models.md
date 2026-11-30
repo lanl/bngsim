@@ -75,7 +75,9 @@ Watch out for:
 - **Antimony needs an extra:** `pip install "bngsim[antimony]"`. SBML needs
   `python-libsbml>=5.20`, which comes with BNGsim.
 - **`Model.load` reads files only.** `Model.load("BIOMD0000000010")` fetches
-  nothing. Its error tells you to call `Model.from_biomodels`.
+  nothing. Its error, code `model.biomodels_id`, tells you to call
+  `Model.from_biomodels`. The `bngsim` command takes the id as MODEL and
+  fetches it.
 - **`compartment_sizes=`** sets compartment volumes for SBML and Antimony
   models. It is refused for `.net` and `.bngl`, because BNG2.pl folds the
   volumes into the rate constants. Change those in the BNGL source.
@@ -386,8 +388,15 @@ BioModels publishes. It keeps a copy in `~/.cache/bngsim/biomodels` (or
 - **Source.** `model.describe()["source"]` records the id, version, file name
   and sha256.
 - **No network.** If BioModels can't be reached and nothing is cached, the
-  error says so and names the cache directory. BioModels refuses some cloud
-  hosts. There, download the SBML yourself and use `Model.from_sbml(path)`.
+  error says so and names the cache directory, with the code
+  `model.fetch_failed` and, in its details, the versions that are cached.
+  BioModels refuses some cloud hosts. There, download the SBML yourself and
+  use `Model.from_sbml(path)`. An entry or version BioModels does not have is
+  `model.biomodels_not_found`.
+- **From a shell.** Every `bngsim` command that takes MODEL takes an id too,
+  as `bngsim run BIOMD0000000010 --t-end 100`, with `--biomodels-version N`
+  and `--biomodels-refresh` for `version=` and `refresh=` (see
+  [the command](../reference/command-line.md)).
 
 ## `.net` files
 
