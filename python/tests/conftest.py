@@ -436,6 +436,13 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "The issue #1524 probe caps it the same way, so a 34 GB result fails as "
         "MemoryError instead of being allocated; macOS does not enforce the cap",
     ),
+    (
+        "VirtualFree and VirtualQuery are Windows'",
+        _ANYWHERE,
+        "issue #2106's probe asks Windows with VirtualQuery whether MIR's code was "
+        "released with VirtualFree; the bug and the fix are Windows-only, and on "
+        "other platforms MirJit releases code through MIR's default allocator as before",
+    ),
     ("tomllib is 3.11+", _ANYWHERE, "stdlib module absent on 3.10, which is still supported"),
     (
         "C locale is UTF-8",

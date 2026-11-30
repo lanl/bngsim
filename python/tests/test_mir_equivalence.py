@@ -904,9 +904,10 @@ def test_a_finished_or_abandoned_mir_context_gives_its_code_memory_back():
     )
     assert done.returncode == 0, (done.returncode, done.stdout[-200:], done.stderr[-2000:])
     got = json.loads(done.stdout.strip().splitlines()[-1])
+    shown = json.dumps(got)  # a str, so pytest does not shorten it
     # Controls: the probe sees MIR's code, and the failures happened.
-    assert got["mappings"] >= 1 and got["f_executable_alive"] and got["bytes_alive"] > 0, got
-    assert got["abandoned"] == 20, got
-    assert not got["f_executable_after"], got
-    assert got["bytes_after_finished"] == 0, got
-    assert got["bytes_after_abandoned"] == 0, got
+    assert got["mappings"] >= 1 and got["f_executable_alive"] and got["bytes_alive"] > 0, shown
+    assert got["abandoned"] == 20, shown
+    assert not got["f_executable_after"], shown
+    assert got["bytes_after_finished"] == 0, shown
+    assert got["bytes_after_abandoned"] == 0, shown
