@@ -326,7 +326,8 @@ their key and judge fewer points, their group having lost a flip or a carrier
 `[c=50.74]` on aligned31, and `step_state`'s two); each holds on every draw.
 No other row's outcome or subclass changed, and one row's mark names another
 issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and
-#1985's now (below). The sweep has 11,727 rows.
+#1985's now (below). The sweep had 11,727 rows; #2046's part 1 (below) adds
+1,122, for 12,849, and 50 table entries (`FLIPS_2046`), for 679.
 
 - **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
   one outcome on every run, none near its allowance. The four clock cases did
@@ -1076,3 +1077,80 @@ run of a slide refuses its columns by name on all but a few step sequences
 (#2028). The parked states on
 their surfaces, at rest beside one and set onto one by an event, are right, or
 refused as #1279's and #1548's rules permit, outside #2020's short Y.
+
+## #2046's gaps in the contract, part 1: grazing, Zeno, many crossings and D8
+
+The contract (`docs/development/integrator-contract.md`) listed guarantees no
+case checked. Part 1 adds a case for three of them (`_cases/gap.py`), each
+against a closed form or a refusal the contract owes:
+
+| case | law | rows |
+|---|---|---|
+| `graze_near` | X' = a(T - t) rises to a peak of aT²/2 = 6.25 and falls; Y grows at k while X > c | c = 6.1 (two crossings, \|X'\| = 0.077 at each) and 6.3 (the peak missed) |
+| `graze_close` | the same at c = 6.24: crossings 2 apart where \|X'\| = 0.02 | one |
+| `graze_exact` | the same with c = aT²/2, a tangent at t = T: every column of a, T or c owes `SensitivityRefusedForParametersError` (G5, D12) | T = 25 and 12.5 |
+| `zeno_time` | Y grows while sin(1/(T - t)) > 0, whose crossings accumulate at T: every point owes D6's `solver.chattering` | T = 25 and 12.5 |
+| `many_crossings` | Y grows while cos(w·X) > c, X a counter clock: 300 crossings over the window, which G10's guard must not take for Zeno behaviour | w = 10π and π, c = 0 and 0.5 |
+| `guard_sqrt`, `clamp_sqrt`, `abs_sqrt` | X drains through 0 at t* = x0/kd, and Y grows at `if(X>0,X^0.5,0)`, `sqrt(max(X,0))` or `sqrt(abs(X))` (BIOMD0000000373's form): branches not finite past their surface (D8). Plain runs only | t* = 10, 25 and 50 (past the window) |
+| `guard_pow`, `clamp_pow`, `abs_pow` | the same at X^1.5, with the columns | as above |
+| `log_surface` | Y grows at `if(X>0,log(X),0)`, not finite on its own surface: a run whose window reaches t* owes D8's `solver.branch_not_finite` | as above |
+
+**What the frame gains.** `Owed.code`: an owed refusal can name its stable code
+(`BngsimError.code`) where the class alone is too broad, as D6's and D8's plain
+`SimulationError` are; a refusal of the right class with another code fails,
+and says which code it carried.
+
+**Why the √ drains have no columns.** X^0.5's slope is infinite at 0, so a
+column's integrand goes as (t* - t)^(-1/2) there: a crossing located CVODES's
+root tolerance (about 5e-13) short of t* moves dY/dkd by t*·sqrt(5e-13/kd),
+1.6e5 times its tolerance at rtol 1e-12, for any engine. The X^1.5 drains are no
+more finite past the surface, and their slope there is finite.
+
+**The judges and budgets.** `graze_close` takes k = 5e3: near a graze each
+crossing is located only to the run's error in X over |X'|, about 312 rtol here,
+which Y and every column read twice, so its error is the problem's own
+conditioning. `clamp_pow` and `abs_pow` cut a run at 2 s: their columns run on
+CVODES's difference quotient, which at rtol 1e-12 takes 19 to 44 million steps
+(#2081); the slowest run of theirs that passes takes 0.08 s.
+
+**What the sweep found.** Every point was run 480 times, on `runs1915`, as
+#1915's were (main at 9aea5838, macOS arm64; records at suite 7546a849, after
+which only marks, slices, texts and the table changed). The 260 marks fail on
+all 480. Every other point passes on all 480, apart from 50 left out in
+`_cases/_flips.py` (`FLIPS_2046`): 22 of `log_surface`'s column points, which
+fail every run but as `run.failed` on most and with a solver code on the rest;
+#1799's short row on a stop, on the drains' aligned and offset grids at rtol
+1e-10 (the clamp's and abs's) and 1e-12 (the guard's); six of the clamp's and
+abs's column points at rtol 1e-10 that came within 2 times of their allowance;
+one where X's own column came back past it on the difference quotient; and five
+carriers, `guard_pow`'s rtol 1e-12 columns on the row whose X never reaches 0,
+left out so their convergence rows hold (13 to 19 times their tolerance at the
+median, past the rule's floor of 30 on up to 98 runs). The sweep adds 1,122
+rows.
+
+* **#2079 (new)**: a state that touches its threshold and leaves it is
+  refused as come to rest on the surface whenever a row falls at the touch,
+  plain runs included (`graze_exact`'s column runs on a grid with a row at
+  T; marked against #2055, which owes their refusal).
+* **#2080 (new)**: a switch on a counter clock's state is read both as a state
+  switch and as a clock condition, and every column that moves its crossings
+  is refused as a tie with itself (`many_crossings`, all 60 column points).
+* **#2081 (new)**: a sensitivity run on CVODES's difference quotient cannot meet
+  rtol 1e-12: 19 to 44 million steps, Y off by 1e4 times its tolerance, on
+  every row of `clamp_pow` and `abs_pow`, the row whose X stays above 0 among
+  them.
+* **#2082 (new)**: a column is refused because a parameter not asked for sits
+  in a time condition (`zeno_time`'s k column).
+* **#2055 and #2057** (phase 3, owed refusals the engine does not give yet):
+  `graze_exact`'s columns are returned, or refused as come to rest; `zeno_time`
+  is refused as `run.failed`, where D6 owes `solver.chattering`; and
+  `log_surface`'s plain runs return a value where D8 owes
+  `solver.branch_not_finite`. That value is right, to 78 to 400 times rtol:
+  today's live comparison flips the branch inside the step that crosses, which
+  G1 forbids.
+
+What behaves: two crossings near a graze, and a peak just missed, at every
+tolerance; 300 crossings of one switch in plain runs, which no guard takes for
+Zeno behaviour; and every drain whose branch is not finite past its surface,
+the corpus's `sqrt(abs(x))` among them, in plain runs and, at q = 3/2, with
+the guard's columns.

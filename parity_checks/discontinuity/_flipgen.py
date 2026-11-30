@@ -35,7 +35,7 @@ signatures no rule names (a new kind of failure is a finding to file, not an
 entry to write blind); a carried entry the record contradicts.
 
 ``check`` compares a generated module with the committed one by what it
-means: ``RUNS``, ``RUNS_1915``, ``WHY``, ``FLIPS``, ``FLIPS_1915``, ``FLIPS_1912``, ``ALL``
+means: ``RUNS``, ``RUNS_1915``, ``WHY``, each section's ``FLIPS`` dict, ``ALL``
 and every case's ``for_case``.
 """
 
@@ -339,12 +339,40 @@ def kind_1912(key: str, pt: ST.Point) -> str | None:
     return None
 
 
+def kind_2046_1(key: str, pt: ST.Point) -> str | None:
+    """#2046 part 1's, each held to the failure its text names: a row on a
+    stop come back short (#1799); on the clamp's and the abs's difference
+    quotient (#2081) X's own column off, alone or beside short rows; and
+    ``log_surface``'s columns, which fail every run but as run.failed on some
+    and with a solver code on others, where D8 owes its refusal (#2055)."""
+    if _lost(pt):
+        return None
+    name = _case(key)
+    short = {"short_row", "late_row"}
+    sigs = set(pt.sigs)
+    if pt.passed and sigs <= short:
+        return "short"
+    if name in ("clamp_pow", "abs_pow") and pt.passed:
+        dq = {s for s in sigs if s.startswith("tol:dX()/")}
+        if dq and sigs <= short | dq:
+            return "short_or_dq" if sigs & short else "dq_column"
+    if (
+        name == "log_surface"
+        and pt.passed == 0
+        and len(pt.types) > 1
+        and sigs <= {"EXCEPTION:SimulationError", "conv", "stall"}
+    ):
+        return "d8_type"
+    return None
+
+
 KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
     "1914": kind_1914,
     "1915-1": kind_1915_1,
     "1915-2": kind_1915_2,
     "1915-3": kind_1915_3,
     "1912": kind_1912,
+    "2046-1": kind_2046_1,
 }
 
 
@@ -693,7 +721,7 @@ def check(text: str, committed=None, cases=None) -> list[str]:
     for name in ("RUNS", "RUNS_1915"):
         if ns.get(name) != getattr(committed, name):
             out.append(f"{name}: {ns.get(name)!r} for {getattr(committed, name)!r}")
-    for name in ("WHY", "FLIPS", "FLIPS_1915", "FLIPS_1912", "ALL"):
+    for name in ("WHY", *dict.fromkeys(sec.flips_name for sec in I.SECTIONS), "ALL"):
         a, b = ns.get(name, {}), getattr(committed, name, {})
         for k in sorted(set(a) | set(b)):
             if a.get(k) != b.get(k):

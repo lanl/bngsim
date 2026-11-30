@@ -22,6 +22,8 @@ from _closed_forms import (
     zeno_time,
 )
 
+from _cases import _families as F
+from _cases.pulse import _known
 from _cases.step import STATE_GRIDS
 
 #: Every case here but zeno_time has a state switch, located only to the run's
@@ -236,8 +238,10 @@ def _drain(name: str) -> Case:
         axes=Axes(params=DRAIN_ROWS, grids=GRIDS, sens=sens),
         slice=(
             point(1e-6, Uniform(4), ()),
-            point(1e-8, Uniform(31), cols),
-            point(1e-10, Aligned(2), cols, kd=0.4),
+            # log_surface's base row's columns fail as one type on some runs and another on
+            # the rest (in _flips); kd = 0.4's fail as one, and its mark runs here.
+            point(1e-8, Uniform(31), cols, **({"kd": 0.4} if name == "log_surface" else {})),
+            point(1e-10, Aligned(2), (), kd=0.4),
             point(1e-12, Aligned(31), ()),
             point(1e-8, OFFSET, cols, kd=0.2),
         ),
@@ -246,7 +250,7 @@ def _drain(name: str) -> Case:
     )
 
 
-CASES = (
+_CASES = (
     Case(
         name="graze_near",
         family="step",
@@ -408,3 +412,109 @@ CASES = (
     ),
     *(_drain(n) for n in DRAIN_LAWS),
 )
+
+
+# ── The marks: what each fails with on main, and the issue whose fix flips it ─
+
+ALL = ("1e-06", "1e-08", "1e-10", "1e-12")
+GRAZE_ROW = {"a": 0.08, "T": 12.5}
+
+GRAZE_RETURNED = (
+    AssertionError,
+    "#2055: a grazing jump's moving columns are returned, where the contract owes their "
+    "refusal (G5, D12)",
+)
+GRAZE_REST = (
+    "SimulationError",
+    "#2055: a grazing jump's moving columns owe their refusal (G5, D12); today a row at the "
+    "touch has the run refused as come to rest on the surface (#2079)",
+)
+ZENO_FAILED = (
+    "SimulationError",
+    "#2057: Zeno behaviour is refused as run.failed (its changes could not be counted), where "
+    "D6 owes solver.chattering",
+)
+ZENO_COLUMN = (
+    "SensitivityUnsupportedError",
+    "#2057: the k column is refused as unsupported, for T in the condition (#2082), where D6 "
+    "owes solver.chattering",
+)
+READ_TWICE = (
+    "SensitivityRefusedForParametersError",
+    "#2080: the switch is read as a state switch and as a clock condition, and its columns are "
+    "refused as a tie with themselves",
+)
+DQ_STALL = (
+    "SimulationTimeout",
+    "#2081: the columns run on the difference quotient, which at rtol 1e-12 takes millions of "
+    "steps, past the case's 2 s",
+)
+LOG_RETURNED = (
+    AssertionError,
+    "#2055: the run returns a value where D8 owes solver.branch_not_finite (today's live "
+    "comparison flips the branch inside a step, which G1 forbids)",
+)
+LOG_SOLVER = (
+    "SimulationError",
+    "#2055: the run fails with a solver code (CV_CONV_FAILURE, or no progress), where D8 owes "
+    "solver.branch_not_finite",
+)
+COLS_OF = {"graze_exact": (GRAZE_COLS, ("c",)), "many_crossings": (MANY_COLS,)}
+
+MARKS = {
+    "graze_exact": {
+        (2055, GRAZE_RETURNED): [
+            *(({}, cols, ALL, ("u4",)) for cols in COLS_OF["graze_exact"]),
+            *(
+                (GRAZE_ROW, cols, ALL, ("u4", "u31", "offset31"))
+                for cols in COLS_OF["graze_exact"]
+            ),
+        ],
+        (2055, GRAZE_REST): [
+            *(
+                ({}, cols, ALL, ("u31", "aligned2", "aligned31", "offset31"))
+                for cols in COLS_OF["graze_exact"]
+            ),
+            *(
+                (GRAZE_ROW, cols, ALL, ("aligned2", "aligned31"))
+                for cols in COLS_OF["graze_exact"]
+            ),
+        ],
+    },
+    "zeno_time": {
+        (2057, ZENO_FAILED): [(row, (), ALL, ("u4", "u31")) for row in ({}, {"T": 12.5})],
+        (2057, ZENO_COLUMN): [(row, ("k",), ALL, ("u4", "u31")) for row in ({}, {"T": 12.5})],
+    },
+    "many_crossings": {
+        (2080, READ_TWICE): [
+            (row, MANY_COLS, ALL, F.ALL_GRIDS) for row in ({}, {"w": math.pi}, {"c": 0.5})
+        ],
+    },
+    **{
+        name: {
+            (2081, DQ_STALL): [(row, DRAIN_COLS, ("1e-12",), F.ALL_GRIDS) for row in DRAIN_ROWS]
+        }
+        for name in ("clamp_pow", "abs_pow")
+    },
+    "log_surface": {
+        (2055, LOG_RETURNED): [(row, (), ALL, F.ALL_GRIDS) for row in ({}, {"kd": 0.4})],
+        (2055, LOG_SOLVER): [
+            ({}, DRAIN_COLS, ("1e-12",), ("aligned2",)),
+            ({"kd": 0.4}, DRAIN_COLS, ALL, ("aligned2", "u4")),
+            (
+                {"kd": 0.4},
+                DRAIN_COLS,
+                ("1e-06", "1e-08", "1e-12"),
+                ("aligned31", "offset31", "u31"),
+            ),
+        ],
+    },
+}
+
+
+def _marked(case: Case) -> Case:
+    table = MARKS.get(case.name)
+    return F.with_marks(case, _known(case, table)) if table else case
+
+
+CASES = tuple(_marked(c) for c in _CASES)

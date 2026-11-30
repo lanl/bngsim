@@ -797,7 +797,8 @@ def test_the_input_describes_the_committed_table():
     for sec in I.SECTIONS:
         g.entries[sec.name] = {}
         g.why[sec.name] = {}
-    for k, v in {**_flips.FLIPS, **_flips.FLIPS_1915, **_flips.FLIPS_1912}.items():
+    every = {n: getattr(_flips, n) for n in dict.fromkeys(s.flips_name for s in I.SECTIONS)}
+    for k, v in {k: v for d in every.values() for k, v in d.items()}.items():
         g.entries[sec_of[k.split("|", 1)[0].split("[", 1)[0]]][k] = v
     generated_why = set(_flips.WHY) - {w for s in I.SECTIONS for w in s.why}
     for w in generated_why:
@@ -1615,6 +1616,19 @@ def test_1912s_section_is_measured_on_1915s_runs_with_its_texts():
         assert "#1779" in sec.why[kind], kind
     for kind in ("weak_twice", "weak_cols"):
         assert "with no error" in sec.why[kind], kind
+
+
+def test_2046s_section_is_measured_on_1915s_runs_in_a_dict_of_its_own():
+    """#2046's part 1: the contract's gap cases, on #1915's 480 runs, band
+    included, their flips in ``FLIPS_2046`` and through it in ``ALL``."""
+    sec = next(s for s in I.SECTIONS if s.name == "2046-1")
+    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
+    assert sec.flips_name == "FLIPS_2046"
+    from _cases import gap
+
+    assert set(sec.cases) == {c.name for c in gap.CASES}
+    for k in _flips.FLIPS_2046:
+        assert _flips.ALL[k][2] == _flips.RUNS_1915, k
 
 
 def test_a_near_miss_is_read_against_each_runs_own_allowance():
