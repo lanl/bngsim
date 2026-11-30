@@ -89,7 +89,7 @@ Found along the way, and left for the maintainer to decide:
 The contract leaves three numbers to this table: when `ġ` is zero to within its
 rounding, D6's guard against chattering and Zeno behaviour, and when two state
 crossings are one instant. Two more follow from it. The first has its value
-since #2049: `kTermInputUlps`, under "The new engine's constants" below. The
+since #2049: `kTermEps`, under "The new engine's constants" below. The
 others have none yet; each needs one, with its derivation and its test, before
 phase 3 relies on it. Today's nearest constants are where to start, not the
 answer.
@@ -100,7 +100,7 @@ then. No test checks that today, and it stays open.
 
 | the number | where the contract asks for it | today's nearest |
 |---|---|---|
-| when `ġ⁻` or `ġ⁺` is zero to within its rounding: a grazing crossing, the edge of a slide, a flow that holds a state on its surface (set: `kTermInputUlps`, #2049) | the crossing record; G5, G8, G9 | `kTransversalityRelFloor` (1e-8 of the terms, for events and the stall carry), `kStateSwitchSlideRelTol` (1e-6, for slides), the reach of the δt ladder (`kStateSwitchNudgeGrowth`, `kStateSwitchNudgeTries`), and `kStartHoldUlps` for a trigger on its threshold at the start |
+| when `ġ⁻` or `ġ⁺` is zero to within its rounding: a grazing crossing, the edge of a slide, a flow that holds a state on its surface (set: `kTermEps`, #2049) | the crossing record; G5, G8, G9 | `kTransversalityRelFloor` (1e-8 of the terms, for events and the stall carry), `kStateSwitchSlideRelTol` (1e-6, for slides), the reach of the δt ladder (`kStateSwitchNudgeGrowth`, `kStateSwitchNudgeTries`), and `kStartHoldUlps` for a trigger on its threshold at the start |
 | K and the floor: when one switch's crossings accumulate | G10, D6 | no count of a rate-law switch's crossings; the nearest is the hold's `kStateSwitchHoldAfter` (4 declined crossings in a row). For events, `CHATTER_LIMIT` (50) and `CASCADE_LIMIT` (100,000 batches within CVODES's root tolerance), which D6 keeps |
 | when two state crossings are one instant | G7, D2 ("within the root finder's tolerance") | CVODES's own bracket, 100 unit roundoffs of `abs(t) + abs(h)`; `kEventRootSlack` (256 ulps of the time, which misses the step's share); `kStateSwitchTauAgreeTol` (1e-4) for whether they share one τ |
 | when two crossings are too close for their order to be known | G3 (a state crossing is known only to the run's own accuracy), G7 | #1025's window and check against a tighter run: `kOrderWindowTolerances`, `kOrderTighten`, `kOrderConfirmMargin` |
@@ -224,7 +224,7 @@ nearly tangent (#144).
 | `kSensFloorEps` (7280) | ε, the unit roundoff | Floors each sensitivity tolerance at the rounding of the sum that forms the column's derivative and of the column itself (#177) | **derived**: one ε, the smallest defensible | #177: `tests/data/sens_scale_cancellation.net`, 183,219 steps where the plain run takes 210 | **pinned** against removal: `test_sensitivity_error_floor.py::test_sensitivity_solve_does_not_micro_step` | stays |
 | `kSensFloorTauFraction` (7286) | 1e-3 of the horizon | The time scale that turns the rounding of the column's derivative into a tolerance | **measured**, by its comment, in a table in `dev/issue177`, which is not in the repository and not in #177's thread | #177 | **pinned** against removal: the test above | stays; `BNGSIM_SENS_ERROR_FLOOR_TAU` overrides it |
 | `kSensUnresolvableRelease` (7305) | 1e6 | A row #183 relaxed goes back under error control only once its tolerance clears the column's rounding by this | **set by a case**: one case on each side, 1e6 picked in the ten orders between them. The comment and the commit disagree on which case set which side | #183: Smith2013 (BIOMD0000000474) | **reached only**: `test_sensitivity_unresolvable_rows.py::test_smith_sensitivity_column_finishes` asserts that the columns finish; the step test the comment names was not found | stays |
-| `kTransversalityRelFloor` (8941) | 1e-8 of the terms `ġ` is summed from | Refuses a state-triggered event's columns where `ġ` cancels to within it, and skips a stalled carry's jump there (#144, #322) | **derived**: each factor is a difference quotient good to about 1e-10, so a sum cancelled to 1e-8 leaves about 1% noise in τ | #144: two productions at 5e7 and 5e7 + 0.5, trigger on A − B | **pinned** against a fall below 5e-9: `test_event_sensitivity.py::test_unresolvable_crossing_rate_refuses_rather_than_dividing` | re-derived: the contract's "`ġ` zero to within its rounding" (G5, G9); with `g_x` read off the tree, the rounding is a few ulps of the sum. Set as `kTermInputUlps` (#2049) |
+| `kTransversalityRelFloor` (8941) | 1e-8 of the terms `ġ` is summed from | Refuses a state-triggered event's columns where `ġ` cancels to within it, and skips a stalled carry's jump there (#144, #322) | **derived**: each factor is a difference quotient good to about 1e-10, so a sum cancelled to 1e-8 leaves about 1% noise in τ | #144: two productions at 5e7 and 5e7 + 0.5, trigger on A − B | **pinned** against a fall below 5e-9: `test_event_sensitivity.py::test_unresolvable_crossing_rate_refuses_rather_than_dividing` | re-derived: the contract's "`ġ` zero to within its rounding" (G5, G9); with `g_x` read off the tree, the rounding is a few ulps of the sum. Set as `kTermEps` (#2049) |
 
 ### Lines 12,080 to 12,220: a state switch's restart, jump or bend, and the restart test
 
@@ -285,7 +285,7 @@ one step (PR #1604, #1623), #908's hold, the slides stepped along their surfaces
 | `kMostSlides` (12274) | 4 slides at once | Caps the slides followed at once; one beyond it chatters | **none stated** | #1623: two slides took 500,716 steps at rtol 1e-4 | **pinned** only that it is at least 2: `test_net_state_switch_stepping.py::test_two_slides_in_one_run_are_both_stepped_along` and `::test_two_slides_on_one_counter_clock_are_both_stepped_along` | goes: G8 names no count, and D5 refuses a joint slide |
 | `kSlidesApart` (12275) | 1e-6 of `ġ` on both sides of a slide | Whether two slides are apart, so that each is blended on its own | **none stated**: the same 1e-6 as `kStateSwitchSlideRelTol` | #1623 | **none**: in the two tests above one slide moves the other's `ġ` by exactly 0, so the two are always apart; the suite's `slide_pair` (#1634) may turn on it | goes: G8 and D5 decide it from the expression |
 | `kGolden` (12599) | (√5 − 1)/2 | The golden-section refinement of the restart test's best reading, 24 steps (`flow_carries_state_switch`) | **derived**: a mathematical constant | #907's review: a hump near the tolerance's edge, lost on 25 of 242 runs | **reached only**: `test_net_state_switch_stepping.py::test_a_hump_that_only_just_clears_its_band_restarts`; any ratio between 0.5 and 1 still narrows the bracket | goes: G3 has no restart test |
-| `kStateSwitchSlideRelTol` (12837) | 1e-6 of the sum of the terms `ġ` is summed from | A flow under it is zero within cancellation, a graze or a rest, not a slide (the slide refusal in a sensitivity run; a plain run's held slide) | **none stated**: about 4.5e9 ulps, far above rounding | #926: `if(Sobs<1,amp,-amp)`, dS/damp 1.5 for 0 | **reached only**: `test_slide_along_state_switch_surface.py::test_a_slide_is_refused`, whose flows are the whole of their terms, so any value below 1 passes | re-derived: the contract's "`ġ` zero to within its rounding" (G5, G8, G9), set as `kTermInputUlps` (#2049) |
+| `kStateSwitchSlideRelTol` (12837) | 1e-6 of the sum of the terms `ġ` is summed from | A flow under it is zero within cancellation, a graze or a rest, not a slide (the slide refusal in a sensitivity run; a plain run's held slide) | **none stated**: about 4.5e9 ulps, far above rounding | #926: `if(Sobs<1,amp,-amp)`, dS/damp 1.5 for 0 | **reached only**: `test_slide_along_state_switch_surface.py::test_a_slide_is_refused`, whose flows are the whole of their terms, so any value below 1 passes | re-derived: the contract's "`ġ` zero to within its rounding" (G5, G8, G9), set as `kTermEps` (#2049) |
 | `kStateSwitchSlideUlps` (12840) | 64 ulps of the residual: of each species it reads, weighted by the size of `∂g/∂xⱼ` | How far either side of the surface the slide refusal reads each side's flow | **none stated** | #926, #952: a state at rest short of a threshold read as a slide | **reached only**: `test_slide_along_state_switch_surface.py::test_a_slide_is_refused` and `::test_a_state_that_comes_to_rest_on_a_continuous_switch_is_not_a_slide`; values several factors of 8 away give the same verdicts | goes: G5 reads no probes nudged either side; G8, G9 |
 | `kStateSwitchSlideWidenings` (12843) | 12 widenings of that hair, 8 times each: up to about 5.5e11 ulps, a part in 1e4 | When the slide refusal gives up reading the two sides of a residual that rounds far more coarsely than its species | **derived** in part: the ceiling is worked out; why a part in 1e4 is enough is not stated (it replaced 4) | #926: `if(exp(Sobs)<lvl,amp,-amp)` from S = −1 | **pinned** against a fall to about 5: `test_slide_along_state_switch_surface.py::test_a_slide_along_a_surface_that_is_not_a_level_is_refused` | goes: G5, G8, G9 |
 | `kStateSwitchHeld` (12846) | 0.25: how fast the residual closed on its surface, over how fast its flow closes | Whether a state beside a surface with a slide's flows is held there (and refused) or still on its way | **derived**, loosely: an arriving state's ratio is about 1, a held one's about 0, and 0.25 sits between | #926: 64 runs refused short of the surface and 42 slides wrong | **pinned** against a rise past about 1: `test_slide_along_state_switch_surface.py::test_a_state_in_the_band_whose_flow_changes_on_the_way_is_not_a_slide` and `::test_a_state_inside_a_wide_band_that_has_not_arrived_is_not_a_slide` | goes: G8, where a slide is the record's `ġ⁺ < 0` |
@@ -336,21 +336,36 @@ of them.
 
 | constant (file) | value and scale | what it guards | how it was set | first needed by | pinned by | phase 3 |
 |---|---|---|---|---|---|---|
-| `kTermInputUlps` (`src/crossing_record.hpp`) | 16 ulps of each term: a sum of k nonzero terms whose magnitudes add to S is zero to within its rounding where its absolute value is at most (k + 16)·ε·S | The contract's "zero to within its rounding" of a normal speed `ġ = g_x·f + g_t`: a grazing crossing (`ġ⁻`), the edge of a slide (`ġ⁺`), and a flow that holds a state on its surface (G9). Also of a column's numerator `g_p + g_x·s⁻`: a column whose numerator is zero to within it does not move its crossing, and its τ is 0 | **derived**: forming k terms and summing them in order rounds by at most γ_k = k·u/(1 − k·u) of S, with u = ε/2 (Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., §3.1), which k·ε covers about twice over. Each term is a product of two factors, each taken to be within 8 ulps of its exact value, as a value computed in at most 16 rounded operations with no cancellation is; so each term is within 16·ε of its own size | #2049 (phase 3.2); no case yet ("What no case checks yet" in the contract lists a grazing crossing) | **pinned** both ways, to [12.6, 18): `tests/test_crossing_record.cpp`'s `test_an_exact_zero_with_each_factor_eight_ulps_off_reads_as_zero` (a product difference that is exactly 0, each factor moved 8 ulps the way that grows it, must read as 0) and `test_a_speed_past_what_rounding_allows_reads_as_a_crossing` (a speed of 40·ε over two terms of 1 must read as a crossing) | new; it takes the place of `kTransversalityRelFloor` and `kStateSwitchSlideRelTol` |
+| `kTermEps` (`src/crossing_record.hpp`) | 16·ε of each term's size: a sum of k nonzero terms whose sizes add to S is zero to within its rounding where its size is at most (k + 16)·ε·S | The contract's "zero to within its rounding" of a normal speed `ġ = g_x·f + g_t`: a grazing crossing (`ġ⁻`), the edge of a slide (`ġ⁺`), and a flow that holds a state on its surface (G9). A column's numerator `g_p + g_x·s⁻` is not judged by it: it is taken as computed, and at a graze every column whose numerator has a nonzero term is refused | **derived**: forming k terms and summing them in order rounds by at most γ_k = k·u/(1 − k·u) of S, with u = ε/2 (Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., §3.1), which k·ε covers about twice over. Each term is a product of two factors, each taken to be within 8·ε of its exact value, as a value computed in at most 16 rounded operations with no cancellation is; so each term is within 16·ε of its own size | #2049 (phase 3.2); no case yet ("What no case checks yet" in the contract lists a grazing crossing) | **pinned** both ways, to [13.98, 18): `tests/test_crossing_record.cpp`'s `test_an_exact_zero_with_each_factor_eight_ulps_off_reads_as_zero` (a product difference that is exactly 0, each factor just above 1 and moved 8·ε the way that grows it, must read as 0) and `test_a_speed_past_what_rounding_allows_reads_as_a_crossing` (a speed of 40·ε over two terms of 1 must read as a crossing) | new; it takes the place of `kTransversalityRelFloor` and `kStateSwitchSlideRelTol` |
 
 `kTransversalityRelFloor` and `kStateSwitchSlideRelTol` sit at 1e-8 and 1e-6 of
 the same terms, about 4.5e7 and 4.5e9 ulps, set for factors that were
 difference quotients good to about 1e-10. With `g_x` read off the tree (#1922)
 and the flows the engine's own, the factors are good to a few ulps, and the
-bound is a million times tighter and more. A state-triggered event whose `ġ⁻`
-lies between (k + 16)·ε and 1e-8 of its terms has its columns refused today, and
-has them under the new rule.
+bound is a million times tighter and more. So the rule refuses far fewer
+crossings as grazing than today's engine does, and where it does not refuse,
+it does not say how many digits τ keeps (the second item below).
 
 What the rule does not catch:
 
-- **A factor computed with a cancellation in it**, such as a flow that is the
-  difference of two nearly equal rates, can be off by more than 8 ulps of its
-  own size. The rule then reads its error as a speed.
+- **A flow computed with a cancellation in it**, such as the difference of two
+  nearly equal rates, can be off by far more than 8·ε of its own size, and the
+  rule then reads its error as a speed. The record holds each flow, not the
+  terms it was summed from. On the commonest surface, one species against a
+  threshold (`X − c`), ġ has one term, which is never within its own rounding:
+  such a crossing grazes, sits at the edge of a slide, or has a flow that holds
+  it (G9's cases 3 and 5), only where that flow is exactly 0. A balanced flow,
+  `k1 − k2·X` at `X = k1/k2`, reads as a small speed off the surface. Catching
+  it would need each flow's own terms in the record, which the contract's
+  record does not hold.
+- **A speed just past the bound keeps few of τ's digits.** τ divides by ġ⁻, so
+  its relative error is about the bound over |ġ⁻|. Two terms of about 1 whose
+  true speed is 14·ε, each factor 8·ε off, compute as 38·ε: the crossing reads
+  as transversal, and with a numerator of 1, τ comes back −1/(38·ε) ≈ −1.19e14
+  for −1/(14·ε) ≈ −3.22e14, unrefused. The rule
+  decides the crossing's kind, not whether τ is resolved; how near grazing a
+  column may come before it is refused is left open, as is the run's own error
+  in ġ⁻, which is of the order of its tolerance, not of ε.
 - **A speed that is small without cancelling.** Where `ġ` itself passes through
   0 at the surface, as at a cubic touch (g ∝ (t − t*)³ along the run) or a flow
   that vanishes as it crosses, a crossing located a hair past the surface has a

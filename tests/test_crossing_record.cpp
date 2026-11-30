@@ -554,7 +554,7 @@ static int test_an_events_assigned_and_unassigned_rows_match_the_solution() {
     // the batch it may sit in.
     cr::Record in_batch = r;
     in_batch.event->place = 2;
-    in_batch.event->reads = cr::ReadsAt::ArmingFire;
+    in_batch.event->reads_trigger_time = false;
     in_batch.event->armed_by = 1;
     CHECK(cr::jump(in_batch).s == col.s);
     return 0;
@@ -652,7 +652,7 @@ static int test_an_event_and_a_switch_at_one_instant_jump_once() {
     ev.s_before = cr::jump(sw).s;
     ev.event = fire;
     ev = cr::complete(ev);
-    ev.tau = sw.tau; // τ is the instant's, read before the switch moved the columns
+    CHECK(cr::complete(ev).tau == sw.tau); // the switch moved no column that g reads
     CHECK(columns_near(cr::jump(ev).s, s, 16 * kEps, 2));
     return 0;
 }
@@ -710,7 +710,7 @@ static cr::Batch f_batch(BRead v) {
     a.h_t = {0.0};
     a.priority = 3.0;
     a.place = 0;
-    a.reads = cr::ReadsAt::PreviousFire;
+    a.reads_trigger_time = false;
     cr::Fire c;
     c.rows = {0};
     c.h_x = {p[5], 0.0};
@@ -718,7 +718,7 @@ static cr::Batch f_batch(BRead v) {
     c.h_t = {0.0};
     c.priority = 2.0;
     c.place = 1;
-    c.reads = cr::ReadsAt::PreviousFire;
+    c.reads_trigger_time = false;
     cr::Fire bf;
     bf.rows = {1};
     bf.h_x = {p[6], 1.0};
@@ -726,10 +726,10 @@ static cr::Batch f_batch(BRead v) {
     bf.h_t = {0.0};
     bf.priority = 1.0;
     bf.place = 2;
-    bf.reads = v == BRead::Start      ? cr::ReadsAt::BatchStart
-               : v == BRead::ArmedByA ? cr::ReadsAt::ArmingFire
-                                      : cr::ReadsAt::PreviousFire;
-    bf.armed_by = 0;
+    bf.reads_trigger_time = v != BRead::Previous;
+    if (v == BRead::ArmedByA) {
+        bf.armed_by = 0;
+    }
     bf.canceled = v == BRead::Canceled;
     b.fires = {a, c, bf};
     return b;
@@ -795,7 +795,7 @@ static int test_a_fire_assigns_its_rows_at_once() {
     swap.h_x = {0.0, 1.0, 1.0, 0.0};
     swap.h_p.assign(10, 0.0);
     swap.h_t = {0.0, 0.0};
-    swap.reads = cr::ReadsAt::PreviousFire;
+    swap.reads_trigger_time = false;
     b.fires = {swap};
     const auto after = [T](const Vec &q) {
         const double x1 = q[2] + q[0] * q[4];
@@ -996,7 +996,8 @@ static int test_a_grazing_jump_refuses_the_columns_that_move_it() {
     CHECK(c.refused[1] == cr::Refusal::None && c.s[2] == 0.0 && c.s[3] == 0.0);
     // The kind decides, not a τ written by hand.
     cr::Record h = r;
-    h.tau[0] = 1.0;
+    h.tau[0] = 1.0; // derived fields written by hand are not read
+    h.moves[0] = 0;
     const cr::Columns hc = cr::jump(h);
     CHECK(hc.refused[0] == cr::Refusal::Grazing && std::isnan(hc.s[0]));
     return 0;
@@ -1044,11 +1045,12 @@ static int test_a_cubic_touch_located_past_it_is_read_as_transversal() {
     return 0;
 }
 
-// ── Zero to within its rounding: the two sides of kTermInputUlps ────────────────────────────
+// ── Zero to within its rounding: the two sides of kTermEps ──────────────────────────────────
 
-// a·b − c·d with a·b = c·d exactly, each factor moved 8 ulps the way that grows the sum.
-// What is left is input error the rule must read as 0. It reads so while kTermInputUlps is at
-// least 12.64; below that, this tangent flow would read as a crossing.
+// a·b − c·d with a·b = c·d exactly, each factor just above 1 and moved 8 ulps (8·ε of its
+// size) the way that grows the sum. What is left is input error the rule must read as 0. It
+// reads so while kTermEps is at least 13.98; below that, this tangent flow would read as a
+// crossing.
 static int test_an_exact_zero_with_each_factor_eight_ulps_off_reads_as_zero() {
     auto move = [](double x, int ulps, double toward) {
         for (int i = 0; i < ulps; ++i) {
@@ -1056,19 +1058,20 @@ static int test_an_exact_zero_with_each_factor_eight_ulps_off_reads_as_zero() {
         }
         return x;
     };
-    const double a = 1.125, b = 1.0625, c = 1.125, d = 1.0625;
+    const double a = 1.0 + std::ldexp(1.0, -10), b = 1.0 + std::ldexp(1.0, -20);
+    const double c = b, d = a;
     const Vec gx = {move(a, 8, 2.0), -move(c, 8, 0.0)};
     const Vec f = {move(b, 8, 2.0), move(d, 8, 0.0)};
     const cr::Sum s = cr::dot_plus(gx.data(), f.data(), 2, 0.0);
-    CHECK(s.value != 0.0);
-    CHECK(std::fabs(s.value) / (kEps * s.scale) - 2.0 > 12.6); // the bound has to cover it
+    CHECK(s.value == 32 * kEps);
+    CHECK(std::fabs(s.value) / (kEps * s.scale) - 2.0 > 13.98); // the bound has to cover it
     CHECK(cr::zero_to_within_rounding(s));
     return 0;
 }
 
 // g_x = (1, −1) and f = (1 + 40 ulps, 1): ġ = 40·ε, beyond the rounding of two terms of 1
-// each 16 ulps off. The rule must read it as a crossing. It reads so while kTermInputUlps is
-// under 17.99; at 18 this crossing would read as grazing, and its columns refused.
+// each 16·ε off. The rule must read it as a crossing. It reads so while kTermEps is under
+// 17.99; at 18 this crossing would read as grazing, and its columns refused.
 static int test_a_speed_past_what_rounding_allows_reads_as_a_crossing() {
     double f1 = 1.0;
     for (int i = 0; i < 40; ++i) {
@@ -1098,7 +1101,7 @@ static int test_a_sum_counts_only_its_nonzero_terms() {
     const Vec b = {3.0, 5.0, 0.0};
     const cr::Sum s = cr::dot_plus(a.data(), b.data(), 3, -1.0);
     CHECK(s.value == 2.0 && s.scale == 4.0 && s.terms == 2);
-    CHECK(cr::rounding_bound(s) == 18.0 * kEps * 4.0);
+    CHECK(cr::rounding_bound(s) == (2.0 + cr::kTermEps) * kEps * 4.0);
     return 0;
 }
 
@@ -1198,9 +1201,6 @@ static int test_a_record_that_breaks_its_shape_is_refused() {
     r = record_a(0.5);
     r.reads = cr::Reads::Time; // with no ∂T/∂p
     CHECK_REFUSED(cr::complete(r));
-    r = record_a(0.5);
-    r.tau.pop_back();
-    CHECK_REFUSED(cr::jump(r));
     CHECK_REFUSED(cr::slide_entry(record_a(0.5))); // not a slide
     cr::Record ev = record_d();
     ev.event->canceled = true;
@@ -1214,6 +1214,153 @@ static int test_a_receding_record_is_left_to_the_side_rule() {
     r = cr::complete(r);
     CHECK(cr::kind(r) == cr::Kind::Receding);
     CHECK_REFUSED(cr::jump(r));
+    return 0;
+}
+
+// A fire armed by a fire of the batch joins it once that fire has run, so it may come after
+// it whatever the two priorities. A (priority 1) X1 := X1 + J arms B (priority 10), which
+// reads its trigger time, the state A left: X2 := s·X1 + X2.
+static int test_a_fire_armed_in_the_batch_may_follow_one_of_lower_priority() {
+    const Vec p = f_params();
+    cr::Batch b = f_batch(BRead::ArmedByA);
+    b.fires.erase(b.fires.begin() + 1); // no C
+    b.fires[0].priority = 1.0;
+    b.fires[1].place = 1;
+    b.fires[1].priority = 10.0;
+    const auto after = [&p](const Vec &q) {
+        const double T = q[7];
+        const double x1 = q[2] + q[0] * T + q[4];
+        const double x2 = q[6] * x1 + q[3] + q[1] * T;
+        return Vec{x1 + q[0] * (p[7] - T), x2 + q[1] * (p[7] - T)};
+    };
+    CHECK(columns_near(cr::batch_jump(b), derivative(after, p), 1e-9, 2));
+    // Armed before the batch, B would have been waiting when A fired, and gone first.
+    b.fires[1].armed_by.reset();
+    CHECK_REFUSED(cr::batch_jump(b));
+    return 0;
+}
+
+// A numerator that is small, but exact, is kept: g_x = (1, −1) against s⁻ = (1 + 4ε, 1) gives
+// 4ε, and with ġ⁻ = 1e-9 and a jump of 1e6 in X1 its share of s⁺ is 4ε·1e15, about 0.89.
+static int test_a_small_numerator_is_kept_as_computed() {
+    cr::Record r = state_jump(2, 1);
+    r.x_before = r.x_after = {0.0, 0.0};
+    r.f_before = {1e-9, 0.0};
+    r.f_after = {1e-9 + 1e6, 0.0};
+    r.g_x = {1.0, -1.0};
+    r.g_p = {0.0};
+    r.s_before = {1.0 + 4 * kEps, 1.0};
+    r = cr::complete(r);
+    CHECK(r.tau[0] == -4 * kEps / 1e-9);
+    CHECK(r.moves[0] == 1);
+    const double want = (1.0 + 4 * kEps) + 1e6 * 4 * kEps / 1e-9;
+    CHECK(std::fabs(cr::jump(r).s[0] - want) <= 4 * kEps * want);
+    return 0;
+}
+
+// At a graze a column whose numerator only rounds near 0 cannot be told from one that moves
+// the crossing, and is refused with it. One whose numerator has no term at all is valued.
+static int test_a_grazing_column_whose_numerator_rounds_near_zero_is_refused() {
+    cr::Record r = record_graze(cr::Effect::Jump);
+    r.np = 3;
+    r.g_p = {1.0, 0.0, -0.3};
+    r.s_before = {0.5, 0.25, 0.0, 0.0, 3.0, 0.0}; // 0.1·3 − 0.3 rounds to 5.6e-17
+    r = cr::complete(r);
+    const cr::Sum num = cr::dot_plus(r.g_x.data(), r.s_before.data() + 4, 2, r.g_p[2]);
+    CHECK(cr::zero_to_within_rounding(num));
+    const cr::Columns c = cr::jump(r);
+    CHECK(c.refused[0] == cr::Refusal::Grazing);
+    CHECK(c.refused[1] == cr::Refusal::None);
+    CHECK(c.refused[2] == cr::Refusal::Grazing && std::isnan(c.s[4]));
+    return 0;
+}
+
+// Every function fills the derived fields again from the record's own: a record never
+// completed, or one whose τ and moves were written over, jumps as its inputs say.
+static int test_a_records_derived_fields_are_never_taken_on_trust() {
+    cr::Record raw = record_a(0.5);
+    raw.tau.clear();
+    raw.moves.clear();
+    raw.gdot_before = cr::Sum{};
+    raw.gdot_after = cr::Sum{};
+    CHECK(cr::kind(raw) == cr::Kind::Transversal);
+    CHECK(cr::jump(raw).s == Vec({0.25, 0.0, 0.75, 0.25}));
+    cr::Record wrong = record_a(0.5);
+    wrong.tau[0] = kNaN;
+    wrong.moves[0] = 0;
+    CHECK(cr::jump(wrong).s == Vec({0.25, 0.0, 0.75, 0.25}));
+    return 0;
+}
+
+// Each check of a record's shape and values refuses what it is for.
+static int test_every_check_of_a_record_refuses_what_it_is_for() {
+    const double big = 1e200;
+    const std::vector<std::function<void(cr::Record &)>> records = {
+        [](cr::Record &r) { r.s_before[1] = kNaN; },
+        [](cr::Record &r) { r.t_star = kNaN; },
+        [](cr::Record &r) { r.g_t = std::numeric_limits<double>::infinity(); },
+        [](cr::Record &r) { r.g_x[0] = kNaN; },
+        [](cr::Record &r) { r.g_p[0] = kNaN; },
+        [](cr::Record &r) { r.x_after.push_back(1.0); },
+        [](cr::Record &r) { r.b_after.push_back(1); },
+        [big](cr::Record &r) {
+            r.g_x = {big};
+            r.f_before = {big};
+        },
+        [big](cr::Record &r) {
+            r.g_x = {big};
+            r.f_before = {1.0 / big};
+            r.f_after = {0.5 / big};
+            r.s_before[0] = big;
+        },
+    };
+    for (const auto &change : records) {
+        cr::Record r = record_a(0.5);
+        change(r);
+        CHECK_REFUSED(cr::complete(r));
+        CHECK_REFUSED(cr::jump(r));
+    }
+    cr::Record t = record_a(0.5);
+    t.reads = cr::Reads::Time;
+    t.dT_dp = {0.0, 0.0, kNaN, 0.0};
+    CHECK_REFUSED(cr::complete(t));
+
+    const std::vector<std::function<void(cr::Fire &)>> fires = {
+        [](cr::Fire &f) { f.h_x[0] = kNaN; }, [](cr::Fire &f) { f.h_p[3] = kNaN; },
+        [](cr::Fire &f) { f.h_t[0] = kNaN; }, [](cr::Fire &f) { f.priority = kNaN; },
+        [](cr::Fire &f) { f.rows = {2}; },    [](cr::Fire &f) { f.h_t.clear(); },
+    };
+    for (const auto &change : fires) {
+        cr::Record r = record_d();
+        change(*r.event);
+        CHECK_REFUSED(cr::complete(r));
+        cr::Batch b = f_batch(BRead::Previous);
+        change(b.fires[0]);
+        CHECK_REFUSED(cr::batch_jump(b));
+    }
+    const std::vector<std::function<void(cr::Batch &)>> batches = {
+        [](cr::Batch &b) { b.s_before[0] = kNaN; },
+        [](cr::Batch &b) { b.f_before[0] = kNaN; },
+        [](cr::Batch &b) { b.f_after[1] = kNaN; },
+        [](cr::Batch &b) { b.tau[7] = std::numeric_limits<double>::infinity(); },
+        [](cr::Batch &b) { b.tau.pop_back(); },
+    };
+    for (const auto &change : batches) {
+        cr::Batch b = f_batch(BRead::Previous);
+        change(b);
+        CHECK_REFUSED(cr::batch_jump(b));
+    }
+    cr::Batch nan_tau = f_batch(BRead::Previous);
+    nan_tau.tau[7] = kNaN; // a refused column comes back NaN, the rest as they are
+    const Vec s = cr::batch_jump(nan_tau);
+    const Vec whole = cr::batch_jump(f_batch(BRead::Previous));
+    CHECK(std::isnan(s[14]) && std::isnan(s[15]));
+    CHECK(Vec(s.begin(), s.begin() + 14) == Vec(whole.begin(), whole.begin() + 14));
+
+    cr::Record bend_slide = record_g();
+    bend_slide.effect = cr::Effect::Bend; // its speeds read as a slide, but a bend never slides
+    CHECK(cr::kind(bend_slide) == cr::Kind::Slide);
+    CHECK_REFUSED(cr::slide_entry(bend_slide));
     return 0;
 }
 
@@ -1251,6 +1398,11 @@ int main() {
     RUN_TEST(test_a_sum_counts_only_its_nonzero_terms);
     RUN_TEST(test_g9_takes_each_of_its_six_cases);
     RUN_TEST(test_g9_at_a_located_crossing_agrees_with_its_kind);
+    RUN_TEST(test_a_fire_armed_in_the_batch_may_follow_one_of_lower_priority);
+    RUN_TEST(test_a_small_numerator_is_kept_as_computed);
+    RUN_TEST(test_a_grazing_column_whose_numerator_rounds_near_zero_is_refused);
+    RUN_TEST(test_a_records_derived_fields_are_never_taken_on_trust);
+    RUN_TEST(test_every_check_of_a_record_refuses_what_it_is_for);
     RUN_TEST(test_a_record_that_breaks_its_shape_is_refused);
     RUN_TEST(test_a_receding_record_is_left_to_the_side_rule);
     std::cout << "\n" << tests_passed << "/" << tests_run << " tests passed\n";

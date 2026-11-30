@@ -7,7 +7,7 @@
 //
 // docs/development/integrator-contract.md states what each owes ("The crossing record", G5,
 // G7's step 6, G8 and G9), and docs/development/sensitivity-terms.md §3 to §5 gives the
-// formulas. The one number here, kTermInputUlps, is a row of
+// formulas. The one number here, kTermEps, is a row of
 // docs/development/tolerance-table.md, with its derivation and the tests that pin it.
 //
 // Invariants:
@@ -24,7 +24,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -35,12 +34,12 @@ namespace bngsim::crossing {
 
 // ── Zero to within its rounding ─────────────────────────────────────────────────────────────
 
-/// How many ulps each term of a sum may be off by before it is summed: a product of two
-/// factors, each within 8 ulps of its exact value (computed in at most 16 rounded operations,
-/// none of them a cancellation). With the summation's own rounding, at most one unit
-/// roundoff per term, a sum of k nonzero terms is within (k + 16)·ε of the sum of their
-/// magnitudes.
-inline constexpr double kTermInputUlps = 16.0;
+/// How far each term of a sum may be off before it is summed, in ε of its own size: a product
+/// of two factors, each within 8·ε of its exact value, as a value computed in at most 16
+/// rounded operations with no cancellation is. Forming and summing k nonzero terms adds at
+/// most γ_k ≈ k·ε/2 more, which k·ε covers twice over, so a sum of k nonzero terms is
+/// within (k + 16)·ε of the sum of their magnitudes.
+inline constexpr double kTermEps = 16.0;
 
 /// A sum as computed, with what its rounding is measured against.
 struct Sum {
@@ -68,10 +67,10 @@ inline Sum dot_plus(const double *a, const double *b, std::size_t n, double c) {
     return s;
 }
 
-/// What a sum's rounding can be: (terms + kTermInputUlps)·ε·scale.
+/// What a sum's rounding can be: (terms + kTermEps)·ε·scale.
 inline double rounding_bound(const Sum &s) {
-    return (static_cast<double>(s.terms) + kTermInputUlps) *
-           std::numeric_limits<double>::epsilon() * s.scale;
+    return (static_cast<double>(s.terms) + kTermEps) * std::numeric_limits<double>::epsilon() *
+           s.scale;
 }
 
 /// The sum cannot be told from 0: |value| is within its rounding.
@@ -103,28 +102,29 @@ enum class Effect : std::uint8_t {
     Event, ///< an event assigns the state
 };
 
-/// Which state an event's assignment reads, as sensitivity-terms.md §4 names it.
-enum class ReadsAt : std::uint8_t {
-    BatchStart,   ///< D₀: useValuesFromTriggerTime, armed before the batch
-    ArmingFire,   ///< D_j: useValuesFromTriggerTime, armed by fire j of this batch
-    PreviousFire, ///< D_{k−1}: what the fires before it left (useValuesFromTriggerTime false)
-};
-
-/// One event's fire at an instant: its assignment's partials, its priority and its place.
+/// One event's fire at an instant: its assignment's partials, its priority, its place, and
+/// which state its assignment reads (sensitivity-terms.md §4):
+///
+///   useValuesFromTriggerTime, armed before the batch   D₀, the state before the batch
+///   useValuesFromTriggerTime, armed by fire j           D_j, the state fire j left
+///   not useValuesFromTriggerTime                        D_{k−1}, what the fires before it left
 struct Fire {
-    std::vector<std::size_t> rows;  ///< the species it assigns, each at most once
-    std::vector<double> h_x;        ///< ∂h/∂x: rows.size() by n, row-major
-    std::vector<double> h_p;        ///< ∂h/∂p: rows.size() by np, row-major
-    std::vector<double> h_t;        ///< ∂h/∂t: one per row
-    std::optional<double> priority; ///< empty where the event states none
-    std::size_t place = 0;          ///< its place in the batch's execution order, from 0
-    ReadsAt reads = ReadsAt::BatchStart;
-    std::size_t armed_by = 0; ///< for ReadsAt::ArmingFire: the place of the fire that armed it
-    bool canceled = false;    ///< a fire before it made its trigger false: it assigns nothing
+    std::vector<std::size_t> rows;       ///< the species it assigns, each at most once
+    std::vector<double> h_x;             ///< ∂h/∂x: rows.size() by n, row-major
+    std::vector<double> h_p;             ///< ∂h/∂p: rows.size() by np, row-major
+    std::vector<double> h_t;             ///< ∂h/∂t: one per row
+    std::optional<double> priority;      ///< empty where the event states none
+    std::size_t place = 0;               ///< its place in the batch's execution order, from 0
+    bool reads_trigger_time = true;      ///< useValuesFromTriggerTime
+    std::optional<std::size_t> armed_by; ///< the place of the fire that armed it; empty if
+                                         ///< it was armed before the batch
+    bool canceled = false; ///< a fire before it made its trigger false: it assigns nothing
 };
 
-/// One crossing, as the contract's table gives it. Every field up to s_before is written by
-/// whoever builds the record; complete() fills the rest from them.
+/// One crossing, as the contract's table gives it. The fields above gdot_before are written
+/// by whoever builds the record; complete() fills gdot_before and those after it, and every
+/// function here fills them again from the rest, so a derived field written by hand is never
+/// read.
 struct Record {
     std::size_t which = 0; ///< the switch's index in #1922's table, or the event's
     Reads reads = Reads::State;
@@ -132,7 +132,7 @@ struct Record {
     double t_star = 0.0;
     std::size_t n = 0;            ///< species
     std::size_t np = 0;           ///< columns
-    std::vector<double> x_before; ///< the state at t*; for a switch, x_after to the bit
+    std::vector<double> x_before; ///< the state at t*; for a switch, equal to x_after
     std::vector<double> x_after;  ///< for an event, h(x⁻, p, t*)
     std::vector<int> b_before;    ///< the branch vector before
     std::vector<int> b_after;     ///< and after
@@ -148,7 +148,7 @@ struct Record {
     Sum gdot_before;         ///< g_x·f⁻ + g_t
     Sum gdot_after;          ///< g_x·f⁺ + g_t
     std::vector<double> tau; ///< ∂t*/∂p: np; NaN for a column that moves a grazing crossing
-    std::vector<std::uint8_t> moves; ///< np: 1 where the column moves the crossing
+    std::vector<std::uint8_t> moves; ///< np: 1 where the column may move the crossing
 };
 
 /// What kind of crossing a record is. Grazing is read before the rest.
@@ -166,7 +166,7 @@ namespace detail {
     throw std::invalid_argument("crossing record: " + what);
 }
 
-inline void need_size(const std::vector<double> &v, std::size_t size, const char *name) {
+template <class V> inline void need_size(const V &v, std::size_t size, const char *name) {
     if (v.size() != size) {
         refuse(std::string(name) + " has " + std::to_string(v.size()) + " entries, not " +
                std::to_string(size));
@@ -223,10 +223,12 @@ inline Kind classify(const Sum &gdot_before, const Sum &gdot_after) {
     return after > 0 ? Kind::Transversal : Kind::Slide;
 }
 
-/// The kind of a completed record. A scheduled crossing (a time or clock switch, or a time
-/// trigger) is transversal: its τ is the schedule's own. An event's trigger has no after
-/// side, so only its approach is read.
-inline Kind kind(const Record &r) {
+inline Record complete(Record r);
+
+namespace detail {
+
+/// kind() of a record whose derived fields complete() has just filled.
+inline Kind kind_of_completed(const Record &r) {
     if (r.reads != Reads::State) {
         return Kind::Transversal;
     }
@@ -240,12 +242,21 @@ inline Kind kind(const Record &r) {
     return classify(r.gdot_before, r.gdot_after);
 }
 
+} // namespace detail
+
+/// The kind of a record. A scheduled crossing (a time or clock switch, or a time trigger) is
+/// transversal: its τ is the schedule's own. An event's trigger has no after side, so only its
+/// approach is read.
+inline Kind kind(const Record &r) { return detail::kind_of_completed(complete(r)); }
+
 /// The record with its derived fields filled: the two normal speeds, τ and which columns
 /// move the crossing.
 ///
-/// τ is ∂T/∂p as given for a scheduled crossing, and −(g_p + g_x·s⁻)/ġ⁻ for a state one. A
-/// column whose numerator g_p + g_x·s⁻ is zero to within its rounding does not move the
-/// crossing, and its τ is 0. At a grazing crossing a column that moves it has τ NaN.
+/// τ is ∂T/∂p as given for a scheduled crossing, and −(g_p + g_x·s⁻)/ġ⁻ for a state one, its
+/// numerator taken as computed. A column moves the crossing where its τ is not 0. At a grazing
+/// crossing a column whose numerator has no nonzero term does not move it, and every other
+/// column may: its τ is NaN, since the record cannot tell one that moves it from one whose
+/// numerator only rounds away from 0.
 inline Record complete(Record r) {
     const std::size_t n = r.n;
     const std::size_t np = r.np;
@@ -256,9 +267,7 @@ inline Record complete(Record r) {
     detail::need_size(r.g_x, n, "g_x");
     detail::need_size(r.g_p, np, "g_p");
     detail::need_size(r.s_before, n * np, "s_before");
-    if (r.b_before.size() != r.b_after.size()) {
-        detail::refuse("b_before and b_after differ in size");
-    }
+    detail::need_size(r.b_after, r.b_before.size(), "b_after");
     detail::need_finite(r.x_before, "x_before");
     detail::need_finite(r.x_after, "x_after");
     detail::need_finite(r.f_before, "f_before");
@@ -274,8 +283,8 @@ inline Record complete(Record r) {
     }
     if (r.event.has_value()) {
         detail::check_fire(*r.event, n, np);
-    } else if (n > 0 && std::memcmp(r.x_before.data(), r.x_after.data(), n * sizeof(double)) != 0) {
-        detail::refuse("a switch's state is the same on both sides of it, to the bit");
+    } else if (r.x_before != r.x_after) {
+        detail::refuse("a switch's state is the same on both sides of it");
     }
 
     r.gdot_before = dot_plus(r.g_x.data(), r.f_before.data(), n, r.g_t);
@@ -301,12 +310,15 @@ inline Record complete(Record r) {
         if (!std::isfinite(num.scale)) {
             detail::refuse("a column's numerator overflows");
         }
-        if (zero_to_within_rounding(num)) {
+        if (grazing) {
+            if (num.terms > 0) {
+                r.moves[j] = 1;
+                r.tau[j] = std::numeric_limits<double>::quiet_NaN();
+            }
             continue;
         }
-        r.moves[j] = 1;
-        r.tau[j] =
-            grazing ? std::numeric_limits<double>::quiet_NaN() : -num.value / r.gdot_before.value;
+        r.tau[j] = -num.value / r.gdot_before.value;
+        r.moves[j] = r.tau[j] != 0.0 ? 1 : 0;
     }
     return r;
 }
@@ -316,7 +328,7 @@ inline Record complete(Record r) {
 /// Why a column of a jump is refused.
 enum class Refusal : std::uint8_t {
     None,
-    Grazing,   ///< owed (D12): it moves a grazing jump, which has no derivative; its s is NaN
+    Grazing,   ///< owed (D12): it may move a grazing jump, which has no derivative; s is NaN
     SlideEdge, ///< permitted: it moves a jump at the edge of a slide; its s holds the value
 };
 
@@ -328,7 +340,9 @@ struct Columns {
 
 /// The columns of one instant: the flows before it on the old branches at x⁻, and after it
 /// on the new ones at x⁺ (a slide's sliding field in place of its after branch's flow), one
-/// τ that every member shares, and the events' fires in any order.
+/// τ that every member shares, and the events' fires in any order. Members whose τ differ in a
+/// column do not cross together under it: such a tie is jumped one member at a time through
+/// the flows between them, in the order the column moves them, by jump().
 struct Batch {
     std::size_t n = 0;
     std::size_t np = 0;
@@ -345,9 +359,11 @@ struct Batch {
 ///   D_k = D_{k−1}, except on the rows fire k assigns: h_x·D_read + h_p + h_t·τ
 ///   s⁺ = D_n − f⁺·τ on an assigned row, and s⁻ + (f⁻ − f⁺)·τ on any other
 ///
-/// with the fires in place order, D_read as each fire's ReadsAt names it, and a canceled
-/// fire assigning nothing. With no fires this is a switch's jump, s⁻ + (f⁻ − f⁺)·τ, and
-/// with one it is §3's event jump.
+/// with the fires in place order, D_read as Fire names it, and a canceled fire assigning
+/// nothing. With no fires this is a switch's jump, s⁻ + (f⁻ − f⁺)·τ, and with one it is §3's
+/// event jump. The places must agree with the priorities: a fire goes before every fire of
+/// lower priority waiting when it fires, though one it or a later fire arms may come after it
+/// whatever its priority.
 inline std::vector<double> batch_jump(const Batch &b) {
     const std::size_t n = b.n;
     const std::size_t np = b.np;
@@ -376,15 +392,20 @@ inline std::vector<double> batch_jump(const Batch &b) {
     }
     for (std::size_t k = 0; k < m; ++k) {
         const Fire &fire = *order[k];
-        if (fire.reads == ReadsAt::ArmingFire &&
-            (fire.armed_by >= k || order[fire.armed_by]->canceled)) {
+        if (fire.armed_by.has_value() && (*fire.armed_by >= k || order[*fire.armed_by]->canceled)) {
             detail::refuse("a fire is armed by one that does not fire before it");
         }
+        if (fire.canceled || !fire.priority.has_value()) {
+            continue;
+        }
+        // Every fire placed after this one that was already waiting when it fired.
         for (std::size_t q = k + 1; q < m; ++q) {
             const Fire &later = *order[q];
-            if (fire.priority.has_value() && later.priority.has_value() &&
+            const bool waiting = !later.armed_by.has_value() || *later.armed_by < k;
+            if (waiting && !later.canceled && later.priority.has_value() &&
                 *later.priority > *fire.priority) {
-                detail::refuse("a fire of higher priority is placed after one of lower");
+                detail::refuse("a fire of higher priority, already waiting, is placed after one "
+                               "of lower");
             }
         }
     }
@@ -407,10 +428,10 @@ inline std::vector<double> batch_jump(const Batch &b) {
             }
             // Every row of one fire reads the same D, and writes the next one, D_{k+1}, which
             // no fire reads until this one is done: its rows are assigned at once.
-            const std::vector<double> &read = fire.reads == ReadsAt::BatchStart ? history[0]
-                                              : fire.reads == ReadsAt::ArmingFire
-                                                  ? history[fire.armed_by + 1]
-                                                  : history[k];
+            const std::vector<double> &read = !fire.reads_trigger_time ? history[k]
+                                              : fire.armed_by.has_value()
+                                                  ? history[*fire.armed_by + 1]
+                                                  : history[0];
             for (std::size_t r = 0; r < fire.rows.size(); ++r) {
                 double v = 0.0;
                 for (std::size_t i = 0; i < n; ++i) {
@@ -436,14 +457,14 @@ struct SlideEntry {
     std::vector<double> s;   ///< s⁻ + (f⁻ − f_s)·τ
 };
 
-/// A slide's entry, for a completed record whose kind is Slide and whose effect is Jump:
+/// A slide's entry, for a record whose kind is Slide and whose effect is Jump:
 /// λ = ġ⁻/(ġ⁻ − ġ⁺), f_s = (1 − λ)·f⁻ + λ·f⁺ and s⁺ = s⁻ + (f⁻ − f_s)·τ. f⁻ − f_s is
 /// formed as λ·(f⁻ − f⁺), so a row whose flow does not jump keeps s⁻ and f⁻ to the bit.
-inline SlideEntry slide_entry(const Record &r) {
-    if (r.effect != Effect::Jump || kind(r) != Kind::Slide) {
+inline SlideEntry slide_entry(const Record &record) {
+    const Record r = complete(record);
+    if (r.effect != Effect::Jump || detail::kind_of_completed(r) != Kind::Slide) {
         detail::refuse("a slide's entry is asked of a record that is not a slide on a jump");
     }
-    detail::need_size(r.tau, r.np, "tau");
     const std::size_t n = r.n;
     SlideEntry e;
     e.lambda = r.gdot_before.value / (r.gdot_before.value - r.gdot_after.value);
@@ -462,33 +483,28 @@ inline SlideEntry slide_entry(const Record &r) {
     return e;
 }
 
-/// G5's jump of one completed record, with the refusals the record decides.
+/// G5's jump of one record, with the refusals the record decides.
 ///
 ///   a jump    s⁺ = s⁻ + (f⁻ − f⁺)·τ, a slide's entry in place of it on a slide
 ///   a bend    s⁺ = s⁻, every column valued, grazing or not
 ///   an event  §3's assigned and unassigned rows, through batch_jump, the event alone at its
 ///             instant (one with others is composed by batch_jump)
 ///
-/// A column that moves a grazing jump or event is refused, owed (its s is NaN). A column
+/// A column that may move a grazing jump or event is refused, owed (its s is NaN). A column
 /// that moves a jump at the edge of a slide is refused, permitted: its s holds the jump's
 /// value, the same whether the state crosses or slides. A receding record is refused: G9's
 /// rule decides its side first.
-inline Columns jump(const Record &r) {
+inline Columns jump(const Record &record) {
+    const Record r = complete(record);
     const std::size_t n = r.n;
     const std::size_t np = r.np;
-    detail::need_size(r.s_before, n * np, "s_before");
-    detail::need_size(r.tau, np, "tau");
-    if (r.moves.size() != np) {
-        detail::refuse("moves has " + std::to_string(r.moves.size()) + " entries, not " +
-                       std::to_string(np));
-    }
     Columns out;
     out.refused.assign(np, Refusal::None);
     if (r.effect == Effect::Bend) {
         out.s = r.s_before;
         return out;
     }
-    const Kind k = kind(r);
+    const Kind k = detail::kind_of_completed(r);
     if (k == Kind::Receding) {
         detail::refuse("the record's flow before does not carry the state onto the surface");
     }
@@ -506,7 +522,8 @@ inline Columns jump(const Record &r) {
         // Alone at its instant, the event reads the state at its trigger, D₀.
         b.fires.push_back(*r.event);
         b.fires.back().place = 0;
-        b.fires.back().reads = ReadsAt::BatchStart;
+        b.fires.back().reads_trigger_time = true;
+        b.fires.back().armed_by.reset();
     }
     for (std::size_t j = 0; j < np; ++j) {
         if (r.moves[j] == 0) {

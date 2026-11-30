@@ -2,13 +2,14 @@
 
 The suite's closed forms and branch-by-branch reference (``parity_checks/discontinuity``)
 judge the engine's crossings, and its ``_branchwise.saltation`` applies the contract's
-column jump by its own code. They stay a second opinion only while nothing the engine
-runs reads them, and while the tests of the engine's own jump (``tests/test_crossing_record.cpp``)
-do not borrow them. The other direction, that no reference imports bngsim, is
+column jump by its own code. They stay a second opinion only while nothing the engine runs
+reads them. The other direction, that no reference imports bngsim, is
 ``test_discontinuity_references.py::test_no_reference_module_imports_bngsim``.
 
-A file reads the suite where it imports one of its modules, or names its directory in
-code: a string, an include or a path. A comment that names it reads nothing.
+A file reads the suite where it imports ``parity_checks`` or one of the suite's modules, or
+names the suite's directory or one of its modules in code: a string, an include, a path
+built from pieces. A comment or a docstring that names them reads nothing. The engine's own
+tests of the jump (``tests/test_crossing_record.cpp``) are held to the same rule.
 """
 
 from __future__ import annotations
@@ -24,13 +25,25 @@ SUITE = ROOT / "parity_checks" / "discontinuity"
 ENGINE = ("src", "include", "python/bngsim")
 OWN_TESTS = ("tests/test_crossing_record.cpp",)
 C_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
-#: Where the suite's references are, as code would name them.
-DIRECTORY = re.compile(r"parity_checks[/\\.]discontinuity|\bdiscontinuity[/\\]_")
+#: The suite's directory, as a path or a dotted name would spell it.
+DIRECTORY = re.compile(
+    r"parity_checks[/\\.]discontinuity|(?:^|[/\\.])discontinuity[/\\]|amici-verdicts"
+)
+#: A path's pieces that name the suite on their own, as os.path.join would take them.
+PIECES = {"parity_checks", "discontinuity"}
+#: C and C++ string and character literals, kept, and comments, taken out.
+C_TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.S)
 
 
 def _suite_modules() -> set[str]:
     names = {p.stem for p in SUITE.glob("*.py")} | {"_cases"}
     return names - {"__init__"}
+
+
+def _names_the_suite(text: str, modules: set[str]) -> bool:
+    if DIRECTORY.search(text) or text in PIECES or text in modules:
+        return True
+    return any(re.search(rf"(?:^|[/\\]){re.escape(m)}\.py\b", text) for m in modules)
 
 
 def _python_reads(source: str, modules: set[str]) -> list[str]:
@@ -44,34 +57,38 @@ def _python_reads(source: str, modules: set[str]) -> list[str]:
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            names = [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            names = [node.module]
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                if top == "parity_checks" or top in modules:
+                    found.append(f"line {node.lineno}: imports {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            parts = module.split(".") if module else []
+            if node.level == 0 and parts and (parts[0] == "parity_checks" or parts[0] in modules):
+                found.append(f"line {node.lineno}: imports from {module}")
+            elif "discontinuity" in parts:
+                found.append(f"line {node.lineno}: imports from {'.' * node.level}{module}")
         elif (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
             and id(node) not in docstrings
-            and DIRECTORY.search(node.value)
+            and _names_the_suite(node.value, modules)
         ):
             found.append(f"line {node.lineno}: names {node.value!r}")
-            continue
-        else:
-            continue
-        for name in names:
-            top = name.split(".")[0]
-            if top in modules or name.startswith("parity_checks.discontinuity"):
-                found.append(f"line {node.lineno}: imports {name}")
     return found
 
 
 def _c_reads(source: str, modules: set[str]) -> list[str]:
-    """What a C or C++ file reads of the suite, its comments taken out."""
-    code = re.sub(r"/\*.*?\*/", " ", source, flags=re.S)
-    code = re.sub(r"//[^\n]*", " ", code)
-    found = [f"names {m.group(0)!r}" for m in DIRECTORY.finditer(code)]
-    for name in sorted(modules):
-        if re.search(rf"\b{re.escape(name)}\.py\b", code):
-            found.append(f"names {name}.py")
+    """What a C or C++ file reads of the suite: its includes and literals, comments out."""
+    found = []
+    for m in C_TOKENS.finditer(source):
+        token = m.group(0)
+        if token[0] in "\"'" and _names_the_suite(token[1:-1], modules):
+            found.append(f"names {token}")
+    code = C_TOKENS.sub(lambda m: m.group(0) if m.group(0)[0] in "\"'" else " ", source)
+    for m in re.finditer(r"#\s*include\s*<([^>\n]*)>", code):
+        if _names_the_suite(m.group(1), modules):
+            found.append(f"includes <{m.group(1)}>")
     return found
 
 
@@ -110,9 +127,18 @@ def test_no_engine_file_reads_the_suites_references():
         (".py", "import _closed_forms as cf\n"),
         (".py", "import parity_checks.discontinuity._branchwise\n"),
         (".py", "from parity_checks.discontinuity import _reference\n"),
+        (".py", "from parity_checks import discontinuity\n"),
+        (".py", "import parity_checks\nx = parity_checks.discontinuity\n"),
+        (".py", "from ..discontinuity import _branchwise\n"),
+        (".py", "import importlib\nm = importlib.import_module('_branchwise')\n"),
+        (".py", "import os\np = os.path.join('parity_checks', 'discontinuity', 'x')\n"),
         (".py", "import sys\nsys.path.insert(0, 'parity_checks/discontinuity')\n"),
+        (".py", "f = open('../discontinuity/amici-verdicts/x.json')\n"),
         (".cpp", '#include "../parity_checks/discontinuity/ref.hpp"\n'),
+        (".cpp", "#include <parity_checks/discontinuity/ref.hpp>\n"),
         (".cpp", 'auto f = fopen("parity_checks/discontinuity/_frozen.py", "r");\n'),
+        (".cpp", 'const char *u = "http://x"; auto f = fopen("../discontinuity/x.json", "r");\n'),
+        (".cpp", 'auto f = fopen("_branchwise.py", "r");\n'),
     ],
 )
 def test_the_scan_sees_a_read(tmp_path, suffix, source):
@@ -127,8 +153,10 @@ def test_the_scan_sees_a_read(tmp_path, suffix, source):
         (".py", '"""Judged by parity_checks/discontinuity/_branchwise.py."""\n'),
         (".py", "# parity_checks/discontinuity holds the cases\nx = 1\n"),
         (".py", "from ._case import thing\n"),  # a relative import is the package's own
+        (".py", "msg = 'a discontinuity trigger at t'\n"),
         (".cpp", "// checked by parity_checks/discontinuity's slide cases\nint x;\n"),
         (".cpp", "/* see _branchwise.py */ int y;\n"),
+        (".cpp", 'throw std::runtime_error("a discontinuity trigger failed"); // _frozen.py\n'),
     ],
 )
 def test_the_scan_passes_a_mention(tmp_path, suffix, source):
