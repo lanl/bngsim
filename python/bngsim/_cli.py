@@ -89,7 +89,8 @@ EXIT_USAGE = 2
 EXIT_REFUSED = 3
 #: A run started and failed (the solver gave up).
 EXIT_RUN_FAILED = 4
-#: A run took longer than its wall-clock limit.
+#: A run took longer than its wall-clock limit, or the command than its
+#: --deadline.
 EXIT_TIMEOUT = 5
 #: ``bngsim check``: the run finished and its check is not ok (an answer moved,
 #: a changed run raised or ran out of time, the run is not converged, no check
@@ -109,7 +110,7 @@ EXIT_CODES: dict[int, str] = {
     EXIT_USAGE: "usage error: the command line is wrong",
     EXIT_REFUSED: "refusal: the model cannot be simulated faithfully",
     EXIT_RUN_FAILED: "failed run: the solver gave up",
-    EXIT_TIMEOUT: "timeout: a run took longer than its limit",
+    EXIT_TIMEOUT: "timeout: a run took longer than its limit, or the command than --deadline",
     EXIT_CHECK_FAILED: "check not ok: the run's answer moved, or could not be checked",
     EXIT_NOT_CONVERGED: "not converged: the steady state the command was asked for was not found",
 }
@@ -1790,18 +1791,40 @@ def _sensitivity_names_from(args: argparse.Namespace) -> Iterator[None]:
         raise
 
 
+@contextlib.contextmanager
+def _written_whole(path: str) -> Iterator[str]:
+    """A name to write *path* at, put in place only once the file is whole: a
+    command its --deadline ends (issue #2016), or that fails while writing,
+    leaves the file that was there, not a file cut short."""
+    from bngsim import _phases
+
+    head, tail = os.path.split(path)
+    base, ext = os.path.splitext(tail)
+    # The format is read from the suffix, so the name keeps it.
+    tmp = os.path.join(head, f".{base}.{os.getpid()}.partial{ext}")
+    with _phases.scratch(tmp):
+        try:
+            yield tmp
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+
+
 def _write_out(result: Any, args: argparse.Namespace) -> str | None:
     if args.out is None:
         return None
     lower = args.out.lower()
-    if lower.endswith((".csv", ".tsv")):
-        result.to_csv(
-            args.out,
-            kind=args.out_kind or "observables",
-            sep="\t" if lower.endswith(".tsv") else ",",
-        )
-    else:
-        result.save(args.out)
+    with _written_whole(args.out) as where:
+        if lower.endswith((".csv", ".tsv")):
+            result.to_csv(
+                where,
+                kind=args.out_kind or "observables",
+                sep="\t" if lower.endswith(".tsv") else ",",
+            )
+        else:
+            result.save(where)
     return os.path.abspath(args.out)
 
 
@@ -2073,7 +2096,7 @@ def _steady_payload(
     if args.out is not None:
         import numpy as np
 
-        with open(args.out, "wb") as f:
+        with _written_whole(args.out) as where, open(where, "wb") as f:
             np.savez(f, **arrays)
         out = os.path.abspath(args.out)
     return {
@@ -2291,7 +2314,8 @@ def _run_bngl(args: argparse.Namespace) -> tuple[Any, str]:
                 block["values"] = [float(v) for v in values]
             if out_dir is not None:
                 path = os.path.join(out_dir, name + (f"-{side}" if side else "") + ".npz")
-                result.save(path)
+                with _written_whole(path) as where:
+                    result.save(where)
                 block["out"] = path
             if side:
                 entry[side] = block
@@ -2430,6 +2454,10 @@ _HELD: list[tuple[int, int]] = []
 #: writes its error as.
 _AS_JSON: list[bool] = [False]
 
+#: A copy of standard error, held while a --deadline runs: where it writes its
+#: error when --json does not hold standard error.
+_STDERR: list[int] = [-1]
+
 
 @contextlib.contextmanager
 def _deadline(
@@ -2483,6 +2511,8 @@ def _command_deadline(args: argparse.Namespace) -> Iterator[None]:
         return
     from bngsim import _phases
 
+    with contextlib.suppress(OSError):
+        _STDERR[0] = os.dup(2)
     _phases.begin("load")
     try:
         with _deadline(
@@ -2491,6 +2521,9 @@ def _command_deadline(args: argparse.Namespace) -> Iterator[None]:
             yield
     finally:
         _phases.end()
+        if _STDERR[0] >= 0:
+            os.close(_STDERR[0])
+            _STDERR[0] = -1
 
 
 def _expire(call: str, seconds: float, elapsed: float) -> None:
@@ -2555,7 +2588,8 @@ def _end_with(error: BaseException) -> None:
         with contextlib.suppress(Exception):
             stream.flush()
     _flush_c_stdio()
-    fd, log = 2, ""
+    # Not fd 2 itself: a build (AMICI's) may have pointed it at its log.
+    fd, log = (_STDERR[0] if _STDERR[0] >= 0 else 2), ""
     if _HELD:
         fd, held = _HELD[-1]
         log = _read_all(held)
@@ -2753,9 +2787,10 @@ def _command_word(argv: list[str]) -> int | None:
 def main(argv: list[str] | None = None) -> int:
     """``bngsim`` and ``python -m bngsim``. Returns the exit code, except where
     a call with no time limit of its own (``run-until``, the steady-state
-    commands, ``run-bngl``) runs past ``--timeout``: the process then ends
-    there with exit 5 (``os._exit``, so no ``atexit`` handler runs), whoever
-    called this, since the call cannot be stopped in its thread."""
+    commands, ``run-bngl``) runs past ``--timeout``, or any command past its
+    ``--deadline``: the process then ends there with exit 5 (``os._exit``, so
+    no ``atexit`` handler runs), whoever called this, since the call cannot be
+    stopped in its thread."""
     args_list = list(sys.argv[1:] if argv is None else argv)
     as_json = "--json" in args_list
     if sys.stdout is None or sys.stderr is None:

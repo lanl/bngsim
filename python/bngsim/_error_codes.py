@@ -369,8 +369,11 @@ _CODES = (
     ErrorCode(
         "run.timeout",
         "SimulationTimeout",
-        "A run took longer than its wall-clock budget.",
-        "Pass a larger ``timeout``. ``details`` has the budget and the time taken.",
+        "A run took longer than its wall-clock budget, or a ``bngsim`` command than "
+        "its ``--deadline``.",
+        "Pass a larger ``timeout`` (``--timeout``), or a later ``--deadline``. ``details`` "
+        "has the budget and the time taken; for ``--deadline``, ``details['limit']`` is "
+        "``'--deadline'``, and ``phase`` and ``phases`` say where the time went.",
     ),
     ErrorCode(
         "run.stop_condition",

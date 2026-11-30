@@ -5984,9 +5984,28 @@ def _run_compile(
     if supervisor is None:
         return _run_compile_unsupervised(cmd, cwd=cwd, timeout=timeout, env=env)
 
+    from bngsim import _phases
+
     watch_r, watch_w = os.pipe()
-    try:
-        proc = subprocess.Popen(
+    held = threading.Lock()
+    watch = [watch_w]
+
+    def let_go(proc: subprocess.Popen, grace: float) -> None:
+        # Letting go of the pipe is what tells the supervisor to kill the
+        # compile and remove its files. Once only: a command's deadline
+        # (issue #2016) calls this from another thread.
+        with held:
+            if watch[0] < 0:
+                return
+            os.close(watch[0])
+            watch[0] = -1
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(proc)
+
+    def start() -> subprocess.Popen:
+        return subprocess.Popen(
             [
                 supervisor,
                 "-I",
@@ -6008,42 +6027,29 @@ def _run_compile(
             encoding=_toolchain.TOOL_OUTPUT_ENCODING,
             errors="replace",
         )
+
+    running = contextlib.ExitStack()
+    try:
+        proc = running.enter_context(
+            _phases.started(start, lambda p: let_go(p, _DEADLINE_GRACE_S))
+        )
     except BaseException:
         os.close(watch_w)
         raise
     finally:
         os.close(watch_r)
-    from bngsim import _phases
-
-    held = threading.Lock()
-    watch = [watch_w]
-
-    def let_go(grace: float) -> None:
-        # Letting go of the pipe is what tells the supervisor to kill the
-        # compile and remove its files. Once only: a command's deadline
-        # (issue #2016) calls this from another thread.
-        with held:
-            if watch[0] < 0:
-                return
-            os.close(watch[0])
-            watch[0] = -1
+    with running:
         try:
-            proc.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            _kill_process_group(proc)
-
-    try:
-        with _phases.child(lambda: let_go(_DEADLINE_GRACE_S)):
             stdout, stderr = proc.communicate(timeout=timeout)
-    except BaseException:
-        let_go(_SUPERVISOR_GRACE_S)
-        proc.communicate()
-        raise
-    finally:
-        with held:
-            if watch[0] >= 0:
-                os.close(watch[0])
-                watch[0] = -1
+        except BaseException:
+            let_go(proc, _SUPERVISOR_GRACE_S)
+            proc.communicate()
+            raise
+        finally:
+            with held:
+                if watch[0] >= 0:
+                    os.close(watch[0])
+                    watch[0] = -1
     if proc.returncode == 127 and stderr.startswith(_SUPERVISOR_SPAWN_FAILED):
         code = int(stderr[len(_SUPERVISOR_SPAWN_FAILED) :].split()[0])
         raise OSError(code, os.strerror(code), cmd[0])
@@ -6067,30 +6073,28 @@ def _run_compile_unsupervised(
         # CREATE_NEW_PROCESS_GROUP is Windows-only; this branch only runs there.
         popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
 
-    proc = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        **popen_kwargs,
-        encoding=_toolchain.TOOL_OUTPUT_ENCODING,
-        errors="replace",
-    )
     from bngsim import _phases
 
-    try:
-        with _phases.child(lambda: _kill_process_group(proc)):
+    def start() -> subprocess.Popen:
+        return subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            **popen_kwargs,
+            encoding=_toolchain.TOOL_OUTPUT_ENCODING,
+            errors="replace",
+        )
+
+    with _phases.started(start, _kill_process_group) as proc:
+        try:
             stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_process_group(proc)
-        proc.communicate()  # reap the killed group before propagating
-        raise
-    except BaseException:
-        _kill_process_group(proc)
-        proc.communicate()
-        raise
+        except BaseException:  # a timeout or an abort: reap the killed group first
+            _kill_process_group(proc)
+            proc.communicate()
+            raise
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
@@ -6177,11 +6181,33 @@ def _compile_sharded(
     UUID / build id and the linked library's name is relative. The scratch
     directory is removed on the way out.
     """
-    import concurrent.futures
-    import shutil
     import tempfile
 
+    from bngsim import _phases
+
     work = Path(tempfile.mkdtemp(prefix=_shard_dir_prefix(), dir=CACHE_DIR))
+    # Removed by a command's --deadline too, which runs no finally (#2016).
+    with _phases.scratch(work):
+        _compile_shards(
+            driver_src, units, work, tmp_so_path, opt_flag, jobs, timeout, compiler, extra_flags
+        )
+
+
+def _compile_shards(
+    driver_src: str,
+    units: list[str],
+    work: Path,
+    tmp_so_path: Path,
+    opt_flag: str,
+    jobs: int,
+    timeout: float | None,
+    compiler: list[str],
+    extra_flags: tuple[str, ...] | list[str],
+) -> None:
+    """:func:`_compile_sharded` in its work directory, which it removes."""
+    import concurrent.futures
+    import shutil
+
     try:
         names: list[tuple[str, str]] = []  # (c_name, o_name), link order
         # Always UTF-8: the generated source carries non-ASCII comment glyphs
@@ -6200,9 +6226,13 @@ def _compile_sharded(
                 )
                 for cn, on in names
             ]
-            # Surface the first failure (cancels not-yet-started compiles).
-            for fut in concurrent.futures.as_completed(futures):
-                fut.result()
+            # Surface the first failure, and start no compile after it.
+            try:
+                for fut in concurrent.futures.as_completed(futures):
+                    fut.result()
+            except BaseException:
+                ex.shutdown(wait=True, cancel_futures=True)
+                raise
 
         linked = f"linked{tmp_so_path.suffix}"
         link_cmd = (
@@ -6288,19 +6318,27 @@ def compile_rhs(c_source: str, model_hash: str) -> Path:
 
     from bngsim import _phases
 
-    # A command's --deadline names the compile as where its time went (#2016).
-    with _phases.phase("compile"):
-        return _compile_rhs_uncached(c_source, stem, suffix, so_path)
-
-
-def _compile_rhs_uncached(c_source: str, stem: str, suffix: str, so_path: Path) -> Path:
-    """:func:`compile_rhs` past its cache: build the library and install it."""
     # Compile to process-unique temp paths, then os.replace() into the cached
     # name. Concurrent Dask workers race to build the same model_hash; writing
     # to shared paths risks a compiler reading a half-written .c or a caller
     # loading a partially-linked .so. os.replace() is atomic on POSIX/Windows.
     token = f"{os.getpid()}_{next(_compile_counter)}"
     tmp_so_path = CACHE_DIR / f"{stem}.{token}{suffix}"
+    # A command's --deadline names the compile as where its time went, and
+    # removes the temp paths, as the finally clauses below otherwise do (#2016).
+    with (
+        _phases.phase("compile"),
+        _phases.scratch(tmp_so_path),
+        _phases.scratch(CACHE_DIR / f"{stem}.{token}.c"),
+    ):
+        return _compile_rhs_uncached(c_source, stem, so_path, token, tmp_so_path)
+
+
+def _compile_rhs_uncached(
+    c_source: str, stem: str, so_path: Path, token: str, tmp_so_path: Path
+) -> Path:
+    """:func:`compile_rhs` past its cache: build the library at ``tmp_so_path``
+    and install it at ``so_path``."""
 
     # Issue #1544: a toolchain already found unable to build anything (or not
     # there at all) is not asked again.

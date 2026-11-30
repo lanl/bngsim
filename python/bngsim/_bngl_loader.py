@@ -623,7 +623,32 @@ def bngl_to_net(
         # at a path of their choosing, not for it to be regenerated.
         return cached if net_out is None else _publish(cached, Path(net_out))
 
+    from bngsim import _phases
+
     workdir = Path(tempfile.mkdtemp(prefix="bngsim-bngl-"))
+    # Removed by a command's --deadline too, which runs no finally (#2016).
+    with _phases.scratch(workdir):
+        return _generate_in(
+            workdir, path, stem, effective, bng2, env, timeout, net_out, cache, cached, reads, key
+        )
+
+
+def _generate_in(
+    workdir: Path,
+    path: Path,
+    stem: str,
+    effective: str,
+    bng2: Path,
+    env: dict[str, str],
+    timeout: int,
+    net_out: str | Path | None,
+    cache: bool,
+    cached: Path,
+    reads: bool,
+    key: str,
+) -> Path:
+    """:func:`bngl_to_net` past its cache: run BNG2.pl in ``workdir``, which it
+    removes, and publish the network."""
     try:
         scratch = workdir / f"{stem}.bngl"
         scratch.write_text(effective, encoding="utf-8", errors="surrogateescape")
@@ -687,24 +712,29 @@ def _run_bng2(
     # generate_network starts nothing of its own.
     try:
         with _phases.phase("generate"):
-            child = subprocess.Popen(
-                ["perl", str(bng2), "--outdir", str(workdir), str(scratch)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                cwd=str(cwd),
-                env=env,
-                encoding="utf-8",
-                errors="replace",
-            )
-            try:
-                with _phases.child(child.kill):
+
+            def start() -> subprocess.Popen[str]:
+                return subprocess.Popen(
+                    ["perl", str(bng2), "--outdir", str(workdir), str(scratch)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    cwd=str(cwd),
+                    env=env,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+
+            with _phases.started(start, lambda p: p.kill()) as child:
+                try:
                     out, err = child.communicate(timeout=timeout)
-            except BaseException:
-                child.kill()
-                child.communicate()
-                raise
-        proc = subprocess.CompletedProcess(child.args, child.returncode, out, err)
+                except BaseException:
+                    child.kill()
+                    child.communicate()
+                    raise
+        proc: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
+            child.args, child.returncode, out, err
+        )
     except subprocess.TimeoutExpired as e:
         raise ModelError(
             f"BNG2.pl generate_network timed out after {timeout}s on {source_name} — "
@@ -713,6 +743,16 @@ def _run_bng2(
             "run with a network method, which from_bngl forwards), raise timeout=, "
             "or simulate it network-free with NFsim instead."
         ) from e
+
+    if proc.returncode != 0:
+        # BNG2.pl stopped on an error, or was killed. A network it wrote before
+        # that may be cut short, and a cut at a line break reads as a smaller
+        # model: never taken, and never cached.
+        tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
+        raise ModelError(
+            f"BNG2.pl failed on {source_name} (exit {proc.returncode}), so the network "
+            f"it may have written is not used. BNG2.pl said:\n{tail}"
+        )
 
     # `--outdir` puts the network beside the scratch file, but the source's own
     # generate_network may carry prefix=>/suffix=>, which renames it — so look

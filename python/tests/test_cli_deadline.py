@@ -20,10 +20,14 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import bngsim
 import pytest
 from bngsim import _cli, _phases
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _codegen_backend import under_jit_no_cc_artifact  # noqa: E402
 
 DECAY = str(bngsim.examples.path("decay", "sbml"))
 
@@ -135,6 +139,7 @@ def test_a_slow_bng2_is_stopped_with_the_command(tmp_path):
 
 
 @posix_only
+@under_jit_no_cc_artifact
 @pytest.mark.skipif(shutil.which("cc") is None, reason="no C compiler")
 def test_a_slow_compile_is_stopped_and_the_next_command_compiles(tmp_path):
     # The compiler sleeps until `fast` exists, then is cc. A sensitivity run
@@ -249,10 +254,204 @@ def test_nothing_is_counted_unless_a_command_turns_it_on():
 
 def test_a_child_is_stopped_only_while_it_runs():
     stopped = []
-    with _phases.child(lambda: stopped.append(1)):
+    try:
+        _phases.begin("run")
+        with _phases.started(lambda: "one", stopped.append):
+            pass
+        with _phases.started(lambda: "two", stopped.append):
+            _phases.stop_children()
+    finally:
+        _phases.end()
+    assert stopped == ["two"]
+
+
+# ─── Review round 1 ─────────────────────────────────────────────────────────
+
+
+def _chain_net(path: Path, n: int = 6000) -> str:
+    """A chain of n species: its code is compiled in shards."""
+    lines = ["begin parameters", "1 k 1", "end parameters", "begin species"]
+    lines += [f"{i} S{i}() {1 if i == 1 else 0}" for i in range(1, n + 1)]
+    lines += ["end species", "begin reactions"]
+    lines += [f"{i} {i} {i + 1} k" for i in range(1, n)]
+    lines += ["end reactions", "begin groups", "1 S1 1", "end groups"]
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
+def _sleeping_cc(tmp_path: Path) -> tuple[Path, Path]:
+    pids = tmp_path / "cc.pids"
+    cc = tmp_path / "cc"
+    cc.write_text(f'#!/bin/sh\necho $$ >> "{pids}"\nexec sleep 120\n')
+    cc.chmod(0o755)
+    return cc, pids
+
+
+@posix_only
+@under_jit_no_cc_artifact
+@pytest.mark.parametrize("supervised", [True, False], ids=["supervised", "unsupervised"])
+def test_a_sharded_compile_leaves_no_compiler_and_no_debris(tmp_path, supervised):
+    # Unsupervised is the path Windows and a frozen Python take. There, a pool
+    # thread that saw its compile killed started the next unit, which nothing
+    # stopped, and the shard directory stayed in the cache.
+    cc, pids = _sleeping_cc(tmp_path)
+    cache = tmp_path / "cache"
+    script = (
+        ""
+        if supervised
+        else ("import bngsim._codegen as cg\ncg._compile_supervisor_python = lambda: None\n")
+    )
+    env = {"CC": str(cc), "BNGSIM_CODEGEN_CACHE_DIR": str(cache), "BNGSIM_CODEGEN_JOBS": "4"}
+    net = _chain_net(tmp_path / "chain.net")
+    run, elapsed = _bngsim(
+        "run", net, "--t-end", "1", "--deadline", "6", "--json", script=script, env=env
+    )
+    _deadline_error(run, 6.0, elapsed, "compile")
+    time.sleep(0.5)  # a unit a pool thread would start after the stop
+    started = [int(p) for p in pids.read_text().split()]
+    assert started and all(_gone(p) for p in started), started
+    assert len(pids.read_text().split()) == len(started)  # and none since
+    assert sorted(p.name for p in cache.iterdir() if not p.name.endswith(".json")) == []
+
+
+@posix_only
+def test_the_error_reaches_stderr_and_an_unregistered_child_is_stopped(tmp_path):
+    # As AMICI's build does: standard error pointed at a log, and a child
+    # process bngsim did not start itself.
+    log, pidfile = tmp_path / "build.log", tmp_path / "child.pid"
+    slow = f"""
+import os, subprocess, time, bngsim
+def run(self, *a, **k):
+    child = subprocess.Popen(["sleep", "120"])
+    open({str(pidfile)!r}, "w").write(str(child.pid))
+    fd = os.open({str(log)!r}, os.O_WRONLY | os.O_CREAT)
+    os.dup2(fd, 1)
+    os.dup2(fd, 2)
+    time.sleep(60)
+bngsim.Simulator.run = run
+"""
+    for json_flag in (["--json"], []):
+        run, _ = _bngsim("run", DECAY, "--t-end", "1", "--deadline", "4", *json_flag, script=slow)
+        assert run.returncode == _cli.EXIT_TIMEOUT
+        assert "the command took longer than 4 s" in run.stderr, (json_flag, run.stderr)
+        assert _gone(int(pidfile.read_text()))
+
+
+def test_out_is_written_whole_or_not_at_all(tmp_path):
+    out = tmp_path / "run.csv"
+    out.write_text("the file that was there\n")
+    slow = """
+import time, bngsim
+def to_csv(self, path, **kw):
+    open(path, "w").write("time,A\\n0,1\\n")
+    time.sleep(60)
+bngsim.Result.to_csv = to_csv
+"""
+    run, elapsed = _bngsim(
+        "run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", "4", "--json", script=slow
+    )
+    _deadline_error(run, 4.0, elapsed, "run")
+    assert out.read_text() == "the file that was there\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["run.csv"]
+    # Whole, it is put in place.
+    done, _ = _bngsim("run", DECAY, "--t-end", "1", "--out", str(out), "--json")
+    assert done.returncode == 0, done.stderr
+    assert out.read_text().startswith("time")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["run.csv"]
+
+
+def _bng2_standin(tmp_path: Path, body: str) -> tuple[dict, Path]:
+    bng = tmp_path / "bng"
+    bng.mkdir()
+    (bng / "BNG2.pl").write_text(body)
+    model = tmp_path / "m.bngl"
+    model.write_text(
+        "begin model\nbegin parameters\nk 1\nend parameters\n"
+        "begin molecule types\nA()\nend molecule types\n"
+        "begin seed species\nA() 10\nend seed species\n"
+        "begin observables\nMolecules A A()\nend observables\n"
+        "begin reaction rules\nA() -> 0 k\nend reaction rules\nend model\n"
+    )
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    env = {
+        "BNGPATH": str(bng),
+        "BNGSIM_BNGL_CACHE_DIR": str(tmp_path / "bnglcache"),
+        "TMPDIR": str(tmp),
+    }
+    return env, model
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_a_bng2_that_fails_after_writing_part_of_a_network_is_refused(tmp_path):
+    # On main this was a run of the part: exit 0, no observables, and cached.
+    body = (
+        "my ($out) = grep { $ARGV[$_] eq '--outdir' } 0..$#ARGV;\n"
+        "my $dir = $ARGV[$out + 1];\n"
+        "my ($src) = $ARGV[-1] =~ m{([^/]+)\\.bngl$};\n"
+        "open(my $f, '>', \"$dir/$src.net\");\n"
+        'print $f "begin parameters\\n1 k 1\\nend parameters\\nbegin species\\n'
+        '1 A() 10\\nend species\\nbegin reactions\\n1 1 0 k\\nend reactions\\n";\n'
+        "close $f; exit 1;\n"
+    )
+    env, model = _bng2_standin(tmp_path, body)
+    run, _ = _bngsim("run", str(model), "--network", "--t-end", "1", "--json", env=env)
+    assert run.returncode == _cli.EXIT_ERROR, run.stderr
+    assert "BNG2.pl failed on m.bngl (exit 1)" in json.loads(run.stderr)["message"]
+    cache = tmp_path / "bnglcache"
+    assert not cache.exists() or list(cache.iterdir()) == []
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_bng2s_scratch_directory_is_removed_at_the_deadline(tmp_path):
+    env, model = _bng2_standin(tmp_path, "sleep 120;\n")
+    run, elapsed = _bngsim(
+        "run", str(model), "--network", "--t-end", "1", "--deadline", "4", "--json", env=env
+    )
+    _deadline_error(run, 4.0, elapsed, "generate")
+    assert [
+        p.name for p in (tmp_path / "tmp").iterdir() if p.name.startswith("bngsim-bngl-")
+    ] == []
+
+
+def test_phases_are_marked_on_the_thread_that_began_counting():
+    import threading
+
+    seen = []
+
+    def command():
+        try:
+            _phases.begin("load")
+            with _phases.phase("generate"):
+                seen.append(_phases.snapshot()[0])
+        finally:
+            _phases.end()
+
+    t = threading.Thread(target=command)
+    t.start()
+    t.join()
+    assert seen == ["generate"]
+
+
+def test_no_child_starts_once_the_command_is_stopping(tmp_path):
+    started = []
+    junk = tmp_path / "half-built"
+    junk.mkdir()
+    try:
+        _phases.begin("run")
+        with _phases.scratch(junk):
+            _phases.stop_children()
+        assert not junk.exists()
+        with (
+            pytest.raises(_phases.Stopping),
+            _phases.started(lambda: started.append("late"), lambda p: None),
+        ):
+            pass
+        assert started == []
+    finally:
+        _phases.end()
+    with _phases.started(lambda: started.append("after"), lambda p: None):
         pass
-    _phases.stop_children()
-    assert stopped == []
-    with _phases.child(lambda: stopped.append(2)):
-        _phases.stop_children()
-    assert stopped == [2]
+    assert started == ["after"]

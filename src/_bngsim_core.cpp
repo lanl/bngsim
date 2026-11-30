@@ -1914,7 +1914,13 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "from_net",
             [](const std::string &path) {
                 try {
-                    auto model = bngsim::NetworkModel::from_net(path);
+                    // Read without Python's lock, so another thread (a bngsim
+                    // command's --deadline watchdog, issue #2016) runs during a
+                    // long read. The warnings below need the lock back.
+                    auto model = [&path] {
+                        py::gil_scoped_release unlocked;
+                        return bngsim::NetworkModel::from_net(path);
+                    }();
                     for (const auto &warning : model.load_warnings()) {
                         if (PyErr_WarnEx(PyExc_UserWarning, warning.c_str(), 1) < 0) {
                             throw py::error_already_set();
