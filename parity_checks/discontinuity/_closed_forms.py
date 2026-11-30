@@ -1841,7 +1841,7 @@ BRANCH_NOT_FINITE_CODE = "solver.branch_not_finite"
 
 
 def power_drain(kind: str, q: float = 0.5, t_end: float = 30.0):
-    """``X -> 0`` at kd (constant) from ``X = x0``, so X reaches 0 at ``t* = x0/kd``
+    """``0 -> X`` at ``-kd`` (a zero-order drain) from ``X = x0``, so X reaches 0 at ``t* = x0/kd``
     and goes on below; and ``0 -> Y`` at ``X^q`` on its own side: ``kind``
     ``"guard"`` (``if(X > 0, X^q, 0)``) and ``"clamp"`` (``max(X, 0)^q``) stop at
     t*, and ``"abs"`` (``abs(X)^q``; BIOMD0000000373's ``sqrt(abs(x))`` at q =
