@@ -50,7 +50,7 @@ same tree.
 What a C++ tree would buy, a `.net` model built without Python, is not lost:
 #1921 can print the text at load as the `#333` zero-base logarithm guard already
 rewrites rate laws (`set_function_eval_expression`). The parse is cheap beside
-what codegen does today: a sum of 20,000 terms reads in about 0.12 s.
+what codegen does today: a sum of 20,000 terms reads in about 0.14 s.
 
 ## What it reads
 
@@ -69,16 +69,21 @@ from the vendored `exprtk.hpp` and checked against the engine:
 | `-x^2`, `-a*b`, `2^-x^2` | `-(x^2)`, `(-a)*b`, `2^(-(x^2))`: a unary minus takes the power to its right and nothing looser | `parse_branch` |
 | `+x` | `x`: a unary plus is nothing, and the tree keeps none | |
 | `a--b`, `--x`, `---x` | `a+b`, `x`, `-x`: `- -` is joined into `+`, `+ -` and `- +` into `-`, in one pass, over white space (BNG2.pl writes `time()--10`) | `operator_joiner` |
-| `a< =b`, `a=b`, `a<>b` | `a<=b`, `a==b`, `a!=b` | `operator_joiner`, `scan_operator` |
+| `a< =b`, `a=b`, `a<>b`, `a < == b` | `a<=b`, `a==b`, `a!=b`, `a<=b`: the joiner compares token types, and `=` and `==` are one | `operator_joiner`, `scan_operator` |
 | `2x`, `2(x)`, `x 2`, `(x)y`, `(a)(b)`, `x y` | products; a reserved word is never multiplied | `commutative_inserter`, `post_bracket_process` |
+| `k(3)`, `k[3]`, `2^k(3)`, where `k` is a symbol of the model | `k*3`, `k*3`, `(2^k)*3`: a symbol before a bracket is multiplied by it, at `*`'s level | `post_variable_process` |
+| `k()`, where `k` is a symbol | `k`, which the tree keeps as `k()`: the engine drops the brackets | `strip_empty_parens` |
 | `[x]`, `{x}` | `(x)` | |
 | `c ? a : b` | `if(c, a, b)` | |
 | `&&`, `||` | `and`, `or` (the engine turns them into the keywords before ExprTk sees them) | `expression.cpp` |
 | `&`, `|` | ExprTk's short-circuit `and` and `or`, kept apart from `and` and `or`: the value is the same, but ExprTk folds constants through them differently, and a zero can take the other sign (`150 % (b \| 2) * k` is `0` at `k = -2`; with `\|\|` it is `-0`) | |
 
-A name the model declares that ExprTk would read as one of its words (a
-parameter named `and`, as `k*and`) is the model's symbol, as the engine reads it;
-`parse(text, declared=...)` takes the model's names for that.
+Three readings turn on what the model's names are, and `parse(text,
+symbols=...)` takes them (its parameters, observables and functions' values): a
+symbol before a bracket is the product above; a symbol named as one of ExprTk's
+words (a parameter named `and`, read in `k*and`) is the symbol; and `time()` is
+the clock even where a model has a symbol named `time` (#776), while a bare
+`time` is the symbol. Without the symbols, `name(...)` is a call.
 
 ## The nodes
 
@@ -105,17 +110,17 @@ hold is a `Call`. A test reads the table back against `exprtk.hpp`'s
 `base_function_list` and the engine's registrations in `expression.cpp`, and
 checks each function's arity in the engine.
 
-Equality and hashing are structural, and nothing recurses once per level of a
-tree, since BNG2.pl nests `if` hundreds deep and a sum of thousands of terms is
-as deep as it is long.
+Equality and hashing are structural. Nothing recurses, the parser included,
+since BNG2.pl nests `if` hundreds deep and a sum of thousands of terms is as deep
+as it is long: each keeps explicit stacks, and Python's recursion limit is left
+alone.
 
 ## What the tree does not decide
 
-What a name means is the model's, not the text's. `x` may be a parameter, an
-observable or a function's value; `x()` is the same scalar written as a call
-(the engine drops the brackets) or a zero-argument function; a bare `time` is
-the model's symbol where it declares one, and the clock's function otherwise.
-The tree keeps each as written, for a pass with the model in hand to resolve.
+Past the three readings above, what a name means is the model's, not the
+text's. `x` may be a parameter, an observable or a function's value, and `f()` a
+symbol or a registered function such as a table's `tfun_<name>()`. The tree
+keeps each as written, for a pass with the model in hand to resolve.
 
 ## What it refuses
 
@@ -124,26 +129,44 @@ Text the engine compiles but that is no rate law is refused by name with an
 statements (`;`, `var`, loops, `switch`, `return`, the `if (c) x; else y;`
 form), its string operators (`in`, `like`, `ilike`), shifts, and comments.
 
-It never refuses a text ExprTk takes, other than those named above. It takes
-three kinds ExprTk refuses, and ExprTk refuses each again where it is printed:
+It refuses what the engine refuses of a rate law's own text, with the
+engine's reason: a bracket right after a call (`sin(a)(b)`, which ExprTk would
+read as a second statement, #1415), a symbol ExprTk reserves called as a
+function (`exp(a)` in a model with a parameter `exp`), and a name starting with
+`_` written against a number (`2_pi`). It also refuses three kinds the engine
+takes and misreads:
 
-- a few sign runs ExprTk's sequence check refuses (`- --+ -k`), read as their
+- a name or a number written against an empty call (`x()k`), which the engine
+  reads as the one name `xk` once it drops the brackets;
+- a text ExprTk reads as two statements, keeping the second (`a true`,
+  `a if(b,1,2)`), the hazard #1415 refused for brackets;
+- comments (`//`, `/* */`, `#`).
+
+Given the model's symbols, it refuses no other text the engine takes. It takes
+two kinds ExprTk refuses:
+
+- a few runs of signs ExprTk's sequence check refuses (`a+++b`), read as their
   signs multiply;
-- a number written against a scalar called with empty brackets (`2x()`), where
-  the engine leaves the brackets for ExprTk, which reads a call of a scalar;
 - a literal past ExprTk's range (`1e400`; ExprTk takes `2e308` as infinity).
+
+Without the model's symbols, it reads `k(3)` and `2x()` as calls, where the
+engine reads a product or refuses.
 
 ## How it is checked
 
-- **Against ExprTk itself.** For every text in the tests, ExprTk evaluates the
-  printed tree to the same double as the text, any NaN matching any NaN: a
-  table of each rule above, every expression string of the expression tests
-  (#579's corpus, #464's conditions, the codegen tables: 693 strings), and 1,500
-  texts a seeded generator writes. A longer run, 40,000 generated texts with
-  random white space, sign runs, juxtapositions and every operator spelling and
-  45,000 random strings of tokens, found no value that differs, and no text
-  ExprTk takes that the tree refuses but comments. Where ExprTk refused a text
-  the tree read, it was one of the three kinds above.
+- **Against ExprTk itself.** For every text in the tests, ExprTk evaluates two
+  prints of the tree to the same double as the text, any NaN matching any NaN:
+  the printer's, and one with every operator bracketed, whose shape does not
+  rest on the precedence table the parser and the printer share (with the
+  printer's alone, a wrong level for `%` went unseen). The texts are a table of
+  each rule above, every expression string of the expression tests (#579's
+  corpus, #464's conditions, the codegen tables: 571 strings), and 1,500 texts a
+  seeded generator writes. A longer run, FUZZ_GEN generated texts with random
+  white space, sign runs, juxtapositions, symbols before brackets and every
+  operator spelling, and FUZZ_SOUP random strings of tokens, found no value that
+  differs. Where the engine took a text the tree refused, the text held a
+  comment; where it refused one the tree read, the text was one of the two kinds
+  above.
 - **Round trip.** Parse, print and parse again gives the same tree and the same
   text, for those texts, for random trees, and for every expression of every
   model in `tests/data`, `benchmarks/models/net`, `parity_checks/fd_sens` and

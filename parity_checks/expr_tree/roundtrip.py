@@ -284,6 +284,12 @@ def check_one(path: Path, seed: int) -> dict:
 # ─── The sweep ────────────────────────────────────────────────────────────────
 
 
+def _is_sbml(path: Path) -> bool:
+    """SBML, not the BioNetGen XML NFsim reads, whose root is also <sbml>."""
+    data = path.read_bytes()
+    return b"<sbml" in data and b"ListOfMoleculeTypes" not in data
+
+
 def _files(args) -> list[Path]:
     """The files under the directories given, once each by content: the
     corpora overlap (rr_parity's models and the BioModels downloads are the
@@ -295,7 +301,9 @@ def _files(args) -> list[Path]:
         )
     for d in args.sbml or ():
         found += sorted(
-            p for p in Path(d).expanduser().rglob("*.xml") if "discontinuity" not in p.parts
+            p
+            for p in Path(d).expanduser().rglob("*.xml")
+            if "discontinuity" not in p.parts and _is_sbml(p)
         )
     files: list[Path] = []
     digests: set[str] = set()
