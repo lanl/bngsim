@@ -1,8 +1,9 @@
 """The coin flips of the discontinuity suite: points whose outcome changes
 as the step sequence moves by an ulp or so, left out of the sweep and the slice
 with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
-family cases come first, #1915's below them with their own count of runs, and
-#1912's and #1913's cases last, on #1915's runs.
+family cases come first, #1915's below them with their own count of runs, then
+#1912's and #1913's cases on #1915's runs, and #2046's part 1 last, on #1915's
+runs too.
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -1938,11 +1939,93 @@ FLIPS_1912 = {
 }
 
 
+# ── #2046, part 1: the contract's gaps (grazing, Zeno, many crossings, D8) ──
+#
+# Each point of the twelve cases was run 480 times, as #1915's were. The rule
+# is #1915's part 2's, band included.
+WHY.update(
+    {
+        "dq_column": "on the run that failed, X's own column, dX/dkd = -t, came back past its allowance (1.04e3 times its tolerance at t = 30 on #2046's record), on the difference quotient (#2081)",
+        "short_or_dq": "on the runs that failed, its row on a stop came back short of its time (#1799); on one, X's own column, dX/dkd = -t, came back past its allowance (1.04e3 times its tolerance at t = 30 on #2046's record), on the difference quotient (#2081)",
+        "d8_type": "failed every run, refused as run.failed on some (CVODES returned an output time from a step that does not span it) and with a solver code on the others (CV_CONV_FAILURE, or no progress with h near 1e-147 at t* = 10 and 6.5e-138 at t* = 25), where D8 owes solver.branch_not_finite (#2055): two (outcome, subclass) types, which no one mark of the table's rule holds, though both are SimulationErrors",
+        "carrier_floor_k": "passed all 480 runs at 30.1 times its tolerance, a hair over the convergence rule's floor of 30, so its group's row failed on every draw (1.47 at rtol 1e-6 to 2.35 at 1e-10): the rtol 1e-12 floor every case meets (G11), on Y's column over the offset grid's 600 rows beside crossings: left out so the row holds",
+        "carrier_floor": "passed all 480 runs, at most 40.4 times its tolerance, but X never reaches 0 on this row (t* = 50): the columns' error at rtol 1e-12 is the floor every case meets there (G11), 13 to 19 times their tolerance at the median, and past its convergence row's allowance at rtol 1e-12 (33.8, ten times the 3.4 that 1e-10 reads) on 14 to 98 of a point's runs, each a run on which that row failed: left out so the row holds",
+        "near_646_421": "passed all 480 runs, but at up to 646 times its tolerance against a median of 421: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_634_423": "passed all 480 runs, but at up to 634 times its tolerance against a median of 423: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_928_329": "passed all 480 runs, but at up to 928 times its tolerance against a median of 329: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_672_117": "passed all 480 runs, but at up to 672 times its tolerance against a median of 117: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_802_341": "passed all 480 runs, but at up to 802 times its tolerance against a median of 341: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_767_329": "passed all 480 runs, but at up to 767 times its tolerance against a median of 329: within 2 times of the allowance from a low median, or within 1.5 times of it",
+    }
+)
+
+#: key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.
+FLIPS_2046 = {
+    "abs_pow[kd=0.4]|rtol=1e-10,grid=aligned2,sens=kd+x0": (466, "short"),
+    "abs_pow[kd=0.4]|rtol=1e-10,grid=aligned31,sens=kd+x0": (464, "short"),
+    "abs_pow[kd=0.4]|rtol=1e-10,grid=offset31,sens=kd+x0": (464, "short"),
+    "abs_pow[kd=0.4]|rtol=1e-10,grid=u31,sens=kd+x0": (480, "near_767_329"),
+    "abs_pow[kd=0.4]|rtol=1e-10,grid=u4,sens=kd+x0": (480, "near_802_341"),
+    "abs_pow|rtol=1e-10,grid=aligned2,sens=kd+x0": (422, "short"),
+    "abs_pow|rtol=1e-10,grid=aligned31,sens=kd+x0": (420, "short"),
+    "abs_pow|rtol=1e-10,grid=offset31,sens=kd+x0": (420, "short"),
+    "abs_pow|rtol=1e-10,grid=u31,sens=kd+x0": (480, "near_672_117"),
+    "clamp_pow[kd=0.4]|rtol=1e-10,grid=aligned2,sens=kd+x0": (463, "short"),
+    "clamp_pow[kd=0.4]|rtol=1e-10,grid=aligned31,sens=kd+x0": (464, "short_or_dq"),
+    "clamp_pow[kd=0.4]|rtol=1e-10,grid=offset31,sens=kd+x0": (465, "short"),
+    "clamp_pow[kd=0.4]|rtol=1e-10,grid=u31,sens=kd+x0": (479, "dq_column"),
+    "clamp_pow[kd=0.4]|rtol=1e-10,grid=u4,sens=kd+x0": (480, "near_928_329"),
+    "clamp_pow|rtol=1e-10,grid=aligned2,sens=kd+x0": (421, "short"),
+    "clamp_pow|rtol=1e-10,grid=aligned31,sens=kd+x0": (420, "short"),
+    "clamp_pow|rtol=1e-10,grid=offset31,sens=kd+x0": (420, "short"),
+    "clamp_pow|rtol=1e-10,grid=u31,sens=kd+x0": (480, "near_634_423"),
+    "clamp_pow|rtol=1e-10,grid=u4,sens=kd+x0": (480, "near_646_421"),
+    "guard_pow[kd=0.2]|rtol=1e-12,grid=aligned2,sens=kd+x0": (480, "carrier_floor"),
+    "guard_pow[kd=0.2]|rtol=1e-12,grid=aligned31,sens=kd+x0": (480, "carrier_floor"),
+    "guard_pow[kd=0.2]|rtol=1e-12,grid=offset31,sens=kd+x0": (480, "carrier_floor"),
+    "guard_pow[kd=0.2]|rtol=1e-12,grid=u31,sens=kd+x0": (480, "carrier_floor"),
+    "guard_pow[kd=0.2]|rtol=1e-12,grid=u4,sens=kd+x0": (480, "carrier_floor"),
+    "guard_pow[kd=0.4]|rtol=1e-12,grid=aligned2,sens=kd+x0": (477, "short"),
+    "guard_pow[kd=0.4]|rtol=1e-12,grid=offset31,sens=kd+x0": (479, "short"),
+    "guard_pow|rtol=1e-12,grid=aligned2,sens=kd+x0": (479, "short"),
+    "guard_pow|rtol=1e-12,grid=aligned31,sens=kd+x0": (479, "short"),
+    "log_surface[kd=0.4]|rtol=1e-06,grid=offset31,sens=kd+x0": (0, "d8_type"),
+    "log_surface[kd=0.4]|rtol=1e-08,grid=offset31,sens=kd+x0": (0, "d8_type"),
+    "log_surface[kd=0.4]|rtol=1e-10,grid=aligned2,sens=kd+x0": (0, "d8_type"),
+    "log_surface[kd=0.4]|rtol=1e-10,grid=aligned31,sens=kd+x0": (0, "d8_type"),
+    "log_surface[kd=0.4]|rtol=1e-10,grid=offset31,sens=kd+x0": (0, "d8_type"),
+    "log_surface[kd=0.4]|rtol=1e-10,grid=u31,sens=kd+x0": (0, "d8_type"),
+    "log_surface[kd=0.4]|rtol=1e-12,grid=offset31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-06,grid=aligned2,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-06,grid=aligned31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-06,grid=offset31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-06,grid=u31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-06,grid=u4,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-08,grid=aligned2,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-08,grid=aligned31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-08,grid=offset31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-08,grid=u31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-08,grid=u4,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-10,grid=aligned2,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-10,grid=aligned31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-10,grid=offset31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-10,grid=u31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-10,grid=u4,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-12,grid=aligned2,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-12,grid=aligned31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-12,grid=offset31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-12,grid=u31,sens=kd+x0": (0, "d8_type"),
+    "log_surface|rtol=1e-12,grid=u4,sens=kd+x0": (0, "d8_type"),
+    "many_crossings[c=0.5]|rtol=1e-12,grid=offset31,sens=k": (480, "carrier_floor_k"),
+}
+
+
 #: Every case's flips, by key.
 ALL = {
     **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},
     **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},
     **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},
+    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},
 }
 
 

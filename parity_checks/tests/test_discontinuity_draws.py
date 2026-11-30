@@ -797,7 +797,8 @@ def test_the_input_describes_the_committed_table():
     for sec in I.SECTIONS:
         g.entries[sec.name] = {}
         g.why[sec.name] = {}
-    for k, v in {**_flips.FLIPS, **_flips.FLIPS_1915, **_flips.FLIPS_1912}.items():
+    every = {n: getattr(_flips, n) for n in dict.fromkeys(s.flips_name for s in I.SECTIONS)}
+    for k, v in {k: v for d in every.values() for k, v in d.items()}.items():
         g.entries[sec_of[k.split("|", 1)[0].split("[", 1)[0]]][k] = v
     generated_why = set(_flips.WHY) - {w for s in I.SECTIONS for w in s.why}
     for w in generated_why:
@@ -1617,6 +1618,19 @@ def test_1912s_section_is_measured_on_1915s_runs_with_its_texts():
         assert "with no error" in sec.why[kind], kind
 
 
+def test_2046s_section_is_measured_on_1915s_runs_in_a_dict_of_its_own():
+    """#2046's part 1: the contract's gap cases, on #1915's 480 runs, band
+    included, their flips in ``FLIPS_2046`` and through it in ``ALL``."""
+    sec = next(s for s in I.SECTIONS if s.name == "2046-1")
+    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
+    assert sec.flips_name == "FLIPS_2046"
+    from _cases import gap
+
+    assert set(sec.cases) == {c.name for c in gap.CASES}
+    for k in _flips.FLIPS_2046:
+        assert _flips.ALL[k][2] == _flips.RUNS_1915, k
+
+
 def test_a_near_miss_is_read_against_each_runs_own_allowance():
     """#2037: ``clock_step`` holds species to k_state = 1e3 and columns to
     k_sens = 50. A run's column ratio of 45 is 0.9 of its allowance: near,
@@ -1678,6 +1692,72 @@ def test_check_names_a_changed_count_of_1912s_cases():
     passed, kind = _flips.FLIPS_1912[key]
     changed = text + f"\nFLIPS_1912[{key!r}] = ({passed - 1}, {kind!r})\n"
     assert any(d.startswith(f"FLIPS_1912[{key!r}]") for d in G.check(changed))
+
+
+def test_check_names_a_changed_count_of_2046s_cases():
+    """The check reads every section's dict, ``FLIPS_2046`` among them, not a
+    fixed list of names."""
+    text = Path(_flips.__file__).read_text()
+    key = next(iter(_flips.FLIPS_2046))
+    passed, kind = _flips.FLIPS_2046[key]
+    changed = text + f"\nFLIPS_2046[{key!r}] = ({passed - 1}, {kind!r})\n"
+    assert any(d.startswith(f"FLIPS_2046[{key!r}]") for d in G.check(changed))
+
+
+def test_2046s_rule_holds_each_kind_to_its_failure():
+    """#2046 part 1's kinds: #1799's short row; X's own column on the clamp's
+    and the abs's difference quotient (#2081), alone or beside short rows; and
+    ``log_surface``'s columns failing every run as two types, where D8 owes its
+    refusal. Anything else is a finding, not a kind."""
+
+    def pt(key, sigs, passed=5, types=(("DIFF", None),)):
+        p = ST.Point(key, key.split("|", 1)[0].split("[", 1)[0], n=10, passed=passed)
+        p.sigs.update(sigs)
+        for t in types:
+            p.types[t] += 1
+        return p
+
+    guard = "guard_pow|rtol=1e-12,grid=aligned2,sens=kd+x0"
+    assert G.kind_2046_1(guard, pt(guard, {"short_row": 1})) == "short"
+    assert G.kind_2046_1(guard, pt(guard, {"late_row": 1})) is None
+    plain = guard.replace("sens=kd+x0", "sens=none")
+    assert G.kind_2046_1(plain, pt(plain, {"short_row": 1})) is None
+    assert G.kind_2046_1(guard, pt(guard, {"tol:dX()/dkd": 1})) is None
+    assert G.kind_2046_1(guard, pt(guard, {"short_row": 10}, passed=0)) is None
+    for name in ("clamp_pow", "abs_pow"):
+        k = f"{name}[kd=0.4]|rtol=1e-10,grid=u31,sens=kd+x0"
+        assert G.kind_2046_1(k, pt(k, {"tol:dX()/dkd": 1})) == "dq_column"
+        assert G.kind_2046_1(k, pt(k, {"short_row": 15, "tol:dX()/dkd": 1})) == "short_or_dq"
+        # The texts say one run: two are a finding.
+        assert G.kind_2046_1(k, pt(k, {"tol:dX()/dkd": 2})) is None
+        assert G.kind_2046_1(k, pt(k, {"short_row": 15, "tol:dX()/dkd": 2})) is None
+        assert G.kind_2046_1(k, pt(k, {"tol:dY()/dkd": 1})) is None
+        assert G.kind_2046_1(k, pt(k, {"tol:dX()/dkd": 1, "tol:dY()/dkd": 1})) is None
+        assert G.kind_2046_1(k, pt(k, {"tol:dX()/dx0": 1})) is None
+        assert G.kind_2046_1(k, pt(k, {"timeout": 1})) is None
+    log = "log_surface|rtol=1e-08,grid=u31,sens=kd+x0"
+    two = (("EXCEPTION", "SimulationError"), ("EXCEPTION", "solver"))
+    sigs = {"EXCEPTION:SimulationError": 7, "conv": 2, "stall": 1}
+
+    def d8(key, sigs=sigs, passed=0, types=two, note="CVODES returned ... that does not span it"):
+        p = pt(key, sigs, passed=passed, types=types)
+        if note is not None:
+            p.example["EXCEPTION:SimulationError"] = note
+        return p
+
+    assert G.kind_2046_1(log, d8(log)) == "d8_type"
+    # Held to the run.failed its text names, and with no note to read, not named.
+    assert G.kind_2046_1(log, d8(log, note="the state has come to rest on the surface")) is None
+    assert G.kind_2046_1(log, d8(log, note=None)) is None
+    assert G.kind_2046_1(log, d8(log, types=two[:1])) is None
+    assert G.kind_2046_1(log, d8(log, sigs={**sigs, "timeout": 1})) is None
+    assert G.kind_2046_1(log, d8(log, passed=3)) is None
+    other = log.replace("log_surface", "guard_pow")
+    assert G.kind_2046_1(other, d8(other)) is None
+    why = {k: v for s in I.SECTIONS for k, v in s.why.items()}
+    for kind in ("short", "dq_column", "short_or_dq", "d8_type", "carrier_floor"):
+        assert kind in why, kind
+    assert G.KIND_RULES["2046-1"] is G.kind_2046_1
 
 
 def test_the_near_rules_take_the_median_and_the_lowest_run_by_allowance():

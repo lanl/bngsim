@@ -15,7 +15,8 @@ This page states what the integrator owes. It does not describe what the engine
 does today: [Forward-sensitivity terms](sensitivity-terms.md) does that, term by
 term. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
-`parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks; its
+`parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
+this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; its
 `README.md` has every case and finding), and the run of the same points through
 AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
 named as in `parity_checks/discontinuity/_cases/`.
@@ -205,9 +206,15 @@ root on its signed residual (`Model.state_switch_root_conditions`,
 **Checked by.** The cases where the live re-read shows: `cube_switch` (#1802: a
 compiled run never takes `Aobs^3 > c`), `abs_state` (#1999: the corner's column
 off on some step sequences) and `coupling_triangle` (#2027, on one step sequence
-of 45). The suite's draw records measure G1 as a whole: a point whose outcome
-changes from draw to draw rides on the step sequence (`_cases/_flips.py` holds
-568). Over the points that fail on under 5% of their runs, bngsim's failing runs
+of 45). A branch not finite past its own surface (D8): `guard_sqrt`, `clamp_sqrt`
+and `abs_sqrt` (BIOMD0000000373's form) in plain runs, and `guard_pow`,
+`clamp_pow` and `abs_pow` with their columns (#2081: the clamp's and the abs's
+columns run on the difference quotient, which takes millions of steps at rtol
+1e-12); and one not finite on its surface, which owes D8's refusal:
+`log_surface`, whose plain runs return a value today. The suite's draw records
+measure G1 as a whole: a point whose outcome changes from draw to draw rides on
+the step sequence (`_cases/_flips.py` holds
+685). Over the points that fail on under 5% of their runs, bngsim's failing runs
 outnumber AMICI's on the clocks (314 against 3, of 1.04 million runs each), the
 events (181 against 13), the steps (140 against 4), the sawtooths (101 against 9)
 and the pulses (22 against 0). On the bends (10 against 89), the residuals (3
@@ -386,8 +393,12 @@ row on the crossing loses the jump, silently), `coupling_window`,
 `dB/dT0 = -(T0+1)/T0` for -1). At a bend, no jump: `triangle_time`,
 `triangle_clock`, `coupling_triangle`, `clock_triangle_weak` (#1779),
 `min_state`, `abs_state` (#1999), `decay_bend` and `counter_onset_sbml`
-(#1807). Where a column has no value, a
-refusal owed: `table_kink_switch_time` (a switch time on a table's kink). The
+(#1807). Near a graze: `graze_near` (two crossings where |ġ| is 0.077, and the
+peak just missed) and `graze_close` (|ġ| = 0.02, its error the problem's own
+conditioning). Where a column has no value, a refusal owed:
+`table_kink_switch_time` (a switch time on a table's kink) and `graze_exact` (a
+grazing jump's moving columns, returned today, or refused as come to rest:
+#2079). The
 suite's branch-by-branch reference applies the same formulas at 30 digits, by
 its own code (`_branchwise.py`).
 
@@ -633,9 +644,16 @@ last, raise a `SimulationError` that names Zeno behaviour (`CASCADE_LIMIT`,
 **Checked by.** The chattering slides: `slide_curved` (#2021),
 `slide_species_sbml` (#2023: 45.6 million steps at rtol 1e-6), `slide_species`
 (#2030: 1.6 million steps on some step sequences, where others take 50),
-`slide_pair` and `slide_pair_joint` (#1634). Not to trip: `event_state_reset` and
-`periodic_window`. No case has Zeno behaviour yet, nor one switch crossed many
-times over a run (below, "What no case checks yet").
+`slide_pair` and `slide_pair_joint` (#1634). Zeno behaviour: `zeno_time`, whose
+`sin(1/(T - t))` crossings accumulate at T (refused today as `run.failed` in
+plain runs and its k column as unsupported, #2082, where D6 owes
+`solver.chattering`). It is a time switch, and its gaps go as 1/(πn²), so their
+ratio tends to 1: they fall under D6 (b)'s floor, not under "each gap a fraction
+of the last" above, which no case has yet (below). Not to trip: `event_state_reset`,
+`periodic_window` and `many_crossings`, one switch on a clock's state crossed 300
+times (#2080: kx's, w's and c's columns are refused as a tie with themselves;
+k's, with a row on each crossing, comes back with those rows moved off their
+times, late or short: #1799's kind).
 
 ### G11. The accuracy owed, and the floor
 
@@ -715,14 +733,15 @@ for the loaders. Every other case runs the default `ode` path only (below).
 A refusal is told apart by its type, or, where its class is a plain
 `SimulationError`, by its stable code or its message (#1548's rest, D6's guard).
 The classes are in `python/bngsim/_exceptions.py` and the codes in
-`docs/reference/error-codes.md`. The suite holds an owed refusal only to
-`SensitivityUnsupportedError` or a subclass; this record owes the narrower
-classes below (D12).
+`docs/reference/error-codes.md`. The suite held an owed refusal only to
+`SensitivityUnsupportedError` or a subclass; since #2046 it also holds one to a
+plain `SimulationError` by its code (`Owed.code`: D6's, D8's). This record owes
+the narrower classes below (D12).
 
 | where | owed or permitted | class (code) | guarantee | cases |
 |---|---|---|---|---|
 | a column at a tie whose order decides the result, or a switch time on a table's kink | owed | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), D12 | G5, G7 | `coincident_and`, `coincident_state`, `switch_event`, `event_touch_tie` (#1618: it returns a value), `table_kink_switch_time` (#1797: it returns -0.875) |
-| a column of a grazing jump that it moves (`ġ⁻` zero) | owed | `SensitivityRefusedForParametersError`, D12 | G5 | none yet |
+| a column of a grazing jump that it moves (`ġ⁻` zero) | owed | `SensitivityRefusedForParametersError`, D12 | G5 | `graze_exact` (its columns are returned today, or refused as come to rest: #2079) |
 | a column of a jump at the edge of a slide that it moves (`ġ⁺` zero) | permitted | `SensitivityRefusedForParametersError` | G5 | none yet |
 | a column of a parameter that moves a state across a surface more than one solution leaves | owed | `SensitivityRefusedForParametersError`, D12 | G9, D13 | none yet |
 | a column an ulp from such a tie, where it has a value | permitted (D2) | `SensitivityRefusedForParametersError` | G7 | `coincident_and`, `coincident_state`, `switch_event` |
@@ -730,8 +749,8 @@ classes below (D12).
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |
 | the columns of a parked stretch whose exit lies inside the run | permitted | `SensitivityRefusedForParametersError` (`parked_on_surface`), or `SensitivityRefusedDuringRunError` naming the branch it holds (`parked_event_onto`) | G9 | `parked_on_surface`, `parked_event_onto` |
 | a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
-| chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides |
-| a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with a code of its own, naming the switch | G1 | none yet |
+| chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082) |
+| a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
 | a switch a path cannot follow | owed | that path's refusal (D9) | G12 | none yet (the JAX path's refusal of a state switch is in no case) |
 
 A refusal is never a way out of a point the engine owes. A plain run of a
@@ -877,6 +896,8 @@ today, each with its reason in its case's `Judge.why`:
 - `coupling_window`'s 3e3, between its passing points (1.05e3 at most) and
   #1997's residue (5.89e3 at least);
 - `cube_switch`'s k_state = 1e5, since one ulp of A moves its crossing by 2.2e-8;
+- `graze_close`'s 5e3 (#2046), two crossings near a graze where |ġ| = 0.02, each
+  located only to rtol·X/|ġ|, its worst at 2,450 over 480 draws;
 - the convergence rows turned off in many cases, each for its stated reason.
 
 Options:
@@ -990,7 +1011,8 @@ otherwise. The branch never flips inside a step, and the crossing is located and
 restarted exactly. The cost is a corner in the held branch's extension, which may
 cost the step that brackets the crossing a rejection or two. A branch not finite
 on the surface itself (a log, or a division by what vanishes there) cannot be
-helped this way, and is refused by name. A mark the pass misses fails as a
+helped this way, and is refused by name, a `SimulationError` with the code
+`solver.branch_not_finite`. A mark the pass misses fails as a
 non-finite value, which the engine reports by name, never as a silent wrong.
 
 (a) needs new machinery to locate a crossing no step can reach, the kind #1781
@@ -1024,8 +1046,9 @@ bracket. Options:
 *Decided: (b).* `periodic_window`'s `sin(10*time()) > 0.99` has a closed form,
 and is refused today for no reason a parameter gives (#1805).
 
-**D12. The refusal classes** (Refusals). The suite holds an owed refusal only to
-`SensitivityUnsupportedError` or a subclass. Options:
+**D12. The refusal classes** (Refusals). The suite held an owed refusal only to
+`SensitivityUnsupportedError` or a subclass (since #2046 it also holds one to a
+plain `SimulationError` by its code). Options:
 - (a) the narrowest class that names the cause, as the table lists:
   `SensitivityRefusedForParametersError` wherever a smaller set of columns may
   run, since `compute_all_sensitivities` retries one column at a time by that
@@ -1048,14 +1071,13 @@ surface there has no derivative, and its refusal is owed as at a tie (D12).
 
 Phase 3 adds a case for each of these before it relies on the guarantee:
 
-- a grazing crossing, whose moving columns are refused (G5);
-- Zeno behaviour, and one switch crossed many times over a run (G10);
+- Zeno behaviour whose gaps shrink geometrically, each a fraction of the last (D6
+  (b)'s first clause), and Zeno behaviour on a state switch (G10; #2046's
+  `zeno_time` is a time switch whose gaps fall under D6 (b)'s floor);
 - a state that starts on a surface, or that an event leaves on one, that more
   than one solution leaves (D13);
 - two state switches located at one instant whose classifications depend on each
   other (G9);
-- a branch that is not finite past its surface (D8), BIOMD0000000373's
-  `sqrt(abs(x))` the corpus's one;
 - a time condition with no closed form (D11);
 - an event that lands a state exactly on a surface whose flows carry it across
   (G9);
@@ -1140,3 +1162,15 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `slide_curved` | slide | G8, G10 | #2021 (24) |
 | `slide_pair` | slide | G8, G10 | #1634 (32) |
 | `slide_pair_joint` | slide | G8, G10 | #1634 (32) |
+| `graze_near` | step | G5 | none |
+| `graze_close` | step | G5 | none |
+| `graze_exact` | step | G5 | #2055 (80) |
+| `zeno_time` | step | G10 | #2057 (32) |
+| `many_crossings` | step | G10 | #1799 (24), #2080 (60) |
+| `guard_sqrt` | bend | G1 | none |
+| `clamp_sqrt` | bend | G1 | none |
+| `abs_sqrt` | bend | G1 | none |
+| `guard_pow` | bend | G1 | none |
+| `clamp_pow` | bend | G1 | #2081 (15) |
+| `abs_pow` | bend | G1 | #2081 (15) |
+| `log_surface` | step | G1 | #2055 (53) |

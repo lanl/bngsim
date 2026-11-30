@@ -3,8 +3,8 @@
 ``_cases/_flips.py`` lists the points left out of the sweep because their
 outcome rides on the step sequence, each with how many of its runs passed and
 why the others failed. This writes it from what records measured, section by
-section (#1914's cases from a record of ``runs1914_1915``, #1915's and #1912's
-and #1913's from one of ``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
+section (#1914's cases from a record of ``runs1914_1915``, #1915's, #1912's,
+#1913's and #2046's part 1's from one of ``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
 give: the prose, the texts of each failure kind, and the entries no record of
 these sets can reproduce.
 
@@ -35,7 +35,7 @@ signatures no rule names (a new kind of failure is a finding to file, not an
 entry to write blind); a carried entry the record contradicts.
 
 ``check`` compares a generated module with the committed one by what it
-means: ``RUNS``, ``RUNS_1915``, ``WHY``, ``FLIPS``, ``FLIPS_1915``, ``FLIPS_1912``, ``ALL``
+means: ``RUNS``, ``RUNS_1915``, ``WHY``, each section's ``FLIPS`` dict, ``ALL``
 and every case's ``for_case``.
 """
 
@@ -339,12 +339,49 @@ def kind_1912(key: str, pt: ST.Point) -> str | None:
     return None
 
 
+def kind_2046_1(key: str, pt: ST.Point) -> str | None:
+    """#2046 part 1's, each held to the failure its text names: a sensitivity
+    run's row on a stop come back short (#1799); on the clamp's and the abs's
+    difference quotient (#2081) X's own column off on one run, alone or beside
+    short rows; and ``log_surface``'s columns, which fail every run but as
+    run.failed on some and with a solver code on others, where D8 owes its
+    refusal (#2055). A failure any text does not name, more runs of X's column
+    among them, is a finding, not a kind."""
+    if _lost(pt):
+        return None
+    name = _case(key)
+    columns = _sens(key) != "none"
+    sigs = set(pt.sigs)
+    if pt.passed and columns and sigs == {"short_row"}:
+        return "short"
+    if name in ("clamp_pow", "abs_pow") and pt.passed and pt.sigs.get("tol:dX()/dkd") == 1:
+        if sigs == {"tol:dX()/dkd"}:
+            return "dq_column"
+        if sigs == {"tol:dX()/dkd", "short_row"}:
+            return "short_or_dq"
+    if (
+        name == "log_surface"
+        and pt.passed == 0
+        and len(pt.types) > 1
+        and sigs <= {"EXCEPTION:SimulationError", "conv", "stall"}
+        # the text names the run.failed it saw: an output time from a step that
+        # does not span it, and not, say, #2079's come to rest. A point keeps the
+        # first note of each signature only, so this reads that note; a point
+        # whose run.failed runs mixed causes would pass on it, and #2046's
+        # record was read in full (all 9,265 such notes span nothing)
+        and "does not span it" in pt.example.get("EXCEPTION:SimulationError", "")
+    ):
+        return "d8_type"
+    return None
+
+
 KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
     "1914": kind_1914,
     "1915-1": kind_1915_1,
     "1915-2": kind_1915_2,
     "1915-3": kind_1915_3,
     "1912": kind_1912,
+    "2046-1": kind_2046_1,
 }
 
 
@@ -693,7 +730,7 @@ def check(text: str, committed=None, cases=None) -> list[str]:
     for name in ("RUNS", "RUNS_1915"):
         if ns.get(name) != getattr(committed, name):
             out.append(f"{name}: {ns.get(name)!r} for {getattr(committed, name)!r}")
-    for name in ("WHY", "FLIPS", "FLIPS_1915", "FLIPS_1912", "ALL"):
+    for name in ("WHY", *dict.fromkeys(sec.flips_name for sec in I.SECTIONS), "ALL"):
         a, b = ns.get(name, {}), getattr(committed, name, {})
         for k in sorted(set(a) | set(b)):
             if a.get(k) != b.get(k):

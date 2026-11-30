@@ -23,8 +23,9 @@ from dataclasses import dataclass, field
 DOC = """The coin flips of the discontinuity suite: points whose outcome changes
 as the step sequence moves by an ulp or so, left out of the sweep and the slice
 with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
-family cases come first, #1915's below them with their own count of runs, and
-#1912's and #1913's cases last, on #1915's runs.
+family cases come first, #1915's below them with their own count of runs, then
+#1912's and #1913's cases on #1915's runs, and #2046's part 1 last, on #1915's
+runs too.
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -259,6 +260,65 @@ SECTIONS = (
         },
         flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
     ),
+    Section(
+        name="2046-1",
+        set="runs1915",
+        runs_name="RUNS_1915",
+        flips_name="FLIPS_2046",
+        cases=(
+            "graze_near",
+            "graze_close",
+            "graze_exact",
+            "zeno_time",
+            "many_crossings",
+            "guard_sqrt",
+            "clamp_sqrt",
+            "abs_sqrt",
+            "guard_pow",
+            "clamp_pow",
+            "abs_pow",
+            "log_surface",
+        ),
+        band=True,
+        comment="# ── #2046, part 1: the contract's gaps (grazing, Zeno, many crossings, D8) ──\n#\n# Each point of the twelve cases was run 480 times, as #1915's were. The rule\n# is #1915's part 2's, band included.",
+        why={
+            "dq_column": (
+                "on the run that failed, X's own column, dX/dkd = -t, came back past its "
+                "allowance (1.04e3 times its tolerance at t = 30 on #2046's record), on the "
+                "difference quotient (#2081)"
+            ),
+            "short_or_dq": (
+                "on the runs that failed, its row on a stop came back short of its time (#1799); "
+                "on one, X's own column, dX/dkd = -t, came back past its allowance (1.04e3 "
+                "times its tolerance at t = 30 on #2046's record), on the difference quotient "
+                "(#2081)"
+            ),
+            "d8_type": (
+                "failed every run, refused as run.failed on some (CVODES returned an output time "
+                "from a step that does not span it) and with a solver code on the others "
+                "(CV_CONV_FAILURE, or no progress with h near 1e-147 at t* = 10 and 6.5e-138 at "
+                "t* = 25), where D8 owes "
+                "solver.branch_not_finite (#2055): two (outcome, subclass) types, which no one "
+                "mark of the table's rule holds, though both are SimulationErrors"
+            ),
+            "carrier_floor_k": (
+                "passed all 480 runs at 30.1 times its tolerance, a hair over the convergence "
+                "rule's floor of 30, so its group's row failed on every draw (1.47 at rtol "
+                "1e-6 to 2.35 at 1e-10): the rtol 1e-12 floor every case meets (G11), on Y's "
+                "column over the offset grid's 600 rows beside crossings: left out so the row "
+                "holds"
+            ),
+            "carrier_floor": (
+                "passed all 480 runs, at most 40.4 times its tolerance, but X never reaches 0 on this "
+                "row (t* = 50): the columns' error at rtol 1e-12 is the floor every case meets "
+                "there (G11), 13 to 19 times their tolerance at the median, and past its "
+                "convergence row's allowance at rtol 1e-12 (33.8, ten times the 3.4 that 1e-10 "
+                "reads) on 14 to 98 of a point's runs, each a run on which that row failed: left "
+                "out so the row holds"
+            ),
+        },
+        flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
+    ),
 )
 
 #: key: (runs passed, kind), for entries a record of these sets cannot measure.
@@ -378,6 +438,11 @@ CARRIED = {
     "slide_time|rtol=1e-12,grid=offset31,sens=none": (480, "time_slide_class"),
     "slide_time|rtol=1e-12,grid=u31,sens=none": (480, "time_slide_class"),
     "slide_time|rtol=1e-12,grid=u4,sens=none": (480, "time_slide_class"),
+    **{
+        f"guard_pow[kd=0.2]|rtol=1e-12,grid={g},sens=kd+x0": (480, "carrier_floor")
+        for g in ("u4", "u31", "aligned2", "aligned31", "offset31")
+    },
+    "many_crossings[c=0.5]|rtol=1e-12,grid=offset31,sens=k": (480, "carrier_floor_k"),
 }
 
 #: key: the hand-written reason of a near miss the records measure.
@@ -454,4 +519,4 @@ KIND_OVERRIDES: dict[str, tuple[str, str]] = {
 NEAR_MARK_PHRASE = {"moved": "with #1998's moved state"}
 
 #: The table's last lines, as written.
-TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'
+TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'

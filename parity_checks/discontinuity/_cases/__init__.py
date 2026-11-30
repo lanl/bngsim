@@ -12,6 +12,7 @@ from _cases import (
     coincident,
     coupling,
     event,
+    gap,
     parked,
     pulse,
     residual,
@@ -32,6 +33,7 @@ _FAMILIES = (
     coupling,
     residual,
     slide,
+    gap,
 )
 
 CASES = tuple(c for m in _FAMILIES for c in m.CASES)

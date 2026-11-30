@@ -387,7 +387,8 @@ def run_point(
         row.subclass = "harness:EngineUnavailable"
         return _set(row, "EXCEPTION", str(e))
     except Exception as e:
-        if refusal is not None and isinstance(e, refusal):
+        code = getattr(e, "code", None)
+        if refusal is not None and isinstance(e, refusal) and (not owed.code or code == owed.code):
             return _set(row, "PASS", f"refused as owed ({owed.reason}): {_first_line(e)}")
         if allowed is not None and isinstance(e, allowed) and permit.match in str(e):
             row.subclass = f"refused:{type(e).__name__}"
@@ -396,13 +397,19 @@ def run_point(
             raise
         outcome, sub = _failure(e)
         row.subclass = sub
+        if refusal is not None and isinstance(e, refusal):
+            # The class owed, but not the code: refused for another reason.
+            return _set(
+                row, outcome, f"refused as {code}, where {owed.code} is owed: {_first_line(e)}"
+            )
         return _set(row, outcome, _first_line(e))
     row.work = res.work
     row.backend = res.backend
     if seen:
         row.extra["warnings"] = seen
     if owed is not None:
-        return _set(row, "DIFF", f"returned where {refusal.__name__} was expected: {owed.reason}")
+        named = f"{refusal.__name__} ({owed.code})" if owed.code else refusal.__name__
+        return _set(row, "DIFF", f"returned where {named} was expected: {owed.reason}")
     if not isinstance(p.grid, SteadyState):
         moved = grid_mismatch(request, res.times, window)
         if moved:

@@ -6,6 +6,7 @@ Every rule is shown to fail on the defect it is there to see."""
 from __future__ import annotations
 
 import dataclasses
+import math
 
 import _closed_forms as CF
 import _judge as J
@@ -18,6 +19,7 @@ from _case import (
     CaseError,
     Judge,
     Known,
+    Offset,
     Point,
     Sampled,
     SteadyState,
@@ -189,10 +191,46 @@ def test_a_known_failure_named_by_its_class_marks_the_slice_with_that_class():
 # ── Refusals owed ───────────────────────────────────────────────────────────
 
 
-def _owing(name, refusal="SensitivityUnsupportedError"):
+def _owing(name, refusal="SensitivityUnsupportedError", code=None):
     base = BY_NAME[name].reference
-    return ClosedForm(
-        base.fn, base.crossings_fn, owes=lambda p, sens: Owed("no derivative", refusal)
+    # With no code given, Owed's own default: no code owed.
+    owed = Owed("no derivative", refusal) if code is None else Owed("no derivative", refusal, code)
+    return ClosedForm(base.fn, base.crossings_fn, owes=lambda p, sens: owed)
+
+
+def test_a_refusal_owed_by_its_code_passes_only_with_that_code():
+    # #2046: D6 and D8 owe a plain SimulationError with a code of its own, so
+    # the class alone cannot tell the owed refusal from any other failure.
+    p = point(1e-10, Uniform(2), ("kd",))
+    right = _with(
+        "periodic_window",
+        reference=_owing("periodic_window", "BngsimError", "sens.unsupported"),
+        known={},
+    )
+    row = S.run_point(right, p)
+    assert row.outcome == "PASS" and "refused as owed (no derivative)" in row.note
+    wrong = _with(
+        "periodic_window",
+        reference=_owing("periodic_window", "BngsimError", "solver.chattering"),
+        known={},
+    )
+    row = S.run_point(wrong, p)
+    assert row.outcome == "UNSUPPORTED"
+    assert row.note.startswith("refused as sens.unsupported, where solver.chattering is owed:")
+    # A run that returns names the code owed.
+    case = _with(
+        "time_window", reference=_owing("time_window", "SimulationError", "solver.chattering")
+    )
+    row = S.run_point(case, case.slice[0])
+    assert row.outcome == "DIFF"
+    assert "SimulationError (solver.chattering) was expected: no derivative" in row.note
+    # No code owed: any refusal of the class passes, as before.
+    assert (
+        S.run_point(
+            _with("periodic_window", reference=_owing("periodic_window", "BngsimError"), known={}),
+            p,
+        ).outcome
+        == "PASS"
     )
 
 
@@ -250,6 +288,85 @@ def _fake(converged, species):
         )
 
     return execute
+
+
+def test_the_gap_closed_forms_owe_what_the_contract_does():
+    """#2046 part 1: a grazing jump owes its refusal for each column that moves
+    it (a, T, c) and for no other (G5, D12); Zeno behaviour owes D6's
+    ``solver.chattering`` on every run; a log on its own surface owes D8's
+    ``solver.branch_not_finite`` wherever the window reaches it, and its value
+    where it does not."""
+    graze = CF.graze_exact()
+    base = {"a": 0.02, "T": 25.0, "c": 6.25, "k": 1.0}
+    for cols in (("a",), ("T",), ("c",), ("a", "T", "c", "k")):
+        owed = graze.owes(base, cols)
+        assert owed is not None and owed.refusal == "SensitivityRefusedForParametersError", cols
+        assert set(cols) - {"k"} == set(owed.reason.split(": ")[-1].split(", ")), cols
+    assert graze.owes(base, ("k",)) is None
+    assert graze.owes(base, ()) is None
+    zeno = CF.zeno_time()
+    for cols in ((), ("k",)):
+        owed = zeno.owes({"T": 25.0, "k": 1.0}, cols)
+        assert (owed.refusal, owed.code) == ("SimulationError", "solver.chattering"), cols
+    assert tuple(graze.crossings_fn(base)) == (25.0,)
+    log = CF.log_drain()
+    # t* is a crossing where the window reaches it, so the aligned and offset
+    # grids put rows on and beside it.
+    assert tuple(log.crossings_fn({"kd": 1.0, "x0": 10.0})) == (10.0,)
+    assert tuple(log.crossings_fn({"kd": 0.4, "x0": 10.0})) == (25.0,)
+    assert tuple(log.crossings_fn({"kd": 0.2, "x0": 10.0})) == ()
+    for kind in ("guard", "clamp", "abs"):
+        drain = CF.power_drain(kind, 1.5)
+        assert tuple(drain.crossings_fn({"kd": 1.0, "x0": 10.0})) == (10.0,), kind
+        assert tuple(drain.crossings_fn({"kd": 0.2, "x0": 10.0})) == (), kind
+    for kd, owes in ((1.0, True), (0.4, True), (0.2, False), (10.0 / 30.0, False)):
+        for cols in ((), ("kd", "x0")):
+            owed = log.owes({"kd": kd, "x0": 10.0}, cols)
+            if owes:
+                assert (owed.refusal, owed.code) == ("SimulationError", "solver.branch_not_finite")
+            else:
+                assert owed is None, (kd, cols)
+
+
+def test_the_gap_cases_take_the_state_grids_hair_and_their_drains_columns_by_q():
+    """#2046 part 1: a state switch's crossing is located only to the run's
+    accuracy, so its offset grid takes step.py's hair of 1e-4 of t*; the
+    q = 1/2 drains sweep plain runs only (their columns' error is the square
+    root of the root's tolerance), and the q = 3/2 drains and the log their
+    columns."""
+    from _cases import gap
+
+    for c in gap.CASES:
+        offsets = [g for g in c.axes.grids if isinstance(g, Offset)]
+        if any(sw.reads == "state" for sw in c.switches):
+            assert offsets and all(g.shift == 1e-4 for g in offsets), c.name
+        else:
+            assert not offsets, c.name
+    for name, (_, _, _, q) in gap.DRAIN_LAWS.items():
+        want = ((),) if q == 0.5 else ((), gap.DRAIN_COLS)
+        assert BY_NAME[name].axes.sens == want, name
+        # Only the difference-quotient drains are cut short (#2081).
+        cut = name in ("clamp_pow", "abs_pow")
+        assert BY_NAME[name].timeout == (gap.DQ_TIMEOUT if cut else 20.0), name
+
+
+def test_the_drain_specs_read_each_law_on_its_own_side_and_stay_finite_past_it():
+    """Each drain's spec flow, by hand: X^q (log X) on X > 0's branch, 0 on the
+    other, |X|^q on both for abs; and the old branch read past the surface,
+    as the branch-by-branch reference reads it (G1), stays finite (D8)."""
+    from _cases import gap
+
+    p = {"kd": 1.0, "x0": 10.0}
+    for name, (_, _, _, q) in gap.DRAIN_LAWS.items():
+        spec = BY_NAME[name].spec
+
+        def flow(x, s, spec=spec):
+            return float(spec.rhs({"X()": x, "Y()": 0.0}, (s,), 0.0, p)["Y()"])
+
+        on = math.log(4.0) if q is None else 4.0**q
+        assert flow(4.0, 1) == pytest.approx(on), name
+        assert flow(-4.0, 0) == pytest.approx(on if name.startswith("abs") else 0.0), name
+        assert math.isfinite(flow(-4.0, 1)), name
 
 
 def test_a_steady_state_must_be_right_and_say_it_converged(monkeypatch):
