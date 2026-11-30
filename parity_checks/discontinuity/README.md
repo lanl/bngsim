@@ -1248,7 +1248,7 @@ rows (15,040 in all).
 * **#2091 (new)**: `periodic_clock`'s windows on a counter clock, sin(w·T) >
   thr, are lost whole in plain runs, with no warning, where the same window on
   `time()` is right: the narrow ones (0.0142 wide every 0.314) at every rtol,
-  X(10) 0.15 to 0.25 for 0.285, and the wide ones (thr = 0.5, a third of the
+  X(10) 0.14 to 0.27 for 0.284 to 0.285, and the wide ones (thr = 0.5, a third of the
   period) at rtol 1e-6 and 1e-10. A lost window adds nothing from its opening
   edge to its closing edge, with a row asked for on each edge (aligned2) or on
   neither (66 marks; 16 entries, on which some step sequences get every window).
@@ -1277,7 +1277,8 @@ rows (15,040 in all).
   owed, 17 entries); `quasi_time`'s c and w columns (32) and `floor_state`'s and
   `mod_state`'s columns (64) are refused as unsupported.
 * **#2056** (phase 3.9, events and one instant): `surface_event`'s columns that
-  move the state off the surface come back one-sided (60), as do a's and b's on
+  move the state off the surface come back one-sided (60; at `park_o` they are
+  refused as owed, read as a crossing near the event), as do a's and b's on
   a border of the kinds (36); where W's flow carries the state to O's side, te's
   column, which has a value, is refused (24); on the slide, te's, xr's and th's
   columns are refused as by parameters, not as a slide (24); `state_time_sum`'s
@@ -1304,5 +1305,6 @@ with k0's and k1's columns saying which branch held, but for the slide, whose
 columns are refused by name (as D4 permits) and whose plain run after an event
 chatters (#2023); two switches located together and classified together in plain runs;
 the time conditions with no closed form in plain runs; #945's and #946's ties,
-refused where owed and answered where not, but for the rare misses above; and
+refused where owed and answered where not, but for the rare misses above and
+`state_time_sum`'s refusal at rtol 1e-8; and
 `floor` and `%` of a state in plain runs.

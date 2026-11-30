@@ -514,9 +514,9 @@ one stop, and an equality never fires), `event_cross_switch`, `event_clock_reset
 and `parked_event_onto` (an event lands the state on an equality). #945's and
 #946's shapes on a state that is no clock: `state_event_tie` (a state crossing on
 an event's instant) and `state_time_and` (on a time switch's, in one product),
-whose columns owe a refusal at the tie and get it on all but 1 to 4 of 480 step
-sequences at rtol 1e-12, where the tie goes unseen and one order's columns come
-back (#2093); and `state_time_sum` (the same in separate rate laws), whose
+whose columns owe a refusal at the tie and get it on all but 4 of 480 step
+sequences at rtol 1e-12, on the 4-row and aligned grids (none on the others),
+where the tie goes unseen and one order's columns come back (#2093); and `state_time_sum` (the same in separate rate laws), whose
 columns are owed and come back right, except at rtol 1e-8, where thr's, k's and
 th's are refused, the crossing read as within 5e-8 of the time switch or the
 state as on its surface at the switch time (#2056). `joint_pair`:
@@ -651,7 +651,9 @@ k1's columns say which branch held, on every kind but the slide: there the
 columns are refused by name (as D4 permits), and after an event, in Antimony,
 the plain run chatters (#2023). A column that moves the state off the
 surface comes back one-sided, where it has no derivative and its refusal is
-owed, except on the slide (#2055 at the start, #2056 after an event), and so
+owed (#2055 at the start, #2056 after an event), except on the slide, which owes
+none, and after an event at `park_o`, where they are refused as owed, read as a
+crossing within about 5 times rtol of the event; and so
 does a flow's column (a's or b's) on a border of the kinds, which sorts the state
 into a neighbouring kind; where W's flow carries the state to O's side, te's
 column, which has a value, is refused (#2056). `joint_pair`: two switches
@@ -784,11 +786,11 @@ the narrower classes below (D12).
 
 | where | owed or permitted | class (code) | guarantee | cases |
 |---|---|---|---|---|
-| a column at a tie whose order decides the result, or a switch time on a table's kink | owed | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), D12 | G5, G7 | `coincident_and`, `coincident_state`, `switch_event`, `event_touch_tie` (#1618: it returns a value), `table_kink_switch_time` (#1797: it returns -0.875), `joint_pair` (returned, #2055), `state_event_tie` and `state_time_and` (returned on 1 to 4 of 480 step sequences, #2093) |
+| a column at a tie whose order decides the result, or a switch time on a table's kink | owed | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), D12 | G5, G7 | `coincident_and`, `coincident_state`, `switch_event`, `event_touch_tie` (#1618: it returns a value), `table_kink_switch_time` (#1797: it returns -0.875), `joint_pair` (returned, #2055), `state_event_tie` and `state_time_and` (returned on 4 of 480 step sequences at rtol 1e-12, on the 4-row and aligned grids, #2093) |
 | a column of a grazing jump that it moves (`ġ⁻` zero) | owed | `SensitivityRefusedForParametersError`, D12 | G5 | `graze_exact` (its columns are returned today, or refused as come to rest: #2079) |
 | a column of a jump at the edge of a slide that it moves (`ġ⁺` zero) | permitted | `SensitivityRefusedForParametersError` | G5 | none yet |
 | a column of a parameter that moves a state across a surface more than one solution leaves | owed | `SensitivityRefusedForParametersError`, D12 | G9, D13 | `surface_start` and `surface_event`, D13's rows (returned one-sided: #2055, #2056) |
-| a column that moves a state on its surface (at the start, or where an event leaves it) off it, at G9's other kinds, whose one-sided derivatives differ: a kink, which the suite owes a refusal at as at any other (#2046); and a flow's column on a border of the kinds, which sorts the state into a neighbouring kind | owed | `SensitivityRefusedForParametersError`, D12 | G9 | `surface_start` and `surface_event` (returned one-sided: #2055, #2056); on the slide the columns have values, and their refusal is permitted (D4) |
+| a column that moves a state on its surface (at the start, or where an event leaves it) off it, at G9's other kinds, whose one-sided derivatives differ: a kink, which the suite owes a refusal at as at any other (#2046); and a flow's column on a border of the kinds, which sorts the state into a neighbouring kind | owed | `SensitivityRefusedForParametersError`, D12 | G9 | `surface_start` and `surface_event` (returned one-sided: #2055, #2056; refused as owed after an event at `park_o`); on the slide the columns have values, and their refusal is permitted (D4) |
 | a column an ulp from such a tie, where it has a value | permitted (D2) | `SensitivityRefusedForParametersError` | G7 | `coincident_and`, `coincident_state`, `switch_event` |
 | the columns of a slide, until the engine computes them | permitted (D4) | `SensitivityRefusedDuringRunError` (`sens.refused_during_run`) | G8 | `slide_constant`, `slide_species`, `slide_species_sbml`, `slide_time`, `slide_exit`, `slide_curved` |
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |
