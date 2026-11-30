@@ -13,9 +13,7 @@ docstring (`help(bngsim.Simulator.run)`). The user guides are at
 
 Every Python block below runs as written, in order, in an empty directory,
 after `pip install bngsim`. The sensitivities also need a C compiler (see
-"What needs what"). The calls on this
-page keep their names across releases: if a later release renames one, the old
-name raises an error that gives the new one.
+"What needs what").
 
 ## The calls
 
@@ -29,7 +27,7 @@ import numpy as np
 
 import bngsim
 
-# A <-> B with forward rate kf and reverse rate kr, in BioNetGen's .net format.
+# A <-> B, forward rate kf, reverse kr, in BioNetGen's .net format.
 Path("model.net").write_text(
     """\
 begin parameters
@@ -70,7 +68,7 @@ print(d["methods"]["ssa"]["status"])  # ok
 | to | call |
 |---|---|
 | load a file by its suffix | `bngsim.Model.load(path)` |
-| what the model is, and which methods it admits | `print(model.describe())`; `model.describe()["methods"]["ssa"]` gives a status and the reasons; lists past 50 entries are cut, and `model.describe(limit=None)` keeps all |
+| what the model is, and which methods it admits | `print(model.describe())`; `model.describe()["methods"]["ssa"]` gives a status and the reasons; `model.describe(limit=None)` keeps lists past 50 entries, which are cut |
 | load one format | `Model.from_net(path)`, `Model.from_bngl(path)`, `Model.from_sbml(path)`, `Model.from_antimony(path)` |
 | load text | `Model.from_sbml_string(text)`, `Model.from_antimony_string(text)`; BNGL only from a file |
 | load a BioModels entry | `Model.from_biomodels("BIOMD0000000010")`: fetched once, then cached |
@@ -152,7 +150,8 @@ print(reps.observables.shape)  # (50, 11, 2)
    SBML or Antimony model, `result.species` holds each species' amount divided
    by its compartment's size, however the species was declared. A stochastic
    run reports the same quantity, not molecule counts: in a compartment of
-   size 2, an SSA column moves in steps of 0.5. `result.as_roadrunner(["time", "A"])` gives amounts. A `.net`
+   size 2, an SSA column moves in steps of 0.5. `result.as_roadrunner()` gives
+   amounts. A `.net`
    model has no compartments, so its columns hold the numbers in the file,
    which a stochastic run treats as molecule counts. `result.record["columns"]`
    says which, column by column, with each compartment's size.
@@ -169,8 +168,7 @@ print(reps.observables.shape)  # (50, 11, 2)
    condition cut short. Read warnings; don't silence them. `result.notices`
    keeps every warning of the run, whatever the warning filters showed, each
    with a `code` such as `atol.below_scale` to branch on, as an error has.
-   The error of a run that fails keeps them too, as `e.notices`. The error-code
-   page lists the notice codes.
+   The error of a run that fails keeps them too, as `e.notices`.
 
 ```python
 model.reset()
@@ -199,29 +197,24 @@ gives each method's status and the reasons, from the same checks the runs
 make.
 
 Report that **BNGsim cannot simulate the model as written**, and name the
-construct the error names. Some refusals mention an environment variable
-(`BNGSIM_ALLOW_UNSET_PARAMS`, `BNGSIM_ALLOW_UNSUPPORTED_CONSTRUCTS` and
-others) that lets the run go ahead anyway. Setting it is not a fix. It brings
-back the approximation the refusal is there to prevent, and the numbers it
-gives must not be reported as the model's. Change the model (give the symbol
-a value, or choose the ODE method), or report the refusal.
+construct the error names. A refusal that mentions an environment variable
+(`BNGSIM_ALLOW_UNSET_PARAMS` and others) is not fixed by setting it: that
+brings back the approximation the refusal prevents, and its numbers are not
+the model's. Change the model, or report the refusal.
 
 Every BNGsim error carries a `code`, such as `param.not_found`, which stays the
 same across releases where the message may not. Branch on the code. `details` says what the
-error is about, `remedies` lists fixes a program can act on, each a dict with a
-`kind`, and `to_dict()` gives all of it as plain data. The codes are listed at
-<https://bngsim.readthedocs.io/en/latest/reference/error-codes.html>. A missing
-optional package such as pandas or h5py is a `bngsim.DependencyError` (also an
-`ImportError`), whose remedy gives the `pip install` command. A missing file is a
-`bngsim.MissingFileError` (also a `FileNotFoundError`), and an argument a call
-cannot take is a `bngsim.UsageError` (also a `ValueError`). One of the wrong
-type is a `bngsim.ArgumentTypeError` (also a `TypeError`), a name a lookup does
-not find a `bngsim.NotFoundError` (also a `KeyError`), and an option an object
-does not offer a `bngsim.NotSupportedError` (also a `NotImplementedError`). A
-model that is not well formed is a `bngsim.InvalidModelError` (a `ModelError`
-and a `ValueError`), and a compiled right-hand side that fails to build is a
-`bngsim.CodegenBuildError`; the model still runs with `codegen=False`. Each is a
-`bngsim.BngsimError`, so also a `RuntimeError`, and still the built-in it was.
+error is about, `remedies` lists fixes a program can act on, and `to_dict()`
+gives all of it as plain data. The codes are listed at
+<https://bngsim.readthedocs.io/en/latest/reference/error-codes.html>. Every bngsim error is
+also the built-in it stands for, so either name catches it:
+`bngsim.DependencyError` an `ImportError` (whose remedy gives the
+`pip install`), `bngsim.MissingFileError` a `FileNotFoundError`,
+`bngsim.UsageError` a `ValueError`, `bngsim.ArgumentTypeError` a `TypeError`,
+`bngsim.NotFoundError` a `KeyError`, `bngsim.NotSupportedError` a
+`NotImplementedError`, `bngsim.InvalidModelError` a `ModelError`, and every
+`bngsim.BngsimError` a `RuntimeError`. A build that fails is a
+`bngsim.CodegenBuildError`; the model runs with `codegen=False`.
 
 ```python
 try:
@@ -238,7 +231,6 @@ can't:
 
 ```python
 caps = bngsim.capabilities()
-print(caps["version"])
 for feature, why in caps["missing"].items():
     print(f"{feature}: {why}")
 ```
@@ -246,12 +238,12 @@ for feature, why in caps["missing"].items():
 From a shell, `python -m bngsim doctor` prints the same, with the Python,
 platform and C compiler. `python -m bngsim inspect MODEL` prints
 `Model.load(MODEL).describe()`; `run MODEL --t-end T` a run's record and
-digest, the arrays to `--out`; `check` also `result.check()`; `run-until`,
+digest, the arrays to `--out`; `check` also `result.check()`, with
+`--require`; `run-until`,
 `run-batch`, `parameter-scan`, `steady-state`, `steady-state-batch`,
 `steady-states` and `run-bngl` the call so named. `--json` gives one JSON
-object on standard output, an error JSON on standard error, and the exit
-code says which kind (`--help` lists them; 7: no steady state, JSON still
-printed).
+object on standard output, errors as JSON on standard error, and an exit code
+per outcome (`--help` lists them).
 
 | to | needs | capability |
 |---|---|---|
@@ -265,12 +257,10 @@ printed).
 
 ## If you know another tool
 
-This table gives what a user of another tool writes, and the BNGsim call to
-write instead. The first column is one of two things. It is either the other
-tool's habit tried on a BNGsim object (`bngsim.loada` for Tellurium's
-`te.loada`, `sim.simulate` for RoadRunner's `r.simulate`), which raises an
-error that says the same thing, or a call on the other tool's own objects, as
-that tool spells it.
+What a user of another tool writes, and the BNGsim call to write instead. The
+first column is either that tool's habit tried on a BNGsim object
+(`bngsim.loada`, `sim.simulate`), which raises an error saying the same, or a
+call on the tool's own objects.
 
 <!-- translation-table: generated from bngsim._foreign_names; do not edit -->
 
@@ -431,14 +421,25 @@ print(bngsim.Simulator(built).run(t_span=(0, 2), n_points=3).observables["A"][-1
   again at a tenth of `rtol` and `atol` and at 8x the points, and says if the
   answer moved; `r.check("all")` adds the Jacobian, linear solver, compiled
   code and libRoadRunner. A `diff` between two BNGsim paths is a bug.
+- **`ok` is not "checked".** It says that nothing which ran moved the answer,
+  not that every check ran: a `skip` or `unsupported` leaves it True. Read
+  every status, say which checks ran, and claim "checked against libRoadRunner"
+  only where `second_engine` is `pass` (AMICI, where
+  `sensitivity_second_engine` is). Name what you will report on in `require=`:
+  the report is then not `ok` unless each one passed, and `next` says what
+  would make it run.
+- **A sensitivity needs the difference quotient.** `sensitivity_fd`, in the
+  default set, moves each parameter by 0.1% of itself and differentiates the
+  trajectories, reading nothing of the sensitivity code; the other checks
+  rerun that code at a tighter tolerance, so a column wrong at every
+  tolerance passes them. Require it before reporting a sensitivity.
 - **A closed form or a steady state agrees**, where one is known.
 - **A stochastic answer comes from an ensemble.** One run is one draw, and
   `check()` judges nothing (never `ok`). Report a mean over replicates, their
   number and the seed.
 - **The run started where it was meant to:** `result.started_from`.
 - **What the numbers are and how they were made:** `result.record` says it
-  from the result, not from memory; `result.notices` lists what
-  the run warned of.
+  from the result, not from memory; `result.notices` what the run warned of.
 - **What the values did:** `result.digest()`, not printed arrays.
 
 ```python
@@ -447,7 +448,8 @@ r = sim.run(t_span=(0, 10), n_points=101)
 total = r.observables["A"] + r.observables["B"]
 assert np.allclose(total, 100.0, rtol=1e-6)
 
-print(r.check()["ok"])  # True
+print(r.check(require=["tolerance", "grid"])["ok"])  # True
+print(s.check(require=["sensitivity_fd"])["ok"])  # True
 
 kf, kr = 0.5, 0.25
 closed = 100 * (kr + kf * np.exp(-(kf + kr) * r.time)) / (kf + kr)
@@ -467,12 +469,12 @@ print(r.digest()["observables"]["columns"][0]["monotone"])  # True
 Report it at <https://github.com/lanl/bngsim/issues>, with what it takes to
 run it again:
 
-- the output of `python -m bngsim doctor`, which gives the version, the build,
-  the Python and the operating system;
+- the output of `python -m bngsim doctor` (the version, the build, the Python
+  and the operating system);
 - the model file, or the smallest one that shows the problem;
 - the calls, as code that runs, with every `seed`, and `result.record`;
 - what came back, and what was expected and why: a closed form, another
-  simulator's answer (name it and its version), or a conservation law.
+  simulator (with its version), or a conservation law.
 
 A refusal (above) is not a bug unless the model is valid and BNGsim names the
 wrong construct.

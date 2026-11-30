@@ -85,8 +85,14 @@ def test_the_closed_form_holds_and_both_tiers_pass_on_a_correct_run():
     assert json.loads(json.dumps(rep, allow_nan=False)) == rep
 
 
-def test_the_default_set_adds_the_tolerance_tier_for_a_sensitivity_run_only():
-    assert [c["name"] for c in _decay().check()["checks"]] == ["tolerance", "grid", "sensitivity"]
+def test_the_default_set_adds_both_sensitivity_tiers_for_a_sensitivity_run_only():
+    assert [c["name"] for c in _decay().check()["checks"]] == [
+        "tolerance",
+        "grid",
+        "sensitivity",
+        "sensitivity_fd",
+    ]
+    assert _check.DEFAULT_SENSITIVITY == ("sensitivity", "sensitivity_fd")
     plain = Simulator(examples.load("decay", format="net"), method="ode").run(
         t_span=(0, 10), n_points=11
     )
@@ -114,6 +120,76 @@ def test_a_run_stopped_at_a_steady_state_is_not_judged():
     rep = r.check(["sensitivity", "sensitivity_fd"])
     assert {c["status"] for c in rep["checks"]} == {"unsupported"}
     assert "steady state" in rep["checks"][0]["note"]
+
+
+# ─── The quotient is in the default set (issue #2010) ────────────────────────
+
+
+def test_a_column_wrong_at_every_tolerance_makes_the_default_report_not_ok(monkeypatch):
+    """Issue #2010: the tolerance tier reruns the same sensitivity code, so a
+    column wrong the same way at every tolerance passes it. Issue #1937's
+    column of exact zeros is one; a solve zeroed in the run and in every rerun
+    alike stands in for it, so this case does not go away when #1937 is fixed.
+    """
+    _every_solve_off(monkeypatch, 0, 0.0)  # dA/dk is exact zeros, everywhere
+    r = _decay()
+    assert not np.any(np.asarray(r._sensitivities)[:, :, 0])
+    rep = r.check()
+    by = _by_name(rep)
+    assert by["sensitivity"]["status"] == "pass"  # it cannot see this
+    assert by["sensitivity_fd"]["status"] == "diff"
+    assert rep["ok"] is False and "sensitivity_fd" in rep["next"]
+    # Which is what the default set was before: the fix is that it now runs.
+    was = r.check(["tolerance", "grid", "sensitivity"])
+    assert was["ok"] is True, "the old default set saw nothing wrong"
+    # And a caller who requires the quotient is told so in one key.
+    asked = r.check(require=["sensitivity_fd"])
+    assert asked["ok"] is False and asked["required_not_passed"] == ["sensitivity_fd"]
+
+
+def test_a_genuinely_zero_column_passes():
+    # A parameter no reaction reads: dA/dunused is exactly 0, and the quotient
+    # is 0 too. The column is judged, not passed over.
+    m = Model.from_antimony_string("J1: A -> ; k*A; A = 100; k = 0.5; unused = 3")
+    r = Simulator(m, method="ode", sensitivity_params=["k", "unused"]).run(
+        t_span=(0, 10), n_points=11
+    )
+    assert not np.any(np.asarray(r._sensitivities)[:, :, 1])
+    rep = r.check()
+    v = _by_name(rep)["sensitivity_fd"]
+    assert v["status"] == "pass" and v["n_judged"] == 2 and v["not_judged"] == {}
+    assert rep["ok"] is True
+
+
+def test_issue_1937s_own_model_is_judged_before_and_after_its_fix(tmp_path):
+    # The model issue #2010 was filed from: A0 = 2j is ExprTk's implicit
+    # product, which the sensitivity readers miss, so dAtot/dj comes back as
+    # exact zeros (#1937). Written to hold either way: while #1937 is open the
+    # quotient is the only check that sees the zeros; once it is fixed the
+    # column is 2*exp(-t/2) and the report is ok.
+    path = tmp_path / "implicit.net"
+    path.write_text(
+        "begin parameters\n    1 j 2.0\n    2 A0 2j\n    3 kd 0.5\nend parameters\n"
+        "begin species\n    1 A() A0\nend species\n"
+        "begin reactions\n    1 1 0 kd\nend reactions\n"
+        "begin groups\n    1 Atot 1\nend groups\n",
+        encoding="utf-8",
+    )
+    r = Simulator(Model.from_net(path), method="ode", sensitivity_params=["j"]).run(
+        sample_times=[0, 1, 2]
+    )
+    t = np.asarray(r.time)
+    assert np.allclose(r.observables["Atot"], 4.0 * np.exp(-0.5 * t))  # the run is right
+    column = np.asarray(r.sensitivities_observables)[:, 0, 0]
+    rep = r.check()
+    by = _by_name(rep)
+    if not np.any(column):  # issue #1937, still open
+        assert by["sensitivity"]["status"] == "pass"
+        assert by["sensitivity_fd"]["status"] == "diff"
+        assert rep["ok"] is False and "sensitivity_fd" in rep["next"]
+    else:  # issue #1937 fixed: dAtot/dj is 2*exp(-t/2)
+        assert np.allclose(column, 2.0 * np.exp(-0.5 * t), rtol=1e-6)
+        assert rep["ok"] is True, str(rep)
 
 
 # ─── The tolerance tier ──────────────────────────────────────────────────────
@@ -729,6 +805,15 @@ def test_a_budget_that_runs_out_names_the_columns_it_did_not_reach(monkeypatch):
     v = rep["checks"][0]
     assert v["status"] == "timeout" and rep["ok"] is False
     assert v["timed_out"] == ["A0", "A()"] and v["n_judged"] == 1
+    assert v["n_timed_out"] == 2
+    # next names them too, and require= says the report is not the one asked
+    # for (issues #2009, #2010).
+    assert "sensitivity_fd did not reach A0, A()" in rep["next"]
+    calls.clear()
+    asked = r.check(["sensitivity_fd"], require=["sensitivity_fd"], budget=600)
+    assert asked["ok"] is False and asked["required_not_passed"] == ["sensitivity_fd"]
+    assert "pass a larger budget=" in asked["next"]
+    assert "sensitivity_fd did not reach A0, A()" in asked["next"]
 
 
 @pytest.mark.parametrize(

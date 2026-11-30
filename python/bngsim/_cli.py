@@ -319,9 +319,22 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Run a model as `bngsim run` does, then make the run again with "
         "one setting changed and say whether the answer moved (Result.check()). "
         "Exits 6 when the check is not ok, as it always is for a stochastic run, "
-        "whose check judges nothing.",
+        "whose check judges nothing, and whenever a check --require names did not "
+        "pass. A report that is ok with a check that did not run says so in its "
+        "next line: ok means that nothing which ran moved the answer.",
     )
     check.add_argument("--checks", default=None, help=_checks_help())
+    check.add_argument(
+        "--require",
+        action="append",
+        default=None,
+        metavar="CHECK[,CHECK...]",
+        help="check names the report must have passed to be ok, and so for the command to "
+        "exit 0: they are run whether --checks names them or not, and one that is skipped, "
+        "unsupported, timed out or raised exits 6, with the reason in the report's next line. "
+        "--require second_engine is how to ask that another simulator agreed, which ok alone "
+        "never says. Repeat the option or separate the names with commas",
+    )
     check.add_argument(
         "--budget",
         type=_seconds,
@@ -1769,10 +1782,15 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
         checks = [c.strip() for c in checks.split(",") if c.strip()]
         if not checks:
             _refuse("--checks takes 'all' or names separated by commas", "--checks")
+    require: Any = None
+    if args.require is not None:
+        require = [n.strip() for part in args.require for n in part.split(",") if n.strip()]
+        if not require:
+            _refuse("--require takes check names separated by commas", "--require")
     _validate(args)
     result, extra = _do_run(args)
     payload, lines = _run_payload(result, args, extra)
-    report = result.check(checks, budget=args.budget)
+    report = result.check(checks, require=require, budget=args.budget)
     payload["check"] = dict(report)
     lines.append(str(report))
     text = "\n".join(lines) + "\n"

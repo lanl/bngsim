@@ -986,6 +986,7 @@ def check_sensitivity_fd(ctx: _Context) -> dict[str, Any]:
         "n_judged": n_judged,
         "not_judged": dict(list(not_judged.items())[:MAX_NAMED]),
         "timed_out": timed_out[:MAX_NAMED],
+        "n_timed_out": len(timed_out),
         "allowance": None if accuracy is None else _num(accuracy),
         "n_not_converged": n_out,
         "diff_not_converged": unconverged_only,

@@ -3476,6 +3476,7 @@ class Result:
         self,
         checks: str | list[str] | None = None,
         *,
+        require: str | list[str] | None = None,
         budget: float | None = None,
         replicates: int = 10,
     ) -> dict[str, Any]:
@@ -3491,8 +3492,9 @@ class Result:
         checks : None, "all", str or list of str
             Which checks to run. ``None`` (default) runs the cheap ones that
             catch the common case: ``"tolerance"`` and ``"grid"`` of an ODE
-            run (and ``"sensitivity"`` of one that computed forward
-            sensitivities), ``"replicates"`` of a stochastic one. ``"all"``
+            run (and ``"sensitivity"`` and ``"sensitivity_fd"`` of one that
+            computed forward sensitivities, issue #2010),
+            ``"replicates"`` of a stochastic one. ``"all"``
             runs every check that applies. The checks:
 
             - ``"tolerance"``: the run at ``rtol/10`` and ``atol/10`` (and at
@@ -3588,7 +3590,8 @@ class Result:
               it judges. A value at 0, and a derived
               parameter, are not judged (``not_judged``). It costs four runs
               per column and one more, within ``budget``; the columns the
-              budget does not reach are named in ``timed_out``.
+              budget does not reach are named in ``timed_out`` and in
+              ``next``, and the verdict is then a ``timeout``.
             - ``"sensitivity_second_engine"``: the forward sensitivities
               against AMICI's, where AMICI is installed (it is no dependency
               or extra of bngsim: it compiles C++ per model), for a run that
@@ -3629,6 +3632,18 @@ class Result:
               ``n = 10``). It reports, and judges nothing: its status is
               ``"info"``, neither a pass nor a failure, so a stochastic run's
               report is never ``ok``.
+        require : str or list of str, optional
+            The checks this report must have passed for it to be ``ok``
+            (issue #2009). They are run whether or not ``checks`` names
+            them, and a required check that is ``"skip"``,
+            ``"unsupported"``, ``"timeout"``, ``"exception"``, ``"no_base"``
+            or ``"info"`` makes the report not ``ok``, with its reason and
+            what would make it run in ``next``. ``require=["second_engine"]``
+            is how a caller asks that another simulator agreed, which ``ok``
+            alone never says; ``"all"`` is refused, since it would require
+            checks a given run cannot have. The names asked for are in
+            ``required``, and those that did not pass in
+            ``required_not_passed``.
         budget : float, optional
             Seconds of wall time for all the bngsim reruns (a run's own
             recorded ``timeout`` still applies where it is shorter). A check
@@ -3643,8 +3658,13 @@ class Result:
         dict
             JSON-ready; ``str()`` of it is a plain-text form. ``check_version``
             (2), ``ok`` (a check passed, and none moved the answer past its
-            bound, raised or ran out of budget; never of a stochastic run,
-            whose check judges nothing), ``method``, ``stochastic``,
+            bound, raised or ran out of budget, and every check ``require``
+            named passed; never of a stochastic run,
+            whose check judges nothing), ``independent`` (whether
+            ``second_engine`` or ``sensitivity_second_engine`` passed, the
+            only checks that compare bngsim with another simulator),
+            ``required`` and ``required_not_passed``,
+            ``method``, ``stochastic``,
             ``rtol``, ``atol``, ``drift`` (the largest move of a species at
             the tighter tolerance), ``bound`` (1e-3) and ``converged``
             (whether every species is under it; a report on a run that is
@@ -3656,7 +3676,11 @@ class Result:
             (in the order run, each with ``name``, ``status``, ``value``,
             ``worst_column``, ``changed`` (the setting changed) and
             ``note``), ``n_pass``, ``n_diff``, ``n_info`` (checks that
-            judged nothing) and ``next``, what to do. A status is ``"pass"``, ``"diff"`` (the
+            judged nothing) and ``next``, what to do. An ``ok`` report whose
+            checks include one that did not run names it and its reason in
+            ``next``, and says there whether another simulator checked the
+            run: ``ok`` says that nothing which ran moved the answer, not
+            that every check ran. A status is ``"pass"``, ``"diff"`` (the
             answer moved past the bound), ``"skip"`` (with the reason),
             ``"unsupported"``, ``"exception"`` (the changed run raised),
             ``"no_base"`` (no species is converged at the run's own
@@ -3675,7 +3699,9 @@ class Result:
             by design, which are not judged); ``"sensitivity"`` also gives
             ``n_series`` and ``n_floor_held``, and ``"sensitivity_fd"``
             ``margin``, ``n_judged``, ``not_judged`` (columns, with the
-            reason), ``timed_out``, ``allowance``, ``n_not_converged``
+            reason), ``timed_out`` and ``n_timed_out`` (the columns the
+            budget did not reach, which ``next`` names too),
+            ``allowance``, ``n_not_converged``
             (series the tolerance check finds not converged, judged on the
             tolerance alone) and ``diff_not_converged`` (a diff in those
             series alone, which ``next`` reads as the tolerance's);
@@ -3721,7 +3747,9 @@ class Result:
         """
         from bngsim import _check
 
-        return _check.check(self, checks=checks, budget=budget, replicates=replicates)
+        return _check.check(
+            self, checks=checks, require=require, budget=budget, replicates=replicates
+        )
 
     def _save_npz(self, path: Path) -> None:
         """:meth:`save` to a ``.npz`` file, with NumPy alone (issue #1704)."""
