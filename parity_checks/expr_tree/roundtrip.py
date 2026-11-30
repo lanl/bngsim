@@ -176,7 +176,9 @@ def check_one(path: Path, seed: int) -> dict:
     problems: list[dict] = []
     refused: list[dict] = []
 
-    def round_trip(where: str, text: str, symbols: frozenset[str]) -> tuple[str, str] | None:
+    def round_trip(
+        where: str, text: str, symbols: frozenset[str] | None
+    ) -> tuple[str, str] | None:
         """The tree's two prints, each read back as the same tree: as the
         printer writes it, and with every operator bracketed."""
         counts[where] = counts.get(where, 0) + 1
@@ -206,7 +208,8 @@ def check_one(path: Path, seed: int) -> dict:
         row["load_error"] = f"{type(e).__name__}: {str(e).splitlines()[0][:300] if str(e) else ''}"
         core = None
 
-    symbols = _symbols(core) if core is not None else frozenset()
+    # A model the engine refuses has no symbols to read its text by.
+    symbols = _symbols(core) if core is not None else None
     if path.suffix == ".net":
         for where, text in _net_text_expressions(path):
             round_trip(where, text, symbols)

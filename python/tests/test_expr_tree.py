@@ -410,7 +410,8 @@ def test_trees_are_the_shapes_exprtk_builds():
     # An empty call that is not a symbol's: the engine keeps its brackets and
     # multiplies; without the symbols it may be a symbol's, and is refused.
     assert parse("f()2", symbols={"k"}) == Arith("*", Call("f", ()), Num("2"))
-    for text, symbols in (("f()2", set()), ("k()2", {"k"}), ("k()x", {"k"})):
+    assert parse("f()2", symbols=set()) == Arith("*", Call("f", ()), Num("2"))
+    for text, symbols in (("f()2", None), ("k()2", {"k"}), ("k()x", {"k"})):
         with pytest.raises(ExpressionSyntaxError, match="written against an empty call"):
             parse(text, symbols=symbols)
     # A symbol named tfun is a symbol; tfun(...) is a table function otherwise.

@@ -164,13 +164,13 @@ such a model can be given no printed conditional.
   rest on the precedence table the parser and the printer share (with the
   printer's alone, a wrong level for `%` went unseen). The texts are a table of
   each rule above, every expression string of the expression tests (#579's
-  corpus, #464's conditions, the codegen tables: 528 different strings), and 1,500 texts a
-  seeded generator writes. A longer run, FUZZ_GEN generated texts with random
-  white space, sign runs, juxtapositions, symbols before brackets and every
-  operator spelling, and FUZZ_SOUP random strings of tokens, found no value that
-  differs. Where the engine took a text the tree refused, the text held a
-  comment; where it refused one the tree read, the text was one of the two kinds
-  above.
+  corpus, #464's conditions, the codegen tables: 528 different strings), and
+  2,100 texts a seeded generator writes, 700 from each of three seeds. A longer
+  run, 40,000 generated texts (random white space, sign runs, juxtapositions,
+  symbols before brackets, every operator spelling) and 45,000 random strings of
+  tokens, found no value that differs. Where the engine took a text the tree
+  refused, the text held a comment, ExprTk's `if` statement or an assignment;
+  where it refused one the tree read, the text held a run of signs.
 - **Round trip.** Parse, print and parse again gives the same tree and the same
   text, for those texts, for random trees, and for every expression of every
   model in `tests/data`, `benchmarks/models/net`, `parity_checks/fd_sens` and

@@ -1354,7 +1354,7 @@ class _Parser:
         return Sym(t.value)
 
 
-def parse(text: str, *, symbols: AbstractSet[str] = frozenset()) -> Node:
+def parse(text: str, *, symbols: AbstractSet[str] | None = None) -> Node:
     """Read ExprTk rate-law text into a tree.
 
     ``symbols`` names the model's scalars (parameters, observables, the
@@ -1368,9 +1368,11 @@ def parse(text: str, *, symbols: AbstractSet[str] = frozenset()) -> Node:
       ExprTk reserves (``exp``, ``max``, ``if``) cannot be called;
     * ``time()`` is the clock, and a bare ``time`` is the model's symbol.
 
-    Without them every ``name(...)`` is a call, and every word ExprTk reserves
-    is ExprTk's. The engine's constants (``_pi`` and the rest) are always the
-    constants.
+    Without them (``None``, which is not the empty set of a model that has
+    none) every ``name(...)`` is a call, every word ExprTk reserves is
+    ExprTk's, and an empty call written against a name or a number (``f()k``)
+    is refused, since ``f`` may be a symbol whose brackets the engine drops.
+    The engine's constants (``_pi`` and the rest) are always the constants.
 
     Raises :class:`ExpressionSyntaxError` for text that is not a rate law.
     """
@@ -1380,9 +1382,10 @@ def parse(text: str, *, symbols: AbstractSet[str] = frozenset()) -> Node:
     # ExprTk inserts its implicit products before it joins operators, and
     # neither step makes a token the other acts on.
     # The engine's constants are scalars of every model: '_pi(2)' is '_pi*2'.
-    scalars = frozenset(symbols) | _ENGINE_CONSTANTS
-    toks = _join(_insert_products(text, toks, scalars, known=bool(symbols)))
-    return _Parser(text, toks, frozenset(symbols)).parse()
+    known = frozenset(symbols) if symbols is not None else frozenset()
+    scalars = known | _ENGINE_CONSTANTS
+    toks = _join(_insert_products(text, toks, scalars, known=symbols is not None))
+    return _Parser(text, toks, known).parse()
 
 
 # ─── Printer ──────────────────────────────────────────────────────────────────
