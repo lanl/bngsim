@@ -398,8 +398,8 @@ def _importable(module: str) -> Callable[[], bool]:
     return lambda: importlib.util.find_spec(module) is not None
 
 
-# The dev extra brings jax, pandas and h5py; the nightly sanitizer job installs
-# only the test extra, so these blocks pass over there.
+# The dev extra brings jax, pandas, h5py and libRoadRunner; the nightly
+# sanitizer job installs only the test extra, so these blocks pass over there.
 _JAX = _Need(
     "needs jax, the jax extra",
     _importable("jax"),
@@ -419,6 +419,29 @@ _HDF5 = _Need(
     _importable("h5py"),
     re.compile(r"\.save\(\s*\"[^\"]*\.h5\""),
     "could not import 'h5py'",
+    True,
+)
+
+
+@functools.cache
+def _roadrunner_imports() -> bool:
+    """Whether ``import roadrunner`` succeeds, as the second_engine check tries
+    it: an installed copy that cannot load (libpython not on the loader's path)
+    is a skip there too."""
+    try:
+        import roadrunner  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+#: A block that shows second_engine's verdict on a run it can make: without
+#: libRoadRunner the check is a skip, which has no `applied`.
+_ROADRUNNER = _Need(
+    "needs libRoadRunner, the roadrunner extra",
+    _roadrunner_imports,
+    re.compile(r"\bcheck\(\[\"second_engine\"\]\)"),
+    "could not import 'roadrunner'",
     True,
 )
 #: A BNGL load runs BNG2.pl to turn the rules into a network. No CI leg installs
@@ -447,6 +470,7 @@ _NETWORK = _Need(
 #: of the models bngsim.examples ships.
 _NOT_RUN: dict[tuple[str, str], _Need] = {
     ("docs/quickstart.md", "Other model formats (2)"): _BNG2,
+    ("docs/user-guide/checking.md", "More checks (2)"): _ROADRUNNER,
     ("docs/user-guide/interchange.md", "Compartmental BNGL (SBML to cBNGL) (2)"): _BNG2,
     ("docs/user-guide/loading-models.md", "Load a model (2)"): _BNG2,
     ("docs/user-guide/loading-models.md", "BNGL models (1)"): _BNG2,
