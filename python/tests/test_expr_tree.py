@@ -213,6 +213,7 @@ READINGS = [
     ("+b", "b"),
     ("+b^2", "b^2"),
     ("k^+b", "k^b"),
+    ("2^+a*b", "2^a*b"),
     # ExprTk's lexer joins signs, as one pass of its operator joiner does.
     ("--b", "b"),
     ("- -b", "b"),
@@ -394,6 +395,7 @@ def test_trees_are_the_shapes_exprtk_builds():
     assert parse("k()", symbols={"k"}) == Call("k", ())
     # time() is the clock, in a model with a symbol named time as in any (#776).
     assert parse("time()+time", symbols={"time"}) == Arith("+", Time(), Sym("time"))
+    assert parse("time()k", symbols={"time", "k"}) == Arith("*", Time(), k)
 
 
 def test_walk_goes_parents_first_left_to_right():
@@ -494,6 +496,8 @@ SYMBOL_REFUSALS = [
     ("x ()", {"x"}, "operand expected"),
     ("2x()", {"x"}, "operand expected"),
     ("k(3, 2)", {"k"}, "')' expected"),
+    # time() is the clock's call, which the engine never drops.
+    ("time()(b)", {"time", "b"}, "bracket right after the call to time"),
 ]
 
 
