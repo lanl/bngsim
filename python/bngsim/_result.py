@@ -3591,7 +3591,9 @@ class Result:
               parameter, are not judged (``not_judged``). It costs four runs
               per column and one more, within ``budget``; the columns the
               budget does not reach are named in ``timed_out`` and in
-              ``next``, and the verdict is then a ``timeout``.
+              ``next``, and the verdict is then a ``timeout`` (or a
+              ``diff``, where a column it reached disagrees). A column it
+              cannot step is ``not_judged``, never ``timed_out``.
             - ``"sensitivity_second_engine"``: the forward sensitivities
               against AMICI's, where AMICI is installed (it is no dependency
               or extra of bngsim: it compiles C++ per model), for a run that
@@ -3651,8 +3653,11 @@ class Result:
             Seconds of wall time for all the bngsim reruns (a run's own
             recorded ``timeout`` still applies where it is shorter). A check
             that does not fit reports ``"timeout"``, none is dropped, and the
-            report is then not ``ok``. Loading the model, running
-            libRoadRunner, and building and running AMICI are not bounded.
+            report is then not ``ok``; a check that does not apply to the run
+            is ``"skip"`` or ``"unsupported"`` however little budget is left,
+            as it is with time to spare (issue #2009). Loading the model,
+            running libRoadRunner, and building and running AMICI are not
+            bounded, though neither engine starts once the budget is spent.
         replicates : int
             The reruns of the replicates check (default 10, at least 2).
 

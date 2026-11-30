@@ -20,7 +20,7 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
-from bngsim import Result, Simulator, UsageError, _check, _rerun, examples
+from bngsim import Result, Simulator, UsageError, _check, examples
 
 KEYS = [
     "check_version",
@@ -420,18 +420,6 @@ def test_a_run_not_converged_is_said_before_the_required_check():
     assert "second_engine was required and did not pass" in rep["next"]
 
 
-def test_an_ok_report_names_the_columns_a_passing_check_did_not_judge():
-    # A parameter at 0 gives the quotient no step size: its column is not
-    # judged, and an ok report says so, with require= or without.
-    m = bngsim.Model.from_antimony_string("J1: A -> ; k*A; A = 100; k = 0.5; p0 = 0")
-    r = Simulator(m, method="ode", sensitivity_params=["k", "p0"]).run(t_span=(0, 10), n_points=11)
-    rep = r.check(require=["sensitivity_fd"])
-    v = _by_name(rep)["sensitivity_fd"]
-    assert v["status"] == "pass" and list(v["not_judged"]) == ["p0"]
-    assert rep["ok"] is True
-    assert "sensitivity_fd did not judge p0 (p0: its value is 0" in rep["next"]
-
-
 def test_a_required_check_that_raised_is_not_ok_and_next_gives_the_error(monkeypatch):
     real = Result.rerun
 
@@ -508,37 +496,6 @@ def test_a_required_check_that_cannot_apply_is_unsupported_though_the_budget_ran
     assert "second_engine is timeout" not in rep["next"]
 
 
-def test_a_required_quotient_that_timed_out_is_said_before_what_did_not_run(monkeypatch):
-    # The rest of the report is ok: the required sentence leads, and the
-    # checks that did not run follow it, rather than a NOT OK report opening
-    # with "No check moved the answer past its bound".
-    real = _rerun.perturbed
-    calls = []
-
-    def perturbed(result, **kw):
-        calls.append(kw)
-        if len(calls) > 5:  # the base run and the first column's four
-            from bngsim._exceptions import SimulationError
-
-            raise SimulationError("timed out", code="sim.timeout")
-        return real(result, **kw)
-
-    monkeypatch.setattr(_rerun, "perturbed", perturbed)
-    sim = Simulator(
-        examples.load("decay", format="net"),
-        method="ode",
-        sensitivity_params=["k", "A0"],
-        sensitivity_ic=["A()"],
-    )
-    rep = sim.run(t_span=(0, 10), n_points=11).check(
-        ["tolerance", "second_engine"], require=["sensitivity_fd"], budget=600
-    )
-    assert _by_name(rep)["sensitivity_fd"]["status"] == "timeout"
-    assert rep["next"].startswith("sensitivity_fd was required and did not pass")
-    assert "sensitivity_fd did not reach A0, A()" in rep["next"]
-    assert rep["next"].index("did not reach") < rep["next"].index("second_engine did not run")
-
-
 def test_a_required_check_that_is_itself_a_diff_gets_the_diff_s_sentence(monkeypatch):
     # The finding's own sentence, once, not a second "did not pass" one.
     _perturbing(monkeypatch, lambda c: c.get("jacobian") == "fd", 1.05)
@@ -613,10 +570,63 @@ def test_require_refuses_a_name_it_does_not_know(bad):
     assert e.value.details["accepted"][0] == "tolerance"
 
 
-@pytest.mark.parametrize("bad", [True, 5, [1], ["tolerance", None]])
+def _budget_spent_and_not(run: Result, name: str) -> tuple[dict, dict]:
+    spent = _by_name(run.check([name], budget=1e-9))[name]
+    spare = _by_name(run.check([name]))[name]
+    return spent, spare
+
+
+@pytest.mark.parametrize(
+    ("case", "name"),
+    [
+        ("net", "second_engine"),
+        ("ssa", "tolerance"),
+        ("ssa", "grid"),
+        ("ode", "replicates"),
+        ("steady", "grid"),
+        ("fd_jacobian", "jacobian"),
+        ("ode", "sensitivity"),
+        ("ode", "sensitivity_fd"),
+        ("ode", "sensitivity_second_engine"),
+    ],
+)
+def test_a_check_that_does_not_apply_says_so_however_little_budget_is_left(case, name):
+    # Its verdict is the one it gives with time to spare: a timeout would tell
+    # a caller who required it to pass a larger budget, which cannot make it
+    # run (issue #2009).
+    if case == "net":
+        run = _run("binding", fmt="net")
+    elif case == "ssa":
+        run = Simulator(examples.load("birth_death"), method="ssa").run(
+            t_span=(0, 1), n_points=3, seed=1
+        )
+    elif case == "steady":
+        run = _run("chain", steady_state=True, t_span=(0, 200))
+    elif case == "fd_jacobian":
+        run = Simulator(examples.load("chain", format="sbml"), method="ode", jacobian="fd").run(
+            t_span=(0, 20), n_points=21
+        )
+    else:
+        run = _run()
+    spent, spare = _budget_spent_and_not(run, name)
+    assert spare["status"] in ("skip", "unsupported"), spare
+    assert (spent["status"], spent["note"]) == (spare["status"], spare["note"])
+
+
+def test_a_check_that_applies_still_times_out():
+    spent, spare = _budget_spent_and_not(_run(), "jacobian")
+    assert spare["status"] == "pass" and spent["status"] == "timeout"
+
+
+@pytest.mark.parametrize("bad", [True, 5, [1], ["tolerance", None], {"grid": 1}])
 def test_require_of_the_wrong_type_is_a_typed_refusal(bad):
     with pytest.raises(bngsim.ArgumentTypeError, match=r"check\(require=\.\.\.\) takes a check"):
         _run().check(require=bad)
+
+
+def test_require_of_nothing_asks_for_nothing():
+    rep = _run().check(require=[])
+    assert rep["required"] == [] and rep["ok"] is True
 
 
 @pytest.mark.parametrize("bad", ["all", ["all"], ["tolerance", "all"]])

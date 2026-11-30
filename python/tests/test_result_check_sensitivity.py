@@ -192,6 +192,87 @@ def test_issue_1937s_own_model_is_judged_before_and_after_its_fix(tmp_path):
         assert rep["ok"] is True, str(rep)
 
 
+def test_an_ok_report_names_the_columns_a_passing_check_did_not_judge():
+    # A parameter at 0 gives the quotient no step size: its column is not
+    # judged, and an ok report says so, with require= or without.
+    m = Model.from_antimony_string("J1: A -> ; k*A; A = 100; k = 0.5; p0 = 0")
+    r = Simulator(m, method="ode", sensitivity_params=["k", "p0"]).run(t_span=(0, 10), n_points=11)
+    rep = r.check(require=["sensitivity_fd"])
+    v = _by_name(rep)["sensitivity_fd"]
+    assert v["status"] == "pass" and list(v["not_judged"]) == ["p0"]
+    assert rep["ok"] is True
+    assert "sensitivity_fd did not judge p0 (p0: its value is 0" in rep["next"]
+
+
+def test_a_required_quotient_that_timed_out_is_said_before_what_did_not_run(monkeypatch):
+    # The rest of the report is ok: the required sentence leads, and the
+    # checks that did not run follow it, rather than a NOT OK report opening
+    # with "No check moved the answer past its bound".
+    real = _rerun.perturbed
+    calls = []
+
+    def perturbed(result, **kw):
+        calls.append(kw)
+        if len(calls) > 5:  # the base run and the first column's four
+            from bngsim._exceptions import SimulationError
+
+            raise SimulationError("timed out", code="sim.timeout")
+        return real(result, **kw)
+
+    monkeypatch.setattr(_rerun, "perturbed", perturbed)
+    sim = Simulator(
+        examples.load("decay", format="net"),
+        method="ode",
+        sensitivity_params=["k", "A0"],
+        sensitivity_ic=["A()"],
+    )
+    rep = sim.run(t_span=(0, 10), n_points=11).check(
+        ["tolerance", "second_engine"], require=["sensitivity_fd"], budget=600
+    )
+    assert _by_name(rep)["sensitivity_fd"]["status"] == "timeout"
+    assert rep["next"].startswith("sensitivity_fd was required and did not pass")
+    assert "sensitivity_fd did not reach A0, A()" in rep["next"]
+    assert rep["next"].index("did not reach") < rep["next"].index("second_engine did not run")
+
+
+def test_a_budget_spent_before_the_quotient_names_every_column_it_could_step():
+    # The budget is gone before the quotient's first run: every column it
+    # could step is not reached, and named; one at 0 is not judged, not "not
+    # reached" (issue #2010).
+    m = Model.from_antimony_string("J1: A -> ; k*A; A = 100; k = 0.5; p0 = 0")
+    r = Simulator(m, method="ode", sensitivity_params=["k", "p0"]).run(t_span=(0, 10), n_points=11)
+    rep = r.check(budget=1e-9)
+    v = _by_name(rep)["sensitivity_fd"]
+    assert v["status"] == "timeout"
+    assert v["timed_out"] == ["k"] and v["n_timed_out"] == 1
+    assert list(v["not_judged"]) == ["p0"]
+    assert "sensitivity_fd did not reach k." in rep["next"]
+
+
+def test_a_quotient_diff_also_names_the_columns_it_did_not_reach(monkeypatch):
+    # The first column disagrees, the budget runs out after it: a diff, whose
+    # sentence comes first, and the columns not reached after it.
+    _every_solve_off(monkeypatch, 0, 0.0)
+    r = _decay()
+    real = _rerun.perturbed
+    calls = []
+
+    def perturbed(result, **kw):
+        calls.append(kw)
+        if len(calls) > 5:  # the base run and k's four
+            from bngsim._exceptions import SimulationError
+
+            raise SimulationError("timed out", code="sim.timeout")
+        return real(result, **kw)
+
+    monkeypatch.setattr(_rerun, "perturbed", perturbed)
+    rep = r.check(["sensitivity_fd"], budget=600)
+    v = rep["checks"][0]
+    assert v["status"] == "diff" and v["timed_out"] == ["A0", "A()"]
+    assert rep["next"].startswith("The forward sensitivities disagree with a difference quotient")
+    assert "sensitivity_fd did not reach A0, A()." in rep["next"]
+
+
 # ─── The tolerance tier ──────────────────────────────────────────────────────
 
 

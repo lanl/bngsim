@@ -135,8 +135,9 @@ DEFAULT_REPLICATES = 10
 #: judged against its drift.
 DETERMINISTIC = ("tolerance", "grid", "jacobian", "linear_solver", "backend", "second_engine")
 STOCHASTIC = ("replicates",)
-#: The checks of a run's forward sensitivities (issue #1893): what ``"all"``
-#: adds for a run that computed them. ``sensitivity`` judges the tolerance
+#: The checks of a run's forward sensitivities (issue #1893), all of which
+#: ``"all"`` runs for a run that computed them; :data:`DEFAULT_SENSITIVITY`
+#: names the two the default runs. ``sensitivity`` judges the tolerance
 #: check's run; ``sensitivity_fd`` makes a difference quotient;
 #: ``sensitivity_second_engine`` makes the run in AMICI, where it is installed
 #: (issue #1923, :mod:`bngsim._check_amici`).
@@ -548,20 +549,22 @@ def _required(require: Any, known: tuple[str, ...]) -> list[str]:
     if require is None:
         return []
     takes = [n for n in known if n != "replicates"]
+    given: list[Any] | None
     if isinstance(require, str):
-        names = [require]
+        given = [require]
     else:
         try:
-            names = list(require)
+            given = None if isinstance(require, dict) else list(require)
         except TypeError:
-            names = [require]
-        if not all(isinstance(n, str) for n in names):
+            given = None
+        if given is None or not all(isinstance(n, str) for n in given):
             from bngsim._exceptions import ArgumentTypeError
 
             raise ArgumentTypeError(
                 f"check(require=...) takes a check name or a list of them, got {require!r}",
                 details={"require": repr(require), "accepted": takes},
             )
+    names: list[str] = list(given)
     if "replicates" in names:
         raise UsageError(
             "check(require=...) cannot take 'replicates': it reports numbers and judges "
@@ -697,14 +700,14 @@ def _next_alone(out: Report, roundoff: bool = False, *, unseen: str | None = Non
             "The sensitivities that disagree with a difference quotient are not converged at "
             "the run's tolerance: rerun at a tighter rtol and atol (result.rerun(rtol=..., "
             "atol=...)) and check that run's sensitivities."
-        )
+        ) + _not_reached(diffs[:1])
     if diffs and diffs[0]["name"] == "sensitivity_fd":
         return (
             "The forward sensitivities disagree with a difference quotient of the trajectories "
             "(sensitivity_fd): on a model bngsim accepts, that is a bug worth reporting at "
             "https://github.com/lanl/bngsim/issues, with json.dumps(report), result.record and "
             "the model file. Do not report those sensitivities."
-        )
+        ) + _not_reached(diffs[:1])
     if diffs and diffs[0]["name"] == "sensitivity_second_engine":
         if diffs[0].get("diff_not_converged"):
             return (
@@ -1065,49 +1068,22 @@ class _Context:
             raise
 
     def run_check(self, name: str, replicates: int) -> dict[str, Any]:
+        # The budget is not tested here but at each rerun (and before another
+        # engine starts): a check that does not apply to the run says so, as
+        # it would with time to spare, rather than time out, which would tell
+        # a caller who required it to pass a larger budget that cannot make it
+        # run (issue #2009).
         fn = getattr(self, f"check_{name}")
         try:
-            self._left()
             return fn() if name != "replicates" else fn(replicates)
         except _Out:
-            # A check that does not apply to the run is unsupported, budget or
-            # not: a timeout would tell a caller who required it to pass a
-            # larger budget, which would not make it run.
-            return self._cannot_apply(name) or _verdict(
-                name, "timeout", note="the budget ran out before this check finished"
-            )
+            return _verdict(name, "timeout", note="the budget ran out before this check finished")
         except Exception as e:  # noqa: BLE001 - a check that raises is a finding
             if getattr(e, "code", None) in ("rerun.unsupported", "rerun.not_recorded"):
                 # The run cannot be made again from its record (a network-free
                 # run, a stop condition, ...): the check does not apply.
                 return _verdict(name, "unsupported", note=f"no rerun: {_first_line(e)}")
             return _verdict(name, "exception", note=f"{type(e).__name__}: {_first_line(e)}")
-
-    def _cannot_apply(self, name: str) -> dict[str, Any] | None:
-        """The verdict of a check that cannot apply to the run, from what the
-        record says alone, with no rerun; None where it may apply."""
-        if name == "replicates":
-            if not self.stochastic:
-                return _verdict(name, "unsupported", note="the run is deterministic")
-            return None
-        if name in SENSITIVITY:
-            from bngsim import _check_sensitivity
-
-            return _check_sensitivity._skip(self, name)
-        skip = self._deterministic(name)
-        if skip:
-            return skip
-        if name == "grid" and self.steady:
-            return _verdict("grid", "unsupported", note="the run stopped at a steady state")
-        if name == "second_engine":
-            fmt = (self.rec.get("model") or {}).get("format")
-            if fmt not in ("sbml", "antimony"):
-                return _verdict(
-                    name,
-                    "unsupported",
-                    note=f"libRoadRunner reads SBML and Antimony; this model is {fmt!r}",
-                )
-        return None
 
     # --- the reference ---------------------------------------------------
 
@@ -1752,6 +1728,9 @@ def _second_engine(ctx: _Context) -> dict[str, Any]:
     if skip:
         return skip
     path = model.get("path")
+    # libRoadRunner's run is not bounded by the budget: it does not start once
+    # the budget is spent (the AMICI check does the same before its build).
+    ctx._left()
     try:
         if fmt == "antimony":
             from bngsim._sbml_loader import antimony_file_sbml

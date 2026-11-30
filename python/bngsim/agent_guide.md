@@ -424,9 +424,9 @@ print(bngsim.Simulator(built).run(t_span=(0, 2), n_points=3).observables["A"][-1
 - **`ok` is not "checked".** It says that nothing which ran moved the answer,
   not that every check ran: a `skip` or `unsupported` leaves it True. Read
   every status, say which checks ran, and claim "checked against libRoadRunner"
-  only where `second_engine` is `pass` (AMICI: `sensitivity_second_engine`),
-  as `independent` says. Name the checks you cite in `require=`: the report is
-  then not `ok` unless each passed, and `next` says why.
+  only where `second_engine` is `pass` (AMICI: `sensitivity_second_engine`;
+  `independent` if either). Name the checks you cite in `require=`: the report
+  is then not `ok` unless each passed, and `next` says why.
 - **A sensitivity needs the difference quotient.** `sensitivity_fd`, in the
   default set, moves each parameter by 0.1% and differentiates BNGsim's own
   trajectories: no other engine, but none of the sensitivity code, which the
