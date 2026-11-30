@@ -1157,8 +1157,8 @@ the rule's floor of 30. The sweep adds 1,185 rows.
   c's column points). k's column, which moves no crossing and #2080 leaves,
   passes on every uniform and offset grid; with a row on each crossing
   (aligned2, aligned31) it comes back with those rows moved off their times,
-  about 95% of them late, by a median of 12 to 14 ulps and up to about 4,800
-  (9.9e-13), on all 480 runs (marked against #1799, which as filed describes
+  about 95% of them late, by a median of 12 to 14 ulps (up to about 4,800 ulps,
+  and up to 9.9e-13 in time), on all 480 runs (marked against #1799, which as filed describes
   short rows only; 24 points).
 * **#2081 (new)**: a sensitivity run on CVODES's difference quotient cannot meet
   rtol 1e-12: on every row of `clamp_pow` and `abs_pow`, the row whose X stays

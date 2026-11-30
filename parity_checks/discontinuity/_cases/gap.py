@@ -471,7 +471,8 @@ DQ_STALL = (
 ROW_MOVED = (
     AssertionError,
     "#1799: with k's column, the rows asked for on crossings come back moved off their "
-    "times, nearly all late (by a median of 12 to 14 ulps, up to about 4,800, 9.9e-13), on "
+    "times, nearly all late (a median of 12 to 14 ulps; up to about 4,800 ulps, and up to "
+    "9.9e-13 in time), on "
     "every run; #1799 as filed describes short rows",
 )
 LOG_RETURNED = (
