@@ -237,7 +237,7 @@ for feature, why in caps["missing"].items():
 
 From a shell, `python -m bngsim doctor` prints the same, with the Python,
 platform and C compiler. `inspect MODEL` (a file or a BioModels id) prints
-`Model.load(MODEL).describe()`; `run MODEL --t-end T` a run's record and
+the model's `describe()`; `run MODEL --t-end T` a run's record and
 digest, the arrays to `--out`; `check` also `result.check()` (`--require`);
 `run-until`, `run-batch`, `parameter-scan`, `steady-state`,
 `steady-state-batch`, `steady-states` and `run-bngl` the call so named.

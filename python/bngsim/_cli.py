@@ -406,8 +406,8 @@ def _run_arguments(p: argparse.ArgumentParser) -> None:
 #: MODEL's help, wherever a command takes one.
 _MODEL_HELP = (
     "a model file (.xml, .sbml, .net, .ant, .bngl), or a BioModels id such as "
-    "BIOMD0000000010: fetched once, then cached (Model.from_biomodels); a file of "
-    "that name wins"
+    "BIOMD0000000010: fetched once, then cached (Model.from_biomodels); a file, "
+    "folder or link of that name wins"
 )
 
 
@@ -1164,8 +1164,8 @@ def _examples(args: argparse.Namespace) -> tuple[Any, str]:
 
 
 def _is_biomodels_id(args: argparse.Namespace) -> bool:
-    """Whether MODEL names a BioModels entry: an id, and no file of that name
-    (a file wins, as in ``Model.load``)."""
+    """Whether MODEL names a BioModels entry: an id as given, and no file,
+    folder or link of that name (those win, as in ``Model.load``)."""
     from bngsim._biomodels import ID
 
     return bool(ID.match(args.model)) and not os.path.lexists(args.model)

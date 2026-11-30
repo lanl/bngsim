@@ -60,11 +60,12 @@ bngsim check BIOMD0000000010 --t-end 100 --biomodels-version 4
   version, the file name and its sha256, so the run can be made again exactly.
 - **A fetch that fails** exits 1 with the code `model.fetch_failed`: no
   network, a host BioModels refuses (it refuses some cloud hosts), an error
-  on its side, or a file whose sha256 is not the one it publishes. An entry
-  whose main file is not SBML is `model.biomodels_not_sbml`. Its details give the `id`, `version`,
+  on its side, or a file whose sha256 is not the one it publishes. Its details give the `id`, `version`,
   `host`, `reason`, `cache_dir` and `cached_versions` (the versions whose
   cached copy is intact), and where one is cached its remedy is `--biomodels-version` with that version. An entry or
-  version BioModels does not have is `model.biomodels_not_found`.
+  version BioModels does not have is `model.biomodels_not_found`, and an
+  entry whose main file is not SBML is `model.biomodels_not_sbml`, with the
+  file in its details' `file`.
 - **Time.** Fetching is part of loading the model, which `--timeout` does not
   count; each request to BioModels has a limit of 60 seconds.
 

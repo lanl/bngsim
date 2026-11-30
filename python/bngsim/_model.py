@@ -568,7 +568,7 @@ class Model:
                 raise ModelError(
                     f"{path.name!r} is a BioModels id, not a file: "
                     f"Model.from_biomodels({path.name!r}) fetches it, as the bngsim "
-                    "command does given the id as MODEL",
+                    "command does given the bare id as MODEL",
                     code="model.biomodels_id",
                     details={"id": path.name, "path": str(path)},
                     remedies=[use_call("Model.from_biomodels", path.name)],
