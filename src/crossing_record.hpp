@@ -109,8 +109,9 @@ enum class Effect : std::uint8_t {
 ///   useValuesFromTriggerTime, armed by fire j           D_j, the state fire j left
 ///   not useValuesFromTriggerTime                        D_{k−1}, what the fires before it left
 ///
-/// A canceled fire assigns nothing. Its place is the one right after the fire that canceled
-/// it, so it counts as waiting, for the priority check, at every fire placed before it.
+/// A canceled fire assigns nothing. Its place is right after the fire that canceled it (and
+/// after any others that fire canceled), so it counts as waiting, for the priority check, at
+/// every fire placed before it; a canceled fire with no fire that fires before it is refused.
 struct Fire {
     std::vector<std::size_t> rows;       ///< the species it assigns, each at most once
     std::vector<double> h_x;             ///< ∂h/∂x: rows.size() by n, row-major
@@ -393,8 +394,13 @@ inline std::vector<double> batch_jump(const Batch &b) {
         }
         order[fire.place] = &fire;
     }
+    bool fired = false; // whether a fire that fires is placed before the one at k
     for (std::size_t k = 0; k < m; ++k) {
         const Fire &fire = *order[k];
+        if (fire.canceled && !fired) {
+            detail::refuse("a canceled fire has no fire before it to cancel it");
+        }
+        fired = fired || !fire.canceled;
         if (fire.armed_by.has_value() && (*fire.armed_by >= k || order[*fire.armed_by]->canceled)) {
             detail::refuse("a fire is armed by one that does not fire before it");
         }

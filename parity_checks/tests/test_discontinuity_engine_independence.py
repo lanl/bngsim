@@ -36,22 +36,24 @@ DIRECTORY = re.compile(
 )
 #: A path's piece that names the suite's tree on its own, as os.path.join would take it.
 PIECES = {"parity_checks"}
-#: Suite modules whose names the engine does not share: read by name from anywhere. Not
-#: ``_frozen``, which ``bngsim.convert`` has a module of its own by.
-DISTINCTIVE = {"_branchwise", "_closed_forms", "_flipgen", "_draws_stats"}
+#: Suite modules too generic in name to flag where a string merely equals one; they are
+#: flagged where imported, or named as a file.
+GENERIC = {"_case", "_cases", "_judge", "_sweep", "_draws", "_attribute", "_amici"}
 #: C and C++ string and character literals, kept, and comments, taken out.
 C_TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.S)
 
 
 def _suite_modules() -> set[str]:
-    names = {p.stem for p in SUITE.glob("*.py")} | {"_cases"}
-    return names - {"__init__"}
+    """The suite's module names that no engine file shares (``bngsim.convert._frozen`` does)."""
+    names = ({p.stem for p in SUITE.glob("*.py")} | {"_cases"}) - {"__init__"}
+    engine = {p.stem for top in ENGINE for p in (ROOT / top).rglob("*") if p.is_file()}
+    return names - engine
 
 
 def _names_the_suite(text: str, modules: set[str]) -> bool:
-    if DIRECTORY.search(text) or text in PIECES or text in DISTINCTIVE:
+    if DIRECTORY.search(text) or text in PIECES or text in modules - GENERIC:
         return True
-    return any(re.search(rf"(?:^|[/\\]){re.escape(m)}\.py\b", text) for m in DISTINCTIVE)
+    return any(re.search(rf"(?:^|[/\\]){re.escape(m)}\.py\b", text) for m in modules)
 
 
 def _python_reads(source: str, modules: set[str]) -> list[str]:
@@ -66,8 +68,12 @@ def _python_reads(source: str, modules: set[str]) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                top = alias.name.split(".")[0]
-                if top == "parity_checks" or top in modules:
+                parts = alias.name.split(".")
+                through = any(
+                    a == "discontinuity" and b in modules
+                    for a, b in zip(parts, parts[1:], strict=False)
+                )
+                if parts[0] == "parity_checks" or parts[0] in modules or through:
                     found.append(f"line {node.lineno}: imports {alias.name}")
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
@@ -75,7 +81,9 @@ def _python_reads(source: str, modules: set[str]) -> list[str]:
             names = {alias.name for alias in node.names}
             if node.level == 0 and parts and (parts[0] == "parity_checks" or parts[0] in modules):
                 found.append(f"line {node.lineno}: imports from {module}")
-            elif names & (DISTINCTIVE | PIECES):
+            elif names & (modules - GENERIC | PIECES) or (
+                parts and parts[-1] == "discontinuity" and names & modules
+            ):
                 found.append(f"line {node.lineno}: imports {sorted(names)} from {module}")
         elif (
             isinstance(node, ast.Constant)
@@ -140,6 +148,13 @@ def test_no_engine_file_reads_the_suites_references():
         (".py", "import parity_checks\nx = parity_checks.discontinuity\n"),
         (".py", "from ..discontinuity import _branchwise\n"),
         (".py", "from .. import parity_checks\n"),
+        (".py", "import importlib\nm = importlib.import_module('_reference')\n"),
+        (".py", "import importlib\nm = importlib.import_module('discontinuity_run')\n"),
+        (".py", "from ..discontinuity import _reference\n"),
+        (".py", "from discontinuity import _case\n"),
+        (".py", "import discontinuity._branchwise\n"),
+        (".py", "import runpy\nrunpy.run_path(SUITE_DIR + '/_reference.py')\n"),
+        (".cpp", 'auto f = fopen("_reference.py", "r");\n'),
         (".py", "import importlib\nm = importlib.import_module('_branchwise')\n"),
         (".py", "import os\np = os.path.join('parity_checks', 'discontinuity', 'x')\n"),
         (".py", "import sys\nsys.path.insert(0, 'parity_checks/discontinuity')\n"),

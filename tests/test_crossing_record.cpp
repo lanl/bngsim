@@ -1262,6 +1262,10 @@ static int test_a_canceled_fire_keeps_the_place_of_its_canceling() {
     b.fires[2].canceled = false;
     b.fires[2].priority = 2.5; // B fires after C's place, above C's priority
     CHECK(!std::isnan(cr::batch_jump(b)[0]));
+    b = f_batch(BRead::Canceled);
+    b.fires[0].canceled = true; // nothing before A could have canceled it
+    b.fires[2].canceled = false;
+    CHECK_REFUSED(cr::batch_jump(b));
     return 0;
 }
 
