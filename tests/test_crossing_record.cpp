@@ -550,6 +550,13 @@ static int test_an_events_assigned_and_unassigned_rows_match_the_solution() {
     for (cr::Refusal f : col.refused) {
         CHECK(f == cr::Refusal::None);
     }
+    // Alone at its instant, an event reads the state at its trigger, whatever its fire says of
+    // the batch it may sit in.
+    cr::Record in_batch = r;
+    in_batch.event->place = 2;
+    in_batch.event->reads = cr::ReadsAt::ArmingFire;
+    in_batch.event->armed_by = 1;
+    CHECK(cr::jump(in_batch).s == col.s);
     return 0;
 }
 
@@ -788,6 +795,7 @@ static int test_a_fire_assigns_its_rows_at_once() {
     swap.h_x = {0.0, 1.0, 1.0, 0.0};
     swap.h_p.assign(10, 0.0);
     swap.h_t = {0.0, 0.0};
+    swap.reads = cr::ReadsAt::PreviousFire;
     b.fires = {swap};
     const auto after = [T](const Vec &q) {
         const double x1 = q[2] + q[0] * q[4];
@@ -1177,6 +1185,9 @@ static int test_a_record_that_breaks_its_shape_is_refused() {
     CHECK_REFUSED(cr::complete(r));
     r = record_a(0.5);
     r.f_after[0] = kNaN;
+    CHECK_REFUSED(cr::complete(r));
+    r = record_a(0.5);
+    r.x_before = r.x_after = {kNaN}; // read by nothing else, so refused by its own check
     CHECK_REFUSED(cr::complete(r));
     r = record_a(0.5);
     r.x_after[0] = std::nextafter(r.x_after[0], 4.0); // a switch's state moved

@@ -391,7 +391,6 @@ inline std::vector<double> batch_jump(const Batch &b) {
 
     std::vector<double> out(n * np);
     std::vector<std::vector<double>> history(m + 1, std::vector<double>(n));
-    std::vector<double> assigned_value;
     std::vector<std::uint8_t> assigned(n);
     for (std::size_t j = 0; j < np; ++j) {
         const double tau = b.tau[j];
@@ -406,21 +405,18 @@ inline std::vector<double> batch_jump(const Batch &b) {
             if (fire.canceled) {
                 continue;
             }
+            // Every row of one fire reads the same D, and writes the next one, D_{k+1}, which
+            // no fire reads until this one is done: its rows are assigned at once.
             const std::vector<double> &read = fire.reads == ReadsAt::BatchStart ? history[0]
                                               : fire.reads == ReadsAt::ArmingFire
                                                   ? history[fire.armed_by + 1]
                                                   : history[k];
-            const std::size_t rows = fire.rows.size();
-            assigned_value.assign(rows, 0.0);
-            for (std::size_t r = 0; r < rows; ++r) {
+            for (std::size_t r = 0; r < fire.rows.size(); ++r) {
                 double v = 0.0;
                 for (std::size_t i = 0; i < n; ++i) {
                     v += fire.h_x[r * n + i] * read[i];
                 }
-                assigned_value[r] = v + fire.h_p[r * np + j] + fire.h_t[r] * tau;
-            }
-            for (std::size_t r = 0; r < rows; ++r) {
-                history[k + 1][fire.rows[r]] = assigned_value[r];
+                history[k + 1][fire.rows[r]] = v + fire.h_p[r * np + j] + fire.h_t[r] * tau;
                 assigned[fire.rows[r]] = 1;
             }
         }
