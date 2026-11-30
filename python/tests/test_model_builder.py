@@ -315,8 +315,36 @@ def test_a_source_that_cannot_be_written_or_read_is_no_source(monkeypatch):
     assert built._source is None
     assert bngsim.Simulator(built).run(t_span=(0, 1), n_points=2).record["model"]["format"] is None
     # A call entry of another shape is refused, not run.
-    for calls in ([["add_parameter"]], [[1, [], {}]], [["add_parameter", "k", {}]], ["x"]):
+    for calls in (
+        [["add_parameter"]],
+        [[1, [], {}]],
+        [["add_parameter", "k", {}]],
+        ["x"],
+        [["add_parameter", ["k", 0.5], {"bogus": 1}]],
+    ):
         text = json.dumps({"format": "builder", "version": 1, "calls": calls})
         with pytest.raises(UsageError) as e:
             _model_builder.replay(text)
         assert e.value.code == "rerun.unsupported"
+
+
+def test_a_call_that_raises_before_it_changes_the_model_leaves_no_trace():
+    # A name kept, or a hidden name drawn, by a call that then raised made the
+    # calls made again draw other hidden names: a later parameter the user
+    # named _rate1 collided on the replay, and the rerun raised.
+    b = bngsim.ModelBuilder()
+    b.add_parameter("k", 0.5)
+    b.add_species("A", 100)
+    with pytest.raises(ValueError):
+        b.add_event("time() >= 1", {"A": "1"}, delay="soon")
+    with pytest.raises(ValueError):
+        b.add_parameter("_rate2", "oops")
+    b.add_reaction(["A"], [], rate="2*k")  # hides as _rate1
+    b.add_parameter("_rate2", 5.0)  # the name a failed call no longer holds
+    model = b.build()
+    assert "_rate1 = 2*k" in str(model.describe())
+    r = bngsim.Simulator(model).run(t_span=(0, 2), n_points=3)
+    assert np.allclose(r.observables["A"], 100 * np.exp(-1.0 * r.time), rtol=1e-6)
+    np.testing.assert_array_equal(r.rerun().observables["A"], r.observables["A"])
+    statuses = [c["status"] for c in r.check()["checks"]]
+    assert statuses == ["pass", "pass"], statuses

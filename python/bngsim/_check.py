@@ -174,9 +174,9 @@ WHAT_RUNS_IT = {
     "backend": "an ODE run with both paths here: a C compiler for the compiled one, and no "
     "forward sensitivities, which only compiled code computes",
     "second_engine": "an SBML or Antimony model loaded from a file, unchanged since its "
-    "load, run over a plain "
-    "t_span from the file's initial state at the file's own parameters, with libRoadRunner "
-    "installed (pip install 'bngsim[roadrunner]')",
+    "load, run over a time span (t_span or sample_times) from its initial state, each "
+    "parameter the run changed a global parameter of the file that no rule and no initial "
+    "assignment sets, with libRoadRunner installed (pip install 'bngsim[roadrunner]')",
     "sensitivity": "an ODE run that computed forward sensitivities (Simulator("
     "sensitivity_params=...) or sensitivity_ic=...) and did not stop at a steady state",
     "sensitivity_fd": "an ODE run that computed forward sensitivities and did not stop at a "
@@ -1708,6 +1708,15 @@ class FileRun:
         """The verdict's ``applied``: what the engine was given beyond the file."""
         return {"parameters": dict(self.parameters), "sample_times": self.times}
 
+    def stamp(self, v: dict[str, Any], engine: str) -> dict[str, Any]:
+        """*v* with ``applied`` and its note's clause where the engine's run
+        was judged (``pass`` or ``diff``); a verdict it gave none (a skip, an
+        engine that could not run) says nothing of values it never ran at."""
+        if v.get("status") in ("pass", "diff"):
+            v["applied"] = self.applied()
+            v["note"] += self.said(engine)
+        return v
+
     def said(self, engine: str) -> str:
         """The note's clause on what *engine* was given, or ``""``."""
         parts = [f"{p} = {v:g}" for p, v in self.parameters.items()]
@@ -1906,9 +1915,7 @@ def _second_engine(ctx: _Context) -> dict[str, Any]:
     run = file_run(ctx, name, "libRoadRunner")
     if not isinstance(run, FileRun):
         return run
-    v = _rr_compare(ctx, roadrunner, run)
-    v["applied"] = run.applied()
-    return v
+    return run.stamp(_rr_compare(ctx, roadrunner, run), "libRoadRunner")
 
 
 def _rr_compare(ctx: _Context, roadrunner: Any, run: FileRun) -> dict[str, Any]:
@@ -1962,9 +1969,7 @@ def _rr_compare(ctx: _Context, roadrunner: Any, run: FileRun) -> dict[str, Any]:
             "skip",
             note=f"libRoadRunner could not run it: {type(e).__name__}: {_first_line(e)}",
         )
-    v = ctx.compare_x(name, x, {"engine": f"libRoadRunner {roadrunner.__version__}"})
-    v["note"] += run.said("libRoadRunner")
-    return v
+    return ctx.compare_x(name, x, {"engine": f"libRoadRunner {roadrunner.__version__}"})
 
 
 def _no_klu(result: Result, rec: dict[str, Any]) -> str:

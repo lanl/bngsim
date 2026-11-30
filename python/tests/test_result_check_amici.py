@@ -656,8 +656,9 @@ def test_amici_is_given_the_runs_parameters_and_sample_times(engine):
     engine(_ClosedForm({"A": A0}, free={"amici_kk": 1.0}))
     (v,) = _decay_at(0.7).check([NAME])["checks"]
     assert v["status"] == "skip", v
-    assert "AMICI has no free parameter for k, which the run sets to 0.7" in v["note"]
-    assert v["applied"]["parameters"] == {"k": 0.7}
+    assert v["note"] == "AMICI has no free parameter for k, which the run sets to 0.7", v
+    # AMICI ran at nothing, so the verdict says it was given nothing.
+    assert "applied" not in v
 
 
 # ─── The rule, against a closed form ─────────────────────────────────────────

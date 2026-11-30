@@ -85,7 +85,9 @@ class ModelBuilder:
     def _changing(self, call: list[Any], change: Any) -> None:
         """Run *change*, which changes the model under construction, and keep
         *call* once it has; a change that raises partway leaves the builder
-        with no source."""
+        with no source. A call changes nothing of the builder's before it gets
+        here (no name kept, no hidden name drawn), so a call that raises
+        before it leaves the names a replay draws as they were."""
         try:
             change()
         except BaseException:
@@ -95,6 +97,8 @@ class ModelBuilder:
             self._calls.append(call)
 
     def _new_name(self, name: str, what: str) -> None:
+        """Refuse *name* where a call may not add it; the call keeps it in
+        its change, once the core has taken it."""
         if self._built:
             from bngsim._exceptions import NotSupportedError
 
@@ -112,7 +116,6 @@ class ModelBuilder:
             from bngsim._exceptions import InvalidModelError
 
             raise InvalidModelError(f"{name!r} is already defined")
-        self._names.add(name)
 
     def _index(self, name: str) -> int:
         try:
@@ -142,11 +145,13 @@ class ModelBuilder:
         """Add a parameter with a value."""
         self._new_name(name, "parameter")
         value = float(value)
-        self._changing(
-            ["add_parameter", [name, value], {}],
-            lambda: self._core.add_parameter(name, value),
-        )
-        self._rate_names.add(name)
+
+        def change() -> None:
+            self._core.add_parameter(name, value)
+            self._names.add(name)
+            self._rate_names.add(name)
+
+        self._changing(["add_parameter", [name, value], {}], change)
 
     def add_species(self, name: str, initial: float = 0.0, *, fixed: bool = False) -> None:
         """Add a species with its initial amount, and an observable of the same name.
@@ -158,6 +163,7 @@ class ModelBuilder:
 
         def change() -> None:
             index = self._core.add_species(name, initial, fixed)
+            self._names.add(name)
             self._species[name] = index
             self._core.add_observable(name, [(index, 1.0)])
 
@@ -169,19 +175,23 @@ class ModelBuilder:
         given = species if isinstance(species, Mapping) else {s: 1.0 for s in species}
         weights = {str(s): float(w) for s, w in given.items()}
         pairs = [(self._index(s), w) for s, w in weights.items()]
-        self._changing(
-            ["add_observable", [name, weights], {}],
-            lambda: self._core.add_observable(name, pairs),
-        )
+
+        def change() -> None:
+            self._core.add_observable(name, pairs)
+            self._names.add(name)
+
+        self._changing(["add_observable", [name, weights], {}], change)
 
     def add_function(self, name: str, expression: str) -> None:
         """Add a function of parameters, species, observables, other functions and ``time()``."""
         self._new_name(name, "function")
-        self._changing(
-            ["add_function", [name, expression], {}],
-            lambda: self._core.add_function(name, expression),
-        )
-        self._rate_names.add(name)
+
+        def change() -> None:
+            self._core.add_function(name, expression)
+            self._names.add(name)
+            self._rate_names.add(name)
+
+        self._changing(["add_function", [name, expression], {}], change)
 
     def add_reaction(
         self,
@@ -279,17 +289,17 @@ class ModelBuilder:
             )
         if name is not None:
             self._new_name(name, "event")
-        # Each value as the core is given it, and the species checked, before
-        # a hidden name is drawn: a call that raises here leaves the names a
-        # replay draws the same.
         values = {str(s): str(v) for s, v in assignments.items()}
         pairs = [(self._index(s), v) for s, v in values.items()]
-        event = name if name is not None else self._hidden_name("event")
         delay = float(delay)
-        self._changing(
-            ["add_event", [trigger, values], {"delay": delay, "name": name}],
-            lambda: self._core.add_event(event, trigger, pairs, delay=delay),
-        )
+
+        def change() -> None:
+            # A hidden name is drawn here, once every argument is read.
+            event = name if name is not None else self._hidden_name("event")
+            self._core.add_event(event, trigger, pairs, delay=delay)
+            self._names.add(event)
+
+        self._changing(["add_event", [trigger, values], {"delay": delay, "name": name}], change)
 
     def build(self) -> Model:
         """The model. A builder builds one model."""
@@ -377,7 +387,15 @@ def replay(text: str | bytes) -> Model:
                 details={"reason": "builder_source", "call": repr(name)},
                 remedies=[],
             )
-        getattr(b, name)(*args, **kwargs)
+        try:
+            getattr(b, name)(*args, **kwargs)
+        except TypeError as e:
+            raise UsageError(
+                f"A ModelBuilder source gives {name} arguments it does not take ({e}).",
+                code="rerun.unsupported",
+                details={"reason": "builder_source", "call": name},
+                remedies=[],
+            ) from e
     return b.build()
 
 

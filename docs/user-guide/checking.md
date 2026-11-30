@@ -195,8 +195,9 @@ print(report["checks"][0]["applied"])  # {'parameters': {'kf': 0.02}, 'sample_ti
 print(report["ok"])  # True
 ```
 
-The verdict's `applied` names what libRoadRunner was given beyond the file,
-and its note ends by saying so. Where libRoadRunner is not installed, the
+The verdict's `applied` names what libRoadRunner ran at beyond the file, and
+its note ends by saying so; a verdict that judged nothing (a `skip`) has
+neither. Where libRoadRunner is not installed, the
 check is a `skip` that says that instead, and a report whose only check could
 not run is not ok, since no check passed.
 

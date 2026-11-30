@@ -3699,9 +3699,10 @@ class Result:
             ``checks``
             (in the order run, each with ``name``, ``status``, ``value``,
             ``worst_column``, ``changed`` (the setting changed) and
-            ``note``; the two engine checks also give ``applied``, the run's
-            ``parameters`` that are not the file's and its ``sample_times``,
-            which the other engine was given), ``n_pass``, ``n_diff``, ``n_info`` (checks that
+            ``note``; the two engine checks, where they pass or find a diff,
+            also give ``applied``, the run's ``parameters`` that are not the
+            file's and its ``sample_times``, which the other engine ran at),
+            ``n_pass``, ``n_diff``, ``n_info`` (checks that
             judged nothing) and ``next``, what to do. An ``ok`` report whose
             checks include one that did not run names it and its reason in
             ``next``, and says there whether another simulator checked the

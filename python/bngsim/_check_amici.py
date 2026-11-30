@@ -948,11 +948,7 @@ def check(ctx: _Context) -> dict[str, Any]:
     run = _check.file_run(ctx, NAME, "AMICI")
     if not isinstance(run, _check.FileRun):
         return run
-    v = _from_file(ctx, model, str(fmt), amici, run)
-    v["applied"] = run.applied()
-    if v.get("changed", {}).get("engine"):
-        v["note"] += run.said("AMICI")
-    return v
+    return run.stamp(_from_file(ctx, model, str(fmt), amici, run), "AMICI")
 
 
 def _from_file(
