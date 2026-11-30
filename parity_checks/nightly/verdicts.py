@@ -415,6 +415,18 @@ def rebaselined(then: dict, now: dict) -> dict[str, dict]:
     }
 
 
+def left_out(then: dict, now: dict) -> set[str]:
+    """The cases the committed baseline dropped between two of its versions, as
+    a pull request that leaves a row out of its suite (a flip table's, #2037)
+    records the baseline without it."""
+    return set(then["cases"]) - set(now["cases"])
+
+
+#: Why a case missing tonight is not alerted on: the committed baseline held it
+#: as of the earlier night's commit and holds it no longer.
+LEFT_OUT_NOTE = "not in the committed baseline, which held it that night"
+
+
 def _verdict(rec: dict) -> tuple:
     return rec["outcome"], rec.get("subclass")
 
@@ -455,6 +467,7 @@ def diff(
     timeout_flips_info: bool = False,
     phases_may_differ: bool = False,
     rebaselined: dict[str, dict] | None = None,
+    left_out: set[str] | None = None,
     baseline_now: dict | None = None,
 ) -> dict:
     """Compare two verdict files of the same kind. Returns a JSON-able result.
@@ -486,6 +499,20 @@ def diff(
     goes for solver work: a case whose work was re-recorded, and which tonight
     does not exceed, is left out of the work comparison (``rebaselined_work``).
 
+    ``left_out`` names the cases the committed baseline dropped since ``base``
+    was run (:func:`left_out`). Between two nights, such a case missing tonight
+    is listed under ``left_out``, reported and not alerted, and the coverage
+    floor does not count it: a pull request that leaves a row out of its suite,
+    as a flip table leaves out a point whose outcome rides on the step
+    sequence, records the baseline without it, and would otherwise alert on its
+    own run and on the first night after it merges. The rule trusts that the
+    baseline was recorded on review, as ``rebaselined`` does; it does not read
+    the suite. A case missing tonight that the baseline still holds alerts as
+    before, and so does a left-out case that still runs and regresses. (On a
+    run from a checkout older than ``base``'s night, a case added since then is
+    in ``left_out`` too, which the note's wording allows for: it was alerted on
+    before, as missing, which was no truer.)
+
     ``baseline_now`` is the committed baseline. It matters only where ``base``
     judged against the live reference and ``fresh`` replayed the reference
     archive, as when a replay follows the weekly live night (issue #1599). The
@@ -505,6 +532,7 @@ def diff(
     """
     flaky = flaky or {}
     rebaselined = rebaselined or {}
+    left_out = left_out or set()
     committed = (baseline_now or {}).get("cases") or {}
     src_b, src_f = reference_source(base), reference_source(fresh)
     after_live = (
@@ -520,6 +548,7 @@ def diff(
     b, f = base["cases"], fresh["cases"]
 
     regressed, new_crash, improved, changed, new, dropped = [], [], [], [], [], []
+    excused: list[dict] = []
     for cid in sorted(set(b) | set(f)):
         br, fr = b.get(cid), f.get(cid)
         if br is None:
@@ -528,7 +557,10 @@ def diff(
         bo = br["outcome"]
         if fr is None:
             item = {"case": cid, "before": _label(br), "after": "MISSING", "note": ""}
-            (regressed if bo in good else dropped).append(item)
+            if cid in left_out:
+                excused.append({**item, "note": LEFT_OUT_NOTE})
+            else:
+                (regressed if bo in good else dropped).append(item)
             continue
         fo = fr["outcome"]
         item = {"case": cid, "before": _label(br), "after": _label(fr), "note": fr.get("note", "")}
@@ -644,7 +676,9 @@ def diff(
                 backend_miss.append({"case": c, "after": be, "note": f"expected {expect_backend}"})
 
     n_base, n_fresh = len(b), len(f)
-    incomplete = n_fresh == 0 or (n_base > 0 and n_fresh < min_fraction * n_base)
+    # A case the baseline left out since then is not coverage lost.
+    n_covered = n_base - len(excused)
+    incomplete = n_fresh == 0 or (n_covered > 0 and n_fresh < min_fraction * n_covered)
 
     alerts = {
         "regressed": len(regressed),
@@ -677,6 +711,7 @@ def diff(
         "changed": changed,
         "new": new,
         "dropped": dropped,
+        "left_out": excused,
         "thresholds": {
             "work_ratio": work_ratio,
             "work_total_ratio": work_total_ratio,
@@ -846,9 +881,16 @@ def render_md(result: dict, label: str = "", limit: int = 40) -> str:
     lines.append("")
 
     if result["alerts"]["incomplete"]:
+        n_left = len(result.get("left_out", []))
+        against = (
+            f"{result['n_baseline'] - n_left} of the {result['n_baseline']} it is compared with, "
+            f"the other {n_left} left out of the committed baseline"
+            if n_left
+            else f"{result['n_baseline']} in the baseline"
+        )
         lines += [
-            f"**Incomplete run:** {result['n_fresh']} cases against {result['n_baseline']} in the "
-            "baseline. The comparison covers too little to call green.",
+            f"**Incomplete run:** {result['n_fresh']} cases against {against}. The comparison "
+            "covers too little to call green.",
             "",
         ]
     if result["regressed"]:
@@ -920,8 +962,9 @@ def render_md(result: dict, label: str = "", limit: int = 40) -> str:
         ("changed", "Changed, not alerted (between failing states, or for the [reason] given)"),
         ("new", "New cases (not in baseline)"),
         ("dropped", "Failing cases no longer in the run"),
+        ("left_out", "Not in the committed baseline, which held them that night: not alerted"),
     ):
-        rows = result[name]
+        rows = result.get(name, [])
         if rows:
             lines += [f"<details><summary>{title}: {len(rows)}</summary>", ""]
             cols = (
@@ -948,6 +991,14 @@ def _rebaselined_from(then: str, now: str) -> dict[str, dict]:
     if not (then and now and Path(then).exists() and Path(now).exists()):
         return {}
     return rebaselined(load_verdicts(Path(then)), load_verdicts(Path(now)))
+
+
+def _left_out_from(then: str, now: str) -> set[str]:
+    """:func:`left_out` between two committed baseline files; nothing when either
+    is not given or not there."""
+    if not (then and now and Path(then).exists() and Path(now).exists()):
+        return set()
+    return left_out(load_verdicts(Path(then)), load_verdicts(Path(now)))
 
 
 def _cmd_diff(args) -> int:
@@ -992,6 +1043,7 @@ def _cmd_diff(args) -> int:
         timeout_flips_info=args.timeout_flips_info,
         phases_may_differ=args.phases_may_differ,
         rebaselined=_rebaselined_from(args.baseline_then, args.baseline_now),
+        left_out=_left_out_from(args.baseline_then, args.baseline_now),
         baseline_now=(
             load_verdicts(Path(args.baseline_now))
             if args.baseline_now and Path(args.baseline_now).exists()
@@ -1143,7 +1195,8 @@ def main(argv=None) -> int:
         default="",
         help="the committed baseline as of the --baseline run's commit; with "
         "--baseline-now, a change into a verdict the baseline re-recorded since "
-        "then is reported, not alerted",
+        "then, or a case it left out since then and missing tonight, is reported, "
+        "not alerted",
     )
     d.add_argument(
         "--baseline-now",

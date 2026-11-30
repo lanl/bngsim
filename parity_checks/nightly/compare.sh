@@ -12,7 +12,8 @@
 #      manual run on main), when one can be downloaded. This catches a fix that
 #      regresses before anyone re-baselined it. A row the committed baseline
 #      re-recorded since that night's commit, which tonight matches, is reported there
-#      and not alerted: it was reviewed when it was recorded. So is a row the
+#      and not alerted: it was reviewed when it was recorded. So is a row it left out
+#      since then, missing tonight (a suite's left-out points, #2037). So is a row the
 #      reference archive cannot replay, after a night that ran live, which the
 #      committed baseline records as the same verdict (issue #1599; verdicts.py
 #      reads which side each night ran from the two files).
