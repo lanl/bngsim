@@ -196,8 +196,8 @@ print(report["ok"])  # True
 ```
 
 The verdict's `applied` names what libRoadRunner ran at beyond the file, and
-its note ends by saying so; a verdict that judged nothing (a `skip`) has
-neither. Where libRoadRunner is not installed, the
+its note ends by saying so; a verdict that judged nothing (a `skip` or a
+`no_base`) has neither. Where libRoadRunner is not installed, the
 check is a `skip` that says that instead, and a report whose only check could
 not run is not ok, since no check passed.
 

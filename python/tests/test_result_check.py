@@ -365,6 +365,14 @@ def test_the_second_engine_runs_at_the_runs_parameters_and_names_them(monkeypatc
     c = _second(_run("binding"))
     assert c["status"] == "pass" and c["applied"] == {"parameters": {}, "sample_times": None}
     assert "was given" not in c["note"]
+    # A verdict that judged nothing says nothing of what the engine was given.
+    m = examples.load("binding", format="sbml")
+    m.set_param("kf", 0.02)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 10), n_points=11, rtol=0.1, atol=10.0))
+    assert c["status"] == "no_base" and "applied" not in c and "was given" not in c["note"], c
+    # What a require= caller reads of what makes the check run is file_run's.
+    told = _check.WHAT_RUNS_IT["second_engine"]
+    assert "sample_times" in told and "no rule and no initial assignment" in told
     # bngsim running at another kf than the record says is a diff: the
     # reference ran at the record's value.
     _runs_at_twice(monkeypatch, "kf")

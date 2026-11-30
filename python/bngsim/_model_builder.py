@@ -18,6 +18,7 @@ build it again, and the model then has none.
 from __future__ import annotations
 
 import json
+import numbers
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -185,6 +186,7 @@ class ModelBuilder:
     def add_function(self, name: str, expression: str) -> None:
         """Add a function of parameters, species, observables, other functions and ``time()``."""
         self._new_name(name, "function")
+        expression = _text(expression, "add_function's expression")
 
         def change() -> None:
             self._core.add_function(name, expression)
@@ -231,12 +233,13 @@ class ModelBuilder:
                 "give add_reaction either rate= or law=, not both",
                 code="usage.conflicting_arguments",
             )
-        given = {"rate": rate} if law is None else {"law": law}
-        given = {k: float(v) if isinstance(v, (int, float)) else v for k, v in given.items()}
-        if isinstance(rate, (int, float)):
-            rate = repr(float(rate))
-        if isinstance(law, (int, float)):
-            law = repr(float(law))
+        # A number of any kind (NumPy's too) is a number, kept as a float in
+        # the source and given to the core as its repr; anything else is an
+        # expression, which must be a string.
+        key, value = ("rate", rate) if law is None else ("law", law)
+        number = isinstance(value, numbers.Real)
+        given: dict[str, Any] = {key: float(value) if number else value}  # type: ignore[arg-type]
+        text = repr(float(value)) if number else _text(value, f"{key}=")  # type: ignore[arg-type]
         if self._built:
             from bngsim._exceptions import NotSupportedError
 
@@ -249,21 +252,20 @@ class ModelBuilder:
         p = [self._index(s) for s in product_names]
 
         def change() -> None:
-            if law is not None:
+            if key == "law":
                 self._core.add_reaction(
                     r,
                     p,
                     "functional",
-                    self._hidden_function(law, "law"),
+                    self._hidden_function(text, "law"),
                     apply_species_factor=False,
                 )
                 return
-            assert rate is not None
-            if rate in self._rate_names:
+            if text in self._rate_names:
                 # A parameter or a function: the core reads either by its name.
-                self._core.add_reaction(r, p, "elementary", rate)
+                self._core.add_reaction(r, p, "elementary", text)
             else:
-                self._core.add_reaction(r, p, "functional", self._hidden_function(rate, "rate"))
+                self._core.add_reaction(r, p, "functional", self._hidden_function(text, "rate"))
 
         self._changing(["add_reaction", [reactant_names, product_names], given], change)
 
@@ -289,6 +291,7 @@ class ModelBuilder:
             )
         if name is not None:
             self._new_name(name, "event")
+        trigger = _text(trigger, "add_event's trigger")
         values = {str(s): str(v) for s, v in assignments.items()}
         pairs = [(self._index(s), v) for s, v in values.items()]
         delay = float(delay)
@@ -297,7 +300,8 @@ class ModelBuilder:
             # A hidden name is drawn here, once every argument is read.
             event = name if name is not None else self._hidden_name("event")
             self._core.add_event(event, trigger, pairs, delay=delay)
-            self._names.add(event)
+            if name is not None:
+                self._names.add(name)
 
         self._changing(["add_event", [trigger, values], {"delay": delay, "name": name}], change)
 
@@ -389,14 +393,32 @@ def replay(text: str | bytes) -> Model:
             )
         try:
             getattr(b, name)(*args, **kwargs)
-        except TypeError as e:
+        except Exception as e:  # noqa: BLE001 - a call the builder took once
+            # A source this bngsim wrote replays whole; one that does not was
+            # written otherwise (by hand, or by another layout), and no model
+            # it describes can be promised to be the run's.
             raise UsageError(
-                f"A ModelBuilder source gives {name} arguments it does not take ({e}).",
+                f"A ModelBuilder source's {name} call could not be made again "
+                f"({type(e).__name__}: {e}).",
                 code="rerun.unsupported",
                 details={"reason": "builder_source", "call": name},
                 remedies=[],
             ) from e
     return b.build()
+
+
+def _text(value: Any, what: str) -> str:
+    """*value*, an expression, as a call takes it: a string. Checked before
+    the call changes anything, so a value of another type costs the builder
+    nothing, not its source."""
+    if not isinstance(value, str):
+        from bngsim._exceptions import ArgumentTypeError
+
+        raise ArgumentTypeError(
+            f'{what} is an expression, given as a string such as "2*k", not a '
+            f"{type(value).__name__}"
+        )
+    return value
 
 
 def _names(species: Iterable[str], what: str) -> list[str]:

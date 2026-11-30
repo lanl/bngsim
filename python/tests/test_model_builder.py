@@ -30,6 +30,8 @@ def _decay(**reaction):
         ({"rate": "k"}, 0.5),  # a parameter: mass action
         ({"rate": "2*k"}, 1.0),  # an expression: mass action
         ({"law": "k*A"}, 0.5),  # the whole rate
+        ({"rate": np.float32(0.5)}, 0.5),  # NumPy's numbers are numbers
+        ({"law": np.int64(0)}, 0.0),
     ],
 )
 def test_rate_and_law(reaction, rate):
@@ -321,6 +323,9 @@ def test_a_source_that_cannot_be_written_or_read_is_no_source(monkeypatch):
         [["add_parameter", "k", {}]],
         ["x"],
         [["add_parameter", ["k", 0.5], {"bogus": 1}]],
+        [["add_parameter", ["k", "oops"], {}]],
+        [["add_species", ["A", 1.0], {}], ["add_event", ["time() >= 1", ["A"]], {}]],
+        [["add_species", ["A", 1.0], {}], ["add_reaction", [["A"], []], {}]],
     ):
         text = json.dumps({"format": "builder", "version": 1, "calls": calls})
         with pytest.raises(UsageError) as e:
@@ -348,3 +353,25 @@ def test_a_call_that_raises_before_it_changes_the_model_leaves_no_trace():
     np.testing.assert_array_equal(r.rerun().observables["A"], r.observables["A"])
     statuses = [c["status"] for c in r.check()["checks"]]
     assert statuses == ["pass", "pass"], statuses
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda b: b.add_function("f", 3),
+        lambda b: b.add_event(5, {"A": "1"}),
+        lambda b: b.add_reaction(["A"], [], rate=["k"]),
+        lambda b: b.add_reaction(["A"], [], law=object()),
+    ],
+)
+def test_an_expression_of_another_type_is_refused_before_anything_changes(call):
+    # Refused inside the change, it cost the model its source, and a law
+    # drew a hidden name first.
+    b = bngsim.ModelBuilder()
+    b.add_parameter("k", 0.5)
+    b.add_species("A", 100)
+    with pytest.raises(bngsim.ArgumentTypeError, match="given as a string"):
+        call(b)
+    b.add_reaction(["A"], [], rate="2*k")
+    model = b.build()
+    assert model._source is not None and "_rate1 = 2*k" in str(model.describe())
