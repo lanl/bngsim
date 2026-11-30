@@ -282,13 +282,16 @@ _CODES = (
     ErrorCode(
         "env.no_compiler",
         "CodegenToolchainError",
-        "A call needs a C compiler, and there is none.",
-        "Install a C compiler, or set ``CC`` to one.",
+        "A call needs a C compiler, and there is none, nor the MIR JIT that builds "
+        "instead in every wheel.",
+        "Install a C compiler, or set ``CC`` to one. Or install a wheel, or build with "
+        "``-DBNGSIM_ENABLE_MIR=ON``.",
     ),
     ErrorCode(
         "env.broken_toolchain",
         "CodegenToolchainError",
-        "The C compiler is there, but it cannot build a library for any model.",
+        "The C compiler is there, but it cannot build a library for any model, and "
+        "there is no MIR JIT to build instead.",
         "Fix the toolchain. The message names the compiler, the linker and the SDK.",
     ),
     # ─── Runs that fail ──────────────────────────────────────────────────────

@@ -596,7 +596,8 @@ def test_forward_sensitivities_with_no_compiler(tmp_path, monkeypatch):
 
     model, _ = _net(tmp_path)
     monkeypatch.delenv("BNGSIM_NO_CODEGEN", raising=False)
-    monkeypatch.delenv("BNGSIM_CODEGEN_JIT", raising=False)
+    # The cc path alone: a build with MIR builds with it instead (issue #1852).
+    monkeypatch.setenv("BNGSIM_CODEGEN_JIT", "cc")
     monkeypatch.setenv("CC", str(tmp_path / "no-such-compiler"))
     monkeypatch.setattr(_codegen_toolchain, "_verdicts", {})
     monkeypatch.setattr(_codegen_toolchain, "_warned", set())
@@ -612,7 +613,8 @@ def test_forward_sensitivities_with_a_compiler_found_broken(tmp_path, monkeypatc
 
     model, _ = _net(tmp_path)
     monkeypatch.delenv("BNGSIM_NO_CODEGEN", raising=False)
-    monkeypatch.delenv("BNGSIM_CODEGEN_JIT", raising=False)
+    # The cc path alone: a build with MIR builds with it instead (issue #1852).
+    monkeypatch.setenv("BNGSIM_CODEGEN_JIT", "cc")
     monkeypatch.delenv("CC", raising=False)
     from bngsim._codegen import _find_c_compiler
 

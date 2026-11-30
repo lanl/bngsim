@@ -155,7 +155,8 @@ The main fields:
   on its arguments or starting values: a rate that is infinite or NaN at the
   start fails a stochastic run, though `describe()` says `"ok"`.
 - **`forward_sensitivities`** is never `"ok"`. It is `"refused"` for a delayed
-  event, `"unavailable"` without a C compiler, and otherwise `"undecided"`,
+  event, `"unavailable"` with neither a C compiler nor the MIR JIT (every wheel
+  has MIR), and otherwise `"undecided"`,
   because a rate law that can't be differentiated, such as one with `floor()`,
   is found only when the run builds its code. `min`, `max`, `abs` and
   comparisons do differentiate. `refused_parameters` lists the parameters a

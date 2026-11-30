@@ -300,6 +300,12 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
     # Build-configuration variants — the feature is genuinely absent from this build.
     ("without the MIR backend", _ANYWHERE, "MIR JIT is off unless -DBNGSIM_ENABLE_MIR=ON"),
     (
+        "the smoke test passes on a build with the MIR backend",
+        _ANYWHERE,
+        "issue #1852: the no-compiler smoke test must fail without MIR, which only a "
+        "build without it can show; a MIR build checks that it passes instead",
+    ),
+    (
         "selected with BNGSIM_CODEGEN_JIT=mir",
         _ANYWHERE,
         "issue #413 lives in MIR's register allocator, so its reproducer needs the "

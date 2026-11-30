@@ -124,27 +124,83 @@ CACHE_DIR = _default_cache_dir()
 # share one selector without importing the simulator.
 _CODEGEN_JIT_BACKENDS: frozenset[str] = frozenset({"mir"})
 
+# What BNGSIM_CODEGEN_JIT may name: a JIT backend, or "cc" for the `cc` +
+# dlopen path with no fallback to MIR where no toolchain can build (issue #1852).
+_CODEGEN_JIT_CHOICES: frozenset[str] = _CODEGEN_JIT_BACKENDS | {"cc"}
 
-def _codegen_jit_backend() -> str:
-    """Return the selected in-process codegen JIT backend, or '' for the default
-    `cc` + dlopen path. Set ``BNGSIM_CODEGEN_JIT=mir`` to JIT the codegen RHS
-    in-process via the vendored MIR micro-JIT (GH #78, prototype). An unknown
-    value is ignored (falls back to the default backend) with a warning.
-    """
+
+def _codegen_jit_setting() -> str:
+    """``BNGSIM_CODEGEN_JIT`` as read: one of :data:`_CODEGEN_JIT_CHOICES`, or ''
+    when it is unset or names nothing bngsim knows (logged, and then read as
+    unset)."""
     raw = os.environ.get("BNGSIM_CODEGEN_JIT", "").strip().lower()
-    if not raw:
-        return ""
-    if raw in _CODEGEN_JIT_BACKENDS:
+    if not raw or raw in _CODEGEN_JIT_CHOICES:
         return raw
     _notices.log(
         logger,
         "config.ignored_setting",
         "Ignoring unknown BNGSIM_CODEGEN_JIT=%r; expected one of %s. Using the "
-        "default cc+dlopen codegen backend.",
+        "default backend: cc, or the MIR JIT where no C toolchain can build.",
         raw,
-        sorted(_CODEGEN_JIT_BACKENDS),
+        sorted(_CODEGEN_JIT_CHOICES),
     )
     return ""
+
+
+def _codegen_jit_backend() -> str:
+    """Return the in-process codegen JIT backend asked for, or '' for the default
+    `cc` + dlopen path. Set ``BNGSIM_CODEGEN_JIT=mir`` to JIT the codegen RHS
+    in-process via the vendored MIR micro-JIT (GH #78). An unknown value is
+    ignored (falls back to the default backend) with a warning.
+
+    The default path itself falls back to MIR where no C toolchain can build
+    (:func:`mir_fallback_available`, issue #1852); that is decided per build, by
+    :func:`prepare_model_codegen_artifact`, not here.
+    """
+    setting = _codegen_jit_setting()
+    return setting if setting in _CODEGEN_JIT_BACKENDS else ""
+
+
+def mir_fallback_available() -> bool:
+    """Whether a build the C toolchain cannot make goes to the MIR JIT instead
+    (issue #1852): this install has MIR compiled in, as the published wheels do,
+    and ``BNGSIM_CODEGEN_JIT`` is not ``cc``, which asks for the compiler and
+    nothing else."""
+    from bngsim._bngsim_core import HAS_MIR
+
+    return bool(HAS_MIR) and _codegen_jit_setting() != "cc"
+
+
+def prepare_model_codegen_artifact(model, jit_backend: str) -> tuple[str, Path | str | None]:
+    """Build a model's codegen artifact with the backend asked for, and say which
+    backend built it: ``("mir", source)`` for the MIR JIT (the C source, which
+    the core compiles in-process) and ``("", path)`` for the ``cc`` library.
+    The artifact is ``None`` where the build failed or declined, as
+    :func:`prepare_model_codegen` and :func:`prepare_model_codegen_source`
+    return it, with :func:`last_codegen_error` and :func:`last_codegen_decline`
+    saying why.
+
+    With no JIT asked for, ``cc`` is tried first: it makes faster code, and a
+    library already in the cache is used with no compiler at all (one built on a
+    cluster's login node, for a compute node that has none). Where that fails
+    because no C toolchain here can build (a :class:`CodegenToolchainError`: no
+    compiler, or one that builds nothing, as ``/usr/bin/cc`` on a Mac without
+    the Command Line Tools) and :func:`mir_fallback_available`, the model is
+    built for the MIR JIT instead (issue #1852). The toolchain's verdict is kept,
+    so later builds reach it without running the compiler again.
+    """
+    if jit_backend:
+        return jit_backend, prepare_model_codegen_source(model)
+    so_path = prepare_model_codegen(model)
+    failed = last_codegen_error()
+    if so_path is not None or not isinstance(failed, CodegenToolchainError):
+        return "", so_path
+    if not mir_fallback_available():
+        return "", None
+    # The verdict was logged once, at INFO, when it was reached, and says MIR
+    # builds instead (_codegen_toolchain._report).
+    logger.debug("No C toolchain can build codegen here; using the MIR JIT: %s", failed)
+    return "mir", prepare_model_codegen_source(model)
 
 
 # Default seconds before the cc invocation is killed. Large reaction networks

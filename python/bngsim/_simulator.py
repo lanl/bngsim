@@ -55,6 +55,7 @@ from bngsim._codegen import (
     last_codegen_decline,
     last_codegen_error,
     output_sens_support_of_artifact,
+    prepare_model_codegen_artifact,
     read_sens_decline_note,
 )
 from bngsim._describe import ode_refusals, steady_state_refusals
@@ -1701,25 +1702,24 @@ class Simulator:
                         )
                     _log_auto_codegen_skip(_failure_key)
                 else:
+                    # Remembered under the backend asked for, the one looked up
+                    # above, whichever built (issue #1852).
+                    _asked_backend = jit_backend
                     try:
-                        if jit_backend:
-                            from bngsim._codegen import prepare_model_codegen_source
-
-                            _cg_src = prepare_model_codegen_source(model)
-                            if _cg_src is not None:
-                                model._codegen_c_source = _cg_src
-                                model._codegen_attachment = _built_for(model)
-                                model._codegen_for_sens = want_sens_run
-                                model_codegen_has_sens = want_sens_run
-                        else:
-                            from bngsim._codegen import prepare_model_codegen
-
-                            _cg_so = prepare_model_codegen(model)
-                            if _cg_so is not None:
-                                model._codegen_so_path = str(_cg_so)
-                                model._codegen_attachment = _built_for(model)
-                                model._codegen_for_sens = want_sens_run
-                                model_codegen_has_sens = want_sens_run
+                        # cc, or the MIR JIT where no C toolchain can build
+                        # (issue #1852); jit_backend follows it, so the reuse
+                        # below takes the artifact this built.
+                        jit_backend, _cg_artifact = prepare_model_codegen_artifact(
+                            model, jit_backend
+                        )
+                        if _cg_artifact is not None:
+                            if jit_backend:
+                                model._codegen_c_source = str(_cg_artifact)
+                            else:
+                                model._codegen_so_path = str(_cg_artifact)
+                            model._codegen_attachment = _built_for(model)
+                            model._codegen_for_sens = want_sens_run
+                            model_codegen_has_sens = want_sens_run
                         # Aliased: a plain import would make the name local to
                         # all of __init__ and shadow the module-level one below.
                         from bngsim._codegen import last_codegen_error as _last_cg_error
@@ -1735,7 +1735,7 @@ class Simulator:
                     # A toolchain failure is kept as the toolchain's verdict, for
                     # every model, and refused in the build (issue #1544).
                     if _failed is not None and not isinstance(_failed, CodegenToolchainError):
-                        _remember_auto_codegen_failure(model, jit_backend, _failed)
+                        _remember_auto_codegen_failure(model, _asked_backend, _failed)
 
         if codegen and dispatch == "ode":
             # Every model compiles from the model bngsim built (#803): the RHS,
@@ -1743,15 +1743,15 @@ class Simulator:
             # evaluator (GH #136/#163) and, on a sensitivity run, the sensitivity
             # RHS. A .net or BNGL model used to be re-read from its file by a
             # second parser instead, and the two readings disagreed (#784).
+            # cc, or the MIR JIT where it was asked for or no C toolchain can
+            # build (issue #1852); jit_backend follows it, for the reuse below.
+            jit_backend, artifact = prepare_model_codegen_artifact(model, jit_backend)
+            if artifact is None:
+                raise _codegen_refusal(last_codegen_error(), last_codegen_decline())
             if jit_backend:
-                # JIT path: generate the C source string; the C++ MirJit backend
-                # compiles it in-process. No `cc` subprocess, no .so, no dlopen.
-                from bngsim._codegen import prepare_model_codegen_source
-
-                src = prepare_model_codegen_source(model)
-                if src is None:
-                    raise _codegen_refusal(last_codegen_error(), last_codegen_decline())
-                self._codegen_c_source = src
+                # JIT path: the C source string; the C++ MirJit backend compiles
+                # it in-process. No `cc` subprocess, no .so, no dlopen.
+                self._codegen_c_source = str(artifact)
                 if hasattr(model, "_codegen_c_source"):
                     model._codegen_c_source = self._codegen_c_source
                 self._codegen_built_for(model)
@@ -1761,12 +1761,7 @@ class Simulator:
                     len(self._codegen_c_source),
                 )
             else:
-                from bngsim._codegen import prepare_model_codegen
-
-                so_path = prepare_model_codegen(model)
-                if so_path is None:
-                    raise _codegen_refusal(last_codegen_error(), last_codegen_decline())
-                self._codegen_so_path = str(so_path)
+                self._codegen_so_path = str(artifact)
                 if hasattr(model, "_codegen_so_path"):
                     model._codegen_so_path = self._codegen_so_path
                 self._codegen_built_for(model)
@@ -1809,8 +1804,11 @@ class Simulator:
         # the switch gate made something else of its conditions. It comes with
         # what it was built for, and is replaced where a sensitivity run starts.
         codegen_reusable = codegen is not False and (model_codegen_has_sens or not want_sens_run)
+        # Issue #1852: a JIT source is taken with no JIT asked for too where the
+        # model carries no .so, since an earlier build fell back to MIR for want
+        # of a C toolchain; taking neither left the run on the interpreter.
         if (
-            jit_backend
+            (jit_backend or not getattr(model, "_codegen_so_path", ""))
             and not self._codegen_c_source
             and dispatch == "ode"
             and codegen_reusable
@@ -3875,18 +3873,16 @@ class Simulator:
         auto_src: str | None = None
         auto_so: Path | None = None
         try:
-            if jit_backend:
-                # In-process MIR micro-JIT backend (GH #78): generate the same
-                # combined RHS + sensitivity-RHS C source string the cc path
-                # compiles, and hand it to the C++ MirJit instead of building a
-                # .so. Numerically identical RHS either way.
-                from bngsim._codegen import prepare_model_codegen_source
-
-                auto_src = prepare_model_codegen_source(model)
-            else:
-                from bngsim._codegen import prepare_model_codegen
-
-                auto_so = prepare_model_codegen(model)
+            # cc, or the in-process MIR micro-JIT (GH #78) where it was asked for
+            # or no C toolchain can build (issue #1852): the same combined RHS +
+            # sensitivity-RHS C source either way, which MirJit compiles in
+            # process instead of cc building a .so.
+            jit_backend, artifact = prepare_model_codegen_artifact(model, jit_backend)
+            if artifact is not None:
+                if jit_backend:
+                    auto_src = str(artifact)
+                else:
+                    auto_so = Path(artifact)
         except Exception as e:
             # A backend/compile failure (e.g. no C compiler and no JIT) — not a
             # differentiability issue. Refuse loudly rather than silently fall to
@@ -3894,8 +3890,8 @@ class Simulator:
             raise BngsimError(
                 "Failed to build the compiled right-hand side forward sensitivity "
                 f"requires ({type(e).__name__}: {e}). This needs a "
-                "codegen backend: a C compiler, or BNGSIM_CODEGEN_JIT=mir for the "
-                "in-process MIR JIT."
+                "codegen backend: a C compiler, or the in-process MIR JIT, which "
+                "the published wheels carry."
             ) from e
 
         # A None return means one of two very different things, because the

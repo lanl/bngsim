@@ -78,8 +78,9 @@ pip install bngsim
 ```
 
 Wheels ship for common platforms. Some features need an extra, such as
-`bngsim[antimony]` or `bngsim[bngl]`, and sensitivities need a C compiler. See
-the [installation guide](https://bngsim.readthedocs.io/en/latest/installation.html).
+`bngsim[antimony]` or `bngsim[bngl]`. Sensitivities compile the model, with a C
+compiler where there is one and otherwise with the JIT compiler every wheel
+carries. See the [installation guide](https://bngsim.readthedocs.io/en/latest/installation.html).
 
 ## A first run
 

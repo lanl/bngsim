@@ -288,14 +288,14 @@ Reinstall it for this Python. The message gives the import error.
 (code-env-no-compiler)=
 ### `env.no_compiler`
 
-Raised as `CodegenToolchainError`. A call needs a C compiler, and there is none.
+Raised as `CodegenToolchainError`. A call needs a C compiler, and there is none, nor the MIR JIT that builds instead in every wheel.
 
-Install a C compiler, or set ``CC`` to one.
+Install a C compiler, or set ``CC`` to one. Or install a wheel, or build with ``-DBNGSIM_ENABLE_MIR=ON``.
 
 (code-env-broken-toolchain)=
 ### `env.broken_toolchain`
 
-Raised as `CodegenToolchainError`. The C compiler is there, but it cannot build a library for any model.
+Raised as `CodegenToolchainError`. The C compiler is there, but it cannot build a library for any model, and there is no MIR JIT to build instead.
 
 Fix the toolchain. The message names the compiler, the linker and the SDK.
 

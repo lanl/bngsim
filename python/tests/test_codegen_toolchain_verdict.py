@@ -114,7 +114,8 @@ class FakeCC:
 
 @pytest.fixture
 def clean(monkeypatch, tmp_path):
-    """A fresh cache, no verdicts, no failure memo, and the cc backend chosen."""
+    """A fresh cache, no verdicts, no failure memo, and the cc backend chosen,
+    with no fallback to MIR."""
     monkeypatch.setattr(tc, "_verdicts", {})
     monkeypatch.setattr(tc, "_warned", set())
     monkeypatch.setattr(cg, "CACHE_DIR", tmp_path / "cache")
@@ -123,8 +124,11 @@ def clean(monkeypatch, tmp_path):
     # Off unless a test turns it on: the SDK suggestion probes every installed
     # SDK on a real Mac, which would add calls to the fake compiler's log.
     monkeypatch.setattr(tc, "_is_macos", lambda: False)
+    # The cc path and nothing else: on a build with MIR, as every wheel is, a
+    # toolchain that cannot build would otherwise fall back to the MIR JIT
+    # (issue #1852), which test_codegen_mir_fallback.py tests.
+    monkeypatch.setenv("BNGSIM_CODEGEN_JIT", "cc")
     for var in (
-        "BNGSIM_CODEGEN_JIT",
         "BNGSIM_NO_CODEGEN",
         "BNGSIM_CODEGEN_THRESHOLD",
         "BNGSIM_CODEGEN_STRICT",

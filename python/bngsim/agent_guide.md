@@ -12,8 +12,7 @@ docstring (`help(bngsim.Simulator.run)`). The user guides are at
 <https://bngsim.readthedocs.io/llms.txt>.
 
 Every Python block below runs as written, in order, in an empty directory,
-after `pip install bngsim`. The sensitivities also need a C compiler (see
-"What needs what").
+after `pip install bngsim`.
 
 ## The calls
 
@@ -252,7 +251,7 @@ per outcome (`--help` lists them; 7, no steady state, still prints the JSON).
 | Antimony | `pip install "bngsim[antimony]"` | `antimony` |
 | `result.dataframe` | `pip install "bngsim[pandas]"` | |
 | `result.save`, `Result.load` (HDF5) | `pip install "bngsim[hdf5]"` | |
-| forward sensitivities | a C compiler: `cc` on macOS and Linux, `cl` or `gcc` on Windows, or `$CC`. BNGsim compiles the model's derivatives; without one, `bngsim.CodegenToolchainError`. `capabilities()` does not check for it; `python -m bngsim doctor` names the one it would use | |
+| forward sensitivities | nothing more. BNGsim compiles the derivatives with a C compiler (`cc`, `cl`, `gcc` or `$CC`) where it has one, else with the MIR JIT the wheels carry: the same results, slower. `python -m bngsim doctor` says which. A source build without MIR and with no compiler raises `bngsim.CodegenToolchainError` | `mir` |
 | network-free methods `nf`, `rm` | the engines are in the wheels; each run needs `xml_path=`, the model's BioNetGen XML, which BNG2.pl's `writeXML()` action writes from the `.bngl` | `nfsim`, `rulemonkey` |
 
 ## If you know another tool

@@ -389,7 +389,6 @@ LEFT_OUT = (
     "feature:klu",
     "feature:lapack_dense",
     "feature:libsbml",
-    "feature:mir",
     "feature:output_sensitivities",
     "feature:per_species_atol",
     "feature:sbml_import",

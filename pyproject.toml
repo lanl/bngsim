@@ -401,7 +401,13 @@ build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
 # above (an explicit `pp*` skip trips a cibuildwheel v4 "invalid selector" warning).
 skip = "*-musllinux_* *_i686 *-win32"
 build-verbosity = 1
-environment = { BNGSIM_ENABLE_KLU = "ON", BNGSIM_REQUIRE_KLU = "ON" }
+# MIR (issue #1852): the in-process JIT codegen falls back to where no C
+# toolchain can build, so a wheel runs codegen=True and forward sensitivities on
+# a machine with no compiler. SKBUILD_CMAKE_DEFINE is read by scikit-build-core
+# and reaches CMake, as forced-jit.yml turns MIR on; a bare BNGSIM_ENABLE_MIR
+# would not (see BNGSIM_REQUIRE_KLU above). It is in every platform's
+# environment, since a platform table replaces this one.
+environment = { BNGSIM_ENABLE_KLU = "ON", BNGSIM_REQUIRE_KLU = "ON", SKBUILD_CMAKE_DEFINE = "BNGSIM_ENABLE_MIR=ON" }
 # Smoke test: the wheel imports in a clean env, and the SuiteSparse/KLU vendored
 # into it actually factorizes -- routed to KLU on a model past the auto gates,
 # cross-checked against the dense LU (which touches no SuiteSparse) and against
@@ -429,7 +435,12 @@ environment = { BNGSIM_ENABLE_KLU = "ON", BNGSIM_REQUIRE_KLU = "ON" }
 # is, so only a wheel shows that the guide an agent reads offline shipped.
 # ci/wheel_smoke_examples.py does the same for the example models (issue
 # #1706), and checks each against its exact solution.
-test-command = "python {project}/ci/wheel_smoke_klu.py && python {project}/ci/wheel_smoke_stop_condition.py && python {project}/ci/wheel_smoke_agent_guide.py && python {project}/ci/wheel_smoke_examples.py"
+#
+# ci/wheel_smoke_no_compiler.py runs forward sensitivities with no C compiler on
+# PATH, with one that builds nothing, and with one that builds (issue #1852):
+# the first two must fall back to the MIR JIT and the last must use cc, each
+# checked against the closed form. No test suite takes the compilers away.
+test-command = "python {project}/ci/wheel_smoke_klu.py && python {project}/ci/wheel_smoke_stop_condition.py && python {project}/ci/wheel_smoke_agent_guide.py && python {project}/ci/wheel_smoke_examples.py && python {project}/ci/wheel_smoke_no_compiler.py"
 
 [tool.cibuildwheel.linux]
 # manylinux_2_28 = AlmaLinux 8 (has dnf); SuiteSparse/KLU comes from EPEL. Its
@@ -448,7 +459,7 @@ before-all = "dnf install -y epel-release && dnf install -y suitesparse-devel"
 # bundles the dylibs. See ci/build_suitesparse.sh (reads MACOSX_DEPLOYMENT_TARGET
 # so the dylibs' min target matches the wheel's).
 before-all = "bash ci/build_suitesparse.sh $HOME/suitesparse"
-environment = { BNGSIM_ENABLE_KLU = "ON", BNGSIM_REQUIRE_KLU = "ON", SUITESPARSE_ROOT = "$HOME/suitesparse", CMAKE_PREFIX_PATH = "$HOME/suitesparse" }
+environment = { BNGSIM_ENABLE_KLU = "ON", BNGSIM_REQUIRE_KLU = "ON", SUITESPARSE_ROOT = "$HOME/suitesparse", CMAKE_PREFIX_PATH = "$HOME/suitesparse", SKBUILD_CMAKE_DEFINE = "BNGSIM_ENABLE_MIR=ON" }
 
 [tool.cibuildwheel.windows]
 # SuiteSparse/KLU built FROM SOURCE (shared, KLU subset) with MSVC -> the
@@ -462,5 +473,5 @@ before-build = "pip install delvewheel"
 # wheels was a serial build and the job took 50 minutes; see windows-tail.yml's
 # build step. cibuildwheel applies `environment` to before-all as well, so the
 # SuiteSparse build compiles in parallel too.
-environment = { BNGSIM_ENABLE_KLU = "ON", BNGSIM_REQUIRE_KLU = "ON", SUITESPARSE_ROOT = "C:/suitesparse", CMAKE_PREFIX_PATH = "C:/suitesparse", CL = "-MP" }
+environment = { BNGSIM_ENABLE_KLU = "ON", BNGSIM_REQUIRE_KLU = "ON", SUITESPARSE_ROOT = "C:/suitesparse", CMAKE_PREFIX_PATH = "C:/suitesparse", CL = "-MP", SKBUILD_CMAKE_DEFINE = "BNGSIM_ENABLE_MIR=ON" }
 repair-wheel-command = "delvewheel repair -w {dest_dir} {wheel} --add-path C:/suitesparse/bin"
