@@ -680,10 +680,16 @@ def test_out_to_a_fifo_reaches_its_reader(tmp_path):
     fifo = tmp_path / "pipe.csv"
     os.mkfifo(fifo)
     got = []
-    reader = threading.Thread(target=lambda: got.append(fifo.read_text()))
+    reader = threading.Thread(target=lambda: got.append(fifo.read_text()), daemon=True)
     reader.start()
-    _run_out(fifo)
-    reader.join(30)
+    try:
+        _run_out(fifo)
+        reader.join(30)
+    finally:
+        if reader.is_alive():  # the command never opened it: let the reader go
+            with contextlib.suppress(OSError):
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            reader.join(5)
     assert got and got[0].startswith("time")
     assert stat.S_ISFIFO(os.stat(fifo).st_mode)
 
@@ -742,12 +748,21 @@ def test_the_registry_takes_no_lock_without_a_deadline(tmp_path):
     t = threading.Thread(target=hold)
     t.start()
     held.wait(10)
+    entered = threading.Event()
+
+    def use():
+        with _phases.started(lambda: "c", lambda p: None), _phases.scratch(tmp_path):
+            entered.set()
+
+    user = threading.Thread(target=use, daemon=True)
     try:
-        with _phases.started(lambda: "c", lambda p: None) as c, _phases.scratch(tmp_path):
-            assert c == "c"
+        user.start()
+        # Entered while the lock is still held: neither call waited for it.
+        assert entered.wait(2), "started() or scratch() waited for the lock"
     finally:
         release.set()
         t.join()
+        user.join(10)
 
 
 @posix_only
@@ -773,3 +788,157 @@ def test_a_forked_child_gets_a_lock_of_its_own():
     finally:
         release.set()
         t.join()
+
+
+# ─── Review round 4 ─────────────────────────────────────────────────────────
+
+
+def _perl_wrapper(tmp_path: Path) -> Path:
+    """A ``perl`` that runs the real one without ``exec``, as a site wrapper does:
+    BNG2.pl's perl is then its child, holding the pipes."""
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    perl = shim / "perl"
+    perl.write_text(f'#!/bin/sh\n"{shutil.which("perl")}" "$@"\n')
+    perl.chmod(0o755)
+    return shim
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_bng2s_own_timeout_returns_at_the_timeout_through_a_perl_wrapper(tmp_path):
+    # As on main: a timeout waits for BNG2.pl, not for pipes a process under it
+    # holds open (round 4 found the load waiting 12 s for a 2 s timeout).
+    env, model = _bng2_standin(tmp_path, "sleep 30;\n")
+    env["PATH"] = f"{_perl_wrapper(tmp_path)}{os.pathsep}{os.environ['PATH']}"
+    code = f"""
+import time
+from bngsim import _bngl_loader, ModelError
+start = time.monotonic()
+try:
+    _bngl_loader.bngl_to_net({str(model)!r}, timeout=2, cache=False)
+except ModelError as e:
+    print("timed out" if "timed out after 2s" in str(e) else str(e))
+print(round(time.monotonic() - start, 1))
+"""
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True, text=True, timeout=120, env={**os.environ, **env},
+    )  # fmt: skip
+    lines = run.stdout.split()
+    assert lines[:2] == ["timed", "out"], (run.stdout, run.stderr)
+    assert float(lines[-1]) < 8
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+@pytest.mark.skipif(shutil.which("ps") is None, reason="POSIX-specific: lists processes with ps")
+def test_the_deadline_stops_the_perl_under_a_wrapper(tmp_path):
+    pidfile = tmp_path / "perl.pid"
+    env, model = _bng2_standin(
+        tmp_path, f"open(my $f, '>', '{pidfile}'); print $f $$; close $f; sleep 120;\n"
+    )
+    env["PATH"] = f"{_perl_wrapper(tmp_path)}{os.pathsep}{os.environ['PATH']}"
+    run, elapsed = _bngsim(
+        "run", str(model), "--network", "--t-end", "1", "--deadline", "4", "--json", env=env
+    )
+    _deadline_error(run, 4.0, elapsed, "generate")
+    assert _gone(int(pidfile.read_text()))
+
+
+@posix_only
+def test_outs_temporary_file_is_made_beside_the_file_it_names(tmp_path, monkeypatch):
+    # Not in the temporary folder, which may have no room for the output.
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    there = tmp_path / "there"
+    there.mkdir()
+    (there / "target.dat").write_text("old\n")
+    link = tmp_path / "link.npz"
+    link.symlink_to(there / "target.dat")
+    try:
+        _phases.begin("run")
+        with _phases.scratch_file(str(tmp_path / "out.csv")) as plain:
+            assert os.path.dirname(plain) == str(tmp_path) and plain.endswith(".csv")
+        with _phases.scratch_file(str(link)) as through:
+            assert os.path.dirname(through) == os.path.realpath(there)
+            assert through.endswith(".npz")  # the name's format, not the target's
+    finally:
+        _phases.end()
+    assert not os.path.exists(plain) and not os.path.exists(through)
+
+
+def test_a_deadline_during_the_copy_waits_and_says_the_file_was_written(tmp_path):
+    out = tmp_path / "run.csv"
+    out.write_text("old\n")
+    slow = """
+import shutil, time
+real = shutil.copyfileobj
+def copy(*a, **k):
+    time.sleep(4)
+    return real(*a, **k)
+shutil.copyfileobj = copy
+"""
+    run, elapsed = _bngsim(
+        "run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", "3", "--json",
+        script=slow,
+    )  # fmt: skip
+    assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+    details = json.loads(run.stderr)["details"]
+    assert details["written"] == [str(out)]
+    assert out.read_text().startswith("time")
+    assert sum(details["phases"].values()) == pytest.approx(details["elapsed"], abs=0.5)
+    assert [p.name for p in tmp_path.iterdir()] == ["run.csv"]
+
+
+def test_generating_the_source_counts_as_compiling():
+    slow = """
+import time
+import bngsim._codegen as cg
+real = cg.generate_combined_from_model
+def slow(*a, **k):
+    time.sleep(60)
+    return real(*a, **k)
+cg.generate_combined_from_model = slow
+"""
+    run, elapsed = _bngsim(
+        "run", DECAY, "--t-end", "1", "--sensitivity-params", "k", "--deadline", "4", "--json",
+        script=slow, env={"BNGSIM_CODEGEN_JIT": "cc"},
+    )  # fmt: skip
+    _deadline_error(run, 4.0, elapsed, "compile")
+
+
+def test_inspect_names_its_describe_phase():
+    slow = "import time, bngsim\nbngsim.Model.describe = lambda self, **k: time.sleep(60)\n"
+    run, elapsed = _bngsim("inspect", DECAY, "--deadline", "3", "--json", script=slow)
+    error = _deadline_error(run, 3.0, elapsed, "describe")
+    assert "while describing the model" in error["message"]
+
+
+@posix_only
+def test_validation_refuses_a_bng2_that_failed(tmp_path):
+    from bngsim import ConversionError
+    from bngsim.convert import _bng2
+
+    bng2 = tmp_path / "BNG2.pl"
+    bng2.write_text(
+        "#!/bin/sh\n"
+        'for a; do last="$a"; done\n'
+        'dir=$(dirname "$last"); stem=$(basename "$last" .bngl)\n'
+        "printf 'begin parameters\\n1 k 1\\nend parameters\\nbegin species\\n"
+        '1 A() 10\\n2 B() 0\\nend species\\n\' > "$dir/$stem.net"\n'
+        "exit 1\n"
+    )
+    bng2.chmod(0o755)
+    net = tmp_path / "full.net"
+    net.write_text(
+        "begin parameters\n1 k 1\nend parameters\nbegin species\n1 A() 10\n2 B() 0\n"
+        "end species\nbegin reactions\n1 1 2 k\nend reactions\n"
+    )
+    model = bngsim.Model.from_net(net)
+    bngl = (
+        "begin model\nbegin parameters\nk 1\nend parameters\nbegin molecule types\nA()\n"
+        "B()\nend molecule types\nbegin seed species\nA() 10\nB() 0\nend seed species\n"
+        "begin reaction rules\nA() -> B() k\nend reaction rules\nend model\n"
+    )
+    with pytest.raises(ConversionError, match=r"BNG2.pl failed \(exit 1\)"):
+        _bng2.roundtrip_deltas(model, bngl, bng2=bng2)

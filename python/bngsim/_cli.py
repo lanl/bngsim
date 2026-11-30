@@ -1228,7 +1228,11 @@ def _model_name(args: argparse.Namespace) -> str:
 
 
 def _inspect(args: argparse.Namespace) -> tuple[Any, str]:
-    description = _load_model(args).describe(limit=args.limit)
+    from bngsim import _phases
+
+    model = _load_model(args)
+    _phases.switch("describe")
+    description = model.describe(limit=args.limit)
     return dict(description), str(description) + "\n"
 
 
@@ -1799,7 +1803,8 @@ def _written_whole(path: str) -> Iterator[str]:
     was there, not one cut short.
 
     The writer writes a temporary file of the same suffix (its format is read
-    from the suffix of *path*, not of a file a link names). The bytes are then
+    from the suffix of *path*, not of a file a link names), in the folder of the
+    file *path* names, or the temporary folder where that one cannot take it. The bytes are then
     written into *path* in place, as writing it directly would: through a link,
     to every hard link, keeping the file's mode, owner, ACLs and extended
     attributes, and refused where the file is not writable. That copy holds
@@ -1819,10 +1824,11 @@ def _written_whole(path: str) -> Iterator[str]:
         # No deadline (the file is written as it always was), or a FIFO.
         yield path
         return
-    with _phases.scratch_file(os.path.splitext(path)[1]) as tmp:
+    with _phases.scratch_file(path) as tmp:
         yield tmp
         with _phases.unless_stopping(), open(tmp, "rb") as src, open(path, "wb") as dst:
             shutil.copyfileobj(src, dst, 1 << 20)
+            _phases.wrote(path)
 
 
 def _write_out(result: Any, args: argparse.Namespace) -> str | None:
@@ -2588,6 +2594,7 @@ def _expire(call: str, seconds: float, elapsed: float) -> None:
 #: What a command was doing in each phase its --deadline names (issue #2016).
 _DOING = {
     "load": "loading the model",
+    "describe": "describing the model",
     "generate": "generating the network (BNG2.pl)",
     "compile": "compiling the model's code",
     "run": "running",
@@ -2603,16 +2610,24 @@ def _expire_command(seconds: float, elapsed: float) -> None:
     from bngsim._error_codes import pass_argument
     from bngsim._exceptions import SimulationTimeout
 
-    phase, spent = _phases.snapshot()
+    # One instant for all of it: a file --out was writing as the deadline
+    # fired is waited for, and is then listed as written (issue #2016).
+    phase, spent, elapsed, written = _phases.halt()
     phases = {name: round(t, 3) for name, t in spent.items()}
     where = ", ".join(f"{name} {t:.1f} s" for name, t in phases.items())
     error = SimulationTimeout(
         f"the command took longer than {seconds:g} s, its --deadline, and was stopped "
         f"while {_DOING.get(phase or '', phase or 'starting')} ({where})",
         timeout=seconds,
-        elapsed=elapsed,
+        elapsed=max(elapsed, seconds),
     )
-    error._details = {**error.details, "limit": "--deadline", "phase": phase, "phases": phases}
+    error._details = {
+        **error.details,
+        "limit": "--deadline",
+        "phase": phase,
+        "phases": phases,
+        "written": written,
+    }
     error._remedies = [pass_argument("--deadline")]
     _end_with(error)
 

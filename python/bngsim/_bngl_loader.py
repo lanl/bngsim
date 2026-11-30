@@ -713,8 +713,8 @@ def _run_bng2(
     from bngsim import _phases
 
     # Kept in this process's group, so a caller that kills the group stops it
-    # too; a command's --deadline (issue #2016) kills it by name. BNG2.pl's
-    # generate_network starts nothing of its own.
+    # too. A command's --deadline (issue #2016) kills it, and where ps can list
+    # them, anything it started (a perl wrapper's own perl).
     try:
         with _phases.phase("generate"):
 
@@ -734,8 +734,14 @@ def _run_bng2(
                 try:
                     out, err = child.communicate(timeout=timeout)
                 except BaseException:
+                    # As subprocess.run does on POSIX: wait for BNG2.pl, not for
+                    # its pipes, which a process it started may hold open.
                     child.kill()
-                    child.communicate()
+                    child.wait()
+                    for pipe in (child.stdout, child.stderr):
+                        if pipe is not None:
+                            with contextlib.suppress(OSError):
+                                pipe.close()
                     raise
         proc: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
             child.args, child.returncode, out, err

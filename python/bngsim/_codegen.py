@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from bngsim import _codegen_toolchain as _toolchain
-from bngsim import _notices, _term_order
+from bngsim import _notices, _phases, _term_order
 from bngsim._exceptions import CodegenBuildError, CodegenToolchainError
 
 if TYPE_CHECKING:
@@ -14285,6 +14285,7 @@ def last_codegen_error() -> BaseException | None:
     return getattr(_codegen_timing, "last_error", None)
 
 
+@_phases.marked("compile")  # generating the source counts as compiling (#2016)
 def prepare_model_codegen(model) -> Path | None:
     """Generate C code from a built model, compile, and return .so path.
 
@@ -14476,6 +14477,7 @@ def prepare_model_codegen(model) -> Path | None:
         )
 
 
+@_phases.marked("compile")  # generating the source counts as compiling (#2016)
 def prepare_model_codegen_source(model) -> str | None:
     """Generate the combined codegen C source for a built model (GH #78).
 
@@ -14524,6 +14526,7 @@ def prepare_model_codegen_source(model) -> str | None:
         )
 
 
+@_phases.marked("compile")  # generating the source counts as compiling (#2016)
 def prepare_ssa_propensity_lib(model, *, force_recompile: bool = False) -> str | None:
     """Compile the STRUCTURE-specialized SSA propensity vector to a cached .so.
 

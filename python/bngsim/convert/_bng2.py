@@ -192,6 +192,13 @@ def roundtrip_deltas(
                 "validate (network may be too combinatorial to flatten)"
             ) from e
         net = d / f"{stem}.net"
+        if proc.returncode != 0:
+            # A network BNG2.pl wrote before failing may be cut short, and a
+            # verdict on it would be on a smaller model (issue #2016 review).
+            tail = ((proc.stdout or "")[-400:] + (proc.stderr or "")[-200:]).strip()
+            raise ConversionError(
+                f"BNG2.pl failed (exit {proc.returncode}) — cannot validate:\n{tail}"
+            )
         if not net.is_file():
             tail = ((proc.stdout or "")[-400:] + (proc.stderr or "")[-200:]).strip()
             raise ConversionError(

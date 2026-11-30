@@ -9,8 +9,9 @@ compiler) before it ends.
 
 Nothing here is on unless the command turns it on with :func:`begin`, so a
 library caller pays a flag test per phase, per child process it starts and per
-scratch path, and takes no lock. Phases nest: time is charged to the
-innermost, so a compile inside a run is the compile's. Only the thread that
+scratch path, and takes no lock but once, where BNGL's session folder is made.
+Phases nest: time is charged to the innermost, so a compile inside a run is
+the compile's. Only the thread that
 began counting marks phases; a worker thread's time is its caller's phase.
 
 Once the command starts stopping its children, none may start and no scratch
@@ -24,6 +25,7 @@ child starts with nothing counting and a lock of its own.
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import shutil
 import signal
@@ -32,7 +34,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar, cast
 
 _lock = threading.RLock()
 _active = [False]
@@ -59,6 +61,9 @@ _inherited: list[set[int] | None] = [None]
 #: What to do as the command ends at its deadline beyond removing scratch: the
 #: cleanups an ``atexit`` handler would make, which ``os._exit`` skips.
 _at_stop: list[Callable[[], None]] = []
+#: The files the command has written whole under its deadline (``--out``), so
+#: a deadline that fires as the last is written can say it was.
+_written: list[str] = []
 
 
 def _charge(now: float) -> None:
@@ -73,7 +78,8 @@ def begin(name: str) -> None:
         _active[0] = True
         _owner[0] = threading.get_ident()
         _stopping[0] = False
-        _inherited[0] = _children_of(os.getpid())
+        _written.clear()
+        _start_inherited()
         _stack[:] = [name]
         _spent.clear()
         _spent[name] = 0.0
@@ -127,6 +133,34 @@ def elapsed() -> float | None:
         return time.monotonic() - _began[0] if _active[0] else None
 
 
+def marked(name: str) -> Callable[[F], F]:
+    """A decorator: charge the time inside the function to phase *name*."""
+
+    def mark(fn: F) -> F:
+        @functools.wraps(fn)
+        def inside(*args: Any, **kwargs: Any) -> Any:
+            with phase(name):
+                return fn(*args, **kwargs)
+
+        return cast(F, inside)
+
+    return mark
+
+
+def halt() -> tuple[str | None, dict[str, float], float, list[str]]:
+    """Begin stopping, so no child starts, no scratch is made and no file is
+    written from now; and say, as of that instant, the phase running, the
+    seconds spent in each, the seconds since counting began and the files
+    written whole. Waits for a file being written to be whole."""
+    with _lock:
+        _stopping[0] = True
+        now = time.monotonic()
+        spent = dict(_spent)
+        if _stack:
+            spent[_stack[-1]] = spent.get(_stack[-1], 0.0) + now - _since[0]
+        return (_stack[-1] if _stack else None), spent, now - _began[0], list(_written)
+
+
 def snapshot() -> tuple[str | None, dict[str, float]]:
     """The phase running now, and the seconds spent in each so far."""
     with _lock:
@@ -146,6 +180,7 @@ class Stopping(BaseException):
 
 
 P = TypeVar("P")
+F = TypeVar("F", bound=Callable[..., Any])
 
 
 @contextlib.contextmanager
@@ -197,22 +232,43 @@ def scratch(path: str | os.PathLike[str]) -> Iterator[None]:
             _scratch.pop(key, None)
 
 
+def wrote(path: str) -> None:
+    """Note that the command wrote *path* whole."""
+    with _lock:
+        _written.append(os.path.abspath(path))
+
+
+def written() -> list[str]:
+    """The files the command has written whole under its deadline."""
+    with _lock:
+        return list(_written)
+
+
 def counting() -> bool:
     """Whether a command is counting its phases: a --deadline is running."""
     return _active[0]
 
 
 @contextlib.contextmanager
-def scratch_file(suffix: str) -> Iterator[str]:
-    """A new, empty temporary file, ending in *suffix*, registered as scratch:
-    removed when the block ends, or with the children if the command ends
-    first. Made under the registry's lock, so none is made once stopping."""
+def scratch_file(beside: str) -> Iterator[str]:
+    """A new, empty temporary file in the folder of *beside* (the file it
+    stands in for, through a link), ending in its suffix, or in the temporary
+    folder where that one cannot take a file; registered as scratch: removed
+    when the block ends, or with the children if the command ends first. Made
+    under the registry's lock, so none is made once stopping."""
     import tempfile
 
+    real = os.path.realpath(beside)
+    suffix = os.path.splitext(beside)[1]  # the format is the name's, not the target's
     with _lock:
         if _stopping[0]:
             raise Stopping("the command is ending at its --deadline")
-        fd, name = tempfile.mkstemp(prefix="bngsim-out-", suffix=suffix)
+        try:
+            fd, name = tempfile.mkstemp(
+                prefix=".bngsim-out-", suffix=suffix, dir=os.path.dirname(real) or "."
+            )
+        except OSError:
+            fd, name = tempfile.mkstemp(prefix="bngsim-out-", suffix=suffix)
         os.close(fd)
         _keys[0] += 1
         key = _keys[0]
@@ -249,6 +305,11 @@ def stop_children() -> None:
     Where a command is counting, also kill what remains of the processes it
     started that no caller registered (AMICI's build), and nothing it
     inherited. Nothing here raises: the command must still end."""
+    listing = _listing[0]
+    if listing is not None:
+        # Made in the command's first moments; a child started before it was
+        # made is taken for inherited and left alone, the safe way to be wrong.
+        listing.join(2.0)
     with _lock:
         _stopping[0] = True
         stops = list(_children.values())
@@ -275,6 +336,30 @@ def stop_children() -> None:
     for cleanup in cleanups:
         with contextlib.suppress(Exception):
             cleanup()
+
+
+#: The listing of the children this process had when counting began, made on a
+#: thread of its own so the command does not wait for it.
+_listing: list[threading.Thread | None] = [None]
+
+
+def _start_inherited() -> None:
+    """List this process's children on a thread, into ``_inherited``. Called
+    under the lock, from :func:`begin`."""
+    _inherited[0] = None
+    if os.name != "posix":
+        return
+    me = os.getpid()
+
+    def listing() -> None:
+        children = _children_of(me)
+        with _lock:
+            if _active[0]:
+                _inherited[0] = children
+
+    thread = threading.Thread(target=listing, name="bngsim-deadline-listing", daemon=True)
+    _listing[0] = thread
+    thread.start()
 
 
 def _parents() -> dict[int, int] | None:
@@ -341,6 +426,8 @@ def _after_fork_in_child() -> None:
     _active[0] = False
     _stopping[0] = False
     _inherited[0] = None
+    _listing[0] = None
+    _written.clear()
     _stack.clear()
     _spent.clear()
     _children.clear()
