@@ -401,6 +401,75 @@ static int test_a_clock_switch_jumps_by_its_schedules_tau() {
     return 0;
 }
 
+// A scheduled crossing keeps its schedule's τ where its surface has no speed: g = (t − T)³ is
+// 0 to all orders at T, but T(p) = T is exact, so τ = (1, 0) in (T, X0), and X' = k0 + d·[t > T]
+// gives s⁺ = (−d, 1).
+static int test_a_scheduled_crossing_takes_its_schedules_tau_where_its_surface_has_no_speed() {
+    cr::Record r = state_jump(1, 2);
+    r.reads = cr::Reads::Time;
+    r.t_star = 2.0;
+    r.x_before = r.x_after = {2.0};
+    r.f_before = {0.5};
+    r.f_after = {2.5};
+    r.g_x = {0.0};
+    r.g_t = 0.0;
+    r.g_p = {0.0, 0.0};
+    r.dT_dp = {1.0, 0.0};
+    r.s_before = {0.0, 1.0};
+    r = cr::complete(r);
+    CHECK(cr::kind(r) == cr::Kind::Transversal);
+    const cr::Columns c = cr::jump(r);
+    CHECK(c.s == Vec({-2.0, 1.0}));
+    CHECK(c.refused[0] == cr::Refusal::None);
+    return 0;
+}
+
+// A row whose flow does not jump keeps its column to the bit: s⁻ + (f⁻ − f⁺)·τ, never
+// (s⁻ + f⁻·τ) − f⁺·τ, which at s⁻ = 0.7, f = 1.1 and τ = 3 gives 0.6999999999999997. So on a
+// switch's jump, on an unassigned row of a batch and on a slide's entry.
+static int test_a_row_whose_flow_does_not_jump_keeps_its_column_to_the_bit() {
+    cr::Record r = state_jump(2, 1);
+    r.reads = cr::Reads::Time;
+    r.x_before = r.x_after = {1.0, 1.0};
+    r.f_before = {1.1, 0.5};
+    r.f_after = {1.1, 2.5};
+    r.g_x = {0.0, 0.0};
+    r.g_t = 1.0;
+    r.g_p = {-3.0};
+    r.dT_dp = {3.0};
+    r.s_before = {0.7, 0.2};
+    r = cr::complete(r);
+    CHECK(cr::jump(r).s[0] == 0.7);
+
+    cr::Batch b;
+    b.n = 2;
+    b.np = 1;
+    b.s_before = {0.7, 0.2};
+    b.f_before = {1.1, 0.5};
+    b.f_after = {1.1, 2.5};
+    b.tau = {3.0};
+    cr::Fire fire;
+    fire.rows = {1};
+    fire.h_x = {0.0, 1.0};
+    fire.h_p = {0.0};
+    fire.h_t = {0.0};
+    b.fires = {fire};
+    CHECK(cr::batch_jump(b)[0] == 0.7);
+
+    cr::Record slide = state_jump(2, 1);
+    slide.x_before = slide.x_after = {3.0, 1.0};
+    slide.f_before = {2.0, 1.1};
+    slide.f_after = {-1.0, 1.1};
+    slide.g_x = {1.0, 0.0};
+    slide.g_p = {-6.0}; // τ = 3
+    slide.s_before = {0.0, 0.7};
+    slide = cr::complete(slide);
+    CHECK(slide.tau[0] == 3.0);
+    const cr::SlideEntry e = cr::slide_entry(slide);
+    CHECK(e.f_s[1] == 1.1 && e.s[1] == 0.7);
+    return 0;
+}
+
 // ── A bend ──────────────────────────────────────────────────────────────────────────────────
 
 // X' = max(t − T, 0): past T, X = X0 + (t − T)²/2, whose column in T, −(t − T), is 0 at T. The
@@ -481,6 +550,37 @@ static int test_an_events_assigned_and_unassigned_rows_match_the_solution() {
     for (cr::Refusal f : col.refused) {
         CHECK(f == cr::Refusal::None);
     }
+    return 0;
+}
+
+// An event's trigger is read on its approach alone. X' = −1/2 meets c from above, and the event
+// sets X := X − 1, past which X' = 2 carries it back toward c: a slide, were it a switch, but
+// an event jumps. τ = −(X0 − c)/(1/2)'s derivative in c, −2, and past it
+// X = c − 1 + 2·(t − t*), so s⁺ = 1 − 2·τ = 5.
+static int test_an_events_trigger_is_read_on_its_approach_alone() {
+    cr::Record r;
+    r.reads = cr::Reads::State;
+    r.effect = cr::Effect::Event;
+    r.n = 1;
+    r.np = 1;
+    r.x_before = {1.0};
+    r.x_after = {0.0};
+    r.f_before = {-0.5};
+    r.f_after = {2.0};
+    r.g_x = {-1.0}; // g = c − X
+    r.g_p = {1.0};
+    r.s_before = {0.0};
+    cr::Fire fire;
+    fire.rows = {0};
+    fire.h_x = {1.0};
+    fire.h_p = {0.0};
+    fire.h_t = {0.0};
+    r.event = fire;
+    r = cr::complete(r);
+    CHECK(r.gdot_after.value < 0.0);
+    CHECK(cr::kind(r) == cr::Kind::Transversal);
+    CHECK(r.tau[0] == -2.0);
+    CHECK(cr::jump(r).s == Vec({5.0}));
     return 0;
 }
 
@@ -668,6 +768,33 @@ static int test_a_batch_refuses_an_order_its_record_contradicts() {
     b = f_batch(BRead::Previous);
     b.fires[1].priority.reset(); // a fire with no priority goes anywhere
     CHECK(cr::batch_jump(b) == cr::batch_jump(f_batch(BRead::Previous)));
+    return 0;
+}
+
+// One fire assigns its rows at once: X1 := X2 and X2 := X1 swap them, each reading the state
+// before the fire. X1' = k1 and X2' = k2, fired at time() = T; p = (k1, k2, X1, X2, T).
+static int test_a_fire_assigns_its_rows_at_once() {
+    const Vec p = {0.4, 0.3, 1.0, 0.5, 2.5};
+    const double T = p[4];
+    cr::Batch b;
+    b.n = 2;
+    b.np = 5;
+    b.s_before = {T, 0.0, 0.0, T, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
+    b.f_before = {p[0], p[1]};
+    b.f_after = {p[0], p[1]};
+    b.tau = {0.0, 0.0, 0.0, 0.0, 1.0};
+    cr::Fire swap;
+    swap.rows = {0, 1};
+    swap.h_x = {0.0, 1.0, 1.0, 0.0};
+    swap.h_p.assign(10, 0.0);
+    swap.h_t = {0.0, 0.0};
+    b.fires = {swap};
+    const auto after = [T](const Vec &q) {
+        const double x1 = q[2] + q[0] * q[4];
+        const double x2 = q[3] + q[1] * q[4];
+        return Vec{x2 + q[0] * (T - q[4]), x1 + q[1] * (T - q[4])};
+    };
+    CHECK(columns_near(cr::batch_jump(b), derivative(after, p), 1e-9, 2));
     return 0;
 }
 
@@ -859,6 +986,11 @@ static int test_a_grazing_jump_refuses_the_columns_that_move_it() {
     const cr::Columns c = cr::jump(r);
     CHECK(c.refused[0] == cr::Refusal::Grazing && std::isnan(c.s[0]) && std::isnan(c.s[1]));
     CHECK(c.refused[1] == cr::Refusal::None && c.s[2] == 0.0 && c.s[3] == 0.0);
+    // The kind decides, not a τ written by hand.
+    cr::Record h = r;
+    h.tau[0] = 1.0;
+    const cr::Columns hc = cr::jump(h);
+    CHECK(hc.refused[0] == cr::Refusal::Grazing && std::isnan(hc.s[0]));
     return 0;
 }
 
@@ -1084,12 +1216,16 @@ int main() {
     RUN_TEST(test_a_jump_on_a_moving_threshold_matches_differences_of_the_solution);
     RUN_TEST(test_a_time_switch_jumps_by_its_schedules_tau);
     RUN_TEST(test_a_clock_switch_jumps_by_its_schedules_tau);
+    RUN_TEST(test_a_scheduled_crossing_takes_its_schedules_tau_where_its_surface_has_no_speed);
+    RUN_TEST(test_a_row_whose_flow_does_not_jump_keeps_its_column_to_the_bit);
     RUN_TEST(test_a_bend_keeps_its_columns);
     RUN_TEST(test_an_events_assigned_and_unassigned_rows_match_the_solution);
+    RUN_TEST(test_an_events_trigger_is_read_on_its_approach_alone);
     RUN_TEST(test_an_event_and_a_switch_at_one_instant_jump_once);
     RUN_TEST(test_a_batch_of_fires_composes_in_place_order_reading_what_each_names);
     RUN_TEST(test_a_batch_is_composed_by_place_whatever_order_its_fires_are_listed_in);
     RUN_TEST(test_a_batch_refuses_an_order_its_record_contradicts);
+    RUN_TEST(test_a_fire_assigns_its_rows_at_once);
     RUN_TEST(test_two_switches_at_one_instant_jump_alike_in_either_order_only_where_they_add);
     RUN_TEST(test_a_slides_entry_is_the_columns_of_the_solution_on_it);
     RUN_TEST(test_a_slides_field_and_columns_stay_on_the_surface);
