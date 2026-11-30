@@ -1237,6 +1237,10 @@ static int test_a_fire_armed_in_the_batch_may_follow_one_of_lower_priority() {
     // Armed before the batch, B would have been waiting when A fired, and gone first.
     b.fires[1].armed_by.reset();
     CHECK_REFUSED(cr::batch_jump(b));
+    // Armed by A, B waits while C (priority 2) fires, and would have gone first.
+    cr::Batch abc = f_batch(BRead::ArmedByA);
+    abc.fires[2].priority = 10.0;
+    CHECK_REFUSED(cr::batch_jump(abc));
     return 0;
 }
 
@@ -1289,6 +1293,12 @@ static int test_a_records_derived_fields_are_never_taken_on_trust() {
     wrong.tau[0] = kNaN;
     wrong.moves[0] = 0;
     CHECK(cr::jump(wrong).s == Vec({0.25, 0.0, 0.75, 0.25}));
+    cr::Record slide = record_g();
+    const cr::SlideEntry e = cr::slide_entry(slide);
+    slide.tau.assign(5, 0.0);
+    slide.gdot_after = slide.gdot_before; // reads as transversal, were it trusted
+    const cr::SlideEntry again = cr::slide_entry(slide);
+    CHECK(again.s == e.s && again.lambda == e.lambda);
     return 0;
 }
 

@@ -522,7 +522,6 @@ inline Columns jump(const Record &record) {
         // Alone at its instant, the event reads the state at its trigger, D₀.
         b.fires.push_back(*r.event);
         b.fires.back().place = 0;
-        b.fires.back().reads_trigger_time = true;
         b.fires.back().armed_by.reset();
     }
     for (std::size_t j = 0; j < np; ++j) {
@@ -530,8 +529,7 @@ inline Columns jump(const Record &record) {
             continue;
         }
         if (k == Kind::Grazing) {
-            out.refused[j] = Refusal::Grazing;
-            b.tau[j] = std::numeric_limits<double>::quiet_NaN();
+            out.refused[j] = Refusal::Grazing; // complete() left its τ NaN
         } else if (k == Kind::SlideEdge) {
             out.refused[j] = Refusal::SlideEdge;
         }
