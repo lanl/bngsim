@@ -968,7 +968,7 @@ static void add_stream (c2m_ctx_t c2m_ctx, FILE *f, const char *fname,
 
 static int str_getc (c2m_ctx_t c2m_ctx) {
   if (*cs->curr == '\0') return EOF;
-  return *cs->curr++;
+  return (unsigned char) *cs->curr++;
 }
 
 static void add_string_stream (c2m_ctx_t c2m_ctx, const char *pos_fname, const char *str) {
@@ -1052,7 +1052,9 @@ static int cs_get (c2m_ctx_t c2m_ctx) {
       assert (VARR_GET (char, cs->ln, 0) == '\n');
     } else if (len > 0) {
       cs->pos.ln_pos++;
-      return VARR_POP (char, cs->ln);
+      /* A source byte as unsigned char, the way fgetc returns it: where char is signed,
+         byte 0xFF would otherwise read back as -1, i.e. EOF. */
+      return (unsigned char) VARR_POP (char, cs->ln);
     }
     if (cs->fname == NULL || !get_line (c2m_ctx)) return EOF;
     len = VARR_LENGTH (char, cs->ln);
@@ -1063,6 +1065,9 @@ static int cs_get (c2m_ctx_t c2m_ctx) {
 }
 
 static void cs_unget (c2m_ctx_t c2m_ctx, int c) {
+  /* EOF never entered the line buffer, so it is not pushed back: the next cs_get finds the
+     end again.  Stored in a char it would read back as a byte (255 where char is unsigned). */
+  if (c == EOF) return;
   cs->pos.ln_pos--;
   VARR_PUSH (char, cs->ln, c);
 }
@@ -4400,6 +4405,9 @@ static node_t try_attr_spec (c2m_ctx_t c2m_ctx, pos_t pos, node_t *asm_part) {
     else {
       /*warning (c2m_ctx, pos, "GCC attributes are not implemented -- ignoring them")*/
     }
+    node_t r2;
+    while ((r2 = TRY (attr_spec)) != err_node)
+      op_flat_append (c2m_ctx, r, r2);
   }
   return r;
 }
@@ -4530,7 +4538,6 @@ DA (declaration_specs) {
     } else if ((r = TRY_A (type_spec, prev_type_spec)) != err_node) {
       prev_type_spec = r;
     } else if ((r = try_attr_spec (c2m_ctx, spec_pos, FALSE)) != err_node && r != NULL) {
-      continue; /* ignore attrs for declaration specs (type attrs) */
     } else
       break;
     op_append (c2m_ctx, list, r);
@@ -5868,7 +5875,7 @@ struct expr {
 struct decl_spec {
   unsigned int typedef_p : 1, extern_p : 1, static_p : 1;
   unsigned int auto_p : 1, register_p : 1, thread_local_p : 1;
-  unsigned int inline_p : 1, no_return_p : 1; /* func specifiers  */
+  unsigned int inline_p : 1, always_inline_p : 1, no_return_p : 1; /* func specifiers  */
   int align;                                  // negative value means undefined
   node_t align_node;                          //  strictest valid N_ALIGNAS node
   node_code_t linkage;  // N_IGNORE - none, N_STATIC - internal, N_EXTERN - external
@@ -6456,7 +6463,7 @@ static void convert_value (struct expr *e, struct type *to) { cast_value (e, e, 
 
 static int non_reg_decl_spec_p (struct decl_spec *ds) {
   return (ds->typedef_p || ds->extern_p || ds->static_p || ds->auto_p || ds->thread_local_p
-          || ds->inline_p || ds->no_return_p || ds->align_node);
+          || ds->inline_p || ds->always_inline_p || ds->no_return_p || ds->align_node);
 }
 
 static void create_node_scope (c2m_ctx_t c2m_ctx, node_t node) {
@@ -6633,7 +6640,7 @@ static struct decl_spec check_decl_spec (c2m_ctx_t c2m_ctx, node_t r, node_t dec
   r->attr = res = reg_malloc (c2m_ctx, sizeof (struct decl_spec));
   res->typedef_p = res->extern_p = res->static_p = FALSE;
   res->auto_p = res->register_p = res->thread_local_p = FALSE;
-  res->inline_p = res->no_return_p = FALSE;
+  res->inline_p = res->always_inline_p = res->no_return_p = FALSE;
   res->align = -1;
   res->align_node = NULL;
   res->linkage = N_IGNORE;
@@ -6943,6 +6950,23 @@ static struct decl_spec check_decl_spec (c2m_ctx_t c2m_ctx, node_t r, node_t dec
         if (align != 0 && res->align < align) {
           res->align = align;
           res->align_node = n;
+        }
+      }
+      break;
+    }
+    case N_LIST: {
+      node_t attr;
+      for (attr = NL_HEAD (n->u.ops); attr != NULL; attr = NL_NEXT (attr)) {
+        node_t attr_id;
+        if (attr->code != N_ATTR) continue;
+        attr_id = NL_HEAD (attr->u.ops);
+        if (attr_id->code != N_ID) continue;
+        if (strcmp (attr_id->u.s.s, "always_inline") == 0
+            || strcmp (attr_id->u.s.s, "__always_inline__") == 0) {
+          if (!func_p)
+            error (c2m_ctx, POS (n), "non-function declaration with always_inline");
+          else
+            res->always_inline_p = TRUE;
         }
       }
       break;
@@ -8457,6 +8481,10 @@ static const char *check_attrs (c2m_ctx_t c2m_ctx, node_t r, decl_t decl, node_t
     assert (n->code == N_ATTR);
     id = NL_HEAD (n->u.ops);
     assert (id->code == N_ID);
+    if (strcmp (id->u.s.s, "always_inline") == 0 || strcmp (id->u.s.s, "__always_inline__") == 0) {
+      if (check_p) decl->decl_spec.always_inline_p = TRUE;
+      continue;
+    }
     if (strcmp (id->u.s.s, "antialias") != 0) continue;
     list = NL_NEXT (id);
     assert (list->code == N_LIST);
@@ -10478,6 +10506,23 @@ static void get_type_alias_name (c2m_ctx_t c2m_ctx, struct type *type, VARR (cha
     break;
   default: assert (FALSE);
   }
+}
+
+/* The OUTERMOST anonymous union a member is declared inside (NULL if none):
+   the member's storage overlaps every other member of that union, so its
+   accesses belong to the union's alias class.  An anonymous struct on the way
+   changes nothing (its members do not overlap); an anonymous union nested in
+   another anonymous union is covered by the outer one. */
+static struct type *enclosing_anon_union_type (decl_t decl) {
+  struct type *res = NULL;
+
+  for (node_t m = decl->containing_unnamed_anon_struct_union_member; m != NULL;) {
+    decl_t md = m->attr;
+
+    if (md->decl_spec.type->mode == TM_UNION) res = md->decl_spec.type;
+    m = md->containing_unnamed_anon_struct_union_member;
+  }
+  return res;
 }
 
 static MIR_alias_t get_type_alias (c2m_ctx_t c2m_ctx, struct type *type) {
@@ -12643,11 +12688,20 @@ static op_t gen (c2m_ctx_t c2m_ctx, node_t r, MIR_label_t true_label, MIR_label_
     decl = def_node->attr;
     op1 = gen (c2m_ctx, NL_HEAD (r->u.ops), NULL, NULL, r->code == N_DEREF_FIELD, NULL, NULL);
     t = get_mir_type (c2m_ctx, decl->decl_spec.type);
+    /* A member reached through an ANONYMOUS union shares storage with that
+       union's other members, so the access carries the UNION's alias class
+       (get_type_alias registers the member-class conflicts), exactly as a
+       named-union access does.  With the member type's own class instead,
+       `struct { union { long long ival; double fval; }; } v; v.fval = 1.5;
+       return v.ival;` read the stale ival at -O2 (GVN saw two non-conflicting
+       classes) -- issue #473. */
+    struct type *anon_union_type = enclosing_anon_union_type (decl);
     if (r->code == N_FIELD) {
       assert (op1.mir_op.mode == MIR_OP_MEM);
       alias = (op1.mir_op.u.mem.alias != 0 && MIR_alias_name (ctx, op1.mir_op.u.mem.alias)[0] == 'U'
                  ? op1.mir_op.u.mem.alias
-                 : get_type_alias (c2m_ctx, e->type));
+               : anon_union_type != NULL ? get_type_alias (c2m_ctx, anon_union_type)
+                                         : get_type_alias (c2m_ctx, e->type));
       op1.mir_op
         = MIR_new_alias_mem_op (ctx, t, op1.mir_op.u.mem.disp + decl->offset, op1.mir_op.u.mem.base,
                                 op1.mir_op.u.mem.index, op1.mir_op.u.mem.scale, alias,
@@ -12661,7 +12715,8 @@ static op_t gen (c2m_ctx_t c2m_ctx, node_t r, MIR_label_t true_label, MIR_label_
         = MIR_new_alias_mem_op (ctx, t, decl->offset, op1.mir_op.u.reg, 0, 1,
                                 get_type_alias (c2m_ctx, left->type->u.ptr_type->mode == TM_UNION
                                                            ? left->type->u.ptr_type
-                                                           : e->type),
+                                                         : anon_union_type != NULL ? anon_union_type
+                                                                                   : e->type),
                                 decl->decl_spec.type->antialias);
     }
     res = new_op (decl, op1.mir_op);
@@ -12791,7 +12846,7 @@ static op_t gen (c2m_ctx_t c2m_ctx, node_t r, MIR_label_t true_label, MIR_label_
     int prop_set_p = call_expr->builtin_call_p && strcmp (func->u.s.s, PROP_SET) == 0;
     int prop_eq_p = call_expr->builtin_call_p && strcmp (func->u.s.s, PROP_EQ) == 0;
     int prop_ne_p = call_expr->builtin_call_p && strcmp (func->u.s.s, PROP_NE) == 0;
-    int builtin_call_p = alloca_p || va_arg_p || va_start_p, inline_p = FALSE;
+    int builtin_call_p = alloca_p || va_arg_p || va_start_p, inline_p = FALSE, always_inline_p = FALSE;
     node_t block = NL_EL (curr_func_def->u.ops, 3);
     struct node_scope *ns = block->attr;
     target_arg_info_t arg_info;
@@ -12893,9 +12948,13 @@ static op_t gen (c2m_ctx_t c2m_ctx, node_t r, MIR_label_t true_label, MIR_label_
       proto_item = func_type->u.func_type->proto_item;  // ???
       VARR_PUSH (MIR_op_t, call_ops, MIR_new_ref_op (ctx, proto_item));
       op1 = val_gen (c2m_ctx, func);
-      if (!jcall_p && op1.mir_op.mode == MIR_OP_REF && func->code == N_ID
-          && ((decl_t) func_expr->def_node->attr)->decl_spec.inline_p)
-        inline_p = TRUE;
+      if (!jcall_p && op1.mir_op.mode == MIR_OP_REF && func->code == N_ID) {
+        struct decl_spec *ds = &((decl_t) func_expr->def_node->attr)->decl_spec;
+        if (ds->always_inline_p)
+          always_inline_p = TRUE;
+        else if (ds->inline_p)
+          inline_p = TRUE;
+      }
       VARR_PUSH (MIR_op_t, call_ops, op1.mir_op);
     }
     target_init_arg_vars (c2m_ctx, &arg_info);
@@ -13014,9 +13073,10 @@ static op_t gen (c2m_ctx_t c2m_ctx, node_t r, MIR_label_t true_label, MIR_label_
         if (param != NULL) param = NL_NEXT (param);
       }
       call_insn = MIR_new_insn_arr (ctx,
-                                    (jcall_p    ? MIR_JCALL
-                                     : inline_p ? MIR_INLINE
-                                                : MIR_CALL),
+                                    (jcall_p           ? MIR_JCALL
+                                     : always_inline_p ? MIR_INLAY
+                                     : inline_p        ? MIR_INLINE
+                                                       : MIR_CALL),
                                     VARR_LENGTH (MIR_op_t, call_ops) - ops_start,
                                     VARR_ADDR (MIR_op_t, call_ops) + ops_start);
       MIR_append_insn (ctx, curr_func, call_insn);
@@ -13050,16 +13110,28 @@ static op_t gen (c2m_ctx_t c2m_ctx, node_t r, MIR_label_t true_label, MIR_label_
     const char *name;
 
     decl = (decl_t) r->attr;
+    /* C17 6.9.2p1: a file-scope object declaration WITH an initializer is an
+       external DEFINITION even when it also says `extern` -- gcc, clang and
+       MSVC all define the object (gcc and clang warn).  Emitting an import for
+       it dropped the initializer: the object was defined nowhere ("import of
+       undefined item") or, with a definition in another unit, its initializer
+       was silently ignored (issue #472). */
+    int extern_def_p
+      = (declarator != NULL && declarator->code == N_DECL && decl->decl_spec.extern_p
+         && decl->scope == top_scope && decl->decl_spec.type->mode != TM_FUNC
+         && !decl->decl_spec.typedef_p && !decl->asm_p && initializer->code != N_IGNORE);
     if (declarator != NULL && declarator->code != N_IGNORE && decl->u.item == NULL) {
       id = NL_HEAD (declarator->u.ops);
       name = (decl->scope != top_scope && decl->decl_spec.static_p
                 ? get_func_static_var_name (c2m_ctx, id->u.s.s, decl)
                 : id->u.s.s);
+      if (extern_def_p)
+        warning (c2m_ctx, POS (id), "'%s' initialized and declared 'extern'", id->u.s.s);
       if (decl->asm_p) {
       } else if (decl->used_p && decl->scope != top_scope && decl->decl_spec.linkage == N_STATIC) {
         decl->u.item = MIR_new_forward (ctx, name);
         move_item_forward (c2m_ctx, decl->u.item);
-      } else if (decl->used_p && decl->decl_spec.linkage != N_IGNORE) {
+      } else if (decl->used_p && decl->decl_spec.linkage != N_IGNORE && !extern_def_p) {
         if (symbol_find (c2m_ctx, S_REGULAR, id,
                          decl->decl_spec.linkage == N_EXTERN ? top_scope : decl->scope, &sym)
             && (decl->u.item = get_ref_item (c2m_ctx, sym.def_node, name)) == NULL) {
@@ -13072,7 +13144,8 @@ static op_t gen (c2m_ctx_t c2m_ctx, node_t r, MIR_label_t true_label, MIR_label_
         if (decl->scope != top_scope) move_item_forward (c2m_ctx, decl->u.item);
       }
       if (declarator->code == N_DECL && decl->decl_spec.type->mode != TM_FUNC
-          && !decl->decl_spec.typedef_p && !decl->decl_spec.extern_p && !decl->asm_p) {
+          && !decl->decl_spec.typedef_p && (!decl->decl_spec.extern_p || extern_def_p)
+          && !decl->asm_p) {
         if (initializer->code == N_IGNORE) {
           if (decl->scope != top_scope && decl->decl_spec.static_p) {
             decl->u.item = MIR_new_bss (ctx, name, raw_type_size (c2m_ctx, decl->decl_spec.type));
@@ -13089,6 +13162,34 @@ static op_t gen (c2m_ctx_t c2m_ctx, node_t r, MIR_label_t true_label, MIR_label_
             }
             if (i >= VARR_LENGTH (node_t, sym.defs)) /* No item yet or no decl with intializer: */
               decl->u.item = MIR_new_bss (ctx, name, raw_type_size (c2m_ctx, decl->decl_spec.type));
+          } else if (decl->scope != top_scope && !decl->decl_spec.static_p
+                     && !decl->decl_spec.thread_local_p && decl->used_p
+                     && integer_type_p (decl->decl_spec.type)) {
+            /* An uninitialized narrow (i8/u8/i16/u16) auto local homed in a
+               reg starts as stale 64-bit garbage: no extending store ever
+               ran, so a read can yield a value outside the type's range.
+               Extend it once at its declaration so reads keep needing no
+               extension (issue 458 follow-up).  Memory-homed decls (addr_p
+               etc.) read through typed loads, which already extend -- gen
+               yields a non-reg op for them and they are skipped. */
+            MIR_type_t vt = get_mir_type (c2m_ctx, decl->decl_spec.type);
+            if (vt == MIR_T_I8 || vt == MIR_T_U8 || vt == MIR_T_I16 || vt == MIR_T_U16) {
+              if (id->attr == NULL) { /* as in the initializer path below */
+                node_t saved_scope = curr_scope;
+
+                curr_scope = decl->scope;
+                check (c2m_ctx, id, NULL);
+                curr_scope = saved_scope;
+              }
+              op_t vr = gen (c2m_ctx, id, NULL, NULL, FALSE, NULL, NULL);
+              if (vr.mir_op.mode == MIR_OP_REG)
+                emit2 (c2m_ctx,
+                       vt == MIR_T_I8    ? MIR_EXT8
+                       : vt == MIR_T_U8  ? MIR_UEXT8
+                       : vt == MIR_T_I16 ? MIR_EXT16
+                                         : MIR_UEXT16,
+                       vr.mir_op, vr.mir_op);
+            }
           }
         } else if (initializer->code != N_IGNORE) {  // ??? general code
           init_start = VARR_LENGTH (init_el_t, init_els);
@@ -13865,6 +13966,7 @@ static void print_decl_spec (c2m_ctx_t c2m_ctx, FILE *f, struct decl_spec *decl_
   if (decl_spec->register_p) fprintf (f, " register, ");
   if (decl_spec->thread_local_p) fprintf (f, " thread local, ");
   if (decl_spec->inline_p) fprintf (f, " inline, ");
+  if (decl_spec->always_inline_p) fprintf (f, " always_inline, ");
   if (decl_spec->no_return_p) fprintf (f, " no return, ");
   if (decl_spec->align >= 0) fprintf (f, " align = %d, ", decl_spec->align);
   if (decl_spec->align_node != NULL)

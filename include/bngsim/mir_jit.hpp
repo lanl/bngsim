@@ -838,8 +838,10 @@ class MirJit {
     }
 
     // Find a JIT'd function item by name across loaded modules and return its
-    // linked native code address. MIR_get_global_item is declared but not
-    // defined in the pinned commit, so scan items (the c2mir-driver approach).
+    // linked native code address. Items are scanned (the c2mir-driver
+    // approach), not looked up with MIR_get_global_item, which upstream defines
+    // since dc2c763 (#1490): it matches an item of any kind by name, an import
+    // or an export too, where this wants a function.
     void *raw_symbol(const std::string &name) const {
         if (ctx_ == nullptr)
             return nullptr;

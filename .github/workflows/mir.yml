@@ -11,9 +11,9 @@ name: mir-jit
 #
 # The shipped wheels build with MIR OFF, so nothing else in CI exercises the JIT
 # path. This job builds -DBNGSIM_ENABLE_MIR=ON and runs the codegen suite under
-# BNGSIM_CODEGEN_JIT=mir on Linux, macOS x86_64, macOS arm64 (#2) and Windows
-# (#3, the Windows import-resolver work). test_mir_equivalence.py asserts the JIT
-# path is bit-identical to the cc backend (both compile the same C source) and
+# BNGSIM_CODEGEN_JIT=mir on Linux x86_64 and aarch64 (#1490), macOS x86_64,
+# macOS arm64 (#2) and Windows (#3, the Windows import-resolver work).
+# test_mir_equivalence.py asserts the JIT path is bit-identical to the cc backend (both compile the same C source) and
 # matches the compiler-free ExprTk baseline — the equivalence the issues ask CI
 # to guard.
 #
@@ -28,7 +28,8 @@ name: mir-jit
 # The GitHub `windows-latest` *runner* is not that box, though. It ships MinGW
 # gcc on PATH, so `_CC = which("cc") or which("clang") or which("gcc")` resolves
 # and the `needs_cc` cc-baseline tests do NOT skip there — measured, 0 skipped on
-# every leg. All four legs therefore assert the strong property, cc-vs-MIR
+# each leg measured then (the Linux aarch64 leg, added for #1490, came later).
+# The legs therefore assert the strong property, cc-vs-MIR
 # bit-identity on the same generated source, not just the compiler-free
 # MIR-vs-ExprTk comparison. (An earlier version of this comment claimed the
 # cc-baseline tests skip on Windows and that MIR-vs-ExprTk was the whole of the
@@ -160,6 +161,8 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest    # manylinux-class x86_64
+          - os: ubuntu-24.04-arm # Linux aarch64 (#1490): no MIR job ran there, and upstream's
+                                 # plain-char fix at the new pin is Linux aarch64 only
           - os: macos-15-intel   # macOS x86_64 (Intel)
           - os: macos-15         # macOS arm64 (Apple Silicon); macos-14 retires 2026-11-02
           - os: windows-latest   # Windows x86_64 (issue #3)
@@ -205,12 +208,36 @@ jobs:
           python -m pip install --upgrade pip
           # BNGSIM_ENABLE_MIR=ON builds the vendored MIR backend; KLU off (and
           # REQUIRE_KLU off, overriding the pyproject default) skips SuiteSparse.
-          python -m pip install -v \
-            --config-settings=cmake.define.BNGSIM_ENABLE_MIR=ON \
-            --config-settings=cmake.define.BNGSIM_ENABLE_KLU=OFF \
-            --config-settings=cmake.define.BNGSIM_REQUIRE_KLU=OFF \
-            --config-settings=cmake.define.BNGSIM_BUILD_TESTS=OFF \
-            ".[test]"
+          # antimony publishes no Linux aarch64 wheel (SUPPORT_MATRIX.md), and the
+          # [test] extra asks for it, so that leg installs the extra without it,
+          # and does not run the four files whose models are Antimony text (their
+          # tests fail, not skip, without it, as the [test] extra promises it).
+          # The leg is for MIR's aarch64 code generation, which
+          # test_mir_equivalence.py and the rest of the list cover.
+          if [ "$RUNNER_OS" = Linux ] && [ "$RUNNER_ARCH" = ARM64 ]; then
+            python -m pip install -v \
+              --config-settings=cmake.define.BNGSIM_ENABLE_MIR=ON \
+              --config-settings=cmake.define.BNGSIM_ENABLE_KLU=OFF \
+              --config-settings=cmake.define.BNGSIM_REQUIRE_KLU=OFF \
+              --config-settings=cmake.define.BNGSIM_BUILD_TESTS=OFF \
+              .
+            python -c "import tomllib; t = tomllib.load(open('pyproject.toml', 'rb'))['project']['optional-dependencies']['test']; print('\n'.join(r for r in t if not r.startswith('antimony')))" > "$RUNNER_TEMP/test-requirements.txt"
+            python -m pip install -r "$RUNNER_TEMP/test-requirements.txt"
+            {
+              printf 'MIR_LEG_DESELECT='
+              for f in test_differential_shapes test_codegen_jacobian test_codegen_sens_fd_oracle test_steady_state_output_sensitivities; do
+                printf -- '--deselect=python/tests/%s.py ' "$f"
+              done
+              echo
+            } >> "$GITHUB_ENV"
+          else
+            python -m pip install -v \
+              --config-settings=cmake.define.BNGSIM_ENABLE_MIR=ON \
+              --config-settings=cmake.define.BNGSIM_ENABLE_KLU=OFF \
+              --config-settings=cmake.define.BNGSIM_REQUIRE_KLU=OFF \
+              --config-settings=cmake.define.BNGSIM_BUILD_TESTS=OFF \
+              ".[test]"
+          fi
           if [ "$RUNNER_OS" != Windows ] && command -v ccache >/dev/null; then ccache --show-stats; fi
 
       - name: Show build / capability info
@@ -311,7 +338,7 @@ jobs:
             python/tests/test_ssa_codegen_false_is_interpreted.py \
             python/tests/test_comma_decimal_locale.py \
             python/tests/test_differential_shapes.py \
-            -rA --tb=short ${{ github.event.inputs.pytest_args }} \
+            -rA --tb=short ${MIR_LEG_DESELECT:-} ${{ github.event.inputs.pytest_args }} \
             2>&1 | tee mir-${{ matrix.os }}.log
 
       # The log is a copy of what the step above printed, which the job's own log

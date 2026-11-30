@@ -28,10 +28,15 @@ disagree, trust `VENDOR.json`.
 ## Current Baseline
 
 - `bngsim/third_party/mir/VENDOR.json` records the pinned upstream commit
-  `439a90a2d7d9f38a70e8d9a6ebeabd900d66e920`, canonical remote
+  `dc2c763f1c8bc746102ce87933d866335f9e6c06`, canonical remote
   `https://github.com/vnmakarov/mir.git`, branch `master`, the MIT license, the
   three built translation units, the prune set, the per-file SHA256 anchors, and
   the wrapper guardrails.
+- The pin moved from `439a90a2` to `dc2c763f` on 2026-11-30 (issue #1490), ahead
+  of MIR going into the published wheels (issue #1852). Upstream's 45 commits in
+  between include aarch64 and x86-64 code-generation fixes. Each of the five
+  carries re-applied as its own diff against `439a90a2`, with no conflict and no
+  fuzz (at offsets of 3 to 71 lines).
 - `bngsim/third_party/mir/README.md.bngsim` is the BNGsim-specific note that lives
   alongside the tree (why it's here, what is built, the header-free-source rule).
   MIR's own upstream `README.md` is preserved next to it.
@@ -41,7 +46,7 @@ disagree, trust `VENDOR.json`.
 
 - Authoritative repository: `https://github.com/vnmakarov/mir.git`
 - Authoritative branch: `master`
-- Pinned commit: `439a90a2d7d9f38a70e8d9a6ebeabd900d66e920`
+- Pinned commit: `dc2c763f1c8bc746102ce87933d866335f9e6c06`
 - `bngsim/scripts/vendor_mir.py`: only supported exporter into
   `bngsim/third_party/mir`
 - `bngsim/third_party/mir/VENDOR.json`: authoritative record of the vendored
@@ -72,7 +77,7 @@ Fresh clone, then check out the pinned commit from `VENDOR.json`:
 
 ```sh
 git clone https://github.com/vnmakarov/mir.git /tmp/mir-vendor-candidate
-git -C /tmp/mir-vendor-candidate checkout 439a90a2d7d9f38a70e8d9a6ebeabd900d66e920
+git -C /tmp/mir-vendor-candidate checkout dc2c763f1c8bc746102ce87933d866335f9e6c06
 git -C /tmp/mir-vendor-candidate remote -v
 git -C /tmp/mir-vendor-candidate rev-parse HEAD
 ```
@@ -206,11 +211,11 @@ These behaviors are required by `mir_jit.hpp` and recorded under
   has an `equal`). `MirJit` refuses every import outside the prelude's table
   before linking; re-check on a pin bump that `MIR_link` still resolves imports
   only through the resolver.
-- **Find the JIT'd function by iteration.** `MIR_get_global_item` is declared in
-  `mir.h` but not defined at the pinned commit; `MirJit` locates the function by
+- **Find the JIT'd function by iteration.** `MirJit` locates the function by
   scanning `module->items` for the matching `MIR_func_item` (the version-stable
-  approach `c2mir-driver` uses). If a refresh starts defining
-  `MIR_get_global_item`, the scan still works — but verify before relying on it.
+  approach `c2mir-driver` uses). `MIR_get_global_item`, declared but not defined
+  at `439a90a2`, is defined at `dc2c763f`, but it matches an item of any kind by
+  name (an import or an export too), so the scan stays.
 - **Single-maintainer upstream.** MIR is effectively single-maintainer and pinned
   to an immutable commit. Refresh deliberately.
 - **Local carries: five** (see "Current carries" below): two for issue
@@ -260,8 +265,8 @@ marked `BNGsim local carry (lanl/bngsim#1215)`. Both were reported upstream on
 2026-10-29, the `mir.c` one as
 [vnmakarov/mir#493](https://github.com/vnmakarov/mir/issues/493) and the
 `c2mir.c` one as [vnmakarov/mir#494](https://github.com/vnmakarov/mir/issues/494).
-Both are open as of 2026-10-30, and upstream master `dc2c763f` (2026-10-23)
-still has the code they replace.
+Both are open as of 2026-11-30, and upstream master `dc2c763f` (2026-10-23),
+the pin since issue #1490, still has the code they replace.
 
 - **`mir.c` — `_MIR_get_default_code_alloc`.** MirJit hands each context a code
   allocator that wraps MIR's default one, so that a failed mapping is reported
@@ -295,7 +300,7 @@ The third is issue #1216's, marked `BNGsim local carry (lanl/bngsim#1216)`.
   Python on Apple Silicon. Reported upstream on 2026-10-30 as a pull request
   with the same two entries,
   [vnmakarov/mir#497](https://github.com/vnmakarov/mir/pull/497), open as of
-  2026-10-30; upstream master (`dc2c763f`) still has the register forms.
+  2026-11-30; upstream master (`dc2c763f`, the pin) still has the register forms.
   `test_mir_vendoring.py::test_mir_x86_64_loop_padding_is_intels_recommended_nops`
   holds the table to Intel's list, and stays when upstream takes the fix.
 
