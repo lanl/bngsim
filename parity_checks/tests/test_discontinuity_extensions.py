@@ -288,6 +288,34 @@ def _fake(converged, species):
     return execute
 
 
+def test_the_gap_closed_forms_owe_what_the_contract_does():
+    """#2046 part 1: a grazing jump owes its refusal for each column that moves
+    it (a, T, c) and for no other (G5, D12); Zeno behaviour owes D6's
+    ``solver.chattering`` on every run; a log on its own surface owes D8's
+    ``solver.branch_not_finite`` wherever the window reaches it, and its value
+    where it does not."""
+    graze = CF.graze_exact()
+    base = {"a": 0.02, "T": 25.0, "c": 6.25, "k": 1.0}
+    for cols in (("a",), ("T",), ("c",), ("a", "T", "c", "k")):
+        owed = graze.owes(base, cols)
+        assert owed is not None and owed.refusal == "SensitivityRefusedForParametersError", cols
+        assert set(cols) - {"k"} == set(owed.reason.split(": ")[-1].split(", ")), cols
+    assert graze.owes(base, ("k",)) is None
+    assert graze.owes(base, ()) is None
+    zeno = CF.zeno_time()
+    for cols in ((), ("k",)):
+        owed = zeno.owes({"T": 25.0, "k": 1.0}, cols)
+        assert (owed.refusal, owed.code) == ("SimulationError", "solver.chattering"), cols
+    log = CF.log_drain()
+    for kd, owes in ((1.0, True), (0.4, True), (0.2, False), (10.0 / 30.0, False)):
+        for cols in ((), ("kd", "x0")):
+            owed = log.owes({"kd": kd, "x0": 10.0}, cols)
+            if owes:
+                assert (owed.refusal, owed.code) == ("SimulationError", "solver.branch_not_finite")
+            else:
+                assert owed is None, (kd, cols)
+
+
 def test_a_steady_state_must_be_right_and_say_it_converged(monkeypatch):
     case = BY_NAME["steady_counter_window"]
     p = point(1e-8, SteadyState("newton"), kc=1.0001)
