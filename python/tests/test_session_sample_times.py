@@ -175,14 +175,6 @@ class TestSessionSampleTimes:
         at = [whole_grid.index(2.5), whole_grid.index(5.0)]
         assert np.array_equal(np.asarray(r.observables), np.asarray(whole.observables)[at])
 
-    def test_the_segment_goes_on_to_t_end(self, session_cls, nfsim_xml):
-        if not hasattr(session_cls, "current_time"):
-            pytest.skip(f"{session_cls.__name__} has no current_time to read")
-        with session_cls(_xml(nfsim_xml)) as s:
-            s.initialize(seed=7)
-            s.simulate(0.0, 10.0, sample_times=[2.5, 5.0])
-            assert s.current_time == pytest.approx(10.0)
-
     @pytest.mark.parametrize("ends", [{"t_start": 3.0}, {"t_end": 4.0}])
     def test_a_sample_time_outside_the_segment_is_refused(self, session_cls, nfsim_xml, ends):
         with session_cls(_xml(nfsim_xml)) as s:
@@ -198,3 +190,14 @@ def test_nfsim_relative_time_and_sample_times_mutually_exclusive(nfsim_xml):
         s.initialize(seed=1)
         with pytest.raises(ValueError, match="mutually exclusive"):
             s.simulate(sample_times=[0.0, 1.0], relative_time=True)
+
+
+@pytest.mark.skipif(not _has_rulemonkey(), reason="RuleMonkey not compiled in")
+def test_a_rulemonkey_segment_goes_on_to_t_end(nfsim_xml):
+    """Issue #2012: the segment of ``simulate(0, 10, sample_times=[2.5, 5])``
+    is [0, 10], so the session's clock ends at 10, not at the last sample time.
+    RuleMonkeySession is the session with a clock to read (current_time)."""
+    with bngsim.RuleMonkeySession(_xml(nfsim_xml)) as s:
+        s.initialize(seed=7)
+        s.simulate(0.0, 10.0, sample_times=[2.5, 5.0])
+        assert s.current_time == pytest.approx(10.0)

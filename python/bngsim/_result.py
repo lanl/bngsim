@@ -995,11 +995,10 @@ class Result:
             ``rerun(rtol=1e-10)`` keeps the absolute tolerances the run was
             given. A new ``method`` drops the settings of the old one it does
             not take (an ODE run's tolerances under ``"ssa"``). New
-            ``sample_times`` are reported from a run over the recorded
-            interval, which goes on to the last of them where that is later;
-            one before the run's start raises :class:`UsageError` unless a
-            ``t_span`` is given too, since the start state was recorded at
-            that time (issue #2012).
+            ``sample_times`` are reported from a run from the recorded start
+            to the last of them; one before the run's start raises
+            :class:`UsageError` unless a ``t_span`` is given too, since the
+            start state was recorded at that time (issue #2012).
 
         Returns
         -------
@@ -3335,7 +3334,9 @@ class Result:
             For the run: ``digest_version`` (1; a key removed or changed in
             meaning changes it, a key added does not), ``method``,
             ``stochastic``, ``n_runs`` (a stack's number of runs, else
-            ``None``), ``t_start``, ``t_end``, ``n_points``,
+            ``None``), ``t_start``, ``t_end``, ``n_points`` (of the rows
+            reported; a run given ``t_span`` beside ``sample_times``
+            integrated from the record's ``t_start``, issue #2012),
             ``n_sensitivity_params``, ``n_sensitivity_ic_species``,
             ``n_notices``, ``notices`` (the first 20 of :attr:`notices`, each
             message cut at 500 characters), ``kinds``, the kinds listed, and

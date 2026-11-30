@@ -143,7 +143,7 @@ print(reps.observables.shape)  # (50, 11, 2)
    `n_points=11`.
 3. **`sample_times` alone sets the interval.** `sample_times=[5, 10]` starts
    at 5 and never integrates `[0, 5]`; with `t_span=(0, 10)` too, the run
-   integrates from 0 and reports at 5 and 10, as SciPy's `t_eval` does.
+   starts at 0 and reports at 5 and 10.
 4. **Species names and observable names differ.** In a `.net` or BNGL model
    a species is named by its pattern, `A()`, and an observable by its
    `groups` name, `A`. `result.species["A()"]`, `result.observables["A"]`,
@@ -250,8 +250,8 @@ digest, the arrays to `--out`; `check` also `result.check()`; `run-until`,
 `run-batch`, `parameter-scan`, `steady-state`, `steady-state-batch`,
 `steady-states` and `run-bngl` the call so named. `--json` gives one JSON
 object on standard output, an error JSON on standard error, and the exit
-code says which kind (`--help` lists them; 7: no steady state found, JSON
-still printed).
+code says which kind (`--help` lists them; 7: no steady state, JSON still
+printed).
 
 | to | needs | capability |
 |---|---|---|
@@ -383,7 +383,7 @@ that tool spells it.
 | `result.success` | — | run() raises bngsim.SimulationError when a run fails, so a Result it returns is a run that finished. A stop condition that ends a run early raises bngsim.StopConditionMet, which carries the cut Result. |
 | `result.status` | — | run() raises bngsim.SimulationError when a run fails, so a Result it returns is a run that finished. A stop condition that ends a run early raises bngsim.StopConditionMet, which carries the cut Result. |
 | `result.message` | — | run() raises bngsim.SimulationError when a run fails, so a Result it returns is a run that finished. A stop condition that ends a run early raises bngsim.StopConditionMet, which carries the cut Result. |
-| `sim.run(t_eval=...)` | `sample_times=t_eval` | With t_span too, run() integrates from t_span[0], as SciPy does. |
+| `sim.run(t_eval=...)` | `sample_times=t_eval` | Given t_span too, the run starts at t_span[0], as SciPy's does; without it, at the first sample time. |
 | `sim.run(method=...)` | `bngsim.Simulator(model, method=...)` | The method is chosen when the Simulator is built; Simulator.METHODS lists them. |
 | `sim.run(y0=...)` | `model.set_concentration(name, value)` | A run starts from the model's state: set it before run(), all of it at once with model.set_state(values). |
 

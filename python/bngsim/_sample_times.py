@@ -204,11 +204,14 @@ def drop_added_rows(core: Any, n_grid: int, lead: int, trail: int) -> None:
     row. The end's is there only where the run reached it: a steady-state stop
     (``run(steady_state=True)``) ends the result at the row it stopped on,
     which is never the first (the solve checks for a steady state from the
-    second row on)."""
+    second row on). A stop on the end's own row truncates nothing, so a result
+    that still holds every row of the grid and says the steady state was
+    reached stopped there: that row is the steady state, and it stays."""
     if not (lead or trail):
         return
     n = int(core.n_times)
-    end = n - 1 if trail and n == n_grid else n
+    stopped = bool(getattr(core.solver_stats, "steady_state_reached", False))
+    end = n - 1 if trail and n == n_grid and not stopped else n
     core.keep_rows(min(lead, end), end)
 
 

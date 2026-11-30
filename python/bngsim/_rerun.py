@@ -396,13 +396,16 @@ def _run_options(run: dict[str, Any], method: str, changes: dict[str, Any]) -> d
         opts.pop("sample_times", None)
     if "sample_times" in changes and "t_span" not in changes:
         # Issue #2012: run() given a t_span beside sample times integrates over
-        # it, so new sample times are reported from a run over the recorded
-        # interval. It keeps its start, where the state it started from was
-        # recorded (_check_changes refuses a time before it), and its end reaches
-        # past a sample time beyond it, as a rerun at sample times always ran on
-        # to the last of them.
+        # it. New sample times keep the run's start, where the state it started
+        # from was recorded (_check_sample_times refuses a time before it), and
+        # end at the last of them, as a rerun at sample times always has: not
+        # at the recorded end, which would be a longer solve no row reports.
+        start = float(run["t_start"])
         last = max(float(t) for t in changes["sample_times"])
-        opts["t_span"] = (run["t_start"], max(float(run["t_end"]), last))
+        if last > start:
+            opts["t_span"] = (start, last)
+        else:
+            opts.pop("t_span", None)  # every sample time on the start: as given
     if method != "ode":
         for key in _ODE_ONLY:
             if key not in changes:

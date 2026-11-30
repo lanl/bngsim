@@ -143,6 +143,27 @@ def test_a_steady_state_at_the_first_sample_time_leaves_that_row(decay):
     assert sim.current_time == 40.0
 
 
+def test_a_steady_state_first_met_at_t_span_end_keeps_that_row(decay):
+    # No sample time is steady (|dA/dt| = 0.34 at 10), and t = 1000 is: the
+    # stop comes on the row put in for t_span[1], which is the steady state
+    # the result says it reached, so it stays.
+    sim = Simulator(decay)
+    r = sim.run(
+        t_span=(0, 1000), sample_times=[5, 10], steady_state=True, steady_state_tol=1e-6,
+        start="initial", **TOL,
+    )  # fmt: skip
+    assert r.solver_stats["steady_state_reached"] == 1
+    np.testing.assert_array_equal(r.time, [5, 10, 1000])
+    assert abs(_a(r)[-1]) < 1e-6
+    # Not reached, the row put in for t_span[1] goes, as for any run.
+    r = sim.run(
+        t_span=(0, 12), sample_times=[5, 10], steady_state=True, steady_state_tol=1e-6,
+        start="initial", **TOL,
+    )  # fmt: skip
+    assert r.solver_stats["steady_state_reached"] == 0
+    np.testing.assert_array_equal(r.time, [5, 10])
+
+
 def test_rerun_and_check_make_the_same_run_again(decay):
     r = Simulator(decay).run(t_span=(0, 10), sample_times=[5, 10], start="initial", **TOL)
     assert (r.record["run"]["t_start"], r.record["run"]["t_end"]) == (0.0, 10.0)
@@ -168,6 +189,14 @@ def test_rerun_at_sample_times_past_the_runs_end_runs_on_to_them(decay):
     again = r.rerun(sample_times=[0, 5, 20])
     np.testing.assert_allclose(_a(again), _decay_from(0.0, [0, 5, 20]), rtol=1e-6)
     assert again.record["run"]["t_end"] == 20.0
+
+
+def test_rerun_at_earlier_sample_times_ends_at_the_last_of_them(decay):
+    # Not at the recorded end: a longer solve that no row would report.
+    r = Simulator(decay).run(t_span=(0, 100), n_points=11, start="initial", **TOL)
+    again = r.rerun(sample_times=[0, 1, 2])
+    assert (again.record["run"]["t_start"], again.record["run"]["t_end"]) == (0.0, 2.0)
+    np.testing.assert_allclose(_a(again), _decay_from(0.0, [0, 1, 2]), rtol=1e-8)
 
 
 def test_rerun_at_a_sample_time_before_the_runs_start_is_refused(decay):
@@ -238,9 +267,15 @@ def _has(flag: str) -> bool:
 @pytest.mark.parametrize(
     "method",
     [
-        pytest.param("nfsim", marks=pytest.mark.skipif(not _has("HAS_NFSIM"), reason="no NFsim")),
         pytest.param(
-            "rm", marks=pytest.mark.skipif(not _has("HAS_RULEMONKEY"), reason="no RuleMonkey")
+            "nfsim",
+            marks=pytest.mark.skipif(not _has("HAS_NFSIM"), reason="NFsim not compiled in"),
+        ),
+        pytest.param(
+            "rm",
+            marks=pytest.mark.skipif(
+                not _has("HAS_RULEMONKEY"), reason="RuleMonkey not compiled in"
+            ),
         ),
     ],
 )

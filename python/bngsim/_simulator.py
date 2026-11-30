@@ -6195,7 +6195,9 @@ class Simulator:
             run from 0, and leaves the model at 10. Stop conditions are
             checked at the reported rows only, so one that holds only after
             the last sample time is not seen, though the run goes on to
-            ``t_span[1]``.
+            ``t_span[1]``. A ``steady_state=True`` run that first meets the
+            criterion at ``t_span[1]``, past the last sample time, keeps that
+            row too, the steady state it stopped at.
 
             Without ``t_span``, the sample times set the interval as well
             as the grid: the run starts at the first sample time and ends
