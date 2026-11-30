@@ -645,10 +645,11 @@ last, raise a `SimulationError` that names Zeno behaviour (`CASCADE_LIMIT`,
 `slide_species_sbml` (#2023: 45.6 million steps at rtol 1e-6), `slide_species`
 (#2030: 1.6 million steps on some step sequences, where others take 50),
 `slide_pair` and `slide_pair_joint` (#1634). Zeno behaviour: `zeno_time`, whose
-`sin(1/(T - t))` crossings accumulate at T (refused today as `run.failed`, where
-D6 owes `solver.chattering`). It is a time switch, and its gaps go as 1/(πn²), so
-their ratio tends to 1: they fall under D6 (b)'s floor, not under "each gap a
-fraction of the last" above, which no case has yet (below). Not to trip: `event_state_reset`,
+`sin(1/(T - t))` crossings accumulate at T (refused today as `run.failed` in
+plain runs and its k column as unsupported, #2082, where D6 owes
+`solver.chattering`). It is a time switch, and its gaps go as 1/(πn²), so their
+ratio tends to 1: they fall under D6 (b)'s floor, not under "each gap a fraction
+of the last" above, which no case has yet (below). Not to trip: `event_state_reset`,
 `periodic_window` and `many_crossings`, one switch on a clock's state crossed 300
 times (#2080: its columns are refused as a tie with themselves).
 
@@ -746,7 +747,7 @@ the narrower classes below (D12).
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |
 | the columns of a parked stretch whose exit lies inside the run | permitted | `SensitivityRefusedForParametersError` (`parked_on_surface`), or `SensitivityRefusedDuringRunError` naming the branch it holds (`parked_event_onto`) | G9 | `parked_on_surface`, `parked_event_onto` |
 | a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
-| chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (`run.failed` today) |
+| chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082) |
 | a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
 | a switch a path cannot follow | owed | that path's refusal (D9) | G12 | none yet (the JAX path's refusal of a state switch is in no case) |
 

@@ -322,7 +322,7 @@ _CASES = (
                 "problem's own conditioning. Over #2046's 480 draws the worst is 2,450 times "
                 "its tolerance (a plain run, u31, rtol 1e-12, where every case meets the floor, "
                 "G11) and 2,270 with columns (u4); 5e3 is G11's floor judge, 2.04 times the "
-                "worst, the margin pulse.py's judge leaves its own"
+                "worst, about the 2.1 pulse.py's judge leaves its own"
             ),
         ),
         note=(

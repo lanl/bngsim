@@ -106,8 +106,10 @@ opinion.
 **A refusal owed.** Where a column has no derivative (the answer jumps as a
 parameter crosses a value, or has a kink there), no number is right. The
 reference then says the point owes a refusal (`Owed`, naming bngsim's class by
-its name). Such a point passes when the run raises it, and is DIFF when the run
-returns.
+its name, and, where that class is a plain `SimulationError`, the stable code it
+must carry: `Owed.code`, #2046). Such a point passes when the run raises it, and
+is DIFF when the run returns; a refusal of the class with another code fails,
+and says which code it carried.
 
 **A refusal permitted.** Where a column has a value but the run may decline it,
 the reference says so (`Permitted`, #1915). Part 1's is an instant an ulp from
@@ -1160,7 +1162,8 @@ rows.
   in a time condition (`zeno_time`'s k column).
 * **#2055 and #2057** (phase 3, owed refusals the engine does not give yet):
   `graze_exact`'s columns are returned, or refused as come to rest; `zeno_time`
-  is refused as `run.failed`, where D6 owes `solver.chattering`; and
+  is refused as `run.failed` in plain runs and its k column as unsupported
+  (#2082), where D6 owes `solver.chattering`; and
   `log_surface`'s plain runs return a value where D8 owes
   `solver.branch_not_finite`. That value is right, to 72 to 84 times its
   tolerance at rtol 1e-6 and 859 to 927 at 1e-12:
