@@ -406,7 +406,7 @@ _CASES = (
                 {"c": 0.5},  # 300 crossings, 1/15 and 2/15 apart in turn
             ),
             grids=GRIDS,
-            sens=((), MANY_COLS),
+            sens=((), ("k",), MANY_COLS),
         ),
         slice=(
             point(1e-6, Uniform(4), ()),
@@ -414,6 +414,7 @@ _CASES = (
             point(1e-10, Aligned(2), MANY_COLS, w=math.pi),
             point(1e-12, Aligned(31), ()),
             point(1e-8, OFFSET, MANY_COLS, c=0.5),
+            point(1e-10, Uniform(31), ("k",), c=0.5),
         ),
         timeout=30.0,
         note=(
