@@ -1134,7 +1134,8 @@ as it does #1915's;
 #1799's short row on a stop, on the drains' aligned and offset grids at rtol
 1e-10 (the clamp's and abs's) and 1e-12 (the guard's); six of the clamp's and
 abs's column points at rtol 1e-10 that came within 2 times of their allowance;
-one where X's own column came back past it on the difference quotient; and five
+one where X's own column came back past it on one run on the difference quotient
+(and a second beside #1799's short rows, counted with them); and five
 carriers, `guard_pow`'s rtol 1e-12 columns on the row whose X never reaches 0,
 left out so their convergence rows hold (13 to 19 times their tolerance at the
 median, past the rule's floor of 30 on 67 to 121 of a point's runs, failing its
@@ -1153,7 +1154,8 @@ rows.
   rtol 1e-12: on every row of `clamp_pow` and `abs_pow`, the row whose X stays
   above 0 among them, the column runs take 59 to 101 million steps (40 to 70 s,
   cut at 2 s); with kd's column alone, #2081 measured 19 to 44 million and
-  Y off by 1e4 times its tolerance.
+  Y off by 1.1e4 times its tolerance on the smooth row and 3.1e4 and 6.0e4 with
+  X crossing 0.
 * **#2082 (new)**: a column is refused because a parameter not asked for sits
   in a time condition (`zeno_time`'s k column).
 * **#2055 and #2057** (phase 3, owed refusals the engine does not give yet):

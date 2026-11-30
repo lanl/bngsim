@@ -646,7 +646,8 @@ last, raise a `SimulationError` that names Zeno behaviour (`CASCADE_LIMIT`,
 (#2030: 1.6 million steps on some step sequences, where others take 50),
 `slide_pair` and `slide_pair_joint` (#1634). Zeno behaviour: `zeno_time`, whose
 `sin(1/(T - t))` crossings accumulate at T (refused today as `run.failed`, where
-D6 owes `solver.chattering`). Not to trip: `event_state_reset`,
+D6 owes `solver.chattering`); its gaps go as 1/(πn²), under D6 (b)'s floor, so
+it is a time switch and not the geometric case below. Not to trip: `event_state_reset`,
 `periodic_window` and `many_crossings`, one switch on a clock's state crossed 300
 times (#2080: its columns are refused as a tie with themselves).
 
@@ -1039,8 +1040,9 @@ bracket. Options:
 *Decided: (b).* `periodic_window`'s `sin(10*time()) > 0.99` has a closed form,
 and is refused today for no reason a parameter gives (#1805).
 
-**D12. The refusal classes** (Refusals). The suite holds an owed refusal only to
-`SensitivityUnsupportedError` or a subclass. Options:
+**D12. The refusal classes** (Refusals). The suite held an owed refusal only to
+`SensitivityUnsupportedError` or a subclass (since #2046 it also holds one to a
+plain `SimulationError` by its code). Options:
 - (a) the narrowest class that names the cause, as the table lists:
   `SensitivityRefusedForParametersError` wherever a smaller set of columns may
   run, since `compute_all_sensitivities` retries one column at a time by that
@@ -1063,6 +1065,9 @@ surface there has no derivative, and its refusal is owed as at a tie (D12).
 
 Phase 3 adds a case for each of these before it relies on the guarantee:
 
+- Zeno behaviour whose gaps shrink geometrically, each a fraction of the last (D6
+  (b)'s first clause), and Zeno behaviour on a state switch (G10; #2046's
+  `zeno_time` is a time switch whose gaps fall under D6 (b)'s floor);
 - a state that starts on a surface, or that an event leaves on one, that more
   than one solution leaves (D13);
 - two state switches located at one instant whose classifications depend on each

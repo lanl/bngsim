@@ -3,8 +3,8 @@
 ``_cases/_flips.py`` lists the points left out of the sweep because their
 outcome rides on the step sequence, each with how many of its runs passed and
 why the others failed. This writes it from what records measured, section by
-section (#1914's cases from a record of ``runs1914_1915``, #1915's and #1912's
-and #1913's from one of ``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
+section (#1914's cases from a record of ``runs1914_1915``, #1915's, #1912's,
+#1913's and #2046's part 1's from one of ``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
 give: the prose, the texts of each failure kind, and the entries no record of
 these sets can reproduce.
 
@@ -365,7 +365,10 @@ def kind_2046_1(key: str, pt: ST.Point) -> str | None:
         and len(pt.types) > 1
         and sigs <= {"EXCEPTION:SimulationError", "conv", "stall"}
         # the text names the run.failed it saw: an output time from a step that
-        # does not span it, and not, say, #2079's come to rest
+        # does not span it, and not, say, #2079's come to rest. A point keeps the
+        # first note of each signature only, so this reads that note; a point
+        # whose run.failed runs mixed causes would pass on it, and #2046's
+        # record was read in full (all 9,265 such notes span nothing)
         and "does not span it" in pt.example.get("EXCEPTION:SimulationError", "does not span it")
     ):
         return "d8_type"
