@@ -369,6 +369,102 @@ def test_the_drain_specs_read_each_law_on_its_own_side_and_stay_finite_past_it()
         assert math.isfinite(flow(-4.0, 1)), name
 
 
+#: #2046 part 2's G9 rows, by kind: (a, b) for X' = if(X > th, a, b) on X = th.
+G9_BY_KIND = {
+    "cross": (2.0, 1.0),
+    "slide": (-1.0, 1.0),
+    "park_o": (0.0, 1.0),
+    "leave_w": (-2.0, -1.0),
+    "park_w": (-1.0, 0.0),
+    "d13": (1.0, -1.0),
+}
+
+
+def test_g9s_rule_sorts_each_row_into_the_kind_its_note_names():
+    """#2046 part 2: G9's six kinds from the two flows, W being b's branch (the
+    condition as written is false on the surface); D13 both where the two
+    flows leave and where W's holds while O's leaves."""
+    for kind, (a, b) in G9_BY_KIND.items():
+        assert CF.g9_kind(a, b) == kind, kind
+    assert CF.g9_kind(1.0, 0.0) == "d13"
+    assert CF.g9_kind(0.0, -1.0) == "leave_w"
+    assert CF.g9_kind(0.0, 0.0) == "park_w"
+    from _cases import gap2
+
+    seen = {CF.g9_kind(r.get("a", 2.0), r.get("b", 1.0)) for r in gap2.G9_ROWS}
+    assert seen == set(CF.G9_KINDS)
+
+
+@pytest.mark.parametrize(("name", "moving"), [("surface_start", "x0"), ("surface_event", "xr")])
+def test_a_state_left_on_its_surface_owes_the_refusal_of_what_moves_it_off(name, moving):
+    """#2046 part 2: on the surface, a column that moves the state off it (x0
+    or xr, and th) has no derivative and owes ``SensitivityRefusedForParameters
+    Error``, except on a slide, where both sides draw it in, and its columns
+    may be refused by name (D4); a and b owe it only on a kind's border; k0's
+    and k1's never do. Off the surface nothing is owed."""
+    cf = BY_NAME[name].reference
+    base = BY_NAME[name].values()
+    for kind, (a, b) in G9_BY_KIND.items():
+        p = {**base, "a": a, "b": b}
+        for cols in ((moving,), ("th",)):
+            owed = cf.owed(p, cols)
+            if kind == "slide":
+                assert owed is None, (kind, cols)
+                assert cf.permitted(p, cols).refusal == "SensitivityRefusedDuringRunError"
+            else:
+                assert owed.refusal == "SensitivityRefusedForParametersError", (kind, cols)
+        assert cf.owed(p, ("k0", "k1")) is None, kind
+        border = {"park_o": {"a"}, "park_w": {"b"}}.get(kind, set())
+        for q in ("a", "b"):
+            assert (cf.owed(p, (q,)) is not None) == (q in border), (kind, q)
+    d13_border = {**base, "a": 1.0, "b": 0.0}
+    assert cf.owed(d13_border, ("b",)) is not None and cf.owed(d13_border, ("a",)) is None
+    off = {**base, moving: 3.7}
+    assert all(cf.owed(off, cols) is None for cols in ((moving, "th"), ("a", "b")))
+    assert cf.permitted(off, ("a",)) is None
+
+
+def test_the_ties_owe_a_refusal_only_where_the_order_decides():
+    """#2046 part 2: two switches at one instant owe their thresholds' refusal
+    (``joint_pair``); a state crossing tied with an event owes the refusal of
+    tau's, k's and th's columns (#945's shape) and, as a product with a time
+    switch, thr's, k's and th's (#946's), but not additive; off the tie, and for
+    the columns that move neither, nothing is owed."""
+    from _cases import gap2
+
+    jp = CF.joint_pair()
+    tie = BY_NAME["joint_pair"].values()
+    assert jp.owed(tie, ("c1",)) is not None and jp.owed(tie, ("p", "q")) is None
+    assert jp.owed({**tie, "c2": 2.05}, ("c1", "c2")) is None
+    assert jp.crossings(tie, (0.0, 5.0)) == (1.37,)
+    for name, cols, other in (
+        ("state_event_tie", ("tau", "k", "th"), ("q", "r")),
+        ("state_time_and", ("thr", "k", "th"), ("k2", "k3")),
+        ("state_time_sum", (), ("thr", "k", "th", "k2", "k3")),
+    ):
+        case = BY_NAME[name]
+        values = case.values()
+        for q in cols:
+            assert case.reference.owed(values, (q,)) is not None, (name, q)
+        for q in other:
+            assert case.reference.owed(values, (q,)) is None, (name, q)
+        off = case.values(tuple(case.axes.params[1].items()))  # the instant 1 past t*
+        assert all(case.reference.owed(off, (q,)) is None for q in cols + other), name
+        # The derived instant is the closed form's own t*, to the bit.
+        assert len(case.reference.crossings(values, case.window(values))) == 1, name
+    assert BY_NAME["surface_event"].timeout == gap2.SURFACE_TIMEOUT
+
+
+def test_the_joint_classification_refuses_where_it_has_two_solutions():
+    """(p, q) = (-1, -1): reading X's switch with Z's on its branch and Z's
+    with X's has two solutions, (W, O) and (O, W), which the contract does not
+    decide between; the reference refuses rather than pick one."""
+    jp = CF.joint_pair()
+    p = {"c1": 1.37, "c2": 1.37, "p": -1.0, "q": -1.0}
+    with pytest.raises(ReferenceUnavailable, match="2 solutions"):
+        jp.fn(p, np.array([0.0, 2.0]), "right")
+
+
 def test_a_steady_state_must_be_right_and_say_it_converged(monkeypatch):
     case = BY_NAME["steady_counter_window"]
     p = point(1e-8, SteadyState("newton"), kc=1.0001)

@@ -322,6 +322,28 @@ def test_the_clock_closed_forms_refuse_outside_their_domain(shape, change, messa
 # or a factor written wrongly into a column is caught; and those with a spec
 # and few crossings are checked against the branch-by-branch reference too.
 
+#: #2046's part 2: the bases the finite-difference rows move from, and a
+#: point off every crossing.
+SURFACE_BASE = {"th": 5.0, "x0": 5.0, "a": 2.0, "b": 1.0, "k0": 0.1, "k1": 1.0}
+EVENT_BASE = {"th": 5.0, "a": 2.0, "b": 1.0, "k0": 0.1, "k1": 1.0, "te": 1.37, "xr": 5.0}
+JOINT_BASE = {"c1": 1.37, "c2": 1.37, "p": -2.0, "q": 0.5}
+PCLOCK_BASE = {"kc": 2.0, "T0": 0.0, "w": 10.0, "thr": 0.99, "c": 1.0, "kd": 0.1}
+TSTAR = (math.log(10.0) - math.log(4.0)) / 0.2
+#: The rows whose every column has a value: off the surface, or on it where
+#: the kind keeps under every column's move (the slide, and the kinds away
+#: from a border, for their flow columns).
+SURFACE_FD = (
+    ({"x0": 3.7}, ("a", "b", "k0", "k1", "x0", "th")),
+    ({"x0": 6.2, "a": -2.0, "b": -1.0}, ("a", "b", "k0", "k1", "x0", "th")),
+    ({"x0": 3.7, "a": -1.0}, ("a", "b", "k0", "k1", "x0", "th")),
+    ({"a": -1.0}, ("a", "b", "k0", "k1", "x0", "th")),
+    ({}, ("a", "b", "k0", "k1")),
+    ({"a": -2.0, "b": -1.0}, ("a", "b", "k0", "k1")),
+    ({"a": 1.0, "b": -1.0}, ("a", "b", "k0", "k1")),
+    ({"a": 0.0}, ("b", "k0", "k1")),
+    ({"a": -1.0, "b": 0.0}, ("a", "k0", "k1")),
+)
+
 FD_CASES = [
     # (closed form, values, columns, times, step): the step is absolute.
     (CF.event_touch_tie(), {"k": 0.1, "tau": 2.4}, ("tau",), [0.0, 2.0, 4.0, 6.0], 1e-6),
@@ -447,6 +469,122 @@ def test_each_column_is_the_derivative_of_its_closed_forms_species(cf, values, c
             np.testing.assert_allclose(col, fd, rtol=0, atol=1e-5 * scale, err_msg=f"d{s}/d{q}")
 
 
+#: #2046's part 2, at times away from every crossing.
+FD_CASES_2046_2 = [
+    *(
+        (CF.surface_start(), {**SURFACE_BASE, **row}, cols, [0.0, 0.5, 2.0, 10.0, 30.0], 1e-7)
+        for row, cols in SURFACE_FD
+    ),
+    *(
+        (
+            CF.surface_event(),
+            {**EVENT_BASE, **{("xr" if k == "x0" else k): v for k, v in row.items()}},
+            tuple("xr" if q == "x0" else q for q in cols) + ("te",),
+            [0.0, 0.5, 1.5, 3.0, 30.0],
+            1e-7,
+        )
+        for row, cols in SURFACE_FD
+    ),
+    *(
+        (CF.joint_pair(), {**JOINT_BASE, **row}, cols, [0.0, 0.5, 2.0, 3.2, 3.6, 5.0], 1e-7)
+        for row, cols in (
+            ({"c2": 2.05}, ("c1", "c2", "p", "q")),
+            ({"c1": 2.05}, ("c1", "c2", "p", "q")),
+            ({"c2": 1.6, "p": 2.0, "q": 3.0}, ("c1", "c2", "p", "q")),
+            ({}, ("p", "q")),
+            ({"p": 2.0, "q": -0.5}, ("p", "q")),
+            ({"p": 2.0, "q": 3.0}, ("p", "q")),
+        )
+    ),
+    *(
+        (
+            CF.kepler_time(),
+            {"e": e, "M": M, "k0": 0.1, "k1": 1.0},
+            ("e", "M", "k0", "k1"),
+            [0.0, 5.0, 15.0, 30.0],
+            1e-5,
+        )
+        for e, M in ((0.5, 10.0), (0.9, 20.0), (0.0, 15.37))
+    ),
+    *(
+        (
+            CF.quasi_time(),
+            {"c": c, "w": math.sqrt(2.0), "k0": 0.1, "k1": 1.0},
+            ("c", "w", "k0", "k1"),
+            [0.0, 1.0, 10.0, 17.0, 30.0],
+            1e-7,
+        )
+        for c in (0.8, 1.0)
+    ),
+    *(
+        (
+            CF.state_event_tie(),
+            {"k": 0.2, "th": 4.0, "q": 0.7, "r": 0.5, "tau": TSTAR + d},
+            ("k", "th", "q", "r", "tau"),
+            [0.0, 2.0, 5.0, 7.0, 30.0],
+            1e-7,
+        )
+        for d in (1.0, -1.0)
+    ),
+    *(
+        (
+            CF.state_time(product),
+            {"k": 0.2, "th": 4.0, "thr": TSTAR + d, "k2": 0.5, "k3": 0.7},
+            ("k", "th", "thr", "k2", "k3"),
+            [0.0, 2.0, 5.0, 7.0, 30.0],
+            1e-7,
+        )
+        for product in (False, True)
+        for d in (1.0, -1.0)
+    ),
+    (
+        CF.state_time(False),
+        {"k": 0.2, "th": 4.0, "thr": TSTAR, "k2": 0.5, "k3": 0.7},
+        ("k", "th", "thr", "k2", "k3"),
+        [0.0, 2.0, 7.0, 30.0],
+        1e-7,
+    ),
+    *(
+        (
+            CF.periodic_clock(),
+            {**PCLOCK_BASE, **row},
+            ("c", "kd", "kc", "T0", "w", "thr"),
+            [0.0, 1.0, 4.4, 10.0],
+            1e-6,
+        )
+        for row in ({}, {"kc": 0.5}, {"T0": 0.05}, {"thr": 0.5})
+    ),
+    *(
+        (cf, {"k": k, "x0": x0, "ky": 1.0}, ("k", "x0", "ky"), [0.0, 0.1, 3.0, 11.0, 20.0], 1e-7)
+        for cf in (CF.floor_state(), CF.mod_state())
+        for k, x0 in ((0.1, 10.3), (0.2, 10.3), (0.1, 10.7))
+    ),
+]
+
+
+@pytest.mark.parametrize(("cf", "values", "cols", "times", "h"), FD_CASES_2046_2)
+def test_each_part_2_column_is_the_derivative_of_its_closed_forms_species(
+    cf, values, cols, times, h
+):
+    """As above, with the difference quotient's own rounding as a floor: a
+    species near 10 moved by h carries about eps*10/h of noise, so a column that
+    is exactly 0 (Z's of c2 where Z = t throughout) or tiny beside its species
+    (Kepler's dY/de at t = 30, with Y = 10 - 1e-8) is held to that floor."""
+    t = np.asarray(times, dtype=float)
+    x, got = cf.fn(dict(values), t, "right")
+    for q in cols:
+        up, down = dict(values, **{q: values[q] + h}), dict(values, **{q: values[q] - h})
+        xu, xd = cf.fn(up, t, "right")[0], cf.fn(down, t, "right")[0]
+        for s in x:
+            if (s, q) not in got:
+                continue
+            fd = (np.asarray(xu[s]) - np.asarray(xd[s])) / (2 * h)
+            col = np.broadcast_to(np.asarray(got[(s, q)], dtype=float), t.shape)
+            noise = 64 * np.finfo(float).eps * max(1.0, float(np.abs(x[s]).max())) / h
+            atol = max(1e-5 * float(np.abs(fd).max()), noise)
+            np.testing.assert_allclose(col, fd, rtol=0, atol=atol, err_msg=f"d{s}/d{q}")
+
+
 @pytest.mark.parametrize("kind", ["guard", "clamp", "abs"])
 @pytest.mark.parametrize("q", [0.5, 1.5])
 @pytest.mark.parametrize("kd", [1.0, 0.4, 0.2])
@@ -493,6 +631,17 @@ def test_the_log_drains_closed_form_is_the_integral_of_its_flow():
         ("graze_near", (), ("a", "T", "c", "k")),
         ("graze_close", (), ("a", "T", "c", "k")),
         ("many_crossings", (("w", math.pi),), ("kx", "w", "c", "k")),
+        # #2046's part 2, where the spec can be followed branch by branch: no
+        # start on a surface, and no two crossings at one instant.
+        ("surface_start", (("x0", 3.7),), ("a", "b", "k0", "k1", "x0", "th")),
+        ("joint_pair", (("c2", 2.05),), ("c1", "c2", "p", "q")),
+        ("kepler_time", (), ("e", "M", "k0", "k1")),
+        ("kepler_time", (("M", 20.0), ("e", 0.9)), ("e", "M", "k0", "k1")),
+        ("quasi_time", (), ("c", "w", "k0", "k1")),
+        ("quasi_time", (("c", 1.0),), ("c", "w", "k0", "k1")),
+        ("state_time_sum", (("dthr", 1.0),), ("k", "th", "thr", "k2", "k3")),
+        ("state_time_and", (("dthr", -1.0),), ("k", "th", "thr", "k2", "k3")),
+        ("periodic_clock", (("kc", 0.5),), ("c", "kd", "kc", "T0", "w", "thr")),
     ],
 )
 def test_the_new_closed_forms_agree_with_the_branchwise_reference(name, row, cols):
