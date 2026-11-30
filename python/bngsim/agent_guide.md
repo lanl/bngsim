@@ -430,8 +430,8 @@ print(bngsim.Simulator(built).run(t_span=(0, 2), n_points=3).observables["A"][-1
 - **A sensitivity needs the difference quotient.** `sensitivity_fd`, in the
   default set, moves each parameter by 0.1% and differentiates BNGsim's own
   trajectories: no other engine, but none of the sensitivity code, which the
-  other checks rerun at a tighter tolerance, so a column wrong at every
-  tolerance passes them. Require it before reporting a sensitivity.
+  other checks rerun tighter, so a column wrong at every tolerance passes
+  them. Require it before reporting a sensitivity, and read `next`.
 - **A closed form or a steady state agrees**, where one is known.
 - **A stochastic answer comes from an ensemble.** One run is one draw, and
   `check()` judges nothing (never `ok`). Report a mean over replicates, their

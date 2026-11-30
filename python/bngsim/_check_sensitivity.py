@@ -743,21 +743,45 @@ def check_sensitivity_fd(ctx: _Context) -> dict[str, Any]:
     skip = _skip(ctx, name)
     if skip:
         return skip
+    cols = _context(ctx)
+    static = _unsteppable(cols)
+    changed: dict[str, Any] = {**ctx._tighter(_fd_tolerance(ctx)), "step": FD_STEP}
+    changed["sensitivities"] = None
+    if len(static) == len(cols.names):
+        # No column it can step, which the record says without a run: the
+        # same skip whatever budget is left (issue #2009).
+        first = next(iter(static.items()))
+        return _verdict(
+            name,
+            "skip",
+            note=f"no column judged by a difference quotient, of {len(cols.names)}; "
+            f"{len(static)} column(s) not judged ({first[0]}: {first[1]})",
+            changed=changed,
+            extra={
+                "margin": 0.0,
+                "columns": [],
+                "n_judged": 0,
+                "not_judged": dict(list(static.items())[:MAX_NAMED]),
+                "n_columns_not_judged": len(static),
+                "timed_out": [],
+                "n_timed_out": 0,
+            },
+        )
     try:
         return _quotient(ctx, name)
     except _Out:
         # The budget ran out before the quotient's first column: every column
         # it could step is one it did not reach, and is named, as one past
         # the first is where it runs out between them (issue #2010).
-        cols = _context(ctx)
-        static = _unsteppable(cols)
         timed = [n for n in cols.names if n not in static]
         return _verdict(
             name,
             "timeout",
-            note="the budget ran out before the quotient's runs"
-            + (f"; it did not reach {len(timed)} column(s), from {timed[0]} on" if timed else ""),
+            note="the budget ran out before the quotient's runs; it did not reach "
+            f"{len(timed)} column(s), from {timed[0]} on",
+            changed=changed,
             extra={
+                "n_judged": 0,
                 "timed_out": timed[:MAX_NAMED],
                 "n_timed_out": len(timed),
                 "not_judged": dict(list(static.items())[:MAX_NAMED]),

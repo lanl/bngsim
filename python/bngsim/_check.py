@@ -1486,6 +1486,19 @@ class _Context:
             )
         other = "dense" if used == "klu" else "klu"
         changed = {"linear_solver": other}
+        from bngsim._simulator import _HAS_KLU
+
+        if other == "klu" and (
+            not _HAS_KLU or (self.rec.get("backend") or {}).get("jacobian") == "jax"
+        ):
+            # What KLU cannot run, the build and the record say without a run:
+            # the same skip whatever budget is left (issue #2009).
+            return _verdict(
+                "linear_solver",
+                "skip",
+                note=f"linear_solver={other!r} ran 'dense': {_no_klu(self.result, self.rec)}",
+                changed=changed,
+            )
         from bngsim._exceptions import SparseJacobianUnavailableError
 
         try:

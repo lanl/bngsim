@@ -613,6 +613,19 @@ def test_a_check_that_does_not_apply_says_so_however_little_budget_is_left(case,
     assert (spent["status"], spent["note"]) == (spare["status"], spare["note"])
 
 
+def test_a_build_without_klu_skips_the_linear_solver_check_whatever_the_budget(monkeypatch):
+    # The build says KLU cannot run, without a rerun: the same skip with the
+    # budget spent as with time to spare, not a timeout.
+    from bngsim import _simulator
+
+    monkeypatch.setattr(_simulator, "_HAS_KLU", False)
+    run = _run()
+    assert run.record["backend"]["linear_solver"] == "dense"
+    spent, spare = _budget_spent_and_not(run, "linear_solver")
+    assert spare["status"] == "skip" and "built without KLU" in spare["note"]
+    assert (spent["status"], spent["note"]) == (spare["status"], spare["note"])
+
+
 def test_a_check_that_applies_still_times_out():
     spent, spare = _budget_spent_and_not(_run(), "jacobian")
     assert spare["status"] == "pass" and spent["status"] == "timeout"

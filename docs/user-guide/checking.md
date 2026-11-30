@@ -83,7 +83,7 @@ and its reason, and says whether another simulator was involved:
 all_checks = result.check("all")
 print(all_checks["ok"])  # True
 print(all_checks["independent"])  # False
-print(all_checks["next"])  # ... Every check that ran compared bngsim with itself: second_engine did not run ...
+print(all_checks["next"])  # ... Every check that ran compared bngsim with itself: ... second_engine did not run ...
 ```
 
 `report["independent"]` is True only where `second_engine` or

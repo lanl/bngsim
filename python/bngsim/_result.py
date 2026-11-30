@@ -3653,11 +3653,14 @@ class Result:
             Seconds of wall time for all the bngsim reruns (a run's own
             recorded ``timeout`` still applies where it is shorter). A check
             that does not fit reports ``"timeout"``, none is dropped, and the
-            report is then not ``ok``; a check that does not apply to the run
-            is ``"skip"`` or ``"unsupported"`` however little budget is left,
-            as it is with time to spare (issue #2009). Loading the model,
-            running libRoadRunner, and building and running AMICI are not
-            bounded, though neither engine starts once the budget is spent.
+            report is then not ``ok``. A check is held to the budget at its
+            first rerun, not before it starts (issue #2009): one that the
+            record and the build show does not apply is ``"skip"`` or
+            ``"unsupported"`` however little budget is left, as with time to
+            spare, and one whose reruns another check already made gives its
+            verdict from them. Loading the model, running libRoadRunner, and
+            building and running AMICI are not bounded, though neither engine
+            starts once the budget is spent.
         replicates : int
             The reruns of the replicates check (default 10, at least 2).
 

@@ -249,6 +249,39 @@ def test_a_budget_spent_before_the_quotient_names_every_column_it_could_step():
     assert "sensitivity_fd did not reach k." in rep["next"]
 
 
+def test_a_quotient_with_no_column_it_can_step_skips_whatever_the_budget():
+    # Every value is 0: the record says no column can be stepped, so the
+    # verdict is the same skip with the budget spent as with time to spare.
+    m = Model.from_antimony_string("J1: A -> ; k*A; A = 100; k = 0.5; p0 = 0; q0 = 0")
+    r = Simulator(m, method="ode", sensitivity_params=["p0", "q0"]).run(
+        t_span=(0, 10), n_points=11
+    )
+    spare = _by_name(r.check(["sensitivity_fd"]))["sensitivity_fd"]
+    spent = _by_name(r.check(["sensitivity_fd"], budget=1e-9))["sensitivity_fd"]
+    assert spare["status"] == "skip" and spare["n_judged"] == 0
+    assert list(spare["not_judged"]) == ["p0", "q0"] and spare["timed_out"] == []
+    assert spent == spare
+
+
+def test_a_check_whose_reruns_another_made_gives_its_verdict_from_them(monkeypatch):
+    # The sensitivity tier reads the tolerance check's runs: once they are
+    # made, a spent budget does not make it a timeout, as it costs nothing.
+    real = _check._Context._left
+
+    def left(self):
+        if self.tight100 is not None:  # the tolerance check has made both runs
+            raise _check._Out
+        return real(self)
+
+    monkeypatch.setattr(_check._Context, "_left", left)
+    rep = _decay().check(["tolerance", "sensitivity"], budget=600)
+    assert [c["status"] for c in rep["checks"]] == ["pass", "pass"]
+    # And one that needs a rerun of its own still times out.
+    rep = _decay().check(["tolerance", "sensitivity", "sensitivity_fd"], budget=600)
+    assert _by_name(rep)["sensitivity_fd"]["status"] == "timeout"
+    assert _by_name(rep)["sensitivity_fd"]["n_judged"] == 0
+
+
 def test_a_quotient_diff_also_names_the_columns_it_did_not_reach(monkeypatch):
     # The first column disagrees, the budget runs out after it: a diff, whose
     # sentence comes first, and the columns not reached after it.
