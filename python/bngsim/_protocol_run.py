@@ -471,16 +471,10 @@ class _Runner:
         # expression a number equal to it would bring back (#188). A primary
         # is not one: a .net keeps its number as its text (`k1 1`), which
         # reads no parameter.
-        self.declared_exprs = {
-            n
-            for n, e, live in zip(
-                self.model.param_names,
-                self.model.param_expressions,
-                self.model.param_is_expression,
-                strict=True,
-            )
-            if e and (live or self._param_reads(e))
-        }
+        from bngsim.convert._protocol import _network_expressions
+
+        self.network_expressions = _network_expressions(self.model)
+        self.declared_exprs = set(self.network_expressions)
         self.saved_conc: dict[str, tuple[np.ndarray, dict] | None] = {}
         self.saved_params: dict[
             str, tuple[dict[str, float], set[str], dict[str, str], dict[str, float]] | None
@@ -501,9 +495,24 @@ class _Runner:
         declared, which the loaded network no longer holds, is unknown, and so
         is a declared seed the network does not hold; a reset to either is
         refused rather than guessed."""
-        from bngsim.convert._protocol import _saved_before_generation
+        from bngsim.convert._protocol import (
+            _function_bodies,
+            _held_as_numbers,
+            _puts_back_at_a_moment,
+            _saved_before_generation,
+        )
 
-        before = _saved_before_generation(steps)
+        # A saved addConcentration is put back with the parameters of its moment
+        # (issue #1829), through the expressions the network declares them by.
+        # A function a value calls reads the parameters of its body (f() = 2*q),
+        # read only where a save can be put back at a moment: codegen_data costs
+        # a large model 0.3 s, which every run_protocol call would pay.
+        functions = _function_bodies(self.model) if _puts_back_at_a_moment(steps) else {}
+        before = _saved_before_generation(
+            steps,
+            expressions={**functions, **self.network_expressions},
+            fixed=_held_as_numbers(self.model),
+        )
         if not before.declared:
             self.declared = None
         for label, back in before.conc.items():
@@ -517,8 +526,17 @@ class _Runner:
         where *back* is unknown or cannot be applied."""
         if back is None:
             return None
+        frozen = set(self.model.frozen_params)
+        if conc and any(s.kind == "set_parameter" and s.target in frozen for s in back):
+            # A put-back sets a parameter folded at load around an add (issue
+            # #1829), which the model refuses: the save cannot be made again.
+            return None
+        from bngsim.convert._protocol import _NETWORK_LABEL
+
         state, symbolic = self._state(), dict(self.symbolic)
         params = self._param_state()
+        had_label = _NETWORK_LABEL in self.saved_params
+        was_label = self.saved_params.get(_NETWORK_LABEL)
         try:
             for step in back:
                 self._change(step)
@@ -528,6 +546,12 @@ class _Runner:
         finally:
             self._restore_params(*params)
             self.model.set_state(state)
+            # The save a put-back makes of the network's parameters (#1829):
+            # what the protocol itself saved under that label comes back.
+            if had_label:
+                self.saved_params[_NETWORK_LABEL] = was_label
+            else:
+                self.saved_params.pop(_NETWORK_LABEL, None)
             self.symbolic = symbolic
 
     def _value(self, change: StateChange) -> float:
