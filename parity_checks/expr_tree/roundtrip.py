@@ -158,13 +158,14 @@ def _engine_expressions(core) -> list[tuple[str, str, str | None]]:
     return out
 
 
-def _declared(core) -> frozenset[str]:
-    names: set[str] = set(core.param_names) | set(core.function_names)
-    with contextlib.suppress(Exception):
-        names |= set(core.get_observable_names())
-    with contextlib.suppress(Exception):
-        names |= set(core.species_names)
-    return frozenset(names)
+def _symbols(core) -> frozenset[str]:
+    """The model's scalars, which the engine reads a text by: its parameters,
+    observables (an SBML model's species among them) and functions' values."""
+    return (
+        frozenset(core.param_names)
+        | frozenset(core.observable_names)
+        | frozenset(core.function_names)
+    )
 
 
 def check_one(path: Path, seed: int) -> dict:
@@ -175,22 +176,29 @@ def check_one(path: Path, seed: int) -> dict:
     problems: list[dict] = []
     refused: list[dict] = []
 
-    def round_trip(where: str, text: str, declared: frozenset[str]) -> str | None:
+    def round_trip(where: str, text: str, symbols: frozenset[str]) -> tuple[str, str] | None:
+        """The tree's two prints, each read back as the same tree: as the
+        printer writes it, and with every operator bracketed."""
         counts[where] = counts.get(where, 0) + 1
         try:
-            tree = parse(text, declared=declared)
+            tree = parse(text, symbols=symbols)
         except ExpressionSyntaxError as e:
             if len(refused) < _KEEP:
                 refused.append({"where": where, "text": text[:400], "reason": e.reason})
             row["n_refused"] = row.get("n_refused", 0) + 1
             return None
         printed = to_exprtk(tree)
-        again = parse(printed, declared=declared)
-        if again != tree or to_exprtk(again) != printed:
+        bracketed = to_exprtk(tree, bracket_all=True)
+        again = parse(printed, symbols=symbols)
+        if (
+            again != tree
+            or to_exprtk(again) != printed
+            or parse(bracketed, symbols=symbols) != tree
+        ):
             row["n_round_trip_failures"] = row.get("n_round_trip_failures", 0) + 1
             if len(problems) < _KEEP:
                 problems.append({"where": where, "text": text[:400], "printed": printed[:400]})
-        return printed
+        return printed, bracketed
 
     try:
         core = _load(path)
@@ -198,19 +206,19 @@ def check_one(path: Path, seed: int) -> dict:
         row["load_error"] = f"{type(e).__name__}: {str(e).splitlines()[0][:300] if str(e) else ''}"
         core = None
 
-    declared = _declared(core) if core is not None else frozenset()
+    symbols = _symbols(core) if core is not None else frozenset()
     if path.suffix == ".net":
         for where, text in _net_text_expressions(path):
-            round_trip(where, text, declared)
+            round_trip(where, text, symbols)
     if core is None:
         row.update(counts=counts, problems=problems, refused=refused)
         return row
 
-    swaps: dict[str, str] = {}
+    swaps: dict[str, tuple[str, str]] = {}
     for where, text, fname in _engine_expressions(core):
-        printed = round_trip(where, text, declared)
-        if fname is not None and printed is not None:
-            swaps[fname] = printed
+        prints = round_trip(where, text, symbols)
+        if fname is not None and prints is not None:
+            swaps[fname] = prints
 
     # Values: every function, before and after its value reads the printed
     # text. A function the tree refused keeps its own text.
@@ -226,35 +234,45 @@ def check_one(path: Path, seed: int) -> dict:
             ]
         )
     points = [(t, s) for t in _TIMES for s in states] if n else [(t, []) for t in _TIMES]
+    # Each print in turn: the printer's, then the bracketed one, whose shape
+    # does not rest on the precedence table the parser and printer share.
+    swap_failures: list[dict] = []
+    differ: list[dict] = []
     with _quiet_fd2():
         before = [core._eval_functions(t, s) for t, s in points]
-        swap_failures = []
-        for name, printed in swaps.items():
-            try:
-                core.set_function_eval_expression(name, printed)
-            except Exception as e:  # noqa: BLE001
-                swap_failures.append(
-                    {"function": name, "printed": printed[:400], "error": str(e)[:300]}
-                )
-        after = [core._eval_functions(t, s) for t, s in points]
-    differ = []
-    for (t, _), b, a in zip(points, before, after, strict=True):
-        for name, vb in b.items():
-            va = a.get(name)
-            if va is None or not same_double(vb, va):
-                if len(differ) < _KEEP:
-                    differ.append(
-                        {"function": name, "t": t, "before": repr(vb), "after": repr(va)}
+        for which in (0, 1):
+            for name, prints in swaps.items():
+                try:
+                    core.set_function_eval_expression(name, prints[which])
+                except Exception as e:  # noqa: BLE001
+                    swap_failures.append(
+                        {"function": name, "printed": prints[which][:400], "error": str(e)[:300]}
                     )
-                row["n_value_differences"] = row.get("n_value_differences", 0) + 1
+            after = [core._eval_functions(t, s) for t, s in points]
+            for (t, _), b, a in zip(points, before, after, strict=True):
+                for name, vb in b.items():
+                    va = a.get(name)
+                    if va is None or not same_double(vb, va):
+                        if len(differ) < _KEEP:
+                            differ.append(
+                                {
+                                    "function": name,
+                                    "print": ("printed", "bracketed")[which],
+                                    "t": t,
+                                    "before": repr(vb),
+                                    "after": repr(va),
+                                }
+                            )
+                        row["n_value_differences"] = row.get("n_value_differences", 0) + 1
     row.update(
         counts=counts,
         # A loader can declare one function twice with the same text
         # (BIOMD0000000463's _vd_reaction_11_compartment_1, three times); its
         # value is one.
         n_functions=len(set(core.function_names)),
-        n_swapped=len(swaps) - len(swap_failures),
+        n_swapped=len(swaps),
         n_points=len(points),
+        n_values=2 * len(points) * len(before[0]) if before else 0,
         problems=problems,
         refused=refused,
         swap_failures=swap_failures,
@@ -339,8 +357,8 @@ def summary(path: str) -> None:
     print(f"round-trip failures: {sum(r.get('n_round_trip_failures', 0) for r in rows)}")
     print(
         f"functions compared: {sum(r.get('n_swapped', 0) for r in loaded)} of "
-        f"{sum(r.get('n_functions', 0) for r in loaded)}, at "
-        f"{sum(r.get('n_points', 0) * r.get('n_functions', 0) for r in loaded)} (point, function) values"
+        f"{sum(r.get('n_functions', 0) for r in loaded)}, each print in turn, at "
+        f"{sum(r.get('n_values', 0) for r in loaded)} values in all"
     )
     print(f"printed texts ExprTk refused: {sum(len(r.get('swap_failures', [])) for r in loaded)}")
     print(f"value differences: {sum(r.get('n_value_differences', 0) for r in loaded)}")

@@ -59,15 +59,16 @@ holds a constraint ``0 = g``.
 #505; #2032, #2033). No engine runs them: ExprTk refuses ``delay`` as an
 undefined name, and an emitter refuses either by name until a solver exists.
 
-**What it does not decide.** What a name means is the model's business, not
-the text's: ``x`` may be a parameter, a species' observable or a function's
-value, ``x()`` is the same scalar written as a call (the engine drops the
-brackets) or a zero-argument function such as a table function's
-``tfun_<name>()``, and a bare ``time`` is a model's symbol where one is
-declared and the clock's function otherwise. The tree keeps each as written. A
-name that ExprTk reserves as an operator (``and``, ``or``, ``xor``, ``not``,
-...) is a model symbol where the model declares one by that name, as the
-engine reads it; pass such names as ``declared``.
+**Names.** What a name is, the model decides, and three readings of a text
+turn on it, as the engine reads it: a model's symbol named as one of ExprTk's
+words (``and``, ``exp``) is the symbol; a symbol before a bracket is a product
+(``k(3)`` is ``k*3``, ExprTk's ``post_variable_process``), but ``k()`` is the
+symbol, the engine dropping the brackets; and ``time()`` is the clock while a
+bare ``time`` is a symbol. Pass the model's scalars as ``symbols`` to
+:func:`parse`; without them every ``name(...)`` is a call. Past those three the
+tree keeps a name as written, for a pass with the model in hand: ``x`` may be a
+parameter, an observable or a function's value, and ``f()`` a scalar or a
+registered function such as a table function's ``tfun_<name>()``.
 
 **Where it lives.** In Python. Every backend phase 2 moves onto the tree but
 the interpreter is a printer written in Python: the generated C, JAX, SymPy,
@@ -81,9 +82,9 @@ keep bit-identical with ExprTk and the generated C. ``docs/development/
 expression-tree.md`` has the longer account.
 
 **Depth.** BNG2.pl nests ``if`` hundreds deep and a sum of thousands of terms is
-as deep as it is long, so nothing here recurses once per level of the tree:
-the parser recurses once per bracket, and the printer, equality, hashing and
-:func:`walk` use explicit stacks.
+as deep as it is long, so nothing here recurses: the parser, the printer,
+equality, hashing and :func:`walk` all keep explicit stacks, and Python's
+recursion limit is never touched. Hashing walks the whole tree on each call.
 """
 
 from __future__ import annotations
@@ -91,10 +92,8 @@ from __future__ import annotations
 import math
 import re
 import struct
-import sys
 from collections.abc import Callable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
-from contextlib import contextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -118,6 +117,7 @@ __all__ = [
     "TableFunction",
     "Time",
     "parse",
+    "same_double",
     "to_exprtk",
     "walk",
 ]
@@ -495,7 +495,10 @@ class Func(Node):
 class Call(Node):
     """A call to a function the model defines, or one it registers (a table
     function's ``tfun_<name>()``). ``name()`` with no arguments may also be a
-    scalar written as a call, which the engine reads as the scalar."""
+    symbol written as a call, which the engine reads as the symbol. A name the
+    parser reads otherwise when called (``time``, ``tfun``, ``if``, a
+    built-in function, ``delay`` with arguments) is a call only with no
+    arguments, and ``time()`` never: it is :class:`Time`."""
 
     name: str
     args: tuple[Node, ...]
@@ -503,6 +506,15 @@ class Call(Node):
     def __post_init__(self) -> None:
         _check_name(self.name)
         _check_args(self.args)
+        if self.name in ("time", "tfun") or (
+            self.args
+            and (
+                self.name in _RESERVED_WORDS
+                or self.name in BUILTIN_FUNCTIONS
+                or self.name == "delay"
+            )
+        ):
+            raise ValueError(f"{self.name}(...) is not a call of a model's function")
 
     @property
     def children(self) -> tuple[Node, ...]:
@@ -554,6 +566,18 @@ class TableFunction(Node):
             raise ValueError("a table function has a file or inline data, and not both")
         if len(self.xs) != len(self.ys):
             raise ValueError("a table function's xs and ys are of different lengths")
+        for v in self.xs + self.ys:
+            if not isinstance(v, str) or not _NUMBER_TEXT.fullmatch(v.removeprefix("-")):
+                raise ValueError(f"{v!r} is not a number a table function's data holds")
+        for text in (self.file, self.method):
+            if text is not None and ("'" in text and '"' in text):
+                raise ValueError(f"{text!r} holds both quotes, and no quote can enclose it")
+        if not (
+            self.index is None
+            or isinstance(self.index, (Sym, Time))
+            or (isinstance(self.index, Call) and not self.index.args)
+        ):
+            raise ValueError("a table function's index is a name, a name(), or time()")
 
     @property
     def children(self) -> tuple[Node, ...]:
@@ -651,15 +675,23 @@ _NUM, _ID, _STR, _OP, _EOF = "num", "id", "str", "op", "eof"
 _OPEN = {"(": ")", "[": "]", "{": "}"}
 _CLOSE = frozenset(_OPEN.values())
 
+# ExprTk's is_whitespace.
+_WHITE_SPACE = frozenset(" \t\r\n\f\v\b")
+
 # Two tokens ExprTk's operator joiner makes one of (``exprtk.hpp``'s
-# ``operator_joiner::join``), however much white space is between them. The
-# assignments are joined so that they can be refused by name.
+# ``operator_joiner::join``), however much white space is between them. It
+# compares token types, and '=' and '==' are one type (e_eq), so both are
+# spelled '=' here: 'a < == b' is 'a <= b'. The assignments are joined so that
+# they can be refused by name.
 _JOINS = {
     (":", "="): ":=", ("+", "="): "+=", ("-", "="): "-=", ("*", "="): "*=",
     ("/", "="): "/=", ("%", "="): "%=", (">", "="): ">=", ("<", "="): "<=",
     ("=", "="): "==", ("!", "="): "!=", ("<", ">"): "<>", ("<=", ">"): "<=>",
     ("+", "-"): "-", ("-", "+"): "-", ("-", "-"): "+",
 }  # fmt: skip
+_JOIN_TYPE = {"==": "="}
+
+_ENGINE_CONSTANTS = frozenset(name for name in CONSTANTS if name.startswith("_"))
 
 _TWO_CHARACTER_OPERATORS = frozenset(
     ("<=", ">=", "<>", "!=", "==", ":=", "<<", ">>", "+=", "-=", "*=", "/=", "%=")
@@ -680,8 +712,6 @@ _REFUSED_OPERATORS = {
     "!": "'!', which is not an ExprTk operator (write not(x))",
     "$": "ExprTk's special function '$'",
     "#": "a comment",
-    "'": "a string, which only a table function takes",
-    '"': "a string, which only a table function takes",
 }
 
 
@@ -705,14 +735,14 @@ def _is_word_char(c: str) -> bool:
 
 
 def _scan(text: str) -> list[_Tok]:
-    """Raw tokens: numbers, names, strings, and single-character operators
-    (``&&`` and ``||`` excepted, which are one token where their characters
-    touch, as the engine's text replacement finds them)."""
+    """Raw tokens: numbers, names, strings, and operators, as ExprTk's
+    lexer cuts them (``&&`` and ``||`` too, where their characters touch, as
+    the engine's text replacement finds them)."""
     toks: list[_Tok] = []
     i, n = 0, len(text)
     while i < n:
         c = text[i]
-        if c in " \t\r\n\f\v":
+        if c in _WHITE_SPACE:
             i += 1
             continue
         start = i
@@ -744,6 +774,17 @@ def _scan(text: str) -> list[_Tok]:
             toks.append(_Tok(_NUM, text[start:i], start))
             continue
         if _is_letter(c) or c == "_":
+            if (
+                c == "_"
+                and toks
+                and toks[-1].kind == _NUM
+                and toks[-1].pos + len(toks[-1].value) == i
+            ):
+                # The engine renames _pi to u_pi only where a name starts, and
+                # ExprTk takes no name that starts with '_'.
+                raise ExpressionSyntaxError(
+                    text, start, "a name starting with '_' written against a number"
+                )
             # ExprTk's scan_symbol, with a leading '_' (the engine's _pi and
             # the like): letters, digits, '_', and a '.' between two of them.
             i += 1
@@ -795,78 +836,171 @@ def _join(toks: list[_Tok]) -> list[_Tok]:
     while i < n:
         if i + 1 < n:
             a, b = toks[i], toks[i + 1]
-            if a.kind == _OP and b.kind == _OP and (a.value, b.value) in _JOINS:
-                out.append(_Tok(_OP, _JOINS[(a.value, b.value)], a.pos))
-                i += 2
-                continue
+            if a.kind == _OP and b.kind == _OP:
+                key = (_JOIN_TYPE.get(a.value, a.value), _JOIN_TYPE.get(b.value, b.value))
+                if key in _JOINS:
+                    out.append(_Tok(_OP, _JOINS[key], a.pos))
+                    i += 2
+                    continue
         out.append(toks[i])
         i += 1
     return out
 
 
-def _insert_products(toks: list[_Tok], declared: AbstractSet[str]) -> list[_Tok]:
-    """ExprTk's implicit products: a ``*`` between a number and a name or an
-    opening bracket, a name and a number, a closing bracket and a number or a
-    name, two names, and two bracketed groups. A reserved word (``and``,
-    ``if``, ...) is never multiplied, unless the model declares it."""
+def _reserved_name(name: str) -> bool:
+    """A name ExprTk reads as one of its own: a keyword, a constant, or a
+    built-in function. The engine renames a model symbol so named, and
+    refuses one called as a function."""
+    return name in _RESERVED_WORDS or name in BUILTIN_FUNCTIONS
+
+
+def _strips(text: str, toks: list[_Tok], i: int) -> bool:
+    """Whether the engine drops the empty brackets after the name at ``i``
+    (``expression.cpp``'s ``strip_empty_parens``): a symbol of the model,
+    written ``name()`` with nothing between the three, after no letter, digit
+    or '_'. Never ``time()``, the clock's call."""
+    t = toks[i]
+    if i + 2 >= len(toks) or t.value == "time":
+        return False
+    a, b = toks[i + 1], toks[i + 2]
+    return (
+        a.kind == _OP
+        and a.value == "("
+        and a.pos == t.pos + len(t.value)
+        and b.kind == _OP
+        and b.value == ")"
+        and b.pos == a.pos + 1
+        and (t.pos == 0 or not _is_word_char(text[t.pos - 1]))
+    )
+
+
+def _insert_products(text: str, toks: list[_Tok], symbols: AbstractSet[str]) -> list[_Tok]:
+    """ExprTk's implicit products, a ``*`` where its commutative inserter and
+    its parser put one: between a number and a name or an opening bracket, a
+    name and a number or a name, a closing bracket and a number or a name, and
+    two bracketed groups (``post_bracket_process``); and after a model's
+    symbol, before a bracket (``post_variable_process``), where ``k(3)`` is
+    ``k*3``. A reserved word (``and``, ``if``, ...) is never multiplied, unless
+    it is a symbol of the model. The bracket of a call is no group: what
+    follows it is the parser's to refuse."""
 
     def word(t: _Tok) -> bool:
-        return t.kind == _ID and (t.value not in _RESERVED_WORDS or t.value in declared)
+        return t.kind == _ID and (t.value not in _RESERVED_WORDS or t.value in symbols)
+
+    def scalar_before(i: int) -> bool:
+        """A symbol at ``i`` the engine multiplies by the bracket after it."""
+        t = toks[i]
+        return (
+            t.kind == _ID
+            and t.value in symbols
+            and t.value not in ("time", "tfun")
+            and not _reserved_name(t.value)
+            and not _strips(text, toks, i)
+        )
 
     out: list[_Tok] = []
-    for t in toks:
+    # Each open bracket: its kind ("group", "call", or "stripped", a call the
+    # engine drops), the call's name, and where it stands in ``out``.
+    stack: list[tuple[str, str, int]] = []
+    closed = ""
+    closed_empty_call = False
+    for i, t in enumerate(toks):
+        is_open = t.kind == _OP and t.value in _OPEN
         if out:
             p = out[-1]
-            close = p.kind == _OP and p.value in _CLOSE
+            after_close = p.kind == _OP and p.value in _CLOSE
+            if after_close and closed_empty_call and t.kind in (_ID, _NUM) and t.pos == p.pos + 1:
+                # 'x()k': the engine drops the brackets of a symbol's 'x()'
+                # and reads the name 'xk'.
+                raise ExpressionSyntaxError(
+                    text,
+                    t.pos,
+                    "a name or number written against an empty call, which the engine "
+                    "can read as one name with it",
+                )
             if (
-                (p.kind == _NUM and (word(t) or (t.kind == _OP and t.value in _OPEN)))
+                (p.kind == _NUM and (word(t) or is_open))
                 or (word(p) and (t.kind == _NUM or word(t)))
-                or (close and (t.kind == _NUM or word(t) or (t.kind == _OP and t.value in _OPEN)))
+                or (word(p) and is_open and t.value != "(")
+                or (is_open and t.value == "(" and i > 0 and scalar_before(i - 1))
+                or (after_close and (t.kind == _NUM or word(t)))
+                or (after_close and is_open and closed in ("group", "stripped"))
             ):
                 out.append(_Tok(_OP, "*", t.pos))
+        if is_open:
+            if t.value == "(" and out and out[-1].kind == _ID:
+                name = out[-1].value
+                stripped = name in symbols and _strips(text, toks, i - 1)
+                stack.append(("stripped" if stripped else "call", name, len(out)))
+            else:
+                stack.append(("group", "", len(out)))
+        elif t.kind == _OP and t.value in _CLOSE:
+            closed, name, at = stack.pop() if stack else ("", "", -1)
+            closed_empty_call = closed != "group" and at == len(out) - 1 and name != "time"
         out.append(t)
     return out
 
 
 # ─── Parser ───────────────────────────────────────────────────────────────────
+#
+# Operator precedence by explicit stacks, so that no text, however deep, runs
+# Python's own stack: a frame per bracket, argument list and ternary branch
+# being read, each holding its operands and its pending operators. An operator
+# is pending with its right precedence; one with left precedence L arriving
+# first reduces every pending operator whose right precedence is above L,
+# which is ExprTk's parse_expression, where the right operand of an operator of
+# right precedence R takes every operator of left precedence R or more.
 
-# The parser recurses a few frames per bracket, per '^' and '?' (each of which
-# takes its right side whole), and per sign. Python's limit is raised for the
-# parse only where a text nests deeper than the limit allows, as BNG2.pl's
-# nested if() do: the engine sets ExprTk's own stack depth to 4096 for them
-# (expression.cpp's configure_parser).
-_FRAMES_PER_LEVEL = 8
+_TOP, _GROUP, _ARGS, _THEN, _ELSE = "top", "group", "args", "then", "else"
 
 
-@contextmanager
-def _recursion_for(toks: list[_Tok]) -> Iterator[None]:
-    depth = deepest = 0
-    chained = 0
-    for t in toks:
-        if t.kind == _OP:
-            if t.value in _OPEN:
-                depth += 1
-                deepest = max(deepest, depth)
-            elif t.value in _CLOSE:
-                depth -= 1
-            elif t.value in ("^", "?", "-", "+"):
-                chained += 1
-    need = (deepest + chained + 4) * _FRAMES_PER_LEVEL + 200
-    old = sys.getrecursionlimit()
-    if need > old:
-        sys.setrecursionlimit(need)
-    try:
-        yield
-    finally:
-        if need > old:
-            sys.setrecursionlimit(old)
+class _Frame:
+    __slots__ = ("args", "close", "cond", "head", "kind", "operands", "ops", "then", "want")
+
+    def __init__(self, kind: str, close: str = "", head: _Tok | None = None) -> None:
+        self.kind = kind
+        self.close = close
+        self.head = head
+        self.cond: Node | None = None
+        self.then: Node | None = None
+        self.operands: list[Node] = []
+        # (right precedence, operator, its token): "-" and "+" before an
+        # operand are "neg" and "pos".
+        self.ops: list[tuple[int, str, _Tok]] = []
+        self.args: list[Node] = []
+        self.want = True  # an operand next, not an operator
+
+
+def _reduce(f: _Frame) -> None:
+    _, op, _tok = f.ops.pop()
+    if op == "neg":
+        f.operands.append(Neg(f.operands.pop()))
+    elif op == "pos":
+        pass
+    else:
+        right = f.operands.pop()
+        left = f.operands.pop()
+        if op in _ARITHMETIC:
+            f.operands.append(Arith(op, left, right))
+        elif op in _COMPARISONS:
+            f.operands.append(Compare(op, left, right))
+        else:
+            f.operands.append(Logic(op, left, right))
+
+
+def _finish(f: _Frame) -> Node:
+    while f.ops:
+        _reduce(f)
+    (node,) = f.operands
+    f.operands.clear()
+    return node
 
 
 class _Parser:
-    def __init__(self, text: str, toks: list[_Tok], declared: AbstractSet[str]) -> None:
+    def __init__(self, text: str, toks: list[_Tok], symbols: AbstractSet[str]) -> None:
         self.text = text
         self.toks = toks
-        self.declared = declared
+        self.symbols = symbols
         self.i = 0
         self.end = _Tok(_EOF, "", len(text))
 
@@ -904,15 +1038,15 @@ class _Parser:
     def refuse_if_refused(self, t: _Tok) -> None:
         if t.kind == _OP and t.value in _REFUSED_OPERATORS:
             raise self.error(t, f"{_REFUSED_OPERATORS[t.value]} is not part of a rate law")
-        if t.kind == _ID and t.value in _REFUSED_WORDS and t.value not in self.declared:
+        if t.kind == _ID and t.value in _REFUSED_WORDS and t.value not in self.symbols:
             raise self.error(t, f"{_REFUSED_WORDS[t.value]} is not part of a rate law")
 
     def binary_operator(self, t: _Tok) -> str | None:
-        """The operator ``t`` is where an operator may stand, or None."""
+        """The operator ``t`` is where an operator may stand, or None. A
+        symbol of the model never stands here: the product inserter has put a
+        '*' before it, as before any name that follows an operand."""
         if t.kind == _OP:
             return _OPERATOR_SPELLING.get(t.value)
-        # A declared name never stands here: the commutative inserter has put
-        # a '*' before it, as before any name that follows an operand.
         if t.kind == _ID and t.value in _LOGIC_WORDS:
             return t.value
         return None
@@ -920,140 +1054,202 @@ class _Parser:
     # Grammar.
 
     def parse(self) -> Node:
-        node = self.expression()
-        t = self.peek()
-        if t.kind != _EOF:
-            self.refuse_if_refused(t)
-            raise self.error(t, f"{self.describe(t)} where the text should end")
-        return node
-
-    def expression(self) -> Node:
-        """A whole expression: ExprTk's ``parse_expression`` at its lowest
-        level, where a ternary may follow."""
-        cond = self.climb(0)
-        if self.is_op("?"):
-            self.take()
-            then = self.expression()
-            self.expect(":")
-            otherwise = self.expression()
-            return If(cond, then, otherwise)
-        return cond
-
-    def climb(self, level: int) -> Node:
-        node = self.unary()
+        frames = [_Frame(_TOP)]
         while True:
+            f = frames[-1]
             t = self.peek()
+            if f.want:
+                self.operand(frames, f, t)
+                continue
             op = self.binary_operator(t)
-            if op is None:
+            if op is not None:
+                self.take()
+                left, right = _BINARY[op]
+                while f.ops and f.ops[-1][0] > left:
+                    _reduce(f)
+                f.ops.append((right, op, t))
+                f.want = True
+                continue
+            if t.kind == _OP and t.value == "?":
+                # ExprTk's ternary, at the lowest level of what is being read.
+                self.take()
+                then = _Frame(_THEN)
+                then.cond = _finish(f)
+                frames.append(then)
+                continue
+            if f.kind == _THEN:
+                if not self.is_op(":"):
+                    self.refuse_if_refused(t)
+                    raise self.error(t, f"':' expected, not {self.describe(t)}")
+                self.take()
+                frames.pop()
+                otherwise = _Frame(_ELSE)
+                otherwise.cond, otherwise.then = f.cond, _finish(f)
+                frames.append(otherwise)
+                continue
+            if f.kind == _ELSE:
+                # Ends where the text can go no further; what ends it is the
+                # enclosing frame's to read.
+                frames.pop()
+                assert f.cond is not None and f.then is not None
+                self.place(frames[-1], If(f.cond, f.then, _finish(f)))
+                continue
+            if f.kind == _GROUP:
+                if not self.is_op(f.close):
+                    self.refuse_if_refused(t)
+                    raise self.error(t, f"'{f.close}' expected, not {self.describe(t)}")
+                self.take()
+                frames.pop()
+                self.place(frames[-1], _finish(f))
+                continue
+            if f.kind == _ARGS:
+                if self.is_op(","):
+                    self.take()
+                    f.args.append(_finish(f))
+                    f.want = True
+                    continue
+                if not self.is_op(")"):
+                    self.refuse_if_refused(t)
+                    raise self.error(t, f"',' or ')' expected, not {self.describe(t)}")
+                self.take()
+                f.args.append(_finish(f))
+                frames.pop()
+                assert f.head is not None
+                self.place(frames[-1], self.called(f.head, tuple(f.args)))
+                continue
+            if t.kind != _EOF:
                 self.refuse_if_refused(t)
-                return node
-            left, right = _BINARY[op]
-            if left < level:
-                return node
-            self.take()
-            rhs = self.climb(right)
-            if op in _ARITHMETIC:
-                node = Arith(op, node, rhs)
-            elif op in _COMPARISONS:
-                node = Compare(op, node, rhs)
-            else:
-                node = Logic(op, node, rhs)
+                raise self.error(t, f"{self.describe(t)} where the text should end")
+            return _finish(f)
 
-    def unary(self) -> Node:
-        t = self.peek()
+    def place(self, f: _Frame, node: Node) -> None:
+        f.operands.append(node)
+        f.want = False
+
+    def operand(self, frames: list[_Frame], f: _Frame, t: _Tok) -> None:
         if t.kind == _OP and t.value == "-":
             # parse_branch: '-' then parse_expression(e_level11), which takes
             # a power and nothing looser.
             self.take()
-            return Neg(self.climb(_NEG_LEVEL))
+            f.ops.append((_NEG_LEVEL, "neg", t))
+            return
         if t.kind == _OP and t.value == "+":
             # '+' then parse_expression(e_level13): an operand alone.
             self.take()
-            return self.climb(13)
-        return self.primary()
-
-    def primary(self) -> Node:
-        t = self.take()
+            f.ops.append((13, "pos", t))
+            return
         if t.kind == _NUM:
-            return Num(t.value)
+            self.take()
+            self.place(f, Num(t.value))
+            return
         if t.kind == _OP and t.value in _OPEN:
-            node = self.expression()
-            self.expect(_OPEN[t.value])
-            return node
+            self.take()
+            frames.append(_Frame(_GROUP, close=_OPEN[t.value]))
+            return
         if t.kind == _ID:
-            return self.name(t)
+            self.take()
+            node = self.name(t)
+            if isinstance(node, _Frame):
+                frames.append(node)
+            else:
+                self.place(f, node)
+            return
         self.refuse_if_refused(t)
         if t.kind == _STR:
             raise self.error(t, "a string, which only a table function takes")
         raise self.error(t, f"an operand expected, not {self.describe(t)}")
 
-    def name(self, t: _Tok) -> Node:
+    def name(self, t: _Tok) -> Node | _Frame:
         name = t.value
         call = self.is_op("(")
-        if name in self.declared:
-            return Call(name, self.arguments()) if call else Sym(name)
+        if name in _ENGINE_CONSTANTS:
+            # The engine's constants: no model can declare one, and '_pi()' is
+            # the constant, the engine dropping the brackets.
+            if call:
+                if not _strips(self.text, self.toks, self.i - 1):
+                    raise self.error(t, f"the constant {name} called as a function")
+                self.take()
+                self.take()
+            return Const(name)
+        if call and name == "time":
+            # The clock, even in a model with a symbol named time (#776).
+            self.take()
+            if not self.is_op(")"):
+                raise self.error(t, "time() takes no arguments")
+            self.take()
+            return self.after_call(t, Time())
+        if call and name == "tfun":
+            return self.after_call(t, self.table_function())
+        if name in self.symbols:
+            if not call:
+                return Sym(name)
+            # The product inserter put a '*' between a symbol and a bracket,
+            # unless the engine drops the brackets ('x()', the symbol) or the
+            # symbol has a name ExprTk reserves.
+            if _strips(self.text, self.toks, self.i - 1):
+                self.take()
+                self.take()
+                return Call(name, ())
+            raise self.error(
+                t, f"the model's symbol {name!r} called as a function, which the engine refuses"
+            )
         self.refuse_if_refused(t)
         if name in CONSTANTS and not call:
             return Const(name)
         if name in _LOGIC_WORDS:
             raise self.error(t, f"the operator '{name}' where an operand should be")
+        if name in BUILTIN_FUNCTIONS and not call:
+            raise self.error(t, f"the function {name} without its arguments")
+        if name in _RESERVED_WORDS and name not in ("if", "not"):
+            # true or false called, or a word the grammar has no place for.
+            raise self.error(t, f"the reserved word '{name}' where an operand should be")
+        if name == "if" and not call:
+            raise self.error(t, "if without its arguments")
+        if not call:
+            return Sym(name)
+        self.take()
+        if self.is_op(")"):
+            self.take()
+            return self.called(t, ())
+        return _Frame(_ARGS, head=t)
+
+    def called(self, head: _Tok, args: tuple[Node, ...]) -> Node:
+        name = head.value
         if name == "if":
-            if not call:
-                raise self.error(t, "if without its arguments")
-            return self.conditional(t)
-        if name == "tfun" and call:
-            return self.table_function()
-        if name == "time" and call:
-            args = self.arguments()
-            if args:
-                raise self.error(t, "time() takes no arguments")
-            return Time()
-        if name == "delay" and call:
-            args = self.arguments()
-            if not args:
-                # A model function named delay, called as .net files call one.
-                return Call(name, ())
+            if len(args) == 1:
+                # 'if (c) x; else y;', ExprTk's statement form.
+                raise self.error(head, "ExprTk's if statement is not part of a rate law")
+            if len(args) != 3:
+                raise self.error(head, f"if() takes 3 arguments, not {len(args)}")
+            node: Node = If(*args)
+        elif name == "delay" and args:
             if len(args) != 2:
-                raise self.error(t, f"delay() takes 2 arguments, not {len(args)}")
-            return Delay(*args)
-        if name in BUILTIN_FUNCTIONS:
-            if not call:
-                raise self.error(t, f"the function {name} without its arguments")
-            args = self.arguments()
+                raise self.error(head, f"delay() takes 2 arguments, not {len(args)}")
+            node = Delay(*args)
+        elif name in BUILTIN_FUNCTIONS:
             least, most = BUILTIN_FUNCTIONS[name]
             if len(args) < least or (most is not None and len(args) > most):
                 raise self.error(
-                    t,
+                    head,
                     f"{name}() takes {_arity_words(BUILTIN_FUNCTIONS[name])}, not {len(args)}",
                 )
-            return Func(name, args)
-        if name in _RESERVED_WORDS:
-            # not, true or false where the grammar has no place for them.
-            raise self.error(t, f"the reserved word '{name}' where an operand should be")
-        if call:
-            return Call(name, self.arguments())
-        return Sym(name)
+            node = Func(name, args)
+        else:
+            # A function the model defines, or 'delay()', one so named.
+            node = Call(name, args)
+        return self.after_call(head, node)
 
-    def arguments(self) -> tuple[Node, ...]:
-        self.expect("(")
-        if self.is_op(")"):
-            self.take()
-            return ()
-        args = [self.expression()]
-        while self.is_op(","):
-            self.take()
-            args.append(self.expression())
-        self.expect(")")
-        return tuple(args)
-
-    def conditional(self, t: _Tok) -> Node:
-        args = self.arguments()
-        if len(args) == 1:
-            # 'if (c) x; else y;', ExprTk's statement form.
-            raise self.error(t, "ExprTk's if statement is not part of a rate law")
-        if len(args) != 3:
-            raise self.error(t, f"if() takes 3 arguments, not {len(args)}")
-        return If(*args)
+    def after_call(self, head: _Tok, node: Node) -> Node:
+        t = self.peek()
+        if t.kind == _OP and t.value in _OPEN:
+            # expression.cpp's call_before_bracket (#1415): ExprTk would keep
+            # only what the bracket holds.
+            raise self.error(
+                t,
+                f"a bracket right after the call to {head.value}, which the engine refuses: "
+                "ExprTk reads it as a second statement",
+            )
+        return node
 
     # The table function's own grammar, as net_file_loader.cpp's
     # parse_tfun_expression reads it.
@@ -1089,7 +1285,10 @@ class _Parser:
                         raise self.error(self.peek(), 'method=>"..." expected')
                     method = self.table_method()
         self.expect(")")
-        return TableFunction(index=index, file=file, xs=xs, ys=ys, method=method)
+        try:
+            return TableFunction(index=index, file=file, xs=xs, ys=ys, method=method)
+        except ValueError as e:
+            raise self.error(self.peek(), str(e)) from None
 
     def table_data(self) -> tuple[str, ...]:
         self.expect("[")
@@ -1141,13 +1340,23 @@ class _Parser:
         return Sym(t.value)
 
 
-def parse(text: str, *, declared: AbstractSet[str] = frozenset()) -> Node:
+def parse(text: str, *, symbols: AbstractSet[str] = frozenset()) -> Node:
     """Read ExprTk rate-law text into a tree.
 
-    ``declared`` names the model's own symbols that ExprTk would otherwise
-    read as one of its words: a model with a parameter named ``and`` reads
-    ``k*and`` as a product, as the engine does. It changes nothing for any
-    other name.
+    ``symbols`` names the model's scalars (parameters, observables, the
+    values of its functions), for the three places where the engine's reading
+    of a text turns on them:
+
+    * a symbol ExprTk would read as one of its words is the symbol: in a model
+      with a parameter named ``and``, ``k*and`` is a product;
+    * a symbol before a bracket is multiplied by it, ``k(3)`` being ``k*3``,
+      except written ``k()``, which is the symbol; and a symbol whose name
+      ExprTk reserves (``exp``, ``max``, ``if``) cannot be called;
+    * ``time()`` is the clock, and a bare ``time`` is the model's symbol.
+
+    Without them every ``name(...)`` is a call, and every word ExprTk reserves
+    is ExprTk's. The engine's constants (``_pi`` and the rest) are always the
+    constants.
 
     Raises :class:`ExpressionSyntaxError` for text that is not a rate law.
     """
@@ -1156,9 +1365,10 @@ def parse(text: str, *, declared: AbstractSet[str] = frozenset()) -> Node:
     toks = _scan(text)
     # ExprTk inserts its implicit products before it joins operators, and
     # neither step makes a token the other acts on.
-    toks = _join(_insert_products(toks, declared))
-    with _recursion_for(toks):
-        return _Parser(text, toks, declared).parse()
+    # The engine's constants are scalars of every model: '_pi(2)' is '_pi*2'.
+    scalars = frozenset(symbols) | _ENGINE_CONSTANTS
+    toks = _join(_insert_products(text, toks, scalars))
+    return _Parser(text, toks, frozenset(symbols)).parse()
 
 
 # ─── Printer ──────────────────────────────────────────────────────────────────
@@ -1253,17 +1463,38 @@ def _print_node(n: Node, kids: list[str]) -> str:
     raise TypeError(f"not a node of the expression tree: {n!r}")
 
 
-def to_exprtk(node: Node | AlgebraicEquation) -> str:
-    """ExprTk text for ``node``, which :func:`parse` reads back as the same
-    tree. Brackets go where ExprTk's levels need them, and around a comparison
-    or a logical operator inside another; ``and`` and ``or`` are written ``&&``
-    and ``||``, which no model symbol can take (expressions.md). An
-    algebraic equation prints as its residual."""
+def _print_bracketed(n: Node, kids: list[str]) -> str:
+    if isinstance(n, Neg):
+        return "(-" + kids[0] + ")"
+    if isinstance(n, (Arith, Compare)):
+        return "(" + kids[0] + n.op + kids[1] + ")"
+    if isinstance(n, Logic):
+        return "(" + kids[0] + _PRINTED_LOGIC[n.op] + kids[1] + ")"
+    return _print_node(n, kids)
+
+
+def to_exprtk(node: Node | AlgebraicEquation, *, bracket_all: bool = False) -> str:
+    """ExprTk text for ``node``. Brackets go where ExprTk's levels need them,
+    and around a comparison or a logical operator inside another; ``and`` and
+    ``or`` are written ``&&`` and ``||``, which no model symbol can take
+    (expressions.md). An algebraic equation prints as its residual.
+
+    :func:`parse` reads the text back as the same tree, given as ``symbols``
+    the names of the tree's :class:`Sym` nodes that ExprTk would read as its
+    own (``and``, ``exp``, ``true``) and no other, where none of them is also a
+    name the tree calls (a :class:`Func`'s, ``if``) or writes as an operator:
+    a model with a symbol named ``xor``, ``nand``, ``nor`` or ``xnor`` reads
+    that operator, printed as the word, as the symbol, and a :class:`Call`
+    with arguments to one of its symbols as a product.
+
+    ``bracket_all`` brackets every operator, so that the text's shape does not
+    rest on the precedence table the parser and this printer share: the tests'
+    second reading of a tree."""
     if isinstance(node, AlgebraicEquation):
         node = node.residual
     if not isinstance(node, Node):
         raise TypeError(f"not a node of the expression tree: {node!r}")
-    return _fold(node, _print_node)  # type: ignore[return-value]
+    return _fold(node, _print_bracketed if bracket_all else _print_node)  # type: ignore[return-value]
 
 
 # ─── Value equality, bit for bit ──────────────────────────────────────────────
