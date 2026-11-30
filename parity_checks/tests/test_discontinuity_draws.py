@@ -1847,3 +1847,42 @@ def test_the_near_rules_take_the_median_and_the_lowest_run_by_allowance():
     assert G.near(near, band=False) == (46.0, 100.0)
     mark = point([(1.0, 76.0), (1450.0, 1.0), (1.0, 90.0)], passed=0)
     assert G.near_mark(mark) == (1450.0, 90.0)
+
+
+def test_2046s_part_3_claims_the_twins_and_the_near_ties_on_1915s_runs():
+    """#2046's part 3: its eleven cases, and, wherever their case's section,
+    the compiled twins of every state-switch case's plain points and the near
+    ties' rows (``Section.claims``), on #1915's 480 runs, band included. Every
+    point of the sweep is measured by exactly one section."""
+    sec = next(s for s in I.SECTIONS if s.name == "2046-3")
+    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
+    assert sec.flips_name == "FLIPS_2046_3" and sec.claims is not None
+    from _cases import gap3
+
+    assert set(sec.cases) == {c.name for c in gap3.CASES}
+    twin = "step_state|rtol=1e-08,grid=u4,sens=none,engine=ode-compiled"
+    assert G._section_of(twin) == "2046-3"
+    assert G._section_of("step_state|rtol=1e-08,grid=u4,sens=none") == "1914"
+    # cube_switch runs both engines already, so its compiled points are its own.
+    assert G._section_of("cube_switch|rtol=1e-10,grid=u2,sens=none,engine=ode-compiled") == "1912"
+    assert G._section_of("state_event_tie[dtau=1e-06]|rtol=1e-06,grid=u31,sens=none") == "2046-3"
+    assert G._section_of("state_time_and[dthr=-1e-06]|rtol=1e-12,grid=u4,sens=none") == "2046-3"
+    assert G._section_of("state_event_tie[dtau=1.0]|rtol=1e-06,grid=u31,sens=none") == "2046-2"
+    counted: dict[str, int] = {}
+    for s in I.SECTIONS:
+        for _, key in G._measured(s, dict(BY_NAME)):
+            counted[key] = counted.get(key, 0) + 1
+    every = {c.key(p) for c in BY_NAME.values() for p in c._product()}
+    assert set(counted) == every and set(counted.values()) == {1}
+
+
+def test_part_3s_rule_reads_another_sections_case_by_that_sections_rule_first():
+    """Part 3's rule reads a point of another section's case (a twin, a near
+    tie's row) by that section's rule first: a short row on ``step_state`` is
+    #1914's kind either way."""
+    pt = ST.Point("step_state|rtol=1e-12,grid=aligned2,sens=k1+k2+th", "step_state", k=1e3)
+    pt.n, pt.passed = 480, 470
+    pt.sigs["short_row"] = 10
+    own = G.KIND_RULES["1914"](pt.key, pt)
+    assert own is not None
+    assert G.kind_2046_3(pt.key, pt) == own

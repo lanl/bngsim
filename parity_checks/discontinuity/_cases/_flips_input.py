@@ -3,7 +3,7 @@ prose, the texts of its failure kinds, and the entries no record of its draw
 sets reproduces. ``_flipgen.py`` writes ``_flips.py`` from these and the
 records (``discontinuity_draws.py flips``); edit this, not ``_flips.py``.
 
-* ``SECTIONS``: the table's four parts, each with its cases, the draw set its
+* ``SECTIONS``: the table's parts, each with its cases, the draw set its
   counts are over, the comment written before it and its kinds' texts.
 * ``CARRIED``: what a review's own draws found, which the sets do not hold
   (each kept one outcome on all of this set's runs), and the carriers, left out
@@ -18,14 +18,16 @@ records (``discontinuity_draws.py flips``); edit this, not ``_flips.py``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 DOC = """The coin flips of the discontinuity suite: points whose outcome changes
 as the step sequence moves by an ulp or so, left out of the sweep and the slice
 with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
 family cases come first, #1915's below them with their own count of runs, then
-#1912's and #1913's cases on #1915's runs, and #2046's parts 1 and 2 last, on
-#1915's runs too.
+#1912's and #1913's cases on #1915's runs, and #2046's parts 1, 2 and 3 last,
+on #1915's runs too (part 3's section also holds the compiled code's twins of
+every state-switch case's plain points, and the near ties' rows).
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -73,6 +75,26 @@ class Section:
     comment: str
     why: dict = field(default_factory=dict)
     flips_doc: str = ""
+    #: Keys of other sections' cases this section measures, on its own set:
+    #: #2046 part 3's compiled twins and near ties, run on #1915's set whatever
+    #: their case's section's set.
+    claims: Callable[[str], bool] | None = None
+
+
+def _part3(key: str) -> bool:
+    """#2046 part 3's points of earlier parts' cases: each state-switch case's
+    plain points twinned on the compiled code (``Axes.plain_engines``), and the
+    near ties' rows of part 2's tie cases, measured on #1915's runs."""
+    from _case import num
+
+    from _cases import BY_NAME
+    from _cases.gap2 import NEAR
+
+    row, method = key.split("|", 1)
+    case = BY_NAME.get(row.split("[", 1)[0])
+    if case is not None and any(method.endswith(f",engine={e}") for e in case.axes.plain_engines):
+        return True
+    return any(f"[{off}={num(d)}]" in row for off in ("dtau", "dthr") for d in (NEAR, -NEAR))
 
 
 SECTIONS = (
@@ -397,6 +419,38 @@ SECTIONS = (
         },
         flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
     ),
+    Section(
+        name="2046-3",
+        set="runs1915",
+        runs_name="RUNS_1915",
+        flips_name="FLIPS_2046_3",
+        cases=(
+            "diffrax_window",
+            "diffrax_state",
+            "steady_switch",
+            "steady_slide",
+            "steady_slide_newton",
+            "steady_clock_window",
+            "many_switches_30",
+            "many_switches_300",
+            "many_switches_3000",
+            "zeno_state",
+            "joint_corner",
+        ),
+        band=True,
+        comment=(
+            "# ── #2046, part 3: the contract's last gaps (the compiled code's plain runs\n"
+            "# beside the interpreter's, the JAX path and the steady-state solver, many\n"
+            "# switches, Zeno on a state switch, a joint corner) and the near ties ──\n"
+            "#\n"
+            "# Each point of the eleven cases, of every state-switch case's plain points\n"
+            "# twinned on the compiled code, and of the near ties' rows was run 480 times,\n"
+            "# as #1915's were. The rule is #1915's part 2's, band included."
+        ),
+        why={},
+        flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
+        claims=_part3,
+    ),
 )
 
 #: key: (runs passed, kind), for entries a record of these sets cannot measure.
@@ -606,4 +660,4 @@ KIND_OVERRIDES: dict[str, tuple[str, str]] = {
 NEAR_MARK_PHRASE = {"moved": "with #1998's moved state"}
 
 #: The table's last lines, as written.
-TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'
+TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_3.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'

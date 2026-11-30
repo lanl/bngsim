@@ -30,9 +30,11 @@ from _closed_forms import (
 )
 from _reference import Limit, Owed
 
+from _cases import _families as F
+from _cases import _flips
 from _cases.gap2 import JOINT_NET
 from _cases.pulse import ALL as WINDOW_COLS
-from _cases.pulse import WINDOW_NET, WINDOW_SPEC
+from _cases.pulse import WINDOW_NET, WINDOW_SPEC, _known
 from _cases.step import STATE_STEP_NET, STATE_STEP_SPEC
 
 # ── G12: the compiled code's plain runs beside the interpreter's ─────────────
@@ -77,8 +79,12 @@ def with_twins(case: Case) -> Case:
     for p in case.points():
         if not p.sens and p.engine == "ode" and case.key(p) in case.known:
             known[twinned.key(dataclasses.replace(p, engine=TWIN))] = case.known[case.key(p)]
-    plain = [p for p in case.slice if not p.sens and p.engine == "ode"]
-    first = plain[0] if plain else next(p for p in case.points() if not p.sens)
+    # The slice's first plain point whose twin the flip table keeps, else the
+    # sweep's.
+    plain = [p for p in (*case.slice, *case.points()) if not p.sens and p.engine == "ode"]
+    first = next(
+        p for p in plain if twinned.key(dataclasses.replace(p, engine=TWIN)) not in _flips.ALL
+    )
     return dataclasses.replace(
         twinned, known=known, slice=(*case.slice, dataclasses.replace(first, engine=TWIN))
     )
@@ -574,4 +580,46 @@ for _c in _CASES:
             if not twisting_tinf(_c.values(_r)) < TWIST_END:
                 raise ValueError(f"zeno_state: {_c.row_id(_r)} ends before its t_inf")
 
-CASES = _CASES
+
+# ── The marks: what each fails with on main, and the issue whose fix flips it ─
+
+ALL = ("1e-06", "1e-08", "1e-10", "1e-12")
+STEADY = ("1e-06", "1e-08")
+
+ZENO_RESTED = (
+    "SimulationError",
+    "#2057: Zeno behaviour on a state switch is refused as come to rest on the surface "
+    "(run.failed, #1548's rest) as its crossings accumulate, where D6 owes solver.chattering",
+)
+SLIDE_REST = (
+    AssertionError,
+    "#2058: steady state by integration comes to the slide's rest, right, but reports "
+    "converged=False, where the rest is owed (D4 (a), G12)",
+)
+NEWTON_REST = (
+    AssertionError,
+    "#2058: Newton returns the slide's rest with converged=False, where D9 owes a refusal by "
+    "name: the branches its root's signs give never settle",
+)
+
+MARKS = {
+    "zeno_state": {
+        (2057, ZENO_RESTED): [
+            (row, sens, ALL, ("u4", "u31")) for row in TWIST_ROWS for sens in ((), ("a", "b"))
+        ]
+    },
+    "steady_slide": {
+        (2058, SLIDE_REST): [(row, (), STEADY, ("steady-integration",)) for row in SLIDE_ROWS]
+    },
+    "steady_slide_newton": {
+        (2058, NEWTON_REST): [(row, (), STEADY, ("steady-newton",)) for row in SLIDE_ROWS]
+    },
+}
+
+
+def _marked(case: Case) -> Case:
+    table = MARKS.get(case.name)
+    return F.with_marks(case, _known(case, table)) if table else case
+
+
+CASES = tuple(_marked(c) for c in _CASES)

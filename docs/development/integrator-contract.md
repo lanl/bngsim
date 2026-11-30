@@ -7,8 +7,9 @@ summary: "For contributors: what bngsim's ODE integrator owes at a rate-law swit
 **Status: decided, signed off when it merges** (#1916, phase 1.1 of
 [#1781](https://github.com/lanl/bngsim/issues/1781)). Phase 3's engine is built
 against this record, and phase 3's children are filed once it merges. Its
-thirteen decisions, D1 to D13, were taken by the maintainer on 2026-11-29, each
-as proposed, D8 after a count of the corpora. They are listed at the end with the
+decisions were taken by the maintainer, each as proposed: D1 to D13 on
+2026-11-29, D8 after a count of the corpora, and D14 and D15 on 2026-11-30, as
+#2046 built the cases for the last gaps. They are listed at the end with the
 options not taken. A guarantee that rests on one names it.
 
 This page states what the integrator owes. It does not describe what the engine
@@ -17,7 +18,7 @@ term. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
 `parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
 this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; since its
-part 2, 88, 15,040 and 1,988; its
+part 2, 88, 15,040 and 1,988; since its part 3, 99, ⟨ROWS⟩ and ⟨MARKS⟩; its
 `README.md` has every case and finding), and the run of the same points through
 AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
 named as in `parity_checks/discontinuity/_cases/`.
@@ -523,7 +524,15 @@ state as on its surface at the switch time (#2056). `joint_pair`:
 two state switches located together, whose thresholds' columns owe a refusal at
 the tie (returned today, #2055), and whose other columns, which move neither
 crossing, are refused on some step sequences at rtol 1e-8 and on many at 1e-10
-and 1e-12 (#2092).
+and 1e-12 (#2092). The near ties (D14): `state_event_tie`, `state_time_sum`
+and `state_time_and` with the event or the time switch a millionth either side
+of t*, within the run's accuracy at loose rtol: ⟨NEAR_G7⟩. One batch of many:
+`many_switches_30`, `many_switches_300` and `many_switches_3000`, N
+independent copies of one step switch
+whose `s = 0` rows cross all at one instant, a batch of N, and whose `s = 4`
+rows cross one at a time (#1781's "many switches" risk, #1727). Their answers
+are right, and their run times are the record #2059 compares the new engine's
+with: on main a plain run at rtol 1e-8 takes ⟨MANY⟩.
 In #1915's
 coincident cases every tie that owes a refusal gets one today, by name; #1618's
 touch event is the exception. AMICI gives no second opinion on the instants a
@@ -657,7 +666,9 @@ crossing within about 5 times rtol of the event; and so
 does a flow's column (a's or b's) on a border of the kinds, which sorts the state
 into a neighbouring kind; where W's flow carries the state to O's side, te's
 column, which has a value, is refused (#2056). `joint_pair`: two switches
-located together, classified together. AMICI fails the parked
+located together, classified together; `joint_corner`, the same pair where that
+classification has two solutions, which owes a refusal by name (D15): ⟨CORNER⟩.
+AMICI fails the parked
 states, reading equalities as true after the state leaves, so it gives no second
 opinion here.
 
@@ -695,7 +706,13 @@ last, raise a `SimulationError` that names Zeno behaviour (`CASCADE_LIMIT`,
 plain runs and its k column as unsupported, #2082, where D6 owes
 `solver.chattering`). It is a time switch, and its gaps go as 1/(πn²), so their
 ratio tends to 1: they fall under D6 (b)'s floor, not under "each gap a fraction
-of the last" above, which no case has yet (below). Not to trip: `event_state_reset`,
+of the last" above. That clause, on a state switch, is `zeno_state`'s: the
+twisting oscillator x'' = -a·sign(x) - b·sign(x'), a > b > 0, as two species,
+whose crossings of both its surfaces come each q = sqrt((a - b)/(a + b)) times
+the gap before the last, and accumulate at a time worked out in closed form.
+Every window reaches it, so every point owes D6's refusal whatever K and the
+floor come to be; today the runs are refused as come to rest on the surface,
+`run.failed` (#2057⟨ZENO⟩). Not to trip: `event_state_reset`,
 `periodic_window` and `many_crossings`, one switch on a clock's state crossed 300
 times (#2080: kx's, w's and c's columns are refused as a tie with themselves;
 k's, with a row on each crossing, comes back with those rows moved off their
@@ -765,14 +782,31 @@ events and state switches. `differentiable_solve` runs the CVODES path.
 `steady_state()` by integration roots the state switches and restarts unmoved,
 with no time stops; by Newton it compares live, with no roots.
 
-**Checked by.** `cube_switch`, the one case run both compiled and interpreted
-(#1802: the compiled run never takes the switch; #1989 on both);
-`diffrax_gaussian` (#1795, a smooth pulse with no switch); `steady_counter_window`
-(#1794: `steady_state()` steps over a window on a clock, A = 1.0 for 0.368,
-`converged=True`) and `steady_slow_threshold` (#1796: it stalls one ulp short of
-a slowly approached threshold); `counter_onset_sbml` (#1807: the SBML loader's
-extra root breaks a clock pulse's onset column) and `slide_species_sbml` (#2023)
-for the loaders. Every other case runs the default `ode` path only (below).
+**Checked by.** The compiled code and the interpreter: `ode` leaves codegen to
+bngsim, which starts it at 256 species, so on the suite's models `ode`'s plain
+runs are the interpreter's and its column runs the compiled code's (the
+interpreter takes no columns). Since #2046 every case with a state switch also
+runs each plain point on the compiled code (`Axes.plain_engines`), beside its
+`ode` point: ⟨TWINS⟩ points in 70 cases, all but `cube_switch`, which runs both
+already (#1802: the compiled run never takes the switch; #1989 on both),
+`graze_exact`, whose plain run is not swept, and `many_switches_300` and
+`many_switches_3000`, which pass 256 species. ⟨TWIN_FINDINGS⟩ The JAX path:
+`diffrax_gaussian` (#1795, a smooth pulse with no switch), `diffrax_window`
+(`time_window`'s pulse, which it splits its run at, right today) and
+`diffrax_state` (`step_state`'s switch on the state, which it refuses by name, a
+`UsageError` with the code `usage.method_unsupported`, as D9 owes). The
+steady-state solver: `steady_counter_window` (#1794: `steady_state()` steps over
+a window on a clock, A = 1.0 for 0.368, `converged=True`) and
+`steady_clock_window` (the same window on clocks at rates 2 and 0.5, which it
+gets right); `steady_slow_threshold` (#1796: it stalls one ulp short of a slowly
+approached threshold); `steady_switch` (a rest on the branch it starts on, and
+one past a crossing, by both methods: right); `steady_slide` (a slide's rest, by
+integration: the rest comes back right but with `converged=False`, #2058) and
+`steady_slide_newton` (the same by Newton, whose branches do not settle there,
+so D9 owes a refusal by name: today it returns the rest with
+`converged=False`, #2058). `counter_onset_sbml` (#1807: the SBML loader's extra
+root breaks a clock pulse's onset column) and `slide_species_sbml` (#2023) for
+the loaders.
 
 ## Refusals
 
@@ -781,7 +815,8 @@ A refusal is told apart by its type, or, where its class is a plain
 The classes are in `python/bngsim/_exceptions.py` and the codes in
 `docs/reference/error-codes.md`. The suite held an owed refusal only to
 `SensitivityUnsupportedError` or a subclass; since #2046 it also holds one to a
-plain `SimulationError` by its code (`Owed.code`: D6's, D8's). This record owes
+plain `SimulationError` by its code (`Owed.code`: D6's, D8's, D15's), and to
+another path's refusal (the JAX path's `UsageError`). This record owes
 the narrower classes below (D12).
 
 | where | owed or permitted | class (code) | guarantee | cases |
@@ -792,13 +827,16 @@ the narrower classes below (D12).
 | a column of a parameter that moves a state across a surface more than one solution leaves | owed | `SensitivityRefusedForParametersError`, D12 | G9, D13 | `surface_start` and `surface_event`, D13's rows (returned one-sided: #2055, #2056) |
 | a column that moves a state on its surface (at the start, or where an event leaves it) off it, at G9's other kinds, whose one-sided derivatives differ: a kink, which the suite owes a refusal at as at any other (#2046); and a flow's column on a border of the kinds, which sorts the state into a neighbouring kind | owed | `SensitivityRefusedForParametersError`, D12 | G9 | `surface_start` and `surface_event` (returned one-sided: #2055, #2056; refused as owed after an event at `park_o`); on the slide the columns have values, and their refusal is permitted (D4) |
 | a column an ulp from such a tie, where it has a value | permitted (D2) | `SensitivityRefusedForParametersError` | G7 | `coincident_and`, `coincident_state`, `switch_event` |
+| a column whose value two crossings' order decides, where a state crossing falls within the run's own accuracy of an event's or a time switch's instant but not on it; a column returned must be the true order's | permitted (D14) | `SensitivityRefusedForParametersError` | G7 | `state_event_tie` and `state_time_and`, their rows a millionth either side of t* (⟨NEAR⟩) |
 | the columns of a slide, until the engine computes them | permitted (D4) | `SensitivityRefusedDuringRunError` (`sens.refused_during_run`) | G8 | `slide_constant`, `slide_species`, `slide_species_sbml`, `slide_time`, `slide_exit`, `slide_curved` |
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |
 | the columns of a parked stretch whose exit lies inside the run | permitted | `SensitivityRefusedForParametersError` (`parked_on_surface`), or `SensitivityRefusedDuringRunError` naming the branch it holds (`parked_event_onto`) | G9 | `parked_on_surface`, `parked_event_onto` |
 | a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
-| chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082) |
+| chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface: #2057) |
+| two switches located together whose joint classification has more than one solution | owed (D15) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (⟨CORNER⟩) |
 | a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
-| a switch a path cannot follow | owed | that path's refusal (D9) | G12 | none yet (the JAX path's refusal of a state switch is in no case) |
+| a switch a path cannot follow | owed | that path's refusal (D9) | G12 | `diffrax_state` (the JAX path's `UsageError`, `usage.method_unsupported`, which it gives today) |
+| a steady state Newton's branches do not settle on: its root on each branch vector lies where the signs give another | owed (D9) | a `SimulationError`; D9 names no code | G12 | `steady_slide_newton` (today the rest comes back with `converged=False`: #2058) |
 
 A refusal is never a way out of a point the engine owes. A plain run of a
 transversal crossing, the columns of a tie whose order does not matter, and a
@@ -882,8 +920,9 @@ double apart, the triangles' corners and a crossing that lands on an output time
 
 ## Decisions
 
-The maintainer took each decision on 2026-11-29 as proposed, and D8 as (b) once
-the corpora were counted. The options not taken stay listed with each, and why.
+The maintainer took D1 to D13 on 2026-11-29 and D14 and D15 on 2026-11-30, each
+as proposed, and D8 as (b) once the corpora were counted. The options not taken
+stay listed with each, and why.
 
 **D1. What a row exactly on a crossing reports** (G6). At a row on a jump whose
 time a column moves, the column has no derivative at all: moving the parameter
@@ -1116,25 +1155,71 @@ holds it while the other carries it away. Options:
 surface there has no derivative, and its refusal is owed as at a tie (D12).
 Its cases are `surface_start`'s and `surface_event`'s D13 rows (#2046).
 
+**D14. A state crossing within the run's accuracy of an instant** (G3, G7). A
+state crossing is located only to the run's own accuracy (G3). Where it falls
+that near an event's time or a time switch's, but not on it, the true order of
+the two is known, and the run may not know it. A plain run is owed either way:
+the two orders differ by about the location's own error. A column whose value
+the order decides is not: `state_event_tie`'s dW/dtau is q·(1 - r) with the
+event after the crossing and 0 with it before. Options:
+- (a) inside a band of the run's tolerance, those columns may be refused by
+  name (`SensitivityRefusedForParametersError`), and a column returned must be
+  the true order's;
+- (b) inside the band, either order's columns pass, as D1 (a) accepts either
+  side of a row on a state crossing, or a refusal;
+- (c) inside the band, the refusal is owed; outside it, values.
+
+*Decided: (a).* It is what today's engine does: within 100 times the run's
+tolerance on the residual it checks the order against a tighter run, and
+refuses where that check does not confirm it (`kOrderWindowTolerances`, #1025).
+(b) would let a column of the wrong order through, and (c) would refuse columns
+the engine answers today. The band's size is [#1917's
+table's](tolerance-table.md#the-numbers-the-contract-leaves-to-this-table). The
+suite permits the refusal within 1e-4 of the instant, relatively, at every rtol,
+and holds every column returned to the true order's: `state_event_tie`'s and
+`state_time_and`'s rows a millionth of a time unit either side of t* (#2046).
+In `state_time_sum`, where the order decides nothing, the columns are owed.
+
+**D15. Two switches located together whose joint classification has more than
+one solution** (G9). G9 classifies switches located together jointly, each
+one's flows read with the others on the branches the rule gives them. With
+`X' = if(Z > c, p, 1)` and `Z' = if(X > c, q, 1)`, p and q both negative, X and
+Z reach c at one instant, and that reading has two solutions, X on and Z back or
+Z on and X back; a third leaves the corner not at all, a slide on both surfaces.
+The condition as written (D13 (a)) reads both below, whose flows carry both
+across, so it picks none. Options:
+- (a) refused by name, plain runs and columns alike: a `SimulationError` with
+  the code `solver.branch_not_unique`, naming the switches and the instant, as
+  D5 refuses two slides' joint branch;
+- (b) the switches classified one at a time in a fixed order, the first's
+  condition as written and each next one's given the ones before, so the run
+  takes one solution, with the columns that move either crossing refused (D12).
+
+*Decided: (a).* The model's answer is not unique, and (b)'s answer would turn on
+the order in which the switches were declared. Its case is `joint_corner`
+(#2046).
+
 ## What no case checks yet
 
-Phase 3 adds a case for each of these before it relies on the guarantee:
+Nothing, since #2046 added a case for each line this list held:
 
-- Zeno behaviour whose gaps shrink geometrically, each a fraction of the last (D6
-  (b)'s first clause), and Zeno behaviour on a state switch (G10; #2046's
-  `zeno_time` is a time switch whose gaps fall under D6 (b)'s floor);
-- the compiled and interpreted paths side by side, beyond `cube_switch` (G12);
-- the JAX path on any switch, and the steady-state solver beyond two cases (G12);
+- Zeno behaviour whose gaps shrink geometrically, each a fraction of the last
+  (D6 (b)'s first clause), and Zeno behaviour on a state switch (G10):
+  `zeno_state`, the twisting oscillator;
+- the compiled and interpreted paths side by side, beyond `cube_switch` (G12):
+  every case with a state switch runs its plain points on the compiled code
+  too, beside `ode`'s, which are the interpreter's;
+- the JAX path on any switch, and the steady-state solver beyond two cases
+  (G12): `diffrax_window`, `diffrax_state`, `steady_switch`, `steady_slide`,
+  `steady_slide_newton` and `steady_clock_window`;
 - a model with thousands of switches, for the cost of the root function and the
-  batch (#1781's "many switches" risk, #1727);
+  batch (#1781's "many switches" risk, #1727): `many_switches_30`,
+  `many_switches_300` and `many_switches_3000`;
 - a state switch within the run's tolerance of an event's time, or of a time
-  switch's, but not on it (#945): #2046's `state_event_tie`, `state_time_sum`
-  and `state_time_and` check the exact tie and one time unit either side, and no
-  decision says what a crossing located only to the run's accuracy owes so near
-  an instant;
-- two switches located together whose joint classification has two solutions
-  (`joint_pair`'s (p, q) = (-1, -1), not swept): G9 classifies them together,
-  and no decision says which solution, or which refusal, is owed.
+  switch's, but not on it (#945): `state_event_tie`'s, `state_time_sum`'s and
+  `state_time_and`'s rows a millionth either side of t*, under D14;
+- two switches located together whose joint classification has two solutions:
+  `joint_corner`, under D15.
 
 ## The cases, and the guarantees each checks
 

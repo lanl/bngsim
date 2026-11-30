@@ -4,7 +4,9 @@
 outcome rides on the step sequence, each with how many of its runs passed and
 why the others failed. This writes it from what records measured, section by
 section (#1914's cases from a record of ``runs1914_1915``, #1915's, #1912's,
-#1913's and #2046's parts 1 and 2 from one of ``runs1915``), with ``_cases/_flips_input.py`` holding what a record cannot
+#1913's and #2046's parts 1, 2 and 3 from one of ``runs1915``; part 3's section
+also claims every state-switch case's compiled twins and the near ties' rows,
+``Section.claims``), with ``_cases/_flips_input.py`` holding what a record cannot
 give: the prose, the texts of each failure kind, and the entries no record of
 these sets can reproduce.
 
@@ -419,6 +421,25 @@ def kind_2046_2(key: str, pt: ST.Point) -> str | None:
     return _most(pt, run)
 
 
+def kind_2046_3(key: str, pt: ST.Point) -> str | None:
+    """#2046 part 3's, run by run. A compiled twin, or a near tie's row, fails
+    as its case's own points do, by its case's section's rule; where that rule
+    names no kind, and for part 3's own cases, each kind below is held to the
+    failure its text names. Any other failure is a finding, not a kind."""
+    if _lost(pt):
+        return None
+    home = next((s.name for s in I.SECTIONS if _case(key) in s.cases), None)
+    rule = KIND_RULES.get(home) if home != "2046-3" else None
+    got = rule(key, pt) if rule else None
+    if got:
+        return got
+
+    def run(sig: str) -> str | None:
+        return None
+
+    return _most(pt, run)
+
+
 KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
     "1914": kind_1914,
     "1915-1": kind_1915_1,
@@ -427,6 +448,7 @@ KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
     "1912": kind_1912,
     "2046-1": kind_2046_1,
     "2046-2": kind_2046_2,
+    "2046-3": kind_2046_3,
 }
 
 
@@ -528,108 +550,119 @@ def generate(records: dict[str, object], cases: dict) -> Generated:
     return g
 
 
+def _measured(sec, cases: dict) -> list[tuple[object, str]]:
+    """The (case, key) pairs a section measures: its cases' points that no
+    other section claims, and the points of other cases it claims
+    (``Section.claims``, #2046 part 3)."""
+    out = []
+    for name, case in cases.items():
+        mine = name in sec.cases
+        if not mine and sec.claims is None:
+            continue
+        for p in case._product():
+            key = case.key(p)
+            if _section_of(key) == sec.name:
+                out.append((case, key))
+    return out
+
+
 def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
     out: dict[str, tuple[int, str]] = {}
     why: dict[str, str] = {}
     n_runs = I.RUNS[sec.runs_name]
     rule = KIND_RULES.get(sec.name)
-    for name in sec.cases:
-        case = cases[name]
-        for p in case._product():
-            key = case.key(p)
-            pt = pts.get(key)
-            if pt is None or pt.n != n_runs:
-                have = 0 if pt is None else pt.n
+    for case, key in _measured(sec, cases):
+        pt = pts.get(key)
+        if pt is None or pt.n != n_runs:
+            have = 0 if pt is None else pt.n
+            g.problems.append(f"{key}: the record holds {have} runs of it, the section {n_runs}")
+            continue
+        if pt.lost:
+            g.problems.append(
+                f"{key}: {pt.lost} of its runs were lost by their jobs; run them again "
+                "(record --retry-lost)"
+            )
+            continue
+        if key in case.known:
+            if pt.passed:
+                g.problems.append(f"{key}: marked, but passed {pt.passed} of {pt.n} runs")
+            elif len(pt.types) > 1:
+                g.problems.append(f"{key}: marked, but failed as {sorted(pt.types)}")
+            elif sec.band and near_mark(pt):
+                g.problems.append(f"{key}: marked, but within {BAND} times of k on a run")
+            continue
+        if key in I.CARRIED:
+            passed, kind = I.CARRIED[key]
+            wrong = _carried_wrong(key, passed, kind, pt)
+            if wrong:
+                g.problems.append(wrong)
+            out[key] = (passed, kind)
+            g.source[key] = "carried"
+            continue
+        entry = None
+        if 0 < pt.passed < pt.n or (pt.passed == 0 and len(pt.types) > 1):
+            kind = _override(key) or (rule(key, pt) if rule else None)
+            if kind is None:
                 g.problems.append(
-                    f"{key}: the record holds {have} runs of it, the section {n_runs}"
+                    f"{key}: passed {pt.passed} of {pt.n}, failing as {dict(pt.sigs)}: no rule "
+                    "names this kind"
                 )
                 continue
-            if pt.lost:
-                g.problems.append(
-                    f"{key}: {pt.lost} of its runs were lost by their jobs; run them again "
-                    "(record --retry-lost)"
+            if MIXED in kind:
+                text = mixed_why(kind, {**_all_why(), **why})
+                if text is None:
+                    g.problems.append(f"{key}: its runs failed as {kind}, which no text joins")
+                    continue
+                why[kind] = text
+            entry = (pt.passed, kind)
+            g.source[key] = "override" if key in I.KIND_OVERRIDES else "measured"
+        elif pt.passed == 0:
+            nm = near_mark(pt) if sec.band else None
+            tag = _override(key) or (rule(key, _beside_short(pt)) if rule else None)
+            if nm and tag in I.NEAR_MARK_PHRASE:
+                kind = f"nearmark_{tag}_{_n(nm[0])}"
+                judged = len(pt.ratios)
+                on = (
+                    f"failed all {n_runs} runs {I.NEAR_MARK_PHRASE[tag]}"
+                    if judged == pt.n
+                    else f"failed all {n_runs} runs, {judged} of them {I.NEAR_MARK_PHRASE[tag]} "
+                    f"and the rest with its row on a stop come back short (#1799)"
                 )
-                continue
-            if key in case.known:
-                if pt.passed:
-                    g.problems.append(f"{key}: marked, but passed {pt.passed} of {pt.n} runs")
-                elif len(pt.types) > 1:
-                    g.problems.append(f"{key}: marked, but failed as {sorted(pt.types)}")
-                elif sec.band and near_mark(pt):
-                    g.problems.append(f"{key}: marked, but within {BAND} times of k on a run")
-                continue
-            if key in I.CARRIED:
-                passed, kind = I.CARRIED[key]
-                wrong = _carried_wrong(key, passed, kind, pt)
-                if wrong:
-                    g.problems.append(wrong)
-                out[key] = (passed, kind)
-                g.source[key] = "carried"
-                continue
-            entry = None
-            if 0 < pt.passed < pt.n or (pt.passed == 0 and len(pt.types) > 1):
-                kind = _override(key) or (rule(key, pt) if rule else None)
-                if kind is None:
-                    g.problems.append(
-                        f"{key}: passed {pt.passed} of {pt.n}, failing as {dict(pt.sigs)}: no rule "
-                        "names this kind"
-                    )
-                    continue
-                if MIXED in kind:
-                    text = mixed_why(kind, {**_all_why(), **why})
-                    if text is None:
-                        g.problems.append(f"{key}: its runs failed as {kind}, which no text joins")
-                        continue
-                    why[kind] = text
-                entry = (pt.passed, kind)
-                g.source[key] = "override" if key in I.KIND_OVERRIDES else "measured"
-            elif pt.passed == 0:
-                nm = near_mark(pt) if sec.band else None
-                tag = _override(key) or (rule(key, _beside_short(pt)) if rule else None)
-                if nm and tag in I.NEAR_MARK_PHRASE:
-                    kind = f"nearmark_{tag}_{_n(nm[0])}"
-                    judged = len(pt.ratios)
-                    on = (
-                        f"failed all {n_runs} runs {I.NEAR_MARK_PHRASE[tag]}"
-                        if judged == pt.n
-                        else f"failed all {n_runs} runs, {judged} of them {I.NEAR_MARK_PHRASE[tag]} "
-                        f"and the rest with its row on a stop come back short (#1799)"
-                    )
-                    over = "" if judged == pt.n else f" over those {judged}"
-                    why[kind] = (
-                        f"{on}, but at as little as {_n(nm[0])} times its tolerance against a median "
-                        f"of {_n(nm[1])}{over}: within {BAND:g} times of the allowance"
-                    )
-                    entry = (0, kind)
-                    g.source[key] = "measured"
-                else:
-                    g.problems.append(
-                        f"{key}: failed all {pt.n} runs as {sorted(pt.types)}, and is not marked"
-                    )
-                    continue
+                over = "" if judged == pt.n else f" over those {judged}"
+                why[kind] = (
+                    f"{on}, but at as little as {_n(nm[0])} times its tolerance against a median "
+                    f"of {_n(nm[1])}{over}: within {BAND:g} times of the allowance"
+                )
+                entry = (0, kind)
+                g.source[key] = "measured"
             else:
-                nr = near(pt, sec.band)
-                if nr is None:
-                    continue
-                if key in I.NEAR_TEXT:
-                    entry = (pt.n, I.NEAR_TEXT[key])
-                    g.source[key] = "near_text"
-                elif sec.band:
-                    kind = f"near_{_n(nr[0])}_{_n(nr[1])}"
-                    why[kind] = (
-                        f"passed all {n_runs} runs, but at up to {_n(nr[0])} times its tolerance "
-                        f"against a median of {_n(nr[1])}: within 2 times of the allowance from a "
-                        f"low median, or within {BAND:g} times of it"
-                    )
-                    entry = (pt.n, kind)
-                    g.source[key] = "measured"
-                else:
-                    g.problems.append(
-                        f"{key}: passed all {pt.n} runs, but rose to {nr[0]:.4g} times its "
-                        f"tolerance against a median of {nr[1]:.4g}: a near miss with no text"
-                    )
-                    continue
-            out[key] = entry
+                g.problems.append(
+                    f"{key}: failed all {pt.n} runs as {sorted(pt.types)}, and is not marked"
+                )
+                continue
+        else:
+            nr = near(pt, sec.band)
+            if nr is None:
+                continue
+            if key in I.NEAR_TEXT:
+                entry = (pt.n, I.NEAR_TEXT[key])
+                g.source[key] = "near_text"
+            elif sec.band:
+                kind = f"near_{_n(nr[0])}_{_n(nr[1])}"
+                why[kind] = (
+                    f"passed all {n_runs} runs, but at up to {_n(nr[0])} times its tolerance "
+                    f"against a median of {_n(nr[1])}: within 2 times of the allowance from a "
+                    f"low median, or within {BAND:g} times of it"
+                )
+                entry = (pt.n, kind)
+                g.source[key] = "measured"
+            else:
+                g.problems.append(
+                    f"{key}: passed all {pt.n} runs, but rose to {nr[0]:.4g} times its "
+                    f"tolerance against a median of {nr[1]:.4g}: a near miss with no text"
+                )
+                continue
+        out[key] = entry
     for key in I.CARRIED:
         if _section_of(key) == sec.name and key not in out:
             g.problems.append(f"{key}: carried, but not a point of the section's cases")
@@ -654,6 +687,10 @@ def _all_why() -> dict[str, str]:
 
 
 def _section_of(key: str) -> str | None:
+    """The section that measures ``key``: one that claims it, else its case's."""
+    for sec in I.SECTIONS:
+        if sec.claims is not None and sec.claims(key):
+            return sec.name
     case = key.split("|", 1)[0].split("[", 1)[0]
     for sec in I.SECTIONS:
         if case in sec.cases:
@@ -681,18 +718,20 @@ def _converge_check(g: Generated, records: dict, cases: dict) -> None:
     for sec in I.SECTIONS:
         if sec.set not in records:
             continue
-        secs = [c for c in sec.cases if cases[c].judge.converge]
-        if not secs:
+        owned: dict[str, set[str]] = {}
+        for case, key in _measured(sec, cases):
+            if case.judge.converge:
+                owned.setdefault(case.name, set()).add(key)
+        if not owned:
             continue
-        sub = {c: cases[c] for c in secs}
+        sub = {c: cases[c] for c in owned}
         kept = {
             c: {
                 k
-                for p in cases[c]._product()
-                if (k := cases[c].key(p)) not in left
-                and (k not in cases[c].exclude or k in _flips_keys())
+                for k in owned[c]
+                if k not in left and (k not in cases[c].exclude or k in _flips_keys())
             }
-            for c in secs
+            for c in owned
         }
         _, pts = ST.points(records[sec.set], sub, kept=kept)
         for key, pt in pts.items():
