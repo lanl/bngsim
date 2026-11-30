@@ -298,7 +298,7 @@ SECTIONS = (
                 "solver.branch_not_finite (#2055): no one strict mark holds it"
             ),
             "carrier_floor": (
-                "passed all 480 runs, at most 40 times its tolerance, but X never reaches 0 on this "
+                "passed all 480 runs, at most 40.4 times its tolerance, but X never reaches 0 on this "
                 "row (t* = 50): the columns' error at rtol 1e-12 is the floor every case meets "
                 "there (G11), 13 to 19 times their tolerance at the median, and past the "
                 "convergence rule's floor of 30 on up to 98 runs, where 1e-10 reads 3.4: left "

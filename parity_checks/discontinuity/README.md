@@ -1090,7 +1090,7 @@ against a closed form or a refusal the contract owes:
 | `graze_close` | the same at c = 6.24: crossings 2 apart where \|X'\| = 0.02 | one |
 | `graze_exact` | the same with c = aT²/2, a tangent at t = T: every column of a, T or c owes `SensitivityRefusedForParametersError` (G5, D12) | T = 25 and 12.5 |
 | `zeno_time` | Y grows while sin(1/(T - t)) > 0, whose crossings accumulate at T: every point owes D6's `solver.chattering` | T = 25 and 12.5 |
-| `many_crossings` | Y grows while cos(w·X) > c, X a counter clock: 300 crossings over the window, which G10's guard must not take for Zeno behaviour | w = 10π and π, c = 0 and 0.5 |
+| `many_crossings` | Y grows while cos(w·X) > c, X a counter clock: 300 crossings over the window (30 at w = π), which G10's guard must not take for Zeno behaviour | w = 10π and π, c = 0 and 0.5 |
 | `guard_sqrt`, `clamp_sqrt`, `abs_sqrt` | X drains through 0 at t* = x0/kd, and Y grows at `if(X>0,X^0.5,0)`, `sqrt(max(X,0))` or `sqrt(abs(X))` (BIOMD0000000373's form): branches not finite past their surface (D8). Plain runs only | t* = 10, 25 and 50 (past the window) |
 | `guard_pow`, `clamp_pow`, `abs_pow` | the same at X^1.5, with the columns | as above |
 | `log_surface` | Y grows at `if(X>0,log(X),0)`, not finite on its own surface: a run whose window reaches t* owes D8's `solver.branch_not_finite` | as above |
@@ -1104,10 +1104,11 @@ and says which code it carried.
 column's integrand goes as (t* - t)^(-1/2) there: a crossing located a time d
 short of t* moves dY/dkd by t*·sqrt(d/kd). d is wherever the root lands in
 CVODES's bracket, up to 100·uround·(|t| + |h|), so the error is set by the
-root's last bits, as their square root, and not by rtol. On main, the guard's
-dY/dkd at rtol 1e-12 is 1.6e3 times its tolerance at t* = 10 and 2.1e5 times at
-t* = 25 (under 1e3 everywhere at 1e-10), and the clamp's and the abs's columns
-are refused (`sens.unsupported`). The X^1.5 drains are no more finite past the
+root's last bits, as their square root, and not by rtol. On main, as the suite
+judges them, the guard's columns reach 2.1e3 (t* = 10) and 2.8e3 (t* = 25) times
+their tolerance at rtol 1e-10 and 9.5e4 to 3.2e5 at 1e-12, while the row whose X
+never reaches 0 passes; the clamp's and the abs's columns are refused
+(`sens.unsupported`). The X^1.5 drains are no more finite past the
 surface, and their slope there is finite.
 
 **The judges and budgets.** `graze_close` takes k = 5e3: near a graze each
@@ -1125,8 +1126,8 @@ which only marks, slices, texts and the table changed). The 260 marks fail on
 all 480. Every other point passes on all 480, apart from 50 left out in
 `_cases/_flips.py` (`FLIPS_2046`): 22 of `log_surface`'s column points, which
 fail every run but as `run.failed` on some and with a solver code on the others
-(all 7,453 of the record's `run.failed` notes are CVODES returning an output
-time from a step that does not span it). Both are `SimulationError`s, but the
+(all 7,453 of `log_surface`'s `run.failed` notes in the record are CVODES
+returning an output time from a step that does not span it). Both are `SimulationError`s, but the
 table holds a point that fails as two (outcome, subclass) types as a type flip,
 as it does #1915's;
 #1799's short row on a stop, on the drains' aligned and offset grids at rtol
@@ -1139,9 +1140,10 @@ median, past the rule's floor of 30 on up to 98 runs). The sweep adds 1,122
 rows.
 
 * **#2079 (new)**: a state that touches its threshold and leaves it is
-  refused as come to rest on the surface whenever a row falls at the touch,
-  plain runs included (`graze_exact`'s column runs on a grid with a row at
-  T; marked against #2055, which owes their refusal).
+  refused as come to rest on the surface whenever a row falls at or near the
+  touch, plain runs included (`graze_exact`'s column runs on a grid with a row
+  at T, or at T = 25 ± 2.5e-3 on offset31, where the T = 12.5 row's ±1.25e-3
+  returns; marked against #2055, which owes their refusal).
 * **#2080 (new)**: a switch on a counter clock's state is read both as a state
   switch and as a clock condition, and every column that moves its crossings
   is refused as a tie with itself (`many_crossings`, all 60 column points).
@@ -1155,8 +1157,8 @@ rows.
   `graze_exact`'s columns are returned, or refused as come to rest; `zeno_time`
   is refused as `run.failed`, where D6 owes `solver.chattering`; and
   `log_surface`'s plain runs return a value where D8 owes
-  `solver.branch_not_finite`. That value is right, to 72 to 80 times rtol at
-  1e-6 and 859 to 918 at 1e-12:
+  `solver.branch_not_finite`. That value is right, to 72 to 84 times its
+  tolerance at rtol 1e-6 and 859 to 927 at 1e-12:
   today's live comparison flips the branch inside the step that crosses, which
   G1 forbids.
 

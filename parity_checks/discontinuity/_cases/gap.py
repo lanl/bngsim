@@ -171,18 +171,19 @@ DRAIN_LAWS = {
 #: of t* moves dY/dkd by about t*·sqrt(d/kd). d is wherever the root lands in
 #: CVODES's bracket, up to 100·uround·(|t| + |h|) (2.2e-13 at t = 10), so the
 #: error is set by the root's last bits, as their square root, and not by rtol.
-#: On main 97485c0a, the guard's dY/dkd at t = 30 at rtol 1e-12 is 1.6e3 times
-#: its tolerance where t* = 10 and 2.1e5 times where t* = 25 (under 1e3 on
-#: every row at rtol 1e-10); the clamp's and the abs's columns are refused
-#: (sens.unsupported). So the q = 1/2 drains sweep plain runs, and the q = 3/2
+#: On main 97485c0a, as the suite judges them, the guard's columns reach 2.1e3
+#: (t* = 10) and 2.8e3 (t* = 25) times their tolerance at rtol 1e-10, and 9.5e4
+#: to 3.2e5 at 1e-12, while the row whose X never reaches 0 passes; the clamp's
+#: and the abs's columns are refused (sens.unsupported). So the q = 1/2 drains sweep plain runs, and the q = 3/2
 #: ones, whose slope at 0 is finite and whose branches are no more finite past
 #: the surface, the columns.
 SQRT_COLUMNS = (
     "plain runs only: X^0.5's slope is infinite at X = 0, so a column's integrand goes as "
     "(t* - t)^(-1/2) there, and a crossing located a time d short of t*, wherever the root "
-    "lands in CVODES's bracket, moves dY/dkd by t*·sqrt(d/kd): at rtol 1e-12 the guard's is "
-    "1.6e3 times its tolerance at t* = 10 and 2.1e5 times at t* = 25 on main, and the clamp's "
-    "and the abs's columns are refused (sens.unsupported). The q = 3/2 drains sweep the columns."
+    "lands in CVODES's bracket, moves dY/dkd by t*·sqrt(d/kd): on main the guard's columns "
+    "reach 2.1e3 to 2.8e3 times their tolerance at rtol 1e-10 and 9.5e4 to 3.2e5 at 1e-12, and "
+    "the clamp's and the abs's are refused (sens.unsupported). The q = 3/2 drains sweep the "
+    "columns."
 )
 
 
@@ -311,8 +312,8 @@ _CASES = (
             k_state=5e3,
             k_sens=5e3,
             why=(
-                "crossings at 24 and 26 where |X'| = 0.02, a tenth of a graze's distance from "
-                "the peak: each is located only to the run's error in X over |X'|, about "
+                "crossings at 24 and 26 where |X'| = 0.02, c 0.01 under the peak of 6.25 "
+                "(graze_near's 0.15 under it): each is located only to the run's error in X over |X'|, about "
                 "rtol*X/|X'| = 312 rtol, and Y and every column read both crossing times, so "
                 "Y's error is about 2*312 rtol, 312 times its tolerance at a peak of 2, by the "
                 "problem's own conditioning. Over #2046's 480 draws the worst is 2,450 times "
@@ -433,8 +434,9 @@ GRAZE_RETURNED = (
 )
 GRAZE_REST = (
     "SimulationError",
-    "#2055: a grazing jump's moving columns owe their refusal (G5, D12); today a row at the "
-    "touch has the run refused as come to rest on the surface (#2079)",
+    "#2055: a grazing jump's moving columns owe their refusal (G5, D12); today a row at or "
+    "near the touch (offset31's lie 2.5e-3 from T = 25) has the run refused as come to rest "
+    "on the surface (#2079)",
 )
 ZENO_FAILED = (
     "SimulationError",
