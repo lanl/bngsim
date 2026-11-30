@@ -28,8 +28,11 @@ For each model, [`roundtrip.py`](roundtrip.py):
 
 The reference is ExprTk itself, so the check reads nothing of the tree's own
 grammar. A positive control: a parser that reads `a-b-c` as `a-(b-c)`, and
-prints it so that it reads back, changes 880 values in 13 of 100 corpus models,
-in each of which the round trip of step 1 passed.
+prints it so that it reads back (`_BINARY`'s `"+"` and `"-"` set to `(7, 7)`),
+changes 880 values in 13 of 100 corpus models, in each of which the round trip
+of step 1 passed. The 100 were the first 60 BNGL networks of
+`~/.cache/bngsim/networks` and the first 40 `BIOMD00000000*` models of
+`rr_parity/models`, by file name.
 
 ## Running it
 

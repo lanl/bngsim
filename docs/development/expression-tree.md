@@ -169,8 +169,10 @@ such a model can be given no printed conditional.
   run, 40,000 generated texts (random white space, sign runs, juxtapositions,
   symbols before brackets, every operator spelling) and 45,000 random strings of
   tokens, found no value that differs. Where the engine took a text the tree
-  refused, the text held a comment, ExprTk's `if` statement or an assignment;
-  where it refused one the tree read, the text held a run of signs.
+  refused, the text held a comment, ExprTk's `if` statement or an assignment.
+  Where it refused a generated text the tree read, the text held a run of signs;
+  the token strings it so refused named a variable the test model lacks (`ak`,
+  two names the string builder ran together).
 - **Round trip.** Parse, print and parse again gives the same tree and the same
   text, for those texts, for random trees, and for every expression of every
   model in `tests/data`, `benchmarks/models/net`, `parity_checks/fd_sens` and
