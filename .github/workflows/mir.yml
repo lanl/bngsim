@@ -15,8 +15,9 @@ name: mir-jit
 # job builds -DBNGSIM_ENABLE_MIR=ON and runs the codegen suite under
 # BNGSIM_CODEGEN_JIT=mir on Linux x86_64 and aarch64 (#1490), macOS x86_64,
 # macOS arm64 (#2) and Windows (#3, the Windows import-resolver work).
-# test_mir_equivalence.py asserts the JIT path is bit-identical to the cc backend (both compile the same C source) and
-# matches the compiler-free ExprTk baseline — the equivalence the issues ask CI
+# test_mir_equivalence.py asserts the JIT path is bit-identical to the cc
+# backend (both compile the same C source) and matches the compiler-free ExprTk
+# baseline — the equivalence the issues ask CI
 # to guard.
 #
 # KLU is intentionally OFF here: the MIR backend JITs the ODE RHS and is
