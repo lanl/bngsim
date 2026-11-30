@@ -62,7 +62,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
-import itertools
 import json
 import math
 import os
@@ -1795,49 +1794,35 @@ def _sensitivity_names_from(args: argparse.Namespace) -> Iterator[None]:
 
 @contextlib.contextmanager
 def _written_whole(path: str) -> Iterator[str]:
-    """A name to write *path* at, put in place only once the file is whole: a
-    command its --deadline ends (issue #2016), or that fails while writing,
-    leaves the file that was there, not a file cut short.
+    """A name to write *path* at, copied into *path* only once the file is
+    whole: a command its --deadline ends (issue #2016) leaves the file that
+    was there, not one cut short.
 
-    The file *path* names is the one replaced, through a link, and keeps its
-    mode. Where a rename cannot stand for writing the file (a second hard link
-    to it, a folder this command cannot add a file to), it is written in place,
-    as it was before."""
+    The writer writes a temporary file of the same suffix (its format is read
+    from the suffix of *path*, not of a file a link names). The bytes are then
+    written into *path* in place, as writing it directly would: through a link,
+    to every hard link, keeping the file's mode, owner, ACLs and extended
+    attributes, and refused where the file is not writable. That copy holds
+    the lock a deadline takes, so it is never cut short, and once the deadline
+    has fired it is not made. Without --deadline, and for a FIFO or another
+    file that is not a regular one (writing it may wait for a reader), the
+    file is written directly, as it always was."""
+    import shutil
+
     from bngsim import _phases
 
-    real = os.path.realpath(path)
     try:
-        st: os.stat_result | None = os.stat(real)
+        st: os.stat_result | None = os.stat(path)
     except OSError:
         st = None
-    if st is not None and st.st_nlink > 1:
+    if not _phases.counting() or (st is not None and not stat.S_ISREG(st.st_mode)):
+        # No deadline (the file is written as it always was), or a FIFO.
         yield path
         return
-    # Short, whatever the name's length; the format is read from the suffix.
-    tmp = os.path.join(
-        os.path.dirname(real),
-        f".bngsim-{os.getpid()}-{next(_PARTIALS)}.partial{os.path.splitext(real)[1]}",
-    )
-    try:
-        # 0o666 less the umask, as open(path, "w") makes a new file.
-        os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
-    except OSError:
-        yield path
-        return
-    with _phases.scratch(tmp):
-        try:
-            yield tmp
-            if st is not None:
-                os.chmod(tmp, stat.S_IMODE(st.st_mode))
-            os.replace(tmp, real)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
-
-
-#: Numbers the --out files written under a temporary name, within a process.
-_PARTIALS = itertools.count()
+    with _phases.scratch_file(os.path.splitext(path)[1]) as tmp:
+        yield tmp
+        with _phases.unless_stopping(), open(tmp, "rb") as src, open(path, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
 
 
 def _write_out(result: Any, args: argparse.Namespace) -> str | None:
@@ -1942,7 +1927,7 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
     if budget < args.budget:
         # The deadline, not --budget, was the limit: say so where the report
         # says to pass a larger budget (issue #2016).
-        payload["budget"] = {"given": float(args.budget), "used": budget, "cut_by": "--deadline"}
+        payload["budget"] = {"given": float(args.budget), "limit": budget, "cut_by": "--deadline"}
         if any(c.get("status") == "timeout" for c in payload["check"].get("checks", [])):
             note = (
                 f" The budget was {budget:.3g} s, what --deadline {args.deadline:g} left of "

@@ -8,15 +8,17 @@ seconds spent in each, and stops the child processes it started (BNG2.pl, the
 compiler) before it ends.
 
 Nothing here is on unless the command turns it on with :func:`begin`, so a
-library caller pays a flag test per phase. Phases nest: time is charged to the
+library caller pays a flag test per phase, per child process it starts and per
+scratch path, and takes no lock. Phases nest: time is charged to the
 innermost, so a compile inside a run is the compile's. Only the thread that
 began counting marks phases; a worker thread's time is its caller's phase.
 
-Once the command starts stopping its children, none may start (a pool thread
-starting the next compile gets :class:`Stopping`), and the
-scratch paths registered (a half-built library, BNG2.pl's working directory, a
-file being written in place of ``--out``) are removed: the process ends with
-``os._exit``, which runs no ``finally`` clause.
+Once the command starts stopping its children, none may start and no scratch
+may be made (a pool thread starting the next compile gets :class:`Stopping`),
+and the scratch paths registered (a half-built library, BNG2.pl's working
+directory, the temporary file ``--out`` is written to first) are removed: the
+process ends with ``os._exit``, which runs no ``finally`` clause. A forked
+child starts with nothing counting and a lock of its own.
 """
 
 from __future__ import annotations
@@ -136,8 +138,11 @@ def snapshot() -> tuple[str | None, dict[str, float]]:
         return (_stack[-1] if _stack else None), spent
 
 
-class Stopping(RuntimeError):
-    """The command is ending at its deadline: no child process may start."""
+class Stopping(BaseException):
+    """The command is ending at its deadline: no child process may start, and
+    no scratch be made. A ``BaseException``, so code that recovers from an
+    ``Exception`` (a failed compile falling back to the interpreter) does not
+    carry on as if it were one."""
 
 
 P = TypeVar("P")
@@ -152,7 +157,11 @@ def started(start: Callable[[], P], stop: Callable[[P], None]) -> Iterator[P]:
     Starting and registering are one step under the registry's lock, so a
     child either is started before the command begins to stop, and is stopped
     with the rest, or is not started at all (:class:`Stopping`): a pool thread
-    cannot start one in between that nothing stops."""
+    cannot start one in between that nothing stops. Where nothing is
+    counting (no --deadline), it starts the child and nothing else."""
+    if not _active[0]:
+        yield start()
+        return
     with _lock:
         if _stopping[0]:
             raise Stopping("the command is ending at its --deadline")
@@ -170,8 +179,14 @@ def started(start: Callable[[], P], stop: Callable[[P], None]) -> Iterator[P]:
 @contextlib.contextmanager
 def scratch(path: str | os.PathLike[str]) -> Iterator[None]:
     """Register *path*, a file or directory the caller removes when it is done,
-    for :func:`stop_children` to remove if the command ends first."""
+    for :func:`stop_children` to remove if the command ends first. Where nothing
+    is counting it does nothing."""
+    if not _active[0]:
+        yield
+        return
     with _lock:
+        if _stopping[0]:
+            raise Stopping("the command is ending at its --deadline")
         _keys[0] += 1
         key = _keys[0]
         _scratch[key] = Path(path)
@@ -182,6 +197,45 @@ def scratch(path: str | os.PathLike[str]) -> Iterator[None]:
             _scratch.pop(key, None)
 
 
+def counting() -> bool:
+    """Whether a command is counting its phases: a --deadline is running."""
+    return _active[0]
+
+
+@contextlib.contextmanager
+def scratch_file(suffix: str) -> Iterator[str]:
+    """A new, empty temporary file, ending in *suffix*, registered as scratch:
+    removed when the block ends, or with the children if the command ends
+    first. Made under the registry's lock, so none is made once stopping."""
+    import tempfile
+
+    with _lock:
+        if _stopping[0]:
+            raise Stopping("the command is ending at its --deadline")
+        fd, name = tempfile.mkstemp(prefix="bngsim-out-", suffix=suffix)
+        os.close(fd)
+        _keys[0] += 1
+        key = _keys[0]
+        _scratch[key] = Path(name)
+    try:
+        yield name
+    finally:
+        with _lock:
+            _scratch.pop(key, None)
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+
+
+@contextlib.contextmanager
+def unless_stopping() -> Iterator[None]:
+    """Hold the registry's lock for the block, so a deadline that fires waits
+    for it to end; and raise :class:`Stopping` instead once it has fired."""
+    with _lock:
+        if _stopping[0]:
+            raise Stopping("the command is ending at its --deadline")
+        yield
+
+
 def at_stop(cleanup: Callable[[], None]) -> None:
     """Run *cleanup* when the command ends at its deadline, as ``atexit`` would
     at a normal exit."""
@@ -190,8 +244,8 @@ def at_stop(cleanup: Callable[[], None]) -> None:
 
 
 def stop_children() -> None:
-    """End every child process registered, and any registered after this, and
-    remove the scratch paths registered: the command ends at its deadline.
+    """End every child process registered, and remove the scratch paths
+    registered: the command ends at its deadline. After this none may start.
     Where a command is counting, also kill what remains of the processes it
     started that no caller registered (AMICI's build), and nothing it
     inherited. Nothing here raises: the command must still end."""
@@ -223,14 +277,14 @@ def stop_children() -> None:
             cleanup()
 
 
-def _children_of(pid: int) -> set[int] | None:
-    """The processes whose parent is *pid*, or ``None`` where they cannot be
-    listed (not POSIX, no ``pgrep``)."""
-    if os.name != "posix" or shutil.which("pgrep") is None:
+def _parents() -> dict[int, int] | None:
+    """Every process's parent, by pid, in one listing, or ``None`` where it
+    cannot be made (not POSIX, no ``ps``)."""
+    if os.name != "posix" or shutil.which("ps") is None:
         return None
     try:
         out = subprocess.run(
-            ["pgrep", "-P", str(pid)],
+            ["ps", "-A", "-o", "pid=,ppid="],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -238,28 +292,64 @@ def _children_of(pid: int) -> set[int] | None:
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return None
-    return {int(word) for word in out.split()}
+    parents: dict[int, int] = {}
+    for line in out.splitlines():
+        words = line.split()
+        if len(words) == 2 and words[0].isdigit() and words[1].isdigit():
+            parents[int(words[0])] = int(words[1])
+    return parents
+
+
+def _children_of(pid: int) -> set[int] | None:
+    """The processes whose parent is *pid*, or ``None`` where they cannot be
+    listed."""
+    parents = _parents()
+    if parents is None:
+        return None
+    return {child for child, parent in parents.items() if parent == pid}
 
 
 def _started_since(inherited: set[int] | None) -> list[int]:
     """This process's descendants, but for the children it had when counting
-    began and theirs; empty where those were not listed."""
+    began and theirs; empty where those were not listed. One listing of every
+    process, however many there are."""
     if inherited is None:
         return []
+    parents = _parents()
+    if parents is None:
+        return []
+    by_parent: dict[int, list[int]] = {}
+    for child, parent in parents.items():
+        by_parent.setdefault(parent, []).append(child)
+    me = os.getpid()
     found: list[int] = []
-    todo = [os.getpid()]
+    todo = [c for c in sorted(by_parent.get(me, [])) if c not in inherited]
     while todo:
-        parent = todo.pop()
-        children = _children_of(parent)
-        if children is None:
-            break
-        for pid in sorted(children):
-            if parent == os.getpid() and pid in inherited:
-                continue
-            if pid not in found:
-                found.append(pid)
-                todo.append(pid)
+        pid = todo.pop()
+        if pid in found or pid == me:
+            continue
+        found.append(pid)
+        todo.extend(by_parent.get(pid, []))
     return found
+
+
+def _after_fork_in_child() -> None:
+    """A forked child starts with nothing counting and a lock of its own: the
+    parent's may have been held by another thread at the fork."""
+    global _lock
+    _lock = threading.RLock()
+    _active[0] = False
+    _stopping[0] = False
+    _inherited[0] = None
+    _stack.clear()
+    _spent.clear()
+    _children.clear()
+    _scratch.clear()
+    _at_stop.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def kill_group(proc: subprocess.Popen) -> None:

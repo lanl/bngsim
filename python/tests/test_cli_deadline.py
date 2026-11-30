@@ -18,6 +18,7 @@ import contextlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -156,6 +157,8 @@ def test_a_slow_compile_is_stopped_and_the_next_command_compiles(tmp_path):
     run, elapsed = _bngsim(*args, "--deadline", "6", env=env)
     error = _deadline_error(run, 6.0, elapsed, "compile")
     assert "compiling the model's code" in error["message"]
+    # The stop is not a failed compile the run falls back from (round 3).
+    assert "codegen failed" not in run.stderr
     started = [int(p) for p in pids.read_text().split()]
     assert started and all(_gone(p) for p in started)
     # Nothing half-built was left to be taken for a library.
@@ -255,6 +258,7 @@ def test_nothing_is_counted_unless_a_command_turns_it_on():
 
 def test_a_child_is_stopped_only_while_it_runs(monkeypatch):
     monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_at_stop", [])
     stopped = []
     try:
         _phases.begin("run")
@@ -317,6 +321,7 @@ def test_a_sharded_compile_leaves_no_compiler_and_no_debris(tmp_path, supervised
 
 
 @posix_only
+@pytest.mark.skipif(shutil.which("ps") is None, reason="POSIX-specific: lists processes with ps")
 def test_the_error_reaches_stderr_and_an_unregistered_child_is_stopped(tmp_path):
     # As AMICI's build does: standard error pointed at a log, and a child
     # process bngsim did not start itself.
@@ -349,17 +354,24 @@ def to_csv(self, path, **kw):
     time.sleep(60)
 bngsim.Result.to_csv = to_csv
 """
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    env = {"TMPDIR": str(tmp)}
     run, elapsed = _bngsim(
-        "run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", "4", "--json", script=slow
-    )
+        "run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", "4", "--json",
+        script=slow, env=env,
+    )  # fmt: skip
     _deadline_error(run, 4.0, elapsed, "run")
     assert out.read_text() == "the file that was there\n"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["run.csv"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["run.csv", "tmp"]
+    assert list(tmp.iterdir()) == []
     # Whole, it is put in place.
-    done, _ = _bngsim("run", DECAY, "--t-end", "1", "--out", str(out), "--json")
+    done, _ = _bngsim(
+        "run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", "120", "--json", env=env
+    )
     assert done.returncode == 0, done.stderr
     assert out.read_text().startswith("time")
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["run.csv"]
+    assert list(tmp.iterdir()) == []
 
 
 def _bng2_standin(tmp_path: Path, body: str) -> tuple[dict, Path]:
@@ -439,6 +451,7 @@ def test_phases_are_marked_on_the_thread_that_began_counting():
 
 def test_no_child_starts_once_the_command_is_stopping(tmp_path, monkeypatch):
     monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_at_stop", [])
     started = []
     junk = tmp_path / "half-built"
     junk.mkdir()
@@ -535,6 +548,7 @@ bngsim.Simulator.steady_state = lambda self, **k: time.sleep(60)
 
 def test_stopping_survives_a_cleanup_that_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_at_stop", [])
     later = tmp_path / "later"
     later.mkdir()
     ran = []
@@ -556,9 +570,13 @@ def test_stopping_survives_a_cleanup_that_raises(tmp_path, monkeypatch):
     assert not later.exists() and ran == [1]
 
 
-def _run_out(out: Path) -> subprocess.CompletedProcess:
-    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--out", str(out), "--json")
-    assert run.returncode == 0, run.stderr
+def _run_out(out: Path, ok: bool = True) -> subprocess.CompletedProcess:
+    # Under a deadline: without one, the file is written as it always was.
+    run, _ = _bngsim(
+        "run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", "120", "--json"
+    )
+    if ok:
+        assert run.returncode == 0, run.stderr
     return run
 
 
@@ -618,7 +636,140 @@ def test_check_says_the_deadline_cut_its_budget():
     assert run.returncode == _cli.EXIT_CHECK_FAILED, run.stderr
     d = json.loads(run.stdout)
     assert d["budget"]["given"] == 600.0 and d["budget"]["cut_by"] == "--deadline"
-    assert 0 < d["budget"]["used"] < 12
+    assert 0 < d["budget"]["limit"] < 12
     assert "a later --deadline gives the checks more time" in d["check"]["next"]
     plain, _ = _bngsim("check", DECAY, "--t-end", "1", "--json")
     assert "budget" not in json.loads(plain.stdout)
+
+
+# ─── Review round 3 ─────────────────────────────────────────────────────────
+
+
+@posix_only
+def test_out_through_a_link_takes_the_format_of_the_name_given(tmp_path):
+    import numpy as np
+
+    target = tmp_path / "target.dat"
+    target.write_text("old\n")
+    link = tmp_path / "link.npz"
+    link.symlink_to(target)
+    _run_out(link)
+    assert link.is_symlink()
+    with np.load(link) as arrays:
+        assert "time" in arrays.files or len(arrays.files) > 0
+
+
+@posix_only
+def test_out_that_is_not_writable_is_refused_and_kept(tmp_path):
+    out = tmp_path / "keep.csv"
+    out.write_text("precious\n")
+    out.chmod(0o444)
+    try:
+        run = _run_out(out, ok=False)
+        assert run.returncode == _cli.EXIT_ERROR, run.stderr
+        assert "Permission denied" in run.stderr
+        assert out.read_text() == "precious\n"
+    finally:
+        out.chmod(0o644)
+
+
+@posix_only
+def test_out_to_a_fifo_reaches_its_reader(tmp_path):
+    import threading
+
+    fifo = tmp_path / "pipe.csv"
+    os.mkfifo(fifo)
+    got = []
+    reader = threading.Thread(target=lambda: got.append(fifo.read_text()))
+    reader.start()
+    _run_out(fifo)
+    reader.join(30)
+    assert got and got[0].startswith("time")
+    assert stat.S_ISFIFO(os.stat(fifo).st_mode)
+
+
+@pytest.mark.skipif(
+    shutil.which("xattr") is None,
+    reason="POSIX-specific: the xattr command (macOS) sets the attribute",
+)
+def test_out_keeps_extended_attributes(tmp_path):
+    out = tmp_path / "a.csv"
+    out.write_text("old\n")
+    subprocess.run(["xattr", "-w", "user.note", "x", str(out)], check=True)
+    _run_out(out)
+    names = subprocess.run(["xattr", str(out)], capture_output=True, text=True).stdout
+    assert "user.note" in names
+
+
+def test_a_run_that_ends_after_the_deadline_writes_nothing(tmp_path):
+    out = tmp_path / "run.csv"
+    out.write_text("the file that was there\n")
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    late = """
+import time, bngsim
+from bngsim import _phases
+real = bngsim.Simulator.run
+def run(self, *a, **k):
+    # Finished, but only once the deadline has fired: the write comes after.
+    result = real(self, *a, **k)
+    for _ in range(2000):
+        if _phases._stopping[0]:
+            break
+        time.sleep(0.005)
+    return result
+bngsim.Simulator.run = run
+"""
+    run, _ = _bngsim(
+        "run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", "4", "--json",
+        script=late, env={"TMPDIR": str(tmp)},
+    )  # fmt: skip
+    assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+    assert out.read_text() == "the file that was there\n"
+    assert list(tmp.iterdir()) == []
+
+
+def test_the_registry_takes_no_lock_without_a_deadline(tmp_path):
+    import threading
+
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with _phases._lock:
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    held.wait(10)
+    try:
+        with _phases.started(lambda: "c", lambda p: None) as c, _phases.scratch(tmp_path):
+            assert c == "c"
+    finally:
+        release.set()
+        t.join()
+
+
+@posix_only
+def test_a_forked_child_gets_a_lock_of_its_own():
+    import threading
+
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with _phases._lock:
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    held.wait(10)
+    try:
+        pid = os.fork()
+        if pid == 0:  # the child: the parent's lock is held by a thread it has not
+            os._exit(0 if _phases._lock.acquire(timeout=5) else 1)
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+    finally:
+        release.set()
+        t.join()
