@@ -308,7 +308,13 @@ def test_the_gap_closed_forms_owe_what_the_contract_does():
     for cols in ((), ("k",)):
         owed = zeno.owes({"T": 25.0, "k": 1.0}, cols)
         assert (owed.refusal, owed.code) == ("SimulationError", "solver.chattering"), cols
+    assert tuple(graze.crossings_fn(base)) == (25.0,)
     log = CF.log_drain()
+    # t* is a crossing where the window reaches it, so the aligned and offset
+    # grids put rows on and beside it.
+    assert tuple(log.crossings_fn({"kd": 1.0, "x0": 10.0})) == (10.0,)
+    assert tuple(log.crossings_fn({"kd": 0.4, "x0": 10.0})) == (25.0,)
+    assert tuple(log.crossings_fn({"kd": 0.2, "x0": 10.0})) == ()
     for kd, owes in ((1.0, True), (0.4, True), (0.2, False), (10.0 / 30.0, False)):
         for cols in ((), ("kd", "x0")):
             owed = log.owes({"kd": kd, "x0": 10.0}, cols)
@@ -335,6 +341,9 @@ def test_the_gap_cases_take_the_state_grids_hair_and_their_drains_columns_by_q()
     for name, (_, _, _, q) in gap.DRAIN_LAWS.items():
         want = ((),) if q == 0.5 else ((), gap.DRAIN_COLS)
         assert BY_NAME[name].axes.sens == want, name
+        # Only the difference-quotient drains are cut short (#2081).
+        cut = name in ("clamp_pow", "abs_pow")
+        assert BY_NAME[name].timeout == (gap.DQ_TIMEOUT if cut else 20.0), name
 
 
 def test_the_drain_specs_read_each_law_on_its_own_side_and_stay_finite_past_it():

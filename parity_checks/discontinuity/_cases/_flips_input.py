@@ -296,8 +296,9 @@ SECTIONS = (
             "d8_type": (
                 "failed every run, refused as run.failed on some (CVODES returned an output time "
                 "from a step that does not span it) and with a solver code on the others "
-                "(CV_CONV_FAILURE, or no progress with h under 1e-147), where D8 owes "
-                "solver.branch_not_finite (#2055): no one strict mark holds it"
+                "(CV_CONV_FAILURE, or no progress with h from 1e-148 to 7e-138), where D8 owes "
+                "solver.branch_not_finite (#2055): two (outcome, subclass) types, which no one "
+                "mark of the table's rule holds, though both are SimulationErrors"
             ),
             "carrier_floor": (
                 "passed all 480 runs, at most 40.4 times its tolerance, but X never reaches 0 on this "

@@ -340,22 +340,25 @@ def kind_1912(key: str, pt: ST.Point) -> str | None:
 
 
 def kind_2046_1(key: str, pt: ST.Point) -> str | None:
-    """#2046 part 1's, each held to the failure its text names: a row on a
-    stop come back short (#1799); on the clamp's and the abs's difference
-    quotient (#2081) X's own column off, alone or beside short rows; and
-    ``log_surface``'s columns, which fail every run but as run.failed on some
-    and with a solver code on others, where D8 owes its refusal (#2055)."""
+    """#2046 part 1's, each held to the failure its text names: a sensitivity
+    run's row on a stop come back short (#1799); on the clamp's and the abs's
+    difference quotient (#2081) X's own column off on one run, alone or beside
+    short rows; and ``log_surface``'s columns, which fail every run but as
+    run.failed on some and with a solver code on others, where D8 owes its
+    refusal (#2055). A failure any text does not name, more runs of X's column
+    among them, is a finding, not a kind."""
     if _lost(pt):
         return None
     name = _case(key)
-    short = {"short_row", "late_row"}
+    columns = _sens(key) != "none"
     sigs = set(pt.sigs)
-    if pt.passed and sigs <= short:
+    if pt.passed and columns and sigs == {"short_row"}:
         return "short"
-    if name in ("clamp_pow", "abs_pow") and pt.passed:
-        dq = sigs & {"tol:dX()/dkd"}
-        if dq and sigs <= short | dq:
-            return "short_or_dq" if sigs & short else "dq_column"
+    if name in ("clamp_pow", "abs_pow") and pt.passed and pt.sigs.get("tol:dX()/dkd") == 1:
+        if sigs == {"tol:dX()/dkd"}:
+            return "dq_column"
+        if sigs == {"tol:dX()/dkd", "short_row"}:
+            return "short_or_dq"
     if (
         name == "log_surface"
         and pt.passed == 0

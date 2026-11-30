@@ -1719,12 +1719,18 @@ def test_2046s_rule_holds_each_kind_to_its_failure():
 
     guard = "guard_pow|rtol=1e-12,grid=aligned2,sens=kd+x0"
     assert G.kind_2046_1(guard, pt(guard, {"short_row": 1})) == "short"
+    assert G.kind_2046_1(guard, pt(guard, {"late_row": 1})) is None
+    plain = guard.replace("sens=kd+x0", "sens=none")
+    assert G.kind_2046_1(plain, pt(plain, {"short_row": 1})) is None
     assert G.kind_2046_1(guard, pt(guard, {"tol:dX()/dkd": 1})) is None
     assert G.kind_2046_1(guard, pt(guard, {"short_row": 10}, passed=0)) is None
     for name in ("clamp_pow", "abs_pow"):
         k = f"{name}[kd=0.4]|rtol=1e-10,grid=u31,sens=kd+x0"
         assert G.kind_2046_1(k, pt(k, {"tol:dX()/dkd": 1})) == "dq_column"
         assert G.kind_2046_1(k, pt(k, {"short_row": 15, "tol:dX()/dkd": 1})) == "short_or_dq"
+        # The texts say one run: two are a finding.
+        assert G.kind_2046_1(k, pt(k, {"tol:dX()/dkd": 2})) is None
+        assert G.kind_2046_1(k, pt(k, {"short_row": 15, "tol:dX()/dkd": 2})) is None
         assert G.kind_2046_1(k, pt(k, {"tol:dY()/dkd": 1})) is None
         assert G.kind_2046_1(k, pt(k, {"tol:dX()/dkd": 1, "tol:dY()/dkd": 1})) is None
         assert G.kind_2046_1(k, pt(k, {"tol:dX()/dx0": 1})) is None

@@ -1119,7 +1119,7 @@ run at rtol 1e-12), 2.04 times under k. `clamp_pow` and `abs_pow` cut a run at
 2 s: their columns run on CVODES's difference quotient, which at rtol 1e-12
 takes 59 to 69 million steps with kd's and x0's columns (#2081, which measured
 19 to 44 million with kd's alone); the slowest run of theirs that passes took
-0.19 s.
+0.093 s.
 
 **What the sweep found.** Every point was run 480 times, on `runs1915`, as
 #1915's were (main at 97485c0a, macOS arm64; records at suite 23e82565, after

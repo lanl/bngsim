@@ -728,9 +728,10 @@ for the loaders. Every other case runs the default `ode` path only (below).
 A refusal is told apart by its type, or, where its class is a plain
 `SimulationError`, by its stable code or its message (#1548's rest, D6's guard).
 The classes are in `python/bngsim/_exceptions.py` and the codes in
-`docs/reference/error-codes.md`. The suite holds an owed refusal only to
-`SensitivityUnsupportedError` or a subclass; this record owes the narrower
-classes below (D12).
+`docs/reference/error-codes.md`. The suite held an owed refusal only to
+`SensitivityUnsupportedError` or a subclass; since #2046 it also holds one to a
+plain `SimulationError` by its code (`Owed.code`: D6's, D8's). This record owes
+the narrower classes below (D12).
 
 | where | owed or permitted | class (code) | guarantee | cases |
 |---|---|---|---|---|

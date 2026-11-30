@@ -206,8 +206,8 @@ DRAIN_ROWS = ({}, {"kd": 0.4}, {"kd": 0.2})
 #: side), which at rtol 1e-12, with kd's and x0's columns, takes 59 to 69
 #: million steps on every row, the row whose X never reaches 0 among them
 #: (#2081 measured 19 to 44 million with kd's alone). 2 s cuts those off: the slowest run
-#: of theirs that passes took 0.19 s over #2046's 480 draws (abs_pow[kd=0.4],
-#: u31), 10 times under it.
+#: of theirs that passes took 0.093 s over #2046's 480 draws (abs_pow, offset31,
+#: rtol 1e-10), 21 times under it.
 DQ_TIMEOUT = 2.0
 
 
