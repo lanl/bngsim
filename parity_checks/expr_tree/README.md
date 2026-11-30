@@ -27,8 +27,9 @@ For each model, [`roundtrip.py`](roundtrip.py):
    level both have wrong still shows.
 
 The reference is ExprTk itself, so the check reads nothing of the tree's own
-grammar. A positive control: a parser that reads `a-b-c` as `a-(b-c)` and
-prints it consistently changes 440 values in 13 of 100 corpus models.
+grammar. A positive control: a parser that reads `a-b-c` as `a-(b-c)`, and
+prints it so that it reads back, changes 880 values in 13 of 100 corpus models,
+in each of which the round trip of step 1 passed.
 
 ## Running it
 
@@ -52,18 +53,23 @@ repository holds.
 
 ## The last run
 
-main at ba9ae3c4 with this branch, 2026-11-29: 4,007 files (2,146 BNGL networks
-and 1,861 others), of which 3,834 loaded. The 173 the engine refused to load are
-SBML with constructs it refuses, and two networks whose text ExprTk refuses
-(`if((!(time()<t0)),kin,0)`, and a parameter named `tgamma`); the tree refuses
-those two texts as well.
+At 5325344c on main at ba9ae3c4, 2026-11-29. 3,872 files, each once by
+content: 1,556 `.net` (1,428 that BNG2.pl wrote for BNGL models, and 128 in the
+repository) and 2,316 SBML. 3,834 loaded. The engine refused the other 38: 34
+SBML models (26 under-specified, 7 with constructs that need a delay or
+algebraic solver, 1 reading a symbol it never declares), two networks whose functions take arguments, and
+two whose text ExprTk refuses (`if((!(time()<t0)),kin,0)`, and a parameter
+named `tgamma` used as a rate). The tree refuses those two texts as well.
+The branch's last code change, 52f87509, changes only what `parse()` does
+given an empty set of symbols, which only a model with no parameter, observable
+or function has.
 
 | | |
 |---|---|
-| expressions read, printed and read again | 987,274 |
-| ... of which a round trip changed the tree or the text | 0 |
-| ... of which the tree refused, in a model that loads | 0 |
-| functions whose value was pointed at the printed text | 192,089 |
-| values compared, bit for bit | 5,475,876 |
+| expressions read, printed twice and read again | 987,274 |
+| ... whose round trip changed a tree or a text | 0 |
+| ... that the tree refused, in a model that loads | 0 |
+| functions whose value was pointed at each print in turn | 192,089 |
+| values compared, bit for bit | 10,756,984 |
 | ... that differed | 0 |
-| printed texts ExprTk refused | 0 |
+| prints ExprTk refused | 0 |
