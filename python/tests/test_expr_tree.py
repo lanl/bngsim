@@ -194,6 +194,11 @@ READINGS = [
     ("a xor b and c", "a xor (b&&c)"),
     ("a nand b", "a nand b"),
     ("a nor b xnor c", "(a nor b) xnor c"),
+    ("a nor b and c", "a nor (b&&c)"),
+    ("a xnor b and c", "a xnor (b&&c)"),
+    ("a nand b or c", "(a nand b)||c"),
+    ("a | b and c", "a|(b&&c)"),
+    ("a & b or c", "(a&b)||c"),
     # Unary minus takes a power and nothing looser; unary plus is nothing.
     ("-2^2", "-2^2"),
     ("-b^2", "-b^2"),
@@ -256,6 +261,11 @@ READINGS = [
     ("(b)2", "b*2"),
     ("(b)k", "b*k"),
     ("(a)(b)", "a*b"),
+    # After a word operator, a bracket is a group, not a call's.
+    ("a and (b)(c)", "a&&b*c"),
+    ("a or (b)(c)", "a||b*c"),
+    ("a xor (b)[c]", "a xor b*c"),
+    ("a nand ((b))(c)", "a nand b*c"),
     ("(a+b)(a-b)", "(a+b)*(a-b)"),
     ("3/2b", "3/2*b"),
     ("2 sin(a)", "2*sin(a)"),
@@ -273,6 +283,7 @@ READINGS = [
     ("b()(k)", "b()*k"),
     ("b() (k)", "b()*k"),
     ("_pi(2)", "_pi*2"),
+    ("3._pi", "3.*_pi"),
     ("_pi()", "_pi"),
     # Brackets and the ternary.
     ("[b+1]*2", "(b+1)*2"),
@@ -396,6 +407,16 @@ def test_trees_are_the_shapes_exprtk_builds():
     # time() is the clock, in a model with a symbol named time as in any (#776).
     assert parse("time()+time", symbols={"time"}) == Arith("+", Time(), Sym("time"))
     assert parse("time()k", symbols={"time", "k"}) == Arith("*", Time(), k)
+    # An empty call that is not a symbol's: the engine keeps its brackets and
+    # multiplies; without the symbols it may be a symbol's, and is refused.
+    assert parse("f()2", symbols={"k"}) == Arith("*", Call("f", ()), Num("2"))
+    for text, symbols in (("f()2", set()), ("k()2", {"k"}), ("k()x", {"k"})):
+        with pytest.raises(ExpressionSyntaxError, match="written against an empty call"):
+            parse(text, symbols=symbols)
+    # A symbol named tfun is a symbol; tfun(...) is a table function otherwise.
+    assert parse("tfun(3)", symbols={"tfun"}) == Arith("*", Sym("tfun"), Num("3"))
+    assert parse("tfun()", symbols={"tfun"}) == Call("tfun", ())
+    assert parse("tfun('f', tfun())") == TableFunction(index=Call("tfun", ()), file="f")
 
 
 def test_walk_goes_parents_first_left_to_right():
@@ -496,6 +517,8 @@ SYMBOL_REFUSALS = [
     ("x ()", {"x"}, "operand expected"),
     ("2x()", {"x"}, "operand expected"),
     ("k(3, 2)", {"k"}, "')' expected"),
+    # The names bngsim's constants are registered under are reserved too.
+    ("u_h(3)", {"u_h"}, "model's symbol 'u_h' called"),
     # time() is the clock's call, which the engine never drops.
     ("time()(b)", {"time", "b"}, "bracket right after the call to time"),
 ]
@@ -557,6 +580,25 @@ def test_the_engine_reads_symbols_as_the_tree_does(tmp_path):
             core.set_function_eval_expression(name, to_exprtk(tree, bracket_all=bracket_all))
         assert core._eval_functions(0.5, [1.0]) == before
     assert before == {"f": 6.0, "g": 1.0, "h": 30.0, "u": 7.5}
+    # A symbol named tfun, as the engine reads text the .net loader did not
+    # rewrite.
+    net = tmp_path / "tfun.net"
+    net.write_text(
+        "begin parameters\n    1 tfun 4\nend parameters\n"
+        "begin observables\n    1 Molecules obs A\nend observables\n"
+        "begin functions\n    1 f() 0\nend functions\n"
+        "begin species\n    1 A() 1\nend species\n"
+        "begin reactions\n    1 1 0 f #_R1\nend reactions\n"
+        "begin groups\n    1 obs 1\nend groups\n"
+    )
+    with contextlib.redirect_stderr(io.StringIO()):
+        model = bngsim.Model.from_net(str(net))
+    core = model._core if hasattr(model, "_core") else model
+    for text, value in (("tfun(3)", 12.0), ("tfun()+1", 5.0)):
+        core.set_function_eval_expression("f", text)
+        assert core._eval_functions(0.0, [1.0])["f"] == value
+        core.set_function_eval_expression("f", to_exprtk(parse(text, symbols={"tfun"})))
+        assert core._eval_functions(0.0, [1.0])["f"] == value
 
 
 # ─── Table functions, delays, algebraic equations ─────────────────────────────
@@ -653,7 +695,7 @@ def test_a_node_is_built_only_in_a_shape_the_printer_can_write():
         lambda: Sym(""),
         lambda: Call("f-g", ()),
         lambda: Call("time", ()),
-        lambda: Call("tfun", ()),
+        lambda: Call("tfun", (Sym("a"),)),
         lambda: Call("if", (Sym("a"), Sym("b"), Sym("c"))),
         lambda: Call("max", (Sym("a"),)),
         lambda: Call("delay", (Sym("a"), Sym("b"))),
@@ -862,24 +904,25 @@ def test_generated_texts_read_as_exprtk_reads_them(probe):
     """Where ExprTk takes a text, the tree takes it too, and ExprTk gives both
     prints of the tree the same double. The tree takes a few runs of signs
     ExprTk's sequence check refuses (``a+++b``); it never refuses one ExprTk
-    takes."""
-    rng = random.Random(2026)
+    takes. Three seeds, so that no one draw stands for the generator."""
     checked = 0
-    for _ in range(1500):
-        text = _random_text(rng, rng.randint(1, 5))
-        why = probe.refusal(text)
-        try:
-            tree = parse(text, symbols=S)
-        except ExpressionSyntaxError as e:
-            assert why is not None, (text, e.reason)
-            continue
-        assert parse(to_exprtk(tree), symbols=S) == tree
-        if why is None:
-            assert probe.reads_as(text, tree), (text, to_exprtk(tree))
-            checked += 1
-        else:
-            assert _refused_for_a_documented_reason(text, why), (text, why)
-    assert checked > 1200
+    for seed in (2026, 0, 7):
+        rng = random.Random(seed)
+        for _ in range(700):
+            text = _random_text(rng, rng.randint(1, 5))
+            why = probe.refusal(text)
+            try:
+                tree = parse(text, symbols=S)
+            except ExpressionSyntaxError as e:
+                assert why is not None, (seed, text, e.reason)
+                continue
+            assert parse(to_exprtk(tree), symbols=S) == tree
+            if why is None:
+                assert probe.reads_as(text, tree), (seed, text, to_exprtk(tree))
+                checked += 1
+            else:
+                assert _refused_for_a_documented_reason(text, why), (seed, text, why)
+    assert checked > 1700
 
 
 # ─── The tables against the engine ────────────────────────────────────────────
@@ -932,18 +975,18 @@ def test_each_constant_is_the_engines_value(probe, name):
 # tests). Every string in those tables that holds an operator or a call, that
 # the tree reads, and that ExprTk takes, is compared; a name, a number or a
 # message is skipped. The floors are about nine tenths of what each file held
-# when this was written (571 strings in all), so the harvest cannot fall to
+# when this was written (528 different strings in all), so the harvest cannot fall to
 # nothing unnoticed.
 EXPRESSION_TABLES = {
     "test_expression_backend_equivalence.py": 112,
-    "test_emitter_target_acceptance.py": 25,
-    "test_model_path_codegen_gaps.py": 38,
-    "test_sbml_writer_relational_grouping.py": 31,
-    "test_codegen_exprtk_functions.py": 127,
+    "test_emitter_target_acceptance.py": 22,
+    "test_model_path_codegen_gaps.py": 29,
+    "test_sbml_writer_relational_grouping.py": 28,
+    "test_codegen_exprtk_functions.py": 123,
     "test_codegen_comparison_is_a_double.py": 41,
-    "test_codegen_signed_exponent.py": 54,
-    "test_codegen_nary_minmax.py": 39,
-    "test_jax_unmapped_functions.py": 29,
+    "test_codegen_signed_exponent.py": 40,
+    "test_codegen_nary_minmax.py": 37,
+    "test_jax_unmapped_functions.py": 26,
     "test_boolean_used_as_number.py": 5,
     "test_condition_compared_to_one.py": 7,
     "test_logical_ops_beside_or_and_symbols.py": 4,
@@ -977,7 +1020,7 @@ def _an_expression(text: str) -> bool:
 def test_every_expression_in_the_expression_tests_reads_back(tmp_path, filename, floor):
     texts = []
     names: set[str] = set()
-    for text in _module_level_strings(TESTS / filename):
+    for text in dict.fromkeys(_module_level_strings(TESTS / filename)):
         if not _an_expression(text):
             continue
         try:

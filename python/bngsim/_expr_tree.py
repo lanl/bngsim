@@ -506,12 +506,12 @@ class Call(Node):
     def __post_init__(self) -> None:
         _check_name(self.name)
         _check_args(self.args)
-        if self.name in ("time", "tfun") or (
+        if self.name == "time" or (
             self.args
             and (
                 self.name in _RESERVED_WORDS
                 or self.name in BUILTIN_FUNCTIONS
-                or self.name == "delay"
+                or self.name in ("delay", "tfun")
             )
         ):
             raise ValueError(f"{self.name}(...) is not a call of a model's function")
@@ -692,6 +692,8 @@ _JOINS = {
 _JOIN_TYPE = {"==": "="}
 
 _ENGINE_CONSTANTS = frozenset(name for name in CONSTANTS if name.startswith("_"))
+# What the engine registers them under: '_pi' is renamed 'u_pi'.
+_CONSTANT_KEYS = frozenset("u_" + name[1:] for name in _ENGINE_CONSTANTS)
 
 _TWO_CHARACTER_OPERATORS = frozenset(
     ("<=", ">=", "<>", "!=", "==", ":=", "<<", ">>", "+=", "-=", "*=", "/=", "%=")
@@ -774,14 +776,10 @@ def _scan(text: str) -> list[_Tok]:
             toks.append(_Tok(_NUM, text[start:i], start))
             continue
         if _is_letter(c) or c == "_":
-            if (
-                c == "_"
-                and toks
-                and toks[-1].kind == _NUM
-                and toks[-1].pos + len(toks[-1].value) == i
-            ):
-                # The engine renames _pi to u_pi only where a name starts, and
-                # ExprTk takes no name that starts with '_'.
+            if c == "_" and i > 0 and _is_digit(text[i - 1]):
+                # The engine renames _pi to u_pi only after no letter, digit
+                # or '_' ('3._pi' is renamed), and ExprTk takes no name that
+                # starts with '_'.
                 raise ExpressionSyntaxError(
                     text, start, "a name starting with '_' written against a number"
                 )
@@ -848,10 +846,11 @@ def _join(toks: list[_Tok]) -> list[_Tok]:
 
 
 def _reserved_name(name: str) -> bool:
-    """A name ExprTk reads as one of its own: a keyword, a constant, or a
-    built-in function. The engine renames a model symbol so named, and
-    refuses one called as a function."""
-    return name in _RESERVED_WORDS or name in BUILTIN_FUNCTIONS
+    """A name the engine reserves (``expr_compat::is_exprtk_reserved``):
+    ExprTk's keywords and built-in functions, bngsim's own functions, and the
+    names its constants are registered under (``u_pi``, ...). It renames a
+    model symbol so named, and refuses one called as a function."""
+    return name in _RESERVED_WORDS or name in BUILTIN_FUNCTIONS or name in _CONSTANT_KEYS
 
 
 def _strips(text: str, toks: list[_Tok], i: int) -> bool:
@@ -874,7 +873,9 @@ def _strips(text: str, toks: list[_Tok], i: int) -> bool:
     )
 
 
-def _insert_products(text: str, toks: list[_Tok], symbols: AbstractSet[str]) -> list[_Tok]:
+def _insert_products(
+    text: str, toks: list[_Tok], symbols: AbstractSet[str], *, known: bool
+) -> list[_Tok]:
     """ExprTk's implicit products, a ``*`` where its commutative inserter and
     its parser put one: between a number and a name or an opening bracket, a
     name and a number or a name, a closing bracket and a number or a name, and
@@ -882,7 +883,8 @@ def _insert_products(text: str, toks: list[_Tok], symbols: AbstractSet[str]) -> 
     symbol, before a bracket (``post_variable_process``), where ``k(3)`` is
     ``k*3``. A reserved word (``and``, ``if``, ...) is never multiplied, unless
     it is a symbol of the model. The bracket of a call is no group: what
-    follows it is the parser's to refuse."""
+    follows it is the parser's to refuse. ``known`` says whether the model's
+    symbols were given at all."""
 
     def word(t: _Tok) -> bool:
         return t.kind == _ID and (t.value not in _RESERVED_WORDS or t.value in symbols)
@@ -893,7 +895,7 @@ def _insert_products(text: str, toks: list[_Tok], symbols: AbstractSet[str]) -> 
         return (
             t.kind == _ID
             and t.value in symbols
-            and t.value not in ("time", "tfun")
+            and t.value != "time"
             and not _reserved_name(t.value)
             and not _strips(text, toks, i)
         )
@@ -911,7 +913,8 @@ def _insert_products(text: str, toks: list[_Tok], symbols: AbstractSet[str]) -> 
             after_close = p.kind == _OP and p.value in _CLOSE
             if after_close and closed_empty_call and t.kind in (_ID, _NUM) and t.pos == p.pos + 1:
                 # 'x()k': the engine drops the brackets of a symbol's 'x()'
-                # and reads the name 'xk'.
+                # and reads the name 'xk'. Without the model's symbols, any
+                # empty call may be a symbol's.
                 raise ExpressionSyntaxError(
                     text,
                     t.pos,
@@ -928,15 +931,26 @@ def _insert_products(text: str, toks: list[_Tok], symbols: AbstractSet[str]) -> 
             ):
                 out.append(_Tok(_OP, "*", t.pos))
         if is_open:
-            if t.value == "(" and out and out[-1].kind == _ID:
-                name = out[-1].value
+            head = out[-1] if out else None
+            if (
+                t.value == "("
+                and head is not None
+                and head.kind == _ID
+                and (head.value not in _LOGIC_WORDS or head.value in symbols)
+            ):
+                # A call's bracket; after 'and', 'or' and the like, a group.
+                name = head.value
                 stripped = name in symbols and _strips(text, toks, i - 1)
                 stack.append(("stripped" if stripped else "call", name, len(out)))
             else:
                 stack.append(("group", "", len(out)))
         elif t.kind == _OP and t.value in _CLOSE:
             closed, name, at = stack.pop() if stack else ("", "", -1)
-            closed_empty_call = closed != "group" and at == len(out) - 1 and name != "time"
+            closed_empty_call = (
+                (closed == "stripped" or (closed == "call" and not known))
+                and at == len(out) - 1
+                and name != "time"
+            )
         out.append(t)
     return out
 
@@ -1178,7 +1192,7 @@ class _Parser:
                 raise self.error(t, "time() takes no arguments")
             self.take()
             return self.after_call(t, Time())
-        if call and name == "tfun":
+        if call and name == "tfun" and name not in self.symbols:
             return self.after_call(t, self.table_function())
         if name in self.symbols:
             if not call:
@@ -1367,7 +1381,7 @@ def parse(text: str, *, symbols: AbstractSet[str] = frozenset()) -> Node:
     # neither step makes a token the other acts on.
     # The engine's constants are scalars of every model: '_pi(2)' is '_pi*2'.
     scalars = frozenset(symbols) | _ENGINE_CONSTANTS
-    toks = _join(_insert_products(text, toks, scalars))
+    toks = _join(_insert_products(text, toks, scalars, known=bool(symbols)))
     return _Parser(text, toks, frozenset(symbols)).parse()
 
 
