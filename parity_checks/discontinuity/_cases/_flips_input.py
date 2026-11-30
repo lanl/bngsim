@@ -291,8 +291,8 @@ SECTIONS = (
                 "t = 30, on the difference quotient (#2081)"
             ),
             "d8_type": (
-                "failed every run, refused as run.failed on most (CVODES returned an output time "
-                "from a step that does not span it) and with a solver code on the rest "
+                "failed every run, refused as run.failed on some (CVODES returned an output time "
+                "from a step that does not span it) and with a solver code on the others "
                 "(CV_CONV_FAILURE, or no progress with h under 1e-147), where D8 owes "
                 "solver.branch_not_finite (#2055): no one strict mark holds it"
             ),

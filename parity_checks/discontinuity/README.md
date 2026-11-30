@@ -1103,22 +1103,24 @@ and says which code it carried.
 **Why the √ drains have no columns.** X^0.5's slope is infinite at 0, so a
 column's integrand goes as (t* - t)^(-1/2) there: a crossing located CVODES's
 root tolerance (about 5e-13) short of t* moves dY/dkd by t*·sqrt(5e-13/kd),
-1.6e5 times its tolerance at rtol 1e-12, for any engine. The X^1.5 drains are no
+7.1e-6 at t* = 10, 3.4e5 times its tolerance at rtol 1e-12, for any engine. The X^1.5 drains are no
 more finite past the surface, and their slope there is finite.
 
 **The judges and budgets.** `graze_close` takes k = 5e3: near a graze each
 crossing is located only to the run's error in X over |X'|, about 312 rtol here,
 which Y and every column read twice, so its error is the problem's own
-conditioning. `clamp_pow` and `abs_pow` cut a run at 2 s: their columns run on
-CVODES's difference quotient, which at rtol 1e-12 takes 19 to 44 million steps
-(#2081); the slowest run of theirs that passes takes 0.08 s.
+conditioning. Over the 480 draws its worst is 2,450 times its tolerance (a plain
+run at rtol 1e-12), 2.04 times under k. `clamp_pow` and `abs_pow` cut a run at
+2 s: their columns run on CVODES's difference quotient, which at rtol 1e-12
+takes 19 to 44 million steps (#2081); the slowest run of theirs that passes
+took 0.19 s.
 
 **What the sweep found.** Every point was run 480 times, on `runs1915`, as
 #1915's were (main at 9aea5838, macOS arm64; records at suite 7546a849, after
 which only marks, slices, texts and the table changed). The 260 marks fail on
 all 480. Every other point passes on all 480, apart from 50 left out in
 `_cases/_flips.py` (`FLIPS_2046`): 22 of `log_surface`'s column points, which
-fail every run but as `run.failed` on most and with a solver code on the rest;
+fail every run but as `run.failed` on some and with a solver code on the others;
 #1799's short row on a stop, on the drains' aligned and offset grids at rtol
 1e-10 (the clamp's and abs's) and 1e-12 (the guard's); six of the clamp's and
 abs's column points at rtol 1e-10 that came within 2 times of their allowance;
@@ -1145,7 +1147,8 @@ rows.
   `graze_exact`'s columns are returned, or refused as come to rest; `zeno_time`
   is refused as `run.failed`, where D6 owes `solver.chattering`; and
   `log_surface`'s plain runs return a value where D8 owes
-  `solver.branch_not_finite`. That value is right, to 78 to 400 times rtol:
+  `solver.branch_not_finite`. That value is right, to 72 to 80 times rtol at
+  1e-6 and 859 to 918 at 1e-12:
   today's live comparison flips the branch inside the step that crosses, which
   G1 forbids.
 

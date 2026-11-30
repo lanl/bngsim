@@ -15,7 +15,8 @@ This page states what the integrator owes. It does not describe what the engine
 does today: [Forward-sensitivity terms](sensitivity-terms.md) does that, term by
 term. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
-`parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks; its
+`parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
+this page was signed off; since #2046 part 1, 77, 12,849 and 1,381; its
 `README.md` has every case and finding), and the run of the same points through
 AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
 named as in `parity_checks/discontinuity/_cases/`.

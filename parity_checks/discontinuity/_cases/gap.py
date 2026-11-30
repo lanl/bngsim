@@ -177,14 +177,14 @@ DRAIN_LAWS = {
 #: X^0.5's slope is infinite at X = 0, so a column's integrand there,
 #: s_X/(2*sqrt(X)), goes as (t* - t)^(-1/2): a crossing located a time d short
 #: of t* moves dY/dkd by about t**sqrt(d/kd), and d is at least CVODES's root
-#: tolerance, 100 ulp of max(|t|, |h|) (5e-13 here). That is 3.5e-6 at t* = 10,
-#: 1.6e5 times the column's tolerance at rtol 1e-12, for any engine. So the
+#: tolerance, 100 ulp of max(|t|, |h|) (5e-13 here). That is 7.1e-6 at t* = 10,
+#: 3.4e5 times the column's tolerance at rtol 1e-12, for any engine. So the
 #: q = 1/2 drains sweep plain runs, and the q = 3/2 ones, whose slope at 0 is
 #: finite and whose branches are no more finite past the surface, the columns.
 SQRT_COLUMNS = (
     "plain runs only: X^0.5's slope is infinite at X = 0, so a column's integrand goes as "
     "(t* - t)^(-1/2) there, and a crossing located CVODES's root tolerance short of t* "
-    "(about 5e-13) moves dY/dkd by t*·sqrt(5e-13/kd), 1.6e5 times its tolerance at rtol 1e-12 "
+    "(about 5e-13) moves dY/dkd by t*·sqrt(5e-13/kd), 3.4e5 times its tolerance at rtol 1e-12 "
     "for any engine. The q = 3/2 drains sweep the columns."
 )
 
@@ -207,7 +207,8 @@ DRAIN_ROWS = ({}, {"kd": 0.4}, {"kd": 0.2})
 #: quotient (Max and Abs under a power have no analytic sensitivity right-hand
 #: side), which at rtol 1e-12 takes 19 to 44 million steps on every row, the
 #: row whose X never reaches 0 among them. 2 s cuts those off: the slowest run
-#: of theirs that passes took 0.08 s.
+#: of theirs that passes took 0.19 s over #2046's 480 draws (abs_pow[kd=0.4],
+#: u31), 10 times under it.
 DQ_TIMEOUT = 2.0
 
 
@@ -317,9 +318,10 @@ _CASES = (
                 "the peak: each is located only to the run's error in X over |X'|, about "
                 "rtol*X/|X'| = 312 rtol, and Y and every column read both crossing times, so "
                 "Y's error is about 2*312 rtol, 312 times its tolerance at a peak of 2, by the "
-                "problem's own conditioning. Measured on one draw: 1.09e3 at rtol 1e-6 "
-                "(aligned2) and 1.4e3 to 1.6e3 at 1e-12, where every case meets the floor "
-                "(G11); 5e3 is G11's floor judge, 3 times the worst"
+                "problem's own conditioning. Over #2046's 480 draws the worst is 2,450 times "
+                "its tolerance (a plain run, u31, rtol 1e-12, where every case meets the floor, "
+                "G11) and 2,270 with columns (u4); 5e3 is G11's floor judge, 2.04 times the "
+                "worst, the margin pulse.py's judge leaves its own"
             ),
         ),
         note=(

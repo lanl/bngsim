@@ -1768,8 +1768,8 @@ CHATTERING_CODE = "solver.chattering"
 def zeno_time():
     """``0 -> Y`` at k while ``sin(1/(T - time())) > 0``: the condition changes
     at ``t = T - 1/(n*pi)`` for every n, so its crossings accumulate at t = T
-    from both sides. No run has an answer past them, and every point owes the
-    contract's D6 refusal: a ``SimulationError`` with the code
+    from both sides. Y is still defined (its flow is bounded), but no run can
+    take each crossing one by one, and every point owes the contract's D6 refusal: a ``SimulationError`` with the code
     ``solver.chattering``, naming the switch, the instant and the count."""
 
     def fn(p, t, side):
@@ -1845,8 +1845,8 @@ def power_drain(kind: str, q: float = 0.5, t_end: float = 30.0):
     t*, and ``"abs"`` (``abs(X)^q``; BIOMD0000000373's ``sqrt(abs(x))`` at q =
     1/2) turns to ``(-X)^q`` past it. Below t*, ``Y = (x0^(q+1) - X^(q+1))/((q+1)kd)``;
     past it Y holds ``x0^(q+1)/((q+1)kd)``, plus, for abs, ``(-X)^(q+1)/((q+1)kd)``.
-    For q < 1 that is not an integer, each branch is finite on its own side and
-    not past it (D8): the run reads it there only if it evaluates the old branch
+    For q not an integer (q = 1/2 and 3/2 here), each branch is finite on its own
+    side and not past it (D8): the run reads it there only if it evaluates the old branch
     beyond the crossing."""
     if kind not in ("guard", "clamp", "abs"):
         raise ValueError(f"kind {kind!r} is not guard, clamp or abs")
