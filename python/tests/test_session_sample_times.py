@@ -150,6 +150,39 @@ class TestSessionSampleTimes:
             with pytest.raises(ValueError, match="required"):
                 s.simulate(0.0, 10.0)  # missing n_points, no sample_times
 
+    @pytest.mark.parametrize(
+        "ends, whole_grid",
+        [
+            ({"t_start": 0.0, "t_end": 10.0}, [0.0, 2.5, 5.0, 10.0]),
+            ({"t_start": 0.0}, [0.0, 2.5, 5.0]),  # ends at the last sample time
+            ({"t_end": 10.0}, [2.5, 5.0, 10.0]),  # starts at the first, as sample_times alone
+        ],
+    )
+    def test_t_start_and_t_end_beside_sample_times_are_the_segment(
+        self, session_cls, nfsim_xml, ends, whole_grid
+    ):
+        """Issue #2012: ``simulate(0, 10, sample_times=[2.5, 5])`` reports the
+        segment from 0 at 2.5 and at 5, the rows the grid over the whole segment
+        has at those times, draw for draw. It used to drop t_start and t_end and
+        label the session's start 2.5."""
+        with session_cls(_xml(nfsim_xml)) as s:
+            s.initialize(seed=7)
+            whole = s.simulate(sample_times=whole_grid)
+        with session_cls(_xml(nfsim_xml)) as s:
+            s.initialize(seed=7)
+            r = s.simulate(sample_times=[2.5, 5.0], **ends)
+        assert np.array_equal(r.time, [2.5, 5.0])
+        at = [whole_grid.index(2.5), whole_grid.index(5.0)]
+        assert np.array_equal(np.asarray(r.observables), np.asarray(whole.observables)[at])
+
+    @pytest.mark.parametrize("ends", [{"t_start": 3.0}, {"t_end": 4.0}])
+    def test_a_sample_time_outside_the_segment_is_refused(self, session_cls, nfsim_xml, ends):
+        with session_cls(_xml(nfsim_xml)) as s:
+            s.initialize(seed=1)
+            with pytest.raises(bngsim.UsageError, match="lies outside the segment") as e:
+                s.simulate(sample_times=[2.5, 5.0], **ends)
+        assert e.value.code == "usage.conflicting_arguments"
+
 
 @pytest.mark.skipif(not _has_nfsim(), reason="NFsim not compiled in")
 def test_nfsim_relative_time_and_sample_times_mutually_exclusive(nfsim_xml):
@@ -157,3 +190,14 @@ def test_nfsim_relative_time_and_sample_times_mutually_exclusive(nfsim_xml):
         s.initialize(seed=1)
         with pytest.raises(ValueError, match="mutually exclusive"):
             s.simulate(sample_times=[0.0, 1.0], relative_time=True)
+
+
+@pytest.mark.skipif(not _has_rulemonkey(), reason="RuleMonkey not compiled in")
+def test_a_rulemonkey_segment_goes_on_to_t_end(nfsim_xml):
+    """Issue #2012: the segment of ``simulate(0, 10, sample_times=[2.5, 5])``
+    is [0, 10], so the session's clock ends at 10, not at the last sample time.
+    RuleMonkeySession is the session with a clock to read (current_time)."""
+    with bngsim.RuleMonkeySession(_xml(nfsim_xml)) as s:
+        s.initialize(seed=7)
+        s.simulate(0.0, 10.0, sample_times=[2.5, 5.0])
+        assert s.current_time == pytest.approx(10.0)

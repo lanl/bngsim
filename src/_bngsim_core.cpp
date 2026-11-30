@@ -1698,6 +1698,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
              "append the auto-generated _rateLawN columns (still bare).")
         .def("to_cdat", &bngsim::Result::to_cdat, py::arg("path"),
              "Export species in BNG .cdat format")
+        .def("keep_rows", &bngsim::Result::keep_rows, py::arg("begin"), py::arg("end"),
+             "Keep only rows [begin, end) of every recorded block, in place (issue #2012): "
+             "the rows a run walked to integrate its whole interval and was not asked to "
+             "report.")
         // Sensitivity data (CVODES forward sensitivities)
         .def_property_readonly("n_sens_params", &bngsim::Result::n_sens_params)
         .def_property_readonly("sens_param_names", &bngsim::Result::sens_param_names)

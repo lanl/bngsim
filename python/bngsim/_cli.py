@@ -47,7 +47,9 @@ The rules for output, which are what let a program use the command:
   and otherwise
   as a line of text.
 * The exit code says what happened, so a caller need not read any text. See
-  :data:`EXIT_CODES`.
+  :data:`EXIT_CODES`. A command that finished and did not find what it was
+  asked for (a check not ok, a steady state not converged) still prints its
+  answer on standard output, and its exit code says it is not one to report.
 
 ``convert`` and ``cache`` hand their arguments to the existing commands, which
 keep their own output and exit codes.
@@ -90,6 +92,12 @@ EXIT_TIMEOUT = 5
 #: a changed run raised or ran out of time, the run is not converged, no check
 #: applies, or the only check judges nothing, as a stochastic run's does).
 EXIT_CHECK_FAILED = 6
+#: ``steady-state``, ``steady-state-batch`` and ``steady-states``: the solve
+#: finished and did not converge (in a batch, a row did not), or the search
+#: found no steady state (issue #2011). The JSON is written as for exit 0, with
+#: ``converged: false`` and the values where the solve stopped, which are not
+#: the steady state.
+EXIT_NOT_CONVERGED = 7
 
 #: Each exit code and what it means, as the documentation lists them.
 EXIT_CODES: dict[int, str] = {
@@ -100,6 +108,7 @@ EXIT_CODES: dict[int, str] = {
     EXIT_RUN_FAILED: "failed run: the solver gave up",
     EXIT_TIMEOUT: "timeout: a run took longer than its limit",
     EXIT_CHECK_FAILED: "check not ok: the run's answer moved, or could not be checked",
+    EXIT_NOT_CONVERGED: "not converged: the steady state the command was asked for was not found",
 }
 
 #: The error codes that are refusals of the model. A SensitivityUnsupportedError
@@ -405,7 +414,10 @@ def _engine_arguments(p: argparse.ArgumentParser, *, xml: bool = True) -> None:
 def _window_arguments(
     p: argparse.ArgumentParser, *, sample_times: bool = False, each: str = ""
 ) -> None:
-    p.add_argument("--t-start", type=float, default=None, help=f"the start time{each} (default 0)")
+    start = "0, or the first of --sample-times" if sample_times else "0"
+    p.add_argument(
+        "--t-start", type=float, default=None, help=f"the start time{each} (default {start})"
+    )
     p.add_argument("--t-end", type=float, default=None, help=f"the end time{each}")
     p.add_argument(
         "--n-points",
@@ -418,8 +430,9 @@ def _window_arguments(
             "--sample-times",
             type=_floats,
             default=None,
-            help="increasing output times, separated by commas, in place of --t-start, "
-            "--t-end and --n-points",
+            help="increasing output times, separated by commas, in place of --n-points; "
+            "with --t-start or --t-end, the run integrates from --t-start to --t-end and "
+            "reports at these times, which must lie between them",
         )
 
 
@@ -635,7 +648,8 @@ def _add_run_calls(sub: Any, common: argparse.ArgumentParser) -> None:
         help="find a model's steady state (Simulator.steady_state)",
         description="Find the steady state a model's ODEs reach from its initial state "
         "(Simulator.steady_state()), and print the solver's verdict and the values "
-        "there. Exit 0 whether or not it converged: `converged` says.",
+        "there. Exit 7 where it did not converge, with the same output: `converged` "
+        "says, and the values are where the solve stopped.",
     )
     _steady_arguments(ss)
     _timeout_argument(ss, _deadline_help("the solve"))
@@ -648,7 +662,8 @@ def _add_run_calls(sub: Any, common: argparse.ArgumentParser) -> None:
         help="find a steady state per parameter set (Simulator.steady_state_batch)",
         description="Find a steady state per parameter set (Simulator."
         "steady_state_batch(params)), and print how many converged and statistics "
-        "of the values across those that did.",
+        "of the values across those that did. Exit 7 where any row did not converge, "
+        "with the same output, which names the rows.",
     )
     _steady_arguments(ssb, params=True)
     ssb.add_argument(
@@ -664,7 +679,8 @@ def _add_run_calls(sub: Any, common: argparse.ArgumentParser) -> None:
         help="search a model for its distinct steady states (Simulator.steady_states)",
         description="Search a model for its distinct steady states from many starts "
         "(Simulator.steady_states()), and print each root's stability, how many "
-        "starts reached it, and the species that tell the roots apart.",
+        "starts reached it, and the species that tell the roots apart. Exit 7 where "
+        "the search finds no steady state.",
     )
     _model_arguments(sss)
     _set_argument(sss, "the search")
@@ -1160,16 +1176,33 @@ def _validate(args: argparse.Namespace) -> None:
                 "--t-end",
             )
         if sample_times is not None:
-            for flag, value in (
-                ("--t-end", args.t_end),
-                ("--t-start", args.t_start),
-                ("--n-points", args.n_points),
-            ):
-                if value is not None:
-                    _refuse(f"--sample-times sets the times; it takes no {flag}", flag)
+            if args.n_points is not None:
+                _refuse("--sample-times sets the times; it takes no --n-points", "--n-points")
             times = sample_times
             if any(b <= a for a, b in zip(times, times[1:], strict=False)):
                 _refuse("--sample-times must increase", "--sample-times", value=times)
+            # Issue #2012 — --t-start and --t-end beside them are the interval
+            # the run integrates, as run(t_span=..., sample_times=...) takes it.
+            # A comparison with NaN is false, so the ends are asked first.
+            for flag, value in (("--t-start", args.t_start), ("--t-end", args.t_end)):
+                if value is not None and not math.isfinite(value):
+                    _refuse(f"{flag} must be finite, got {value}", flag, value=str(value))
+            if args.t_start is not None and args.t_start > times[0]:
+                _refuse(
+                    f"--t-start {args.t_start:g} comes after the first of --sample-times, "
+                    f"{times[0]:g}: the run integrates from --t-start and reports at the "
+                    "sample times",
+                    "--t-start",
+                    value=args.t_start,
+                )
+            if args.t_end is not None and args.t_end < times[-1]:
+                _refuse(
+                    f"--t-end {args.t_end:g} comes before the last of --sample-times, "
+                    f"{times[-1]:g}: the run integrates to --t-end and reports at the "
+                    "sample times",
+                    "--t-end",
+                    value=args.t_end,
+                )
     if getattr(args, "n_points", None) is not None and args.n_points < 2:
         _refuse("--n-points takes 2 or more", "--n-points")
     sensitive = has("sensitivity_params") and _validate_sensitivities(args, method)
@@ -1582,6 +1615,13 @@ def _do_run(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     kw: dict[str, Any] = {"timeout": args.timeout}
     if args.sample_times is not None:
         kw["sample_times"] = args.sample_times
+        if args.t_start is not None or args.t_end is not None:
+            # The interval the run integrates, with the sample times reported in
+            # it (issue #2012); an end not given is the sample times' own.
+            kw["t_span"] = (
+                args.sample_times[0] if args.t_start is None else args.t_start,
+                args.sample_times[-1] if args.t_end is None else args.t_end,
+            )
     else:
         t_start = 0.0 if args.t_start is None else args.t_start
         kw["t_span"] = (t_start, args.t_end)
@@ -1698,14 +1738,29 @@ def _run(args: argparse.Namespace) -> tuple[Any, str]:
     return payload, "\n".join(lines) + "\n"
 
 
-class _CheckNotOk(Exception):
-    """``bngsim check`` finished and its check is not ok: the payload is
-    written, and the exit code says so."""
+class _NotOk(Exception):
+    """A command finished and its answer is not one to report: the payload is
+    written as any answer's is, and the exit code, :attr:`code`, says so."""
+
+    code = EXIT_ERROR
 
     def __init__(self, payload: Any, text: str) -> None:
-        super().__init__("the check is not ok")
+        super().__init__(EXIT_CODES[self.code])
         self.payload = payload
         self.text = text
+
+
+class _CheckNotOk(_NotOk):
+    """``bngsim check`` finished and its check is not ok."""
+
+    code = EXIT_CHECK_FAILED
+
+
+class _NotConverged(_NotOk):
+    """A steady-state command finished, and a solve did not converge or the
+    search found no steady state (issue #2011)."""
+
+    code = EXIT_NOT_CONVERGED
 
 
 def _check(args: argparse.Namespace) -> tuple[Any, str]:
@@ -1949,7 +2004,10 @@ def _steady_state(args: argparse.Namespace) -> tuple[Any, str]:
     lines = _steady_text(args, form, head)
     if payload["out"]:
         lines.append(f"arrays written to {payload['out']}")
-    return payload, "\n".join(lines) + "\n"
+    text = "\n".join(lines) + "\n"
+    if not form["converged"]:
+        raise _NotConverged(payload, text)
+    return payload, text
 
 
 def _steady_state_batch(args: argparse.Namespace) -> tuple[Any, str]:
@@ -1985,7 +2043,10 @@ def _steady_state_batch(args: argparse.Namespace) -> tuple[Any, str]:
     lines = _steady_text(args, form, head)
     if payload["out"]:
         lines.append(f"arrays written to {payload['out']}")
-    return payload, "\n".join(lines) + "\n"
+    text = "\n".join(lines) + "\n"
+    if form["n_unconverged"]:
+        raise _NotConverged(payload, text)
+    return payload, text
 
 
 def _steady_states(args: argparse.Namespace) -> tuple[Any, str]:
@@ -2015,7 +2076,10 @@ def _steady_states(args: argparse.Namespace) -> tuple[Any, str]:
         )
     if payload["out"]:
         lines.append(f"arrays written to {payload['out']}")
-    return payload, "\n".join(lines) + "\n"
+    text = "\n".join(lines) + "\n"
+    if not form["n_roots"]:
+        raise _NotConverged(payload, text)
+    return payload, text
 
 
 def _run_bngl(args: argparse.Namespace) -> tuple[Any, str]:
@@ -2555,11 +2619,11 @@ def main(argv: list[str] | None = None) -> int:
                 with _stdout_to_stderr() as emit:
                     try:
                         payload, text = _COMMANDS[args.command](args)
-                    except _CheckNotOk as not_ok:
-                        # A finished check that is not ok is an answer, not an
-                        # error: the report goes to standard output, and the
-                        # exit code says so.
-                        payload, text, code = not_ok.payload, not_ok.text, EXIT_CHECK_FAILED
+                    except _NotOk as not_ok:
+                        # A finished check that is not ok, or a steady state
+                        # not found, is an answer, not an error: it goes to
+                        # standard output, and the exit code says so.
+                        payload, text, code = not_ok.payload, not_ok.text, not_ok.code
                     emit(_dumps(payload) if as_json else text)
             except _ReaderGone:
                 raise

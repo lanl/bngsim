@@ -353,6 +353,42 @@ void Result::truncate(int new_n_times) {
     n_times_ = new_n_times;
 }
 
+void Result::keep_rows(int begin, int end) {
+    if (begin < 0 || end < begin || end > n_times_) {
+        throw std::out_of_range("Result::keep_rows: [" + std::to_string(begin) + ", " +
+                                std::to_string(end) + ") is not within [0, " +
+                                std::to_string(n_times_) + "]");
+    }
+    if (begin > 0) {
+        // Every per-time buffer is row-major with time leading, so the first
+        // `begin` rows are its first begin * (size / n_times_) values. A block
+        // the run did not record is empty and stays so.
+        const auto n_old = static_cast<size_t>(n_times_);
+        auto erase_front = [&](std::vector<double> &block) {
+            if (block.empty()) {
+                return;
+            }
+            const size_t per_time = block.size() / n_old;
+            block.erase(block.begin(),
+                        block.begin() + static_cast<std::ptrdiff_t>(begin * per_time));
+        };
+        erase_front(time_);
+        erase_front(species_);
+        erase_front(observables_);
+        erase_front(expressions_);
+        erase_front(sensitivities_);
+        erase_front(sensitivities_ic_);
+        erase_front(observable_sensitivities_);
+        erase_front(expression_sensitivities_);
+        erase_front(observable_sensitivities_ic_);
+        erase_front(expression_sensitivities_ic_);
+        erase_front(reaction_counts_);
+        erase_front(reaction_integrals_);
+        n_times_ -= begin;
+    }
+    truncate(end - begin);
+}
+
 // ─── SSA per-reaction event statistics (GH #616) ─────────────────────────────
 
 void Result::allocate_reaction_stats(int n_times, int n_reactions) {

@@ -744,6 +744,10 @@ class NfsimSimulator:
 class ResultCore:
     def __init__(self) -> None:
         ...
+    def keep_rows(self, begin: typing.SupportsInt | typing.SupportsIndex, end: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        Keep only rows [begin, end) of every recorded block, in place (issue #2012): the rows a run walked to integrate its whole interval and was not asked to report.
+        """
     def to_cdat(self, path: str) -> None:
         """
         Export species in BNG .cdat format

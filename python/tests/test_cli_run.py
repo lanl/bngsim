@@ -119,6 +119,31 @@ def test_run_takes_sample_times_and_set():
     assert d["set"] == {"k1": 2.0, "A": 50.0}
 
 
+@pytest.mark.parametrize(
+    "flags, t_span",
+    [
+        (["--t-start", "0", "--t-end", "10"], (0.0, 10.0)),
+        (["--t-start", "0"], (0.0, 7.0)),  # the run ends at the last sample time
+    ],
+)
+def test_run_integrates_from_t_start_and_reports_at_sample_times(flags, t_span):
+    # Issue #2012: --t-start and --t-end beside --sample-times are the interval,
+    # as run(t_span=..., sample_times=...) takes them. They used to be refused.
+    d = _json(_bngsim("run", CHAIN, "--sample-times", "3,7", *flags, "--json"))
+    r = Simulator(Model.load(CHAIN), method="ode").run(
+        t_span=t_span, sample_times=[3, 7], timeout=600
+    )
+    assert d["digest"] == _plain(r.digest())
+    assert (d["record"]["run"]["t_start"], d["record"]["run"]["t_end"]) == t_span
+    assert d["record"]["run"]["sample_times"] == [3.0, 7.0]
+
+
+def test_check_takes_t_start_with_sample_times():
+    d = _json(_bngsim("check", CHAIN, "--t-start", "0", "--sample-times", "3,7", "--json"))
+    assert (d["record"]["run"]["t_start"], d["record"]["run"]["sample_times"]) == (0.0, [3.0, 7.0])
+    assert d["check"]["ok"] is True
+
+
 def test_run_seeds_a_stochastic_run():
     args = ("run", BIRTH_DEATH, "--method", "ssa", "--t-end", "5", "--n-points", "6")
     one = _json(_bngsim(*args, "--seed", "7", "--json"))
@@ -174,9 +199,11 @@ def test_a_steady_state_run():
         (["run", CHAIN, "--t-end", "1", "--seed", "3"], "--seed"),
         (["run", CHAIN, "--t-end", "1", "--poplevel", "10"], "--poplevel"),
         (["run", CHAIN, "--method", "psa", "--t-end", "1"], "--poplevel"),
-        (["run", CHAIN, "--sample-times", "0,1", "--t-end", "5"], "--t-end"),
+        (["run", CHAIN, "--sample-times", "0,1", "--t-end", "0.5"], "--t-end"),
         (["run", CHAIN, "--sample-times", "0,1", "--n-points", "5"], "--n-points"),
-        (["run", CHAIN, "--sample-times", "0,1", "--t-start", "0"], "--t-start"),
+        (["run", CHAIN, "--sample-times", "1,2", "--t-start", "1.5"], "--t-start"),
+        (["run", CHAIN, "--sample-times", "1,2", "--t-start", "nan"], "--t-start"),
+        (["run", CHAIN, "--sample-times", "1,2", "--t-end", "inf"], "--t-end"),
         (["run", CHAIN, "--sample-times", "3,1,2"], "--sample-times"),
         (["run", CHAIN, "--t-end", "1", "--out", "x.txt"], "--out"),
         (["run", CHAIN, "--t-end", "1", "--out", "noext"], "--out"),

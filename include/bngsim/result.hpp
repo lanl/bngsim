@@ -329,6 +329,14 @@ class Result {
     // is a no-op.
     void truncate(int new_n_times);
 
+    // Keep only rows ``[begin, end)`` of every recorded buffer, as ``truncate``
+    // keeps ``[0, end)``. A run that reports at sample times over a longer
+    // interval (issue #2012) walks a grid with the interval's start before the
+    // first sample time and its end after the last, so that it integrates the
+    // whole interval in one solve; this drops the rows the caller did not ask
+    // for. Must satisfy ``0 <= begin <= end <= n_times()``.
+    void keep_rows(int begin, int end);
+
     // ─── Export (convenience, not core) ──────────────────────────────────────
     // BNG .gdat format. Function headers are always bare (no "()") and
     // identical across every simulation method (issue #58). With

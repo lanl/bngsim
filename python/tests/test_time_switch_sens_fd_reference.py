@@ -83,8 +83,8 @@ from bngsim._bngsim_core import ModelBuilder
 T_SW, K_PRE, K_POST = 1.0, 3.0, 0.5
 P0, C_SMALL = 0.25, 5e-8
 
-# t=0 first: `sample_times` overrides `t_span`, so the integration starts at its
-# first entry and a grid beginning past 0 would silently drop the pre-history.
+# t=0 first: `sample_times` alone sets the interval, so the integration starts at
+# its first entry and a grid beginning past 0 would silently drop the pre-history.
 _TS = [0.0, 0.5, 0.9, 1.0, 1.1, 2.0, 5.0, 10.0]
 _NODE = _TS.index(T_SW)
 
@@ -234,13 +234,16 @@ class TestUnresolvableStep:
 class TestSampleTimesCoverTheInterval:
     """The grid a finite-difference reference is read on is also the run.
 
-    ``sample_times`` overrides ``t_span`` entirely, so its first entry is the
-    integration *start*, not merely the first thing reported. A grid that opens
-    after ``t = 0`` therefore drops the pre-history and answers a different
-    question — an easy way to build two trajectories that disagree for reasons
-    that have nothing to do with the parameter being perturbed. The docstring
-    said "at least 3 values" where the code takes 2; both halves are pinned here
-    because this is the sharp edge that a reference-building script meets first.
+    ``sample_times`` alone sets the interval as well as the grid, so its first
+    entry is the integration *start*, not merely the first thing reported. A
+    grid that opens after ``t = 0`` with no ``t_span`` therefore drops the
+    pre-history and answers a different question — an easy way to build two
+    trajectories that disagree for reasons that have nothing to do with the
+    parameter being perturbed. Given ``t_span`` too, the run integrates over it
+    and reports at the sample times (issue #2012); this class used to pin the
+    ``t_span`` being dropped. The docstring said "at least 3 values" where the
+    code takes 2; both halves are pinned here because this is the sharp edge
+    that a reference-building script meets first.
     """
 
     def _ramp(self):
@@ -254,13 +257,23 @@ class TestSampleTimesCoverTheInterval:
         "sample_times, expected",
         [([0.0, 10.0], 10.0), ([5.0, 10.0], 5.0), ([9.0, 10.0], 1.0)],
     )
-    def test_the_first_sample_time_starts_the_run(self, sample_times, expected):
+    def test_alone_the_first_sample_time_starts_the_run(self, sample_times, expected):
+        model, x_idx = self._ramp()
+        r = bngsim.Simulator(model, method="ode").run(sample_times=sample_times, **_RUN)
+        assert r.time[0] == pytest.approx(sample_times[0])
+        assert np.asarray(r.species)[-1, x_idx] == pytest.approx(expected, rel=1e-9)
+
+    @pytest.mark.parametrize("sample_times", [[0.0, 10.0], [5.0, 10.0], [9.0, 10.0]])
+    def test_with_t_span_the_run_starts_at_t_span(self, sample_times):
         model, x_idx = self._ramp()
         r = bngsim.Simulator(model, method="ode").run(
             t_span=(0.0, 10.0), sample_times=sample_times, **_RUN
         )
-        assert r.time[0] == pytest.approx(sample_times[0])
-        assert np.asarray(r.species)[-1, x_idx] == pytest.approx(expected, rel=1e-9)
+        assert list(r.time) == sample_times
+        # X(t) = t from X(0) = 0: each row is the ramp at its own time.
+        np.testing.assert_allclose(
+            np.asarray(r.species)[:, x_idx], sample_times, rtol=1e-9, atol=1e-12
+        )
 
     def test_two_points_are_accepted(self):
         model, x_idx = self._ramp()
