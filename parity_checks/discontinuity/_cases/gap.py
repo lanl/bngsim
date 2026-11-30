@@ -12,17 +12,22 @@ import math
 
 import sympy as sp
 from _branchwise import Spec, Surface
-from _case import Aligned, Axes, Case, Offset, Switch, Uniform, point
+from _case import Aligned, Axes, Case, Judge, Switch, Uniform, point
 from _closed_forms import (
     graze_exact,
     graze_window,
     log_drain,
     periodic_crossings,
-    sqrt_drain,
+    power_drain,
     zeno_time,
 )
 
-GRIDS = (Uniform(4), Uniform(31), Aligned(2), Aligned(31), Offset(31))
+from _cases.step import STATE_GRIDS
+
+#: Every case here but zeno_time has a state switch, located only to the run's
+#: own accuracy: its offset grid takes step.py's hair of 1e-4 of t*.
+GRIDS = STATE_GRIDS
+OFFSET = GRIDS[-1]
 
 # ── G5: a grazing jump ──────────────────────────────────────────────────────
 
@@ -145,15 +150,33 @@ end groups
 
 DRAIN_COLS = ("kd", "x0")
 
-#: Each drain's rate law, the flow its spec writes, and its switch. A spec's
-#: flow is read on both sides of the surface, so a branch's own expression is
-#: written through ``Abs`` (s is 0 on the side where it is not read).
+#: Each drain's rate law, the flow its spec writes, its switch's effect, and
+#: the power q of X it reads. A spec's flow is read on both sides of the
+#: surface, so a branch's own expression is written through ``Abs`` (s is 0 on
+#: the side where it is not read).
 DRAIN_LAWS = {
-    "guard_sqrt": ("if(Xobs>0,Xobs^0.5,0)", lambda X, s: s * sp.sqrt(sp.Abs(X)), "bend"),
-    "clamp_sqrt": ("sqrt(max(Xobs,0))", lambda X, s: s * sp.sqrt(sp.Abs(X)), "bend"),
-    "abs_sqrt": ("sqrt(abs(Xobs))", lambda X, s: sp.sqrt(s * X + (1 - s) * (-X)), "bend"),
-    "log_surface": ("if(Xobs>0,log(Xobs),0)", lambda X, s: s * sp.log(sp.Abs(X)), "jump"),
+    "guard_sqrt": ("if(Xobs>0,Xobs^0.5,0)", lambda X, s: s * sp.sqrt(sp.Abs(X)), "bend", 0.5),
+    "clamp_sqrt": ("sqrt(max(Xobs,0))", lambda X, s: s * sp.sqrt(sp.Abs(X)), "bend", 0.5),
+    "abs_sqrt": ("sqrt(abs(Xobs))", lambda X, s: sp.sqrt(s * X + (1 - s) * (-X)), "bend", 0.5),
+    "guard_pow": ("if(Xobs>0,Xobs^1.5,0)", lambda X, s: s * sp.Abs(X) ** 1.5, "bend", 1.5),
+    "clamp_pow": ("max(Xobs,0)^1.5", lambda X, s: s * sp.Abs(X) ** 1.5, "bend", 1.5),
+    "abs_pow": ("abs(Xobs)^1.5", lambda X, s: (s * X + (1 - s) * (-X)) ** 1.5, "bend", 1.5),
+    "log_surface": ("if(Xobs>0,log(Xobs),0)", lambda X, s: s * sp.log(sp.Abs(X)), "jump", None),
 }
+
+#: X^0.5's slope is infinite at X = 0, so a column's integrand there,
+#: s_X/(2*sqrt(X)), goes as (t* - t)^(-1/2): a crossing located a time d short
+#: of t* moves dY/dkd by about t**sqrt(d/kd), and d is at least CVODES's root
+#: tolerance, 100 ulp of max(|t|, |h|) (5e-13 here). That is 3.5e-6 at t* = 10,
+#: 1.6e5 times the column's tolerance at rtol 1e-12, for any engine. So the
+#: q = 1/2 drains sweep plain runs, and the q = 3/2 ones, whose slope at 0 is
+#: finite and whose branches are no more finite past the surface, the columns.
+SQRT_COLUMNS = (
+    "plain runs only: X^0.5's slope is infinite at X = 0, so a column's integrand goes as "
+    "(t* - t)^(-1/2) there, and a crossing located CVODES's root tolerance short of t* "
+    "(about 5e-13) moves dY/dkd by t*·sqrt(5e-13/kd), 1.6e5 times its tolerance at rtol 1e-12 "
+    "for any engine. The q = 3/2 drains sweep the columns."
+)
 
 
 def _drain_spec(name: str) -> Spec:
@@ -170,10 +193,19 @@ def _drain_spec(name: str) -> Spec:
 #: Each drain's rows: t* = 10 and 25 inside the window, and 50 past it.
 DRAIN_ROWS = ({}, {"kd": 0.4}, {"kd": 0.2})
 
+#: The clamp and abs drains at q = 3/2 run their columns on CVODES's difference
+#: quotient (Max and Abs under a power have no analytic sensitivity right-hand
+#: side), which at rtol 1e-12 takes 19 to 44 million steps on every row, the
+#: row whose X never reaches 0 among them. 2 s cuts those off: the slowest run
+#: of theirs that passes took 0.08 s.
+DQ_TIMEOUT = 2.0
+
 
 def _drain(name: str) -> Case:
-    law, _, effect = DRAIN_LAWS[name]
-    spec = _drain_spec(name)
+    law, _, effect, q = DRAIN_LAWS[name]
+    kind = name.split("_")[0]
+    columns = name != "log_surface" and q != 0.5
+    cols = DRAIN_COLS if columns or name == "log_surface" else ()
     if name == "log_surface":
         reference = log_drain()
         note = (
@@ -182,11 +214,14 @@ def _drain(name: str) -> Case:
             "name, and one whose X stays above 0 owes its value."
         )
     else:
-        reference = sqrt_drain(name.split("_")[0])
+        reference = power_drain(kind, q)
         note = (
             f"{law}: finite on its own side of X = 0 and not past it (D8). Under G1 the "
             "old branch holds past the crossing, so a run must not read it there."
         )
+        if not columns:
+            note += f" {SQRT_COLUMNS}"
+    sens = ((), cols) if cols else ((),)
     return Case(
         name=name,
         family="bend" if effect == "bend" else "step",
@@ -197,16 +232,16 @@ def _drain(name: str) -> Case:
         t_span=(0.0, 30.0),
         observe=("X()", "Y()"),
         reference=reference,
-        spec=spec,
-        axes=Axes(params=DRAIN_ROWS, grids=GRIDS, sens=((), DRAIN_COLS)),
+        spec=_drain_spec(name),
+        axes=Axes(params=DRAIN_ROWS, grids=GRIDS, sens=sens),
         slice=(
             point(1e-6, Uniform(4), ()),
-            point(1e-8, Uniform(31), DRAIN_COLS),
-            point(1e-10, Aligned(2), DRAIN_COLS, kd=0.4),
+            point(1e-8, Uniform(31), cols),
+            point(1e-10, Aligned(2), cols, kd=0.4),
             point(1e-12, Aligned(31), ()),
-            point(1e-8, Offset(31), DRAIN_COLS, kd=0.2),
+            point(1e-8, OFFSET, cols, kd=0.2),
         ),
-        timeout=20.0,
+        timeout=DQ_TIMEOUT if columns and kind != "guard" else 20.0,
         note=note,
     )
 
@@ -226,7 +261,6 @@ CASES = (
         axes=Axes(
             params=(
                 {},  # crossings at 21.13 and 28.87, |X'| = 0.077 at each
-                {"c": 6.24},  # at 24 and 26: |X'| = 0.02, close to a graze
                 {"c": 6.3},  # above the peak of 6.25: no crossing
             ),
             grids=GRIDS,
@@ -235,13 +269,50 @@ CASES = (
         slice=(
             point(1e-6, Uniform(4), ()),
             point(1e-8, Aligned(31), GRAZE_COLS),
-            point(1e-10, Aligned(2), GRAZE_COLS, c=6.24),
+            point(1e-10, Aligned(2), GRAZE_COLS),
             point(1e-12, Uniform(31), ()),
-            point(1e-8, Offset(31), GRAZE_COLS, c=6.3),
+            point(1e-8, OFFSET, GRAZE_COLS, c=6.3),
         ),
         note=(
             "A state that rises to a peak of a*T^2/2 = 6.25 and falls: crossed twice "
-            "below it, nearly grazed at c = 6.24, and missed above it (G5)."
+            "below it and missed above it (G5). graze_close takes it nearer the peak."
+        ),
+    ),
+    Case(
+        name="graze_close",
+        family="step",
+        model=GRAZE_NET,
+        fmt="net",
+        switches=(Switch("X>c", "state", "jump"),),
+        params={"a": 0.02, "T": 25.0, "c": 6.24, "k": 1.0},
+        t_span=(0.0, 30.0),
+        observe=("X()", "Y()"),
+        reference=graze_window(),
+        spec=GRAZE_SPEC,
+        axes=Axes(grids=GRIDS, sens=((), GRAZE_COLS)),
+        slice=(
+            point(1e-6, Aligned(2), ()),
+            point(1e-8, Uniform(31), GRAZE_COLS),
+            point(1e-12, Aligned(31), GRAZE_COLS),
+            point(1e-10, OFFSET, ()),
+            point(1e-12, Uniform(4), ()),
+        ),
+        judge=Judge(
+            k_state=5e3,
+            k_sens=5e3,
+            why=(
+                "crossings at 24 and 26 where |X'| = 0.02, a tenth of a graze's distance from "
+                "the peak: each is located only to the run's error in X over |X'|, about "
+                "rtol*X/|X'| = 312 rtol, and Y and every column read both crossing times, so "
+                "Y's error is about 2*312 rtol, 312 times its tolerance at a peak of 2, by the "
+                "problem's own conditioning. Measured on one draw: 1.09e3 at rtol 1e-6 "
+                "(aligned2) and 1.4e3 to 1.6e3 at 1e-12, where every case meets the floor "
+                "(G11); 5e3 is G11's floor judge, 3 times the worst"
+            ),
+        ),
+        note=(
+            "graze_near's state, its two crossings 2 apart where |X'| = 0.02, near "
+            "enough the graze that its error is the problem's conditioning (the judge)."
         ),
     ),
     Case(
@@ -266,7 +337,7 @@ CASES = (
             point(1e-8, Aligned(31), ("c",)),
             point(1e-10, Aligned(2), GRAZE_COLS, a=0.08, T=12.5),
             point(1e-12, Uniform(31), ("c",)),
-            point(1e-8, Offset(31), GRAZE_COLS),
+            point(1e-8, OFFSET, GRAZE_COLS),
         ),
         note=(
             "X meets c = a*T^2/2 tangentially at t = T, X' = 0 there: a column of a, T "
@@ -325,7 +396,7 @@ CASES = (
             point(1e-8, Uniform(31), MANY_COLS),
             point(1e-10, Aligned(2), MANY_COLS, w=math.pi),
             point(1e-12, Aligned(31), ()),
-            point(1e-8, Offset(31), MANY_COLS, c=0.5),
+            point(1e-8, OFFSET, MANY_COLS, c=0.5),
         ),
         timeout=30.0,
         note=(

@@ -1838,15 +1838,16 @@ def periodic_crossings(t_end: float = 30.0):
 BRANCH_NOT_FINITE_CODE = "solver.branch_not_finite"
 
 
-def sqrt_drain(kind: str, t_end: float = 30.0):
+def power_drain(kind: str, q: float = 0.5, t_end: float = 30.0):
     """``X -> 0`` at kd (constant) from ``X = x0``, so X reaches 0 at ``t* = x0/kd``
-    and goes on below; and ``0 -> Y`` at ``sqrt`` of X on its own side: ``kind``
-    ``"guard"`` (``if(X > 0, X^0.5, 0)``) and ``"clamp"`` (``sqrt(max(X, 0))``)
-    stop at t*, and ``"abs"`` (``sqrt(abs(X))``, BIOMD0000000373's form) turns
-    to ``sqrt(-X)`` past it. Below t*, ``Y = 2/(3kd)*(x0^1.5 - X^1.5)``; past it
-    Y holds ``2/(3kd)*x0^1.5``, plus, for abs, ``2/(3kd)*(-X)^1.5``. Each branch
-    is finite on its own side and not past it (D8): the run reads it there only
-    if it evaluates the old branch beyond the crossing."""
+    and goes on below; and ``0 -> Y`` at ``X^q`` on its own side: ``kind``
+    ``"guard"`` (``if(X > 0, X^q, 0)``) and ``"clamp"`` (``max(X, 0)^q``) stop at
+    t*, and ``"abs"`` (``abs(X)^q``; BIOMD0000000373's ``sqrt(abs(x))`` at q =
+    1/2) turns to ``(-X)^q`` past it. Below t*, ``Y = (x0^(q+1) - X^(q+1))/((q+1)kd)``;
+    past it Y holds ``x0^(q+1)/((q+1)kd)``, plus, for abs, ``(-X)^(q+1)/((q+1)kd)``.
+    For q < 1 that is not an integer, each branch is finite on its own side and
+    not past it (D8): the run reads it there only if it evaluates the old branch
+    beyond the crossing."""
     if kind not in ("guard", "clamp", "abs"):
         raise ValueError(f"kind {kind!r} is not guard, clamp or abs")
 
@@ -1858,17 +1859,18 @@ def sqrt_drain(kind: str, t_end: float = 30.0):
         on = past(t, ts, side)
         before = np.maximum(X, 0.0)
         after = np.maximum(-X, 0.0)
-        top = 2 / (3 * kd) * x0**1.5
-        Y_in = 2 / (3 * kd) * (x0**1.5 - before**1.5)
-        dYx0_in = (math.sqrt(x0) - np.sqrt(before)) / kd
-        dYkd_in = -Y_in / kd + t * np.sqrt(before) / kd
+        r = (q + 1) * kd
+        top = x0 ** (q + 1) / r
+        Y_in = (x0 ** (q + 1) - before ** (q + 1)) / r
+        dYx0_in = (x0**q - before**q) / kd
+        dYkd_in = -Y_in / kd + t * before**q / kd
         if kind == "abs":
-            Y_out = top + 2 / (3 * kd) * after**1.5
-            dYx0_out = (math.sqrt(x0) - np.sqrt(after)) / kd
-            dYkd_out = -Y_out / kd + t * np.sqrt(after) / kd
+            Y_out = top + after ** (q + 1) / r
+            dYx0_out = (x0**q - after**q) / kd
+            dYkd_out = -Y_out / kd + t * after**q / kd
         else:
             Y_out = np.full_like(t, top)
-            dYx0_out = np.full_like(t, math.sqrt(x0) / kd)
+            dYx0_out = np.full_like(t, x0**q / kd)
             dYkd_out = -Y_out / kd
         Y = np.where(on, Y_out, Y_in)
         cols = {
@@ -1887,7 +1889,7 @@ def sqrt_drain(kind: str, t_end: float = 30.0):
 
 
 def log_drain(t_end: float = 30.0):
-    """``sqrt_drain``'s X, with ``0 -> Y`` at ``if(X > 0, log(X), 0)``: the
+    """``power_drain``'s X, with ``0 -> Y`` at ``if(X > 0, log(X), 0)``: the
     branch is not finite on its own surface, where log goes to minus infinity,
     so evaluating it at the surface cannot help, and every point whose window
     reaches t* owes the contract's D8 refusal by name: a ``SimulationError``
