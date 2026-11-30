@@ -1442,6 +1442,12 @@ struct SteadyStateOptions {
     // dY_ss/dp rows come back NaN because a species with no steady value has no
     // steady-state gradient.
     //
+    // Issue #1526: an excluded species that a kept one reads, directly or
+    // through other excluded species, is an input of the kept equations. It is
+    // not measured, but a Newton root, the start, and a stop under the
+    // "residual" criterion are taken only where it is at rest (steady_state.cpp,
+    // ss_inputs_let_a_root).
+    //
     // The divisor follows the mask: ||f_included||₂ / n_included, so `tol` keeps
     // its meaning as a per-species residual scale no matter how many species
     // were excluded. With no mask, n_included == n_species and nothing changes.
@@ -1788,8 +1794,10 @@ struct SteadyStateResult {
 
     // 0-based indices of the species the mask excluded, ascending; empty when
     // no mask was supplied. These are the species whose concentrations are
-    // returned but whose settling was never tested, and whose dY_ss/dp rows are
-    // NaN.
+    // returned but which the convergence test does not measure, and whose
+    // dY_ss/dp rows are NaN. Those a kept species reads are asked to be at
+    // rest where a Newton root, the start or a "residual" stop is taken
+    // (issue #1526).
     std::vector<int> excluded_species;
 
     // ─── Can the system rest on the returned root? (issue #78) ────────────────

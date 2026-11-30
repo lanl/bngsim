@@ -1179,10 +1179,13 @@ def test_a_masked_species_that_overflows_in_the_run_is_refused(tmp_path, copies,
 
 def test_above_512_unknowns_a_masked_species_another_reads_is_taken_on_with_it(tmp_path):
     # C, left out by the mask, relaxes to 1 at 1e-3, and W follows it at 1:
-    # the march stops with both 4.8e-4 short, which the residual criterion
-    # returns. The run taken on from the state before the polish takes both
-    # to 1. Put back where the march left it, C would sit beside a W it is
-    # 4.8e-4 from, and the state would fail the parity test.
+    # by the kept residual alone the march stopped with both 4.8e-4 short.
+    # W reads C, so a stop by the residual test waits for C's own residual
+    # too (issue #1526): kx (1 - C) < tol = 1e-9 puts C within 1e-6 of 1, and
+    # W, which lags it by kx/kc, within 1.001e-6. That state the residual
+    # criterion returns. The run taken on from the state before the polish
+    # takes both to 1. Put back where the march left it, C would sit beside a
+    # W it is short of, and the state would fail the parity test.
     c, w = _X + 1, _X + 2
     n, text = _wide_square_decay(
         1e-3, ("C", "W"), [f"0 {c} kx", f"{c} 0 kx", f"{c} {c},{w} kc", f"{w} 0 kc"]
@@ -1197,7 +1200,14 @@ def test_above_512_unknowns_a_masked_species_another_reads_is_taken_on_with_it(t
             bngsim.Model.from_net(str(path)), method="ode"
         ).steady_state(criterion=criterion, method="integration", mask=mask)
     assert out["residual"].converged
-    assert 1.0 - out["residual"].concentrations[w - 1] > 1e-4
+    # Short of 1 by no more than C's bound, with a tenth of margin for W's
+    # lag, and by more than the 1e-10 "scaled" is held to below: 7.5e-7 as
+    # run. How far under the bound depends on the step the march stops on
+    # (C's distance falls by exp(-kx h) over a step of h), so the lower bound
+    # is only what tells this state from the "scaled" one, ten times that
+    # 1e-10: a step that took C from over 1e-6 to under 1e-9 would be 6,900
+    # time units long.
+    assert 1e-9 < 1.0 - out["residual"].concentrations[w - 1] < 1.1e-6
     scaled = out["scaled"]
     assert math.isnan(scaled.newton_distance)
     assert scaled.converged
