@@ -1185,6 +1185,128 @@ def _model_of(net_text: str, tmp_path: Path):
     return bngsim.Model.from_net(str(path))
 
 
+# ─── #2090: an observable read before generate_network is 0 ─────────────────
+
+# Btot, and a function of it (f) and of a parameter alone (g); the network as
+# BNG2.pl generates it after the actions below: B = 4, A = 0.
+MODEL_OBS = (
+    MODEL.replace("  k2 1\n", "  k2 1\n  q 3\n")
+    .replace("  Molecules Atot A()\n", "  Molecules Atot A()\n  Molecules Btot B()\n")
+    .replace(
+        "begin reaction rules",
+        "begin functions\n  f() = 2*Btot\n  g() = q + 1\nend functions\nbegin reaction rules",
+    )
+)
+NET_OBS = (
+    NET.replace("    2 k2 1\n", "    2 k2 1\n    3 q 3\n")
+    .replace("1 A() 100", "1 A() 0")
+    .replace("2 B() 0", "2 B() 4")
+    .replace("    1 Atot 1\n", "    1 Atot 1\n    2 Btot 2\n")
+    .replace(
+        "begin reactions",
+        "begin functions\n    1 f() 2*Btot\n    2 g() q+1\nend functions\nbegin reactions",
+    )
+)
+SAVE_THEN_RESET = (
+    'saveConcentrations()\nsetConcentration("A()",0)\ngenerate_network({overwrite=>1})\n'
+    "resetConcentrations()\n" + RUN
+)
+
+
+def _start(result, name: str = "A") -> float:
+    names = list(result.species_names)
+    return float(
+        result.species[0, next(i for i, n in enumerate(names) if n in (name, f"{name}()"))]
+    )
+
+
+@pytest.mark.parametrize(
+    ("made", "a0"),
+    [
+        ('setConcentration("A()",1)\naddConcentration("A()","Btot")\n', 1),
+        ('setConcentration("A()",1)\naddConcentration("A()","f()")\n', 1),
+        ('setConcentration("A()","1+Btot")\n', 1),
+        ('setConcentration("A()",1)\naddConcentration("A()","g()")\n', 5),
+    ],
+    ids=["observable", "function-of-one", "set-of-an-expression", "function-of-a-parameter"],
+)
+def test_an_action_before_generation_reads_an_observable_as_0(tmp_path, made, a0):
+    """BNG2.pl 2.9.3 starts the run from A = 1 in the first three: before the
+    network exists, Btot reads 0, and f() = 2*Btot with it. The replay read
+    them on the loaded network, B = 4: A = 5, 9 and 5. g() = q + 1 reads no
+    observable: A = 5 there, on main as here."""
+    actions = 'setConcentration("B()",4)\n' + made + SAVE_THEN_RESET
+    (run,) = _replay(
+        NET_OBS, parse_bngl_protocol(MODEL_OBS + actions), tmp_path, rtol=1e-10, atol=1e-12
+    )
+    assert _start(run.result) == pytest.approx(a0, abs=1e-12)
+
+
+def test_an_observable_read_after_generation_is_the_networks(tmp_path):
+    """After generate_network the network is there: Btot is 4 (BNG2.pl: A = 5)."""
+    actions = (
+        'setConcentration("B()",4)\ngenerate_network({overwrite=>1})\nsetConcentration("A()",1)\n'
+        'addConcentration("A()","Btot")\n' + RUN
+    )
+    net = NET_OBS.replace("1 A() 0", "1 A() 100")
+    (run,) = _replay(
+        net, parse_bngl_protocol(MODEL_OBS + actions), tmp_path, rtol=1e-10, atol=1e-12
+    )
+    assert _start(run.result) == pytest.approx(5.0, abs=1e-12)
+
+
+def test_the_converters_write_an_observable_read_before_generation_as_0(tmp_path):
+    """The actions block set the add of Btot again on the network, B = 4: A = 5
+    for BNG2.pl's 1. Written with Btot as 0, it is BNG2.pl's on any network;
+    and SED-ML writes the same change (round 1 of the review: refusing it, as
+    the first version did, refused a block main wrote right where B was 0)."""
+    actions = (
+        'setConcentration("B()",4)\nsetConcentration("A()",1)\naddConcentration("A()","Btot")\n'
+    )
+    report, _ = _pack(tmp_path, actions + SAVE_THEN_RESET, net=NET_OBS, model=MODEL_OBS)
+    assert not any("cannot go back" in note for note in report.sedml_lossy)
+    back = omex_to_net(tmp_path / "m.omex", tmp_path / "back.net", gate="none")
+    block = Path(back.bngl_out).read_text()
+    assert 'addConcentration("A","(0)")' in block
+    (run,) = bngsim.run_protocol(
+        bngsim.Model.from_net(str(tmp_path / "back.net")), parse_bngl_protocol(back.bngl_out)
+    )
+    assert _start(run.result) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_the_converters_say_they_cannot_go_back_to_a_save_that_read_a_function_of_an_observable(
+    tmp_path,
+):
+    """f() = 2*Btot is a rule in the SBML, whose formula the writers are not
+    given: the save is said, not written at the network's Btot (A = 9 for 1)."""
+    actions = (
+        'setConcentration("B()",4)\nsetConcentration("A()",1)\naddConcentration("A()","f()")\n'
+    )
+    report, _ = _pack(tmp_path, actions + SAVE_THEN_RESET, net=NET_OBS, model=MODEL_OBS)
+    assert any("before the network existed" in note for note in report.sedml_lossy)
+    with pytest.raises(ConversionError, match="an observable it read before the network existed"):
+        omex_to_net(tmp_path / "m.omex", tmp_path / "back.net", gate="none")
+
+
+def test_the_sbml_reading_names_the_observables_and_what_reads_them():
+    from bngsim.convert._sedml import _SbmlTargets
+
+    rule = '<assignmentRule variable="{}"><math xmlns="{}">{}</math></assignmentRule>'
+    sbml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="m">
+<listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+<listOfSpecies><species id="B" compartment="c" initialAmount="4" hasOnlySubstanceUnits="true"
+ boundaryCondition="false" constant="false"/></listOfSpecies>
+<listOfParameters><parameter id="Btot" constant="false"/>
+<parameter id="f" constant="false"/><parameter id="q" value="3" constant="true"/>
+<parameter id="g" constant="false"/></listOfParameters>
+<listOfRules>{rule.format("Btot", MATHML, "<ci>B</ci>")}
+{rule.format("f", MATHML, "<apply><times/><cn>2</cn><ci>Btot</ci></apply>")}
+{rule.format("g", MATHML, "<apply><plus/><ci>q</ci><cn>1</cn></apply>")}</listOfRules>
+</model></sbml>"""
+    assert _SbmlTargets(sbml).state_names() == {"Btot", "f"}
+
+
 # ─── #1684: what the SED-ML does not hold is recorded in the archive ──────────
 
 
@@ -2686,3 +2808,50 @@ def test_an_expression_with_a_min_and_an_if_is_read_back_and_replays(tmp_path):
             spec = read_sedml_protocol(bare, sbml=sbml)
         runs = bngsim.run_protocol(archive.load_model(), spec, rtol=1e-10, atol=1e-12)
     assert _replay_points(runs[-1]) == pytest.approx([want], rel=1e-6)
+
+
+def test_a_value_that_does_not_evaluate_before_the_network_says_so(tmp_path):
+    """h() = 1/Btot: Btot is 0 before generation, and BNG2.pl stops on the
+    division ('Illegal division by zero'); main started from A = 1.25. The
+    reset is refused, and says the value did not evaluate (round 1 of the
+    review: it gave only the reason of a save the network does not hold)."""
+    model = MODEL_OBS.replace("  g() = q + 1\n", "  g() = q + 1\n  h() = 1/Btot\n")
+    net = NET_OBS.replace("    2 g() q+1\n", "    2 g() q+1\n    3 h() 1/Btot\n")
+    actions = (
+        'setConcentration("B()",4)\nsetConcentration("A()",1)\naddConcentration("A()","h()")\n'
+    )
+    with pytest.raises(ConversionError, match="making them again from the actions failed"):
+        _replay(net, parse_bngl_protocol(model + actions + SAVE_THEN_RESET), tmp_path)
+
+
+def test_a_parameter_save_that_cannot_be_made_again_says_why(tmp_path):
+    """resetParameters gives the reason too, as resetConcentrations does (round
+    2 of the review): here a setParameter of a name the network lacks."""
+    actions = (
+        'setParameter("kx",2)\nsaveParameters()\nsetParameter("kx",3)\n'
+        "generate_network({overwrite=>1})\nresetParameters()\n" + RUN
+    )
+    with pytest.raises(ConversionError, match="making them again from the actions failed"):
+        _replay(NET, parse_bngl_protocol(MODEL + actions), tmp_path)
+
+
+@pytest.mark.parametrize("builds", ['visualize({type=>"reaction_network"})', "writeMDL()"])
+def test_an_observable_read_after_an_action_that_builds_the_network_is_the_networks(
+    tmp_path, builds
+):
+    """visualize({type=>"reaction_network"}) and writeMDL() build the network in
+    BNG2.pl before generate_network (Viz.pm, BNGOutput.pm), and the parser
+    leaves them out: Btot is 4 from there on, and BNG2.pl starts the run at
+    A = 5, as main did; round 3 of the review found the branch reading 0.
+    Where such an action stood is not kept, so after one none is read as 0."""
+    actions = (
+        f'setConcentration("B()",4)\n{builds}\nsetConcentration("A()",1)\n'
+        'addConcentration("A()","Btot")\n' + SAVE_THEN_RESET
+    )
+    (run,) = _replay(
+        NET_OBS, parse_bngl_protocol(MODEL_OBS + actions), tmp_path, rtol=1e-10, atol=1e-12
+    )
+    assert _start(run.result) == pytest.approx(5.0, abs=1e-12)
+    report, _ = _pack(tmp_path, actions, net=NET_OBS, model=MODEL_OBS)
+    back = omex_to_net(tmp_path / "m.omex", tmp_path / "back.net", gate="none")
+    assert 'addConcentration("A","Btot")' in Path(back.bngl_out).read_text()
