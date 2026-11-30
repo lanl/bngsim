@@ -1,8 +1,9 @@
 """The coin flips of the discontinuity suite: points whose outcome changes
 as the step sequence moves by an ulp or so, left out of the sweep and the slice
 with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
-family cases come first, #1915's below them with their own count of runs, and
-#1912's and #1913's cases last, on #1915's runs.
+family cases come first, #1915's below them with their own count of runs, then
+#1912's and #1913's cases on #1915's runs, and #2046's part 1 last, on #1915's
+runs too.
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -44,8 +45,8 @@ WHY = {
     "roundoff1837": "on the run that failed, CVODE took steps too small to move its clock at the pulse's leading edge, t = 24.9985, where the doubles are 3.55e-15 apart (t + h == t; bngsim warns of it with RoundoffStepWarning, #1837), and the c column came back off from there: dX/dc = 2595.990 for 2596.003 at t = 25, and -0.0102 for 0 past the pulse",
     "carrier_located": "passed all 545 runs, but on one (d = -7.09e-12) Y at the crossing came back 1.05e-7 short of its threshold of 7, 129 times its tolerance against a median of 3.9 (a crossing on the state located off in time, #2005's kind), enough that its group's convergence row failed: left out so the row holds",
     "carrier_low": "passed all 545 runs, but on one (d = -3.26e-13) its dX/dk2 came back at 9.8 times its tolerance against a median of 37, low enough that the rtol 1e-10 point's usual 102 counts as a rise of more than 10 times and its group's convergence row failed: left out so the row holds",
-    "moved+short": "on most of the runs that failed, #1998's moved state sat on or beside a crossing; on the others, its row on a stop came back short of its time (#1799)",
     "short+lost": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, the w column's jump at the trailing edge was lost, -1010.9 for 0 from there to t = 30 (#2000, which may be #1984's kind)",
+    "moved+short": "on most of the runs that failed, #1998's moved state sat on or beside a crossing; on the others, its row on a stop came back short of its time (#1799)",
 }
 
 #: key: (runs passed, a kind of ``WHY`` or the reason itself).
@@ -415,29 +416,30 @@ WHY.update(
         "review_group_weak": "failed all 480 runs here as #1779's weakly coupled stall, but the triangle's stalls at a share of -0.03 passed on 3 of the review's draws across their grids and tolerances (at rtol 1e-10 twice and 1e-8 once): left out as a group",
         "review_2027": "passed all 480 runs here, but failed on one of the review's: the plain run's Y came back 1.7e-6 short past the pulse (#2027)",
         "review_pass_moved": "failed all 480 runs here with #1998's moved state on the step, but passed on one of the review's",
-        "nearmark_moved_5044": "failed all 480 runs, 217 of them with #1998's moved state and the rest with its row on a stop come back short (#1799), but at as little as 5044 times its tolerance against a median of 5597 over those 217: within 1.5 times of the allowance",
-        "near_3598_2454": "passed all 480 runs, but at up to 3598 times its tolerance against a median of 2454: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "nearmark_moved_5880": "failed all 480 runs with #1998's moved state, but at as little as 5880 times its tolerance against a median of 31860: within 1.5 times of the allowance",
-        "near_514_273": "passed all 480 runs, but at up to 514 times its tolerance against a median of 273: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "near_3393_2434": "passed all 480 runs, but at up to 3393 times its tolerance against a median of 2434: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "near_4684_3443": "passed all 480 runs, but at up to 4684 times its tolerance against a median of 3443: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "nearmark_moved_5892": "failed all 480 runs with #1998's moved state, but at as little as 5892 times its tolerance against a median of 27760: within 1.5 times of the allowance",
-        "short+weak": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, the weakly coupled crossing stalled, ran out of time or came back with wrong columns (#1779)",
-        "weak+short": "on most of the runs that failed, the weakly coupled crossing stalled, ran out of time or came back with wrong columns (#1779); on the others, its row on a stop came back short of its time (#1799)",
-        "near_859_40": "passed all 480 runs, but at up to 859 times its tolerance against a median of 40: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "k_clock+short": "on most of the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance; on the others, its row on a stop came back short of its time (#1799)",
+        "moved+short": "on most of the runs that failed, #1998's moved state sat on or beside a crossing; on the others, its row on a stop came back short of its time (#1799)",
         "near_3284_4": "passed all 480 runs, but at up to 3284 times its tolerance against a median of 4: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "near_4348_2826": "passed all 480 runs, but at up to 4348 times its tolerance against a median of 2826: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "near_600_89": "passed all 480 runs, but at up to 600 times its tolerance against a median of 89: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "nearmark_moved_5508": "failed all 480 runs with #1998's moved state, but at as little as 5508 times its tolerance against a median of 31870: within 1.5 times of the allowance",
         "nearmark_moved_5876": "failed all 480 runs with #1998's moved state, but at as little as 5876 times its tolerance against a median of 27770: within 1.5 times of the allowance",
+        "nearmark_moved_5892": "failed all 480 runs with #1998's moved state, but at as little as 5892 times its tolerance against a median of 27760: within 1.5 times of the allowance",
+        "nearmark_moved_5880": "failed all 480 runs with #1998's moved state, but at as little as 5880 times its tolerance against a median of 31860: within 1.5 times of the allowance",
+        "nearmark_moved_5508": "failed all 480 runs with #1998's moved state, but at as little as 5508 times its tolerance against a median of 31870: within 1.5 times of the allowance",
+        "near_3598_2454": "passed all 480 runs, but at up to 3598 times its tolerance against a median of 2454: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "weak+short": "on most of the runs that failed, the weakly coupled crossing stalled, ran out of time or came back with wrong columns (#1779); on the others, its row on a stop came back short of its time (#1799)",
+        "short+moved": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, #1998's moved state sat on or beside a crossing",
+        "nearmark_moved_5044": "failed all 480 runs, 217 of them with #1998's moved state and the rest with its row on a stop come back short (#1799), but at as little as 5044 times its tolerance against a median of 5597 over those 217: within 1.5 times of the allowance",
         "nearmark_moved_7409": "failed all 480 runs with #1998's moved state, but at as little as 7409 times its tolerance against a median of 10570: within 1.5 times of the allowance",
+        "near_3393_2434": "passed all 480 runs, but at up to 3393 times its tolerance against a median of 2434: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "near_3638_2420": "passed all 480 runs, but at up to 3638 times its tolerance against a median of 2420: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_4291_34": "passed all 480 runs, but at up to 4291 times its tolerance against a median of 34: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_4348_2826": "passed all 480 runs, but at up to 4348 times its tolerance against a median of 2826: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_4684_3443": "passed all 480 runs, but at up to 4684 times its tolerance against a median of 3443: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_3355_2161": "passed all 480 runs, but at up to 3355 times its tolerance against a median of 2161: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "short+weak": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, the weakly coupled crossing stalled, ran out of time or came back with wrong columns (#1779)",
+        "near_514_273": "passed all 480 runs, but at up to 514 times its tolerance against a median of 273: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_600_89": "passed all 480 runs, but at up to 600 times its tolerance against a median of 89: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "k_clock+short": "on most of the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance; on the others, its row on a stop came back short of its time (#1799)",
         "near_584_285": "passed all 480 runs, but at up to 584 times its tolerance against a median of 285: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "near_610_298": "passed all 480 runs, but at up to 610 times its tolerance against a median of 298: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "near_4291_34": "passed all 480 runs, but at up to 4291 times its tolerance against a median of 34: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "short+moved": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, #1998's moved state sat on or beside a crossing",
-        "near_3355_2161": "passed all 480 runs, but at up to 3355 times its tolerance against a median of 2161: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_859_40": "passed all 480 runs, but at up to 859 times its tolerance against a median of 40: within 2 times of the allowance from a low median, or within 1.5 times of it",
     }
 )
 
@@ -1862,13 +1864,14 @@ WHY.update(
         "weak_stall": "on the runs that failed, the weakly coupled crossing stalled (#1779): CVODE made no progress, or the run was cut off by the case's 10 s limit, where the runs that passed took a second or less",
         "weak_plain": "on the runs that failed, the plain run's Y came back about 3.1e-6 high at t = 30, 1.0e3 to 1.1e3 times its tolerance, where its other runs hold a median of 6: a step sequence on which the weakly coupled crossing goes wrong without its columns (the case marks its plain runs at rtol 1e-11 against #1779)",
         "k_clock+k_clock_or_short": "on most of the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance; on the others, #1985's k_clock column at rtol 1e-12 came back past the allowance, about 105 times its tolerance at the row past the crossing; or its row on the crossing came back a few ulps short, too few for the uniform grid's check, holding the column past the crossing (#1799), dX/dk_clock = 250 for 0 at t = 25, 2.7e12 times",
+        "k_clock+short": "on most of the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance; on the others, its row on a stop came back short of its time (#1799)",
         "k_clock+c_floor": "on most of the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance; on the others, the c column at or just past the crossing came back 69 to 191 times its tolerance at rtol 1e-12, past k_sens = 50, by its error alone and not a lost jump: #1985's floor on the crossing's other column (dX/dc = 6.666666665 for 6.666666667 at t = 25)",
-        "c_floor+k_clock": "on most of the runs that failed, the c column at or just past the crossing came back 69 to 191 times its tolerance at rtol 1e-12, past k_sens = 50, by its error alone and not a lost jump: #1985's floor on the crossing's other column (dX/dc = 6.666666665 for 6.666666667 at t = 25); on the others, #1985's k_clock column at rtol 1e-12 came back past the allowance",
-        "near_668_15": "passed all 480 runs, but at up to 668 times its tolerance against a median of 15: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "lost1984+short": "on most of the runs that failed, the c column's jump at the crossing was lost, with no error (#1984): dX/dc came back exactly 0 at every row from there on, for 2.45 at t = 26 on the [a=2.5,b=0.5] row; on the others, its row on a stop came back short of its time (#1799)",
         "short+k_clock": "on most of the runs that failed, its row on a stop came back short of its time (#1799); on the others, #1985's k_clock column at rtol 1e-12 came back past the allowance",
         "k_clock+short+c_floor": "on most of the runs that failed, #1985's k_clock column at rtol 1e-12 came back past the allowance; on the others, its row on a stop came back short of its time (#1799), or the c column at or just past the crossing came back 69 to 191 times its tolerance at rtol 1e-12, past k_sens = 50, by its error alone and not a lost jump: #1985's floor on the crossing's other column (dX/dc = 6.666666665 for 6.666666667 at t = 25)",
+        "c_floor+k_clock": "on most of the runs that failed, the c column at or just past the crossing came back 69 to 191 times its tolerance at rtol 1e-12, past k_sens = 50, by its error alone and not a lost jump: #1985's floor on the crossing's other column (dX/dc = 6.666666665 for 6.666666667 at t = 25); on the others, #1985's k_clock column at rtol 1e-12 came back past the allowance",
         "weak_cols+weak_stall": "on most of the runs that failed, the k_clock columns came back wrong with no error, of the other sign and about 5e4 times their size at t = 30 (#1779's weakly coupled crossing): dX/dk_clock = 2035 for -0.042 at b = 0.05, 400 for -0.0081 at b = 0.01 and 3301 for -0.070 at b = 0.08; on the others, the weakly coupled crossing stalled (#1779): CVODE made no progress, or the run was cut off by the case's 10 s limit, where the runs that passed took a second or less",
+        "near_668_15": "passed all 480 runs, but at up to 668 times its tolerance against a median of 15: within 2 times of the allowance from a low median, or within 1.5 times of it",
     }
 )
 

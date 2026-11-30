@@ -23,8 +23,9 @@ from dataclasses import dataclass, field
 DOC = """The coin flips of the discontinuity suite: points whose outcome changes
 as the step sequence moves by an ulp or so, left out of the sweep and the slice
 with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
-family cases come first, #1915's below them with their own count of runs, and
-#1912's and #1913's cases last, on #1915's runs.
+family cases come first, #1915's below them with their own count of runs, then
+#1912's and #1913's cases on #1915's runs, and #2046's part 1 last, on #1915's
+runs too.
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
