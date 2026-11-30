@@ -9,12 +9,15 @@ name: mir-jit
 # backend generates C and shells out to `cc` + dlopen, and MIR JIT-compiles the
 # *same* generated source in-process instead.
 #
-# The shipped wheels build with MIR OFF, so nothing else in CI exercises the JIT
-# path. This job builds -DBNGSIM_ENABLE_MIR=ON and runs the codegen suite under
+# The shipped wheels build with MIR ON since issue #1852, and fall back to it
+# where no C toolchain can build; their smoke test (ci/wheel_smoke_no_compiler.py)
+# runs that case. Source builds, and so most other CI jobs, have it OFF. This
+# job builds -DBNGSIM_ENABLE_MIR=ON and runs the codegen suite under
 # BNGSIM_CODEGEN_JIT=mir on Linux x86_64 and aarch64 (#1490), macOS x86_64,
 # macOS arm64 (#2) and Windows (#3, the Windows import-resolver work).
-# test_mir_equivalence.py asserts the JIT path is bit-identical to the cc backend (both compile the same C source) and
-# matches the compiler-free ExprTk baseline — the equivalence the issues ask CI
+# test_mir_equivalence.py asserts the JIT path is bit-identical to the cc
+# backend (both compile the same C source) and matches the compiler-free ExprTk
+# baseline — the equivalence the issues ask CI
 # to guard.
 #
 # KLU is intentionally OFF here: the MIR backend JITs the ODE RHS and is
@@ -118,6 +121,11 @@ on:
       - "third_party/mir/**"
       - "python/bngsim/_codegen.py"
       - "python/bngsim/_simulator.py"
+      # Issue #1852 — where no C toolchain can build, codegen falls back to MIR;
+      # test_codegen_mir_fallback.py runs that here, and the wheels' smoke test.
+      - "python/bngsim/_codegen_toolchain.py"
+      - "python/bngsim/_describe.py"
+      - "ci/wheel_smoke_no_compiler.py"
       - "python/bngsim/_switch_sensitivity.py"
       # In _CODEGEN_SOURCE_MODULES alongside the two above, i.e. it decides what
       # gets emitted (the derivation budgets and every symbolic derivative).
@@ -297,7 +305,7 @@ jobs:
           # not-run: test_codegen_gen_scaling.py -- source *generation* scaling; identical Python before either backend is chosen
           # not-run: test_codegen_key_stream.py -- the core's key bytes against the Python walk; made before either backend is chosen
           # not-run: test_codegen_jacobian_sparse.py -- the sparse Jacobian entry point is KLU-gated and this leg builds ENABLE_KLU=OFF
-          # not-run: test_codegen_toolchain_verdict.py -- (b) the cc toolchain's probe and verdict (issue #1544); it unsets BNGSIM_CODEGEN_JIT, so this leg would re-run the cc path verbatim
+          # not-run: test_codegen_toolchain_verdict.py -- (b) the cc toolchain's probe and verdict (issue #1544); it sets BNGSIM_CODEGEN_JIT=cc, so this leg would re-run the cc path verbatim
           # not-run: test_codegen_cache_architecture.py -- (a) the architecture in the .so cache key (issue #1486); the JIT caches no artifact to name
           python -m pytest -p no:cacheprovider \
             python/tests/test_mir_equivalence.py \
@@ -338,6 +346,7 @@ jobs:
             python/tests/test_ssa_codegen_false_is_interpreted.py \
             python/tests/test_comma_decimal_locale.py \
             python/tests/test_differential_shapes.py \
+            python/tests/test_codegen_mir_fallback.py \
             -rA --tb=short ${MIR_LEG_DESELECT:-} ${{ github.event.inputs.pytest_args }} \
             2>&1 | tee mir-${{ matrix.os }}.log
 

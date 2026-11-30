@@ -189,13 +189,20 @@ pip install bngsim[roadrunner]  # libRoadRunner, for Result.check("all")'s secon
 pip install bngsim[dev]      # all of the above except bngl, + pytest + ruff
 ```
 
-Sensitivities, along a trajectory or at a steady state, compile generated C, so
-they need a C compiler on the machine, or the opt-in MIR JIT in a source build.
-A run without them needs neither. Where a compiler is present, a model of 256
-or more species and an exact stochastic run of a mass-action model are compiled
-too, and the compiled libraries are cached on disk. Without one they run on the
-interpreter
+Sensitivities, along a trajectory or at a steady state, compile generated C.
+A C compiler is optional for a wheel install: BNGsim uses one where there is one
+(`cc` on macOS and Linux, `cl` or `gcc` on Windows, or `$CC`), since it makes
+faster code, and otherwise compiles the same C in-process with the MIR JIT that
+every wheel carries. The results are the same either way. A model of 256 or more
+species and an exact stochastic run of a mass-action model are compiled too,
+and a C compiler's libraries are cached on disk
 ([compiled RHS](user-guide/codegen.md)).
+
+A source build has no MIR unless it is configured with
+`-DBNGSIM_ENABLE_MIR=ON`, so there a C compiler is needed for sensitivities:
+without one they raise `bngsim.CodegenToolchainError`, and large models run on
+the interpreter. `bngsim.capabilities()["features"]["mir"]` says whether an
+install has it.
 
 ## BNGL note
 

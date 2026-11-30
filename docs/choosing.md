@@ -9,7 +9,7 @@ summary: "When to use BNGsim and when to use another tool, and tips on compilers
 | Simulate an SBML or Antimony model | Yes (Antimony needs `bngsim[antimony]`) | libRoadRunner, Tellurium, COPASI, AMICI (ODEs only) |
 | Simulate a BNGL model, network-based or network-free | Yes (needs `bngsim[bngl]` and Perl) | BioNetGen |
 | Run many simulations (scans, batches, replicates) | Yes, on parallel threads | COPASI, AMICI |
-| Forward sensitivity analysis | Yes (needs a C compiler) | AMICI, libRoadRunner |
+| Forward sensitivity analysis | Yes | AMICI, libRoadRunner |
 | Adjoint sensitivity analysis | No | AMICI |
 | Parameterization, uncertainty quantification, model checking | Yes, through PyBNF | COPASI, AMICI with pyPESTO |
 | Models with delays, algebraic rules, or fast reactions | No (BNGsim refuses these models) | Other tools |
@@ -28,9 +28,9 @@ that can give a wrong answer with no error. Before you rely on a result,
 ## Tips
 
 - **Compiler.** If a C compiler is available, BNGsim uses it automatically.
-  Without one, sensitivity analysis needs the MIR JIT, which is not yet in the
-  published wheels (build with `-DBNGSIM_ENABLE_MIR=ON`, run with
-  `BNGSIM_CODEGEN_JIT=mir`).
+  Without one, a wheel install compiles in-process with the MIR JIT it carries,
+  which makes somewhat slower code. A source build needs
+  `-DBNGSIM_ENABLE_MIR=ON` for that.
 - **Linear solver.** BNGsim picks a dense or sparse (KLU) solver for each
   model. To override, pass `force_dense_linear_solver=True` or
   `force_sparse_linear_solver=True` to `Simulator`.

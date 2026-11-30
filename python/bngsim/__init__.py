@@ -162,8 +162,9 @@ except (ImportError, AttributeError):
     HAS_LAPACK_DENSE = False
 
 # True when the vendored MIR micro-JIT codegen backend is compiled in
-# (BNGSIM_ENABLE_MIR=ON, GH #78). Gate the compiler-free JIT path
-# (BNGSIM_CODEGEN_JIT=mir) on this; default wheels ship it OFF.
+# (BNGSIM_ENABLE_MIR=ON, GH #78), as in every published wheel (issue #1852):
+# codegen falls back to it where no C toolchain can build, and
+# BNGSIM_CODEGEN_JIT=mir selects it. A source build has it OFF by default.
 try:
     from bngsim._bngsim_core import HAS_MIR as _HAS_MIR
 
@@ -816,12 +817,12 @@ def capabilities() -> dict[str, Any]:
         # message has to say so or it reads as a broken install.
         missing["mir"] = (
             "the MIR micro-JIT codegen backend is not compiled into this "
-            "install (vendored at third_party/mir/, but OFF by default as a "
-            "prototype, so no published wheel carries it — configure "
-            "-DBNGSIM_ENABLE_MIR=ON and build from source to get it). Nothing "
-            "needs it: codegen compiles its generated C with a system compiler, "
-            "and BNGSIM_CODEGEN_JIT=mir is the opt-in that would use this "
-            "in-process JIT instead, for a host with no compiler."
+            "install (vendored at third_party/mir/, OFF by default in a source "
+            "build; every published wheel carries it). Without it, codegen "
+            "needs a C compiler: codegen=True and forward sensitivities raise "
+            "CodegenToolchainError on a machine with none. `pip install bngsim` "
+            "from a wheel, or configure -DBNGSIM_ENABLE_MIR=ON and build from "
+            "source, to compile in-process where there is no compiler."
         )
     if libsbml_problem is not None:
         # What the import itself said: on a slim container image the package is

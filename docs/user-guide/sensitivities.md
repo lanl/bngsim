@@ -41,10 +41,13 @@ sensitivities too. See [The `bngsim` command](../reference/command-line.md).
 What to watch out for:
 
 - **ODE only.** Sensitivities need `method="ode"`.
-- **A C compiler.** BNGsim compiles the model's derivatives. Without a
-  compiler, building the Simulator with `sensitivity_params` raises
-  `bngsim.CodegenToolchainError`. With `codegen=False`, or with
-  `BNGSIM_NO_CODEGEN` set, it raises `ValueError`.
+- **Compiled code.** BNGsim compiles the model's derivatives: with a C
+  compiler where there is one, and otherwise with the MIR JIT every wheel
+  carries, which gives the same results from somewhat slower code
+  ([compiled RHS](codegen.md)). A source build without MIR and without a
+  compiler raises `bngsim.CodegenToolchainError` when the Simulator is built
+  with `sensitivity_params`. With `codegen=False`, or with `BNGSIM_NO_CODEGEN`
+  set, it raises `ValueError`.
 - **Differentiate the primary parameters.** `model.primary_param_names` lists
   the parameters you can move on their own. A parameter that a function owns
   (a BNGL `functions` entry, or an SBML parameter set by an

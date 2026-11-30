@@ -92,9 +92,14 @@ def test_doctor_is_capabilities_with_the_python_platform_and_compiler():
         assert report[key] == _plain(caps[key]), key
     assert report["python"]["executable"] == sys.executable
     assert Path(report["package_path"]) == Path(bngsim.__file__).resolve().parent
-    assert set(report["compiler"]) == {"command", "builds", "problem"}
+    assert set(report["compiler"]) == {"command", "builds", "problem", "fallback"}
     # A compiler that builds has no problem; one that does not says why.
     assert (report["compiler"]["builds"] is True) == (report["compiler"]["problem"] is None)
+    # MIR builds instead only where there is a problem, and only in a MIR build
+    # (issue #1852).
+    assert report["compiler"]["fallback"] in (None, "mir")
+    if report["compiler"]["fallback"] == "mir":
+        assert report["compiler"]["problem"] is not None and bngsim.HAS_MIR
     assert set(report["platform"]) == {"system", "release", "machine"}
 
 

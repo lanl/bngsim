@@ -277,7 +277,7 @@ def _forward_sensitivities(model: Model, limit: int | None) -> dict[str, Any]:
     run builds the code (:data:`_UNDECIDED`)."""
     from bngsim import _codegen_toolchain
     from bngsim._bngsim_core import HAS_MIR
-    from bngsim._codegen import _codegen_jit_backend
+    from bngsim._codegen import _codegen_jit_backend, mir_fallback_available
 
     install: list[dict[str, Any]] = []
     backend: str | None = None
@@ -294,13 +294,22 @@ def _forward_sensitivities(model: Model, limit: int | None) -> dict[str, Any]:
     else:
         # What a build would use and the verdict kept on it, with no probe.
         compiler, broken = _codegen_toolchain.peek()
-        if compiler is None or broken is not None:
+        if (compiler is None or broken is not None) and mir_fallback_available():
+            # No C toolchain here can build, and the MIR JIT builds instead
+            # (issue #1852), as in every published wheel.
+            backend = "mir"
+        elif compiler is None or broken is not None:
             install.append(
                 {
                     "code": "no_compiler",
                     "message": (broken or "No C compiler found.")
-                    + " Forward sensitivities compile the model, with a C compiler or, "
-                    "where bngsim is built with it, the MIR JIT (BNGSIM_CODEGEN_JIT=mir).",
+                    + " Forward sensitivities compile the model, with a C compiler or "
+                    "the in-process MIR JIT, which the published wheels carry"
+                    + (
+                        ", and which BNGSIM_CODEGEN_JIT=cc turns off."
+                        if HAS_MIR
+                        else " and this install was built without."
+                    ),
                 }
             )
         else:
