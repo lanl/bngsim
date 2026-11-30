@@ -121,8 +121,12 @@ def test_a_file_that_is_not_sbml_is_refused(biomodels):
     page = b"<html>Request blocked</html>"
     biomodels.data = page
     biomodels.meta = _meta(sha256=hashlib.sha256(page).hexdigest())
-    with pytest.raises(ModelError, match="is not SBML"):
+    with pytest.raises(ModelError, match="is not SBML") as exc:
         bngsim.Model.from_biomodels(ID)
+    # A main file in another format is the entry's, not a failed fetch (#1971 review).
+    assert exc.value.code == "model.biomodels_not_sbml"
+    assert exc.value.details["file"] == FILE
+    assert "cloud hosts" not in str(exc.value)
 
 
 def test_a_web_page_in_place_of_the_api_is_a_failed_fetch(biomodels):

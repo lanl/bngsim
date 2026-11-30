@@ -557,7 +557,9 @@ class Model:
         path = Path(path)
         suffix = path.suffix.lower()
         factory = _LOAD_DISPATCH.get(suffix)
-        if factory is None and not path.exists():
+        # A link of that name, even one to nothing, is a file the
+        # caller named, not an id (as the bngsim command decides).
+        if factory is None and not path.exists() and not path.is_symlink():
             from bngsim._biomodels import ID
 
             if ID.match(path.name):

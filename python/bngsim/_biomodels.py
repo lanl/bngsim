@@ -140,7 +140,14 @@ def _fetch(model_id: str, version: int | None) -> tuple[dict[str, Any], bytes]:
             f"{published} it publishes for that file; try again later"
         )
     if b"<sbml" not in data[:8192].lower():
-        raise _Unreachable(f"the file it sent for {where} ({name}) is not SBML")
+        # The entry's main file is another format (MATLAB, Python, an archive):
+        # no retry will make it SBML.
+        raise ModelError(
+            f"the main file of BioModels entry {where} ({name}) is not SBML, which is "
+            "what BNGsim reads",
+            code="model.biomodels_not_sbml",
+            details={"id": model_id, "version": version, "file": name, "host": BASE},
+        )
     return {"id": model_id, "version": version, "file": name, "sha256": sha256}, data
 
 
@@ -182,7 +189,13 @@ def fetch(
     try:
         record, data = _fetch(model_id, version)
     except (_Unreachable, OSError, TimeoutError, http.client.HTTPException) as exc:
-        why = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if isinstance(exc, urllib.error.HTTPError):
+            why: object = f"HTTP {exc.code} {exc.reason or ''}".strip()
+        elif isinstance(exc, urllib.error.URLError):
+            why = exc.reason
+        else:
+            why = exc
+        why = str(why) or type(exc).__name__
         entry = model_id if version is None else f"{model_id} version {version}"
         on_disk: list[int] | None = None
         remedies: list[dict[str, Any]] = []
@@ -191,10 +204,13 @@ def fetch(
         else:
             from bngsim._error_codes import pass_argument
 
+            # Only the versions a read would take: a record whose file is
+            # missing or damaged is no copy.
             on_disk = sorted(
                 int(v)
                 for f in cache_dir.glob(f"{model_id}.*.json")
                 if (v := f.name.split(".")[1]).isdigit()
+                and _read_cached(cache_dir, model_id, int(v)) is not None
             )
             if refresh and _read_cached(cache_dir, model_id, version) is not None:
                 # A refresh that fails leaves the copy it would have replaced.
@@ -221,7 +237,7 @@ def fetch(
                 "id": model_id,
                 "version": version,
                 "host": BASE,
-                "reason": str(why),
+                "reason": why,
                 "cache_dir": str(cache_dir),
                 "cached_versions": on_disk,
             },

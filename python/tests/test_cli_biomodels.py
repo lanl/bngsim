@@ -350,3 +350,65 @@ def test_a_download_that_is_not_the_published_file_is_a_failed_fetch(monkeypatch
         bngsim.Model.from_biomodels(ID)
     assert exc.value.code == "model.fetch_failed"
     assert "try again later" in exc.value.details["reason"]
+
+
+# ─── Review round 1 ─────────────────────────────────────────────────────────
+
+
+def test_a_cached_version_whose_file_is_damaged_is_not_offered(monkeypatch, tmp_path):
+    # Offering it would loop: asking for it fails the same way.
+    _serve(monkeypatch, tmp_path)
+    bngsim.Model.from_biomodels(ID, version=2)
+    (tmp_path / f"{SHA}.xml").write_bytes(b"damaged")
+    _serve(monkeypatch, tmp_path, offline=True)
+    with pytest.raises(ModelError) as exc:
+        bngsim.Model.from_biomodels(ID)
+    assert exc.value.details["cached_versions"] == []
+    assert exc.value.remedies == []
+    assert "Cached versions" not in str(exc.value)
+
+
+def test_an_http_error_names_its_status(monkeypatch, tmp_path):
+    import urllib.error
+
+    def get(url):
+        raise urllib.error.HTTPError(url, 500, "", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(_biomodels, "_get", get)
+    monkeypatch.setattr(_biomodels, "CACHE_DIR", tmp_path)
+    with pytest.raises(ModelError) as exc:
+        bngsim.Model.from_biomodels(ID, version=3000000000)
+    assert exc.value.code == "model.fetch_failed"
+    assert exc.value.details["reason"] == "HTTP 500"
+    assert "( )" not in str(exc.value) and "()" not in str(exc.value)
+
+
+def test_a_dangling_link_named_like_an_id_is_the_file(bngsim_cmd):
+    (bngsim_cmd.cwd / ID).symlink_to(bngsim_cmd.cwd / "nowhere")
+    _error(bngsim_cmd("inspect", ID, "--json"), 1, "model.unknown_format")
+    assert bngsim_cmd.urls == []
+
+
+def test_a_folder_named_like_an_id_wins(bngsim_cmd):
+    (bngsim_cmd.cwd / ID).mkdir()
+    _error(bngsim_cmd("inspect", ID, "--json"), 1, "model.unknown_format")
+    assert bngsim_cmd.urls == []
+
+
+def _serve(monkeypatch, cache, *, offline=False):
+    import urllib.error
+
+    def get(url):
+        if offline:
+            raise urllib.error.URLError("no network")
+        if "?format=json" in url:
+            return json.dumps(
+                {
+                    "files": {"main": [{"name": FILE, "sha256sum": SHA}]},
+                    "history": {"revisions": [{"version": 2}]},
+                }
+            ).encode()
+        return SBML
+
+    monkeypatch.setattr(_biomodels, "_get", get)
+    monkeypatch.setattr(_biomodels, "CACHE_DIR", cache)

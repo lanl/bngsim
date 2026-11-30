@@ -110,10 +110,17 @@ Raised as `ModelError`. BioModels has no such entry, or no such released version
 
 Check the id, and ``details['version']`` when one was asked for.
 
+(code-model-biomodels-not-sbml)=
+### `model.biomodels_not_sbml`
+
+Raised as `ModelError`. A BioModels entry's main file is not SBML (MATLAB, Python, an archive), so BNGsim cannot load it.
+
+``details['file']`` names the file. Use another entry, or convert the model to SBML yourself.
+
 (code-model-fetch-failed)=
 ### `model.fetch_failed`
 
-Raised as `ModelError`. A BioModels entry could not be fetched and no cached copy was used: no network, a host BioModels refuses, or a download that is not the file BioModels publishes.
+Raised as `ModelError`. A BioModels entry could not be fetched and no cached copy was used: no network, a host BioModels refuses, an error on its side, or a download whose sha256 is not the one BioModels publishes.
 
 ``details['reason']`` says why and ``details['cache_dir']`` where copies are kept. Follow ``remedies`` where there is one (a cached version, or no refresh), try again later, or download the SBML file yourself and load it by its path.
 

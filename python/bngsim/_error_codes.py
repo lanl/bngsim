@@ -111,10 +111,19 @@ _CODES = (
         "Check the id, and ``details['version']`` when one was asked for.",
     ),
     ErrorCode(
+        "model.biomodels_not_sbml",
+        "ModelError",
+        "A BioModels entry's main file is not SBML (MATLAB, Python, an archive), so "
+        "BNGsim cannot load it.",
+        "``details['file']`` names the file. Use another entry, or convert the model to "
+        "SBML yourself.",
+    ),
+    ErrorCode(
         "model.fetch_failed",
         "ModelError",
         "A BioModels entry could not be fetched and no cached copy was used: no network, "
-        "a host BioModels refuses, or a download that is not the file BioModels publishes.",
+        "a host BioModels refuses, an error on its side, or a download whose sha256 is not "
+        "the one BioModels publishes.",
         "``details['reason']`` says why and ``details['cache_dir']`` where copies are kept. "
         "Follow ``remedies`` where there is one (a cached version, or no refresh), try "
         "again later, or download "

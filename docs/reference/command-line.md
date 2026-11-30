@@ -49,8 +49,8 @@ bngsim run BIOMD0000000010 --t-end 100 --json
 bngsim check BIOMD0000000010 --t-end 100 --biomodels-version 4
 ```
 
-- **The id is MODEL as given.** A file of that name in the working folder
-  wins, as in `Model.load`, and a path that ends in an id (`models/BIOMD0000000010`)
+- **The id is MODEL as given.** A file, folder or link of that name in the
+  working folder wins, as in `Model.load`, and a path that ends in an id (`models/BIOMD0000000010`)
   is never fetched.
 - **The version:** `--biomodels-version N` pins one; left out, the latest, or
   the latest already cached. `--biomodels-refresh` fetches again and updates
@@ -59,10 +59,11 @@ bngsim check BIOMD0000000010 --t-end 100 --biomodels-version 4
   `model` (for `steady-state` and its kin, `source`) gives the id, the
   version, the file name and its sha256, so the run can be made again exactly.
 - **A fetch that fails** exits 1 with the code `model.fetch_failed`: no
-  network, a host BioModels refuses (it refuses some cloud hosts), or a file
-  that is not the one it publishes. Its details give the `id`, `version`,
-  `host`, `reason`, `cache_dir` and `cached_versions`, and where a version is
-  cached its remedy is `--biomodels-version` with that version. An entry or
+  network, a host BioModels refuses (it refuses some cloud hosts), an error
+  on its side, or a file whose sha256 is not the one it publishes. An entry
+  whose main file is not SBML is `model.biomodels_not_sbml`. Its details give the `id`, `version`,
+  `host`, `reason`, `cache_dir` and `cached_versions` (the versions whose
+  cached copy is intact), and where one is cached its remedy is `--biomodels-version` with that version. An entry or
   version BioModels does not have is `model.biomodels_not_found`.
 - **Time.** Fetching is part of loading the model, which `--timeout` does not
   count; each request to BioModels has a limit of 60 seconds.
