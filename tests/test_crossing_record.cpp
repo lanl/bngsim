@@ -7,6 +7,10 @@
 // that solution just past the crossing: written out where it is short, and otherwise a
 // central difference of the closed form, extrapolated. Nothing here reads the discontinuity
 // suite's references (parity_checks/discontinuity), so the suite stays a second opinion.
+//
+// Some tests count exact roundings (the pins of kTermEps, a flow kept to the bit), so the
+// file must be built without floating-point contraction, as the root CMakeLists.txt builds
+// everything (-ffp-contract=off). main() refuses to run otherwise.
 
 #include "crossing_record.hpp"
 
@@ -1244,6 +1248,23 @@ static int test_a_fire_armed_in_the_batch_may_follow_one_of_lower_priority() {
     return 0;
 }
 
+// A canceled fire was waiting until the fire just before it canceled it. Of higher priority
+// than a fire placed before it, it would have gone first; placed right after the fire that
+// canceled it, it waited on nothing after, whatever its priority; and a canceled fire fires
+// nothing, so a fire after it may be of higher priority.
+static int test_a_canceled_fire_keeps_the_place_of_its_canceling() {
+    cr::Batch b = f_batch(BRead::Canceled); // A 3, C 2, B 1 (canceled, after C)
+    CHECK(cr::batch_jump(b) == cr::batch_jump(f_batch(BRead::Canceled)));
+    b.fires[2].priority = 10.0; // waiting at A and at C, with the higher priority
+    CHECK_REFUSED(cr::batch_jump(b));
+    b = f_batch(BRead::Canceled);
+    b.fires[1].canceled = true; // C, canceled by A, is placed after A
+    b.fires[2].canceled = false;
+    b.fires[2].priority = 2.5; // B fires after C's place, above C's priority
+    CHECK(!std::isnan(cr::batch_jump(b)[0]));
+    return 0;
+}
+
 // A numerator that is small, but exact, is kept: g_x = (1, −1) against s⁻ = (1 + 4ε, 1) gives
 // 4ε, and with ġ⁻ = 1e-9 and a jump of 1e6 in X1 its share of s⁺ is 4ε·1e15, about 0.89.
 static int test_a_small_numerator_is_kept_as_computed() {
@@ -1266,9 +1287,10 @@ static int test_a_small_numerator_is_kept_as_computed() {
 // the crossing, and is refused with it. One whose numerator has no term at all is valued.
 static int test_a_grazing_column_whose_numerator_rounds_near_zero_is_refused() {
     cr::Record r = record_graze(cr::Effect::Jump);
-    r.np = 3;
-    r.g_p = {1.0, 0.0, -0.3};
-    r.s_before = {0.5, 0.25, 0.0, 0.0, 3.0, 0.0}; // 0.1·3 − 0.3 rounds to 5.6e-17
+    r.np = 4;
+    r.g_p = {1.0, 0.0, -0.3, -0.7};
+    // 0.1·3 − 0.3 rounds to 5.6e-17; 0.7·1 − 0.7 is exactly 0, from two terms
+    r.s_before = {0.5, 0.25, 0.0, 0.0, 3.0, 0.0, 0.0, 1.0};
     r = cr::complete(r);
     const cr::Sum num = cr::dot_plus(r.g_x.data(), r.s_before.data() + 4, 2, r.g_p[2]);
     CHECK(cr::zero_to_within_rounding(num));
@@ -1276,6 +1298,7 @@ static int test_a_grazing_column_whose_numerator_rounds_near_zero_is_refused() {
     CHECK(c.refused[0] == cr::Refusal::Grazing);
     CHECK(c.refused[1] == cr::Refusal::None);
     CHECK(c.refused[2] == cr::Refusal::Grazing && std::isnan(c.s[4]));
+    CHECK(c.refused[3] == cr::Refusal::Grazing && std::isnan(c.s[6]));
     return 0;
 }
 
@@ -1374,8 +1397,22 @@ static int test_every_check_of_a_record_refuses_what_it_is_for() {
     return 0;
 }
 
+// True where the compiler fused a·b − 1 into one rounding: (1 + 2⁻²⁷)(1 − 2⁻²⁷) − 1 is −2⁻⁵⁴
+// fused and 0 apart.
+static bool contracted() {
+    volatile double a = 1.0 + std::ldexp(1.0, -27);
+    volatile double b = 1.0 - std::ldexp(1.0, -27);
+    const double x = a;
+    const double y = b;
+    return x * y - 1.0 != 0.0;
+}
+
 int main() {
     std::cout << "Crossing record (#1781 phase 3.2)\n";
+    if (contracted()) {
+        std::cout << "  built with floating-point contraction: build with -ffp-contract=off\n";
+        return 1;
+    }
     RUN_TEST(test_tau_of_a_state_switch_is_the_implicit_function_formula);
     RUN_TEST(test_a_jump_is_the_columns_of_the_solution_past_it);
     RUN_TEST(test_a_jump_on_one_species_of_two_matches_the_closed_form);
@@ -1409,6 +1446,7 @@ int main() {
     RUN_TEST(test_g9_takes_each_of_its_six_cases);
     RUN_TEST(test_g9_at_a_located_crossing_agrees_with_its_kind);
     RUN_TEST(test_a_fire_armed_in_the_batch_may_follow_one_of_lower_priority);
+    RUN_TEST(test_a_canceled_fire_keeps_the_place_of_its_canceling);
     RUN_TEST(test_a_small_numerator_is_kept_as_computed);
     RUN_TEST(test_a_grazing_column_whose_numerator_rounds_near_zero_is_refused);
     RUN_TEST(test_a_records_derived_fields_are_never_taken_on_trust);

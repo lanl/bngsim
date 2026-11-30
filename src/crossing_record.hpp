@@ -108,6 +108,9 @@ enum class Effect : std::uint8_t {
 ///   useValuesFromTriggerTime, armed before the batch   D₀, the state before the batch
 ///   useValuesFromTriggerTime, armed by fire j           D_j, the state fire j left
 ///   not useValuesFromTriggerTime                        D_{k−1}, what the fires before it left
+///
+/// A canceled fire assigns nothing. Its place is the one right after the fire that canceled
+/// it, so it counts as waiting, for the priority check, at every fire placed before it.
 struct Fire {
     std::vector<std::size_t> rows;       ///< the species it assigns, each at most once
     std::vector<double> h_x;             ///< ∂h/∂x: rows.size() by n, row-major
@@ -118,7 +121,7 @@ struct Fire {
     bool reads_trigger_time = true;      ///< useValuesFromTriggerTime
     std::optional<std::size_t> armed_by; ///< the place of the fire that armed it; empty if
                                          ///< it was armed before the batch
-    bool canceled = false; ///< a fire before it made its trigger false: it assigns nothing
+    bool canceled = false;               ///< the fire just before it made its trigger false
 };
 
 /// One crossing, as the contract's table gives it. The fields above gdot_before are written
@@ -147,7 +150,7 @@ struct Record {
 
     Sum gdot_before;         ///< g_x·f⁻ + g_t
     Sum gdot_after;          ///< g_x·f⁺ + g_t
-    std::vector<double> tau; ///< ∂t*/∂p: np; NaN for a column that moves a grazing crossing
+    std::vector<double> tau; ///< ∂t*/∂p: np; NaN for a column that may move a grazing crossing
     std::vector<std::uint8_t> moves; ///< np: 1 where the column may move the crossing
 };
 
@@ -396,14 +399,14 @@ inline std::vector<double> batch_jump(const Batch &b) {
             detail::refuse("a fire is armed by one that does not fire before it");
         }
         if (fire.canceled || !fire.priority.has_value()) {
-            continue;
+            continue; // a canceled fire does not fire, so nothing waits on it
         }
-        // Every fire placed after this one that was already waiting when it fired.
+        // Every fire placed after this one that was already waiting when it fired, canceled
+        // ones too: a canceled fire was waiting until a fire before it canceled it.
         for (std::size_t q = k + 1; q < m; ++q) {
             const Fire &later = *order[q];
             const bool waiting = !later.armed_by.has_value() || *later.armed_by < k;
-            if (waiting && !later.canceled && later.priority.has_value() &&
-                *later.priority > *fire.priority) {
+            if (waiting && later.priority.has_value() && *later.priority > *fire.priority) {
                 detail::refuse("a fire of higher priority, already waiting, is placed after one "
                                "of lower");
             }
