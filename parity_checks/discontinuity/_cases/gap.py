@@ -423,7 +423,8 @@ _CASES = (
             "G10's guard against Zeno behaviour must not trip on it, and each crossing's "
             "column jump adds up in kx's, w's and c's columns, which #2080 refuses today. "
             "k's column moves no crossing: it is checked on every grid, and with a row on "
-            "each crossing comes back with those rows moved (#1799). X is a clock, which "
+            "each crossing comes back with those rows moved, late or short (#1799's kind). "
+            "X is a clock, which "
             "BDF integrates exactly, so 300 restarts cannot move the crossings."
         ),
     ),
@@ -469,8 +470,9 @@ DQ_STALL = (
 )
 ROW_MOVED = (
     AssertionError,
-    "#1799: with k's column, a row asked for on a crossing comes back a few ulps from its "
-    "time, late on most runs and short on the rest",
+    "#1799: with k's column, the rows asked for on crossings come back moved off their "
+    "times, late or short (by a median of about 12 ulps, up to about 4,300, 9.4e-13), on "
+    "every run; #1799 as filed describes short rows",
 )
 LOG_RETURNED = (
     AssertionError,

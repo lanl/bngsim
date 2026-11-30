@@ -652,7 +652,8 @@ ratio tends to 1: they fall under D6 (b)'s floor, not under "each gap a fraction
 of the last" above, which no case has yet (below). Not to trip: `event_state_reset`,
 `periodic_window` and `many_crossings`, one switch on a clock's state crossed 300
 times (#2080: kx's, w's and c's columns are refused as a tie with themselves;
-k's, with a row on each crossing, comes back with those rows moved, #1799).
+k's, with a row on each crossing, comes back with those rows moved off their
+times, late or short: #1799's kind).
 
 ### G11. The accuracy owed, and the floor
 
