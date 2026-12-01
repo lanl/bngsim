@@ -209,6 +209,8 @@ class _ClosedForm:
         self.loose_edit = None
         #: Each (id, value) the check gave a free parameter.
         self.set_to: list[tuple[str, float]] = []
+        #: Whether the run starts from x0 whatever start the check gave.
+        self.ignore_start = False
 
     def set_parameter(self, k: int, value: float) -> None:
         self.set_to.append((self.free_ids[k], float(value)))
@@ -221,7 +223,7 @@ class _ClosedForm:
         """The first run's settings: AMICI at the run's tolerance."""
         return self.calls[0]
 
-    def simulate(self, ids, t0, times, *, rtol, atol, atol_sens, method):
+    def simulate(self, ids, t0, times, *, rtol, atol, atol_sens, method, start=None):
         self.calls.append(
             dict(
                 ids=list(ids),
@@ -231,6 +233,7 @@ class _ClosedForm:
                 atol=atol,
                 atol_sens=atol_sens,
                 method=method,
+                start=None if start is None else dict(start),
             )
         )
         if self.fail and (self.fail != "tight" or len(self.calls) > 1):
@@ -238,6 +241,11 @@ class _ClosedForm:
             return failure, np.empty((0, 0)), np.empty((0, 0, 0))
         t = np.asarray(times, dtype=float)[:, None]
         x0 = np.asarray([self.x0[s.removeprefix("amici_")] for s in self.state_ids])[None, :]
+        if start and not self.ignore_start:
+            # A state given as a number starts there (issue #2014).
+            x0 = x0.copy()
+            for i, value in start.items():
+                x0[0, i] = value
         x = x0 * np.exp(-self.k * t)
         sx = np.zeros((t.size, x.shape[1], len(ids)))
         for c, p in enumerate(ids):
@@ -637,7 +645,7 @@ def test_amici_is_given_the_runs_parameters_and_sample_times(engine):
     (v,) = _decay_at(0.7).check([NAME])["checks"]
     assert v["status"] == "pass", v
     assert fake.set_to == [("amici_k", 0.7)] and fake.k == 0.7
-    assert v["applied"] == {"parameters": {"k": 0.7}, "sample_times": None}
+    assert v["applied"] == {"parameters": {"k": 0.7}, "concentrations": {}, "sample_times": None}
     assert v["note"].endswith("; AMICI was given the run's k = 0.7"), v["note"]
     # Sample times: AMICI runs from the run's start to its rows.
     fake = engine(_ClosedForm({"A": A0}))
@@ -645,7 +653,11 @@ def test_amici_is_given_the_runs_parameters_and_sample_times(engine):
     (v,) = r.check([NAME])["checks"]
     assert v["status"] == "pass", v
     assert (fake.asked["t0"], fake.asked["times"]) == (0.0, [1.0, 4.0, 9.0])
-    assert v["applied"] == {"parameters": {"k": 0.7}, "sample_times": [1.0, 4.0, 9.0]}
+    assert v["applied"] == {
+        "parameters": {"k": 0.7},
+        "concentrations": {},
+        "sample_times": [1.0, 4.0, 9.0],
+    }
     # An AMICI the value never reached reads k as the file's, and the column
     # is not judged against it.
     fake = engine(_ClosedForm({"A": A0}))
@@ -658,6 +670,31 @@ def test_amici_is_given_the_runs_parameters_and_sample_times(engine):
     assert v["status"] == "skip", v
     assert v["note"] == "AMICI has no free parameter for k, which the run sets to 0.7", v
     # AMICI ran at nothing, so the verdict says it was given nothing.
+    assert "applied" not in v
+
+
+def test_amici_is_given_the_start_the_caller_set(engine):
+    # A start set by set_concentration was a skip (issue #2014). AMICI is
+    # given it as the state it holds; a stand-in that starts from the file's
+    # value whatever it is given is a diff.
+    m = Model.load(str(examples.path("decay", format="sbml")))
+    m.set_concentration("A", 40.0)
+    r = Simulator(m, method="ode", sensitivity_params=["k"]).run(t_span=(0, 10), n_points=11)
+    fake = engine(_ClosedForm({"A": A0}))
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "pass", v
+    assert all(call["start"] == {0: 40.0} for call in fake.calls), fake.calls
+    assert v["applied"] == {"parameters": {}, "concentrations": {"A": 40.0}, "sample_times": None}
+    assert v["note"].endswith("; AMICI was given the run's start A = 40"), v["note"]
+    fake = engine(_ClosedForm({"A": A0}))
+    fake.ignore_start = True
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "diff", v
+    # A species AMICI holds no state for is a skip, with its reason.
+    engine(_ClosedForm({"B": A0}))
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "skip", v
+    assert v["note"] == "AMICI has no state for A, whose start the run sets to 40", v
     assert "applied" not in v
 
 
@@ -2583,7 +2620,46 @@ def test_amici_runs_at_the_runs_parameter_and_sample_times(_amici):
     assert np.allclose(np.asarray(r.sensitivities)[:, 0, 0], exact, rtol=1e-6, atol=1e-8)
     (v,) = r.check([NAME])["checks"]
     assert v["status"] == "pass", v
-    assert v["applied"] == {"parameters": {"k": 0.8}, "sample_times": [1.0, 2.5, 5.0]}
+    assert v["applied"] == {
+        "parameters": {"k": 0.8},
+        "concentrations": {},
+        "sample_times": [1.0, 2.5, 5.0],
+    }
+
+
+def test_amici_starts_where_the_caller_set_it(_amici, tmp_path):
+    # A in amounts in a compartment of size 2; D starts at 2*k0 by an initial
+    # assignment (issue #2014). set_concentration's A = 7 is a concentration,
+    # which AMICI holds as the amount 14; D set to 5 is a number, whose
+    # derivative to k0 is 0 where the file's start's is 2.
+    path = _write_sbml(
+        tmp_path / "m.xml",
+        species=[("A", 10.0, True), ("B", 3.0, False), ("D", 0.0, False)],
+        params={"k0": 1.5, "kf": 0.1, "kr": 0.05},
+        initial={"D": "2*k0"},
+        reactions=[("J1", ["A", "B"], [], "kf*A*B", {}), ("J2", ["D"], [], "kr*D", {})],
+        size=2.0,
+    )
+    m = Model.load(str(path))
+    m.set_concentration("A", 7.0)
+    m.set_concentration("D", 5.0)
+    sim = Simulator(m, method="ode", sensitivity_params=["k0", "kf"])
+    r = sim.run(t_span=(0, 5), n_points=11)
+    d = r.species_names.index("D")
+    t = np.asarray(r.time)
+    assert np.asarray(r.sensitivities)[0, d, 0] == 0.0
+    # A law is an amount per time: D, a concentration in size 2, decays at kr/2.
+    assert np.allclose(r.species["D"], 5.0 * np.exp(-0.025 * t), rtol=1e-6)
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "pass", v
+    assert v["applied"]["concentrations"] == {"A": 7.0, "D": 5.0}
+    # Unset, D's start follows k0, in both engines.
+    m = Model.load(str(path))
+    m.set_concentration("A", 7.0)
+    r = Simulator(m, method="ode", sensitivity_params=["k0", "kf"]).run(t_span=(0, 5), n_points=11)
+    assert np.allclose(np.asarray(r.sensitivities)[:, d, 0], 2.0 * np.exp(-0.025 * t), rtol=1e-6)
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "pass" and v["applied"]["concentrations"] == {"A": 7.0}, v
 
 
 def test_amici_agrees_with_the_closed_form_and_a_shared_defect_fails(_amici, monkeypatch, capfd):

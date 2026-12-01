@@ -16,10 +16,13 @@ BLAS, and Python 3.12 or later from 1.1 on). Elsewhere the check is a ``skip``
 that says why. The run must be one AMICI can make again from the file alone,
 as for ``"second_engine"`` (:func:`bngsim._check.file_run`): an SBML or
 Antimony model, unchanged since its load and read from a file whose bytes are
-still the ones bngsim read, run from its initial state over a time span. A
-parameter the run changed is given to AMICI by its id, where it is a global
-parameter of the file that no rule and no initial assignment sets, and the
-verdict's ``applied`` names it (issue #2014). ``budget=`` bounds bngsim's reruns, not
+still the ones bngsim read, run from its initial state, or from it with species
+set by ``set_concentration``, over a time span. A parameter the run changed is
+given to AMICI by its id, where it is a global parameter of the file that no
+rule and no initial assignment sets, and a species' set start as the state
+AMICI holds it as (an amount for one the file holds in amounts), with its
+initial sensitivity 0, as ``set_concentration`` makes it in bngsim; the
+verdict's ``applied`` names them (issue #2014). ``budget=`` bounds bngsim's reruns, not
 AMICI's build (about 15 s cold for a small model, minutes for a large one) or
 its runs; a build is cached under ``~/.cache/bngsim/amici`` (or
 ``$BNGSIM_AMICI_CACHE_DIR``), keyed by the SBML text and the AMICI install,
@@ -641,10 +644,15 @@ class Engine:
         atol: float,
         atol_sens: float,
         method: str,
+        start: dict[int, float] | None = None,
     ) -> tuple[str, NDArray[np.float64], NDArray[np.float64]]:
         """``(failure, x, sx)``: the states ``(n_times, n_states)`` and their
         sensitivities to *ids* ``(n_times, n_states, len(ids))``, bngsim's
-        layout, or what went wrong."""
+        layout, or what went wrong. *start* gives states AMICI starts at
+        other than its own initial state, by state index, as AMICI holds them
+        (issue #2014): each is a number, so its initial sensitivity is 0, as
+        ``set_concentration`` makes it in bngsim; every other state starts
+        as AMICI computes it from the file at the parameters set."""
         import amici.sim.sundials as ss
 
         m = self.model
@@ -653,6 +661,17 @@ class Engine:
         solver = self.solver(rtol=rtol, atol=atol, atol_sens=atol_sens, method=method)
         m.set_t0(float(t0))
         m.set_timepoints([float(t) for t in times])
+        if start:
+            # AMICI's own start, and its derivative, before either is set: a
+            # set one is what a second call reads back, the same values.
+            x0 = [float(v) for v in m.get_initial_state()]
+            sx0 = np.asarray(m.get_initial_state_sensitivities(), dtype=float)
+            sx0 = sx0.reshape(len(ids), len(x0))
+            for k, value in start.items():
+                x0[k] = float(value)
+                sx0[:, k] = 0.0
+            m.set_initial_state(x0)
+            m.set_unscaled_initial_state_sensitivities([float(v) for v in sx0.ravel()])
         errors: list[str] = []
         with _amici_log_to(errors), warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -1025,7 +1044,8 @@ def compare(
 ) -> dict[str, Any]:
     """AMICI's run of the model against the run: the columns *wanted* that
     AMICI has, the species it integrates, AMICI given the run's parameters
-    that are not the file's (*run*, issue #2014)."""
+    that are not the file's and the starts the caller set (*run*, issue
+    #2014)."""
     label = _engine_label(engine)
     changed: dict[str, Any] = {"engine": label}
     sbml_model = doc.getModel()
@@ -1086,6 +1106,32 @@ def compare(
     state_of = {s: k for k, s in enumerate(amici_ids(engine.state_ids, file_ids)) if s is not None}
     amounts = amount_species(sbml_model)
     sizes = compartment_sizes(sbml_model)
+    # Each start the caller set, as AMICI holds the species: a
+    # concentration, or for one in amounts that concentration times the
+    # size the file gives its compartment (issue #2014).
+    start: dict[int, float] = {}
+    for sid, value in (run.starts if run is not None else {}).items():
+        k = state_of.get(sid)
+        if k is None:
+            return _verdict(
+                NAME,
+                "skip",
+                note=f"AMICI has no state for {sid}, whose start the run sets to {value:g}",
+                changed=changed,
+            )
+        size = 1.0
+        if sid in amounts:
+            v = sizes.get(amounts[sid])
+            if v is None or not math.isfinite(v) or not v > 0:
+                return _verdict(
+                    NAME,
+                    "skip",
+                    note=f"AMICI holds {sid} as an amount, in a compartment whose size the file "
+                    "does not give as a constant",
+                    changed=changed,
+                )
+            size = v
+        start[k] = float(value) * size
     rows: dict[int, tuple[int, float]] = {}
     species_not_compared: dict[str, str] = {}
     for i, s in enumerate(cols.species):
@@ -1159,6 +1205,7 @@ def compare(
                 atol=atol / by,
                 atol_sens=atol_sens / by,
                 method=method,
+                start=start,
             )
         except Exception as e:  # noqa: BLE001 - AMICI's failure is not bngsim's
             return f"AMICI could not run it{at}: {type(e).__name__}: {_first_line(e)}", None

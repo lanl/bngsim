@@ -1699,7 +1699,11 @@ def _do_run(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     adds to its record (the values set, a stack's seeds)."""
     from bngsim import Result, Simulator
 
-    model, done = _load_for_run(args)
+    # A species --set is the run's start, as set_concentration left it, not a
+    # saved initial state: saving makes the start a list of numbers, which
+    # drops what every species' start follows of the parameters, so the run's
+    # sensitivities to one that sets a start (d D(0)/d k0 for D = 2*k0) were 0.
+    model, done = _load_for_run(args, save=False)
     extra: dict[str, Any] = {"set": done}
     sim_kwargs: dict[str, Any] = {"method": args.method}
     if args.xml is not None:

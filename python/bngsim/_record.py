@@ -126,6 +126,11 @@ class RunCapture(NamedTuple):
     #: The event state the run started from, ``(core.event_carry(),
     #: core.ssa_counts_stored)``, as :func:`start_carry` takes it.
     start_carry: Any = None
+    #: The species the caller set in the run's start with
+    #: :meth:`Model.set_concentration`, with their values, where the start is
+    #: the loaded initial conditions with those set (:meth:`Model._start_set`,
+    #: issue #2014); ``None`` for a start of another history.
+    concentrations_set: dict[str, float] | None = None
     #: Whether :meth:`Model.declare_ic_sensitivity` had declared rows the run
     #: seeded its sensitivities from, which no record holds.
     declared_ic_sensitivity: bool = False
@@ -180,6 +185,11 @@ def run_and_backend(info: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         "timeout": _num(c.timeout),
         "wall_time_s": float(c.wall_time_s),
         "start_carry": start_carry(c.start_carry),
+        "concentrations_set": (
+            None
+            if c.concentrations_set is None
+            else {k: float(v) for k, v in c.concentrations_set.items()}
+        ),
         "strict_ssa": bool(c.strict_ssa),
         "reaction_stats": bool(c.reaction_stats),
         "declared_ic_sensitivity": bool(c.declared_ic_sensitivity),

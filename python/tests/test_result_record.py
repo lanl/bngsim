@@ -271,6 +271,127 @@ def test_a_stochastic_run_records_its_seed_and_propensities(net_path: Path) -> N
     assert backend["rhs"] is None and backend["jacobian"] is None
 
 
+# ─── The species the caller set (issue #2014) ──────────────────────────
+
+
+def _set_in_start(sim: Simulator) -> dict | None:
+    return sim.run(t_span=(0, 1), n_points=2).record["run"]["concentrations_set"]
+
+
+def test_the_record_names_the_species_the_caller_set_and_only_those() -> None:
+    """``run.concentrations_set``: the species set_concentration set since the
+    initial conditions, each with its value; ``{}`` for none; ``None`` where
+    the start has another history, which another engine is not given."""
+    m = _sbml()
+    sim = Simulator(m, method="ode")
+    assert _set_in_start(sim) == {}
+    # The run wrote its end state back: the next start is that state.
+    with pytest.warns(bngsim.LiveStartWarning):
+        assert _set_in_start(sim) is None
+    m.reset()
+    m.set_concentration("A", 3.0)
+    m.set_concentration("N", 1.5)
+    m.set_concentration("A", 4.0)
+    assert _set_in_start(sim) == {"A": 4.0, "N": 1.5}
+    # A species set after a run is set on the state that run computed.
+    m.set_concentration("A", 2.0)
+    assert _set_in_start(sim) is None
+    m.reset()
+    assert _set_in_start(sim) == {}
+    # set_state, and a restored named snapshot, write a state of no known
+    # history, even one equal to the initial conditions.
+    m.reset()
+    m.set_state(m.get_state())
+    r = sim.run(t_span=(0, 1), n_points=2)
+    assert r.started_from == "initial" and r.record["run"]["concentrations_set"] is None
+    m.reset()
+    m.set_concentration("A", 3.0)
+    m.save_concentrations("dose")
+    m.reset()
+    m.restore_concentrations("dose")
+    assert _set_in_start(sim) is None
+    # The unlabeled slot is reset()'s.
+    m.restore_concentrations()
+    assert _set_in_start(sim) == {}
+
+
+def test_a_saved_set_is_the_baseline_reset_returns_to() -> None:
+    m = _sbml()
+    m.set_concentration("A", 3.0)
+    m.save_concentrations()
+    m.set_concentration("N", 1.5)
+    sim = Simulator(m, method="ode")
+    assert _set_in_start(sim) == {"A": 3.0, "N": 1.5}
+    m.reset()
+    r = sim.run(t_span=(0, 1), n_points=2)
+    assert r.started_from == "initial" and r.record["run"]["concentrations_set"] == {"A": 3.0}
+    assert sim.run(t_span=(0, 1), n_points=2, start="initial").record["run"][
+        "concentrations_set"
+    ] == {"A": 3.0}
+    # A state a run left, saved, is no set start, and neither is its reset.
+    m = _sbml()
+    sim = Simulator(m, method="ode")
+    sim.run(t_span=(0, 1), n_points=2)
+    m.save_concentrations()
+    m.reset()
+    assert _set_in_start(sim) is None
+
+
+def test_a_write_the_model_does_not_know_of_is_no_set_start() -> None:
+    # The record's claim is checked against the start itself: a write that
+    # went past set_concentration, to another species or to a set one, gives
+    # None, not a claim the start does not bear out.
+    m = _sbml()
+    m.set_concentration("A", 3.0)
+    m._core.set_concentration("N", 1.0)
+    assert _set_in_start(Simulator(m, method="ode")) is None
+    m = _sbml()
+    m.set_concentration("A", 3.0)
+    m._core.set_concentration("A", 5.0)
+    assert _set_in_start(Simulator(m, method="ode")) is None
+
+
+def test_the_set_start_travels_with_a_clone_a_batch_row_and_a_file(tmp_path: Path) -> None:
+    m = _sbml()
+    m.set_concentration("A", 3.0)
+    assert _set_in_start(Simulator(m.clone(), method="ode")) == {"A": 3.0}
+    # A batch row starts from the initial conditions: a set that was not
+    # saved is not in it, and a saved one is.
+    rows = Simulator(m, method="ode").run_batch(t_span=(0, 1), n_points=2, params=[{"k": 0.2}])
+    assert rows[0].record["run"]["concentrations_set"] == {}
+    m.save_concentrations()
+    rows = Simulator(m, method="ode").run_batch(t_span=(0, 1), n_points=2, params=[{"k": 0.2}])
+    assert rows[0].record["run"]["concentrations_set"] == {"A": 3.0}
+    reps = Simulator(m, method="ssa").run_replicates(2, t_span=(0, 1), n_points=2, seed=1)
+    assert [r.record["run"]["concentrations_set"] for r in reps] == [{"A": 3.0}] * 2
+    # A scan's points start from the model's state, and it, as run_replicates,
+    # leaves the model as it found it, the set species with it.
+    scan = Simulator(m, method="ode").parameter_scan("k", [0.2, 0.3], t_span=(0, 1), n_points=2)
+    assert [r.record["run"]["concentrations_set"] for r in scan] == [{"A": 3.0}] * 2
+    pytest.importorskip("h5py")
+    r = Simulator(m, method="ode").run(t_span=(0, 1), n_points=2)
+    r.save(tmp_path / "r.h5")
+    assert Result.load(tmp_path / "r.h5").record["run"]["concentrations_set"] == {"A": 3.0}
+
+
+def test_a_start_reset_that_a_failed_run_undoes_keeps_the_set(monkeypatch) -> None:
+    # run(start="initial") resets the model and puts it back if the run
+    # raises (issue #1701): the set species with the state.
+    m = _sbml()
+    m.set_concentration("A", 3.0)
+    sim = Simulator(m, method="ode")
+
+    def fail(*a, **kw):
+        raise RuntimeError("no solve")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Simulator, "_ode_run", fail)
+        with pytest.raises(bngsim.SimulationError):
+            sim.run(t_span=(0, 1), n_points=2, start="initial")
+    assert m.get_concentration("A") == 3.0
+    assert _set_in_start(sim) == {"A": 3.0}
+
+
 # ─── Which code ran ────────────────────────────────────────────────────
 
 # S empties at t = 2, where d/dS sqrt(S) is infinite: the analytical attempt

@@ -7,6 +7,7 @@ helpers for loading models, updating parameters, and inspecting model state.
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 import warnings
@@ -154,6 +155,8 @@ class Model:
         "_named_advanced_since_baseline",
         "_declared_ic_sens",
         "_ic_write_log",
+        "_conc_set",
+        "_baseline_conc_set",
         "_guarded_functions",
         "_stoich_coo",
         "_volume_factors_memo",
@@ -465,6 +468,17 @@ class Model:
         # assigned — that is the set whose ∂x_k(0)/∂θ is no longer the carried
         # derivative. Never observable to a caller that does not arm it.
         self._ic_write_log: set[str] | None = None
+        # Issue #2014: the species the caller has set with set_concentration,
+        # and the value each was given, since the state was last the initial
+        # conditions; None where something else has written it since (a run's
+        # end state, set_state, a restored named snapshot). The baseline's own,
+        # for reset() to restore: what save_concentrations() saved over the
+        # loaded initial conditions, None where it saved a state of another
+        # history. A run's record holds _start_set(), which checks it against
+        # the state, so that libRoadRunner and AMICI can be given the run's
+        # start from the file and these values alone.
+        self._conc_set: dict[str, float] | None = {}
+        self._baseline_conc_set: dict[str, float] | None = {}
         # GH #333: rewrite any rate law of the form ``base^exp · ln(base)`` to its
         # limit at ``base == 0``, so the *value* path agrees with the derivative
         # path that #310/#317 already guard. Applied here rather than in either
@@ -1749,6 +1763,11 @@ class Model:
         # the original, and a clone is not inside that scope.
         m._declared_ic_sens = {k: dict(v) for k, v in self._declared_ic_sens.items()}
         m._ic_write_log = None
+        # Issue #2014: the clone holds the same state, set the same way.
+        m._conc_set = None if self._conc_set is None else dict(self._conc_set)
+        m._baseline_conc_set = (
+            None if self._baseline_conc_set is None else dict(self._baseline_conc_set)
+        )
         return m
 
     # ─── SSA validation ───────────────────────────────────────────────────
@@ -2196,6 +2215,9 @@ class Model:
         # Wholesale IC change: any declared ∂x(0)/∂θ described the assignment this
         # just discarded (issue #111).
         self._declared_ic_sens.clear()
+        # The baseline's species set, set again (issue #2014).
+        held = self._baseline_conc_set
+        self._conc_set = None if held is None else dict(held)
         if self._ic_write_log is not None:
             self._ic_write_log.add("*")
 
@@ -2242,7 +2264,13 @@ class Model:
         ``dx(0)/dθ = 0``, with no error (issue #1528).
         """
         if label is None:
+            # The species set that the state, now the baseline, has over the
+            # loaded initial conditions, read before the save makes it the
+            # baseline and clears the mark of a run's write-back (issue #2014).
+            held = self._start_set()
             self._core.save_concentrations()
+            self._baseline_conc_set = held
+            self._conc_set = None if held is None else dict(held)
             return
         # A named snapshot is a copy of the live state vector; storing get_state()
         # (which already returns a fresh array) is safe, but copy defensively so a
@@ -2321,6 +2349,8 @@ class Model:
         # state's derivative) — so re-install this snapshot's own, if it has one.
         self._core.set_state(snapshot)
         self._core.ssa_counts_stored = key in self._named_ssa_counts  # issue #1463
+        # A snapshot's history is not kept (issue #2014).
+        self._conc_set = None
         if self._ic_write_log is not None:
             self._ic_write_log.add("*")
         seeded = self._named_sens_seeds.get(key)
@@ -2430,8 +2460,52 @@ class Model:
         # A fresh assignment supersedes whatever this species' initial condition
         # was declared to depend on; declare again after the write (issue #111).
         self._declared_ic_sens.pop(name, None)
+        if self._conc_set is not None:
+            self._conc_set[name] = value  # issue #2014
         if self._ic_write_log is not None:
             self._ic_write_log.add(name)
+
+    def _start_set(
+        self, state: np.ndarray | None = None, started_from: str | None = None
+    ) -> dict[str, float] | None:
+        """The species the caller set with :meth:`set_concentration`, by the
+        model's name, with the value each was given, where the state (*state*,
+        a run's start, or the live one) is the model's loaded initial
+        conditions with those set, and nothing else has written it since: no
+        run's end state, :meth:`set_state` or restored named snapshot. ``{}``
+        for the initial conditions with none set, ``None`` for a state of
+        another history (issue #2014).
+
+        Each value, and every other species' agreement with the initial
+        conditions, is checked against the state, so a write this does not
+        know of gives ``None``, never a claim the state does not bear out.
+        *started_from* is :func:`bngsim._simulator._start_record`'s verdict on
+        the state, where the caller has it: ``"initial"`` with none set needs
+        no look at the vector."""
+        held = self._conc_set
+        core = self._core
+        if held is None or core.advanced_since_baseline:
+            return None
+        if not held and started_from == "initial":
+            return {}
+        now = np.asarray(core.get_state() if state is None else state, dtype=np.float64)
+        initial = np.asarray(core.get_initial_state(), dtype=np.float64)
+        if now.shape != initial.shape:
+            return None
+        index = {n: i for i, n in enumerate(core.species_names)}
+        free = np.ones(now.shape, dtype=bool)
+        for name, value in held.items():
+            i = index.get(name)
+            if i is None:
+                return None
+            x = float(now[i])
+            if not (x == value or (math.isnan(x) and math.isnan(value))):
+                return None
+            free[i] = False
+        same = (now == initial) | (np.isnan(now) & np.isnan(initial))
+        if not bool(same[free].all()):
+            return None
+        return dict(held)
 
     def get_concentration(self, name: str) -> float:
         """Get a single species concentration by name.
@@ -2540,6 +2614,7 @@ class Model:
         """
         self._core.set_state(np.asarray(state, dtype=np.float64))
         self._declared_ic_sens.clear()
+        self._conc_set = None  # a vector of unknown history (issue #2014)
         if self._ic_write_log is not None:
             self._ic_write_log.add("*")
 
