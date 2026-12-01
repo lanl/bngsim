@@ -54,9 +54,6 @@ _keys = [0]
 _owner = [0]
 #: Set once the command is stopping its children: none may start after.
 _stopping = [False]
-#: Set once the command has started a process (past the spawn guard): without
-#: one, there is nothing for the sweep to find, and no listing to make.
-_spawned = [False]
 #: The processes this one already had as children when counting began (a
 #: shell's ``tee`` that ``exec`` handed it): not the command's to stop. ``None``
 #: where nothing is counting, or they cannot be listed.
@@ -83,7 +80,6 @@ def begin(name: str, at: float | None = None) -> None:
         _active[0] = True
         _owner[0] = threading.get_ident()
         _stopping[0] = False
-        _spawned[0] = False
         _written.clear()
         _guard_spawns()
         _start_inherited()
@@ -138,7 +134,6 @@ def _guard_spawns() -> None:
         with _lock:
             if _stopping[0]:
                 raise Stopping("the command is ending at its --deadline")
-            _spawned[0] = True
             return real(self, *args, **kwargs)
 
     subprocess.Popen._execute_child = guarded  # type: ignore[attr-defined]
@@ -210,14 +205,34 @@ def halt() -> tuple[str | None, dict[str, float], float, list[str]]:
     """Begin stopping, so no child starts, no scratch is made and no file is
     written from now; and say, as of that instant, the phase running, the
     seconds spent in each, the seconds since counting began and the files
-    written whole. Waits for a file being written to be whole."""
-    with _lock:
+    written whole. Waits for a file being written to be whole, but no longer
+    than :data:`_HALT_WAIT`: a call stuck under the lock (a stalled file
+    system) must not hold the report; past it, the instant is read without
+    the lock."""
+    held = _lock.acquire(timeout=_HALT_WAIT)
+    if not held and _putting[0]:
+        # A file being put in place: the deadline waits for it to be whole,
+        # as the docs say, however long it takes.
+        held = _lock.acquire()
+    try:
         _stopping[0] = True
         now = time.monotonic()
         spent = dict(_spent)
-        if _stack:
-            spent[_stack[-1]] = spent.get(_stack[-1], 0.0) + now - _since[0]
-        return (_stack[-1] if _stack else None), spent, now - _began[0], list(_written)
+        stack = list(_stack)
+        if stack:
+            spent[stack[-1]] = spent.get(stack[-1], 0.0) + now - _since[0]
+        return (stack[-1] if stack else None), spent, now - _began[0], list(_written)
+    finally:
+        if held:
+            _lock.release()
+
+
+#: Seconds the deadline waits for the registry's lock where a folder or a
+#: process is being made under it: a stalled file system must not hold the
+#: report. A file being put in place is waited for in full.
+_HALT_WAIT = 1.0
+#: Set while a file is being put in place under the lock.
+_putting = [False]
 
 
 def snapshot() -> tuple[str | None, dict[str, float]]:
@@ -375,11 +390,16 @@ def scratch_file(beside: str) -> Iterator[str]:
 @contextlib.contextmanager
 def unless_stopping() -> Iterator[None]:
     """Hold the registry's lock for the block, so a deadline that fires waits
-    for it to end; and raise :class:`Stopping` instead once it has fired."""
+    for it to end, however long (it is a file being put in place); and raise
+    :class:`Stopping` instead once it has fired."""
     with _lock:
         if _stopping[0]:
             raise Stopping("the command is ending at its --deadline")
-        yield
+        _putting[0] = True
+        try:
+            yield
+        finally:
+            _putting[0] = False
 
 
 def at_stop(cleanup: Callable[[], None]) -> None:
@@ -387,6 +407,19 @@ def at_stop(cleanup: Callable[[], None]) -> None:
     at a normal exit."""
     with _lock:
         _at_stop.append(cleanup)
+
+
+def made_for_the_process(make: Callable[[], str]) -> str:
+    """Make a folder that lasts as long as the process (removed at exit by
+    ``atexit``) with *make*, and register its removal for a deadline, as one
+    step under the registry's lock: none is made once the command is
+    stopping, where a stop that had begun would not see it."""
+    with _lock:
+        if _active[0] and _stopping[0]:
+            raise Stopping("the command is ending at its --deadline")
+        path = make()
+        _at_stop.append(functools.partial(shutil.rmtree, path, True))
+        return path
 
 
 def stop_children() -> None:
@@ -402,7 +435,9 @@ def stop_children() -> None:
         inherited = _inherited[0]
         paths = list(_scratch.values())
         _scratch.clear()
-        cleanups = list(_at_stop)
+        # atexit's work, which os._exit skips, only where a deadline ends the
+        # command: a plain --timeout leaves it as main does.
+        cleanups = list(_at_stop) if _active[0] else []
     # The sweep first, while every process the command started is still there
     # to be found and none of them has been reaped: a stop that killed a
     # parent first (a compile's supervisor) would orphan its child out of reach.
@@ -440,9 +475,11 @@ def _sweep(inherited: set[int] | None) -> None:
     paused (SIGSTOP), parents first, and the listing is made again until it
     finds none new: a paused process starts no other, and cannot reap a child
     whose pid could then be given to another process. Then all are killed."""
-    if inherited is None or not _spawned[0]:
-        # No listing where none can be made, or where the command started no
-        # process: a listing's ps costs time the report should not wait for.
+    if inherited is None or not _has_children():
+        # No listing where none can be made, or where this process has no
+        # child at all: a listing's ps costs time the report should not wait
+        # for. Asked of the system, so a child started any way counts (a
+        # compiler std::system starts, os.posix_spawn, multiprocessing).
         return
     paused: list[int] = []
     failed = 0
@@ -465,6 +502,21 @@ def _sweep(inherited: set[int] | None) -> None:
     for pid in paused:
         with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGKILL)
+
+
+def _has_children() -> bool:
+    """Whether this process has a child, running or not yet reaped. Asks
+    without reaping one (``WNOWAIT``); where it cannot be asked, assumes so."""
+    waitid = getattr(os, "waitid", None)
+    if waitid is None:
+        return True
+    try:
+        waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _start_inherited() -> None:
@@ -556,7 +608,7 @@ def _after_fork_in_child() -> None:
     _lock = threading.RLock()
     _active[0] = False
     _stopping[0] = False
-    _spawned[0] = False
+    _putting[0] = False
     _inherited[0] = None
     _written.clear()
     _stack.clear()

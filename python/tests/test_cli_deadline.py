@@ -1388,33 +1388,22 @@ def test_out_of_leading_dots_under_a_deadline_is_an_npz_or_refused(tmp_path):
 
 
 @posix_only
-def test_no_process_starts_once_the_command_is_stopping(tmp_path):
+def test_no_process_starts_once_the_command_is_stopping(tmp_path, monkeypatch):
     # The command's own main thread, past the sweep's listing, started one
-    # that outlived the command (round 8). Judged by whether that process
-    # exists, not by a note the stand-in may be ended while writing.
-    marker = f"33.{os.getpid() % 1000}{len(str(tmp_path)) % 10}"
-    late = f"""
-import subprocess, time, bngsim
-from bngsim import _phases
-def run(self, *a, **k):
-    while not _phases.stopping():
-        time.sleep(0.001)
+    # that outlived the command (round 8). Asked in process: a command ends
+    # too soon after its stop for a stand-in to reach its start (round 13).
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_at_stop", [])
+    monkeypatch.setattr(_phases, "_sweep", lambda inherited: None)
+    started = []
     try:
-        subprocess.Popen(["sleep", "{marker}"])
-    except _phases.Stopping:
-        pass
-    time.sleep(60)
-bngsim.Simulator.run = run
-"""
-    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--deadline", "3", "--json", script=late)
-    assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
-    time.sleep(0.3)
-    ps = subprocess.run(["ps", "-A", "-o", "pid=,command="], capture_output=True, text=True)
-    left = [ln for ln in ps.stdout.splitlines() if ln.strip().endswith(f"sleep {marker}")]
-    for line in left:
-        with contextlib.suppress(OSError):
-            os.kill(int(line.split()[0]), 9)
-    assert left == []
+        _phases.begin("run")
+        _phases.stop_children()
+        with pytest.raises(_phases.Stopping):
+            started.append(subprocess.Popen(["sleep", "60"]))
+    finally:
+        _phases.end()
+    assert started == []
 
 
 @posix_only
@@ -1563,10 +1552,11 @@ def test_a_copy_refused_for_permission_is_refused_not_renamed_over(tmp_path):
 
 @posix_only
 def test_the_sweep_lists_again_after_a_listing_fails(monkeypatch):
+    listings = iter([None, None, []])
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited: next(listings))
+    monkeypatch.setattr(_phases, "_has_children", lambda: True)
     child = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     listings = iter([None, [child.pid], []])
-    monkeypatch.setattr(_phases, "_started_since", lambda inherited: next(listings))
-    monkeypatch.setattr(_phases, "_spawned", [True])  # the command started one
     try:
         _phases._sweep(set())
         assert child.wait(timeout=5) == -9  # killed though the first listing failed
@@ -1730,32 +1720,28 @@ def test_a_new_out_file_takes_the_acl_its_folder_hands_down(tmp_path):
     assert "group:staff inherited allow" in acl
 
 
-def test_the_sweep_lists_nothing_where_the_command_started_no_process(monkeypatch):
-    # A listing's ps costs time the report waits for (round 12): made only where
-    # the command has started a process.
+def test_the_sweep_lists_nothing_where_the_process_has_no_child(monkeypatch):
+    # A listing's ps costs time the report waits for (round 12): made only
+    # where the process has a child, which the system is asked (round 13: a
+    # flag the spawn guard set missed a child std::system started).
     listed = []
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
-    monkeypatch.setattr(_phases, "_at_stop", [])
-    real = _phases._started_since
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited: listed.append(1) or [])
+    monkeypatch.setattr(_phases, "_has_children", lambda: False)
+    _phases._sweep(set())
+    assert listed == []
+    monkeypatch.setattr(_phases, "_has_children", lambda: True)
+    _phases._sweep(set())
+    assert listed == [1]
 
-    def spy(inherited):
-        listed.append(1)
-        return real(inherited)
 
-    monkeypatch.setattr(_phases, "_started_since", spy)
+@posix_only
+def test_a_child_is_seen_however_it_was_started():
+    child = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        _phases.begin("run")
-        _phases.stop_children()
-        assert listed == []
+        assert _phases._has_children()
     finally:
-        _phases.end()
-    try:
-        _phases.begin("run")
-        subprocess.run([sys.executable, "-c", "pass"], check=True)
-        _phases.stop_children()
-        assert listed
-    finally:
-        _phases.end()
+        child.kill()
+        child.wait()
 
 
 def test_the_listing_asks_ps_for_each_column_apart(monkeypatch):
@@ -1777,3 +1763,133 @@ def test_the_listing_asks_ps_for_each_column_apart(monkeypatch):
     monkeypatch.setattr(sp, "Popen", Lister)
     assert _phases._parents() == {os.getpid(): 1}
     assert seen == [["ps", "-A", "-o", "pid=", "-o", "ppid="]]
+
+
+# ─── Review round 13 ────────────────────────────────────────────────────────
+
+
+@posix_only
+@pytest.mark.parametrize("how", ["posix_spawn", "system"])
+def test_a_child_started_outside_subprocess_is_stopped(tmp_path, how):
+    # Round 12's sweep ran only after a start through subprocess, so a compiler
+    # std::system starts (the SSA propensity build), or an os.posix_spawn
+    # child, outlived the command (round 13).
+    pidfile = tmp_path / "child.pid"
+    start = {
+        "posix_spawn": 'pid = os.posix_spawnp("sleep", ["sleep", "120"], os.environ)\n'
+        f"    open({str(pidfile)!r}, 'w').write(str(pid))",
+        "system": f'os.system("sleep 120 & echo $! > {pidfile}; wait")',
+    }[how]
+    script = f"""
+import os, time, threading, bngsim
+def run(self, *a, **k):
+    {start}
+    time.sleep(60)
+bngsim.Simulator.run = run
+"""
+    if how == "system":  # os.system blocks: start it beside the run
+        script = f"""
+import os, time, threading, bngsim
+def run(self, *a, **k):
+    threading.Thread(target=lambda: {start}, daemon=True).start()
+    time.sleep(60)
+bngsim.Simulator.run = run
+"""
+    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--deadline", "4", "--json", script=script)
+    assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+    for _ in range(50):
+        if pidfile.exists() and pidfile.read_text().strip():
+            break
+        time.sleep(0.1)
+    pid = int(pidfile.read_text())
+    try:
+        assert _gone(pid)
+    finally:
+        with contextlib.suppress(OSError):
+            os.kill(pid, 9)
+
+
+def test_a_temporary_write_that_fails_any_way_writes_the_file_directly(tmp_path, monkeypatch):
+    # h5py reports a full disk as a RuntimeError (round 13): any failure to
+    # write the temporary file writes the file itself, as without --deadline.
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    out = tmp_path / "run.h5"
+    out.write_text("old\n")
+
+    def write(name):
+        if ".bngsim-out-" in name:
+            raise RuntimeError("unable to extend file properly, errno = 28")
+        with open(name, "w") as f:
+            f.write("new\n")
+
+    try:
+        _phases.begin("run")
+        _cli._write_whole(str(out), write)
+    finally:
+        _phases.end()
+    assert out.read_text() == "new\n"
+
+
+def test_the_deadline_waits_for_the_lock_no_longer_than_a_second():
+    import threading
+
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with _phases._lock:
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    held.wait(10)
+    with contextlib.suppress(Exception):
+        _phases.begin("run")
+    start = time.monotonic()
+    try:
+        _phases.halt()
+        assert time.monotonic() - start < _phases._HALT_WAIT + 0.5
+    finally:
+        release.set()
+        t.join()
+        _phases.end()
+
+
+def test_a_stop_that_stalls_does_not_hold_the_command_past_its_bound():
+    stalled = """
+import time
+from bngsim import _phases
+_phases.stop_children = lambda: time.sleep(60)
+import bngsim
+bngsim.Simulator.run = lambda self, *a, **k: time.sleep(60)
+"""
+    run, elapsed = _bngsim(
+        "run", DECAY, "--t-end", "1", "--deadline", "2", "--json", script=stalled
+    )
+    assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+    assert elapsed < 2 + _cli._STOP_WAIT + ALLOWANCE
+    assert json.loads(run.stderr)["details"]["limit"] == "--deadline"
+
+
+def test_a_plain_timeout_leaves_atexits_work_as_main_does(monkeypatch):
+    ran = []
+    monkeypatch.setattr(_phases, "_at_stop", [lambda: ran.append(1)])
+    monkeypatch.setattr(_phases, "_sweep", lambda inherited: None)
+    _phases.stop_children()  # a --timeout expiry: nothing counting
+    assert ran == []
+    _phases.end()
+
+
+def test_no_folder_for_the_process_is_made_once_stopping(tmp_path, monkeypatch):
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_at_stop", [])
+    monkeypatch.setattr(_phases, "_sweep", lambda inherited: None)
+    made = []
+    try:
+        _phases.begin("run")
+        _phases.stop_children()
+        with pytest.raises(_phases.Stopping):
+            _phases.made_for_the_process(lambda: made.append(1) or str(tmp_path))
+    finally:
+        _phases.end()
+    assert made == []

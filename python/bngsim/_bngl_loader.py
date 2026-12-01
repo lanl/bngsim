@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import atexit
 import contextlib
-import functools
 import hashlib
 import os
 import re
@@ -92,12 +91,14 @@ _SESSION_DIR: Path | None = None
 def _session_dir() -> Path:
     global _SESSION_DIR
     if _SESSION_DIR is None:
-        _SESSION_DIR = Path(tempfile.mkdtemp(prefix="bngsim-networks-"))
-        atexit.register(shutil.rmtree, _SESSION_DIR, True)
         from bngsim import _phases
 
-        # A command's --deadline ends with os._exit, which runs no atexit (#2016).
-        _phases.at_stop(functools.partial(shutil.rmtree, _SESSION_DIR, True))
+        # A command's --deadline ends with os._exit, which runs no atexit: its
+        # removal is registered with the folder's making, as one step (#2016).
+        _SESSION_DIR = Path(
+            _phases.made_for_the_process(lambda: tempfile.mkdtemp(prefix="bngsim-networks-"))
+        )
+        atexit.register(shutil.rmtree, _SESSION_DIR, True)
     return _SESSION_DIR
 
 

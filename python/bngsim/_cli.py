@@ -1862,16 +1862,18 @@ def _write_whole(path: str, write: Callable[[str], None]) -> None:
     with _phases.scratch_file(path) as tmp:
         try:
             write(tmp)
-        except OSError as error:
-            if error.errno not in _NO_ROOM:
-                raise
+        except Exception:
+            # The temporary file could not be written (no room beside the file
+            # there, which h5py reports as a RuntimeError): the file is written
+            # directly below, as without --deadline, which gives what that
+            # would, an error included. A Stopping is not caught.
+            pass
         else:
             with _phases.unless_stopping():
                 _put_in_place(tmp, path, st)
                 _phases.wrote(path)
             return
-    # No room for the temporary file beside the one there (it is gone now):
-    # written directly, as without --deadline, which waits for it.
+    # Written directly, as without --deadline, which waits for it.
     with _phases.unless_stopping():
         write(path)
         _phases.wrote(path)
@@ -2785,15 +2787,29 @@ def _deadline_error(seconds: float, elapsed: float) -> BaseException:
 _ENDING = threading.Lock()
 
 
+#: Seconds the end of a command waits for its children to be stopped and its
+#: scratch removed, before it reports and ends regardless.
+_STOP_WAIT = 5.0
+
+
+def _stop_quietly() -> None:
+    from bngsim import _phases
+
+    with contextlib.suppress(Exception):
+        _phases.stop_children()
+
+
 def _end_with(error: BaseException) -> None:
     """Stop the command's child processes, report *error* as the command reports
     any error (exit 5), and end the process."""
-    from bngsim import _phases
 
     _ENDING.acquire()  # never released: the process ends here
     try:
-        with contextlib.suppress(Exception):
-            _phases.stop_children()
+        # Bounded: a stop stuck in a stalled file system (removing a folder)
+        # must not keep the command past its limit for long.
+        stopper = threading.Thread(target=_stop_quietly, daemon=True)
+        stopper.start()
+        stopper.join(_STOP_WAIT)
         for stream in (sys.stdout, sys.stderr):
             with contextlib.suppress(Exception):
                 stream.flush()
