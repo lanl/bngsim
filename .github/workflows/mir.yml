@@ -321,6 +321,7 @@ jobs:
             python/tests/test_codegen_switch_condition_sens.py \
             python/tests/test_codegen_alias_rule.py \
             python/tests/test_codegen_name_scan.py \
+            python/tests/test_codegen_name_sets_once.py \
             python/tests/test_codegen_mm_sens.py \
             python/tests/test_codegen_sens_rhs_gate.py \
             python/tests/test_codegen_sens_fd_oracle.py \
