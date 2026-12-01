@@ -979,7 +979,9 @@ def _text(d: dict[str, Any]) -> str:
     def named(item: dict, key: str = "name") -> str:
         """The entry's id, and its display name in quotes where it has one."""
         shown = item.get("display_name")
-        return item[key] if shown is None else f"{item[key]} {json.dumps(shown)}"
+        return (
+            item[key] if shown is None else f"{item[key]} {json.dumps(shown, ensure_ascii=False)}"
+        )
 
     def param(p: dict) -> str:
         s = f"{named(p)} = {_num(p['value'])}  {p['kind'].replace('_', ' ')}"

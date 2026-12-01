@@ -240,7 +240,9 @@ def test_a_parameter_a_rule_moves_is_read_by_its_display_name_as_a_state(model):
     # q is a parameter of the file that its rate rule makes a state of the
     # model, which set_concentration writes and Result.species reports.
     assert model.get_concentration("accumulator") == model.get_concentration("q")
-    with pytest.raises(ParameterError, match="display name of the species 'q'"):
+    with pytest.raises(
+        ParameterError, match="display name of 'q', which the model holds as a state"
+    ):
         model.set_param("accumulator", 1.0)
     r = _run(model)
     np.testing.assert_array_equal(r.species["accumulator"], r.species["q"])
@@ -296,3 +298,33 @@ def test_net_to_sbml_patterns_come_back_as_display_names(tmp_path):
     r = _run(m)
     for pattern, sid in zip(patterns, m.species_names, strict=True):
         np.testing.assert_array_equal(r.species[pattern], r.species[sid])
+
+
+def test_the_text_form_shows_a_display_name_as_written():
+    m = bngsim.Model.from_antimony_string(
+        'species_0 is "Ca²⁺"\nspecies_0 = 1; k = 0.1\nJ0: species_0 -> ; k*species_0\n'
+    )
+    assert 'species_0 "Ca²⁺"' in str(m.describe())
+
+
+def test_a_parameter_id_wins_over_a_species_display_name_on_a_result_too():
+    m = bngsim.Model.from_antimony_string(
+        'species_0 is "k"\nspecies_0 = 1; k = 0.1\nJ0: species_0 -> ; k*species_0\n'
+    )
+    with pytest.raises(ModelError, match="is a parameter"):
+        m.get_concentration("k")
+    r = _run(m)
+    with pytest.raises(NotFoundError):
+        r.species["k"]
+
+
+def test_an_observable_miss_names_the_species_a_display_name_is_of():
+    m = bngsim.Model.from_antimony_string(
+        'species A, z; z is "Zed"\nA = 5; k = 0.1\nJ0: A -> ; k*A\nz := 2*A\n'
+    )
+    r = _run(m)
+    np.testing.assert_array_equal(r.species["Zed"], r.species["z"])
+    # z's observable reports its rule, not one species alone, so it has no
+    # display name of its own; the miss names the species.
+    with pytest.raises(NotFoundError, match=r"display name of species result\.species\['z'\]"):
+        r.observables["Zed"]

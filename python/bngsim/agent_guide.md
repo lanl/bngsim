@@ -73,7 +73,7 @@ print(d["methods"]["ssa"]["status"])  # ok
 | load a BioModels entry | `Model.from_biomodels("BIOMD0000000010")`: fetched once, then cached |
 | choose the method | `bngsim.Simulator(model, method="ode")`; `"ssa"`, `"psa"`; network-free `"nf"` (NFsim) and `"rm"` (RuleMonkey) also take `xml_path=`; `Simulator.METHODS` lists all |
 | run | `sim.run(t_span=(t0, t1), n_points=n)` or `sim.run(sample_times=[...])`; tolerances `sim.run(t_span=(0, 10), rtol=1e-8, atol=1e-10)` |
-| read a run | `result.time`, `result.species`, `result.observables`, `result.expressions`; each takes a name, or an SBML display name one column alone has: `result.observables["A"]` |
+| read a run | `result.time`, `result.species`, `result.observables`, `result.expressions`; each takes a name, and species and observables a unique display name: `result.observables["A"]` |
 | what a run's numbers are and how it went | `result.record`: a JSON-ready dict of what each column is, the method, the tolerances as applied, the start and the model file; `result.notices`, every warning of the run |
 | make the same run again | `result.rerun()`, from the recorded file, parameters and start state, on a fresh model; `result.rerun(rtol=1e-10)` changes one setting and keeps the rest |
 | what the values did, without a plot | `print(result.digest())`: per column first, last, extremes, turns and whether it settled; a JSON-ready dict |

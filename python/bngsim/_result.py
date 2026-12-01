@@ -5026,6 +5026,18 @@ def _display_index(display: tuple[Any, Any] | None, kind: str) -> dict[str, list
     return index
 
 
+def _params(display: tuple[Any, Any] | None) -> tuple[str, ...] | list[str]:
+    """The parameter names a result's record holds, which are ids a display
+    name never stands for, as for the model's own lookups."""
+    if display is None:
+        return ()
+    info, frozen = display
+    if info is not None:
+        return info.param_names
+    run = (frozen or {}).get("run") or {}
+    return list(run.get("parameters") or ())
+
+
 def _by_display_name(
     name: str,
     display: tuple[Any, Any] | None,
@@ -5038,7 +5050,7 @@ def _by_display_name(
     display name. ``None`` where it is none's; a display name several columns
     share raises, naming each, and is never resolved to one of them."""
     found = [n for n in _display_index(display, kind).get(name, ()) if n in columns]
-    if not found or any(name in names for names in names_by_kind):
+    if not found or any(name in names for names in names_by_kind) or name in _params(display):
         return None
     if len(found) == 1:
         return found[0]
@@ -5268,6 +5280,14 @@ class _ObservableAccessor:
     def _not_found(self, key: str) -> str:
         text = f"{self._kind.capitalize()} '{key}' not found."
         where = _where_is(key, self._names_by_kind, besides=self._kind)
+        if where is None and self._kind == "observable":
+            # A species' display name, of one no observable reports alone
+            # (issue #1970).
+            species = self._names_by_kind[0] if self._names_by_kind else []
+            of = [n for n in _display_index(self._display, "species").get(key, ()) if n in species]
+            if of:
+                reads = " or ".join(f"result.species[{n!r}]" for n in of)
+                where = f"{key!r} is the SBML display name of species {reads}."
         if where is None:
             close = _foreign_names.near_matches(key, self._names)
             where = f"Close matches: {_foreign_names.quote_list(close)}." if close else None

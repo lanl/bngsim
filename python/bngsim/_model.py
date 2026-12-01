@@ -4122,7 +4122,9 @@ def _both(names: list[str]) -> str:
     return quoted[0] if len(quoted) == 1 else f"{', '.join(quoted[:-1])} and {quoted[-1]}"
 
 
-def _display_text(name: str, shown: list[tuple[str, str]], v: str, via: str) -> str:
+def _display_text(
+    name: str, shown: list[tuple[str, str]], v: str, via: str, held_as_state: bool = False
+) -> str:
     """What *name*, an SBML display name, is of, and the call that reads or
     sets that, for a lookup that does not read display names (issue #1970)."""
     if len(shown) > 1:
@@ -4133,6 +4135,10 @@ def _display_text(name: str, shown: list[tuple[str, str]], v: str, via: str) -> 
         )
     kind, n = shown[0]
     lead = f"{name!r} is the SBML display name of the {kind} {n!r}"
+    if held_as_state:
+        # A parameter or compartment of the file that a rule or an event
+        # moves, which the model holds as a state.
+        lead = f"{name!r} is the SBML display name of {n!r}, which the model holds as a state"
     if kind == "species":
         return (
             f"{lead}: read it with {via}.get_concentration({n!r}) and set it with "
@@ -4201,7 +4207,9 @@ def _what_it_is(
         return what
     shown = _display_matches(model, name)
     if shown:
-        return _display_text(name, shown, v, via)
+        record = model._sbml_record or {}
+        state = shown[0][0] == "species" and shown[0][1] not in (record.get("species") or {})
+        return _display_text(name, shown, v, via, held_as_state=state)
     return None
 
 
