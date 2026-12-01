@@ -75,6 +75,9 @@ class ModelInfo(NamedTuple):
     #: name, where the file sets one other than the id (issue #1970): a
     #: species', or a parameter's or compartment's the model holds as a state.
     display_names: dict[str, str] = {}
+    #: The display names that read nothing: one the file gives two elements,
+    #: or one that is an id of the model.
+    display_ambiguous: frozenset[str] = frozenset()
 
 
 class RunCapture(NamedTuple):
@@ -245,6 +248,9 @@ def model_info(model: Model) -> ModelInfo:
         tables_sha256=tables_sha256(model),
         loaded_attachment=tuple(model._loaded_attachment),
         display_names=_state_display_names(record, core),
+        display_ambiguous=frozenset(
+            ((record or {}).get("display_index") or {}).get("ambiguous") or ()
+        ),
     )
     model._record_info = info
     return info
@@ -407,16 +413,14 @@ def columns(result: Result, method: str | None) -> dict[str, Any] | None:
             # A parameter or compartment a rule or an event moves keeps its
             # display name as a state.
             held: dict[str, Any] = {"name": name}
-            if name in info.display_names:
-                held["display_name"] = info.display_names[name]
+            _display_keys(held, info.display_names.get(name), info)
             species.append(
                 held | {"quantity": plain, "compartment": None, "substance_units": None}
             )
             continue
         comp, _amount, units = meta
         entry: dict[str, Any] = {"name": name}
-        if name in info.display_names:
-            entry["display_name"] = info.display_names[name]
+        _display_keys(entry, info.display_names.get(name), info)
         entry |= {"quantity": "concentration", "compartment": comp, "substance_units": units}
         species.append(entry)
         if comp not in sizes and flat is not None and i < len(flat):
@@ -433,9 +437,8 @@ def columns(result: Result, method: str | None) -> dict[str, Any] | None:
         # where it declares the species in amounts.
         quantity = ("count" if stochastic else "amount") if amount else "concentration"
         shown: dict[str, Any] = {"name": name}
-        if read in info.display_names:
-            # The species it reports is the one the file names so.
-            shown["display_name"] = info.display_names[read]
+        # The species it reports is the one the file names so.
+        _display_keys(shown, info.display_names.get(read), info)
         observables.append(shown | {"quantity": quantity, "compartment": comp})
     compartments = {
         name: {
@@ -446,6 +449,17 @@ def columns(result: Result, method: str | None) -> dict[str, Any] | None:
         for name, (units, varies) in info.compartments.items()
     }
     return {"species": species, "observables": observables, "compartments": compartments}
+
+
+def _display_keys(entry: dict[str, Any], display: str | None, info: ModelInfo) -> None:
+    """A column's ``display_name`` (issue #1970), and ``display_name_ambiguous``
+    where the file gives it another element too or it is an id of the model,
+    so a lookup by it reads no column."""
+    if display is None:
+        return
+    entry["display_name"] = display
+    if display in info.display_ambiguous:
+        entry["display_name_ambiguous"] = True
 
 
 def run_parameters(result: Result) -> dict[str, float | None] | None:

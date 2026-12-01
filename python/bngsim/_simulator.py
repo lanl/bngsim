@@ -9318,6 +9318,9 @@ class Simulator:
 
         # Determine parameter list
         all_param_names = self._model.param_names
+        if isinstance(params, list | tuple):
+            # An SBML display name of one parameter is that parameter (#1970).
+            params = self._model._names_by_name(list(params), "parameters")
         if params is not None:
             # Validate requested params exist
             known = set(all_param_names)
@@ -10385,6 +10388,8 @@ class Simulator:
         # A string here was read as one-letter names, and a name the model lacks
         # failed the solve as run.failed (issue #1925), as in the constructor.
         sensitivity_params = _sensitivity_names_arg("sensitivity_params", sensitivity_params)
+        # An SBML display name of one parameter is that parameter (issue #1970).
+        sensitivity_params = self._model._names_by_name(sensitivity_params, "parameters")
 
         if sensitivity_params:
             # Issue #164/#170 — the same refusal the constructor applies, and
@@ -11898,6 +11903,9 @@ class Simulator:
                 )
         if not params:
             raise UsageError("params must be non-empty")
+        # A row's key that is an SBML display name of one parameter is that
+        # parameter (issue #1970), by its name from here on.
+        params = [self._model._params_by_name(pset) for pset in params]
         if not (certify is True or certify is False or certify == "start"):
             raise UsageError(f'certify must be True, False or "start", not {certify!r}')
         # Issue #710 — a row sets parameter values, not what the rates read.

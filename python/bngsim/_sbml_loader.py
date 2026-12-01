@@ -5942,7 +5942,7 @@ def _sbml_record(
             for i in range(sbml_model.getNumFunctionDefinitions())
         ],
         "display_names": (shown := _display_names(sbml_model)),
-        "display_index": _display_index(shown, states, params),
+        "display_index": _display_index(shown, states, params, {_safe_name(i) for i in ids}),
     }
 
 
@@ -5973,30 +5973,31 @@ def _display_names(sbml_model) -> dict[str, dict[str, str]]:
 
 
 def _display_index(
-    shown: dict[str, dict[str, str]], states: set[str], params: set[str]
-) -> dict[str, dict[str, list[str]]]:
-    """The model's names of each display name (issue #1970), by the kind a
-    lookup asks for, as the model holds each element: ``species`` (the file's
+    shown: dict[str, dict[str, str]], states: set[str], params: set[str], ids: set[str]
+) -> dict[str, Any]:
+    """What a lookup by a display name reads (issue #1970), by the kind it
+    asks for, as the model holds each element: ``species`` (the file's
     species, and a parameter or compartment a rule or an event moves, which
-    the model holds as a state, *states*), ``parameters`` (the model's
-    parameters, *params*: a compartment's size is one) and ``reactions``. A
-    name two elements share lists both, in file order."""
-
-    def held(*kinds: str, among: set[str] | None = None) -> dict[str, list[str]]:
-        index: dict[str, list[str]] = {}
-        for kind in kinds:
-            for name, display in shown[kind].items():
-                if among is None or name in among:
-                    index.setdefault(display, []).append(name)
-        return index
-
-    species = held("species")
-    for display, names in held("parameters", "compartments", among=states).items():
-        species.setdefault(display, []).extend(names)
+    the model holds as a state, *states*) and ``parameters`` (the model's
+    parameters, *params*: a compartment's size is one), each display name with
+    every species, parameter and compartment of the file that has it, in file
+    order. One element is what the name reads; a name two of them have,
+    whatever their kinds, reads none, and the list names them for the refusal.
+    ``reactions``, which no lookup reads, are listed for the hints.
+    ``ambiguous`` holds the display names that read nothing: one two elements
+    have, and one that is an id of the model (*ids*), which the id wins."""
+    owners: dict[str, list[str]] = {}
+    for kind in ("species", "parameters", "compartments"):
+        for name, display in shown[kind].items():
+            owners.setdefault(display, []).append(name)
+    reactions: dict[str, list[str]] = {}
+    for name, display in shown["reactions"].items():
+        reactions.setdefault(display, []).append(name)
     return {
-        "species": species,
-        "parameters": held("parameters", "compartments", among=params),
-        "reactions": held("reactions"),
+        "species": {d: ns for d, ns in owners.items() if any(n in states for n in ns)},
+        "parameters": {d: ns for d, ns in owners.items() if any(n in params for n in ns)},
+        "reactions": reactions,
+        "ambiguous": sorted(d for d, ns in owners.items() if len(ns) > 1 or d in ids),
     }
 
 

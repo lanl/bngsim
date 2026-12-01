@@ -929,7 +929,12 @@ class Result:
           declares one.
         * ``columns``: for each ``species`` and ``observables`` column, its
           ``name``, ``quantity`` and ``compartment`` (and a species'
-          ``substance_units``); and ``compartments``, each one's ``size`` for
+          ``substance_units``), and for SBML and Antimony its
+          ``display_name`` where the file gives it one (a species' or a state's,
+          and an observable's of one species: issue #1970), with
+          ``display_name_ambiguous: True`` where the file gives that name to
+          another element too or it is an id, so a lookup by it reads no
+          column; and ``compartments``, each one's ``size`` for
           this run, ``size_varies`` (a rule or event moves it, and the column
           divides by the size at each time; ``size`` is then ``None``) and
           ``units``. ``quantity`` is ``"concentration"`` (an amount over its
@@ -5038,6 +5043,24 @@ def _params(display: tuple[Any, Any] | None) -> tuple[str, ...] | list[str]:
     return list(run.get("parameters") or ())
 
 
+def _display_ambiguous(display: tuple[Any, Any] | None) -> frozenset[str]:
+    """The display names that read no column (issue #1970): one the model's
+    file gives two elements, of whatever kinds, or one that is an id of the
+    model, from the run's model or the columns of a loaded result's record."""
+    if display is None:
+        return frozenset()
+    info, frozen = display
+    if info is not None:
+        return info.display_ambiguous
+    columns = ((frozen or {}).get("columns")) or {}
+    return frozenset(
+        c["display_name"]
+        for kind in ("species", "observables")
+        for c in columns.get(kind) or ()
+        if c.get("display_name_ambiguous")
+    )
+
+
 def _by_display_name(
     name: str,
     display: tuple[Any, Any] | None,
@@ -5045,23 +5068,27 @@ def _by_display_name(
     columns: dict[str, int],
     names_by_kind: tuple[list[str], ...],
 ) -> str | None:
-    """The column of *kind* whose SBML display name *name* is, where it is
-    one column's and no column's name (issue #1970): a name always wins over a
-    display name. ``None`` where it is none's; a display name several columns
-    share raises, naming each, and is never resolved to one of them."""
-    found = [n for n in _display_index(display, kind).get(name, ()) if n in columns]
-    if not found or any(name in names for names in names_by_kind) or name in _params(display):
+    """The column of *kind* whose SBML display name *name* is, where the
+    model's file gives it one element alone and it is no name of the model
+    (issue #1970): a name always wins over a display name. ``None`` where no
+    column has it; a display name the file gives several elements, or that is
+    also an id, raises, naming the columns that have it, and is never
+    resolved to one of them. An observable is read through the species it
+    reports, so the species decide whether the name is shared."""
+    of = [n for n in _display_index(display, kind).get(name, ()) if n in columns]
+    if not of or any(name in names for names in names_by_kind) or name in _params(display):
         return None
-    if len(found) == 1:
-        return found[0]
+    species = _display_index(display, "species").get(name, [])
+    if len(of) == 1 and len(species) <= 1 and name not in _display_ambiguous(display):
+        return of[0]
     attr = "species" if kind == "species" else "observables"
-    noun = "species" if kind == "species" else "observables"
-    reads = " or ".join(f"result.{attr}[{n!r}]" for n in found)
+    reads = " or ".join(f"result.{attr}[{n!r}]" for n in of)
     raise NotFoundError(
-        f"{name!r} is the SBML display name of {len(found)} {noun}, so it names none of "
-        f"them: read the one you mean by its name, {reads}.",
+        f"{name!r} is an SBML display name the model's file gives more than one element, "
+        f"or one that is also an id, so it names no column: read the one you mean by its "
+        f"name, {reads}.",
         code="output.not_found",
-        details={"name": name, "close_matches": list(found)},
+        details={"name": name, "close_matches": list(of)},
     )
 
 

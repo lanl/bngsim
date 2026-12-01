@@ -1878,15 +1878,17 @@ class Model:
         self._maybe_pinned = True
         try:
             self._core.set_param(name, float(value), force_override=force_override)
+            return
         except (KeyError, RuntimeError) as e:
-            shown = self._by_display_name(name, "parameters")
-            if shown is not None:
-                # By its name, so every refusal above reads the parameter.
-                self.set_param(shown, value, force_override=force_override)
-                return
-            raise ParameterError(
-                self._parameter_not_found(name, value), **self._not_found(name, "parameter")
-            ) from e
+            missed = e
+        shown = self._by_display_name(name, "parameters")
+        if shown is not None:
+            # By its name, so every refusal above reads the parameter.
+            self.set_param(shown, value, force_override=force_override)
+            return
+        raise ParameterError(
+            self._parameter_not_found(name, value), **self._not_found(name, "parameter")
+        ) from missed
 
     @property
     def frozen_params(self) -> list[str]:
@@ -2084,12 +2086,13 @@ class Model:
         try:
             return self._core.get_param(name)
         except (KeyError, RuntimeError) as e:
-            shown = self._by_display_name(name, "parameters")
-            if shown is not None:
-                return self._core.get_param(shown)
-            raise ParameterError(
-                self._parameter_not_found(name), **self._not_found(name, "parameter")
-            ) from e
+            missed = e
+        shown = self._by_display_name(name, "parameters")
+        if shown is not None:
+            return self._core.get_param(shown)
+        raise ParameterError(
+            self._parameter_not_found(name), **self._not_found(name, "parameter")
+        ) from missed
 
     def set_params(self, params: dict[str, float]) -> None:
         """Set multiple parameters from a dict.
@@ -2476,21 +2479,22 @@ class Model:
         try:
             return name, call(name)
         except (KeyError, RuntimeError) as e:
-            bare = _unclamped(name)
-            if bare != name:
-                try:
-                    return bare, call(bare)
-                except (KeyError, RuntimeError):
-                    pass
-            spelled = self._species_spelled(name)
-            if spelled is not None:
-                return spelled, call(spelled)
-            shown = self._by_display_name(name, "species")
-            if shown is not None:
-                return shown, call(shown)
-            raise ModelError(
-                self._species_not_found(name, value), **self._not_found(name, "species")
-            ) from e
+            missed = e
+        bare = _unclamped(name)
+        if bare != name:
+            try:
+                return bare, call(bare)
+            except (KeyError, RuntimeError):
+                pass
+        spelled = self._species_spelled(name)
+        if spelled is not None:
+            return spelled, call(spelled)
+        shown = self._by_display_name(name, "species")
+        if shown is not None:
+            return shown, call(shown)
+        raise ModelError(
+            self._species_not_found(name, value), **self._not_found(name, "species")
+        ) from missed
 
     def get_state(self) -> np.ndarray:
         """Bulk-copy the full live species-concentration vector (GH #102).
@@ -3687,7 +3691,7 @@ class Model:
 
         error = ParameterError if kind == "parameters" else ModelError
         raise error(
-            _shared_display_name(name, found, "parameter" if kind == "parameters" else kind),  # type: ignore[arg-type]
+            _shared_display_name(name, found),  # type: ignore[arg-type]
             code="param.not_found" if kind == "parameters" else "species.not_found",
             details={"name": name, "close_matches": list(found), "is_a": None},
             remedies=[use_name(n) for n in found],
@@ -3698,7 +3702,7 @@ class Model:
         name that is one element's replaced by that element's name; *names*
         itself where the model has no display names of *kind*."""
         index = self._display_index(kind)
-        if not names or not any(isinstance(n, str) and n in index for n in names):
+        if not index or not names or not any(isinstance(n, str) and n in index for n in names):
             return names
         known = set(self._core.param_names if kind == "parameters" else self.species_names)
         return [
@@ -3713,8 +3717,10 @@ class Model:
         follows). Two keys that name one parameter are refused: which value
         is meant is not known."""
         index = self._display_index("parameters")
-        if not isinstance(params, dict) or not any(
-            isinstance(k, str) and k in index for k in params
+        if (
+            not index
+            or not isinstance(params, dict)
+            or not any(isinstance(k, str) and k in index for k in params)
         ):
             # No key is a display name: what a call by the names costs.
             return params
@@ -3902,13 +3908,16 @@ class Model:
         stays the id: what the paper and every SBML tool's plot call it, and
         the text form shows it in quotes (issue #1970). It is not a key of the
         file: two elements may share one. A lookup by it reads the element
-        it is the display name of where that is one element and the name is
-        no element's id (:meth:`get_param`, :meth:`set_param`,
-        :meth:`set_params`, :meth:`get_concentration`,
-        :meth:`set_concentration`, ``Result.species``, ``Result.observables``,
-        a Simulator's ``sensitivity_params`` and ``sensitivity_ic``,
-        ``parameter_scan`` and ``run_batch``); one several share is refused,
-        naming each.
+        it is the display name of where the file gives it to that species,
+        parameter or compartment alone and it is no element's id
+        (:meth:`get_param`, :meth:`set_param`, :meth:`set_params`,
+        :meth:`get_concentration`, :meth:`set_concentration`,
+        ``Result.species``, ``Result.observables``, a Simulator's
+        ``sensitivity_params`` and ``sensitivity_ic``, ``parameter_scan``,
+        ``run_batch``, ``steady_state``'s ``sensitivity_params``,
+        ``steady_state_batch`` and ``compute_all_sensitivities``); one the
+        file gives several elements, of whatever kinds, is refused, naming
+        each.
 
         Values are Python floats, so a parameter of ``inf`` is written by
         ``json.dumps`` as ``Infinity``, which strict JSON does not have.
@@ -4085,34 +4094,41 @@ def _kind_of(model: Model, name: str, *, besides: str) -> tuple[str | None, str]
     if name in model.observable_names:
         return "observable", name
     shown = _display_matches(model, name)
-    if len(shown) == 1 and shown[0][0] != "reaction":
+    if len(shown) == 1 and shown[0][0] not in ("reaction", besides):
         return shown[0]
     return None, name
 
 
 def _display_matches(model: Model, name: str) -> list[tuple[str, str]]:
     """``(kind, name)`` of each element whose SBML display name is *name*
-    (issue #1970), *kind* ``species``, ``parameter`` or ``reaction``; none
-    where *name* is a name of the model, which always wins."""
-    found = [
-        (kind, n)
-        for kind, key in (
-            ("species", "species"),
-            ("parameter", "parameters"),
-            ("reaction", "reactions"),
-        )
-        for n in model._display_index(key).get(name, ())
+    (issue #1970), each once, *kind* what the model holds it as: ``species``
+    (a state), ``parameter`` or ``reaction``; none where *name* is a name of
+    the model, which always wins."""
+    owners = [
+        *model._display_index("species").get(name, ()),
+        *model._display_index("parameters").get(name, ()),
     ]
-    return found if found and not model._is_an_id(name) else []
+    reactions = model._display_index("reactions").get(name, ())
+    if (not owners and not reactions) or model._is_an_id(name):
+        return []
+    states, params = set(model.species_names), set(model._core.param_names)
+    found: dict[str, str] = {}
+    for n in owners:
+        if n in states:
+            found.setdefault(n, "species")
+        elif n in params:
+            found.setdefault(n, "parameter")
+    for n in reactions:
+        found.setdefault(n, "reaction")
+    return [(kind, n) for n, kind in found.items()]
 
 
-def _shared_display_name(name: str, found: list[str], kind: str) -> str:
-    """The refusal of a display name several *kind* elements share."""
-    plural = "species" if kind == "species" else f"{kind}s"
+def _shared_display_name(name: str, found: list[str]) -> str:
+    """The refusal of a display name several elements of the file share."""
     return (
-        f"{name!r} is the SBML display name of {len(found)} {plural}, {_both(found)}, so "
-        "it names none of them: give the one you "
-        "mean by its name (Model.describe() lists each with its display_name)."
+        f"{name!r} is the SBML display name of {len(found)} elements of the model's file, "
+        f"{_both(found)}, so it names none of them: give the one you mean by its name "
+        "(Model.describe() lists each with its display_name)."
     )
 
 

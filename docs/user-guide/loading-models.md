@@ -393,21 +393,27 @@ r = bngsim.Simulator(model).run(t_span=(0, 2), n_points=3)
 print(bool((r.species["Mb"] == r.species["species_0"]).all()))  # True
 ```
 
-A display name reads the element it names wherever a name is read or set:
-`result.species` and `result.observables`, `get_param`, `set_param`,
-`set_params`, `get_concentration`, `set_concentration`, a Simulator's
-`sensitivity_params` and `sensitivity_ic`, `parameter_scan` and `run_batch`.
+A display name reads the element it names in these calls: `result.species`
+and `result.observables`, `get_param`, `set_param`, `set_params`,
+`get_concentration`, `set_concentration`, a Simulator's `sensitivity_params`
+and `sensitivity_ic`, `parameter_scan`, `run_batch`, `steady_state`'s
+`sensitivity_params`, `steady_state_batch` and `compute_all_sensitivities`.
 It does so only where it is safe:
 
-- **An id always wins.** A name that is any element's id is that element.
-- **Only one element may have it.** A display name is not a key of the file,
-  and two species can share one (`Scaffold_RAF` in BIOMD0000000014). A lookup
-  by a shared display name is refused, and the error names each element that
-  has it, so no column is guessed.
+- **An id always wins.** A name that is any element's id is that element, and
+  a display name that is an id reads nothing else.
+- **Only one element may have it.** A display name is not a key of the file:
+  two species can share one (`Scaffold_RAF` in BIOMD0000000014), and so can a
+  species and a parameter. A lookup by a display name the file gives more
+  than one species, parameter or compartment is refused, whatever kind the
+  lookup reads, and the error names each element that has it, so no column is
+  guessed.
 
 Everything else stays by id: the model's names, a Result's column names and
-its record. `result.record["columns"]` also gives each species, and each
-observable of one species, its `display_name`, and a saved Result keeps them.
+its record. `result.record["columns"]` also gives each species (a parameter a
+rule moves, which the model holds as a state, among them), and each
+observable of one species, its `display_name`, with `display_name_ambiguous`
+where it reads nothing; a saved Result keeps them.
 
 ## Models from BioModels
 
