@@ -311,9 +311,9 @@ reps = ssa.run_replicates(20, t_span=(0, 10), n_points=11, seed=1, squeeze=True)
 report = reps.check()
 (c,) = report["checks"]
 a = c["columns"][0]
-print(c["name"], c["status"], c["n_replicates"], a["name"])  # replicates info 20 A
-print(round(a["mean_last"], 2), round(a["se_last"], 2))  # 35.85 0.83
-print(c["worst_column"], round(c["value"], 4))  # B 0.0524
+print((c["name"], c["status"], c["n_replicates"], a["name"]))  # ('replicates', 'info', 20, 'A')
+print((round(a["mean_last"], 2), round(a["se_last"], 2)))  # (35.85, 0.83)
+print((c["worst_column"], round(c["value"], 4)))  # ('B', 0.0524)
 ```
 
 Here B's standard error is 5.2% of its mean, and `next` says that about 551

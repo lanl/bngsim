@@ -1074,6 +1074,11 @@ def _ensemble_next(c: dict[str, Any]) -> str:
     would bring the largest standard error at the last time under
     :data:`RELATIVE_SE_TARGET` of its mean."""
     n = c["n_replicates"]
+    if not c["columns"]:
+        return (
+            f"The replicates check judges nothing, and the stack's {n} replicates have no "
+            "observable or species column to report."
+        )
     target = f"{RELATIVE_SE_TARGET:.0%}"
     said = (
         f"The replicates check judges nothing: it gives each observable's mean over the "

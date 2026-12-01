@@ -225,6 +225,17 @@ def test_a_column_whose_mean_is_zero_has_no_relative_error():
     assert c["worst_column"] == "A"
 
 
+def test_a_replicate_stack_with_no_columns_says_so():
+    stack = _replicates(n=3, t_end=1.0)
+    empty = np.zeros(np.asarray(stack.observables).shape[:2] + (0,))
+    stack._observables, stack._observable_names = empty, []
+    stack._species, stack._species_names = empty.copy(), []
+    rep = stack.check()
+    (c,) = rep["checks"]
+    assert c["columns"] == [] and c["value"] is None
+    assert "no observable or species column" in rep["next"]
+
+
 def test_a_replicate_stack_takes_no_replicates_and_no_deterministic_check():
     stack = _replicates(n=3, t_end=1.0)
     with pytest.raises(UsageError, match="over its own rows"):
