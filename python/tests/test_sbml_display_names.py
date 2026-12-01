@@ -667,17 +667,17 @@ def test_a_stack_keeps_display_names(model, how, tmp_path):
 
 
 def _round6() -> str:
-    """A law with no math whose valued local parameter is named like a
-    species (the model holds no such parameter), a species named like a
-    function definition's id beside two parameters spelled like it, and a
-    reaction named like another reaction's id."""
+    """A species named like a function definition's id beside two parameters
+    spelled like it, and a reaction named like another reaction's id. (A
+    local parameter the model leaves out is ``_local_and_ids``' ``unsetl``;
+    a law with no math, the other way to leave one out, is refused.)"""
     doc = libsbml.SBMLDocument(3, 1)
     m = doc.createModel()
     c = m.createCompartment()
     c.setId("c")
     c.setSize(1.0)
     c.setConstant(True)
-    for sid, name in (("A", None), ("M", "nomath"), ("Q", "kk")):
+    for sid, name in (("A", None), ("Q", "kk")):
         s = m.createSpecies()
         s.setId(sid)
         if name is not None:
@@ -695,40 +695,22 @@ def _round6() -> str:
     fd = m.createFunctionDefinition()
     fd.setId("kk")
     fd.setMath(libsbml.parseL3Formula("lambda(x, 2*x)"))
-    for rid, name, math in (
-        ("R1", "R2", "kk(kk1) * A"),
-        ("R2", None, "kk2 * A"),
-        ("R3", None, None),
-    ):
+    for rid, name, math in (("R1", "R2", "kk(kk1) * A"), ("R2", None, "kk2 * A")):
         r = m.createReaction()
         r.setId(rid)
         if name is not None:
             r.setName(name)
         r.setReversible(False)
-        if math is not None:
-            # (A law with no math on a reaction that moves a species fails to
-            # load on main too: a separate defect.)
-            ref = r.createReactant()
-            ref.setSpecies("A")
-            ref.setStoichiometry(1.0)
-            ref.setConstant(True)
-        kl = r.createKineticLaw()
-        if math is None:
-            lp = kl.createLocalParameter()
-            lp.setId("km")
-            lp.setName("nomath")
-            lp.setValue(2.0)
-        else:
-            kl.setMath(libsbml.parseL3Formula(math))
+        ref = r.createReactant()
+        ref.setSpecies("A")
+        ref.setStoichiometry(1.0)
+        ref.setConstant(True)
+        r.createKineticLaw().setMath(libsbml.parseL3Formula(math))
     return libsbml.writeSBMLToString(doc)
 
 
 def test_round_6_hints_and_owners():
     m = bngsim.Model.from_sbml_string(_round6())
-    # The local parameter of a law with no math is no parameter of the model,
-    # so "nomath" is M's alone.
-    assert "_lp_R3_km" not in m.param_names
-    assert m.get_concentration("nomath") == m.get_concentration("M")
     # "kk" is a function definition's id and Q's display name: the reason,
     # not names spelled like it, and no remedy past the id.
     with pytest.raises(ParameterError) as info:

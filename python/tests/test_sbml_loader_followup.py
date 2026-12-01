@@ -180,6 +180,73 @@ def test_a3_reaction_without_kinetic_law_raises():
     assert "r_no_law" in msg
 
 
+def _empty_law(level: int, version: int, moves: str, law: bool = True) -> str:
+    """A model whose reaction R3 has a kineticLaw with no math (or, with
+    *law* False, no kineticLaw), and *moves* a reactant, a product or no
+    species, beside a reaction R1 with a law."""
+    import libsbml
+
+    doc = libsbml.SBMLDocument(level, version)
+    m = doc.createModel()
+    c = m.createCompartment()
+    c.setId("c")
+    c.setSize(1.0)
+    c.setConstant(True)
+    for sid in ("A", "B"):
+        s = m.createSpecies()
+        s.setId(sid)
+        s.setCompartment("c")
+        s.setInitialConcentration(1.0)
+        s.setHasOnlySubstanceUnits(False)
+        s.setBoundaryCondition(False)
+        s.setConstant(False)
+    p = m.createParameter()
+    p.setId("k")
+    p.setValue(0.1)
+    p.setConstant(True)
+    for rid in ("R1", "R3"):
+        r = m.createReaction()
+        r.setId(rid)
+        r.setReversible(False)
+        if rid == "R1" or moves == "reactant":
+            ref = r.createReactant()
+            ref.setSpecies("A")
+            ref.setStoichiometry(1.0)
+            ref.setConstant(True)
+        if rid == "R3" and moves == "product":
+            ref = r.createProduct()
+            ref.setSpecies("B")
+            ref.setStoichiometry(1.0)
+            ref.setConstant(True)
+        if rid == "R1":
+            r.createKineticLaw().setMath(libsbml.parseL3Formula("k * A"))
+        elif law:
+            r.createKineticLaw()
+    return libsbml.writeSBMLToString(doc)
+
+
+@pytest.mark.parametrize("moves", ["reactant", "product", "nothing"])
+@pytest.mark.parametrize(("level", "version"), [(2, 4), (3, 1), (3, 2)])
+def test_a3_kinetic_law_without_math_is_refused_as_no_kinetic_law_is(level, version, moves):
+    """A kineticLaw with no math gives the reaction no rate, as SBML reads an
+    empty element. A reaction that moved a species reached the build with a
+    rate named after the reaction that nothing defined, and failed there with
+    a bare ExprTk "Undefined symbol"; one that moved none loaded. Both are
+    now refused, with the code and the kind of details of a reaction with no
+    kineticLaw at all."""
+    with pytest.raises(bngsim.ModelError) as no_law:
+        bngsim.Model.from_sbml_string(_empty_law(level, version, moves, law=False))
+    with pytest.raises(bngsim.ModelError) as no_math:
+        bngsim.Model.from_sbml_string(_empty_law(level, version, moves))
+    assert no_math.value.code == no_law.value.code == "model.unsupported_construct"
+    assert no_math.value.details["constructs"] == [
+        {"construct": "reaction with a kineticLaw with no math", "where": "reaction:R3"}
+    ]
+    msg = str(no_math.value)
+    assert "Reaction 'R3' has a kineticLaw with no math" in msg
+    assert "Undefined symbol" not in msg
+
+
 # ─── C2 (#94): referenced missing-value parameter — reject by default ──
 
 # Parameter declared without `value=`, no IA, but consumed by a kineticLaw —

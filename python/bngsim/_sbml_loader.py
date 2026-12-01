@@ -10858,6 +10858,30 @@ def _build_model_from_sbml_doc_in_context(doc):
                     ]
                 },
             )
+        # A kineticLaw with no math defines no rate either: SBML gives the empty
+        # element no value. A reaction that moves a species reached the build
+        # with a rate function named after the reaction that nothing made, and
+        # failed there with a bare ExprTk error ("Undefined symbol"); one that
+        # moves none loaded. Both are refused, as a reaction with no kineticLaw is.
+        if rxn.getKineticLaw().getMath() is None:
+            from bngsim._exceptions import ModelError
+
+            raise ModelError(
+                f"Reaction '{rid}' has a kineticLaw with no math, so its rate is "
+                "undefined: SBML gives an empty kineticLaw no value. bngsim "
+                "cannot load models with rate-less reactions because treating them "
+                "as rate=0 would silently produce wrong dynamics. Give the "
+                "kineticLaw its math, or remove the reaction.",
+                code="model.unsupported_construct",
+                details={
+                    "constructs": [
+                        {
+                            "construct": "reaction with a kineticLaw with no math",
+                            "where": f"reaction:{rid}",
+                        }
+                    ]
+                },
+            )
 
         # Trivially-mass-action kinetic laws (#16) take the Elementary
         # path so analytical sensitivity codegen can chain-rule through
