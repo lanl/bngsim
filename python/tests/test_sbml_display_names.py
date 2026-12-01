@@ -531,8 +531,10 @@ def test_a_function_definition_or_event_id_is_an_id_too(src):
 
 
 def _local_and_ids() -> str:
-    """A reaction-local parameter with a display name, and species named
-    like the model's id and like that local parameter's id (L3V2)."""
+    """A reaction-local parameter with a display name, one with no value
+    (no parameter of the model) named like a species, and species named like
+    the model's id, the local parameter's, a rule's and an initial
+    assignment's (Level 3 Version 2, where those have ids of their own)."""
     doc = libsbml.SBMLDocument(3, 2)
     m = doc.createModel()
     m.setId("mdl")
@@ -540,7 +542,14 @@ def _local_and_ids() -> str:
     c.setId("c")
     c.setSize(1.0)
     c.setConstant(True)
-    for sid, name in (("A", None), ("B", "mdl"), ("Q", "kl")):
+    for sid, name in (
+        ("A", None),
+        ("B", "mdl"),
+        ("Q", "kl"),
+        ("RU", "ruleid"),
+        ("IA", "iaid"),
+        ("G", "ghost"),
+    ):
         s = m.createSpecies()
         s.setId(sid)
         if name is not None:
@@ -562,7 +571,23 @@ def _local_and_ids() -> str:
     lp.setId("kl")
     lp.setName("local k")
     lp.setValue(2.0)
+    unset = kl.createLocalParameter()
+    unset.setId("unsetl")
+    unset.setName("ghost")
     kl.setMath(libsbml.parseL3Formula("kl * A"))
+    for pid in ("p", "q"):
+        par = m.createParameter()
+        par.setId(pid)
+        par.setValue(1.0)
+        par.setConstant(pid == "q")
+    rule = m.createAssignmentRule()
+    rule.setIdAttribute("ruleid")
+    rule.setVariable("p")
+    rule.setMath(libsbml.parseL3Formula("2 * q"))
+    ia = m.createInitialAssignment()
+    ia.setIdAttribute("iaid")
+    ia.setSymbol("q")
+    ia.setMath(libsbml.parseL3Formula("3"))
     return libsbml.writeSBMLToString(doc)
 
 
@@ -571,11 +596,32 @@ def test_a_local_parameter_has_its_display_name_and_local_and_model_ids_win():
     entry = {p["name"]: p for p in m.describe()["parameters"]}["_lp_R1_kl"]
     assert entry["display_name"] == "local k"
     assert m.get_param("local k") == m.get_param("_lp_R1_kl") == 2.0
-    for name in ("mdl", "kl"):  # the model's id, and the local parameter's
+    r = _run(m)
+    # The model's id, a local parameter's, a rule's and an initial assignment's.
+    for name in ("mdl", "kl", "ruleid", "iaid"):
         with pytest.raises(ModelError, match="also an id of the model's file"):
             m.get_concentration(name)
         with pytest.raises(NotFoundError, match="also an id of the model's file"):
-            _run(m).species[name]
+            r.species[name]
+    # A local parameter with no value is no parameter: "ghost" is G's alone.
+    assert m.get_concentration("ghost") == m.get_concentration("G")
+    # The hint gives the call that reads the element, and the error's fields.
+    with pytest.raises(ParameterError) as info:
+        m.get_param("kl")
+    assert "the species 'Q', but also an id" in str(info.value)
+    assert "model.get_concentration('Q')" in str(info.value)
+    # No remedy points past the id to Q: "kl" names the local parameter.
+    assert info.value.details["is_a"] is None
+
+
+def test_a_sensitivity_list_says_why_a_display_name_reads_nothing(model):
+    with pytest.raises(ParameterError, match="3 elements of the model's file"):
+        bngsim.Simulator(model, sensitivity_params=["Mb"])
+    m = bngsim.Model.from_sbml_string(_local_and_ids())
+    with pytest.raises(ParameterError, match="also an id of the model's file"):
+        bngsim.Simulator(m, sensitivity_params=["kl"])
+    with pytest.raises(UsageError, match="also an id of the model's file"):
+        bngsim.Simulator(m).compute_all_sensitivities(t_span=(0, 1), n_points=2, params=["kl"])
 
 
 def test_a_result_names_the_other_blocks_column_of_a_display_name():

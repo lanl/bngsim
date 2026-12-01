@@ -4101,6 +4101,8 @@ def _kind_of(model: Model, name: str, *, besides: str) -> tuple[str | None, str]
             return "species", actual
     if name in model.observable_names:
         return "observable", name
+    # Not a display name that is also an id: that names the id's element,
+    # which no remedy should point past (_what_it_is says why).
     shown = [m for m in _display_matches(model, name) if m[0] != "reaction"]
     if len(shown) == 1 and shown[0][0] != besides:
         return shown[0]
@@ -4112,12 +4114,20 @@ def _display_matches(model: Model, name: str) -> list[tuple[str, str]]:
     (issue #1970), each once, *kind* what the model holds it as: ``species``
     (a state), ``parameter`` or ``reaction``; none where *name* is a name of
     the model, which always wins."""
+    found = _display_owners(model, name)
+    return found if found and not model._is_an_id(name) else []
+
+
+def _display_owners(model: Model, name: str) -> list[tuple[str, str]]:
+    """``(kind, name)`` of each element whose SBML display name is *name*,
+    each once, *kind* what the model holds it as (``species``, a state;
+    ``parameter``; ``reaction``), whether or not *name* is also an id."""
     owners = [
         *model._display_index("species").get(name, ()),
         *model._display_index("parameters").get(name, ()),
     ]
     reactions = model._display_index("reactions").get(name, ())
-    if (not owners and not reactions) or model._is_an_id(name):
+    if not owners and not reactions:
         return []
     states, params = set(model.species_names), set(model._core.param_names)
     found: dict[str, str] = {}
@@ -4142,8 +4152,24 @@ def _shared_display_name(name: str, found: list[str]) -> str:
 
 def _both(names: list[str]) -> str:
     """*names* quoted, joined by commas and a last "and"."""
-    quoted = [repr(n) for n in names]
-    return quoted[0] if len(quoted) == 1 else f"{', '.join(quoted[:-1])} and {quoted[-1]}"
+    return _and(repr(n) for n in names)
+
+
+def _and(items: Any) -> str:
+    """*items*, joined by commas and a last "and"."""
+    said = list(items)
+    return said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
+
+
+def _calls(kind: str, n: str, v: str, via: str) -> str:
+    """The calls that read and set the *kind* (``species`` or ``parameter``)
+    element *n*, for a hint."""
+    if kind == "species":
+        return (
+            f"read it with {via}.get_concentration({n!r}) and set it with "
+            f"{via}.set_concentration({n!r}, {v})."
+        )
+    return f"read it with {via}.get_param({n!r}) and set it with {via}.set_param({n!r}, {v})."
 
 
 def _display_text(
@@ -4154,7 +4180,7 @@ def _display_text(
     # A reaction is read by no lookup, so it competes with none.
     valued = [m for m in shown if m[0] != "reaction"]
     if len(valued) > 1:
-        listed = ", ".join(f"the {kind} {n!r}" for kind, n in valued)
+        listed = _and(f"the {kind} {n!r}" for kind, n in valued)
         return (
             f"{name!r} is the SBML display name of {listed}: give the one you mean by its "
             "name (Model.describe() lists each with its display_name)."
@@ -4238,18 +4264,18 @@ def _what_it_is(
             )
         return what
     shown = _display_matches(model, name)
-    if not shown and model._is_an_id(name):
+    shadowed = [] if shown else _display_owners(model, name)
+    if shadowed and model._is_an_id(name):
         # A display name spelled like an id of the file reads nothing else.
-        of = [
-            *model._display_index("species").get(name, ()),
-            *model._display_index("parameters").get(name, ()),
-        ]
-        if of:
-            return (
-                f"{name!r} is the SBML display name of {_both(list(dict.fromkeys(of)))}, but "
-                "also an id of the model's file, which is what it names, so it reads nothing "
-                "else: give the one you mean by its name."
-            )
+        valued = [m for m in shadowed if m[0] != "reaction"] or shadowed
+        lead = (
+            f"{name!r} is the SBML display name of {_and(f'the {k} {n!r}' for k, n in valued)}, "
+            "but also an id of the model's file, which is what it names, so it reads nothing "
+            "else"
+        )
+        if len(valued) == 1 and valued[0][0] != "reaction":
+            return f"{lead}; {_calls(*valued[0], v, via)}"
+        return f"{lead}: give the one you mean by its name."
     if shown:
         record = model._sbml_record or {}
         valued = [m for m in shown if m[0] != "reaction"] or shown

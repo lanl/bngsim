@@ -5977,7 +5977,8 @@ def _display_names(sbml_model) -> dict[str, dict[str, str]]:
         r = sbml_model.getReaction(i)
         kl = r.getKineticLaw()
         for lp in _kinetic_law_local_params(kl) if kl is not None else ():
-            if lp.isSetName() and lp.getName() and lp.getName() != lp.getId():
+            # One with no value is no parameter of the model (_collect_local_params).
+            if lp.isSetValue() and lp.isSetName() and lp.getName() not in ("", lp.getId()):
                 out["parameters"][f"_lp_{r.getId()}_{lp.getId()}"] = lp.getName()
     return out
 
@@ -5992,6 +5993,8 @@ def _every_id(sbml_model, ids: set[str]) -> set[str]:
     references' and local parameters'."""
     out = set(ids)
     out.add(sbml_model.getId())
+    # getIdAttribute: a rule's and an initial assignment's getId() is the
+    # variable it sets, not the id the element itself has (Level 3 Version 2).
     for count, get in (
         (sbml_model.getNumFunctionDefinitions(), sbml_model.getFunctionDefinition),
         (sbml_model.getNumEvents(), sbml_model.getEvent),
@@ -5999,7 +6002,7 @@ def _every_id(sbml_model, ids: set[str]) -> set[str]:
         (sbml_model.getNumInitialAssignments(), sbml_model.getInitialAssignment),
         (sbml_model.getNumConstraints(), sbml_model.getConstraint),
     ):
-        out.update(get(i).getId() for i in range(count))
+        out.update(get(i).getIdAttribute() for i in range(count))
     for i in range(sbml_model.getNumReactions()):
         r = sbml_model.getReaction(i)
         for refs in (r.getListOfReactants(), r.getListOfProducts(), r.getListOfModifiers()):

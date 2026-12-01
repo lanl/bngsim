@@ -400,8 +400,9 @@ and `sensitivity_ic`, `parameter_scan`, `run_batch`, `steady_state`'s
 `sensitivity_params`, `steady_state_batch` and `compute_all_sensitivities`.
 It does so only where it is safe:
 
-- **An id always wins.** A name that is any element's id is that element, and
-  a display name that is an id reads nothing else.
+- **An id always wins.** A name that is any element's id, or a name of the
+  model, is never read as a display name: where that is the element a call
+  reads, the call reads it by its id.
 - **Only one element may have it.** A display name is not a key of the file:
   two species can share one (`Scaffold_RAF` in BIOMD0000000014), and so can a
   species and a parameter. A lookup by a display name the file gives more

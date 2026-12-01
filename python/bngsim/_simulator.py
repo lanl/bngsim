@@ -1273,8 +1273,8 @@ class Simulator:
         sensitivity_ic = _sensitivity_names_arg("sensitivity_ic", sensitivity_ic)
         # An SBML display name of one element is that element (issue #1970), by
         # its name from here on, so every check below reads the name.
-        sensitivity_params = model._names_by_name(sensitivity_params, "parameters")
-        sensitivity_ic = model._names_by_name(sensitivity_ic, "species")
+        sensitivity_params = _by_name(model, sensitivity_params, "parameters")
+        sensitivity_ic = _by_name(model, sensitivity_ic, "species")
         # Normalize the user-facing method token before backend dispatch.
         # normalize_method() validates the token, checks availability,
         # and returns (canonical, dispatch) where dispatch is the
@@ -2046,7 +2046,7 @@ class Simulator:
         ``takes_ic=False`` (``steady_state``, which has no ``sensitivity_ic``)
         a species is not pointed anywhere. Called after the refusals of names
         the model has but cannot differentiate, so theirs come first."""
-        from bngsim._model import _kind_of, _sole_species
+        from bngsim._model import _kind_of, _sole_species, _what_it_is
 
         for keyword, names, error, kind, listed in (
             ("sensitivity_params", params, ParameterError, "parameter", "param_names"),
@@ -2119,8 +2119,13 @@ class Simulator:
                         details=details,
                         remedies=[use_name(c) for c in close],
                     )
+                # An SBML display name this list does not read (issue #1970):
+                # one the file gives several elements, or that is an id.
+                shown = _what_it_is(model, name, via="model", besides=kind)
                 raise error(
-                    f"{head} Model.{listed} lists all {len(known)}.", code=code, details=details
+                    f"{head} {shown or f'Model.{listed} lists all {len(known)}.'}",
+                    code=code,
+                    details=details,
                 )
 
     def _raise_if_function_backed_params(self, param_names: list[str]) -> None:
@@ -7181,7 +7186,7 @@ class Simulator:
             raise UsageError("params must be a non-empty sequence of dicts")
         # A row's key that is an SBML display name of one parameter is that
         # parameter (issue #1970), by its name from here on.
-        params = [self._model._params_by_name(pset) for pset in params]
+        params = [_row_by_name(self._model, pset) for pset in params]
 
         t_start, t_end, n_points = validate_time_span(t_span, n_points)
 
@@ -8526,7 +8531,7 @@ class Simulator:
 
         # An SBML display name of one parameter is that parameter (issue #1970),
         # by its name from here on, so every refusal below reads the name.
-        (parameter,) = self._model._names_by_name([parameter], "parameters")
+        (parameter,) = _by_name(self._model, [parameter], "parameters")
         # Validate the parameter and capture its pre-scan value so the model can
         # be left pristine (get_param raises a clean ParameterError if unknown).
         original_value = self._model.get_param(parameter)
@@ -9320,14 +9325,19 @@ class Simulator:
         all_param_names = self._model.param_names
         if params is not None and not isinstance(params, str):
             # An SBML display name of one parameter is that parameter (#1970).
-            params = self._model._names_by_name(list(params), "parameters")
+            params = _by_name(self._model, list(params), "parameters")
         if params is not None:
             # Validate requested params exist
             known = set(all_param_names)
             unknown = set(params) - known
             if unknown:
+                why = "".join(
+                    f"{text} "
+                    for n in sorted(unknown, key=str)
+                    if isinstance(n, str) and (text := self._model._not_a_parameter(n, among=True))
+                )
                 raise UsageError(
-                    f"Unknown parameter(s): {sorted(unknown)}. Known: {sorted(known)}",
+                    f"Unknown parameter(s): {sorted(unknown)}. {why}Known: {sorted(known)}",
                     code="param.not_found",
                     details={"names": [{"name": n} for n in sorted(unknown, key=str)]},
                 )
@@ -10389,7 +10399,7 @@ class Simulator:
         # failed the solve as run.failed (issue #1925), as in the constructor.
         sensitivity_params = _sensitivity_names_arg("sensitivity_params", sensitivity_params)
         # An SBML display name of one parameter is that parameter (issue #1970).
-        sensitivity_params = self._model._names_by_name(sensitivity_params, "parameters")
+        sensitivity_params = _by_name(self._model, sensitivity_params, "parameters")
 
         if sensitivity_params:
             # Issue #164/#170 — the same refusal the constructor applies, and
@@ -11905,7 +11915,7 @@ class Simulator:
             raise UsageError("params must be non-empty")
         # A row's key that is an SBML display name of one parameter is that
         # parameter (issue #1970), by its name from here on.
-        params = [self._model._params_by_name(pset) for pset in params]
+        params = [_row_by_name(self._model, pset) for pset in params]
         if not (certify is True or certify is False or certify == "start"):
             raise UsageError(f'certify must be True, False or "start", not {certify!r}')
         # Issue #710 — a row sets parameter values, not what the rates read.
@@ -13500,6 +13510,21 @@ class Simulator:
 
     def __repr__(self) -> str:
         return f"Simulator(method='{self._method}', model={self._model!r})"
+
+
+def _by_name(model: Any, names: Any, kind: str) -> Any:
+    """*names* with each SBML display name of one element replaced by its
+    name (:meth:`Model._names_by_name`, issue #1970); unchanged for a stand-in
+    Model, a test double, which holds no display names."""
+    read = getattr(model, "_names_by_name", None)
+    return names if read is None else read(names, kind)
+
+
+def _row_by_name(model: Any, pset: Any) -> Any:
+    """A batch row with each SBML display name of one parameter replaced by
+    its name (:meth:`Model._params_by_name`); unchanged for a stand-in Model."""
+    read = getattr(model, "_params_by_name", None)
+    return pset if read is None else read(pset)
 
 
 def _require_model(model: object) -> None:
