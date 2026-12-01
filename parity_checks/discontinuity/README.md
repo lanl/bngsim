@@ -342,8 +342,8 @@ issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and
 #1985's now (below). The sweep had 11,727 rows; #2046's part 1 (below) adds
 1,185, for 12,912, and 56 table entries (`FLIPS_2046`), for 685; its part 2
 adds 2,128 rows, for 15,040, and 79 entries (`FLIPS_2046_2`), for 764; its part
-3 adds 6,668 rows, for 21,708, and 187 entries (`FLIPS_2046_3`), 93 of them
-moved from earlier sections, for 858.
+3 adds 6,656 rows, for 21,696, and 199 entries (`FLIPS_2046_3`), 93 of them
+moved from earlier sections, for 870.
 
 - **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
   one outcome on every run, none near its allowance. The four clock cases did
@@ -1365,18 +1365,20 @@ returned.
   for its columns by `warm()`: 6,211 of main's 6,447 `ode` plain rows that
   returned ran on the compiled code, and the interpreter only where a case
   sweeps no columns. Each run type now has a model of its own, and part 3's
-  section measures `ode`'s 6,707 plain points of the 79 cases that sweep
-  columns below codegen's 256 species again, on the interpreter.
-- **The interpreter and the compiled code agree.** Of the 5,691 compiled
-  twins, the 5,293 whose interpreter point was run 480 times beside them give
-  the same outcomes, and the 5,067 judged on every run the same errors, but for
-  one point that fails every run on both in another mix of time-outs and
-  `CV_CONV_FAILURE` (`slide_curved[b=3.0]` at rtol 1e-12); the base row at rtol
-  1e-8 comes back the same bit for bit in each of the 49 twinned cases where
-  both return; the 126 that time out on the interpreter fail every run on the
-  compiled code too; and the interpreter's points have the 93 table entries the
-  compiled code's had. The other 272 twins are of cases that sweep no columns,
-  whose `ode` points were the interpreter's all along.
+  section measures `ode`'s 6,707 plain points of the 77 cases that sweep plain
+  runs and columns below codegen's 256 species again, on the interpreter, and
+  the 28 of its own four steady cases, which shared a model with their twins.
+- **The interpreter and the compiled code agree.** Of the 5,691 compiled twins,
+  the 5,321 whose interpreter point was run 480 times beside them give the same
+  outcomes, and the 5,087 judged on every run the same errors, but for one point
+  that fails every run on both in another mix of time-outs and `CV_CONV_FAILURE`
+  (`slide_curved[b=3.0]` at rtol 1e-12 on u31); the base row at rtol 1e-8 comes
+  back the same bit for bit in each of the 49 twinned cases where both return;
+  the 126 that time out on the interpreter fail every run on the compiled code
+  too; and the interpreter's points have the 93 table entries the compiled
+  code's had, and the twins the 12 that earlier reviews' own draws found. The
+  other 244 twins are of older cases that sweep no columns, whose `ode` points
+  ran on the interpreter all along.
 - **`joint_corner`** (D15): on main the run chatters at the corner until its
   1 s runs out at p = q = -1, its c1 and c2 columns refused by parameters at
   some rtols, and at p = -2, q = -0.5 returns one of the two answers (Z on, X
@@ -1400,9 +1402,10 @@ returned.
   tenth of the copies at a median of 369 times its tolerance, the first tenth's
   at 6; at rtol 1e-6 it grows least, so the spread row's convergence rows lean
   on carriers, and a copy's k column goes past the judge's 1,000 on 3 or 4 of 480
-  runs at rtol 1e-10 and 1e-12. A plain run at rtol 1e-8 takes 0.006 s at
-  N = 30, 0.45 s at N = 300 and 91 s at N = 3,000 spread (0.002, 0.22 and 26 s
-  at once), medians of 480 runs twelve at a time.
+  runs at rtol 1e-10 and 1e-12 (#2059 reads it). A plain run at rtol 1e-8
+  takes 0.008 s at N = 30 on the interpreter, and 0.45 s at N = 300 and 91 s
+  at N = 3,000 on the compiled code `ode` takes past 256 species, spread
+  (0.002, 0.22 and 26 s at once), medians of 480 runs twelve at a time.
 - **Fewer runs where they buy nothing.** A point that timed out on its first
   run on the interpreter was run 24 times, not 480 (`SHORT`), each run waiting
   out its time limit; each failed every run. `many_switches_3000`, a run time

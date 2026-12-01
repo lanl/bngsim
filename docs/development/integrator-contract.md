@@ -18,7 +18,7 @@ term. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
 `parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
 this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; since its
-part 2, 88, 15,040 and 1,988; since its part 3, 99, 21,708 and 2,459; its
+part 2, 88, 15,040 and 1,988; since its part 3, 99, 21,696 and 2,459; its
 `README.md` has every case and finding), and the run of the same points through
 AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
 named as in `parity_checks/discontinuity/_cases/`.
@@ -540,8 +540,9 @@ Y of the last tenth of the copies comes back at a median of 369 times its
 tolerance, the first tenth's at 6, and a copy's k column goes past the judge's
 1,000 on 3 or 4 of 480 runs at rtol 1e-10 and 1e-12. Their run times are the
 record #2059 compares the new engine's with: on main a plain run at rtol 1e-8
-takes 0.006 s at N = 30, 0.45 s at N = 300 and 91 s at N = 3,000 with the copies
-spread, and 0.002, 0.22 and 26 s with them crossing at once (medians of 480
+takes 0.008 s at N = 30 on the interpreter, and 0.45 s at N = 300 and 91 s at
+N = 3,000 on the compiled code, which `ode` takes past 256 species, with the
+copies spread; 0.002, 0.22 and 26 s with them crossing at once (medians of 480
 runs, twelve at a time on a laptop).
 In #1915's
 coincident cases every tie that owes a refusal gets one today, by name; #1618's
@@ -811,16 +812,17 @@ code (`Axes.plain_engines`), beside its `ode` point: 5,691 points in 70
 cases, all but four that `_cases/gap3.py` names with its reason:
 `cube_switch`, which runs both already (#1802: the compiled run never takes the
 switch; #1989 on both), a case whose plain run is not swept, and the two copies
-of many switches past 256 species. The two agree: the 5,293 twins whose
+of many switches past 256 species. The two agree: the 5,321 twins whose
 interpreter point was run 480 times beside them give the same outcomes on its
-runs, and the 5,067 judged on every run the same errors, but for one point that
+runs, and the 5,087 judged on every run the same errors, but for one point that
 fails every run on both, timed out or CVODE's `CV_CONV_FAILURE` in another mix
-(`slide_curved` at rtol 1e-12); the base row at rtol 1e-8 comes back the same
-bit for bit in each of the 49 twinned cases where both return; the 126 points
-that time out on the interpreter (run 24 times) fail every run on the compiled
-code too; and the interpreter's plain points have the flip table's entries the
-compiled code's had. 272 twins are of cases that sweep no columns, whose `ode`
-points were the interpreter's all along. The JAX path:
+(`slide_curved[b=3.0]` at rtol 1e-12 on u31); the base row at rtol 1e-8 comes
+back the same bit for bit in each of the 49 twinned cases where both return; the
+126 points that time out on the interpreter (run 24 times) fail every run on the
+compiled code too; and the interpreter's plain points have the flip table's
+entries the compiled code's had, and the twins the 12 that earlier reviews' own
+draws found. The other 244 twins are of older cases that sweep no columns, whose
+`ode` points ran on the interpreter all along. The JAX path:
 `diffrax_gaussian` (#1795, a smooth pulse with no switch), `diffrax_window`
 (`time_window`'s pulse, which it splits its run at, right today) and
 `diffrax_state` (`step_state`'s switch on the state, which it refuses by name, a

@@ -244,11 +244,17 @@ def many_net(n: int) -> str:
     return "".join(f"begin {b}\n" + "\n".join(lines) + f"\nend {b}\n" for b, lines in blocks)
 
 
-#: Copy i crosses at (ln 2 + s*i/n)/0.2: spread over 3.47 to 23.5 at s = 4, all
+#: Copy i crosses at (ln 2 + s*i/n)/0.2: spread from 3.47 to 22.8 (n = 30), 23.4
+#: (n = 300) or 23.5 (n = 3,000) at s = 4, all
 #: at 3.47 at s = 0, one batch of n crossings.
 MANY_ROWS = ({}, {"s": 0.0})
 MANY_COLS = ("k", "th")
 MANY_TIMEOUT = {30: 20.0, 300: 60.0, 3000: 600.0}
+
+
+def _last(n: int) -> float:
+    """When the last copy crosses at s = 4: (ln 2 + 4*(n - 1)/n)/0.2."""
+    return (math.log(2.0) + 4.0 * (n - 1) / n) / 0.2
 
 
 def _many(n: int) -> Case:
@@ -258,7 +264,8 @@ def _many(n: int) -> Case:
     grids = (Uniform(4), Uniform(31)) if full else (Uniform(4),)
     sens = ((),) if plain_only else ((), MANY_COLS)
     slice_ = (
-        (point(1e-8, Uniform(4), ()),)
+        # The batch row: about 26 s a run, where the spread row's 91 s would cost every PR.
+        (point(1e-8, Uniform(4), (), s=0.0),)
         if plain_only
         else (
             # At n = 300 the spread row's rtol 1e-6 points carry its convergence
@@ -285,7 +292,7 @@ def _many(n: int) -> Case:
         note=(
             f"{n} independent copies of one step switch (#1781's 'many switches' risk, "
             "#1727): X_i decays from x0*exp(s*i/n) at k, and Y_i grows at k1 once X_i < th. "
-            "At s = 4 the copies cross one at a time, spread over 3.47 to 23.5; at s = 0 all "
+            f"At s = 4 the copies cross one at a time, spread from 3.47 to {_last(n):.1f}; at s = 0 all "
             "at once, at 3.47, one batch of n crossings. Its run times are the record phase "
             "3.12 (#2059) compares the new engine's against."
             + (
@@ -538,7 +545,8 @@ _CASES = (
             "shifted so they stay positive (P = cP + x, Q = cQ + x'): each crossing of x = 0 "
             "comes at q = sqrt((a - b)/(a + b)) times the last one's speed, so the gaps shrink "
             "geometrically and the crossings of both switches accumulate at t_inf (3.98, 4.30 "
-            "and 4.45 here). Zeno behaviour on a state switch, each gap a fraction of the last "
+            "and 4.45 here). Zeno behaviour on a state switch, each gap of one switch a fraction "
+            "of its last "
             "(D6 (b)'s first clause): every window reaches t_inf, so every point owes D6's "
             "refusal, solver.chattering, whatever K and the floor come to be."
         ),

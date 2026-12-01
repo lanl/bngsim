@@ -478,7 +478,8 @@ SECTIONS = (
             "many_cols": (
                 "on the runs that failed, a copy's dY/dk came back past the judge's 1,000 times "
                 "its tolerance (at most 1,446, against a median of 360 to 660): the error a "
-                "copy's crossing carries grows with the crossings before its own"
+                "copy's crossing carries grows with the crossings before its own, a measure "
+                "of main that #2059's comparison of the new engine reads"
             ),
             "carrier_many_low": (
                 "passed all 480 runs, at 21 times its tolerance (15 with k's and th's columns), "
@@ -688,6 +689,30 @@ CARRIED = {
         "and CV_CONV_FAILURE on others (#2021): no one strict mark holds it",
     ),
 }
+
+#: The compiled twins of the plain points earlier reviews' own draws found
+#: flipping carry the same entries: those draws ran ode's plain points on the
+#: compiled code (one model per case, compiled first for its columns), which the
+#: twin is, and a twin and its interpreter point agree run for run.
+CARRIED.update(
+    {
+        f"{k},engine=ode-compiled": CARRIED[k]
+        for k in (
+            "coupling_triangle[a=-1.0,b=-1.0,w=0.1]|rtol=1e-10,grid=aligned31,sens=none",
+            "coupling_triangle[a=-1.0,b=-1.0,w=0.1]|rtol=1e-10,grid=u31,sens=none",
+            "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=aligned2,sens=none",
+            "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=aligned31,sens=none",
+            "event_clock_reset[tau=10.37]|rtol=1e-12,grid=offset31,sens=none",
+            "slide_exit[cY=0.2]|rtol=1e-12,grid=u4,sens=none",
+            "slide_time[x0=4.9]|rtol=1e-12,grid=aligned2,sens=none",
+            "slide_time[x0=4.9]|rtol=1e-12,grid=u4,sens=none",
+            "slide_time|rtol=1e-12,grid=aligned31,sens=none",
+            "slide_time|rtol=1e-12,grid=offset31,sens=none",
+            "slide_time|rtol=1e-12,grid=u31,sens=none",
+            "slide_time|rtol=1e-12,grid=u4,sens=none",
+        )
+    }
+)
 
 #: Part 3's runs of a point that times out: ode's plain points that timed out
 #: on their first run on the interpreter were run 24 times (one job's draws),

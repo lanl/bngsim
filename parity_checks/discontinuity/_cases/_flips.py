@@ -2036,7 +2036,7 @@ WHY.update(
         "corner_stall": "on the runs that failed, the run chattered at the joint corner until the case's 1 s ran out, where D15 owes solver.branch_not_unique (#2055)",
         "corner_returned": "on the runs that failed, the run returned one of the corner's two answers (Z on and X back) with no warning, where D15 owes solver.branch_not_unique (#2055)",
         "corner_refused": "on the runs that failed, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D15 owes the run's own refusal, solver.branch_not_unique (#2055)",
-        "many_cols": "on the runs that failed, a copy's dY/dk came back past the judge's 1,000 times its tolerance (at most 1,446, against a median of 360 to 660): the error a copy's crossing carries grows with the crossings before its own",
+        "many_cols": "on the runs that failed, a copy's dY/dk came back past the judge's 1,000 times its tolerance (at most 1,446, against a median of 360 to 660): the error a copy's crossing carries grows with the crossings before its own, a measure of main that #2059's comparison of the new engine reads",
         "carrier_many_low": "passed all 480 runs, at 21 times its tolerance (15 with k's and th's columns), where rtol 1e-8 reads 446 (595) and 1e-10 605 (659): the error a copy's crossing carries grows with the crossings before its own (at rtol 1e-8, Y of the first tenth of the 300 copies at a median of 6 times its tolerance, the last tenth's at 369; the worst of 30 copies at 38), least at rtol 1e-6, low enough that 1e-8's counts as a rise of more than ten times on every draw: left out so the row holds",
         "carrier_near_floor": "passed all 480 runs, at 11 to 55 times its tolerance at rtol 1e-12 (a median of 19), the floor every case meets there (G11), where rtol 1e-8 reads 0.28 on the aligned grid's two rows and so allows no more than the convergence rule's floor of 30: past it on 231 draws; left out so the row holds (a millionth before the tie, rtol 1e-6's refusal is marked, and its group has no row)",
         "carrier_located_480": "passed all 480 runs, but on one (d = -7.09e-12) Y at the crossing came back 1.05e-7 short of its threshold of 7, 129 times its tolerance against a median of 3.9 (a crossing on the state located off in time, #2005's kind), as on #1914's 545 runs, enough that its group's convergence row failed: left out so the row holds",
@@ -2097,7 +2097,15 @@ FLIPS_2046_3 = {
         480,
         "review_2027",
     ),
+    "coupling_triangle[a=-1.0,b=-1.0,w=0.1]|rtol=1e-10,grid=aligned31,sens=none,engine=ode-compiled": (
+        480,
+        "review_2027",
+    ),
     "coupling_triangle[a=-1.0,b=-1.0,w=0.1]|rtol=1e-10,grid=u31,sens=none": (480, "review_2027"),
+    "coupling_triangle[a=-1.0,b=-1.0,w=0.1]|rtol=1e-10,grid=u31,sens=none,engine=ode-compiled": (
+        480,
+        "review_2027",
+    ),
     "coupling_window[a=-1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=none": (11, "plain1996"),
     "coupling_window[a=-1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (
         11,
@@ -2107,7 +2115,15 @@ FLIPS_2046_3 = {
         480,
         "passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 57 here",
     ),
+    "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (
+        480,
+        "passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 57 here",
+    ),
     "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=aligned31,sens=none": (
+        480,
+        "passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 44 here",
+    ),
+    "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (
         480,
         "passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 44 here",
     ),
@@ -2127,6 +2143,10 @@ FLIPS_2046_3 = {
         "located",
     ),
     "event_clock_reset[tau=10.37]|rtol=1e-12,grid=offset31,sens=none": (480, "near801"),
+    "event_clock_reset[tau=10.37]|rtol=1e-12,grid=offset31,sens=none,engine=ode-compiled": (
+        480,
+        "near801",
+    ),
     "event_clock_reset[tau=20.0]|rtol=1e-12,grid=u4,sens=none": (
         480,
         "on one run its species rose to 527 times their tolerance, 0.53 of the allowance, against a median of 20",
@@ -2295,6 +2315,7 @@ FLIPS_2046_3 = {
         "carrier_2025_twin",
     ),
     "slide_exit[cY=0.2]|rtol=1e-12,grid=u4,sens=none": (480, "review_conv"),
+    "slide_exit[cY=0.2]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (480, "review_conv"),
     "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=aligned31,sens=none": (450, "exit_offset"),
     "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (
         450,
@@ -2400,6 +2421,10 @@ FLIPS_2046_3 = {
         "time_slide_exit",
     ),
     "slide_time[x0=4.9]|rtol=1e-12,grid=aligned2,sens=none": (480, "time_slide_class"),
+    "slide_time[x0=4.9]|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (
+        480,
+        "time_slide_class",
+    ),
     "slide_time[x0=4.9]|rtol=1e-12,grid=aligned31,sens=none": (472, "time_slide"),
     "slide_time[x0=4.9]|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (
         472,
@@ -2413,12 +2438,23 @@ FLIPS_2046_3 = {
     "slide_time[x0=4.9]|rtol=1e-12,grid=u31,sens=none": (476, "time_slide"),
     "slide_time[x0=4.9]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (476, "time_slide"),
     "slide_time[x0=4.9]|rtol=1e-12,grid=u4,sens=none": (480, "time_slide_class"),
+    "slide_time[x0=4.9]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (
+        480,
+        "time_slide_class",
+    ),
     "slide_time|rtol=1e-12,grid=aligned2,sens=none": (479, "time_slide"),
     "slide_time|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (479, "time_slide"),
     "slide_time|rtol=1e-12,grid=aligned31,sens=none": (480, "time_slide_class"),
+    "slide_time|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (
+        480,
+        "time_slide_class",
+    ),
     "slide_time|rtol=1e-12,grid=offset31,sens=none": (480, "time_slide_class"),
+    "slide_time|rtol=1e-12,grid=offset31,sens=none,engine=ode-compiled": (480, "time_slide_class"),
     "slide_time|rtol=1e-12,grid=u31,sens=none": (480, "time_slide_class"),
+    "slide_time|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (480, "time_slide_class"),
     "slide_time|rtol=1e-12,grid=u4,sens=none": (480, "time_slide_class"),
+    "slide_time|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (480, "time_slide_class"),
     "state_time_sum[dthr=1e-06]|rtol=1e-12,grid=aligned2,sens=thr+k+th": (
         480,
         "carrier_near_floor",
