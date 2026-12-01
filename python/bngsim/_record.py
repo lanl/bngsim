@@ -33,6 +33,11 @@ STOCHASTIC = frozenset({"ssa", "psa", "nfsim", "rulemonkey"})
 #: include/bngsim/result.hpp).
 LINEAR_SOLVERS = {0: "dense", 1: "klu", 2: "lapack_dense"}
 
+#: The record paths in which a stack's rows may differ and still be draws of
+#: one stochastic run: each row's seed, and the wall time it took (issue
+#: #2017).
+REPLICATE_DIFFERS = ("run.seed", "run.wall_time_s")
+
 #: The parts of a record that a run, a squeeze or a file holds; the rest are
 #: read from the Result's own fields whenever the record is built.
 _PARTS = ("software", "model", "run", "backend", "time", "columns")
@@ -600,6 +605,38 @@ def _same_array(arrays: list[Any]) -> Any:
         ):
             return None
     return first
+
+
+def replicates(result: Result) -> tuple[bool | None, str]:
+    """Whether the stack *result* holds replicates of one stochastic run, and
+    if not, why not (issue #2017).
+
+    Its rows are replicates where its record gives a stochastic method and
+    says that they differ in their seed and wall time alone
+    (:data:`REPLICATE_DIFFERS`): the same model and parameters, the same start
+    and settings, and seeds that are not all one. Only then is the mean over
+    its rows an estimate of one run's mean, with ``std/sqrt(n)`` its standard
+    error. Rows of a scan, or rows that started from different states, are
+    not. Returns ``(None, why)`` for one run, and for a stack whose record
+    does not say how its rows were run (no record, or an older file)."""
+    if result._species.ndim != 3:
+        return None, "it is one run"
+    differs = result._record_differs
+    parts = frozen_parts(result)
+    run = None if parts is None else parts.get("run")
+    if differs is None or run is None:
+        return None, "its record does not say how its rows were run"
+    method = run.get("method")
+    other = [path for path in differs if path not in REPLICATE_DIFFERS]
+    if other:
+        shown = ", ".join(other[:5]) + (f" and {len(other) - 5} more" if len(other) > 5 else "")
+        return False, f"its rows differ in {shown}"
+    if method not in STOCHASTIC:
+        what = "gives no method" if method is None else f"gives the deterministic method {method}"
+        return False, f"its record {what}"
+    if result._species.shape[0] > 1 and "run.seed" not in differs:
+        return False, "its rows share one seed, so they are one draw repeated"
+    return True, ""
 
 
 def squeeze_into(out: Result, results: list[Result]) -> None:

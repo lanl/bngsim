@@ -391,8 +391,9 @@ def _run_arguments(p: argparse.ArgumentParser) -> None:
         "--replicates",
         type=_positive_int,
         default=None,
-        help="N stochastic runs from N seeds, digested as a stack (run only; N = 1 "
-        "is one run); each may take --timeout/N, so all N together keep --timeout",
+        help="N stochastic runs from N seeds, digested as a stack, and for check, "
+        "checked as one: each observable's mean and its standard error at each time "
+        "(N = 1 is one run); each may take --timeout/N, so all N together keep --timeout",
     )
     _timeout_argument(
         p,
@@ -1359,12 +1360,6 @@ def _validate(args: argparse.Namespace) -> None:
             )
         if isinstance(args.atol, str):
             _refuse("run_bngl takes a number for --atol, not 'auto' or 'tracking'", "--atol")
-    if command == "check" and args.replicates is not None:
-        _refuse(
-            "`bngsim check` checks one run; --replicates is for `bngsim run` (the "
-            "replicates check reruns a stochastic run at other seeds itself)",
-            "--replicates",
-        )
     if getattr(args, "replicates", None) is not None:
         if method not in _STOCHASTIC_METHODS:
             _refuse(f"--replicates is for a stochastic method, not {method}", "--replicates")

@@ -32,6 +32,7 @@ RUN_KEYS = [
     "method",
     "stochastic",
     "n_runs",
+    "replicates",
     "t_start",
     "t_end",
     "n_points",
@@ -64,6 +65,7 @@ STACK_KEYS = [
     "name",
     "last_n_finite",
     "last_mean",
+    "last_sem",
     "last_std",
     "last_min",
     "last_q05",
@@ -146,7 +148,7 @@ def test_the_run_block_says_the_window_method_and_points():
     d = _ode("decay", t_end=7.5, n_points=16).digest()
     assert d["method"] == "ode"
     assert d["stochastic"] is False
-    assert d["n_runs"] is None
+    assert d["n_runs"] is None and d["replicates"] is None
     assert (d["t_start"], d["t_end"], d["n_points"]) == (0.0, 7.5, 16)
     assert d["kinds"] == ["observables"]
     assert (d["rtol"], d["atol"]) == (1e-8, 1e-8)
@@ -650,6 +652,97 @@ def test_a_batch_stack_of_deterministic_rows_gives_statistics_too():
     exact = np.array([examples.exact("decay", np.array([2.0]), k=k)["A"][0] for k in ks])
     assert row["last_mean"] == pytest.approx(exact.mean(), rel=1e-6)
     assert row["last_median"] == pytest.approx(exact[1], rel=1e-6)
+
+
+def test_a_replicate_stack_gives_the_standard_error_of_its_mean():
+    # Issue #2017: a stochastic answer is a mean over replicates, and its
+    # precision is the mean's standard error, std/sqrt(n). The digest gave the
+    # mean and the standard deviation and left the caller to divide.
+    sim = Simulator(examples.load("birth_death"), method="ssa")
+    stack = sim.run_replicates(20, t_span=(0, 10), n_points=11, seed=1, squeeze=True)
+    d = stack.digest()
+    assert d["replicates"] is True and d["n_runs"] == 20
+    row = _row(d, "A")
+    last = np.asarray(stack.observables)[:, -1, 0]
+    assert row["last_n_finite"] == 20
+    assert row["last_mean"] == pytest.approx(9913.35)
+    assert row["last_sem"] == pytest.approx(last.std(ddof=1) / math.sqrt(20), rel=1e-12)
+    assert row["last_sem"] == pytest.approx(23.01, abs=0.01)
+    assert row["last_sem"] == pytest.approx(row["last_std"] / math.sqrt(20), rel=1e-12)
+    text = str(d)
+    assert "20 replicates" in text.splitlines()[0]
+    assert "mean 9913.35 (standard error 23.0112)" in text
+    json.dumps(d, allow_nan=False)
+
+
+def test_a_standard_error_is_over_the_finite_rows():
+    sim = Simulator(examples.load("birth_death"), method="ssa")
+    stack = sim.run_replicates(6, t_span=(0, 1), n_points=3, seed=2, squeeze=True)
+    obs = np.array(stack.observables, dtype=float)
+    obs[1, -1, 0] = np.nan
+    obs[4, -1, 0] = np.inf
+    stack._observables = obs
+    row = _row(stack.digest(), "A")
+    ok = obs[[0, 2, 3, 5], -1, 0]
+    assert row["last_n_finite"] == 4
+    assert row["last_sem"] == pytest.approx(ok.std(ddof=1) / 2.0, rel=1e-12)
+
+
+def test_one_finite_replicate_has_no_standard_error():
+    sim = Simulator(examples.load("birth_death"), method="ssa")
+    stack = sim.run_replicates(3, t_span=(0, 1), n_points=3, seed=2, squeeze=True)
+    obs = np.array(stack.observables, dtype=float)
+    obs[1:, -1, 0] = np.nan
+    stack._observables = obs
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no "degrees of freedom" warning
+        d = stack.digest()
+    assert d["replicates"] is True and d["n_runs"] == 3
+    row = _row(d, "A")
+    assert row["last_n_finite"] == 1
+    assert row["last_sem"] is None and row["last_std"] is None
+    assert "standard error" not in str(d)
+    # One replicate is one run, not a stack: its digest is one run's.
+    one = sim.run_replicates(1, t_span=(0, 1), n_points=3, seed=2, squeeze=True)
+    assert one.digest()["n_runs"] is None and one.digest()["replicates"] is None
+
+
+def test_a_stack_that_is_not_draws_of_one_run_has_no_standard_error():
+    # The mean of a parameter scan's rows, or of rows that started from
+    # different states, is no estimate of one run's mean, and std/sqrt(n) is
+    # no precision of it: the digest gives the spread and no standard error.
+    ode = Simulator(examples.load("decay"), method="ode")
+    scan = ode.run_batch(t_span=(0, 2), n_points=5, params=[{"k": 1.0}, {"k": 2.0}], squeeze=True)
+    ssa = Simulator(examples.load("birth_death"), method="ssa")
+    kdeg = [{"kdeg": 0.1}, {"kdeg": 0.2}, {"kdeg": 0.3}]
+    stochastic_scan = ssa.run_batch(t_span=(0, 1), n_points=3, params=kdeg, seed=1, squeeze=True)
+    first = ssa.run(t_span=(0, 1), n_points=3, seed=1)
+    with pytest.warns(bngsim.LiveStartWarning):
+        second = ssa.run(t_span=(0, 1), n_points=3, seed=2)  # from the first's end
+    chained = Result.squeeze([first, second])
+    twice = Result.squeeze([first, first])  # one draw twice, not two draws
+    for stack in (scan, stochastic_scan, chained, twice):
+        d = stack.digest()
+        assert d["replicates"] is False, stack.record["rows_differ"]
+        for row in d["observables"]["columns"]:
+            assert row["last_sem"] is None and row["last_std"] is not None
+        assert "replicates" not in str(d).splitlines()[0]
+    # A stack whose record says nothing of its rows cannot be told either way.
+    t = np.linspace(0, 1, 3)
+    block = np.array([[[1.0], [2.0], [3.0]], [[1.0], [2.0], [5.0]]])
+    d = _stack(t, block).digest()
+    assert d["replicates"] is None and _row(d, "y")["last_sem"] is None
+
+
+def test_a_replicate_stack_keeps_its_standard_error_through_a_file(tmp_path):
+    pytest.importorskip("h5py")
+    sim = Simulator(examples.load("birth_death"), method="ssa")
+    stack = sim.run_replicates(5, t_span=(0, 1), n_points=3, seed=3, squeeze=True)
+    stack.save(tmp_path / "reps.h5")
+    back = Result.load(tmp_path / "reps.h5")
+    d = back.digest()
+    assert d["replicates"] is True
+    assert _row(d, "A")["last_sem"] == pytest.approx(_row(stack.digest(), "A")["last_sem"])
 
 
 def test_a_stack_of_one_has_no_standard_deviation_and_counts_non_finite_runs():

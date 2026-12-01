@@ -15,6 +15,7 @@ import copy
 import json
 import math
 import sys
+import warnings
 from pathlib import Path
 
 import bngsim
@@ -30,6 +31,7 @@ KEYS = [
     "required_not_passed",
     "method",
     "stochastic",
+    "n_runs",
     "rtol",
     "atol",
     "drift",
@@ -113,8 +115,162 @@ def test_a_check_named_runs_alone_and_unknown_names_are_refused():
 def test_a_stack_is_refused():
     sim = Simulator(examples.load("decay"), method="ode")
     stack = sim.run_batch(t_span=(0, 1), n_points=3, params=[{"k": 1.0}, {"k": 2.0}], squeeze=True)
-    with pytest.raises(UsageError, match="stack"):
+    with pytest.raises(UsageError, match="stack") as e:
         stack.check()
+    # It says what the rows differ in, and what to do (issue #2017).
+    assert "run.parameters.k" in str(e.value) and "Check each row" in str(e.value)
+    assert e.value.details["rows_differ"] == stack.record["rows_differ"]
+
+
+def test_a_stack_of_stochastic_runs_that_are_not_replicates_is_refused():
+    # Rows at different parameters, or from different starts, are no draws of
+    # one run, so their mean has no standard error to report.
+    ssa = Simulator(examples.load("birth_death"), method="ssa")
+    kdeg = [{"kdeg": 0.1}, {"kdeg": 0.2}]
+    scan = ssa.run_batch(t_span=(0, 1), n_points=3, params=kdeg, seed=1, squeeze=True)
+    with pytest.raises(UsageError, match="run.parameters.kdeg"):
+        scan.check()
+    first = ssa.run(t_span=(0, 1), n_points=3, seed=1)
+    with pytest.warns(bngsim.LiveStartWarning):
+        second = ssa.run(t_span=(0, 1), n_points=3, seed=2)
+    with pytest.raises(UsageError, match="run.start"):
+        Result.squeeze([first, second]).check()
+    with pytest.raises(UsageError, match="seed"):
+        Result.squeeze([first, first]).check()  # one draw twice
+    t = np.linspace(0, 1, 3)
+    block = np.ones((2, 3, 1))
+    bare = Result(_time=t, _species=block, _observables=block)
+    with pytest.raises(UsageError, match="record"):
+        bare.check()
+
+
+# ─── A stack of replicates (issue #2017) ─────────────────────────────────────
+
+
+def _replicates(n: int = 20, t_end: float = 10.0, seed: int = 1) -> Result:
+    sim = Simulator(examples.load("birth_death"), method="ssa")
+    return sim.run_replicates(n, t_span=(0, t_end), n_points=11, seed=seed, squeeze=True)
+
+
+def test_a_replicate_stack_gives_each_mean_and_its_standard_error_at_each_time():
+    stack = _replicates()
+    rep = stack.check()
+    assert list(rep)[: len(KEYS) - 3] == KEYS[:-3] and list(rep)[-3:] == KEYS[-3:]
+    assert rep["n_runs"] == 20 and rep["stochastic"] is True and rep["method"] == "ssa"
+    (c,) = rep["checks"]
+    assert c["name"] == "replicates" and c["status"] == "info"
+    assert list(c)[: len(CHECK_KEYS)] == CHECK_KEYS
+    assert c["n_replicates"] == 20 and c["changed"] == {}
+    assert c["time"] == [float(x) for x in stack.time]
+    (col,) = c["columns"]
+    assert col["name"] == "A"
+    a = np.asarray(stack.observables)[:, :, 0]
+    sd = a.std(axis=0, ddof=1)
+    assert col["mean"] == pytest.approx(a.mean(axis=0), rel=1e-12)
+    assert col["se"] == pytest.approx(sd / math.sqrt(20), rel=1e-12)
+    assert col["n"] == [20] * 11
+    assert (col["mean_last"], col["se_last"], col["n_last"]) == (
+        col["mean"][-1],
+        col["se"][-1],
+        20,
+    )
+    assert col["sd_last"] == pytest.approx(sd[-1], rel=1e-12)
+    assert col["se_last"] == pytest.approx(23.01, abs=0.01)  # the issue's number
+    assert col["relative_se_last"] == pytest.approx(col["se_last"] / col["mean_last"])
+    assert c["value"] == pytest.approx(col["relative_se_last"]) and c["worst_column"] == "A"
+    # The means are the closed form's, within their standard errors.
+    exact = examples.exact("birth_death", stack.time)["A"]
+    z = (np.array(col["mean"][1:]) - exact[1:]) / np.array(col["se"][1:])
+    assert np.all(np.abs(z) < 5), z
+    # It judges nothing, so the report is not ok, and says what to report.
+    assert rep["ok"] is False and rep["n_info"] == 1 and rep["n_pass"] == 0
+    assert "standard error" in rep["next"] and "20 replicates" in rep["next"]
+    assert "under 1%" in rep["next"]
+    head = str(rep).splitlines()[0]
+    assert head.startswith("NOT OK: 0 passed") and "1 judged nothing" in head, head
+    assert json.loads(json.dumps(rep, allow_nan=False)) == rep
+
+
+def test_next_says_how_many_replicates_bring_the_largest_relative_error_under_one_percent():
+    stack = _replicates(n=12, t_end=0.05)  # about 50 molecules: a noisy mean
+    rep = stack.check()
+    (c,) = rep["checks"]
+    (col,) = c["columns"]
+    rel = col["relative_se_last"]
+    assert rel > _check.RELATIVE_SE_TARGET == 0.01
+    need = math.ceil(12 * (rel / 0.01) ** 2)
+    assert f"about {need} replicates" in rep["next"], rep["next"]
+    assert "A" in rep["next"]
+
+
+def test_a_column_whose_mean_is_zero_has_no_relative_error():
+    stack = _replicates(n=4, t_end=1.0)
+    obs = np.array(stack.observables, dtype=float)
+    stack._observables = np.concatenate([obs, np.zeros_like(obs)], axis=2)
+    stack._observable_names = ["A", "Z"]
+    (c,) = stack.check()["checks"]
+    z = c["columns"][1]
+    assert z["name"] == "Z" and z["mean_last"] == 0.0 and z["se_last"] == 0.0
+    assert z["relative_se_last"] is None
+    assert c["worst_column"] == "A"
+
+
+def test_a_replicate_stack_takes_no_replicates_and_no_deterministic_check():
+    stack = _replicates(n=3, t_end=1.0)
+    with pytest.raises(UsageError, match="over its own rows"):
+        stack.check(replicates=5)
+    rep = stack.check("all")
+    assert [c["name"] for c in rep["checks"]] == ["replicates"]
+    (c,) = stack.check("tolerance")["checks"]
+    assert c["status"] == "unsupported" and "stochastic" in c["note"]
+    rep = stack.check(require=["second_engine"])
+    assert rep["ok"] is False and rep["required_not_passed"] == ["second_engine"]
+    assert "second_engine was required and did not pass" in rep["next"]
+    with pytest.raises(UsageError, match="cannot take 'replicates'"):
+        stack.check(require=["replicates"])
+
+
+def test_a_point_with_one_finite_replicate_has_no_standard_error_and_says_so():
+    stack = _replicates(n=3, t_end=1.0)
+    obs = np.array(stack.observables, dtype=float)
+    obs[1:, 5:, 0] = np.nan
+    stack._observables = obs
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no "degrees of freedom" warning
+        rep = stack.check()
+    (c,) = rep["checks"]
+    (col,) = c["columns"]
+    assert col["n"] == [3] * 5 + [1] * 6
+    assert col["se"][5:] == [None] * 6 and None not in col["se"][:5]
+    assert col["mean"][5:] == [float(x) for x in obs[0, 5:, 0]]
+    assert col["sd_last"] is None and col["se_last"] is None and col["n_last"] == 1
+    assert c["value"] is None and c["worst_column"] is None
+    assert "two or more" in rep["next"]
+    json.dumps(rep, allow_nan=False)
+    # One replicate is one run, not a stack: its check reruns it at other seeds.
+    one = _replicates(n=1, t_end=1.0)
+    (c,) = one.check()["checks"]
+    assert c["n_replicates"] == 10 and "z" in c["columns"][0]
+
+
+def test_a_replicate_stack_is_checked_from_a_file(tmp_path):
+    pytest.importorskip("h5py")
+    stack = _replicates(n=5, t_end=1.0)
+    stack.save(tmp_path / "reps.h5")
+    back = Result.load(tmp_path / "reps.h5")
+    (c,) = back.check()["checks"]
+    assert c["status"] == "info" and c["n_replicates"] == 5
+    assert c["columns"] == stack.check()["checks"][0]["columns"]
+
+
+def test_one_runs_report_has_no_n_runs_and_points_to_the_replicates():
+    r = Simulator(examples.load("birth_death"), method="ssa").run(
+        t_span=(0, 1), n_points=3, seed=1
+    )
+    rep = r.check()
+    assert rep["n_runs"] is None
+    assert "squeeze=True" in rep["next"]
+    assert _run().check()["n_runs"] is None
 
 
 def test_a_result_with_no_record_has_nothing_to_check():

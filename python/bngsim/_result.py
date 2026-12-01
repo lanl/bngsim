@@ -3492,7 +3492,7 @@ class Result:
         *,
         require: str | list[str] | None = None,
         budget: float | None = None,
-        replicates: int = 10,
+        replicates: int | None = None,
     ) -> dict[str, Any]:
         """Make this run again with one setting changed, and say whether the
         answer moved (issue #1707).
@@ -3500,6 +3500,14 @@ class Result:
         Each check is a :meth:`rerun` from the state this run started from, on
         a fresh model: the session's model is neither read nor changed. A
         disagreement is reported, not raised.
+
+        A stack of replicates of one stochastic run
+        (``run_replicates(..., squeeze=True)``, whose rows differ in their
+        seed alone) is checked as one, with no rerun: its ``"replicates"``
+        check gives each observable's mean over the rows and that mean's
+        standard error at each output time (issue #2017). Any other stack (a
+        scan's rows, or rows from different starts) is refused, with what its
+        rows differ in: check each row.
 
         Parameters
         ----------
@@ -3643,7 +3651,16 @@ class Result:
               ``diff_not_converged``), and None where that does not settle
               it. AMICI's build is cached in
               ``~/.cache/bngsim/amici`` (or ``$BNGSIM_AMICI_CACHE_DIR``).
-            - ``"replicates"``: a stochastic run made again at ``replicates``
+            - ``"replicates"``: of a stack of replicates, at each output time
+              each observable's mean over the rows (``mean``), the mean's
+              standard error (``se``, the sample standard deviation over
+              ``sqrt(n)``) and ``n``, the rows finite there; at the last time
+              also ``mean_last``, ``sd_last``, ``se_last``, ``n_last`` and
+              ``relative_se_last`` (``se_last`` over ``|mean_last|``, ``None``
+              where the mean is 0). Its ``value`` is the largest
+              ``relative_se_last`` and ``worst_column`` its observable, and
+              ``next`` says how many replicates would bring that under 1%.
+              Of one stochastic run: the run made again at ``replicates``
               other seeds; for each observable at the last time, the mean
               over them (``mean_last``), their standard deviation
               (``sd_last``), the mean's standard error (``se_last``), and
@@ -3682,8 +3699,10 @@ class Result:
             verdict from them. Loading the model, running libRoadRunner, and
             building and running AMICI are not bounded, though neither engine
             starts once the budget is spent.
-        replicates : int
-            The reruns of the replicates check (default 10, at least 2).
+        replicates : int, optional
+            The reruns of the replicates check of one stochastic run (default
+            10, at least 2). A stack of replicates is checked over its own
+            rows and refuses it.
 
         Returns
         -------
@@ -3698,7 +3717,8 @@ class Result:
             of the trajectory, the other of the sensitivities, so read which
             passed),
             ``required`` and ``required_not_passed``,
-            ``method``, ``stochastic``,
+            ``method``, ``stochastic``, ``n_runs`` (a stack's number of
+            replicates, else ``None``),
             ``rtol``, ``atol``, ``drift`` (the largest move of a species at
             the tighter tolerance), ``bound`` (1e-3) and ``converged``
             (whether every species is under it; a report on a run that is
@@ -3725,7 +3745,9 @@ class Result:
             (the check reports numbers and judges nothing: ``"replicates"``,
             whose verdict also gives ``n_replicates``, ``seeds`` and
             ``columns``, each observable's ``name``, ``run_last``,
-            ``mean_last``, ``sd_last``, ``se_last`` and ``z``). A path's
+            ``mean_last``, ``sd_last``, ``se_last`` and ``z``; of a stack of
+            replicates, ``seeds`` is ``None``, ``time`` the output times,
+            and each column's keys are those given above). A path's
             verdict also gives ``margin`` (its largest difference over the
             allowance; at most 1 passes), ``n_not_judged`` and ``n_trace``.
             A sensitivity check's verdict names its worst series as

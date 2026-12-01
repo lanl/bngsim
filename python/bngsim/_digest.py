@@ -29,7 +29,13 @@ A stochastic run's values are counts that move by whole molecules, so of a
 single stochastic trajectory the digest gives the first, last, minimum and
 maximum values and the flags, and reads nothing from its shape. A stack of runs
 (``Result.squeeze``, ``run_batch(squeeze=True)``) gets statistics across its
-runs at the last time. Where the record gives no ``rtol`` or ``atol`` (an older
+runs at the last time. Where its rows are replicates of one stochastic run
+(``run_replicates(..., squeeze=True)``: rows that differ in their seed alone,
+:func:`bngsim._record.replicates`), the mean over them estimates the run's
+mean, and the digest gives that estimate's standard error, ``std/sqrt(n)``
+over the finite rows (issue #2017); of any other stack, a scan's rows or rows
+from different starts, it gives none, as the mean of such rows estimates
+nothing of one run. Where the record gives no ``rtol`` or ``atol`` (an older
 file, a stack whose rows ran at different ones) nothing is judged against a
 tolerance: there are no readings of shape, and the flags take any value below 0
 as negative and any move as a move.
@@ -293,6 +299,8 @@ def digest(
     out["method"] = method
     out["stochastic"] = stochastic
     out["n_runs"] = int(result._species.shape[0]) if stack else None
+    replicates = _record.replicates(result)[0]
+    out["replicates"] = replicates
     out["t_start"] = t_start
     out["t_end"] = t_end
     out["n_points"] = n_points
@@ -338,6 +346,7 @@ def digest(
             species=kind == "species",
             max_columns=max_columns,
             sens=None if sens is None else sens.of(kind),
+            sem=replicates is True,
         )
     return out
 
@@ -356,6 +365,7 @@ def _kind(
     species: bool,
     max_columns: int,
     sens: Any = None,
+    sem: bool = False,
 ) -> dict[str, Any]:
     n_cols = len(names)
     n_points = int(time.shape[-1]) if time.size else 0
@@ -389,7 +399,7 @@ def _kind(
         any_finite = math.isfinite(mn)
         row: dict[str, Any] = {"name": names[j]}
         if stack:
-            row.update(_stack_stats(data[:, -1, j]))
+            row.update(_stack_stats(data[:, -1, j], sem=sem))
             row["min"] = _num(mn)
             row["max"] = _num(mx)
         else:
@@ -643,12 +653,14 @@ def _param_values(result: Result) -> dict[str, Any] | None:
     return _record.run_parameters(result)
 
 
-def _stack_stats(last: NDArray[np.float64]) -> dict[str, Any]:
-    """Statistics across a stack's runs of one column at the last time."""
+def _stack_stats(last: NDArray[np.float64], *, sem: bool) -> dict[str, Any]:
+    """Statistics across a stack's runs of one column at the last time; with
+    *sem*, the rows being replicates of one run, the mean's standard error."""
     ok = last[np.isfinite(last)]
     stats: dict[str, Any] = {"last_n_finite": int(ok.size)}
     if ok.size == 0:
         stats["last_mean"] = None
+        stats["last_sem"] = None
         stats["last_std"] = None
         for key, _ in QUANTILES:
             stats[f"last_{key}"] = None
@@ -656,7 +668,9 @@ def _stack_stats(last: NDArray[np.float64]) -> dict[str, Any]:
         stats["last_max"] = None
         return stats
     stats["last_mean"] = _num(ok.mean())
-    stats["last_std"] = _num(ok.std(ddof=1)) if ok.size > 1 else None
+    std = float(ok.std(ddof=1)) if ok.size > 1 else None
+    stats["last_sem"] = _num(std / math.sqrt(ok.size)) if sem and std is not None else None
+    stats["last_std"] = None if std is None else _num(std)
     qs = np.quantile(ok, [q for _, q in QUANTILES])
     stats["last_min"] = _num(ok.min())
     for (key, _), v in zip(QUANTILES, qs, strict=True):
@@ -674,7 +688,12 @@ def text(d: dict[str, Any]) -> str:
     and one per column."""
     lines = []
     method = d.get("method") or "unknown method"
-    runs = f", {d['n_runs']} runs" if d.get("n_runs") is not None else ""
+    if d.get("n_runs") is None:
+        runs = ""
+    elif d.get("replicates"):
+        runs = f", {d['n_runs']} replicates"
+    else:
+        runs = f", {d['n_runs']} runs"
     if d.get("n_points"):
         window = f"t {_g(d['t_start'])} to {_g(d['t_end'])}, {d['n_points']} points"
     else:
@@ -762,9 +781,12 @@ def _sens_text(s: dict[str, Any] | None, head: dict[str, Any] | None) -> str:
 def _row_text(row: dict[str, Any]) -> str:
     parts = []
     if "last_mean" in row:
+        se = row.get("last_sem")
         parts.append(
             f"at the last time over {row['last_n_finite']} finite runs: mean "
-            f"{_g(row['last_mean'])}, sd {_g(row['last_std'])}, min {_g(row['last_min'])}, "
+            f"{_g(row['last_mean'])}"
+            + ("" if se is None else f" (standard error {_g(se)})")
+            + f", sd {_g(row['last_std'])}, min {_g(row['last_min'])}, "
             f"q05 {_g(row['last_q05'])}, q25 {_g(row['last_q25'])}, median "
             f"{_g(row['last_median'])}, q75 {_g(row['last_q75'])}, q95 {_g(row['last_q95'])}, "
             f"max {_g(row['last_max'])}"
