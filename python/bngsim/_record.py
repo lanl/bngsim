@@ -252,15 +252,18 @@ def model_info(model: Model) -> ModelInfo:
         edits=tuple(model._edits),
         tables_sha256=tables_sha256(model),
         loaded_attachment=tuple(model._loaded_attachment),
-        display_names=(states_shown := _state_display_names(record, core)),
-        display_observables={
-            o: states_shown[o] for o in core.observable_names if o in states_shown
-        },
-        display_shared=dict(((record or {}).get("display_index") or {}).get("shared") or {}),
-        display_shadowed=frozenset(
-            ((record or {}).get("display_index") or {}).get("shadowed") or ()
-        ),
     )
+    index = None if record is None else record.get("display_index")
+    if index:
+        # SBML display names (issue #1970); a model with none keeps the
+        # defaults, at no cost.
+        shown = _state_display_names(record, core)
+        info = info._replace(
+            display_names=shown,
+            display_observables={o: shown[o] for o in core.observable_names if o in shown},
+            display_shared=dict(index.get("shared") or {}),
+            display_shadowed=frozenset(index.get("shadowed") or ()),
+        )
     model._record_info = info
     return info
 

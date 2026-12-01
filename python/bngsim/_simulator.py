@@ -1273,8 +1273,10 @@ class Simulator:
         sensitivity_ic = _sensitivity_names_arg("sensitivity_ic", sensitivity_ic)
         # An SBML display name of one element is that element (issue #1970), by
         # its name from here on, so every check below reads the name.
-        sensitivity_params = _by_name(model, sensitivity_params, "parameters")
-        sensitivity_ic = _by_name(model, sensitivity_ic, "species")
+        if sensitivity_params:
+            sensitivity_params = _by_name(model, sensitivity_params, "parameters")
+        if sensitivity_ic:
+            sensitivity_ic = _by_name(model, sensitivity_ic, "species")
         # Normalize the user-facing method token before backend dispatch.
         # normalize_method() validates the token, checks availability,
         # and returns (canonical, dispatch) where dispatch is the
@@ -13518,6 +13520,8 @@ def _by_name(model: Any, names: Any, kind: str) -> Any:
     """*names* with each SBML display name of one element replaced by its
     name (:meth:`Model._names_by_name`, issue #1970); unchanged for a stand-in
     Model, a test double, which holds no display names."""
+    if not names:
+        return names  # the usual case, at no cost
     read = getattr(model, "_names_by_name", None)
     return names if read is None else read(names, kind)
 
@@ -13525,6 +13529,8 @@ def _by_name(model: Any, names: Any, kind: str) -> Any:
 def _row_by_name(model: Any, pset: Any) -> Any:
     """A batch row with each SBML display name of one parameter replaced by
     its name (:meth:`Model._params_by_name`); unchanged for a stand-in Model."""
+    if not pset or getattr(model, "_sbml_record", None) is None:
+        return pset  # no display names to read
     read = getattr(model, "_params_by_name", None)
     return pset if read is None else read(pset)
 
