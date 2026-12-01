@@ -51,10 +51,20 @@ def _bngsim(*args: str, script: str = "", env: dict | None = None, cwd=None):
         text=True,
         encoding="utf-8",
         timeout=300,
-        env={**os.environ, **(env or {})},
+        env=_env(env),
         cwd=cwd,
     )
     return run, time.monotonic() - start
+
+
+def _env(extra: dict | None) -> dict:
+    """The environment for a command: this one's, with *extra*. Where *extra*
+    names a BNGPATH, a BNG2_PL of the caller's (which BNGsim reads first) is
+    dropped, so the stand-in is the BNG2.pl run."""
+    env = {**os.environ, **(extra or {})}
+    if extra and "BNGPATH" in extra:
+        env.pop("BNG2_PL", None)
+    return env
 
 
 def _deadline_error(run, deadline: float, elapsed: float, phase: str) -> dict:
@@ -841,7 +851,7 @@ print(round(time.monotonic() - start, 1))
 """
     run = subprocess.run(
         [sys.executable, "-c", code],
-        capture_output=True, text=True, timeout=120, env={**os.environ, **env},
+        capture_output=True, text=True, timeout=120, env=_env(env),
     )  # fmt: skip
     try:
         lines = run.stdout.split()
@@ -937,21 +947,28 @@ def test_inspect_names_its_describe_phase():
     assert "while describing the model" in error["message"]
 
 
+_PERL_VALIDATE_STANDIN = (
+    "my ($out) = grep {{ $ARGV[$_] eq '--outdir' }} 0..$#ARGV;\n"
+    "my $dir = $ARGV[$out + 1];\n"
+    "my ($src) = $ARGV[-1] =~ m{{([^/]+)\\.bngl$}};\n"
+    "open(my $f, '>', \"$dir/$src.net\");\n"
+    'print $f "begin parameters\\n1 k 1\\nend parameters\\nbegin species\\n'
+    '1 A() 10\\n2 B() 0\\nend species\\n{reactions}";\n'
+    "close $f;\n"
+    "{said}"
+    "exit 1;\n"
+)
+
+
 @posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
 def test_validation_refuses_a_bng2_that_failed(tmp_path):
     from bngsim import ConversionError
     from bngsim.convert import _bng2
 
     bng2 = tmp_path / "BNG2.pl"
-    bng2.write_text(
-        "#!/bin/sh\n"
-        'for a; do last="$a"; done\n'
-        'dir=$(dirname "$last"); stem=$(basename "$last" .bngl)\n'
-        "printf 'begin parameters\\n1 k 1\\nend parameters\\nbegin species\\n"
-        '1 A() 10\\n2 B() 0\\nend species\\n\' > "$dir/$stem.net"\n'
-        "exit 1\n"
-    )
-    bng2.chmod(0o755)
+    # Cut short after the species, and no "Wrote network" line.
+    bng2.write_text(_PERL_VALIDATE_STANDIN.format(reactions="", said=""))
     net = tmp_path / "full.net"
     net.write_text(
         "begin parameters\n1 k 1\nend parameters\nbegin species\n1 A() 10\n2 B() 0\n"
@@ -995,21 +1012,17 @@ def test_a_network_bng2_said_it_wrote_is_taken_though_a_later_action_failed(tmp_
 
 
 @posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
 def test_validation_takes_a_network_bng2_said_it_wrote(tmp_path):
     from bngsim.convert import _bng2
 
     bng2 = tmp_path / "BNG2.pl"
     bng2.write_text(
-        "#!/bin/sh\n"
-        'for a; do last="$a"; done\n'
-        'dir=$(dirname "$last"); stem=$(basename "$last" .bngl)\n'
-        "printf 'begin parameters\\n1 k 1\\nend parameters\\nbegin species\\n"
-        "1 A() 10\\n2 B() 0\\nend species\\nbegin reactions\\n1 1 2 k\\nend reactions\\n'"
-        ' > "$dir/$stem.net"\n'
-        'echo "Wrote network in net format to $dir/$stem.net."\n'
-        'echo "ABORT: Could not find executable run_network"; exit 1\n'
+        _PERL_VALIDATE_STANDIN.format(
+            reactions="begin reactions\\n1 1 2 k\\nend reactions\\n",
+            said='print "Wrote network in net format to $dir/$src.net.\\n";\n',
+        )
     )
-    bng2.chmod(0o755)
     net = tmp_path / "full.net"
     net.write_text(
         "begin parameters\n1 k 1\nend parameters\nbegin species\n1 A() 10\n2 B() 0\n"
@@ -1026,16 +1039,32 @@ def test_validation_takes_a_network_bng2_said_it_wrote(tmp_path):
 
 
 @posix_only
-def test_validation_with_a_bng2_that_cannot_run_is_refused(tmp_path):
-    from bngsim import ConversionError
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_validation_runs_a_bng2_without_its_execute_bit_as_loading_does(tmp_path):
+    # Run through perl, as the loader runs it (round 9); main ran it directly
+    # and raised PermissionError.
     from bngsim.convert import _bng2
 
     bng2 = tmp_path / "BNG2.pl"
-    bng2.write_text("#!/bin/sh\nexit 0\n")
+    bng2.write_text(
+        _PERL_VALIDATE_STANDIN.format(
+            reactions="begin reactions\\n1 1 2 k\\nend reactions\\n",
+            said='print "Wrote network in net format to $dir/$src.net.\\n";\n',
+        )
+    )
     bng2.chmod(0o644)
-    model = bngsim.Model.from_net(_chain_net(tmp_path / "c.net", 3))
-    with pytest.raises(ConversionError, match="could not be run"):
-        _bng2.roundtrip_deltas(model, "begin model\nend model\n", bng2=bng2)
+    net = tmp_path / "full.net"
+    net.write_text(
+        "begin parameters\n1 k 1\nend parameters\nbegin species\n1 A() 10\n2 B() 0\n"
+        "end species\nbegin reactions\n1 1 2 k\nend reactions\n"
+    )
+    model = bngsim.Model.from_net(net)
+    bngl = (
+        "begin model\nbegin parameters\nk 1\nend parameters\nbegin molecule types\nA()\n"
+        "B()\nend molecule types\nbegin seed species\nA() 10\nB() 0\nend seed species\n"
+        "begin reaction rules\nA() -> B() k\nend reaction rules\nend model\n"
+    )
+    assert _bng2.roundtrip_deltas(model, bngl, bng2=bng2)[0] == 0.0
 
 
 @posix_only
@@ -1370,3 +1399,61 @@ bngsim.Simulator.run = run
     assert json.loads(run.stderr)["remedies"] == [
         {"kind": "pass_argument", "argument": "--timeout"}
     ]
+
+
+# ─── Review round 9 ─────────────────────────────────────────────────────────
+
+
+@posix_only
+def test_taskkill_starts_though_the_command_is_stopping(tmp_path, monkeypatch):
+    # Windows stops a compile with taskkill, which the spawn guard refused once
+    # the command was stopping, so nothing was stopped (round 9). A stand-in
+    # taskkill on PATH notes that it ran.
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    ran = tmp_path / "ran"
+    (shim / "taskkill").write_text(f'#!/bin/sh\necho "$@" > "{ran}"\n')
+    (shim / "taskkill").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_at_stop", [])
+    try:
+        _phases.begin("run")
+        _phases.stop_children()
+        with pytest.raises(_phases.Stopping):
+            subprocess.run(["true"])  # the guard holds for anything else
+        _phases._taskkill(12345)
+    finally:
+        _phases.end()
+    assert ran.read_text().split() == ["/F", "/T", "/PID", "12345"]
+
+
+def test_finished_is_kept_when_a_checks_own_compile_meets_the_deadline():
+    slow = """
+import time, bngsim
+from bngsim import _phases
+def check(self, *a, **k):
+    with _phases.phase("compile"):  # as the backend check's own compile
+        time.sleep(60)
+bngsim.Result.check = check
+"""
+    run, elapsed = _bngsim(
+        "check", DECAY, "--t-end", "1", "--deadline", "4", "--json", script=slow
+    )
+    error = _deadline_error(run, 4.0, elapsed, "compile")
+    assert error["details"]["finished"]["record"]["run"]["method"] == "ode"
+
+
+def test_without_json_the_finished_run_is_printed_with_the_error():
+    slow = "import time, bngsim\nbngsim.Result.check = lambda self, *a, **k: time.sleep(60)\n"
+    run, _ = _bngsim("check", DECAY, "--t-end", "1", "--deadline", "4", script=slow)
+    assert run.returncode == _cli.EXIT_TIMEOUT and run.stdout == ""
+    assert "The run had finished, as `bngsim run` prints it:" in run.stderr
+    assert "details.finished" not in run.stderr
+    assert "A" in run.stderr.split("The run had finished", 1)[1]
+
+
+def test_the_mir_fallback_check_compile_counts_as_compile():
+    from bngsim import _codegen
+
+    assert hasattr(_codegen.prepare_model_codegen_artifact, "__wrapped__")

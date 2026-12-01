@@ -3758,12 +3758,19 @@ PYBIND11_MODULE(_bngsim_core, m) {
             detail::mir_failing_allocation = fail_allocation;
             detail::mir_failing_mapping = fail_mapping;
             detail::mir_failing_mapping_errno = fail_mapping_errno;
-            bngsim::MirJit jit(source);
+            {
+                // Compiled without Python's lock, so another thread (a bngsim
+                // command's --deadline watchdog, issue #2016) runs during a
+                // long compile; MirJit calls no Python.
+                py::gil_scoped_release unlocked;
+                bngsim::MirJit jit(source);
+            }
             return {detail::mir_allocation_count, detail::mir_mapping_count};
 #else
             (void)fail_allocation;
             (void)fail_mapping;
             (void)fail_mapping_errno;
+            py::gil_scoped_release unlocked;
             bngsim::MirJit jit(source); // throws: this build has no MIR
             return {0, 0};
 #endif

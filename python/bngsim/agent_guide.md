@@ -234,14 +234,14 @@ for feature, why in caps["missing"].items():
     print(f"{feature}: {why}")
 ```
 
-From a shell, `python -m bngsim doctor` prints the same, plus Python, OS
-and compiler. `inspect MODEL` (a file or BioModels id) prints `describe()`;
-`run MODEL --t-end T` its record and digest, arrays to `--out`; `check` also `result.check()` (`--require`); `run-until`,
-`run-batch`, `parameter-scan`, `steady-state`, `steady-state-batch`,
-`steady-states` and `run-bngl` the call so named. `--deadline S` bounds a
-whole command. `--json` gives one JSON object on stdout (errors on stderr)
-and an exit code per outcome (`--help` lists them; 7, no steady state, still
-prints JSON).
+In a shell, `python -m bngsim doctor` prints that plus Python, OS and
+compiler. `inspect MODEL` (a file or BioModels id) prints `describe()`;
+`run MODEL --t-end T` its record and digest, arrays to `--out`; `check` also
+`result.check()` (`--require`); `run-until`, `run-batch`, `parameter-scan`,
+`steady-state`, `steady-state-batch`, `steady-states` and `run-bngl` the call
+so named. `--deadline S` bounds a whole command. `--json` gives one JSON object
+on stdout, errors as JSON on stderr, and an exit code per outcome (`--help`
+lists them; 7, no steady state, still prints JSON).
 
 | to | needs | capability |
 |---|---|---|

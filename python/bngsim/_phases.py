@@ -102,9 +102,19 @@ def end() -> None:
 
 #: ``subprocess.Popen._execute_child`` as it was before :func:`begin` guarded it.
 _real_execute: list[Any] = [None]
-#: Set on the thread that lists processes for the sweep, whose ps must start
-#: though the command is stopping.
+#: Set on a thread that stops the command (the sweep's ps, Windows' taskkill),
+#: whose processes must start though the command is stopping.
 _sweeping = threading.local()
+
+
+@contextlib.contextmanager
+def _unguarded() -> Iterator[None]:
+    """Let this thread start processes though the command is stopping."""
+    _sweeping.on = True
+    try:
+        yield
+    finally:
+        _sweeping.on = False
 
 
 def _guard_spawns() -> None:
@@ -444,16 +454,16 @@ def _parents() -> dict[int, int] | None:
     cannot be made (not POSIX, no ``ps``)."""
     if os.name != "posix" or shutil.which("ps") is None:
         return None
-    _sweeping.on = True  # this ps starts though the command is stopping
     try:
-        lister = subprocess.Popen(
-            ["ps", "-A", "-o", "pid=,ppid="],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        with _unguarded():  # this ps starts though the command is stopping
+            lister = subprocess.Popen(
+                ["ps", "-A", "-o", "pid=,ppid="],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
         try:
             out, _ = lister.communicate(timeout=5)
         except BaseException:
@@ -462,8 +472,6 @@ def _parents() -> dict[int, int] | None:
             raise
     except Exception:  # whatever went wrong, there is no listing
         return None
-    finally:
-        _sweeping.on = False
     if lister.returncode != 0:
         # No listing, not an empty one: an empty inherited set would put every
         # child the process had in the sweep's way.
@@ -532,6 +540,19 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
+def _taskkill(pid: int) -> None:
+    """``taskkill /F /T``: Windows' way to end a process and every process it
+    started (CREATE_NEW_PROCESS_GROUP only governs Ctrl-C/Ctrl-Break delivery,
+    not tree teardown). It must start though the command is stopping: it is
+    how the stop is made."""
+    with contextlib.suppress(FileNotFoundError, OSError), _unguarded():
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            capture_output=True,
+            check=False,
+        )
+
+
 def kill_group(proc: subprocess.Popen) -> None:
     """Kill ``proc`` and every process it spawned (GH #166). ``proc`` runs in a
     session (POSIX) or process group (Windows) of its own, so its whole tree can
@@ -541,13 +562,6 @@ def kill_group(proc: subprocess.Popen) -> None:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
     else:
-        # CREATE_NEW_PROCESS_GROUP only governs Ctrl-C/Ctrl-Break delivery, not
-        # tree teardown: taskkill /T reaps the children.
-        with contextlib.suppress(FileNotFoundError, OSError):
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                capture_output=True,
-                check=False,
-            )
+        _taskkill(proc.pid)
     with contextlib.suppress(ProcessLookupError, OSError):
         proc.kill()  # belt-and-suspenders for the direct child

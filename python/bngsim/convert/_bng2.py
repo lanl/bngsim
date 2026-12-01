@@ -179,8 +179,10 @@ def roundtrip_deltas(
         bp = d / f"{stem}.bngl"
         bp.write_text(bngl_text + "\ngenerate_network({overwrite=>1})\n", encoding="utf-8")
         try:
+            # Through perl, as the loader runs it: a BNG2.pl without its execute
+            # bit loads a model, so it validates one too (issue #2016 review).
             proc = subprocess.run(
-                [str(bng2), "--outdir", str(d), str(bp)],
+                ["perl", str(bng2), "--outdir", str(d), str(bp)],
                 capture_output=True,
                 text=True,
                 timeout=timeout,

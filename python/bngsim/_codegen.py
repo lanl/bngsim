@@ -170,6 +170,7 @@ def mir_fallback_available() -> bool:
     return bool(HAS_MIR) and _codegen_jit_setting() != "cc"
 
 
+@_phases.marked("compile")  # with the MIR fallback's check compile (#2016)
 def prepare_model_codegen_artifact(
     model, jit_backend: str, *, check_fallback: bool = False
 ) -> tuple[str, Path | str | None]:

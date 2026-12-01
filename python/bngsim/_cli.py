@@ -1967,7 +1967,7 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
     budget = _check_budget(args)
     # A rerun tests its timeout only between its output points, so one can
     # overrun the reserve; the run is not lost if the deadline ends the checks.
-    _FINISHED[0] = payload
+    _FINISHED[0] = (payload, "\n".join(lines))
     with _phases.phase("check"):
         report = result.check(checks, require=require, budget=budget)
     _FINISHED[0] = None
@@ -2636,7 +2636,7 @@ def _command_deadline(args: argparse.Namespace) -> Iterator[None]:
 
 #: The output of a run ``check`` has finished, while its checks run: what the
 #: deadline's error carries if it ends them (issue #2016).
-_FINISHED: list[dict[str, Any] | None] = [None]
+_FINISHED: list[tuple[dict[str, Any], str] | None] = [None]
 
 
 def _expire(call: str, seconds: float, elapsed: float) -> None:
@@ -2693,15 +2693,23 @@ def _expire_command(seconds: float, elapsed: float) -> None:
         "phases": phases,
         "written": written,
     }
+    message = error.args[0]
+    if written:
+        message += ". It wrote " + ", ".join(written) + " whole"
     finished = _FINISHED[0]
-    if phase == "check" and finished is not None:
+    if finished is not None:  # set only while the checks run, in any phase
         # The run finished and the checks did not: its output, as `bngsim run`
         # prints it, so the deadline does not cost the run.
-        error._details["finished"] = _json_safe(finished)
-        error.args = (
-            f"{error.args[0]}. The run had finished: its output, as `bngsim run` prints "
-            "it, is the error's details.finished",
-        )
+        payload, text = finished
+        error._details["finished"] = _json_safe(payload)
+        if _AS_JSON[0]:
+            message += (
+                ". The run had finished: its output, as `bngsim run` prints it, is "
+                "the error's details.finished"
+            )
+        else:
+            message += ". The run had finished, as `bngsim run` prints it:\n" + text
+    error.args = (message,)
     error._remedies = [pass_argument("--deadline")]
     _end_with(error)
 
