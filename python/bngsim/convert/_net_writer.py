@@ -656,7 +656,8 @@ def _functions_in_dependency_order(functions: list, *, model_name: str = "model"
 
     index: dict[str, int] = {}
     for i, (name, _) in enumerate(functions):
-        # A name written twice (the `_vd_` copies) is read as its first copy.
+        # A name written twice (a model loaded from a .net that repeats one, or
+        # the SBML loader's `_vd_` copies before #2077) is read as its first copy.
         index.setdefault(name, i)
     reads = [
         {index[t] for t in _READ_TOKEN.findall(str(expr)) if t in index} for _, expr in functions

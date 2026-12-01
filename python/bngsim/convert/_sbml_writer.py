@@ -182,11 +182,11 @@ _MATHML_RESERVED_SIDS = frozenset(
 def _dedup_functions(functions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse functions that repeat the same name *and* expression to one.
 
-    A ``.net`` synthesized from a cross-compartment volume-scaled model can carry
-    the same helper function (e.g. ``_vd_reaction_1_compartment_1``) many times
-    over — the engine keys functions by index and tolerates the duplication, but
-    SBML keys by ``SId``, so emitting each as its own parameter produces a
-    document with duplicate ids (which bngsim's own ``from_sbml`` then rejects).
+    A model can carry the same function many times over (a ``.net`` that repeats
+    one; the SBML loader's ``_vd_`` copies before #2077) — the engine keys
+    functions by index and tolerates the duplication, but SBML keys by ``SId``,
+    so emitting each as its own parameter produces a document with duplicate ids
+    (which bngsim's own ``from_sbml`` then rejects).
     Functions share one symbol namespace keyed by name, so two entries with the
     same name *must* denote the same function; we keep the first and drop exact
     repeats. A name reused with a *different* expression is a genuine conflict —

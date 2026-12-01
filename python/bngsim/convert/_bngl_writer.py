@@ -645,8 +645,8 @@ def _bngl_text(model: Model, name: str, protocol: Any) -> tuple[str, str]:
     params = data["parameters"]
     species = data["species"]
     observables = data["observables"]
-    # A cross-compartment volume-scaled .net can carry the same helper function
-    # (e.g. ``_vd_reaction_1_compartment_1``) many times; BNG keys functions by
+    # A model can carry the same function many times (a .net that repeats one;
+    # the SBML loader's ``_vd_`` copies before #2077); BNG keys functions by
     # name, so emitting each repeat would "match a previously defined variable".
     functions = _dedup_functions(data["functions"])
     reactions = data["reactions"]
