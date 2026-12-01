@@ -1030,7 +1030,7 @@ def _ensemble(result: Result) -> dict[str, Any]:
         se = sd / np.sqrt(count)
     sd = np.where(count >= 2, sd, np.nan)
     se = np.where(count >= 2, se, np.nan)
-    cols = []
+    cols: list[dict[str, Any]] = []
     for j, name in enumerate(names):
         m, e = _num(mean[-1, j]), _num(se[-1, j])
         rel = None if m is None or e is None or m == 0.0 else _num(e / abs(m))
@@ -1099,7 +1099,9 @@ def _ensemble_next(c: dict[str, Any]) -> str:
             )
         with_se = [col for col in cols if col["se_last"] is not None]
         if with_se and all(col["mean_last"] == 0.0 for col in with_se):
-            return said + " At the last time every mean is 0, so none has a relative standard error."
+            return (
+                said + " At the last time every mean is 0, so none has a relative standard error."
+            )
         return said + " At the last time no standard error is a finite share of its mean."
     worst = next(col for col in cols if col["name"] == c["worst_column"])
     n_last = worst["n_last"]
@@ -1120,10 +1122,15 @@ def _ensemble_next(c: dict[str, Any]) -> str:
     if rel <= RELATIVE_SE_TARGET:
         return said + lead + f", under {target}." + rough
     need = math.ceil(n_last * (rel / RELATIVE_SE_TARGET) ** 2)
-    return said + lead + (
-        f": about {need} replicates would bring it under {target} (a standard error falls as "
-        "one over the square root of their number)."
-    ) + rough
+    return (
+        said
+        + lead
+        + (
+            f": about {need} replicates would bring it under {target} (a standard error falls as "
+            "one over the square root of their number)."
+        )
+        + rough
+    )
 
 
 class _Context:

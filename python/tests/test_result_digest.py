@@ -722,9 +722,7 @@ def test_a_stack_that_is_not_draws_of_one_run_has_no_standard_error():
     chained = Result.squeeze([first, second])
     twice = Result.squeeze([first, first])  # one draw twice, not two draws
     # Two deterministic runs alike: their rows differ in their wall time alone.
-    alike = Result.squeeze(
-        [ode.run(t_span=(0, 2), n_points=5, start="initial") for _ in range(2)]
-    )
+    alike = Result.squeeze([ode.run(t_span=(0, 2), n_points=5, start="initial") for _ in range(2)])
     assert alike.record["rows_differ"] == ["run.wall_time_s"]
     for stack in (scan, stochastic_scan, chained, twice, alike):
         d = stack.digest()
@@ -773,7 +771,10 @@ def test_replicates_made_by_rerun_or_with_their_own_time_limits_are_replicates()
     reruns = Result.squeeze([r.rerun(seed=k) for k in (2, 3, 4)])
     with_original = Result.squeeze([r] + [r.rerun(seed=k) for k in (2, 3, 4)])
     limits = Result.squeeze(
-        [sim.run(t_span=(0, 1), n_points=3, seed=k, start="initial", timeout=10 * k) for k in (1, 2)]
+        [
+            sim.run(t_span=(0, 1), n_points=3, seed=k, start="initial", timeout=10 * k)
+            for k in (1, 2)
+        ]
     )
     for stack in (reruns, with_original, limits):
         d = stack.digest()
