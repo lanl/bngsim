@@ -2503,8 +2503,9 @@ def _decay(p: dict, t, x0: float, name: str) -> tuple[dict, dict]:
 
 #: How near an instant a state crossing may fall, relatively, for the columns
 #: whose order it decides to be refused by name (#2046 part 3's decision): far
-#: wider than any band of the run's own tolerance the suite sweeps (main's is
-#: about 5·rtol: 5.0e-6 at rtol 1e-6, 5e-8 at 1e-8), and far narrower than a
+#: wider than any band of the run's own tolerance the suite sweeps (main's,
+#: measured at t* = 4.58, reaches 1e-5 at rtol 1e-6 and 2e-8 to 5e-8 at 1e-8,
+#: from 100 times the run's tolerance on the residual), and far narrower than a
 #: time unit. The band itself is
 #: #1917's table's to set; inside this one a refusal is permitted at every rtol,
 #: and a column returned must be the true order's.
@@ -2787,8 +2788,8 @@ def many_switches(n: int):
     """N independent copies of one step switch (#2046's gap 12, #1781's "many
     switches" risk): ``X_i -> 0`` at k from ``x0*exp(s*i/n)``, and ``0 -> Y_i``
     at k1 once ``X_i < th``, so copy i crosses at ``t_i = (ln(x0/th) +
-    s*i/n)/k``: spread evenly over ``s/k`` at s > 0, and all at one instant at
-    s = 0, one batch of n crossings. ``Y_i = k1*(t - t_i)`` past t_i, so the
+    s*i/n)/k``: spread evenly over ``s*(n - 1)/(n*k)`` at s > 0, and all at one
+    instant at s = 0, one batch of n crossings. ``Y_i = k1*(t - t_i)`` past t_i, so the
     columns of k and th, which move every crossing, are ``k1*t_i/k`` and
     ``k1/(k*th)`` there; k1's is ``t - t_i``."""
 
@@ -2854,8 +2855,8 @@ def twisting():
     """The twisting oscillator (#2046's Zeno on a state switch): ``P' = Q - cQ``
     and ``Q' = -a*sign(P - cP) - b*sign(Q - cQ)``, x = P - cP and x' = Q - cQ
     shifted so the species stay positive. Its crossings of both surfaces come
-    geometrically faster, each gap q = sqrt((a - b)/(a + b)) times the last
-    but one of its kind, and accumulate at t_inf (``_twist``), past which the
+    geometrically faster, each gap q = sqrt((a - b)/(a + b)) times the last of
+    its kind (the gap two before it), and accumulate at t_inf (``_twist``), past which the
     state rests at the origin. A window that reaches t_inf owes D6's refusal,
     ``solver.chattering``: Zeno behaviour on a state switch, with gaps that
     shrink geometrically (D6 (b)'s first clause). Every window reaches it, since

@@ -342,7 +342,7 @@ issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and
 #1985's now (below). The sweep had 11,727 rows; #2046's part 1 (below) adds
 1,185, for 12,912, and 56 table entries (`FLIPS_2046`), for 685; its part 2
 adds 2,128 rows, for 15,040, and 79 entries (`FLIPS_2046_2`), for 764; its part
-3 adds 6,656 rows, for 21,696, and 199 entries (`FLIPS_2046_3`), 93 of them
+3 adds 6,644 rows, for 21,684, and 199 entries (`FLIPS_2046_3`), 93 of them
 moved from earlier sections, for 870.
 
 - **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
@@ -1340,7 +1340,7 @@ solutions: refused by name, `solver.branch_not_unique`).
 | 9 | `diffrax_state` | `step_state`'s switch on the state, on the JAX path | `run_diffrax`'s refusal by name, `UsageError` with `usage.method_unsupported` (D9) |
 | 9 | `steady_switch` | X' = if(X < th, s_hi, s_lo) - kd·X from 0, by `steady_state()` by integration and by Newton: a rest on the start's branch, and one past a crossing | values, `converged=True` |
 | 9 | `steady_slide`, `steady_slide_newton` | the same with s_lo/kd < th < s_hi/kd: a slide's rest at th | by integration, th; by Newton, a refusal by name, since the branches its signs give never settle (D9) |
-| 9 | `steady_clock_window` | `steady_counter_window`'s march on clocks at rates 2 and 0.5, and a wide window | values |
+| 9 | `steady_clock_window` | `steady_counter_window`'s march on clocks at rates 2 and 0.5, and a wide window, by integration only: the rest depends on the path, which Newton's root does not see | values |
 | 12 | `many_switches_30`, `_300`, `_3000` | N independent copies of one step switch, crossed one at a time (`s = 4`) and all at one instant (`s = 0`); `_3000` plain runs at rtol 1e-8 only | values; their run times are recorded |
 | Zeno | `zeno_state` | the twisting oscillator x'' = -a·sign(x) - b·sign(x'), a > b > 0, as two species: crossings of both surfaces whose gaps shrink by q = sqrt((a - b)/(a + b)), accumulating at t_inf | D6's `solver.chattering` on every point: every window reaches t_inf |
 | D14 | `state_event_tie`, `state_time_sum`, `state_time_and` | rows with the event or the time switch a millionth either side of t* | plain runs, values; the columns the order decides may be refused by name, never returned in the wrong order |
@@ -1367,13 +1367,13 @@ returned.
   sweeps no columns. Each run type now has a model of its own, and part 3's
   section measures `ode`'s 6,707 plain points of the 77 cases that sweep plain
   runs and columns below codegen's 256 species again, on the interpreter, and
-  the 28 of its own four steady cases, which shared a model with their twins.
-- **The interpreter and the compiled code agree.** Of the 5,691 compiled twins,
-  the 5,321 whose interpreter point was run 480 times beside them give the same
-  outcomes, and the 5,087 judged on every run the same errors, but for one point
+  the 22 of its own four steady cases, which shared a model with their twins.
+- **The interpreter and the compiled code agree.** Of the 5,685 compiled twins,
+  the 5,315 whose interpreter point was run 480 times beside them give the same
+  outcomes, and the 5,081 judged on every run the same errors, but for one point
   that fails every run on both in another mix of time-outs and `CV_CONV_FAILURE`
   (`slide_curved[b=3.0]` at rtol 1e-12 on u31); the base row at rtol 1e-8 comes
-  back the same bit for bit in each of the 49 twinned cases where both return;
+  back the same bit for bit in each of the 60 twinned cases where both return;
   the 126 that time out on the interpreter fail every run on the compiled code
   too; and the interpreter's points have the 93 table entries the compiled
   code's had, and the twins the 12 that earlier reviews' own draws found. The

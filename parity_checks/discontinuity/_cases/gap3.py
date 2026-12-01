@@ -163,8 +163,8 @@ NEWTON_REFUSAL = Owed(
     "SimulationError",
 )
 
-#: The slide's rows: below th X heads for s_hi/kd, above th, and above th for
-#: s_lo/kd, below th, so it rests on th.
+#: The slide's rows: each branch's own rest lies on the other side of th
+#: (s_lo/kd < th < s_hi/kd), so X comes to rest on th.
 SLIDE_ROWS = ({}, {"s_hi": 3.0, "s_lo": 1.0})
 
 CLOCK_WINDOW_NET = """\
@@ -244,9 +244,9 @@ def many_net(n: int) -> str:
     return "".join(f"begin {b}\n" + "\n".join(lines) + f"\nend {b}\n" for b, lines in blocks)
 
 
-#: Copy i crosses at (ln 2 + s*i/n)/0.2: spread from 3.47 to 22.8 (n = 30), 23.4
-#: (n = 300) or 23.5 (n = 3,000) at s = 4, all
-#: at 3.47 at s = 0, one batch of n crossings.
+#: Copy i crosses at (ln 2 + s*i/n)/0.2: at s = 4 spread from 3.47 to 22.8
+#: (n = 30), 23.4 (n = 300) or 23.5 (n = 3,000); at s = 0 all at 3.47, one
+#: batch of n crossings.
 MANY_ROWS = ({}, {"s": 0.0})
 MANY_COLS = ("k", "th")
 MANY_TIMEOUT = {30: 20.0, 300: 60.0, 3000: 600.0}
@@ -506,18 +506,20 @@ _CASES = (
         Limit(_clock_window_rest),
         CLOCK_WINDOW_SPEC,
         ({}, {"kc": 0.5}, {"c2": 6.0, "k": 1.0}),
-        (INTEGRATION, NEWTON),
+        (INTEGRATION,),
         (
             point(1e-6, INTEGRATION),
-            point(1e-8, NEWTON),
             point(1e-8, INTEGRATION, kc=0.5),
-            point(1e-6, NEWTON, c2=6.0, k=1.0),
+            point(1e-8, INTEGRATION, c2=6.0, k=1.0),
         ),
         "steady_counter_window's march at clock rates other than 1 (D7 schedules a clock at "
         "any constant rate): A -> B at k while c1 < c < c2, c a counter at kc, D decaying so "
         "the march runs past the window. A rests at exp(-k*(c2 - c1)/kc): the window 0.005 "
         "wide in time at kc = 2, 0.02 at kc = 0.5, and 0.5 at c2 = 6, k = 1. The clock is "
-        "masked out of the test, as steady_counter_window's is.",
+        "masked out of the test, as steady_counter_window's is. By integration only: the "
+        "rest depends on the path through the window, and a root on a fixed branch vector, "
+        "D9's Newton, sees none of it (outside the window every A is a root); main's newton "
+        "method marches here, some 400 steps, so its rows would check that march, not Newton.",
         mask=("A()", "B()", "D()"),
     ),
     *(_many(n) for n in (30, 300, 3000)),

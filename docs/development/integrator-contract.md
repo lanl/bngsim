@@ -18,7 +18,7 @@ term. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
 `parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
 this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; since its
-part 2, 88, 15,040 and 1,988; since its part 3, 99, 21,696 and 2,459; its
+part 2, 88, 15,040 and 1,988; since its part 3, 99, 21,684 and 2,459; its
 `README.md` has every case and finding), and the run of the same points through
 AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
 named as in `parity_checks/discontinuity/_cases/`.
@@ -808,30 +808,32 @@ compiled first for its column sets, so `ode`'s plain points ran on the compiled
 code (6,211 of main's 6,447 plain rows that returned), and the interpreter only
 where a case sweeps no columns; each run type now has a model of its own. Since
 #2046 every case with a state switch also runs each plain point on the compiled
-code (`Axes.plain_engines`), beside its `ode` point: 5,691 points in 70
+code (`Axes.plain_engines`), beside its `ode` point: 5,685 points in 70
 cases, all but four that `_cases/gap3.py` names with its reason:
 `cube_switch`, which runs both already (#1802: the compiled run never takes the
 switch; #1989 on both), a case whose plain run is not swept, and the two copies
-of many switches past 256 species. The two agree: the 5,321 twins whose
+of many switches past 256 species. The two agree: the 5,315 twins whose
 interpreter point was run 480 times beside them give the same outcomes on its
-runs, and the 5,087 judged on every run the same errors, but for one point that
+runs, and the 5,081 judged on every run the same errors, but for one point that
 fails every run on both, timed out or CVODE's `CV_CONV_FAILURE` in another mix
 (`slide_curved[b=3.0]` at rtol 1e-12 on u31); the base row at rtol 1e-8 comes
-back the same bit for bit in each of the 49 twinned cases where both return; the
+back the same bit for bit in each of the 60 twinned cases where both return; the
 126 points that time out on the interpreter (run 24 times) fail every run on the
 compiled code too; and the interpreter's plain points have the flip table's
 entries the compiled code's had, and the twins the 12 that earlier reviews' own
 draws found. The other 244 twins are of older cases that sweep no columns, whose
 `ode` points ran on the interpreter all along. The JAX path:
 `diffrax_gaussian` (#1795, a smooth pulse with no switch), `diffrax_window`
-(`time_window`'s pulse, which it splits its run at, right today) and
-`diffrax_state` (`step_state`'s switch on the state, which it refuses by name, a
+(the time-window case's pulse, which it splits its run at, right today) and
+`diffrax_state` (the step-state case's switch, which it refuses by name, a
 `UsageError` with the code `usage.method_unsupported`, as D9 owes). The
 steady-state solver: `steady_counter_window` (#1794: `steady_state()` steps over
 a window on a clock, A = 1.0 for 0.368, `converged=True`) and
 `steady_clock_window` (the same window on clocks at rates 2 and 0.5, which it
-gets right); `steady_slow_threshold` (#1796: it stalls one ulp short of a slowly
-approached threshold); `steady_switch` (a rest on the branch it starts on, and
+gets right, by integration only: the rest depends on the path through the
+window, which a root on a fixed branch vector does not see);
+`steady_slow_threshold` (#1796: it stalls one ulp short of a slowly approached
+threshold); `steady_switch` (a rest on the branch it starts on, and
 one past a crossing, by both methods: right); `steady_slide` (a slide's rest, by
 integration: the rest comes back right but with `converged=False`, #2058) and
 `steady_slide_newton` (the same by Newton, whose branches do not settle there,
@@ -1260,7 +1262,7 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 
 | case | family | guarantees | marks today |
 |---|---|---|---|
-| `time_window` | pulse | G2, G5, G12 | none |
+| `time_window` | pulse | G2, G5 | none |
 | `table_index_function` | pulse | G2 | #1657 (6) |
 | `periodic_window` | pulse | G2, G10 | #1805 (4) |
 | `diffrax_gaussian` | pulse | G2, G12 | #1795 (6) |
@@ -1275,7 +1277,7 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `late_switch` | step | G3, G6, G11 | #1836 (12) |
 | `step_time` | step | G2, G4, G5 | #1995 (5) |
 | `step_clock` | step | G2, G3, G5 | #1998 (1) |
-| `step_state` | step | G3, G5, G6, G12 | #1799 (2) |
+| `step_state` | step | G3, G5, G6 | #1799 (2) |
 | `sawtooth_time` | sawtooth | G2, G4, G5 | #1995 (35) |
 | `sawtooth_clock` | sawtooth | G2, G3, G4, G5 | #1996 (4), #1998 (4) |
 | `sawtooth_coupled` | sawtooth | G2, G4, G5, G6 | #1996 (2) |

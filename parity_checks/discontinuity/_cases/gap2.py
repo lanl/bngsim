@@ -215,7 +215,8 @@ QUASI_SPEC = _drain_spec(
 #: #2046 part 3's near ties: the event or the time switch a millionth of a time
 #: unit either side of the state crossing (2.2e-7 of t*), within the run's own
 #: accuracy at rtol 1e-6, where main refuses the columns the order decides (its
-#: window is about 5·rtol), and outside it from 1e-8, where it answers them.
+#: window, measured, reaches 1e-5 there and 5e-8 at 1e-8), and outside it from
+#: 1e-8, where it answers them.
 NEAR = 1e-6
 
 

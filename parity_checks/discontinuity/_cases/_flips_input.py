@@ -494,8 +494,9 @@ SECTIONS = (
                 "passed all 480 runs, at 11 to 55 times its tolerance at rtol 1e-12 (a median "
                 "of 19), the floor every case meets there (G11), where rtol 1e-8 reads 0.28 on "
                 "the aligned grid's two rows and so allows no more than the convergence rule's "
-                "floor of 30: past it on 231 draws; left out so the row holds (a millionth "
-                "before the tie, rtol 1e-6's refusal is marked, and its group has no row)"
+                "floor of 30: past it on 231 draws; left out so the row holds (the row a "
+                "millionth before the tie needs no carrier: its rtol 1e-6 refusal is marked, "
+                "so its group has no convergence row)"
             ),
             "carrier_located_480": (
                 "passed all 480 runs, but on one (d = -7.09e-12) Y at the crossing came back "
