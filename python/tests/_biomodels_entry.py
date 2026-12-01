@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import urllib.error
 import urllib.parse
 from pathlib import Path
@@ -227,6 +228,21 @@ FILES: dict[str, tuple[bytes, str | None, bool]] = {
     "noalgorithm.sedml": (
         sedml(algorithm="<algorithm/>"),
         "SED-ML file whose algorithm names no KiSAO term.",
+        True,
+    ),
+    "notask.sedml": (
+        re.sub(
+            rb"<listOfTasks>.*</listOfTasks>",
+            b"",
+            sedml(algorithm='<algorithm kisaoID="KISAO:0000304"/>'),
+            flags=re.S,
+        ),
+        "SED-ML file with a time course and no task.",
+        True,
+    ),
+    "noalgorithmelement.sedml": (
+        sedml(algorithm=""),
+        "SED-ML file whose time course has no algorithm.",
         True,
     ),
     "nope.sedml": (

@@ -4207,21 +4207,20 @@ def _experiment_protocol(model: Model, got: dict[str, Any], exp: dict[str, Any])
             details={"id": got["id"], "version": got["version"], "experiment": exp["file"]},
         )
     # The file parsed before (_biomodels._model_file), so this cannot fail. The
-    # algorithm of each simulation a task runs, "" where it names none.
+    # algorithm of each simulation that runs: one a task runs, or with no task,
+    # each time course, as the reader runs them then; "" where it names none.
     root = ET.fromstring(exp["data"])
-    run = {e.get("simulationReference") for e in root.iter() if _local(e.tag) == "task"}
-    unmapped = sorted(
-        kid or "no algorithm"
-        for kid in {
-            _kisao_id(algo)
-            for sim in root.iter()
-            if _local(sim.tag) in ("uniformTimeCourse", "steadyState", "oneStep")
-            and sim.get("id") in run
-            for algo in sim
-            if _local(algo.tag) == "algorithm"
-        }
-        if kid not in _KISAO_TO_METHOD
-    )
+    tasks = [e for e in root.iter() if _local(e.tag) == "task"]
+    run = {e.get("simulationReference") for e in tasks}
+    kids: set[str] = set()
+    for sim in root.iter():
+        kind = _local(sim.tag)
+        if kind not in ("uniformTimeCourse", "steadyState", "oneStep"):
+            continue
+        if (sim.get("id") in run) if tasks else kind == "uniformTimeCourse":
+            algorithms = [a for a in sim if _local(a.tag) == "algorithm"]
+            kids |= {_kisao_id(a) for a in algorithms} if algorithms else {""}
+    unmapped = sorted(kid or "no algorithm" for kid in kids if kid not in _KISAO_TO_METHOD)
     spec = dataclasses.replace(spec, source=f"BioModels {entry}, {exp['file']}")
     origin = {
         "biomodels_id": got["id"],

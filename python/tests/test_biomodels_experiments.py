@@ -566,10 +566,22 @@ def test_a_simulation_no_task_runs_is_not_read_for_its_algorithm(biomodels):
     assert run.result.record["run"]["experiment"]["file"] == "unused_sim.sedml"
 
 
-def test_an_algorithm_named_by_no_term_is_not_the_experiment(biomodels):
-    with pytest.warns(bngsim.ConversionWarning):
-        model, spec = bngsim.Model.from_biomodels(ID, experiment="noalgorithm.sedml")
+@pytest.mark.parametrize("name", ["noalgorithm.sedml", "noalgorithmelement.sedml"])
+def test_an_algorithm_named_by_no_term_is_not_the_experiment(biomodels, name):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", bngsim.ConversionWarning)
+        model, spec = bngsim.Model.from_biomodels(ID, experiment=name)
     with pytest.warns(UserWarning, match="no algorithm"):
+        run = bngsim.run_protocol(model, spec)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
+def test_a_file_with_no_task_is_read_for_its_time_courses_algorithm(biomodels):
+    # With no task, the reader runs each time course; its algorithm counts.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", bngsim.ConversionWarning)
+        model, spec = bngsim.Model.from_biomodels(ID, experiment="notask.sedml")
+    with pytest.warns(UserWarning, match="KISAO:0000304"):
         run = bngsim.run_protocol(model, spec)[0]
     assert run.result.record["run"]["experiment"] is None
 
