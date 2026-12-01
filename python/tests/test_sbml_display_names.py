@@ -207,7 +207,10 @@ def test_a_result_reads_a_display_name_and_refuses_a_shared_one(model):
     for block in (r.species, r.observables):
         with pytest.raises(NotFoundError) as info:
             block["Mb"]
-        assert info.value.details["close_matches"] == ["s0", "s1"]
+        # Every element of the file that has it: two species and a parameter.
+        assert info.value.details["close_matches"] == ["s0", "s1", "p"]
+        attr = "species" if block is r.species else "observables"
+        assert f"result.{attr}['s0'] or result.{attr}['s1']" in str(info.value)
     with pytest.raises(NotFoundError):
         r.species["nothing"]
 
@@ -226,11 +229,9 @@ def test_the_record_gives_display_names_and_a_saved_result_reads_them(model, tmp
         "q": "accumulator",
     }
     assert {c["name"]: c.get("display_name") for c in columns["observables"]}["s2"] == "ERK"
-    assert {c["name"] for c in columns["species"] if c.get("display_name_ambiguous")} == {
-        "s0",
-        "s1",
-        "x",  # "s2" is an id
-    }
+    shared = {c["name"]: c.get("display_name_shared") for c in columns["species"]}
+    assert shared["s0"] == shared["s1"] == ["s0", "s1", "p"]
+    assert {c["name"] for c in columns["species"] if c.get("display_name_is_an_id")} == {"x"}
     path = tmp_path / "r.h5"
     r.save(str(path))
     loaded = bngsim.Result.load(str(path))
@@ -329,16 +330,23 @@ def test_a_parameter_id_wins_over_a_species_display_name_on_a_result_too():
         r.species["k"]
 
 
-def test_an_observable_miss_names_the_species_a_display_name_is_of():
-    m = bngsim.Model.from_antimony_string(
-        'species A, z; z is "Zed"\nA = 5; k = 0.1\nJ0: A -> ; k*A\nz := 2*A\n'
-    )
+@pytest.mark.parametrize(
+    "src",
+    [
+        # A species an assignment rule sets: its observable reads the rule.
+        'species A, z; z is "Zed"\nA = 5; k = 0.1\nJ0: A -> ; k*A\nz := 2*A\n',
+        # A parameter its rate rule makes a state.
+        'species A; z is "Zed"\nA = 5; k = 0.1; z = 1\nz\' = -z\nJ0: A -> ; k*A\n',
+    ],
+)
+def test_the_observable_named_after_a_state_reads_its_display_name(src):
+    m = bngsim.Model.from_antimony_string(src)
     r = _run(m)
     np.testing.assert_array_equal(r.species["Zed"], r.species["z"])
-    # z's observable reports its rule, not one species alone, so it has no
-    # display name of its own; the miss names the species.
-    with pytest.raises(NotFoundError, match=r"display name of species result\.species\['z'\]"):
-        r.observables["Zed"]
+    np.testing.assert_array_equal(r.observables["Zed"], r.observables["z"])
+    assert {c["name"]: c.get("display_name") for c in r.record["columns"]["observables"]}[
+        "z"
+    ] == "Zed"
 
 
 def _shared(src: str):
@@ -366,7 +374,7 @@ def test_a_shared_display_name_reads_no_column_live_or_loaded(src, tmp_path):
         results.append(bngsim.Result.load(str(tmp_path / "r.h5")))
     for result in results:
         for block in (result.species, result.observables):
-            with pytest.raises(NotFoundError, match="more than one element"):
+            with pytest.raises(NotFoundError, match="2 elements of the model's file"):
                 block["X"]
 
 
@@ -413,3 +421,110 @@ def test_the_steady_state_calls_read_display_names():
     all_by_name = sim.compute_all_sensitivities(t_span=(0, 2), n_points=3, params=["rate one"])
     all_by_id = sim.compute_all_sensitivities(t_span=(0, 2), n_points=3, params=["k1"])
     np.testing.assert_array_equal(all_by_name.sensitivities, all_by_id.sensitivities)
+
+
+def _renamed_ids() -> str:
+    """Species ``In`` and ``min`` and parameter ``max``, ids the model renames
+    (``_ant_In``, ...), each also another element's display name."""
+    doc = libsbml.SBMLDocument(3, 1)
+    m = doc.createModel()
+    c = m.createCompartment()
+    c.setId("c")
+    c.setSize(1.0)
+    c.setConstant(True)
+    for sid, name, value in (
+        ("In", "Insulin", 1.0),
+        ("s2", "In", 0.0),
+        ("min", None, 2.0),
+        ("s4", "min", 5.0),
+    ):
+        sp = m.createSpecies()
+        sp.setId(sid)
+        if name is not None:
+            sp.setName(name)
+        sp.setCompartment("c")
+        sp.setInitialConcentration(value)
+        sp.setHasOnlySubstanceUnits(False)
+        sp.setBoundaryCondition(False)
+        sp.setConstant(False)
+    for pid, name, value in (("k1", "max", 0.5), ("max", "kcat", 7.0)):
+        p = m.createParameter()
+        p.setId(pid)
+        p.setName(name)
+        p.setValue(value)
+        p.setConstant(True)
+    r = m.createReaction()
+    r.setId("J0")
+    r.setReversible(False)
+    ref = r.createReactant()
+    ref.setSpecies("In")
+    ref.setStoichiometry(1.0)
+    ref.setConstant(True)
+    pr = r.createProduct()
+    pr.setSpecies("s2")
+    pr.setStoichiometry(1.0)
+    pr.setConstant(True)
+    r.createKineticLaw().setMath(libsbml.parseL3Formula("k1 * In * c"))
+    return libsbml.writeSBMLToString(doc)
+
+
+def test_an_id_the_model_renamed_still_wins_over_a_display_name():
+    m = bngsim.Model.from_sbml_string(_renamed_ids())
+    assert {"_ant_In", "_ant_min"} <= set(m.species_names)
+    for name in ("In", "min"):
+        with pytest.raises(ModelError):
+            m.get_concentration(name)
+    with pytest.raises(ParameterError):
+        m.set_param("max", 9.0)
+    assert m.get_param("k1") == 0.5
+    # Their own display names still read them.
+    assert m.get_concentration("Insulin") == m.get_concentration("_ant_In") == 1.0
+    assert m.get_param("kcat") == 7.0
+    r = _run(m)
+    for name in ("In", "min"):
+        with pytest.raises(NotFoundError):
+            r.species[name]
+
+
+def test_a_numpy_array_of_display_names_is_read_as_a_list():
+    m = bngsim.Model.from_antimony_string(_STEADY)
+    sim = bngsim.Simulator(m)
+    by_name = sim.compute_all_sensitivities(
+        t_span=(0, 2), n_points=3, params=np.array(["rate one"])
+    )
+    by_id = sim.compute_all_sensitivities(t_span=(0, 2), n_points=3, params=["k1"])
+    np.testing.assert_array_equal(by_name.sensitivities, by_id.sensitivities)
+
+
+def test_a_reaction_with_the_same_display_name_competes_with_no_lookup():
+    m = bngsim.Model.from_antimony_string(
+        'species s2; s2 is "rx"; J0 is "rx"\ns2 = 3; k = 0.1\nJ0: s2 -> ; k*s2\n'
+    )
+    assert m.get_concentration("rx") == 3.0
+    with pytest.raises(ParameterError) as info:
+        m.get_param("rx")
+    assert "display name of the species 's2': read it with" in str(info.value)
+    assert info.value.details["is_a"] == "species"
+
+
+def test_a_shared_display_names_remedies_are_of_the_kind_looked_up(model):
+    with pytest.raises(ParameterError) as info:
+        model.get_param("Mb")
+    assert info.value.details["close_matches"] == ["s0", "s1", "p"]
+    assert info.value.remedies == [{"kind": "use_name", "name": "p"}]
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        'function f(x)\n  2*x\nend\nspecies s1; s1 is "f"\ns1 = 1; k = 0.1\nJ0: s1 -> ; f(k)*s1\n',
+        'species s1; s1 is "E1"\ns1 = 1; k = 0.1\nJ0: s1 -> ; k*s1\nE1: at time > 5: k = 0.2\n',
+    ],
+)
+def test_a_function_definition_or_event_id_is_an_id_too(src):
+    m = bngsim.Model.from_antimony_string(src)
+    name = m.describe()["species"][0]["display_name"]
+    with pytest.raises(ModelError):
+        m.get_concentration(name)
+    with pytest.raises(NotFoundError):
+        _run(m).species[name]

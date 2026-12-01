@@ -75,9 +75,14 @@ class ModelInfo(NamedTuple):
     #: name, where the file sets one other than the id (issue #1970): a
     #: species', or a parameter's or compartment's the model holds as a state.
     display_names: dict[str, str] = {}
-    #: The display names that read nothing: one the file gives two elements,
-    #: or one that is an id of the model.
-    display_ambiguous: frozenset[str] = frozenset()
+    #: Each observable's, the display name of the state it is named after:
+    #: an SBML model's observable reports the species, or state, of its name.
+    display_observables: dict[str, str] = {}
+    #: Each display name the file gives two or more elements, with them, and
+    #: those that are an id of the file or a name of the model: none of them
+    #: reads a column.
+    display_shared: dict[str, list[str]] = {}
+    display_shadowed: frozenset[str] = frozenset()
 
 
 class RunCapture(NamedTuple):
@@ -247,9 +252,13 @@ def model_info(model: Model) -> ModelInfo:
         edits=tuple(model._edits),
         tables_sha256=tables_sha256(model),
         loaded_attachment=tuple(model._loaded_attachment),
-        display_names=_state_display_names(record, core),
-        display_ambiguous=frozenset(
-            ((record or {}).get("display_index") or {}).get("ambiguous") or ()
+        display_names=(states_shown := _state_display_names(record, core)),
+        display_observables={
+            o: states_shown[o] for o in core.observable_names if o in states_shown
+        },
+        display_shared=dict(((record or {}).get("display_index") or {}).get("shared") or {}),
+        display_shadowed=frozenset(
+            ((record or {}).get("display_index") or {}).get("shadowed") or ()
         ),
     )
     model._record_info = info
@@ -428,17 +437,16 @@ def columns(result: Result, method: str | None) -> dict[str, Any] | None:
     observables: list[dict[str, Any]] = []
     for name in result._observable_names:
         read = info.observables.get(name)
+        shown: dict[str, Any] = {"name": name}
+        # The display name of the species, or state, it is named after.
+        _display_keys(shown, info.display_observables.get(name), info)
         if read is None:
-            quantity = plain
-            observables.append({"name": name, "quantity": quantity, "compartment": None})
+            observables.append(shown | {"quantity": plain, "compartment": None})
             continue
         comp, amount, _units = info.species[read]
         # The file's own quantity: an amount (a count, read stochastically)
         # where it declares the species in amounts.
         quantity = ("count" if stochastic else "amount") if amount else "concentration"
-        shown: dict[str, Any] = {"name": name}
-        # The species it reports is the one the file names so.
-        _display_keys(shown, info.display_names.get(read), info)
         observables.append(shown | {"quantity": quantity, "compartment": comp})
     compartments = {
         name: {
@@ -452,14 +460,17 @@ def columns(result: Result, method: str | None) -> dict[str, Any] | None:
 
 
 def _display_keys(entry: dict[str, Any], display: str | None, info: ModelInfo) -> None:
-    """A column's ``display_name`` (issue #1970), and ``display_name_ambiguous``
-    where the file gives it another element too or it is an id of the model,
-    so a lookup by it reads no column."""
+    """A column's ``display_name`` (issue #1970), with what keeps a lookup by
+    it from reading the column: ``display_name_shared``, every element of the
+    file that has it, where that is more than one, and
+    ``display_name_is_an_id`` where it is an id of the file."""
     if display is None:
         return
     entry["display_name"] = display
-    if display in info.display_ambiguous:
-        entry["display_name_ambiguous"] = True
+    if display in info.display_shared:
+        entry["display_name_shared"] = list(info.display_shared[display])
+    if display in info.display_shadowed:
+        entry["display_name_is_an_id"] = True
 
 
 def run_parameters(result: Result) -> dict[str, float | None] | None:

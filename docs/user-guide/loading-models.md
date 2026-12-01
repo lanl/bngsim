@@ -410,10 +410,12 @@ It does so only where it is safe:
   guessed.
 
 Everything else stays by id: the model's names, a Result's column names and
-its record. `result.record["columns"]` also gives each species (a parameter a
-rule moves, which the model holds as a state, among them), and each
-observable of one species, its `display_name`, with `display_name_ambiguous`
-where it reads nothing; a saved Result keeps them.
+its record. `result.record["columns"]` also gives each species column (a
+parameter a rule moves, which the model holds as a state, among them) and the
+observable named after it its `display_name`. Where the name reads nothing,
+the entry says why: `display_name_shared` lists every element of the file
+that has it, and `display_name_is_an_id` marks one that is an id. A saved
+Result keeps them.
 
 ## Models from BioModels
 

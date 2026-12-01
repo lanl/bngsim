@@ -5787,6 +5787,7 @@ def _sbml_record(
     assignment_rule: set[str],
     states: set[str],
     params: set[str],
+    model_names: set[str],
 ) -> dict:
     """The file as Model.describe() reports it (issue #1705), by the names the
     model uses (``_safe_name``):
@@ -5942,7 +5943,9 @@ def _sbml_record(
             for i in range(sbml_model.getNumFunctionDefinitions())
         ],
         "display_names": (shown := _display_names(sbml_model)),
-        "display_index": _display_index(shown, states, params, {_safe_name(i) for i in ids}),
+        "display_index": _display_index(
+            shown, states, params, _every_id(sbml_model, ids) | model_names
+        ),
     }
 
 
@@ -5972,6 +5975,26 @@ def _display_names(sbml_model) -> dict[str, dict[str, str]]:
     return out
 
 
+def _every_id(sbml_model, ids: set[str]) -> set[str]:
+    """Every id of the file, as it writes it and as the model renamed it
+    (``_safe_name``), for the rule that an id wins over a display name (issue
+    #1970): those of its parameters, species, compartments and reactions
+    (*ids*), and of its function definitions, events and species references,
+    which no lookup reads but which are ids of the file all the same."""
+    out = set(ids)
+    out.update(
+        sbml_model.getFunctionDefinition(i).getId()
+        for i in range(sbml_model.getNumFunctionDefinitions())
+    )
+    out.update(sbml_model.getEvent(i).getId() for i in range(sbml_model.getNumEvents()))
+    for i in range(sbml_model.getNumReactions()):
+        r = sbml_model.getReaction(i)
+        for refs in (r.getListOfReactants(), r.getListOfProducts(), r.getListOfModifiers()):
+            out.update(refs.get(k).getId() for k in range(refs.size()))
+    out.discard("")
+    return out | {_safe_name(i) for i in out}
+
+
 def _display_index(
     shown: dict[str, dict[str, str]], states: set[str], params: set[str], ids: set[str]
 ) -> dict[str, Any]:
@@ -5984,8 +6007,10 @@ def _display_index(
     order. One element is what the name reads; a name two of them have,
     whatever their kinds, reads none, and the list names them for the refusal.
     ``reactions``, which no lookup reads, are listed for the hints.
-    ``ambiguous`` holds the display names that read nothing: one two elements
-    have, and one that is an id of the model (*ids*), which the id wins."""
+    ``shared`` gives each display name two or more of them have, with them,
+    and ``shadowed`` the display names that are an id of the file or a name
+    of the model (*ids*): the id is what such a name reads. ``ids`` keeps
+    *ids*, which a lookup reads on its way to a display name."""
     owners: dict[str, list[str]] = {}
     for kind in ("species", "parameters", "compartments"):
         for name, display in shown[kind].items():
@@ -5997,7 +6022,9 @@ def _display_index(
         "species": {d: ns for d, ns in owners.items() if any(n in states for n in ns)},
         "parameters": {d: ns for d, ns in owners.items() if any(n in params for n in ns)},
         "reactions": reactions,
-        "ambiguous": sorted(d for d, ns in owners.items() if len(ns) > 1 or d in ids),
+        "shared": {d: ns for d, ns in owners.items() if len(ns) > 1},
+        "shadowed": sorted(d for d in owners if d in ids),
+        "ids": frozenset(ids),
     }
 
 
@@ -12758,6 +12785,12 @@ def _build_model_from_sbml_doc_in_context(doc):
         assignment_rule=ar_comp_targets,
         states=set(core.species_names),
         params=set(core.param_names),
+        model_names={
+            *core.species_names,
+            *core.param_names,
+            *core.observable_names,
+            *core.function_names,
+        },
     )
     # Only what the built model has as a parameter a caller could write.
     _built_params = set(core.param_names)

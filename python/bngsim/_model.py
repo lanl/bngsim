@@ -3653,8 +3653,14 @@ class Model:
         """Whether *name* is the name of anything in the model, which a display
         name never stands for: an id always wins."""
         record = self._sbml_record
-        if record is not None and name in record["ids"]:
-            return True
+        if record is not None:
+            known = (record.get("display_index") or {}).get("ids")
+            if known is not None:
+                # Every id of the file, as written and as renamed, and every
+                # name of the model, made at load.
+                return name in known
+            if name in record["ids"]:
+                return True
         core = self._core
         return any(
             name in names
@@ -3690,11 +3696,13 @@ class Model:
         from bngsim._error_codes import use_name
 
         error = ParameterError if kind == "parameters" else ModelError
+        # Each element is named; a remedy is one this lookup could take.
+        held = set(self._core.param_names if kind == "parameters" else self.species_names)
         raise error(
             _shared_display_name(name, found),  # type: ignore[arg-type]
             code="param.not_found" if kind == "parameters" else "species.not_found",
             details={"name": name, "close_matches": list(found), "is_a": None},
-            remedies=[use_name(n) for n in found],
+            remedies=[use_name(n) for n in found if n in held],
         )
 
     def _names_by_name(self, names: list[str], kind: str) -> list[str]:
@@ -4093,8 +4101,8 @@ def _kind_of(model: Model, name: str, *, besides: str) -> tuple[str | None, str]
             return "species", actual
     if name in model.observable_names:
         return "observable", name
-    shown = _display_matches(model, name)
-    if len(shown) == 1 and shown[0][0] not in ("reaction", besides):
+    shown = [m for m in _display_matches(model, name) if m[0] != "reaction"]
+    if len(shown) == 1 and shown[0][0] != besides:
         return shown[0]
     return None, name
 
@@ -4143,13 +4151,21 @@ def _display_text(
 ) -> str:
     """What *name*, an SBML display name, is of, and the call that reads or
     sets that, for a lookup that does not read display names (issue #1970)."""
-    if len(shown) > 1:
-        listed = ", ".join(f"the {kind} {n!r}" for kind, n in shown)
+    # A reaction is read by no lookup, so it competes with none.
+    valued = [m for m in shown if m[0] != "reaction"]
+    if len(valued) > 1:
+        listed = ", ".join(f"the {kind} {n!r}" for kind, n in valued)
         return (
             f"{name!r} is the SBML display name of {listed}: give the one you mean by its "
             "name (Model.describe() lists each with its display_name)."
         )
-    kind, n = shown[0]
+    if not valued and len(shown) > 1:
+        listed = _both([n for _, n in shown])
+        return (
+            f"{name!r} is the SBML display name of the reactions {listed}, which have no "
+            "value to read or set."
+        )
+    kind, n = (valued or shown)[0]
     lead = f"{name!r} is the SBML display name of the {kind} {n!r}"
     if held_as_state:
         # A parameter or compartment of the file that a rule or an event
@@ -4224,7 +4240,8 @@ def _what_it_is(
     shown = _display_matches(model, name)
     if shown:
         record = model._sbml_record or {}
-        state = shown[0][0] == "species" and shown[0][1] not in (record.get("species") or {})
+        valued = [m for m in shown if m[0] != "reaction"] or shown
+        state = valued[0][0] == "species" and valued[0][1] not in (record.get("species") or {})
         return _display_text(name, shown, v, via, held_as_state=state)
     return None
 

@@ -9318,7 +9318,7 @@ class Simulator:
 
         # Determine parameter list
         all_param_names = self._model.param_names
-        if isinstance(params, list | tuple):
+        if params is not None and not isinstance(params, str):
             # An SBML display name of one parameter is that parameter (#1970).
             params = self._model._names_by_name(list(params), "parameters")
         if params is not None:
