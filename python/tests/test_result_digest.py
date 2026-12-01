@@ -746,6 +746,48 @@ def test_a_stack_that_is_not_draws_of_one_run_has_no_standard_error():
     assert d["replicates"] is None and _row(d, "y")["last_sem"] is None
 
 
+def test_a_stack_that_counts_a_draw_twice_has_no_standard_error():
+    # Two ensembles from one seed hold the same 20 draws: 40 rows, 20 draws.
+    # Over 40 the standard error was 16.06, where 20 draws give 23.01.
+    def ensemble():
+        sim = Simulator(examples.load("birth_death"), method="ssa")
+        return sim.run_replicates(20, t_span=(0, 10), n_points=3, seed=1)
+
+    doubled = Result.squeeze(ensemble() + ensemble())
+    d = doubled.digest()
+    assert d["replicates"] is False and _row(d, "A")["last_sem"] is None
+    # One seed repeated among others is a draw counted twice too.
+    r = Simulator(examples.load("birth_death"), method="ssa").run(
+        t_span=(0, 1), n_points=3, seed=1
+    )
+    partly = Result.squeeze([r, r.rerun(seed=2), r.rerun(seed=2), r.rerun(seed=3)])
+    assert partly.digest()["replicates"] is False
+
+
+def test_replicates_made_by_rerun_or_with_their_own_time_limits_are_replicates():
+    # A rerun's record says which run it reran and what changed, and a time
+    # limit never changes a draw that finished: neither makes rows differ as
+    # draws.
+    sim = Simulator(examples.load("birth_death"), method="ssa")
+    r = sim.run(t_span=(0, 1), n_points=3, seed=1)
+    reruns = Result.squeeze([r.rerun(seed=k) for k in (2, 3, 4)])
+    with_original = Result.squeeze([r] + [r.rerun(seed=k) for k in (2, 3, 4)])
+    limits = Result.squeeze(
+        [sim.run(t_span=(0, 1), n_points=3, seed=k, start="initial", timeout=10 * k) for k in (1, 2)]
+    )
+    for stack in (reruns, with_original, limits):
+        d = stack.digest()
+        assert d["replicates"] is True, stack.record["rows_differ"]
+        last = np.asarray(stack.observables)[:, -1, 0]
+        assert _row(d, "A")["last_sem"] == pytest.approx(
+            last.std(ddof=1) / math.sqrt(last.size), rel=1e-12
+        )
+    # And PSA's replicates are replicates.
+    psa = Simulator(examples.load("birth_death"), method="psa", poplevel=100)
+    stack = psa.run_replicates(4, t_span=(0, 1), n_points=3, seed=1, squeeze=True)
+    assert stack.digest()["replicates"] is True
+
+
 def test_a_replicate_stack_keeps_its_standard_error_through_a_file(tmp_path):
     pytest.importorskip("h5py")
     sim = Simulator(examples.load("birth_death"), method="ssa")
@@ -755,6 +797,16 @@ def test_a_replicate_stack_keeps_its_standard_error_through_a_file(tmp_path):
     d = back.digest()
     assert d["replicates"] is True
     assert _row(d, "A")["last_sem"] == pytest.approx(_row(stack.digest(), "A")["last_sem"])
+    # The rows' seeds go through the file, so a draw counted twice stays one.
+    r = Simulator(examples.load("birth_death"), method="ssa").run(
+        t_span=(0, 1), n_points=3, seed=1
+    )
+    twice = Result.squeeze([r, r.rerun(seed=2), r.rerun(seed=2)])
+    twice.save(tmp_path / "twice.h5")
+    assert Result.load(tmp_path / "twice.h5").digest()["replicates"] is False
+    # A file that does not give the rows' seeds cannot be told either way.
+    back._record_seeds = None
+    assert back.digest()["replicates"] is None
 
 
 def test_a_stack_of_one_has_no_standard_deviation_and_counts_non_finite_runs():

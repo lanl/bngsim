@@ -34,9 +34,15 @@ STOCHASTIC = frozenset({"ssa", "psa", "nfsim", "rulemonkey"})
 LINEAR_SOLVERS = {0: "dense", 1: "klu", 2: "lapack_dense"}
 
 #: The record paths in which a stack's rows may differ and still be draws of
-#: one stochastic run: each row's seed, and the wall time it took (issue
-#: #2017).
-REPLICATE_DIFFERS = ("run.seed", "run.wall_time_s")
+#: one stochastic run (issue #2017): each row's seed, and what cannot change a
+#: draw: the wall time it took, its time limit, and how its start was asked
+#: for (``start=``; the start itself is ``run.start_state_sha256``,
+#: ``run.started_from`` and ``run.start_carry``, which must agree).
+REPLICATE_DIFFERS = ("run.seed", "run.wall_time_s", "run.timeout", "run.start")
+#: And the record paths under which they may differ: a rerun's provenance
+#: (the record it was made from, and what changed), whose effect on the run is
+#: in the run's own settings.
+REPLICATE_DIFFERS_UNDER = ("run.rerun_of",)
 
 #: The parts of a record that a run, a squeeze or a file holds; the rest are
 #: read from the Result's own fields whenever the record is built.
@@ -611,14 +617,16 @@ def replicates(result: Result) -> tuple[bool | None, str]:
     """Whether the stack *result* holds replicates of one stochastic run, and
     if not, why not (issue #2017).
 
-    Its rows are replicates where its record gives a stochastic method and
-    says that they differ in their seed and wall time alone
-    (:data:`REPLICATE_DIFFERS`): the same model and parameters, the same start
-    and settings, and seeds that are not all one. Only then is the mean over
-    its rows an estimate of one run's mean, with ``std/sqrt(n)`` its standard
-    error. Rows of a scan, or rows that started from different states, are
-    not. Returns ``(None, why)`` for one run, and for a stack whose record
-    does not say how its rows were run (no record, or an older file)."""
+    Its rows are replicates where its record gives a stochastic method, says
+    that they differ in nothing that changes a draw but their seed
+    (:data:`REPLICATE_DIFFERS`, :data:`REPLICATE_DIFFERS_UNDER`): the same
+    model and parameters, the same start and settings, and gives each row's
+    seed, no two alike. Only then is the mean over its rows an estimate of one
+    run's mean, with ``std/sqrt(n)`` its standard error. Rows of a scan, rows
+    that started from different states, and rows that repeat a seed (a draw
+    counted twice) are not. Returns ``(None, why)`` for one run, and for a
+    stack whose record does not say how its rows were run or with which seeds
+    (no record, or an older file)."""
     if result._species.ndim != 3:
         return None, "it is one run"
     differs = result._record_differs
@@ -627,15 +635,28 @@ def replicates(result: Result) -> tuple[bool | None, str]:
     if differs is None or run is None:
         return None, "its record does not say how its rows were run"
     method = run.get("method")
-    other = [path for path in differs if path not in REPLICATE_DIFFERS]
+    other = [
+        path
+        for path in differs
+        if path not in REPLICATE_DIFFERS
+        and not any(path == p or path.startswith(p + ".") for p in REPLICATE_DIFFERS_UNDER)
+    ]
     if other:
         shown = ", ".join(other[:5]) + (f" and {len(other) - 5} more" if len(other) > 5 else "")
         return False, f"its rows differ in {shown}"
     if method not in STOCHASTIC:
         what = "gives no method" if method is None else f"gives the deterministic method {method}"
         return False, f"its record {what}"
-    if result._species.shape[0] > 1 and "run.seed" not in differs:
-        return False, "its rows share one seed, so they are one draw repeated"
+    seeds = result._record_seeds
+    n_rows = int(result._species.shape[0])
+    if seeds is None or len(seeds) != n_rows or any(s is None for s in seeds):
+        return None, "its record does not give each row's seed"
+    repeated = n_rows - len(set(seeds))
+    if repeated:
+        return False, (
+            f"{repeated} of its {n_rows} rows repeat another row's seed, so they are the "
+            "same draw again, not independent ones"
+        )
     return True, ""
 
 
@@ -646,6 +667,9 @@ def squeeze_into(out: Result, results: list[Result]) -> None:
     (``_record_differs``). Nothing where a row recorded no run."""
     if not results:
         return
+    # Each row's seed, which tells replicates from a draw counted twice
+    # (issue #2017): the merged record holds only whether they differ.
+    out._record_seeds = tuple(r._seed for r in results)
     differ: list[str] = []
     for key, attr in (
         ("run.seed", "_seed"),

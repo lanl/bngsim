@@ -274,6 +274,63 @@ def test_a_point_with_one_finite_replicate_has_no_standard_error_and_says_so():
     assert c["n_replicates"] == 10 and "z" in c["columns"][0]
 
 
+def test_a_stack_that_counts_a_draw_twice_is_refused():
+    def ensemble():
+        sim = Simulator(examples.load("birth_death"), method="ssa")
+        return sim.run_replicates(20, t_span=(0, 10), n_points=3, seed=1)
+
+    with pytest.raises(UsageError, match="20 of its 40 rows repeat another row's seed"):
+        Result.squeeze(ensemble() + ensemble()).check()
+
+
+def test_reruns_at_other_seeds_are_checked_as_replicates():
+    sim = Simulator(examples.load("birth_death"), method="ssa")
+    r = sim.run(t_span=(0, 1), n_points=11, seed=1)
+    stack = Result.squeeze([r] + [r.rerun(seed=k) for k in range(2, 6)])
+    (c,) = stack.check()["checks"]
+    assert c["status"] == "info" and c["n_replicates"] == 5
+    a = np.asarray(stack.observables)[:, :, 0]
+    assert c["columns"][0]["se"][1:] == pytest.approx(
+        list(a.std(axis=0, ddof=1)[1:] / math.sqrt(5)), rel=1e-12
+    )
+
+
+def test_next_says_how_many_replicates_a_standard_error_rests_on():
+    rep = _replicates(n=2, t_end=1.0).check()
+    assert "over 2 replicates" in rep["next"]
+    # 1/sqrt(2(n - 1)): from two replicates a standard error is good to 71%.
+    assert "uncertain by about 71% of itself" in rep["next"], rep["next"]
+    rep = _replicates(n=20).check()
+    assert "over 20 replicates" in rep["next"] and "about 16% of itself" in rep["next"]
+
+
+def test_the_count_needed_is_over_the_worst_columns_finite_replicates():
+    stack = _replicates(n=12, t_end=0.05)
+    obs = np.array(stack.observables, dtype=float)
+    obs[:3, -1, 0] = np.nan  # A's last value is finite in 9 of the 12
+    stack._observables = obs
+    (c,) = stack.check()["checks"]
+    (col,) = c["columns"]
+    assert col["n_last"] == 9
+    ok = obs[3:, -1, 0]
+    assert col["se_last"] == pytest.approx(ok.std(ddof=1) / 3.0, rel=1e-12)
+    need = math.ceil(9 * (col["relative_se_last"] / 0.01) ** 2)
+    assert f"about {need} replicates" in stack.check()["next"]
+
+
+def test_a_standard_error_that_overflows_is_none_and_said_so():
+    stack = _replicates(n=4, t_end=1.0)
+    obs = np.array(stack.observables, dtype=float)
+    obs[:, -1, 0] = [1e200, 3e200, 1e200, 0.0]
+    stack._observables = obs
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no overflow warning
+        rep = stack.check()
+    (col,) = rep["checks"][0]["columns"]
+    assert col["se_last"] is None and col["n_last"] == 4
+    assert "no standard error is a finite share of its mean" in rep["next"], rep["next"]
+
+
 def test_a_replicate_stack_is_checked_from_a_file(tmp_path):
     pytest.importorskip("h5py")
     stack = _replicates(n=5, t_end=1.0)

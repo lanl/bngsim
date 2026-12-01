@@ -344,6 +344,7 @@ class Result:
         "_model_info",
         "_record_frozen",
         "_record_differs",
+        "_record_seeds",
         "_source_text",
         "_notices",
         "_time",
@@ -741,6 +742,9 @@ class Result:
         # Of a stack (squeeze): the record's paths at which its rows differ,
         # each None in the stack's record. None for a single run.
         self._record_differs: tuple[str, ...] | None = None
+        # Of a stack: each row's seed, which tells replicates from a draw
+        # counted twice (issue #2017). None for a single run.
+        self._record_seeds: tuple[int | None, ...] | None = None
         # The text the model was loaded from, where it came from a string, of
         # a result loaded from a file (a run's is on _model_info): what
         # rerun() builds the model again from.
@@ -3350,8 +3354,9 @@ class Result:
             ``stochastic``, ``n_runs`` (a stack's number of runs, else
             ``None``), ``replicates`` (of a stack, whether its rows are
             replicates of one stochastic run, as ``run_replicates(...,
-            squeeze=True)`` makes them: rows that differ in their seed alone;
-            ``None`` for one run, or a stack whose record does not say;
+            squeeze=True)`` makes them: rows whose seeds all differ, and that
+            differ in nothing else that changes a draw; ``None`` for one run,
+            or a stack whose record does not say;
             issue #2017), ``t_start``, ``t_end``, ``n_points`` (of the rows
             reported; a run given ``t_span`` beside ``sample_times``
             integrated from the record's ``t_start``, issue #2012),
@@ -3510,12 +3515,13 @@ class Result:
         disagreement is reported, not raised.
 
         A stack of replicates of one stochastic run
-        (``run_replicates(..., squeeze=True)``, whose rows differ in their
-        seed alone) is checked as one, with no rerun: its ``"replicates"``
+        (``run_replicates(..., squeeze=True)``, whose rows' seeds all
+        differ, and which differ in nothing else that changes a draw) is
+        checked as one, with no rerun: its ``"replicates"``
         check gives each observable's mean over the rows and that mean's
         standard error at each output time (issue #2017). Any other stack (a
-        scan's rows, or rows from different starts) is refused, with what its
-        rows differ in: check each row.
+        scan's rows, rows from different starts, or rows that repeat a seed)
+        is refused, with what its rows differ in: check each row.
 
         Parameters
         ----------
@@ -3984,6 +3990,11 @@ class Result:
                                 if self._record_differs is None
                                 else list(self._record_differs)
                             ),
+                            "row_seeds": (
+                                None
+                                if self._record_seeds is None
+                                else [None if s is None else int(s) for s in self._record_seeds]
+                            ),
                         }
                     ),
                     dtype=h5py.string_dtype(),
@@ -4348,12 +4359,15 @@ class Result:
             record_parts: dict[str, Any] | None = None
             notices: tuple[Notice, ...] = ()
             rows_differ: tuple[str, ...] | None = None
+            row_seeds: tuple[int | None, ...] | None = None
             if "record" in f:
                 held = json.loads(_text(f["record"][()]))
                 record_parts = held.get("parts")
                 notices = tuple(Notice(**n) for n in held.get("notices", ()))
                 if held.get("rows_differ") is not None:
                     rows_differ = tuple(held["rows_differ"])
+                if held.get("row_seeds") is not None:
+                    row_seeds = tuple(held["row_seeds"])
 
             # GH #155: absent ⇒ None, not recorded, as in a file that predates
             # saving the seed.
@@ -4441,6 +4455,7 @@ class Result:
         result._start_state = start_state
         result._record_frozen = record_parts
         result._record_differs = rows_differ
+        result._record_seeds = row_seeds
         result._source_text = model_text
         result._notices = notices
         logger.info(

@@ -30,8 +30,9 @@ single stochastic trajectory the digest gives the first, last, minimum and
 maximum values and the flags, and reads nothing from its shape. A stack of runs
 (``Result.squeeze``, ``run_batch(squeeze=True)``) gets statistics across its
 runs at the last time. Where its rows are replicates of one stochastic run
-(``run_replicates(..., squeeze=True)``: rows that differ in their seed alone,
-:func:`bngsim._record.replicates`), the mean over them estimates the run's
+(``run_replicates(..., squeeze=True)``: rows whose seeds all differ, and that
+differ in nothing else that changes a draw, :func:`bngsim._record.replicates`),
+the mean over them estimates the run's
 mean, and the digest gives that estimate's standard error, ``std/sqrt(n)``
 over the finite rows (issue #2017); of any other stack, a scan's rows or rows
 from different starts, it gives none, as the mean of such rows estimates

@@ -58,8 +58,9 @@ judges nothing: the replicates check of a stochastic run, which neither passes
 nor fails, so a report whose only check it is, is never ok).
 
 A stochastic answer is a mean over replicates, so a stack of replicates of one
-stochastic run (``run_replicates(..., squeeze=True)``: rows that differ in their
-seed alone, :func:`bngsim._record.replicates`) is checked as one: its
+stochastic run (``run_replicates(..., squeeze=True)``: rows whose seeds all
+differ, and that differ in nothing else that changes a draw,
+:func:`bngsim._record.replicates`) is checked as one: its
 replicates check makes no rerun, and gives each observable's mean over the rows
 and the mean's standard error at each output time (issue #2017). Any other
 stack is refused: the mean of a scan's rows estimates nothing of one run.
@@ -1022,7 +1023,7 @@ def _ensemble(result: Result) -> dict[str, Any]:
     n_rows = int(block.shape[0])
     finite = np.isfinite(block)
     count = finite.sum(axis=0)
-    with np.errstate(invalid="ignore", divide="ignore"):
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
         mean = np.where(finite, block, 0.0).sum(axis=0) / count
         dev = np.where(finite, block - mean, 0.0)
         sd = np.sqrt((dev * dev).sum(axis=0) / np.maximum(count - 1, 1))
@@ -1049,8 +1050,8 @@ def _ensemble(result: Result) -> dict[str, Any]:
     ranked = [c for c in cols if c["relative_se_last"] is not None]
     worst = max(ranked, key=lambda c: c["relative_se_last"]) if ranked else None
     note = (
-        f"the stack's {n_rows} replicates, rows that differ only in their seed: at each output "
-        "time each observable's mean over them and the mean's standard error, sd/sqrt(n) "
+        f"the stack's {n_rows} replicates, rows whose seeds all differ: at each output time "
+        "each observable's mean over them and the mean's standard error, sd/sqrt(n) "
         "(None where fewer than 2 are finite); it reports, and judges nothing"
     )
     return _verdict(
@@ -1072,9 +1073,12 @@ def _ensemble_next(c: dict[str, Any]) -> str:
     """What to do with a stack of replicates' report: report each mean with
     its standard error and the number of replicates, and how many replicates
     would bring the largest standard error at the last time under
-    :data:`RELATIVE_SE_TARGET` of its mean."""
+    :data:`RELATIVE_SE_TARGET` of its mean. A standard error from ``n``
+    replicates is itself an estimate, good to about ``1/sqrt(2(n - 1))`` of
+    itself, which it says too."""
     n = c["n_replicates"]
-    if not c["columns"]:
+    cols = c["columns"]
+    if not cols:
         return (
             f"The replicates check judges nothing, and the stack's {n} replicates have no "
             "observable or species column to report."
@@ -1088,22 +1092,38 @@ def _ensemble_next(c: dict[str, Any]) -> str:
     )
     rel = c["value"]
     if rel is None:
-        if all(col["se_last"] is None for col in c["columns"]):
+        if all(col["n_last"] < 2 for col in cols):
             return said + (
                 " At the last time no mean has a standard error: that takes two or more "
                 "finite replicates."
             )
-        return said + " At the last time every mean is 0, so none has a relative standard error."
+        with_se = [col for col in cols if col["se_last"] is not None]
+        if with_se and all(col["mean_last"] == 0.0 for col in with_se):
+            return said + " At the last time every mean is 0, so none has a relative standard error."
+        return said + " At the last time no standard error is a finite share of its mean."
+    worst = next(col for col in cols if col["name"] == c["worst_column"])
+    n_last = worst["n_last"]
+    rough = (
+        f" A standard error from {n_last} replicates is itself uncertain by about "
+        f"{1.0 / math.sqrt(2.0 * (n_last - 1)):.0%} of itself."
+    )
+    if rel == 0.0:
+        return said + (
+            f" At the last time the {n_last} replicates agree in every column whose mean is not "
+            "0, so each standard error there is 0."
+        )
     share = f"{rel:.2%}" if rel < 0.1 else f"{rel:.0%}"
-    lead = f" At the last time the largest standard error is {share} of its mean ({c['worst_column']})"
+    lead = (
+        f" At the last time the largest standard error is {share} of its mean "
+        f"({c['worst_column']}, over {n_last} replicates)"
+    )
     if rel <= RELATIVE_SE_TARGET:
-        return said + lead + f", under {target}."
-    n_last = next(col["n_last"] for col in c["columns"] if col["name"] == c["worst_column"])
+        return said + lead + f", under {target}." + rough
     need = math.ceil(n_last * (rel / RELATIVE_SE_TARGET) ** 2)
     return said + lead + (
         f": about {need} replicates would bring it under {target} (a standard error falls as "
         "one over the square root of their number)."
-    )
+    ) + rough
 
 
 class _Context:

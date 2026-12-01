@@ -316,14 +316,17 @@ print((round(a["mean_last"], 2), round(a["se_last"], 2)))  # (35.85, 0.83)
 print((c["worst_column"], round(c["value"], 4)))  # ('B', 0.0524)
 ```
 
-Here B's standard error is 5.2% of its mean, and `next` says that about 551
+Here B's standard error is 5.2% of its mean, and `next` says how many
 replicates would bring it under 1%: a standard error falls as one over the
-square root of the number of replicates.
+square root of the number of replicates. It also says how uncertain the
+standard error itself is: from 20 replicates, by about 16% of itself.
 
 Only a stack whose rows are replicates of one run is checked this way: rows
-that differ in their seed alone. A stack of a parameter scan's rows, or of
-rows that started from different states, is refused, and the error names what
-the rows differ in. The mean of such rows estimates nothing about one run.
+whose seeds all differ, and that differ in nothing else that changes a draw. A
+stack of a parameter scan's rows, of rows that started from different states,
+or of rows that repeat a seed (one draw counted twice) is refused, and the
+error says why. The mean of a scan's rows estimates nothing about one run, and
+a repeated draw would make a standard error too small.
 Check each row instead.
 
 ## From the command line
