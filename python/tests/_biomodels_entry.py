@@ -54,8 +54,7 @@ assert VARIANT != DECAY
 #: The same model with a parameter k2 = 2 k, by an initial assignment.
 DERIVED = DECAY.replace(
     b'<parameter id="k" value="0.5" constant="true"/>',
-    b'<parameter id="k" value="0.5" constant="true"/>\n'
-    b'      <parameter id="k2" constant="true"/>',
+    b'<parameter id="k" value="0.5" constant="true"/>\n      <parameter id="k2" constant="true"/>',
 ).replace(
     b"</listOfParameters>",
     b"</listOfParameters>\n    <listOfInitialAssignments><initialAssignment "
@@ -94,8 +93,8 @@ def sedml(
     change = (
         ""
         if k is None
-        else "<listOfChanges><changeAttribute target=\"/sbml:sbml/sbml:model/"
-        f"sbml:listOfParameters/sbml:parameter[@id='k']/@value\" newValue=\"{k:g}\"/>"
+        else '<listOfChanges><changeAttribute target="/sbml:sbml/sbml:model/'
+        f'sbml:listOfParameters/sbml:parameter[@id=\'k\']/@value" newValue="{k:g}"/>'
         "</listOfChanges>"
     )
     if steady:
@@ -123,7 +122,7 @@ def sedml(
         + f'<dataGenerator id="{dg}for_task1_A" name="A">'
         + '<math xmlns="http://www.w3.org/1998/Math/MathML"><ci> vA </ci></math>'
         + '<listOfVariables><variable id="vA" target="/sbml:sbml/sbml:model/'
-        + "sbml:listOfSpecies/sbml:species[@id='A']\" taskReference=\"task1\"/>"
+        + 'sbml:listOfSpecies/sbml:species[@id=\'A\']" taskReference="task1"/>'
         + "</listOfVariables></dataGenerator></listOfDataGenerators></sedML>\n"
     )
     # BioModels serves its SED-ML with Windows line endings.

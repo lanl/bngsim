@@ -35,10 +35,9 @@ import subprocess
 import sys
 import warnings
 
+import bngsim
 import numpy as np
 import pytest
-
-import bngsim
 from bngsim import ModelError, _biomodels
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -214,7 +213,9 @@ def test_a_file_that_is_not_the_published_one_is_refused(biomodels):
 def test_a_name_with_spaces_is_fetched_by_that_name(biomodels):
     model, spec = _load("Fig (2) b.sedml")
     assert biomodels.downloads()[-1] == "Fig (2) b.sedml"
-    assert any("Fig+%282%29+b.sedml" in u or "Fig%20%282%29%20b.sedml" in u for u in biomodels.urls)
+    assert any(
+        "Fig+%282%29+b.sedml" in u or "Fig%20%282%29%20b.sedml" in u for u in biomodels.urls
+    )
     assert bngsim.run_protocol(model, spec)
 
 

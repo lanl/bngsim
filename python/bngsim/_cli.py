@@ -1993,7 +1993,12 @@ def _experiment(
     digest_kw = {"species": args.species, "max_columns": args.max_columns}
     runs = []
     for i, run in enumerate(ran):
-        entry: dict[str, Any] = {"index": i, "kind": run.kind, "label": run.label, "method": run.method}
+        entry: dict[str, Any] = {
+            "index": i,
+            "kind": run.kind,
+            "label": run.label,
+            "method": run.method,
+        }
         name = f"{i}" + (f"-{_file_word(run.label)}" if run.label else "")
         parts: list[tuple[str, tuple[Any, ...], tuple[float, ...]]] = []
         if run.result is not None:
@@ -2003,7 +2008,9 @@ def _experiment(
         if run.backward_results:
             parts.append(("backward", run.backward_results, run.backward_values))
         for side, results, values in parts:
-            result = results[0] if len(results) == 1 and not values else Result.squeeze(list(results))
+            result = (
+                results[0] if len(results) == 1 and not values else Result.squeeze(list(results))
+            )
             digest = result.digest(**digest_kw)
             block: dict[str, Any] = {
                 "record": _record.record(result, start_state=False),

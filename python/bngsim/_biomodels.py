@@ -236,7 +236,9 @@ def _listing(meta: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, dict[st
     listed: dict[str, Any] = {}
     for row in rows:
         sha = row.get("sha256sum")
-        listed.setdefault(row["name"], sha if isinstance(sha, str) and _SHA256.match(sha) else None)
+        listed.setdefault(
+            row["name"], sha if isinstance(sha, str) and _SHA256.match(sha) else None
+        )
     experiments = []
     for row in rows:
         if not row["name"].lower().endswith(".sedml"):
@@ -454,7 +456,9 @@ def experiment(
         try:
             meta = _meta(model_id, version)
         except _UNREACHABLE as exc:
-            raise _fetch_failed(exc, model_id, version, "its list of files", cache_dir, cache)
+            raise _fetch_failed(
+                exc, model_id, version, "its list of files", cache_dir, cache
+            ) from None
         experiments, listed = _listing(meta)
         if cache and experiments is not None and got.get("path") is not None:
             kept = {k: got[k] for k in ("id", "version", "file", "sha256")}
@@ -574,7 +578,7 @@ def _file(
                 f"{sha256} it publishes for that file; try again later"
             )
     except _UNREACHABLE as exc:
-        raise _fetch_failed(exc, model_id, version, name, cache_dir, cache)
+        raise _fetch_failed(exc, model_id, version, name, cache_dir, cache) from None
     if cache:
         cache_dir.mkdir(parents=True, exist_ok=True)
         _write_atomic(path, data)  # also replaces a damaged copy

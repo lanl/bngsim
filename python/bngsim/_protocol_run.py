@@ -279,7 +279,9 @@ def run_protocol(
     if origin is not None:
         why = _not_the_experiment(model, protocol, origin)
         if why is None:
-            stamp = {k: origin[k] for k in ("biomodels_id", "version", "file", "sha256", "template")}
+            stamp = {
+                k: origin[k] for k in ("biomodels_id", "version", "file", "sha256", "template")
+            }
         else:
             warnings.warn(
                 f"run_protocol ran the protocol read from {origin['file']} of BioModels "
@@ -297,7 +299,9 @@ def run_protocol(
     return ProtocolResult(runs, runner.model, protocol)
 
 
-def _not_the_experiment(model: Model, protocol: ProtocolSpec, origin: dict[str, Any]) -> str | None:
+def _not_the_experiment(
+    model: Model, protocol: ProtocolSpec, origin: dict[str, Any]
+) -> str | None:
     """Why a run of *protocol* on *model* is not the BioModels experiment
     *origin* names (issue #1972), or ``None`` where it is: the protocol as it
     was read, on the model loaded from the SBML file the experiment runs, with
