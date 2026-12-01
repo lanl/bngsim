@@ -12759,6 +12759,7 @@ class Simulator:
         out._record_frozen = result._record_frozen
         out._source_text = result._source_text
         out._record_differs = result._record_differs
+        out._record_seeds = result._record_seeds
         out._notices = result._notices
         return out
 
