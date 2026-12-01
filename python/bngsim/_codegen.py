@@ -5980,6 +5980,34 @@ def _run_compile(
     nobody else would). Letting go of it here, on a timeout or an abort, is the
     same signal to it.
     """
+    import shutil
+    import tempfile
+
+    from bngsim import _phases
+
+    if _phases.counting():
+        # Under a command's --deadline, the compiler's own temporary files go
+        # to a folder the deadline removes: killed, it cannot (issue #2016).
+        with _phases.made(lambda: tempfile.mkdtemp(prefix="bngsim-cc-tmp-")) as tmp:
+            try:
+                return _run_compile_in(
+                    cmd, cwd=cwd, timeout=timeout, env={**(env or os.environ), "TMPDIR": tmp},
+                    abandon=abandon,
+                )  # fmt: skip
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+    return _run_compile_in(cmd, cwd=cwd, timeout=timeout, env=env, abandon=abandon)
+
+
+def _run_compile_in(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    timeout: float | None = None,
+    env: dict[str, str] | None = None,
+    abandon: tuple[Path, ...] = (),
+) -> subprocess.CompletedProcess:
+    """:func:`_run_compile` with its environment settled."""
     supervisor = _compile_supervisor_python()
     if supervisor is None:
         return _run_compile_unsupervised(cmd, cwd=cwd, timeout=timeout, env=env)
@@ -6399,6 +6427,10 @@ def _compile_rhs_uncached(
             finally:
                 c_path.unlink(missing_ok=True)
     except _CompileFailed as err:
+        if _phases.stopping():
+            # Killed by the command's --deadline, not refused by the compiler:
+            # no probe of the toolchain, and no verdict on it (issue #2016).
+            raise _phases.Stopping("the command is ending at its --deadline") from err
         # Issue #1544: the model's failure, or the toolchain's? A trivial source
         # built the same way says; a toolchain that fails it too is kept as the
         # verdict, so the next build fails at once.

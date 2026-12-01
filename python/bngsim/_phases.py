@@ -72,18 +72,21 @@ def _charge(now: float) -> None:
     _since[0] = now
 
 
-def begin(name: str) -> None:
-    """Start counting, in phase *name*, from now."""
+def begin(name: str, at: float | None = None) -> None:
+    """Start counting, in phase *name*, from *at* (a ``time.monotonic()``
+    reading; default now), and guard every process ``subprocess`` starts."""
+    start = time.monotonic() if at is None else at
     with _lock:
         _active[0] = True
         _owner[0] = threading.get_ident()
         _stopping[0] = False
         _written.clear()
+        _guard_spawns()
         _start_inherited()
         _stack[:] = [name]
         _spent.clear()
         _spent[name] = 0.0
-        _since[0] = _began[0] = time.monotonic()
+        _since[0] = _began[0] = start
 
 
 def end() -> None:
@@ -94,6 +97,43 @@ def end() -> None:
         _inherited[0] = None
         _stack.clear()
         _spent.clear()
+        _unguard_spawns()
+
+
+#: ``subprocess.Popen._execute_child`` as it was before :func:`begin` guarded it.
+_real_execute: list[Any] = [None]
+#: Set on the thread that lists processes for the sweep, whose ps must start
+#: though the command is stopping.
+_sweeping = threading.local()
+
+
+def _guard_spawns() -> None:
+    """While a command counts, every process ``subprocess`` starts (registered
+    or not: a check that runs a tool, a build no caller registers) is started
+    under the registry's lock, and none once the command is stopping. So the
+    sweep, which lists after the stop has begun, finds every process the
+    command started: none can begin between its listing and the end."""
+    if _real_execute[0] is not None:
+        return
+    real = subprocess.Popen._execute_child  # type: ignore[attr-defined]
+    _real_execute[0] = real
+
+    def guarded(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if not _active[0] or getattr(_sweeping, "on", False):
+            return real(self, *args, **kwargs)
+        with _lock:
+            if _stopping[0]:
+                raise Stopping("the command is ending at its --deadline")
+            return real(self, *args, **kwargs)
+
+    subprocess.Popen._execute_child = guarded  # type: ignore[attr-defined]
+
+
+def _unguard_spawns() -> None:
+    real = _real_execute[0]
+    if real is not None:
+        subprocess.Popen._execute_child = real  # type: ignore[attr-defined]
+        _real_execute[0] = None
 
 
 def switch(name: str) -> None:
@@ -244,6 +284,11 @@ def written() -> list[str]:
         return list(_written)
 
 
+def stopping() -> bool:
+    """Whether the command has begun to stop at its deadline."""
+    return _stopping[0]
+
+
 def counting() -> bool:
     """Whether a command is counting its phases: a --deadline is running."""
     return _active[0]
@@ -283,7 +328,9 @@ def scratch_file(beside: str) -> Iterator[str]:
     import tempfile
 
     real = os.path.realpath(beside)
-    suffix = os.path.splitext(beside)[1]  # the format is the name's, not the target's
+    # The format is the name's, not the target's, and read as the writers read
+    # it (Path.suffix: "..npz" is ".npz", where os.path.splitext finds none).
+    suffix = Path(beside).suffix
     with _lock:
         if _stopping[0]:
             raise Stopping("the command is ending at its --deadline")
@@ -397,6 +444,7 @@ def _parents() -> dict[int, int] | None:
     cannot be made (not POSIX, no ``ps``)."""
     if os.name != "posix" or shutil.which("ps") is None:
         return None
+    _sweeping.on = True  # this ps starts though the command is stopping
     try:
         lister = subprocess.Popen(
             ["ps", "-A", "-o", "pid=,ppid="],
@@ -414,6 +462,8 @@ def _parents() -> dict[int, int] | None:
             raise
     except Exception:  # whatever went wrong, there is no listing
         return None
+    finally:
+        _sweeping.on = False
     if lister.returncode != 0:
         # No listing, not an empty one: an empty inherited set would put every
         # child the process had in the sweep's way.

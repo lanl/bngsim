@@ -114,6 +114,10 @@ def test_a_slow_check_is_stopped_and_named():
     error = _deadline_error(run, 4.0, elapsed, "check")
     assert {"load", "run", "check"} <= set(error["details"]["phases"])
     assert set(error["details"]["phases"]) <= {"load", "run", "check", "compile"}
+    # The run had finished: its output is not lost with the checks (round 8).
+    finished = error["details"]["finished"]
+    assert finished["record"]["run"]["method"] == "ode" and "digest" in finished
+    assert "details.finished" in error["message"]
 
 
 @posix_only
@@ -154,7 +158,9 @@ def test_a_slow_compile_is_stopped_and_the_next_command_compiles(tmp_path):
         f'#!/bin/sh\n[ -e "{fast}" ] && exec cc "$@"\necho $$ >> "{pids}"\nexec sleep 120\n'
     )
     cc.chmod(0o755)
-    env = {"CC": str(cc), "BNGSIM_CODEGEN_CACHE_DIR": str(cache)}
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    env = {"CC": str(cc), "BNGSIM_CODEGEN_CACHE_DIR": str(cache), "TMPDIR": str(tmp)}
     args = ("run", DECAY, "--t-end", "1", "--sensitivity-params", "k", "--json")
     run, elapsed = _bngsim(*args, "--deadline", "6", env=env)
     error = _deadline_error(run, 6.0, elapsed, "compile")
@@ -165,6 +171,8 @@ def test_a_slow_compile_is_stopped_and_the_next_command_compiles(tmp_path):
     assert started and all(_gone(p) for p in started)
     # Nothing half-built was left to be taken for a library.
     assert not [p for p in cache.iterdir() if p.suffix in (".so", ".dylib", ".dll", ".c")]
+    # Nor a toolchain probe's folder, nor the compiler's own temp files (round 8).
+    assert list(tmp.iterdir()) == []
     fast.touch()
     again, _ = _bngsim(*args, "--deadline", "120", env=env)
     assert again.returncode == 0, again.stderr
@@ -235,7 +243,9 @@ def test_timeout_still_bounds_the_run_alone():
 # ─── The phase ledger ───────────────────────────────────────────────────────
 
 
-def test_time_is_charged_to_the_innermost_phase():
+def test_time_is_charged_to_the_innermost_phase(monkeypatch):
+    # The listing begin() makes counts as load; here it is made at once.
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
     try:
         _phases.begin("load")
         time.sleep(0.05)
@@ -1290,3 +1300,72 @@ def test_a_finished_print_iter_with_a_suffix_loads_the_network_it_wrote_last(tmp
     run, _ = _bngsim("inspect", str(model), "--json", env=env)
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout)["counts"]["species"] == 2
+
+
+# ─── Review round 8 ─────────────────────────────────────────────────────────
+
+
+def test_out_of_leading_dots_under_a_deadline_is_an_npz(tmp_path):
+    import numpy as np
+
+    out = tmp_path / "..npz"
+    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", "60", "--json")
+    assert run.returncode == 0, run.stderr
+    with np.load(out) as arrays:  # NumPy's, not HDF5 under the .npz name
+        assert "time" in arrays.files
+
+
+@posix_only
+def test_no_process_starts_once_the_command_is_stopping(tmp_path):
+    # The command's own main thread, past the sweep's listing, started one
+    # that outlived the command (round 8).
+    note = tmp_path / "note"
+    late = f"""
+import subprocess, time, bngsim
+from bngsim import _phases
+def run(self, *a, **k):
+    while not _phases.stopping():
+        time.sleep(0.001)
+    try:
+        subprocess.Popen(["sleep", "33.{os.getpid() % 1000}"])
+        open({str(note)!r}, "w").write("started")
+    except _phases.Stopping:
+        open({str(note)!r}, "w").write("refused")
+    time.sleep(60)
+bngsim.Simulator.run = run
+"""
+    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--deadline", "3", "--json", script=late)
+    assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+    time.sleep(0.3)
+    assert not note.exists() or note.read_text() == "refused"
+
+
+@posix_only
+def test_the_listing_at_the_start_counts_against_the_deadline(tmp_path):
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "ps").write_text(f'#!/bin/sh\nsleep 3\nexec "{shutil.which("ps")}" "$@"\n')
+    (shim / "ps").chmod(0o755)
+    env = {"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
+    run, _ = _bngsim("inspect", DECAY, "--deadline", "2", "--json", env=env)
+    assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+
+
+def test_a_bare_h5_is_taken_as_on_main(tmp_path):
+    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--out", ".h5", "--json", cwd=tmp_path)
+    assert run.returncode != _cli.EXIT_USAGE, run.stderr  # HDF5, or no h5py: as on main
+
+
+def test_a_runs_own_timeout_names_the_commands_option():
+    raising = """
+import bngsim
+from bngsim import SimulationTimeout
+def run(self, *a, **k):
+    raise SimulationTimeout("stand-in", timeout=1.0, elapsed=1.5)
+bngsim.Simulator.run = run
+"""
+    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--timeout", "1", "--json", script=raising)
+    assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+    assert json.loads(run.stderr)["remedies"] == [
+        {"kind": "pass_argument", "argument": "--timeout"}
+    ]

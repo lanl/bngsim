@@ -523,16 +523,23 @@ def _probe(
 
     limit = _PROBE_TIMEOUT if timeout is None else timeout
     opt_flag = cg._resolve_opt_flag(Path(compiler[0]).stem.lower(), len(_PROBE_SOURCE))
+    from bngsim import _phases
+
     try:
-        with tempfile.TemporaryDirectory(prefix="bngsim_toolchain_probe_") as work:
-            c_path = Path(work) / "probe.c"
-            so_path = Path(work) / f"probe{cg._shared_lib_suffix()}"
-            c_path.write_text(_PROBE_SOURCE, encoding="utf-8")
-            cmd = cg._build_compile_cmd(c_path, so_path, opt_flag, compiler)
-            # From the scratch directory, so what a compiler writes beside its
-            # output (MSVC's probe.obj) goes away with it.
-            result = cg._run_compile(cmd, cwd=Path(work), timeout=limit, env=env)
-            held = foreign_library(so_path) if result.returncode == 0 else None
+        # Made and registered as one step, so a command's --deadline, which
+        # runs no finally, removes it too (issue #2016).
+        with _phases.made(lambda: tempfile.mkdtemp(prefix="bngsim_toolchain_probe_")) as work:
+            try:
+                c_path = Path(work) / "probe.c"
+                so_path = Path(work) / f"probe{cg._shared_lib_suffix()}"
+                c_path.write_text(_PROBE_SOURCE, encoding="utf-8")
+                cmd = cg._build_compile_cmd(c_path, so_path, opt_flag, compiler)
+                # From the scratch directory, so what a compiler writes beside its
+                # output (MSVC's probe.obj) goes away with it.
+                result = cg._run_compile(cmd, cwd=Path(work), timeout=limit, env=env)
+                held = foreign_library(so_path) if result.returncode == 0 else None
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
     except subprocess.TimeoutExpired:
         return None, f"the probe build ran past {limit:g} s"
     except OSError as err:

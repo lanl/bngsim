@@ -177,7 +177,16 @@ def error_dict(error: BaseException) -> dict[str, Any]:
         error = UsageError(str(error), details=details or None)
     to_dict = getattr(error, "to_dict", None)
     if callable(to_dict):
-        return dict(to_dict())
+        d = dict(to_dict())
+        if d.get("code") == "run.timeout":
+            # The command's option, where the Python call's keyword is named.
+            d["remedies"] = [
+                {**r, "argument": "--timeout"}
+                if r.get("kind") == "pass_argument" and r.get("argument") == "timeout"
+                else r
+                for r in d.get("remedies") or []
+            ]
+        return d
     return {
         "type": type(error).__name__,
         "code": "error",
@@ -1477,9 +1486,14 @@ def _validate_out(args: argparse.Namespace) -> None:
             "--out",
             value=out,
         )
-    if not text_out and suffixes != (".npz",) and pathlib.Path(out).suffix.lower() not in suffixes:
+    if (
+        suffixes != (".npz",)
+        and out.lower().endswith(".npz")
+        and pathlib.Path(out).suffix.lower() != ".npz"
+    ):
         # Result.save reads the format from Path.suffix, which a name that is
-        # only a suffix (".npz") has none of: it failed after the run.
+        # only a suffix (".npz") has none of, and so writes HDF5 there, or
+        # fails after the run without h5py. A bare ".h5" is HDF5 all the same.
         _refuse(
             f"--out {out!r} is a suffix with no name before it; name the file, as run.npz",
             "--out",
@@ -1935,8 +1949,12 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
     from bngsim import _phases
 
     budget = _check_budget(args)
+    # A rerun tests its timeout only between its output points, so one can
+    # overrun the reserve; the run is not lost if the deadline ends the checks.
+    _FINISHED[0] = payload
     with _phases.phase("check"):
         report = result.check(checks, require=require, budget=budget)
+    _FINISHED[0] = None
     payload["check"] = dict(report)
     lines.append(str(report))
     if budget < args.budget:
@@ -2575,21 +2593,34 @@ def _command_deadline(args: argparse.Namespace) -> Iterator[None]:
     if seconds is None:
         yield
         return
+    import time
+
     from bngsim import _phases
 
+    start = time.monotonic()
     with contextlib.suppress(OSError):
         _STDERR[0] = os.dup(2)
-    _phases.begin("load")
+    # The listing of the processes the command inherits counts against it too.
+    _phases.begin("load", at=start)
+    _FINISHED[0] = None
     try:
         with _deadline(
-            seconds, "the command", report=lambda elapsed: _expire_command(seconds, elapsed)
+            max(seconds - (time.monotonic() - start), 1e-3),
+            "the command",
+            report=lambda elapsed: _expire_command(seconds, elapsed),
         ):
             yield
     finally:
         _phases.end()
+        _FINISHED[0] = None
         if _STDERR[0] >= 0:
             os.close(_STDERR[0])
             _STDERR[0] = -1
+
+
+#: The output of a run ``check`` has finished, while its checks run: what the
+#: deadline's error carries if it ends them (issue #2016).
+_FINISHED: list[dict[str, Any] | None] = [None]
 
 
 def _expire(call: str, seconds: float, elapsed: float) -> None:
@@ -2646,6 +2677,15 @@ def _expire_command(seconds: float, elapsed: float) -> None:
         "phases": phases,
         "written": written,
     }
+    finished = _FINISHED[0]
+    if phase == "check" and finished is not None:
+        # The run finished and the checks did not: its output, as `bngsim run`
+        # prints it, so the deadline does not cost the run.
+        error._details["finished"] = _json_safe(finished)
+        error.args = (
+            f"{error.args[0]}. The run had finished: its output, as `bngsim run` prints "
+            "it, is the error's details.finished",
+        )
     error._remedies = [pass_argument("--deadline")]
     _end_with(error)
 
