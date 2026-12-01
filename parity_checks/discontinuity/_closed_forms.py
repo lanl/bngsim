@@ -2501,6 +2501,23 @@ def _decay(p: dict, t, x0: float, name: str) -> tuple[dict, dict]:
     return {name: X}, {(name, "k"): -t * X}
 
 
+#: How near an instant a state crossing may fall, relatively, for the columns
+#: whose order it decides to be refused by name (D15, #2046 part 3's decision): far
+#: wider than any band of the run's own tolerance the suite sweeps (main's,
+#: measured at t* = 4.58, reaches 1e-5 at rtol 1e-6 and 2e-8 to 5e-8 at 1e-8,
+#: from 100 times the run's tolerance on the residual), and far narrower than a
+#: time unit. The band itself is
+#: #1917's table's to set; inside this one a refusal is permitted at every rtol,
+#: and a column returned must be the true order's.
+TIE_BAND = 1e-4
+
+
+def _in_tie_band(ts: float, at: float) -> bool:
+    """A state crossing at ``ts`` within ``TIE_BAND`` of the instant ``at``,
+    relatively, but not on it."""
+    return not _near(ts, at) and abs(ts - at) <= TIE_BAND * max(1.0, abs(at))
+
+
 def state_event_tie(x0: float = 10.0):
     """#945's shape on a state that is no clock: X decays through th at t*, W
     grows at ``q*Z`` while ``X < th``, and an event at ``time >= tau`` sets Z =
@@ -2544,11 +2561,24 @@ def state_event_tie(x0: float = 10.0):
             )
         return None
 
+    def permits(p, sens):
+        hit = {"tau", "k", "th"} & set(sens)
+        _, ts, tau = parts(p)
+        if hit and p["r"] != 1 and _in_tie_band(ts.v, tau.v):
+            return Permitted(
+                "the state crossing falls within the run's own accuracy of the event's "
+                "instant, so the run may not know their order, which decides W's columns of "
+                f"{', '.join(sorted(hit))}: a refusal is permitted, a wrong order never "
+                "(#2046's near tie)",
+                TIE_REFUSAL,
+            )
+        return None
+
     def crossings(p):
         _, ts, tau = parts(p)
         return tuple(sorted({ts.v, tau.v}))
 
-    return ClosedForm(fn, crossings, owes=owes)
+    return ClosedForm(fn, crossings, owes=owes, permits=permits)
 
 
 def state_time(product: bool, x0: float = 10.0):
@@ -2598,11 +2628,24 @@ def state_time(product: bool, x0: float = 10.0):
             )
         return None
 
+    def permits(p, sens):
+        hit = {"thr", "k", "th"} & set(sens)
+        _, _, ts, thr = parts(p)
+        if product and hit and _in_tie_band(ts.v, thr.v):
+            return Permitted(
+                "the state crossing falls within the run's own accuracy of the time switch's "
+                "instant, so the run may not know their order, which decides V's columns of "
+                f"{', '.join(sorted(hit))}: a refusal is permitted, a wrong order never "
+                "(#2046's near tie)",
+                TIE_REFUSAL,
+            )
+        return None
+
     def crossings(p):
         _, _, ts, thr = parts(p)
         return tuple(sorted({ts.v, thr.v}))
 
-    return ClosedForm(fn, crossings, owes=owes)
+    return ClosedForm(fn, crossings, owes=owes, permits=permits)
 
 
 # ── G2: a periodic condition on a clock; floor and % of a state ─────────────
@@ -2736,3 +2779,138 @@ def mod_state(t_end: float = 20.0):
         return {"X()": X, "Y()": Y}, cols
 
     return ClosedForm(fn, lambda p: tuple(tv.v for tv, _ in crosses(p)[1]))
+
+
+# ── #2046 part 3: many switches, Zeno on a state switch, a joint corner ─────
+
+
+def many_switches(n: int):
+    """N independent copies of one step switch (#2046's gap 12, #1781's "many
+    switches" risk): ``X_i -> 0`` at k from ``x0*exp(s*i/n)``, and ``0 -> Y_i``
+    at k1 once ``X_i < th``, so copy i crosses at ``t_i = (ln(x0/th) +
+    s*i/n)/k``: spread evenly over ``s*(n - 1)/(n*k)`` at s > 0, and all at one
+    instant at s = 0, one batch of n crossings. ``Y_i = k1*(t - t_i)`` past t_i, so the
+    columns of k and th, which move every crossing, are ``k1*t_i/k`` and
+    ``k1/(k*th)`` there; k1's is ``t - t_i``."""
+
+    def times(p):
+        return (math.log(p["x0"] / p["th"]) + p["s"] * np.arange(n) / n) / p["k"]
+
+    def fn(p, t, side):
+        t = np.asarray(t, dtype=float)
+        k, th, k1 = p["k"], p["th"], p["k1"]
+        zero = np.zeros_like(t)
+        sp, cols = {}, {}
+        for i, ti in enumerate(times(p)):
+            X = p["x0"] * math.exp(p["s"] * i / n) * np.exp(-k * t)
+            on = past(t, float(ti), side)
+            sp[f"X{i}()"], sp[f"Y{i}()"] = X, np.where(on, k1 * (t - ti), 0.0)
+            cols.update(
+                {
+                    (f"X{i}()", "k"): -t * X,
+                    (f"X{i}()", "th"): zero,
+                    (f"X{i}()", "k1"): zero,
+                    (f"Y{i}()", "k"): np.where(on, k1 * ti / k, 0.0),
+                    (f"Y{i}()", "th"): np.where(on, k1 / (k * th), 0.0),
+                    (f"Y{i}()", "k1"): np.where(on, t - ti, 0.0),
+                }
+            )
+        return sp, cols
+
+    return ClosedForm(fn, lambda p: tuple(sorted(set(map(float, times(p))))))
+
+
+def _twist(p: dict) -> tuple[list[float], float]:
+    """The twisting oscillator's crossings and the instant they accumulate at:
+    ``x'' = -a*sign(x) - b*sign(x')``, a > b > 0, from x = x0 > 0 and x' = v0 >
+    0. Each half turn, x' meets 0 at x's peak or trough, and x meets 0 at a
+    speed q = sqrt((a - b)/(a + b)) times its last, so the gaps shrink
+    geometrically by q and the crossings accumulate at t_inf. Listed until a
+    gap falls under 1e-13 of t_inf, past a double's resolution of the time."""
+    a, b, x0, v0 = p["a"], p["b"], p["x0"], p["v0"]
+    if not (a > b > 0 and x0 > 0 and v0 > 0):
+        raise ValueError(f"the twisting oscillator needs a > b > 0, x0 > 0, v0 > 0, not {p}")
+    q = math.sqrt((a - b) / (a + b))
+    t = v0 / (a + b)  # x' meets 0 at x's first peak
+    out = [t]
+    t += math.sqrt(2 * (x0 + v0 * v0 / (2 * (a + b))) / (a - b))  # x meets 0 at speed u
+    out.append(t)
+    u = math.sqrt(2 * (a - b) * (x0 + v0 * v0 / (2 * (a + b))))
+    t_inf = t + u * (1 / (a + b) + q / (a - b)) / (1 - q)
+    while True:
+        for gap in (u / (a + b), u * q / (a - b)):
+            if gap < 1e-13 * t_inf:
+                return out, t_inf
+            t += gap
+            out.append(t)
+        u *= q
+
+
+def twisting_tinf(p: dict) -> float:
+    """When the twisting oscillator's crossings accumulate (``_twist``)."""
+    return _twist(p)[1]
+
+
+def twisting():
+    """The twisting oscillator (#2046's Zeno on a state switch): ``P' = Q - cQ``
+    and ``Q' = -a*sign(P - cP) - b*sign(Q - cQ)``, x = P - cP and x' = Q - cQ
+    shifted so the species stay positive. Its crossings of both surfaces come
+    geometrically faster, each gap q = sqrt((a - b)/(a + b)) times the last of
+    its kind (the gap two before it), and accumulate at t_inf (``_twist``), past which the
+    state rests at the origin. A window that reaches t_inf owes D6's refusal,
+    ``solver.chattering``: Zeno behaviour on a state switch, with gaps that
+    shrink geometrically (D6 (b)'s first clause). Every window reaches it, since
+    K and the floor are #1917's to set: a window that ended short of t_inf would
+    owe a value or the refusal by them."""
+
+    def fn(p, t, side):
+        raise ReferenceUnavailable("crossings that accumulate at t_inf have no answer (D6)")
+
+    def owes(p, sens):
+        return Owed(
+            "the state's crossings of both surfaces accumulate at t_inf, each gap a fixed "
+            "fraction of the last: Zeno behaviour on a state switch (D6)",
+            "SimulationError",
+            CHATTERING_CODE,
+        )
+
+    return ClosedForm(fn, lambda p: tuple(_twist(p)[0]), owes=owes)
+
+
+#: The code a run owes where two switches located together have more than one
+#: joint classification (D16, #2046 part 3's decision, as D5 refuses two slides'
+#: joint branch).
+BRANCH_NOT_UNIQUE_CODE = "solver.branch_not_unique"
+
+
+def joint_corner():
+    """``joint_pair``'s model where both p and q are negative and c1 = c2: X and
+    Z reach their thresholds together, at t = c1, and reading each switch with
+    the other on the branch the rule gives has two solutions, X on and Z back,
+    or Z on and X back (and a third, both held at the corner, Filippov's slide
+    on both surfaces). The condition as written reads both below, whose flows
+    carry both across, so it picks none. The model's answer is not unique, and
+    every point owes a refusal by name: a ``SimulationError`` with the code
+    ``solver.branch_not_unique``, naming both switches and the instant."""
+
+    def check(p):
+        if not (p["p"] < 0 and p["q"] < 0 and p["c1"] == p["c2"] > 0):
+            raise ValueError(f"joint_corner needs p, q < 0 and c1 = c2 > 0, not {p}")
+
+    def fn(p, t, side):
+        raise ReferenceUnavailable("two joint classifications leave the corner: no one answer")
+
+    def owes(p, sens):
+        check(p)
+        return Owed(
+            "both switches are located at one instant, and their joint classification has two "
+            "solutions: no one answer (D16, as D5 for two slides' joint branch)",
+            "SimulationError",
+            BRANCH_NOT_UNIQUE_CODE,
+        )
+
+    def crossings(p):
+        check(p)
+        return (p["c1"],)
+
+    return ClosedForm(fn, crossings, owes=owes)

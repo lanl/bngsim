@@ -3,7 +3,7 @@ prose, the texts of its failure kinds, and the entries no record of its draw
 sets reproduces. ``_flipgen.py`` writes ``_flips.py`` from these and the
 records (``discontinuity_draws.py flips``); edit this, not ``_flips.py``.
 
-* ``SECTIONS``: the table's four parts, each with its cases, the draw set its
+* ``SECTIONS``: the table's parts, each with its cases, the draw set its
   counts are over, the comment written before it and its kinds' texts.
 * ``CARRIED``: what a review's own draws found, which the sets do not hold
   (each kept one outcome on all of this set's runs), and the carriers, left out
@@ -18,14 +18,17 @@ records (``discontinuity_draws.py flips``); edit this, not ``_flips.py``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 DOC = """The coin flips of the discontinuity suite: points whose outcome changes
 as the step sequence moves by an ulp or so, left out of the sweep and the slice
 with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
 family cases come first, #1915's below them with their own count of runs, then
-#1912's and #1913's cases on #1915's runs, and #2046's parts 1 and 2 last, on
-#1915's runs too.
+#1912's and #1913's cases on #1915's runs, and #2046's parts 1, 2 and 3 last,
+on #1915's runs too (part 3's section also holds the compiled code's twins of
+every state-switch case's plain points, the near ties' rows, and ``ode``'s
+plain points of every case that sweeps columns, on the interpreter).
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -73,6 +76,36 @@ class Section:
     comment: str
     why: dict = field(default_factory=dict)
     flips_doc: str = ""
+    #: Keys of other sections' cases this section measures, on its own set:
+    #: #2046 part 3's compiled twins, near ties and interpreter's plain points,
+    #: run on #1915's set whatever their case's section's set.
+    claims: Callable[[str], bool] | None = None
+
+
+def _part3(key: str) -> bool:
+    """#2046 part 3's points of earlier parts' cases, measured on #1915's runs:
+    each state-switch case's plain points twinned on the compiled code
+    (``Axes.plain_engines``); the near ties' rows of part 2's tie cases; and
+    ``ode``'s plain points of every case that sweeps columns, which ran on the
+    code the columns compiled until each run type had a model of its own, and
+    run on the interpreter since."""
+    from _case import num
+
+    from _cases import BY_NAME
+    from _cases.gap2 import NEAR
+
+    row, method = key.split("|", 1)
+    case = BY_NAME.get(row.split("[", 1)[0])
+    if case is not None and any(method.endswith(f",engine={e}") for e in case.axes.plain_engines):
+        return True
+    if (
+        case is not None
+        and ",engine=" not in method
+        and ",sens=none" in method
+        and any(case.axes.sens)
+    ):
+        return True
+    return any(f"[{off}={num(d)}]" in row for off in ("dtau", "dthr") for d in (NEAR, -NEAR))
 
 
 SECTIONS = (
@@ -397,6 +430,97 @@ SECTIONS = (
         },
         flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
     ),
+    Section(
+        name="2046-3",
+        set="runs1915",
+        runs_name="RUNS_1915",
+        flips_name="FLIPS_2046_3",
+        cases=(
+            "diffrax_window",
+            "diffrax_state",
+            "steady_switch",
+            "steady_slide",
+            "steady_slide_newton",
+            "steady_clock_window",
+            "many_switches_30",
+            "many_switches_300",
+            "many_switches_3000",
+            "zeno_state",
+            "joint_corner",
+        ),
+        band=True,
+        comment=(
+            "# ── #2046, part 3: the contract's last gaps (the compiled code's plain runs\n"
+            "# beside the interpreter's, the JAX path and the steady-state solver, many\n"
+            "# switches, Zeno on a state switch, a joint corner) and the near ties ──\n"
+            "#\n"
+            "# Each point of the eleven cases, of every state-switch case's plain points\n"
+            "# twinned on the compiled code, of the near ties' rows, and of ode's plain\n"
+            "# points of every case that sweeps columns (on the interpreter since each run\n"
+            "# type has a model of its own) was run 480 times, as #1915's were, but for\n"
+            "# the 126 plain points that timed out on their first run on the interpreter,\n"
+            "# run 24 times. The rule is #1915's part 2's, band included."
+        ),
+        why={
+            "corner_stall": (
+                "on the runs that failed, the run chattered at the joint corner until the case's "
+                "1 s ran out, where D16 owes solver.branch_not_unique (#2055)"
+            ),
+            "corner_returned": (
+                "on the runs that failed, the run returned one of the corner's two answers (Z on "
+                "and X back) with no warning, where D16 owes solver.branch_not_unique (#2055)"
+            ),
+            "corner_refused": (
+                "on the runs that failed, the columns were refused by parameters, the two "
+                "switches read as crossing at one instant (sens.refused_for_parameters), where "
+                "D16 owes the run's own refusal, solver.branch_not_unique (#2055)"
+            ),
+            "many_cols": (
+                "on the runs that failed, a copy's dY/dk came back past the judge's 1,000 times "
+                "its tolerance (at most 1,446, against a median of 360 to 660): the error a "
+                "copy's crossing carries grows with the crossings before its own, a measure "
+                "of main that #2059's comparison of the new engine reads"
+            ),
+            "carrier_many_low": (
+                "passed all 480 runs, at 21 times its tolerance (15 with k's and th's columns), "
+                "where rtol 1e-8 reads 446 (595) and 1e-10 605 (659): the error a copy's "
+                "crossing carries grows with the crossings before its own (at rtol 1e-8, Y of "
+                "the first tenth of the 300 copies at a median of 6 times its tolerance, the "
+                "last tenth's at 369; the worst of 30 copies at 38), least at rtol 1e-6, low "
+                "enough that 1e-8's counts as a rise of more than ten times on every draw: left "
+                "out so the row holds"
+            ),
+            "carrier_near_floor": (
+                "passed all 480 runs, at 11 to 55 times its tolerance at rtol 1e-12 (a median "
+                "of 19), the floor every case meets there (G11), where rtol 1e-8 reads 0.28 on "
+                "the aligned grid's two rows and so allows no more than the convergence rule's "
+                "floor of 30: past it on 231 draws; left out so the row holds (the row a "
+                "millionth before the tie needs no carrier: its rtol 1e-6 refusal is marked, "
+                "so its group has no convergence row)"
+            ),
+            "carrier_located_480": (
+                "passed all 480 runs, but on one (d = -7.09e-12) Y at the crossing came back "
+                "1.05e-7 short of its threshold of 7, 129 times its tolerance against a median "
+                "of 3.9 (a crossing on the state located off in time, #2005's kind), as on "
+                "#1914's 545 runs, enough that its group's convergence row failed: left out so "
+                "the row holds"
+            ),
+            "carrier_located_twin": (
+                "passed all 480 runs, but on one (d = -7.09e-12) its error rose to 129 times "
+                "its tolerance against a median of 3.9, the draw on which the interpreter's "
+                "point carries its row (a crossing on the state located off in time, #2005's "
+                "kind), enough that its group's convergence row failed: left out so the row "
+                "holds"
+            ),
+            "carrier_2025_twin": (
+                "passed all 480 runs, but on 4 its error rose to 463 times its tolerance, as "
+                "the interpreter's point's does (#2025's exit offset), enough that its group's "
+                "convergence row failed: left out so the row holds"
+            ),
+        },
+        flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
+        claims=_part3,
+    ),
 )
 
 #: key: (runs passed, kind), for entries a record of these sets cannot measure.
@@ -410,7 +534,6 @@ CARRIED = {
         for g in ("u4", "u31", "offset31")
     },
     "floor_state[k=0.2]|rtol=1e-10,grid=u4,sens=none": (480, "carrier_floor_steps"),
-    "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none": (545, "carrier_located"),
     "step_state[k2=5.0]|rtol=1e-08,grid=offset31,sens=k1+k2+th": (545, "carrier_low"),
     "coincident_state[th2=1.0]|rtol=1e-12,grid=aligned2,sens=k0+d1+d2": (480, "review_short"),
     "coincident_state[th2=1.0]|rtol=1e-12,grid=aligned2,sens=k0+d1+d2+th1+th2": (
@@ -530,7 +653,203 @@ CARRIED = {
         for g in ("u4", "u31", "aligned2", "aligned31", "offset31")
     },
     "many_crossings[c=0.5]|rtol=1e-12,grid=offset31,sens=k": (480, "carrier_floor_k"),
+    # #2046 part 3's: the compiled code's twins carried as the interpreter's
+    # points are, the near ties' rows, and the many switches' loosest point.
+    "floor_state[k=0.2]|rtol=1e-10,grid=u4,sens=none,engine=ode-compiled": (
+        480,
+        "carrier_floor_steps",
+    ),
+    "parked_event_onto[te=2.5]|rtol=1e-10,grid=offset31,sens=none,engine=ode-compiled": (
+        480,
+        "carrier_2020",
+    ),
+    **{
+        f"slide_exit[cY=0.2]|rtol=1e-12,grid={g},sens=none,engine=ode-compiled": (
+            480,
+            "carrier_2025_twin",
+        )
+        for g in ("aligned31", "u31")
+    },
+    "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none": (480, "carrier_located_480"),
+    "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none,engine=ode-compiled": (
+        480,
+        "carrier_located_twin",
+    ),
+    "state_time_sum[dthr=1e-06]|rtol=1e-12,grid=aligned2,sens=thr+k+th": (
+        480,
+        "carrier_near_floor",
+    ),
+    **{
+        f"many_switches_300|rtol=1e-06,grid=u4,sens={s}": (480, "carrier_many_low")
+        for s in ("none", "k+th")
+    },
+    "slide_curved[q=8.0]|rtol=1e-12,grid=u31,sens=none": (
+        0,
+        "as a time-out past the 1 s budget, where its neighbours on the interpreter, and it "
+        "on #1915's 480 runs on the compiled code, failed every run as a time-out on some "
+        "and CV_CONV_FAILURE on others (#2021): no one strict mark holds it",
+    ),
 }
+
+#: The compiled twins of the plain points earlier reviews' own draws found
+#: flipping carry the same entries: those draws ran ode's plain points on the
+#: compiled code (one model per case, compiled first for its columns), which the
+#: twin is, and a twin and its interpreter point agree run for run.
+CARRIED.update(
+    {
+        f"{k},engine=ode-compiled": CARRIED[k]
+        for k in (
+            "coupling_triangle[a=-1.0,b=-1.0,w=0.1]|rtol=1e-10,grid=aligned31,sens=none",
+            "coupling_triangle[a=-1.0,b=-1.0,w=0.1]|rtol=1e-10,grid=u31,sens=none",
+            "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=aligned2,sens=none",
+            "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=aligned31,sens=none",
+            "event_clock_reset[tau=10.37]|rtol=1e-12,grid=offset31,sens=none",
+            "slide_exit[cY=0.2]|rtol=1e-12,grid=u4,sens=none",
+            "slide_time[x0=4.9]|rtol=1e-12,grid=aligned2,sens=none",
+            "slide_time[x0=4.9]|rtol=1e-12,grid=u4,sens=none",
+            "slide_time|rtol=1e-12,grid=aligned31,sens=none",
+            "slide_time|rtol=1e-12,grid=offset31,sens=none",
+            "slide_time|rtol=1e-12,grid=u31,sens=none",
+            "slide_time|rtol=1e-12,grid=u4,sens=none",
+        )
+    }
+)
+
+#: Part 3's runs of a point that times out: ode's plain points that timed out
+#: on their first run on the interpreter were run 24 times (one job's draws),
+#: not 480, each run waiting out its case's time limit. Each must fail every
+#: run (a mark, or an entry that passed none): so few runs can say no more.
+SHORT_RUNS = 24
+SHORT = frozenset(
+    {
+        "clock_sawtooth_literal|rtol=1e-09,grid=u4,sens=none",
+        "clock_sawtooth_weak[a=1.0,b=-1e-10]|rtol=1e-09,grid=u4,sens=none",
+        "clock_sawtooth_weak[a=3.0,b=0.0]|rtol=1e-09,grid=u4,sens=none",
+        "joint_corner|rtol=1e-06,grid=u31,sens=none",
+        "joint_corner|rtol=1e-06,grid=u4,sens=none",
+        "joint_corner|rtol=1e-08,grid=u31,sens=none",
+        "joint_corner|rtol=1e-08,grid=u4,sens=none",
+        "joint_corner|rtol=1e-10,grid=u31,sens=none",
+        "joint_corner|rtol=1e-10,grid=u4,sens=none",
+        "joint_corner|rtol=1e-12,grid=u31,sens=none",
+        "joint_corner|rtol=1e-12,grid=u4,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-06,grid=u31,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-06,grid=u4,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-08,grid=u31,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-08,grid=u4,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-10,grid=u31,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-10,grid=u4,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-12,grid=u4,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-06,grid=u31,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-06,grid=u4,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-08,grid=u31,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-08,grid=u4,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-10,grid=u31,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-10,grid=u4,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-12,grid=u31,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-12,grid=u4,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-06,grid=u31,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-06,grid=u4,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-08,grid=u31,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-08,grid=u4,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-10,grid=u31,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-10,grid=u4,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-12,grid=u31,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-12,grid=u4,sens=none",
+        "slide_curved|rtol=1e-06,grid=u31,sens=none",
+        "slide_curved|rtol=1e-06,grid=u4,sens=none",
+        "slide_curved|rtol=1e-08,grid=u31,sens=none",
+        "slide_curved|rtol=1e-08,grid=u4,sens=none",
+        "slide_curved|rtol=1e-10,grid=u31,sens=none",
+        "slide_curved|rtol=1e-10,grid=u4,sens=none",
+        "slide_curved|rtol=1e-12,grid=u31,sens=none",
+        "slide_curved|rtol=1e-12,grid=u4,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-06,grid=u31,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-06,grid=u4,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-08,grid=u31,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-08,grid=u4,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-10,grid=u31,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-10,grid=u4,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-12,grid=u31,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-12,grid=u4,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-06,grid=u31,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-06,grid=u4,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-08,grid=u31,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-08,grid=u4,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-10,grid=u31,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-10,grid=u4,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-12,grid=u31,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-12,grid=u4,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-06,grid=u31,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-06,grid=u4,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-08,grid=u31,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-08,grid=u4,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-10,grid=u31,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-10,grid=u4,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-12,grid=u31,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-12,grid=u4,sens=none",
+        "slide_pair_joint|rtol=1e-06,grid=u31,sens=none",
+        "slide_pair_joint|rtol=1e-06,grid=u4,sens=none",
+        "slide_pair_joint|rtol=1e-08,grid=u31,sens=none",
+        "slide_pair_joint|rtol=1e-08,grid=u4,sens=none",
+        "slide_pair_joint|rtol=1e-10,grid=u31,sens=none",
+        "slide_pair_joint|rtol=1e-10,grid=u4,sens=none",
+        "slide_pair_joint|rtol=1e-12,grid=u31,sens=none",
+        "slide_pair_joint|rtol=1e-12,grid=u4,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-06,grid=u31,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-06,grid=u4,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-08,grid=u31,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-08,grid=u4,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-10,grid=u31,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-10,grid=u4,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-12,grid=u31,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-12,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-06,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-06,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-08,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-08,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-10,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-10,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-12,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-12,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-06,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-06,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-08,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-08,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-10,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-10,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-12,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-06,grid=u31,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-06,grid=u4,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-08,grid=u31,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-08,grid=u4,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-10,grid=u31,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-10,grid=u4,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-12,grid=u31,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-12,grid=u4,sens=none",
+        "slide_species_sbml|rtol=1e-06,grid=u31,sens=none",
+        "slide_species_sbml|rtol=1e-06,grid=u4,sens=none",
+        "slide_species_sbml|rtol=1e-08,grid=u31,sens=none",
+        "slide_species_sbml|rtol=1e-08,grid=u4,sens=none",
+        "slide_species_sbml|rtol=1e-10,grid=u31,sens=none",
+        "slide_species_sbml|rtol=1e-10,grid=u4,sens=none",
+        "slide_species_sbml|rtol=1e-12,grid=u31,sens=none",
+        "slide_species_sbml|rtol=1e-12,grid=u4,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-06,grid=offset31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-06,grid=u31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-06,grid=u4,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-08,grid=offset31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-08,grid=u31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-08,grid=u4,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-10,grid=offset31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-10,grid=u31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-10,grid=u4,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-12,grid=offset31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-12,grid=u31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-12,grid=u4,sens=none",
+    }
+)
 
 #: key: the hand-written reason of a near miss the records measure.
 NEAR_TEXT = {
@@ -606,4 +925,4 @@ KIND_OVERRIDES: dict[str, tuple[str, str]] = {
 NEAR_MARK_PHRASE = {"moved": "with #1998's moved state"}
 
 #: The table's last lines, as written.
-TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'
+TAIL = '#: Part 3\'s points that time out were run SHORT_RUNS times, not RUNS_1915.\nfrom _cases._flips_input import SHORT, SHORT_RUNS  # noqa: E402\n\n#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n    **{k: (p, w, SHORT_RUNS if k in SHORT else RUNS_1915) for k, (p, w) in FLIPS_2046_3.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        spread = "1 part in 1e12" if runs == SHORT_RUNS else "2.5 parts in 1e11"\n        out[k] = f"{head} whose atol differed by up to {spread}; {WHY.get(kind, kind)}"\n    return out\n'

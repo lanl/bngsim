@@ -221,6 +221,12 @@ class Axes:
     grids: tuple[Grid, ...] = (Uniform(4), Uniform(31))
     sens: tuple[tuple[str, ...], ...] = ((),)
     engines: tuple[str, ...] = ("ode",)
+    #: Engines the plain runs alone are run on as well (#2046, G12): each plain
+    #: point of an ``engines`` ODE engine gets a twin on each of these. ``ode``'s
+    #: plain runs are the interpreter's and its column runs the compiled code's
+    #: (codegen starts at 256 species, and the interpreter takes no columns), so
+    #: the compiled code's plain run is the one pair the ``ode`` points lack.
+    plain_engines: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -426,15 +432,17 @@ class Case:
 
     def _product(self, row=None) -> list[Point]:
         rows = self.rows() if row is None else [row]
+        twins = self.axes.plain_engines
         return [
             Point(r, float(rtol), grid, tuple(sens), engine)
             for r, sens, engine, grid, rtol in itertools.product(
                 rows,
                 self.axes.sens,
-                self.axes.engines,
+                (*self.axes.engines, *twins),
                 self.axes.grids,
                 sorted(self.axes.rtol, reverse=True),
             )
+            if not (sens and engine in twins)
         ]
 
     def groups(self, points: list[Point]) -> dict[tuple, list[Point]]:
@@ -535,7 +543,11 @@ class Case:
             ("rtol", {p.rtol for p in self.slice}, set(map(float, self.axes.rtol))),
             ("grid", {p.grid.label for p in self.slice}, set(labels)),
             ("sens", {p.sens for p in self.slice}, set(map(tuple, self.axes.sens))),
-            ("engine", {p.engine for p in self.slice}, set(self.axes.engines)),
+            (
+                "engine",
+                {p.engine for p in self.slice},
+                {*self.axes.engines, *self.axes.plain_engines},
+            ),
         ):
             if want - have:
                 raise CaseError(
@@ -568,6 +580,21 @@ class Case:
         bad = [e for e in engines if e not in ENGINES]
         if bad:
             raise CaseError(f"{where}: engines {bad} are not among {ENGINES}")
+        twins = self.axes.plain_engines
+        if twins:
+            if len(set(twins)) != len(twins) or set(twins) & set(engines):
+                raise CaseError(
+                    f"{where}: plain_engines {twins} must be given once each, none of them "
+                    "among its engines"
+                )
+            if any(e not in ("ode-compiled", "ode-interpreted") for e in twins):
+                raise CaseError(
+                    f"{where}: plain_engines {twins} must be ode-compiled or ode-interpreted"
+                )
+            if "ode" not in engines or not any(not s for s in self.axes.sens):
+                raise CaseError(
+                    f"{where}: plain_engines twin the ode engine's plain runs, and it has none"
+                )
         if self.judge.peak not in PEAKS:
             raise CaseError(f"{where}: judge peak {self.judge.peak!r} is not one of {PEAKS}")
         if not self.judge.is_default() and not self.judge.why:
