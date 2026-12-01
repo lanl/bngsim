@@ -149,11 +149,11 @@ print(reps.observables.shape)  # (50, 11, 2)
    SBML or Antimony model, `result.species` holds each species' amount divided
    by its compartment's size, however it was declared. A stochastic run
    reports the same quantity, not molecule counts: in a compartment of
-   size 2, an SSA column moves in steps of 0.5. `result.as_roadrunner(["time", "A"])` gives
-   amounts. A `.net`
-   model has no compartments, so its columns hold the numbers in the file,
-   which a stochastic run treats as molecule counts. `result.record["columns"]`
-   says which, column by column, with each compartment's size.
+   size 2, an SSA column moves in steps of 0.5.
+   `result.as_roadrunner(["time", "A"])` gives amounts. A `.net` model has no
+   compartments, so its columns hold the numbers in the file, which a
+   stochastic run treats as molecule counts. `result.record["columns"]` says
+   which, column by column, with each compartment's size.
 6. **A stochastic run without a seed differs every time.** Pass `seed=n` to
    reproduce one. `result.seed` is the seed a run used, drawn or given. In a
    `run_replicates` or `run_batch` list, each row's `seed` reruns that row.
@@ -413,8 +413,8 @@ print(bngsim.Simulator(built).run(t_span=(0, 2), n_points=3).observables["A"][-1
 
 ## Check a result before reporting it
 
-- **A conservation law holds.** In this model `A + B` stays 100. A network
-  with a conserved total should conserve it to within the tolerance.
+- **A conservation law holds.** In this model `A + B` stays 100, to within
+  the tolerance.
 - **The answer does not move with the tolerance.** `print(r.check())` runs it
   again at a tenth of `rtol` and `atol` and at 8x the points, and says if the
   answer moved; `r.check("all")` adds the Jacobian, linear solver, compiled
@@ -433,8 +433,9 @@ print(bngsim.Simulator(built).run(t_span=(0, 2), n_points=3).observables["A"][-1
   read `next`.
 - **A closed form or a steady state agrees**, where one is known.
 - **A stochastic answer comes from an ensemble.** One run is one draw, and
-  `check()` judges nothing (never `ok`). Report a mean over replicates, their
-  number and the seed.
+  `check()` judges nothing (never `ok`). Report a mean over replicates, its
+  standard error (`last_sem`; per time: the stack's `check()`), their number
+  and the seed.
 - **The run started where it was meant to:** `result.started_from`.
 - **What the numbers are and how they were made:** `result.record` says it
   from the result, not from memory; `result.notices` lists what the run warned of.
@@ -453,8 +454,8 @@ kf, kr = 0.5, 0.25
 closed = 100 * (kr + kf * np.exp(-(kf + kr) * r.time)) / (kf + kr)
 assert np.allclose(r.observables["A"], closed, rtol=1e-5)
 
-mean_a = reps.observables[:, -1, 0].mean()  # 50 SSA replicates at t = 10
-assert abs(mean_a - closed[-1]) < 5 * np.sqrt(closed[-1])  # within the noise
+a = reps.digest()["observables"]["columns"][0]  # A, 50 replicates, t = 10
+assert abs(a["last_mean"] - closed[-1]) < 5 * a["last_sem"]
 
 rec = r.record  # json.dumps(rec) writes it
 print(rec["run"]["method"], rec["run"]["rtol"], rec["backend"]["jacobian"])  # ode 1e-08 analytical

@@ -169,6 +169,29 @@ def test_run_replicates_digest_a_stack(tmp_path):
     assert row["last_std"] == pytest.approx(last.std(ddof=1))
 
 
+def test_check_replicates_checks_the_stack(tmp_path):
+    # `bngsim check --replicates N` checks the N replicates as one stack, as
+    # Result.check() of run_replicates(..., squeeze=True) does (issue #2017).
+    out = tmp_path / "reps.npz"
+    run = _bngsim(
+        "check", BIRTH_DEATH, "--method", "ssa", "--t-end", "10", "--n-points", "11",
+        "--replicates", "6", "--seed", "3", "--out", str(out), "--json",
+    )  # fmt: skip
+    d = _json(run, exit_code=6)  # the check judges nothing, so it is not ok
+    assert d["digest"]["replicates"] is True
+    assert d["record"]["row_seeds"] == d["seeds"]
+    (row,) = d["digest"]["observables"]["columns"]
+    with np.load(out, allow_pickle=False) as f:
+        block = f["observables"][:, :, 0]
+    assert row["last_sem"] == pytest.approx(block[:, -1].std(ddof=1) / np.sqrt(6))
+    report = d["check"]
+    assert report["n_runs"] == 6 and report["ok"] is False
+    (c,) = report["checks"]
+    assert c["name"] == "replicates" and c["status"] == "info" and c["n_replicates"] == 6
+    (col,) = c["columns"]
+    assert col["se"] == pytest.approx(block.std(axis=0, ddof=1) / np.sqrt(6))
+
+
 def test_a_steady_state_run():
     d = _json(_bngsim("run", CHAIN, "--t-end", "2000", "--steady-state", "--json"))
     assert d["record"]["run"]["steady_state"] is True

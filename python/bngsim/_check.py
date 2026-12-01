@@ -57,6 +57,14 @@ check does not apply to this run), ``exception`` (the changed run raised),
 judges nothing: the replicates check of a stochastic run, which neither passes
 nor fails, so a report whose only check it is, is never ok).
 
+A stochastic answer is a mean over replicates, so a stack of replicates of one
+stochastic run (``run_replicates(..., squeeze=True)``: rows whose seeds all
+differ, and that differ in nothing else that changes a draw,
+:func:`bngsim._record.replicates`) is checked as one: its
+replicates check makes no rerun, and gives each observable's mean over the rows
+and the mean's standard error at each output time (issue #2017). Any other
+stack is refused: the mean of a scan's rows estimates nothing of one run.
+
 ``ok`` says that nothing which ran moved the answer, not that every check ran:
 a ``skip`` or an ``unsupported`` check leaves it True. So a report that is ok
 with a check that did not run names that check and its reason in ``next``, and
@@ -130,6 +138,10 @@ MAX_NAMED = 20
 GRID_FACTOR = 8
 #: How many reruns the replicates check makes of a stochastic run.
 DEFAULT_REPLICATES = 10
+#: The share of its mean under which the check of a stack of replicates says a
+#: mean's standard error is, or how many replicates would bring it there
+#: (issue #2017).
+RELATIVE_SE_TARGET = 0.01
 
 #: The checks, in the order they run; ``tolerance`` first, as the others are
 #: judged against its drift.
@@ -186,7 +198,8 @@ WHAT_RUNS_IT = {
     "sensitivity_second_engine": "a sensitivity run second_engine could make again from the "
     "file, of a model with no event and no switch in its math, with AMICI installed (pip "
     "install amici)",
-    "replicates": "a stochastic run (method='ssa' or 'psa') whose record gives its seed",
+    "replicates": "a stochastic run (method='ssa' or 'psa') whose record gives its seed, or a "
+    "stack of a stochastic run's replicates (run_replicates(..., squeeze=True))",
 }
 
 #: What to do about a required check that ran and still did not pass, by its
@@ -440,19 +453,34 @@ def check(
     checks: Any = None,
     require: Any = None,
     budget: float | None = None,
-    replicates: int = DEFAULT_REPLICATES,
+    replicates: int | None = None,
 ) -> Report:
     """:meth:`Result.check`."""
-    if result._species.ndim == 3:
-        raise UsageError(
-            "Result.check() checks one run; this is a stack of runs. Check each row "
-            "(the list run_batch or run_replicates returns without squeeze=True).",
-            code="usage.invalid_argument",
-        )
+    stack = result._species.ndim == 3
+    if stack:
+        is_replicates, why = _record.replicates(result)
+        if is_replicates is not True:
+            raise UsageError(
+                "Result.check() checks one run, or a stack of replicates of one stochastic "
+                f"run (run_replicates(..., squeeze=True)). This stack is neither: {why}. "
+                "Check each row (the list run_batch or run_replicates returns without "
+                "squeeze=True).",
+                code="usage.invalid_argument",
+                details={"reason": why, "rows_differ": result.record["rows_differ"]},
+            )
+        if replicates is not None:
+            raise UsageError(
+                "check(replicates=...) is how many times the check makes one stochastic run "
+                "again; a stack of replicates is checked over its own rows, so it takes none.",
+                code="usage.invalid_argument",
+                details={"replicates": repr(replicates)},
+            )
     if budget is not None and (
         isinstance(budget, bool) or not isinstance(budget, int | float) or not budget > 0
     ):
         raise UsageError(f"check(budget=...) takes seconds > 0 or None, got {budget!r}")
+    if replicates is None:
+        replicates = DEFAULT_REPLICATES
     if isinstance(replicates, bool) or not isinstance(replicates, int) or replicates < 2:
         raise UsageError(
             f"check(replicates=...) takes a whole number of 2 or more, got {replicates!r}"
@@ -464,7 +492,7 @@ def check(
     known = DETERMINISTIC + SENSITIVITY + STOCHASTIC
     from bngsim import _check_sensitivity
 
-    sens = not stochastic and _check_sensitivity.present(result)
+    sens = not stochastic and not stack and _check_sensitivity.present(result)
     if checks is None:
         names = list(DEFAULT_STOCHASTIC if stochastic else DEFAULT_DETERMINISTIC)
         names += list(DEFAULT_SENSITIVITY) if sens else []
@@ -495,6 +523,7 @@ def check(
     out["required_not_passed"] = []
     out["method"] = method
     out["stochastic"] = stochastic
+    out["n_runs"] = int(result._species.shape[0]) if stack else None
     out["rtol"] = None
     out["atol"] = None
     out["drift"] = None
@@ -506,6 +535,15 @@ def check(
     out["checks"] = []
 
     roundoff = any(n.code == "solver.roundoff_steps" for n in result._notices)
+    if stack:
+        # A stack of replicates (issue #2017): nothing is made again.
+        for name in [n for n in known if n in names]:
+            if name == "replicates":
+                out["checks"].append(_ensemble(result))
+            else:
+                note = f"a {method} run is stochastic: see replicates"
+                out["checks"].append(_verdict(name, "unsupported", note=note))
+        return _finish(out, roundoff)
     if run is None:
         for name in names:
             out["checks"].append(
@@ -804,12 +842,16 @@ def _next_alone(out: Report, roundoff: bool = False, *, unseen: str | None = Non
             "The run is not converged at its own tolerance, so no path could be judged: "
             "rerun at a tighter rtol and atol and check that."
         )
-    if any(c["name"] == "replicates" and c["status"] == INFO for c in out["checks"]):
+    info = [c for c in out["checks"] if c["name"] == "replicates" and c["status"] == INFO]
+    if info and out.get("n_runs") is not None:
+        return _ensemble_next(info[0])
+    if info:
         return (
             "The replicates check judges nothing, so this run is not checked: a stochastic "
             "run is one draw. Report the mean over replicates with its standard error, not "
-            "this trajectory, and check that mean against a closed form or another "
-            "simulator, allowing for its standard error."
+            "this trajectory: check() of run_replicates(n, ..., squeeze=True) gives both at "
+            "each output time. Check that mean against a closed form or another simulator, "
+            "allowing for its standard error."
         )
     if not out["ok"]:
         return "No check could run on this result: see each check's note."
@@ -965,6 +1007,130 @@ def _verdict(
     if extra:
         v.update(extra)
     return v
+
+
+def _ensemble(result: Result) -> dict[str, Any]:
+    """The replicates check of a stack of replicates (issue #2017): at each
+    output time, each observable's (else each species') mean over the rows
+    whose value there is finite, ``n`` of them, and the mean's standard error,
+    ``sd/sqrt(n)`` with ``sd`` the sample standard deviation (``None`` where
+    ``n`` is under 2). Its value is the largest standard error at the last
+    time as a share of its mean, of the columns whose mean there is not 0."""
+    names = list(result._observable_names)
+    block = np.asarray(result._observables, dtype=np.float64)
+    if not names:
+        names, block = list(result._species_names), np.asarray(result._species, dtype=np.float64)
+    n_rows = int(block.shape[0])
+    finite = np.isfinite(block)
+    count = finite.sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        mean = np.where(finite, block, 0.0).sum(axis=0) / count
+        dev = np.where(finite, block - mean, 0.0)
+        sd = np.sqrt((dev * dev).sum(axis=0) / np.maximum(count - 1, 1))
+        se = sd / np.sqrt(count)
+    sd = np.where(count >= 2, sd, np.nan)
+    se = np.where(count >= 2, se, np.nan)
+    cols: list[dict[str, Any]] = []
+    for j, name in enumerate(names):
+        m, e = _num(mean[-1, j]), _num(se[-1, j])
+        rel = None if m is None or e is None or m == 0.0 else _num(e / abs(m))
+        cols.append(
+            {
+                "name": name,
+                "mean": [_num(x) for x in mean[:, j]],
+                "se": [_num(x) for x in se[:, j]],
+                "n": [int(x) for x in count[:, j]],
+                "mean_last": m,
+                "sd_last": _num(sd[-1, j]),
+                "se_last": e,
+                "n_last": int(count[-1, j]),
+                "relative_se_last": rel,
+            }
+        )
+    ranked = [c for c in cols if c["relative_se_last"] is not None]
+    worst = max(ranked, key=lambda c: c["relative_se_last"]) if ranked else None
+    note = (
+        f"the stack's {n_rows} replicates, rows whose seeds all differ: at each output time "
+        "each observable's mean over them and the mean's standard error, sd/sqrt(n) "
+        "(None where fewer than 2 are finite); it reports, and judges nothing"
+    )
+    return _verdict(
+        "replicates",
+        INFO,
+        None if worst is None else worst["relative_se_last"],
+        note,
+        worst=None if worst is None else worst["name"],
+        extra={
+            "n_replicates": n_rows,
+            "seeds": None,
+            "time": [float(t) for t in np.asarray(result._time, dtype=np.float64)],
+            "columns": cols,
+        },
+    )
+
+
+def _ensemble_next(c: dict[str, Any]) -> str:
+    """What to do with a stack of replicates' report: report each mean with
+    its standard error and the number of replicates, and how many replicates
+    would bring the largest standard error at the last time under
+    :data:`RELATIVE_SE_TARGET` of its mean. A standard error from ``n``
+    replicates is itself an estimate, good to about ``1/sqrt(2(n - 1))`` of
+    itself, which it says too."""
+    n = c["n_replicates"]
+    cols = c["columns"]
+    if not cols:
+        return (
+            f"The replicates check judges nothing, and the stack's {n} replicates have no "
+            "observable or species column to report."
+        )
+    target = f"{RELATIVE_SE_TARGET:.0%}"
+    said = (
+        f"The replicates check judges nothing: it gives each observable's mean over the "
+        f"stack's {n} replicates, and the mean's standard error, at each output time. Report "
+        "a mean with its standard error and the number of replicates, and check it against a "
+        "closed form or another simulator, allowing for that standard error."
+    )
+    rel = c["value"]
+    if rel is None:
+        if all(col["n_last"] < 2 for col in cols):
+            return said + (
+                " At the last time no mean has a standard error: that takes two or more "
+                "finite replicates."
+            )
+        with_se = [col for col in cols if col["se_last"] is not None]
+        if with_se and all(col["mean_last"] == 0.0 for col in with_se):
+            return (
+                said + " At the last time every mean is 0, so none has a relative standard error."
+            )
+        return said + " At the last time no standard error is a finite share of its mean."
+    worst = next(col for col in cols if col["name"] == c["worst_column"])
+    n_last = worst["n_last"]
+    rough = (
+        f" A standard error from {n_last} replicates is itself uncertain by about "
+        f"{1.0 / math.sqrt(2.0 * (n_last - 1)):.0%} of itself."
+    )
+    if rel == 0.0:
+        return said + (
+            f" At the last time the {n_last} replicates agree in every column whose mean is not "
+            "0, so each standard error there is 0."
+        )
+    share = f"{rel:.2%}" if rel < 0.1 else f"{rel:.0%}"
+    lead = (
+        f" At the last time the largest standard error is {share} of its mean "
+        f"({c['worst_column']}, over {n_last} replicates)"
+    )
+    if rel <= RELATIVE_SE_TARGET:
+        return said + lead + f", under {target}." + rough
+    need = math.ceil(n_last * (rel / RELATIVE_SE_TARGET) ** 2)
+    return (
+        said
+        + lead
+        + (
+            f": about {need} replicates would bring it under {target} (a standard error falls as "
+            "one over the square root of their number)."
+        )
+        + rough
+    )
 
 
 class _Context:
@@ -2012,7 +2178,9 @@ def text(r: dict[str, Any]) -> str:
         head += f", {r['n_not_resolved']} species not resolved"
     if r.get("n_between"):
         head += f", {r['n_between']} judged between the run's points"
-    if r.get("method"):
+    if r.get("method") and r.get("n_runs") is not None:
+        head += f" ({r['method']}, a stack of {r['n_runs']} replicates)"
+    elif r.get("method"):
         head += f" ({r['method']} run"
         if r.get("rtol") is not None:
             head += f", rtol {_g(r['rtol'])}"
