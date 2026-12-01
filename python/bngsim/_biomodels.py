@@ -482,7 +482,7 @@ def experiment(
         raise ModelError(
             f"BioModels lists no SED-ML file {name!r} for {entry}. Its SED-ML files: "
             f"{listing}. Model.from_biomodels({model_id!r}).describe() lists them, each "
-            "with BioModels' description of it.",
+            f"with BioModels' description of it, as `bngsim inspect {model_id}` does.",
             code="model.biomodels_no_experiment",
             details={
                 "id": model_id,

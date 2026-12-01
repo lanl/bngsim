@@ -31,6 +31,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import subprocess
 import sys
 import warnings
 
@@ -439,6 +440,127 @@ def test_a_version_pins_the_experiment_too(biomodels):
     model, _ = bngsim.Model.from_biomodels(ID, version=VERSION, experiment="figure1.sedml")
     assert model.describe()["source"]["biomodels_version"] == VERSION
     assert all(f"{ID}.{VERSION}" in u for u in biomodels.urls)
+
+
+# ─── The bngsim command: run and check --experiment ─────────────────────────
+
+#: Run before the command: BioModels answers as FakeBioModels does, and each
+#: request is logged to $FAKE_LOG.
+_FAKE = f"""
+import os, sys
+sys.path.insert(0, {os.path.dirname(os.path.abspath(__file__))!r})
+import _biomodels_entry
+from bngsim import _biomodels
+_biomodels._get = _biomodels_entry.FakeBioModels(log=os.environ["FAKE_LOG"])
+from bngsim._cli import main
+raise SystemExit(main(sys.argv[1:]))
+"""
+
+
+@pytest.fixture
+def command(tmp_path):
+    log = tmp_path / "urls.log"
+
+    def run(*args: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+        env = {**os.environ, "BNGSIM_BIOMODELS_CACHE_DIR": str(tmp_path / "cache")}
+        env["FAKE_LOG"] = str(log)
+        done = subprocess.run(
+            [sys.executable, "-c", _FAKE, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=300,
+            cwd=tmp_path,
+            env=env,
+        )
+        return done, (log.read_text().split("\n")[:-1] if log.exists() else [])
+
+    return run
+
+
+def test_run_experiment_runs_the_file_and_records_it(command, tmp_path):
+    done, _ = command("run", ID, "--experiment", "figure1.sedml", "--json", "--out", "arrays")
+    assert done.returncode == 0, done.stderr
+    payload = json.loads(done.stdout)
+    assert payload["model"] == ID
+    assert payload["experiment"]["file"] == "figure1.sedml"
+    assert payload["experiment"]["template"] is False
+    (run,) = payload["runs"]
+    assert run["record"]["run"]["experiment"]["file"] == "figure1.sedml"
+    assert run["record"]["run"]["t_end"] == 4.0
+    last = run["digest"]["observables"]["columns"][0]["last"]
+    assert last == pytest.approx(100 * np.exp(-0.25 * 4), rel=1e-6)
+    assert np.load(tmp_path / "arrays" / "0.npz")["time"][-1] == 4.0
+
+
+def test_check_experiment_checks_each_run(command):
+    done, _ = command("check", ID, "--experiment", "figure1.sedml", "--json")
+    assert done.returncode == 0, done.stderr
+    (run,) = json.loads(done.stdout)["runs"]
+    assert run["check"]["ok"] is True
+    assert {c["name"] for c in run["check"]["checks"]} >= {"tolerance", "grid"}
+    done, _ = command("check", ID, "--experiment", "figure1.sedml")
+    assert done.returncode == 0, done.stderr
+    assert "reproducing figure 1B" in done.stdout
+    assert "OK:" in done.stdout
+
+
+def test_a_template_run_from_the_command_says_so(command):
+    done, _ = command("run", ID, "--experiment", "figure2.sedml", "--json")
+    assert done.returncode == 0, done.stderr
+    payload = json.loads(done.stdout)
+    assert payload["experiment"]["template"] is True
+    notices = payload["runs"][0]["record"]["notices"]
+    assert "biomodels.template" in [n["code"] for n in notices]
+    done, _ = command("run", ID, "--experiment", "figure2.sedml")
+    assert "a template" in done.stdout.splitlines()[0]
+
+
+@pytest.mark.parametrize(
+    "extra, flag",
+    [
+        (["--t-end", "3"], "--t-end"),
+        (["--n-points", "3"], "--n-points"),
+        (["--sample-times", "1,2"], "--sample-times"),
+        (["--set", "k=1"], "--set"),
+        (["--method", "ssa"], "--method"),
+        (["--sensitivity-params", "k"], "--sensitivity-params"),
+        (["--atol", "auto"], "--atol"),
+    ],
+)
+def test_options_the_experiment_sets_are_refused_before_any_fetch(command, extra, flag):
+    done, urls = command("run", ID, "--experiment", "figure1.sedml", "--json", *extra)
+    assert done.returncode == 2, done.stderr
+    error = json.loads(done.stderr)
+    assert error["details"]["argument"] == flag
+    assert urls == []
+
+
+def test_experiment_is_for_a_biomodels_id(command, tmp_path):
+    (tmp_path / "model.xml").write_bytes(entry.DECAY)
+    done, urls = command("run", "model.xml", "--experiment", "figure1.sedml", "--json")
+    assert done.returncode == 2
+    assert json.loads(done.stderr)["details"]["argument"] == "--experiment"
+    done, urls = command("run", ID, "--t-end", "1", "--allow-lossy", "--json")
+    assert done.returncode == 2
+    assert json.loads(done.stderr)["details"]["argument"] == "--allow-lossy"
+    assert urls == []
+
+
+def test_an_unlisted_experiment_names_the_option(command):
+    done, _ = command("run", ID, "--experiment", "figure", "--json")
+    assert done.returncode == 1
+    error = json.loads(done.stderr)
+    assert error["code"] == "model.biomodels_no_experiment"
+    assert {r["argument"] for r in error["remedies"]} == {"--experiment"}
+    assert f"bngsim inspect {ID}" in error["message"]
+
+
+def test_inspect_lists_the_experiments(command):
+    done, _ = command("inspect", ID)
+    assert done.returncode == 0, done.stderr
+    assert "figure1.sedml" in done.stdout
+    assert "experiment=" in done.stdout
 
 
 # ─── BioModels itself, only when asked for ───────────────────────────────────
