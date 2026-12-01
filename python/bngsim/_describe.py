@@ -724,7 +724,8 @@ def _experiment_lines(src: dict[str, Any]) -> list[str]:
     else:
         lines.append(
             "  SED-ML files of the entry, by BioModels' descriptions; none is chosen "
-            "for you (Model.from_biomodels(id, experiment=file) loads one):"
+            "for you (Model.from_biomodels(id, experiment=file) loads one, and labels it "
+            "a template where its content shows one, as some descriptions do not):"
         )
         for row in listed:
             said = row.get("description")

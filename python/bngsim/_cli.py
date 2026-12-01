@@ -409,15 +409,16 @@ def _run_arguments(p: argparse.ArgumentParser) -> None:
         help="for a BioModels id: run one of the entry's SED-ML files as written "
         "(Model.from_biomodels(ID, experiment=FILE), then bngsim.run_protocol): it sets "
         "the time course, the method, the tolerances and the values it starts from, so "
-        "it takes none of those options. `bngsim inspect ID` lists the files, each with "
-        "BioModels' description; nothing chooses one for you. --out is then a directory, "
-        "as for run-bngl",
+        "it takes none of those options; --seed seeds its stochastic runs that name no "
+        "seed. `bngsim inspect ID` lists the files, each with BioModels' description; "
+        "nothing chooses one for you. --out is then a directory, as for run-bngl",
     )
     p.add_argument(
         "--allow-lossy",
         action="store_true",
         help="with --experiment: run a step BNGsim holds only approximately, with a "
-        "warning, instead of refusing the file",
+        "warning, instead of refusing the file; the runs are then not recorded as the "
+        "experiment",
     )
 
 
@@ -1469,18 +1470,20 @@ def _validate_experiment(args: argparse.Namespace) -> None:
         ("--steady-state", args.steady_state or None),
         ("--replicates", args.replicates),
         ("--out-kind", args.out_kind),
+        ("--rtol", args.rtol),
+        ("--atol", args.atol),
+        ("--network", args.network or None),
     )
     for flag, value in sets:
         if value is not None:
             _refuse(
                 "--experiment runs the SED-ML file as it is written, which sets the time "
-                f"course, the method and the values the runs start from; it takes no {flag}",
+                "course, the method, the tolerances and the values the runs start from; it "
+                f"takes no {flag}",
                 flag,
             )
     if str(args.method).lower() != "ode":
         _refuse("--experiment runs the SED-ML file's own method; it takes no --method", "--method")
-    if isinstance(args.atol, str):
-        _refuse("--experiment takes a number for --atol, not 'auto' or 'tracking'", "--atol")
     out = args.out
     if out is not None:
         if os.path.exists(out) and not os.path.isdir(out):
@@ -1931,18 +1934,24 @@ def _experiment(
     check. Returns the payload, the text's lines, and whether every check was
     ok."""
     import json
+    import warnings
 
     from bngsim import Result, _record, run_protocol
-    from bngsim._exceptions import ConversionError
+    from bngsim._exceptions import ConversionError, ConversionWarning
     from bngsim._protocol_run import _check_runnable, _method_of
     from bngsim.convert._protocol import Experiment
 
-    model, protocol = _load_model(args)
     try:
-        # What run_protocol refuses before anything runs, as run-bngl has it: a
-        # refusal of the file (exit 3).
-        _check_runnable(protocol, allow_lossy=args.allow_lossy)
+        with warnings.catch_warnings():
+            # run_protocol says what it cannot run, once; the read and the check
+            # before it would say it too (as run-bngl has it).
+            warnings.simplefilter("ignore", ConversionWarning)
+            model, protocol = _load_model(args)
+            # What run_protocol refuses before anything runs.
+            _check_runnable(protocol, allow_lossy=args.allow_lossy)
     except ConversionError as error:
+        # The file cannot be read as a protocol (no time course), or not run as
+        # written: a refusal of the file (exit 3), as run-bngl has it.
         error._cli_refusal = True  # type: ignore[attr-defined]
         raise
     experiments = [step for step in protocol.steps if isinstance(step, Experiment)]
@@ -1954,17 +1963,8 @@ def _experiment(
             f"it has none: its runs are {', '.join(sorted(methods)) or 'none'}",
             "--seed",
         )
-    for flag, value in (("--rtol", args.rtol), ("--atol", args.atol)):
-        if value is not None and "ode" not in methods:
-            _refuse(
-                f"{flag} is the file's ODE runs', and it has none: "
-                f"its runs are {', '.join(sorted(methods)) or 'none'}",
-                flag,
-            )
     with _deadline(args.timeout, "run_protocol"):
-        ran = run_protocol(
-            model, protocol, allow_lossy=args.allow_lossy, **_given(args, "seed", "rtol", "atol")
-        )
+        ran = run_protocol(model, protocol, allow_lossy=args.allow_lossy, **_given(args, "seed"))
     out_dir = None
     if args.out is not None:
         os.makedirs(args.out, exist_ok=True)
@@ -1980,6 +1980,11 @@ def _experiment(
         + ": "
         + json.dumps(loaded["description"], ensure_ascii=False)
     ]
+    if protocol.lossy:
+        lines.append(
+            "--allow-lossy ran steps BNGsim holds only approximately, so no run is "
+            "recorded as the experiment as it is written"
+        )
     to_check = [
         r
         for run in ran
@@ -2035,7 +2040,13 @@ def _experiment(
                     block["checks"] = [dict(report) for report in reports]
                 else:
                     block["check"] = dict(reports[0])
-                lines.extend(str(report) for report in reports)
+                if values:
+                    lines.extend(
+                        f"{run.experiment.scan_parameter} = {v:g}: {report}"
+                        for v, report in zip(values, reports, strict=True)
+                    )
+                else:
+                    lines.append(str(reports[0]))
             if side:
                 entry[side] = block
             else:

@@ -81,6 +81,8 @@ def sedml(
     sim: str = "sim1",
     dg: str = "dg_",
     more: str = "",
+    changes: str = "",
+    tasks: str = "",
     steady: bool = False,
     language: str = "urn:sedml:language:sbml",
     algorithm: str = (
@@ -90,13 +92,12 @@ def sedml(
     ),
 ) -> bytes:
     """A SED-ML file that runs *source* from 0 to *t_end* and reports ``A``."""
-    change = (
-        ""
-        if k is None
-        else '<listOfChanges><changeAttribute target="/sbml:sbml/sbml:model/'
-        f'sbml:listOfParameters/sbml:parameter[@id=\'k\']/@value" newValue="{k:g}"/>'
-        "</listOfChanges>"
-    )
+    if k is not None:
+        changes += (
+            '<changeAttribute target="/sbml:sbml/sbml:model/sbml:listOfParameters/'
+            f'sbml:parameter[@id=\'k\']/@value" newValue="{k:g}"/>'
+        )
+    change = f"<listOfChanges>{changes}</listOfChanges>" if changes else ""
     if steady:
         simulation = f'<steadyState id="{sim}"><algorithm kisaoID="KISAO:0000282"/></steadyState>'
     else:
@@ -114,6 +115,7 @@ def sedml(
         + "</listOfModels>"
         + f"<listOfSimulations>{simulation}</listOfSimulations>"
         + f'<listOfTasks><task id="task1" modelReference="model" simulationReference="{sim}"/>'
+        + tasks
         + "</listOfTasks><listOfDataGenerators>"
         + f'<dataGenerator id="{dg}time_for_task1" name="Time">'
         + '<math xmlns="http://www.w3.org/1998/Math/MathML"><ci> t </ci></math>'
@@ -131,6 +133,34 @@ def sedml(
 
 #: The CRBM generator's ids: ``auto_ten_seconds`` and ``auto_..._for_task1_<id>``.
 TEMPLATE = sedml(t_end=10, steps=1000, sim="auto_ten_seconds", dg="auto_dg_")
+
+
+def _reencoded(data: bytes, encoding: str, declared: str) -> bytes:
+    """*data*, a UTF-8 SED-ML file, in another encoding, with a name only that
+    encoding and UTF-8 both hold (``Modèle``)."""
+    text = data.decode().replace('encoding="UTF-8"', f'encoding="{declared}"')
+    return text.replace('id="model"', 'id="model" name="Modèle"').encode(encoding)
+
+
+#: A bngsim annotation that sets k to 100 and runs 0 to 1, in a file whose
+#: elements set k to 0.25 and run 0 to 4: a file BNGsim did not write, whose
+#: annotation must not replace what its elements say.
+_EVIL = bngsim.convert.read_sedml_protocol(sedml(k=100, t_end=1, steps=2).decode()).to_json()
+ANNOTATED = sedml(
+    k=0.25,
+    more=f'<annotation><protocol xmlns="http://example.org/x">{_EVIL}</protocol></annotation>',
+)
+
+#: A scan of k over 0.25 and 0.5, as a repeatedTask over task1.
+SCAN = sedml(
+    tasks='<repeatedTask id="task2" range="r" resetModel="true"><listOfRanges>'
+    '<vectorRange id="r"><value>0.25</value><value>0.5</value></vectorRange>'
+    '</listOfRanges><listOfChanges><setValue modelReference="model" '
+    "target=\"/sbml:sbml/sbml:model/sbml:listOfParameters/sbml:parameter[@id='k']/@value\" "
+    'range="r"><math xmlns="http://www.w3.org/1998/Math/MathML"><ci> r </ci></math>'
+    '</setValue></listOfChanges><listOfSubTasks><subTask order="1" task="task1"/>'
+    "</listOfSubTasks></repeatedTask>"
+).replace(b'taskReference="task1"', b'taskReference="task2"')
 
 #: name -> (bytes, description, whether BioModels publishes its sha256)
 FILES: dict[str, tuple[bytes, str | None, bool]] = {
@@ -151,6 +181,28 @@ FILES: dict[str, tuple[bytes, str | None, bool]] = {
     "variant.xml": (VARIANT, "The model with k = 2.", True),
     "derived.sedml": (sedml("derived.xml"), "SED-ML file of the model with k2.", True),
     "derived.xml": (DERIVED, "The model with k2 = 2 k.", True),
+    "lossy.sedml": (
+        sedml(
+            changes='<changeAttribute target="/sbml:sbml/sbml:model/sbml:listOfCompartments/'
+            'sbml:compartment[@id=\'default_compartment\']/@size" newValue="2"/>'
+        ),
+        "SED-ML file that changes a compartment's size.",
+        True,
+    ),
+    "annotated.sedml": (ANNOTATED, "SED-ML file for figure 1B, with an annotation.", True),
+    "latin1.sedml": (
+        _reencoded(sedml(k=0.25), "latin-1", "ISO-8859-1"),
+        "SED-ML file in ISO-8859-1.",
+        True,
+    ),
+    "utf16.sedml": (_reencoded(sedml(k=0.25), "utf-16", "UTF-16"), "SED-ML file in UTF-16.", True),
+    "huge.sedml": (sedml(steps=4_000_000_000_000), "SED-ML file of very many points.", True),
+    "unmapped.sedml": (
+        sedml(algorithm='<algorithm kisaoID="KISAO:0000304"/>'),
+        "SED-ML file of an algorithm BNGsim does not have.",
+        True,
+    ),
+    "scan.sedml": (SCAN, "SED-ML file of a scan of k.", True),
     "ssa.sedml": (
         sedml(algorithm='<algorithm kisaoID="KISAO:0000029"/>'),
         "SED-ML file of a stochastic run.",

@@ -72,8 +72,9 @@ bngsim check BIOMD0000000010 --t-end 100 --biomodels-version 4
 ### An entry's experiments
 
 `bngsim inspect ID` lists the entry's SED-ML files, each with BioModels'
-description of it, and labels its templates. `--experiment FILE` runs one with
-`run` or `check`, as `Model.from_biomodels(ID, experiment=FILE)` and
+description of it, and labels the templates the descriptions name; a file
+fetched is labeled by its content too. `--experiment FILE` runs one with `run`
+or `check`, as `Model.from_biomodels(ID, experiment=FILE)` and
 `bngsim.run_protocol` do:
 
 ```bash
@@ -86,9 +87,10 @@ bngsim check BIOMD0000000700 --experiment figure1.sedml --require tolerance,grid
   its runs start from are its own, so `--experiment` takes none of `--t-start`,
   `--t-end`, `--n-points`, `--sample-times`, `--method`, `--xml`, `--poplevel`,
   `--set`, `--sensitivity-params`, `--sensitivity-ic`, `--steady-state`,
-  `--replicates` and `--out-kind` (exit 2, before anything is fetched).
-  `--rtol`, `--atol` and `--seed` override the file's, as for `run-bngl`, and
-  `--allow-lossy` runs a step BNGsim holds only approximately.
+  `--replicates`, `--rtol`, `--atol`, `--network` and `--out-kind` (exit 2,
+  before anything is fetched). `--seed` seeds its stochastic runs that name no
+  seed of their own. `--allow-lossy` runs a step BNGsim holds only
+  approximately, and its runs are then not recorded as the experiment.
 - **What it prints.** The file, its sha256 and BioModels' description, then
   for each run of the file a digest, and for `check` its check. With `--json`:
   `model`, `experiment` (`file`, `sha256`, `description`, `template`), and
@@ -100,8 +102,8 @@ bngsim check BIOMD0000000700 --experiment figure1.sedml --require tolerance,grid
   each listed file as a remedy; a file that needs files the fetch does not
   supply is `model.biomodels_experiment_files`, and an answer from BioModels
   in a shape BNGsim does not read, or a file with no published sha256,
-  `model.biomodels_unexpected`. A file BNGsim cannot run exits 3, as for
-  `run-bngl`.
+  `model.biomodels_unexpected`. A file BNGsim cannot read as a protocol (one
+  with no time course) or cannot run as written exits 3, as for `run-bngl`.
 
 ## The skill
 

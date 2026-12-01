@@ -98,10 +98,30 @@ def _read_cached(cache_dir: Path, model_id: str, version: int | None) -> dict[st
         path = cache_dir / f"{record['sha256']}.xml"
         if hashlib.sha256(path.read_bytes()).hexdigest() != record["sha256"]:
             return None
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         return None
+    if not _valid_listing(record.get("experiments"), record.get("files")):
+        # Written by another bngsim, or damaged: not known, so asked for again.
+        record["experiments"] = record["files"] = None
     record["path"] = str(path)
     return record
+
+
+def _valid_listing(experiments: object, files: object) -> bool:
+    """Whether a cached listing has the shape :func:`_listing` gives one."""
+    if not isinstance(files, dict) or not isinstance(experiments, list):
+        return False
+    if not all(isinstance(k, str) and (v is None or isinstance(v, str)) for k, v in files.items()):
+        return False
+    return all(
+        isinstance(e, dict)
+        and {"file", "description", "sha256", "template"} <= set(e)
+        and isinstance(e.get("file"), str)
+        and (e.get("description") is None or isinstance(e.get("description"), str))
+        and (e.get("sha256") is None or isinstance(e.get("sha256"), str))
+        and e.get("template") in (True, False, None)
+        for e in experiments
+    )
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
@@ -230,8 +250,14 @@ def _listing(meta: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, dict[st
     additional = files.get("additional", [])
     if not isinstance(main, list) or not isinstance(additional, list):
         return None, None
+    # A name with a control character in it (a newline) is no file name.
     rows = [
-        r for r in (*main, *additional) if isinstance(r, dict) and isinstance(r.get("name"), str)
+        r
+        for r in (*main, *additional)
+        if isinstance(r, dict)
+        and isinstance(r.get("name"), str)
+        and r["name"]
+        and not any(ord(c) < 32 or ord(c) == 127 for c in r["name"])
     ]
     listed: dict[str, Any] = {}
     for row in rows:
@@ -259,12 +285,19 @@ def _listing(meta: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, dict[st
     return experiments, listed
 
 
+#: "template" followed by "SED-ML", as in ``CRBM auto-generated "template"
+#: SED-ML file.``, in any case, with or without the quotes or the hyphen.
+_TEMPLATE_DESCRIPTION = re.compile(r"\btemplate\W{0,3}sed-?ml\b", re.I)
+
+
 def is_template_description(description: object) -> bool:
     """Whether BioModels' description of a SED-ML file says it is the CRBM's
     generic template. ``CRBM auto-generated "template" SED-ML file.`` was the
     description of all 597 on 2026-12-01, and no other description had the
-    word. The word alone is read, so a rewording that keeps it still counts."""
-    return isinstance(description, str) and "template" in description.lower()
+    word. "template" followed by "SED-ML" is read, so a rewording that keeps
+    them still counts, and "template" in another sense ("template-directed
+    replication") does not."""
+    return isinstance(description, str) and bool(_TEMPLATE_DESCRIPTION.search(description))
 
 
 def is_template_content(data: bytes) -> bool:
@@ -457,7 +490,14 @@ def experiment(
             meta = _meta(model_id, version)
         except _UNREACHABLE as exc:
             raise _fetch_failed(
-                exc, model_id, version, "its list of files", cache_dir, cache
+                exc,
+                model_id,
+                version,
+                "its list of files",
+                cache_dir,
+                cache,
+                note=f"The copy cached in {cache_dir} was kept without the entry's list of "
+                "SED-ML files, which has to be asked for once.",
             ) from None
         experiments, listed = _listing(meta)
         if cache and experiments is not None and got.get("path") is not None:
@@ -479,14 +519,14 @@ def experiment(
         )
     rows = [e for e in experiments if e["file"] == name]
     if not rows:
-        from bngsim._error_codes import pass_argument
-
         names = [e["file"] for e in experiments]
         listing = ", ".join(names) if names else "none"
         raise ModelError(
             f"BioModels lists no SED-ML file {name!r} for {entry}. Its SED-ML files: "
             f"{listing}. Model.from_biomodels({model_id!r}).describe() lists them, each "
-            f"with BioModels' description of it, as `bngsim inspect {model_id}` does.",
+            f"with BioModels' description of it, as `bngsim inspect {model_id}` does; read "
+            "them to choose one, since a template is BioModels' generic time course, not "
+            "the paper's.",
             code="model.biomodels_no_experiment",
             details={
                 "id": model_id,
@@ -495,7 +535,8 @@ def experiment(
                 "experiments": names,
                 "host": BASE,
             },
-            remedies=[pass_argument("experiment", n) for n in names],
+            # None: choosing one is the caller's, from the descriptions.
+            remedies=[],
         )
     if len(rows) > 1:
         raise _unexpected(model_id, version, name, f"BioModels lists {name} twice for {entry}")
@@ -520,6 +561,15 @@ def experiment(
             "the file it sends cannot be checked",
         )
     if model_file == got["file"]:
+        if published != got["sha256"]:
+            raise _unexpected(
+                model_id,
+                version,
+                name,
+                f"the copy of {model_file} BNGsim has (sha256 {got['sha256']}) is not the file "
+                f"BioModels lists for {entry} now (sha256 {published}); refresh=True "
+                "(--biomodels-refresh to the bngsim command) fetches it again",
+            )
         model = {k: got.get(k) for k in ("file", "sha256", "path", "data")}
     else:
         sbml = _file(model_id, version, model_file, published, ".xml", cache, refresh, cache_dir)
@@ -664,16 +714,18 @@ def _fetch_failed(
     what: str,
     cache_dir: Path,
     cache: bool,
+    note: str | None = None,
 ) -> ModelError:
     """The error for a request of *what* of the entry that did not get
     BioModels' answer."""
     why = _why(exc)
     entry = model_id if version is None else f"{model_id} version {version}"
-    note = (
-        f"No copy of it is cached in {cache_dir}."
-        if cache
-        else f"With cache=False, the cache in {cache_dir} was not read."
-    )
+    if note is None:
+        note = (
+            f"No copy of it is cached in {cache_dir}."
+            if cache
+            else f"With cache=False, the cache in {cache_dir} was not read."
+        )
     return ModelError(
         f"could not fetch {what} of {entry} from {BASE} ({why}). {note} BioModels refuses "
         "some cloud hosts. You can download the SED-ML file and the SBML file it runs "

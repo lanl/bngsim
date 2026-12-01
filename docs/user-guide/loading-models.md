@@ -472,22 +472,29 @@ print(out[0].result.check())
   files in its details. An entry may have none.
 - **Templates.** Most entries have a generic template: a time course from 0 to
   10, whatever the model's time scale, that the CRBM generated for the entry.
-  It is not an experiment of the reference publication. A file is labeled a
-  template where BioModels' description says so, or where the file holds the
-  ids the template's generator wrote, which no description can hide: some
-  templates' descriptions do not say so, and one names a figure. A template you
-  ask for by name comes back labeled `"template": True`, with a warning, and
-  each run of it carries the notice `biomodels.template`.
+  It is not an experiment of the reference publication. The listing labels a
+  file a template where BioModels' description says so. Some templates'
+  descriptions do not, and one names a figure, so a file you fetch is labeled
+  by its content too: the ids the template's generator wrote. A file the
+  listing leaves unlabeled may still be a template until it is fetched. A
+  template you ask for by name comes back labeled `"template": True`, with a
+  warning, and each run of it carries the notice `biomodels.template`.
 - **The model it runs.** Most SED-ML files run the entry's main SBML file. Some
   run another SBML file of the entry, which is then fetched and loaded instead,
   and `describe()["source"]["biomodels_file"]` names it. A file that needs more
   (a data file, a second model, a file the entry does not list) is
   `model.biomodels_experiment_files`.
 - **The record.** `describe()["source"]["biomodels_experiment"]` names the file
-  and its sha256. A run that `run_protocol` makes from the protocol, on the
-  model as loaded, names them in `result.record["run"]["experiment"]`, with the
-  protocol's step. A run you make yourself names none, and neither does a run of
-  a protocol or a model changed since the load (that one warns).
+  and its sha256. A run that `run_protocol` makes of the file as it is written
+  names them in `result.record["run"]["experiment"]`, with the protocol's step:
+  the protocol as returned, on the model as loaded, with the file's tolerances
+  and steps and an algorithm BNGsim has. A run you make yourself names none, and
+  neither does a run of a changed protocol or model, with `rtol=` or `atol=`, or
+  with a lossy step (those warn). A seed changes nothing here: it seeds only the
+  runs the file names none for.
+- **Untrusted data.** A fetched file is read from its standard SED-ML elements
+  only, never from a bngsim annotation in it, and a time course of more than a
+  million points is refused.
 - **Checking.** Each file is checked against the sha256 BioModels publishes and
   cached under it, as the SBML is. A file with no published sha256, or an
   answer from BioModels in a shape BNGsim does not read, is

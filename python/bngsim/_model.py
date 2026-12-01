@@ -748,10 +748,12 @@ class Model:
         the model it runs (issue #1972). Nothing chooses one for you, and the
         descriptions are free text: read them. BioModels' generic template, a
         time course from 0 to 10 that the CRBM generated for most entries,
-        is not an experiment of the reference publication. It is labeled
-        ``"template"`` wherever it appears: by BioModels' description, or by
-        the ids its generator wrote into the file, which no description can
-        hide.
+        is not an experiment of the reference publication. The listing labels
+        a file ``"template"`` where BioModels' description says so, and a
+        fetched file is labeled too where it holds the ids the template's
+        generator writes, which some templates' descriptions leave out. A file
+        the listing does not label may still be a template until it is
+        fetched.
 
         Parameters
         ----------
@@ -1758,7 +1760,8 @@ class Model:
         # from another time continues that run as the original's would. Shared,
         # not copied: the vector is read-only, and the record is only replaced.
         m._last_run_end = self._last_run_end
-        m._source = dict(self._source) if self._source is not None else None
+        # A copy all the way down: a BioModels listing is a list of dicts.
+        m._source = copy.deepcopy(self._source)
         m._source_text = self._source_text
         m._edits = self._edits
         m._sbml_record = self._sbml_record  # read-only once the loader made it
@@ -4153,21 +4156,63 @@ def _record_source(
     }
 
 
+#: The most output points BNGsim takes from a fetched SED-ML file's time course.
+#: The most any of BioModels' 1,178 curated files asked for on 2026-12-01 was
+#: 1,001; a file is untrusted data, and a run of billions of points can take the
+#: machine's memory.
+_MAX_FETCHED_POINTS = 1_000_000
+
+
 def _experiment_protocol(model: Model, got: dict[str, Any], exp: dict[str, Any]) -> ProtocolSpec:
     """The protocol of the BioModels SED-ML file *exp*, read against the SBML
     file *model* was loaded from, and marked with where it came from (issue
     #1972): :func:`bngsim.run_protocol` names the experiment in a run's record
-    only where that mark still holds of the spec and the model."""
+    only where that mark still holds of the spec and the model.
+
+    The file is untrusted, so it is read from its standard elements only: a
+    bngsim annotation in it is not read, since it would replace what the
+    elements say. A time course of more than :data:`_MAX_FETCHED_POINTS`
+    points is refused. An algorithm BNGsim does not have, which the reader runs
+    as an ODE, is kept in the mark, so that no run of it names the experiment.
+    """
     import dataclasses
     import hashlib
+    import xml.etree.ElementTree as ET
 
-    from bngsim.convert import read_sedml_protocol
+    from bngsim.convert._protocol import Experiment
+    from bngsim.convert._sedml import _KISAO_TO_METHOD, _kisao_id, _local, _read_sedml_protocol
 
     assert model._source is not None
+    entry = got["id"] if got["version"] is None else f"{got['id']} version {got['version']}"
     path = model._source["path"]
     sbml = path if path is not None else exp["model"]["data"].decode("utf-8")
-    spec = read_sedml_protocol(exp["data"].decode("utf-8-sig"), sbml=sbml)
-    entry = got["id"] if got["version"] is None else f"{got['id']} version {got['version']}"
+    text = _sedml_text(exp["data"], exp["file"])
+    spec = _read_sedml_protocol(text, sbml=sbml, by_sbml_ids=True, annotation=False)
+    for step in spec.steps:
+        if not isinstance(step, Experiment):
+            continue
+        points = len(step.sample_times) if step.sample_times else step.n_points or 0
+        if points > _MAX_FETCHED_POINTS:
+            raise ModelError(
+                f"{exp['file']} of BioModels {entry} asks for {points:,} output points, more "
+                f"than the {_MAX_FETCHED_POINTS:,} BNGsim takes from a fetched file (the most "
+                "any curated BioModels file asked for on 2026-12-01 was 1,001).",
+                code="model.biomodels_unexpected",
+                details={"id": got["id"], "version": got["version"], "experiment": exp["file"]},
+            )
+    # The file parsed before (_biomodels._model_file), so this cannot fail.
+    root = ET.fromstring(exp["data"])
+    unmapped = sorted(
+        {
+            kid
+            for sim in root.iter()
+            if _local(sim.tag) in ("uniformTimeCourse", "steadyState", "oneStep")
+            for algo in sim
+            if _local(algo.tag) == "algorithm"
+            and (kid := _kisao_id(algo))
+            and kid not in _KISAO_TO_METHOD
+        }
+    )
     spec = dataclasses.replace(spec, source=f"BioModels {entry}, {exp['file']}")
     origin = {
         "biomodels_id": got["id"],
@@ -4175,6 +4220,7 @@ def _experiment_protocol(model: Model, got: dict[str, Any], exp: dict[str, Any])
         "file": exp["file"],
         "sha256": exp["sha256"],
         "template": exp["template"],
+        "unmapped_algorithms": unmapped,
         "model_sha256": model._source["sha256"],
         "spec_sha256": hashlib.sha256(spec.to_json().encode()).hexdigest(),
     }
@@ -4188,6 +4234,29 @@ def _experiment_protocol(model: Model, got: dict[str, Any], exp: dict[str, Any])
             stacklevel=3,
         )
     return dataclasses.replace(spec, _origin=origin)
+
+
+def _sedml_text(data: bytes, name: str) -> str:
+    """A fetched SED-ML file's text, decoded as UTF-8, as UTF-16 where it
+    begins with a byte-order mark, or in the encoding its XML declaration
+    names."""
+    import codecs
+
+    from bngsim._exceptions import ConversionError
+
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encodings = ["utf-16"]
+    else:
+        declared = re.match(rb"\s*<\?xml[^>]*encoding=[\"']([A-Za-z0-9._-]+)[\"']", data)
+        encodings = ["utf-8-sig"] + ([declared.group(1).decode("ascii")] if declared else [])
+    for encoding in encodings:
+        try:
+            return data.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    raise ConversionError(
+        f"{name} is not in UTF-8 or the encoding its XML declaration names, so it cannot be read"
+    )
 
 
 def _require_core(core: object) -> None:

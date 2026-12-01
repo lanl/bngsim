@@ -229,8 +229,10 @@ def test_a_name_the_entry_does_not_list_is_refused_with_the_list(biomodels):
     assert error.code == "model.biomodels_no_experiment"
     assert error.details["experiments"] == entry.EXPERIMENTS
     assert error.details["experiment"] == "figure"
-    # Each listed file is a remedy; none is chosen.
-    assert sorted(r["value"] for r in error.remedies) == entry.EXPERIMENTS
+    # No remedy: a remedy is a fix a program takes, and choosing one of these is
+    # the caller's, from their descriptions (the first, by name, is a template).
+    assert error.remedies == []
+    assert "describe()" in str(error)
 
 
 def test_a_file_that_is_not_sedml_is_not_an_experiment(biomodels):
@@ -274,9 +276,50 @@ def test_the_template_test_reads_the_generators_ids():
 
 def test_the_template_description_is_the_word_template():
     assert _biomodels.is_template_description(entry.TEMPLATE_DESCRIPTION)
-    assert _biomodels.is_template_description("A TEMPLATE, reworded")
+    assert _biomodels.is_template_description("An auto-generated TEMPLATE SEDML file")
     assert not _biomodels.is_template_description("SED-ML file for figure 2")
+    assert not _biomodels.is_template_description(
+        "SED-ML file for figure 3 of the template-directed replication paper"
+    )
     assert not _biomodels.is_template_description(None)
+
+
+def test_a_name_with_a_control_character_is_left_out_of_the_listing(biomodels):
+    meta = entry.meta()
+    meta["files"]["additional"].append(
+        {"name": "x.sedml\nfigure9.sedml", "description": "x", "sha256sum": "0" * 64}
+    )
+    biomodels.meta = meta
+    listed = bngsim.Model.from_biomodels(ID).describe()["source"]["biomodels_experiments"]
+    assert [row["file"] for row in listed] == entry.EXPERIMENTS
+
+
+# ─── A fetched file is untrusted data ───────────────────────────────────────
+
+
+def test_an_annotation_in_a_fetched_file_is_not_read(biomodels):
+    # bngsim's own annotation holds a whole protocol; in a file from elsewhere it
+    # would replace what the file's elements say (k = 100, 0 to 1 here).
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="annotated.sedml")
+    run = bngsim.run_protocol(model, spec)[0]
+    assert run.experiment.t_span == (0.0, 4.0)
+    exact = bngsim.examples.exact("decay", run.result.time, k=0.25)["A"]
+    assert np.allclose(_a(run), exact, rtol=1e-6)
+
+
+@pytest.mark.parametrize("name", ["latin1.sedml", "utf16.sedml"])
+def test_a_file_in_another_encoding_is_read(biomodels, name):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment=name)
+    run = bngsim.run_protocol(model, spec)[0]
+    assert run.result.record["run"]["experiment"]["file"] == name
+    assert _a(run)[-1] == pytest.approx(100 * np.exp(-0.25 * 4), rel=1e-6)
+
+
+def test_a_time_course_of_too_many_points_is_refused(biomodels):
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="huge.sedml")
+    assert caught.value.code == "model.biomodels_unexpected"
+    assert "4,000,000,000,001" in str(caught.value)
 
 
 # ─── The model the experiment runs ───────────────────────────────────────────
@@ -392,6 +435,52 @@ def test_rows_in_another_shape_are_left_out_of_the_listing(biomodels):
     assert [row["file"] for row in listed] == entry.EXPERIMENTS
 
 
+def test_a_cached_main_file_that_is_not_the_one_listed_now_is_refused(biomodels, tmp_path):
+    bngsim.Model.from_biomodels(ID)
+    for record in tmp_path.glob(f"{ID}.*.json"):
+        old = json.loads(record.read_text())
+        old.pop("experiments")
+        record.write_text(json.dumps(old))
+    # BioModels now lists another main file under the same version.
+    changed = entry.DECAY.replace(b'value="0.5"', b'value="0.6"')
+    biomodels.files[MAIN] = (changed, entry.FILES[MAIN][1], True)
+    biomodels.meta = entry.meta(biomodels.files)
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert caught.value.code == "model.biomodels_unexpected"
+    assert "refresh=True" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [[{"file": "figure1.sedml"}], "x", [{"file": 1, "sha256": None}], None],
+)
+def test_a_cached_listing_in_another_shape_is_asked_for_again(biomodels, tmp_path, listing):
+    bngsim.Model.from_biomodels(ID)
+    for record in tmp_path.glob(f"{ID}.*.json"):
+        old = json.loads(record.read_text())
+        old["experiments"] = listing
+        record.write_text(json.dumps(old))
+    biomodels.offline = True
+    model = bngsim.Model.from_biomodels(ID)
+    assert model.describe()["source"]["biomodels_experiments"] is None
+    str(model.describe())
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert caught.value.code == "model.fetch_failed"
+    assert "kept without the entry's list" in str(caught.value)
+    biomodels.offline = False
+    model, _ = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert model.describe()["source"]["biomodels_experiment"]["file"] == "figure1.sedml"
+
+
+def test_a_clone_has_a_listing_of_its_own(biomodels):
+    model = bngsim.Model.from_biomodels(ID)
+    copy = model.clone()
+    copy._source["biomodels_experiments"][0]["template"] = "changed"
+    assert model.describe()["source"]["biomodels_experiments"][0]["template"] is True
+
+
 def test_a_copy_cached_before_listings_fetches_the_listing(biomodels, tmp_path):
     bngsim.Model.from_biomodels(ID)
     for record in tmp_path.glob(f"{ID}.*.json"):
@@ -419,6 +508,42 @@ def test_a_changed_protocol_is_not_recorded_as_the_experiment(biomodels):
     )
     with pytest.warns(UserWarning, match="not recorded as"):
         run = bngsim.run_protocol(model, shorter)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
+def test_a_lossy_run_is_not_recorded_as_the_experiment(biomodels):
+    with pytest.warns(bngsim.ConversionWarning, match="compartment"):
+        model, spec = bngsim.Model.from_biomodels(ID, experiment="lossy.sedml")
+    with pytest.raises(bngsim.ConversionError):
+        bngsim.run_protocol(model, spec)
+    with (
+        pytest.warns(UserWarning, match="only approximately"),
+        pytest.warns(bngsim.ConversionWarning, match="as nearly as it holds it"),
+    ):
+        run = bngsim.run_protocol(model, spec, allow_lossy=True)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
+@pytest.mark.parametrize("given", [{"rtol": 1e-3}, {"atol": 1e-12}])
+def test_tolerances_in_place_of_the_files_are_not_the_experiment(biomodels, given):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    with pytest.warns(UserWarning, match="replaced the tolerances"):
+        run = bngsim.run_protocol(model, spec, **given)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
+def test_a_seed_is_still_the_experiment(biomodels):
+    # A seed seeds only the runs the file names none for: still the file as written.
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="ssa.sedml")
+    run = bngsim.run_protocol(model, spec, seed=7)[0]
+    assert run.result.record["run"]["experiment"]["file"] == "ssa.sedml"
+
+
+def test_an_algorithm_bngsim_does_not_have_is_not_the_experiment(biomodels):
+    with pytest.warns(bngsim.ConversionWarning, match="KISAO:0000304"):
+        model, spec = bngsim.Model.from_biomodels(ID, experiment="unmapped.sedml")
+    with pytest.warns(UserWarning, match="KISAO:0000304"):
+        run = bngsim.run_protocol(model, spec)[0]
     assert run.result.record["run"]["experiment"] is None
 
 
@@ -602,12 +727,37 @@ def test_check_experiment_exits_6_where_a_check_is_not_ok(command):
 
 
 def test_options_the_file_has_no_run_for_are_refused(command):
-    done, _ = command("run", ID, "--experiment", "ssa.sedml", "--rtol", "1e-9", "--json")
-    assert done.returncode == 2
-    assert json.loads(done.stderr)["details"]["argument"] == "--rtol"
     done, _ = command("run", ID, "--experiment", "figure1.sedml", "--seed", "1", "--json")
     assert done.returncode == 2
     assert json.loads(done.stderr)["details"]["argument"] == "--seed"
+
+
+def test_a_file_bngsim_cannot_read_as_a_protocol_exits_3(command):
+    done, _ = command("run", ID, "--experiment", "steady.sedml", "--json")
+    assert done.returncode == 3, done.stderr
+    assert json.loads(done.stderr)["type"] == "ConversionError"
+
+
+def test_check_of_a_scan_names_each_point(command):
+    done, _ = command("check", ID, "--experiment", "scan.sedml")
+    assert done.returncode == 0, done.stderr
+    assert "k = 0.25: OK" in done.stdout
+    assert "k = 0.5: OK" in done.stdout
+    done, _ = command("check", ID, "--experiment", "scan.sedml", "--json")
+    (run,) = json.loads(done.stdout)["runs"]
+    assert run["values"] == [0.25, 0.5]
+    assert [c["ok"] for c in run["checks"]] == [True, True]
+    assert run["record"]["run"]["experiment"]["file"] == "scan.sedml"
+
+
+def test_a_lossy_run_from_the_command_warns_once_and_is_not_the_experiment(command):
+    done, _ = command("run", ID, "--experiment", "lossy.sedml", "--allow-lossy", "--json")
+    assert done.returncode == 0, done.stderr
+    assert done.stderr.count("ConversionWarning") == 1
+    (run,) = json.loads(done.stdout)["runs"]
+    assert run["record"]["run"]["experiment"] is None
+    done, _ = command("run", ID, "--experiment", "lossy.sedml", "--allow-lossy")
+    assert "no run is recorded as the experiment" in done.stdout
 
 
 def test_a_template_run_from_the_command_says_so(command):
@@ -631,6 +781,9 @@ def test_a_template_run_from_the_command_says_so(command):
         (["--method", "ssa"], "--method"),
         (["--sensitivity-params", "k"], "--sensitivity-params"),
         (["--atol", "auto"], "--atol"),
+        (["--atol", "1e-12"], "--atol"),
+        (["--rtol", "1e-9"], "--rtol"),
+        (["--network"], "--network"),
     ],
 )
 def test_options_the_experiment_sets_are_refused_before_any_fetch(command, extra, flag):
@@ -657,7 +810,7 @@ def test_an_unlisted_experiment_names_the_option(command):
     assert done.returncode == 1
     error = json.loads(done.stderr)
     assert error["code"] == "model.biomodels_no_experiment"
-    assert {r["argument"] for r in error["remedies"]} == {"--experiment"}
+    assert error["remedies"] == []
     assert f"bngsim inspect {ID}" in error["message"]
 
 

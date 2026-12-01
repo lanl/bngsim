@@ -235,6 +235,13 @@ def run_protocol(
 ) -> ProtocolResult:
     """Run a BNGL protocol's steps on *model*, in order, as BNG2.pl runs them.
 
+    A protocol :meth:`Model.from_biomodels` read from a BioModels entry's SED-ML
+    file (``experiment=``) names the experiment in the record of each run it
+    makes (``result.record["run"]["experiment"]``) where it runs as the file is
+    written: the protocol as returned, on the model returned with it, unchanged,
+    with no ``rtol``, ``atol`` or lossy step, and with an algorithm BNGsim has.
+    Otherwise its runs name none, and it warns why (issue #1972).
+
     Parameters
     ----------
     model : Model
@@ -277,7 +284,7 @@ def run_protocol(
     origin = protocol._origin
     stamp = None
     if origin is not None:
-        why = _not_the_experiment(model, protocol, origin)
+        why = _not_the_experiment(model, protocol, origin, rtol=rtol, atol=atol)
         if why is None:
             stamp = {
                 k: origin[k] for k in ("biomodels_id", "version", "file", "sha256", "template")
@@ -286,9 +293,10 @@ def run_protocol(
             warnings.warn(
                 f"run_protocol ran the protocol read from {origin['file']} of BioModels "
                 f"{origin['biomodels_id']}, but {why}, so its runs are not recorded as that "
-                "experiment. To run the experiment as it is written, run the protocol "
-                "Model.from_biomodels(id, experiment=...) returned on the model it returned "
-                "with it, unchanged.",
+                "experiment as it is written. A run is recorded as the experiment only where "
+                "run_protocol runs the protocol Model.from_biomodels(id, experiment=...) "
+                "returned, on the model it returned with it, unchanged, with no rtol=, atol= "
+                "or lossy step.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -300,18 +308,38 @@ def run_protocol(
 
 
 def _not_the_experiment(
-    model: Model, protocol: ProtocolSpec, origin: dict[str, Any]
+    model: Model,
+    protocol: ProtocolSpec,
+    origin: dict[str, Any],
+    *,
+    rtol: float | None = None,
+    atol: float | None = None,
 ) -> str | None:
     """Why a run of *protocol* on *model* is not the BioModels experiment
-    *origin* names (issue #1972), or ``None`` where it is: the protocol as it
-    was read, on the model loaded from the SBML file the experiment runs, with
-    nothing changed since its load."""
+    *origin* names, as the file is written (issue #1972), or ``None`` where it
+    is: the protocol as it was read, every step of it run as written, with the
+    file's own tolerances and an algorithm BNGsim has, on the model loaded from
+    the SBML file the experiment runs, with nothing changed since its load. A
+    seed is not one of these: it seeds only the runs the file names none for."""
     import hashlib
 
     if hashlib.sha256(protocol.to_json().encode()).hexdigest() != origin["spec_sha256"]:
         return "the protocol has changed since it was read"
+    if protocol.lossy:
+        return f"it ran steps BNGsim holds only approximately ({'; '.join(protocol.lossy)})"
+    if rtol is not None or atol is not None:
+        return "rtol= or atol= replaced the tolerances the file gives"
+    if origin.get("unmapped_algorithms"):
+        return (
+            f"the file names algorithm {', '.join(origin['unmapped_algorithms'])}, which "
+            "BNGsim does not have, and its runs used another method"
+        )
     source = model._source or {}
-    if source.get("format") != "sbml" or source.get("sha256") != origin["model_sha256"]:
+    if (
+        source.get("format") != "sbml"
+        or source.get("sha256") is None
+        or source.get("sha256") != origin["model_sha256"]
+    ):
         return "the model is not the SBML file the experiment runs"
     if source.get("compartment_sizes"):
         return "the model's compartment sizes were set at its load"
