@@ -604,6 +604,17 @@ def test_the_same_file_loaded_by_hand_is_the_experiment(biomodels):
     assert run.result.record["run"]["experiment"]["file"] == "figure1.sedml"
 
 
+def test_a_model_whose_file_could_not_be_read_is_not_the_experiment(biomodels):
+    # The load re-reads the file for its sha256, and records None where it cannot:
+    # two unknowns are no match.
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    model._source["sha256"] = None
+    spec = dataclasses.replace(spec, _origin={**spec._origin, "model_sha256": None})
+    with pytest.warns(UserWarning, match="not the SBML file"):
+        run = bngsim.run_protocol(model, spec)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
 def test_another_model_is_not_recorded_as_the_experiment(biomodels):
     _, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
     other, _ = bngsim.Model.from_biomodels(ID, experiment="variant.sedml")
