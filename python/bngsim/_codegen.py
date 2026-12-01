@@ -6066,8 +6066,10 @@ def _run_compile(
         # to a folder the deadline removes: killed, it cannot (issue #2016).
         with _phases.made(lambda: tempfile.mkdtemp(prefix="bngsim-cc-tmp-")) as tmp:
             try:
+                # TMPDIR for cc and clang, TMP and TEMP for MSVC's cl.
+                scratch_env = {"TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
                 return _run_compile_in(
-                    cmd, cwd=cwd, timeout=timeout, env={**(env or os.environ), "TMPDIR": tmp},
+                    cmd, cwd=cwd, timeout=timeout, env={**(env or os.environ), **scratch_env},
                     abandon=abandon,
                 )  # fmt: skip
             finally:

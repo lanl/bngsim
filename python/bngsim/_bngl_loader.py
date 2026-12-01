@@ -792,20 +792,20 @@ def _run_bng2(
             f"may have written is used. BNG2.pl said:\n{tail}"
         )
 
-    # `--outdir` puts the network beside the scratch file, but the source's own
-    # generate_network may carry prefix=>/suffix=>, which renames it — so look
-    # for the expected name and fall back to whatever single .net appeared.
+    # The network is the last one BNG2.pl says it wrote: the generate_network
+    # the loader appends runs last, after any a read file holds, whose network
+    # (written before the setParameter after it) is not the model, and after
+    # every print_iter snapshot (issue #2016 review; main took the first). The
+    # source's own generate_network may carry prefix=>/suffix=>, which renames
+    # it. Where BNG2.pl says nothing, the expected name, or the one .net there.
     net = workdir / f"{scratch.stem}.net"
-    if not net.is_file():
+    last = last_network(proc.stdout)
+    if last is not None and (workdir / last).is_file():
+        net = workdir / last
+    elif not net.is_file():
         found = sorted(workdir.glob("*.net"))
         if len(found) == 1:
             net = found[0]
-        else:
-            # print_iter with a suffix: the snapshots beside the network, which
-            # BNG2.pl said it wrote last.
-            last = last_network(proc.stdout)
-            if last is not None and (workdir / last).is_file():
-                net = workdir / last
     if not net.is_file():
         tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
         raise ModelError(

@@ -1884,32 +1884,15 @@ _NO_ROOM = frozenset(
 
 
 def _put_in_place(tmp: str, path: str, st: os.stat_result | None) -> None:
-    """Put the whole file *tmp* at *path*, under the deadline's lock.
-
-    A new file is renamed into place: no second copy's worth of room, and the
-    mode a new file gets here (made first, empty, to read it). A file that is
-    there is written in place, as writing it directly would, so a link, every
-    hard link, its owner, ACLs and attributes are kept, and a file that is not
-    writable is refused. If that copy runs out of room, *tmp* is read into
-    memory and removed, and the file written in place again with the room
-    that frees. A rename that cannot be made (*tmp* in the temporary folder,
-    on another file system) falls back to the copy."""
+    """Put the whole file *tmp* at *path*, under the deadline's lock: written
+    into *path* in place, as writing it directly would, so a new file gets the
+    mode and the ACL its folder hands down, and one that is there keeps a link,
+    every hard link, its owner, ACLs and attributes, and is refused where it is
+    not writable. If that copy runs out of room, *tmp* is read into memory and
+    removed, and the file written in place again with the room that frees."""
     import shutil
 
-    real = os.path.realpath(path)
-    if st is None:
-        try:
-            fd = os.open(real, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-        except OSError:
-            fd = -1
-        if fd >= 0:
-            os.close(fd)
-            try:
-                os.chmod(tmp, stat.S_IMODE(os.stat(real).st_mode))
-                os.replace(tmp, real)
-                return
-            except OSError:
-                pass  # on another file system: copy into the file just made
+    del st  # the file is written in place whatever it was
     try:
         with open(tmp, "rb") as src, open(path, "wb") as dst:
             shutil.copyfileobj(src, dst, 1 << 20)
@@ -2743,7 +2726,9 @@ def _expire_command(seconds: float, elapsed: float) -> None:
         error = SimulationTimeout(
             f"the command took longer than {seconds:g} s, its --deadline, and was stopped",
             timeout=seconds,
-            elapsed=elapsed,
+            # The inner timer starts after the start-up listing: never below the
+            # limit, as the full report gives it.
+            elapsed=max(elapsed, seconds),
         )
         error._details = {**error.details, "limit": "--deadline"}
         error._remedies = [pass_argument("--deadline")]

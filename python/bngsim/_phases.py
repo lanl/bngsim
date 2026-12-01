@@ -54,6 +54,9 @@ _keys = [0]
 _owner = [0]
 #: Set once the command is stopping its children: none may start after.
 _stopping = [False]
+#: Set once the command has started a process (past the spawn guard): without
+#: one, there is nothing for the sweep to find, and no listing to make.
+_spawned = [False]
 #: The processes this one already had as children when counting began (a
 #: shell's ``tee`` that ``exec`` handed it): not the command's to stop. ``None``
 #: where nothing is counting, or they cannot be listed.
@@ -80,6 +83,7 @@ def begin(name: str, at: float | None = None) -> None:
         _active[0] = True
         _owner[0] = threading.get_ident()
         _stopping[0] = False
+        _spawned[0] = False
         _written.clear()
         _guard_spawns()
         _start_inherited()
@@ -134,6 +138,7 @@ def _guard_spawns() -> None:
         with _lock:
             if _stopping[0]:
                 raise Stopping("the command is ending at its --deadline")
+            _spawned[0] = True
             return real(self, *args, **kwargs)
 
     subprocess.Popen._execute_child = guarded  # type: ignore[attr-defined]
@@ -360,9 +365,11 @@ def scratch_file(beside: str) -> Iterator[str]:
     try:
         yield os.path.join(folder, "out" + suffix)
     finally:
+        # Removed, then let go of: a deadline that fires in between still has
+        # it to remove, where the other order left it (round 12).
+        shutil.rmtree(folder, ignore_errors=True)
         with _lock:
             _scratch.pop(key, None)
-        shutil.rmtree(folder, ignore_errors=True)
 
 
 @contextlib.contextmanager
@@ -433,7 +440,9 @@ def _sweep(inherited: set[int] | None) -> None:
     paused (SIGSTOP), parents first, and the listing is made again until it
     finds none new: a paused process starts no other, and cannot reap a child
     whose pid could then be given to another process. Then all are killed."""
-    if inherited is None:
+    if inherited is None or not _spawned[0]:
+        # No listing where none can be made, or where the command started no
+        # process: a listing's ps costs time the report should not wait for.
         return
     paused: list[int] = []
     failed = 0
@@ -475,7 +484,9 @@ def _parents() -> dict[int, int] | None:
     try:
         with _unguarded():  # this ps starts though the command is stopping
             lister = subprocess.Popen(
-                ["ps", "-A", "-o", "pid=,ppid="],
+                # Two -o, not "pid=,ppid=": a ps of POSIX's or BusyBox's reading
+                # takes the comma form as one column, and lists nothing to go by.
+                ["ps", "-A", "-o", "pid=", "-o", "ppid="],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
@@ -545,6 +556,7 @@ def _after_fork_in_child() -> None:
     _lock = threading.RLock()
     _active[0] = False
     _stopping[0] = False
+    _spawned[0] = False
     _inherited[0] = None
     _written.clear()
     _stack.clear()

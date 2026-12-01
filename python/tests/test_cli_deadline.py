@@ -939,6 +939,7 @@ shutil.copyfileobj = copy
     assert [p.name for p in tmp_path.iterdir()] == ["run.csv"]
 
 
+@pytest.mark.skipif(shutil.which("cc") is None, reason="no C compiler")
 def test_generating_the_source_counts_as_compiling(tmp_path):
     slow = """
 import time
@@ -1389,8 +1390,9 @@ def test_out_of_leading_dots_under_a_deadline_is_an_npz_or_refused(tmp_path):
 @posix_only
 def test_no_process_starts_once_the_command_is_stopping(tmp_path):
     # The command's own main thread, past the sweep's listing, started one
-    # that outlived the command (round 8).
-    note = tmp_path / "note"
+    # that outlived the command (round 8). Judged by whether that process
+    # exists, not by a note the stand-in may be ended while writing.
+    marker = f"33.{os.getpid() % 1000}{len(str(tmp_path)) % 10}"
     late = f"""
 import subprocess, time, bngsim
 from bngsim import _phases
@@ -1398,17 +1400,21 @@ def run(self, *a, **k):
     while not _phases.stopping():
         time.sleep(0.001)
     try:
-        subprocess.Popen(["sleep", "33.{os.getpid() % 1000}"])
-        open({str(note)!r}, "w").write("started")
+        subprocess.Popen(["sleep", "{marker}"])
     except _phases.Stopping:
-        open({str(note)!r}, "w").write("refused")
+        pass
     time.sleep(60)
 bngsim.Simulator.run = run
 """
     run, _ = _bngsim("run", DECAY, "--t-end", "1", "--deadline", "3", "--json", script=late)
     assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
     time.sleep(0.3)
-    assert not note.exists() or note.read_text() == "refused"
+    ps = subprocess.run(["ps", "-A", "-o", "pid=,command="], capture_output=True, text=True)
+    left = [ln for ln in ps.stdout.splitlines() if ln.strip().endswith(f"sleep {marker}")]
+    for line in left:
+        with contextlib.suppress(OSError):
+            os.kill(int(line.split()[0]), 9)
+    assert left == []
 
 
 @posix_only
@@ -1518,12 +1524,15 @@ def _put(tmp_path, existing: bytes | None, mode: int = 0o640):
     return cli, tmp, out, st
 
 
-def test_a_new_out_file_is_renamed_into_place(tmp_path):
+def test_a_new_out_file_is_made_as_writing_it_directly_makes_it(tmp_path):
+    # Written into, not renamed in from the temporary folder, so it gets the
+    # mode (and the ACL) a file made here gets (round 12).
     cli, tmp, out, st = _put(tmp_path, None)
-    inode = os.stat(tmp).st_ino
     cli._put_in_place(str(tmp), str(out), st)
-    assert out.read_bytes() == b"whole\n" * 1000 and not tmp.exists()
-    assert os.stat(out).st_ino == inode  # renamed, not copied: no second copy's room
+    assert out.read_bytes() == b"whole\n" * 1000
+    plain = tmp_path / "plain.csv"
+    plain.write_bytes(b"")
+    assert (out.stat().st_mode & 0o777) == (plain.stat().st_mode & 0o777)
 
 
 def test_a_copy_that_runs_out_of_room_leaves_the_whole_file(tmp_path, monkeypatch):
@@ -1557,6 +1566,7 @@ def test_the_sweep_lists_again_after_a_listing_fails(monkeypatch):
     child = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     listings = iter([None, [child.pid], []])
     monkeypatch.setattr(_phases, "_started_since", lambda inherited: next(listings))
+    monkeypatch.setattr(_phases, "_spawned", [True])  # the command started one
     try:
         _phases._sweep(set())
         assert child.wait(timeout=5) == -9  # killed though the first listing failed
@@ -1570,9 +1580,10 @@ def test_the_deadline_ends_the_command_though_its_report_fails(monkeypatch):
     ended = []
     monkeypatch.setattr(_cli, "_deadline_error", lambda seconds, elapsed: 1 / 0)
     monkeypatch.setattr(_cli, "_end_with", ended.append)
-    _cli._expire_command(3.0, 3.1)
+    _cli._expire_command(3.0, 2.9)  # the inner timer starts after the listing
     (error,) = ended
     assert error.code == "run.timeout" and "--deadline" in str(error)
+    assert error.elapsed >= error.timeout == 3.0
 
 
 def test_a_writer_that_opens_its_temporary_file_after_the_stop_makes_none(tmp_path, monkeypatch):
@@ -1607,7 +1618,7 @@ def test_a_copy_that_runs_out_of_room_keeps_every_hard_link(tmp_path, monkeypatc
     monkeypatch.setattr(shutil, "copyfileobj", full)
     cli._put_in_place(str(tmp), str(out), st)
     assert out.read_bytes() == other.read_bytes() == b"whole\n" * 1000
-    assert os.stat(out).st_ino == st.st_ino and not tmp.exists()
+    assert os.stat(out).st_ino == st.st_ino
 
 
 def test_no_room_for_the_temporary_file_writes_the_file_directly(tmp_path, monkeypatch):
@@ -1669,3 +1680,100 @@ def test_a_network_cached_before_the_exit_check_is_made_again(tmp_path, monkeypa
     monkeypatch.setattr(_bngl_loader, "_CACHE_GENERATION", b"")
     before = _bngl_loader._cache_key("begin model\nend model\n", bng2, {})
     assert now != before
+
+
+# ─── Review round 12 ────────────────────────────────────────────────────────
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_the_network_is_the_last_one_bng2_says_it_wrote(tmp_path):
+    # A read file's own generate_network writes m.net before the setParameter
+    # after it; the appended one, with the source's suffix, writes m_v2.net
+    # last. main took m.net, at the old value (round 12).
+    def net(k):
+        return (
+            "begin parameters\\n1 k " + k + "\\nend parameters\\nbegin species\\n"
+            "1 A() 10\\nend species\\nbegin reactions\\n1 1 0 k\\nend reactions\\n"
+            "begin groups\\n1 A 1\\nend groups\\n"
+        )
+
+    body = (
+        "my ($out) = grep { $ARGV[$_] eq '--outdir' } 0..$#ARGV;\n"
+        "my $dir = $ARGV[$out + 1];\n"
+        "my ($src) = $ARGV[-1] =~ m{([^/]+)\\.bngl$};\n"
+        f'open(my $f, \'>\', "$dir/$src.net"); print $f "{net("1")}"; close $f;\n'
+        'print "Wrote network in net format to $dir/$src.net.\\n";\n'
+        f'open($f, \'>\', "$dir/${{src}}_v2.net"); print $f "{net("5")}"; close $f;\n'
+        'print "Wrote network in net format to $dir/${src}_v2.net.\\n"; exit 0;\n'
+    )
+    env, model = _bng2_standin(tmp_path, body)
+    run, _ = _bngsim("inspect", str(model), "--json", env=env)
+    assert run.returncode == 0, run.stderr
+    params = {p["name"]: p["value"] for p in json.loads(run.stdout)["parameters"]}
+    assert params["k"] == 5.0
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin", reason="POSIX-specific: macOS's chmod +a sets an inherited ACL"
+)
+def test_a_new_out_file_takes_the_acl_its_folder_hands_down(tmp_path):
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    subprocess.run(
+        ["chmod", "+a", "group:staff allow read,write,file_inherit", str(folder)], check=True
+    )
+    out = folder / "a.npz"
+    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", "60", "--json")
+    assert run.returncode == 0, run.stderr
+    acl = subprocess.run(["ls", "-le", str(out)], capture_output=True, text=True).stdout
+    assert "group:staff inherited allow" in acl
+
+
+def test_the_sweep_lists_nothing_where_the_command_started_no_process(monkeypatch):
+    # A listing's ps costs time the report waits for (round 12): made only where
+    # the command has started a process.
+    listed = []
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_at_stop", [])
+    real = _phases._started_since
+
+    def spy(inherited):
+        listed.append(1)
+        return real(inherited)
+
+    monkeypatch.setattr(_phases, "_started_since", spy)
+    try:
+        _phases.begin("run")
+        _phases.stop_children()
+        assert listed == []
+    finally:
+        _phases.end()
+    try:
+        _phases.begin("run")
+        subprocess.run([sys.executable, "-c", "pass"], check=True)
+        _phases.stop_children()
+        assert listed
+    finally:
+        _phases.end()
+
+
+def test_the_listing_asks_ps_for_each_column_apart(monkeypatch):
+    import subprocess as sp
+
+    seen = []
+
+    class Lister:
+        returncode = 0
+        pid = 99999999
+
+        def __init__(self, args, **kwargs):
+            seen.append(args)
+
+        def communicate(self, timeout=None):
+            return f"{os.getpid()} 1\n", ""
+
+    monkeypatch.setattr(_phases.shutil, "which", lambda name: "/bin/ps")
+    monkeypatch.setattr(sp, "Popen", Lister)
+    assert _phases._parents() == {os.getpid(): 1}
+    assert seen == [["ps", "-A", "-o", "pid=", "-o", "ppid="]]
