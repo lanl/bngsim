@@ -319,6 +319,17 @@ def test_an_unpublished_sha256_is_refused(biomodels):
     assert "unpublished.sedml" not in biomodels.downloads()
 
 
+def test_a_sha256_in_another_form_is_no_published_sha256(biomodels):
+    meta = entry.meta()
+    for row in meta["files"]["additional"]:
+        if row["name"] == "figure1.sedml":
+            row["sha256sum"] = row["sha256sum"].upper()
+    biomodels.meta = meta
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert caught.value.code == "model.biomodels_unexpected"
+
+
 def test_a_model_file_with_no_published_sha256_is_refused(biomodels):
     data, description, _ = entry.FILES["variant.xml"]
     biomodels.files["variant.xml"] = (data, description, False)
@@ -391,6 +402,26 @@ def test_a_changed_model_is_not_recorded_as_the_experiment(biomodels):
     with pytest.warns(UserWarning, match="not recorded as"):
         run = bngsim.run_protocol(model, spec)[0]
     assert run.result.record["run"]["experiment"] is None
+
+
+def test_a_changed_parameter_is_not_recorded_as_the_experiment(biomodels):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    model.set_param("k", 1.0)
+    with pytest.warns(UserWarning, match="parameter k"):
+        run = bngsim.run_protocol(model, spec)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
+def test_a_pinned_parameter_is_not_recorded_as_the_experiment(biomodels):
+    # A pin at the value the expression gives moves no number: only the
+    # parameter's attachment to its expression says the model changed.
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="derived.sedml")
+    model.set_param("k2", model.get_param("k2"), force_override=True)
+    with pytest.warns(UserWarning, match="no longer follows its expression"):
+        run = bngsim.run_protocol(model, spec)[0]
+    assert run.result.record["run"]["experiment"] is None
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="derived.sedml")
+    assert bngsim.run_protocol(model, spec)[0].result.record["run"]["experiment"]
 
 
 def test_another_model_is_not_recorded_as_the_experiment(biomodels):
@@ -503,6 +534,25 @@ def test_check_experiment_checks_each_run(command):
     assert done.returncode == 0, done.stderr
     assert "reproducing figure 1B" in done.stdout
     assert "OK:" in done.stdout
+
+
+def test_check_experiment_exits_6_where_a_check_is_not_ok(command):
+    # A stochastic run is one draw, which check() never calls ok.
+    done, _ = command("check", ID, "--experiment", "ssa.sedml", "--seed", "1", "--json")
+    assert done.returncode == 6, done.stderr
+    (run,) = json.loads(done.stdout)["runs"]
+    assert run["method"] == "ssa"
+    assert run["check"]["ok"] is False
+    assert run["record"]["run"]["seed"] is not None
+
+
+def test_options_the_file_has_no_run_for_are_refused(command):
+    done, _ = command("run", ID, "--experiment", "ssa.sedml", "--rtol", "1e-9", "--json")
+    assert done.returncode == 2
+    assert json.loads(done.stderr)["details"]["argument"] == "--rtol"
+    done, _ = command("run", ID, "--experiment", "figure1.sedml", "--seed", "1", "--json")
+    assert done.returncode == 2
+    assert json.loads(done.stderr)["details"]["argument"] == "--seed"
 
 
 def test_a_template_run_from_the_command_says_so(command):

@@ -17,6 +17,9 @@ curated entries found, or that the fetch must refuse:
   figure, as BIOMD0000000931's ``Voliotis2019.sedml`` does.
 * ``variant.sedml``: runs ``variant.xml``, another SBML file of the entry, as
   58 files in 35 entries do. There ``k`` is 2.
+* ``derived.sedml``: runs ``derived.xml``, where ``k2`` is ``2 k`` by an
+  initial assignment: a parameter a write can pin.
+* ``ssa.sedml``: a stochastic run, which ``check()`` never calls ok.
 * ``unlisted.sedml``: names ``model.xml``, which the entry does not list, as
   BIOMD0000001103's file does.
 * ``outside.sedml``: names ``../../outside.xml``, a path outside the entry.
@@ -47,6 +50,18 @@ DECAY = bngsim.examples.path("decay", "sbml").read_bytes()
 #: The same model with k = 2.
 VARIANT = DECAY.replace(b'id="k" value="0.5"', b'id="k" value="2"')
 assert VARIANT != DECAY
+#: The same model with a parameter k2 = 2 k, by an initial assignment.
+DERIVED = DECAY.replace(
+    b'<parameter id="k" value="0.5" constant="true"/>',
+    b'<parameter id="k" value="0.5" constant="true"/>\n'
+    b'      <parameter id="k2" constant="true"/>',
+).replace(
+    b"</listOfParameters>",
+    b"</listOfParameters>\n    <listOfInitialAssignments><initialAssignment "
+    b'symbol="k2"><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/>'
+    b"<cn>2</cn><ci>k</ci></apply></math></initialAssignment></listOfInitialAssignments>",
+)
+assert DERIVED.count(b"k2") == 2
 
 TEMPLATE_DESCRIPTION = 'CRBM auto-generated "template" SED-ML file.'
 
@@ -67,6 +82,11 @@ def sedml(
     dg: str = "dg_",
     more: str = "",
     steady: bool = False,
+    algorithm: str = (
+        '<algorithm kisaoID="KISAO:0000019"><listOfAlgorithmParameters>'
+        '<algorithmParameter kisaoID="KISAO:0000209" value="1e-08"/>'
+        "</listOfAlgorithmParameters></algorithm>"
+    ),
 ) -> bytes:
     """A SED-ML file that runs *source* from 0 to *t_end* and reports ``A``."""
     change = (
@@ -82,9 +102,7 @@ def sedml(
         simulation = (
             f'<uniformTimeCourse id="{sim}" initialTime="0" outputStartTime="0" '
             f'outputEndTime="{t_end:g}" numberOfSteps="{steps}">'
-            '<algorithm kisaoID="KISAO:0000019"><listOfAlgorithmParameters>'
-            '<algorithmParameter kisaoID="KISAO:0000209" value="1e-08"/>'
-            "</listOfAlgorithmParameters></algorithm></uniformTimeCourse>"
+            f"{algorithm}</uniformTimeCourse>"
         )
     text = (
         _HEAD
@@ -130,6 +148,13 @@ FILES: dict[str, tuple[bytes, str | None, bool]] = {
     ),
     "variant.sedml": (sedml("variant.xml"), "SED-ML file for the variant (k = 2).", True),
     "variant.xml": (VARIANT, "The model with k = 2.", True),
+    "derived.sedml": (sedml("derived.xml"), "SED-ML file of the model with k2.", True),
+    "derived.xml": (DERIVED, "The model with k2 = 2 k.", True),
+    "ssa.sedml": (
+        sedml(algorithm='<algorithm kisaoID="KISAO:0000029"/>'),
+        "SED-ML file of a stochastic run.",
+        True,
+    ),
     "unlisted.sedml": (sedml("model.xml"), "SED-ML file of decay.", True),
     "outside.sedml": (sedml("../../outside.xml"), "SED-ML file of decay.", True),
     "data.sedml": (
