@@ -5387,6 +5387,95 @@ def _capped_names(names: list[str], cap: int = 10) -> str:
     return shown
 
 
+def _check_rateless_reactions(sbml_model) -> None:
+    """Refuse a reaction whose rate the file does not define: one with no
+    kineticLaw, or with a kineticLaw that has no math (or an empty
+    ``<math/>``, :func:`_rate_math`). Treating its rate as 0 would be a guess.
+
+    A reaction with no kineticLaw fell through to a Functional reaction whose
+    rate function nothing made, which failed validate() with "references
+    unknown function". One whose law had no math, and that moved a species,
+    failed at the build (a bare ExprTk "Undefined symbol", or "references
+    unknown function"), and one that moved none loaded; one whose law was
+    ``<math/>`` failed with "unsupported AST node type" either way. A refusal
+    here comes before any of the loader's later ones (an unset parameter, a
+    conversionFactor that names nothing), as it runs first.
+    Run before the initialAssignments are evaluated, so one that reads the
+    reaction's rate is not the error the caller sees."""
+    from bngsim._exceptions import ModelError
+
+    for i in range(sbml_model.getNumReactions()):
+        rxn = sbml_model.getReaction(i)
+        rid = rxn.getId()
+        kl = rxn.getKineticLaw()
+        if kl is None:
+            raise ModelError(
+                f"Reaction '{rid}' has no kineticLaw. bngsim cannot load "
+                "models with rate-less reactions because treating them as "
+                "rate=0 would silently produce wrong dynamics. This pattern "
+                "typically comes from SBML extension packages (e.g. FBC) "
+                "that bngsim does not implement; rewrite the SBML with an "
+                "explicit kineticLaw on each reaction, or simulate with a "
+                "different engine.",
+                code="model.unsupported_construct",
+                details={
+                    "constructs": [
+                        {"construct": "reaction with no kineticLaw", "where": f"reaction:{rid}"}
+                    ]
+                },
+            )
+        if _rate_math(kl) is None:
+            formula = "" if kl.isSetMath() else (kl.getFormula() or "").strip()
+            if kl.isSetMath():
+                what = (
+                    "math that defines no value (an empty <math/>, <ci/> or "
+                    "<piecewise/>, or MathML libSBML cannot read)"
+                )
+            elif formula:
+                # Level 1 writes the law as a formula, which libsbml parses
+                # into math; one it cannot parse leaves the law with none.
+                what = f"a formula libSBML cannot parse ({formula!r})"
+            else:
+                what = "no math"
+            raise ModelError(
+                f"Reaction '{rid}' has a kineticLaw with {what}, so the file "
+                "defines no rate for it. bngsim refuses a reaction whose rate the "
+                "file does not define, as it refuses one with no kineticLaw, rather "
+                "than guess one: a rate of 0 would be a guess, and wrong wherever "
+                "the reaction moves a species or its rate is read. Give the "
+                "kineticLaw its math (in Level 1, a formula), or remove the reaction.",
+                code="model.unsupported_construct",
+                details={
+                    "constructs": [
+                        {
+                            "construct": "reaction with a kineticLaw with no math",
+                            "where": f"reaction:{rid}",
+                        }
+                    ]
+                },
+            )
+
+
+def _rate_math(kl):
+    """A kineticLaw's math, or ``None`` where it defines no rate: no math
+    element, or one that defines no value (:func:`_math_names_nothing`)."""
+    math = kl.getMath()
+    if math is None or _math_names_nothing(math):
+        return None
+    return math
+
+
+def _math_names_nothing(node) -> bool:
+    """Whether *node* defines no value: a node of unknown type with no
+    children (how libsbml reads an empty ``<math/>`` and MathML it does not
+    know, such as ``<foo/>``), an empty ``<ci/>``, or a ``<piecewise/>`` with
+    no pieces. The translator read the last two as 0."""
+    t = node.getType()
+    if node.getNumChildren() == 0 and t in (libsbml.AST_UNKNOWN, libsbml.AST_FUNCTION_PIECEWISE):
+        return True
+    return t == libsbml.AST_NAME and not node.getName()
+
+
 def _kinetic_law_local_params(kl) -> list:
     """A kinetic law's local parameters, on either SBML level.
 
@@ -5785,6 +5874,9 @@ def _sbml_record(
     declared: set[str],
     rate_rule: set[str],
     assignment_rule: set[str],
+    states: set[str],
+    params: set[str],
+    model_names: set[str],
 ) -> dict:
     """The file as Model.describe() reports it (issue #1705), by the names the
     model uses (``_safe_name``):
@@ -5805,7 +5897,9 @@ def _sbml_record(
       calls by name.
     * ``reactions``: each reaction as the file writes it, which the model's
       reaction channels are not: a reversible reaction or a stoichiometry
-      becomes several channels, and a rate rule or a dilution term one."""
+      becomes several channels, and a rate rule or a dilution term one.
+    * ``display_names``: :func:`_display_names`, and ``display_index`` the
+      names each display name is of (:func:`_display_index`; issue #1970)."""
     import libsbml as _libsbml
 
     events = {
@@ -5937,6 +6031,144 @@ def _sbml_record(
             }
             for i in range(sbml_model.getNumFunctionDefinitions())
         ],
+        "display_names": (shown := _display_names(sbml_model)),
+        "display_index": _display_index(
+            shown, states, params, _every_id(sbml_model, ids) | model_names
+        ),
+    }
+
+
+def _display_names(sbml_model) -> dict[str, dict[str, str]]:
+    """Each element's display name, its SBML ``name`` (issue #1970), where the
+    file sets one other than the id: what the paper and every SBML tool's plot
+    call it. ``species``, ``parameters`` and ``compartments`` are keyed by the
+    names the model uses (``_safe_name``), ``reactions`` by the file's ids, as
+    :meth:`Model.describe` lists each. A reaction's local parameter is a
+    parameter, by the model's name for it, ``_lp_<reaction>_<id>``. A display
+    name is not a key of the file: two elements may share one."""
+    out: dict[str, dict[str, str]] = {}
+    for kind, count, get, key in (
+        ("species", sbml_model.getNumSpecies(), sbml_model.getSpecies, _safe_name),
+        ("parameters", sbml_model.getNumParameters(), sbml_model.getParameter, _safe_name),
+        ("compartments", sbml_model.getNumCompartments(), sbml_model.getCompartment, _safe_name),
+        ("reactions", sbml_model.getNumReactions(), sbml_model.getReaction, str),
+    ):
+        names: dict[str, str] = {}
+        for i in range(count):
+            element = get(i)
+            if not element.isSetName():
+                continue
+            name, sid = element.getName(), element.getId()
+            if name and name != sid:
+                names[key(sid)] = name
+        out[kind] = names
+    for i in range(sbml_model.getNumReactions()):
+        r = sbml_model.getReaction(i)
+        kl = r.getKineticLaw()
+        for lp in _kinetic_law_local_params(kl) if kl is not None else ():
+            if lp.isSetName() and lp.getName() not in ("", lp.getId()):
+                out["parameters"][f"_lp_{r.getId()}_{lp.getId()}"] = lp.getName()
+    return out
+
+
+def _every_id(sbml_model, ids: set[str]) -> set[str]:
+    """Every id of the file, as it writes it and as the model renamed it
+    (``_safe_name``), for the rule that an id wins over a display name (issue
+    #1970): those of its parameters, species, compartments and reactions
+    (*ids*), and the others no lookup reads but which are ids of the file all
+    the same: the ``<sbml>`` element's and the model's own, its function
+    definitions', events', rules',
+    initial assignments' and constraints', each event's trigger's, delay's,
+    priority's and assignments', each reaction's kinetic law's, species
+    references' and local parameters', each unit's, and each list's that
+    holds any of them (Level 3 Version 2 lets each of those have an id; a
+    unit definition's own id is of another namespace)."""
+    out = set(ids)
+    out.add(sbml_model.getId())
+    document = sbml_model.getSBMLDocument()
+    if document is not None:  # the <sbml> element's own id (Level 3 Version 2)
+        out.add(document.getIdAttribute())
+    # getIdAttribute: a rule's and an initial assignment's getId() is the
+    # variable it sets, not the id the element itself has (Level 3 Version 2).
+    for count, get in (
+        (sbml_model.getNumFunctionDefinitions(), sbml_model.getFunctionDefinition),
+        (sbml_model.getNumEvents(), sbml_model.getEvent),
+        (sbml_model.getNumRules(), sbml_model.getRule),
+        (sbml_model.getNumInitialAssignments(), sbml_model.getInitialAssignment),
+        (sbml_model.getNumConstraints(), sbml_model.getConstraint),
+    ):
+        out.update(get(i).getIdAttribute() for i in range(count))
+    lists = [
+        sbml_model.getListOfFunctionDefinitions(),
+        sbml_model.getListOfUnitDefinitions(),
+        sbml_model.getListOfCompartments(),
+        sbml_model.getListOfSpecies(),
+        sbml_model.getListOfParameters(),
+        sbml_model.getListOfInitialAssignments(),
+        sbml_model.getListOfRules(),
+        sbml_model.getListOfConstraints(),
+        sbml_model.getListOfReactions(),
+        sbml_model.getListOfEvents(),
+    ]
+    for i in range(sbml_model.getNumUnitDefinitions()):
+        units = sbml_model.getUnitDefinition(i).getListOfUnits()
+        lists.append(units)
+        out.update(units.get(k).getIdAttribute() for k in range(units.size()))
+    for i in range(sbml_model.getNumEvents()):
+        ev = sbml_model.getEvent(i)
+        parts = [ev.getTrigger(), ev.getDelay(), ev.getPriority()]
+        parts += [ev.getEventAssignment(j) for j in range(ev.getNumEventAssignments())]
+        # An event assignment's getId() is the variable it sets, as a rule's.
+        out.update(p.getIdAttribute() for p in parts if p is not None)
+        lists.append(ev.getListOfEventAssignments())
+    for i in range(sbml_model.getNumReactions()):
+        r = sbml_model.getReaction(i)
+        for refs in (r.getListOfReactants(), r.getListOfProducts(), r.getListOfModifiers()):
+            out.update(refs.get(k).getId() for k in range(refs.size()))
+            lists.append(refs)
+        kl = r.getKineticLaw()
+        if kl is not None:
+            out.add(kl.getIdAttribute())
+            out.update(lp.getId() for lp in _kinetic_law_local_params(kl))
+            lists += [kl.getListOfLocalParameters(), kl.getListOfParameters()]
+    out.update(each.getIdAttribute() for each in lists if each is not None)
+    out.discard("")
+    return out | {_safe_name(i) for i in out}
+
+
+def _display_index(
+    shown: dict[str, dict[str, str]], states: set[str], params: set[str], ids: set[str]
+) -> dict[str, Any]:
+    """What a lookup by a display name reads (issue #1970), by the kind it
+    asks for, as the model holds each element: ``species`` (the file's
+    species, and a parameter or compartment a rule or an event moves, which
+    the model holds as a state, *states*) and ``parameters`` (the model's
+    parameters, *params*: a compartment's size is one), each display name with
+    every species, parameter and compartment of the file that has it, in file
+    order. One element is what the name reads; a name two of them have,
+    whatever their kinds, reads none, and the list names them for the refusal.
+    ``reactions``, which no lookup reads, are listed for the hints.
+    ``shared`` gives each display name two or more of them have, with them,
+    and ``shadowed`` the display names that are an id of the file or a name
+    of the model (*ids*): the id is what such a name reads. ``ids`` keeps
+    *ids*, which a lookup reads on its way to a display name."""
+    owners: dict[str, list[str]] = {}
+    for kind in ("species", "parameters", "compartments"):
+        for name, display in shown[kind].items():
+            # Only what the model holds: not a local parameter it left out
+            # (no value: _collect_local_params).
+            if name in states or name in params:
+                owners.setdefault(display, []).append(name)
+    reactions: dict[str, list[str]] = {}
+    for name, display in shown["reactions"].items():
+        reactions.setdefault(display, []).append(name)
+    return {
+        "species": {d: ns for d, ns in owners.items() if any(n in states for n in ns)},
+        "parameters": {d: ns for d, ns in owners.items() if any(n in params for n in ns)},
+        "reactions": reactions,
+        "shared": {d: ns for d, ns in owners.items() if len(ns) > 1},
+        "shadowed": sorted(d for d in owners if d in ids),
+        "ids": frozenset(ids),
     }
 
 
@@ -6153,6 +6385,12 @@ def _build_model_from_sbml_doc_in_context(doc):
     _check_rateof_targets(sbml_model, func_defs, rated_funcs)
     # What no rule sets has rate 0 wherever it is read (see _rateof_call).
     _RATEOF_CONSTANT_SYMBOLS.set(_rateof_constant_symbols(sbml_model))
+
+    # ── 0e. Refuse a reaction whose rate the file does not define ──────
+    # Before section 0 evaluates the initialAssignments: one that reads such a
+    # reaction's rate (``x = R3 + 1``, or ``rateOf`` of a species it moves)
+    # failed there with "cannot be evaluated at load", which named no reaction.
+    _check_rateless_reactions(sbml_model)
 
     # ── 0. Evaluate initialAssignments ────────────────────────────────
     # SBML initialAssignment elements compute ICs from expressions.
@@ -8874,10 +9112,8 @@ def _build_model_from_sbml_doc_in_context(doc):
                 )
 
         kl = rxn.getKineticLaw()
-        if kl is None:
-            continue
-        math = kl.getMath()
-        if math is None:
+        math = None if kl is None else _rate_math(kl)
+        if math is None:  # pragma: no cover - refused in section 0e
             continue
 
         # conversionFactor (GH #232): does this reaction change species with
@@ -10723,33 +10959,8 @@ def _build_model_from_sbml_doc_in_context(doc):
         else:
             _cf_i, _cf_mixed_i = 1.0, False
 
-        # SBML reactions without a kineticLaw have no defined rate. Step 7
-        # already skipped them (no Functional emission, no mass-action
-        # classification). Refusing to load is the right call — silently
-        # treating these as rate=0 would produce wrong dynamics that a user
-        # could miss, and the existing fall-through emits a Functional
-        # reaction whose `function_name=rid` references a function that was
-        # never added (which fails validate() with a confusing
-        # "reaction N (Functional) references unknown function 'rid'"
-        # message). Reject loudly with an actionable message instead.
-        if rxn.getKineticLaw() is None:
-            from bngsim._exceptions import ModelError
-
-            raise ModelError(
-                f"Reaction '{rid}' has no kineticLaw. bngsim cannot load "
-                "models with rate-less reactions because treating them as "
-                "rate=0 would silently produce wrong dynamics. This pattern "
-                "typically comes from SBML extension packages (e.g. FBC) "
-                "that bngsim does not implement; rewrite the SBML with an "
-                "explicit kineticLaw on each reaction, or simulate with a "
-                "different engine.",
-                code="model.unsupported_construct",
-                details={
-                    "constructs": [
-                        {"construct": "reaction with no kineticLaw", "where": f"reaction:{rid}"}
-                    ]
-                },
-            )
+        # A reaction with no kineticLaw, or one with no math, was refused in
+        # section 0e (_check_rateless_reactions), before anything read its rate.
 
         # Trivially-mass-action kinetic laws (#16) take the Elementary
         # path so analytical sensitivity codegen can chain-rule through
@@ -12695,6 +12906,14 @@ def _build_model_from_sbml_doc_in_context(doc):
         declared=set(ia_values) | ar_comp_targets,
         rate_rule=rate_rule_comps,
         assignment_rule=ar_comp_targets,
+        states=set(core.species_names),
+        params=set(core.param_names),
+        model_names={
+            *core.species_names,
+            *core.param_names,
+            *core.observable_names,
+            *core.function_names,
+        },
     )
     # Only what the built model has as a parameter a caller could write.
     _built_params = set(core.param_names)
@@ -13035,6 +13254,23 @@ def _ast_type_name(t):
     return None
 
 
+def _names_nothing_error(node):
+    """The refusal of math that defines no value: an empty ``<ci/>``, or a
+    ``<piecewise/>`` with no pieces, which the translator read as 0."""
+    from bngsim._exceptions import ModelError
+
+    what = (
+        "an empty <ci/>" if node.getType() == libsbml.AST_NAME else "a <piecewise/> with no pieces"
+    )
+    return ModelError(
+        f"Cannot translate SBML math: it holds {what}, which defines no value. "
+        "bngsim does not read it as 0, a value the file does not give: give it "
+        "the name or the pieces it is missing.",
+        code="model.unsupported_construct",
+        details={"constructs": [{"construct": what, "where": "math"}]},
+    )
+
+
 def _unsupported_ast_error(node, t):
     """Build the fail-closed error for an untranslatable math node (GH #97)."""
     from bngsim._exceptions import ModelError
@@ -13137,9 +13373,12 @@ def _ast_to_exprtk_recursive(node, func_defs, local_params):
     # Leaf: name
     if t == libsbml.AST_NAME:
         name = node.getName()
+        if not name:
+            # It was read as 0: a value the file does not give.
+            raise _names_nothing_error(node)
         if local_params and name in local_params:
             return _atomic(local_params[name])
-        return _safe_name(name) if name else "0"
+        return _safe_name(name)
     if t == libsbml.AST_NAME_TIME:
         return "time()"
 
@@ -13387,6 +13626,10 @@ def _ast_to_exprtk_recursive(node, func_defs, local_params):
 
     # Piecewise
     if t == libsbml.AST_FUNCTION_PIECEWISE:
+        if nc == 0:
+            # A <piecewise/> with no pieces was read as 0 (see #2114 for one
+            # whose pieces all fail).
+            raise _names_nothing_error(node)
         pieces = []
         otherwise = "0"
         j = 0

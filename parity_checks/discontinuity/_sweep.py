@@ -181,13 +181,23 @@ class Row:
 
 # ── Loading ─────────────────────────────────────────────────────────────────
 
-_MODELS: dict[tuple[str, str, str], bngsim.Model] = {}
+_MODELS: dict[tuple[str, str, str, str], bngsim.Model] = {}
 
 
-def load(case: Case) -> bngsim.Model:
-    """The case's model, loaded once per process (per name and text, so a
-    case rewritten under the same name is loaded afresh)."""
-    key = (case.name, case.fmt, case.model)
+def slot(engine: str, sens) -> str:
+    """Which of a case's models a run takes: one per engine, and per plain or
+    column run. bngsim keeps the code it compiles on the model, and a plain
+    run on a model a column run (or ``warm``'s) compiled for runs that code,
+    not the interpreter a freshly loaded model's plain run takes below 256
+    species: shared, ``ode``'s plain points ran on whichever their process
+    happened to compile first."""
+    return f"{engine}+columns" if sens else engine
+
+
+def load(case: Case, slot: str = "ode") -> bngsim.Model:
+    """The case's model for one ``slot``, loaded once per process (per name
+    and text, so a case rewritten under the same name is loaded afresh)."""
+    key = (case.name, case.fmt, case.model, slot)
     if key not in _MODELS:
         if case.fmt == "net":
             with tempfile.TemporaryDirectory(prefix="discontinuity-") as d:
@@ -201,9 +211,10 @@ def load(case: Case) -> bngsim.Model:
     return _MODELS[key]
 
 
-def prepare(case: Case, values: dict[str, float]) -> bngsim.Model:
-    """The model at these values, reset to the initial state they imply."""
-    model = load(case)
+def prepare(case: Case, values: dict[str, float], slot: str = "ode") -> bngsim.Model:
+    """The ``slot``'s model at these values, reset to the initial state they
+    imply."""
+    model = load(case, slot)
     for k, v in values.items():
         model.set_param(k, v)
     model.reset()
@@ -365,7 +376,7 @@ def run_point(
     request = p.grid.request(window, crossings)
     atol = p.rtol * case.atol_ratio
     try:
-        model = prepare(case, values)
+        model = prepare(case, values, slot(p.engine, p.sens))
         refusal = resolve(owed.refusal) if owed is not None else None
         allowed = resolve(permit.refusal) if permit is not None else None
     except Exception as e:
@@ -575,27 +586,28 @@ def warm(case: Case, row: tuple = (), options: Options | None = None) -> None:
     sim_opts = dict((options or Options()).sim)
     t0, t1 = case.window(case.values(row))
     short = (t0, t0 + 1e-3 * (t1 - t0))
-    for sens in case.axes.sens:
-        for engine in case.axes.engines:
-            try:
-                model = prepare(case, case.values(row))
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    if engine == "diffrax":
-                        from bngsim._diffrax_solver import run_diffrax
+    runs = [(sens, engine) for sens in case.axes.sens for engine in case.axes.engines]
+    runs += [((), engine) for engine in case.axes.plain_engines]
+    for sens, engine in runs:
+        try:
+            model = prepare(case, case.values(row), slot(engine, sens))
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                if engine == "diffrax":
+                    from bngsim._diffrax_solver import run_diffrax
 
-                        run_diffrax(model, t_start=short[0], t_end=short[1], n_points=2)
-                        continue
-                    sim = bngsim.Simulator(
-                        model,
-                        method="ode",
-                        sensitivity_params=list(sens) or None,
-                        codegen=CODEGEN[engine],
-                        **sim_opts,
-                    )
-                    sim.run(t_span=short, n_points=2, rtol=1e-6, timeout=case.timeout)
-            except Exception:  # noqa: BLE001, S112 - the points report it
-                continue
+                    run_diffrax(model, t_start=short[0], t_end=short[1], n_points=2)
+                    continue
+                sim = bngsim.Simulator(
+                    model,
+                    method="ode",
+                    sensitivity_params=list(sens) or None,
+                    codegen=CODEGEN[engine],
+                    **sim_opts,
+                )
+                sim.run(t_span=short, n_points=2, rtol=1e-6, timeout=case.timeout)
+        except Exception:  # noqa: BLE001, S112 - the points report it
+            continue
 
 
 # ── The spec against the text ───────────────────────────────────────────────

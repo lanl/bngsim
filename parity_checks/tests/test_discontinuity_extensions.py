@@ -52,9 +52,16 @@ def test_the_sweep_is_the_product_of_every_axis_engines_included(name):
     c = BY_NAME[name]
     a = c.axes
     pts = c.points()
-    n = len(a.params) * len(a.sens) * len(a.engines) * len(a.grids) * len(a.rtol)
+    # Plus the plain runs' twins on ``plain_engines`` (#2046 part 3).
+    plain = sum(1 for s in a.sens if not s)
+    n = (
+        len(a.params)
+        * len(a.grids)
+        * len(a.rtol)
+        * (len(a.sens) * len(a.engines) + plain * len(a.plain_engines))
+    )
     assert len(pts) == len(set(pts)) == n
-    assert {p.engine for p in pts} == set(a.engines)
+    assert {p.engine for p in pts} == {*a.engines, *a.plain_engines}
 
 
 def test_a_window_follows_its_row():

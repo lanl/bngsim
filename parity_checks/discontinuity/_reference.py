@@ -312,17 +312,20 @@ def window_peak(
 class Limit:
     """A steady state written by hand, for ``SteadyState`` grids:
     ``fn(params) -> {species: value}``, the state as t goes to infinity. It
-    answers at the one "time" a steady-state run reports, infinity."""
+    answers at the one "time" a steady-state run reports, infinity. ``owes``
+    says where a point owes a refusal instead (``Owed``): Newton's, where the
+    branches its root's signs give do not settle (the contract's D9, #2046)."""
 
     fn: Callable[[dict], dict[str, float]]
     floor: float = CLOSED_FORM_FLOOR
+    owes: OwesFn | None = None
     kind: str = field(default="limit", init=False)
 
     def crossings(self, params: dict, t_span) -> tuple[float, ...]:
         return ()
 
     def owed(self, params: dict, sens: Sequence[str]) -> Owed | None:
-        return None
+        return self.owes(params, tuple(sens)) if self.owes is not None else None
 
     def solve(
         self, params: dict, t_span, times, observe: Sequence[str], sens: Sequence[str]

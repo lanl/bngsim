@@ -208,6 +208,10 @@ def test_points_amici_does_not_run_are_named_by_their_kind():
     ]
     assert owed and all("owes a refusal" in A.point_out(case, p) for p in owed)
     assert A.point_out(BY_NAME["step_time"], point(1e-6, Uniform(4))) is None
+    # A compiled twin repeats its ode point on another of bngsim's backends.
+    case = BY_NAME["step_state"]
+    twins = [p for p in case._product() if p.engine in case.axes.plain_engines]
+    assert twins and all("twin" in A.point_out(case, p) for p in twins)
 
 
 def test_output_times_are_the_grids_from_the_windows_start():

@@ -566,17 +566,20 @@ def test_a_signature_names_each_kind_of_failure():
 # ── Regeneration ────────────────────────────────────────────────────────────
 
 
-def _input(section, carried=None, near_text=None, overrides=None):
+def _input(section, carried=None, near_text=None, overrides=None, short=(), more=()):
     return types.SimpleNamespace(
-        SECTIONS=(section,),
+        SECTIONS=(section, *more),
         RUNS={"RUNS": 10},
         RUNS_DOC={"RUNS": "How many runs."},
+        SHORT_RUNS=3,
+        SHORT=frozenset(short),
         CARRIED=carried or {},
         NEAR_TEXT=near_text or {},
         KIND_OVERRIDES=overrides or {},
         NEAR_MARK_PHRASE={"moved": "with #1998's moved state"},
         DOC="A test table.",
-        TAIL="ALL = {k: (p, w, RUNS) for k, (p, w) in FLIPS.items()}\n\n\n"
+        TAIL=I.TAIL.split("#: Every case's flips, by key.\n", 1)[0]
+        + "ALL = {k: (p, w, RUNS) for k, (p, w) in FLIPS.items()}\n\n\n"
         + I.TAIL[I.TAIL.index("def for_case") :],
     )
 
@@ -751,6 +754,80 @@ def test_a_mark_that_passes_is_refused(tmp_path, monkeypatch):
     assert [p for p in g.problems if p.startswith(mark) and "marked, but passed 1" in p]
 
 
+def test_a_carrier_carried_over_another_count_of_runs_is_refused():
+    """A carrier's runs passed must be the record's: one carried over another
+    set's count (545 over a section of 480) is stale."""
+    pt = ST.Point("k", "c", n=480, passed=480)
+    assert G._carried_wrong("k", 480, "carrier_x", pt) is None
+    assert "the record holds 480" in G._carried_wrong("k", 545, "carrier_x", pt)
+    pt.passed = 479
+    assert "failed 1 runs" in G._carried_wrong("k", 480, "carrier_x", pt)
+
+
+def test_a_carrier_is_judged_by_its_own_section_only(tmp_path, monkeypatch):
+    """A section that claims some of a case's points shares the case with its
+    home section; a carrier of the home section's is judged there alone, not
+    by the claiming section, which holds none of its group."""
+    case = BY_NAME["step_time"]
+    group = case.groups(case.points())
+    g, pts = next((g, ps) for g, ps in group.items() if ps[0].sens)
+    runs = _fail_marks(case)
+    for p, srat in zip(pts, [5.0, 4.0, 3.0, 700.0], strict=True):
+        runs[case.key(p)] = [("PASS", None, srat, None, "")] * 10
+    carrier = case.key(pts[-1])
+    home = dataclasses.replace(_section(), cases=("step_time",))
+    claims = dataclasses.replace(
+        _section(), name="u", cases=(), claims=lambda k: ",sens=none" in k and "|converge" not in k
+    )
+    monkeypatch.setattr(G, "I", _input(home, carried={carrier: (10, "carrier_x")}, more=(claims,)))
+    monkeypatch.setitem(G.KIND_RULES, "t", lambda key, pt: "short")
+    monkeypatch.setitem(G.KIND_RULES, "u", lambda key, pt: "short")
+    root = _record(tmp_path, [case], runs)
+    gen = G.generate({"random:7:10": root}, {"step_time": case})
+    assert G._section_of(carrier) == "t"
+    assert gen.entries["t"][carrier] == (10, "carrier_x")
+    assert not [p for p in gen.problems if p.startswith(carrier)], gen.problems
+
+
+def test_a_point_run_short_must_fail_every_run(monkeypatch):
+    """A point run ``SHORT_RUNS`` times (#2046 part 3's: one that timed out on
+    its first run, each run waiting out its time limit) is read over those
+    runs, and must fail every one; a short point read over the section's full
+    count, or a point the section runs in full read short, is refused."""
+    case = BY_NAME["step_time"]
+    mark = next(k for k in case.known if "|converge" not in k)
+    plain = next(case.key(p) for p in case._product() if case.key(p) not in case.known)
+    sec = dataclasses.replace(_section(), cases=("step_time",))
+    monkeypatch.setattr(G, "I", _input(sec, short=(mark, plain)))
+    monkeypatch.setitem(G.KIND_RULES, "t", lambda key, pt: "short")
+
+    def runs(key, n, passed):
+        pt = ST.Point(key, "step_time", n=n, passed=passed)
+        if n > passed:
+            pt.types[("TIMEOUT", None)] = n - passed
+            pt.sigs["timeout"] = n - passed
+        return pt
+
+    def problems(pts):
+        g = G.Generated()
+        G._section(g, sec, pts, {"step_time": case})
+        return g.problems
+
+    full = {case.key(p): runs(case.key(p), 10, 10) for p in case._product()}
+    got = problems(full | {mark: runs(mark, 3, 0), plain: runs(plain, 3, 1)})
+    assert not [p for p in got if p.startswith(mark)]
+    assert [p for p in got if p.startswith(f"{plain}: run 3 times") and "passed 1" in p]
+    got = problems(full | {mark: runs(mark, 10, 0), plain: runs(plain, 3, 0)})
+    assert [
+        p for p in got if p.startswith(f"{mark}: the record holds 10 runs of it, the section 3")
+    ]
+    other = next(k for k in full if k not in (mark, plain))
+    got = problems(full | {mark: runs(mark, 3, 0), other: runs(other, 3, 0)})
+    assert [
+        p for p in got if p.startswith(f"{other}: the record holds 3 runs of it, the section 10")
+    ]
+
+
 def test_a_carrier_must_carry_its_group_across_the_rule(tmp_path, monkeypatch):
     case = BY_NAME["step_time"]
     group = case.groups(case.points())
@@ -789,17 +866,13 @@ def test_the_rendered_table_reads_back_as_written(tmp_path, monkeypatch):
 def test_the_input_describes_the_committed_table():
     """``_flips_input.py`` and the committed ``_flips.py`` say the same: the
     table rendered from the committed entries means what it does."""
-    sec_of = {}
-    for sec in I.SECTIONS:
-        for c in sec.cases:
-            sec_of[c] = sec.name
     g = G.Generated()
     for sec in I.SECTIONS:
         g.entries[sec.name] = {}
         g.why[sec.name] = {}
     every = {n: getattr(_flips, n) for n in dict.fromkeys(s.flips_name for s in I.SECTIONS)}
     for k, v in {k: v for d in every.values() for k, v in d.items()}.items():
-        g.entries[sec_of[k.split("|", 1)[0].split("[", 1)[0]]][k] = v
+        g.entries[G._section_of(k)][k] = v  # a section's claims included
     generated_why = set(_flips.WHY) - {w for s in I.SECTIONS for w in s.why}
     for w in generated_why:
         assert w.startswith(("near_", "nearmark_")) or G.MIXED in w, w
@@ -808,7 +881,7 @@ def test_the_input_describes_the_committed_table():
                 w, {k: v for sec in I.SECTIONS for k, v in sec.why.items()}
             )
         user = next(k for k, (_, kind, _) in _flips.ALL.items() if kind == w)
-        g.why[sec_of[user.split("|", 1)[0].split("[", 1)[0]]][w] = _flips.WHY[w]
+        g.why[G._section_of(user)][w] = _flips.WHY[w]
     assert G.check(G.render(g)) == []
     for k, v in I.CARRIED.items():
         assert _flips.ALL[k][:2] == v, k
@@ -1847,3 +1920,84 @@ def test_the_near_rules_take_the_median_and_the_lowest_run_by_allowance():
     assert G.near(near, band=False) == (46.0, 100.0)
     mark = point([(1.0, 76.0), (1450.0, 1.0), (1.0, 90.0)], passed=0)
     assert G.near_mark(mark) == (1450.0, 90.0)
+
+
+def test_2046s_part_3_claims_the_twins_and_the_near_ties_on_1915s_runs():
+    """#2046's part 3: its eleven cases, and, wherever their case's section,
+    the compiled twins of every state-switch case's plain points, the near
+    ties' rows and ``ode``'s plain points of every case that sweeps columns
+    (``Section.claims``), on #1915's 480 runs, band included. Every point of the
+    sweep is measured by exactly one section, and the table's ``ALL`` holds
+    part 3's entries over #1915's count."""
+    sec = next(s for s in I.SECTIONS if s.name == "2046-3")
+    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
+    assert sec.flips_name == "FLIPS_2046_3" and sec.claims is not None
+    from _cases import gap3
+
+    assert set(sec.cases) == {c.name for c in gap3.CASES}
+    twin = "step_state|rtol=1e-08,grid=u4,sens=none,engine=ode-compiled"
+    assert G._section_of(twin) == "2046-3"
+    # ode's plain points of a case that sweeps columns are the interpreter's
+    # since each run type has a model of its own: part 3 measures them again.
+    assert G._section_of("step_state|rtol=1e-08,grid=u4,sens=none") == "2046-3"
+    assert G._section_of("step_state|rtol=1e-08,grid=u4,sens=k1+k2+th") == "1914"
+    # cube_switch runs both engines already, so its compiled points are its own.
+    assert G._section_of("cube_switch|rtol=1e-10,grid=u2,sens=none,engine=ode-compiled") == "1912"
+    assert G._section_of("state_event_tie[dtau=1e-06]|rtol=1e-06,grid=u31,sens=none") == "2046-3"
+    assert G._section_of("state_time_and[dthr=-1e-06]|rtol=1e-12,grid=u4,sens=none") == "2046-3"
+    assert G._section_of("state_event_tie[dtau=1.0]|rtol=1e-06,grid=u31,sens=tau+k+th") == "2046-2"
+    counted: dict[str, int] = {}
+    for s in I.SECTIONS:
+        for _, key in G._measured(s, dict(BY_NAME)):
+            counted[key] = counted.get(key, 0) + 1
+    every = {c.key(p) for c in BY_NAME.values() for p in c._product()}
+    assert set(counted) == every and set(counted.values()) == {1}
+    from _cases import _flips
+
+    assert _flips.FLIPS_2046_3
+    for key, (passed, why) in _flips.FLIPS_2046_3.items():
+        assert G._section_of(key) == "2046-3", key
+        runs = I.SHORT_RUNS if key in I.SHORT else _flips.RUNS_1915
+        assert _flips.ALL[key] == (passed, why, runs)
+    # A point that times out was run SHORT_RUNS times: its entry says so.
+    short = next(k for k in _flips.FLIPS_2046_3 if k in I.SHORT)
+    assert _flips.for_case(short.split("[")[0])[short].startswith("failed all 24 runs")
+
+
+def test_part_3s_own_kinds_name_only_the_failures_their_texts_name():
+    """At ``joint_corner`` a run chattering to its budget, one returned where
+    D16's refusal is owed and a column refused by parameters each have a
+    kind, joined where a point fails more than one way; in
+    ``many_switches_300`` a copy's k column past the judge at rtol 1e-10 or
+    1e-12 does, and nothing else."""
+
+    def kind(key, sigs, passed=0):
+        pt = ST.Point(key, key.split("[")[0].split("|")[0], k=1e3)
+        pt.n, pt.passed = 480, passed
+        for sig, n in sigs.items():
+            pt.sigs[sig] = n
+        return G.kind_2046_3(key, pt)
+
+    corner = "joint_corner|rtol=1e-10,grid=u4,sens=c1+c2"
+    assert kind(corner, {"timeout": 300, G.CORNER_REFUSED: 180}) == "corner_stall+corner_refused"
+    assert kind(corner, {"owed_returned": 300, G.CORNER_REFUSED: 180}) == (
+        "corner_returned+corner_refused"
+    )
+    assert kind(corner, {"timeout": 300, "cverr": 180}) is None
+    many = "many_switches_300|rtol=1e-10,grid=u4,sens=k+th"
+    assert kind(many, {"tol:dY62()/dk": 2}, passed=478) == "many_cols"
+    assert kind(many, {"tol:dY62()/dth": 2}, passed=478) is None
+    assert kind(many.replace("1e-10", "1e-08"), {"tol:dY62()/dk": 2}, passed=478) is None
+    assert kind("many_switches_30|rtol=1e-10,grid=u4,sens=k+th", {"tol:dY2()/dk": 2}, 478) is None
+
+
+def test_part_3s_rule_reads_another_sections_case_by_that_sections_rule_first():
+    """Part 3's rule reads a point of another section's case (a twin, a near
+    tie's row) by that section's rule first: a short row on ``step_state`` is
+    #1914's kind either way."""
+    pt = ST.Point("step_state|rtol=1e-12,grid=aligned2,sens=k1+k2+th", "step_state", k=1e3)
+    pt.n, pt.passed = 480, 470
+    pt.sigs["short_row"] = 10
+    own = G.KIND_RULES["1914"](pt.key, pt)
+    assert own is not None
+    assert G.kind_2046_3(pt.key, pt) == own

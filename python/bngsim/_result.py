@@ -929,7 +929,13 @@ class Result:
           declares one.
         * ``columns``: for each ``species`` and ``observables`` column, its
           ``name``, ``quantity`` and ``compartment`` (and a species'
-          ``substance_units``); and ``compartments``, each one's ``size`` for
+          ``substance_units``), and for SBML and Antimony its
+          ``display_name`` where the file gives it one (a species' or another
+          state's, and an observable's, the state's it is named after: issue
+          #1970), with what keeps a lookup by it from reading the column:
+          ``display_name_shared``, every element of the file that has it,
+          where that is more than one, and ``display_name_is_an_id: True``;
+          and ``compartments``, each one's ``size`` for
           this run, ``size_varies`` (a rule or event moves it, and the column
           divides by the size at each time; ``size`` is then ``None``) and
           ``units``. ``quantity`` is ``"concentration"`` (an amount over its
@@ -1230,7 +1236,11 @@ class Result:
         - ``result.observables["name"]`` → single column ``(n_times,)``
         """
         return _ObservableAccessor(
-            self._observables, self._observable_names, "observable", self._names_by_kind()
+            self._observables,
+            self._observable_names,
+            "observable",
+            self._names_by_kind(),
+            (self._model_info, self._record_frozen),
         )
 
     @property
@@ -1341,7 +1351,7 @@ class Result:
                 list(self._core.raw_expression_names),
                 "expression",
                 self._names_by_kind(),
-                "result.raw_expression_names",
+                listed="result.raw_expression_names",
             )
         return _ObservableAccessor(
             self._expressions, self._expression_names, "expression", self._names_by_kind()
@@ -4996,6 +5006,123 @@ def _where_is(
     return None
 
 
+def _display_index(display: tuple[Any, Any] | None, kind: str) -> dict[str, list[str]]:
+    """Each SBML display name of a result's *kind* columns (``species`` or
+    ``observables``) and the columns it is of (issue #1970): from the run's
+    model where the result has it, else from the columns of the record a
+    loaded result keeps. An observable's is that of the state it is named
+    after."""
+    if display is None:
+        return {}
+    info, frozen = display
+    shown: dict[str, str] = {}
+    if info is not None:
+        shown = info.display_names if kind == "species" else info.display_observables
+    elif frozen is not None:
+        columns = frozen.get("columns") or {}
+        shown = {
+            c["name"]: c["display_name"] for c in columns.get(kind) or () if c.get("display_name")
+        }
+    index: dict[str, list[str]] = {}
+    for name, display_name in shown.items():
+        index.setdefault(display_name, []).append(name)
+    return index
+
+
+def _display_reads_none(display: tuple[Any, Any] | None, name: str) -> tuple[list[str], bool]:
+    """Why the display name *name* reads no column (issue #1970): every
+    element of the model's file that has it, where that is more than one, and
+    whether it is an id of the file, which the id wins. From the run's model,
+    or the record's columns of a loaded result."""
+    if display is None:
+        return [], False
+    info, frozen = display
+    if info is not None:
+        return list(info.display_shared.get(name, ())), name in info.display_shadowed
+    columns = ((frozen or {}).get("columns")) or {}
+    shared: list[str] = []
+    is_an_id = False
+    for kind in ("species", "observables"):
+        for c in columns.get(kind) or ():
+            if c.get("display_name") == name:
+                shared = shared or list(c.get("display_name_shared") or ())
+                is_an_id = is_an_id or bool(c.get("display_name_is_an_id"))
+    return shared, is_an_id
+
+
+def _display_where(
+    name: str, display: tuple[Any, Any] | None, names_by_kind: tuple[list[str], ...]
+) -> str | None:
+    """What a lookup that read no column learns of *name* as an SBML display
+    name (issue #1970): the column of the other block it reads, or why it
+    reads none, with each column it is of. ``None`` where it is no column's."""
+    blocks = {"species": "species", "observables": "observables"}
+    of = {
+        kind: [n for n in _display_index(display, kind).get(name, ()) if n in names]
+        for kind, names in zip(blocks, names_by_kind, strict=False)
+    }
+    reads = " or ".join(f"result.{blocks[k]}[{n!r}]" for k, ns in of.items() for n in ns)
+    if not reads:
+        return None
+    shared, is_an_id = _display_reads_none(display, name)
+    if is_an_id:
+        return (
+            f"{name!r} is an SBML display name, but also an id of the model's file, which is "
+            f"what it names, so it reads no column: read the one you mean by its name, {reads}."
+        )
+    if shared:
+        listed = ", ".join(repr(n) for n in shared[:-1]) + f" and {shared[-1]!r}"
+        return (
+            f"{name!r} is the SBML display name of {len(shared)} elements of the model's file, "
+            f"{listed}, so it names none of them: read the one you mean by its name, {reads}."
+        )
+    return f"{name!r} is the SBML display name of a column: {reads}."
+
+
+def _params(display: tuple[Any, Any] | None) -> tuple[str, ...] | list[str]:
+    """The parameter names a result's record holds, which are ids a display
+    name never stands for, as for the model's own lookups."""
+    if display is None:
+        return ()
+    info, frozen = display
+    if info is not None:
+        return info.param_names
+    run = (frozen or {}).get("run") or {}
+    return list(run.get("parameters") or ())
+
+
+def _by_display_name(
+    name: str,
+    display: tuple[Any, Any] | None,
+    kind: str,
+    columns: dict[str, int],
+    names_by_kind: tuple[list[str], ...],
+) -> str | None:
+    """The column of *kind* whose SBML display name *name* is, where the
+    model's file gives it one element alone and it is no id (issue #1970): an
+    id always wins over a display name, and reads as one, so ``None`` there,
+    as where no column has it. A display name the file gives several
+    elements raises, naming each, and is never resolved to one of them."""
+    of = [n for n in _display_index(display, kind).get(name, ()) if n in columns]
+    if not of or any(name in names for names in names_by_kind) or name in _params(display):
+        return None
+    shared, is_an_id = _display_reads_none(display, name)
+    if is_an_id:
+        return None
+    if not shared and len(of) == 1:
+        return of[0]
+    owners = shared or of
+    attr = "species" if kind == "species" else "observables"
+    reads = " or ".join(f"result.{attr}[{n!r}]" for n in of)
+    listed = ", ".join(repr(n) for n in owners[:-1]) + f" and {owners[-1]!r}"
+    raise NotFoundError(
+        f"{name!r} is the SBML display name of {len(owners)} elements of the model's file, "
+        f"{listed}, so it names none of them: read the one you mean by its name, {reads}.",
+        code="output.not_found",
+        details={"name": name, "close_matches": list(owners)},
+    )
+
+
 class _SpeciesArray(np.ndarray[Any, np.dtype[np.float64]]):
     """:attr:`Result.species`: a numpy array that also takes a species name in
     the column position (issue #1700).
@@ -5025,6 +5152,7 @@ class _SpeciesArray(np.ndarray[Any, np.dtype[np.float64]]):
     _plain: NDArray[np.float64] | None = None
     _index: dict[str, int] | None = None
     _names_by_kind: tuple[list[str], ...] = ()
+    _display: tuple[Any, Any] | None = None
 
     @classmethod
     def over(cls, data: NDArray[np.float64], names: list[str], result: Any) -> _SpeciesArray:
@@ -5038,6 +5166,9 @@ class _SpeciesArray(np.ndarray[Any, np.dtype[np.float64]]):
         # Result: the Result holds this view, so a reference back would be a
         # cycle, and a large result would wait for the cyclic collector.
         view._names_by_kind = result._names_by_kind()
+        # Where the SBML display names are (issue #1970): the run's model, or
+        # the record a loaded result keeps. Read on a name no column has.
+        view._display = (result._model_info, result._record_frozen)
         return view
 
     def _column(self, name: str) -> int:
@@ -5055,6 +5186,9 @@ class _SpeciesArray(np.ndarray[Any, np.dtype[np.float64]]):
         bare = _unclamped(name)
         if bare in index:
             return index[bare]
+        shown = _by_display_name(name, self._display, "species", index, self._names_by_kind)
+        if shown is not None:
+            return index[shown]
         # A species the name matches loosely first: BNGL's Molecules S1 S1()
         # makes S1 an observable too, and here the caller wants the species.
         close = _foreign_names.near_matches(name, index)
@@ -5062,6 +5196,8 @@ class _SpeciesArray(np.ndarray[Any, np.dtype[np.float64]]):
         where = f"Close matches: {_foreign_names.quote_list(close)}." if loose else None
         if where is None:
             where = _where_is(name, self._names_by_kind, besides="species")
+        if where is None:
+            where = _display_where(name, self._display, self._names_by_kind)
         if where is None and close:
             where = f"Close matches: {_foreign_names.quote_list(close)}."
         text = f"Species {name!r} not found."
@@ -5154,7 +5290,15 @@ class _ObservableAccessor:
     matching what the same key does on the underlying array.
     """
 
-    __slots__ = ("_data", "_names", "_name_to_idx", "_kind", "_names_by_kind", "_listed")
+    __slots__ = (
+        "_data",
+        "_names",
+        "_name_to_idx",
+        "_kind",
+        "_names_by_kind",
+        "_listed",
+        "_display",
+    )
 
     def __init__(
         self,
@@ -5162,6 +5306,7 @@ class _ObservableAccessor:
         names: list[str],
         kind: str = "observable",
         names_by_kind: tuple[list[str], ...] = (),
+        display: tuple[Any, Any] | None = None,
         listed: str | None = None,
     ) -> None:
         self._data = data
@@ -5174,13 +5319,20 @@ class _ObservableAccessor:
         self._kind = kind
         self._names_by_kind = names_by_kind
         self._listed = listed or f"result.{kind}_names"
+        # The observables' SBML display names, where they are (issue #1970).
+        self._display = display
 
     def __getitem__(self, key: str | int | slice) -> NDArray[np.float64]:
         if isinstance(key, str):
             if key not in self._name_to_idx:
-                raise NotFoundError(
-                    self._not_found(key), code="output.not_found", details={"name": key}
+                shown = _by_display_name(
+                    key, self._display, "observables", self._name_to_idx, self._names_by_kind
                 )
+                if shown is None:
+                    raise NotFoundError(
+                        self._not_found(key), code="output.not_found", details={"name": key}
+                    )
+                key = shown
             # Last axis, not the second: see the note above about batches.
             return self._data[..., self._name_to_idx[key]]
         return self._data[key]
@@ -5188,6 +5340,8 @@ class _ObservableAccessor:
     def _not_found(self, key: str) -> str:
         text = f"{self._kind.capitalize()} '{key}' not found."
         where = _where_is(key, self._names_by_kind, besides=self._kind)
+        if where is None and self._kind == "observable":
+            where = _display_where(key, self._display, self._names_by_kind)
         if where is None:
             close = _foreign_names.near_matches(key, self._names)
             where = f"Close matches: {_foreign_names.quote_list(close)}." if close else None

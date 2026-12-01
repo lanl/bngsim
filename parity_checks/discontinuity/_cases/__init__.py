@@ -14,6 +14,7 @@ from _cases import (
     event,
     gap,
     gap2,
+    gap3,
     parked,
     pulse,
     residual,
@@ -36,9 +37,12 @@ _FAMILIES = (
     slide,
     gap,
     gap2,
+    gap3,
 )
 
-CASES = tuple(c for m in _FAMILIES for c in m.CASES)
+# #2046 part 3 (G12): every case with a state switch also runs its plain points
+# on the compiled code, beside ``ode``'s, which are the interpreter's.
+CASES = tuple(gap3.with_twins(c) for m in _FAMILIES for c in m.CASES)
 BY_NAME = {c.name: c for c in CASES}
 
 # #1914's and #1915's coin flips, measured over their cases' own runs (``_flips``).

@@ -150,6 +150,9 @@ The main fields:
   definition a law calls is listed under `function_definitions`. BNGsim may run one reaction as several channels; `Model.n_reactions`
   counts those. A size or parameter that a rule or event changes is listed
   under `other_states`.
+- **`display_name`**: for SBML and Antimony, on any species, parameter,
+  compartment or reaction whose file names it other than its id. See
+  [Display names](#display-names).
 - **`methods`**: a `status` and `reasons` for `ode`, `ssa`, `psa`, `nf`, `rm`
   and `steady_state`: `"ok"`, `"refused"` (each construct, with a `code` and
   the message the run would raise), `"needs_input"` or `"unavailable"`. The
@@ -369,6 +372,51 @@ refused one by one. `multi`, `qual`, `spatial` and the rest are
 refused, because reading only the core species and reactions would build a
 different model. Packages marked `required="false"`, such as `layout`,
 `render` and `fbc`, load as if they weren't there.
+
+### Display names
+
+An SBML element's `id` is what the model calls it. Its `name` is its display
+name: what the paper and every SBML tool's plot call it. In many BioModels
+entries the ids say nothing (`species_0` is "Mb" in BIOMD0000000073), so
+BNGsim keeps both. `describe()` gives a species, parameter, compartment or
+reaction a `display_name` beside its id wherever the file has one other than
+the id. Antimony's `species_0 is "Mb"` is one.
+
+```python
+model = bngsim.Model.from_antimony_string("""
+species_0 is "Mb"
+species_0 = 9; k1 = 0.5
+J0: species_0 -> ; k1*species_0
+""")
+print(model.describe()["species"][0]["display_name"])  # Mb
+r = bngsim.Simulator(model).run(t_span=(0, 2), n_points=3)
+print(bool((r.species["Mb"] == r.species["species_0"]).all()))  # True
+```
+
+A display name reads the element it names in these calls: `result.species`
+and `result.observables`, `get_param`, `set_param`, `set_params`,
+`get_concentration`, `set_concentration`, a Simulator's `sensitivity_params`
+and `sensitivity_ic`, `parameter_scan`, `run_batch`, `steady_state`'s
+`sensitivity_params`, `steady_state_batch` and `compute_all_sensitivities`.
+It does so only where it is safe:
+
+- **An id always wins.** A name that is any element's id, or a name of the
+  model, is never read as a display name: where that is the element a call
+  reads, the call reads it by its id.
+- **Only one element may have it.** A display name is not a key of the file:
+  two species can share one (`Scaffold_RAF` in BIOMD0000000014), and so can a
+  species and a parameter. A lookup by a display name the file gives more
+  than one species, parameter or compartment is refused, whatever kind the
+  lookup reads, and the error names each element that has it, so no column is
+  guessed.
+
+Everything else stays by id: the model's names, a Result's column names and
+its record. `result.record["columns"]` also gives each species column (a
+parameter a rule moves, which the model holds as a state, among them) and the
+observable named after it its `display_name`. Where the name reads nothing,
+the entry says why: `display_name_shared` lists every element of the file
+that has it, and `display_name_is_an_id` marks one that is an id. A saved
+Result keeps them.
 
 ## Models from BioModels
 

@@ -1878,10 +1878,17 @@ class Model:
         self._maybe_pinned = True
         try:
             self._core.set_param(name, float(value), force_override=force_override)
+            return
         except (KeyError, RuntimeError) as e:
-            raise ParameterError(
-                self._parameter_not_found(name, value), **self._not_found(name, "parameter")
-            ) from e
+            missed = e
+        shown = self._by_display_name(name, "parameters")
+        if shown is not None:
+            # By its name, so every refusal above reads the parameter.
+            self.set_param(shown, value, force_override=force_override)
+            return
+        raise ParameterError(
+            self._parameter_not_found(name, value), **self._not_found(name, "parameter")
+        ) from missed
 
     @property
     def frozen_params(self) -> list[str]:
@@ -2079,9 +2086,13 @@ class Model:
         try:
             return self._core.get_param(name)
         except (KeyError, RuntimeError) as e:
-            raise ParameterError(
-                self._parameter_not_found(name), **self._not_found(name, "parameter")
-            ) from e
+            missed = e
+        shown = self._by_display_name(name, "parameters")
+        if shown is not None:
+            return self._core.get_param(shown)
+        raise ParameterError(
+            self._parameter_not_found(name), **self._not_found(name, "parameter")
+        ) from missed
 
     def set_params(self, params: dict[str, float]) -> None:
         """Set multiple parameters from a dict.
@@ -2112,7 +2123,9 @@ class Model:
         parameter that names a species initial condition re-resolves it here too
         (issue #79).
         """
-        # Phase 1: Validate all names
+        # Phase 1: Validate all names, an SBML display name read as its
+        # parameter's (issue #1970)
+        params = self._params_by_name(params)
         known = set(self._core.param_names)
         unknown = set(params.keys()) - known
         if unknown:
@@ -2458,25 +2471,30 @@ class Model:
         never hold, or else the one species of the network that *name* spells
         another way, as BNG2.pl's ``setConcentration`` finds it (components or
         molecules in another order, other bond labels, another spelling of the
-        compartment; :mod:`bngsim._species_graph`). Raises :class:`ModelError`
+        compartment; :mod:`bngsim._species_graph`), or else the one species
+        whose SBML display name it is (issue #1970). Raises :class:`ModelError`
         when none is a species, saying what the name is if it is something else
         (issue #1700); *value* is the one a write was given, for the call that
         message suggests."""
         try:
             return name, call(name)
         except (KeyError, RuntimeError) as e:
-            bare = _unclamped(name)
-            if bare != name:
-                try:
-                    return bare, call(bare)
-                except (KeyError, RuntimeError):
-                    pass
-            spelled = self._species_spelled(name)
-            if spelled is not None:
-                return spelled, call(spelled)
-            raise ModelError(
-                self._species_not_found(name, value), **self._not_found(name, "species")
-            ) from e
+            missed = e
+        bare = _unclamped(name)
+        if bare != name:
+            try:
+                return bare, call(bare)
+            except (KeyError, RuntimeError):
+                pass
+        spelled = self._species_spelled(name)
+        if spelled is not None:
+            return spelled, call(spelled)
+        shown = self._by_display_name(name, "species")
+        if shown is not None:
+            return shown, call(shown)
+        raise ModelError(
+            self._species_not_found(name, value), **self._not_found(name, "species")
+        ) from missed
 
     def get_state(self) -> np.ndarray:
         """Bulk-copy the full live species-concentration vector (GH #102).
@@ -3581,7 +3599,9 @@ class Model:
             close = [s for s in names if _foreign_names._bare(s) == bare][:1]
         if not close:
             is_a, actual = _kind_of(self, name, besides=kind)
-            if is_a is None:
+            # A display name the lookup did not read is answered by why, which
+            # the message gives, not by names spelled like it (issue #1970).
+            if is_a is None and not _display_owners(self, name):
                 close = list(_foreign_names.near_matches(name, names))
         remedies: list[dict] = [use_name(c) for c in close]
         if is_a == "species":
@@ -3628,6 +3648,113 @@ class Model:
         if close:
             return f"{head}. Close matches: {_foreign_names.quote_list(close)}."
         return f"{head}. Model.species_names lists all {self.n_species}."
+
+    # ─── SBML display names (issue #1970) ─────────────────────────────────
+
+    def _is_an_id(self, name: str) -> bool:
+        """Whether *name* is the name of anything in the model, which a display
+        name never stands for: an id always wins."""
+        record = self._sbml_record
+        if record is not None:
+            known = (record.get("display_index") or {}).get("ids")
+            if known is not None:
+                # Every id of the file, as written and as renamed, and every
+                # name of the model, made at load.
+                return name in known
+            if name in record["ids"]:
+                return True
+        core = self._core
+        return any(
+            name in names
+            for names in (
+                core.param_names,
+                core.species_names,
+                core.observable_names,
+                core.function_names,
+            )
+        )
+
+    def _display_index(self, kind: str) -> dict[str, list[str]]:
+        """The model's names of each SBML display name of *kind*
+        (``species``, ``parameters`` or ``reactions``), empty for a model with
+        none: what makes a lookup by a display name cost nothing elsewhere."""
+        record = self._sbml_record
+        if record is None:
+            return {}
+        return (record.get("display_index") or {}).get(kind) or {}
+
+    def _by_display_name(self, name: object, kind: str) -> str | None:
+        """The model's name of the one *kind* element (``species`` or
+        ``parameters``) whose SBML display name is *name*, where *name* is no
+        name of the model; ``None`` where it is no element's. A display name
+        several share raises the kind's not-found error, naming each: it is
+        never resolved to one of them."""
+        index = self._display_index(kind)
+        found = index.get(name) if index and isinstance(name, str) else None
+        if not found or self._is_an_id(name):  # type: ignore[arg-type]
+            return None
+        if len(found) == 1:
+            return found[0]
+        from bngsim._error_codes import use_name
+
+        error = ParameterError if kind == "parameters" else ModelError
+        # Each element is named; a remedy is one this lookup could take.
+        held = set(self._core.param_names if kind == "parameters" else self.species_names)
+        raise error(
+            _shared_display_name(name, found),  # type: ignore[arg-type]
+            code="param.not_found" if kind == "parameters" else "species.not_found",
+            details={"name": name, "close_matches": list(found), "is_a": None},
+            remedies=[use_name(n) for n in found if n in held],
+        )
+
+    def _names_by_name(self, names: list[str], kind: str) -> list[str]:
+        """*names* (of ``species`` or ``parameters``) with each SBML display
+        name that is one element's replaced by that element's name; *names*
+        itself where the model has no display names of *kind*."""
+        index = self._display_index(kind)
+        if not index or not names or not any(isinstance(n, str) and n in index for n in names):
+            return names
+        known = set(self._core.param_names if kind == "parameters" else self.species_names)
+        return [
+            n if not isinstance(n, str) or n in known else (self._by_display_name(n, kind) or n)
+            for n in names
+        ]
+
+    def _params_by_name(self, params: Any) -> Any:
+        """*params*, a dict of parameter writes, with each key that is an SBML
+        display name of one parameter replaced by its name (issue #1970), and
+        *params* itself where none is, or where it is no dict (its own error
+        follows). Two keys that name one parameter are refused: which value
+        is meant is not known."""
+        index = self._display_index("parameters")
+        if (
+            not index
+            or not isinstance(params, dict)
+            or not any(isinstance(k, str) and k in index for k in params)
+        ):
+            # No key is a display name: what a call by the names costs.
+            return params
+        known = set(self._core.param_names)
+        renamed = {
+            k: shown
+            for k in params
+            if k not in known and (shown := self._by_display_name(k, "parameters")) is not None
+        }
+        if not renamed:
+            return params
+        out: dict[Any, Any] = {}
+        for key, value in params.items():
+            name = renamed.get(key, key)
+            if name in out:
+                given = [k for k in params if renamed.get(k, k) == name]
+                raise UsageError(
+                    f"Parameter {name!r} is given twice, as {_both(given)}: "
+                    "one is its SBML display name. Give it once.",
+                    code="usage.invalid_argument",
+                    details={"name": name, "given": given},
+                )
+            out[name] = value
+        return out
 
     def __dir__(self) -> list[str]:
         # Without the names of bngsim._foreign_names' table, which are on the
@@ -3783,6 +3910,24 @@ class Model:
         * ``events``: ``id``, ``trigger``, what it ``assigns``, and its
           ``delay`` where it has one.
         * ``omitted``: how many entries each list lost to ``limit``.
+
+        For SBML and Antimony, a species, other state, parameter, compartment
+        or reaction whose file gives it a display name other than its id (its
+        SBML ``name``, Antimony's ``species_0 is "Mb"``) has it as
+        ``display_name``, beside ``name`` (or a reaction's ``id``), which
+        stays the id: what the paper and every SBML tool's plot call it, and
+        the text form shows it in quotes (issue #1970). It is not a key of the
+        file: two elements may share one. A lookup by it reads the element
+        it is the display name of where the file gives it to that species,
+        parameter or compartment alone and it is no element's id
+        (:meth:`get_param`, :meth:`set_param`, :meth:`set_params`,
+        :meth:`get_concentration`, :meth:`set_concentration`,
+        ``Result.species``, ``Result.observables``, a Simulator's
+        ``sensitivity_params`` and ``sensitivity_ic``, ``parameter_scan``,
+        ``run_batch``, ``steady_state``'s ``sensitivity_params``,
+        ``steady_state_batch`` and ``compute_all_sensitivities``); one the
+        file gives several elements, of whatever kinds, is refused, naming
+        each.
 
         Values are Python floats, so a parameter of ``inf`` is written by
         ``json.dumps`` as ``Infinity``, which strict JSON does not have.
@@ -3958,7 +4103,129 @@ def _kind_of(model: Model, name: str, *, besides: str) -> tuple[str | None, str]
             return "species", actual
     if name in model.observable_names:
         return "observable", name
+    # _display_matches is empty for a display name that is also an id, which
+    # names the id's element: no remedy points past it (_what_it_is says why).
+    shown = [m for m in _display_matches(model, name) if m[0] != "reaction"]
+    if len(shown) == 1 and shown[0][0] != besides:
+        return shown[0]
     return None, name
+
+
+def _display_matches(model: Model, name: str) -> list[tuple[str, str]]:
+    """``(kind, name)`` of each element whose SBML display name is *name*
+    (issue #1970), each once, *kind* what the model holds it as: ``species``
+    (a state), ``parameter`` or ``reaction``; none where *name* is a name of
+    the model, which always wins."""
+    found = _display_owners(model, name)
+    return found if found and not model._is_an_id(name) else []
+
+
+def _display_refusal(model: Model, name: str) -> str | None:
+    """Why *name*, an SBML display name of an element the model holds, reads
+    nothing where it is also an id of the file or a name of the model, which
+    is what it names (issue #1970); ``None`` otherwise, and where it is the
+    display name of reactions alone, which no lookup reads. Said without a
+    call, so that each caller adds the one it takes."""
+    owners = [m for m in _display_owners(model, name) if m[0] != "reaction"]
+    if not owners or not model._is_an_id(name):
+        return None
+    return (
+        f"{name!r} is the SBML display name of {_and(f'the {k} {n!r}' for k, n in owners)}, "
+        "but also an id of the model's file, which is what it names, so it reads nothing "
+        "else."
+    )
+
+
+def _display_owners(model: Model, name: str) -> list[tuple[str, str]]:
+    """``(kind, name)`` of each element whose SBML display name is *name*,
+    each once, *kind* what the model holds it as (``species``, a state;
+    ``parameter``; ``reaction``), whether or not *name* is also an id."""
+    owners = [
+        *model._display_index("species").get(name, ()),
+        *model._display_index("parameters").get(name, ()),
+    ]
+    reactions = model._display_index("reactions").get(name, ())
+    if not owners and not reactions:
+        return []
+    states, params = set(model.species_names), set(model._core.param_names)
+    found: dict[str, str] = {}
+    for n in owners:
+        if n in states:
+            found.setdefault(n, "species")
+        elif n in params:
+            found.setdefault(n, "parameter")
+    for n in reactions:
+        found.setdefault(n, "reaction")
+    return [(kind, n) for n, kind in found.items()]
+
+
+def _shared_display_name(name: str, found: list[str]) -> str:
+    """The refusal of a display name several elements of the file share."""
+    return (
+        f"{name!r} is the SBML display name of {len(found)} elements of the model's file, "
+        f"{_both(found)}, so it names none of them: give the one you mean by its name "
+        "(Model.describe() lists each with its display_name)."
+    )
+
+
+def _both(names: list[str]) -> str:
+    """*names* quoted, joined by commas and a last "and"."""
+    return _and(repr(n) for n in names)
+
+
+def _and(items: Any) -> str:
+    """*items*, joined by commas and a last "and"."""
+    said = list(items)
+    return said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
+
+
+def _calls(kind: str, n: str, v: str, via: str) -> str:
+    """The calls that read and set the *kind* (``species`` or ``parameter``)
+    element *n*, for a hint."""
+    if kind == "species":
+        return (
+            f"read it with {via}.get_concentration({n!r}) and set it with "
+            f"{via}.set_concentration({n!r}, {v})."
+        )
+    return f"read it with {via}.get_param({n!r}) and set it with {via}.set_param({n!r}, {v})."
+
+
+def _display_text(
+    name: str, shown: list[tuple[str, str]], v: str, via: str, held_as_state: bool = False
+) -> str:
+    """What *name*, an SBML display name, is of, and the call that reads or
+    sets that, for a lookup that does not read display names (issue #1970)."""
+    # A reaction is read by no lookup, so it competes with none.
+    valued = [m for m in shown if m[0] != "reaction"]
+    if len(valued) > 1:
+        listed = _and(f"the {kind} {n!r}" for kind, n in valued)
+        return (
+            f"{name!r} is the SBML display name of {listed}: give the one you mean by its "
+            "name (Model.describe() lists each with its display_name)."
+        )
+    if not valued and len(shown) > 1:
+        listed = _both([n for _, n in shown])
+        return (
+            f"{name!r} is the SBML display name of the reactions {listed}, which have no "
+            "value to read or set."
+        )
+    kind, n = (valued or shown)[0]
+    lead = f"{name!r} is the SBML display name of the {kind} {n!r}"
+    if held_as_state:
+        # A parameter or compartment of the file that a rule or an event
+        # moves, which the model holds as a state.
+        lead = f"{name!r} is the SBML display name of {n!r}, which the model holds as a state"
+    if kind == "species":
+        return (
+            f"{lead}: read it with {via}.get_concentration({n!r}) and set it with "
+            f"{via}.set_concentration({n!r}, {v})."
+        )
+    if kind == "parameter":
+        return (
+            f"{lead}: read it with {via}.get_param({n!r}) and set it with "
+            f"{via}.set_param({n!r}, {v})."
+        )
+    return f"{lead}, which has no value to read or set."
 
 
 def _what_it_is(
@@ -4014,6 +4281,20 @@ def _what_it_is(
                 f"{via}.set_concentration({sole!r}, {v})."
             )
         return what
+    shown = _display_matches(model, name)
+    refused = None if shown else _display_refusal(model, name)
+    if refused is not None:
+        # A display name spelled like an id of the file reads nothing else:
+        # the call that reads the element whose display name it is.
+        owners = [m for m in _display_owners(model, name) if m[0] != "reaction"]
+        if len(owners) == 1:
+            return f"{refused[:-1]}; {_calls(*owners[0], v, via)}"
+        return refused
+    if shown:
+        record = model._sbml_record or {}
+        valued = [m for m in shown if m[0] != "reaction"] or shown
+        state = valued[0][0] == "species" and valued[0][1] not in (record.get("species") or {})
+        return _display_text(name, shown, v, via, held_as_state=state)
     return None
 
 
