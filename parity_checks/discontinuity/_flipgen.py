@@ -5,8 +5,9 @@ outcome rides on the step sequence, each with how many of its runs passed and
 why the others failed. This writes it from what records measured, section by
 section (#1914's cases from a record of ``runs1914_1915``, #1915's, #1912's,
 #1913's and #2046's parts 1, 2 and 3 from one of ``runs1915``; part 3's section
-also claims every state-switch case's compiled twins and the near ties' rows,
-``Section.claims``), with ``_cases/_flips_input.py`` holding what a record cannot
+also claims every state-switch case's compiled twins, the near ties' rows, and
+``ode``'s plain points of every case that sweeps columns, ``Section.claims``),
+with ``_cases/_flips_input.py`` holding what a record cannot
 give: the prose, the texts of each failure kind, and the entries no record of
 these sets can reproduce.
 
@@ -431,7 +432,7 @@ def kind_2046_3(key: str, pt: ST.Point) -> str | None:
     names no kind, and for part 3's own cases, each kind below is held to the
     failure its text names: at ``joint_corner`` the run chattering to its
     budget, returning one of the corner's two answers, or its columns refused
-    by parameters, where D15 owes the run's own refusal (#2055); in
+    by parameters, where D16 owes the run's own refusal (#2055); in
     ``many_switches_300`` a copy's k column past the judge at rtol 1e-10 or
     1e-12. Any other failure is a finding, not a kind."""
     if _lost(pt):

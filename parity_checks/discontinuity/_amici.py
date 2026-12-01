@@ -431,6 +431,8 @@ def point_out(case, p) -> str | None:
         return "a steady state: AMICI's steady-state solver is another method"
     if p.engine == "diffrax":
         return "bngsim's diffrax engine, which no AMICI run stands for"
+    if p.engine in case.axes.plain_engines:
+        return "a twin of an ode point on another of bngsim's backends: AMICI runs the ode point"
     owed = getattr(case.reference, "owed", None)
     if owed is not None:
         o = owed(case.values(p.row), p.sens)

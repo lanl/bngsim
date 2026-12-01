@@ -464,16 +464,16 @@ SECTIONS = (
         why={
             "corner_stall": (
                 "on the runs that failed, the run chattered at the joint corner until the case's "
-                "1 s ran out, where D15 owes solver.branch_not_unique (#2055)"
+                "1 s ran out, where D16 owes solver.branch_not_unique (#2055)"
             ),
             "corner_returned": (
                 "on the runs that failed, the run returned one of the corner's two answers (Z on "
-                "and X back) with no warning, where D15 owes solver.branch_not_unique (#2055)"
+                "and X back) with no warning, where D16 owes solver.branch_not_unique (#2055)"
             ),
             "corner_refused": (
                 "on the runs that failed, the columns were refused by parameters, the two "
                 "switches read as crossing at one instant (sens.refused_for_parameters), where "
-                "D15 owes the run's own refusal, solver.branch_not_unique (#2055)"
+                "D16 owes the run's own refusal, solver.branch_not_unique (#2055)"
             ),
             "many_cols": (
                 "on the runs that failed, a copy's dY/dk came back past the judge's 1,000 times "
@@ -925,4 +925,4 @@ KIND_OVERRIDES: dict[str, tuple[str, str]] = {
 NEAR_MARK_PHRASE = {"moved": "with #1998's moved state"}
 
 #: The table's last lines, as written.
-TAIL = '#: Part 3\'s points that time out were run SHORT_RUNS times, not RUNS_1915.\nfrom _cases._flips_input import SHORT, SHORT_RUNS  # noqa: E402\n\n#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n    **{k: (p, w, SHORT_RUNS if k in SHORT else RUNS_1915) for k, (p, w) in FLIPS_2046_3.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'
+TAIL = '#: Part 3\'s points that time out were run SHORT_RUNS times, not RUNS_1915.\nfrom _cases._flips_input import SHORT, SHORT_RUNS  # noqa: E402\n\n#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n    **{k: (p, w, SHORT_RUNS if k in SHORT else RUNS_1915) for k, (p, w) in FLIPS_2046_3.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        spread = "1 part in 1e12" if runs == SHORT_RUNS else "2.5 parts in 1e11"\n        out[k] = f"{head} whose atol differed by up to {spread}; {WHY.get(kind, kind)}"\n    return out\n'

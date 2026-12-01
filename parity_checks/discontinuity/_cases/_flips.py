@@ -2033,9 +2033,9 @@ FLIPS_2046_2 = {
 # run 24 times. The rule is #1915's part 2's, band included.
 WHY.update(
     {
-        "corner_stall": "on the runs that failed, the run chattered at the joint corner until the case's 1 s ran out, where D15 owes solver.branch_not_unique (#2055)",
-        "corner_returned": "on the runs that failed, the run returned one of the corner's two answers (Z on and X back) with no warning, where D15 owes solver.branch_not_unique (#2055)",
-        "corner_refused": "on the runs that failed, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D15 owes the run's own refusal, solver.branch_not_unique (#2055)",
+        "corner_stall": "on the runs that failed, the run chattered at the joint corner until the case's 1 s ran out, where D16 owes solver.branch_not_unique (#2055)",
+        "corner_returned": "on the runs that failed, the run returned one of the corner's two answers (Z on and X back) with no warning, where D16 owes solver.branch_not_unique (#2055)",
+        "corner_refused": "on the runs that failed, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D16 owes the run's own refusal, solver.branch_not_unique (#2055)",
         "many_cols": "on the runs that failed, a copy's dY/dk came back past the judge's 1,000 times its tolerance (at most 1,446, against a median of 360 to 660): the error a copy's crossing carries grows with the crossings before its own, a measure of main that #2059's comparison of the new engine reads",
         "carrier_many_low": "passed all 480 runs, at 21 times its tolerance (15 with k's and th's columns), where rtol 1e-8 reads 446 (595) and 1e-10 605 (659): the error a copy's crossing carries grows with the crossings before its own (at rtol 1e-8, Y of the first tenth of the 300 copies at a median of 6 times its tolerance, the last tenth's at 369; the worst of 30 copies at 38), least at rtol 1e-6, low enough that 1e-8's counts as a rise of more than ten times on every draw: left out so the row holds",
         "carrier_near_floor": "passed all 480 runs, at 11 to 55 times its tolerance at rtol 1e-12 (a median of 19), the floor every case meets there (G11), where rtol 1e-8 reads 0.28 on the aligned grid's two rows and so allows no more than the convergence rule's floor of 30: past it on 231 draws; left out so the row holds (the row a millionth before the tie needs no carrier: its rtol 1e-6 refusal is marked, so its group has no convergence row)",
@@ -2046,10 +2046,10 @@ WHY.update(
         "near_818_20": "passed all 480 runs, but at up to 818 times its tolerance against a median of 20: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "near_668_15": "passed all 480 runs, but at up to 668 times its tolerance against a median of 15: within 2 times of the allowance from a low median, or within 1.5 times of it",
         "near_773_3": "passed all 480 runs, but at up to 773 times its tolerance against a median of 3: within 2 times of the allowance from a low median, or within 1.5 times of it",
-        "corner_refused+corner_stall": "on most of the runs that failed, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D15 owes the run's own refusal, solver.branch_not_unique (#2055); on the others, the run chattered at the joint corner until the case's 1 s ran out, where D15 owes solver.branch_not_unique (#2055)",
-        "corner_stall+corner_refused": "on most of the runs that failed, the run chattered at the joint corner until the case's 1 s ran out, where D15 owes solver.branch_not_unique (#2055); on the others, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D15 owes the run's own refusal, solver.branch_not_unique (#2055)",
-        "corner_returned+corner_refused": "on most of the runs that failed, the run returned one of the corner's two answers (Z on and X back) with no warning, where D15 owes solver.branch_not_unique (#2055); on the others, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D15 owes the run's own refusal, solver.branch_not_unique (#2055)",
-        "corner_refused+corner_returned": "on most of the runs that failed, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D15 owes the run's own refusal, solver.branch_not_unique (#2055); on the others, the run returned one of the corner's two answers (Z on and X back) with no warning, where D15 owes solver.branch_not_unique (#2055)",
+        "corner_refused+corner_stall": "on most of the runs that failed, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D16 owes the run's own refusal, solver.branch_not_unique (#2055); on the others, the run chattered at the joint corner until the case's 1 s ran out, where D16 owes solver.branch_not_unique (#2055)",
+        "corner_stall+corner_refused": "on most of the runs that failed, the run chattered at the joint corner until the case's 1 s ran out, where D16 owes solver.branch_not_unique (#2055); on the others, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D16 owes the run's own refusal, solver.branch_not_unique (#2055)",
+        "corner_returned+corner_refused": "on most of the runs that failed, the run returned one of the corner's two answers (Z on and X back) with no warning, where D16 owes solver.branch_not_unique (#2055); on the others, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D16 owes the run's own refusal, solver.branch_not_unique (#2055)",
+        "corner_refused+corner_returned": "on most of the runs that failed, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D16 owes the run's own refusal, solver.branch_not_unique (#2055); on the others, the run returned one of the corner's two answers (Z on and X back) with no warning, where D16 owes solver.branch_not_unique (#2055)",
     }
 )
 
@@ -2493,5 +2493,6 @@ def for_case(name: str) -> dict[str, str]:
             head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"
         else:
             head = f"rides on the step sequence: passed all {runs} runs"
-        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"
+        spread = "1 part in 1e12" if runs == SHORT_RUNS else "2.5 parts in 1e11"
+        out[k] = f"{head} whose atol differed by up to {spread}; {WHY.get(kind, kind)}"
     return out

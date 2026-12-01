@@ -757,7 +757,7 @@ T_NEAR = (
     "SensitivityRefusedForParametersError",
     "#2056: a millionth before the tie, at rtol 1e-6, thr's, k's and th's columns are "
     "refused, the state crossing read as within 5e-6 of the time switch, where the two read "
-    "separate rate laws and their order does not matter (G7): no band of D14's permits it",
+    "separate rate laws and their order does not matter (G7): no band of D15's permits it",
 )
 P_MISSED = (
     AssertionError,

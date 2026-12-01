@@ -8,7 +8,7 @@ summary: "For contributors: what bngsim's ODE integrator owes at a rate-law swit
 [#1781](https://github.com/lanl/bngsim/issues/1781)). Phase 3's engine is built
 against this record, and phase 3's children are filed once it merges. Its
 decisions were taken by the maintainer, each as proposed: D1 to D13 on
-2026-11-29, D8 after a count of the corpora, and D14 and D15 on 2026-11-30, as
+2026-11-29, D8 after a count of the corpora, and D15 and D16 on 2026-11-30, as
 #2046 built the cases for the last gaps. They are listed at the end with the
 options not taken. A guarantee that rests on one names it.
 
@@ -524,11 +524,11 @@ state as on its surface at the switch time (#2056). `joint_pair`:
 two state switches located together, whose thresholds' columns owe a refusal at
 the tie (returned today, #2055), and whose other columns, which move neither
 crossing, are refused on some step sequences at rtol 1e-8 and on many at 1e-10
-and 1e-12 (#2092). The near ties (D14): `state_event_tie`, `state_time_sum`
+and 1e-12 (#2092). The near ties (D15): `state_event_tie`, `state_time_sum`
 and `state_time_and` with the event or the time switch a millionth either side
 of t*, within the run's accuracy at loose rtol: the columns the order decides
 (`state_event_tie`'s and `state_time_and`'s) are refused at rtol 1e-6 on both
-sides, as D14 permits, and come back the true order's at 1e-8 to 1e-12;
+sides, as D15 permits, and come back the true order's at 1e-8 to 1e-12;
 `state_time_sum`'s, which the order does not decide, are refused at rtol 1e-6 a
 millionth before t*, where no band permits it (#2056), and are right
 elsewhere. One batch of many: `many_switches_30`, `many_switches_300` and
@@ -678,7 +678,7 @@ does a flow's column (a's or b's) on a border of the kinds, which sorts the stat
 into a neighbouring kind; where W's flow carries the state to O's side, te's
 column, which has a value, is refused (#2056). `joint_pair`: two switches
 located together, classified together; `joint_corner`, the same pair where that
-classification has two solutions, which owes a refusal by name (D15): on main
+classification has two solutions, which owes a refusal by name (D16): on main
 the run chatters at the corner until its budget runs out at p = q = -1 (c1's and
 c2's columns refused by parameters at some rtols), and at p = -2, q = -0.5
 returns one of the two answers, Z on and X back, with no warning (#2055).
@@ -849,7 +849,7 @@ A refusal is told apart by its type, or, where its class is a plain
 The classes are in `python/bngsim/_exceptions.py` and the codes in
 `docs/reference/error-codes.md`. The suite held an owed refusal only to
 `SensitivityUnsupportedError` or a subclass; since #2046 it also holds one to a
-plain `SimulationError` by its code (`Owed.code`: D6's, D8's, D15's), and to
+plain `SimulationError` by its code (`Owed.code`: D6's, D8's, D16's), and to
 another path's refusal (the JAX path's `UsageError`). This record owes
 the narrower classes below (D12).
 
@@ -861,13 +861,13 @@ the narrower classes below (D12).
 | a column of a parameter that moves a state across a surface more than one solution leaves | owed | `SensitivityRefusedForParametersError`, D12 | G9, D13 | `surface_start` and `surface_event`, D13's rows (returned one-sided: #2055, #2056) |
 | a column that moves a state on its surface (at the start, or where an event leaves it) off it, at G9's other kinds, whose one-sided derivatives differ: a kink, which the suite owes a refusal at as at any other (#2046); and a flow's column on a border of the kinds, which sorts the state into a neighbouring kind | owed | `SensitivityRefusedForParametersError`, D12 | G9 | `surface_start` and `surface_event` (returned one-sided: #2055, #2056; refused as owed after an event at `park_o`); on the slide the columns have values, and their refusal is permitted (D4) |
 | a column an ulp from such a tie, where it has a value | permitted (D2) | `SensitivityRefusedForParametersError` | G7 | `coincident_and`, `coincident_state`, `switch_event` |
-| a column whose value two crossings' order decides, where a state crossing falls within the run's own accuracy of an event's or a time switch's instant but not on it; a column returned must be the true order's | permitted (D14) | `SensitivityRefusedForParametersError` | G7 | `state_event_tie` and `state_time_and`, their rows a millionth either side of t* (refused at rtol 1e-6, the true order's from 1e-8) |
+| a column whose value two crossings' order decides, where a state crossing falls within the run's own accuracy of an event's or a time switch's instant but not on it; a column returned must be the true order's | permitted (D15) | `SensitivityRefusedForParametersError` | G7 | `state_event_tie` and `state_time_and`, their rows a millionth either side of t* (refused at rtol 1e-6, the true order's from 1e-8) |
 | the columns of a slide, until the engine computes them | permitted (D4) | `SensitivityRefusedDuringRunError` (`sens.refused_during_run`) | G8 | `slide_constant`, `slide_species`, `slide_species_sbml`, `slide_time`, `slide_exit`, `slide_curved` |
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |
 | the columns of a parked stretch whose exit lies inside the run | permitted | `SensitivityRefusedForParametersError` (`parked_on_surface`), or `SensitivityRefusedDuringRunError` naming the branch it holds (`parked_event_onto`) | G9 | `parked_on_surface`, `parked_event_onto` |
 | a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
 | chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface, or at rtol 1e-12 a's and b's columns refused by parameters: #2057) |
-| two switches located together whose joint classification has more than one solution | owed (D15) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (today it chatters to its budget, or returns one answer with no warning: #2055) |
+| two switches located together whose joint classification has more than one solution | owed (D16) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (today it chatters to its budget, or returns one answer with no warning: #2055) |
 | a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
 | a switch a path cannot follow | owed | that path's refusal (D9) | G12 | `diffrax_state` (the JAX path's `UsageError`, `usage.method_unsupported`, which it gives today) |
 | a steady state Newton's branches do not settle on: its root on each branch vector lies where the signs give another | owed (D9) | a `SimulationError`; D9 names no code | G12 | `steady_slide_newton` (today the rest comes back with `converged=False`: #2058) |
@@ -954,7 +954,7 @@ double apart, the triangles' corners and a crossing that lands on an output time
 
 ## Decisions
 
-The maintainer took D1 to D13 on 2026-11-29 and D14 and D15 on 2026-11-30, each
+The maintainer took D1 to D13 on 2026-11-29 and D15 and D16 on 2026-11-30, each
 as proposed, and D8 as (b) once the corpora were counted. The options not taken
 stay listed with each, and why.
 
@@ -1189,7 +1189,10 @@ holds it while the other carries it away. Options:
 surface there has no derivative, and its refusal is owed as at a tie (D12).
 Its cases are `surface_start`'s and `surface_event`'s D13 rows (#2046).
 
-**D14. A state crossing within the run's accuracy of an instant** (G3, G7). A
+**D14** is #2071's to take: what phase 3 owes for a pair of crossings a state
+switch makes inside one step.
+
+**D15. A state crossing within the run's accuracy of an instant** (G3, G7). A
 state crossing is located only to the run's own accuracy (G3). Where it falls
 that near an event's time or a time switch's, but not on it, the true order of
 the two is known, and the run may not know it. A plain run is owed either way:
@@ -1214,7 +1217,7 @@ and holds every column returned to the true order's: `state_event_tie`'s and
 `state_time_and`'s rows a millionth of a time unit either side of t* (#2046).
 In `state_time_sum`, where the order decides nothing, the columns are owed.
 
-**D15. Two switches located together whose joint classification has more than
+**D16. Two switches located together whose joint classification has more than
 one solution** (G9). G9 classifies switches located together jointly, each
 one's flows read with the others on the branches the rule gives them. With
 `X' = if(Z > c, p, 1)` and `Z' = if(X > c, q, 1)`, p and q both negative, X and
@@ -1251,9 +1254,9 @@ Nothing, since #2046 added a case for each line this list held:
   `many_switches_300` and `many_switches_3000`;
 - a state switch within the run's tolerance of an event's time, or of a time
   switch's, but not on it (#945): `state_event_tie`'s, `state_time_sum`'s and
-  `state_time_and`'s rows a millionth either side of t*, under D14;
+  `state_time_and`'s rows a millionth either side of t*, under D15;
 - two switches located together whose joint classification has two solutions:
-  `joint_corner`, under D15.
+  `joint_corner`, under D16.
 
 ## The cases, and the guarantees each checks
 

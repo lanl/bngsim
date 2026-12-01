@@ -2502,7 +2502,7 @@ def _decay(p: dict, t, x0: float, name: str) -> tuple[dict, dict]:
 
 
 #: How near an instant a state crossing may fall, relatively, for the columns
-#: whose order it decides to be refused by name (#2046 part 3's decision): far
+#: whose order it decides to be refused by name (D15, #2046 part 3's decision): far
 #: wider than any band of the run's own tolerance the suite sweeps (main's,
 #: measured at t* = 4.58, reaches 1e-5 at rtol 1e-6 and 2e-8 to 5e-8 at 1e-8,
 #: from 100 times the run's tolerance on the residual), and far narrower than a
@@ -2878,7 +2878,7 @@ def twisting():
 
 
 #: The code a run owes where two switches located together have more than one
-#: joint classification (#2046 part 3's decision, as D5 refuses two slides'
+#: joint classification (D16, #2046 part 3's decision, as D5 refuses two slides'
 #: joint branch).
 BRANCH_NOT_UNIQUE_CODE = "solver.branch_not_unique"
 
@@ -2904,7 +2904,7 @@ def joint_corner():
         check(p)
         return Owed(
             "both switches are located at one instant, and their joint classification has two "
-            "solutions: no one answer (#2046's decision, as D5)",
+            "solutions: no one answer (D16, as D5 for two slides' joint branch)",
             "SimulationError",
             BRANCH_NOT_UNIQUE_CODE,
         )

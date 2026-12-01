@@ -578,7 +578,8 @@ def _input(section, carried=None, near_text=None, overrides=None, short=(), more
         KIND_OVERRIDES=overrides or {},
         NEAR_MARK_PHRASE={"moved": "with #1998's moved state"},
         DOC="A test table.",
-        TAIL="ALL = {k: (p, w, RUNS) for k, (p, w) in FLIPS.items()}\n\n\n"
+        TAIL=I.TAIL.split("#: Every case's flips, by key.\n", 1)[0]
+        + "ALL = {k: (p, w, RUNS) for k, (p, w) in FLIPS.items()}\n\n\n"
         + I.TAIL[I.TAIL.index("def for_case") :],
     )
 
@@ -1965,7 +1966,7 @@ def test_2046s_part_3_claims_the_twins_and_the_near_ties_on_1915s_runs():
 
 def test_part_3s_own_kinds_name_only_the_failures_their_texts_name():
     """At ``joint_corner`` a run chattering to its budget, one returned where
-    D15's refusal is owed and a column refused by parameters each have a
+    D16's refusal is owed and a column refused by parameters each have a
     kind, joined where a point fails more than one way; in
     ``many_switches_300`` a copy's k column past the judge at rtol 1e-10 or
     1e-12 does, and nothing else."""

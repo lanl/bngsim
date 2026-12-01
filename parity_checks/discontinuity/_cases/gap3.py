@@ -4,7 +4,7 @@ case (G12), the JAX path on a time pulse and on a state switch, and the
 steady-state solver on a state switch and on a clock window (G12, D9), N
 copies of one step switch (#1781's "many switches" risk), Zeno behaviour on a
 state switch whose gaps shrink geometrically (G10, D6), and a joint
-classification with two solutions (#2046's decision). The near ties, a state
+classification with two solutions (D16). The near ties, a state
 crossing within the run's accuracy of an instant, are rows of part 2's tie
 cases (``gap2.py``).
 
@@ -51,7 +51,7 @@ TWIN = "ode-compiled"
 #: State-switch cases left untwinned, each with its reason.
 UNTWINNED = {
     "cube_switch": "it runs both engines already, ode-interpreted and ode-compiled",
-    "graze_exact": "it has no plain run: its plain Y reads the graze's own error",
+    "graze_exact": "it sweeps no plain run, whose Y would read the graze's own error",
     "many_switches_300": "its 600 species pass codegen's 256, so ode's plain runs compile",
     "many_switches_3000": "its 6,000 species pass codegen's 256, so ode's plain runs compile",
 }
@@ -582,7 +582,7 @@ _CASES = (
             "switch with the other on the branch the rule gives has two solutions (X on and Z "
             "back, or Z on and X back), and the condition as written, both below, carries both "
             "across. No one answer: every point owes a refusal by name, solver.branch_not_unique "
-            "(#2046's decision, as D5). The run is cut at 1 s: on main it chatters at the corner "
+            "(D16, as D5 for two slides' joint branch). The run is cut at 1 s: on main it chatters at the corner "
             "until its budget runs out."
         ),
     ),
@@ -625,18 +625,18 @@ NEWTON_REST = (
 CORNER_STALL = (
     "SimulationTimeout",
     "#2055: at the joint corner, where reading the two switches together has two answers, the "
-    "run chatters until the case's 1 s runs out, where D15 owes solver.branch_not_unique",
+    "run chatters until the case's 1 s runs out, where D16 owes solver.branch_not_unique",
 )
 CORNER_COLS = (
     "SensitivityRefusedForParametersError",
     "#2055: c1's and c2's columns are refused by parameters, the two switches read as crossing "
-    "at one instant (sens.refused_for_parameters), where D15 owes the run's own refusal, "
+    "at one instant (sens.refused_for_parameters), where D16 owes the run's own refusal, "
     "solver.branch_not_unique",
 )
 CORNER_RETURNED = (
     AssertionError,
     "#2055: the run returns one of the corner's two answers (Z on and X back) with no warning, "
-    "where D15 owes solver.branch_not_unique",
+    "where D16 owes solver.branch_not_unique",
 )
 CORNER_ROW = {"p": -2.0, "q": -0.5}
 LOOSE = ("1e-06", "1e-08", "1e-10")

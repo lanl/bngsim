@@ -1328,9 +1328,9 @@ Part 3 adds a case for each of the contract's last gaps (`_cases/gap3.py`), and
 rows to part 2's tie cases, each against a closed form, a limit or a refusal the
 contract owes. With it the contract's "What no case checks yet" is empty. Two of
 its lines waited on decisions the contract had not taken, and the maintainer took
-both on 2026-11-30: D14 (a state crossing within the run's accuracy of an
+both on 2026-11-30: D15 (a state crossing within the run's accuracy of an
 instant: the columns the order decides may be refused by name, never returned
-in the wrong order) and D15 (two switches whose joint classification has two
+in the wrong order) and D16 (two switches whose joint classification has two
 solutions: refused by name, `solver.branch_not_unique`).
 
 | gap | case | what | owed |
@@ -1343,8 +1343,8 @@ solutions: refused by name, `solver.branch_not_unique`).
 | 9 | `steady_clock_window` | `steady_counter_window`'s march on clocks at rates 2 and 0.5, and a wide window, by integration only: the rest depends on the path, which Newton's root does not see | values |
 | 12 | `many_switches_30`, `_300`, `_3000` | N independent copies of one step switch, crossed one at a time (`s = 4`) and all at one instant (`s = 0`); `_3000` plain runs at rtol 1e-8 only | values; their run times are recorded |
 | Zeno | `zeno_state` | the twisting oscillator x'' = -a·sign(x) - b·sign(x'), a > b > 0, as two species: crossings of both surfaces whose gaps shrink by q = sqrt((a - b)/(a + b)), accumulating at t_inf | D6's `solver.chattering` on every point: every window reaches t_inf |
-| D14 | `state_event_tie`, `state_time_sum`, `state_time_and` | rows with the event or the time switch a millionth either side of t* | plain runs, values; the columns the order decides may be refused by name, never returned in the wrong order |
-| D15 | `joint_corner` | `joint_pair`'s model with p and q both negative: two joint classifications leave the corner | `solver.branch_not_unique` on every point |
+| D15 | `state_event_tie`, `state_time_sum`, `state_time_and` | rows with the event or the time switch a millionth either side of t* | plain runs, values; the columns the order decides may be refused by name, never returned in the wrong order |
+| D16 | `joint_corner` | `joint_pair`'s model with p and q both negative: two joint classifications leave the corner | `solver.branch_not_unique` on every point |
 
 **What the frame gains.** `Axes.plain_engines` twins each plain point on
 another engine. `Limit` may owe a refusal (`Limit.owes`), as Newton's on a
@@ -1379,7 +1379,7 @@ returned.
   code's had, and the twins the 12 that earlier reviews' own draws found. The
   other 244 twins are of older cases that sweep no columns, whose `ode` points
   ran on the interpreter all along.
-- **`joint_corner`** (D15): on main the run chatters at the corner until its
+- **`joint_corner`** (D16): on main the run chatters at the corner until its
   1 s runs out at p = q = -1, its c1 and c2 columns refused by parameters at
   some rtols, and at p = -2, q = -0.5 returns one of the two answers (Z on, X
   back) with no warning: 56 marks on #2055 (16 of them on the compiled twins),
@@ -1393,7 +1393,7 @@ returned.
   refusal is owed (#2058). `steady_switch` and `steady_clock_window` are right.
 - **The JAX path** (D9): `diffrax_window` is right, and `diffrax_state` is
   refused by name as owed.
-- **The near ties** (D14): the columns the order decides are refused at rtol
+- **The near ties** (D15): the columns the order decides are refused at rtol
   1e-6 on both sides, as permitted, and come back the true order's from 1e-8;
   `state_time_sum`'s, which the order does not decide, are refused at rtol 1e-6
   a millionth before t* (4 marks on #2056).
