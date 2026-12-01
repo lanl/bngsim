@@ -616,6 +616,13 @@ void NetworkModel::refresh_derived_params(int skip_param_idx) {
 // two sites still agree. An advanced run is not ambiguous, which is why only it
 // is carved out.
 //
+// Nor is an assignment that gave the species another value than its IC did at
+// the time (issue #2120). A later set_param can move the IC onto that value,
+// and the value test then read the caller's number as the IC: the next write
+// of the parameter re-dosed it away, and the #113 seeding gave it the IC's
+// derivative (dB/dk0 = 2 for a B the caller set, where it is 0). Such a
+// species carries Species::ic_superseded, which both sites read.
+//
 // Every ref is re-resolved, not just the refs naming the written parameter:
 // after the derived-parameter re-evaluation above, ANY ref may have moved, and
 // re-resolving one that did not is a no-op. Empty for all but a handful of
@@ -629,7 +636,11 @@ void NetworkModel::refresh_param_ref_ics() {
         auto &sp = impl_->species[static_cast<std::size_t>(ref.first)];
         const double val = resolve_ic_from_param(
             sp, impl_->parameters[static_cast<std::size_t>(ref.second)].value);
-        const bool at_baseline = (sp.concentration == sp.initial_conc) && !impl_->ic_state_dirty;
+        // An assignment that superseded the IC keeps it superseded where the
+        // IC moves onto the assigned value (issue #2120): the next write of
+        // the parameter re-dosed the caller's value away.
+        const bool at_baseline =
+            (sp.concentration == sp.initial_conc) && !sp.ic_superseded && !impl_->ic_state_dirty;
         sp.initial_conc = val;
         sp.declared_negative = val < 0.0; // issue #706
         if (at_baseline)
@@ -671,7 +682,8 @@ void NetworkModel::refresh_compartment_volume_state() {
         if (std::isnan(sp.initial_amount) || impl_->ic_baseline_saved)
             continue;
         const double ic = (v != 0.0) ? sp.initial_amount / v : sp.initial_amount;
-        const bool at_baseline = (sp.concentration == sp.initial_conc) && !impl_->ic_state_dirty;
+        const bool at_baseline = (sp.concentration == sp.initial_conc) && !sp.ic_superseded &&
+                                 !impl_->ic_state_dirty; // issue #2120
         sp.initial_conc = ic;
         sp.declared_negative = ic < 0.0; // issue #706
         if (at_baseline)
@@ -701,6 +713,7 @@ std::vector<std::string> NetworkModel::param_names() const {
 void NetworkModel::reset() {
     for (auto &s : impl_->species) {
         s.concentration = s.initial_conc;
+        s.ic_superseded = false; // issue #2120
     }
     impl_->current_time = 0.0;
     // A fresh start for the events too (issue #693).
@@ -733,6 +746,7 @@ void NetworkModel::reset() {
 void NetworkModel::save_concentrations() {
     for (auto &s : impl_->species) {
         s.initial_conc = s.concentration;
+        s.ic_superseded = false; // the state is the baseline now (issue #2120)
     }
     impl_->baseline_ssa_counts_stored = impl_->ssa_counts_stored; // issue #1463
     // The current state is now the baseline ICs, so a subsequent reset() returns
@@ -877,6 +891,10 @@ void NetworkModel::set_concentration(const std::string &name, double value) {
         value *= ssa_storage_scale(*impl_, sp, rules);
     }
     sp.concentration = value;
+    // Issue #2120: a value its declared IC does not give it supersedes the IC
+    // for good (until reset); the value the IC gives is the ambiguous case
+    // #113 keeps the IC for.
+    sp.ic_superseded = (sp.concentration != sp.initial_conc);
     // GH #210 — setting a species to a literal value is a fresh initial-condition
     // assignment (its θ-derivative is 0), NOT a carried-over dynamics state, so
     // it does NOT mark the state dirty: a reset()+set_concentration() IC setup
@@ -926,6 +944,9 @@ void NetworkModel::set_state_from(const double *in) {
     auto &sp = impl_->species;
     for (std::size_t i = 0; i < sp.size(); ++i)
         sp[i].concentration = in[i];
+    // The solvers write and put back states through here, so it leaves
+    // Species::ic_superseded alone; Model.set_state marks a caller's state
+    // (mark_ic_superseded_by_value, issue #2120).
     // GH #210 — external state injection (GH #102 hybrid orchestrator) is treated
     // as a fresh initial condition for sensitivity seeding (we have no dx/dθ for
     // an externally-supplied state). It invalidates any pending carry-over seed
@@ -982,6 +1003,31 @@ bool NetworkModel::advanced_since_baseline() const { return impl_->advanced_sinc
 
 void NetworkModel::set_advanced_since_baseline(bool advanced) {
     impl_->advanced_since_baseline = advanced;
+}
+
+std::vector<int> NetworkModel::ic_superseded_species() const {
+    std::vector<int> out;
+    const auto &sp = impl_->species;
+    for (std::size_t i = 0; i < sp.size(); ++i)
+        if (sp[i].ic_superseded)
+            out.push_back(static_cast<int>(i));
+    return out;
+}
+
+void NetworkModel::mark_ic_superseded_by_value() {
+    for (auto &s : impl_->species)
+        s.ic_superseded = (s.concentration != s.initial_conc);
+}
+
+void NetworkModel::set_ic_superseded_species(const std::vector<int> &species_idx0) {
+    auto &sp = impl_->species;
+    for (auto &s : sp)
+        s.ic_superseded = false;
+    for (const int i : species_idx0) {
+        if (i < 0 || i >= static_cast<int>(sp.size()))
+            throw std::out_of_range("species index out of range: " + std::to_string(i));
+        sp[static_cast<std::size_t>(i)].ic_superseded = true;
+    }
 }
 
 const std::vector<double> &NetworkModel::pending_sens_seed() const {

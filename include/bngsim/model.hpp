@@ -968,6 +968,18 @@ class NetworkModel {
     bool advanced_since_baseline() const;
     void set_advanced_since_baseline(bool advanced);
 
+    // The 0-based species whose declared initial condition an assignment has
+    // superseded (Species::ic_superseded, issue #2120), and the setter that
+    // marks exactly those: for a protocol primitive that puts a captured state
+    // back, which set_state() alone would read again from the values.
+    std::vector<int> ic_superseded_species() const;
+    void set_ic_superseded_species(const std::vector<int> &species_idx0);
+    // Mark each species superseded exactly where its value is not its declared
+    // initial condition's: what an assignment of the whole state says
+    // (Model.set_state). set_state_from() does not, since the solvers write and
+    // put back states through it.
+    void mark_ic_superseded_by_value();
+
     // The prior phase's final species forward-sensitivity matrix dx/dθ, stored
     // row-major as [species_idx * n_params + param_idx] (n_species × n_params),
     // captured by the simulator at the end of a parameter-sensitivity run. The

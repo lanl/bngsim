@@ -89,6 +89,17 @@ struct Species {
     double initial_conc;  // initial concentration (for reset)
     bool fixed;           // boundary condition ($-prefixed species)
 
+    // Issue #2120: an assignment (set_concentration, Model.set_state) gave this
+    // species a value its declared initial condition did not give it at the
+    // time, so that condition no longer describes it, whatever later moves
+    // `initial_conc` onto the same number (a set_param of the parameter it
+    // names). The #113 seeding and the #79 re-dose read it beside the value
+    // test `concentration != initial_conc`, which alone took a coincidence for
+    // the condition. Cleared by reset() and save_concentrations(), and by an
+    // assignment of the value the condition gives (the ambiguous case #113
+    // keeps the row for); copied by clone().
+    bool ic_superseded = false;
+
     // Storage→amount conversion factor used by the SSA fire step. The SBML
     // loader stores species values as `amount/V_c` regardless of hOSU, so
     // each ±1 amount fire is `±1/V_c` in storage units. Set to the species's

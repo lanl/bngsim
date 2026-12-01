@@ -303,6 +303,10 @@ class NetworkModel:
         """
         Why the last set_functional_jacobian call returned False, or None after one that returned True (issue #534). A dict: 'kind' ('fd_mismatch', 'nonfinite_entry', 'term_outside_pattern', 'compile_failed', 'bad_reaction_index', 'bad_observable_index', 'baked_volume', 'no_sparsity'); 'rxn_idx', 'per_observable' and 'target_idx' for the term the decline came from; 'row' and 'col' (0-based species indices) for the entry; 'probe' (0 is the seed state), 'analytical' and 'finite_difference' for the self-check's verdicts; 'n_nonfinite' for how many entries were non-finite; 'detail' for a compiler's message.
         """
+    def mark_ic_superseded_by_value(self) -> None:
+        """
+        Mark each species superseded (ic_superseded_species) exactly where its value is not its declared initial condition's: what Model.set_state() says of a state the caller assigns whole (issue #2120).
+        """
     def pending_sensitivity_seed(self) -> numpy.typing.NDArray[numpy.float64]:
         """
         The pending carry-over forward-sensitivity seed dx/dθ as an (n_species, n_params) ndarray, or shape (0, 0) when none is pending. Columns are pending_sensitivity_seed_param_names() (GH #210).
@@ -475,6 +479,14 @@ class NetworkModel:
         """
     @ic_state_dirty.setter
     def ic_state_dirty(self, arg1: bool) -> None:
+        ...
+    @property
+    def ic_superseded_species(self) -> numpy.typing.NDArray[numpy.int64]:
+        """
+        The 0-based species (int64 ndarray) whose declared initial condition an assignment has superseded: set_concentration() or Model.set_state() gave each a value its initial condition did not give it then. Its parameter-graph sensitivity seed is dropped and set_param() does not re-dose it, even where a later set_param() moves the condition onto the same value (issue #2120). Cleared by reset() and save_concentrations(), and for a species by an assignment of the value its condition gives; copied by clone(); left as it is by set_state(), which the solvers write through. Writable so a protocol primitive that puts a captured state back can put the marks back with it.
+        """
+    @ic_superseded_species.setter
+    def ic_superseded_species(self, arg1: typing.Annotated[numpy.typing.ArrayLike, numpy.int64]) -> None:
         ...
     @property
     def jacobian_sparsity(self) -> dict:

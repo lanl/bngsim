@@ -322,6 +322,13 @@ def _put_start(model: Model, rec: dict[str, Any]) -> None:
     # them against the start, as any run does.
     held = run.get("concentrations_set")
     model._conc_set = None if held is None else {str(k): float(v) for k, v in held.items()}
+    if held:
+        # Each is a start of the caller's own, which the species' initial
+        # condition no longer reaches, though a set_param since may have moved
+        # the condition onto it (issue #2120): marked so, as in the run.
+        index = {n: i for i, n in enumerate(model.species_names)}
+        claimed = [index[n] for n in held if n in index]
+        core.ic_superseded_species = np.union1d(core.ic_superseded_species, claimed)
     carry = _record.carry_state(run["start_carry"])
     if carry is not None:
         core.set_event_carry_state(carry)

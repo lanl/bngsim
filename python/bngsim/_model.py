@@ -153,6 +153,7 @@ class Model:
         "_named_ssa_counts",
         "_named_advanced",
         "_named_advanced_since_baseline",
+        "_named_ic_superseded",
         "_declared_ic_sens",
         "_ic_write_log",
         "_conc_set",
@@ -455,6 +456,11 @@ class Model:
         # carried-over mark back with it, so a sensitivity run from it raises.
         self._named_advanced: set[str] = set()
         self._named_advanced_since_baseline: set[str] = set()
+        # Issue #2120: each label's species whose initial condition an
+        # assignment had superseded when it was saved, which a restore marks
+        # again: set_state() reads the marks from the values alone, and a
+        # set_param since may have moved a condition onto a saved value.
+        self._named_ic_superseded: dict[str, np.ndarray] = {}
         # Issue #111: ∂x_k(0)/∂θ declared by a per-point hook for the initial
         # conditions it assigns, ``{species: {param: value}}``. Written by
         # declare_ic_sensitivity(); read and cleared per point by
@@ -1758,6 +1764,7 @@ class Model:
         m._named_ssa_counts = set(self._named_ssa_counts)  # issue #1463
         m._named_advanced = set(self._named_advanced)  # issue #1528
         m._named_advanced_since_baseline = set(self._named_advanced_since_baseline)
+        m._named_ic_superseded = {k: v.copy() for k, v in self._named_ic_superseded.items()}
         # Issue #111: pending IC-sensitivity declarations travel with the snapshot
         # they describe. The write log does not: it belongs to whoever armed it on
         # the original, and a clone is not inside that scope.
@@ -2302,6 +2309,9 @@ class Model:
             self._named_advanced_since_baseline.add(key)
         else:
             self._named_advanced_since_baseline.discard(key)
+        # ...and which species an assignment had taken off their initial
+        # conditions (issue #2120).
+        self._named_ic_superseded[key] = np.asarray(core.ic_superseded_species)
 
     def restore_concentrations(self, label: str | None = None) -> None:
         """Restore species concentrations from a saved snapshot.
@@ -2349,8 +2359,15 @@ class Model:
         # state's derivative) — so re-install this snapshot's own, if it has one.
         self._core.set_state(snapshot)
         self._core.ssa_counts_stored = key in self._named_ssa_counts  # issue #1463
-        # A snapshot's history is not kept (issue #2014).
+        # A snapshot's history is not kept (issue #2014), but its superseded
+        # initial conditions are, beside those its values differ from now
+        # (issue #2120).
         self._conc_set = None
+        core = self._core
+        core.mark_ic_superseded_by_value()
+        held = self._named_ic_superseded.get(key)
+        if held is not None and held.size:
+            core.ic_superseded_species = np.union1d(core.ic_superseded_species, held)
         if self._ic_write_log is not None:
             self._ic_write_log.add("*")
         seeded = self._named_sens_seeds.get(key)
@@ -2449,10 +2466,12 @@ class Model:
         ``∂x_k(0)/∂θ = 0``. It therefore supersedes whatever the species' declared
         initial condition depended on — if the ``.net`` set it from a parameter
         (``R() R0``), that parameter no longer reaches this species' IC and its seed
-        row is dropped (issue #113). A value equal to the one the species'
-        initial condition already gives it supersedes nothing, and its
-        ``∂x_k(0)/∂θ`` still follows that condition: the species whose rows are
-        dropped are those whose value differs from the initial conditions'.
+        row is dropped (issue #113). It stays dropped until :meth:`reset`, and a
+        :meth:`set_param` of that parameter leaves the species at the value set,
+        even where it moves the condition onto that value (issue #2120). A value
+        equal to the one the species' initial condition gives it when set
+        supersedes nothing: its ``∂x_k(0)/∂θ`` still follows that condition, and
+        so does the species, at a later :meth:`set_param`.
         When the value you assign *does* depend on a
         differentiated parameter, say so with :meth:`declare_ic_sensitivity`.
         On a state a run advanced, the other species are still ``x(θ)``: a
@@ -2472,20 +2491,27 @@ class Model:
     def _start_set(
         self, state: np.ndarray | None = None, started_from: str | None = None
     ) -> dict[str, float] | None:
-        """The species the caller set with :meth:`set_concentration`, by the
-        model's name, with the value each was given, where the state (*state*,
-        a run's start, or the live one) is the model's loaded initial
-        conditions with those set, and nothing else has written it since: no
-        run's end state, :meth:`set_state` or restored named snapshot. ``{}``
-        for the initial conditions with none set, ``None`` for a state of
-        another history (issue #2014).
+        """The species the caller set with :meth:`set_concentration` to a start
+        of its own, by the model's name, with the value each was given, where
+        the state (*state*, a run's start, or the live one) is the model's
+        loaded initial conditions with those set, and nothing else has written
+        it since: no run's end state, :meth:`set_state` or restored named
+        snapshot. ``{}`` for the initial conditions with none set, ``None``
+        for a state of another history (issue #2014).
+
+        A species is listed where its initial condition no longer reaches it
+        (``core.ic_superseded_species``, issue #2120): set to another value
+        than the condition gave it, it holds that value through any
+        :meth:`set_param`, and its start's derivative is 0. A species set to
+        the value its condition gives, or since re-dosed by a
+        :meth:`set_param` of a parameter its condition names, still follows
+        the condition, and is checked as one that was not set. After an
+        unlabeled :meth:`save_concentrations` no condition reaches any species,
+        and each one set is listed.
 
         Each value, and every other species' agreement with the initial
         conditions, is checked against the state, so a write this does not
-        know of gives ``None``, never a claim the state does not bear out. A
-        species set and since put back on the initial conditions' value (a
-        ``set_param`` that re-doses it from the parameter its initial
-        condition names) is no longer one the caller set, and is left out.
+        know of gives ``None``, never a claim the state does not bear out.
         *started_from* is :func:`bngsim._simulator._start_record`'s verdict on
         the state, where the caller has it: ``"initial"`` with none set needs
         no look at the vector."""
@@ -2493,26 +2519,35 @@ class Model:
         core = self._core
         if held is None or core.advanced_since_baseline:
             return None
-        if not held and started_from == "initial":
+        superseded = set(core.ic_superseded_species.tolist())
+        if not held and not superseded and started_from == "initial":
             return {}
         now = np.asarray(core.get_state() if state is None else state, dtype=np.float64)
         initial = np.asarray(core.get_initial_state(), dtype=np.float64)
         if now.shape != initial.shape:
             return None
         index = {n: i for i, n in enumerate(core.species_names)}
+        if core.ic_baseline_saved:
+            # A saved baseline is a list of numbers, which no condition
+            # reaches (the seeding retires every row): each species set in it
+            # is a start of the caller's own.
+            superseded |= {index[n] for n in held if n in index}
         free = np.ones(now.shape, dtype=bool)
-        same = (now == initial) | (np.isnan(now) & np.isnan(initial))
         claim: dict[str, float] = {}
         for name, value in held.items():
             i = index.get(name)
             if i is None:
                 return None
+            if i not in superseded:
+                continue  # it follows its initial condition, checked below
             x = float(now[i])
-            if x == value or (math.isnan(x) and math.isnan(value)):
-                free[i] = False
-                claim[name] = value
-            elif not same[i]:
+            if not (x == value or (math.isnan(x) and math.isnan(value))):
                 return None
+            free[i] = False
+            claim[name] = value
+        if any(free[i] for i in superseded):
+            return None  # superseded by a write this did not see
+        same = (now == initial) | (np.isnan(now) & np.isnan(initial))
         if not bool(same[free].all()):
             return None
         return claim
@@ -2623,6 +2658,10 @@ class Model:
             :attr:`n_species`.
         """
         self._core.set_state(np.asarray(state, dtype=np.float64))
+        # Each species the state takes off its initial condition is superseded
+        # until reset(), even where a set_param moves the condition onto its
+        # value later; one the state leaves on it is not (issue #2120).
+        self._core.mark_ic_superseded_by_value()
         self._declared_ic_sens.clear()
         self._conc_set = None  # a vector of unknown history (issue #2014)
         if self._ic_write_log is not None:
@@ -2779,9 +2818,10 @@ class Model:
         # report *its* rows. Reporting {} here would be a silent under-count.
         live = np.asarray(self.get_state(), dtype=np.float64)
         baseline = np.asarray(self._core.get_initial_state(), dtype=np.float64)
+        superseded = set(self._core.ic_superseded_species.tolist())  # issue #2120
         for sp_i, p_i in self._core.species_ic_param_refs:
             pname = pnames[p_i]
-            if pname not in wanted or live[sp_i] != baseline[sp_i]:
+            if pname not in wanted or live[sp_i] != baseline[sp_i] or sp_i in superseded:
                 continue
             out.setdefault(species[sp_i], {})[pname] = 1.0
         return out
@@ -2854,7 +2894,11 @@ class Model:
         A caller that re-asserts a species' *own* IC value keeps its row: the
         assignment and the expression then agree numerically, and which of the two
         was meant is genuinely ambiguous — ``declare_ic_sensitivity`` says so
-        either way.
+        either way. An assignment of another value supersedes the condition for
+        good, until :meth:`reset`, even where a later :meth:`set_param` moves
+        the condition onto that value (``core.ic_superseded_species``, issue
+        #2120): the value test alone gave such a species its condition's
+        derivative.
         """
         rows = {entry[0] for entry in seeds}
         if not rows:
@@ -2862,6 +2906,9 @@ class Model:
         live = np.asarray(self.get_state(), dtype=np.float64)
         baseline = np.asarray(self._core.get_initial_state(), dtype=np.float64)
         moved = {int(i) for i in np.nonzero(live != baseline)[0]}
+        # ...or an assignment set it off the condition, which a set_param has
+        # since moved onto the same value (issue #2120).
+        moved |= set(self._core.ic_superseded_species.tolist())
         if not moved:
             return set()
         spoken_for = {i for i, name in enumerate(self.species_names) if name in declared}

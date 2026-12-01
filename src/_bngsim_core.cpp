@@ -2335,6 +2335,39 @@ PYBIND11_MODULE(_bngsim_core, m) {
                       "state a run moved off the baseline (issue #1528). Writable so a "
                       "protocol primitive that puts a captured state back can put the flag "
                       "back with it.")
+        .def_property(
+            "ic_superseded_species",
+            [](const bngsim::NetworkModel &self) {
+                const std::vector<int> idx = self.ic_superseded_species();
+                py::array_t<int64_t> out(static_cast<py::ssize_t>(idx.size()));
+                auto *p = out.mutable_data();
+                for (std::size_t i = 0; i < idx.size(); ++i)
+                    p[i] = idx[i];
+                return out;
+            },
+            [](bngsim::NetworkModel &self,
+               py::array_t<int64_t, py::array::c_style | py::array::forcecast> arr) {
+                if (arr.ndim() != 1)
+                    throw py::value_error("ic_superseded_species expects a 1-D array");
+                std::vector<int> idx(static_cast<std::size_t>(arr.shape(0)));
+                const auto *p = arr.data();
+                for (std::size_t i = 0; i < idx.size(); ++i)
+                    idx[i] = static_cast<int>(p[i]);
+                self.set_ic_superseded_species(idx);
+            },
+            "The 0-based species (int64 ndarray) whose declared initial condition an "
+            "assignment has superseded: set_concentration() or Model.set_state() gave each a "
+            "value its initial condition did not give it then. Its parameter-graph "
+            "sensitivity seed is dropped and set_param() does not re-dose it, even where a "
+            "later set_param() moves the condition onto the same value (issue #2120). "
+            "Cleared by reset() and save_concentrations(), and for a species by an "
+            "assignment of the value its condition gives; copied by clone(); left as it is "
+            "by set_state(), which the solvers write through. Writable so a protocol "
+            "primitive that puts a captured state back can put the marks back with it.")
+        .def("mark_ic_superseded_by_value", &bngsim::NetworkModel::mark_ic_superseded_by_value,
+             "Mark each species superseded (ic_superseded_species) exactly where its value is "
+             "not its declared initial condition's: what Model.set_state() says of a state "
+             "the caller assigns whole (issue #2120).")
         .def_property_readonly(
             "ic_baseline_saved", &bngsim::NetworkModel::ic_baseline_saved,
             "True once save_concentrations() has redefined the IC baseline "

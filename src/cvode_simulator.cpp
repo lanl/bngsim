@@ -6886,8 +6886,8 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
                 // no longer has. (The Python injection path above applies the
                 // same rule, plus issue #111's explicit declarations.)
                 const auto &sp = species_vec[static_cast<std::size_t>(species_idx0)];
-                if (sp.concentration != sp.initial_conc) {
-                    continue;
+                if (sp.concentration != sp.initial_conc || sp.ic_superseded) {
+                    continue; // ...or kept off it, issue #2120
                 }
                 for (const int iS : it->second) {
                     N_VGetArrayPointer(yS_guard[iS])[species_idx0] = 1.0;

@@ -2160,9 +2160,12 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
                 "gave it",
             )
         free[i] = False
-        # A species set to the file's own start is no change to give.
-        if not (x == own[i] or (math.isnan(x) and math.isnan(own[i]))):
-            starts[s] = value
+        # Each is a start of the caller's own, whose initial condition no
+        # longer reaches it, given even where the file's start at the run's
+        # parameters is the same number: its derivative is 0 in bngsim, and
+        # the engine's must be too (issue #2120). A species set to the value
+        # its condition gave follows the condition, and is not in the record.
+        starts[s] = value
     if not np.allclose(start[free], own[free], rtol=1e-12, atol=0.0, equal_nan=True):
         return _verdict(
             name,

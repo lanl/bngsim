@@ -3740,8 +3740,8 @@ static std::vector<double> ss_start_state_sensitivity(const NetworkModel &model,
             continue;
         }
         const auto &sp = species[static_cast<size_t>(ref.first)];
-        if (sp.concentration != sp.initial_conc) {
-            continue;
+        if (sp.concentration != sp.initial_conc || sp.ic_superseded) {
+            continue; // issue #2120
         }
         for (const int p : it->second) {
             dx0[static_cast<size_t>(ref.first) * np + p] = 1.0 / divisors[r];

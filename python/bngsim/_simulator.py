@@ -806,6 +806,17 @@ def _start_record(core, state: np.ndarray | None = None) -> tuple[str, np.ndarra
     return started_from, state
 
 
+def _put_back(model: Model, state: np.ndarray, superseded: np.ndarray) -> None:
+    """``model.set_state(state)``, with *superseded* marked as well as the
+    species whose value the write takes off their initial conditions: a state
+    put back, whose species an assignment had taken off their conditions
+    before a set_param moved a condition onto the value (issue #2120)."""
+    model.set_state(state)
+    if superseded.size:
+        core = model._core
+        core.ic_superseded_species = np.union1d(core.ic_superseded_species, superseded)
+
+
 def _warn_if_start_restarts_the_clock(
     model,
     t_start: float,
@@ -7851,6 +7862,9 @@ class Simulator:
             before = np.asarray(core.get_initial_state(), dtype=float)
             seeded = np.zeros(len(before), dtype=bool)
             on = (state == before) | (np.isnan(state) & np.isnan(before))
+            # A species an assignment took off its condition is off it, where
+            # a set_param has moved the condition onto its value (issue #2120).
+            on[list(core.ic_superseded_species)] = False
             # In a sensitivity scan no write moves a species, so one that sits on
             # its initial condition is dropped too, where a scan value asks for
             # another: a scan of only the value held asks it for nothing.
@@ -8007,6 +8021,9 @@ class Simulator:
         core = model._core
         params_before = [model.get_param(p) for p in names]
         base_state = np.asarray(model.get_state(), dtype=np.float64)
+        # The species an assignment took off their initial conditions before
+        # the hook, which each probe from base_state puts back (issue #2120).
+        base_superseded = core.ic_superseded_species
 
         model._declared_ic_sens.clear()
         model._ic_write_log = set()
@@ -8045,7 +8062,15 @@ class Simulator:
         resolved = seed.copy()
         if probe_rows:
             measured = self._probe_on_point_ic_sens(
-                on_point, value, seed, names, base_state, post_state, params_before, probe_rows
+                on_point,
+                value,
+                seed,
+                names,
+                base_state,
+                post_state,
+                params_before,
+                probe_rows,
+                base_superseded=base_superseded,
             )
             resolved[probe_rows, :] = measured[probe_rows, :]
         return self._apply_declared_ic_sens(resolved, names, declared)
@@ -8100,6 +8125,8 @@ class Simulator:
         post_state: np.ndarray,
         nominal_params: list[float],
         probe_rows: list[int],
+        *,
+        base_superseded: np.ndarray,
     ) -> np.ndarray:
         """Measure ``d(post-hook x)/dθ`` through an ``on_point`` hook (issue #111).
 
@@ -8132,7 +8159,7 @@ class Simulator:
         # Determinism first, on the nominal inputs: a hook that answers differently
         # every call would otherwise fail below as "not differentiable", which is
         # the wrong diagnosis for the wrong hook.
-        self._replay_on_point(on_point, value, base_state, names, nominal_params)
+        self._replay_on_point(on_point, value, base_state, names, nominal_params, base_superseded)
         again = np.asarray(model.get_state(), dtype=np.float64)
         if not np.array_equal(again, post_state):
             raise UsageError(
@@ -8149,7 +8176,16 @@ class Simulator:
             # ∂H/∂θ_i — perturb the parameter, hold the pre-hook state.
             h_t = _IC_SENS_PROBE_EPS * (abs(theta) if theta != 0.0 else 1.0)
             d_theta = self._ic_sens_central(
-                on_point, value, base_state, name, theta, h_t, None, probe_rows, f"∂/∂{name}"
+                on_point,
+                value,
+                base_state,
+                name,
+                theta,
+                h_t,
+                None,
+                probe_rows,
+                f"∂/∂{name}",
+                base_superseded,
             )
             # (∂H/∂x)·s_i — perturb the state along the carried column, scaled so
             # the state perturbation stays small relative to the state itself
@@ -8168,13 +8204,14 @@ class Simulator:
                     col,
                     probe_rows,
                     f"∂/∂x along ∂x/∂{name}",
+                    base_superseded,
                 )
             measured[:, j] = d_theta + d_state
 
         # Re-establish the nominal point: restore the inputs and re-run the hook,
         # so a parameter the hook set *from* a perturbed θ is recomputed at the
         # nominal one (restoring `post_state` alone would leave it perturbed).
-        self._replay_on_point(on_point, value, base_state, names, nominal_params)
+        self._replay_on_point(on_point, value, base_state, names, nominal_params, base_superseded)
         return measured
 
     def _replay_on_point(
@@ -8184,10 +8221,11 @@ class Simulator:
         base_state: np.ndarray,
         names: list[str],
         nominal_params: list[float],
+        base_superseded: np.ndarray,
     ) -> None:
         """Re-run the hook on the nominal inputs, leaving no declarations behind."""
         model = self._model
-        model.set_state(base_state)
+        _put_back(model, base_state, base_superseded)
         for name, val in zip(names, nominal_params, strict=True):
             model.set_param(name, val)
         model._declared_ic_sens.clear()
@@ -8205,11 +8243,21 @@ class Simulator:
         direction: np.ndarray | None,
         probe_rows: list[int],
         what: str,
+        base_superseded: np.ndarray,
     ) -> np.ndarray:
         """One central difference of the hook, validated across two step sizes."""
-        fine, fine_mag = self._ic_sens_diff(on_point, value, base_state, name, theta, h, direction)
+        fine, fine_mag = self._ic_sens_diff(
+            on_point, value, base_state, name, theta, h, direction, base_superseded
+        )
         coarse, coarse_mag = self._ic_sens_diff(
-            on_point, value, base_state, name, theta, h * _IC_SENS_PROBE_COARSE, direction
+            on_point,
+            value,
+            base_state,
+            name,
+            theta,
+            h * _IC_SENS_PROBE_COARSE,
+            direction,
+            base_superseded,
         )
         for i in probe_rows:
             # Roundoff floor of the difference quotient at the finer step.
@@ -8238,16 +8286,17 @@ class Simulator:
         theta: float,
         h: float,
         direction: np.ndarray | None,
+        base_superseded: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray]:
         """``(central difference, |value| scale per row)`` for one step size."""
         model = self._model
         out = []
         for sign in (1.0, -1.0):
             if direction is None:
-                model.set_state(base_state)
+                _put_back(model, base_state, base_superseded)
                 model.set_param(name, theta + sign * h)
             else:
-                model.set_state(base_state + (sign * h) * direction)
+                _put_back(model, base_state + (sign * h) * direction, base_superseded)
                 model.set_param(name, theta)
             try:
                 on_point(model, float(value))
@@ -8301,10 +8350,11 @@ class Simulator:
 
     def _capture_carryover_state(
         self, core: Any = None
-    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float]:
+    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray]:
         """Snapshot the model's carry-over state: the sensitivity seed (issue #81),
-        the event state a continuing run starts from (issue #693), and the
-        model's clock. ``core`` defaults to this Simulator's model; a
+        the event state a continuing run starts from (issue #693), the model's
+        clock, and the species whose initial condition an assignment superseded
+        (issue #2120). ``core`` defaults to this Simulator's model; a
         :meth:`run_batch` row passes its clone's."""
         core = self._model._core if core is None else core
         seed = (
@@ -8325,17 +8375,22 @@ class Simulator:
             # (issue #1754). Left where a run in between ended, after
             # run_replicates over (4, 8) it read [S] at c(8) = 11 for c(4) = 7.
             float(core.current_time),
+            # ...and the species an assignment took off their initial
+            # conditions, which a set_state() that puts the state back reads
+            # again from the values alone (issue #2120).
+            core.ic_superseded_species,
         )
 
     def _restore_carryover_state(
         self,
-        snapshot: tuple[np.ndarray | None, list[str], bool, Any, bool, float],
+        snapshot: tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray],
         core: Any = None,
     ) -> None:
         """Put back what :meth:`_capture_carryover_state` captured."""
-        seed, names, dirty, events, advanced, clock = snapshot
+        seed, names, dirty, events, advanced, clock, superseded = snapshot
         core = self._model._core if core is None else core
         core.current_time = clock
+        core.ic_superseded_species = superseded
         if seed is None:
             core.set_pending_sensitivity_seed(np.zeros((0, 0), dtype=np.float64), [])
         else:
@@ -8639,6 +8694,10 @@ class Simulator:
             else:
                 self._model.set_state(invocation_state)
                 self._model._conc_set = None if point_held is None else dict(point_held)
+                # ...and the species an assignment took off their initial
+                # conditions at the call, which the scanned parameter must not
+                # re-dose where it moves a condition onto them (issue #2120).
+                self._model._core.ic_superseded_species = invocation_sens[6]
             # Issue #141: the restore above declares this point a fresh start from
             # the invocation baseline, but neither set_state nor
             # restore_concentrations clears GH #210's carry-over marker — and the
@@ -12991,6 +13050,9 @@ class Simulator:
             # ...and whether that run had moved it off the IC baseline, which
             # decides the initial-condition axis (sensitivity_ic).
             "advanced_since_baseline": bool(self._model._core.advanced_since_baseline),
+            # ...and the species an assignment took off their initial
+            # conditions (issue #2120).
+            "ic_superseded_species": self._model._core.ic_superseded_species.tolist(),
         }
         self._snapshot_stack.append(copy.deepcopy(snap))
         logger.debug(
@@ -13060,6 +13122,13 @@ class Simulator:
             self._model._core.ic_state_dirty = True
         if snapshot.get("advanced_since_baseline", False):
             self._model._core.advanced_since_baseline = True
+        # set_concentration above marks a species superseded where its value
+        # is not its initial condition's now; the snapshot's own marks too
+        # (issue #2120).
+        held = snapshot.get("ic_superseded_species")
+        if held:
+            core = self._model._core
+            core.ic_superseded_species = np.union1d(core.ic_superseded_species, held)
 
         # Recreate simulator with restored state
         self._recreate_interactive_sim()
