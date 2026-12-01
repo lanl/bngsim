@@ -1,0 +1,298 @@
+"""SBML display names: kept at load, shown by describe(), and read by lookups (#1970).
+
+An SBML element's ``name`` is what the paper and every SBML tool call it; its
+``id`` is what the model calls it. The oracles here are the file itself, read
+with libsbml apart from bngsim's loader, the same column or value read by its
+id, and, for the ``net_to_sbml`` round trip, the species names of the network
+the file was written from.
+"""
+
+from __future__ import annotations
+
+import json
+
+import bngsim
+import libsbml
+import numpy as np
+import pytest
+from bngsim import ModelError, NotFoundError, ParameterError, UsageError
+
+
+def _document() -> libsbml.SBMLDocument:
+    """A model whose elements have every kind of display name: one of its own
+    (``Mb``, ``rate one``), one two species share (``Mb``), one equal to its id
+    (``y``), none (``z``), one that is another species' id (``s2``), one a
+    species and a parameter share (``ERK``), a parameter a rate rule moves
+    (held as a state), a compartment's and two reactions'."""
+    doc = libsbml.SBMLDocument(3, 2)
+    m = doc.createModel()
+    m.setId("display")
+    c = m.createCompartment()
+    c.setId("c")
+    c.setName("cell")
+    c.setSize(2.0)
+    c.setConstant(True)
+    for sid, name, value in (
+        ("s0", "Mb", 9.0),
+        ("s1", "Mb", 1.0),
+        ("s2", "ERK", 4.0),
+        ("x", "s2", 3.0),
+        ("y", "y", 5.0),
+        ("z", None, 6.0),
+    ):
+        s = m.createSpecies()
+        s.setId(sid)
+        if name is not None:
+            s.setName(name)
+        s.setCompartment("c")
+        s.setInitialConcentration(value)
+        s.setHasOnlySubstanceUnits(False)
+        s.setBoundaryCondition(False)
+        s.setConstant(False)
+    for pid, name, value, constant in (
+        ("k1", "rate one", 0.5, True),
+        ("k2", "k2", 0.25, True),
+        ("p", "ERK", 7.0, True),
+        ("q", "accumulator", 0.0, False),
+    ):
+        p = m.createParameter()
+        p.setId(pid)
+        p.setName(name)
+        p.setValue(value)
+        p.setConstant(constant)
+    rule = m.createRateRule()
+    rule.setVariable("q")
+    rule.setMath(libsbml.parseL3Formula("1"))
+    for rid, name, reactant, law in (
+        ("R1", "Mb decays", "s0", "k1 * s0 * c"),
+        ("R2", "ERK decays", "s2", "k2 * s2 * c"),
+        ("R3", None, "x", "k2 * x * c"),
+    ):
+        r = m.createReaction()
+        r.setId(rid)
+        if name is not None:
+            r.setName(name)
+        r.setReversible(False)
+        ref = r.createReactant()
+        ref.setSpecies(reactant)
+        ref.setStoichiometry(1.0)
+        ref.setConstant(True)
+        r.createKineticLaw().setMath(libsbml.parseL3Formula(law))
+    return doc
+
+
+def _names_in_file(doc: libsbml.SBMLDocument) -> dict[str, str]:
+    """Each element's display name where it has one other than its id, read
+    with libsbml: what describe() must give, and nothing else."""
+    m = doc.getModel()
+    out = {}
+    for count, get in (
+        (m.getNumSpecies(), m.getSpecies),
+        (m.getNumParameters(), m.getParameter),
+        (m.getNumCompartments(), m.getCompartment),
+        (m.getNumReactions(), m.getReaction),
+    ):
+        for i in range(count):
+            e = get(i)
+            if e.isSetName() and e.getName() != e.getId():
+                out[e.getId()] = e.getName()
+    return out
+
+
+@pytest.fixture
+def model() -> bngsim.Model:
+    return bngsim.Model.from_sbml_string(libsbml.writeSBMLToString(_document()))
+
+
+def _run(model: bngsim.Model, **kw):
+    return bngsim.Simulator(model, **kw).run(t_span=(0, 2), n_points=5, start="initial")
+
+
+def test_describe_gives_the_files_display_names_and_no_others(model):
+    d = model.describe(limit=None)
+    entries = [
+        *d["species"],
+        *d["other_states"],
+        *d["parameters"],
+        *d["compartments"],
+        *d["reactions"],
+    ]
+    shown = {e.get("name", e.get("id")): e["display_name"] for e in entries if "display_name" in e}
+    assert shown == _names_in_file(_document())
+    # The id stays the name: a display name sits beside it.
+    by_name = {s["name"]: s for s in d["species"]}
+    assert by_name["s0"]["display_name"] == "Mb"
+    assert "display_name" not in by_name["y"]  # its name is its id
+    assert "display_name" not in by_name["z"]  # it has none
+    assert {s["name"]: s.get("display_name") for s in d["other_states"]} == {"q": "accumulator"}
+    json.dumps(d)
+    text = str(d)
+    assert 's0 "Mb"  9' in text
+    assert 'k1 "rate one" = 0.5' in text
+    assert 'c "cell"  size 2' in text
+    assert 'R1 "Mb decays": s0 -> 0' in text
+
+
+def test_antimony_display_names_reach_describe():
+    m = bngsim.Model.from_antimony_string(
+        'species_0 is "Mb"; k1 is "rate one"\nspecies_0 = 9; k1 = 0.5\n'
+        "J0: species_0 -> ; k1*species_0\n"
+    )
+    d = m.describe()
+    assert d["species"][0]["display_name"] == "Mb"
+    assert {p["name"]: p.get("display_name") for p in d["parameters"]}["k1"] == "rate one"
+
+
+def test_a_model_from_a_network_has_no_display_names():
+    m = bngsim.Model.load(bngsim.examples.path("binding"))
+    d = m.describe(limit=None)
+    assert not any("display_name" in e for k in ("species", "parameters") for e in d[k])
+    with pytest.raises(ModelError, match="not found"):
+        m.get_concentration("A")
+
+
+def test_the_model_reads_and_writes_by_a_display_name_one_element_has(model):
+    assert model.get_param("rate one") == model.get_param("k1") == 0.5
+    assert model.get_concentration("ERK") == model.get_concentration("s2") == 4.0
+    model.set_param("rate one", 0.75)
+    assert model.get_param("k1") == 0.75
+    model.set_concentration("ERK", 8.0)
+    assert model.get_concentration("s2") == 8.0
+    model.set_params({"rate one": 0.6, "k2": 0.3})
+    assert (model.get_param("k1"), model.get_param("k2")) == (0.6, 0.3)
+    # A compartment's size is a parameter, and its display name reads it.
+    assert model.get_param("cell") == model.get_param("c") == 2.0
+    # A species and a parameter share "ERK": each lookup reads its own kind.
+    assert model.get_param("ERK") == 7.0
+    assert model.get_concentration("ERK") == 8.0
+
+
+def test_an_id_wins_over_a_display_name(model):
+    # x's display name is "s2", which is species s2's id.
+    assert model.get_concentration("s2") == 4.0
+    assert model.get_concentration("x") == 3.0
+    r = _run(model)
+    np.testing.assert_array_equal(r.species["s2"], r.species[:, model.species_names.index("s2")])
+
+
+@pytest.mark.parametrize(
+    ("call", "error", "code"),
+    [
+        (lambda m: m.get_concentration("Mb"), ModelError, "species.not_found"),
+        (lambda m: m.set_concentration("Mb", 1.0), ModelError, "species.not_found"),
+        (lambda m: bngsim.Simulator(m, sensitivity_ic=["Mb"]), ModelError, "species.not_found"),
+    ],
+)
+def test_a_display_name_two_species_share_names_both_and_reads_neither(model, call, error, code):
+    before = model.get_state().copy()
+    with pytest.raises(error) as info:
+        call(model)
+    assert info.value.code == code
+    assert info.value.details["close_matches"] == ["s0", "s1"]
+    assert "'s0' and 's1'" in str(info.value)
+    np.testing.assert_array_equal(model.get_state(), before)
+
+
+def test_a_result_reads_a_display_name_and_refuses_a_shared_one(model):
+    r = _run(model)
+    np.testing.assert_array_equal(r.species["ERK"], r.species["s2"])
+    np.testing.assert_array_equal(r.observables["ERK"], r.observables["s2"])
+    np.testing.assert_array_equal(r.species[-1, "ERK"], r.species[-1, "s2"])
+    for block in (r.species, r.observables):
+        with pytest.raises(NotFoundError) as info:
+            block["Mb"]
+        assert info.value.details["close_matches"] == ["s0", "s1"]
+    with pytest.raises(NotFoundError):
+        r.species["nothing"]
+
+
+def test_the_record_gives_display_names_and_a_saved_result_reads_them(model, tmp_path):
+    pytest.importorskip("h5py")
+    r = _run(model)
+    columns = r.record["columns"]
+    assert {c["name"]: c.get("display_name") for c in columns["species"]} == {
+        "s0": "Mb",
+        "s1": "Mb",
+        "s2": "ERK",
+        "x": "s2",
+        "y": None,
+        "z": None,
+        "q": "accumulator",
+    }
+    assert {c["name"]: c.get("display_name") for c in columns["observables"]}["s2"] == "ERK"
+    path = tmp_path / "r.h5"
+    r.save(str(path))
+    loaded = bngsim.Result.load(str(path))
+    np.testing.assert_array_equal(loaded.species["ERK"], r.species["s2"])
+    np.testing.assert_array_equal(loaded.observables["ERK"], r.observables["s2"])
+    with pytest.raises(NotFoundError):
+        loaded.species["Mb"]
+
+
+def test_set_params_refuses_one_parameter_given_twice(model):
+    with pytest.raises(UsageError, match="given twice") as info:
+        model.set_params({"rate one": 1.0, "k1": 2.0})
+    assert info.value.details["given"] == ["rate one", "k1"]
+    assert model.get_param("k1") == 0.5
+
+
+def test_a_parameter_a_rule_moves_is_read_by_its_display_name_as_a_state(model):
+    # q is a parameter of the file that its rate rule makes a state of the
+    # model, which set_concentration writes and Result.species reports.
+    assert model.get_concentration("accumulator") == model.get_concentration("q")
+    with pytest.raises(ParameterError, match="display name of the species 'q'"):
+        model.set_param("accumulator", 1.0)
+    r = _run(model)
+    np.testing.assert_array_equal(r.species["accumulator"], r.species["q"])
+
+
+def test_a_display_name_where_it_does_not_apply_names_its_element(model):
+    with pytest.raises(ParameterError) as info:
+        model.set_param("Mb decays", 1.0)
+    assert info.value.code == "param.not_found"
+    assert "display name of the reaction 'R1', which has no value" in str(info.value)
+    only = bngsim.Model.from_antimony_string(
+        'species_0 is "Mb"\nspecies_0 = 9; k1 = 0.5\nJ0: species_0 -> ; k1*species_0\n'
+    )
+    with pytest.raises(ParameterError) as info:
+        only.set_param("Mb", 1.0)
+    assert "set_concentration('species_0', 1)" in str(info.value)
+    assert info.value.details["is_a"] == "species"
+    assert {"kind": "use_call", "call": "set_concentration", "name": "species_0"} in (
+        info.value.remedies
+    )
+
+
+def test_sensitivities_by_display_name_are_the_ids(model):
+    by_name = _run(model, sensitivity_params=["rate one"], sensitivity_ic=["ERK"])
+    by_id = _run(model, sensitivity_params=["k1"], sensitivity_ic=["s2"])
+    assert by_name.sensitivity_params == ["k1"]
+    np.testing.assert_array_equal(by_name.sensitivities, by_id.sensitivities)
+
+
+def test_parameter_scan_and_run_batch_read_display_names(model):
+    sim = bngsim.Simulator(model)
+    model.reset()
+    by_name = sim.parameter_scan("rate one", [0.1, 0.9], t_span=(0, 2), n_points=3)
+    model.reset()
+    by_id = sim.parameter_scan("k1", [0.1, 0.9], t_span=(0, 2), n_points=3)
+    for a, b in zip(by_name, by_id, strict=True):
+        np.testing.assert_array_equal(a.species, b.species)
+    assert model.get_param("k1") == 0.5
+    rows = sim.run_batch(params=[{"rate one": 0.1}, {"cell": 4.0}], t_span=(0, 2), n_points=3)
+    same = sim.run_batch(params=[{"k1": 0.1}, {"c": 4.0}], t_span=(0, 2), n_points=3)
+    for a, b in zip(rows, same, strict=True):
+        np.testing.assert_array_equal(a.species, b.species)
+        assert a.record["run"]["parameters"] == b.record["run"]["parameters"]
+
+
+def test_net_to_sbml_patterns_come_back_as_display_names(tmp_path):
+    net = bngsim.examples.path("binding")
+    patterns = bngsim.Model.load(net).species_names
+    out = tmp_path / "binding.xml"
+    bngsim.convert.net_to_sbml(net, str(out))
+    m = bngsim.Model.from_sbml(str(out))
+    assert [s["display_name"] for s in m.describe()["species"]] == patterns
+    r = _run(m)
+    for pattern, sid in zip(patterns, m.species_names, strict=True):
+        np.testing.assert_array_equal(r.species[pattern], r.species[sid])

@@ -1230,7 +1230,11 @@ class Result:
         - ``result.observables["name"]`` → single column ``(n_times,)``
         """
         return _ObservableAccessor(
-            self._observables, self._observable_names, "observable", self._names_by_kind()
+            self._observables,
+            self._observable_names,
+            "observable",
+            self._names_by_kind(),
+            (self._model_info, self._record_frozen),
         )
 
     @property
@@ -1341,7 +1345,7 @@ class Result:
                 list(self._core.raw_expression_names),
                 "expression",
                 self._names_by_kind(),
-                "result.raw_expression_names",
+                listed="result.raw_expression_names",
             )
         return _ObservableAccessor(
             self._expressions, self._expression_names, "expression", self._names_by_kind()
@@ -4996,6 +5000,59 @@ def _where_is(
     return None
 
 
+def _display_index(display: tuple[Any, Any] | None, kind: str) -> dict[str, list[str]]:
+    """Each SBML display name of a result's *kind* columns (``species`` or
+    ``observables``) and the columns it is of (issue #1970): from the run's
+    model where the result has it, else from the columns of the record a
+    loaded result keeps. An observable's is the species' it reports."""
+    if display is None:
+        return {}
+    info, frozen = display
+    shown: dict[str, str] = {}
+    if info is not None:
+        names = info.display_names
+        if kind == "species":
+            shown = names
+        elif names:
+            shown = {o: names[sp] for o, sp in info.observables.items() if sp in names}
+    elif frozen is not None:
+        columns = frozen.get("columns") or {}
+        shown = {
+            c["name"]: c["display_name"] for c in columns.get(kind) or () if c.get("display_name")
+        }
+    index: dict[str, list[str]] = {}
+    for name, display_name in shown.items():
+        index.setdefault(display_name, []).append(name)
+    return index
+
+
+def _by_display_name(
+    name: str,
+    display: tuple[Any, Any] | None,
+    kind: str,
+    columns: dict[str, int],
+    names_by_kind: tuple[list[str], ...],
+) -> str | None:
+    """The column of *kind* whose SBML display name *name* is, where it is
+    one column's and no column's name (issue #1970): a name always wins over a
+    display name. ``None`` where it is none's; a display name several columns
+    share raises, naming each, and is never resolved to one of them."""
+    found = [n for n in _display_index(display, kind).get(name, ()) if n in columns]
+    if not found or any(name in names for names in names_by_kind):
+        return None
+    if len(found) == 1:
+        return found[0]
+    attr = "species" if kind == "species" else "observables"
+    noun = "species" if kind == "species" else "observables"
+    reads = " or ".join(f"result.{attr}[{n!r}]" for n in found)
+    raise NotFoundError(
+        f"{name!r} is the SBML display name of {len(found)} {noun}, so it names none of "
+        f"them: read the one you mean by its name, {reads}.",
+        code="output.not_found",
+        details={"name": name, "close_matches": list(found)},
+    )
+
+
 class _SpeciesArray(np.ndarray[Any, np.dtype[np.float64]]):
     """:attr:`Result.species`: a numpy array that also takes a species name in
     the column position (issue #1700).
@@ -5025,6 +5082,7 @@ class _SpeciesArray(np.ndarray[Any, np.dtype[np.float64]]):
     _plain: NDArray[np.float64] | None = None
     _index: dict[str, int] | None = None
     _names_by_kind: tuple[list[str], ...] = ()
+    _display: tuple[Any, Any] | None = None
 
     @classmethod
     def over(cls, data: NDArray[np.float64], names: list[str], result: Any) -> _SpeciesArray:
@@ -5038,6 +5096,9 @@ class _SpeciesArray(np.ndarray[Any, np.dtype[np.float64]]):
         # Result: the Result holds this view, so a reference back would be a
         # cycle, and a large result would wait for the cyclic collector.
         view._names_by_kind = result._names_by_kind()
+        # Where the SBML display names are (issue #1970): the run's model, or
+        # the record a loaded result keeps. Read on a name no column has.
+        view._display = (result._model_info, result._record_frozen)
         return view
 
     def _column(self, name: str) -> int:
@@ -5055,6 +5116,9 @@ class _SpeciesArray(np.ndarray[Any, np.dtype[np.float64]]):
         bare = _unclamped(name)
         if bare in index:
             return index[bare]
+        shown = _by_display_name(name, self._display, "species", index, self._names_by_kind)
+        if shown is not None:
+            return index[shown]
         # A species the name matches loosely first: BNGL's Molecules S1 S1()
         # makes S1 an observable too, and here the caller wants the species.
         close = _foreign_names.near_matches(name, index)
@@ -5154,7 +5218,15 @@ class _ObservableAccessor:
     matching what the same key does on the underlying array.
     """
 
-    __slots__ = ("_data", "_names", "_name_to_idx", "_kind", "_names_by_kind", "_listed")
+    __slots__ = (
+        "_data",
+        "_names",
+        "_name_to_idx",
+        "_kind",
+        "_names_by_kind",
+        "_listed",
+        "_display",
+    )
 
     def __init__(
         self,
@@ -5162,6 +5234,7 @@ class _ObservableAccessor:
         names: list[str],
         kind: str = "observable",
         names_by_kind: tuple[list[str], ...] = (),
+        display: tuple[Any, Any] | None = None,
         listed: str | None = None,
     ) -> None:
         self._data = data
@@ -5174,13 +5247,20 @@ class _ObservableAccessor:
         self._kind = kind
         self._names_by_kind = names_by_kind
         self._listed = listed or f"result.{kind}_names"
+        # The observables' SBML display names, where they are (issue #1970).
+        self._display = display
 
     def __getitem__(self, key: str | int | slice) -> NDArray[np.float64]:
         if isinstance(key, str):
             if key not in self._name_to_idx:
-                raise NotFoundError(
-                    self._not_found(key), code="output.not_found", details={"name": key}
+                shown = _by_display_name(
+                    key, self._display, "observables", self._name_to_idx, self._names_by_kind
                 )
+                if shown is None:
+                    raise NotFoundError(
+                        self._not_found(key), code="output.not_found", details={"name": key}
+                    )
+                key = shown
             # Last axis, not the second: see the note above about batches.
             return self._data[..., self._name_to_idx[key]]
         return self._data[key]

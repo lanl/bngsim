@@ -71,6 +71,10 @@ class ModelInfo(NamedTuple):
     #: Which parameters were attached to an expression at load
     #: (``Model._loaded_attachment``).
     loaded_attachment: tuple[bool, ...] = ()
+    #: Each state's SBML display name, its ``name`` in the file, by the model's
+    #: name, where the file sets one other than the id (issue #1970): a
+    #: species', or a parameter's or compartment's the model holds as a state.
+    display_names: dict[str, str] = {}
 
 
 class RunCapture(NamedTuple):
@@ -240,9 +244,25 @@ def model_info(model: Model) -> ModelInfo:
         edits=tuple(model._edits),
         tables_sha256=tables_sha256(model),
         loaded_attachment=tuple(model._loaded_attachment),
+        display_names=_state_display_names(record, core),
     )
     model._record_info = info
     return info
+
+
+def _state_display_names(record: dict[str, Any] | None, core: Any) -> dict[str, str]:
+    """Each of the model's states' SBML display name, by its name (issue
+    #1970): a species', or a parameter's or compartment's that a rule or an
+    event moves, which the model holds as a state and a run reports as a
+    species column."""
+    shown = (record or {}).get("display_names") or {}
+    if not any(shown.get(k) for k in ("species", "parameters", "compartments")):
+        return {}
+    states = set(core.species_names)
+    out: dict[str, str] = {}
+    for kind in ("species", "parameters", "compartments"):
+        out.update((n, d) for n, d in (shown.get(kind) or {}).items() if n in states)
+    return out
 
 
 def parameter_values(model: Model) -> tuple[ModelInfo, NDArray[np.float64]]:
@@ -384,19 +404,21 @@ def columns(result: Result, method: str | None) -> dict[str, Any] | None:
     for i, name in enumerate(result._species_names):
         meta = info.species.get(name)
         if meta is None:
+            # A parameter or compartment a rule or an event moves keeps its
+            # display name as a state.
+            held: dict[str, Any] = {"name": name}
+            if name in info.display_names:
+                held["display_name"] = info.display_names[name]
             species.append(
-                {"name": name, "quantity": plain, "compartment": None, "substance_units": None}
+                held | {"quantity": plain, "compartment": None, "substance_units": None}
             )
             continue
         comp, _amount, units = meta
-        species.append(
-            {
-                "name": name,
-                "quantity": "concentration",
-                "compartment": comp,
-                "substance_units": units,
-            }
-        )
+        entry: dict[str, Any] = {"name": name}
+        if name in info.display_names:
+            entry["display_name"] = info.display_names[name]
+        entry |= {"quantity": "concentration", "compartment": comp, "substance_units": units}
+        species.append(entry)
         if comp not in sizes and flat is not None and i < len(flat):
             sizes[comp] = float(flat[i])
     observables: list[dict[str, Any]] = []
@@ -410,7 +432,11 @@ def columns(result: Result, method: str | None) -> dict[str, Any] | None:
         # The file's own quantity: an amount (a count, read stochastically)
         # where it declares the species in amounts.
         quantity = ("count" if stochastic else "amount") if amount else "concentration"
-        observables.append({"name": name, "quantity": quantity, "compartment": comp})
+        shown: dict[str, Any] = {"name": name}
+        if read in info.display_names:
+            # The species it reports is the one the file names so.
+            shown["display_name"] = info.display_names[read]
+        observables.append(shown | {"quantity": quantity, "compartment": comp})
     compartments = {
         name: {
             "size": _size_of(name, params, sizes.get(name), varies),

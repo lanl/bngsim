@@ -1271,6 +1271,10 @@ class Simulator:
         # #1925): each is a list of names from here on.
         sensitivity_params = _sensitivity_names_arg("sensitivity_params", sensitivity_params)
         sensitivity_ic = _sensitivity_names_arg("sensitivity_ic", sensitivity_ic)
+        # An SBML display name of one element is that element (issue #1970), by
+        # its name from here on, so every check below reads the name.
+        sensitivity_params = model._names_by_name(sensitivity_params, "parameters")
+        sensitivity_ic = model._names_by_name(sensitivity_ic, "species")
         # Normalize the user-facing method token before backend dispatch.
         # normalize_method() validates the token, checks availability,
         # and returns (canonical, dispatch) where dispatch is the
@@ -7175,6 +7179,9 @@ class Simulator:
             )
         if params is None or len(params) == 0:
             raise UsageError("params must be a non-empty sequence of dicts")
+        # A row's key that is an SBML display name of one parameter is that
+        # parameter (issue #1970), by its name from here on.
+        params = [self._model._params_by_name(pset) for pset in params]
 
         t_start, t_end, n_points = validate_time_span(t_span, n_points)
 
@@ -8517,6 +8524,9 @@ class Simulator:
         validate_time_span(t_span, n_points)
         values = self._resolve_scan_values(par_scan_vals, par_min, par_max, n_scan_pts, log_scale)
 
+        # An SBML display name of one parameter is that parameter (issue #1970),
+        # by its name from here on, so every refusal below reads the name.
+        (parameter,) = self._model._names_by_name([parameter], "parameters")
         # Validate the parameter and capture its pre-scan value so the model can
         # be left pristine (get_param raises a clean ParameterError if unknown).
         original_value = self._model.get_param(parameter)

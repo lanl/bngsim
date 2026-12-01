@@ -5785,6 +5785,8 @@ def _sbml_record(
     declared: set[str],
     rate_rule: set[str],
     assignment_rule: set[str],
+    states: set[str],
+    params: set[str],
 ) -> dict:
     """The file as Model.describe() reports it (issue #1705), by the names the
     model uses (``_safe_name``):
@@ -5805,7 +5807,9 @@ def _sbml_record(
       calls by name.
     * ``reactions``: each reaction as the file writes it, which the model's
       reaction channels are not: a reversible reaction or a stoichiometry
-      becomes several channels, and a rate rule or a dilution term one."""
+      becomes several channels, and a rate rule or a dilution term one.
+    * ``display_names``: :func:`_display_names`, and ``display_index`` the
+      names each display name is of (:func:`_display_index`; issue #1970)."""
     import libsbml as _libsbml
 
     events = {
@@ -5937,6 +5941,62 @@ def _sbml_record(
             }
             for i in range(sbml_model.getNumFunctionDefinitions())
         ],
+        "display_names": (shown := _display_names(sbml_model)),
+        "display_index": _display_index(shown, states, params),
+    }
+
+
+def _display_names(sbml_model) -> dict[str, dict[str, str]]:
+    """Each element's display name, its SBML ``name`` (issue #1970), where the
+    file sets one other than the id: what the paper and every SBML tool's plot
+    call it. ``species``, ``parameters`` and ``compartments`` are keyed by the
+    names the model uses (``_safe_name``), ``reactions`` by the file's ids, as
+    :meth:`Model.describe` lists each. A display name is not a key of the file:
+    two elements may share one."""
+    out: dict[str, dict[str, str]] = {}
+    for kind, count, get, key in (
+        ("species", sbml_model.getNumSpecies(), sbml_model.getSpecies, _safe_name),
+        ("parameters", sbml_model.getNumParameters(), sbml_model.getParameter, _safe_name),
+        ("compartments", sbml_model.getNumCompartments(), sbml_model.getCompartment, _safe_name),
+        ("reactions", sbml_model.getNumReactions(), sbml_model.getReaction, str),
+    ):
+        names: dict[str, str] = {}
+        for i in range(count):
+            element = get(i)
+            if not element.isSetName():
+                continue
+            name, sid = element.getName(), element.getId()
+            if name and name != sid:
+                names[key(sid)] = name
+        out[kind] = names
+    return out
+
+
+def _display_index(
+    shown: dict[str, dict[str, str]], states: set[str], params: set[str]
+) -> dict[str, dict[str, list[str]]]:
+    """The model's names of each display name (issue #1970), by the kind a
+    lookup asks for, as the model holds each element: ``species`` (the file's
+    species, and a parameter or compartment a rule or an event moves, which
+    the model holds as a state, *states*), ``parameters`` (the model's
+    parameters, *params*: a compartment's size is one) and ``reactions``. A
+    name two elements share lists both, in file order."""
+
+    def held(*kinds: str, among: set[str] | None = None) -> dict[str, list[str]]:
+        index: dict[str, list[str]] = {}
+        for kind in kinds:
+            for name, display in shown[kind].items():
+                if among is None or name in among:
+                    index.setdefault(display, []).append(name)
+        return index
+
+    species = held("species")
+    for display, names in held("parameters", "compartments", among=states).items():
+        species.setdefault(display, []).extend(names)
+    return {
+        "species": species,
+        "parameters": held("parameters", "compartments", among=params),
+        "reactions": held("reactions"),
     }
 
 
@@ -12695,6 +12755,8 @@ def _build_model_from_sbml_doc_in_context(doc):
         declared=set(ia_values) | ar_comp_targets,
         rate_rule=rate_rule_comps,
         assignment_rule=ar_comp_targets,
+        states=set(core.species_names),
+        params=set(core.param_names),
     )
     # Only what the built model has as a parameter a caller could write.
     _built_params = set(core.param_names)
