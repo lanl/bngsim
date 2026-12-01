@@ -465,10 +465,13 @@ def test_a_declared_expression_may_read_a_parameter_declared_below_it(tmp_path):
 # would get wrong, and it now gives none, as for a reset or a continued line.
 
 
-@pytest.mark.parametrize("b", [61, 999])
+@pytest.mark.parametrize("b", [10, 61, 999])
 def test_an_add_that_reads_an_observable_gets_no_verdict(tmp_path, b):
-    # BNG2.pl reads Btot from the amounts before generation; the .net's Btot,
-    # read here, is after it and holds the add's own result.
+    # Before generation BNG2.pl reads Btot as 0 (issue #2090: its .net holds
+    # B = 10, the seed and nothing added), but its setConcentration puts an
+    # observable's value into the text by rules this reading does not copy
+    # (no word boundary, a bare number made a number): no verdict, so neither
+    # BNG2.pl's own network nor another is refused on it.
     assert _not_generated(tmp_path, 'addConcentration("B()","Btot")', 10, b) == []
 
 

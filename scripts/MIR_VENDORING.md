@@ -28,10 +28,15 @@ disagree, trust `VENDOR.json`.
 ## Current Baseline
 
 - `bngsim/third_party/mir/VENDOR.json` records the pinned upstream commit
-  `439a90a2d7d9f38a70e8d9a6ebeabd900d66e920`, canonical remote
+  `dc2c763f1c8bc746102ce87933d866335f9e6c06`, canonical remote
   `https://github.com/vnmakarov/mir.git`, branch `master`, the MIT license, the
   three built translation units, the prune set, the per-file SHA256 anchors, and
   the wrapper guardrails.
+- The pin moved from `439a90a2` to `dc2c763f` on 2026-11-30 (issue #1490), ahead
+  of MIR going into the published wheels (issue #1852). Upstream's 45 commits in
+  between include aarch64 and x86-64 code-generation fixes. Each of the five
+  carries re-applied as its own diff against `439a90a2`, with no conflict and no
+  fuzz (at offsets of 3 to 71 lines).
 - `bngsim/third_party/mir/README.md.bngsim` is the BNGsim-specific note that lives
   alongside the tree (why it's here, what is built, the header-free-source rule).
   MIR's own upstream `README.md` is preserved next to it.
@@ -41,7 +46,7 @@ disagree, trust `VENDOR.json`.
 
 - Authoritative repository: `https://github.com/vnmakarov/mir.git`
 - Authoritative branch: `master`
-- Pinned commit: `439a90a2d7d9f38a70e8d9a6ebeabd900d66e920`
+- Pinned commit: `dc2c763f1c8bc746102ce87933d866335f9e6c06`
 - `bngsim/scripts/vendor_mir.py`: only supported exporter into
   `bngsim/third_party/mir`
 - `bngsim/third_party/mir/VENDOR.json`: authoritative record of the vendored
@@ -72,7 +77,7 @@ Fresh clone, then check out the pinned commit from `VENDOR.json`:
 
 ```sh
 git clone https://github.com/vnmakarov/mir.git /tmp/mir-vendor-candidate
-git -C /tmp/mir-vendor-candidate checkout 439a90a2d7d9f38a70e8d9a6ebeabd900d66e920
+git -C /tmp/mir-vendor-candidate checkout dc2c763f1c8bc746102ce87933d866335f9e6c06
 git -C /tmp/mir-vendor-candidate remote -v
 git -C /tmp/mir-vendor-candidate rev-parse HEAD
 ```
@@ -206,11 +211,11 @@ These behaviors are required by `mir_jit.hpp` and recorded under
   has an `equal`). `MirJit` refuses every import outside the prelude's table
   before linking; re-check on a pin bump that `MIR_link` still resolves imports
   only through the resolver.
-- **Find the JIT'd function by iteration.** `MIR_get_global_item` is declared in
-  `mir.h` but not defined at the pinned commit; `MirJit` locates the function by
+- **Find the JIT'd function by iteration.** `MirJit` locates the function by
   scanning `module->items` for the matching `MIR_func_item` (the version-stable
-  approach `c2mir-driver` uses). If a refresh starts defining
-  `MIR_get_global_item`, the scan still works — but verify before relying on it.
+  approach `c2mir-driver` uses). `MIR_get_global_item`, declared but not defined
+  at `439a90a2`, is defined at `dc2c763f`, but it matches an item of any kind by
+  name (an import or an export too), so the scan stays.
 - **Single-maintainer upstream.** MIR is effectively single-maintainer and pinned
   to an immutable commit. Refresh deliberately.
 - **Local carries: five** (see "Current carries" below): two for issue
@@ -221,6 +226,13 @@ These behaviors are required by `mir_jit.hpp` and recorded under
   `local_carries` records each deliberate BNGsim edit, and both
   `vendor_mir.py --check` and `test_mir_vendoring.py` verify every recorded
   carry is *still applied* — see "Local Carries" below.
+- **Code release on Windows (issue #2106).** MIR's default `mem_unmap` on
+  Windows passes a mapping's length to `VirtualFree` with `MEM_RELEASE`, which
+  fails for any length but 0 (vnmakarov/mir#496). `mir_release_code` in
+  `mir_jit.hpp` therefore releases MIR's code itself on Windows, with a length
+  of 0. On a refresh, check whether upstream has fixed #496, in which case
+  `mir_release_code` can call the default again, and whether `default_mem_map`
+  still makes one `VirtualAlloc` per mapping, which a length of 0 relies on.
 
 ## Local Carries
 
@@ -260,8 +272,12 @@ marked `BNGsim local carry (lanl/bngsim#1215)`. Both were reported upstream on
 2026-10-29, the `mir.c` one as
 [vnmakarov/mir#493](https://github.com/vnmakarov/mir/issues/493) and the
 `c2mir.c` one as [vnmakarov/mir#494](https://github.com/vnmakarov/mir/issues/494).
-Both are open as of 2026-10-30, and upstream master `dc2c763f` (2026-10-23)
-still has the code they replace.
+Both are open as of 2026-11-30, and upstream master `dc2c763f` (2026-10-23),
+the pin since issue #1490, still has the code they replace. The `c2mir.c` one
+also has a pull request with a fix,
+[vnmakarov/mir#501](https://github.com/vnmakarov/mir/pull/501) (2026-11-30,
+open), which takes every allocation and free in c2mir through the context's
+allocator; if upstream takes it, the `c2mir.c` carry can go at the next refresh.
 
 - **`mir.c` — `_MIR_get_default_code_alloc`.** MirJit hands each context a code
   allocator that wraps MIR's default one, so that a failed mapping is reported
@@ -295,7 +311,7 @@ The third is issue #1216's, marked `BNGsim local carry (lanl/bngsim#1216)`.
   Python on Apple Silicon. Reported upstream on 2026-10-30 as a pull request
   with the same two entries,
   [vnmakarov/mir#497](https://github.com/vnmakarov/mir/pull/497), open as of
-  2026-10-30; upstream master (`dc2c763f`) still has the register forms.
+  2026-11-30; upstream master (`dc2c763f`, the pin) still has the register forms.
   `test_mir_vendoring.py::test_mir_x86_64_loop_padding_is_intels_recommended_nops`
   holds the table to Intel's list, and stays when upstream takes the fix.
 
@@ -321,7 +337,7 @@ The fourth and fifth are issue #1575's, marked
   form, or a `b` past 128 MiB) through MIR's error function, which `MirJit`
   turns into a `RuntimeError`. x86-64 needs nothing: it picks a short or a
   32-bit jump from a size estimate. Upstream master (`dc2c763f`) still masks the
-  offsets; not reported upstream as of 2026-11-09.
+  offsets; not reported upstream as of 2026-11-30.
   `test_mir_equivalence.py`'s #1575 tests check every condition C has, forward
   and backward, against the closed form on the macOS arm64 MIR leg, and
   `test_mir_vendoring.py::test_mir_aarch64_label_insns_are_ones_the_far_branch_carry_handles`
@@ -336,7 +352,10 @@ The fourth and fifth are issue #1575's, marked
   every caller-saved register, x30 included, without needing a callee-saved
   one. The carry keeps the prologue and epilogue when x30 is used, so a
   function that does not use it is unchanged. Upstream master (`dc2c763f`) has
-  the same shortcut; not reported upstream as of 2026-11-09.
+  the same shortcut. Another contributor proposed the same change upstream on
+  2026-11-23 as [vnmakarov/mir#499](https://github.com/vnmakarov/mir/pull/499),
+  open as of 2026-11-30; if upstream takes it, this carry can go at the next
+  refresh.
   `test_mir_equivalence.py::test_a_leaf_function_that_uses_the_link_register_returns_to_its_caller`
   holds it at levels 0 to 3.
 

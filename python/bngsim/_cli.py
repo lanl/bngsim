@@ -979,7 +979,13 @@ def _doctor(args: argparse.Namespace) -> tuple[Any, str]:
         "C compiler for codegen: "
         + (" ".join(compiler) if compiler else "none")
         + {True: ", builds a test library", False: "", None: ""}[report["compiler"]["builds"]]
-        + (f"\n  problem: {problem}" if problem else ""),
+        + (f"\n  problem: {problem}" if problem else "")
+        + (
+            "\n  codegen uses the in-process MIR JIT instead: the same results, "
+            "from somewhat slower code"
+            if report["compiler"]["fallback"]
+            else ""
+        ),
         "",
         "Available: " + ", ".join(k for k, v in report["features"].items() if v),
     ]
@@ -995,17 +1001,27 @@ def _doctor(args: argparse.Namespace) -> tuple[Any, str]:
 def _compiler_report(toolchain: Any) -> dict[str, Any]:
     """The C compiler codegen would use, and whether it builds: a trivial C file
     built with the command every codegen library is built with. ``builds`` is
-    ``None`` where that proves nothing (no compiler, or the probe timed out)."""
+    ``None`` where that proves nothing (no compiler, or the probe timed out).
+    ``fallback`` is ``"mir"`` where there is a problem and the in-process MIR JIT
+    builds instead (issue #1852), else ``None``."""
+    from bngsim._codegen import mir_fallback_available
+
     compiler, problem = toolchain.peek()
     builds: bool | None = None
+    inconclusive = False
     if compiler is not None and problem is None:
         ok, detail = toolchain._probe(compiler)
         builds = ok
         if ok is False:
             problem = toolchain._broken_message(compiler, detail)
         elif ok is None:
+            # A probe that proved nothing (it timed out) leaves cc to be tried.
+            inconclusive = True
             problem = f"the compiler could not be tried: {detail}"
-    return {"command": compiler, "builds": builds, "problem": problem}
+    fallback = (
+        "mir" if problem is not None and not inconclusive and mir_fallback_available() else None
+    )
+    return {"command": compiler, "builds": builds, "problem": problem, "fallback": fallback}
 
 
 def _guide(args: argparse.Namespace) -> tuple[Any, str]:

@@ -12,6 +12,7 @@ a model with no species) are read from the flags that C++ reads.
 
 from __future__ import annotations
 
+import json
 import os
 from typing import TYPE_CHECKING, Any
 
@@ -277,7 +278,7 @@ def _forward_sensitivities(model: Model, limit: int | None) -> dict[str, Any]:
     run builds the code (:data:`_UNDECIDED`)."""
     from bngsim import _codegen_toolchain
     from bngsim._bngsim_core import HAS_MIR
-    from bngsim._codegen import _codegen_jit_backend
+    from bngsim._codegen import _codegen_jit_backend, mir_fallback_available
 
     install: list[dict[str, Any]] = []
     backend: str | None = None
@@ -294,13 +295,22 @@ def _forward_sensitivities(model: Model, limit: int | None) -> dict[str, Any]:
     else:
         # What a build would use and the verdict kept on it, with no probe.
         compiler, broken = _codegen_toolchain.peek()
-        if compiler is None or broken is not None:
+        if (compiler is None or broken is not None) and mir_fallback_available():
+            # No C toolchain here can build, and the MIR JIT builds instead
+            # (issue #1852), as in every published wheel.
+            backend = "mir"
+        elif compiler is None or broken is not None:
             install.append(
                 {
                     "code": "no_compiler",
                     "message": (broken or "No C compiler found.")
-                    + " Forward sensitivities compile the model, with a C compiler or, "
-                    "where bngsim is built with it, the MIR JIT (BNGSIM_CODEGEN_JIT=mir).",
+                    + " Forward sensitivities compile the model, with a C compiler or "
+                    "the in-process MIR JIT, which the published wheels carry"
+                    + (
+                        ", and which BNGSIM_CODEGEN_JIT=cc turns off."
+                        if HAS_MIR
+                        else " and this install was built without."
+                    ),
                 }
             )
         else:
@@ -440,6 +450,18 @@ def _counted(indices: list) -> list[tuple[int, float]]:
     return [(i, float(n)) for i, n in counts.items()]
 
 
+def _display(record: dict | None, *kinds: str) -> dict[str, str]:
+    """The SBML display names (issue #1970) of *kinds*, by the name the entry
+    shows: empty for a model loaded from no SBML."""
+    if record is None:
+        return {}
+    shown = record.get("display_names") or {}
+    out: dict[str, str] = {}
+    for kind in kinds:
+        out.update(shown.get(kind) or {})
+    return out
+
+
 def _parameters(model: Model, record: dict | None, limit: int | None) -> list[dict[str, Any]]:
     from bngsim._model import _names_in
 
@@ -455,13 +477,17 @@ def _parameters(model: Model, record: dict | None, limit: int | None) -> list[di
     # the ones its loader made (a reversible law's _rateLaw_*, an _ic_ carrier).
     declared = None if record is None else record["parameters"]
     frozen = model._frozen_params
+    shown = _display(record, "parameters", "compartments")
     out: list[dict[str, Any]] = []
     for i, name in enumerate(names):
         if internal[i]:
             continue
         if declared is not None and name not in declared and not name.startswith("_lp_"):
             continue
-        entry: dict[str, Any] = {"name": name, "value": float(core.get_param(name))}
+        entry: dict[str, Any] = {"name": name}
+        if name in shown:
+            entry["display_name"] = shown[name]
+        entry["value"] = float(core.get_param(name))
         if is_expr[i]:
             entry["kind"] = "derived"
             entry["expression"] = _clip(exprs[i], limit)
@@ -497,11 +523,16 @@ def _species(
     }
     by_event = {int(i) for i in core.event_assigned_species}
     in_comp = None if record is None else record["species"]
+    # A state that is no species is a parameter or a compartment the file names.
+    shown = _display(record, "parameters", "compartments", "species")
     species: list[dict[str, Any]] = []
     other: list[dict[str, Any]] = []
     for i, name in enumerate(names):
         sp = meta[i]
-        entry: dict[str, Any] = {"name": name, "initial": initial[i]}
+        entry: dict[str, Any] = {"name": name}
+        if name in shown:
+            entry["display_name"] = shown[name]
+        entry["initial"] = initial[i]
         set_by = [
             kind
             for kind, hit in (
@@ -559,9 +590,12 @@ def _reactions(
         out = []
         shown = record["reactions"] if limit is None else record["reactions"][:limit]
         rates = sbml_rates_in_model_names(shown, record["renamed"])
+        named = _display(record, "reactions")
         for r, rate in zip(shown, rates, strict=True):
-            entry: dict[str, Any] = {
-                "id": r["id"],
+            entry: dict[str, Any] = {"id": r["id"]}
+            if r["id"] in named:
+                entry["display_name"] = named[r["id"]]
+            entry |= {
                 "reactants": [n for n, _ in r["reactants"]],
                 "products": [n for n, _ in r["products"]],
                 "equation": _clip(f"{_side(r['reactants'])} -> {_side(r['products'])}", limit),
@@ -615,11 +649,14 @@ def _compartments(model: Model, record: dict) -> list[dict[str, Any]]:
     params = set(core.param_names)
     species = list(core.species_names)
     initial = core.get_initial_state()
+    shown = _display(record, "compartments")
     out = []
     for name, info in record["compartments"].items():
         entry: dict[str, Any] = {"name": name}
         if info["id"] != name:
             entry["id"] = info["id"]
+        if name in shown:
+            entry["display_name"] = shown[name]
         if name in species:
             entry["size"] = float(initial[species.index(name)])
         elif name in params and "assignment_rule" not in info["size_set_by"]:
@@ -939,8 +976,15 @@ def _text(d: dict[str, Any]) -> str:
         if omitted.get(key):
             lines.append(f"  ... {omitted[key]} more not shown (describe(limit=None) lists all)")
 
+    def named(item: dict, key: str = "name") -> str:
+        """The entry's id, and its display name in quotes where it has one."""
+        shown = item.get("display_name")
+        return (
+            item[key] if shown is None else f"{item[key]} {json.dumps(shown, ensure_ascii=False)}"
+        )
+
     def param(p: dict) -> str:
-        s = f"{p['name']} = {_num(p['value'])}  {p['kind'].replace('_', ' ')}"
+        s = f"{named(p)} = {_num(p['value'])}  {p['kind'].replace('_', ' ')}"
         if p.get("expression"):
             s += f": {p['expression']}"
         if p.get("overridden"):
@@ -950,7 +994,7 @@ def _text(d: dict[str, Any]) -> str:
         return s
 
     def compartment(cp: dict) -> str:
-        s = f"{cp['name']}  size {_num(cp['size'])}"
+        s = f"{named(cp)}  size {_num(cp['size'])}"
         if cp.get("id"):
             s += f" (the file's {cp['id']})"
         if not cp.get("size_declared", True):
@@ -960,7 +1004,7 @@ def _text(d: dict[str, Any]) -> str:
         return s
 
     def species(sp: dict) -> str:
-        s = f"{sp['name']}  {_num(sp['initial'])}"
+        s = f"{named(sp)}  {_num(sp['initial'])}"
         bits = []
         if "compartment" in sp:
             bits.append(f"in {sp['compartment']}")
@@ -982,7 +1026,7 @@ def _text(d: dict[str, Any]) -> str:
             rate = f"{rate} = {r['expression']}" if rate else r["expression"]
         if r.get("multiplier"):
             rate = f"{_num(r['multiplier'])}*{rate}"
-        head = f"{r['id']}: " if r.get("id") else ""
+        head = f"{named(r, 'id')}: " if r.get("id") else ""
         tail = "".join(
             f"  [{w}]"
             for w, on in (("reversible", r.get("reversible")), ("fast", r.get("fast")))

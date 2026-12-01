@@ -27,11 +27,13 @@ name: python-tests
 #   * NO file list. It runs `python/tests` as a directory, so a file added
 #     tomorrow runs here with no workflow edit — the property native-tests.yml
 #     gets from driving ctest rather than one named target.
-#   * NO -D overrides. Every other workflow disables something (KLU off in
-#     mir/windows-tail/windows-nfsim/native-tests, MIR on in mir.yml), which is
-#     exactly how the shipped configuration ended up untested. Here the build
-#     takes the pyproject defaults: KLU on (REQUIRE_KLU=ON), NFsim on, RuleMonkey
-#     on, MIR off.
+#   * The wheels' configuration and no other. Every other workflow disables
+#     something (KLU off in mir/windows-tail/windows-nfsim/native-tests), which
+#     is exactly how the shipped configuration ended up untested. Here the build
+#     takes the pyproject defaults -- KLU on (REQUIRE_KLU=ON), NFsim on,
+#     RuleMonkey on -- plus MIR on, the one define the wheels add (issue #1852:
+#     codegen falls back to it where no C toolchain can build). A source build
+#     has MIR off; windows-tail.yml and a developer's own build test that.
 #
 # It is the pre-push hook, on platforms the developer does not have. `uv sync
 # --extra dev` provisions from uv.lock and the suite is the hook's own: the hook
@@ -251,7 +253,11 @@ jobs:
           save: ${{ matrix.shard == 1 }}
           max-size: 500M
 
-      - name: Provision from uv.lock (default build config)
+      - name: Provision from uv.lock (the wheels' build config)
+        env:
+          # The define cibuildwheel adds for the wheels (pyproject.toml); read by
+          # scikit-build-core, so it reaches CMake (issue #1852).
+          SKBUILD_CMAKE_DEFINE: BNGSIM_ENABLE_MIR=ON
         run: |
           if command -v ccache >/dev/null; then export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache; fi
           uv sync --extra dev --python 3.12
@@ -274,6 +280,9 @@ jobs:
           # would skip the sparse-solver tests and still be green, so fail here
           # instead — the same false-green guard mir.yml puts on HAS_MIR.
           uv run --no-sync python -c "import bngsim, sys; sys.exit(0 if bngsim.HAS_KLU else 'HAS_KLU is False — the default build did not link SuiteSparse/KLU')"
+          # And MIR, which the wheels carry (issue #1852): without it the
+          # no-compiler fallback tests skip and the leg stops testing what ships.
+          uv run --no-sync python -c "import bngsim, sys; sys.exit(0 if bngsim.HAS_MIR else 'HAS_MIR is False — the build did not take BNGSIM_ENABLE_MIR=ON')"
           # Same guard for the BLAS dense backend (GH #269), in BOTH directions.
           # On the liblapack / macOS legs a False means the seven LAPACK tests
           # quietly turned back into skips and the leg stopped testing the thing

@@ -191,11 +191,15 @@ class TestCapabilitiesConsistency:
     def test_mir_off_is_explained_as_a_default_not_a_breakage(self, monkeypatch):
         monkeypatch.setattr(bngsim, "HAS_MIR", False)
         msg = bngsim.capabilities()["missing"]["mir"]
-        # Names the CMake flag that turns it on, says it is off by default, and
-        # says nothing is broken by its absence.
+        # Names the CMake flag that turns it on and says it is off by default in
+        # a source build. Since the wheels carry it (issue #1852), it no longer
+        # says nothing needs it: without it a machine with no C compiler cannot
+        # run codegen=True or forward sensitivities, and it says so.
         assert "-DBNGSIM_ENABLE_MIR=ON" in msg
-        assert "OFF by default" in msg
-        assert "Nothing needs it" in msg
+        assert "OFF by default in a source build" in msg
+        assert "every published wheel carries it" in msg
+        assert "CodegenToolchainError" in msg
+        assert "Nothing needs it" not in msg
 
     def test_no_missing_entries_when_everything_available(self):
         caps = bngsim.capabilities()

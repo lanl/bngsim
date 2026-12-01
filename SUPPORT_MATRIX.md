@@ -39,6 +39,7 @@ for it.
 | SBML loader          | Runtime dep `python-libsbml>=5.20`            | `HAS_LIBSBML=True` wherever it imports: its Linux wheel needs the system expat library (`libexpat1`), which slim images lack |
 | Antimony loader      | Optional extra: `pip install bngsim[antimony]`| `HAS_ANTIMONY` depends on extra    |
 | KLU sparse solver    | Bundled in every wheel (Linux/macOS/Windows) — SuiteSparse vendored by auditwheel/delocate/delvewheel | `HAS_KLU=True` everywhere |
+| MIR JIT (codegen)    | Bundled in every wheel since issue #1852 (vendored under `third_party/mir`); off in a source build unless `-DBNGSIM_ENABLE_MIR=ON` | `HAS_MIR`; codegen falls back to it where no C toolchain can build, `BNGSIM_CODEGEN_JIT=mir` forces it, `=cc` turns the fallback off |
 | BLAS dense factor    | macOS wheels only (Accelerate); source builds where CMake finds a LAPACK | `HAS_LAPACK_DENSE` + `BNGSIM_LAPACK_DENSE=1` |
 | HDF5 save/load       | Optional extra: `pip install bngsim[hdf5]`    | requires `h5py`                    |
 | pandas integration   | Optional extra: `pip install bngsim[pandas]`  | requires `pandas`                  |
@@ -115,15 +116,17 @@ GitHub Actions is the source of truth for the wheel matrix above. The
 per-platform wheel legs (`wheels.yml`) each build with `BNGSIM_REQUIRE_KLU=ON`
 and run the `cibuildwheel` `test-command` against the repaired wheel, so a leg
 that is green is a wheel that imports and reports `HAS_KLU=True` in a clean
-environment. On Linux aarch64 that is the only check: no test suite runs on
-that platform. `lint.yml`, `native-tests.yml`, `mir.yml`, `windows-nfsim.yml` and
+environment. Since issue #1852 the `test-command` also runs forward
+sensitivities with no C compiler on `PATH`, which must fall back to the MIR JIT
+in the wheel. On Linux aarch64 the wheel legs are the only Python check; mir.yml
+runs its MIR list there too. `lint.yml`, `native-tests.yml`, `mir.yml`, `windows-nfsim.yml` and
 `windows-tail.yml` cover the pre-commit hooks, the C++ unit suite, the MIR JIT
 backend, and the Windows NFsim/RuleMonkey paths respectively.
 
 `python-tests.yml` is the Python suite's own gate: the whole of `python/tests`,
-on `ubuntu-latest` and `macos-15`, in the **default** build configuration — no
-`-D` overrides, so KLU, NFsim and RuleMonkey are all on and the MIR backend is
-off, which is what a wheel ships. It has no `paths:` filter and names no test
+on `ubuntu-latest` and `macos-15`, in the configuration a wheel ships: the
+pyproject defaults, so KLU, NFsim and RuleMonkey are all on, plus the MIR backend,
+which the wheels turn on (issue #1852). It has no `paths:` filter and names no test
 files, so it fires on every change and picks up new tests without a workflow
 edit. Every other job above disables something or runs a curated list, which is
 how the shipped configuration went untested on Linux and macOS until issue #169.

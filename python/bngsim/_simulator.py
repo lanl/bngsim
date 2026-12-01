@@ -54,7 +54,9 @@ from bngsim._codegen import (
     _codegen_jit_backend,
     last_codegen_decline,
     last_codegen_error,
+    mir_fallback_available,
     output_sens_support_of_artifact,
+    prepare_model_codegen_artifact,
     read_sens_decline_note,
 )
 from bngsim._describe import ode_refusals, steady_state_refusals
@@ -1269,6 +1271,12 @@ class Simulator:
         # #1925): each is a list of names from here on.
         sensitivity_params = _sensitivity_names_arg("sensitivity_params", sensitivity_params)
         sensitivity_ic = _sensitivity_names_arg("sensitivity_ic", sensitivity_ic)
+        # An SBML display name of one element is that element (issue #1970), by
+        # its name from here on, so every check below reads the name.
+        if sensitivity_params:
+            sensitivity_params = _by_name(model, sensitivity_params, "parameters")
+        if sensitivity_ic:
+            sensitivity_ic = _by_name(model, sensitivity_ic, "species")
         # Normalize the user-facing method token before backend dispatch.
         # normalize_method() validates the token, checks availability,
         # and returns (canonical, dispatch) where dispatch is the
@@ -1701,25 +1709,24 @@ class Simulator:
                         )
                     _log_auto_codegen_skip(_failure_key)
                 else:
+                    # Remembered under the backend asked for, the one looked up
+                    # above, whichever built (issue #1852).
+                    _asked_backend = jit_backend
                     try:
-                        if jit_backend:
-                            from bngsim._codegen import prepare_model_codegen_source
-
-                            _cg_src = prepare_model_codegen_source(model)
-                            if _cg_src is not None:
-                                model._codegen_c_source = _cg_src
-                                model._codegen_attachment = _built_for(model)
-                                model._codegen_for_sens = want_sens_run
-                                model_codegen_has_sens = want_sens_run
-                        else:
-                            from bngsim._codegen import prepare_model_codegen
-
-                            _cg_so = prepare_model_codegen(model)
-                            if _cg_so is not None:
-                                model._codegen_so_path = str(_cg_so)
-                                model._codegen_attachment = _built_for(model)
-                                model._codegen_for_sens = want_sens_run
-                                model_codegen_has_sens = want_sens_run
+                        # cc, or the MIR JIT where no C toolchain can build
+                        # (issue #1852); jit_backend follows it, so the reuse
+                        # below takes the artifact this built.
+                        jit_backend, _cg_artifact = prepare_model_codegen_artifact(
+                            model, jit_backend, check_fallback=True
+                        )
+                        if _cg_artifact is not None:
+                            if jit_backend:
+                                model._codegen_c_source = str(_cg_artifact)
+                            else:
+                                model._codegen_so_path = str(_cg_artifact)
+                            model._codegen_attachment = _built_for(model)
+                            model._codegen_for_sens = want_sens_run
+                            model_codegen_has_sens = want_sens_run
                         # Aliased: a plain import would make the name local to
                         # all of __init__ and shadow the module-level one below.
                         from bngsim._codegen import last_codegen_error as _last_cg_error
@@ -1735,7 +1742,7 @@ class Simulator:
                     # A toolchain failure is kept as the toolchain's verdict, for
                     # every model, and refused in the build (issue #1544).
                     if _failed is not None and not isinstance(_failed, CodegenToolchainError):
-                        _remember_auto_codegen_failure(model, jit_backend, _failed)
+                        _remember_auto_codegen_failure(model, _asked_backend, _failed)
 
         if codegen and dispatch == "ode":
             # Every model compiles from the model bngsim built (#803): the RHS,
@@ -1743,15 +1750,15 @@ class Simulator:
             # evaluator (GH #136/#163) and, on a sensitivity run, the sensitivity
             # RHS. A .net or BNGL model used to be re-read from its file by a
             # second parser instead, and the two readings disagreed (#784).
+            # cc, or the MIR JIT where it was asked for or no C toolchain can
+            # build (issue #1852); jit_backend follows it, for the reuse below.
+            jit_backend, artifact = prepare_model_codegen_artifact(model, jit_backend)
+            if artifact is None:
+                raise _codegen_refusal(last_codegen_error(), last_codegen_decline())
             if jit_backend:
-                # JIT path: generate the C source string; the C++ MirJit backend
-                # compiles it in-process. No `cc` subprocess, no .so, no dlopen.
-                from bngsim._codegen import prepare_model_codegen_source
-
-                src = prepare_model_codegen_source(model)
-                if src is None:
-                    raise _codegen_refusal(last_codegen_error(), last_codegen_decline())
-                self._codegen_c_source = src
+                # JIT path: the C source string; the C++ MirJit backend compiles
+                # it in-process. No `cc` subprocess, no .so, no dlopen.
+                self._codegen_c_source = str(artifact)
                 if hasattr(model, "_codegen_c_source"):
                     model._codegen_c_source = self._codegen_c_source
                 self._codegen_built_for(model)
@@ -1761,12 +1768,7 @@ class Simulator:
                     len(self._codegen_c_source),
                 )
             else:
-                from bngsim._codegen import prepare_model_codegen
-
-                so_path = prepare_model_codegen(model)
-                if so_path is None:
-                    raise _codegen_refusal(last_codegen_error(), last_codegen_decline())
-                self._codegen_so_path = str(so_path)
+                self._codegen_so_path = str(artifact)
                 if hasattr(model, "_codegen_so_path"):
                     model._codegen_so_path = self._codegen_so_path
                 self._codegen_built_for(model)
@@ -1809,8 +1811,15 @@ class Simulator:
         # the switch gate made something else of its conditions. It comes with
         # what it was built for, and is replaced where a sensitivity run starts.
         codegen_reusable = codegen is not False and (model_codegen_has_sens or not want_sens_run)
+        # Issue #1852: a JIT source is taken with no JIT asked for too where the
+        # model carries no .so, since an earlier build fell back to MIR for want
+        # of a C toolchain; taking neither left the run on the interpreter. Not
+        # under BNGSIM_CODEGEN_JIT=cc, which asks for the compiler alone.
         if (
-            jit_backend
+            (
+                jit_backend
+                or (not getattr(model, "_codegen_so_path", "") and mir_fallback_available())
+            )
             and not self._codegen_c_source
             and dispatch == "ode"
             and codegen_reusable
@@ -2039,7 +2048,7 @@ class Simulator:
         ``takes_ic=False`` (``steady_state``, which has no ``sensitivity_ic``)
         a species is not pointed anywhere. Called after the refusals of names
         the model has but cannot differentiate, so theirs come first."""
-        from bngsim._model import _kind_of, _sole_species
+        from bngsim._model import _display_refusal, _kind_of, _sole_species, _what_it_is
 
         for keyword, names, error, kind, listed in (
             ("sensitivity_params", params, ParameterError, "parameter", "param_names"),
@@ -2112,8 +2121,15 @@ class Simulator:
                         details=details,
                         remedies=[use_name(c) for c in close],
                     )
+                # An SBML display name this list does not read (issue #1970):
+                # one the file gives several elements, or that is an id.
+                shown = _display_refusal(model, name) or _what_it_is(
+                    model, name, via="model", besides=kind
+                )
                 raise error(
-                    f"{head} Model.{listed} lists all {len(known)}.", code=code, details=details
+                    f"{head} {shown or f'Model.{listed} lists all {len(known)}.'}",
+                    code=code,
+                    details=details,
                 )
 
     def _raise_if_function_backed_params(self, param_names: list[str]) -> None:
@@ -3875,18 +3891,16 @@ class Simulator:
         auto_src: str | None = None
         auto_so: Path | None = None
         try:
-            if jit_backend:
-                # In-process MIR micro-JIT backend (GH #78): generate the same
-                # combined RHS + sensitivity-RHS C source string the cc path
-                # compiles, and hand it to the C++ MirJit instead of building a
-                # .so. Numerically identical RHS either way.
-                from bngsim._codegen import prepare_model_codegen_source
-
-                auto_src = prepare_model_codegen_source(model)
-            else:
-                from bngsim._codegen import prepare_model_codegen
-
-                auto_so = prepare_model_codegen(model)
+            # cc, or the in-process MIR micro-JIT (GH #78) where it was asked for
+            # or no C toolchain can build (issue #1852): the same combined RHS +
+            # sensitivity-RHS C source either way, which MirJit compiles in
+            # process instead of cc building a .so.
+            jit_backend, artifact = prepare_model_codegen_artifact(model, jit_backend)
+            if artifact is not None:
+                if jit_backend:
+                    auto_src = str(artifact)
+                else:
+                    auto_so = Path(artifact)
         except Exception as e:
             # A backend/compile failure (e.g. no C compiler and no JIT) — not a
             # differentiability issue. Refuse loudly rather than silently fall to
@@ -3894,8 +3908,8 @@ class Simulator:
             raise BngsimError(
                 "Failed to build the compiled right-hand side forward sensitivity "
                 f"requires ({type(e).__name__}: {e}). This needs a "
-                "codegen backend: a C compiler, or BNGSIM_CODEGEN_JIT=mir for the "
-                "in-process MIR JIT."
+                "codegen backend: a C compiler, or the in-process MIR JIT, which "
+                "the published wheels carry."
             ) from e
 
         # A None return means one of two very different things, because the
@@ -7174,6 +7188,9 @@ class Simulator:
             )
         if params is None or len(params) == 0:
             raise UsageError("params must be a non-empty sequence of dicts")
+        # A row's key that is an SBML display name of one parameter is that
+        # parameter (issue #1970), by its name from here on.
+        params = [_row_by_name(self._model, pset) for pset in params]
 
         t_start, t_end, n_points = validate_time_span(t_span, n_points)
 
@@ -8516,6 +8533,9 @@ class Simulator:
         validate_time_span(t_span, n_points)
         values = self._resolve_scan_values(par_scan_vals, par_min, par_max, n_scan_pts, log_scale)
 
+        # An SBML display name of one parameter is that parameter (issue #1970),
+        # by its name from here on, so every refusal below reads the name.
+        (parameter,) = _by_name(self._model, [parameter], "parameters")
         # Validate the parameter and capture its pre-scan value so the model can
         # be left pristine (get_param raises a clean ParameterError if unknown).
         original_value = self._model.get_param(parameter)
@@ -9307,13 +9327,21 @@ class Simulator:
 
         # Determine parameter list
         all_param_names = self._model.param_names
+        if params is not None and not isinstance(params, str):
+            # An SBML display name of one parameter is that parameter (#1970).
+            params = _by_name(self._model, list(params), "parameters")
         if params is not None:
             # Validate requested params exist
             known = set(all_param_names)
             unknown = set(params) - known
             if unknown:
+                why = "".join(
+                    f"{text} "
+                    for n in sorted(unknown, key=str)
+                    if isinstance(n, str) and (text := self._model._not_a_parameter(n, among=True))
+                )
                 raise UsageError(
-                    f"Unknown parameter(s): {sorted(unknown)}. Known: {sorted(known)}",
+                    f"Unknown parameter(s): {sorted(unknown)}. {why}Known: {sorted(known)}",
                     code="param.not_found",
                     details={"names": [{"name": n} for n in sorted(unknown, key=str)]},
                 )
@@ -10374,6 +10402,8 @@ class Simulator:
         # A string here was read as one-letter names, and a name the model lacks
         # failed the solve as run.failed (issue #1925), as in the constructor.
         sensitivity_params = _sensitivity_names_arg("sensitivity_params", sensitivity_params)
+        # An SBML display name of one parameter is that parameter (issue #1970).
+        sensitivity_params = _by_name(self._model, sensitivity_params, "parameters")
 
         if sensitivity_params:
             # Issue #164/#170 — the same refusal the constructor applies, and
@@ -11887,6 +11917,9 @@ class Simulator:
                 )
         if not params:
             raise UsageError("params must be non-empty")
+        # A row's key that is an SBML display name of one parameter is that
+        # parameter (issue #1970), by its name from here on.
+        params = [_row_by_name(self._model, pset) for pset in params]
         if not (certify is True or certify is False or certify == "start"):
             raise UsageError(f'certify must be True, False or "start", not {certify!r}')
         # Issue #710 — a row sets parameter values, not what the rates read.
@@ -13481,6 +13514,25 @@ class Simulator:
 
     def __repr__(self) -> str:
         return f"Simulator(method='{self._method}', model={self._model!r})"
+
+
+def _by_name(model: Any, names: Any, kind: str) -> Any:
+    """*names* with each SBML display name of one element replaced by its
+    name (:meth:`Model._names_by_name`, issue #1970); unchanged for a stand-in
+    Model, a test double, which holds no display names."""
+    if not names:
+        return names  # the usual case, at no cost
+    read = getattr(model, "_names_by_name", None)
+    return names if read is None else read(names, kind)
+
+
+def _row_by_name(model: Any, pset: Any) -> Any:
+    """A batch row with each SBML display name of one parameter replaced by
+    its name (:meth:`Model._params_by_name`); unchanged for a stand-in Model."""
+    if not pset or getattr(model, "_sbml_record", None) is None:
+        return pset  # no display names to read
+    read = getattr(model, "_params_by_name", None)
+    return pset if read is None else read(pset)
 
 
 def _require_model(model: object) -> None:
