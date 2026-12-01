@@ -11796,6 +11796,7 @@ def _build_model_from_sbml_doc_in_context(doc):
         # Not exercised by DSMTS or the SSA roundtrip corpus; Phase 3's
         # validate_for_ssa() will reject non-integer stoichiometry under SSA
         # with a clear error.
+        divided: set[str] = set()
         for sid, coeff in net.items():
             if coeff == 0.0:
                 continue
@@ -11818,17 +11819,21 @@ def _build_model_from_sbml_doc_in_context(doc):
                 # exact, so no number moves at the nominal point.
                 # One function per divisor. A reaction that changes a
                 # concentration and an amount-valued species in the same
-                # changing compartment needs both, and under one name the
-                # second registration was dropped: both rows then divided by
-                # whichever came first.
+                # changing compartment needs both, and under one name every
+                # row read the body registered last.
                 if comp in vstatic_divide_comps and species_hosu.get(sid, False):
                     divisor = repr(float(vol))
                     vf_name = f"_vds_{rid}_{comp}"
                 else:
                     divisor = _safe_name(comp)
                     vf_name = f"_vd_{rid}_{comp}"
-                with contextlib.suppress(RuntimeError):
+                # The name fixes the divisor, so the species of one compartment
+                # share one function. Register it once: the builder keeps every
+                # add_function, and copies under one name would each be listed
+                # and evaluated.
+                if vf_name not in divided:
                     builder.add_function(vf_name, f"{base_func}/{divisor}")
+                    divided.add(vf_name)
                 use_func = vf_name
             else:
                 use_func = base_func
