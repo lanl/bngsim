@@ -12,6 +12,7 @@ import dataclasses
 import math
 
 import _closed_forms as CF
+import _sweep as S
 import bngsim
 import numpy as np
 import pytest
@@ -84,10 +85,31 @@ def test_odes_plain_runs_are_the_interpreters_on_every_twinned_case(case):
 
 def test_odes_column_runs_are_the_compiled_codes_and_the_interpreter_takes_none():
     case = BY_NAME["step_state"]
-    sim = bngsim.Simulator(load(case), method="ode", sensitivity_params=["k1"])
+    model = load(case, S.slot("ode", ("k1",)))
+    sim = bngsim.Simulator(model, method="ode", sensitivity_params=["k1"])
     assert sim.codegen_backend == "cc"
     with pytest.raises(bngsim.UsageError, match="requires code generation"):
-        bngsim.Simulator(load(case), method="ode", sensitivity_params=["k1"], codegen=False)
+        bngsim.Simulator(model, method="ode", sensitivity_params=["k1"], codegen=False)
+
+
+def test_a_column_run_leaves_odes_plain_runs_on_the_interpreter():
+    """bngsim keeps the code a column run compiles on the model, and a plain
+    run on that model runs it: one model a case shared put ``ode``'s plain
+    points on the compiled code once any column run (or ``warm``) had come
+    first in their process. Each run type has its own model."""
+    case = BY_NAME["step_state"]
+    row = case.rows()[0]
+    S.warm(case, row)
+    pts = {(p.engine, bool(p.sens)): p for p in case._product(row) if p.rtol == 1e-6}
+    backend = {k: S.run_point(case, p).backend for k, p in pts.items()}
+    assert backend == {
+        ("ode", True): "cc",
+        ("ode", False): "exprtk",
+        (gap3.TWIN, False): "cc",
+    }
+    shared = load(case, "shared, as before")
+    bngsim.Simulator(shared, method="ode", sensitivity_params=["k1"])
+    assert bngsim.Simulator(shared, method="ode").codegen_backend == "cc"  # what it fixes
 
 
 @pytest.mark.parametrize(

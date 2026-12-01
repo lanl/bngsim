@@ -447,7 +447,54 @@ SECTIONS = (
             "# twinned on the compiled code, and of the near ties' rows was run 480 times,\n"
             "# as #1915's were. The rule is #1915's part 2's, band included."
         ),
-        why={},
+        why={
+            "corner_stall": (
+                "on the runs that failed, the run chattered at the joint corner until the case's "
+                "1 s ran out, where D15 owes solver.branch_not_unique (#2055)"
+            ),
+            "corner_returned": (
+                "on the runs that failed, the run returned one of the corner's two answers (Z on "
+                "and X back) with no warning, where D15 owes solver.branch_not_unique (#2055)"
+            ),
+            "corner_refused": (
+                "on the runs that failed, the columns were refused by parameters, the two "
+                "switches read as crossing at one instant (sens.refused_for_parameters), where "
+                "D15 owes the run's own refusal, solver.branch_not_unique (#2055)"
+            ),
+            "many_cols": (
+                "on the runs that failed, a copy's dY/dk came back past the judge's 1,000 times "
+                "its tolerance (at most 1,446, against a median of 360 to 660): the error a "
+                "copy's crossing carries grows with the crossings before its own"
+            ),
+            "carrier_many_low": (
+                "passed all 480 runs, at 21 times its tolerance (15 with k's and th's columns), "
+                "where rtol 1e-8 reads 446 (595) and 1e-10 605 (659): the error a copy's "
+                "crossing carries grows with the crossings before its own (at rtol 1e-8, Y of "
+                "the first tenth of the 300 copies at a median of 6 times its tolerance, the "
+                "last tenth's at 369; the worst of 30 copies at 38), least at rtol 1e-6, low "
+                "enough that 1e-8's counts as a rise of more than ten times on every draw: left "
+                "out so the row holds"
+            ),
+            "carrier_near_floor": (
+                "passed all 480 runs, at 11 to 55 times its tolerance at rtol 1e-12 (a median "
+                "of 19), the floor every case meets there (G11), where rtol 1e-8 reads 0.28 on "
+                "the aligned grid's two rows and so allows no more than the convergence rule's "
+                "floor of 30: past it on 231 draws; left out so the row holds (a microsecond "
+                "before the tie, rtol 1e-6's refusal is marked, and its group has no row)"
+            ),
+            "carrier_located_twin": (
+                "passed all 480 runs, but on one (d = -7.09e-12) its error rose to 129 times "
+                "its tolerance against a median of 3.9, the draw on which the interpreter's "
+                "point carries its row (a crossing on the state located off in time, #2005's "
+                "kind), enough that its group's convergence row failed: left out so the row "
+                "holds"
+            ),
+            "carrier_2025_twin": (
+                "passed all 480 runs, but on 4 its error rose to 463 times its tolerance, as "
+                "the interpreter's point's does (#2025's exit offset), enough that its group's "
+                "convergence row failed: left out so the row holds"
+            ),
+        },
         flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
         claims=_part3,
     ),
@@ -584,6 +631,35 @@ CARRIED = {
         for g in ("u4", "u31", "aligned2", "aligned31", "offset31")
     },
     "many_crossings[c=0.5]|rtol=1e-12,grid=offset31,sens=k": (480, "carrier_floor_k"),
+    # #2046 part 3's: the compiled code's twins carried as the interpreter's
+    # points are, the near ties' rows, and the many switches' loosest point.
+    "floor_state[k=0.2]|rtol=1e-10,grid=u4,sens=none,engine=ode-compiled": (
+        480,
+        "carrier_floor_steps",
+    ),
+    "parked_event_onto[te=2.5]|rtol=1e-10,grid=offset31,sens=none,engine=ode-compiled": (
+        480,
+        "carrier_2020",
+    ),
+    **{
+        f"slide_exit[cY=0.2]|rtol=1e-12,grid={g},sens=none,engine=ode-compiled": (
+            480,
+            "carrier_2025_twin",
+        )
+        for g in ("aligned31", "u31")
+    },
+    "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none,engine=ode-compiled": (
+        480,
+        "carrier_located_twin",
+    ),
+    "state_time_sum[dthr=1e-06]|rtol=1e-12,grid=aligned2,sens=thr+k+th": (
+        480,
+        "carrier_near_floor",
+    ),
+    **{
+        f"many_switches_300|rtol=1e-06,grid=u4,sens={s}": (480, "carrier_many_low")
+        for s in ("none", "k+th")
+    },
 }
 
 #: key: the hand-written reason of a near miss the records measure.

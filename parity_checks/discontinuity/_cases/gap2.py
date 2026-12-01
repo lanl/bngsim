@@ -752,6 +752,12 @@ T_REFUSED = (
     "switch time a parameter moves, where the two read separate rate laws and their order does "
     "not matter (G7)",
 )
+T_NEAR = (
+    "SensitivityRefusedForParametersError",
+    "#2056: a microsecond before the tie, at rtol 1e-6, thr's, k's and th's columns are "
+    "refused, the state crossing read as within 5e-6 of the time switch, where the two read "
+    "separate rate laws and their order does not matter (G7): no band of D14's permits it",
+)
 P_MISSED = (
     AssertionError,
     f"#{CLOCK_WINDOWS}: the run loses some of the clock's windows whole, narrow or a third of "
@@ -1069,6 +1075,14 @@ MARKS = {
     "state_time_sum": {
         (2056, T_REFUSED): [
             ({}, ("thr", "k", "th"), ("1e-08",), ("aligned2", "offset31", "u31", "u4")),
+        ],
+        (2056, T_NEAR): [
+            (
+                {"dthr": -NEAR},
+                ("thr", "k", "th"),
+                ("1e-06",),
+                ("aligned2", "offset31", "u31", "u4"),
+            ),
         ],
     },
 }

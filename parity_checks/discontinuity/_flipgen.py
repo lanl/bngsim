@@ -421,11 +421,19 @@ def kind_2046_2(key: str, pt: ST.Point) -> str | None:
     return _most(pt, run)
 
 
+#: The refusal by parameters ``joint_corner``'s columns meet.
+CORNER_REFUSED = "UNSUPPORTED:SensitivityRefusedForParametersError"
+
+
 def kind_2046_3(key: str, pt: ST.Point) -> str | None:
     """#2046 part 3's, run by run. A compiled twin, or a near tie's row, fails
     as its case's own points do, by its case's section's rule; where that rule
     names no kind, and for part 3's own cases, each kind below is held to the
-    failure its text names. Any other failure is a finding, not a kind."""
+    failure its text names: at ``joint_corner`` the run chattering to its
+    budget, returning one of the corner's two answers, or its columns refused
+    by parameters, where D15 owes the run's own refusal (#2055); in
+    ``many_switches_300`` a copy's k column past the judge at rtol 1e-10 or
+    1e-12. Any other failure is a finding, not a kind."""
     if _lost(pt):
         return None
     home = next((s.name for s in I.SECTIONS if _case(key) in s.cases), None)
@@ -433,8 +441,18 @@ def kind_2046_3(key: str, pt: ST.Point) -> str | None:
     got = rule(key, pt) if rule else None
     if got:
         return got
+    name = _case(key)
+    tight = "rtol=1e-10," in key or "rtol=1e-12," in key
 
     def run(sig: str) -> str | None:
+        if name == "joint_corner":
+            return {
+                "timeout": "corner_stall",
+                "owed_returned": "corner_returned",
+                CORNER_REFUSED: "corner_refused",
+            }.get(sig)
+        if name == "many_switches_300" and tight and sig.startswith("tol:dY"):
+            return "many_cols" if sig.split("@", 1)[0].endswith("/dk") else None
         return None
 
     return _most(pt, run)
@@ -742,7 +760,9 @@ def _converge_check(g: Generated, records: dict, cases: dict) -> None:
                 )
         for key, (_, kind) in I.CARRIED.items():
             c = key.split("|", 1)[0].split("[", 1)[0]
-            if not kind.startswith("carrier") or c not in sub:
+            # A section that claims some of a case's points shares the case
+            # with its home section: each carrier is judged by its own.
+            if not kind.startswith("carrier") or c not in sub or _section_of(key) != sec.name:
                 continue
             with_it = {**kept, c: kept[c] | {key}}
             _, pts2 = ST.points(records[sec.set], {c: sub[c]}, kept=with_it)

@@ -260,9 +260,11 @@ def _many(n: int) -> Case:
         (point(1e-8, Uniform(4), ()),)
         if plain_only
         else (
-            point(1e-6, Uniform(4), ()),
+            # At n = 300 the spread row's rtol 1e-6 points carry its convergence
+            # rows (the flip table's carrier_many_low): the batch row takes 1e-6.
+            point(1e-6, Uniform(4), (), **({} if full else {"s": 0.0})),
             point(1e-8, grids[-1], MANY_COLS),
-            point(1e-10, Uniform(4), (), s=0.0),
+            point(1e-10, Uniform(4), (), **({"s": 0.0} if full else {})),
             point(1e-12, grids[-1], MANY_COLS, s=0.0),
         )
     )
@@ -602,7 +604,42 @@ NEWTON_REST = (
     "name: the branches its root's signs give never settle",
 )
 
+CORNER_STALL = (
+    "SimulationTimeout",
+    "#2055: at the joint corner, where reading the two switches together has two answers, the "
+    "run chatters until the case's 1 s runs out, where D15 owes solver.branch_not_unique",
+)
+CORNER_COLS = (
+    "SensitivityRefusedForParametersError",
+    "#2055: c1's and c2's columns are refused by parameters, the two switches read as crossing "
+    "at one instant (sens.refused_for_parameters), where D15 owes the run's own refusal, "
+    "solver.branch_not_unique",
+)
+CORNER_RETURNED = (
+    AssertionError,
+    "#2055: the run returns one of the corner's two answers (Z on and X back) with no warning, "
+    "where D15 owes solver.branch_not_unique",
+)
+CORNER_ROW = {"p": -2.0, "q": -0.5}
+LOOSE = ("1e-06", "1e-08", "1e-10")
+
 MARKS = {
+    "joint_corner": {
+        (2055, CORNER_STALL): [({}, sens, ALL, ("u4", "u31")) for sens in ((), ("p", "q"))]
+        + [
+            ({}, ("c1", "c2"), ("1e-06",), ("u4",)),
+            ({}, ("c1", "c2"), ("1e-08",), ("u31",)),
+        ],
+        (2055, CORNER_COLS): [
+            ({}, ("c1", "c2"), ("1e-06",), ("u31",)),
+            ({}, ("c1", "c2"), ("1e-08",), ("u4",)),
+        ],
+        (2055, CORNER_RETURNED): [
+            (CORNER_ROW, (), ALL, ("u4", "u31")),
+            (CORNER_ROW, ("p", "q"), LOOSE, ("u4", "u31")),
+            (CORNER_ROW, ("c1", "c2"), LOOSE, ("u4", "u31")),
+        ],
+    },
     "zeno_state": {
         (2057, ZENO_RESTED): [
             (row, sens, ALL, ("u4", "u31")) for row in TWIST_ROWS for sens in ((), ("a", "b"))
