@@ -149,6 +149,8 @@ def _unguard_spawns() -> None:
 def switch(name: str) -> None:
     """Make *name* the command's own phase (the outermost) from now: a command
     that has loaded its model is running it."""
+    if not _active[0]:
+        return  # no lock where nothing is counting
     with _lock:
         if not _active[0] or not _stack:
             return
@@ -179,6 +181,8 @@ def phase(name: str) -> Iterator[None]:
 
 def elapsed() -> float | None:
     """Seconds since counting began, or ``None`` when nothing is counting."""
+    if not _active[0]:
+        return None
     with _lock:
         return time.monotonic() - _began[0] if _active[0] else None
 
@@ -402,12 +406,8 @@ def stop_children() -> None:
     for stop in stops:
         with contextlib.suppress(Exception):
             stop()
-    for path in paths:
-        with contextlib.suppress(Exception):
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink()
+    _removed[:] = paths
+    _remove(paths)
     for cleanup in cleanups:
         with contextlib.suppress(Exception):
             cleanup()
@@ -416,6 +416,29 @@ def stop_children() -> None:
 #: How many listings the sweep makes at most, looking for processes started
 #: since the last one; each pauses what it finds, so it ends well before this.
 _SWEEP_ROUNDS = 20
+
+#: How many listings that fail the sweep makes again before it gives up.
+_SWEEP_RETRIES = 3
+
+
+#: The scratch paths the stop removed, for :func:`remove_again`.
+_removed: list[Path] = []
+
+
+def _remove(paths: list[Path]) -> None:
+    for path in paths:
+        with contextlib.suppress(Exception):
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink()
+
+
+def remove_again() -> None:
+    """Remove once more the scratch paths the stop removed, as the process
+    ends: the command, still running, may have made one again since (a writer
+    opening its temporary file just after the stop removed it)."""
+    _remove(list(_removed))
 
 
 def _sweep(inherited: set[int] | None) -> None:
@@ -427,8 +450,17 @@ def _sweep(inherited: set[int] | None) -> None:
     if inherited is None:
         return
     paused: list[int] = []
+    failed = 0
     for _ in range(_SWEEP_ROUNDS):
-        new = [pid for pid in _started_since(inherited) if pid not in paused]
+        listed = _started_since(inherited)
+        if listed is None:
+            # A listing that failed is no listing, not "nothing new": try again,
+            # a few times, before leaving what it would have found.
+            failed += 1
+            if failed > _SWEEP_RETRIES:
+                break
+            continue
+        new = [pid for pid in listed if pid not in paused]
         if not new:
             break
         for pid in new:  # parents before their children, as listed
@@ -496,15 +528,15 @@ def _children_of(pid: int) -> set[int] | None:
     return {child for child, parent in parents.items() if parent == pid}
 
 
-def _started_since(inherited: set[int] | None) -> list[int]:
+def _started_since(inherited: set[int] | None) -> list[int] | None:
     """This process's descendants, but for the children it had when counting
-    began and theirs; empty where those were not listed. One listing of every
-    process, however many there are."""
+    began and theirs: empty where those were not listed, ``None`` where this
+    listing failed. One listing of every process, however many there are."""
     if inherited is None:
         return []
     parents = _parents()
     if parents is None:
-        return []
+        return None
     by_parent: dict[int, list[int]] = {}
     for child, parent in parents.items():
         by_parent.setdefault(parent, []).append(child)

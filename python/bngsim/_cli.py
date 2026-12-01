@@ -1851,7 +1851,6 @@ def _written_whole(path: str) -> Iterator[str]:
     has fired it is not made. Without --deadline, and for a FIFO or another
     file that is not a regular one (writing it may wait for a reader), the
     file is written directly, as it always was."""
-    import shutil
 
     from bngsim import _phases
 
@@ -1865,9 +1864,60 @@ def _written_whole(path: str) -> Iterator[str]:
         return
     with _phases.scratch_file(path) as tmp:
         yield tmp
-        with _phases.unless_stopping(), open(tmp, "rb") as src, open(path, "wb") as dst:
-            shutil.copyfileobj(src, dst, 1 << 20)
+        with _phases.unless_stopping():
+            _put_in_place(tmp, path, st)
             _phases.wrote(path)
+
+
+#: The errors of a copy that ran out of room, where the whole temporary file is
+#: renamed over the file the copy left cut short.
+_NO_ROOM = frozenset(
+    e for e in (errno.ENOSPC, getattr(errno, "EDQUOT", None), errno.EFBIG) if e is not None
+)
+
+
+def _put_in_place(tmp: str, path: str, st: os.stat_result | None) -> None:
+    """Put the whole file *tmp* at *path*, under the deadline's lock.
+
+    A new file is renamed into place: no second copy's worth of room, and the
+    mode a new file gets here (made first, empty, to read it). A file that is
+    there is written in place, as writing it directly would, so a link, a
+    hard link, its owner and its attributes are kept; and if that copy fails
+    (no room left), *tmp*, whole, is renamed over it rather than leaving the
+    file cut short. A rename that cannot be made (*tmp* in the temporary folder,
+    on another file system) falls back to the copy, or raises."""
+    import shutil
+
+    real = os.path.realpath(path)
+    if st is None:
+        try:
+            fd = os.open(real, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        except OSError:
+            fd = -1
+        if fd >= 0:
+            os.close(fd)
+            try:
+                os.chmod(tmp, stat.S_IMODE(os.stat(real).st_mode))
+                os.replace(tmp, real)
+                return
+            except OSError:
+                pass  # on another file system: copy into the file just made
+    try:
+        with open(tmp, "rb") as src, open(path, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+    except OSError as error:
+        if error.errno not in _NO_ROOM:
+            raise  # refused (a file not writable): as writing it directly is
+        if st is not None:
+            with contextlib.suppress(OSError):
+                os.chmod(tmp, stat.S_IMODE(st.st_mode))
+        try:
+            os.replace(tmp, real)  # whole, where the copy left it cut short
+        except OSError:
+            pass
+        else:
+            return
+        raise
 
 
 def _write_out(result: Any, args: argparse.Namespace) -> str | None:
@@ -1967,7 +2017,10 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
     budget = _check_budget(args)
     # A rerun tests its timeout only between its output points, so one can
     # overrun the reserve; the run is not lost if the deadline ends the checks.
-    _FINISHED[0] = (payload, "\n".join(lines))
+    if args.deadline is not None:
+        # A copy of its own: the deadline's thread reads it while this one goes
+        # on to add the report to the payload.
+        _FINISHED[0] = (_json_safe(payload), "\n".join(lines))
     with _phases.phase("check"):
         report = result.check(checks, require=require, budget=budget)
     _FINISHED[0] = None
@@ -2670,7 +2723,23 @@ _DOING = {
 def _expire_command(seconds: float, elapsed: float) -> None:
     """Report that the command ran past its ``--deadline``, in which phase and
     after how long in each, and end the process. Called on the watchdog's
-    thread, with the command still running on the main thread."""
+    thread, with the command still running on the main thread. Whatever goes
+    wrong in making the report, the process ends with exit 5."""
+    try:
+        error = _deadline_error(seconds, elapsed)
+    except Exception:
+        from bngsim._exceptions import SimulationTimeout
+
+        error = SimulationTimeout(
+            f"the command took longer than {seconds:g} s, its --deadline, and was stopped",
+            timeout=seconds,
+            elapsed=elapsed,
+        )
+    _end_with(error)
+
+
+def _deadline_error(seconds: float, elapsed: float) -> BaseException:
+    """The ``run.timeout`` error a command's ``--deadline`` ends it with."""
     from bngsim import _phases
     from bngsim._error_codes import pass_argument
     from bngsim._exceptions import SimulationTimeout
@@ -2711,7 +2780,7 @@ def _expire_command(seconds: float, elapsed: float) -> None:
             message += ". The run had finished, as `bngsim run` prints it:\n" + text
     error.args = (message,)
     error._remedies = [pass_argument("--deadline")]
-    _end_with(error)
+    return error
 
 
 #: Held by the watchdog that ends the process: two limits that run out at once
@@ -2739,6 +2808,8 @@ def _end_with(error: BaseException) -> None:
             log = _read_all(held)
         _write_fd(fd, _error_text(error, _AS_JSON[0], log))
     finally:
+        with contextlib.suppress(Exception):
+            _phases.remove_again()
         os._exit(EXIT_TIMEOUT)
 
 

@@ -15,6 +15,7 @@ test can see it is gone when the command is.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -36,6 +37,9 @@ DECAY = str(bngsim.examples.path("decay", "sbml"))
 #: Seconds past the deadline a command may take to report and end: starting
 #: Python, the watchdog's report, and the children stopped.
 ALLOWANCE = 8.0
+
+#: The suffix this Python's pathlib reads in "..npz", as Result.save does.
+_DOTS_SUFFIX = Path("..npz").suffix
 
 posix_only = pytest.mark.skipif(
     os.name != "posix", reason="POSIX-specific: the stand-ins are /bin/sh scripts"
@@ -437,7 +441,9 @@ def test_a_bng2_that_fails_after_writing_part_of_a_network_is_refused(tmp_path):
     run, _ = _bngsim("run", str(model), "--network", "--t-end", "1", "--json", env=env)
     assert run.returncode == _cli.EXIT_ERROR, run.stderr
     message = json.loads(run.stderr)["message"]
-    assert "BNG2.pl failed on m.bngl (exit 1) before it said the network was written" in message
+    assert (
+        "BNG2.pl failed on m.bngl (exit 1), so no network it may have written is used" in message
+    )
     cache = tmp_path / "bnglcache"
     assert not cache.exists() or list(cache.iterdir()) == []
 
@@ -1002,13 +1008,18 @@ _WRITES_NET_THEN_FAILS = (
 
 @posix_only
 @pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
-def test_a_network_bng2_said_it_wrote_is_taken_though_a_later_action_failed(tmp_path):
-    # BNG2.pl prints "Wrote network ..." once the file is whole; a simulate
-    # after it that fails (no run_network) leaves that network as it was.
+def test_a_failed_bng2_is_refused_though_it_said_it_wrote_a_network(tmp_path):
+    # Nothing runs after the generate_network the loader appends, so a failure
+    # means BNG2.pl never reached it: the network there came from an earlier
+    # one (a read file's own, before its setParameter), so it is not the model
+    # (round 10; main loaded it). validate="bng2", whose actions do run after
+    # its network, takes it (test_validation_takes_a_network_bng2_said_it_wrote).
     env, model = _bng2_standin(tmp_path, _WRITES_NET_THEN_FAILS)
     run, _ = _bngsim("run", str(model), "--network", "--t-end", "1", "--json", env=env)
-    assert run.returncode == 0, run.stderr
-    assert json.loads(run.stdout)["digest"]["observables"]["columns"][0]["name"] == "A"
+    assert run.returncode == _cli.EXIT_ERROR, run.stderr
+    assert "BNG2.pl failed on m.bngl (exit 1)" in json.loads(run.stderr)["message"]
+    cache = tmp_path / "bnglcache"
+    assert not cache.exists() or list(cache.iterdir()) == []
 
 
 @posix_only
@@ -1176,7 +1187,7 @@ def test_a_print_iter_snapshot_from_a_bng2_that_stopped_is_refused(tmp_path):
     env, model = _bng2_standin(tmp_path, body)
     run, _ = _bngsim("run", str(model), "--network", "--t-end", "1", "--json", env=env)
     assert run.returncode == _cli.EXIT_ERROR, run.stderr
-    assert "generated no network" in json.loads(run.stderr)["message"]
+    assert "BNG2.pl failed on m.bngl" in json.loads(run.stderr)["message"]
     cache = tmp_path / "bnglcache"
     assert not cache.exists() or list(cache.iterdir()) == []
 
@@ -1241,7 +1252,7 @@ def test_the_sweep_stops_a_process_that_keeps_starting_others(tmp_path, gap):
     # As a build starts compilers: a shell no one registered that starts a new
     # process every few ms. One started between a listing and the kill was
     # orphaned and lived on (round 7).
-    life = f"47.{os.getpid() % 1000}{gap[-1]}"
+    life = f"47.{os.getpid() % 1000}{len(gap)}"  # one per parameter
     spawner = f"""
 import subprocess, bngsim
 def run(self, *a, **k):
@@ -1296,7 +1307,8 @@ def test_check_keeps_back_time_for_a_rerun_that_overruns(tmp_path):
     [
         (["run", DECAY, "--t-end", "1"], ".npz", 2),  # Result.save reads no suffix
         (["run", DECAY, "--t-end", "1"], ".csv", 0),  # as on main
-        (["run", DECAY, "--t-end", "1"], "..npz", 0),
+        # Read as Result.save reads it, which may change between Pythons.
+        (["run", DECAY, "--t-end", "1"], "..npz", 0 if _DOTS_SUFFIX == ".npz" else 2),
         (["steady-state", DECAY], ".npz", 0),  # np.savez takes any name
     ],
 )
@@ -1335,6 +1347,7 @@ def test_a_finished_print_iter_with_a_suffix_loads_the_network_it_wrote_last(tmp
 # ─── Review round 8 ─────────────────────────────────────────────────────────
 
 
+@pytest.mark.skipif(_DOTS_SUFFIX != ".npz", reason="this Python reads no suffix in '..npz'")
 def test_out_of_leading_dots_under_a_deadline_is_an_npz(tmp_path):
     import numpy as np
 
@@ -1457,3 +1470,95 @@ def test_the_mir_fallback_check_compile_counts_as_compile():
     from bngsim import _codegen
 
     assert hasattr(_codegen.prepare_model_codegen_artifact, "__wrapped__")
+
+
+# ─── Review round 10 ────────────────────────────────────────────────────────
+
+
+def _put(tmp_path, existing: bytes | None, mode: int = 0o640):
+    """A whole temporary file and the file it is put at."""
+    from bngsim import _cli as cli
+
+    tmp = tmp_path / ".bngsim-out-x.csv"
+    tmp.write_bytes(b"whole\n" * 1000)
+    out = tmp_path / "run.csv"
+    st = None
+    if existing is not None:
+        out.write_bytes(existing)
+        out.chmod(mode)
+        st = os.stat(out)
+    return cli, tmp, out, st
+
+
+def test_a_new_out_file_is_renamed_into_place(tmp_path):
+    cli, tmp, out, st = _put(tmp_path, None)
+    inode = os.stat(tmp).st_ino
+    cli._put_in_place(str(tmp), str(out), st)
+    assert out.read_bytes() == b"whole\n" * 1000 and not tmp.exists()
+    assert os.stat(out).st_ino == inode  # renamed, not copied: no second copy's room
+
+
+def test_a_copy_that_runs_out_of_room_leaves_the_whole_file(tmp_path, monkeypatch):
+    # The copy into the file that was there failed part way (no room), which
+    # left it cut short and deleted the whole temporary file (round 10).
+    cli, tmp, out, st = _put(tmp_path, b"old\n")
+
+    def full(src, dst, length=0):
+        dst.write(src.read(100))
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(shutil, "copyfileobj", full)
+    cli._put_in_place(str(tmp), str(out), st)
+    assert out.read_bytes() == b"whole\n" * 1000
+    assert (out.stat().st_mode & 0o777) == 0o640
+
+
+@posix_only
+def test_a_copy_refused_for_permission_is_refused_not_renamed_over(tmp_path):
+    cli, tmp, out, st = _put(tmp_path, b"precious\n", mode=0o444)
+    try:
+        with pytest.raises(PermissionError):
+            cli._put_in_place(str(tmp), str(out), st)
+        assert out.read_bytes() == b"precious\n"
+    finally:
+        out.chmod(0o644)
+
+
+@posix_only
+def test_the_sweep_lists_again_after_a_listing_fails(monkeypatch):
+    child = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    listings = iter([None, [child.pid], []])
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited: next(listings))
+    try:
+        _phases._sweep(set())
+        assert child.wait(timeout=5) == -9  # killed though the first listing failed
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+def test_the_deadline_ends_the_command_though_its_report_fails(monkeypatch):
+    ended = []
+    monkeypatch.setattr(_cli, "_deadline_error", lambda seconds, elapsed: 1 / 0)
+    monkeypatch.setattr(_cli, "_end_with", ended.append)
+    _cli._expire_command(3.0, 3.1)
+    (error,) = ended
+    assert error.code == "run.timeout" and "--deadline" in str(error)
+
+
+def test_scratch_made_again_after_the_stop_is_removed_as_the_process_ends(tmp_path, monkeypatch):
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_at_stop", [])
+    late = tmp_path / ".bngsim-out-late.npz"
+    late.write_text("")
+    try:
+        _phases.begin("run")
+        with _phases.scratch(late):
+            _phases.stop_children()
+            assert not late.exists()
+            late.write_text("")  # a writer opening it just after the stop
+            _phases.remove_again()
+            assert not late.exists()
+    finally:
+        _phases.end()

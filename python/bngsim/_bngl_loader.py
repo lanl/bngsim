@@ -770,20 +770,31 @@ def _run_bng2(
             "or simulate it network-free with NFsim instead."
         ) from e
 
+    if proc.returncode != 0:
+        # BNG2.pl stopped on an error, or was killed. Nothing is run after the
+        # generate_network the loader appends, so the run did not reach it, and
+        # any network there is a cut-short file, a print_iter snapshot, or one an
+        # earlier generate_network wrote, before the actions that change it (a
+        # read file's own setParameter): never taken, and never cached
+        # (issue #2016 review). validate="bng2" runs actions after its network
+        # and takes one BNG2.pl said it wrote (convert/_bng2.py).
+        tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
+        raise ModelError(
+            f"BNG2.pl failed on {source_name} (exit {proc.returncode}), so no network it "
+            f"may have written is used. BNG2.pl said:\n{tail}"
+        )
+
     # `--outdir` puts the network beside the scratch file, but the source's own
     # generate_network may carry prefix=>/suffix=>, which renames it — so look
     # for the expected name and fall back to whatever single .net appeared.
     net = workdir / f"{scratch.stem}.net"
-    if not net.is_file() and proc.returncode == 0:
-        # Only from a BNG2.pl that finished: one that stopped may have left only
-        # a print_iter snapshot (m_1.net), a network of the first iterations,
-        # which it said it wrote (issue #2016 review).
+    if not net.is_file():
         found = sorted(workdir.glob("*.net"))
         if len(found) == 1:
             net = found[0]
         else:
             # print_iter with a suffix: the snapshots beside the network, which
-            # BNG2.pl, finished, said it wrote last.
+            # BNG2.pl said it wrote last.
             last = last_network(proc.stdout)
             if last is not None and (workdir / last).is_file():
                 net = workdir / last
@@ -792,15 +803,6 @@ def _run_bng2(
         raise ModelError(
             f"BNG2.pl generated no network from {source_name} (exit {proc.returncode}). "
             f"BNG2.pl said:\n{tail}"
-        )
-    if proc.returncode != 0 and not wrote_network(proc.stdout, net.name):
-        # BNG2.pl stopped on an error, or was killed, before it said the
-        # network was written. What it wrote may be cut short, and a cut at a
-        # line break reads as a smaller model: never taken, and never cached.
-        tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
-        raise ModelError(
-            f"BNG2.pl failed on {source_name} (exit {proc.returncode}) before it said "
-            f"the network was written, so the network is not used. BNG2.pl said:\n{tail}"
         )
     return net
 
