@@ -3348,7 +3348,11 @@ class Result:
             For the run: ``digest_version`` (1; a key removed or changed in
             meaning changes it, a key added does not), ``method``,
             ``stochastic``, ``n_runs`` (a stack's number of runs, else
-            ``None``), ``t_start``, ``t_end``, ``n_points`` (of the rows
+            ``None``), ``replicates`` (of a stack, whether its rows are
+            replicates of one stochastic run, as ``run_replicates(...,
+            squeeze=True)`` makes them: rows that differ in their seed alone;
+            ``None`` for one run, or a stack whose record does not say;
+            issue #2017), ``t_start``, ``t_end``, ``n_points`` (of the rows
             reported; a run given ``t_span`` beside ``sample_times``
             integrated from the record's ``t_start``, issue #2012),
             ``n_sensitivity_params``, ``n_sensitivity_ic_species``,
@@ -3376,6 +3380,10 @@ class Result:
               alone, as its shape is noise or cannot be judged;
             - of a stack of runs (:meth:`squeeze`, ``run_batch(squeeze=True)``):
               statistics across the runs at the last time, ``last_mean``,
+              ``last_sem`` (the mean's standard error, ``last_std`` over the
+              square root of ``last_n_finite``, where ``replicates`` is True
+              and two or more runs are finite; else ``None``, as the mean of
+              a scan's rows estimates nothing of one run),
               ``last_std`` (the sample standard deviation; ``None`` of one run),
               ``last_min``, ``last_q05``, ``last_q25``, ``last_median``,
               ``last_q75``, ``last_q95``, ``last_max`` and ``last_n_finite``
