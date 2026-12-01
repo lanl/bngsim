@@ -615,7 +615,7 @@ class Engine:
         self.model.set_parameter_scale([ss.ParameterScaling_none] * len(self.free_ids))
         self.model.set_free_parameter_by_id(self.free_ids[k], float(value))
         self.free_values[k] = float(value)
-        self._start = None  # read at the parameters it runs at
+        self._start = None  # read again, at the parameters it runs at
 
     def solver(self, *, rtol: float, atol: float, atol_sens: float, method: str) -> Any:
         """AMICI's solver for the run: forward sensitivities, by the run's
@@ -665,11 +665,15 @@ class Engine:
         if start:
             key = (tuple(plist), float(t0), tuple(sorted(start.items())))
             if self._start is None or self._start[0] != key:
-                # AMICI's own start, and its derivative, read once, before
-                # either is set. The derivative is read one parameter at a
-                # time: AMICI 1.0.1's get_initial_state_sensitivities() puts
-                # every parameter's into the first's row when the list holds
-                # more than one.
+                # AMICI's own start, and its derivative, read once, with no
+                # start of an earlier call set (the getters return a set one).
+                # The derivative is read one parameter at a time: AMICI
+                # 1.0.1's get_initial_state_sensitivities() puts every
+                # parameter's into the first's row when the list holds more
+                # than one (fixed upstream since; one at a time is right in
+                # both).
+                m.set_initial_state([])
+                m.set_unscaled_initial_state_sensitivities([])
                 x0 = [float(v) for v in m.get_initial_state()]
                 sx0 = np.zeros((len(plist), len(x0)))
                 for row, k in enumerate(plist):
@@ -684,6 +688,9 @@ class Engine:
             m.set_initial_state(x0)
             m.set_unscaled_initial_state_sensitivities(flat)
         else:
+            # AMICI's own start, not one an earlier call set.
+            m.set_initial_state([])
+            m.set_unscaled_initial_state_sensitivities([])
             m.set_parameter_list(plist)
         solver = self.solver(rtol=rtol, atol=atol, atol_sens=atol_sens, method=method)
         m.set_timepoints([float(t) for t in times])

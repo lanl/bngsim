@@ -2702,6 +2702,37 @@ def test_amici_starts_from_its_own_derivative_of_each_parameter(_amici, tmp_path
     assert v["applied"]["concentrations"] == {"A": 7.0}
 
 
+def test_an_engine_run_again_starts_from_its_own_start_or_the_one_given(_amici, tmp_path):
+    # AMICI's getters return a start an earlier call set: an Engine run with
+    # one start, then another, or none, or at another parameter value, starts
+    # as a fresh Engine does.
+    path = _write_sbml(
+        tmp_path / "m.xml",
+        species=[("A", 4.0, False), ("B", 0.0, False)],
+        params={"k0": 1.5, "kr": 0.05},
+        initial={"B": "2*k0"},
+        reactions=[("J1", ["A"], ["B"], "kr*A", {})],
+    )
+    sbml = path.read_text()
+    amici = _check_amici._import_amici()
+
+    def start_of(engine, start=None):
+        failure, x, sx = engine.simulate(
+            ["k0"], 0.0, np.array([0.0, 1.0]), rtol=1e-8, atol=1e-10, atol_sens=1e-10,
+            method="staggered", start=start,
+        )  # fmt: skip
+        assert not failure, failure
+        return list(x[0]), list(sx[0, :, 0])
+
+    reused = _check_amici.build_engine(amici, sbml)
+    a, b = reused.state_ids.index("A"), reused.state_ids.index("B")
+    assert start_of(reused, {a: 7.0}) == ([7.0, 3.0], [0.0, 2.0])
+    assert start_of(reused, {b: 5.0}) == ([4.0, 5.0], [0.0, 0.0])
+    assert start_of(reused) == ([4.0, 3.0], [0.0, 2.0])
+    reused.set_parameter(reused.free_ids.index("k0"), 2.5)
+    assert start_of(reused, {a: 7.0}) == ([7.0, 5.0], [0.0, 2.0])
+
+
 def test_amici_agrees_with_the_closed_form_and_a_shared_defect_fails(_amici, monkeypatch, capfd):
     import amici
 
