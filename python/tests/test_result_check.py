@@ -637,6 +637,15 @@ def test_the_second_engine_is_given_the_species_the_caller_set(monkeypatch):
     m.set_concentration("A", m.get_concentration("A"))
     c = _second(Simulator(m, method="ode").run(t_span=(0, 10), n_points=21))
     assert c["status"] == "pass" and c["applied"]["concentrations"] == {}, c
+    # A record whose start does not hold the value it says was set (a file
+    # edited, say) is not believed.
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", 2.5)
+    r = Simulator(m, method="ode").run(t_span=(0, 10), n_points=21)
+    r._run_info = r._run_info._replace(concentrations_set={"A": 3.0})
+    c = _second(r)
+    assert c["status"] == "skip", c
+    assert c["note"] == "the run's start holds A = 2.5, not the 3 set_concentration gave it"
     # bngsim starting from another value than the one it records is a diff:
     # libRoadRunner started from the recorded one.
     _starts_at_twice(monkeypatch, "A")
@@ -784,6 +793,25 @@ def test_a_set_species_the_engine_cannot_be_given_is_a_skip_with_its_reason(tmp_
     assert _check._not_settable_species(doc, "B").startswith(
         "its compartment v's size is not a constant of the file"
     )
+    # So is one in a compartment the file gives no size, or a size of 0.
+    w = doc.createCompartment()
+    w.setId("w"), w.setConstant(True), w.setSpatialDimensions(3)
+    species = doc.createSpecies()
+    species.setId("W"), species.setCompartment("w"), species.setConstant(False)
+    species.setHasOnlySubstanceUnits(False), species.setBoundaryCondition(False)
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
+    w.setSize(0.0)
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
+    w.setSize(4.0)
+    assert _check._not_settable_species(doc, "W") is None
+    # Or one an initial assignment sizes, given a size besides, or a rule.
+    ia = doc.createInitialAssignment()
+    ia.setSymbol("w"), ia.setMath(libsbml.parseL3Formula("2*kv"))
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
+    doc.removeInitialAssignment("w")
+    rule = doc.createAssignmentRule()
+    rule.setVariable("w"), rule.setMath(libsbml.parseL3Formula("2*kv"))
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
     # So is one in a compartment an event resizes.
     event = doc.createEvent()
     event.setUseValuesFromTriggerTime(True)

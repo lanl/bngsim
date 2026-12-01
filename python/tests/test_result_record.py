@@ -293,8 +293,13 @@ def test_the_record_names_the_species_the_caller_set_and_only_those() -> None:
     m.set_concentration("N", 1.5)
     m.set_concentration("A", 4.0)
     assert _set_in_start(sim) == {"A": 4.0, "N": 1.5}
-    # A species set after a run is set on the state that run computed.
+    # A species set after a run is set on the state that run computed, even
+    # where every species is set: the run's end holds more than its species
+    # (the events' state, the clock).
     m.set_concentration("A", 2.0)
+    assert _set_in_start(sim) is None
+    m.set_concentration("A", 2.0)
+    m.set_concentration("N", 1.0)
     assert _set_in_start(sim) is None
     m.reset()
     assert _set_in_start(sim) == {}

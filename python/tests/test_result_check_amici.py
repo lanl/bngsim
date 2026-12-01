@@ -329,13 +329,20 @@ def test_a_net_model_and_a_steady_state_run_are_not_its_to_judge():
 
 def test_a_run_another_engine_cannot_make_again_from_the_file_is_skipped(tmp_path, engine):
     sbml = examples.path("decay", format="sbml")
-    # Started from a saved state.
+    # Started from a state set_state wrote and then saved. A species set and
+    # then saved is a set start, which AMICI is given (issue #2014).
+    m = Model.load(str(sbml))
+    m.set_state(m.get_state() * 0.5)
+    m.save_concentrations()
+    r = Simulator(m, method="ode", sensitivity_params=["k"]).run(t_span=(0, 5), n_points=6)
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "skip" and "file's initial state" in v["note"], v
     m = Model.load(str(sbml))
     m.set_concentration("A", 3.0)
     m.save_concentrations()
     r = Simulator(m, method="ode", sensitivity_params=["k"]).run(t_span=(0, 5), n_points=6)
     (v,) = r.check([NAME])["checks"]
-    assert v["status"] == "skip" and "file's initial state" in v["note"], v
+    assert v["status"] == "pass" and v["applied"]["concentrations"] == {"A": 3.0}, v
     # A model loaded from text names no file.
     m = Model.from_sbml_string(sbml.read_text())
     r = Simulator(m, method="ode", sensitivity_params=["k"]).run(t_span=(0, 5), n_points=6)
@@ -2653,13 +2660,19 @@ def test_amici_starts_where_the_caller_set_it(_amici, tmp_path):
     (v,) = r.check([NAME])["checks"]
     assert v["status"] == "pass", v
     assert v["applied"]["concentrations"] == {"A": 7.0, "D": 5.0}
-    # Unset, D's start follows k0, in both engines.
-    m = Model.load(str(path))
-    m.set_concentration("A", 7.0)
-    r = Simulator(m, method="ode", sensitivity_params=["k0", "kf"]).run(t_span=(0, 5), n_points=11)
-    assert np.allclose(np.asarray(r.sensitivities)[:, d, 0], 2.0 * np.exp(-0.025 * t), rtol=1e-6)
-    (v,) = r.check([NAME])["checks"]
-    assert v["status"] == "pass" and v["applied"]["concentrations"] == {"A": 7.0}, v
+    # Unset, or set to the start the file gives it, D's start follows k0 in
+    # bngsim, and AMICI is not given it.
+    for d_set in (None, 3.0):
+        m = Model.load(str(path))
+        m.set_concentration("A", 7.0)
+        if d_set is not None:
+            m.set_concentration("D", d_set)
+        sim = Simulator(m, method="ode", sensitivity_params=["k0", "kf"])
+        r = sim.run(t_span=(0, 5), n_points=11)
+        sens = np.asarray(r.sensitivities)[:, d, 0]
+        assert np.allclose(sens, 2.0 * np.exp(-0.025 * t), rtol=1e-6)
+        (v,) = r.check([NAME])["checks"]
+        assert v["status"] == "pass" and v["applied"]["concentrations"] == {"A": 7.0}, v
 
 
 def test_amici_agrees_with_the_closed_form_and_a_shared_defect_fails(_amici, monkeypatch, capfd):

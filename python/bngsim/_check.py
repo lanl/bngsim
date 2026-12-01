@@ -1702,23 +1702,19 @@ class FileRun:
     #2014): the run's parameters that are not the file's, by the file's ids,
     which the engine sets through its own API; the species whose start the
     caller set with ``set_concentration`` to other than the file's, with the
-    concentration each was given, which the engine sets in its start, as an
-    amount where the file holds the species in amounts
-    (``hasOnlySubstanceUnits``, in :attr:`amounts` with its compartment); and
-    the run's output times where it was given ``sample_times``.
-    :func:`file_run` makes one."""
+    concentration each was given, which the engine sets in its start as the
+    quantity it holds the species as; and the run's output times where it was
+    given ``sample_times``. :func:`file_run` makes one."""
 
     def __init__(
         self,
         parameters: dict[str, float],
         times: list[float] | None,
         starts: dict[str, float] | None = None,
-        amounts: dict[str, str] | None = None,
     ) -> None:
         self.parameters = parameters
         self.times = times
         self.starts = dict(starts or {})
-        self.amounts = dict(amounts or {})
 
     def applied(self) -> dict[str, Any]:
         """The verdict's ``applied``: what the engine was given beyond the file."""
@@ -1996,7 +1992,6 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
             note="the run did not start from the file's initial state at its parameters"
             + (", but for the species set_concentration set" if set_by_caller else ""),
         )
-    amounts: dict[str, str] = {}
     if starts:
         if isinstance(file_doc(), str):
             return _verdict(name, "skip", note=doc)
@@ -2009,13 +2004,10 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
                     note=f"the run's start sets {s} = {v:g} (set_concentration), and "
                     f"{why_not}, so {engine} is not given it",
                 )
-            species = doc.getSpecies(s)
-            if species.getHasOnlySubstanceUnits():
-                amounts[s] = species.getCompartment()
     times = None
     if ctx.run.get("sample_times") is not None:
         times = [float(t) for t in np.asarray(ctx.result._time, dtype=float)]
-    return FileRun(given, times, starts, amounts)
+    return FileRun(given, times, starts)
 
 
 def _second_engine(ctx: _Context) -> dict[str, Any]:
@@ -2075,15 +2067,12 @@ def _rr_compare(ctx: _Context, roadrunner: Any, run: FileRun) -> dict[str, Any]:
         # Each species the caller set: its value now, after what the file
         # computes at the start, so that nothing the file derives from the
         # species' own start (an initial assignment of another) follows it,
-        # as set_concentration leaves those in bngsim. A concentration, or
-        # for a species the file holds in amounts that concentration times
-        # libRoadRunner's own size of its compartment (issue #2014).
+        # as set_concentration leaves those in bngsim. The value is a
+        # concentration, which libRoadRunner's [S] is for every species: for
+        # one the file holds in amounts it sets the amount to that times
+        # libRoadRunner's own size of the compartment (issue #2014).
         for s, value in run.starts.items():
-            comp = run.amounts.get(s)
-            if comp is None:
-                rr.setValue(f"[{s}]", float(value))
-            else:
-                rr.setValue(s, float(value) * float(rr.getValue(comp)))
+            rr.setValue(f"[{s}]", float(value))
         assert ctx.rtol is not None and ctx.atol is not None
         rr.integrator.relative_tolerance = float(ctx.rtol)
         rr.integrator.absolute_tolerance = (
