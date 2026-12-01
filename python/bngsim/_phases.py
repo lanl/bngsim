@@ -334,11 +334,13 @@ def made(make: Callable[[], str]) -> Iterator[str]:
 
 @contextlib.contextmanager
 def scratch_file(beside: str) -> Iterator[str]:
-    """A new, empty temporary file in the folder of *beside* (the file it
-    stands in for, through a link), ending in its suffix, or in the temporary
-    folder where that one cannot take a file; registered as scratch: removed
-    when the block ends, or with the children if the command ends first. Made
-    under the registry's lock, so none is made once stopping."""
+    """A path to write a temporary file at, ending in the suffix of *beside*
+    (the file it stands in for), in a new folder of its own beside the file
+    *beside* names through a link, or in the temporary folder where that one
+    cannot take it. The folder is registered as scratch: removed when the block
+    ends, or with the children if the command ends first; a writer that opens
+    the file after that finds no folder to make it in. Made under the
+    registry's lock, so none is made once stopping."""
     import tempfile
 
     real = os.path.realpath(beside)
@@ -349,22 +351,18 @@ def scratch_file(beside: str) -> Iterator[str]:
         if _stopping[0]:
             raise Stopping("the command is ending at its --deadline")
         try:
-            fd, name = tempfile.mkstemp(
-                prefix=".bngsim-out-", suffix=suffix, dir=os.path.dirname(real) or "."
-            )
+            folder = tempfile.mkdtemp(prefix=".bngsim-out-", dir=os.path.dirname(real) or ".")
         except OSError:
-            fd, name = tempfile.mkstemp(prefix="bngsim-out-", suffix=suffix)
-        os.close(fd)
+            folder = tempfile.mkdtemp(prefix="bngsim-out-")
         _keys[0] += 1
         key = _keys[0]
-        _scratch[key] = Path(name)
+        _scratch[key] = Path(folder)
     try:
-        yield name
+        yield os.path.join(folder, "out" + suffix)
     finally:
         with _lock:
             _scratch.pop(key, None)
-        with contextlib.suppress(OSError):
-            os.unlink(name)
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 @contextlib.contextmanager
@@ -406,7 +404,6 @@ def stop_children() -> None:
     for stop in stops:
         with contextlib.suppress(Exception):
             stop()
-    _removed[:] = paths
     _remove(paths)
     for cleanup in cleanups:
         with contextlib.suppress(Exception):
@@ -421,10 +418,6 @@ _SWEEP_ROUNDS = 20
 _SWEEP_RETRIES = 3
 
 
-#: The scratch paths the stop removed, for :func:`remove_again`.
-_removed: list[Path] = []
-
-
 def _remove(paths: list[Path]) -> None:
     for path in paths:
         with contextlib.suppress(Exception):
@@ -432,13 +425,6 @@ def _remove(paths: list[Path]) -> None:
                 shutil.rmtree(path, ignore_errors=True)
             else:
                 path.unlink()
-
-
-def remove_again() -> None:
-    """Remove once more the scratch paths the stop removed, as the process
-    ends: the command, still running, may have made one again since (a writer
-    opening its temporary file just after the stop removed it)."""
-    _remove(list(_removed))
 
 
 def _sweep(inherited: set[int] | None) -> None:

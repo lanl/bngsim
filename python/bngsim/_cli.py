@@ -1835,23 +1835,21 @@ def _sensitivity_names_from(args: argparse.Namespace) -> Iterator[None]:
         raise
 
 
-@contextlib.contextmanager
-def _written_whole(path: str) -> Iterator[str]:
-    """A name to write *path* at, copied into *path* only once the file is
+def _write_whole(path: str, write: Callable[[str], None]) -> None:
+    """Write *path* with ``write(name)``, put in place only once the file is
     whole: a command its --deadline ends (issue #2016) leaves the file that
     was there, not one cut short.
 
     The writer writes a temporary file of the same suffix (its format is read
-    from the suffix of *path*, not of a file a link names), in the folder of the
-    file *path* names, or the temporary folder where that one cannot take it. The bytes are then
-    written into *path* in place, as writing it directly would: through a link,
-    to every hard link, keeping the file's mode, owner, ACLs and extended
-    attributes, and refused where the file is not writable. That copy holds
-    the lock a deadline takes, so it is never cut short, and once the deadline
-    has fired it is not made. Without --deadline, and for a FIFO or another
-    file that is not a regular one (writing it may wait for a reader), the
-    file is written directly, as it always was."""
-
+    from the suffix of *path*, not of a file a link names), in a folder of its
+    own beside the file *path* names, or in the temporary folder where that one
+    cannot take it; :func:`_put_in_place` then puts it at *path*, holding the
+    lock a deadline takes, so that step is never cut short, and once the
+    deadline has fired it is not made. Where the temporary file runs out of
+    room beside the one there, *path* is written directly instead, as without
+    --deadline, under the same lock. Without --deadline, and for a FIFO or
+    another file that is not a regular one (writing it may wait for a reader),
+    the file is written directly, as it always was."""
     from bngsim import _phases
 
     try:
@@ -1859,18 +1857,27 @@ def _written_whole(path: str) -> Iterator[str]:
     except OSError:
         st = None
     if not _phases.counting() or (st is not None and not stat.S_ISREG(st.st_mode)):
-        # No deadline (the file is written as it always was), or a FIFO.
-        yield path
+        write(path)  # no deadline (as it always was), or a FIFO
         return
     with _phases.scratch_file(path) as tmp:
-        yield tmp
-        with _phases.unless_stopping():
-            _put_in_place(tmp, path, st)
-            _phases.wrote(path)
+        try:
+            write(tmp)
+        except OSError as error:
+            if error.errno not in _NO_ROOM:
+                raise
+        else:
+            with _phases.unless_stopping():
+                _put_in_place(tmp, path, st)
+                _phases.wrote(path)
+            return
+    # No room for the temporary file beside the one there (it is gone now):
+    # written directly, as without --deadline, which waits for it.
+    with _phases.unless_stopping():
+        write(path)
+        _phases.wrote(path)
 
 
-#: The errors of a copy that ran out of room, where the whole temporary file is
-#: renamed over the file the copy left cut short.
+#: The errors of a write that ran out of room.
 _NO_ROOM = frozenset(
     e for e in (errno.ENOSPC, getattr(errno, "EDQUOT", None), errno.EFBIG) if e is not None
 )
@@ -1881,11 +1888,12 @@ def _put_in_place(tmp: str, path: str, st: os.stat_result | None) -> None:
 
     A new file is renamed into place: no second copy's worth of room, and the
     mode a new file gets here (made first, empty, to read it). A file that is
-    there is written in place, as writing it directly would, so a link, a
-    hard link, its owner and its attributes are kept; and if that copy fails
-    (no room left), *tmp*, whole, is renamed over it rather than leaving the
-    file cut short. A rename that cannot be made (*tmp* in the temporary folder,
-    on another file system) falls back to the copy, or raises."""
+    there is written in place, as writing it directly would, so a link, every
+    hard link, its owner, ACLs and attributes are kept, and a file that is not
+    writable is refused. If that copy runs out of room, *tmp* is read into
+    memory and removed, and the file written in place again with the room
+    that frees. A rename that cannot be made (*tmp* in the temporary folder,
+    on another file system) falls back to the copy."""
     import shutil
 
     real = os.path.realpath(path)
@@ -1908,23 +1916,19 @@ def _put_in_place(tmp: str, path: str, st: os.stat_result | None) -> None:
     except OSError as error:
         if error.errno not in _NO_ROOM:
             raise  # refused (a file not writable): as writing it directly is
-        if st is not None:
-            with contextlib.suppress(OSError):
-                os.chmod(tmp, stat.S_IMODE(st.st_mode))
-        try:
-            os.replace(tmp, real)  # whole, where the copy left it cut short
-        except OSError:
-            pass
-        else:
-            return
-        raise
+        with open(tmp, "rb") as src:
+            data = src.read()
+        os.unlink(tmp)  # the room it held, for the file in place
+        with open(path, "wb") as dst:
+            dst.write(data)
 
 
 def _write_out(result: Any, args: argparse.Namespace) -> str | None:
     if args.out is None:
         return None
     lower = args.out.lower()
-    with _written_whole(args.out) as where:
+
+    def write(where: str) -> None:
         if lower.endswith((".csv", ".tsv")):
             result.to_csv(
                 where,
@@ -1933,6 +1937,8 @@ def _write_out(result: Any, args: argparse.Namespace) -> str | None:
             )
         else:
             result.save(where)
+
+    _write_whole(args.out, write)
     return os.path.abspath(args.out)
 
 
@@ -2065,8 +2071,9 @@ def _check_budget(args: argparse.Namespace) -> float:
         return float(args.budget)
     ran = _phases.snapshot()[1].get("run", 0.0)
     reserve = min(_DEADLINE_RESERVE, 0.1 * args.deadline) + _RERUN_OVERRUN * ran
-    # check() takes a budget > 0: none left is one too short for any rerun.
-    return max(min(float(args.budget), args.deadline - spent - reserve), 1e-3)
+    # check() takes a budget > 0: none left is one too short for any rerun. The
+    # floor is the deadline's; a smaller --budget is kept as given.
+    return min(float(args.budget), max(args.deadline - spent - reserve, 1e-3))
 
 
 def _require_known(require: list[str]) -> None:
@@ -2249,8 +2256,11 @@ def _steady_payload(
     if args.out is not None:
         import numpy as np
 
-        with _written_whole(args.out) as where, open(where, "wb") as f:
-            np.savez(f, **arrays)
+        def savez(where: str) -> None:
+            with open(where, "wb") as f:
+                np.savez(f, **arrays)
+
+        _write_whole(args.out, savez)
         out = os.path.abspath(args.out)
     return {
         "model": _model_name(args),
@@ -2467,8 +2477,7 @@ def _run_bngl(args: argparse.Namespace) -> tuple[Any, str]:
                 block["values"] = [float(v) for v in values]
             if out_dir is not None:
                 path = os.path.join(out_dir, name + (f"-{side}" if side else "") + ".npz")
-                with _written_whole(path) as where:
-                    result.save(where)
+                _write_whole(path, result.save)
                 block["out"] = path
             if side:
                 entry[side] = block
@@ -2728,6 +2737,7 @@ def _expire_command(seconds: float, elapsed: float) -> None:
     try:
         error = _deadline_error(seconds, elapsed)
     except Exception:
+        from bngsim._error_codes import pass_argument
         from bngsim._exceptions import SimulationTimeout
 
         error = SimulationTimeout(
@@ -2735,6 +2745,8 @@ def _expire_command(seconds: float, elapsed: float) -> None:
             timeout=seconds,
             elapsed=elapsed,
         )
+        error._details = {**error.details, "limit": "--deadline"}
+        error._remedies = [pass_argument("--deadline")]
     _end_with(error)
 
 
@@ -2808,8 +2820,6 @@ def _end_with(error: BaseException) -> None:
             log = _read_all(held)
         _write_fd(fd, _error_text(error, _AS_JSON[0], log))
     finally:
-        with contextlib.suppress(Exception):
-            _phases.remove_again()
         os._exit(EXIT_TIMEOUT)
 
 

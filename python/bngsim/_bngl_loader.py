@@ -538,6 +538,13 @@ def _bng2_env() -> dict[str, str]:
     return env
 
 
+#: What the cache key starts with, raised when the networks the cache holds can
+#: no longer be trusted. 2: before it, a network from a BNG2.pl that failed (cut
+#: short, a print_iter snapshot, one an earlier generate_network wrote) was
+#: cached as the model's, so every entry is made again once (issue #2016).
+_CACHE_GENERATION = b"bngsim-bngl-cache-2\0"
+
+
 def _cache_key(effective_bngl: str, bng2: Path, env: dict[str, str] | None = None) -> str:
     """Digest of everything that determines the generated network.
 
@@ -549,6 +556,7 @@ def _cache_key(effective_bngl: str, bng2: Path, env: dict[str, str] | None = Non
     a BioNetGen checkout edits in place (issue #1494).
     """
     h = hashlib.sha256()
+    h.update(_CACHE_GENERATION)
     h.update(effective_bngl.encode("utf-8", "surrogateescape"))
     h.update(b"\0")
     h.update(str(bng2).encode())

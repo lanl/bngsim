@@ -726,16 +726,25 @@ def test_out_to_a_fifo_reaches_its_reader(tmp_path):
 
 
 @pytest.mark.skipif(
-    shutil.which("xattr") is None,
-    reason="POSIX-specific: the xattr command (macOS) sets the attribute",
+    not hasattr(os, "setxattr") and shutil.which("xattr") is None,
+    reason="POSIX-specific: os.setxattr (Linux) or the xattr command (macOS) sets it",
 )
 def test_out_keeps_extended_attributes(tmp_path):
     out = tmp_path / "a.csv"
     out.write_text("old\n")
-    subprocess.run(["xattr", "-w", "user.note", "x", str(out)], check=True)
+    if hasattr(os, "setxattr"):  # Linux
+        try:
+            os.setxattr(out, "user.note", b"x")
+        except OSError as error:  # a file system without user attributes
+            pytest.skip(f"POSIX-specific: no user attributes here ({error})")
+    else:  # macOS
+        subprocess.run(["xattr", "-w", "user.note", "x", str(out)], check=True)
     _run_out(out)
-    names = subprocess.run(["xattr", str(out)], capture_output=True, text=True).stdout
-    assert "user.note" in names
+    if hasattr(os, "getxattr"):
+        assert os.getxattr(out, "user.note") == b"x"
+    else:
+        names = subprocess.run(["xattr", str(out)], capture_output=True, text=True).stdout
+        assert "user.note" in names
 
 
 def test_a_run_that_ends_after_the_deadline_writes_nothing(tmp_path):
@@ -895,14 +904,16 @@ def test_outs_temporary_file_is_made_beside_the_file_it_names(tmp_path, monkeypa
     link.symlink_to(there / "target.dat")
     try:
         _phases.begin("run")
+        # In a folder of its own, beside the file named (through a link).
         with _phases.scratch_file(str(tmp_path / "out.csv")) as plain:
-            assert os.path.dirname(plain) == str(tmp_path) and plain.endswith(".csv")
+            folder = os.path.dirname(plain)
+            assert os.path.dirname(folder) == str(tmp_path) and plain.endswith(".csv")
         with _phases.scratch_file(str(link)) as through:
-            assert os.path.dirname(through) == os.path.realpath(there)
+            assert os.path.dirname(os.path.dirname(through)) == os.path.realpath(there)
             assert through.endswith(".npz")  # the name's format, not the target's
     finally:
         _phases.end()
-    assert not os.path.exists(plain) and not os.path.exists(through)
+    assert not os.path.exists(folder) and not os.path.exists(os.path.dirname(through))
 
 
 def test_a_deadline_during_the_copy_waits_and_says_the_file_was_written(tmp_path):
@@ -1253,24 +1264,36 @@ def test_the_sweep_stops_a_process_that_keeps_starting_others(tmp_path, gap):
     # process every few ms. One started between a listing and the kill was
     # orphaned and lived on (round 7).
     life = f"47.{os.getpid() % 1000}{len(gap)}"  # one per parameter
+    shell_pid = tmp_path / "shell.pid"
+    # Bounded, so a sweep that failed cannot leave it running for ever.
+    loop = (
+        f"echo $$ > {shell_pid}; i=0; while [ $i -lt 2500 ]; do /bin/sleep {life} & "
+        f"/bin/sleep {gap}; i=$((i+1)); done"
+    )
     spawner = f"""
 import subprocess, bngsim
 def run(self, *a, **k):
     subprocess.run(
-        ["/bin/sh", "-c", "while :; do /bin/sleep {life} & /bin/sleep {gap}; done"],
+        ["/bin/sh", "-c", {loop!r}],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
 bngsim.Simulator.run = run
 """
-    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--deadline", "3", "--json", script=spawner)
-    assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
-    time.sleep(0.5)
-    ps = subprocess.run(["ps", "-A", "-o", "pid=,command="], capture_output=True, text=True)
-    left = [ln for ln in ps.stdout.splitlines() if ln.strip().endswith(f"sleep {life}")]
-    for line in left:
-        with contextlib.suppress(OSError):
-            os.kill(int(line.split()[0]), 9)
-    assert left == []
+    try:
+        run, _ = _bngsim("run", DECAY, "--t-end", "1", "--deadline", "3", "--json", script=spawner)
+        assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+        time.sleep(0.5)
+        ps = subprocess.run(["ps", "-A", "-o", "pid=,command="], capture_output=True, text=True)
+        left = [ln for ln in ps.stdout.splitlines() if ln.strip().endswith(f"sleep {life}")]
+        assert left == []
+    finally:  # whatever the sweep left: the shell, then its sleeps
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(shell_pid.read_text()), 9)
+        ps = subprocess.run(["ps", "-A", "-o", "pid=,command="], capture_output=True, text=True)
+        for line in ps.stdout.splitlines():
+            if line.strip().endswith(f"sleep {life}"):
+                with contextlib.suppress(OSError):
+                    os.kill(int(line.split()[0]), 9)
 
 
 #: The run takes 1.5 s; each rerun overruns its timeout by as long, as one whose
@@ -1552,18 +1575,97 @@ def test_the_deadline_ends_the_command_though_its_report_fails(monkeypatch):
     assert error.code == "run.timeout" and "--deadline" in str(error)
 
 
-def test_scratch_made_again_after_the_stop_is_removed_as_the_process_ends(tmp_path, monkeypatch):
+def test_a_writer_that_opens_its_temporary_file_after_the_stop_makes_none(tmp_path, monkeypatch):
+    # The temporary file is in a folder of its own, which the stop removes: a
+    # writer opening the file just after finds no folder to make it in (round
+    # 11; a file beside --out was made again, and left).
     monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
     monkeypatch.setattr(_phases, "_at_stop", [])
-    late = tmp_path / ".bngsim-out-late.npz"
-    late.write_text("")
     try:
         _phases.begin("run")
-        with _phases.scratch(late):
+        with _phases.scratch_file(str(tmp_path / "run.npz")) as tmp:
             _phases.stop_children()
-            assert not late.exists()
-            late.write_text("")  # a writer opening it just after the stop
-            _phases.remove_again()
-            assert not late.exists()
+            with pytest.raises(FileNotFoundError):
+                open(tmp, "w").close()
     finally:
         _phases.end()
+    assert sorted(p.name for p in tmp_path.iterdir()) == []
+
+
+def test_a_copy_that_runs_out_of_room_keeps_every_hard_link(tmp_path, monkeypatch):
+    # The whole temporary file was renamed over the name, which left a second
+    # hard link cut short (round 11): written in place again instead.
+    cli, tmp, out, st = _put(tmp_path, b"old\n")
+    other = tmp_path / "backup.csv"
+    os.link(out, other)
+    st = os.stat(out)
+
+    def full(src, dst, length=0):
+        dst.write(src.read(100))
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(shutil, "copyfileobj", full)
+    cli._put_in_place(str(tmp), str(out), st)
+    assert out.read_bytes() == other.read_bytes() == b"whole\n" * 1000
+    assert os.stat(out).st_ino == st.st_ino and not tmp.exists()
+
+
+def test_no_room_for_the_temporary_file_writes_the_file_directly(tmp_path, monkeypatch):
+    # Room for the file but not for a temporary copy beside it (round 11): it is
+    # written directly, as without --deadline.
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    out = tmp_path / "run.csv"
+    out.write_text("old\n")
+    names = []
+
+    def write(name):
+        names.append(name)
+        if ".bngsim-out-" in name:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        with open(name, "w") as f:
+            f.write("new\n")
+
+    try:
+        _phases.begin("run")
+        _cli._write_whole(str(out), write)
+        assert _phases.written() == [str(out)]
+    finally:
+        _phases.end()
+    assert out.read_text() == "new\n" and names[-1] == str(out)
+    assert [p.name for p in tmp_path.iterdir()] == ["run.csv"]
+
+
+def test_a_sub_millisecond_budget_is_kept():
+    args = _cli._build_parser().parse_args(
+        ["check", DECAY, "--t-end", "1", "--budget", "0.0002", "--deadline", "100"]
+    )
+    try:
+        _phases.begin("run")
+        assert _cli._check_budget(args) == 0.0002
+    finally:
+        _phases.end()
+
+
+def test_the_fallback_deadline_error_names_the_deadline(monkeypatch):
+    ended = []
+    monkeypatch.setattr(_cli, "_deadline_error", lambda seconds, elapsed: 1 / 0)
+    monkeypatch.setattr(_cli, "_end_with", ended.append)
+    _cli._expire_command(3.0, 3.1)
+    d = _cli.error_dict(ended[0])
+    assert d["details"]["limit"] == "--deadline"
+    assert d["remedies"] == [{"kind": "pass_argument", "argument": "--deadline"}]
+
+
+def test_a_network_cached_before_the_exit_check_is_made_again(tmp_path, monkeypatch):
+    # main cached networks from BNG2.pl runs that failed, which the branch's
+    # exit check would refuse, and served them still (round 11): the key moved.
+    from bngsim import _bngl_loader
+
+    bng2 = tmp_path / "BNG2.pl"
+    bng2.write_text("")
+    (tmp_path / "VERSION").write_text("2.9.3\n")
+    monkeypatch.setattr(_bngl_loader, "_bng2_library_root", lambda b, env=None: tmp_path)
+    now = _bngl_loader._cache_key("begin model\nend model\n", bng2, {})
+    monkeypatch.setattr(_bngl_loader, "_CACHE_GENERATION", b"")
+    before = _bngl_loader._cache_key("begin model\nend model\n", bng2, {})
+    assert now != before
