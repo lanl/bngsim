@@ -69,6 +69,40 @@ bngsim check BIOMD0000000010 --t-end 100 --biomodels-version 4
 - **Time.** Fetching is part of loading the model, which `--timeout` does not
   count; each request to BioModels has a limit of 60 seconds.
 
+### An entry's experiments
+
+`bngsim inspect ID` lists the entry's SED-ML files, each with BioModels'
+description of it, and labels its templates. `--experiment FILE` runs one with
+`run` or `check`, as `Model.from_biomodels(ID, experiment=FILE)` and
+`bngsim.run_protocol` do:
+
+```bash
+bngsim inspect BIOMD0000000700
+bngsim run BIOMD0000000700 --experiment figure1.sedml --json
+bngsim check BIOMD0000000700 --experiment figure1.sedml --require tolerance,grid
+```
+
+- **The file sets the run.** Its time course, method, tolerances and the values
+  its runs start from are its own, so `--experiment` takes none of `--t-start`,
+  `--t-end`, `--n-points`, `--sample-times`, `--method`, `--xml`, `--poplevel`,
+  `--set`, `--sensitivity-params`, `--sensitivity-ic`, `--steady-state`,
+  `--replicates` and `--out-kind` (exit 2, before anything is fetched).
+  `--rtol`, `--atol` and `--seed` override the file's, as for `run-bngl`, and
+  `--allow-lossy` runs a step BNGsim holds only approximately.
+- **What it prints.** The file, its sha256 and BioModels' description, then
+  for each run of the file a digest, and for `check` its check. With `--json`:
+  `model`, `experiment` (`file`, `sha256`, `description`, `template`), and
+  `runs`, each with its `index`, `kind`, `label`, `method`, `record` and
+  `digest`, a scan's `values`, and for `check` its `check` (a scan's
+  `checks`, one per point). `--out` is a directory, as for `run-bngl`.
+- **Exit codes.** `check` exits 6 where any run's check is not ok. A name the
+  entry does not list exits 1 with the code `model.biomodels_no_experiment`, and
+  each listed file as a remedy; a file that needs files the fetch does not
+  supply is `model.biomodels_experiment_files`, and an answer from BioModels
+  in a shape BNGsim does not read, or a file with no published sha256,
+  `model.biomodels_unexpected`. A file BNGsim cannot run exits 3, as for
+  `run-bngl`.
+
 ## The skill
 
 `bngsim skill` prints the agent guide as a `SKILL.md` file, for agent tools
