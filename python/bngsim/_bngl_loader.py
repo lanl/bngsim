@@ -580,10 +580,24 @@ def _publish(src: Path, dest: Path) -> Path:
     can never observe a half-written network. The token covers threads as well as
     processes — a parallel fitting run fans out both ways.
     """
+    from bngsim import _phases
+
     dest.parent.mkdir(parents=True, exist_ok=True)
-    staging = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:12]}.tmp")
-    shutil.copyfile(src, staging)
-    os.replace(staging, dest)
+
+    def stage() -> str:
+        name = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:12]}.tmp")
+        name.touch(exist_ok=False)
+        return str(name)
+
+    # Registered, so a command's --deadline removes it too (#2016).
+    with _phases.made(stage) as staged:
+        staging = Path(staged)
+        try:
+            shutil.copyfile(src, staging)
+            os.replace(staging, dest)
+        except BaseException:
+            staging.unlink(missing_ok=True)
+            raise
     return dest
 
 
@@ -630,9 +644,10 @@ def bngl_to_net(
 
     from bngsim import _phases
 
-    workdir = Path(tempfile.mkdtemp(prefix="bngsim-bngl-"))
-    # Removed by a command's --deadline too, which runs no finally (#2016).
-    with _phases.scratch(workdir):
+    # Made and registered as one step, so a command's --deadline, which runs no
+    # finally, removes it too, and none is made once it has fired (#2016).
+    with _phases.made(lambda: tempfile.mkdtemp(prefix="bngsim-bngl-")) as made:
+        workdir = Path(made)
         return _generate_in(
             workdir, path, stem, effective, bng2, env, timeout, net_out, cache, cached, reads, key
         )
@@ -755,16 +770,6 @@ def _run_bng2(
             "or simulate it network-free with NFsim instead."
         ) from e
 
-    if proc.returncode != 0:
-        # BNG2.pl stopped on an error, or was killed. A network it wrote before
-        # that may be cut short, and a cut at a line break reads as a smaller
-        # model: never taken, and never cached.
-        tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
-        raise ModelError(
-            f"BNG2.pl failed on {source_name} (exit {proc.returncode}), so the network "
-            f"it may have written is not used. BNG2.pl said:\n{tail}"
-        )
-
     # `--outdir` puts the network beside the scratch file, but the source's own
     # generate_network may carry prefix=>/suffix=>, which renames it — so look
     # for the expected name and fall back to whatever single .net appeared.
@@ -779,7 +784,29 @@ def _run_bng2(
             f"BNG2.pl generated no network from {source_name} (exit {proc.returncode}). "
             f"BNG2.pl said:\n{tail}"
         )
+    if proc.returncode != 0 and not wrote_network(proc.stdout, net.name):
+        # BNG2.pl stopped on an error, or was killed, before it said the
+        # network was written. What it wrote may be cut short, and a cut at a
+        # line break reads as a smaller model: never taken, and never cached.
+        tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
+        raise ModelError(
+            f"BNG2.pl failed on {source_name} (exit {proc.returncode}) before it said "
+            f"the network was written, so the network is not used. BNG2.pl said:\n{tail}"
+        )
     return net
+
+
+def wrote_network(stdout: str | None, name: str) -> bool:
+    """Whether BNG2.pl's output says it finished writing the network *name*
+    ("Wrote network in net format to ./m.net."), which it prints once the file
+    is whole: a later action that fails leaves that network as it was."""
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("Wrote network in net format to "):
+            where = line[len("Wrote network in net format to ") :].rstrip(".")
+            if os.path.basename(where) == name or where.endswith(name):
+                return True
+    return False
 
 
 def load_bngl(

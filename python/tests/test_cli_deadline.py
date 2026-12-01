@@ -412,7 +412,8 @@ def test_a_bng2_that_fails_after_writing_part_of_a_network_is_refused(tmp_path):
     env, model = _bng2_standin(tmp_path, body)
     run, _ = _bngsim("run", str(model), "--network", "--t-end", "1", "--json", env=env)
     assert run.returncode == _cli.EXIT_ERROR, run.stderr
-    assert "BNG2.pl failed on m.bngl (exit 1)" in json.loads(run.stderr)["message"]
+    message = json.loads(run.stderr)["message"]
+    assert "BNG2.pl failed on m.bngl (exit 1) before it said the network was written" in message
     cache = tmp_path / "bnglcache"
     assert not cache.exists() or list(cache.iterdir()) == []
 
@@ -809,7 +810,10 @@ def _perl_wrapper(tmp_path: Path) -> Path:
 def test_bng2s_own_timeout_returns_at_the_timeout_through_a_perl_wrapper(tmp_path):
     # As on main: a timeout waits for BNG2.pl, not for pipes a process under it
     # holds open (round 4 found the load waiting 12 s for a 2 s timeout).
-    env, model = _bng2_standin(tmp_path, "sleep 30;\n")
+    pidfile = tmp_path / "perl.pid"
+    env, model = _bng2_standin(
+        tmp_path, f"open(my $f, '>', '{pidfile}'); print $f $$; close $f; sleep 30;\n"
+    )
     env["PATH"] = f"{_perl_wrapper(tmp_path)}{os.pathsep}{os.environ['PATH']}"
     code = f"""
 import time
@@ -825,9 +829,13 @@ print(round(time.monotonic() - start, 1))
         [sys.executable, "-c", code],
         capture_output=True, text=True, timeout=120, env={**os.environ, **env},
     )  # fmt: skip
-    lines = run.stdout.split()
-    assert lines[:2] == ["timed", "out"], (run.stdout, run.stderr)
-    assert float(lines[-1]) < 8
+    try:
+        lines = run.stdout.split()
+        assert lines[:2] == ["timed", "out"], (run.stdout, run.stderr)
+        assert float(lines[-1]) < 8
+    finally:  # the perl under the wrapper, which a timeout leaves, as on main
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(pidfile.read_text()), 9)
 
 
 @posix_only
@@ -890,7 +898,7 @@ shutil.copyfileobj = copy
     assert [p.name for p in tmp_path.iterdir()] == ["run.csv"]
 
 
-def test_generating_the_source_counts_as_compiling():
+def test_generating_the_source_counts_as_compiling(tmp_path):
     slow = """
 import time
 import bngsim._codegen as cg
@@ -902,8 +910,9 @@ cg.generate_combined_from_model = slow
 """
     run, elapsed = _bngsim(
         "run", DECAY, "--t-end", "1", "--sensitivity-params", "k", "--deadline", "4", "--json",
-        script=slow, env={"BNGSIM_CODEGEN_JIT": "cc"},
+        script=slow, env={"BNGSIM_CODEGEN_CACHE_DIR": str(tmp_path / "cache")},
     )  # fmt: skip
+    # An empty cache: a library already built would skip generating the source.
     _deadline_error(run, 4.0, elapsed, "compile")
 
 
@@ -940,5 +949,160 @@ def test_validation_refuses_a_bng2_that_failed(tmp_path):
         "B()\nend molecule types\nbegin seed species\nA() 10\nB() 0\nend seed species\n"
         "begin reaction rules\nA() -> B() k\nend reaction rules\nend model\n"
     )
-    with pytest.raises(ConversionError, match=r"BNG2.pl failed \(exit 1\)"):
+    with pytest.raises(ConversionError, match=r"BNG2.pl failed \(exit 1\) before it said"):
         _bng2.roundtrip_deltas(model, bngl, bng2=bng2)
+
+
+# ─── Review round 5 ─────────────────────────────────────────────────────────
+
+_WRITES_NET_THEN_FAILS = (
+    "my ($out) = grep { $ARGV[$_] eq '--outdir' } 0..$#ARGV;\n"
+    "my $dir = $ARGV[$out + 1];\n"
+    "my ($src) = $ARGV[-1] =~ m{([^/]+)\\.bngl$};\n"
+    "open(my $f, '>', \"$dir/$src.net\");\n"
+    'print $f "begin parameters\\n1 k 1\\nend parameters\\nbegin species\\n'
+    "1 A() 10\\nend species\\nbegin reactions\\n1 1 0 k\\nend reactions\\n"
+    'begin groups\\n1 A 1\\nend groups\\n";\n'
+    "close $f;\n"
+    'print "Wrote network in net format to $dir/$src.net.\\n";\n'
+    'print "ABORT: Could not find executable run_network\\n"; exit 1;\n'
+)
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_a_network_bng2_said_it_wrote_is_taken_though_a_later_action_failed(tmp_path):
+    # BNG2.pl prints "Wrote network ..." once the file is whole; a simulate
+    # after it that fails (no run_network) leaves that network as it was.
+    env, model = _bng2_standin(tmp_path, _WRITES_NET_THEN_FAILS)
+    run, _ = _bngsim("run", str(model), "--network", "--t-end", "1", "--json", env=env)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["digest"]["observables"]["columns"][0]["name"] == "A"
+
+
+@posix_only
+def test_validation_takes_a_network_bng2_said_it_wrote(tmp_path):
+    from bngsim.convert import _bng2
+
+    bng2 = tmp_path / "BNG2.pl"
+    bng2.write_text(
+        "#!/bin/sh\n"
+        'for a; do last="$a"; done\n'
+        'dir=$(dirname "$last"); stem=$(basename "$last" .bngl)\n'
+        "printf 'begin parameters\\n1 k 1\\nend parameters\\nbegin species\\n"
+        "1 A() 10\\n2 B() 0\\nend species\\nbegin reactions\\n1 1 2 k\\nend reactions\\n'"
+        ' > "$dir/$stem.net"\n'
+        'echo "Wrote network in net format to $dir/$stem.net."\n'
+        'echo "ABORT: Could not find executable run_network"; exit 1\n'
+    )
+    bng2.chmod(0o755)
+    net = tmp_path / "full.net"
+    net.write_text(
+        "begin parameters\n1 k 1\nend parameters\nbegin species\n1 A() 10\n2 B() 0\n"
+        "end species\nbegin reactions\n1 1 2 k\nend reactions\n"
+    )
+    model = bngsim.Model.from_net(net)
+    bngl = (
+        "begin model\nbegin parameters\nk 1\nend parameters\nbegin molecule types\nA()\n"
+        "B()\nend molecule types\nbegin seed species\nA() 10\nB() 0\nend seed species\n"
+        "begin reaction rules\nA() -> B() k\nend reaction rules\nend model\n"
+    )
+    deltas = _bng2.roundtrip_deltas(model, bngl, bng2=bng2)
+    assert deltas[0] == 0.0
+
+
+@posix_only
+def test_validation_with_a_bng2_that_cannot_run_is_refused(tmp_path):
+    from bngsim import ConversionError
+    from bngsim.convert import _bng2
+
+    bng2 = tmp_path / "BNG2.pl"
+    bng2.write_text("#!/bin/sh\nexit 0\n")
+    bng2.chmod(0o644)
+    model = bngsim.Model.from_net(_chain_net(tmp_path / "c.net", 3))
+    with pytest.raises(ConversionError, match="could not be run"):
+        _bng2.roundtrip_deltas(model, "begin model\nend model\n", bng2=bng2)
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+@pytest.mark.skipif(shutil.which("ps") is None, reason="POSIX-specific: lists processes with ps")
+def test_a_child_started_in_the_commands_first_moments_is_stopped(tmp_path):
+    # The check `perl -c BNG2.pl` starts about 15 ms in; a listing of the
+    # inherited children made after that took it for one (round 5).
+    pidfile = tmp_path / "check.pid"
+    env, model = _bng2_standin(
+        tmp_path, f"BEGIN {{ open(my $f, '>', '{pidfile}'); print $f $$; close $f; sleep 120; }}\n"
+    )
+    run, elapsed = _bngsim(
+        "run", str(model), "--network", "--t-end", "1", "--deadline", "3", "--json", env=env
+    )
+    assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+    assert _gone(int(pidfile.read_text()))
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("ps") is None, reason="POSIX-specific: lists processes with ps")
+def test_a_ps_that_fails_once_kills_no_inherited_child(tmp_path):
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    flag = tmp_path / "failed-once"
+    (shim / "ps").write_text(
+        f'#!/bin/sh\nif [ ! -e "{flag}" ]; then touch "{flag}"; exit 1; fi\n'
+        f'exec "{shutil.which("ps")}" "$@"\n'
+    )
+    (shim / "ps").chmod(0o755)
+    pidfile = tmp_path / "inherited.pid"
+    script = f"""
+import subprocess, time, bngsim
+inherited = subprocess.Popen(
+    ["sleep", "120"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+)
+open({str(pidfile)!r}, "w").write(str(inherited.pid))
+bngsim.Simulator.steady_state = lambda self, **k: time.sleep(60)
+"""
+    env = {"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
+    run, _ = _bngsim("steady-state", DECAY, "--deadline", "3", "--json", script=script, env=env)
+    pid = int(pidfile.read_text())
+    try:
+        assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+        assert flag.exists()
+        os.kill(pid, 0)  # still running
+    finally:
+        with contextlib.suppress(OSError):
+            os.kill(pid, 9)
+
+
+def test_no_scratch_is_made_once_stopping(tmp_path, monkeypatch):
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_at_stop", [])
+    made = []
+    try:
+        _phases.begin("run")
+        _phases.stop_children()
+        with pytest.raises(_phases.Stopping), _phases.made(lambda: made.append(1) or "x"):
+            pass
+    finally:
+        _phases.end()
+    assert made == []
+    with _phases.made(lambda: str(tmp_path)) as path:  # not counting: it is only made
+        assert path == str(tmp_path)
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("ps") is None, reason="POSIX-specific: lists processes with ps")
+def test_the_inherited_children_are_listed_before_begin_returns():
+    child = None
+    try:
+        _phases.begin("load")
+        # Started at once: the command's own, however soon after the start.
+        child = subprocess.Popen(
+            ["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        assert _phases._inherited[0] is not None
+        assert child.pid in _phases._started_since(_phases._inherited[0])
+    finally:
+        _phases.end()
+        if child is not None:
+            child.kill()
+            child.wait()

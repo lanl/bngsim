@@ -6185,9 +6185,10 @@ def _compile_sharded(
 
     from bngsim import _phases
 
-    work = Path(tempfile.mkdtemp(prefix=_shard_dir_prefix(), dir=CACHE_DIR))
-    # Removed by a command's --deadline too, which runs no finally (#2016).
-    with _phases.scratch(work):
+    # Made and registered as one step, so a command's --deadline, which runs no
+    # finally, removes it too, and none is made once it has fired (#2016).
+    with _phases.made(lambda: tempfile.mkdtemp(prefix=_shard_dir_prefix(), dir=CACHE_DIR)) as made:
+        work = Path(made)
         _compile_shards(
             driver_src, units, work, tmp_so_path, opt_flag, jobs, timeout, compiler, extra_flags
         )

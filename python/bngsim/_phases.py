@@ -250,6 +250,30 @@ def counting() -> bool:
 
 
 @contextlib.contextmanager
+def made(make: Callable[[], str]) -> Iterator[str]:
+    """Make a scratch path with *make* (``tempfile.mkdtemp``, say) and register
+    it, as one step under the registry's lock, so a path is either made before
+    the command begins to stop and removed with the rest, or not made at all.
+    The caller removes it when done. Where nothing is counting, it only makes
+    it."""
+    if not _active[0]:
+        yield make()
+        return
+    with _lock:
+        if _stopping[0]:
+            raise Stopping("the command is ending at its --deadline")
+        path = make()
+        _keys[0] += 1
+        key = _keys[0]
+        _scratch[key] = Path(path)
+    try:
+        yield path
+    finally:
+        with _lock:
+            _scratch.pop(key, None)
+
+
+@contextlib.contextmanager
 def scratch_file(beside: str) -> Iterator[str]:
     """A new, empty temporary file in the folder of *beside* (the file it
     stands in for, through a link), ending in its suffix, or in the temporary
@@ -305,11 +329,6 @@ def stop_children() -> None:
     Where a command is counting, also kill what remains of the processes it
     started that no caller registered (AMICI's build), and nothing it
     inherited. Nothing here raises: the command must still end."""
-    listing = _listing[0]
-    if listing is not None:
-        # Made in the command's first moments; a child started before it was
-        # made is taken for inherited and left alone, the safe way to be wrong.
-        listing.join(2.0)
     with _lock:
         _stopping[0] = True
         stops = list(_children.values())
@@ -338,28 +357,13 @@ def stop_children() -> None:
             cleanup()
 
 
-#: The listing of the children this process had when counting began, made on a
-#: thread of its own so the command does not wait for it.
-_listing: list[threading.Thread | None] = [None]
-
-
 def _start_inherited() -> None:
-    """List this process's children on a thread, into ``_inherited``. Called
-    under the lock, from :func:`begin`."""
-    _inherited[0] = None
-    if os.name != "posix":
-        return
-    me = os.getpid()
-
-    def listing() -> None:
-        children = _children_of(me)
-        with _lock:
-            if _active[0]:
-                _inherited[0] = children
-
-    thread = threading.Thread(target=listing, name="bngsim-deadline-listing", daemon=True)
-    _listing[0] = thread
-    thread.start()
+    """List this process's children into ``_inherited``, before the command
+    starts any: called from :func:`begin`, under the lock. Done before the
+    command goes on (about 30 ms where many processes run), since a child
+    listed here is never stopped, and a listing made later would take the
+    command's own first children for inherited ones."""
+    _inherited[0] = _children_of(os.getpid())
 
 
 def _parents() -> dict[int, int] | None:
@@ -368,15 +372,20 @@ def _parents() -> dict[int, int] | None:
     if os.name != "posix" or shutil.which("ps") is None:
         return None
     try:
-        out = subprocess.run(
+        done = subprocess.run(
             ["ps", "-A", "-o", "pid=,ppid="],
             capture_output=True,
             text=True,
             encoding="utf-8",
             timeout=5,
-        ).stdout
+        )
     except (OSError, subprocess.SubprocessError):
         return None
+    if done.returncode != 0:
+        # No listing, not an empty one: an empty inherited set would put every
+        # child the process had in the sweep's way.
+        return None
+    out = done.stdout
     parents: dict[int, int] = {}
     for line in out.splitlines():
         words = line.split()
@@ -426,7 +435,6 @@ def _after_fork_in_child() -> None:
     _active[0] = False
     _stopping[0] = False
     _inherited[0] = None
-    _listing[0] = None
     _written.clear()
     _stack.clear()
     _spent.clear()

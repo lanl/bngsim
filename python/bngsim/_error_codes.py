@@ -373,7 +373,8 @@ _CODES = (
         "its ``--deadline``.",
         "Pass a larger ``timeout`` (``--timeout``), or a later ``--deadline``. ``details`` "
         "has the budget and the time taken; for ``--deadline``, ``details['limit']`` is "
-        "``'--deadline'``, and ``phase`` and ``phases`` say where the time went.",
+        "``'--deadline'``, ``phase`` and ``phases`` say where the time went, and ``written`` "
+        "lists the ``--out`` files written whole.",
     ),
     ErrorCode(
         "run.stop_condition",
