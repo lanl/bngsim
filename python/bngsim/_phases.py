@@ -337,19 +337,14 @@ def stop_children() -> None:
         paths = list(_scratch.values())
         _scratch.clear()
         cleanups = list(_at_stop)
-    # Listed before the stops run: a stop that kills a parent (a compile's
-    # supervisor) leaves a child the listing could no longer reach.
-    started: list[int] = []
+    # The sweep first, while every process the command started is still there
+    # to be found and none of them has been reaped: a stop that killed a
+    # parent first (a compile's supervisor) would orphan its child out of reach.
     with contextlib.suppress(Exception):
-        started = _started_since(inherited)
+        _sweep(inherited)
     for stop in stops:
         with contextlib.suppress(Exception):
             stop()
-    with contextlib.suppress(Exception):
-        started += _started_since(inherited)
-    for pid in started:
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGKILL)
     for path in paths:
         with contextlib.suppress(Exception):
             if path.is_dir() and not path.is_symlink():
@@ -359,6 +354,33 @@ def stop_children() -> None:
     for cleanup in cleanups:
         with contextlib.suppress(Exception):
             cleanup()
+
+
+#: How many listings the sweep makes at most, looking for processes started
+#: since the last one; each pauses what it finds, so it ends well before this.
+_SWEEP_ROUNDS = 20
+
+
+def _sweep(inherited: set[int] | None) -> None:
+    """Kill the processes the command started and all of theirs, but none it
+    inherited (nothing where they could not be listed). Each process found is
+    paused (SIGSTOP), parents first, and the listing is made again until it
+    finds none new: a paused process starts no other, and cannot reap a child
+    whose pid could then be given to another process. Then all are killed."""
+    if inherited is None:
+        return
+    paused: list[int] = []
+    for _ in range(_SWEEP_ROUNDS):
+        new = [pid for pid in _started_since(inherited) if pid not in paused]
+        if not new:
+            break
+        for pid in new:  # parents before their children, as listed
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGSTOP)
+            paused.append(pid)
+    for pid in paused:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
 
 
 def _start_inherited() -> None:
@@ -376,27 +398,33 @@ def _parents() -> dict[int, int] | None:
     if os.name != "posix" or shutil.which("ps") is None:
         return None
     try:
-        done = subprocess.run(
+        lister = subprocess.Popen(
             ["ps", "-A", "-o", "pid=,ppid="],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=5,
         )
+        try:
+            out, _ = lister.communicate(timeout=5)
+        except BaseException:
+            lister.kill()
+            lister.wait()
+            raise
     except Exception:  # whatever went wrong, there is no listing
         return None
-    if done.returncode != 0:
+    if lister.returncode != 0:
         # No listing, not an empty one: an empty inherited set would put every
         # child the process had in the sweep's way.
         return None
-    out = done.stdout
     parents: dict[int, int] = {}
     for line in out.splitlines():
         words = line.split()
         if len(words) == 2 and words[0].isdigit() and words[1].isdigit():
             parents[int(words[0])] = int(words[1])
+    # The listing's own ps is not one of the command's processes (and is gone).
+    parents.pop(lister.pid, None)
     # A listing that misses this process lists nothing to go by.
     return parents if os.getpid() in parents else None
 

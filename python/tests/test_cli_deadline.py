@@ -229,6 +229,7 @@ def test_timeout_still_bounds_the_run_alone():
     error = json.loads(run.stderr)
     assert error["message"].startswith("steady_state took longer than 1 s")
     assert "limit" not in error["details"]
+    assert error["remedies"] == [{"kind": "pass_argument", "argument": "--timeout"}]
 
 
 # ─── The phase ledger ───────────────────────────────────────────────────────
@@ -659,7 +660,7 @@ def test_out_through_a_link_takes_the_format_of_the_name_given(tmp_path):
     _run_out(link)
     assert link.is_symlink()
     with np.load(link) as arrays:
-        assert "time" in arrays.files or len(arrays.files) > 0
+        assert {"time", "species", "record"} <= set(arrays.files)
 
 
 @posix_only
@@ -1120,6 +1121,7 @@ def test_a_print_iter_snapshot_from_a_bng2_that_stopped_is_refused(tmp_path):
     # that stops before m.net leaves only a network of the first iterations,
     # which was loaded and cached (on main too).
     body = (
+        "$| = 1;\n"  # the "Wrote network" line reaches the loader before the kill
         "my ($out) = grep { $ARGV[$_] eq '--outdir' } 0..$#ARGV;\n"
         "my $dir = $ARGV[$out + 1];\n"
         "my ($src) = $ARGV[-1] =~ m{([^/]+)\\.bngl$};\n"
@@ -1166,12 +1168,20 @@ def test_a_ps_that_writes_odd_bytes_to_stderr_breaks_nothing(tmp_path):
 def test_a_listing_without_this_process_lists_nothing(monkeypatch):
     import subprocess as sp
 
-    class Done:
+    class Lister:
+        """A ps whose listing lacks this process."""
+
         returncode = 0
-        stdout = "1 0\n"
+        pid = 99999999
+
+        def __init__(self, *a, **k):
+            pass
+
+        def communicate(self, timeout=None):
+            return "1 0\n", ""
 
     monkeypatch.setattr(_phases.shutil, "which", lambda name: "/bin/ps")
-    monkeypatch.setattr(sp, "run", lambda *a, **k: Done())
+    monkeypatch.setattr(sp, "Popen", Lister)
     assert _phases._parents() is None
 
 
@@ -1179,3 +1189,104 @@ def test_out_named_only_by_its_suffix_is_refused_before_the_run():
     run, _ = _bngsim("run", DECAY, "--t-end", "1", "--out", ".npz", "--json")
     assert run.returncode == _cli.EXIT_USAGE, run.stderr
     assert json.loads(run.stderr)["details"]["argument"] == "--out"
+
+
+# ─── Review round 7 ─────────────────────────────────────────────────────────
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("ps") is None, reason="POSIX-specific: lists processes with ps")
+@pytest.mark.parametrize("gap", ["0.002", "0.02"])
+def test_the_sweep_stops_a_process_that_keeps_starting_others(tmp_path, gap):
+    # As a build starts compilers: a shell no one registered that starts a new
+    # process every few ms. One started between a listing and the kill was
+    # orphaned and lived on (round 7).
+    life = f"47.{os.getpid() % 1000}{gap[-1]}"
+    spawner = f"""
+import subprocess, bngsim
+def run(self, *a, **k):
+    subprocess.run(
+        ["/bin/sh", "-c", "while :; do /bin/sleep {life} & /bin/sleep {gap}; done"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+bngsim.Simulator.run = run
+"""
+    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--deadline", "3", "--json", script=spawner)
+    assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+    time.sleep(0.5)
+    ps = subprocess.run(["ps", "-A", "-o", "pid=,command="], capture_output=True, text=True)
+    left = [ln for ln in ps.stdout.splitlines() if ln.strip().endswith(f"sleep {life}")]
+    for line in left:
+        with contextlib.suppress(OSError):
+            os.kill(int(line.split()[0]), 9)
+    assert left == []
+
+
+#: The run takes 1.5 s; each rerun overruns its timeout by as long, as one whose
+#: timeout is first tested after its setup and first steps does.
+_RERUNS_THAT_OVERRUN = """
+import time, bngsim
+from bngsim import SimulationTimeout
+real = bngsim.Simulator.run
+calls = []
+def run(self, *a, timeout=None, **k):
+    calls.append(1)
+    if len(calls) == 1:
+        result = real(self, *a, timeout=timeout, **k)
+        time.sleep(1.5)
+        return result
+    wait = (60.0 if timeout is None else min(60.0, timeout)) + 1.5
+    time.sleep(wait)
+    raise SimulationTimeout("stand-in rerun", timeout=wait, elapsed=wait)
+bngsim.Simulator.run = run
+"""
+
+
+def test_check_keeps_back_time_for_a_rerun_that_overruns(tmp_path):
+    run, elapsed = _bngsim(
+        "check", DECAY, "--t-end", "1", "--deadline", "12", "--json", script=_RERUNS_THAT_OVERRUN
+    )
+    assert run.returncode == _cli.EXIT_CHECK_FAILED, (run.returncode, run.stderr)
+    assert elapsed < 12 + ALLOWANCE
+    assert "budget" in json.loads(run.stdout)
+
+
+@pytest.mark.parametrize(
+    ("command", "out", "code"),
+    [
+        (["run", DECAY, "--t-end", "1"], ".npz", 2),  # Result.save reads no suffix
+        (["run", DECAY, "--t-end", "1"], ".csv", 0),  # as on main
+        (["run", DECAY, "--t-end", "1"], "..npz", 0),
+        (["steady-state", DECAY], ".npz", 0),  # np.savez takes any name
+    ],
+)
+def test_out_names_are_taken_as_on_main_but_for_a_bare_suffix(tmp_path, command, out, code):
+    run, _ = _bngsim(*command, "--out", out, "--json", cwd=tmp_path)
+    assert run.returncode == code, run.stderr
+    if code == 0:
+        assert (tmp_path / out).is_file()
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_a_finished_print_iter_with_a_suffix_loads_the_network_it_wrote_last(tmp_path):
+    # print_iter with suffix=> leaves the snapshots beside the network, so no
+    # one .net is there to take (refused on main too).
+    body = (
+        "$| = 1;\n"
+        "my ($out) = grep { $ARGV[$_] eq '--outdir' } 0..$#ARGV;\n"
+        "my $dir = $ARGV[$out + 1];\n"
+        "open(my $f, '>', \"$dir/snap_1.net\");\n"
+        'print $f "begin parameters\\n1 k 1\\nend parameters\\nbegin species\\n'
+        '1 A() 10\\nend species\\nbegin reactions\\nend reactions\\n";\n'
+        'close $f; print "Wrote network in net format to $dir/snap_1.net.\\n";\n'
+        "open($f, '>', \"$dir/final.net\");\n"
+        'print $f "begin parameters\\n1 k 1\\nend parameters\\nbegin species\\n'
+        "1 A() 10\\n2 B() 0\\nend species\\nbegin reactions\\n1 1 2 k\\nend reactions\\n"
+        'begin groups\\n1 B 2\\nend groups\\n";\n'
+        'close $f; print "Wrote network in net format to $dir/final.net.\\n"; exit 0;\n'
+    )
+    env, model = _bng2_standin(tmp_path, body)
+    run, _ = _bngsim("inspect", str(model), "--json", env=env)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["counts"]["species"] == 2

@@ -65,6 +65,7 @@ import errno
 import json
 import math
 import os
+import pathlib
 import shlex
 import shutil
 import stat
@@ -1459,14 +1460,12 @@ def _validate_out(args: argparse.Namespace) -> None:
         suffixes = _STACK_SUFFIXES
     elif command in ("steady-state", "steady-state-batch", "steady-states"):
         suffixes = (".npz",)
-    # The suffix as the writers read it (Path.suffix): ".npz" alone has none.
-    suffix = "" if out is None else os.path.splitext(os.path.basename(out))[1].lower()
-    text_out = suffix in (".csv", ".tsv")
+    text_out = out is not None and out.lower().endswith((".csv", ".tsv"))
     if getattr(args, "out_kind", None) is not None and not text_out:
         _refuse("--out-kind is for a .csv or .tsv --out", "--out-kind")
     if out is None:
         return
-    if suffix not in suffixes:
+    if not out.lower().endswith(suffixes):
         if text_out and suffixes == _STACK_SUFFIXES:
             _refuse(
                 "a .csv or .tsv holds one run; write a stack of runs to .npz or .h5",
@@ -1475,6 +1474,14 @@ def _validate_out(args: argparse.Namespace) -> None:
             )
         _refuse(
             f"--out takes a file ending {', '.join(suffixes)}, not {out!r}",
+            "--out",
+            value=out,
+        )
+    if not text_out and suffixes != (".npz",) and pathlib.Path(out).suffix.lower() not in suffixes:
+        # Result.save reads the format from Path.suffix, which a name that is
+        # only a suffix (".npz") has none of: it failed after the run.
+        _refuse(
+            f"--out {out!r} is a suffix with no name before it; name the file, as run.npz",
             "--out",
             value=out,
         )
@@ -1487,7 +1494,7 @@ def _validate_out(args: argparse.Namespace) -> None:
         _refuse(
             "a .csv or .tsv holds one run; write replicates to .npz or .h5", "--out", value=out
         )
-    if suffix in (".h5", ".hdf5"):
+    if out.lower().endswith((".h5", ".hdf5")):
         try:
             import h5py  # noqa: F401
         except ImportError:
@@ -1953,6 +1960,11 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
 #: output after them: at most this, and a tenth of the deadline below 50 s.
 _DEADLINE_RESERVE = 5.0
 
+#: And, per second the run itself took, this many more: a rerun's timeout is
+#: first tested some way into it, after its setup and its first output steps,
+#: so one started near the end of its budget overruns it by up to about a run.
+_RERUN_OVERRUN = 1.5
+
 
 def _check_budget(args: argparse.Namespace) -> float:
     """``--budget``, or the time ``--deadline`` leaves less a reserve where that
@@ -1964,7 +1976,8 @@ def _check_budget(args: argparse.Namespace) -> float:
     spent = _phases.elapsed()
     if args.deadline is None or spent is None:
         return float(args.budget)
-    reserve = min(_DEADLINE_RESERVE, 0.1 * args.deadline)
+    ran = _phases.snapshot()[1].get("run", 0.0)
+    reserve = min(_DEADLINE_RESERVE, 0.1 * args.deadline) + _RERUN_OVERRUN * ran
     # check() takes a budget > 0: none left is one too short for any rerun.
     return max(min(float(args.budget), args.deadline - spent - reserve), 1e-3)
 
@@ -2590,6 +2603,9 @@ def _expire(call: str, seconds: float, elapsed: float) -> None:
         timeout=seconds,
         elapsed=elapsed,
     )
+    from bngsim._error_codes import pass_argument
+
+    error._remedies = [pass_argument("--timeout")]  # the command's option, not the keyword
     _end_with(error)
 
 

@@ -781,6 +781,12 @@ def _run_bng2(
         found = sorted(workdir.glob("*.net"))
         if len(found) == 1:
             net = found[0]
+        else:
+            # print_iter with a suffix: the snapshots beside the network, which
+            # BNG2.pl, finished, said it wrote last.
+            last = last_network(proc.stdout)
+            if last is not None and (workdir / last).is_file():
+                net = workdir / last
     if not net.is_file():
         tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
         raise ModelError(
@@ -797,6 +803,16 @@ def _run_bng2(
             f"the network was written, so the network is not used. BNG2.pl said:\n{tail}"
         )
     return net
+
+
+def last_network(stdout: str | None) -> str | None:
+    """The file name of the last network BNG2.pl said it wrote, if any."""
+    last = None
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("Wrote network in net format to "):
+            last = os.path.basename(line[len("Wrote network in net format to ") :].rstrip("."))
+    return last
 
 
 def wrote_network(stdout: str | None, name: str) -> bool:
