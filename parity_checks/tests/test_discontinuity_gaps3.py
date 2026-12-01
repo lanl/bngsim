@@ -36,7 +36,21 @@ def test_every_state_switch_case_on_ode_is_twinned_on_the_compiled_code_or_says_
             assert not c.axes.plain_engines, c.name
         else:
             assert c.axes.plain_engines == (gap3.TWIN,), c.name
-    assert set(gap3.UNTWINNED) <= set(BY_NAME)
+    # The list names every state-switch case an ODE engine runs that has no
+    # twin, each for the reason it gives.
+    ode = {"ode", gap3.TWIN, "ode-interpreted"}
+    untwinned = {
+        c.name
+        for c in CASES
+        if any(s.reads == "state" for s in c.switches)
+        and ode & set(c.axes.engines)
+        and not c.axes.plain_engines
+    }
+    assert set(gap3.UNTWINNED) == untwinned
+    assert {"ode-interpreted", gap3.TWIN} <= set(BY_NAME["cube_switch"].axes.engines)
+    assert all(s for s in BY_NAME["graze_exact"].axes.sens)
+    for n in (300, 3000):
+        assert len(BY_NAME[f"many_switches_{n}"].observe) == 2 * n >= 256
     assert len(TWINNED) == 70
 
 
@@ -62,7 +76,7 @@ def test_a_twin_is_each_plain_ode_point_on_the_compiled_code_with_its_mark(case)
         twin = case.key(p)
         assert twin == ode + ",engine=ode-compiled"
         if ode in case.known:
-            assert case.known.get(twin, case.known[ode]).issue == case.known[ode].issue
+            assert case.known[twin].issue == case.known[ode].issue
     assert sum(p.engine == gap3.TWIN for p in case.slice) == 1
 
 
@@ -99,7 +113,12 @@ def test_a_column_run_leaves_odes_plain_runs_on_the_interpreter():
     first in their process. Each run type has its own model."""
     case = BY_NAME["step_state"]
     row = case.rows()[0]
+    for key in [k for k in S._MODELS if k[0] == case.name]:
+        del S._MODELS[key]  # this process's models of the case, afresh
     S.warm(case, row)
+    # warm() prepares the twin's compiled code on the twin's own model.
+    twin = bngsim.Simulator(load(case, S.slot(gap3.TWIN, ())), method="ode")
+    assert twin.codegen_backend == "cc"
     pts = {(p.engine, bool(p.sens)): p for p in case._product(row) if p.rtol == 1e-6}
     backend = {k: S.run_point(case, p).backend for k, p in pts.items()}
     assert backend == {
@@ -107,10 +126,6 @@ def test_a_column_run_leaves_odes_plain_runs_on_the_interpreter():
         ("ode", False): "exprtk",
         (gap3.TWIN, False): "cc",
     }
-    # warm() prepares the twin's compiled code on the twin's own model.
-    assert (
-        bngsim.Simulator(load(case, S.slot(gap3.TWIN, ())), method="ode").codegen_backend == "cc"
-    )
     shared = load(case, "shared, as before")
     bngsim.Simulator(shared, method="ode", sensitivity_params=["k1"])
     assert bngsim.Simulator(shared, method="ode").codegen_backend == "cc"  # what it fixes
@@ -224,7 +239,7 @@ def test_the_many_switches_text_is_n_copies_of_one_step_switch(tmp_path):
 @pytest.mark.parametrize("s", [4.0, 0.0])
 def test_the_many_switches_columns_are_their_species_derivatives(s):
     cf = CF.many_switches(5)
-    p = {"k": 0.2, "th": 1.0, "k1": 1.0, "x0": 2.0, "s": s}
+    p = {"k": 0.2, "th": 0.8, "k1": 1.0, "x0": 2.0, "s": s}
     t = np.array([0.0, 2.0, 5.0, 11.0, 20.0, 29.0])
     x, cols = cf.fn(p, t, "right")
     for q in ("k", "th", "k1"):
@@ -236,7 +251,7 @@ def test_the_many_switches_columns_are_their_species_derivatives(s):
             np.testing.assert_allclose(cols[(name, q)], fd, rtol=1e-6, atol=1e-9, err_msg=name)
     ti = cf.crossings(p, (0.0, 30.0))
     assert len(ti) == (5 if s else 1)
-    assert min(ti) == pytest.approx(math.log(2.0) / 0.2)
+    assert min(ti) == pytest.approx(math.log(2.0 / 0.8) / 0.2)
 
 
 def test_n_copies_run_at_three_sizes_and_the_largest_runs_plain_at_one_rtol():
