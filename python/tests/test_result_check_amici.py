@@ -2675,6 +2675,33 @@ def test_amici_starts_where_the_caller_set_it(_amici, tmp_path):
         assert v["status"] == "pass" and v["applied"]["concentrations"] == {"A": 7.0}, v
 
 
+@pytest.mark.parametrize("order", [["k1", "k0"], ["k0", "k1"]])
+def test_amici_starts_from_its_own_derivative_of_each_parameter(_amici, tmp_path, order):
+    # B starts at 2*k0 and D at k1; A is set. AMICI 1.0.1's
+    # get_initial_state_sensitivities() puts every listed parameter's start
+    # derivative into the first's row when it lists more than one, so with
+    # k1 first AMICI started D's derivative on k1 at 0 and B's at 2 on k1,
+    # a false diff (issue #2014). Each is read one parameter at a time.
+    path = _write_sbml(
+        tmp_path / "m.xml",
+        species=[("A", 10.0, False), ("B", 0.0, False), ("D", 0.0, False)],
+        params={"k0": 1.5, "k1": 0.4, "kr": 0.05},
+        initial={"B": "2*k0", "D": "k1"},
+        reactions=[("J1", ["A"], ["B"], "kr*A", {}), ("J2", ["B"], ["D"], "kr*B", {})],
+    )
+    m = Model.load(str(path))
+    m.set_concentration("A", 7.0)
+    r = Simulator(m, method="ode", sensitivity_params=order).run(t_span=(0, 5), n_points=11)
+    s0 = np.asarray(r.sensitivities)[0]
+    names = list(r.species_names)
+    k0, k1 = order.index("k0"), order.index("k1")
+    assert (s0[names.index("B"), k0], s0[names.index("D"), k1]) == (2.0, 1.0)
+    assert (s0[names.index("B"), k1], s0[names.index("D"), k0]) == (0.0, 0.0)
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "pass", v
+    assert v["applied"]["concentrations"] == {"A": 7.0}
+
+
 def test_amici_agrees_with_the_closed_form_and_a_shared_defect_fails(_amici, monkeypatch, capfd):
     import amici
 

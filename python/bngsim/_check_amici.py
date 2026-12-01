@@ -604,6 +604,8 @@ class Engine:
         self.free_ids = [str(i) for i in model.get_free_parameter_ids()]
         self.free_values = [float(v) for v in model.get_unscaled_parameters()]
         self.state_ids = [str(i) for i in model.get_state_ids()]
+        #: The start :meth:`simulate` was given, AMICI's x0 and sx0 for it.
+        self._start: tuple[Any, list[float], list[float]] | None = None
 
     def set_parameter(self, k: int, value: float) -> None:
         """Give free parameter *k* the run's *value*, unscaled, as
@@ -613,6 +615,7 @@ class Engine:
         self.model.set_parameter_scale([ss.ParameterScaling_none] * len(self.free_ids))
         self.model.set_free_parameter_by_id(self.free_ids[k], float(value))
         self.free_values[k] = float(value)
+        self._start = None  # read at the parameters it runs at
 
     def solver(self, *, rtol: float, atol: float, atol_sens: float, method: str) -> Any:
         """AMICI's solver for the run: forward sensitivities, by the run's
@@ -657,21 +660,33 @@ class Engine:
 
         m = self.model
         m.set_parameter_scale([ss.ParameterScaling_none] * len(self.free_ids))
-        m.set_parameter_list([self.free_ids.index(p) for p in ids])
-        solver = self.solver(rtol=rtol, atol=atol, atol_sens=atol_sens, method=method)
+        plist = [self.free_ids.index(p) for p in ids]
         m.set_t0(float(t0))
-        m.set_timepoints([float(t) for t in times])
         if start:
-            # AMICI's own start, and its derivative, before either is set: a
-            # set one is what a second call reads back, the same values.
-            x0 = [float(v) for v in m.get_initial_state()]
-            sx0 = np.asarray(m.get_initial_state_sensitivities(), dtype=float)
-            sx0 = sx0.reshape(len(ids), len(x0))
-            for k, value in start.items():
-                x0[k] = float(value)
-                sx0[:, k] = 0.0
+            key = (tuple(plist), float(t0), tuple(sorted(start.items())))
+            if self._start is None or self._start[0] != key:
+                # AMICI's own start, and its derivative, read once, before
+                # either is set. The derivative is read one parameter at a
+                # time: AMICI 1.0.1's get_initial_state_sensitivities() puts
+                # every parameter's into the first's row when the list holds
+                # more than one.
+                x0 = [float(v) for v in m.get_initial_state()]
+                sx0 = np.zeros((len(plist), len(x0)))
+                for row, k in enumerate(plist):
+                    m.set_parameter_list([k])
+                    sx0[row] = np.asarray(m.get_initial_state_sensitivities(), dtype=float)
+                for k, value in start.items():
+                    x0[k] = float(value)
+                    sx0[:, k] = 0.0
+                self._start = (key, x0, [float(v) for v in sx0.ravel()])
+            _, x0, flat = self._start
+            m.set_parameter_list(plist)
             m.set_initial_state(x0)
-            m.set_unscaled_initial_state_sensitivities([float(v) for v in sx0.ravel()])
+            m.set_unscaled_initial_state_sensitivities(flat)
+        else:
+            m.set_parameter_list(plist)
+        solver = self.solver(rtol=rtol, atol=atol, atol_sens=atol_sens, method=method)
+        m.set_timepoints([float(t) for t in times])
         errors: list[str] = []
         with _amici_log_to(errors), warnings.catch_warnings():
             warnings.simplefilter("ignore")

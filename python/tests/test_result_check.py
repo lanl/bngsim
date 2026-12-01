@@ -155,6 +155,28 @@ def test_a_stack_of_stochastic_runs_that_are_not_replicates_is_refused():
 # ─── A stack of replicates (issue #2017) ─────────────────────────────────────
 
 
+def test_rows_from_one_start_written_two_ways_are_replicates():
+    # The start is the start_state and its digest; whether set_concentration
+    # or set_state wrote it is concentrations_set, which may differ between
+    # draws of one run (issue #2014).
+    rows = []
+    for how in ("set_concentration", "set_state"):
+        model = examples.load("birth_death")
+        name = model.species_names[0]
+        if how == "set_concentration":
+            model.set_concentration(name, 40.0)
+        else:
+            state = model.get_state().copy()
+            state[0] = 40.0
+            model.set_state(state)
+        sim = Simulator(model, method="ssa")
+        rows.append(sim.run(t_span=(0, 1), n_points=3, seed=11 + len(rows)))
+    assert [r.record["run"]["concentrations_set"] for r in rows] == [{name: 40.0}, None]
+    stack = Result.squeeze(rows)
+    assert "run.concentrations_set" in stack.record["rows_differ"]
+    assert [c["name"] for c in stack.check()["checks"]] == ["replicates"]
+
+
 def _replicates(n: int = 20, t_end: float = 10.0, seed: int = 1) -> Result:
     sim = Simulator(examples.load("birth_death"), method="ssa")
     return sim.run_replicates(n, t_span=(0, t_end), n_points=11, seed=seed, squeeze=True)

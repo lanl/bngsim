@@ -41,8 +41,9 @@ LINEAR_SOLVERS = {0: "dense", 1: "klu", 2: "lapack_dense"}
 REPLICATE_DIFFERS = ("run.seed", "run.wall_time_s", "run.timeout", "run.start")
 #: And the record paths under which they may differ: a rerun's provenance
 #: (the record it was made from, and what changed), whose effect on the run is
-#: in the run's own settings.
-REPLICATE_DIFFERS_UNDER = ("run.rerun_of",)
+#: in the run's own settings, and which species the caller set in the start
+#: (issue #2014), whose values the start itself holds.
+REPLICATE_DIFFERS_UNDER = ("run.rerun_of", "run.concentrations_set")
 
 #: The parts of a record that a run, a squeeze or a file holds; the rest are
 #: read from the Result's own fields whenever the record is built.
