@@ -545,6 +545,11 @@ def record(result: Result, *, start_state: bool = True) -> dict[str, Any]:
     # Of a stack, where its rows differ: the paths whose None says so.
     differs = result._record_differs
     out["rows_differ"] = None if differs is None else list(differs)
+    # Of a stack, each row's seed: whether two rows are one draw (issue #2017).
+    seeds = result._record_seeds
+    out["row_seeds"] = (
+        None if seeds is None else [None if s is None else int(s) for s in seeds]
+    )
     out["notices"] = [n.as_dict() for n in result._notices]
     return out
 

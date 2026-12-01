@@ -668,8 +668,10 @@ def _stack_stats(last: NDArray[np.float64], *, sem: bool) -> dict[str, Any]:
         stats["last_min"] = None
         stats["last_max"] = None
         return stats
-    stats["last_mean"] = _num(ok.mean())
-    std = float(ok.std(ddof=1)) if ok.size > 1 else None
+    with np.errstate(over="ignore", invalid="ignore"):
+        mean = ok.mean()
+        std = float(ok.std(ddof=1)) if ok.size > 1 else None
+    stats["last_mean"] = _num(mean)
     stats["last_sem"] = _num(std / math.sqrt(ok.size)) if sem and std is not None else None
     stats["last_std"] = None if std is None else _num(std)
     qs = np.quantile(ok, [q for _, q in QUANTILES])

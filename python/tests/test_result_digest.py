@@ -788,6 +788,29 @@ def test_replicates_made_by_rerun_or_with_their_own_time_limits_are_replicates()
     assert stack.digest()["replicates"] is True
 
 
+def test_a_stack_records_each_rows_seed():
+    sim = Simulator(examples.load("birth_death"), method="ssa")
+    rows = sim.run_replicates(4, t_span=(0, 1), n_points=3, seed=5)
+    stack = Result.squeeze(rows)
+    assert stack.record["row_seeds"] == [r.seed for r in rows]
+    assert len(set(stack.record["row_seeds"])) == 4
+    assert rows[0].record["row_seeds"] is None  # one run
+    json.dumps(stack.record, allow_nan=False)
+
+
+def test_a_standard_deviation_that_overflows_is_none_with_no_warning():
+    sim = Simulator(examples.load("birth_death"), method="ssa")
+    stack = sim.run_replicates(4, t_span=(0, 1), n_points=3, seed=2, squeeze=True)
+    obs = np.array(stack.observables, dtype=float)
+    obs[:, -1, 0] = [1e200, 3e200, 1e200, 0.0]
+    stack._observables = obs
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        row = _row(stack.digest(), "A")
+    assert row["last_mean"] == pytest.approx(1.25e200)
+    assert row["last_std"] is None and row["last_sem"] is None
+
+
 def test_a_replicate_stack_keeps_its_standard_error_through_a_file(tmp_path):
     pytest.importorskip("h5py")
     sim = Simulator(examples.load("birth_death"), method="ssa")

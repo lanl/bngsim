@@ -179,6 +179,7 @@ def test_check_replicates_checks_the_stack(tmp_path):
     )  # fmt: skip
     d = _json(run, exit_code=6)  # the check judges nothing, so it is not ok
     assert d["digest"]["replicates"] is True
+    assert d["record"]["row_seeds"] == d["seeds"]
     (row,) = d["digest"]["observables"]["columns"]
     with np.load(out, allow_pickle=False) as f:
         block = f["observables"][:, :, 0]

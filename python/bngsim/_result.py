@@ -956,6 +956,9 @@ class Result:
         * ``rows_differ``: of a :meth:`squeeze`, each path (``"run.seed"``,
           ``"run.parameters.kf"``) whose value is ``None`` there because the
           rows differ; ``None`` for a single run.
+        * ``row_seeds``: of a :meth:`squeeze`, each row's seed, in order
+          (``None`` for a row that records none), which tells replicates from
+          a draw counted twice (issue #2017); ``None`` for a single run.
         * ``notices``: :attr:`notices`.
 
         Recorded by :meth:`Simulator.run` and the calls that make their
