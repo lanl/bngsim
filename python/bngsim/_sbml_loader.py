@@ -5785,6 +5785,9 @@ def _sbml_record(
     declared: set[str],
     rate_rule: set[str],
     assignment_rule: set[str],
+    states: set[str],
+    params: set[str],
+    model_names: set[str],
 ) -> dict:
     """The file as Model.describe() reports it (issue #1705), by the names the
     model uses (``_safe_name``):
@@ -5805,7 +5808,9 @@ def _sbml_record(
       calls by name.
     * ``reactions``: each reaction as the file writes it, which the model's
       reaction channels are not: a reversible reaction or a stoichiometry
-      becomes several channels, and a rate rule or a dilution term one."""
+      becomes several channels, and a rate rule or a dilution term one.
+    * ``display_names``: :func:`_display_names`, and ``display_index`` the
+      names each display name is of (:func:`_display_index`; issue #1970)."""
     import libsbml as _libsbml
 
     events = {
@@ -5937,6 +5942,109 @@ def _sbml_record(
             }
             for i in range(sbml_model.getNumFunctionDefinitions())
         ],
+        "display_names": (shown := _display_names(sbml_model)),
+        "display_index": _display_index(
+            shown, states, params, _every_id(sbml_model, ids) | model_names
+        ),
+    }
+
+
+def _display_names(sbml_model) -> dict[str, dict[str, str]]:
+    """Each element's display name, its SBML ``name`` (issue #1970), where the
+    file sets one other than the id: what the paper and every SBML tool's plot
+    call it. ``species``, ``parameters`` and ``compartments`` are keyed by the
+    names the model uses (``_safe_name``), ``reactions`` by the file's ids, as
+    :meth:`Model.describe` lists each. A reaction's local parameter is a
+    parameter, by the model's name for it, ``_lp_<reaction>_<id>``. A display
+    name is not a key of the file: two elements may share one."""
+    out: dict[str, dict[str, str]] = {}
+    for kind, count, get, key in (
+        ("species", sbml_model.getNumSpecies(), sbml_model.getSpecies, _safe_name),
+        ("parameters", sbml_model.getNumParameters(), sbml_model.getParameter, _safe_name),
+        ("compartments", sbml_model.getNumCompartments(), sbml_model.getCompartment, _safe_name),
+        ("reactions", sbml_model.getNumReactions(), sbml_model.getReaction, str),
+    ):
+        names: dict[str, str] = {}
+        for i in range(count):
+            element = get(i)
+            if not element.isSetName():
+                continue
+            name, sid = element.getName(), element.getId()
+            if name and name != sid:
+                names[key(sid)] = name
+        out[kind] = names
+    for i in range(sbml_model.getNumReactions()):
+        r = sbml_model.getReaction(i)
+        kl = r.getKineticLaw()
+        for lp in _kinetic_law_local_params(kl) if kl is not None else ():
+            if lp.isSetName() and lp.getName() not in ("", lp.getId()):
+                out["parameters"][f"_lp_{r.getId()}_{lp.getId()}"] = lp.getName()
+    return out
+
+
+def _every_id(sbml_model, ids: set[str]) -> set[str]:
+    """Every id of the file, as it writes it and as the model renamed it
+    (``_safe_name``), for the rule that an id wins over a display name (issue
+    #1970): those of its parameters, species, compartments and reactions
+    (*ids*), and the others no lookup reads but which are ids of the file all
+    the same: the model's own, its function definitions', events', rules',
+    initial assignments' and constraints', and each reaction's species
+    references' and local parameters'."""
+    out = set(ids)
+    out.add(sbml_model.getId())
+    # getIdAttribute: a rule's and an initial assignment's getId() is the
+    # variable it sets, not the id the element itself has (Level 3 Version 2).
+    for count, get in (
+        (sbml_model.getNumFunctionDefinitions(), sbml_model.getFunctionDefinition),
+        (sbml_model.getNumEvents(), sbml_model.getEvent),
+        (sbml_model.getNumRules(), sbml_model.getRule),
+        (sbml_model.getNumInitialAssignments(), sbml_model.getInitialAssignment),
+        (sbml_model.getNumConstraints(), sbml_model.getConstraint),
+    ):
+        out.update(get(i).getIdAttribute() for i in range(count))
+    for i in range(sbml_model.getNumReactions()):
+        r = sbml_model.getReaction(i)
+        for refs in (r.getListOfReactants(), r.getListOfProducts(), r.getListOfModifiers()):
+            out.update(refs.get(k).getId() for k in range(refs.size()))
+        kl = r.getKineticLaw()
+        out.update(lp.getId() for lp in (_kinetic_law_local_params(kl) if kl is not None else ()))
+    out.discard("")
+    return out | {_safe_name(i) for i in out}
+
+
+def _display_index(
+    shown: dict[str, dict[str, str]], states: set[str], params: set[str], ids: set[str]
+) -> dict[str, Any]:
+    """What a lookup by a display name reads (issue #1970), by the kind it
+    asks for, as the model holds each element: ``species`` (the file's
+    species, and a parameter or compartment a rule or an event moves, which
+    the model holds as a state, *states*) and ``parameters`` (the model's
+    parameters, *params*: a compartment's size is one), each display name with
+    every species, parameter and compartment of the file that has it, in file
+    order. One element is what the name reads; a name two of them have,
+    whatever their kinds, reads none, and the list names them for the refusal.
+    ``reactions``, which no lookup reads, are listed for the hints.
+    ``shared`` gives each display name two or more of them have, with them,
+    and ``shadowed`` the display names that are an id of the file or a name
+    of the model (*ids*): the id is what such a name reads. ``ids`` keeps
+    *ids*, which a lookup reads on its way to a display name."""
+    owners: dict[str, list[str]] = {}
+    for kind in ("species", "parameters", "compartments"):
+        for name, display in shown[kind].items():
+            # Only what the model holds: not a local parameter it left out
+            # (no value, or a law with no math; _collect_local_params).
+            if name in states or name in params:
+                owners.setdefault(display, []).append(name)
+    reactions: dict[str, list[str]] = {}
+    for name, display in shown["reactions"].items():
+        reactions.setdefault(display, []).append(name)
+    return {
+        "species": {d: ns for d, ns in owners.items() if any(n in states for n in ns)},
+        "parameters": {d: ns for d, ns in owners.items() if any(n in params for n in ns)},
+        "reactions": reactions,
+        "shared": {d: ns for d, ns in owners.items() if len(ns) > 1},
+        "shadowed": sorted(d for d in owners if d in ids),
+        "ids": frozenset(ids),
     }
 
 
@@ -12695,6 +12803,14 @@ def _build_model_from_sbml_doc_in_context(doc):
         declared=set(ia_values) | ar_comp_targets,
         rate_rule=rate_rule_comps,
         assignment_rule=ar_comp_targets,
+        states=set(core.species_names),
+        params=set(core.param_names),
+        model_names={
+            *core.species_names,
+            *core.param_names,
+            *core.observable_names,
+            *core.function_names,
+        },
     )
     # Only what the built model has as a parameter a caller could write.
     _built_params = set(core.param_names)
