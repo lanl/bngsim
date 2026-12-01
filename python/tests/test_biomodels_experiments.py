@@ -1,0 +1,479 @@
+"""A BioModels entry's SED-ML experiments, fetched with its SBML (#1972).
+
+``Model.from_biomodels(id)`` fetched the entry's SBML and nothing else, so
+"simulate BIOMD0000000700 as in the paper" ended in a time span the caller
+invented. Now ``describe()`` lists the entry's SED-ML files, with BioModels'
+own descriptions, and ``Model.from_biomodels(id, experiment=name)`` returns the
+model the file runs and the protocol it holds, for :func:`bngsim.run_protocol`.
+
+What the census of the 1,096 curated entries (2026-12-01) found, and these
+tests hold:
+
+* BioModels' descriptions do not tell a figure file from a template, and
+  neither do file names: 14 files are the CRBM's generic template by their
+  content under descriptions that do not say so. A file is labeled a template
+  when its description says so or its content carries the generator's ids,
+  and no file is labeled a figure.
+* A template is returned only when asked for by name, and labeled.
+* 58 files run another SBML file of their entry; the fetch loads that file.
+  A file the entry does not list, a data file, or a second model file is
+  refused, by a code of its own.
+* A run's record names the experiment only when ``run_protocol`` ran it from
+  the spec as read, on the model as loaded. A run made by hand names none.
+
+BioModels is served by :class:`_biomodels_entry.FakeBioModels`: CI runners
+cannot reach it (#807). ``test_live_biomodels`` fetches from BioModels itself,
+and runs only with ``BNGSIM_LIVE_BIOMODELS=1``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import sys
+import warnings
+
+import numpy as np
+import pytest
+
+import bngsim
+from bngsim import ModelError, _biomodels
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import _biomodels_entry as entry  # noqa: E402
+from _biomodels_entry import ID, MAIN, VERSION  # noqa: E402
+
+
+@pytest.fixture
+def biomodels(monkeypatch, tmp_path):
+    fake = entry.FakeBioModels()
+    monkeypatch.setattr(_biomodels, "_get", fake)
+    monkeypatch.setattr(_biomodels, "CACHE_DIR", tmp_path)
+    return fake
+
+
+def _load(name: str, **kw):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        return bngsim.Model.from_biomodels(ID, experiment=name, **kw)
+
+
+def _a(run) -> np.ndarray:
+    return run.result.species["A"]
+
+
+# ─── describe() lists the entry's SED-ML ────────────────────────────────────
+
+
+def test_describe_lists_the_entrys_sedml_with_biomodels_descriptions(biomodels):
+    model = bngsim.Model.from_biomodels(ID)
+    listed = model.describe()["source"]["biomodels_experiments"]
+    assert [row["file"] for row in listed] == entry.EXPERIMENTS
+    by_name = {row["file"]: row for row in listed}
+    figure = by_name["figure1.sedml"]
+    assert figure["description"] == entry.FILES["figure1.sedml"][1]
+    assert figure["sha256"] == entry.sha("figure1.sedml")
+    # The description alone decides nothing but a template: the file's content
+    # decides the rest when it is fetched.
+    assert figure["template"] is None
+    assert by_name[f"{ID}_url.sedml"]["template"] is True
+    assert by_name["unpublished.sedml"]["sha256"] is None
+    # Listing them costs no request beyond the two the SBML needs.
+    assert biomodels.downloads() == [MAIN]
+
+
+def test_the_listing_is_in_describes_text(biomodels):
+    text = str(bngsim.Model.from_biomodels(ID).describe())
+    assert "experiment=" in text
+    assert "figure1.sedml" in text
+    assert "reproducing figure 1B" in text
+    line = next(ln for ln in text.splitlines() if f"{ID}_url.sedml" in ln)
+    assert "template" in line
+
+
+def test_an_entry_with_no_sedml_says_so(biomodels):
+    files = {MAIN: entry.FILES[MAIN]}
+    biomodels.meta = entry.meta(files)
+    model = bngsim.Model.from_biomodels(ID)
+    assert model.describe()["source"]["biomodels_experiments"] == []
+    assert "no SED-ML" in str(model.describe())
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert caught.value.code == "model.biomodels_no_experiment"
+    assert caught.value.details["experiments"] == []
+
+
+def test_a_model_from_a_file_has_no_listing():
+    model = bngsim.examples.load("decay", "sbml")
+    assert "biomodels_experiments" not in model.describe()["source"]
+
+
+# ─── Fetching one experiment ─────────────────────────────────────────────────
+
+
+def test_an_experiment_comes_back_as_the_model_and_its_protocol(biomodels, tmp_path):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert isinstance(model, bngsim.Model)
+    assert isinstance(spec, bngsim.convert.ProtocolSpec)
+    assert spec.source == f"BioModels {ID} version {VERSION}, figure1.sedml"
+    out = bngsim.run_protocol(model, spec)
+    run = out[0]
+    assert run.experiment.t_span == (0.0, 4.0) and run.experiment.n_points == 41
+    # The file sets k to 0.25; the model's own k is 0.5.
+    exact = bngsim.examples.exact("decay", run.result.time, k=0.25)["A"]
+    assert np.allclose(_a(run), exact, rtol=1e-6)
+    # The file is cached under its sha256, as the SBML is.
+    assert (tmp_path / f"{entry.sha('figure1.sedml')}.sedml").read_bytes() == entry.FILES[
+        "figure1.sedml"
+    ][0]
+    assert biomodels.downloads() == [MAIN, "figure1.sedml"]
+
+
+def test_describe_and_the_record_name_the_experiment(biomodels):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    source = model.describe()["source"]
+    assert source["biomodels_file"] == MAIN
+    assert source["biomodels_experiment"] == {
+        "file": "figure1.sedml",
+        "sha256": entry.sha("figure1.sedml"),
+        "description": entry.FILES["figure1.sedml"][1],
+        "template": False,
+    }
+    assert "figure1.sedml" in str(model.describe())
+    record = bngsim.run_protocol(model, spec)[0].result.record
+    assert record["run"]["experiment"] == {
+        "biomodels_id": ID,
+        "version": VERSION,
+        "file": "figure1.sedml",
+        "sha256": entry.sha("figure1.sedml"),
+        "template": False,
+        "step": 1,
+    }
+    json.dumps(record)
+
+
+def test_a_run_made_by_hand_names_no_experiment(biomodels):
+    model, _ = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    record = bngsim.Simulator(model).run(t_span=(0, 1), n_points=3).record
+    assert record["run"]["experiment"] is None
+    # The model part says where the model came from, not what it was run as.
+    assert "biomodels_experiment" not in record["model"]
+    assert "biomodels_experiments" not in record["model"]
+
+
+def test_a_second_fetch_needs_no_network(biomodels):
+    first, _ = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    biomodels.offline = True
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert model.describe()["source"]["biomodels_experiment"]["file"] == "figure1.sedml"
+    assert bngsim.run_protocol(model, spec)[0].result.record["run"]["experiment"] is not None
+    assert len(biomodels.urls) == 3
+
+
+def test_an_experiment_not_cached_needs_the_network(biomodels):
+    bngsim.Model.from_biomodels(ID)
+    biomodels.offline = True
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert caught.value.code == "model.fetch_failed"
+
+
+def test_cache_false_keeps_nothing(biomodels, tmp_path):
+    model, spec = _load("figure1.sedml", cache=False)
+    assert list(tmp_path.iterdir()) == []
+    run = bngsim.run_protocol(model, spec)[0]
+    assert run.result.record["run"]["experiment"]["file"] == "figure1.sedml"
+
+
+def test_refresh_fetches_the_experiment_again(biomodels):
+    bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    bngsim.Model.from_biomodels(ID, experiment="figure1.sedml", refresh=True)
+    assert biomodels.downloads() == [MAIN, "figure1.sedml"] * 2
+
+
+def test_a_damaged_cached_experiment_is_fetched_again(biomodels, tmp_path):
+    bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    (tmp_path / f"{entry.sha('figure1.sedml')}.sedml").write_bytes(b"damaged")
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert biomodels.downloads()[-1] == "figure1.sedml"
+    assert bngsim.run_protocol(model, spec)
+
+
+def test_a_file_that_is_not_the_published_one_is_refused(biomodels):
+    data, description, _ = entry.FILES["figure1.sedml"]
+    biomodels.files["figure1.sedml"] = (data.replace(b"0.25", b"0.35"), description, True)
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert caught.value.code == "model.fetch_failed"
+    assert "sha256" in str(caught.value)
+
+
+def test_a_name_with_spaces_is_fetched_by_that_name(biomodels):
+    model, spec = _load("Fig (2) b.sedml")
+    assert biomodels.downloads()[-1] == "Fig (2) b.sedml"
+    assert any("Fig+%282%29+b.sedml" in u or "Fig%20%282%29%20b.sedml" in u for u in biomodels.urls)
+    assert bngsim.run_protocol(model, spec)
+
+
+# ─── Never choose for the caller, and label a template ───────────────────────
+
+
+def test_a_name_the_entry_does_not_list_is_refused_with_the_list(biomodels):
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="figure")
+    error = caught.value
+    assert error.code == "model.biomodels_no_experiment"
+    assert error.details["experiments"] == entry.EXPERIMENTS
+    assert error.details["experiment"] == "figure"
+    # Each listed file is a remedy; none is chosen.
+    assert sorted(r["value"] for r in error.remedies) == entry.EXPERIMENTS
+
+
+def test_a_file_that_is_not_sedml_is_not_an_experiment(biomodels):
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment=f"{ID}-biopax3.owl")
+    assert caught.value.code == "model.biomodels_no_experiment"
+
+
+@pytest.mark.parametrize("name", [f"{ID}_url.sedml", "figure2.sedml"])
+def test_a_template_asked_for_by_name_comes_back_labeled(biomodels, name):
+    with pytest.warns(UserWarning, match="template"):
+        model, spec = bngsim.Model.from_biomodels(ID, experiment=name)
+    assert model.describe()["source"]["biomodels_experiment"]["template"] is True
+    assert "template" in str(model.describe()).split(name, 1)[1].splitlines()[0]
+    run = bngsim.run_protocol(model, spec)[0]
+    assert run.experiment.t_span == (0.0, 10.0)
+    assert run.result.record["run"]["experiment"]["template"] is True
+    assert "biomodels.template" in [n["code"] for n in run.result.notices]
+
+
+def test_a_figure_file_warns_nothing(biomodels):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+        run = bngsim.run_protocol(model, spec)[0]
+    assert "biomodels.template" not in [n["code"] for n in run.result.notices]
+
+
+def test_the_template_test_reads_the_generators_ids():
+    assert _biomodels.is_template_content(entry.TEMPLATE)
+    assert not _biomodels.is_template_content(entry.FILES["figure1.sedml"][0])
+    # One output of the curator's own among the generator's is not a template.
+    mixed = entry.TEMPLATE.replace(b'id="auto_dg_for_task1_A"', b'id="curated_A"')
+    assert not _biomodels.is_template_content(mixed)
+    assert not _biomodels.is_template_content(b"not xml")
+
+
+def test_the_template_description_is_the_word_template():
+    assert _biomodels.is_template_description(entry.TEMPLATE_DESCRIPTION)
+    assert _biomodels.is_template_description("A TEMPLATE, reworded")
+    assert not _biomodels.is_template_description("SED-ML file for figure 2")
+    assert not _biomodels.is_template_description(None)
+
+
+# ─── The model the experiment runs ───────────────────────────────────────────
+
+
+def test_an_experiment_of_another_model_file_loads_that_file(biomodels):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="variant.sedml")
+    source = model.describe()["source"]
+    assert source["biomodels_file"] == "variant.xml"
+    assert source["sha256"] == entry.sha("variant.xml")
+    run = bngsim.run_protocol(model, spec)[0]
+    exact = bngsim.examples.exact("decay", run.result.time, k=2.0)["A"]
+    assert np.allclose(_a(run), exact, rtol=1e-6)
+    assert biomodels.downloads() == [MAIN, "variant.sedml", "variant.xml"]
+    # A rerun builds it again from the cached file.
+    assert np.array_equal(run.result.rerun().species["A"], _a(run))
+
+
+@pytest.mark.parametrize(
+    "name, named",
+    [
+        ("unlisted.sedml", "model.xml"),
+        ("outside.sedml", "../../outside.xml"),
+        ("data.sedml", "data.csv"),
+        ("two_models.sedml", "variant.xml"),
+    ],
+)
+def test_an_experiment_that_needs_other_files_is_refused(biomodels, tmp_path, name, named):
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment=name)
+    error = caught.value
+    assert error.code == "model.biomodels_experiment_files"
+    assert named in str(error)
+    assert error.details["experiment"] == name
+    # A name the file gives is never read as a path.
+    assert not (tmp_path.parent / "outside.xml").exists()
+    assert "model.xml" not in biomodels.downloads()
+
+
+def test_an_unpublished_sha256_is_refused(biomodels):
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="unpublished.sedml")
+    assert caught.value.code == "model.biomodels_unexpected"
+    assert "sha256" in str(caught.value)
+    assert "unpublished.sedml" not in biomodels.downloads()
+
+
+def test_a_model_file_with_no_published_sha256_is_refused(biomodels):
+    data, description, _ = entry.FILES["variant.xml"]
+    biomodels.files["variant.xml"] = (data, description, False)
+    biomodels.meta = entry.meta(biomodels.files)
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="variant.sedml")
+    assert caught.value.code == "model.biomodels_unexpected"
+
+
+def test_a_file_with_no_time_course_is_refused_by_the_reader(biomodels):
+    with pytest.raises(bngsim.ConversionError, match="uniformTimeCourse"):
+        bngsim.Model.from_biomodels(ID, experiment="steady.sedml")
+
+
+# ─── BioModels' answer changes shape: refuse, never guess ────────────────────
+
+
+def test_a_listing_in_another_shape_is_unknown_and_refused(biomodels):
+    meta = entry.meta()
+    meta["files"]["additional"] = {"renamed": meta["files"]["additional"]}
+    biomodels.meta = meta
+    model = bngsim.Model.from_biomodels(ID)
+    assert model.describe()["source"]["biomodels_experiments"] is None
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="figure1.sedml", refresh=True)
+    assert caught.value.code == "model.biomodels_unexpected"
+
+
+def test_rows_in_another_shape_are_left_out_of_the_listing(biomodels):
+    meta = entry.meta()
+    meta["files"]["additional"] += ["figure9.sedml", {"name": 7}, {"description": "no name"}]
+    biomodels.meta = meta
+    listed = bngsim.Model.from_biomodels(ID).describe()["source"]["biomodels_experiments"]
+    assert [row["file"] for row in listed] == entry.EXPERIMENTS
+
+
+def test_a_copy_cached_before_listings_fetches_the_listing(biomodels, tmp_path):
+    bngsim.Model.from_biomodels(ID)
+    for record in tmp_path.glob(f"{ID}.*.json"):
+        old = json.loads(record.read_text())
+        for key in ("experiments", "files"):
+            old.pop(key)
+        record.write_text(json.dumps(old))
+    biomodels.offline = True
+    model = bngsim.Model.from_biomodels(ID)
+    assert model.describe()["source"]["biomodels_experiments"] is None
+    assert "refresh" in str(model.describe())
+    biomodels.offline = False
+    model, _ = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert model.describe()["source"]["biomodels_experiment"]["file"] == "figure1.sedml"
+
+
+# ─── The record names the experiment only where it ran as read ──────────────
+
+
+def test_a_changed_protocol_is_not_recorded_as_the_experiment(biomodels):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    shorter = dataclasses.replace(
+        spec,
+        steps=(spec.steps[0], dataclasses.replace(spec.steps[1], t_span=(0.0, 1.0))),
+    )
+    with pytest.warns(UserWarning, match="not recorded as"):
+        run = bngsim.run_protocol(model, shorter)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
+def test_a_changed_model_is_not_recorded_as_the_experiment(biomodels):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    model.set_concentration("A", 50.0)
+    with pytest.warns(UserWarning, match="not recorded as"):
+        run = bngsim.run_protocol(model, spec)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
+def test_another_model_is_not_recorded_as_the_experiment(biomodels):
+    _, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    other, _ = bngsim.Model.from_biomodels(ID, experiment="variant.sedml")
+    with pytest.warns(UserWarning, match="not recorded as"):
+        run = bngsim.run_protocol(other, spec)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
+def test_a_spec_read_back_from_json_carries_no_experiment(biomodels):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    again = bngsim.convert.ProtocolSpec.from_json(spec.to_json())
+    assert again == spec
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        run = bngsim.run_protocol(model, again)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
+def test_the_experiment_is_checked_and_rerun_as_any_run(biomodels):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    result = bngsim.run_protocol(model, spec)[0].result
+    assert result.check(require=["tolerance", "grid"])["ok"]
+    again = result.rerun()
+    assert np.array_equal(again.species["A"], result.species["A"])
+    assert again.record["run"]["rerun_of"] is not None
+
+
+# ─── The call's arguments ────────────────────────────────────────────────────
+
+
+def test_an_experiment_is_named_by_a_string(biomodels):
+    with pytest.raises(bngsim.ArgumentTypeError):
+        bngsim.Model.from_biomodels(ID, experiment=1)  # type: ignore[call-overload]
+
+
+def test_an_experiment_takes_no_compartment_sizes(biomodels):
+    with pytest.raises(bngsim.UsageError, match="compartment_sizes"):
+        bngsim.Model.from_biomodels(
+            ID, experiment="figure1.sedml", compartment_sizes={"default_compartment": 2.0}
+        )
+    assert biomodels.urls == []
+
+
+def test_a_version_pins_the_experiment_too(biomodels):
+    model, _ = bngsim.Model.from_biomodels(ID, version=VERSION, experiment="figure1.sedml")
+    assert model.describe()["source"]["biomodels_version"] == VERSION
+    assert all(f"{ID}.{VERSION}" in u for u in biomodels.urls)
+
+
+# ─── BioModels itself, only when asked for ───────────────────────────────────
+
+
+@pytest.mark.skipif(
+    os.environ.get("BNGSIM_LIVE_BIOMODELS") != "1",
+    reason="fetches from BioModels; set BNGSIM_LIVE_BIOMODELS=1 to run it",
+)
+def test_live_biomodels(tmp_path, monkeypatch):
+    """What the fetch relies on BioModels for, checked against BioModels.
+
+    A failure here says what BioModels changed: the JSON's fields, a published
+    sha256, the CRBM template's description or ids, or a reference the fetch
+    refuses."""
+    monkeypatch.setattr(_biomodels, "CACHE_DIR", tmp_path)
+    model = bngsim.Model.from_biomodels("BIOMD0000000700")
+    listed = model.describe()["source"]["biomodels_experiments"]
+    assert listed is not None, "BioModels' JSON no longer lists files as the fetch reads them"
+    figure = {row["file"]: row for row in listed}["figure1.sedml"]
+    assert figure["sha256"], "BioModels no longer publishes the SED-ML's sha256"
+    assert "figure 1B" in figure["description"]
+    model, spec = bngsim.Model.from_biomodels("BIOMD0000000700", experiment="figure1.sedml")
+    result = bngsim.run_protocol(model, spec)[0].result
+    assert result.record["run"]["experiment"]["template"] is False
+    assert result.check()["ok"]
+    # A template by BioModels' description, and one by its content alone.
+    listed = bngsim.Model.from_biomodels("BIOMD0000000019").describe()["source"][
+        "biomodels_experiments"
+    ]
+    assert [row["template"] for row in listed] == [True]
+    with pytest.warns(UserWarning, match="template"):
+        model, _ = bngsim.Model.from_biomodels("BIOMD0000000931", experiment="Voliotis2019.sedml")
+    assert model.describe()["source"]["biomodels_experiment"]["template"] is True
+    # Experiments of another model file of the entry.
+    model, spec = bngsim.Model.from_biomodels("BIOMD0000000278", experiment="lemaire04_addB.sedml")
+    assert model.describe()["source"]["biomodels_file"] == "lemaire04_addB.xml"
+    assert bngsim.run_protocol(model, spec)

@@ -1,0 +1,220 @@
+"""A BioModels entry for the tests, served the way BioModels serves one (#1972).
+
+BioModels' CloudFront refuses GitHub's runners (#807), so no test may fetch
+anything. :class:`FakeBioModels` answers the requests ``bngsim._biomodels``
+makes, in the shape BioModels gave them on 2026-12-01: the entry's JSON
+(``https://www.biomodels.org/<id>?format=json``) and each file by name
+(``/model/download/<id>.<version>?filename=<name>``).
+
+The entry holds the ``decay`` example as its main SBML file (``A`` decays at
+rate ``k`` = 0.5), and one SED-ML file for each case the census of the 1,096
+curated entries found, or that the fetch must refuse:
+
+* ``figure1.sedml``: a figure file. It sets ``k`` to 0.25 and runs 0 to 4.
+* ``BIOMD0000000123_url.sedml``: a template, by BioModels' description and by
+  its content, as the CRBM's generator wrote 597 of them.
+* ``figure2.sedml``: a template by its content only. Its description names a
+  figure, as BIOMD0000000931's ``Voliotis2019.sedml`` does.
+* ``variant.sedml``: runs ``variant.xml``, another SBML file of the entry, as
+  58 files in 35 entries do. There ``k`` is 2.
+* ``unlisted.sedml``: names ``model.xml``, which the entry does not list, as
+  BIOMD0000001103's file does.
+* ``outside.sedml``: names ``../../outside.xml``, a path outside the entry.
+* ``data.sedml``: reads a data file.
+* ``two_models.sedml``: runs two model files.
+* ``unpublished.sedml``: has no published sha256.
+* ``steady.sedml``: a steady state and no time course, as 20 files are.
+* ``Fig (2) b.sedml``: a name with spaces and parentheses, as BioModels has.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import urllib.error
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+import bngsim
+
+ID = "BIOMD0000000123"
+VERSION = 2
+MAIN = f"{ID}_url.xml"
+BASE = "https://www.biomodels.org"
+
+DECAY = bngsim.examples.path("decay", "sbml").read_bytes()
+#: The same model with k = 2.
+VARIANT = DECAY.replace(b'id="k" value="0.5"', b'id="k" value="2"')
+assert VARIANT != DECAY
+
+TEMPLATE_DESCRIPTION = 'CRBM auto-generated "template" SED-ML file.'
+
+_HEAD = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<sedML xmlns="http://sed-ml.org/sed-ml/level1/version4" '
+    'xmlns:sbml="http://www.sbml.org/sbml/level3/version2/core" level="1" version="4">\n'
+)
+
+
+def sedml(
+    source: str = MAIN,
+    *,
+    k: float | None = None,
+    t_end: float = 4.0,
+    steps: int = 40,
+    sim: str = "sim1",
+    dg: str = "dg_",
+    more: str = "",
+    steady: bool = False,
+) -> bytes:
+    """A SED-ML file that runs *source* from 0 to *t_end* and reports ``A``."""
+    change = (
+        ""
+        if k is None
+        else "<listOfChanges><changeAttribute target=\"/sbml:sbml/sbml:model/"
+        f"sbml:listOfParameters/sbml:parameter[@id='k']/@value\" newValue=\"{k:g}\"/>"
+        "</listOfChanges>"
+    )
+    if steady:
+        simulation = f'<steadyState id="{sim}"><algorithm kisaoID="KISAO:0000282"/></steadyState>'
+    else:
+        simulation = (
+            f'<uniformTimeCourse id="{sim}" initialTime="0" outputStartTime="0" '
+            f'outputEndTime="{t_end:g}" numberOfSteps="{steps}">'
+            '<algorithm kisaoID="KISAO:0000019"><listOfAlgorithmParameters>'
+            '<algorithmParameter kisaoID="KISAO:0000209" value="1e-08"/>'
+            "</listOfAlgorithmParameters></algorithm></uniformTimeCourse>"
+        )
+    text = (
+        _HEAD
+        + f'<listOfModels><model id="model" language="urn:sedml:language:sbml" source="{source}">'
+        + change
+        + "</model>"
+        + more
+        + "</listOfModels>"
+        + f"<listOfSimulations>{simulation}</listOfSimulations>"
+        + f'<listOfTasks><task id="task1" modelReference="model" simulationReference="{sim}"/>'
+        + "</listOfTasks><listOfDataGenerators>"
+        + f'<dataGenerator id="{dg}time_for_task1" name="Time">'
+        + '<math xmlns="http://www.w3.org/1998/Math/MathML"><ci> t </ci></math>'
+        + '<listOfVariables><variable id="t" symbol="urn:sedml:symbol:time" '
+        + 'taskReference="task1"/></listOfVariables></dataGenerator>'
+        + f'<dataGenerator id="{dg}for_task1_A" name="A">'
+        + '<math xmlns="http://www.w3.org/1998/Math/MathML"><ci> vA </ci></math>'
+        + '<listOfVariables><variable id="vA" target="/sbml:sbml/sbml:model/'
+        + "sbml:listOfSpecies/sbml:species[@id='A']\" taskReference=\"task1\"/>"
+        + "</listOfVariables></dataGenerator></listOfDataGenerators></sedML>\n"
+    )
+    # BioModels serves its SED-ML with Windows line endings.
+    return text.replace("\n", "\r\n").encode()
+
+
+#: The CRBM generator's ids: ``auto_ten_seconds`` and ``auto_..._for_task1_<id>``.
+TEMPLATE = sedml(t_end=10, steps=1000, sim="auto_ten_seconds", dg="auto_dg_")
+
+#: name -> (bytes, description, whether BioModels publishes its sha256)
+FILES: dict[str, tuple[bytes, str | None, bool]] = {
+    MAIN: (DECAY, "SBML L3V2 representation of decay", True),
+    "figure1.sedml": (
+        sedml(k=0.25),
+        "SED-ML file reproducing figure 1B of the reference publication. "
+        "(additionally CRBM-validated and adjusted).",
+        True,
+    ),
+    f"{ID}_url.sedml": (TEMPLATE, TEMPLATE_DESCRIPTION, True),
+    "figure2.sedml": (
+        TEMPLATE,
+        "SBML L2V4 decay_Curated_Fig2 (additionally CRBM-validated and adjusted).",
+        True,
+    ),
+    "variant.sedml": (sedml("variant.xml"), "SED-ML file for the variant (k = 2).", True),
+    "variant.xml": (VARIANT, "The model with k = 2.", True),
+    "unlisted.sedml": (sedml("model.xml"), "SED-ML file of decay.", True),
+    "outside.sedml": (sedml("../../outside.xml"), "SED-ML file of decay.", True),
+    "data.sedml": (
+        sedml(
+            more='</listOfModels><listOfDataDescriptions><dataDescription id="d" '
+            'source="data.csv"/></listOfDataDescriptions><listOfModels>'
+        ),
+        "SED-ML file with data.",
+        True,
+    ),
+    "two_models.sedml": (
+        sedml(more='<model id="m2" language="urn:sedml:language:sbml" source="variant.xml"/>'),
+        "SED-ML file of two models.",
+        True,
+    ),
+    "unpublished.sedml": (sedml(), "SED-ML file of decay.", False),
+    "steady.sedml": (sedml(steady=True), "SED-ML file for the steady state.", True),
+    "Fig (2) b.sedml": (sedml(k=0.25), "SED-ML file for figure 2b.", True),
+    f"{ID}-biopax3.owl": (b"<rdf/>", "Auto-generated BioPAX (Level 3)", True),
+}
+
+EXPERIMENTS = sorted(n for n in FILES if n.endswith(".sedml"))
+
+
+def sha(name: str) -> str:
+    return hashlib.sha256(FILES[name][0]).hexdigest()
+
+
+def meta(files: dict[str, tuple[bytes, str | None, bool]] | None = None) -> dict[str, Any]:
+    """The entry's JSON, as BioModels answers ``?format=json``."""
+    files = FILES if files is None else files
+
+    def row(name: str) -> dict[str, Any]:
+        data, description, published = files[name]
+        out: dict[str, Any] = {"name": name, "fileSize": str(len(data))}
+        if description is not None:
+            out["description"] = description
+        if published:
+            out["sha256sum"] = hashlib.sha256(data).hexdigest()
+        return out
+
+    additional = [row(n) for n in files if n != MAIN]
+    out: dict[str, Any] = {
+        "files": {"main": [row(MAIN)]},
+        "history": {"revisions": [{"version": v} for v in range(1, VERSION + 1)]},
+    }
+    if additional:
+        # BioModels leaves the key out where an entry has no other file.
+        out["files"]["additional"] = additional
+    return out
+
+
+class FakeBioModels:
+    """Answers bngsim's requests as BioModels does, and counts them."""
+
+    def __init__(self, log: str | Path | None = None) -> None:
+        self.meta: dict[str, Any] | bytes = meta()
+        self.files = dict(FILES)
+        self.offline = False
+        self.urls: list[str] = []
+        self.log = None if log is None else Path(log)
+
+    def __call__(self, url: str) -> bytes:
+        self.urls.append(url)
+        if self.log is not None:
+            with self.log.open("a") as f:
+                f.write(url + "\n")
+        if self.offline:
+            raise urllib.error.URLError("no network")
+        parts = urllib.parse.urlsplit(url)
+        if parts.query == "format=json":
+            entry = parts.path.rsplit("/", 1)[-1]
+            if entry not in (ID, f"{ID}.{VERSION}"):
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+            return self.meta if isinstance(self.meta, bytes) else json.dumps(self.meta).encode()
+        assert parts.path == f"/model/download/{ID}.{VERSION}", url
+        name = urllib.parse.parse_qs(parts.query)["filename"][0]
+        if name not in self.files:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+        return self.files[name][0]
+
+    def downloads(self) -> list[str]:
+        """The files fetched, by name, in order."""
+        return [
+            urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)["filename"][0]
+            for u in self.urls
+            if "/model/download/" in u
+        ]

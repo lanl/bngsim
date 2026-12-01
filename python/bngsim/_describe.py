@@ -12,6 +12,7 @@ a model with no species) are read from the flags that C++ reads.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from typing import TYPE_CHECKING, Any
@@ -688,6 +689,59 @@ def _events(model: Model, limit: int | None) -> list[dict[str, Any]]:
     return out
 
 
+#: The characters of BioModels' description of a SED-ML file the text shows;
+#: the dict holds all of it.
+_DESCRIPTION_CHARS = 200
+
+
+def _experiment_lines(src: dict[str, Any]) -> list[str]:
+    """The text's lines on a BioModels entry's SED-ML files (issue #1972)."""
+    lines = []
+    loaded = src.get("biomodels_experiment")
+    if loaded is not None:
+        lines.append(
+            f"  experiment {loaded['file']} (sha256 {loaded['sha256'][:12]}), fetched with it"
+            + (
+                ": a template, BioModels' generic time course, not the paper's"
+                if loaded["template"]
+                else ""
+            )
+        )
+    listed = src.get("biomodels_experiments", "absent")
+    if listed == "absent":
+        return lines
+    if listed is None:
+        lines.append(
+            "  The entry's SED-ML files are not known: this copy was cached without its "
+            "list, or BioModels gave it in another shape. "
+            "Model.from_biomodels(id, refresh=True) asks again."
+        )
+    elif not listed:
+        lines.append(
+            "  BioModels lists no SED-ML file for this entry, so it holds no time span, "
+            "output times or tolerances to run it with."
+        )
+    else:
+        lines.append(
+            "  SED-ML files of the entry, by BioModels' descriptions; none is chosen "
+            "for you (Model.from_biomodels(id, experiment=file) loads one):"
+        )
+        for row in listed:
+            said = row.get("description")
+            if said is not None and len(said) > _DESCRIPTION_CHARS:
+                said = said[: _DESCRIPTION_CHARS - 3] + "..."
+            label = (
+                " (a template: BioModels' generic time course, not the paper's)"
+                if row.get("template")
+                else ""
+            )
+            lines.append(
+                f"    {row['file']}{label}: "
+                + ("no description" if said is None else json.dumps(said, ensure_ascii=False))
+            )
+    return lines
+
+
 def describe_model(model: Model, *, limit: int | None = 50) -> ModelDescription:
     """Build :meth:`bngsim.Model.describe`'s dict. See that method."""
     from bngsim._simulator import _start_record
@@ -698,7 +752,8 @@ def describe_model(model: Model, *, limit: int | None = 50) -> ModelDescription:
     record = model._sbml_record
     omitted: dict[str, int] = {}
 
-    source = dict(model._source) if model._source is not None else None
+    # A copy all the way down: the listing of a BioModels entry is a list of dicts.
+    source = copy.deepcopy(model._source) if model._source is not None else None
     if source is None:
         source = {"format": None, "path": None, "sha256": None}
 
@@ -872,6 +927,7 @@ def _text(d: dict[str, Any]) -> str:
                 f"  BioModels {src['biomodels_id']}, version {src.get('biomodels_version')}, "
                 f"file {src.get('biomodels_file')}"
             )
+            lines.extend(_experiment_lines(src))
         if src.get("network"):
             lines.append(f"  network: {src['network']}")
         if src.get("compartment_sizes"):
