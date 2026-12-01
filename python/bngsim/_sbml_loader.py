@@ -5425,14 +5425,18 @@ def _check_rateless_reactions(sbml_model) -> None:
                 },
             )
         if _rate_math(kl) is None:
-            # libsbml reads an empty <math/>, and MathML it does not know
-            # (<foo/>, <vector/>), as one node of unknown type with no children.
-            what = (
-                "math that libSBML reads as nothing (an empty <math/>, or a MathML "
-                "element it does not know)"
-                if kl.isSetMath()
-                else "no math"
-            )
+            formula = "" if kl.isSetMath() else (kl.getFormula() or "").strip()
+            if kl.isSetMath():
+                what = (
+                    "math that defines no value (an empty <math/>, <ci/> or "
+                    "<piecewise/>, or MathML libSBML cannot read)"
+                )
+            elif formula:
+                # Level 1 writes the law as a formula, which libsbml parses
+                # into math; one it cannot parse leaves the law with none.
+                what = f"a formula libSBML cannot parse ({formula!r})"
+            else:
+                what = "no math"
             raise ModelError(
                 f"Reaction '{rid}' has a kineticLaw with {what}, so the file "
                 "defines no rate for it. bngsim refuses a reaction whose rate the "
@@ -5454,12 +5458,22 @@ def _check_rateless_reactions(sbml_model) -> None:
 
 def _rate_math(kl):
     """A kineticLaw's math, or ``None`` where it defines no rate: no math
-    element, or one libsbml reads as a node of unknown type with no children
-    (an empty ``<math/>``, or MathML it does not know, such as ``<foo/>``)."""
+    element, or one that defines no value (:func:`_math_names_nothing`)."""
     math = kl.getMath()
-    if math is None or (math.getType() == libsbml.AST_UNKNOWN and math.getNumChildren() == 0):
+    if math is None or _math_names_nothing(math):
         return None
     return math
+
+
+def _math_names_nothing(node) -> bool:
+    """Whether *node* defines no value: a node of unknown type with no
+    children (how libsbml reads an empty ``<math/>`` and MathML it does not
+    know, such as ``<foo/>``), an empty ``<ci/>``, or a ``<piecewise/>`` with
+    no pieces. The translator read the last two as 0."""
+    t = node.getType()
+    if node.getNumChildren() == 0 and t in (libsbml.AST_UNKNOWN, libsbml.AST_FUNCTION_PIECEWISE):
+        return True
+    return t == libsbml.AST_NAME and not node.getName()
 
 
 def _kinetic_law_local_params(kl) -> list:
@@ -6062,7 +6076,8 @@ def _every_id(sbml_model, ids: set[str]) -> set[str]:
     (``_safe_name``), for the rule that an id wins over a display name (issue
     #1970): those of its parameters, species, compartments and reactions
     (*ids*), and the others no lookup reads but which are ids of the file all
-    the same: the model's own, its function definitions', events', rules',
+    the same: the ``<sbml>`` element's and the model's own, its function
+    definitions', events', rules',
     initial assignments' and constraints', each event's trigger's, delay's,
     priority's and assignments', each reaction's kinetic law's, species
     references' and local parameters', each unit's, and each list's that
@@ -6070,6 +6085,9 @@ def _every_id(sbml_model, ids: set[str]) -> set[str]:
     unit definition's own id is of another namespace)."""
     out = set(ids)
     out.add(sbml_model.getId())
+    document = sbml_model.getSBMLDocument()
+    if document is not None:  # the <sbml> element's own id (Level 3 Version 2)
+        out.add(document.getIdAttribute())
     # getIdAttribute: a rule's and an initial assignment's getId() is the
     # variable it sets, not the id the element itself has (Level 3 Version 2).
     for count, get in (
@@ -13236,6 +13254,23 @@ def _ast_type_name(t):
     return None
 
 
+def _names_nothing_error(node):
+    """The refusal of math that defines no value: an empty ``<ci/>``, or a
+    ``<piecewise/>`` with no pieces, which the translator read as 0."""
+    from bngsim._exceptions import ModelError
+
+    what = (
+        "an empty <ci/>" if node.getType() == libsbml.AST_NAME else "a <piecewise/> with no pieces"
+    )
+    return ModelError(
+        f"Cannot translate SBML math: it holds {what}, which defines no value. "
+        "bngsim does not read it as 0, a value the file does not give: give it "
+        "the name or the pieces it is missing.",
+        code="model.unsupported_construct",
+        details={"constructs": [{"construct": what, "where": "math"}]},
+    )
+
+
 def _unsupported_ast_error(node, t):
     """Build the fail-closed error for an untranslatable math node (GH #97)."""
     from bngsim._exceptions import ModelError
@@ -13338,9 +13373,12 @@ def _ast_to_exprtk_recursive(node, func_defs, local_params):
     # Leaf: name
     if t == libsbml.AST_NAME:
         name = node.getName()
+        if not name:
+            # It was read as 0: a value the file does not give.
+            raise _names_nothing_error(node)
         if local_params and name in local_params:
             return _atomic(local_params[name])
-        return _safe_name(name) if name else "0"
+        return _safe_name(name)
     if t == libsbml.AST_NAME_TIME:
         return "time()"
 
@@ -13588,6 +13626,10 @@ def _ast_to_exprtk_recursive(node, func_defs, local_params):
 
     # Piecewise
     if t == libsbml.AST_FUNCTION_PIECEWISE:
+        if nc == 0:
+            # A <piecewise/> with no pieces was read as 0 (see #2114 for one
+            # whose pieces all fail).
+            raise _names_nothing_error(node)
         pieces = []
         otherwise = "0"
         j = 0

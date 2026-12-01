@@ -232,16 +232,27 @@ def _empty_law(level: int, version: int, moves: str, law: str | None = "no math"
     text = libsbml.writeSBMLToString(doc)
     mathml = 'xmlns="http://www.w3.org/1998/Math/MathML"'
     written = {
-        "<math/>": f"<math {mathml}/>",
-        "<math><foo/></math>": f"<math {mathml}><foo/></math>",
+        law: f"<math {mathml}>{law[6:-7]}</math>"
+        for law in ("<math><foo/></math>", "<math><ci/></math>", "<math><piecewise/></math>")
     }
+    written["<math/>"] = f"<math {mathml}/>"
     if law in written:
         assert text.count("<kineticLaw/>") == 1
         text = text.replace("<kineticLaw/>", f"<kineticLaw>{written[law]}</kineticLaw>")
     return text
 
 
-@pytest.mark.parametrize("law", ["no math", "<math/>", "<math><foo/></math>", "local, no math"])
+@pytest.mark.parametrize(
+    "law",
+    [
+        "no math",
+        "<math/>",
+        "<math><foo/></math>",
+        "<math><ci/></math>",
+        "<math><piecewise/></math>",
+        "local, no math",
+    ],
+)
 @pytest.mark.parametrize("moves", ["reactant", "product", "nothing"])
 @pytest.mark.parametrize(("level", "version"), [(2, 4), (3, 1), (3, 2)])
 def test_a3_kinetic_law_without_math_is_refused_as_no_kinetic_law_is(level, version, moves, law):
@@ -263,10 +274,69 @@ def test_a3_kinetic_law_without_math_is_refused_as_no_kinetic_law_is(level, vers
     msg = str(no_math.value)
     # Math libSBML read as nothing (an empty <math/>, or MathML it does not
     # know) is said to be that, not to be missing.
-    unread = law in ("<math/>", "<math><foo/></math>")
-    said = "with math that libSBML reads as nothing" if unread else "with no math"
+    said = "with math that defines no value" if law.startswith("<math") else "with no math"
     assert f"Reaction 'R3' has a kineticLaw {said}" in msg
     assert "Undefined symbol" not in msg and "AST node" not in msg
+
+
+def test_a3_a_level_1_formula_libsbml_cannot_parse_is_named():
+    """Level 1 writes a rate as a formula, which libsbml parses into math. One
+    it cannot parse leaves the law with no math, and the refusal says so of
+    the formula, rather than telling the file to give the law math."""
+    sbml = """<?xml version="1.0" encoding="UTF-8"?>
+    <sbml xmlns="http://www.sbml.org/sbml/level1" level="1" version="2">
+      <model name="l1">
+        <listOfCompartments><compartment name="c" volume="1"/></listOfCompartments>
+        <listOfSpecies>
+          <species name="A" compartment="c" initialAmount="1"/>
+          <species name="B" compartment="c" initialAmount="0"/>
+        </listOfSpecies>
+        <listOfParameters><parameter name="k" value="0.1"/></listOfParameters>
+        <listOfReactions>
+          <reaction name="R3" reversible="false">
+            <listOfReactants><speciesReference species="A"/></listOfReactants>
+            <listOfProducts><speciesReference species="B"/></listOfProducts>
+            <kineticLaw formula="k *"/>
+          </reaction>
+        </listOfReactions>
+      </model>
+    </sbml>"""
+    with pytest.raises(bngsim.ModelError) as info:
+        bngsim.Model.from_sbml_string(sbml)
+    assert info.value.code == "model.unsupported_construct"
+    assert "Reaction 'R3' has a kineticLaw with a formula libSBML cannot parse ('k *')" in str(
+        info.value
+    )
+
+
+@pytest.mark.parametrize(
+    ("formula", "empty"),
+    [("k + HOLE", "<ci/>"), ("HOLE", "<piecewise/>")],
+)
+def test_a3_math_that_names_nothing_is_refused_in_a_rule(formula, empty):
+    """An empty <ci/>, or a <piecewise/> with no pieces, defines no value; the
+    translator read either as 0 wherever it stood, here in an assignment rule
+    (``y := k + <ci/>`` ran with y = k, ``y := <piecewise/>`` with y = 0).
+    libsbml itself drops a <piecewise/> from inside a larger expression, so
+    that one is tested as the rule's whole math."""
+    import libsbml
+
+    doc = libsbml.readSBMLFromString(_empty_law(3, 2, "product", law=None))
+    m = doc.getModel()
+    m.removeReaction("R3")
+    y = m.createParameter()
+    y.setId("y")
+    y.setValue(0.0)
+    y.setConstant(False)
+    rule = m.createAssignmentRule()
+    rule.setVariable("y")
+    rule.setMath(libsbml.parseL3Formula(formula))
+    text = re.sub(r"<ci>\s*HOLE\s*</ci>", empty, libsbml.writeSBMLToString(doc))
+    assert empty in text
+    with pytest.raises(bngsim.ModelError) as info:
+        bngsim.Model.from_sbml_string(text)
+    assert info.value.code == "model.unsupported_construct"
+    assert "defines no value" in str(info.value)
 
 
 @pytest.mark.parametrize("reads", ["R3 + 1", "rateOf(B)"])

@@ -554,6 +554,7 @@ def _local_and_ids() -> str:
         ("S_klid", "klid"),
         ("S_los", "los"),
         ("S_unitid", "unitid"),
+        ("S_sbmlid", "sbmlid"),
     ):
         s = m.createSpecies()
         s.setId(sid)
@@ -597,6 +598,7 @@ def _local_and_ids() -> str:
     # a unit have.
     kl.setIdAttribute("klid")
     m.getListOfSpecies().setIdAttribute("los")
+    doc.setIdAttribute("sbmlid")
     ud = m.createUnitDefinition()
     ud.setId("per_time")
     unit = ud.createUnit()
@@ -626,7 +628,7 @@ def test_a_local_parameter_has_its_display_name_and_local_and_model_ids_win():
     assert m.get_param("local k") == m.get_param("_lp_R1_kl") == 2.0
     r = _run(m)
     # The model's id, a local parameter's, a rule's and an initial assignment's.
-    for name in ("mdl", "kl", "ruleid", "iaid", "trig", "eaid", "klid", "los", "unitid"):
+    for name in ("mdl", "kl", "ruleid", "iaid", "trig", "eaid", "klid", "los", "unitid", "sbmlid"):
         with pytest.raises(ModelError, match="also an id of the model's file"):
             m.get_concentration(name)
         with pytest.raises(NotFoundError, match="also an id of the model's file"):
