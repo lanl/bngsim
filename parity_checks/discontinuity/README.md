@@ -62,7 +62,12 @@ A case is a `Case` in `_cases/<family>.py` (`_case.py` documents each field):
   `Uniform` grids). A key names its engine only when it is not `ode`.
   `ode` leaves codegen to bngsim, which starts it at 256 species, so on the
   suite's models its plain runs are the interpreter's and its column runs the
-  compiled code's (the interpreter takes no columns). `plain_engines` runs a
+  compiled code's (the interpreter takes no columns). bngsim keeps the code a
+  column run compiles on the model, and runs it in a later plain run on that
+  model, so each run type (an engine, plain or with columns) has a model of
+  its own in each process (`_sweep.slot`): until #2046 one model per case put
+  `ode`'s plain points on the code `warm()` had compiled for its columns.
+  `plain_engines` runs a
   case's plain points on another engine as well, each a twin of its `ode`
   point: every case with a state switch is twinned on `ode-compiled` (#2046,
   G12), but for the few `_cases/gap3.py` leaves out and says why;
@@ -337,7 +342,8 @@ issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and
 #1985's now (below). The sweep had 11,727 rows; #2046's part 1 (below) adds
 1,185, for 12,912, and 56 table entries (`FLIPS_2046`), for 685; its part 2
 adds 2,128 rows, for 15,040, and 79 entries (`FLIPS_2046_2`), for 764; its part
-3 adds ⟨ROWS3⟩ rows, for ⟨ROWS⟩, and ⟨ENTRIES3⟩ entries (`FLIPS_2046_3`), for ⟨ENTRIES⟩.
+3 adds 6,668 rows, for 21,708, and 187 entries (`FLIPS_2046_3`), 93 of them
+moved from earlier sections, for 858.
 
 - **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
   one outcome on every run, none near its allowance. The four clock cases did
@@ -1343,7 +1349,54 @@ solutions: refused by name, `solver.branch_not_unique`).
 **What the frame gains.** `Axes.plain_engines` twins each plain point on
 another engine. `Limit` may owe a refusal (`Limit.owes`), as Newton's on a
 slide's rest does. A flip-table section may claim points of other sections'
-cases (`Section.claims`): part 3's section holds the twins and the near ties'
-rows, measured on #1915's runs whatever their case's section's set.
+cases (`Section.claims`): part 3's section holds the twins, the near ties'
+rows and `ode`'s plain points of every case that sweeps columns, measured on
+#1915's runs whatever their case's section's set. And each run type has a
+model of its own (`_sweep.slot`), so `ode`'s plain points are the
+interpreter's, as on a freshly loaded model: on one model per case they ran on
+the code compiled for its columns, 6,211 of main's 6,447 plain rows that
+returned.
 
-⟨FINDINGS3⟩
+**Findings.**
+
+- **`ode`'s plain runs were the compiled code's.** bngsim keeps the code a
+  column run compiles on the model and runs it in a later plain run on that
+  model, and the suite ran every point of a case on one model, compiled first
+  for its columns by `warm()`: 6,211 of main's 6,447 `ode` plain rows that
+  returned ran on the compiled code, and the interpreter only where a case
+  sweeps no columns. Each run type now has a model of its own, and part 3's
+  section measures `ode`'s 6,707 plain points of the 80 cases that sweep
+  columns again, on the interpreter.
+- **The interpreter and the compiled code agree.** Beside the 5,691 compiled
+  twins, the 5,293 plain points that finish give the same error on all 480
+  runs, and the same answer bit for bit wherever compared (each twinned case's
+  base row at rtol 1e-8); the 126 that time out do so on both; and the
+  interpreter's points have the 93 table entries the compiled code's had.
+- **`joint_corner`** (D15): on main the run chatters at the corner until its
+  1 s runs out at p = q = -1, its c1 and c2 columns refused by parameters at
+  some rtols, and at p = -2, q = -0.5 returns one of the two answers (Z on, X
+  back) with no warning: 40 marks on #2055, and 8 table entries that mix those
+  failures.
+- **`zeno_state`** (D6): every run of all 72 points comes to rest on the
+  surface (`run.failed`) where `solver.chattering` is owed (#2057).
+- **`steady_slide`** and **`steady_slide_newton`** (D9): the slide's rest comes
+  back right with `converged=False` by integration, and by Newton where a
+  refusal is owed (#2058). `steady_switch` and `steady_clock_window` are right.
+- **The JAX path** (D9): `diffrax_window` is right, and `diffrax_state` is
+  refused by name as owed.
+- **The near ties** (D14): the columns the order decides are refused at rtol
+  1e-6 on both sides, as permitted, and come back the true order's from 1e-8;
+  `state_time_sum`'s, which the order does not decide, are refused at rtol 1e-6
+  a millionth before t* (4 marks on #2056).
+- **Many switches** (gap 12): every point is right, but a copy's error grows
+  with the crossings before its own: at N = 300 and rtol 1e-8, Y of the last
+  tenth of the copies at a median of 369 times its tolerance, the first tenth's
+  at 6; at rtol 1e-6 it grows least, so the spread row's convergence rows lean
+  on carriers, and a copy's k column passes the judge's 1,000 on 3 or 4 of 480
+  runs at rtol 1e-10 and 1e-12. A plain run at rtol 1e-8 takes 0.006 s at
+  N = 30, 0.45 s at N = 300 and 91 s at N = 3,000 spread (0.002, 0.22 and 26 s
+  at once), medians of 480 runs twelve at a time.
+- **Fewer runs where they buy nothing.** A point that timed out on its first
+  run on the interpreter was run 24 times, not 480 (`SHORT`), each run waiting
+  out its time limit; each failed every run. `many_switches_3000`, a run time
+  more than a flip, should not be drawn 480 times again.

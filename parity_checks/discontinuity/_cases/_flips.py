@@ -4,7 +4,8 @@ with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
 family cases come first, #1915's below them with their own count of runs, then
 #1912's and #1913's cases on #1915's runs, and #2046's parts 1, 2 and 3 last,
 on #1915's runs too (part 3's section also holds the compiled code's twins of
-every state-switch case's plain points, and the near ties' rows).
+every state-switch case's plain points, the near ties' rows, and ``ode``'s
+plain points of every case that sweeps columns, on the interpreter).
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -123,8 +124,6 @@ FLIPS = {
         544,
         "short",
     ),
-    "pulse_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u4,sens=none": (22, "plain1996"),
-    "pulse_clock[c=50.74]|rtol=1e-12,grid=u4,sens=none": (27, "plain1996"),
     "sawtooth_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
         532,
         "short",
@@ -145,9 +144,7 @@ FLIPS = {
         341,
         "moved",
     ),
-    "sawtooth_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u4,sens=none": (22, "plain1996"),
     "sawtooth_clock[c=50.74]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (295, "moved"),
-    "sawtooth_clock[c=50.74]|rtol=1e-12,grid=u4,sens=none": (27, "plain1996"),
     "sawtooth_clock[w=4.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (525, "short"),
     "sawtooth_clock[w=4.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c+w": (527, "short"),
     "sawtooth_clock[w=4.0]|rtol=1e-10,grid=offset31,sens=kx+k_clock+c+w": (528, "short"),
@@ -161,7 +158,6 @@ FLIPS = {
     "sawtooth_coupled[a=1.0,b=-1.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (539, "short"),
     "sawtooth_coupled[w=0.1]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (544, "short"),
     "sawtooth_coupled[w=0.1]|rtol=1e-06,grid=aligned31,sens=kx+k_clock+c+w": (544, "short"),
-    "sawtooth_coupled|rtol=1e-12,grid=u4,sens=none": (14, "plain1996"),
     "step_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-10,grid=aligned2,sens=k0+k1+k_clock+c": (
         544,
         "short",
@@ -205,7 +201,6 @@ FLIPS = {
     "step_clock[k1=30.0]|rtol=1e-12,grid=aligned31,sens=k0+k1+k_clock+c": (1, "moved"),
     "step_clock[k1=30.0]|rtol=1e-12,grid=u31,sens=k0+k1+k_clock+c": (1, "moved"),
     "step_clock|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (542, "short"),
-    "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none": (545, "carrier_located"),
     "step_state[k2=5.0]|rtol=1e-08,grid=offset31,sens=k1+k2+th": (545, "carrier_low"),
     "triangle_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c+w": (
         529,
@@ -301,10 +296,6 @@ FLIPS_1915 = {
         480,
         "review_located",
     ),
-    "coincident_state[th2=3.0000000000000004]|rtol=1e-12,grid=aligned2,sens=none": (
-        480,
-        "on one run it rose to 773 times its tolerance, 0.77 of the allowance, against a median of 3",
-    ),
     "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-10,grid=aligned2,sens=kx+kc+c+w+tau": (
         456,
         "short",
@@ -317,15 +308,6 @@ FLIPS_1915 = {
         480,
         "passed all 480 runs here, but on one of the review's at 908 times its tolerance, 0.91 of the allowance, against a median of 114 here",
     ),
-    "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=aligned2,sens=none": (
-        480,
-        "passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 57 here",
-    ),
-    "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=aligned31,sens=none": (
-        480,
-        "passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 44 here",
-    ),
-    "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=u31,sens=none": (479, "located"),
     "event_clock_reset[c=18.0,tau=16.0]|rtol=1e-08,grid=offset31,sens=kx+kc+c+w+tau": (
         478,
         "residue",
@@ -338,15 +320,12 @@ FLIPS_1915 = {
     ),
     "event_clock_reset[c=18.0,tau=16.0]|rtol=1e-10,grid=u31,sens=kx+kc+c+w+tau": (479, "residue"),
     "event_clock_reset[c=18.0,tau=16.0]|rtol=1e-10,grid=u4,sens=kx+kc+c+w+tau": (479, "residue"),
-    "event_clock_reset[c=18.0,tau=16.0]|rtol=1e-12,grid=u31,sens=none": (479, "located"),
-    "event_clock_reset[c=18.0,tau=16.0]|rtol=1e-12,grid=u4,sens=none": (479, "located"),
     "event_clock_reset[tau=10.37]|rtol=1e-08,grid=aligned2,sens=kx+kc+c+w+tau": (470, "short"),
     "event_clock_reset[tau=10.37]|rtol=1e-08,grid=aligned31,sens=kx+kc+c+w+tau": (476, "short"),
     "event_clock_reset[tau=10.37]|rtol=1e-10,grid=aligned2,sens=kx+kc+c+w+tau": (470, "short"),
     "event_clock_reset[tau=10.37]|rtol=1e-10,grid=aligned31,sens=kx+kc+c+w+tau": (469, "short"),
     "event_clock_reset[tau=10.37]|rtol=1e-10,grid=offset31,sens=kx+kc+c+w+tau": (479, "located"),
     "event_clock_reset[tau=10.37]|rtol=1e-10,grid=u4,sens=kx+kc+c+w+tau": (480, "near816"),
-    "event_clock_reset[tau=10.37]|rtol=1e-12,grid=offset31,sens=none": (480, "near801"),
     "event_clock_reset[tau=15.02]|rtol=1e-08,grid=aligned2,sens=kx+kc+c+w+tau": (298, "short"),
     "event_clock_reset[tau=15.02]|rtol=1e-10,grid=aligned31,sens=kx+kc+c+w+tau": (456, "short"),
     "event_clock_reset[tau=15.02]|rtol=1e-10,grid=offset31,sens=kx+kc+c+w+tau": (456, "short"),
@@ -359,10 +338,6 @@ FLIPS_1915 = {
     ),
     "event_clock_reset[tau=20.0]|rtol=1e-10,grid=u31,sens=kx+kc+c+w+tau": (480, "review_located"),
     "event_clock_reset[tau=20.0]|rtol=1e-10,grid=u4,sens=kx+kc+c+w+tau": (479, "located"),
-    "event_clock_reset[tau=20.0]|rtol=1e-12,grid=u4,sens=none": (
-        480,
-        "on one run its species rose to 527 times their tolerance, 0.53 of the allowance, against a median of 20",
-    ),
     "event_clock_reset[w=4.0]|rtol=1e-08,grid=aligned2,sens=kx+kc+c+w+tau": (443, "short"),
     "event_clock_reset[w=4.0]|rtol=1e-08,grid=aligned31,sens=kx+kc+c+w+tau": (455, "short"),
     "event_clock_reset[w=4.0]|rtol=1e-08,grid=u31,sens=kx+kc+c+w+tau": (455, "short_edge"),
@@ -371,15 +346,10 @@ FLIPS_1915 = {
     "event_clock_reset[w=4.0]|rtol=1e-10,grid=offset31,sens=kx+kc+c+w+tau": (444, "short"),
     "event_clock_reset[w=4.0]|rtol=1e-10,grid=u31,sens=kx+kc+c+w+tau": (447, "short_edge"),
     "event_clock_reset[w=4.0]|rtol=1e-12,grid=aligned2,sens=kx+kc+c+w+tau": (281, "short"),
-    "event_clock_reset[w=4.0]|rtol=1e-12,grid=aligned2,sens=none": (
-        480,
-        "on one run its species rose to 818 times their tolerance, 0.82 of the allowance, against a median of 20",
-    ),
     "event_clock_reset[w=4.0]|rtol=1e-12,grid=aligned31,sens=kx+kc+c+w+tau": (113, "short"),
     "event_clock_reset[w=4.0]|rtol=1e-12,grid=offset31,sens=kx+kc+c+w+tau": (97, "short"),
     "event_clock_reset[w=4.0]|rtol=1e-12,grid=u31,sens=kx+kc+c+w+tau": (314, "short_edge"),
     "event_clock_reset[w=4.0]|rtol=1e-12,grid=u4,sens=kx+kc+c+w+tau": (479, "located"),
-    "event_clock_reset[w=4.0]|rtol=1e-12,grid=u4,sens=none": (477, "located"),
     "event_clock_reset|rtol=1e-08,grid=aligned2,sens=kx+kc+c+w+tau": (458, "short"),
     "event_clock_reset|rtol=1e-08,grid=aligned31,sens=kx+kc+c+w+tau": (449, "short"),
     "event_clock_reset|rtol=1e-10,grid=aligned2,sens=kx+kc+c+w+tau": (467, "short"),
@@ -446,7 +416,6 @@ WHY.update(
 
 FLIPS_1915.update(
     {
-        "coupling_sawtooth[a=-1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=none": (11, "plain1996"),
         "coupling_sawtooth[a=0.7,b=-0.15]|rtol=1e-06,grid=aligned2,sens=kx+k_clock+c+w": (
             1,
             "short",
@@ -976,14 +945,6 @@ FLIPS_1915.update(
         ),
         "coupling_step[a=2.0,b=0.5]|rtol=1e-12,grid=aligned2,sens=k0+k1+k_clock+c": (479, "short"),
         "coupling_step[a=2.0,b=0.5]|rtol=1e-12,grid=offset31,sens=k0+k1+k_clock+c": (477, "short"),
-        "coupling_triangle[a=-1.0,b=-1.0,w=0.1]|rtol=1e-10,grid=aligned31,sens=none": (
-            480,
-            "review_2027",
-        ),
-        "coupling_triangle[a=-1.0,b=-1.0,w=0.1]|rtol=1e-10,grid=u31,sens=none": (
-            480,
-            "review_2027",
-        ),
         "coupling_triangle[a=0.7,b=-0.15]|rtol=1e-06,grid=offset31,sens=kx+k_clock+c+w": (
             215,
             "short",
@@ -1638,7 +1599,6 @@ FLIPS_1915.update(
             0,
             "nearmark_moved_5876",
         ),
-        "coupling_window[a=-1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=none": (11, "plain1996"),
         "coupling_window[a=0.7,b=-0.15]|rtol=1e-08,grid=aligned2,sens=kx+k_clock+c+w": (
             2,
             "short",
@@ -1788,62 +1748,9 @@ WHY.update(
 
 FLIPS_1915.update(
     {
-        "parked_event_onto[q=1.0]|rtol=1e-10,grid=aligned2,sens=none": (45, "onto_short"),
-        "parked_event_onto[q=1.0]|rtol=1e-12,grid=u4,sens=none": (0, "onto_type"),
-        "parked_event_onto[te=2.5]|rtol=1e-10,grid=aligned2,sens=none": (359, "onto_short"),
-        "parked_event_onto[te=2.5]|rtol=1e-10,grid=aligned31,sens=none": (64, "onto_short"),
-        "parked_event_onto[te=2.5]|rtol=1e-10,grid=offset31,sens=none": (480, "carrier_2020"),
-        "parked_event_onto[te=2.5]|rtol=1e-10,grid=u31,sens=none": (64, "onto_short"),
-        "slide_curved[b=3.0]|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
-        "slide_curved[b=3.0]|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
-        "slide_curved[cY=0.4]|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
-        "slide_curved[cY=0.4]|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
-        "slide_curved[q=8.0]|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
-        "slide_curved[q=8.0]|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
-        "slide_curved|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
-        "slide_curved|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
-        "slide_exit[cY=0.2]|rtol=1e-12,grid=aligned31,sens=none": (480, "carrier_2025"),
-        "slide_exit[cY=0.2]|rtol=1e-12,grid=offset31,sens=none": (479, "exit_offset"),
-        "slide_exit[cY=0.2]|rtol=1e-12,grid=u31,sens=none": (480, "carrier_2025"),
-        "slide_exit[cY=0.2]|rtol=1e-12,grid=u4,sens=none": (480, "review_conv"),
-        "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=aligned31,sens=none": (450, "exit_offset"),
-        "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=offset31,sens=none": (472, "exit_offset"),
-        "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=u31,sens=none": (450, "exit_offset"),
         "slide_exit[p2=0.02]|rtol=1e-10,grid=aligned31,sens=p1+p2+cY+k": (475, "refusal_conv"),
         "slide_exit[p2=0.02]|rtol=1e-10,grid=offset31,sens=p1+p2+cY+k": (475, "refusal_conv"),
         "slide_exit[p2=0.02]|rtol=1e-10,grid=u31,sens=p1+p2+cY+k": (475, "refusal_conv"),
-        "slide_exit[p2=0.02]|rtol=1e-12,grid=aligned31,sens=none": (298, "exit_offset"),
-        "slide_exit[p2=0.02]|rtol=1e-12,grid=u31,sens=none": (298, "exit_offset"),
-        "slide_exit[p2=0.02]|rtol=1e-12,grid=u4,sens=none": (479, "exit_conv"),
-        "slide_exit|rtol=1e-12,grid=aligned31,sens=none": (391, "exit_offset"),
-        "slide_exit|rtol=1e-12,grid=offset31,sens=none": (477, "exit_offset"),
-        "slide_exit|rtol=1e-12,grid=u31,sens=none": (390, "exit_offset"),
-        "slide_species[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none": (477, "slide_end_conv"),
-        "slide_time[b=8.0]|rtol=1e-12,grid=aligned2,sens=none": (328, "time_slide"),
-        "slide_time[b=8.0]|rtol=1e-12,grid=aligned31,sens=none": (266, "time_slide"),
-        "slide_time[b=8.0]|rtol=1e-12,grid=offset31,sens=none": (238, "time_slide"),
-        "slide_time[b=8.0]|rtol=1e-12,grid=u31,sens=none": (280, "time_slide"),
-        "slide_time[b=8.0]|rtol=1e-12,grid=u4,sens=none": (277, "time_slide"),
-        "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=aligned2,sens=none": (466, "time_slide"),
-        "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=aligned31,sens=none": (475, "time_slide"),
-        "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=offset31,sens=none": (473, "time_slide"),
-        "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=u31,sens=none": (475, "time_slide"),
-        "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=u4,sens=none": (476, "time_slide"),
-        "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=aligned2,sens=none": (472, "time_slide"),
-        "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=aligned31,sens=none": (469, "time_slide_exit"),
-        "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=offset31,sens=none": (470, "time_slide_exit"),
-        "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=u31,sens=none": (469, "time_slide_exit"),
-        "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none": (472, "time_slide_exit"),
-        "slide_time[x0=4.9]|rtol=1e-12,grid=aligned2,sens=none": (480, "time_slide_class"),
-        "slide_time[x0=4.9]|rtol=1e-12,grid=aligned31,sens=none": (472, "time_slide"),
-        "slide_time[x0=4.9]|rtol=1e-12,grid=offset31,sens=none": (473, "time_slide"),
-        "slide_time[x0=4.9]|rtol=1e-12,grid=u31,sens=none": (476, "time_slide"),
-        "slide_time[x0=4.9]|rtol=1e-12,grid=u4,sens=none": (480, "time_slide_class"),
-        "slide_time|rtol=1e-12,grid=aligned2,sens=none": (479, "time_slide"),
-        "slide_time|rtol=1e-12,grid=aligned31,sens=none": (480, "time_slide_class"),
-        "slide_time|rtol=1e-12,grid=offset31,sens=none": (480, "time_slide_class"),
-        "slide_time|rtol=1e-12,grid=u31,sens=none": (480, "time_slide_class"),
-        "slide_time|rtol=1e-12,grid=u4,sens=none": (480, "time_slide_class"),
     }
 )
 
@@ -1878,10 +1785,7 @@ WHY.update(
 
 #: key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.
 FLIPS_1912 = {
-    "clock_sawtooth_weak[a=3.0,b=0.0001]|rtol=1e-09,grid=u4,sens=none": (474, "weak_plain"),
-    "clock_sawtooth_weak[a=3.0,b=0.001]|rtol=1e-09,grid=u4,sens=none": (477, "weak_plain"),
     "clock_sawtooth_weak[a=3.0,b=0.01]|rtol=1e-06,grid=u4,sens=kx+k_clock": (59, "weak_cols"),
-    "clock_sawtooth_weak[a=3.0,b=0.01]|rtol=1e-09,grid=u4,sens=none": (472, "weak_plain"),
     "clock_sawtooth_weak[a=3.0,b=0.03]|rtol=1e-06,grid=u4,sens=kx+k_clock": (
         26,
         "weak_cols+weak_stall",
@@ -1891,8 +1795,6 @@ FLIPS_1912 = {
         31,
         "weak_cols+weak_stall",
     ),
-    "clock_sawtooth_weak[a=3.0,b=1e-06]|rtol=1e-09,grid=u4,sens=none": (476, "weak_plain"),
-    "clock_sawtooth_weak[a=3.0,b=1e-10]|rtol=1e-09,grid=u4,sens=none": (480, "near_668_15"),
     "clock_step[a=1.0,b=-1.0]|rtol=1e-10,grid=aligned2,sens=kx+k_clock+c": (423, "lost1984+short"),
     "clock_step[a=1.0,b=-1.0]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c": (
         386,
@@ -2046,7 +1948,6 @@ WHY.update(
 
 #: key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.
 FLIPS_2046_2 = {
-    "floor_state[k=0.2]|rtol=1e-10,grid=u4,sens=none": (480, "carrier_floor_steps"),
     "joint_pair[c1=2.05]|rtol=1e-12,grid=aligned2,sens=c1+c2": (325, "short"),
     "joint_pair[c1=2.05]|rtol=1e-12,grid=aligned2,sens=p+q": (474, "short"),
     "joint_pair[c2=2.05]|rtol=1e-10,grid=aligned2,sens=c1+c2": (479, "short"),
@@ -2105,22 +2006,8 @@ FLIPS_2046_2 = {
     "joint_pair|rtol=1e-12,grid=u31,sens=p+q": (209, "pq_refused"),
     "joint_pair|rtol=1e-12,grid=u4,sens=c1+c2": (48, "tie_returned"),
     "joint_pair|rtol=1e-12,grid=u4,sens=p+q": (231, "pq_refused"),
-    "periodic_clock[T0=0.05]|rtol=1e-06,grid=aligned2,sens=none": (361, "window"),
-    "periodic_clock[T0=0.05]|rtol=1e-08,grid=aligned2,sens=none": (83, "window"),
-    "periodic_clock[T0=0.05]|rtol=1e-10,grid=aligned2,sens=none": (122, "window"),
-    "periodic_clock[T0=0.05]|rtol=1e-12,grid=aligned2,sens=none": (178, "window"),
-    "periodic_clock[kc=0.5]|rtol=1e-08,grid=u31,sens=none": (11, "window"),
-    "periodic_clock[kc=0.5]|rtol=1e-10,grid=u31,sens=none": (409, "window"),
-    "periodic_clock[kc=0.5]|rtol=1e-10,grid=u4,sens=none": (422, "window"),
-    "periodic_clock[kc=0.5]|rtol=1e-12,grid=aligned2,sens=none": (287, "window"),
     "periodic_clock[kc=0.5]|rtol=1e-12,grid=u31,sens=c+kd": (479, "window"),
-    "periodic_clock[kc=0.5]|rtol=1e-12,grid=u31,sens=none": (376, "window"),
     "periodic_clock[kc=0.5]|rtol=1e-12,grid=u4,sens=c+kd": (479, "window"),
-    "periodic_clock[kc=0.5]|rtol=1e-12,grid=u4,sens=none": (297, "window"),
-    "periodic_clock|rtol=1e-06,grid=aligned2,sens=none": (37, "window"),
-    "periodic_clock|rtol=1e-08,grid=aligned2,sens=none": (10, "window"),
-    "periodic_clock|rtol=1e-10,grid=aligned2,sens=none": (19, "window"),
-    "periodic_clock|rtol=1e-12,grid=aligned2,sens=none": (9, "window"),
     "state_event_tie[dtau=-1.0]|rtol=1e-12,grid=u4,sens=tau+k+th": (480, "carrier_tie_floor"),
     "state_event_tie|rtol=1e-12,grid=aligned2,sens=tau+k+th": (476, "tie_missed"),
     "state_event_tie|rtol=1e-12,grid=u4,sens=tau+k+th": (476, "tie_missed"),
@@ -2139,8 +2026,11 @@ FLIPS_2046_2 = {
 # switches, Zeno on a state switch, a joint corner) and the near ties ──
 #
 # Each point of the eleven cases, of every state-switch case's plain points
-# twinned on the compiled code, and of the near ties' rows was run 480 times,
-# as #1915's were. The rule is #1915's part 2's, band included.
+# twinned on the compiled code, of the near ties' rows, and of ode's plain
+# points of every case that sweeps columns (on the interpreter since each run
+# type has a model of its own) was run 480 times, as #1915's were, but for
+# the 126 plain points that timed out on their first run on the interpreter,
+# run 24 times. The rule is #1915's part 2's, band included.
 WHY.update(
     {
         "corner_stall": "on the runs that failed, the run chattered at the joint corner until the case's 1 s ran out, where D15 owes solver.branch_not_unique (#2055)",
@@ -2164,59 +2054,97 @@ WHY.update(
 
 #: key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.
 FLIPS_2046_3 = {
+    "clock_sawtooth_weak[a=3.0,b=0.0001]|rtol=1e-09,grid=u4,sens=none": (474, "weak_plain"),
     "clock_sawtooth_weak[a=3.0,b=0.0001]|rtol=1e-09,grid=u4,sens=none,engine=ode-compiled": (
         474,
         "weak_plain",
     ),
+    "clock_sawtooth_weak[a=3.0,b=0.001]|rtol=1e-09,grid=u4,sens=none": (477, "weak_plain"),
     "clock_sawtooth_weak[a=3.0,b=0.001]|rtol=1e-09,grid=u4,sens=none,engine=ode-compiled": (
         477,
         "weak_plain",
     ),
+    "clock_sawtooth_weak[a=3.0,b=0.01]|rtol=1e-09,grid=u4,sens=none": (472, "weak_plain"),
     "clock_sawtooth_weak[a=3.0,b=0.01]|rtol=1e-09,grid=u4,sens=none,engine=ode-compiled": (
         472,
         "weak_plain",
     ),
+    "clock_sawtooth_weak[a=3.0,b=1e-06]|rtol=1e-09,grid=u4,sens=none": (476, "weak_plain"),
     "clock_sawtooth_weak[a=3.0,b=1e-06]|rtol=1e-09,grid=u4,sens=none,engine=ode-compiled": (
         476,
         "weak_plain",
     ),
+    "clock_sawtooth_weak[a=3.0,b=1e-10]|rtol=1e-09,grid=u4,sens=none": (480, "near_668_15"),
     "clock_sawtooth_weak[a=3.0,b=1e-10]|rtol=1e-09,grid=u4,sens=none,engine=ode-compiled": (
         480,
         "near_668_15",
+    ),
+    "coincident_state[th2=3.0000000000000004]|rtol=1e-12,grid=aligned2,sens=none": (
+        480,
+        "on one run it rose to 773 times its tolerance, 0.77 of the allowance, against a median of 3",
     ),
     "coincident_state[th2=3.0000000000000004]|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (
         480,
         "near_773_3",
     ),
+    "coupling_sawtooth[a=-1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=none": (11, "plain1996"),
     "coupling_sawtooth[a=-1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (
         11,
         "plain1996",
     ),
+    "coupling_triangle[a=-1.0,b=-1.0,w=0.1]|rtol=1e-10,grid=aligned31,sens=none": (
+        480,
+        "review_2027",
+    ),
+    "coupling_triangle[a=-1.0,b=-1.0,w=0.1]|rtol=1e-10,grid=u31,sens=none": (480, "review_2027"),
+    "coupling_window[a=-1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=none": (11, "plain1996"),
     "coupling_window[a=-1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (
         11,
         "plain1996",
     ),
+    "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=aligned2,sens=none": (
+        480,
+        "passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 57 here",
+    ),
+    "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=aligned31,sens=none": (
+        480,
+        "passed all 480 runs here, but on one of the review's at 589 times its tolerance, 0.59 of the allowance, against a median of 44 here",
+    ),
+    "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=u31,sens=none": (479, "located"),
     "event_clock_reset[c=120.0,kc=8.0]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (
         479,
         "located",
     ),
+    "event_clock_reset[c=18.0,tau=16.0]|rtol=1e-12,grid=u31,sens=none": (479, "located"),
     "event_clock_reset[c=18.0,tau=16.0]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (
         479,
         "located",
     ),
+    "event_clock_reset[c=18.0,tau=16.0]|rtol=1e-12,grid=u4,sens=none": (479, "located"),
     "event_clock_reset[c=18.0,tau=16.0]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (
         479,
         "located",
+    ),
+    "event_clock_reset[tau=10.37]|rtol=1e-12,grid=offset31,sens=none": (480, "near801"),
+    "event_clock_reset[tau=20.0]|rtol=1e-12,grid=u4,sens=none": (
+        480,
+        "on one run its species rose to 527 times their tolerance, 0.53 of the allowance, against a median of 20",
     ),
     "event_clock_reset[tau=20.0]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (
         480,
         "near_527_20",
     ),
+    "event_clock_reset[w=4.0]|rtol=1e-12,grid=aligned2,sens=none": (
+        480,
+        "on one run its species rose to 818 times their tolerance, 0.82 of the allowance, against a median of 20",
+    ),
     "event_clock_reset[w=4.0]|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (
         480,
         "near_818_20",
     ),
+    "event_clock_reset[w=4.0]|rtol=1e-12,grid=u4,sens=none": (477, "located"),
     "event_clock_reset[w=4.0]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (477, "located"),
+    "floor_state[k=0.2]|rtol=1e-10,grid=u4,sens=none": (480, "carrier_floor_steps"),
     "floor_state[k=0.2]|rtol=1e-10,grid=u4,sens=none,engine=ode-compiled": (
         480,
         "carrier_floor_steps",
@@ -2245,180 +2173,256 @@ FLIPS_2046_3 = {
     "many_switches_300|rtol=1e-06,grid=u4,sens=none": (480, "carrier_many_low"),
     "many_switches_300|rtol=1e-10,grid=u4,sens=k+th": (477, "many_cols"),
     "many_switches_300|rtol=1e-12,grid=u4,sens=k+th": (476, "many_cols"),
+    "parked_event_onto[q=1.0]|rtol=1e-10,grid=aligned2,sens=none": (45, "onto_short"),
     "parked_event_onto[q=1.0]|rtol=1e-10,grid=aligned2,sens=none,engine=ode-compiled": (
         45,
         "onto_short",
     ),
+    "parked_event_onto[q=1.0]|rtol=1e-12,grid=u4,sens=none": (0, "onto_type"),
     "parked_event_onto[q=1.0]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (0, "onto_type"),
+    "parked_event_onto[te=2.5]|rtol=1e-10,grid=aligned2,sens=none": (359, "onto_short"),
     "parked_event_onto[te=2.5]|rtol=1e-10,grid=aligned2,sens=none,engine=ode-compiled": (
         359,
         "onto_short",
     ),
+    "parked_event_onto[te=2.5]|rtol=1e-10,grid=aligned31,sens=none": (64, "onto_short"),
     "parked_event_onto[te=2.5]|rtol=1e-10,grid=aligned31,sens=none,engine=ode-compiled": (
         64,
         "onto_short",
     ),
+    "parked_event_onto[te=2.5]|rtol=1e-10,grid=offset31,sens=none": (480, "carrier_2020"),
     "parked_event_onto[te=2.5]|rtol=1e-10,grid=offset31,sens=none,engine=ode-compiled": (
         480,
         "carrier_2020",
     ),
+    "parked_event_onto[te=2.5]|rtol=1e-10,grid=u31,sens=none": (64, "onto_short"),
     "parked_event_onto[te=2.5]|rtol=1e-10,grid=u31,sens=none,engine=ode-compiled": (
         64,
         "onto_short",
     ),
+    "periodic_clock[T0=0.05]|rtol=1e-06,grid=aligned2,sens=none": (361, "window"),
     "periodic_clock[T0=0.05]|rtol=1e-06,grid=aligned2,sens=none,engine=ode-compiled": (
         361,
         "window",
     ),
+    "periodic_clock[T0=0.05]|rtol=1e-08,grid=aligned2,sens=none": (83, "window"),
     "periodic_clock[T0=0.05]|rtol=1e-08,grid=aligned2,sens=none,engine=ode-compiled": (
         83,
         "window",
     ),
+    "periodic_clock[T0=0.05]|rtol=1e-10,grid=aligned2,sens=none": (122, "window"),
     "periodic_clock[T0=0.05]|rtol=1e-10,grid=aligned2,sens=none,engine=ode-compiled": (
         122,
         "window",
     ),
+    "periodic_clock[T0=0.05]|rtol=1e-12,grid=aligned2,sens=none": (178, "window"),
     "periodic_clock[T0=0.05]|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (
         178,
         "window",
     ),
+    "periodic_clock[kc=0.5]|rtol=1e-08,grid=u31,sens=none": (11, "window"),
     "periodic_clock[kc=0.5]|rtol=1e-08,grid=u31,sens=none,engine=ode-compiled": (11, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-10,grid=u31,sens=none": (409, "window"),
     "periodic_clock[kc=0.5]|rtol=1e-10,grid=u31,sens=none,engine=ode-compiled": (409, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-10,grid=u4,sens=none": (422, "window"),
     "periodic_clock[kc=0.5]|rtol=1e-10,grid=u4,sens=none,engine=ode-compiled": (422, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-12,grid=aligned2,sens=none": (287, "window"),
     "periodic_clock[kc=0.5]|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (
         287,
         "window",
     ),
+    "periodic_clock[kc=0.5]|rtol=1e-12,grid=u31,sens=none": (376, "window"),
     "periodic_clock[kc=0.5]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (376, "window"),
+    "periodic_clock[kc=0.5]|rtol=1e-12,grid=u4,sens=none": (297, "window"),
     "periodic_clock[kc=0.5]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (297, "window"),
+    "periodic_clock|rtol=1e-06,grid=aligned2,sens=none": (37, "window"),
     "periodic_clock|rtol=1e-06,grid=aligned2,sens=none,engine=ode-compiled": (37, "window"),
+    "periodic_clock|rtol=1e-08,grid=aligned2,sens=none": (10, "window"),
     "periodic_clock|rtol=1e-08,grid=aligned2,sens=none,engine=ode-compiled": (10, "window"),
+    "periodic_clock|rtol=1e-10,grid=aligned2,sens=none": (19, "window"),
     "periodic_clock|rtol=1e-10,grid=aligned2,sens=none,engine=ode-compiled": (19, "window"),
+    "periodic_clock|rtol=1e-12,grid=aligned2,sens=none": (9, "window"),
     "periodic_clock|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (9, "window"),
+    "pulse_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u4,sens=none": (21, "plain1996"),
     "pulse_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (
         21,
         "plain1996",
     ),
+    "pulse_clock[c=50.74]|rtol=1e-12,grid=u4,sens=none": (22, "plain1996"),
     "pulse_clock[c=50.74]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (22, "plain1996"),
+    "sawtooth_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u4,sens=none": (21, "plain1996"),
     "sawtooth_clock[c=12.5,k_clock=0.5]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (
         21,
         "plain1996",
     ),
+    "sawtooth_clock[c=50.74]|rtol=1e-12,grid=u4,sens=none": (22, "plain1996"),
     "sawtooth_clock[c=50.74]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (22, "plain1996"),
+    "sawtooth_coupled|rtol=1e-12,grid=u4,sens=none": (11, "plain1996"),
     "sawtooth_coupled|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (11, "plain1996"),
+    "slide_curved[b=3.0]|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
     "slide_curved[b=3.0]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (0, "chatter_type"),
+    "slide_curved[b=3.0]|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
     "slide_curved[b=3.0]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (0, "chatter_type"),
+    "slide_curved[cY=0.4]|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
     "slide_curved[cY=0.4]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (0, "chatter_type"),
+    "slide_curved[cY=0.4]|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
     "slide_curved[cY=0.4]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (0, "chatter_type"),
+    "slide_curved[q=8.0]|rtol=1e-12,grid=u31,sens=none": (
+        0,
+        "timed out on all 24 of its runs here (a point that times out is run 24 times), where its neighbours on the interpreter, and it on #1915's 480 runs on the compiled code, failed every run, as a time-out past the 1 s budget on some and CV_CONV_FAILURE on others (#2021): no one strict mark holds it",
+    ),
     "slide_curved[q=8.0]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (0, "chatter_type"),
+    "slide_curved[q=8.0]|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
     "slide_curved[q=8.0]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (0, "chatter_type"),
+    "slide_curved|rtol=1e-12,grid=u31,sens=none": (0, "chatter_type"),
     "slide_curved|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (0, "chatter_type"),
+    "slide_curved|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
     "slide_curved|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (0, "chatter_type"),
+    "slide_exit[cY=0.2]|rtol=1e-12,grid=aligned31,sens=none": (480, "carrier_2025"),
     "slide_exit[cY=0.2]|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (
         480,
         "carrier_2025_twin",
     ),
+    "slide_exit[cY=0.2]|rtol=1e-12,grid=offset31,sens=none": (479, "exit_offset"),
     "slide_exit[cY=0.2]|rtol=1e-12,grid=offset31,sens=none,engine=ode-compiled": (
         479,
         "exit_offset",
     ),
+    "slide_exit[cY=0.2]|rtol=1e-12,grid=u31,sens=none": (480, "carrier_2025"),
     "slide_exit[cY=0.2]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (
         480,
         "carrier_2025_twin",
     ),
+    "slide_exit[cY=0.2]|rtol=1e-12,grid=u4,sens=none": (480, "review_conv"),
+    "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=aligned31,sens=none": (450, "exit_offset"),
     "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (
         450,
         "exit_offset",
     ),
+    "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=offset31,sens=none": (472, "exit_offset"),
     "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=offset31,sens=none,engine=ode-compiled": (
         472,
         "exit_offset",
     ),
+    "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=u31,sens=none": (450, "exit_offset"),
     "slide_exit[p1=1.5,p2=0.04]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (
         450,
         "exit_offset",
     ),
+    "slide_exit[p2=0.02]|rtol=1e-12,grid=aligned31,sens=none": (298, "exit_offset"),
     "slide_exit[p2=0.02]|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (
         298,
         "exit_offset",
     ),
+    "slide_exit[p2=0.02]|rtol=1e-12,grid=u31,sens=none": (298, "exit_offset"),
     "slide_exit[p2=0.02]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (298, "exit_offset"),
+    "slide_exit[p2=0.02]|rtol=1e-12,grid=u4,sens=none": (479, "exit_conv"),
     "slide_exit[p2=0.02]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (479, "exit_conv"),
+    "slide_exit|rtol=1e-12,grid=aligned31,sens=none": (391, "exit_offset"),
     "slide_exit|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (391, "exit_offset"),
+    "slide_exit|rtol=1e-12,grid=offset31,sens=none": (477, "exit_offset"),
     "slide_exit|rtol=1e-12,grid=offset31,sens=none,engine=ode-compiled": (477, "exit_offset"),
+    "slide_exit|rtol=1e-12,grid=u31,sens=none": (390, "exit_offset"),
     "slide_exit|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (390, "exit_offset"),
+    "slide_species[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none": (477, "slide_end_conv"),
     "slide_species[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (
         477,
         "slide_end_conv",
     ),
+    "slide_time[b=8.0]|rtol=1e-12,grid=aligned2,sens=none": (328, "time_slide"),
     "slide_time[b=8.0]|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (
         328,
         "time_slide",
     ),
+    "slide_time[b=8.0]|rtol=1e-12,grid=aligned31,sens=none": (266, "time_slide"),
     "slide_time[b=8.0]|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (
         266,
         "time_slide",
     ),
+    "slide_time[b=8.0]|rtol=1e-12,grid=offset31,sens=none": (238, "time_slide"),
     "slide_time[b=8.0]|rtol=1e-12,grid=offset31,sens=none,engine=ode-compiled": (
         238,
         "time_slide",
     ),
+    "slide_time[b=8.0]|rtol=1e-12,grid=u31,sens=none": (280, "time_slide"),
     "slide_time[b=8.0]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (280, "time_slide"),
+    "slide_time[b=8.0]|rtol=1e-12,grid=u4,sens=none": (277, "time_slide"),
     "slide_time[b=8.0]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (277, "time_slide"),
+    "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=aligned2,sens=none": (466, "time_slide"),
     "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (
         466,
         "time_slide",
     ),
+    "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=aligned31,sens=none": (475, "time_slide"),
     "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (
         475,
         "time_slide",
     ),
+    "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=offset31,sens=none": (473, "time_slide"),
     "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=offset31,sens=none,engine=ode-compiled": (
         473,
         "time_slide",
     ),
+    "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=u31,sens=none": (475, "time_slide"),
     "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (
         475,
         "time_slide",
     ),
+    "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=u4,sens=none": (476, "time_slide"),
     "slide_time[c=-0.05,k=0.02]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (
         476,
         "time_slide",
     ),
+    "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=aligned2,sens=none": (472, "time_slide"),
     "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (
         472,
         "time_slide",
     ),
+    "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=aligned31,sens=none": (469, "time_slide_exit"),
     "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (
         469,
         "time_slide_exit",
     ),
+    "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=offset31,sens=none": (470, "time_slide_exit"),
     "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=offset31,sens=none,engine=ode-compiled": (
         470,
         "time_slide_exit",
     ),
+    "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=u31,sens=none": (469, "time_slide_exit"),
     "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (
         469,
         "time_slide_exit",
     ),
+    "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none": (472, "time_slide_exit"),
     "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (
         472,
         "time_slide_exit",
     ),
+    "slide_time[x0=4.9]|rtol=1e-12,grid=aligned2,sens=none": (480, "time_slide_class"),
+    "slide_time[x0=4.9]|rtol=1e-12,grid=aligned31,sens=none": (472, "time_slide"),
     "slide_time[x0=4.9]|rtol=1e-12,grid=aligned31,sens=none,engine=ode-compiled": (
         472,
         "time_slide",
     ),
+    "slide_time[x0=4.9]|rtol=1e-12,grid=offset31,sens=none": (473, "time_slide"),
     "slide_time[x0=4.9]|rtol=1e-12,grid=offset31,sens=none,engine=ode-compiled": (
         473,
         "time_slide",
     ),
+    "slide_time[x0=4.9]|rtol=1e-12,grid=u31,sens=none": (476, "time_slide"),
     "slide_time[x0=4.9]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (476, "time_slide"),
+    "slide_time[x0=4.9]|rtol=1e-12,grid=u4,sens=none": (480, "time_slide_class"),
+    "slide_time|rtol=1e-12,grid=aligned2,sens=none": (479, "time_slide"),
     "slide_time|rtol=1e-12,grid=aligned2,sens=none,engine=ode-compiled": (479, "time_slide"),
+    "slide_time|rtol=1e-12,grid=aligned31,sens=none": (480, "time_slide_class"),
+    "slide_time|rtol=1e-12,grid=offset31,sens=none": (480, "time_slide_class"),
+    "slide_time|rtol=1e-12,grid=u31,sens=none": (480, "time_slide_class"),
+    "slide_time|rtol=1e-12,grid=u4,sens=none": (480, "time_slide_class"),
     "state_time_sum[dthr=1e-06]|rtol=1e-12,grid=aligned2,sens=thr+k+th": (
         480,
         "carrier_near_floor",
     ),
+    "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none": (545, "carrier_located"),
     "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none,engine=ode-compiled": (
         480,
         "carrier_located_twin",

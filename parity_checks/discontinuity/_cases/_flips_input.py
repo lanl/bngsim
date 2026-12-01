@@ -27,7 +27,8 @@ with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
 family cases come first, #1915's below them with their own count of runs, then
 #1912's and #1913's cases on #1915's runs, and #2046's parts 1, 2 and 3 last,
 on #1915's runs too (part 3's section also holds the compiled code's twins of
-every state-switch case's plain points, and the near ties' rows).
+every state-switch case's plain points, the near ties' rows, and ``ode``'s
+plain points of every case that sweeps columns, on the interpreter).
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -76,15 +77,18 @@ class Section:
     why: dict = field(default_factory=dict)
     flips_doc: str = ""
     #: Keys of other sections' cases this section measures, on its own set:
-    #: #2046 part 3's compiled twins and near ties, run on #1915's set whatever
-    #: their case's section's set.
+    #: #2046 part 3's compiled twins, near ties and interpreter's plain points,
+    #: run on #1915's set whatever their case's section's set.
     claims: Callable[[str], bool] | None = None
 
 
 def _part3(key: str) -> bool:
-    """#2046 part 3's points of earlier parts' cases: each state-switch case's
-    plain points twinned on the compiled code (``Axes.plain_engines``), and the
-    near ties' rows of part 2's tie cases, measured on #1915's runs."""
+    """#2046 part 3's points of earlier parts' cases, measured on #1915's runs:
+    each state-switch case's plain points twinned on the compiled code
+    (``Axes.plain_engines``); the near ties' rows of part 2's tie cases; and
+    ``ode``'s plain points of every case that sweeps columns, which ran on the
+    code the columns compiled until each run type had a model of its own, and
+    run on the interpreter since."""
     from _case import num
 
     from _cases import BY_NAME
@@ -93,6 +97,13 @@ def _part3(key: str) -> bool:
     row, method = key.split("|", 1)
     case = BY_NAME.get(row.split("[", 1)[0])
     if case is not None and any(method.endswith(f",engine={e}") for e in case.axes.plain_engines):
+        return True
+    if (
+        case is not None
+        and ",engine=" not in method
+        and ",sens=none" in method
+        and any(case.axes.sens)
+    ):
         return True
     return any(f"[{off}={num(d)}]" in row for off in ("dtau", "dthr") for d in (NEAR, -NEAR))
 
@@ -444,8 +455,11 @@ SECTIONS = (
             "# switches, Zeno on a state switch, a joint corner) and the near ties ──\n"
             "#\n"
             "# Each point of the eleven cases, of every state-switch case's plain points\n"
-            "# twinned on the compiled code, and of the near ties' rows was run 480 times,\n"
-            "# as #1915's were. The rule is #1915's part 2's, band included."
+            "# twinned on the compiled code, of the near ties' rows, and of ode's plain\n"
+            "# points of every case that sweeps columns (on the interpreter since each run\n"
+            "# type has a model of its own) was run 480 times, as #1915's were, but for\n"
+            "# the 126 plain points that timed out on their first run on the interpreter,\n"
+            "# run 24 times. The rule is #1915's part 2's, band included."
         ),
         why={
             "corner_stall": (
@@ -660,7 +674,150 @@ CARRIED = {
         f"many_switches_300|rtol=1e-06,grid=u4,sens={s}": (480, "carrier_many_low")
         for s in ("none", "k+th")
     },
+    "slide_curved[q=8.0]|rtol=1e-12,grid=u31,sens=none": (
+        0,
+        "timed out on all 24 of its runs here (a point that times out is run 24 times), "
+        "where its neighbours on the interpreter, and it on #1915's 480 runs on the compiled "
+        "code, failed every run, as a time-out past the 1 s budget on some and "
+        "CV_CONV_FAILURE on others (#2021): no one strict mark holds it",
+    ),
 }
+
+#: Part 3's runs of a point that times out: ode's plain points that timed out
+#: on their first run on the interpreter were run 24 times (one job's draws),
+#: not 480, each run waiting out its case's time limit. Each must fail every
+#: run (a mark, or an entry that passed none): so few runs can say no more.
+SHORT_RUNS = 24
+SHORT = frozenset(
+    {
+        "clock_sawtooth_literal|rtol=1e-09,grid=u4,sens=none",
+        "clock_sawtooth_weak[a=1.0,b=-1e-10]|rtol=1e-09,grid=u4,sens=none",
+        "clock_sawtooth_weak[a=3.0,b=0.0]|rtol=1e-09,grid=u4,sens=none",
+        "joint_corner|rtol=1e-06,grid=u31,sens=none",
+        "joint_corner|rtol=1e-06,grid=u4,sens=none",
+        "joint_corner|rtol=1e-08,grid=u31,sens=none",
+        "joint_corner|rtol=1e-08,grid=u4,sens=none",
+        "joint_corner|rtol=1e-10,grid=u31,sens=none",
+        "joint_corner|rtol=1e-10,grid=u4,sens=none",
+        "joint_corner|rtol=1e-12,grid=u31,sens=none",
+        "joint_corner|rtol=1e-12,grid=u4,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-06,grid=u31,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-06,grid=u4,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-08,grid=u31,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-08,grid=u4,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-10,grid=u31,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-10,grid=u4,sens=none",
+        "slide_curved[b=3.0]|rtol=1e-12,grid=u4,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-06,grid=u31,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-06,grid=u4,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-08,grid=u31,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-08,grid=u4,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-10,grid=u31,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-10,grid=u4,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-12,grid=u31,sens=none",
+        "slide_curved[cY=0.4]|rtol=1e-12,grid=u4,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-06,grid=u31,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-06,grid=u4,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-08,grid=u31,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-08,grid=u4,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-10,grid=u31,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-10,grid=u4,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-12,grid=u31,sens=none",
+        "slide_curved[q=8.0]|rtol=1e-12,grid=u4,sens=none",
+        "slide_curved|rtol=1e-06,grid=u31,sens=none",
+        "slide_curved|rtol=1e-06,grid=u4,sens=none",
+        "slide_curved|rtol=1e-08,grid=u31,sens=none",
+        "slide_curved|rtol=1e-08,grid=u4,sens=none",
+        "slide_curved|rtol=1e-10,grid=u31,sens=none",
+        "slide_curved|rtol=1e-10,grid=u4,sens=none",
+        "slide_curved|rtol=1e-12,grid=u31,sens=none",
+        "slide_curved|rtol=1e-12,grid=u4,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-06,grid=u31,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-06,grid=u4,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-08,grid=u31,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-08,grid=u4,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-10,grid=u31,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-10,grid=u4,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-12,grid=u31,sens=none",
+        "slide_pair_joint[dn1=2.0]|rtol=1e-12,grid=u4,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-06,grid=u31,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-06,grid=u4,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-08,grid=u31,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-08,grid=u4,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-10,grid=u31,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-10,grid=u4,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-12,grid=u31,sens=none",
+        "slide_pair_joint[dn2=1.5,up2=2.0]|rtol=1e-12,grid=u4,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-06,grid=u31,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-06,grid=u4,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-08,grid=u31,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-08,grid=u4,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-10,grid=u31,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-10,grid=u4,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-12,grid=u31,sens=none",
+        "slide_pair_joint[k12=0.25]|rtol=1e-12,grid=u4,sens=none",
+        "slide_pair_joint|rtol=1e-06,grid=u31,sens=none",
+        "slide_pair_joint|rtol=1e-06,grid=u4,sens=none",
+        "slide_pair_joint|rtol=1e-08,grid=u31,sens=none",
+        "slide_pair_joint|rtol=1e-08,grid=u4,sens=none",
+        "slide_pair_joint|rtol=1e-10,grid=u31,sens=none",
+        "slide_pair_joint|rtol=1e-10,grid=u4,sens=none",
+        "slide_pair_joint|rtol=1e-12,grid=u31,sens=none",
+        "slide_pair_joint|rtol=1e-12,grid=u4,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-06,grid=u31,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-06,grid=u4,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-08,grid=u31,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-08,grid=u4,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-10,grid=u31,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-10,grid=u4,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-12,grid=u31,sens=none",
+        "slide_species_sbml[b=8.0]|rtol=1e-12,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-06,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-06,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-08,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-08,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-10,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-10,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-12,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.05,k=0.02]|rtol=1e-12,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-06,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-06,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-08,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-08,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-10,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-10,grid=u4,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-12,grid=u31,sens=none",
+        "slide_species_sbml[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-06,grid=u31,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-06,grid=u4,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-08,grid=u31,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-08,grid=u4,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-10,grid=u31,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-10,grid=u4,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-12,grid=u31,sens=none",
+        "slide_species_sbml[x0=4.9]|rtol=1e-12,grid=u4,sens=none",
+        "slide_species_sbml|rtol=1e-06,grid=u31,sens=none",
+        "slide_species_sbml|rtol=1e-06,grid=u4,sens=none",
+        "slide_species_sbml|rtol=1e-08,grid=u31,sens=none",
+        "slide_species_sbml|rtol=1e-08,grid=u4,sens=none",
+        "slide_species_sbml|rtol=1e-10,grid=u31,sens=none",
+        "slide_species_sbml|rtol=1e-10,grid=u4,sens=none",
+        "slide_species_sbml|rtol=1e-12,grid=u31,sens=none",
+        "slide_species_sbml|rtol=1e-12,grid=u4,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-06,grid=offset31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-06,grid=u31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-06,grid=u4,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-08,grid=offset31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-08,grid=u31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-08,grid=u4,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-10,grid=offset31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-10,grid=u31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-10,grid=u4,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-12,grid=offset31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-12,grid=u31,sens=none",
+        "surface_event[a=-3.0]|rtol=1e-12,grid=u4,sens=none",
+    }
+)
 
 #: key: the hand-written reason of a near miss the records measure.
 NEAR_TEXT = {

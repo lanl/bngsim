@@ -18,7 +18,7 @@ term. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
 `parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
 this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; since its
-part 2, 88, 15,040 and 1,988; since its part 3, 99, ⟨ROWS⟩ and ⟨MARKS⟩; its
+part 2, 88, 15,040 and 1,988; since its part 3, 99, 21,708 and 2,459; its
 `README.md` has every case and finding), and the run of the same points through
 AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
 named as in `parity_checks/discontinuity/_cases/`.
@@ -526,13 +526,23 @@ the tie (returned today, #2055), and whose other columns, which move neither
 crossing, are refused on some step sequences at rtol 1e-8 and on many at 1e-10
 and 1e-12 (#2092). The near ties (D14): `state_event_tie`, `state_time_sum`
 and `state_time_and` with the event or the time switch a millionth either side
-of t*, within the run's accuracy at loose rtol: ⟨NEAR_G7⟩. One batch of many:
-`many_switches_30`, `many_switches_300` and `many_switches_3000`, N
-independent copies of one step switch
-whose `s = 0` rows cross all at one instant, a batch of N, and whose `s = 4`
-rows cross one at a time (#1781's "many switches" risk, #1727). Their answers
-are right, and their run times are the record #2059 compares the new engine's
-with: on main a plain run at rtol 1e-8 takes ⟨MANY⟩.
+of t*, within the run's accuracy at loose rtol: the columns the order decides
+(`state_event_tie`'s and `state_time_and`'s) are refused at rtol 1e-6 on both
+sides, as D14 permits, and come back the true order's at 1e-8 to 1e-12;
+`state_time_sum`'s, which the order does not decide, are refused at rtol 1e-6 a
+millionth before t*, where no band permits it (#2056), and are right
+elsewhere. One batch of many: `many_switches_30`, `many_switches_300` and
+`many_switches_3000`, N independent copies of one step switch whose `s = 0`
+rows cross all at one instant, a batch of N, and whose `s = 4` rows cross one
+at a time (#1781's "many switches" risk, #1727). Their answers are right, but a
+copy's error grows with the crossings before its own: at N = 300 and rtol 1e-8,
+Y of the last tenth of the copies comes back at a median of 369 times its
+tolerance, the first tenth's at 6, and a copy's k column passes the judge's
+1,000 on 3 or 4 of 480 runs at rtol 1e-10 and 1e-12. Their run times are the
+record #2059 compares the new engine's with: on main a plain run at rtol 1e-8
+takes 0.006 s at N = 30, 0.45 s at N = 300 and 91 s at N = 3,000 with the copies
+spread, and 0.002, 0.22 and 26 s with them crossing at once (medians of 480
+runs, twelve at a time on a laptop).
 In #1915's
 coincident cases every tie that owes a refusal gets one today, by name; #1618's
 touch event is the exception. AMICI gives no second opinion on the instants a
@@ -667,7 +677,10 @@ does a flow's column (a's or b's) on a border of the kinds, which sorts the stat
 into a neighbouring kind; where W's flow carries the state to O's side, te's
 column, which has a value, is refused (#2056). `joint_pair`: two switches
 located together, classified together; `joint_corner`, the same pair where that
-classification has two solutions, which owes a refusal by name (D15): ⟨CORNER⟩.
+classification has two solutions, which owes a refusal by name (D15): on main
+the run chatters at the corner until its budget runs out at p = q = -1 (c1's and
+c2's columns refused by parameters at some rtols), and at p = -2, q = -0.5
+returns one of the two answers, Z on and X back, with no warning (#2055).
 AMICI fails the parked
 states, reading equalities as true after the state leaves, so it gives no second
 opinion here.
@@ -712,7 +725,8 @@ whose crossings of both its surfaces come each q = sqrt((a - b)/(a + b)) times
 the gap before the last, and accumulate at a time worked out in closed form.
 Every window reaches it, so every point owes D6's refusal whatever K and the
 floor come to be; today the runs are refused as come to rest on the surface,
-`run.failed` (#2057⟨ZENO⟩). Not to trip: `event_state_reset`,
+`run.failed` (#2057), on every run of its 72 points.
+Not to trip: `event_state_reset`,
 `periodic_window` and `many_crossings`, one switch on a clock's state crossed 300
 times (#2080: kx's, w's and c's columns are refused as a tie with themselves;
 k's, with a row on each crossing, comes back with those rows moved off their
@@ -785,12 +799,22 @@ with no time stops; by Newton it compares live, with no roots.
 **Checked by.** The compiled code and the interpreter: `ode` leaves codegen to
 bngsim, which starts it at 256 species, so on the suite's models `ode`'s plain
 runs are the interpreter's and its column runs the compiled code's (the
-interpreter takes no columns). Since #2046 every case with a state switch also
-runs each plain point on the compiled code (`Axes.plain_engines`), beside its
-`ode` point: ⟨TWINS⟩ points in 70 cases, all but `cube_switch`, which runs both
-already (#1802: the compiled run never takes the switch; #1989 on both),
-`graze_exact`, whose plain run is not swept, and `many_switches_300` and
-`many_switches_3000`, which pass 256 species. ⟨TWIN_FINDINGS⟩ The JAX path:
+interpreter takes no columns). That holds on a freshly loaded model: bngsim
+keeps the code a column run compiles on the model, and a later plain run on it
+runs that code. Until #2046 the suite ran every point of a case on one model,
+compiled first for its column sets, so `ode`'s plain points ran on the compiled
+code (6,211 of main's 6,447 plain rows that returned), and the interpreter only
+where a case sweeps no columns; each run type now has a model of its own. Since
+#2046 every case with a state switch also runs each plain point on the compiled
+code (`Axes.plain_engines`), beside its `ode` point: 5,691 points in 70
+cases, all but four that `_cases/gap3.py` names with its reason:
+`cube_switch`, which runs both already (#1802: the compiled run never takes the
+switch; #1989 on both), a case whose plain run is not swept, and the two copies
+of many switches past 256 species. The two agree on every point they both run:
+the 5,293 that finish give the same error on all 480 runs, and the same answer
+bit for bit wherever compared (each case's base row at rtol 1e-8, 49 cases), and
+the 126 that time out do so on both; the interpreter's plain points have the
+flip table's entries the compiled code's had. The JAX path:
 `diffrax_gaussian` (#1795, a smooth pulse with no switch), `diffrax_window`
 (`time_window`'s pulse, which it splits its run at, right today) and
 `diffrax_state` (`step_state`'s switch on the state, which it refuses by name, a
@@ -827,13 +851,13 @@ the narrower classes below (D12).
 | a column of a parameter that moves a state across a surface more than one solution leaves | owed | `SensitivityRefusedForParametersError`, D12 | G9, D13 | `surface_start` and `surface_event`, D13's rows (returned one-sided: #2055, #2056) |
 | a column that moves a state on its surface (at the start, or where an event leaves it) off it, at G9's other kinds, whose one-sided derivatives differ: a kink, which the suite owes a refusal at as at any other (#2046); and a flow's column on a border of the kinds, which sorts the state into a neighbouring kind | owed | `SensitivityRefusedForParametersError`, D12 | G9 | `surface_start` and `surface_event` (returned one-sided: #2055, #2056; refused as owed after an event at `park_o`); on the slide the columns have values, and their refusal is permitted (D4) |
 | a column an ulp from such a tie, where it has a value | permitted (D2) | `SensitivityRefusedForParametersError` | G7 | `coincident_and`, `coincident_state`, `switch_event` |
-| a column whose value two crossings' order decides, where a state crossing falls within the run's own accuracy of an event's or a time switch's instant but not on it; a column returned must be the true order's | permitted (D14) | `SensitivityRefusedForParametersError` | G7 | `state_event_tie` and `state_time_and`, their rows a millionth either side of t* (⟨NEAR⟩) |
+| a column whose value two crossings' order decides, where a state crossing falls within the run's own accuracy of an event's or a time switch's instant but not on it; a column returned must be the true order's | permitted (D14) | `SensitivityRefusedForParametersError` | G7 | `state_event_tie` and `state_time_and`, their rows a millionth either side of t* (refused at rtol 1e-6, the true order's from 1e-8) |
 | the columns of a slide, until the engine computes them | permitted (D4) | `SensitivityRefusedDuringRunError` (`sens.refused_during_run`) | G8 | `slide_constant`, `slide_species`, `slide_species_sbml`, `slide_time`, `slide_exit`, `slide_curved` |
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |
 | the columns of a parked stretch whose exit lies inside the run | permitted | `SensitivityRefusedForParametersError` (`parked_on_surface`), or `SensitivityRefusedDuringRunError` naming the branch it holds (`parked_event_onto`) | G9 | `parked_on_surface`, `parked_event_onto` |
 | a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
 | chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface: #2057) |
-| two switches located together whose joint classification has more than one solution | owed (D15) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (⟨CORNER⟩) |
+| two switches located together whose joint classification has more than one solution | owed (D15) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (today it chatters to its budget, or returns one answer with no warning: #2055) |
 | a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
 | a switch a path cannot follow | owed | that path's refusal (D9) | G12 | `diffrax_state` (the JAX path's `UsageError`, `usage.method_unsupported`, which it gives today) |
 | a steady state Newton's branches do not settle on: its root on each branch vector lies where the signs give another | owed (D9) | a `SimulationError`; D9 names no code | G12 | `steady_slide_newton` (today the rest comes back with `converged=False`: #2058) |
@@ -1228,25 +1252,25 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 
 | case | family | guarantees | marks today |
 |---|---|---|---|
-| `time_window` | pulse | G2, G5 | none |
+| `time_window` | pulse | G2, G5, G12 | none |
 | `table_index_function` | pulse | G2 | #1657 (6) |
 | `periodic_window` | pulse | G2, G10 | #1805 (4) |
 | `diffrax_gaussian` | pulse | G2, G12 | #1795 (6) |
 | `pulse_time` | pulse | G2, G4, G5 | #1995 (25) |
-| `pulse_clock` | pulse | G2, G4, G5 | #1996 (5), #1997 (40) |
+| `pulse_clock` | pulse | G2, G4, G5 | #1996 (10), #1997 (40) |
 | `gauss_time` | pulse | G2, G6, G11 | #1799 (8) |
 | `gauss_clock` | pulse | G2, G6, G11 | #1799 (8) |
 | `clock_step` | step | G2, G5, G6, G11 | #1985 (5) |
 | `table_step_switch_time` | step | G2, G5, G6 | #1797 (2) |
 | `table_kink_switch_time` | step | G2, G5, G6 | #1797 (2) |
 | `cube_switch` | step | G1, G3, G12 | #1802 (5), #1989 (21) |
-| `late_switch` | step | G3, G6, G11 | #1836 (8) |
+| `late_switch` | step | G3, G6, G11 | #1836 (12) |
 | `step_time` | step | G2, G4, G5 | #1995 (5) |
 | `step_clock` | step | G2, G3, G5 | #1998 (1) |
-| `step_state` | step | G3, G5, G6 | #1799 (2) |
+| `step_state` | step | G3, G5, G6, G12 | #1799 (2) |
 | `sawtooth_time` | sawtooth | G2, G4, G5 | #1995 (35) |
-| `sawtooth_clock` | sawtooth | G2, G3, G4, G5 | #1996 (2), #1998 (4) |
-| `sawtooth_coupled` | sawtooth | G2, G4, G5, G6 | #1996 (1) |
+| `sawtooth_clock` | sawtooth | G2, G3, G4, G5 | #1996 (4), #1998 (4) |
+| `sawtooth_coupled` | sawtooth | G2, G4, G5, G6 | #1996 (2) |
 | `decay_bend` | bend | G3, G5 | none |
 | `triangle_time` | bend | G2, G5, G6 | #1799 (40) |
 | `triangle_clock` | bend | G2, G3, G5 | #1998 (16) |
@@ -1262,23 +1286,23 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `event_clock_reset` | event | G2, G5, G6, G7 | #1799 (16), #1997 (21) |
 | `clock_triangle_weak` | clock | G2, G4, G5 | #1779 (4) |
 | `clock_step_weak` | clock | G2, G4, G5 | #1779 (5) |
-| `clock_sawtooth_weak` | clock | G2, G4, G5 | #1779 (38) |
-| `clock_sawtooth_literal` | clock | G2, G4, G5 | #1779 (5) |
-| `steady_counter_window` | clock | G2, G12 | #1794 (4) |
+| `clock_sawtooth_weak` | clock | G2, G4, G5 | #1779 (52) |
+| `clock_sawtooth_literal` | clock | G2, G4, G5 | #1779 (7) |
+| `steady_counter_window` | clock | G2, G12 | #1794 (8) |
 | `counter_onset_sbml` | clock | G2, G5, G12 | #1807 (2) |
-| `steady_slow_threshold` | parked | G9, G12 | #1796 (4) |
-| `slow_threshold_run` | parked | G3, G9 | #1989 (1), #1991 (2) |
+| `steady_slow_threshold` | parked | G9, G12 | #1796 (8) |
+| `slow_threshold_run` | parked | G3, G9 | #1989 (2), #1991 (4) |
 | `parked_zero_window` | parked | G9 | #1798 (2) |
 | `parked_on_surface` | parked | G9 | none |
-| `parked_event_onto` | parked | G7, G9 | #2020 (4) |
+| `parked_event_onto` | parked | G7, G9 | #2020 (8) |
 | `parked_asymptote` | parked | G9 | none |
 | `coincident_sum` | coincident | G2, G5, G6, G7 | #1646 (24), #1799 (4), #2003 (12) |
 | `coincident_and` | coincident | G2, G6, G7 | #1799 (28) |
 | `coincident_state` | coincident | G3, G7 | none |
 | `switch_event` | coincident | G2, G6, G7 | #1646 (32), #2004 (24) |
-| `coupling_window` | clock | G2, G4, G5, G6 | #1779 (92), #1799 (4), #1996 (19), #1997 (83) |
+| `coupling_window` | clock | G2, G4, G5, G6 | #1779 (126), #1799 (4), #1996 (38), #1997 (83) |
 | `coupling_triangle` | clock | G1, G2, G3, G5, G6 | #1779 (12), #1799 (3), #1998 (11) |
-| `coupling_sawtooth` | clock | G2, G4, G5 | #1779 (79), #1996 (9) |
+| `coupling_sawtooth` | clock | G2, G4, G5 | #1779 (97), #1996 (18) |
 | `coupling_gauss` | clock | G2 | #2007 (120) |
 | `coupling_step` | clock | G2, G3, G5, G11 | #1779 (38), #1985 (4), #1998 (10) |
 | `residual_diff` | residual | G3, G5 | none |
@@ -1287,12 +1311,12 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `residual_feedback` | residual | G3, G5 | none |
 | `slide_constant` | slide | G8 | none |
 | `slide_species` | slide | G8, G10 | none |
-| `slide_species_sbml` | slide | G8, G10, G12 | #2023 (40) |
+| `slide_species_sbml` | slide | G8, G10, G12 | #2023 (80) |
 | `slide_time` | slide | G8 | none |
 | `slide_exit` | slide | G8 | none |
-| `slide_curved` | slide | G8, G10 | #2021 (24) |
-| `slide_pair` | slide | G8, G10 | #1634 (32) |
-| `slide_pair_joint` | slide | G8, G10 | #1634 (32) |
+| `slide_curved` | slide | G8, G10 | #2021 (48) |
+| `slide_pair` | slide | G8, G10 | #1634 (64) |
+| `slide_pair_joint` | slide | G8, G10 | #1634 (64) |
 | `graze_near` | step | G5 | none |
 | `graze_close` | step | G5 | none |
 | `graze_exact` | step | G5 | #2055 (80) |
@@ -1304,15 +1328,26 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `guard_pow` | bend | G1 | none |
 | `clamp_pow` | bend | G1 | #2081 (15) |
 | `abs_pow` | bend | G1 | #2081 (15) |
-| `log_surface` | step | G1 | #2055 (53) |
+| `log_surface` | step | G1 | #2055 (93) |
 | `surface_start` | parked | G8, G9 | #2055 (72) |
-| `surface_event` | event | G8, G9 | #2023 (12), #2056 (144) |
+| `surface_event` | event | G8, G9 | #2023 (24), #2056 (144) |
 | `joint_pair` | coincident | G7, G9 | #1799 (1), #2055 (31) |
 | `kepler_time` | step | G2 | #2052 (48), #2082 (48) |
 | `quasi_time` | step | G2 | #2055 (32), #2082 (32) |
 | `state_event_tie` | coincident | G7 | none |
-| `state_time_sum` | coincident | G7 | #2056 (4) |
+| `state_time_sum` | coincident | G7 | #2056 (8) |
 | `state_time_and` | coincident | G7 | none |
-| `periodic_clock` | clock | G2 | #1799 (32), #2091 (66), #2098 (2) |
+| `periodic_clock` | clock | G2 | #1799 (32), #2091 (86), #2098 (2) |
 | `floor_state` | step | G3 | #2055 (32) |
 | `mod_state` | step | G3 | #2055 (32) |
+| `diffrax_window` | pulse | G12 | none |
+| `diffrax_state` | step | G12 | none |
+| `steady_switch` | step | G12 | none |
+| `steady_slide` | slide | G12 | #2058 (8) |
+| `steady_slide_newton` | slide | G12 | #2058 (8) |
+| `steady_clock_window` | clock | G12 | none |
+| `many_switches_30` | step | G7 | none |
+| `many_switches_300` | step | G7 | none |
+| `many_switches_3000` | step | G7 | none |
+| `zeno_state` | step | G10 | #2057 (72) |
+| `joint_corner` | coincident | G9 | #2055 (56) |

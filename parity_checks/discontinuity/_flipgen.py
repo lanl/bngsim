@@ -591,9 +591,15 @@ def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
     rule = KIND_RULES.get(sec.name)
     for case, key in _measured(sec, cases):
         pt = pts.get(key)
-        if pt is None or pt.n != n_runs:
+        want = I.SHORT_RUNS if key in I.SHORT else n_runs
+        if pt is None or pt.n != want:
             have = 0 if pt is None else pt.n
-            g.problems.append(f"{key}: the record holds {have} runs of it, the section {n_runs}")
+            g.problems.append(f"{key}: the record holds {have} runs of it, the section {want}")
+            continue
+        if key in I.SHORT and pt.passed:
+            g.problems.append(
+                f"{key}: run {want} times as a point that times out, but passed {pt.passed}"
+            )
             continue
         if pt.lost:
             g.problems.append(

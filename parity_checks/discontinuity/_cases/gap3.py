@@ -462,7 +462,7 @@ _CASES = (
         {**SWITCH_PARAMS, "s_hi": 2.0},
         ("X()",),
         Limit(_slide_rest),
-        SWITCH_SPEC,
+        None,  # steady_switch checks this text where the run crosses th; here it sits on th
         SLIDE_ROWS,
         (INTEGRATION,),
         (point(1e-6, INTEGRATION), point(1e-8, INTEGRATION, s_hi=3.0, s_lo=1.0)),
@@ -479,7 +479,7 @@ _CASES = (
         {**SWITCH_PARAMS, "s_hi": 2.0},
         ("X()",),
         Limit(_slide_rest, owes=lambda p, sens: NEWTON_REFUSAL),
-        SWITCH_SPEC,
+        None,  # steady_switch checks this text where the run crosses th; here it sits on th
         SLIDE_ROWS,
         (NEWTON,),
         (point(1e-6, NEWTON), point(1e-8, NEWTON, s_hi=3.0, s_lo=1.0)),

@@ -33,11 +33,17 @@ import _sweep as S  # noqa: E402
 from _cases import CASES  # noqa: E402
 
 _RUNS: dict = {}
+_WARM: set = set()
 
 
 def _run(case, point):
     key = (case.name, point)
     if key not in _RUNS:
+        # Compiled first and untimed, as the nightly does (``run_row``): each
+        # run type has a model of its own, which compiles on its first run.
+        if (case.name, point.row) not in _WARM:
+            S.warm(case, point.row)
+            _WARM.add((case.name, point.row))
         try:
             _RUNS[key] = S.run_point(case, point, strict=True)
         except S.EngineUnavailable as e:  # diffrax without JAX

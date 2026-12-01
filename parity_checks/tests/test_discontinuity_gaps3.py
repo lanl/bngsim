@@ -107,6 +107,10 @@ def test_a_column_run_leaves_odes_plain_runs_on_the_interpreter():
         ("ode", False): "exprtk",
         (gap3.TWIN, False): "cc",
     }
+    # warm() prepares the twin's compiled code on the twin's own model.
+    assert (
+        bngsim.Simulator(load(case, S.slot(gap3.TWIN, ())), method="ode").codegen_backend == "cc"
+    )
     shared = load(case, "shared, as before")
     bngsim.Simulator(shared, method="ode", sensitivity_params=["k1"])
     assert bngsim.Simulator(shared, method="ode").codegen_backend == "cc"  # what it fixes
