@@ -24,6 +24,7 @@ curated entries found, or that the fetch must refuse:
   BIOMD0000001103's file does.
 * ``outside.sedml``: names ``../../outside.xml``, a path outside the entry.
 * ``data.sedml``: reads a data file.
+* ``cellml.sedml``: runs a model in CellML.
 * ``two_models.sedml``: runs two model files.
 * ``unpublished.sedml``: has no published sha256.
 * ``steady.sedml``: a steady state and no time course, as 20 files are.
@@ -82,6 +83,7 @@ def sedml(
     dg: str = "dg_",
     more: str = "",
     steady: bool = False,
+    language: str = "urn:sedml:language:sbml",
     algorithm: str = (
         '<algorithm kisaoID="KISAO:0000019"><listOfAlgorithmParameters>'
         '<algorithmParameter kisaoID="KISAO:0000209" value="1e-08"/>'
@@ -106,7 +108,7 @@ def sedml(
         )
     text = (
         _HEAD
-        + f'<listOfModels><model id="model" language="urn:sedml:language:sbml" source="{source}">'
+        + f'<listOfModels><model id="model" language="{language}" source="{source}">'
         + change
         + "</model>"
         + more
@@ -163,6 +165,11 @@ FILES: dict[str, tuple[bytes, str | None, bool]] = {
             'source="data.csv"/></listOfDataDescriptions><listOfModels>'
         ),
         "SED-ML file with data.",
+        True,
+    ),
+    "cellml.sedml": (
+        sedml(language="urn:sedml:language:cellml"),
+        "SED-ML file of a CellML model.",
         True,
     ),
     "two_models.sedml": (

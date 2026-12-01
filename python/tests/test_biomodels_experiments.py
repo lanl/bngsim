@@ -244,6 +244,10 @@ def test_a_template_asked_for_by_name_comes_back_labeled(biomodels, name):
         model, spec = bngsim.Model.from_biomodels(ID, experiment=name)
     assert model.describe()["source"]["biomodels_experiment"]["template"] is True
     assert "template" in str(model.describe()).split(name, 1)[1].splitlines()[0]
+    # The listing on the model says so too, once the file's content is read.
+    listed = {r["file"]: r for r in model.describe()["source"]["biomodels_experiments"]}
+    assert listed[name]["template"] is True
+    assert "template" in str(model.describe()).rsplit(f"    {name}", 1)[1].splitlines()[0]
     run = bngsim.run_protocol(model, spec)[0]
     assert run.experiment.t_span == (0.0, 10.0)
     assert run.result.record["run"]["experiment"]["template"] is True
@@ -296,6 +300,7 @@ def test_an_experiment_of_another_model_file_loads_that_file(biomodels):
         ("unlisted.sedml", "model.xml"),
         ("outside.sedml", "../../outside.xml"),
         ("data.sedml", "data.csv"),
+        ("cellml.sedml", "cellml"),
         ("two_models.sedml", "variant.xml"),
     ],
 )
@@ -309,6 +314,26 @@ def test_an_experiment_that_needs_other_files_is_refused(biomodels, tmp_path, na
     # A name the file gives is never read as a path.
     assert not (tmp_path.parent / "outside.xml").exists()
     assert "model.xml" not in biomodels.downloads()
+
+
+def test_another_model_file_that_is_not_sbml_is_refused(biomodels):
+    biomodels.files["variant.xml"] = (b"<model>not SBML</model>", "Not SBML.", True)
+    biomodels.meta = entry.meta(biomodels.files)
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="variant.sedml")
+    assert caught.value.code == "model.biomodels_not_sbml"
+    assert caught.value.details["file"] == "variant.xml"
+
+
+def test_a_file_listed_twice_is_refused(biomodels):
+    meta = entry.meta()
+    twice = next(r for r in meta["files"]["additional"] if r["name"] == "figure1.sedml")
+    meta["files"]["additional"].append(dict(twice))
+    biomodels.meta = meta
+    with pytest.raises(ModelError) as caught:
+        bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    assert caught.value.code == "model.biomodels_unexpected"
+    assert "twice" in str(caught.value)
 
 
 def test_an_unpublished_sha256_is_refused(biomodels):
@@ -422,6 +447,35 @@ def test_a_pinned_parameter_is_not_recorded_as_the_experiment(biomodels):
     assert run.result.record["run"]["experiment"] is None
     model, spec = bngsim.Model.from_biomodels(ID, experiment="derived.sedml")
     assert bngsim.run_protocol(model, spec)[0].result.record["run"]["experiment"]
+
+
+def test_a_model_with_compartment_sizes_is_not_recorded_as_the_experiment(biomodels):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    resized = bngsim.Model.from_sbml(
+        model.describe()["source"]["path"], compartment_sizes={"default_compartment": 2.0}
+    )
+    with pytest.warns(UserWarning, match="compartment sizes"):
+        run = bngsim.run_protocol(resized, spec)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
+def test_an_edited_model_is_not_recorded_as_the_experiment(biomodels):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    with pytest.warns(UserWarning, match="nothing in the model reads"):
+        model.add_table_function("drive", times=[0.0, 10.0], values=[1.0, 1.0])
+    with pytest.warns(UserWarning, match="changed since its load"):
+        run = bngsim.run_protocol(model, spec)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
+def test_the_same_file_loaded_by_hand_is_the_experiment(biomodels):
+    # The experiment is the file and the protocol, not the call that loaded it.
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
+    again = bngsim.Model.from_sbml(model.describe()["source"]["path"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        run = bngsim.run_protocol(again, spec)[0]
+    assert run.result.record["run"]["experiment"]["file"] == "figure1.sedml"
 
 
 def test_another_model_is_not_recorded_as_the_experiment(biomodels):
