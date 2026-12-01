@@ -2482,7 +2482,10 @@ class Model:
 
         Each value, and every other species' agreement with the initial
         conditions, is checked against the state, so a write this does not
-        know of gives ``None``, never a claim the state does not bear out.
+        know of gives ``None``, never a claim the state does not bear out. A
+        species set and since put back on the initial conditions' value (a
+        ``set_param`` that re-doses it from the parameter its initial
+        condition names) is no longer one the caller set, and is left out.
         *started_from* is :func:`bngsim._simulator._start_record`'s verdict on
         the state, where the caller has it: ``"initial"`` with none set needs
         no look at the vector."""
@@ -2498,18 +2501,21 @@ class Model:
             return None
         index = {n: i for i, n in enumerate(core.species_names)}
         free = np.ones(now.shape, dtype=bool)
+        same = (now == initial) | (np.isnan(now) & np.isnan(initial))
+        claim: dict[str, float] = {}
         for name, value in held.items():
             i = index.get(name)
             if i is None:
                 return None
             x = float(now[i])
-            if not (x == value or (math.isnan(x) and math.isnan(value))):
+            if x == value or (math.isnan(x) and math.isnan(value)):
+                free[i] = False
+                claim[name] = value
+            elif not same[i]:
                 return None
-            free[i] = False
-        same = (now == initial) | (np.isnan(now) & np.isnan(initial))
         if not bool(same[free].all()):
             return None
-        return dict(held)
+        return claim
 
     def get_concentration(self, name: str) -> float:
         """Get a single species concentration by name.

@@ -793,13 +793,45 @@ def test_a_start_the_caller_did_not_set_is_still_a_skip():
     assert c["status"] == "skip" and "from an earlier bngsim" in c["note"], c
 
 
+def test_a_species_a_set_param_put_back_on_its_initial_condition_is_not_set(tmp_path):
+    # B set to the 3 its initial assignment gives, then k0 = 2 re-doses it to
+    # 4 from the file; A set afterwards. The start is the file's at k0 = 2
+    # with A set: B is no longer the caller's, and the run is checked with A
+    # alone given. It was a skip that blamed another run or set_state.
+    pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          species A, B, D
+          k0 = 1.5; k1 = 0.3
+          A = 4; B = 2*k0; D = 0
+          J1: A -> B; k1*A
+          J2: B -> D; 0.05*B
+        end
+        """,
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 3.0)
+    m.set_param("k0", 2.0)
+    m.set_concentration("A", 7.0)
+    assert m.get_concentration("B") == 4.0
+    r = Simulator(m, method="ode").run(t_span=(0, 5), n_points=11)
+    assert r.record["run"]["concentrations_set"] == {"A": 7.0}
+    c = _second(r)
+    assert c["status"] == "pass", c
+    assert c["applied"]["parameters"] == {"k0": 2.0}
+    assert c["applied"]["concentrations"] == {"A": 7.0}
+
+
 @pytest.mark.parametrize("t0", ["false", "true"])
 def test_a_set_start_in_a_file_with_events_is_a_skip(tmp_path, t0):
     # libRoadRunner reads each trigger at the file's start when it loads the
     # file, and fires a t0=false event there, before a start can be set: with
     # B set to 5 over the file's 1, bngsim fires E1 at t = 0 (C = 10) and
-    # libRoadRunner did not, a false diff. With t0=true the trigger's value
-    # at the start differs between the two the same way.
+    # libRoadRunner did not, a false diff. With t0=true this model agrees,
+    # but libRoadRunner still holds the trigger's value at the file's start,
+    # so a set start in a file with events is not given in either case.
     pytest.importorskip("roadrunner")
     path = _sbml(
         tmp_path,
