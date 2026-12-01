@@ -806,17 +806,6 @@ def _start_record(core, state: np.ndarray | None = None) -> tuple[str, np.ndarra
     return started_from, state
 
 
-def _put_back(model: Model, state: np.ndarray, superseded: np.ndarray) -> None:
-    """``model.set_state(state)``, with *superseded* marked as well as the
-    species whose value the write takes off their initial conditions: a state
-    put back, whose species an assignment had taken off their conditions
-    before a set_param moved a condition onto the value (issue #2120)."""
-    model.set_state(state)
-    if superseded.size:
-        core = model._core
-        core.ic_superseded_species = np.union1d(core.ic_superseded_species, superseded)
-
-
 def _warn_if_start_restarts_the_clock(
     model,
     t_start: float,
@@ -8021,9 +8010,6 @@ class Simulator:
         core = model._core
         params_before = [model.get_param(p) for p in names]
         base_state = np.asarray(model.get_state(), dtype=np.float64)
-        # The species an assignment took off their initial conditions before
-        # the hook, which each probe from base_state puts back (issue #2120).
-        base_superseded = core.ic_superseded_species
 
         model._declared_ic_sens.clear()
         model._ic_write_log = set()
@@ -8062,15 +8048,7 @@ class Simulator:
         resolved = seed.copy()
         if probe_rows:
             measured = self._probe_on_point_ic_sens(
-                on_point,
-                value,
-                seed,
-                names,
-                base_state,
-                post_state,
-                params_before,
-                probe_rows,
-                base_superseded=base_superseded,
+                on_point, value, seed, names, base_state, post_state, params_before, probe_rows
             )
             resolved[probe_rows, :] = measured[probe_rows, :]
         return self._apply_declared_ic_sens(resolved, names, declared)
@@ -8125,8 +8103,6 @@ class Simulator:
         post_state: np.ndarray,
         nominal_params: list[float],
         probe_rows: list[int],
-        *,
-        base_superseded: np.ndarray,
     ) -> np.ndarray:
         """Measure ``d(post-hook x)/dθ`` through an ``on_point`` hook (issue #111).
 
@@ -8159,7 +8135,7 @@ class Simulator:
         # Determinism first, on the nominal inputs: a hook that answers differently
         # every call would otherwise fail below as "not differentiable", which is
         # the wrong diagnosis for the wrong hook.
-        self._replay_on_point(on_point, value, base_state, names, nominal_params, base_superseded)
+        self._replay_on_point(on_point, value, base_state, names, nominal_params)
         again = np.asarray(model.get_state(), dtype=np.float64)
         if not np.array_equal(again, post_state):
             raise UsageError(
@@ -8176,16 +8152,7 @@ class Simulator:
             # ∂H/∂θ_i — perturb the parameter, hold the pre-hook state.
             h_t = _IC_SENS_PROBE_EPS * (abs(theta) if theta != 0.0 else 1.0)
             d_theta = self._ic_sens_central(
-                on_point,
-                value,
-                base_state,
-                name,
-                theta,
-                h_t,
-                None,
-                probe_rows,
-                f"∂/∂{name}",
-                base_superseded,
+                on_point, value, base_state, name, theta, h_t, None, probe_rows, f"∂/∂{name}"
             )
             # (∂H/∂x)·s_i — perturb the state along the carried column, scaled so
             # the state perturbation stays small relative to the state itself
@@ -8204,14 +8171,13 @@ class Simulator:
                     col,
                     probe_rows,
                     f"∂/∂x along ∂x/∂{name}",
-                    base_superseded,
                 )
             measured[:, j] = d_theta + d_state
 
         # Re-establish the nominal point: restore the inputs and re-run the hook,
         # so a parameter the hook set *from* a perturbed θ is recomputed at the
         # nominal one (restoring `post_state` alone would leave it perturbed).
-        self._replay_on_point(on_point, value, base_state, names, nominal_params, base_superseded)
+        self._replay_on_point(on_point, value, base_state, names, nominal_params)
         return measured
 
     def _replay_on_point(
@@ -8221,11 +8187,10 @@ class Simulator:
         base_state: np.ndarray,
         names: list[str],
         nominal_params: list[float],
-        base_superseded: np.ndarray,
     ) -> None:
         """Re-run the hook on the nominal inputs, leaving no declarations behind."""
         model = self._model
-        _put_back(model, base_state, base_superseded)
+        model.set_state(base_state)
         for name, val in zip(names, nominal_params, strict=True):
             model.set_param(name, val)
         model._declared_ic_sens.clear()
@@ -8243,21 +8208,11 @@ class Simulator:
         direction: np.ndarray | None,
         probe_rows: list[int],
         what: str,
-        base_superseded: np.ndarray,
     ) -> np.ndarray:
         """One central difference of the hook, validated across two step sizes."""
-        fine, fine_mag = self._ic_sens_diff(
-            on_point, value, base_state, name, theta, h, direction, base_superseded
-        )
+        fine, fine_mag = self._ic_sens_diff(on_point, value, base_state, name, theta, h, direction)
         coarse, coarse_mag = self._ic_sens_diff(
-            on_point,
-            value,
-            base_state,
-            name,
-            theta,
-            h * _IC_SENS_PROBE_COARSE,
-            direction,
-            base_superseded,
+            on_point, value, base_state, name, theta, h * _IC_SENS_PROBE_COARSE, direction
         )
         for i in probe_rows:
             # Roundoff floor of the difference quotient at the finer step.
@@ -8286,17 +8241,16 @@ class Simulator:
         theta: float,
         h: float,
         direction: np.ndarray | None,
-        base_superseded: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray]:
         """``(central difference, |value| scale per row)`` for one step size."""
         model = self._model
         out = []
         for sign in (1.0, -1.0):
             if direction is None:
-                _put_back(model, base_state, base_superseded)
+                model.set_state(base_state)
                 model.set_param(name, theta + sign * h)
             else:
-                _put_back(model, base_state + (sign * h) * direction, base_superseded)
+                model.set_state(base_state + (sign * h) * direction)
                 model.set_param(name, theta)
             try:
                 on_point(model, float(value))

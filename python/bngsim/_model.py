@@ -2819,7 +2819,9 @@ class Model:
         live = np.asarray(self.get_state(), dtype=np.float64)
         baseline = np.asarray(self._core.get_initial_state(), dtype=np.float64)
         superseded = set(self._core.ic_superseded_species.tolist())  # issue #2120
-        for sp_i, p_i in self._core.species_ic_param_refs:
+        # A saved baseline is reached by no parameter, as the core seeds it.
+        refs = [] if self._core.ic_baseline_saved else self._core.species_ic_param_refs
+        for sp_i, p_i in refs:
             pname = pnames[p_i]
             if pname not in wanted or live[sp_i] != baseline[sp_i] or sp_i in superseded:
                 continue

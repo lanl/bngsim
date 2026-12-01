@@ -287,13 +287,29 @@ def test_the_mark_survives_a_scan_snapshots_replicates_and_a_clone(tmp_path):
     m.reset()
     m.restore_concentrations("dose")
     assert holds(m)
-    # Simulator.snapshot, restored after a run.
+    # A snapshot restored is an assignment of its values: B saved at 3, the
+    # condition at k0 = 1.5, restored at k0 = 2 (B's condition 4), is the
+    # caller's 3 from then on, where k0 = 1.5 moves the condition onto it.
+    m = _sbml(tmp_path)
+    m.save_concentrations("unset")
+    m.set_param("k0", 2.0)
+    m.restore_concentrations("unset")
+    m.set_param("k0", 1.5)
+    m.set_param("k0", 2.5)
+    assert m.get_concentration("B") == 3.0
+    # Simulator.snapshot, restored after a run, and on a model at k0 = 2 that
+    # no run advanced, where restore's set_concentration of B = 4 is the
+    # value B's condition gives: the snapshot's mark goes back with it.
     m = _coincident(tmp_path)
     sim = Simulator(m, method="ode")
     snap = sim.snapshot()
     sim.run(**TIMES)
     sim.restore(snap)
     assert holds(m)
+    other = _sbml(tmp_path)
+    other.set_param("k0", 2.0)
+    Simulator(other, method="ode").restore(snap)
+    assert holds(other)
     # run_replicates puts the model back as it found it.
     m = _coincident(tmp_path)
     Simulator(m, method="ssa").run_replicates(2, t_span=(0, 1), n_points=2, seed=1)
@@ -318,6 +334,30 @@ def test_a_failed_run_from_the_initial_state_puts_the_mark_back(tmp_path, monkey
     assert m.get_concentration("B") == 4.0
 
 
+def test_a_saved_baseline_is_seeded_by_no_parameter_in_the_core_seeding(tmp_path, monkeypatch):
+    # After save_concentrations() no parameter reaches a species' start. The
+    # core's own seeding, where nothing is handed to it, seeded A from A0 = 1
+    # (dA/dA0 = 1 at the start, a central difference 0), and
+    # effective_ic_sensitivity reported the same row.
+    import bngsim._codegen as codegen
+
+    monkeypatch.setattr(codegen, "compute_ic_param_sens_seed", lambda core: [])
+
+    def saved(a0: float = 1.5) -> bngsim.Model:
+        m = _net(tmp_path)
+        m.set_concentration("A()", 4.0)
+        m.save_concentrations()
+        m.set_param("A0", a0)
+        return m
+
+    def a(a0: float) -> np.ndarray:
+        return Simulator(saved(a0), method="ode").run(**TIMES, **TIGHT).species["A()"]
+
+    np.testing.assert_allclose(_central(a, 1.5), 0.0, atol=1e-9)
+    assert np.allclose(_sens(saved(), "A0", "A()"), 0.0, atol=1e-9)
+    assert saved().effective_ic_sensitivity() == {}
+
+
 # ─── The record, a rerun and the engine checks ───────────────────────────────
 
 
@@ -330,6 +370,13 @@ def test_the_record_and_a_rerun_say_the_start_is_the_callers(tmp_path):
     assert again.record["run"]["concentrations_set"] == {"B": 4.0}
     (c,) = r.check(["sensitivity"])["checks"]
     assert c["status"] == "pass", c
+    # A mark the model's own record of set species does not explain (a write
+    # past set_concentration, then the condition moved onto it) is no claim.
+    m = _sbml(tmp_path)
+    m._core.set_concentration("B", 4.0)
+    m.set_param("k0", 2.0)
+    r = Simulator(m, method="ode").run(**TIMES)
+    assert r.record["run"]["concentrations_set"] is None
     # A species set to the value its condition gives follows it, and is no
     # start of the caller's.
     m = _sbml(tmp_path)

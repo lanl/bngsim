@@ -6867,9 +6867,14 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
             // Legacy fallback (no Python injection, e.g. sympy unavailable):
             // a species IC that names a requested primary directly seeds
             // yS_species(0) = 1. Derived-parameter ICs stay unseeded here —
-            // the pre-#43 behavior — but direct ICs remain correct.
+            // the pre-#43 behavior — but direct ICs remain correct. None once
+            // save_concentrations() has made the state its own baseline, which
+            // no parameter reaches (issue #79), as the steady-state seeding and
+            // the Python path read it: it seeded such a baseline's species 1.
             const auto &species_vec = model.species();
-            for (const auto &ref : model.species_ic_param_refs()) {
+            static const std::vector<std::pair<int, int>> no_refs;
+            const auto &refs = model.ic_baseline_saved() ? no_refs : model.species_ic_param_refs();
+            for (const auto &ref : refs) {
                 const int species_idx0 = ref.first;
                 const int param_idx0 = ref.second;
                 auto it = param_to_sens_idx.find(param_idx0);
