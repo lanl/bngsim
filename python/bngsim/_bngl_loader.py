@@ -774,7 +774,10 @@ def _run_bng2(
     # generate_network may carry prefix=>/suffix=>, which renames it — so look
     # for the expected name and fall back to whatever single .net appeared.
     net = workdir / f"{scratch.stem}.net"
-    if not net.is_file():
+    if not net.is_file() and proc.returncode == 0:
+        # Only from a BNG2.pl that finished: one that stopped may have left only
+        # a print_iter snapshot (m_1.net), a network of the first iterations,
+        # which it said it wrote (issue #2016 review).
         found = sorted(workdir.glob("*.net"))
         if len(found) == 1:
             net = found[0]
@@ -804,7 +807,8 @@ def wrote_network(stdout: str | None, name: str) -> bool:
         line = line.strip()
         if line.startswith("Wrote network in net format to "):
             where = line[len("Wrote network in net format to ") :].rstrip(".")
-            if os.path.basename(where) == name or where.endswith(name):
+            # The name itself: a print_iter snapshot is m_1.net, not m.net.
+            if os.path.basename(where) == name:
                 return True
     return False
 

@@ -339,11 +339,15 @@ def stop_children() -> None:
         cleanups = list(_at_stop)
     # Listed before the stops run: a stop that kills a parent (a compile's
     # supervisor) leaves a child the listing could no longer reach.
-    started = _started_since(inherited)
+    started: list[int] = []
+    with contextlib.suppress(Exception):
+        started = _started_since(inherited)
     for stop in stops:
         with contextlib.suppress(Exception):
             stop()
-    for pid in [*started, *_started_since(inherited)]:
+    with contextlib.suppress(Exception):
+        started += _started_since(inherited)
+    for pid in started:
         with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGKILL)
     for path in paths:
@@ -374,12 +378,14 @@ def _parents() -> dict[int, int] | None:
     try:
         done = subprocess.run(
             ["ps", "-A", "-o", "pid=,ppid="],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
+            errors="replace",
             timeout=5,
         )
-    except (OSError, subprocess.SubprocessError):
+    except Exception:  # whatever went wrong, there is no listing
         return None
     if done.returncode != 0:
         # No listing, not an empty one: an empty inherited set would put every
@@ -391,7 +397,8 @@ def _parents() -> dict[int, int] | None:
         words = line.split()
         if len(words) == 2 and words[0].isdigit() and words[1].isdigit():
             parents[int(words[0])] = int(words[1])
-    return parents
+    # A listing that misses this process lists nothing to go by.
+    return parents if os.getpid() in parents else None
 
 
 def _children_of(pid: int) -> set[int] | None:

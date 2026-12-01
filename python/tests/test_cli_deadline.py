@@ -101,7 +101,8 @@ def test_a_slow_run_is_stopped_and_named():
     slow = "import time, bngsim\nbngsim.Simulator.run = lambda self, *a, **k: time.sleep(60)\n"
     run, elapsed = _bngsim("run", DECAY, "--t-end", "1", "--deadline", "4", "--json", script=slow)
     error = _deadline_error(run, 4.0, elapsed, "run")
-    assert set(error["details"]["phases"]) == {"load", "run"}
+    # And compile, where the model is compiled (BNGSIM_CODEGEN_THRESHOLD=1).
+    assert {"load", "run"} <= set(error["details"]["phases"]) <= {"load", "run", "compile"}
     assert "while running" in error["message"]
 
 
@@ -111,7 +112,8 @@ def test_a_slow_check_is_stopped_and_named():
         "check", DECAY, "--t-end", "1", "--deadline", "4", "--json", script=slow
     )
     error = _deadline_error(run, 4.0, elapsed, "check")
-    assert set(error["details"]["phases"]) == {"load", "run", "check"}
+    assert {"load", "run", "check"} <= set(error["details"]["phases"])
+    assert set(error["details"]["phases"]) <= {"load", "run", "check", "compile"}
 
 
 @posix_only
@@ -1106,3 +1108,74 @@ def test_the_inherited_children_are_listed_before_begin_returns():
         if child is not None:
             child.kill()
             child.wait()
+
+
+# ─── Review round 6 ─────────────────────────────────────────────────────────
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_a_print_iter_snapshot_from_a_bng2_that_stopped_is_refused(tmp_path):
+    # print_iter writes m_1.net, m_2.net, ... and says it wrote each; a BNG2.pl
+    # that stops before m.net leaves only a network of the first iterations,
+    # which was loaded and cached (on main too).
+    body = (
+        "my ($out) = grep { $ARGV[$_] eq '--outdir' } 0..$#ARGV;\n"
+        "my $dir = $ARGV[$out + 1];\n"
+        "my ($src) = $ARGV[-1] =~ m{([^/]+)\\.bngl$};\n"
+        "open(my $f, '>', \"$dir/${src}_1.net\");\n"
+        'print $f "begin parameters\\n1 k 1\\nend parameters\\nbegin species\\n'
+        "1 A() 10\\nend species\\nbegin reactions\\n1 1 0 k\\nend reactions\\n"
+        'begin groups\\n1 A 1\\nend groups\\n";\n'
+        "close $f;\n"
+        'print "Wrote network in net format to $dir/${src}_1.net.\\n";\n'
+        "kill 'KILL', $$;\n"
+    )
+    env, model = _bng2_standin(tmp_path, body)
+    run, _ = _bngsim("run", str(model), "--network", "--t-end", "1", "--json", env=env)
+    assert run.returncode == _cli.EXIT_ERROR, run.stderr
+    assert "generated no network" in json.loads(run.stderr)["message"]
+    cache = tmp_path / "bnglcache"
+    assert not cache.exists() or list(cache.iterdir()) == []
+
+
+def test_wrote_network_names_the_file_itself():
+    from bngsim._bngl_loader import wrote_network
+
+    said = "Wrote network in net format to ./out/poly_1.net.\n"
+    assert wrote_network(said, "poly_1.net")
+    assert not wrote_network(said, "poly.net")
+    assert not wrote_network("Wrote network in net format to ./xpoly.net.", "poly.net")
+    assert not wrote_network(None, "poly.net")
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("ps") is None, reason="POSIX-specific: lists processes with ps")
+def test_a_ps_that_writes_odd_bytes_to_stderr_breaks_nothing(tmp_path):
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "ps").write_text(
+        f'#!/bin/sh\nprintf \'\\351\' >&2\nexec "{shutil.which("ps")}" "$@"\n'
+    )
+    (shim / "ps").chmod(0o755)
+    env = {"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
+    run, _ = _bngsim("inspect", DECAY, "--deadline", "60", "--json", env=env)
+    assert run.returncode == 0, run.stderr
+
+
+def test_a_listing_without_this_process_lists_nothing(monkeypatch):
+    import subprocess as sp
+
+    class Done:
+        returncode = 0
+        stdout = "1 0\n"
+
+    monkeypatch.setattr(_phases.shutil, "which", lambda name: "/bin/ps")
+    monkeypatch.setattr(sp, "run", lambda *a, **k: Done())
+    assert _phases._parents() is None
+
+
+def test_out_named_only_by_its_suffix_is_refused_before_the_run():
+    run, _ = _bngsim("run", DECAY, "--t-end", "1", "--out", ".npz", "--json")
+    assert run.returncode == _cli.EXIT_USAGE, run.stderr
+    assert json.loads(run.stderr)["details"]["argument"] == "--out"

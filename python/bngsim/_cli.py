@@ -1459,12 +1459,14 @@ def _validate_out(args: argparse.Namespace) -> None:
         suffixes = _STACK_SUFFIXES
     elif command in ("steady-state", "steady-state-batch", "steady-states"):
         suffixes = (".npz",)
-    text_out = out is not None and out.lower().endswith((".csv", ".tsv"))
+    # The suffix as the writers read it (Path.suffix): ".npz" alone has none.
+    suffix = "" if out is None else os.path.splitext(os.path.basename(out))[1].lower()
+    text_out = suffix in (".csv", ".tsv")
     if getattr(args, "out_kind", None) is not None and not text_out:
         _refuse("--out-kind is for a .csv or .tsv --out", "--out-kind")
     if out is None:
         return
-    if not out.lower().endswith(suffixes):
+    if suffix not in suffixes:
         if text_out and suffixes == _STACK_SUFFIXES:
             _refuse(
                 "a .csv or .tsv holds one run; write a stack of runs to .npz or .h5",
@@ -1485,7 +1487,7 @@ def _validate_out(args: argparse.Namespace) -> None:
         _refuse(
             "a .csv or .tsv holds one run; write replicates to .npz or .h5", "--out", value=out
         )
-    if out.lower().endswith((".h5", ".hdf5")):
+    if suffix in (".h5", ".hdf5"):
         try:
             import h5py  # noqa: F401
         except ImportError:
