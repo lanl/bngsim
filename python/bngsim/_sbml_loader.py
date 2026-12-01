@@ -5977,8 +5977,7 @@ def _display_names(sbml_model) -> dict[str, dict[str, str]]:
         r = sbml_model.getReaction(i)
         kl = r.getKineticLaw()
         for lp in _kinetic_law_local_params(kl) if kl is not None else ():
-            # One with no value is no parameter of the model (_collect_local_params).
-            if lp.isSetValue() and lp.isSetName() and lp.getName() not in ("", lp.getId()):
+            if lp.isSetName() and lp.getName() not in ("", lp.getId()):
                 out["parameters"][f"_lp_{r.getId()}_{lp.getId()}"] = lp.getName()
     return out
 
@@ -6032,7 +6031,10 @@ def _display_index(
     owners: dict[str, list[str]] = {}
     for kind in ("species", "parameters", "compartments"):
         for name, display in shown[kind].items():
-            owners.setdefault(display, []).append(name)
+            # Only what the model holds: not a local parameter it left out
+            # (no value, or a law with no math; _collect_local_params).
+            if name in states or name in params:
+                owners.setdefault(display, []).append(name)
     reactions: dict[str, list[str]] = {}
     for name, display in shown["reactions"].items():
         reactions.setdefault(display, []).append(name)

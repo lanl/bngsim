@@ -2046,7 +2046,7 @@ class Simulator:
         ``takes_ic=False`` (``steady_state``, which has no ``sensitivity_ic``)
         a species is not pointed anywhere. Called after the refusals of names
         the model has but cannot differentiate, so theirs come first."""
-        from bngsim._model import _kind_of, _sole_species, _what_it_is
+        from bngsim._model import _display_refusal, _kind_of, _sole_species, _what_it_is
 
         for keyword, names, error, kind, listed in (
             ("sensitivity_params", params, ParameterError, "parameter", "param_names"),
@@ -2121,7 +2121,9 @@ class Simulator:
                     )
                 # An SBML display name this list does not read (issue #1970):
                 # one the file gives several elements, or that is an id.
-                shown = _what_it_is(model, name, via="model", besides=kind)
+                shown = _display_refusal(model, name) or _what_it_is(
+                    model, name, via="model", besides=kind
+                )
                 raise error(
                     f"{head} {shown or f'Model.{listed} lists all {len(known)}.'}",
                     code=code,

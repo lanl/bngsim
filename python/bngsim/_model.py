@@ -3599,7 +3599,9 @@ class Model:
             close = [s for s in names if _foreign_names._bare(s) == bare][:1]
         if not close:
             is_a, actual = _kind_of(self, name, besides=kind)
-            if is_a is None:
+            # A display name the lookup did not read is answered by why, which
+            # the message gives, not by names spelled like it (issue #1970).
+            if is_a is None and not _display_owners(self, name):
                 close = list(_foreign_names.near_matches(name, names))
         remedies: list[dict] = [use_name(c) for c in close]
         if is_a == "species":
@@ -4101,8 +4103,8 @@ def _kind_of(model: Model, name: str, *, besides: str) -> tuple[str | None, str]
             return "species", actual
     if name in model.observable_names:
         return "observable", name
-    # Not a display name that is also an id: that names the id's element,
-    # which no remedy should point past (_what_it_is says why).
+    # _display_matches is empty for a display name that is also an id, which
+    # names the id's element: no remedy points past it (_what_it_is says why).
     shown = [m for m in _display_matches(model, name) if m[0] != "reaction"]
     if len(shown) == 1 and shown[0][0] != besides:
         return shown[0]
@@ -4116,6 +4118,22 @@ def _display_matches(model: Model, name: str) -> list[tuple[str, str]]:
     the model, which always wins."""
     found = _display_owners(model, name)
     return found if found and not model._is_an_id(name) else []
+
+
+def _display_refusal(model: Model, name: str) -> str | None:
+    """Why *name*, an SBML display name of an element the model holds, reads
+    nothing where it is also an id of the file or a name of the model, which
+    is what it names (issue #1970); ``None`` otherwise, and where it is the
+    display name of reactions alone, which no lookup reads. Said without a
+    call, so that each caller adds the one it takes."""
+    owners = [m for m in _display_owners(model, name) if m[0] != "reaction"]
+    if not owners or not model._is_an_id(name):
+        return None
+    return (
+        f"{name!r} is the SBML display name of {_and(f'the {k} {n!r}' for k, n in owners)}, "
+        "but also an id of the model's file, which is what it names, so it reads nothing "
+        "else."
+    )
 
 
 def _display_owners(model: Model, name: str) -> list[tuple[str, str]]:
@@ -4264,18 +4282,14 @@ def _what_it_is(
             )
         return what
     shown = _display_matches(model, name)
-    shadowed = [] if shown else _display_owners(model, name)
-    if shadowed and model._is_an_id(name):
-        # A display name spelled like an id of the file reads nothing else.
-        valued = [m for m in shadowed if m[0] != "reaction"] or shadowed
-        lead = (
-            f"{name!r} is the SBML display name of {_and(f'the {k} {n!r}' for k, n in valued)}, "
-            "but also an id of the model's file, which is what it names, so it reads nothing "
-            "else"
-        )
-        if len(valued) == 1 and valued[0][0] != "reaction":
-            return f"{lead}; {_calls(*valued[0], v, via)}"
-        return f"{lead}: give the one you mean by its name."
+    refused = None if shown else _display_refusal(model, name)
+    if refused is not None:
+        # A display name spelled like an id of the file reads nothing else:
+        # the call that reads the element whose display name it is.
+        owners = [m for m in _display_owners(model, name) if m[0] != "reaction"]
+        if len(owners) == 1:
+            return f"{refused[:-1]}; {_calls(*owners[0], v, via)}"
+        return refused
     if shown:
         record = model._sbml_record or {}
         valued = [m for m in shown if m[0] != "reaction"] or shown
