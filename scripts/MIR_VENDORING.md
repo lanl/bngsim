@@ -273,7 +273,11 @@ marked `BNGsim local carry (lanl/bngsim#1215)`. Both were reported upstream on
 [vnmakarov/mir#493](https://github.com/vnmakarov/mir/issues/493) and the
 `c2mir.c` one as [vnmakarov/mir#494](https://github.com/vnmakarov/mir/issues/494).
 Both are open as of 2026-11-30, and upstream master `dc2c763f` (2026-10-23),
-the pin since issue #1490, still has the code they replace.
+the pin since issue #1490, still has the code they replace. The `c2mir.c` one
+also has a pull request with a fix,
+[vnmakarov/mir#501](https://github.com/vnmakarov/mir/pull/501) (2026-11-30,
+open), which takes every allocation and free in c2mir through the context's
+allocator; if upstream takes it, the `c2mir.c` carry can go at the next refresh.
 
 - **`mir.c` — `_MIR_get_default_code_alloc`.** MirJit hands each context a code
   allocator that wraps MIR's default one, so that a failed mapping is reported
@@ -333,7 +337,7 @@ The fourth and fifth are issue #1575's, marked
   form, or a `b` past 128 MiB) through MIR's error function, which `MirJit`
   turns into a `RuntimeError`. x86-64 needs nothing: it picks a short or a
   32-bit jump from a size estimate. Upstream master (`dc2c763f`) still masks the
-  offsets; not reported upstream as of 2026-11-09.
+  offsets; not reported upstream as of 2026-11-30.
   `test_mir_equivalence.py`'s #1575 tests check every condition C has, forward
   and backward, against the closed form on the macOS arm64 MIR leg, and
   `test_mir_vendoring.py::test_mir_aarch64_label_insns_are_ones_the_far_branch_carry_handles`
@@ -348,7 +352,10 @@ The fourth and fifth are issue #1575's, marked
   every caller-saved register, x30 included, without needing a callee-saved
   one. The carry keeps the prologue and epilogue when x30 is used, so a
   function that does not use it is unchanged. Upstream master (`dc2c763f`) has
-  the same shortcut; not reported upstream as of 2026-11-09.
+  the same shortcut. Another contributor proposed the same change upstream on
+  2026-11-23 as [vnmakarov/mir#499](https://github.com/vnmakarov/mir/pull/499),
+  open as of 2026-11-30; if upstream takes it, this carry can go at the next
+  refresh.
   `test_mir_equivalence.py::test_a_leaf_function_that_uses_the_link_register_returns_to_its_caller`
   holds it at levels 0 to 3.
 
