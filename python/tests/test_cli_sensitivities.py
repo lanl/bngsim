@@ -185,6 +185,33 @@ def test_out_npz_holds_the_sensitivities(tmp_path):
         np.testing.assert_array_equal(z["sensitivities_species"], r.sensitivities)
 
 
+def test_a_species_set_keeps_what_the_other_starts_follow_of_the_parameters(tmp_path):
+    # D starts at 2*k0 by an initial assignment; --set B=5 sets another
+    # species. --set used to make the start the model's saved initial state,
+    # a list of numbers, so dD/dk0 was 0 at every time where it is
+    # 2*exp(-kr*t/2) (a law is an amount per time; c is 2). B's own start is
+    # a number, as set_concentration makes it.
+    model = tmp_path / "m.ant"
+    model.write_text(
+        "compartment c = 2; species B in c, D in c; k0 = 1.5; kr = 0.05; B = 3; D = 2*k0;"
+        " J1: D -> ; kr*D; J2: B -> ; kr*B\n"
+    )
+    out = tmp_path / "sens.npz"
+    d = _json(
+        _bngsim(
+            "run", str(model), *_WINDOW, "--set", "B=5", "--sensitivity-params", "k0",
+            "--out", str(out), "--json",
+        )
+    )  # fmt: skip
+    with np.load(out, allow_pickle=False) as z:
+        names = list(z["species_names"])
+        t, s = z["time"], z["sensitivities_species"]
+    np.testing.assert_allclose(s[:, names.index("D"), 0], 2 * np.exp(-0.025 * t), rtol=1e-6)
+    np.testing.assert_array_equal(s[:, names.index("B"), 0], 0.0)
+    assert d["record"]["run"]["started_from"] == "live"
+    assert d["record"]["run"]["concentrations_set"] == {"B": 5.0}
+
+
 # ─── What the command refuses ────────────────────────────────────────────────
 
 

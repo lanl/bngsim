@@ -317,6 +317,11 @@ def _put_start(model: Model, rec: dict[str, Any]) -> None:
     now = np.asarray(core.get_state(), dtype=np.float64)
     if not np.array_equal(now, state, equal_nan=True):
         model.set_state(state)
+    # The species the caller set in the start, as the run recorded them, so
+    # that the rerun's record says so too (issue #2014). Its own run checks
+    # them against the start, as any run does.
+    held = run.get("concentrations_set")
+    model._conc_set = None if held is None else {str(k): float(v) for k, v in held.items()}
     carry = _record.carry_state(run["start_carry"])
     if carry is not None:
         core.set_event_carry_state(carry)

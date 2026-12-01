@@ -17,6 +17,7 @@ import math
 import sys
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import bngsim
 import numpy as np
@@ -152,6 +153,28 @@ def test_a_stack_of_stochastic_runs_that_are_not_replicates_is_refused():
 
 
 # ─── A stack of replicates (issue #2017) ─────────────────────────────────────
+
+
+def test_rows_from_one_start_written_two_ways_are_replicates():
+    # The start is the start_state and its digest; whether set_concentration
+    # or set_state wrote it is concentrations_set, which may differ between
+    # draws of one run (issue #2014).
+    rows = []
+    for how in ("set_concentration", "set_state"):
+        model = examples.load("birth_death")
+        name = model.species_names[0]
+        if how == "set_concentration":
+            model.set_concentration(name, 40.0)
+        else:
+            state = model.get_state().copy()
+            state[0] = 40.0
+            model.set_state(state)
+        sim = Simulator(model, method="ssa")
+        rows.append(sim.run(t_span=(0, 1), n_points=3, seed=11 + len(rows)))
+    assert [r.record["run"]["concentrations_set"] for r in rows] == [{name: 40.0}, None]
+    stack = Result.squeeze(rows)
+    assert "run.concentrations_set" in stack.record["rows_differ"]
+    assert [c["name"] for c in stack.check()["checks"]] == ["replicates"]
 
 
 def _replicates(n: int = 20, t_end: float = 10.0, seed: int = 1) -> Result:
@@ -593,11 +616,12 @@ def test_the_second_engine_runs_at_the_runs_parameters_and_names_them(monkeypatc
     m.set_param("kf", 0.02)
     c = _second(Simulator(m, method="ode").run(t_span=(0, 10), n_points=21))
     assert c["status"] == "pass", c
-    assert c["applied"] == {"parameters": {"kf": 0.02}, "sample_times": None}
+    assert c["applied"] == {"parameters": {"kf": 0.02}, "concentrations": {}, "sample_times": None}
     assert c["note"].endswith("; libRoadRunner was given the run's kf = 0.02"), c["note"]
     # A run at the file's own parameters is given nothing.
     c = _second(_run("binding"))
-    assert c["status"] == "pass" and c["applied"] == {"parameters": {}, "sample_times": None}
+    assert c["status"] == "pass"
+    assert c["applied"] == {"parameters": {}, "concentrations": {}, "sample_times": None}
     assert "was given" not in c["note"]
     # A verdict that judged nothing says nothing of what the engine was given.
     m = examples.load("binding", format="sbml")
@@ -679,7 +703,11 @@ def test_the_second_engine_is_compared_at_the_runs_sample_times(monkeypatch):
     c = _second(r)
     assert c["status"] == "pass", c
     assert asked == [[0.0, 3.0, 7.0, 10.0]]
-    assert c["applied"] == {"parameters": {"kf": 0.02}, "sample_times": [0.0, 3.0, 7.0, 10.0]}
+    assert c["applied"] == {
+        "parameters": {"kf": 0.02},
+        "concentrations": {},
+        "sample_times": [0.0, 3.0, 7.0, 10.0],
+    }
     assert c["note"].endswith("libRoadRunner was given the run's kf = 0.02, its 4 sample times")
     # A first sample past the start: libRoadRunner starts where the run did,
     # and that row is not compared.
@@ -803,6 +831,358 @@ def test_only_a_global_parameter_no_rule_or_assignment_sets_is_given(tmp_path):
     assert _check._not_settable(doc, "kr") == "the file sets it by a rule"
     assert _check._not_settable(doc, "c") == "it is a compartment's size"
     assert _check._not_settable(doc, "_V0_c") == "the file has no global parameter of that id"
+
+
+# ─── The second engine from a start the caller set (issue #2014) ────────────
+
+
+def _starts_at_twice(monkeypatch, species: str) -> None:
+    """Every run bngsim makes, the check's reruns among them, starts from
+    twice the value *species* holds, and records the start, and the species
+    the caller set, as the model holds them: bngsim applying another start
+    than the one it reports. Its own checks agree with it; a reference given
+    the reported start must not. Nothing of libRoadRunner's is changed."""
+    real_run = Simulator.run
+
+    def run(self, *a, **kw):
+        model = self._model
+        held = model._conc_set
+        start = np.array(model.get_state(), dtype=np.float64)
+        doubled = start.copy()
+        doubled[model.species_names.index(species)] *= 2.0
+        model._core.set_state(doubled)  # under the model's tracking
+        out = real_run(self, *a, **kw)
+        start.setflags(write=False)
+        out._start_state, out._start_state_sha256 = start, None
+        out._run_info = out._run_info._replace(
+            concentrations_set=None if held is None else dict(held)
+        )
+        return out
+
+    monkeypatch.setattr(Simulator, "run", run)
+
+
+def test_the_second_engine_is_given_the_species_the_caller_set(monkeypatch):
+    # A start set by set_concentration was a skip ("it continued another run,
+    # or a species was set"): the record could not tell the two apart. Now it
+    # names the species the caller set, and libRoadRunner is given them.
+    pytest.importorskip("roadrunner")
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", 2.5)
+    r = Simulator(m, method="ode").run(t_span=(0, 10), n_points=21)
+    assert r.started_from == "live" and r.record["run"]["concentrations_set"] == {"A": 2.5}
+    c = _second(r)
+    assert c["status"] == "pass", c
+    assert c["applied"] == {"parameters": {}, "concentrations": {"A": 2.5}, "sample_times": None}
+    assert c["note"].endswith("; libRoadRunner was given the run's start A = 2.5"), c["note"]
+    # With a parameter and sample times besides.
+    m = examples.load("binding", format="sbml")
+    m.set_param("kf", 0.02)
+    m.set_concentration("B", 40.0)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 10), sample_times=[0, 3, 7, 10]))
+    assert c["status"] == "pass", c
+    assert c["applied"] == {
+        "parameters": {"kf": 0.02},
+        "concentrations": {"B": 40.0},
+        "sample_times": [0.0, 3.0, 7.0, 10.0],
+    }
+    assert c["note"].endswith(
+        "libRoadRunner was given the run's kf = 0.02, start B = 40, its 4 sample times"
+    ), c["note"]
+    # A species set to the file's own start is no change, and none is given.
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", m.get_concentration("A"))
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 10), n_points=21))
+    assert c["status"] == "pass" and c["applied"]["concentrations"] == {}, c
+    # A record whose start does not hold the value it says was set (a file
+    # edited, say) is not believed.
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", 2.5)
+    r = Simulator(m, method="ode").run(t_span=(0, 10), n_points=21)
+    r._run_info = r._run_info._replace(concentrations_set={"A": 3.0})
+    c = _second(r)
+    assert c["status"] == "skip", c
+    assert c["note"] == "the run's start holds A = 2.5, not the 3 set_concentration gave it"
+    # Nor is one whose set start carries the events' state of an earlier run.
+    r._run_info = r._run_info._replace(
+        concentrations_set={"A": 2.5}, start_carry=((0.0, [True], []), False)
+    )
+    c = _second(r)
+    assert c["status"] == "skip" and "events' state an earlier run left" in c["note"], c
+    # A rerun starts where the run did, and says what was set in that start.
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", 2.5)
+    again = Simulator(m, method="ode").run(t_span=(0, 10), n_points=21).rerun()
+    assert again.record["run"]["concentrations_set"] == {"A": 2.5}
+    c = _second(again)
+    assert c["status"] == "pass" and c["applied"]["concentrations"] == {"A": 2.5}, c
+    # bngsim starting from another value than the one it records is a diff:
+    # libRoadRunner started from the recorded one.
+    _starts_at_twice(monkeypatch, "A")
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", 2.5)
+    r = Simulator(m, method="ode").run(t_span=(0, 10), n_points=21)
+    assert r.species["A"][0] == 5.0 and r.record["run"]["start_state"][0] == 2.5
+    assert r.record["run"]["concentrations_set"] == {"A": 2.5}
+    by = _by_name(r.check(["tolerance", "second_engine"]))
+    assert by["tolerance"]["status"] == "pass", by["tolerance"]
+    c = by["second_engine"]
+    assert c["status"] == "diff" and c["applied"]["concentrations"] == {"A": 2.5}, c
+
+
+def test_the_second_engine_gives_a_species_held_in_amounts_its_amount(tmp_path):
+    # set_concentration takes a concentration. A species the file declares in
+    # amounts (hasOnlySubstanceUnits), in a compartment of size 2, is given
+    # libRoadRunner as twice that amount; given the value as the amount, A
+    # would start at half the run's start.
+    roadrunner = pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          compartment c = 2
+          species A in c, B in c
+          substanceOnly species A
+          A = 100; B = 3
+          k = 0.02
+          J1: A + B -> ; k*A*B
+        end
+        """,
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("A", 7.0)
+    m.set_concentration("B", 4.0)
+    r = Simulator(m, method="ode").run(t_span=(0, 5), n_points=11)
+    assert r.species["A"][0] == 7.0 and r.observables["A"][0] == 14.0
+    c = _second(r)
+    assert c["status"] == "pass", c
+    assert c["applied"]["concentrations"] == {"A": 7.0, "B": 4.0}
+    # The naive reading: 7 given as A's amount.
+    rr = roadrunner.RoadRunner(str(path))
+    rr.setValue("A", 7.0)
+    rr.setValue("[B]", 4.0)
+    naive = np.asarray(rr.simulate(0, 5, 11, ["[A]"]), dtype=float)[:, 0]
+    assert naive[0] == 3.5
+    assert np.all(np.abs(naive - r.species["A"]) > 0.1 * np.abs(r.species["A"]))
+
+
+def test_the_second_engine_leaves_what_the_file_derives_from_a_set_start(tmp_path):
+    # D starts at 2*B by an initial assignment. set_concentration of B moves
+    # B alone in bngsim, and D starts at 6; libRoadRunner given B's initial
+    # value and reset would compute D = 10 from it. Given B's value after the
+    # reset, it leaves D at 6. D itself, an initial assignment's species, is
+    # set as any species is.
+    roadrunner = pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          compartment c = 1.5
+          species B in c, D in c
+          B = 3
+          D = 2*B
+          k1 = 0.3; k2 = 0.2
+          J1: B -> ; k1*B
+          J2: D -> ; k2*D
+        end
+        """,
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 5.0)
+    r = Simulator(m, method="ode").run(t_span=(0, 5), n_points=11)
+    assert r.species["D"][0] == 6.0
+    c = _second(r)
+    assert c["status"] == "pass" and c["applied"]["concentrations"] == {"B": 5.0}, c
+    rr = roadrunner.RoadRunner(str(path))
+    rr.setValue("init([B])", 5.0)
+    rr.reset()
+    assert rr["[D]"] == 10.0
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("D", 1.0)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 5), n_points=11))
+    assert c["status"] == "pass" and c["applied"]["concentrations"] == {"D": 1.0}, c
+
+
+def test_a_start_the_caller_did_not_set_is_still_a_skip():
+    # The engine is given what the file and the caller gave, never a state
+    # bngsim computed: a run that continued another, set_state and a
+    # restored named snapshot keep their skip, and a species set after a run
+    # is set on a state that run computed.
+    pytest.importorskip("roadrunner")
+
+    def model() -> bngsim.Model:
+        return examples.load("binding", format="sbml")
+
+    m = model()
+    sim = Simulator(m, method="ode")
+    sim.run(t_span=(0, 1), n_points=3)
+    m.set_concentration("A", 2.5)
+    after_a_run = sim.run(t_span=(0, 1), n_points=3)
+    m = model()
+    m.set_state(m.get_state() * 0.5)
+    by_set_state = Simulator(m, method="ode").run(t_span=(0, 1), n_points=3)
+    m = model()
+    m.set_concentration("A", 2.5)
+    m.save_concentrations("dose")
+    m.reset()
+    m.restore_concentrations("dose")
+    restored = Simulator(m, method="ode").run(t_span=(0, 1), n_points=3)
+    # Simulator.restore writes a snapshot's species through set_concentration,
+    # and a snapshot may hold a state a run computed: here, saved, so that the
+    # snapshot carries no mark of the run, and restored on another model.
+    m = model()
+    sim = Simulator(m, method="ode")
+    sim.run(t_span=(0, 3), n_points=4)
+    m.save_concentrations()
+    snap = sim.snapshot()
+    other = Simulator(model(), method="ode")
+    other.restore(snap)
+    from_a_snapshot = other.run(t_span=(0, 3), n_points=4)
+    for r in (after_a_run, by_set_state, restored, from_a_snapshot):
+        assert r.started_from == "live" and r.record["run"]["concentrations_set"] is None
+        c = _second(r)
+        assert c["status"] == "skip" and "continued another run, or set_state" in c["note"], c
+        assert "applied" not in c
+    # A record from before bngsim said which species a start set says so.
+    ctx = SimpleNamespace(rec={"model": {}}, run={"started_from": "live"})
+    c = _check.file_run(ctx, "second_engine", "libRoadRunner")
+    assert c["status"] == "skip" and "from an earlier bngsim" in c["note"], c
+
+
+def test_a_species_a_set_param_put_back_on_its_initial_condition_is_not_set(tmp_path):
+    # B set to the 3 its initial assignment gives, then k0 = 2 re-doses it to
+    # 4 from the file; A set afterwards. The start is the file's at k0 = 2
+    # with A set: B is no longer the caller's, and the run is checked with A
+    # alone given. It was a skip that blamed another run or set_state.
+    pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          species A, B, D
+          k0 = 1.5; k1 = 0.3
+          A = 4; B = 2*k0; D = 0
+          J1: A -> B; k1*A
+          J2: B -> D; 0.05*B
+        end
+        """,
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 3.0)
+    m.set_param("k0", 2.0)
+    m.set_concentration("A", 7.0)
+    assert m.get_concentration("B") == 4.0
+    r = Simulator(m, method="ode").run(t_span=(0, 5), n_points=11)
+    assert r.record["run"]["concentrations_set"] == {"A": 7.0}
+    c = _second(r)
+    assert c["status"] == "pass", c
+    assert c["applied"]["parameters"] == {"k0": 2.0}
+    assert c["applied"]["concentrations"] == {"A": 7.0}
+
+
+@pytest.mark.parametrize("t0", ["false", "true"])
+def test_a_set_start_in_a_file_with_events_is_a_skip(tmp_path, t0):
+    # libRoadRunner reads each trigger at the file's start when it loads the
+    # file, and fires a t0=false event there, before a start can be set: with
+    # B set to 5 over the file's 1, bngsim fires E1 at t = 0 (C = 10) and
+    # libRoadRunner did not, a false diff. With t0=true this model agrees,
+    # but libRoadRunner still holds the trigger's value at the file's start,
+    # so a set start in a file with events is not given in either case.
+    pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        f"""
+        model m
+          species A, B, C
+          A = 4; B = 1; C = 0
+          k1 = 0.01
+          J1: A -> B; k1*A
+          E1: at (B > 3), t0={t0}: C = C + 10
+        end
+        """,
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 5.0)
+    r = Simulator(m, method="ode").run(t_span=(0, 2), n_points=5)
+    c = _second(r)
+    assert c["status"] == "skip", c
+    assert c["note"] == (
+        "the run's start sets B = 5 (set_concentration), and the file has events, whose "
+        "triggers libRoadRunner reads at the file's start, not the run's"
+    )
+    # From the file's own start, the events are libRoadRunner's to run.
+    r = Simulator(bngsim.Model.load(str(path)), method="ode").run(t_span=(0, 2), n_points=5)
+    assert _second(r)["status"] == "pass"
+
+
+def test_a_set_species_the_engine_cannot_be_given_is_a_skip_with_its_reason(tmp_path):
+    import libsbml
+
+    pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          compartment c = 2, v = 1
+          species A in c, B in v, R in c, X in c
+          kv = 1
+          v = 2*kv
+          A = 10; B = 5; X = 1
+          R := A/2
+          k = 0.1
+          J1: A -> ; k*A
+          J2: B -> ; k*B
+        end
+        """,
+    )
+    doc = libsbml.readSBMLFromFile(str(path)).getModel()
+    doc.getSpecies("X").setConstant(True)  # which Antimony does not write
+    assert _check._not_settable_species(doc, "A") is None
+    assert _check._not_settable_species(doc, "k") == "the file has no species of that id"
+    assert _check._not_settable_species(doc, "X") == "the file declares it constant"
+    assert _check._not_settable_species(doc, "R") == "the file sets it by a rule"
+    assert _check._not_settable_species(doc, "B").startswith(
+        "its compartment v's size is not a constant of the file"
+    )
+    # So is one in a compartment the file gives no size, or a size of 0.
+    w = doc.createCompartment()
+    w.setId("w"), w.setConstant(True), w.setSpatialDimensions(3)
+    species = doc.createSpecies()
+    species.setId("W"), species.setCompartment("w"), species.setConstant(False)
+    species.setHasOnlySubstanceUnits(False), species.setBoundaryCondition(False)
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
+    w.setSize(0.0)
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
+    w.setSize(4.0)
+    assert _check._not_settable_species(doc, "W") is None
+    # Or one an initial assignment sizes, given a size besides, or a rule.
+    ia = doc.createInitialAssignment()
+    ia.setSymbol("w"), ia.setMath(libsbml.parseL3Formula("2*kv"))
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
+    doc.removeInitialAssignment("w")
+    rule = doc.createAssignmentRule()
+    rule.setVariable("w"), rule.setMath(libsbml.parseL3Formula("2*kv"))
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
+    # So is one in a compartment an event resizes.
+    event = doc.createEvent()
+    event.setUseValuesFromTriggerTime(True)
+    trigger = event.createTrigger()
+    trigger.setMath(libsbml.parseL3Formula("time > 1"))
+    trigger.setInitialValue(False), trigger.setPersistent(True)
+    assignment = event.createEventAssignment()
+    assignment.setVariable("c"), assignment.setMath(libsbml.parseL3Formula("3"))
+    assert _check._not_settable_species(doc, "A").startswith(
+        "its compartment c's size is not a constant of the file"
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 1.0)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 2), n_points=5))
+    assert c["status"] == "skip", c
+    assert c["note"].startswith(
+        "the run's start sets B = 1 (set_concentration), and its compartment v's size is not "
+        "a constant of the file"
+    ), c["note"]
+    assert "applied" not in c
 
 
 # ─── What ok does not say, and require= (issue #2009) ────────────────────────
@@ -1401,12 +1781,25 @@ def test_a_run_on_a_difference_quotient_jacobian_skips_that_check():
     assert r.check(["tolerance", "jacobian"])["ok"] is True
 
 
-def test_the_second_engine_skips_a_run_from_a_saved_state():
+def test_the_second_engine_runs_from_a_saved_set_and_skips_a_saved_run():
+    # A species set and then saved is the initial state reset() returns to,
+    # and libRoadRunner is given it, as it is a set start (issue #2014); it
+    # used to be a skip. A state a run left and then saved is still one.
     pytest.importorskip("roadrunner")
     m = examples.load("chain", format="sbml")
     m.set_concentration("A", 3.0)
     m.save_concentrations()
+    m.reset()
     r = Simulator(m, method="ode").run(t_span=(0, 5), n_points=6)
+    assert r.started_from == "initial" and r.record["run"]["concentrations_set"] == {"A": 3.0}
+    (c,) = r.check("second_engine")["checks"]
+    assert c["status"] == "pass" and c["applied"]["concentrations"] == {"A": 3.0}, c
+    m = examples.load("chain", format="sbml")
+    Simulator(m, method="ode").run(t_span=(0, 1), n_points=3)
+    m.save_concentrations()
+    m.reset()
+    r = Simulator(m, method="ode").run(t_span=(0, 5), n_points=6)
+    assert r.started_from == "initial" and r.record["run"]["concentrations_set"] is None
     (c,) = r.check("second_engine")["checks"]
     assert c["status"] == "skip" and "file's initial state" in c["note"], c
 

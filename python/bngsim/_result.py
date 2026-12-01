@@ -886,6 +886,13 @@ class Result:
           with ``"live"``), and ``started_from``, ``start_state_sha256`` and
           ``start_state``, the state it began from (ordered like
           :attr:`Model.species_names`, whose unreported states it includes);
+          ``concentrations_set``, the species the caller set in that start
+          with :meth:`Model.set_concentration`, each with its value, where
+          the start is the loaded initial conditions with those set (``{}``
+          for none set; a set saved with :meth:`Model.save_concentrations`
+          is in the state :meth:`Model.reset` returns to), and ``None`` for a
+          start of another history: the end of an earlier run, a
+          :meth:`Model.set_state`, a restored named snapshot;
           ``parameters``, each parameter's value at the start, synthesized
           slots left out, and ``parameters_pinned``, the derived ones a
           ``set_param`` had pinned to a number so that they no longer follow
@@ -3567,10 +3574,17 @@ class Result:
               is present.
             - ``"second_engine"``: the model run in libRoadRunner, where it is
               installed, for an SBML or Antimony model run from its initial
-              state over a time span. A parameter the run changed is given to
-              libRoadRunner where it is a global parameter of the file that no
-              rule and no initial assignment sets, and so are its sample times
-              (issue #2014); the verdict's ``applied`` names them. The other
+              state, or from it with species set by
+              :meth:`Model.set_concentration`, over a time span. A parameter
+              the run changed is given to libRoadRunner where it is a global
+              parameter of the file that no rule and no initial assignment
+              sets, and so are its sample times and each set species' start,
+              where the file does not declare it constant, no rule sets it,
+              its compartment's size is a constant of the file, and the file
+              has no events (issue #2014); the verdict's ``applied`` names them. A start written
+              any other way (the end of another run, ``set_state``, a restored
+              named snapshot) is a skip: the engine is given what the file and
+              the caller gave, never a state bngsim computed. The other
               checks all read the model as bngsim loaded it; only this one
               does not.
             - ``"sensitivity"``: the forward sensitivities of the tolerance
@@ -3748,7 +3762,8 @@ class Result:
             ``worst_column``, ``changed`` (the setting changed) and
             ``note``; the two engine checks, where they pass or find a diff,
             also give ``applied``, the run's ``parameters`` that are not the
-            file's and its ``sample_times``, which the other engine ran at),
+            file's, the ``concentrations`` the caller set in its start, and
+            its ``sample_times``, which the other engine ran at),
             ``n_pass``, ``n_diff``, ``n_info`` (checks that
             judged nothing) and ``next``, what to do. An ``ok`` report whose
             checks include one that did not run names it and its reason in

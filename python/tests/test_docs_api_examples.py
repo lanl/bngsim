@@ -471,6 +471,7 @@ _NETWORK = _Need(
 _NOT_RUN: dict[tuple[str, str], _Need] = {
     ("docs/quickstart.md", "Other model formats (2)"): _BNG2,
     ("docs/user-guide/checking.md", "More checks (2)"): _ROADRUNNER,
+    ("docs/user-guide/checking.md", "More checks (3)"): _ROADRUNNER,
     ("docs/user-guide/interchange.md", "Compartmental BNGL (SBML to cBNGL) (2)"): _BNG2,
     ("docs/user-guide/loading-models.md", "Load a model (2)"): _BNG2,
     ("docs/user-guide/loading-models.md", "BNGL models (1)"): _BNG2,

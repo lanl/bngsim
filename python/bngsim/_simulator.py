@@ -4640,6 +4640,7 @@ class Simulator:
         jacobian: str | None = None,
         carry: Any = None,
         model: Model | None = None,
+        concentrations_set: dict[str, float] | None = None,
     ) -> None:
         """Leave on *result* what its record says of its run (issue #1703):
         what the call was asked and what it did, the parameter values it
@@ -4650,7 +4651,9 @@ class Simulator:
         attempt used (:meth:`_jacobian_used`). *carry* is the event state the
         run started from, ``(core.event_carry(), core.ssa_counts_stored)``, and
         *model* the one it
-        ran, where that is not this Simulator's own (a batch row's clone)."""
+        ran, where that is not this Simulator's own (a batch row's clone).
+        *concentrations_set* is :meth:`Model._start_set` of the run's start
+        (issue #2014)."""
         ode = self._method == "ode"
         sens = bool(self._sensitivity_params or self._sensitivity_ic)
         info, values = params
@@ -4718,6 +4721,7 @@ class Simulator:
             ),
             propensities=result._ssa_diagnostics.get("propensity_backend") if ssa else None,
             start_carry=carry,
+            concentrations_set=concentrations_set,
             declared_ic_sensitivity=bool(
                 ode and sens and (self._model if model is None else model)._declared_ic_sens
             ),
@@ -6589,9 +6593,10 @@ class Simulator:
             self._model.reset()
         started_from, start_state = _start_record(core)
         # And the parameter values and event state it starts with, for its
-        # record (issue #1703).
+        # record (issue #1703), and the species the caller set in it (#2014).
         start_params = _record.parameter_values(self._model)
         start_carry = (core.event_carry(), core.ssa_counts_stored)
+        start_set = self._model._start_set(start_state, started_from)
         # A sensitivity run from a carried state is refused by the engine, with
         # its own remedy (carry_sensitivities=True, GH #210; issue #1528), which
         # a warning first would only bury, and stop under `-W error`.
@@ -6846,6 +6851,7 @@ class Simulator:
             start=start,
             jacobian=run_jacobian,
             carry=start_carry,
+            concentrations_set=start_set,
         )
 
         # Issue #553 — the interactive clock moves with the state, here, rather
@@ -7556,9 +7562,12 @@ class Simulator:
         # (issue #693), where reset() cleared them.
         start_state = self._model.get_state()
         start_carry = self._capture_carryover_state()
+        start_held = self._model._conc_set
+        start_held = None if start_held is None else dict(start_held)
         # Issue #1701: that start, said of each replicate and warned of where it
         # is the end of a run with the clock set back, as a second run() is.
         started_from, start_vector = _start_record(self._model._core, start_state)
+        start_set = self._model._start_set(start_vector, started_from)
         _warn_if_start_restarts_the_clock(
             self._model,
             t_start,
@@ -7611,6 +7620,7 @@ class Simulator:
                 sample_times=None,
                 timeout=eff_timeout,
                 carry=(None if start_carry[3] is None else (start_carry[3][0], start_carry[3][3])),
+                concentrations_set=start_set,
             )
             self._warn_ssa_boundary(r)
             return r
@@ -7662,6 +7672,8 @@ class Simulator:
             finally:
                 self._model.set_state(start_state)
                 self._restore_carryover_state(start_carry)
+                # ...and the species set in it (issue #2014).
+                self._model._conc_set = None if start_held is None else dict(start_held)
 
         # As run_batch's rows (issue #1369).
         if self._stop_conditions:
@@ -8257,29 +8269,35 @@ class Simulator:
         plus, minus = out
         return (plus - minus) / (2.0 * h), np.maximum(np.abs(plus), np.abs(minus))
 
-    def _capture_start_undo(self) -> tuple[np.ndarray, Any, bool, dict]:
+    def _capture_start_undo(self) -> tuple[np.ndarray, Any, bool, dict, dict | None]:
         """What ``run(start="initial")``'s reset changes, to put back if the run
         raises before it has a result (issue #1701): the state, the carry-over
         :meth:`_capture_carryover_state` holds (which the reset clears), the SSA
-        counts mark, and the declared IC sensitivities the reset drops."""
+        counts mark, the declared IC sensitivities the reset drops, and the
+        species set in the state (issue #2014)."""
         core = self._model._core
+        held = self._model._conc_set
         return (
             np.array(core.get_state(), dtype=np.float64),
             self._capture_carryover_state(),
             bool(core.ssa_counts_stored),
             {k: dict(v) for k, v in self._model._declared_ic_sens.items()},
+            None if held is None else dict(held),
         )
 
-    def _undo_start_reset(self, undo: tuple[np.ndarray, Any, bool, dict] | None) -> None:
+    def _undo_start_reset(
+        self, undo: tuple[np.ndarray, Any, bool, dict, dict | None] | None
+    ) -> None:
         """Put back what :meth:`_capture_start_undo` captured; no-op for ``None``."""
         if undo is None:
             return
-        state, carry, ssa_counts, declared = undo
+        state, carry, ssa_counts, declared, held = undo
         core = self._model._core
         core.set_state(state)
         core.ssa_counts_stored = ssa_counts
         self._restore_carryover_state(carry)
         self._model._declared_ic_sens = declared
+        self._model._conc_set = held
 
     def _capture_carryover_state(
         self, core: Any = None
@@ -8555,6 +8573,13 @@ class Simulator:
         # post-scan restore point). Captured even for reset_conc=False so the
         # model can be rewound afterward.
         invocation_state = self._model.get_state()
+        # ...and the species the caller set in it, which set_state forgets
+        # (issue #2014): the model's own tracking, to leave it as found, and
+        # what a point that starts from that state may claim, None where a
+        # run has written it, since a point's restore clears that mark.
+        invocation_held = self._model._conc_set
+        invocation_held = None if invocation_held is None else dict(invocation_held)
+        point_held = self._model._start_set(invocation_state)
         # run() now advances the interactive clock with the state (issue #553),
         # so the clock is part of what the finally: below puts back — otherwise a
         # scan would leave it at the last point's end time over a rewound model.
@@ -8613,6 +8638,7 @@ class Simulator:
                 self._model.restore_concentrations(reset_to)
             else:
                 self._model.set_state(invocation_state)
+                self._model._conc_set = None if point_held is None else dict(point_held)
             # Issue #141: the restore above declares this point a fresh start from
             # the invocation baseline, but neither set_state nor
             # restore_concentrations clears GH #210's carry-over marker — and the
@@ -8801,6 +8827,7 @@ class Simulator:
             # Leave the persistent model + simulator as we found them.
             self._model.set_param(parameter, original_value)
             self._model.set_state(invocation_state)
+            self._model._conc_set = None if invocation_held is None else dict(invocation_held)
             self._current_time = invocation_time
             self._model._last_run_end = invocation_run_end
             self._restore_carryover_state(invocation_sens)
@@ -8949,6 +8976,7 @@ class Simulator:
         # Where the row starts, its initial conditions by construction, and
         # the parameters it starts with, for its record (issues #1701, #1703).
         row_started, row_start_state = _start_record(clone._core)
+        row_set = clone._start_set(row_start_state, row_started)
         start_params = _record.parameter_values(clone)
         row_carry = (clone._core.event_carry(), clone._core.ssa_counts_stored)
 
@@ -9144,6 +9172,7 @@ class Simulator:
             jacobian=row_jacobian,
             carry=row_carry,
             model=clone,
+            concentrations_set=row_set,
         )
         return result
 
@@ -13013,6 +13042,9 @@ class Simulator:
         for name, value in snapshot["species"].items():
             with contextlib.suppress(Exception):
                 self._model.set_concentration(name, value)
+        # Written through set_concentration, but a snapshot's state, which an
+        # earlier run may have computed: no start the caller set (issue #2014).
+        self._model._conc_set = None
 
         # ...and the event state the snapshot's run left (issue #693). A
         # snapshot from before that existed has none: a fresh start.

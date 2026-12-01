@@ -186,9 +186,12 @@ WHAT_RUNS_IT = {
     "backend": "an ODE run with both paths here: a C compiler for the compiled one, and no "
     "forward sensitivities, which only compiled code computes",
     "second_engine": "an SBML or Antimony model loaded from a file, unchanged since its "
-    "load, run over a time span (t_span or sample_times) from its initial state, each "
-    "parameter the run changed a global parameter of the file that no rule and no initial "
-    "assignment sets, with libRoadRunner installed (pip install 'bngsim[roadrunner]')",
+    "load, run over a time span (t_span or sample_times) from its initial state or from it "
+    "with species set by set_concentration (not from where another run ended, a set_state "
+    "or a restored named snapshot), each parameter the run changed a global parameter of "
+    "the file that no rule and no initial assignment sets, each species set one the file "
+    "does not declare constant and no rule sets, in a compartment of constant size, of a "
+    "file with no events, with libRoadRunner installed (pip install 'bngsim[roadrunner]')",
     "sensitivity": "an ODE run that computed forward sensitivities (Simulator("
     "sensitivity_params=...) or sensitivity_ic=...) and did not stop at a steady state",
     "sensitivity_fd": "an ODE run that computed forward sensitivities and did not stop at a "
@@ -1863,16 +1866,29 @@ FILE_CHANGED = "the model file changed after the run's model was loaded from it"
 class FileRun:
     """How another engine makes a run again from its model file (issue
     #2014): the run's parameters that are not the file's, by the file's ids,
-    which the engine sets through its own API, and the run's output times
-    where it was given ``sample_times``. :func:`file_run` makes one."""
+    which the engine sets through its own API; the species whose start the
+    caller set with ``set_concentration`` to other than the file's, with the
+    concentration each was given, which the engine sets in its start as the
+    quantity it holds the species as; and the run's output times where it was
+    given ``sample_times``. :func:`file_run` makes one."""
 
-    def __init__(self, parameters: dict[str, float], times: list[float] | None) -> None:
+    def __init__(
+        self,
+        parameters: dict[str, float],
+        times: list[float] | None,
+        starts: dict[str, float] | None = None,
+    ) -> None:
         self.parameters = parameters
         self.times = times
+        self.starts = dict(starts or {})
 
     def applied(self) -> dict[str, Any]:
         """The verdict's ``applied``: what the engine was given beyond the file."""
-        return {"parameters": dict(self.parameters), "sample_times": self.times}
+        return {
+            "parameters": dict(self.parameters),
+            "concentrations": dict(self.starts),
+            "sample_times": self.times,
+        }
 
     def stamp(self, v: dict[str, Any], engine: str) -> dict[str, Any]:
         """*v* with ``applied`` and its note's clause where the engine's run
@@ -1886,6 +1902,7 @@ class FileRun:
     def said(self, engine: str) -> str:
         """The note's clause on what *engine* was given, or ``""``."""
         parts = [f"{p} = {v:g}" for p, v in self.parameters.items()]
+        parts += [f"start {s} = {v:g}" for s, v in self.starts.items()]
         if self.times is not None:
             parts.append(f"its {len(self.times)} sample times")
         if not parts:
@@ -1933,6 +1950,45 @@ def _not_settable(model: Any, pid: str) -> str | None:
     return None
 
 
+def _not_settable_species(model: Any, sid: str) -> str | None:
+    """Why the species *sid*, whose start a run set with ``set_concentration``,
+    cannot be given that start by its id in another engine reading the
+    libSBML *model*, or None where it can (issue #2014): a species of the file
+    that it does not declare constant and that no rule sets, in a compartment
+    whose size the file gives as a constant, set by no rule, initial
+    assignment or event, so that the concentration bngsim holds is the one
+    the engine reads at the start, whether the file holds the species as an
+    amount or a concentration."""
+    species = model.getSpecies(sid)
+    if species is None:
+        return "the file has no species of that id"
+    if species.getConstant():
+        return "the file declares it constant"
+    if model.getRuleByVariable(sid) is not None:
+        return "the file sets it by a rule"
+    cid = species.getCompartment()
+    comp = model.getCompartment(cid)
+    sized = comp is not None and comp.isSetSize() and comp.getConstant()
+    if sized:
+        size = float(comp.getSize())
+        sized = math.isfinite(size) and size > 0.0
+    moved = (
+        model.getRuleByVariable(cid) is not None
+        or model.getInitialAssignmentBySymbol(cid) is not None
+        or any(
+            ea.getVariable() == cid
+            for ev in model.getListOfEvents()
+            for ea in ev.getListOfEventAssignments()
+        )
+    )
+    if not sized or moved:
+        return (
+            f"its compartment {cid}'s size is not a constant of the file (declared constant, "
+            "given, and set by no rule, initial assignment or event)"
+        )
+    return None
+
+
 def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
     """How another *engine* makes the run again from the model file alone, or
     the check *name*'s skip verdict where it cannot. It can where the run
@@ -1944,19 +2000,42 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
     parameter of the file that no rule and no initial assignment sets (issue
     #2014). A parameter that follows one of those through an expression
     follows it in both engines, and the run must have started from the
-    initial state the file gives at the run's parameters. Shared by
+    initial state the file gives at the run's parameters, but for the species
+    the caller set with ``set_concentration`` (the record's
+    ``concentrations_set``), each of which the engine is given where it can
+    be (:func:`_not_settable_species`). A start written any other way (the
+    end of another run, ``set_state``, a restored named snapshot) is a skip:
+    the engine is given only what the file and the caller gave, never a state
+    bngsim computed. Shared by
     :func:`_second_engine` and the AMICI check (:mod:`bngsim._check_amici`),
     whose runs read the file and nothing the session did to the model."""
     import hashlib
 
     model = ctx.rec.get("model") or {}
-    if ctx.run.get("started_from") != "initial":
+    # The species the caller set in the start (issue #2014); a record that
+    # holds none, of a start from the initial state, has none set.
+    set_by_caller = ctx.run.get("concentrations_set")
+    if set_by_caller is None and ctx.run.get("started_from") != "initial":
+        how = (
+            "it continued another run, or set_state or a restored snapshot wrote its start"
+            if "concentrations_set" in ctx.run
+            else "its record, from an earlier bngsim, does not say how its start was set"
+        )
         return _verdict(
             name,
             "skip",
-            note=f"the run did not start from the model's initial state (it continued another "
-            f"run, or a species was set): {engine} is given the run's parameters and sample "
-            "times, not a start of its own",
+            note="the run did not start from the model's initial state with only "
+            f"set_concentration's changes ({how}): {engine} is given the run's parameters, the "
+            "species set by set_concentration and its sample times, not a state bngsim computed",
+        )
+    set_by_caller = dict(set_by_caller or {})
+    carried = (ctx.run.get("start_carry") or {}).get("events")
+    if set_by_caller and carried is not None:
+        return _verdict(
+            name,
+            "skip",
+            note="the run's start, with species set by set_concentration, carries the events' "
+            f"state an earlier run left, which {engine} cannot be given",
         )
     if model.get("edits"):
         return _verdict(name, "skip", note="the model was changed after its load")
@@ -2011,15 +2090,26 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
     primary = set(fresh.primary_param_names)
     moved = {p: ab for p in fresh.param_names if p in primary for ab in [differs(p)] if ab}
     given: dict[str, float] = {}
+    doc: Any = None
+
+    def file_doc() -> Any:
+        """The file's libSBML model, read once; a str where it cannot be."""
+        nonlocal doc
+        if doc is None:
+            from bngsim._check_amici import _sbml_text
+
+            sbml, why = _sbml_text(str(path), str(model.get("format")), sha256)
+            if sbml is None:
+                doc = why
+            else:
+                import libsbml
+
+                doc = libsbml.readSBMLFromString(sbml).getModel()
+        return doc
+
     if moved:
-        from bngsim._check_amici import _sbml_text
-
-        sbml, why = _sbml_text(str(path), str(model.get("format")), sha256)
-        if sbml is None:
-            return _verdict(name, "skip", note=why)
-        import libsbml
-
-        doc = libsbml.readSBMLFromString(sbml).getModel()
+        if isinstance(file_doc(), str):
+            return _verdict(name, "skip", note=doc)
         for p, (a, b) in moved.items():
             why_not = _not_settable(doc, p)
             if why_not:
@@ -2041,29 +2131,80 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
                 "at the run's parameters",
             )
     start = ctx.run.get("start_state")
-    if start is None or not np.allclose(
-        np.asarray(start, dtype=float),
-        np.asarray(fresh.get_state(), dtype=float),
-        rtol=1e-12,
-        atol=0.0,
-        equal_nan=True,
-    ):
+    own = np.asarray(fresh.get_state(), dtype=float)
+    if start is None or len(start) != own.size:
         return _verdict(
             name,
             "skip",
             note="the run did not start from the file's initial state at its parameters",
         )
+    start = np.asarray(start, dtype=float)
+    index = {s: i for i, s in enumerate(fresh.species_names)}
+    free = np.ones(own.shape, dtype=bool)
+    starts: dict[str, float] = {}
+    for s, v in set_by_caller.items():
+        i = index.get(s)
+        if i is None:
+            return _verdict(
+                name,
+                "skip",
+                note=f"the run's start sets {s}, which the file's model has no species of",
+            )
+        value = float(v)
+        x = float(start[i])
+        if not (x == value or (math.isnan(x) and math.isnan(value))):
+            return _verdict(
+                name,
+                "skip",
+                note=f"the run's start holds {s} = {x:g}, not the {value:g} set_concentration "
+                "gave it",
+            )
+        free[i] = False
+        # A species set to the file's own start is no change to give.
+        if not (x == own[i] or (math.isnan(x) and math.isnan(own[i]))):
+            starts[s] = value
+    if not np.allclose(start[free], own[free], rtol=1e-12, atol=0.0, equal_nan=True):
+        return _verdict(
+            name,
+            "skip",
+            note="the run did not start from the file's initial state at its parameters"
+            + (", but for the species set_concentration set" if set_by_caller else ""),
+        )
+    if starts:
+        if isinstance(file_doc(), str):
+            return _verdict(name, "skip", note=doc)
+        for s, v in starts.items():
+            why_not = _not_settable_species(doc, s)
+            if why_not:
+                return _verdict(
+                    name,
+                    "skip",
+                    note=f"the run's start sets {s} = {v:g} (set_concentration), and "
+                    f"{why_not}, so {engine} is not given it",
+                )
+        if doc.getNumEvents():
+            # An engine reads each trigger's value at the start from the file's
+            # start when it loads the file (libRoadRunner fires a t0 event
+            # then), before a start of the run's own is set.
+            s, v = next(iter(starts.items()))
+            return _verdict(
+                name,
+                "skip",
+                note=f"the run's start sets {s} = {v:g} (set_concentration), and the file has "
+                f"events, whose triggers {engine} reads at the file's start, not the run's",
+            )
     times = None
     if ctx.run.get("sample_times") is not None:
         times = [float(t) for t in np.asarray(ctx.result._time, dtype=float)]
-    return FileRun(given, times)
+    return FileRun(given, times, starts)
 
 
 def _second_engine(ctx: _Context) -> dict[str, Any]:
     """The run made again in libRoadRunner, from the model file, where it can be
     made the same (:func:`file_run`): an SBML or Antimony model, unchanged
     since its load, run from its initial state, with the run's parameters
-    where they are not the file's and its sample times."""
+    where they are not the file's, the species the caller set in its start
+    and its sample times."""
     name = "second_engine"
     model = ctx.rec.get("model") or {}
     fmt = model.get("format")
@@ -2112,6 +2253,15 @@ def _rr_compare(ctx: _Context, roadrunner: Any, run: FileRun) -> dict[str, Any]:
             for p, value in run.parameters.items():
                 rr.setValue(f"init({p})", float(value))
             rr.reset()
+        # Each species the caller set: its value now, after what the file
+        # computes at the start, so that nothing the file derives from the
+        # species' own start (an initial assignment of another) follows it,
+        # as set_concentration leaves those in bngsim. The value is a
+        # concentration, which libRoadRunner's [S] is for every species: for
+        # one the file holds in amounts it sets the amount to that times
+        # libRoadRunner's own size of the compartment (issue #2014).
+        for s, value in run.starts.items():
+            rr.setValue(f"[{s}]", float(value))
         assert ctx.rtol is not None and ctx.atol is not None
         rr.integrator.relative_tolerance = float(ctx.rtol)
         rr.integrator.absolute_tolerance = (
