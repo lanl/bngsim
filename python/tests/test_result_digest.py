@@ -737,6 +737,13 @@ def test_a_stack_that_is_not_draws_of_one_run_has_no_standard_error():
     block = np.array([[[1.0], [2.0], [3.0]], [[1.0], [2.0], [5.0]]])
     d = _stack(t, block).digest()
     assert d["replicates"] is None and _row(d, "y")["last_sem"] is None
+    # Nor can one whose record gives its method and not where its rows differ,
+    # as a file written before records said so does.
+    older = _stack(t, block)
+    older._record_frozen = {"run": {"method": "ssa", "seed": None}}
+    assert older._record_differs is None
+    d = older.digest()
+    assert d["replicates"] is None and _row(d, "y")["last_sem"] is None
 
 
 def test_a_replicate_stack_keeps_its_standard_error_through_a_file(tmp_path):

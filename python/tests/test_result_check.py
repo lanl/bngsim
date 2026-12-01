@@ -146,6 +146,9 @@ def test_a_stack_of_stochastic_runs_that_are_not_replicates_is_refused():
     bare = Result(_time=t, _species=block, _observables=block)
     with pytest.raises(UsageError, match="record"):
         bare.check()
+    bare._record_frozen = {"run": {"method": "ssa", "seed": None}}  # an older file's
+    with pytest.raises(UsageError, match="does not say how its rows were run"):
+        bare.check()
 
 
 # ─── A stack of replicates (issue #2017) ─────────────────────────────────────
