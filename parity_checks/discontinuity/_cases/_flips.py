@@ -2038,7 +2038,8 @@ WHY.update(
         "corner_refused": "on the runs that failed, the columns were refused by parameters, the two switches read as crossing at one instant (sens.refused_for_parameters), where D15 owes the run's own refusal, solver.branch_not_unique (#2055)",
         "many_cols": "on the runs that failed, a copy's dY/dk came back past the judge's 1,000 times its tolerance (at most 1,446, against a median of 360 to 660): the error a copy's crossing carries grows with the crossings before its own",
         "carrier_many_low": "passed all 480 runs, at 21 times its tolerance (15 with k's and th's columns), where rtol 1e-8 reads 446 (595) and 1e-10 605 (659): the error a copy's crossing carries grows with the crossings before its own (at rtol 1e-8, Y of the first tenth of the 300 copies at a median of 6 times its tolerance, the last tenth's at 369; the worst of 30 copies at 38), least at rtol 1e-6, low enough that 1e-8's counts as a rise of more than ten times on every draw: left out so the row holds",
-        "carrier_near_floor": "passed all 480 runs, at 11 to 55 times its tolerance at rtol 1e-12 (a median of 19), the floor every case meets there (G11), where rtol 1e-8 reads 0.28 on the aligned grid's two rows and so allows no more than the convergence rule's floor of 30: past it on 231 draws; left out so the row holds (a microsecond before the tie, rtol 1e-6's refusal is marked, and its group has no row)",
+        "carrier_near_floor": "passed all 480 runs, at 11 to 55 times its tolerance at rtol 1e-12 (a median of 19), the floor every case meets there (G11), where rtol 1e-8 reads 0.28 on the aligned grid's two rows and so allows no more than the convergence rule's floor of 30: past it on 231 draws; left out so the row holds (a millionth before the tie, rtol 1e-6's refusal is marked, and its group has no row)",
+        "carrier_located_480": "passed all 480 runs, but on one (d = -7.09e-12) Y at the crossing came back 1.05e-7 short of its threshold of 7, 129 times its tolerance against a median of 3.9 (a crossing on the state located off in time, #2005's kind), as on #1914's 545 runs, enough that its group's convergence row failed: left out so the row holds",
         "carrier_located_twin": "passed all 480 runs, but on one (d = -7.09e-12) its error rose to 129 times its tolerance against a median of 3.9, the draw on which the interpreter's point carries its row (a crossing on the state located off in time, #2005's kind), enough that its group's convergence row failed: left out so the row holds",
         "carrier_2025_twin": "passed all 480 runs, but on 4 its error rose to 463 times its tolerance, as the interpreter's point's does (#2025's exit offset), enough that its group's convergence row failed: left out so the row holds",
         "near_527_20": "passed all 480 runs, but at up to 527 times its tolerance against a median of 20: within 2 times of the allowance from a low median, or within 1.5 times of it",
@@ -2269,7 +2270,7 @@ FLIPS_2046_3 = {
     "slide_curved[cY=0.4]|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (0, "chatter_type"),
     "slide_curved[q=8.0]|rtol=1e-12,grid=u31,sens=none": (
         0,
-        "timed out on all 24 of its runs here (a point that times out is run 24 times), where its neighbours on the interpreter, and it on #1915's 480 runs on the compiled code, failed every run, as a time-out past the 1 s budget on some and CV_CONV_FAILURE on others (#2021): no one strict mark holds it",
+        "as a time-out past the 1 s budget, where its neighbours on the interpreter, and it on #1915's 480 runs on the compiled code, failed every run as a time-out on some and CV_CONV_FAILURE on others (#2021): no one strict mark holds it",
     ),
     "slide_curved[q=8.0]|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (0, "chatter_type"),
     "slide_curved[q=8.0]|rtol=1e-12,grid=u4,sens=none": (0, "chatter_type"),
@@ -2422,13 +2423,16 @@ FLIPS_2046_3 = {
         480,
         "carrier_near_floor",
     ),
-    "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none": (545, "carrier_located"),
+    "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none": (480, "carrier_located_480"),
     "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none,engine=ode-compiled": (
         480,
         "carrier_located_twin",
     ),
 }
 
+
+#: Part 3's points that time out were run SHORT_RUNS times, not RUNS_1915.
+from _cases._flips_input import SHORT, SHORT_RUNS  # noqa: E402
 
 #: Every case's flips, by key.
 ALL = {
@@ -2437,7 +2441,7 @@ ALL = {
     **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},
     **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},
     **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},
-    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_3.items()},
+    **{k: (p, w, SHORT_RUNS if k in SHORT else RUNS_1915) for k, (p, w) in FLIPS_2046_3.items()},
 }
 
 

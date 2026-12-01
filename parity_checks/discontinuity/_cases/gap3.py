@@ -145,8 +145,8 @@ def _switch_rest(p: dict) -> dict[str, float]:
     """Where ``X' = if(X < th, s_hi, s_lo) - kd*X`` from 0 comes to rest: at
     s_hi/kd short of th, at s_lo/kd past it, and on th itself where each side's
     flow points into it, a slide's rest (Filippov's)."""
-    lo, hi = p["s_hi"] / p["kd"], p["s_lo"] / p["kd"]
-    return {"X()": lo if lo < p["th"] else hi if hi > p["th"] else p["th"]}
+    below, above = p["s_hi"] / p["kd"], p["s_lo"] / p["kd"]  # each branch's own rest
+    return {"X()": below if below < p["th"] else above if above > p["th"] else p["th"]}
 
 
 def _slide_rest(p: dict) -> dict[str, float]:
@@ -163,7 +163,8 @@ NEWTON_REFUSAL = Owed(
     "SimulationError",
 )
 
-#: The slide's rows: X rises at s_hi below th and falls at s_lo/kd above it.
+#: The slide's rows: below th X heads for s_hi/kd, above th, and above th for
+#: s_lo/kd, below th, so it rests on th.
 SLIDE_ROWS = ({}, {"s_hi": 3.0, "s_lo": 1.0})
 
 CLOCK_WINDOW_NET = """\
@@ -288,7 +289,8 @@ def _many(n: int) -> Case:
             "at once, at 3.47, one batch of n crossings. Its run times are the record phase "
             "3.12 (#2059) compares the new engine's against."
             + (
-                " Plain runs at one rtol only: on main each takes 20 s (s = 0) to 70 s (s = 4)."
+                " Plain runs at one rtol only: on main each takes about 26 s (s = 0) and 91 s "
+                "(s = 4), medians of 480 runs twelve at a time."
                 if plain_only
                 else ""
             )
@@ -593,6 +595,12 @@ ZENO_RESTED = (
     "#2057: Zeno behaviour on a state switch is refused as come to rest on the surface "
     "(run.failed, #1548's rest) as its crossings accumulate, where D6 owes solver.chattering",
 )
+ZENO_COLS = (
+    "SensitivityRefusedForParametersError",
+    "#2057: at rtol 1e-12, a's and b's columns are refused by parameters before the run "
+    "comes to rest, the state held within a few ulp of the surface it approaches too slowly "
+    "for any step, where D6 owes solver.chattering",
+)
 SLIDE_REST = (
     AssertionError,
     "#2058: steady state by integration comes to the slide's rest, right, but reports "
@@ -641,9 +649,9 @@ MARKS = {
         ],
     },
     "zeno_state": {
-        (2057, ZENO_RESTED): [
-            (row, sens, ALL, ("u4", "u31")) for row in TWIST_ROWS for sens in ((), ("a", "b"))
-        ]
+        (2057, ZENO_RESTED): [(row, (), ALL, ("u4", "u31")) for row in TWIST_ROWS]
+        + [(row, ("a", "b"), ALL[:3], ("u4", "u31")) for row in TWIST_ROWS],
+        (2057, ZENO_COLS): [(row, ("a", "b"), ("1e-12",), ("u4", "u31")) for row in TWIST_ROWS],
     },
     "steady_slide": {
         (2058, SLIDE_REST): [(row, (), STEADY, ("steady-integration",)) for row in SLIDE_ROWS]

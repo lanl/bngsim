@@ -213,11 +213,18 @@ def test_newton_owes_a_refusal_on_the_slide_and_integration_its_rest():
 
 
 def test_the_clock_windows_rest_is_the_windows_exposure():
+    """A decays at k while the clock c = kc*t is inside (c1, c2): its rest is
+    exp(-k times the time spent there), measured here on a fine grid of t, not
+    from the reference's formula."""
     c = BY_NAME["steady_clock_window"]
+    t = np.linspace(0.0, 30.0, 3_000_001)
     for row in c.rows():
         p = c.values(row)
-        a = c.reference.fn(p)["A()"]
-        assert a == pytest.approx(math.exp(-p["k"] * (p["c2"] - p["c1"]) / p["kc"]))
+        inside = (p["kc"] * t > p["c1"]) & (p["kc"] * t < p["c2"])
+        exposure = p["k"] * np.count_nonzero(inside) * (t[1] - t[0])
+        rest = c.reference.fn(p)
+        assert rest["A()"] == pytest.approx(math.exp(-exposure), rel=5e-3)
+        assert rest["B()"] == pytest.approx(1.0 - rest["A()"]) and rest["D()"] == 0.0
     # Its clocks run at rates other than 1, which #1794's case does not.
     assert {c.values(r)["kc"] for r in c.rows()} == {2.0, 0.5}
 

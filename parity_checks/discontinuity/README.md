@@ -1365,20 +1365,27 @@ returned.
   for its columns by `warm()`: 6,211 of main's 6,447 `ode` plain rows that
   returned ran on the compiled code, and the interpreter only where a case
   sweeps no columns. Each run type now has a model of its own, and part 3's
-  section measures `ode`'s 6,707 plain points of the 80 cases that sweep
-  columns again, on the interpreter.
-- **The interpreter and the compiled code agree.** Beside the 5,691 compiled
-  twins, the 5,293 plain points that finish give the same error on all 480
-  runs, and the same answer bit for bit wherever compared (each twinned case's
-  base row at rtol 1e-8); the 126 that time out do so on both; and the
-  interpreter's points have the 93 table entries the compiled code's had.
+  section measures `ode`'s 6,707 plain points of the 79 cases that sweep
+  columns below codegen's 256 species again, on the interpreter.
+- **The interpreter and the compiled code agree.** Of the 5,691 compiled
+  twins, the 5,293 whose interpreter point was run 480 times beside them give
+  the same outcomes, and the 5,067 judged on every run the same errors, but for
+  one point that fails every run on both in another mix of time-outs and
+  `CV_CONV_FAILURE` (`slide_curved[b=3.0]` at rtol 1e-12); the base row at rtol
+  1e-8 comes back the same bit for bit in each of the 49 twinned cases where
+  both return; the 126 that time out on the interpreter fail every run on the
+  compiled code too; and the interpreter's points have the 93 table entries the
+  compiled code's had. The other 272 twins are of cases that sweep no columns,
+  whose `ode` points were the interpreter's all along.
 - **`joint_corner`** (D15): on main the run chatters at the corner until its
   1 s runs out at p = q = -1, its c1 and c2 columns refused by parameters at
   some rtols, and at p = -2, q = -0.5 returns one of the two answers (Z on, X
-  back) with no warning: 40 marks on #2055, and 8 table entries that mix those
-  failures.
-- **`zeno_state`** (D6): every run of all 72 points comes to rest on the
-  surface (`run.failed`) where `solver.chattering` is owed (#2057).
+  back) with no warning: 56 marks on #2055 (16 of them on the compiled twins),
+  and 8 table entries that mix those failures.
+- **`zeno_state`** (D6): every run of all 72 points is refused where
+  `solver.chattering` is owed (#2057): as come to rest on the surface
+  (`run.failed`), but at rtol 1e-12, where a's and b's columns are refused by
+  parameters first (6 points).
 - **`steady_slide`** and **`steady_slide_newton`** (D9): the slide's rest comes
   back right with `converged=False` by integration, and by Newton where a
   refusal is owed (#2058). `steady_switch` and `steady_clock_window` are right.
@@ -1392,7 +1399,7 @@ returned.
   with the crossings before its own: at N = 300 and rtol 1e-8, Y of the last
   tenth of the copies at a median of 369 times its tolerance, the first tenth's
   at 6; at rtol 1e-6 it grows least, so the spread row's convergence rows lean
-  on carriers, and a copy's k column passes the judge's 1,000 on 3 or 4 of 480
+  on carriers, and a copy's k column goes past the judge's 1,000 on 3 or 4 of 480
   runs at rtol 1e-10 and 1e-12. A plain run at rtol 1e-8 takes 0.006 s at
   N = 30, 0.45 s at N = 300 and 91 s at N = 3,000 spread (0.002, 0.22 and 26 s
   at once), medians of 480 runs twelve at a time.

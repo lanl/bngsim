@@ -753,6 +753,16 @@ def test_a_mark_that_passes_is_refused(tmp_path, monkeypatch):
     assert [p for p in g.problems if p.startswith(mark) and "marked, but passed 1" in p]
 
 
+def test_a_carrier_carried_over_another_count_of_runs_is_refused():
+    """A carrier's runs passed must be the record's: one carried over another
+    set's count (545 over a section of 480) is stale."""
+    pt = ST.Point("k", "c", n=480, passed=480)
+    assert G._carried_wrong("k", 480, "carrier_x", pt) is None
+    assert "the record holds 480" in G._carried_wrong("k", 545, "carrier_x", pt)
+    pt.passed = 479
+    assert "failed 1 runs" in G._carried_wrong("k", 480, "carrier_x", pt)
+
+
 def test_a_carrier_is_judged_by_its_own_section_only(tmp_path, monkeypatch):
     """A section that claims some of a case's points shares the case with its
     home section; a carrier of the home section's is judged there alone, not
@@ -1946,7 +1956,11 @@ def test_2046s_part_3_claims_the_twins_and_the_near_ties_on_1915s_runs():
     assert _flips.FLIPS_2046_3
     for key, (passed, why) in _flips.FLIPS_2046_3.items():
         assert G._section_of(key) == "2046-3", key
-        assert _flips.ALL[key] == (passed, why, _flips.RUNS_1915)
+        runs = I.SHORT_RUNS if key in I.SHORT else _flips.RUNS_1915
+        assert _flips.ALL[key] == (passed, why, runs)
+    # A point that times out was run SHORT_RUNS times: its entry says so.
+    short = next(k for k in _flips.FLIPS_2046_3 if k in I.SHORT)
+    assert _flips.for_case(short.split("[")[0])[short].startswith("failed all 24 runs")
 
 
 def test_part_3s_own_kinds_name_only_the_failures_their_texts_name():

@@ -214,8 +214,8 @@ QUASI_SPEC = _drain_spec(
 
 #: #2046 part 3's near ties: the event or the time switch a millionth of a time
 #: unit either side of the state crossing (2.2e-7 of t*), within the run's own
-#: accuracy at rtol 1e-6 and 1e-8, where main refuses the columns the order
-#: decides, and outside it at 1e-10 and 1e-12, where it answers them.
+#: accuracy at rtol 1e-6, where main refuses the columns the order decides (its
+#: window is about 5·rtol), and outside it from 1e-8, where it answers them.
 NEAR = 1e-6
 
 
@@ -754,7 +754,7 @@ T_REFUSED = (
 )
 T_NEAR = (
     "SensitivityRefusedForParametersError",
-    "#2056: a microsecond before the tie, at rtol 1e-6, thr's, k's and th's columns are "
+    "#2056: a millionth before the tie, at rtol 1e-6, thr's, k's and th's columns are "
     "refused, the state crossing read as within 5e-6 of the time switch, where the two read "
     "separate rate laws and their order does not matter (G7): no band of D14's permits it",
 )

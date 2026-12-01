@@ -647,9 +647,9 @@ def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
                 kind = f"nearmark_{tag}_{_n(nm[0])}"
                 judged = len(pt.ratios)
                 on = (
-                    f"failed all {n_runs} runs {I.NEAR_MARK_PHRASE[tag]}"
+                    f"failed all {want} runs {I.NEAR_MARK_PHRASE[tag]}"
                     if judged == pt.n
-                    else f"failed all {n_runs} runs, {judged} of them {I.NEAR_MARK_PHRASE[tag]} "
+                    else f"failed all {want} runs, {judged} of them {I.NEAR_MARK_PHRASE[tag]} "
                     f"and the rest with its row on a stop come back short (#1799)"
                 )
                 over = "" if judged == pt.n else f" over those {judged}"
@@ -674,7 +674,7 @@ def _section(g: Generated, sec, pts: dict[str, ST.Point], cases: dict) -> None:
             elif sec.band:
                 kind = f"near_{_n(nr[0])}_{_n(nr[1])}"
                 why[kind] = (
-                    f"passed all {n_runs} runs, but at up to {_n(nr[0])} times its tolerance "
+                    f"passed all {want} runs, but at up to {_n(nr[0])} times its tolerance "
                     f"against a median of {_n(nr[1])}: within 2 times of the allowance from a "
                     f"low median, or within {BAND:g} times of it"
                 )
@@ -725,7 +725,11 @@ def _section_of(key: str) -> str | None:
 def _carried_wrong(key: str, passed: int, kind: str, pt: ST.Point) -> str | None:
     """Why the record contradicts a carried entry, or None."""
     if kind.startswith("carrier"):
-        return None if pt.passed == pt.n else f"{key}: a carrier, but failed {pt.failed} runs"
+        if pt.passed != pt.n:
+            return f"{key}: a carrier, but failed {pt.failed} runs"
+        if passed != pt.n:
+            return f"{key}: carried as a carrier over {passed} runs, the record holds {pt.n}"
+        return None
     if passed == pt.n and pt.passed != pt.n:
         return f"{key}: carried as passing every run here, but failed {pt.failed} of {pt.n}"
     if passed == 0 and pt.passed:

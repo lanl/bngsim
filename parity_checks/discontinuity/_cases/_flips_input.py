@@ -493,8 +493,15 @@ SECTIONS = (
                 "passed all 480 runs, at 11 to 55 times its tolerance at rtol 1e-12 (a median "
                 "of 19), the floor every case meets there (G11), where rtol 1e-8 reads 0.28 on "
                 "the aligned grid's two rows and so allows no more than the convergence rule's "
-                "floor of 30: past it on 231 draws; left out so the row holds (a microsecond "
+                "floor of 30: past it on 231 draws; left out so the row holds (a millionth "
                 "before the tie, rtol 1e-6's refusal is marked, and its group has no row)"
+            ),
+            "carrier_located_480": (
+                "passed all 480 runs, but on one (d = -7.09e-12) Y at the crossing came back "
+                "1.05e-7 short of its threshold of 7, 129 times its tolerance against a median "
+                "of 3.9 (a crossing on the state located off in time, #2005's kind), as on "
+                "#1914's 545 runs, enough that its group's convergence row failed: left out so "
+                "the row holds"
             ),
             "carrier_located_twin": (
                 "passed all 480 runs, but on one (d = -7.09e-12) its error rose to 129 times "
@@ -525,7 +532,6 @@ CARRIED = {
         for g in ("u4", "u31", "offset31")
     },
     "floor_state[k=0.2]|rtol=1e-10,grid=u4,sens=none": (480, "carrier_floor_steps"),
-    "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none": (545, "carrier_located"),
     "step_state[k2=5.0]|rtol=1e-08,grid=offset31,sens=k1+k2+th": (545, "carrier_low"),
     "coincident_state[th2=1.0]|rtol=1e-12,grid=aligned2,sens=k0+d1+d2": (480, "review_short"),
     "coincident_state[th2=1.0]|rtol=1e-12,grid=aligned2,sens=k0+d1+d2+th1+th2": (
@@ -662,6 +668,7 @@ CARRIED = {
         )
         for g in ("aligned31", "u31")
     },
+    "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none": (480, "carrier_located_480"),
     "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none,engine=ode-compiled": (
         480,
         "carrier_located_twin",
@@ -676,10 +683,9 @@ CARRIED = {
     },
     "slide_curved[q=8.0]|rtol=1e-12,grid=u31,sens=none": (
         0,
-        "timed out on all 24 of its runs here (a point that times out is run 24 times), "
-        "where its neighbours on the interpreter, and it on #1915's 480 runs on the compiled "
-        "code, failed every run, as a time-out past the 1 s budget on some and "
-        "CV_CONV_FAILURE on others (#2021): no one strict mark holds it",
+        "as a time-out past the 1 s budget, where its neighbours on the interpreter, and it "
+        "on #1915's 480 runs on the compiled code, failed every run as a time-out on some "
+        "and CV_CONV_FAILURE on others (#2021): no one strict mark holds it",
     ),
 }
 
@@ -893,4 +899,4 @@ KIND_OVERRIDES: dict[str, tuple[str, str]] = {
 NEAR_MARK_PHRASE = {"moved": "with #1998's moved state"}
 
 #: The table's last lines, as written.
-TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_3.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'
+TAIL = '#: Part 3\'s points that time out were run SHORT_RUNS times, not RUNS_1915.\nfrom _cases._flips_input import SHORT, SHORT_RUNS  # noqa: E402\n\n#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n    **{k: (p, w, SHORT_RUNS if k in SHORT else RUNS_1915) for k, (p, w) in FLIPS_2046_3.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'

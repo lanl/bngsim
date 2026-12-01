@@ -2504,7 +2504,8 @@ def _decay(p: dict, t, x0: float, name: str) -> tuple[dict, dict]:
 #: How near an instant a state crossing may fall, relatively, for the columns
 #: whose order it decides to be refused by name (#2046 part 3's decision): far
 #: wider than any band of the run's own tolerance the suite sweeps (main's is
-#: about 50·rtol·t*), and far narrower than a time unit. The band itself is
+#: about 5·rtol: 5.0e-6 at rtol 1e-6, 5e-8 at 1e-8), and far narrower than a
+#: time unit. The band itself is
 #: #1917's table's to set; inside this one a refusal is permitted at every rtol,
 #: and a column returned must be the true order's.
 TIE_BAND = 1e-4

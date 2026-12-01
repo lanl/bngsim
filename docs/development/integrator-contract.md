@@ -537,7 +537,7 @@ rows cross all at one instant, a batch of N, and whose `s = 4` rows cross one
 at a time (#1781's "many switches" risk, #1727). Their answers are right, but a
 copy's error grows with the crossings before its own: at N = 300 and rtol 1e-8,
 Y of the last tenth of the copies comes back at a median of 369 times its
-tolerance, the first tenth's at 6, and a copy's k column passes the judge's
+tolerance, the first tenth's at 6, and a copy's k column goes past the judge's
 1,000 on 3 or 4 of 480 runs at rtol 1e-10 and 1e-12. Their run times are the
 record #2059 compares the new engine's with: on main a plain run at rtol 1e-8
 takes 0.006 s at N = 30, 0.45 s at N = 300 and 91 s at N = 3,000 with the copies
@@ -724,9 +724,10 @@ twisting oscillator x'' = -a·sign(x) - b·sign(x'), a > b > 0, as two species,
 whose crossings of both its surfaces come each q = sqrt((a - b)/(a + b)) times
 the gap before the last, and accumulate at a time worked out in closed form.
 Every window reaches it, so every point owes D6's refusal whatever K and the
-floor come to be; today the runs are refused as come to rest on the surface,
-`run.failed` (#2057), on every run of its 72 points.
-Not to trip: `event_state_reset`,
+floor come to be; today every run of its 72 points is refused as come to rest
+on the surface, `run.failed` (#2057), but at rtol 1e-12, where a's and b's
+columns are refused by parameters first, the state held within a few ulp of
+the surface (6 points). Not to trip: `event_state_reset`,
 `periodic_window` and `many_crossings`, one switch on a clock's state crossed 300
 times (#2080: kx's, w's and c's columns are refused as a tie with themselves;
 k's, with a row on each crossing, comes back with those rows moved off their
@@ -810,11 +811,16 @@ code (`Axes.plain_engines`), beside its `ode` point: 5,691 points in 70
 cases, all but four that `_cases/gap3.py` names with its reason:
 `cube_switch`, which runs both already (#1802: the compiled run never takes the
 switch; #1989 on both), a case whose plain run is not swept, and the two copies
-of many switches past 256 species. The two agree on every point they both run:
-the 5,293 that finish give the same error on all 480 runs, and the same answer
-bit for bit wherever compared (each case's base row at rtol 1e-8, 49 cases), and
-the 126 that time out do so on both; the interpreter's plain points have the
-flip table's entries the compiled code's had. The JAX path:
+of many switches past 256 species. The two agree: the 5,293 twins whose
+interpreter point was run 480 times beside them give the same outcomes on its
+runs, and the 5,067 judged on every run the same errors, but for one point that
+fails every run on both, timed out or CVODE's `CV_CONV_FAILURE` in another mix
+(`slide_curved` at rtol 1e-12); the base row at rtol 1e-8 comes back the same
+bit for bit in each of the 49 twinned cases where both return; the 126 points
+that time out on the interpreter (run 24 times) fail every run on the compiled
+code too; and the interpreter's plain points have the flip table's entries the
+compiled code's had. 272 twins are of cases that sweep no columns, whose `ode`
+points were the interpreter's all along. The JAX path:
 `diffrax_gaussian` (#1795, a smooth pulse with no switch), `diffrax_window`
 (`time_window`'s pulse, which it splits its run at, right today) and
 `diffrax_state` (`step_state`'s switch on the state, which it refuses by name, a
@@ -856,7 +862,7 @@ the narrower classes below (D12).
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |
 | the columns of a parked stretch whose exit lies inside the run | permitted | `SensitivityRefusedForParametersError` (`parked_on_surface`), or `SensitivityRefusedDuringRunError` naming the branch it holds (`parked_event_onto`) | G9 | `parked_on_surface`, `parked_event_onto` |
 | a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
-| chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface: #2057) |
+| chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface, or at rtol 1e-12 a's and b's columns refused by parameters: #2057) |
 | two switches located together whose joint classification has more than one solution | owed (D15) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (today it chatters to its budget, or returns one answer with no warning: #2055) |
 | a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
 | a switch a path cannot follow | owed | that path's refusal (D9) | G12 | `diffrax_state` (the JAX path's `UsageError`, `usage.method_unsupported`, which it gives today) |
