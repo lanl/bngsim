@@ -5395,9 +5395,11 @@ def _check_rateless_reactions(sbml_model) -> None:
     A reaction with no kineticLaw fell through to a Functional reaction whose
     rate function nothing made, which failed validate() with "references
     unknown function". One whose law had no math, and that moved a species,
-    reached the build with a rate named after the reaction and failed with a
-    bare ExprTk "Undefined symbol", and one that moved none loaded; one whose
-    law was ``<math/>`` failed with "unsupported AST node type" either way.
+    failed at the build (a bare ExprTk "Undefined symbol", or "references
+    unknown function"), and one that moved none loaded; one whose law was
+    ``<math/>`` failed with "unsupported AST node type" either way. A refusal
+    here comes before any of the loader's later ones (an unset parameter, a
+    conversionFactor that names nothing), as it runs first.
     Run before the initialAssignments are evaluated, so one that reads the
     reaction's rate is not the error the caller sees."""
     from bngsim._exceptions import ModelError
@@ -5423,8 +5425,16 @@ def _check_rateless_reactions(sbml_model) -> None:
                 },
             )
         if _rate_math(kl) is None:
+            # libsbml reads an empty <math/>, and MathML it does not know
+            # (<foo/>, <vector/>), as one node of unknown type with no children.
+            what = (
+                "math that libSBML reads as nothing (an empty <math/>, or a MathML "
+                "element it does not know)"
+                if kl.isSetMath()
+                else "no math"
+            )
             raise ModelError(
-                f"Reaction '{rid}' has a kineticLaw with no math, so the file "
+                f"Reaction '{rid}' has a kineticLaw with {what}, so the file "
                 "defines no rate for it. bngsim refuses a reaction whose rate the "
                 "file does not define, as it refuses one with no kineticLaw, rather "
                 "than guess one: a rate of 0 would be a guess, and wrong wherever "
@@ -5443,9 +5453,9 @@ def _check_rateless_reactions(sbml_model) -> None:
 
 
 def _rate_math(kl):
-    """A kineticLaw's math, or ``None`` where it has none: no math element, or
-    an empty one (``<math/>``, which libsbml reads as a node of unknown type
-    with no children), either of which defines no rate."""
+    """A kineticLaw's math, or ``None`` where it defines no rate: no math
+    element, or one libsbml reads as a node of unknown type with no children
+    (an empty ``<math/>``, or MathML it does not know, such as ``<foo/>``)."""
     math = kl.getMath()
     if math is None or (math.getType() == libsbml.AST_UNKNOWN and math.getNumChildren() == 0):
         return None
@@ -6054,9 +6064,10 @@ def _every_id(sbml_model, ids: set[str]) -> set[str]:
     (*ids*), and the others no lookup reads but which are ids of the file all
     the same: the model's own, its function definitions', events', rules',
     initial assignments' and constraints', each event's trigger's, delay's,
-    priority's and assignments', and each reaction's kinetic law's, species
-    references' and local parameters' (Level 3 Version 2 lets each of those
-    have an id)."""
+    priority's and assignments', each reaction's kinetic law's, species
+    references' and local parameters', each unit's, and each list's that
+    holds any of them (Level 3 Version 2 lets each of those have an id; a
+    unit definition's own id is of another namespace)."""
     out = set(ids)
     out.add(sbml_model.getId())
     # getIdAttribute: a rule's and an initial assignment's getId() is the
@@ -6069,20 +6080,40 @@ def _every_id(sbml_model, ids: set[str]) -> set[str]:
         (sbml_model.getNumConstraints(), sbml_model.getConstraint),
     ):
         out.update(get(i).getIdAttribute() for i in range(count))
+    lists = [
+        sbml_model.getListOfFunctionDefinitions(),
+        sbml_model.getListOfUnitDefinitions(),
+        sbml_model.getListOfCompartments(),
+        sbml_model.getListOfSpecies(),
+        sbml_model.getListOfParameters(),
+        sbml_model.getListOfInitialAssignments(),
+        sbml_model.getListOfRules(),
+        sbml_model.getListOfConstraints(),
+        sbml_model.getListOfReactions(),
+        sbml_model.getListOfEvents(),
+    ]
+    for i in range(sbml_model.getNumUnitDefinitions()):
+        units = sbml_model.getUnitDefinition(i).getListOfUnits()
+        lists.append(units)
+        out.update(units.get(k).getIdAttribute() for k in range(units.size()))
     for i in range(sbml_model.getNumEvents()):
         ev = sbml_model.getEvent(i)
         parts = [ev.getTrigger(), ev.getDelay(), ev.getPriority()]
         parts += [ev.getEventAssignment(j) for j in range(ev.getNumEventAssignments())]
         # An event assignment's getId() is the variable it sets, as a rule's.
         out.update(p.getIdAttribute() for p in parts if p is not None)
+        lists.append(ev.getListOfEventAssignments())
     for i in range(sbml_model.getNumReactions()):
         r = sbml_model.getReaction(i)
         for refs in (r.getListOfReactants(), r.getListOfProducts(), r.getListOfModifiers()):
             out.update(refs.get(k).getId() for k in range(refs.size()))
+            lists.append(refs)
         kl = r.getKineticLaw()
         if kl is not None:
             out.add(kl.getIdAttribute())
             out.update(lp.getId() for lp in _kinetic_law_local_params(kl))
+            lists += [kl.getListOfLocalParameters(), kl.getListOfParameters()]
+    out.update(each.getIdAttribute() for each in lists if each is not None)
     out.discard("")
     return out | {_safe_name(i) for i in out}
 
@@ -9063,9 +9094,7 @@ def _build_model_from_sbml_doc_in_context(doc):
                 )
 
         kl = rxn.getKineticLaw()
-        if kl is None:
-            continue
-        math = _rate_math(kl)
+        math = None if kl is None else _rate_math(kl)
         if math is None:  # pragma: no cover - refused in section 0e
             continue
 

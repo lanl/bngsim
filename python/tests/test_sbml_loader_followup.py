@@ -230,14 +230,18 @@ def _empty_law(level: int, version: int, moves: str, law: str | None = "no math"
                 lp.setId("kl")
                 lp.setValue(2.0)
     text = libsbml.writeSBMLToString(doc)
-    if law == "<math/>":
-        empty = '<kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"/></kineticLaw>'
+    mathml = 'xmlns="http://www.w3.org/1998/Math/MathML"'
+    written = {
+        "<math/>": f"<math {mathml}/>",
+        "<math><foo/></math>": f"<math {mathml}><foo/></math>",
+    }
+    if law in written:
         assert text.count("<kineticLaw/>") == 1
-        text = text.replace("<kineticLaw/>", empty)
+        text = text.replace("<kineticLaw/>", f"<kineticLaw>{written[law]}</kineticLaw>")
     return text
 
 
-@pytest.mark.parametrize("law", ["no math", "<math/>", "local, no math"])
+@pytest.mark.parametrize("law", ["no math", "<math/>", "<math><foo/></math>", "local, no math"])
 @pytest.mark.parametrize("moves", ["reactant", "product", "nothing"])
 @pytest.mark.parametrize(("level", "version"), [(2, 4), (3, 1), (3, 2)])
 def test_a3_kinetic_law_without_math_is_refused_as_no_kinetic_law_is(level, version, moves, law):
@@ -257,7 +261,11 @@ def test_a3_kinetic_law_without_math_is_refused_as_no_kinetic_law_is(level, vers
         {"construct": "reaction with a kineticLaw with no math", "where": "reaction:R3"}
     ]
     msg = str(no_math.value)
-    assert "Reaction 'R3' has a kineticLaw with no math" in msg
+    # Math libSBML read as nothing (an empty <math/>, or MathML it does not
+    # know) is said to be that, not to be missing.
+    unread = law in ("<math/>", "<math><foo/></math>")
+    said = "with math that libSBML reads as nothing" if unread else "with no math"
+    assert f"Reaction 'R3' has a kineticLaw {said}" in msg
     assert "Undefined symbol" not in msg and "AST node" not in msg
 
 
