@@ -93,8 +93,10 @@ bngsim check BIOMD0000000700 --experiment figure1.sedml --require tolerance,grid
   approximately, and its runs are then not recorded as the experiment.
 - **What it prints.** The file, its sha256 and BioModels' description, then
   for each run of the file a digest, and for `check` its check. With `--json`:
-  `model`, `experiment` (`file`, `sha256`, `description`, `template`), and
-  `runs`, each with its `index`, `kind`, `label`, `method`, `record` and
+  `model`, `experiment` (`file`, `sha256`, `description`, `template`),
+  `recorded_as_experiment` (whether every run's record names the experiment:
+  false after a lossy step or an algorithm BNGsim does not have, with a line
+  that says so), and `runs`, each with its `index`, `kind`, `label`, `method`, `record` and
   `digest`, a scan's `values`, and for `check` its `check` (a scan's
   `checks`, one per point). `--out` is a directory, as for `run-bngl`.
 - **Exit codes.** `check` exits 6 where any run's check is not ok. A name the

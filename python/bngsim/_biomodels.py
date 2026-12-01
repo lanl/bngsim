@@ -42,6 +42,7 @@ import numbers
 import os
 import re
 import threading
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -250,14 +251,15 @@ def _listing(meta: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, dict[st
     additional = files.get("additional", [])
     if not isinstance(main, list) or not isinstance(additional, list):
         return None, None
-    # A name with a control character in it (a newline) is no file name.
+    # A name with a control, format or separator character in it (a newline,
+    # U+2028, a bidirectional override) is no file name.
     rows = [
         r
         for r in (*main, *additional)
         if isinstance(r, dict)
         and isinstance(r.get("name"), str)
         and r["name"]
-        and not any(ord(c) < 32 or ord(c) == 127 for c in r["name"])
+        and not any(c != " " and unicodedata.category(c)[0] in ("C", "Z") for c in r["name"])
     ]
     listed: dict[str, Any] = {}
     for row in rows:
@@ -313,7 +315,7 @@ def is_template_content(data: bytes) -> bool:
     no change to BioModels' descriptions can take this label off."""
     try:
         root = ET.fromstring(data)
-    except ET.ParseError:
+    except (ET.ParseError, LookupError, ValueError):
         return False
     simulations = [
         e.get("id") or ""
@@ -643,7 +645,8 @@ def _model_file(
     path."""
     try:
         root = ET.fromstring(data)
-    except ET.ParseError as exc:
+    except (ET.ParseError, LookupError, ValueError) as exc:
+        # LookupError: an encoding the XML declaration names that Python lacks.
         raise ConversionError(f"{name} is not a parseable SED-ML document: {exc}") from None
     if _local(root.tag) not in ("sedML", "sedml"):
         raise ConversionError(

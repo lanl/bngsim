@@ -331,8 +331,8 @@ def _not_the_experiment(
         return "rtol= or atol= replaced the tolerances the file gives"
     if origin.get("unmapped_algorithms"):
         return (
-            f"the file names algorithm {', '.join(origin['unmapped_algorithms'])}, which "
-            "BNGsim does not have, and its runs used another method"
+            f"the file's algorithm ({', '.join(origin['unmapped_algorithms'])}) is not one "
+            "BNGsim has, and its runs used another method"
         )
     source = model._source or {}
     if (

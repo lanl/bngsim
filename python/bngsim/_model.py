@@ -4156,9 +4156,10 @@ def _record_source(
     }
 
 
-#: The most output points BNGsim takes from a fetched SED-ML file's time course.
-#: The most any of BioModels' 1,178 curated files asked for on 2026-12-01 was
-#: 1,001; a file is untrusted data, and a run of billions of points can take the
+#: The most output points BNGsim takes from a fetched SED-ML file, over all of
+#: its runs, a scan's points each counted. On 2026-12-01 the most any of
+#: BioModels' curated files asked for was 41,652 (a scan), and 1,001 for one
+#: time course; a file is untrusted data, and billions of points can take the
 #: machine's memory.
 _MAX_FETCHED_POINTS = 1_000_000
 
@@ -4171,9 +4172,11 @@ def _experiment_protocol(model: Model, got: dict[str, Any], exp: dict[str, Any])
 
     The file is untrusted, so it is read from its standard elements only: a
     bngsim annotation in it is not read, since it would replace what the
-    elements say. A time course of more than :data:`_MAX_FETCHED_POINTS`
-    points is refused. An algorithm BNGsim does not have, which the reader runs
-    as an ODE, is kept in the mark, so that no run of it names the experiment.
+    elements say. A file whose runs make more than :data:`_MAX_FETCHED_POINTS`
+    output points in all is refused. An algorithm BNGsim does not have, which
+    the reader runs as an ODE, is kept in the mark, so that no run of it names
+    the experiment: on 2026-12-01, two curated files named one (BIOMD0000000926
+    and BIOMD0000000952), and 1,157 of 1,179 named KISAO:0000694, an ODE solver.
     """
     import dataclasses
     import hashlib
@@ -4188,30 +4191,36 @@ def _experiment_protocol(model: Model, got: dict[str, Any], exp: dict[str, Any])
     sbml = path if path is not None else exp["model"]["data"].decode("utf-8")
     text = _sedml_text(exp["data"], exp["file"])
     spec = _read_sedml_protocol(text, sbml=sbml, by_sbml_ids=True, annotation=False)
+    points = 0
     for step in spec.steps:
         if not isinstance(step, Experiment):
             continue
-        points = len(step.sample_times) if step.sample_times else step.n_points or 0
-        if points > _MAX_FETCHED_POINTS:
-            raise ModelError(
-                f"{exp['file']} of BioModels {entry} asks for {points:,} output points, more "
-                f"than the {_MAX_FETCHED_POINTS:,} BNGsim takes from a fetched file (the most "
-                "any curated BioModels file asked for on 2026-12-01 was 1,001).",
-                code="model.biomodels_unexpected",
-                details={"id": got["id"], "version": got["version"], "experiment": exp["file"]},
-            )
-    # The file parsed before (_biomodels._model_file), so this cannot fail.
+        each = len(step.sample_times) if step.sample_times else step.n_points or 0
+        runs = len(step.scan_values) if step.scan_values else step.scan_points or 1
+        points += each * runs * (2 if step.kind == "bifurcate" else 1)
+    if points > _MAX_FETCHED_POINTS:
+        raise ModelError(
+            f"{exp['file']} of BioModels {entry} asks for {points:,} output points in all, "
+            f"more than the {_MAX_FETCHED_POINTS:,} BNGsim takes from a fetched file (the most "
+            "any curated BioModels file asked for on 2026-12-01 was 41,652).",
+            code="model.biomodels_unexpected",
+            details={"id": got["id"], "version": got["version"], "experiment": exp["file"]},
+        )
+    # The file parsed before (_biomodels._model_file), so this cannot fail. The
+    # algorithm of each simulation a task runs, "" where it names none.
     root = ET.fromstring(exp["data"])
+    run = {e.get("simulationReference") for e in root.iter() if _local(e.tag) == "task"}
     unmapped = sorted(
-        {
-            kid
+        kid or "no algorithm"
+        for kid in {
+            _kisao_id(algo)
             for sim in root.iter()
             if _local(sim.tag) in ("uniformTimeCourse", "steadyState", "oneStep")
+            and sim.get("id") in run
             for algo in sim
             if _local(algo.tag) == "algorithm"
-            and (kid := _kisao_id(algo))
-            and kid not in _KISAO_TO_METHOD
         }
+        if kid not in _KISAO_TO_METHOD
     )
     spec = dataclasses.replace(spec, source=f"BioModels {entry}, {exp['file']}")
     origin = {

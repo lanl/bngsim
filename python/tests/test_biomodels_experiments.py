@@ -284,10 +284,11 @@ def test_the_template_description_is_the_word_template():
     assert not _biomodels.is_template_description(None)
 
 
-def test_a_name_with_a_control_character_is_left_out_of_the_listing(biomodels):
+@pytest.mark.parametrize("odd", ["\n", "\x85", "\u2028", "\u202e", "\t"])
+def test_a_name_with_a_control_character_is_left_out_of_the_listing(biomodels, odd):
     meta = entry.meta()
     meta["files"]["additional"].append(
-        {"name": "x.sedml\nfigure9.sedml", "description": "x", "sha256sum": "0" * 64}
+        {"name": f"x.sedml{odd}figure9.sedml", "description": "x", "sha256sum": "0" * 64}
     )
     biomodels.meta = meta
     listed = bngsim.Model.from_biomodels(ID).describe()["source"]["biomodels_experiments"]
@@ -315,11 +316,21 @@ def test_a_file_in_another_encoding_is_read(biomodels, name):
     assert _a(run)[-1] == pytest.approx(100 * np.exp(-0.25 * 4), rel=1e-6)
 
 
-def test_a_time_course_of_too_many_points_is_refused(biomodels):
+@pytest.mark.parametrize(
+    "name, points", [("huge.sedml", "4,000,000,000,001"), ("hugescan.sedml", "1,230,000,041")]
+)
+def test_a_file_of_too_many_points_is_refused(biomodels, name, points):
+    # A scan's points each count: 30,000,001 values of k, 41 points each.
     with pytest.raises(ModelError) as caught:
-        bngsim.Model.from_biomodels(ID, experiment="huge.sedml")
+        bngsim.Model.from_biomodels(ID, experiment=name)
     assert caught.value.code == "model.biomodels_unexpected"
-    assert "4,000,000,000,001" in str(caught.value)
+    assert points in str(caught.value)
+
+
+def test_an_encoding_there_is_none_of_is_refused_with_a_code(biomodels):
+    with pytest.raises(bngsim.ConversionError, match="nope-9"):
+        bngsim.Model.from_biomodels(ID, experiment="nope.sedml")
+    assert not _biomodels.is_template_content(entry.FILES["nope.sedml"][0])
 
 
 # ─── The model the experiment runs ───────────────────────────────────────────
@@ -547,6 +558,22 @@ def test_an_algorithm_bngsim_does_not_have_is_not_the_experiment(biomodels):
     assert run.result.record["run"]["experiment"] is None
 
 
+def test_a_simulation_no_task_runs_is_not_read_for_its_algorithm(biomodels):
+    model, spec = bngsim.Model.from_biomodels(ID, experiment="unused_sim.sedml")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        run = bngsim.run_protocol(model, spec)[0]
+    assert run.result.record["run"]["experiment"]["file"] == "unused_sim.sedml"
+
+
+def test_an_algorithm_named_by_no_term_is_not_the_experiment(biomodels):
+    with pytest.warns(bngsim.ConversionWarning):
+        model, spec = bngsim.Model.from_biomodels(ID, experiment="noalgorithm.sedml")
+    with pytest.warns(UserWarning, match="no algorithm"):
+        run = bngsim.run_protocol(model, spec)[0]
+    assert run.result.record["run"]["experiment"] is None
+
+
 def test_a_changed_model_is_not_recorded_as_the_experiment(biomodels):
     model, spec = bngsim.Model.from_biomodels(ID, experiment="figure1.sedml")
     model.set_concentration("A", 50.0)
@@ -705,6 +732,7 @@ def test_run_experiment_runs_the_file_and_records_it(command, tmp_path):
     assert done.returncode == 0, done.stderr
     payload = json.loads(done.stdout)
     assert payload["model"] == ID
+    assert payload["recorded_as_experiment"] is True
     assert payload["experiment"]["file"] == "figure1.sedml"
     assert payload["experiment"]["template"] is False
     (run,) = payload["runs"]
@@ -761,13 +789,22 @@ def test_check_of_a_scan_names_each_point(command):
     assert run["record"]["run"]["experiment"]["file"] == "scan.sedml"
 
 
-def test_a_lossy_run_from_the_command_warns_once_and_is_not_the_experiment(command):
-    done, _ = command("run", ID, "--experiment", "lossy.sedml", "--allow-lossy", "--json")
+@pytest.mark.parametrize(
+    "name, extra, why",
+    [
+        ("lossy.sedml", ["--allow-lossy"], "only approximately"),
+        ("unmapped.sedml", [], "KISAO:0000304"),
+    ],
+)
+def test_a_run_not_of_the_file_as_written_says_so_from_the_command(command, name, extra, why):
+    done, _ = command("run", ID, "--experiment", name, "--json", *extra)
     assert done.returncode == 0, done.stderr
-    assert done.stderr.count("ConversionWarning") == 1
-    (run,) = json.loads(done.stdout)["runs"]
-    assert run["record"]["run"]["experiment"] is None
-    done, _ = command("run", ID, "--experiment", "lossy.sedml", "--allow-lossy")
+    # Said once: the read and the check before the run say nothing of it.
+    assert done.stderr.count(why) == 1, done.stderr
+    payload = json.loads(done.stdout)
+    assert payload["recorded_as_experiment"] is False
+    assert payload["runs"][0]["record"]["run"]["experiment"] is None
+    done, _ = command("run", ID, "--experiment", name, *extra)
     assert "no run is recorded as the experiment" in done.stdout
 
 

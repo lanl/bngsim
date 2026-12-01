@@ -83,6 +83,7 @@ def sedml(
     more: str = "",
     changes: str = "",
     tasks: str = "",
+    simulations: str = "",
     steady: bool = False,
     language: str = "urn:sedml:language:sbml",
     algorithm: str = (
@@ -113,7 +114,7 @@ def sedml(
         + "</model>"
         + more
         + "</listOfModels>"
-        + f"<listOfSimulations>{simulation}</listOfSimulations>"
+        + f"<listOfSimulations>{simulation}{simulations}</listOfSimulations>"
         + f'<listOfTasks><task id="task1" modelReference="model" simulationReference="{sim}"/>'
         + tasks
         + "</listOfTasks><listOfDataGenerators>"
@@ -151,16 +152,22 @@ ANNOTATED = sedml(
     more=f'<annotation><protocol xmlns="http://example.org/x">{_EVIL}</protocol></annotation>',
 )
 
-#: A scan of k over 0.25 and 0.5, as a repeatedTask over task1.
-SCAN = sedml(
-    tasks='<repeatedTask id="task2" range="r" resetModel="true"><listOfRanges>'
-    '<vectorRange id="r"><value>0.25</value><value>0.5</value></vectorRange>'
-    '</listOfRanges><listOfChanges><setValue modelReference="model" '
-    "target=\"/sbml:sbml/sbml:model/sbml:listOfParameters/sbml:parameter[@id='k']/@value\" "
-    'range="r"><math xmlns="http://www.w3.org/1998/Math/MathML"><ci> r </ci></math>'
-    '</setValue></listOfChanges><listOfSubTasks><subTask order="1" task="task1"/>'
-    "</listOfSubTasks></repeatedTask>"
-).replace(b'taskReference="task1"', b'taskReference="task2"')
+
+def _scan(values: str) -> bytes:
+    """A scan of k over *values* (a range's XML), as a repeatedTask over task1."""
+    return sedml(
+        tasks='<repeatedTask id="task2" range="r" resetModel="true"><listOfRanges>'
+        + values
+        + '</listOfRanges><listOfChanges><setValue modelReference="model" '
+        "target=\"/sbml:sbml/sbml:model/sbml:listOfParameters/sbml:parameter[@id='k']"
+        '/@value" range="r"><math xmlns="http://www.w3.org/1998/Math/MathML"><ci> r </ci>'
+        '</math></setValue></listOfChanges><listOfSubTasks><subTask order="1" '
+        'task="task1"/></listOfSubTasks></repeatedTask>'
+    ).replace(b'taskReference="task1"', b'taskReference="task2"')
+
+
+#: A scan of k over 0.25 and 0.5.
+SCAN = _scan('<vectorRange id="r"><value>0.25</value><value>0.5</value></vectorRange>')
 
 #: name -> (bytes, description, whether BioModels publishes its sha256)
 FILES: dict[str, tuple[bytes, str | None, bool]] = {
@@ -203,6 +210,30 @@ FILES: dict[str, tuple[bytes, str | None, bool]] = {
         True,
     ),
     "scan.sedml": (SCAN, "SED-ML file of a scan of k.", True),
+    "hugescan.sedml": (
+        _scan('<uniformRange id="r" start="0.1" end="1" numberOfSteps="30000000" type="linear"/>'),
+        "SED-ML file of a scan of very many points.",
+        True,
+    ),
+    "unused_sim.sedml": (
+        sedml(
+            k=0.25,
+            simulations='<steadyState id="unused"><algorithm kisaoID="KISAO:0000282"/>'
+            "</steadyState>",
+        ),
+        "SED-ML file with a simulation no task runs.",
+        True,
+    ),
+    "noalgorithm.sedml": (
+        sedml(algorithm="<algorithm/>"),
+        "SED-ML file whose algorithm names no KiSAO term.",
+        True,
+    ),
+    "nope.sedml": (
+        sedml().replace(b'encoding="UTF-8"', b'encoding="nope-9"'),
+        "SED-ML file in an encoding there is none of.",
+        True,
+    ),
     "ssa.sedml": (
         sedml(algorithm='<algorithm kisaoID="KISAO:0000029"/>'),
         "SED-ML file of a stochastic run.",

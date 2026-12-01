@@ -1980,17 +1980,20 @@ def _experiment(
         + ": "
         + json.dumps(loaded["description"], ensure_ascii=False)
     ]
-    if protocol.lossy:
-        lines.append(
-            "--allow-lossy ran steps BNGsim holds only approximately, so no run is "
-            "recorded as the experiment as it is written"
-        )
     to_check = [
         r
         for run in ran
         for r in (run.result, *run.scan_results, *run.backward_results)
         if r is not None
     ]
+    # run_protocol names the experiment only on runs of the file as it is
+    # written, and warns why where it does not (a lossy step, an algorithm
+    # BNGsim does not have).
+    recorded = bool(to_check) and all(r.record["run"]["experiment"] for r in to_check)
+    if not recorded:
+        lines.append(
+            "no run is recorded as the experiment as it is written; the warning above says why"
+        )
     budget = None
     if checking is not None and to_check:
         budget = args.budget / len(to_check)
@@ -2056,7 +2059,13 @@ def _experiment(
         lines.append(f"{loaded['file']} makes no run")
     if out_dir:
         lines.append(f"arrays written to {out_dir}")
-    payload = {"model": _model_name(args), "experiment": loaded, "runs": runs, "out": out_dir}
+    payload = {
+        "model": _model_name(args),
+        "experiment": loaded,
+        "recorded_as_experiment": recorded,
+        "runs": runs,
+        "out": out_dir,
+    }
     return payload, lines, ok
 
 
