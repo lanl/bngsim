@@ -137,6 +137,10 @@ def test_a_stack_of_stochastic_runs_that_are_not_replicates_is_refused():
         Result.squeeze([first, second]).check()
     with pytest.raises(UsageError, match="seed"):
         Result.squeeze([first, first]).check()  # one draw twice
+    ode = Simulator(examples.load("decay"), method="ode")
+    alike = Result.squeeze([ode.run(t_span=(0, 1), n_points=3, start="initial") for _ in "ab"])
+    with pytest.raises(UsageError, match="deterministic method ode"):
+        alike.check()
     t = np.linspace(0, 1, 3)
     block = np.ones((2, 3, 1))
     bare = Result(_time=t, _species=block, _observables=block)
@@ -206,12 +210,15 @@ def test_next_says_how_many_replicates_bring_the_largest_relative_error_under_on
 def test_a_column_whose_mean_is_zero_has_no_relative_error():
     stack = _replicates(n=4, t_end=1.0)
     obs = np.array(stack.observables, dtype=float)
-    stack._observables = np.concatenate([obs, np.zeros_like(obs)], axis=2)
-    stack._observable_names = ["A", "Z"]
+    stack._observables = np.concatenate([obs, np.zeros_like(obs), -obs], axis=2)
+    stack._observable_names = ["A", "Z", "minus_A"]
     (c,) = stack.check()["checks"]
-    z = c["columns"][1]
+    a, z, minus = c["columns"]
     assert z["name"] == "Z" and z["mean_last"] == 0.0 and z["se_last"] == 0.0
     assert z["relative_se_last"] is None
+    # A negative mean's relative error is over its size.
+    assert minus["mean_last"] == -a["mean_last"] and minus["se_last"] == a["se_last"]
+    assert minus["relative_se_last"] == a["relative_se_last"] > 0
     assert c["worst_column"] == "A"
 
 

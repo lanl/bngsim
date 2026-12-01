@@ -721,7 +721,12 @@ def test_a_stack_that_is_not_draws_of_one_run_has_no_standard_error():
         second = ssa.run(t_span=(0, 1), n_points=3, seed=2)  # from the first's end
     chained = Result.squeeze([first, second])
     twice = Result.squeeze([first, first])  # one draw twice, not two draws
-    for stack in (scan, stochastic_scan, chained, twice):
+    # Two deterministic runs alike: their rows differ in their wall time alone.
+    alike = Result.squeeze(
+        [ode.run(t_span=(0, 2), n_points=5, start="initial") for _ in range(2)]
+    )
+    assert alike.record["rows_differ"] == ["run.wall_time_s"]
+    for stack in (scan, stochastic_scan, chained, twice, alike):
         d = stack.digest()
         assert d["replicates"] is False, stack.record["rows_differ"]
         for row in d["observables"]["columns"]:
