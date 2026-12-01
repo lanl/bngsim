@@ -337,7 +337,11 @@ The fourth and fifth are issue #1575's, marked
   form, or a `b` past 128 MiB) through MIR's error function, which `MirJit`
   turns into a `RuntimeError`. x86-64 needs nothing: it picks a short or a
   32-bit jump from a size estimate. Upstream master (`dc2c763f`) still masks the
-  offsets; not reported upstream as of 2026-11-30.
+  offsets. The fix is proposed upstream as
+  [vnmakarov/mir#503](https://github.com/vnmakarov/mir/pull/503) (2026-12-01,
+  open as of 2026-12-01), which at its head, 84005827, emits the same code as
+  the carry; if upstream merges it, drop the carry at the next refresh and keep
+  the tests below.
   `test_mir_equivalence.py`'s #1575 tests check every condition C has, forward
   and backward, against the closed form on the macOS arm64 MIR leg, and
   `test_mir_vendoring.py::test_mir_aarch64_label_insns_are_ones_the_far_branch_carry_handles`
