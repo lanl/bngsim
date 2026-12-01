@@ -35,12 +35,21 @@ result = sim.run(t_span=(0, 100), n_points=101)
 
 What to watch out for:
 
-- **You need a C compiler:** `cc` on macOS and Linux, `cl` or `gcc` on Windows,
-  or `$CC`. Without one, `codegen=True` and forward sensitivities raise
-  `bngsim.CodegenToolchainError`, and large models fall back to the interpreter.
-  On macOS and Linux `CC` is a command line, split as the shell splits it, so it
-  can carry arguments (`CC="ccache cc"`): quote a path with a space in it,
-  unless `CC` is that path and nothing else. On Windows it is one path.
+- **A C compiler is used where there is one:** `cc` on macOS and Linux, `cl` or
+  `gcc` on Windows, or `$CC`. Where none can build (none on `PATH`, or one that
+  builds nothing, such as `/usr/bin/cc` on a Mac without the Command Line
+  Tools), the wheels compile the same C in-process with the MIR JIT instead:
+  the same results, from somewhat slower code, and
+  `Simulator.codegen_backend` says `"mir"`. A library a compiler built earlier is still used from the cache, so
+  a cluster's compute nodes can use what its login node built.
+  `BNGSIM_CODEGEN_JIT=mir` always uses MIR, and `BNGSIM_CODEGEN_JIT=cc` never
+  does, so that no compiler is an error. A source build without
+  `-DBNGSIM_ENABLE_MIR=ON` has no MIR: there `codegen=True` and forward
+  sensitivities raise `bngsim.CodegenToolchainError` without a compiler, and
+  large models fall back to the interpreter. On macOS and Linux `CC` is a
+  command line, split as the shell splits it, so it can carry arguments
+  (`CC="ccache cc"`): quote a path with a space in it, unless `CC` is that path
+  and nothing else. On Windows it is one path.
 - **clang stops at brackets nested more than 256 deep, and BNGsim raises that
   limit (`-fbracket-depth`) for a source that needs it,** such as a long
   `if()` chain written through its true branches. A chain through the false
@@ -204,10 +213,13 @@ installed SDK that links, if it finds one.
 Then, while the compiler and its environment (`CC`, `PATH`, `SDKROOT`,
 `DEVELOPER_DIR`, ...) stay the same:
 
-- no library is compiled, and no source is generated past the cache lookup;
-- models at or above the threshold run on the interpreter;
-- `codegen=True` and forward sensitivities raise `bngsim.CodegenToolchainError`;
-- libraries already in the cache are still used.
+- no library is compiled, and the compiler is not run;
+- libraries already in the cache are still used;
+- otherwise codegen compiles with the MIR JIT, where the install has it (every
+  wheel does), and the verdict is logged at INFO instead of as a warning;
+- without MIR, no source is generated past the cache lookup, models at or above
+  the threshold run on the interpreter, and `codegen=True` and forward
+  sensitivities raise `bngsim.CodegenToolchainError`.
 
 Changing one of those variables in the process (`os.environ["SDKROOT"] = ...`)
 gets a fresh try. BNGsim also tries again after 5 minutes, so a toolchain that
@@ -296,7 +308,8 @@ about the most compilers that will run.
 #SBATCH --mem=32G                 # at least cpus-per-task x RAM per compiler
 #SBATCH --time=02:00:00
 
-# A C compiler must be on PATH on the compute node, not only the login node.
+# With no C compiler on the compute node, a wheel install compiles with its
+# MIR JIT, which makes slower code; load one for -O3 code.
 module load gcc                   # site-specific
 
 # `auto` already reads SLURM_CPUS_PER_TASK; setting it makes that explicit.

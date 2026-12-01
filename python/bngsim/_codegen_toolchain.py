@@ -146,6 +146,41 @@ _FALLBACK = (
 )
 
 
+#: What a toolchain that cannot build leaves to an install with MIR compiled in,
+#: as the published wheels have (issue #1852).
+_FALLBACK_MIR = (
+    "Codegen compiles with the in-process MIR JIT instead, unless "
+    "BNGSIM_CODEGEN_JIT=cc: the same results, from somewhat slower code. With "
+    "BNGSIM_CODEGEN_JIT=cc, models at or above BNGSIM_CODEGEN_THRESHOLD species run "
+    "on the interpreted RHS, and codegen=True and forward sensitivities raise "
+    "CodegenToolchainError."
+)
+
+
+def _fallback() -> str:
+    """What happens instead of a build the toolchain cannot make: the MIR JIT in
+    an install that has it, else :data:`_FALLBACK`."""
+    from bngsim._bngsim_core import HAS_MIR
+
+    # On HAS_MIR, not on the setting: a verdict is kept, and must stay true when
+    # BNGSIM_CODEGEN_JIT changes after it.
+    return _FALLBACK_MIR if HAS_MIR else _FALLBACK
+
+
+def _report(message: str, first: bool) -> None:
+    """Record a toolchain verdict as the ``codegen.toolchain`` notice, logged the
+    first time: as a warning, or at INFO where the MIR JIT builds instead, since
+    then nothing fails (issue #1852)."""
+    from bngsim import _codegen as cg
+
+    if cg.mir_fallback_available():
+        _notices.log(logger, "codegen.toolchain", "%s", message, emit=False)
+        if first:
+            logger.info("%s", message)
+        return
+    _notices.log(logger, "codegen.toolchain", "%s", message, emit=first)
+
+
 def codegen_strict() -> bool:
     """Whether ``BNGSIM_CODEGEN_STRICT`` asks for an automatic codegen build that
     fails to raise, instead of falling back to the interpreter (issue #1544).
@@ -208,7 +243,9 @@ def check() -> tuple[list[str] | None, str | None]:
     """The compiler a build would use now, and the broken-toolchain verdict on it
     (``None`` when there is none). Where no compiler can be named at all (Windows
     with neither ``cl`` nor ``gcc``, or a ``CC`` that cannot be split), the
-    compiler is ``None`` and that is the verdict, logged once."""
+    compiler is ``None`` and that is the verdict, logged once; one that is named
+    and not there (:func:`record_missing`) is kept as the verdict and logged
+    once too."""
     from bngsim import _codegen as cg
 
     try:
@@ -217,14 +254,26 @@ def check() -> tuple[list[str] | None, str | None]:
         # A CC that cannot be read is set wrong, not missing a compiler: a broken
         # toolchain, which installing one would not fix.
         if isinstance(err, cg._UnreadableCC):
-            message: str = Verdict(f"{err} {_FALLBACK}")
+            message: str = Verdict(f"{err} {_fallback()}")
         else:
-            message = no_compiler(f"{err} {_FALLBACK}")
+            message = no_compiler(f"{err} {_fallback()}")
         with _lock:
             first = _keep_broken(toolchain_key(None), message)
-        _notices.log(logger, "codegen.toolchain", "%s", message, emit=first)
+        _report(message, first)
         return None, message
-    return compiler, known_broken(compiler)
+    # A compiler that is not there is found before a build generates its source,
+    # not after (issue #1852): where MIR builds instead, that source would be
+    # generated a second time.
+    return compiler, known_broken(compiler) or (
+        None if _on_windows() else record_missing(compiler)
+    )
+
+
+def _on_windows() -> bool:
+    """Whether this is Windows, where the missing-compiler check waits for the
+    build to fail: ``shutil.which`` on Python 3.10 and 3.11 does not add
+    ``.exe`` to a ``CC`` path with a folder in it, which CreateProcess runs."""
+    return os.name == "nt"
 
 
 def known_broken(compiler: list[str]) -> str | None:
@@ -289,11 +338,11 @@ def record_missing(compiler: list[str]) -> str | None:
         f"C compiler not found: {compiler[0]!r} is not an executable on PATH"
         f"{_from_cc(compiler)}. Install Xcode Command Line "
         "Tools (macOS), gcc (Linux), or Visual Studio Build Tools (Windows), or set CC. "
-        f"{_FALLBACK}"
+        f"{_fallback()}"
     )
     with _lock:
         first = _keep_broken(toolchain_key(compiler), message)
-    _notices.log(logger, "codegen.toolchain", "%s", message, emit=first)
+    _report(message, first)
     return message
 
 
@@ -322,11 +371,11 @@ def record_unstartable(compiler: list[str], err: OSError) -> str:
         f"the compiler {exe!r}{' (from CC)' if cc_is_set() else ''} "
         f"({err.strerror or err}); a script whose interpreter is gone, for example, "
         "fails this way. Reinstall the compiler, or set CC to one that runs. The "
-        f"toolchain is probed again after {_VERDICT_TTL:g} s. {_FALLBACK}"
+        f"toolchain is probed again after {_VERDICT_TTL:g} s. {_fallback()}"
     )
     with _lock:
         first = _keep_broken(toolchain_key(compiler), message)
-    _notices.log(logger, "codegen.toolchain", "%s", message, emit=first)
+    _report(message, first)
     return message
 
 
@@ -718,7 +767,7 @@ def _broken_message(compiler: list[str], stderr: str) -> str:
         "No codegen library is compiled while the compiler and its environment (CC, "
         "PATH, SDKROOT, DEVELOPER_DIR, ...) stay as they are; libraries already in "
         f"the cache are still used, and the toolchain is probed again after "
-        f"{_VERDICT_TTL:g} s. {_FALLBACK}"
+        f"{_VERDICT_TTL:g} s. {_fallback()}"
     )
     return "\n".join(lines)
 
@@ -743,5 +792,5 @@ def classify_failure(compiler: list[str]) -> str | None:
             return None
         message = _broken_message(compiler, detail)
         first = _keep_broken(key, message)
-    _notices.log(logger, "codegen.toolchain", "%s", message, emit=first)
+    _report(message, first)
     return message

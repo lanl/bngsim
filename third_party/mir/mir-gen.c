@@ -2372,6 +2372,7 @@ static void minimize_ssa (gen_ctx_t gen_ctx, size_t insns_num) {
   }
 }
 
+#if !MIR_NO_GEN_DEBUG
 static void print_op_data (gen_ctx_t gen_ctx, void *op_data, bb_insn_t from) {
   ssa_edge_t se;
 
@@ -2385,6 +2386,7 @@ static void print_op_data (gen_ctx_t gen_ctx, void *op_data, bb_insn_t from) {
     fprintf (debug_file, ")");
   }
 }
+#endif
 
 static ssa_edge_t add_ssa_edge_1 (gen_ctx_t gen_ctx, bb_insn_t def, int def_op_num, bb_insn_t use,
                                   int use_op_num, int dup_p MIR_UNUSED) {
@@ -5118,6 +5120,7 @@ static void initiate_mem_live_info (gen_ctx_t gen_ctx) {
   }
 }
 
+#if !MIR_NO_GEN_DEBUG
 static void print_mem_bb_live_info (gen_ctx_t gen_ctx, bb_t bb) {
   fprintf (debug_file, "BB %3lu:\n", (unsigned long) bb->index);
   output_bitmap (gen_ctx, "   Mem live in:", bb->mem_live_in, FALSE, NULL);
@@ -5125,6 +5128,7 @@ static void print_mem_bb_live_info (gen_ctx_t gen_ctx, bb_t bb) {
   output_bitmap (gen_ctx, "   Mem live gen:", bb->mem_live_gen, FALSE, NULL);
   output_bitmap (gen_ctx, "   Mem live kill:", bb->mem_live_kill, FALSE, NULL);
 }
+#endif
 
 static void calculate_mem_live_info (gen_ctx_t gen_ctx) {
   initiate_mem_live_info (gen_ctx);
@@ -5895,22 +5899,28 @@ static void ssa_combine (gen_ctx_t gen_ctx) {  // tied reg, alias ???
         insn = bb_insn->insn;
       }
       for (size_t i = 0; i < insn->nops; i++) {
+        MIR_op_t saved_op;
+
         if (insn->ops[i].mode != MIR_OP_VAR_MEM) continue;
         if (!update_addr_p (gen_ctx, bb, &insn->ops[i], &temp_op, &addr_info)) continue;
-        remove_ssa_edge (gen_ctx, insn->ops[i].data);
+        saved_op = insn->ops[i];
         insn->ops[i].u.var_mem.disp = addr_info.disp;
-        insn->ops[i].u.var_mem.base = insn->ops[i].u.var_mem.index = MIR_NON_VAR;
-        if (addr_info.base != NULL) {
-          insn->ops[i].u.var_mem.base = addr_info.base->u.var;
-          if ((se = addr_info.base->data) != NULL)
-            add_ssa_edge (gen_ctx, se->def, se->def_op_num, bb_insn, (int) i);
-        }
-        if (addr_info.index != NULL) {
-          insn->ops[i].u.var_mem.index = addr_info.index->u.var;
-          if ((se = addr_info.index->data) != NULL)
-            add_ssa_edge_dup (gen_ctx, se->def, se->def_op_num, bb_insn, (int) i);
-        }
+        insn->ops[i].u.var_mem.base
+          = addr_info.base != NULL ? addr_info.base->u.var : MIR_NON_VAR;
+        insn->ops[i].u.var_mem.index
+          = addr_info.index != NULL ? addr_info.index->u.var : MIR_NON_VAR;
         insn->ops[i].u.var_mem.scale = addr_info.scale;
+        /* The combined address must still be encodable, e.g. aarch64 scaled FP
+           load/store offsets must be multiples of the access size: */
+        if (!target_insn_ok_p (gen_ctx, insn)) {
+          insn->ops[i] = saved_op;
+          continue;
+        }
+        remove_ssa_edge (gen_ctx, saved_op.data);
+        if (addr_info.base != NULL && (se = addr_info.base->data) != NULL)
+          add_ssa_edge (gen_ctx, se->def, se->def_op_num, bb_insn, (int) i);
+        if (addr_info.index != NULL && (se = addr_info.index->data) != NULL)
+          add_ssa_edge_dup (gen_ctx, se->def, se->def_op_num, bb_insn, (int) i);
         DEBUG (2, {
           fprintf (debug_file, "    changing mem op %lu to ", (unsigned long) i);
           print_insn (gen_ctx, insn, TRUE);
@@ -9333,7 +9343,9 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
   uint8_t *code;
   void *machine_code = NULL;
   size_t code_len = 0;
+#if !MIR_NO_GEN_DEBUG
   double start_time = real_usec_time ();
+#endif
   uint32_t bbs_num;
 
   gen_assert (func_item->item_type == MIR_func_item && func_item->data == NULL);
@@ -9667,6 +9679,7 @@ static void create_bb_stubs (gen_ctx_t gen_ctx) {
                || insn->code == MIR_PRBEQ || insn->code == MIR_PRBNE;
   }
   bb_stubs[n_bbs - 1].last_insn = DLIST_TAIL (MIR_insn_t, curr_func_item->u.func->insns);
+#if !MIR_NO_GEN_DEBUG
   if (debug_file != NULL) {
     fprintf (debug_file, "BBs for lazy code generation:\n");
     for (size_t i = 0; i < n_bbs; i++) {
@@ -9677,6 +9690,7 @@ static void create_bb_stubs (gen_ctx_t gen_ctx) {
       }
     }
   }
+#endif
   for (MIR_lref_data_t lref = curr_func_item->u.func->first_lref; lref != NULL; lref = lref->next) {
     bb_stub_t lab_bb_stub = lref->label->data;
     void *addr, *addr2;

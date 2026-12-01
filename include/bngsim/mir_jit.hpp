@@ -34,6 +34,16 @@
 #include <cstring> // std::memset, std::memcpy, std::strcmp
 #ifndef _WIN32
 #include <dlfcn.h> // dlsym(RTLD_DEFAULT) — POSIX import resolver
+#else
+// VirtualFree, for mir_release_code (issue #2106), with the guards of
+// bngsim/dynamic_library.hpp (GH #150).
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 extern "C" {
 #include "c2mir.h"
@@ -319,6 +329,23 @@ inline MIR_alloc_t mir_alloc() {
     return mir_test_hooks ? &counted : &plain;
 }
 
+// Release one code mapping that MIR's default code allocator made. Elsewhere
+// that is the default allocator's own mem_unmap. On Windows that one calls
+// VirtualFree with the mapping's length and MEM_RELEASE, which takes a length of
+// 0 only and fails otherwise (vnmakarov/mir#496), so no context ever gave its
+// code memory back (issue #2106). MIR and MirCodeMaps only ever release a
+// whole mapping, at the address mem_map returned, which is what a length of 0
+// releases.
+inline int mir_release_code(void *addr, size_t len) {
+#ifdef _WIN32
+    (void)len;
+    return VirtualFree(addr, 0, MEM_RELEASE) ? 0 : -1;
+#else
+    MIR_code_alloc_t base = _MIR_get_default_code_alloc();
+    return base->mem_unmap(addr, len, base->user_data);
+#endif
+}
+
 // One context's code mappings. MIR is handed `alloc`, whose user_data points
 // here; MIR's default code allocator does the mapping. A failed mapping while a
 // call is under way is reported, as mir_alloc reports a failed allocation. The
@@ -359,9 +386,8 @@ struct MirCodeMaps {
     }
 
     void unmap_all() {
-        MIR_code_alloc_t base = _MIR_get_default_code_alloc();
         for (size_t i = 0; i < n; ++i)
-            base->mem_unmap(maps[i].addr, maps[i].len, base->user_data);
+            mir_release_code(maps[i].addr, maps[i].len);
         n = 0;
     }
 };
@@ -408,10 +434,7 @@ inline void *mir_mem_map(size_t len, void *user_data) {
                   std::strerror(why));
     mir_report(failure, false, message);
 }
-inline int mir_mem_unmap(void *addr, size_t len, void *) {
-    MIR_code_alloc_t base = _MIR_get_default_code_alloc();
-    return base->mem_unmap(addr, len, base->user_data);
-}
+inline int mir_mem_unmap(void *addr, size_t len, void *) { return mir_release_code(addr, len); }
 inline int mir_mem_protect(void *addr, size_t len, MIR_mem_protect_t prot, void *) {
     MIR_code_alloc_t base = _MIR_get_default_code_alloc();
     return base->mem_protect(addr, len, prot, base->user_data);
@@ -838,8 +861,10 @@ class MirJit {
     }
 
     // Find a JIT'd function item by name across loaded modules and return its
-    // linked native code address. MIR_get_global_item is declared but not
-    // defined in the pinned commit, so scan items (the c2mir-driver approach).
+    // linked native code address. Items are scanned (the c2mir-driver
+    // approach), not looked up with MIR_get_global_item, which upstream defines
+    // since dc2c763 (#1490): it matches an item of any kind by name, an import
+    // or an export too, where this wants a function.
     void *raw_symbol(const std::string &name) const {
         if (ctx_ == nullptr)
             return nullptr;

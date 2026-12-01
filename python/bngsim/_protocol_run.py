@@ -440,6 +440,11 @@ class _Runner:
         # Issue #1701: whether the replay's first run has been asked where it
         # starts. Every later one continues the replay on purpose.
         self._start_asked = False
+        # Set while actions from before generate_network are replayed (#2090).
+        self._before_network = False
+        # Why a save made before generation could not be made again, by kind
+        # and label: what replaying its actions raised.
+        self.unmade: dict[tuple[str, str], str] = {}
         # Species whose amount is still an expression BNG2.pl writes into the
         # network each run reads: index → ("param", name, divisor) or ("expr", text).
         self.symbolic: dict[int, tuple] = {
@@ -471,20 +476,17 @@ class _Runner:
         # expression a number equal to it would bring back (#188). A primary
         # is not one: a .net keeps its number as its text (`k1 1`), which
         # reads no parameter.
-        self.declared_exprs = {
-            n
-            for n, e, live in zip(
-                self.model.param_names,
-                self.model.param_expressions,
-                self.model.param_is_expression,
-                strict=True,
-            )
-            if e and (live or self._param_reads(e))
-        }
+        from bngsim.convert._protocol import _network_expressions
+
+        self.network_expressions = _network_expressions(self.model)
+        self.declared_exprs = set(self.network_expressions)
         self.saved_conc: dict[str, tuple[np.ndarray, dict] | None] = {}
         self.saved_params: dict[
             str, tuple[dict[str, float], set[str], dict[str, str], dict[str, float]] | None
         ] = {}
+        from bngsim.convert._protocol import _observables_are_zero_before_generation
+
+        self._zero_before = _observables_are_zero_before_generation(protocol)
         self._before_generation(protocol.steps[: protocol.generation_step or 0])
 
     # ── bookkeeping ───────────────────────────────────────────────────────
@@ -501,33 +503,75 @@ class _Runner:
         declared, which the loaded network no longer holds, is unknown, and so
         is a declared seed the network does not hold; a reset to either is
         refused rather than guessed."""
-        from bngsim.convert._protocol import _saved_before_generation
+        from bngsim.convert._protocol import (
+            _function_bodies,
+            _held_as_numbers,
+            _puts_back_at_a_moment,
+            _saved_before_generation,
+        )
 
-        before = _saved_before_generation(steps)
+        # A saved addConcentration is put back with the parameters of its moment
+        # (issue #1829), through the expressions the network declares them by.
+        # A function a value calls reads the parameters of its body (f() = 2*q),
+        # read only where a save can be put back at a moment: codegen_data costs
+        # a large model 0.3 s, which every run_protocol call would pay.
+        functions = _function_bodies(self.model) if _puts_back_at_a_moment(steps) else {}
+        before = _saved_before_generation(
+            steps,
+            expressions={**functions, **self.network_expressions},
+            fixed=_held_as_numbers(self.model),
+        )
         if not before.declared:
             self.declared = None
-        for label, back in before.conc.items():
-            self.saved_conc[label] = self._reached(back, conc=True)
-        for label, back in before.params.items():
-            self.saved_params[label] = self._reached(back, conc=False)
+        # These actions ran before the network existed, where BNG2.pl reads every
+        # observable as 0 (and every function through one): read them so here
+        # too, not from the loaded network's amounts (issue #2090).
+        # Not where an action BNG2.pl builds the network at came first: the
+        # observables were the network's from there on, as main read them.
+        self._before_network = self._zero_before
+        try:
+            for label, back in before.conc.items():
+                self.saved_conc[label] = self._reached(back, conc=True, label=label)
+            for label, back in before.params.items():
+                self.saved_params[label] = self._reached(back, conc=False, label=label)
+        finally:
+            self._before_network = False
 
-    def _reached(self, back: tuple | None, *, conc: bool) -> Any:
+    def _reached(self, back: tuple | None, *, conc: bool, label: str | None = None) -> Any:
         """The concentrations (or the parameters) the loaded model reaches with
         the actions *back* applied, which leaves the model as it was; ``None``
         where *back* is unknown or cannot be applied."""
         if back is None:
             return None
+        frozen = set(self.model.frozen_params)
+        if conc and any(s.kind == "set_parameter" and s.target in frozen for s in back):
+            # A put-back sets a parameter folded at load around an add (issue
+            # #1829), which the model refuses: the save cannot be made again.
+            return None
+        from bngsim.convert._protocol import _NETWORK_LABEL
+
         state, symbolic = self._state(), dict(self.symbolic)
         params = self._param_state()
+        had_label = _NETWORK_LABEL in self.saved_params
+        was_label = self.saved_params.get(_NETWORK_LABEL)
         try:
             for step in back:
                 self._change(step)
             return (self._state(), dict(self.symbolic)) if conc else self._param_state()
-        except ConversionError:
+        except ConversionError as exc:
+            if label is not None:
+                # Said where the protocol goes back to it, beside why it cannot.
+                self.unmade[("conc" if conc else "params", label)] = str(exc)
             return None
         finally:
             self._restore_params(*params)
             self.model.set_state(state)
+            # The save a put-back makes of the network's parameters (#1829):
+            # what the protocol itself saved under that label comes back.
+            if had_label:
+                self.saved_params[_NETWORK_LABEL] = was_label
+            else:
+                self.saved_params.pop(_NETWORK_LABEL, None)
             self.symbolic = symbolic
 
     def _value(self, change: StateChange) -> float:
@@ -576,13 +620,18 @@ class _Runner:
         the moment (BNGModel.pm, setConcentration; Observable.pm, evaluate), and
         keeps only the parameters as names. An amount that is still an
         expression is a string there, which Perl reads as 0, so it counts as 0
-        here too."""
+        here too. An action replayed from before ``generate_network`` reads
+        every observable as 0, as BNG2.pl does with no network yet."""
         found = self._state_reads(text)
         if not found:
             return text
         state = self._state()
         for i in self.symbolic:
             state[i] = 0.0  # as BNG2.pl's numification reads it; see the docstring
+        if self._before_network:
+            # Replayed from before generate_network, where BNG2.pl has no network
+            # to read an observable from: every one is 0 (issue #2090).
+            state[:] = 0.0
         observables, functions = self._reads_now(state)
         values = dict(zip(self.model.observable_names, observables, strict=True))
         values.update(functions)
@@ -862,10 +911,12 @@ class _Runner:
                 )
             saved = self.saved_params[label]
             if saved is None:
+                why = self.unmade.get(("params", label))
                 raise ConversionError(
                     f"{_action(change)}: the parameters saved under {label!r} before the "
                     "network was generated were changed before it too, so the loaded "
                     "model does not hold them"
+                    + (f", and making them again from the actions failed: {why}" if why else "")
                 )
             # The saved values agree with the saved expressions: every change
             # brought those up to date before the save.
@@ -878,10 +929,12 @@ class _Runner:
         if label in self.saved_conc:
             snap = self.saved_conc[label]
             if snap is None:
+                why = self.unmade.get(("conc", label))
                 raise ConversionError(
                     f"{where}: the concentrations saved under {label!r} before the network "
                     "was generated were changed before it too, so the loaded model does "
                     "not hold them"
+                    + (f", and making them again from the actions failed: {why}" if why else "")
                 )
         elif label == _DEFAULT_LABEL:
             snap = self.declared

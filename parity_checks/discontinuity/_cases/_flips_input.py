@@ -24,8 +24,8 @@ DOC = """The coin flips of the discontinuity suite: points whose outcome changes
 as the step sequence moves by an ulp or so, left out of the sweep and the slice
 with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
 family cases come first, #1915's below them with their own count of runs, then
-#1912's and #1913's cases on #1915's runs, and #2046's part 1 last, on #1915's
-runs too.
+#1912's and #1913's cases on #1915's runs, and #2046's parts 1 and 2 last, on
+#1915's runs too.
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -319,10 +319,97 @@ SECTIONS = (
         },
         flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
     ),
+    Section(
+        name="2046-2",
+        set="runs1915",
+        runs_name="RUNS_1915",
+        flips_name="FLIPS_2046_2",
+        cases=(
+            "surface_start",
+            "surface_event",
+            "joint_pair",
+            "kepler_time",
+            "quasi_time",
+            "state_event_tie",
+            "state_time_sum",
+            "state_time_and",
+            "periodic_clock",
+            "floor_state",
+            "mod_state",
+        ),
+        band=True,
+        comment="# ── #2046, part 2: the contract's gaps (states on a surface, switches classified\n# together, time conditions with no closed form, ties, periodic and integer\n# conditions) ──\n#\n# Each point of the eleven cases was run 480 times, as #1915's were. The rule\n# is #1915's part 2's, band included.",
+        why={
+            "pq_refused": (
+                "on the runs that failed, p's and q's columns, which move neither crossing, were "
+                "refused at the tie: their crossing times' derivatives, both 0 to rounding, read "
+                "as differing, or the two roots read as two instants (#2092)"
+            ),
+            "tie_returned": (
+                "on the runs that failed, c1's and c2's columns came back at the tie, where "
+                "their refusal is owed and the runs that passed gave it (#2055)"
+            ),
+            "tie_during": (
+                "on the runs that failed, c1's and c2's columns were refused as during the run, "
+                "the two roots read as two instants about 4e-14 apart (#2092), where the "
+                "instant's refusal by parameters is owed (D12)"
+            ),
+            "tie_missed": (
+                "on the runs that failed, the tie went unseen and the columns of one order came "
+                "back with no warning (dW/dtau or dV/dthr 0), where their refusal is owed "
+                "(#2093; #2056)"
+            ),
+            "window": (
+                "on the runs that failed, X came back off: some of the clock's windows lost "
+                "whole, the source off from a window's opening edge to its closing edge, or their "
+                "edges located off in time (#2091)"
+            ),
+            "carrier_tie_floor": (
+                "passed all 480 runs, at 30 to 70 times its tolerance at rtol 1e-12 (a median "
+                "of 70), where rtol 1e-10 reads 2.7 to 45 (a median of 12): X's own column of "
+                "k on its smooth decay, dX/dk = -t*X, at the floor every case meets at rtol "
+                "1e-12 (G11), and W's at 30, past its convergence row's allowance of ten times "
+                "1e-10's on 189 draws: left out so the row holds"
+            ),
+            "carrier_tie_excursion": (
+                "passed all 480 runs, at 3.2 to 41 times its tolerance at rtol 1e-10 (a median "
+                "of 7.6), between rtol 1e-8's 3.9 to 9.4 and 1e-12's 28 to 70, the floor every "
+                "case meets there (G11): with it kept, the convergence row fails on 34 draws, "
+                "1e-12 past ten times a low 1e-10 or 1e-10 past ten times 1e-8; left out so the "
+                "row holds"
+            ),
+            "carrier_landing_floor": (
+                "passed all 480 runs at 43.7 times its tolerance at rtol 1e-12, every run alike: "
+                "xr's column comes back 4.4e-11 off at every rtol (dX/dxr = 1.0000000000437586 "
+                "for 1 just after the event, 2.000000000087517 for 2 once X has crossed th), "
+                "the event assignment's column taken by a central difference (#2096), "
+                "which reads 0.0005 to 0.44 times its tolerance at rtol 1e-6 to 1e-10; past its "
+                "convergence row's floor of 30 on every draw: left out so the row holds"
+            ),
+            "carrier_floor_steps": (
+                "passed all 480 runs, at 13 to 34 times its tolerance at rtol 1e-10, where 1e-8 "
+                "reads 2.5 to 3.9 and 1e-12 2.7 to 23: the plain run steps through floor's jumps "
+                "with no root today, under the error control alone (#2055 owes a surface per "
+                "integer), and at rtol 1e-10 even X, a smooth decay, comes back 50 times rtol "
+                "off; past its convergence row's floor of 30 on 72 draws: left out so the row "
+                "holds"
+            ),
+        },
+        flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
+    ),
 )
 
 #: key: (runs passed, kind), for entries a record of these sets cannot measure.
 CARRIED = {
+    # #2046 part 2's carriers.
+    "state_event_tie[dtau=-1.0]|rtol=1e-12,grid=u4,sens=tau+k+th": (480, "carrier_tie_floor"),
+    "state_time_sum[dthr=-1.0]|rtol=1e-10,grid=u4,sens=thr+k+th": (480, "carrier_tie_excursion"),
+    "state_time_and[dthr=-1.0]|rtol=1e-10,grid=u4,sens=thr+k+th": (480, "carrier_tie_excursion"),
+    **{
+        f"surface_event[xr=3.7]|rtol=1e-12,grid={g},sens=xr+th": (480, "carrier_landing_floor")
+        for g in ("u4", "u31", "offset31")
+    },
+    "floor_state[k=0.2]|rtol=1e-10,grid=u4,sens=none": (480, "carrier_floor_steps"),
     "step_state[k2=0.02]|rtol=1e-10,grid=aligned31,sens=none": (545, "carrier_located"),
     "step_state[k2=5.0]|rtol=1e-08,grid=offset31,sens=k1+k2+th": (545, "carrier_low"),
     "coincident_state[th2=1.0]|rtol=1e-12,grid=aligned2,sens=k0+d1+d2": (480, "review_short"),
@@ -519,4 +606,4 @@ KIND_OVERRIDES: dict[str, tuple[str, str]] = {
 NEAR_MARK_PHRASE = {"moved": "with #1998's moved state"}
 
 #: The table's last lines, as written.
-TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'
+TAIL = '#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        out[k] = f"{head} whose atol differed by up to 2.5 parts in 1e11; {WHY.get(kind, kind)}"\n    return out\n'

@@ -300,6 +300,12 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
     # Build-configuration variants — the feature is genuinely absent from this build.
     ("without the MIR backend", _ANYWHERE, "MIR JIT is off unless -DBNGSIM_ENABLE_MIR=ON"),
     (
+        "the smoke test passes on a build with the MIR backend",
+        _ANYWHERE,
+        "issue #1852: the no-compiler smoke test must fail without MIR, which only a "
+        "build without it can show; a MIR build checks that it passes instead",
+    ),
+    (
         "selected with BNGSIM_CODEGEN_JIT=mir",
         _ANYWHERE,
         "issue #413 lives in MIR's register allocator, so its reproducer needs the "
@@ -436,6 +442,13 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "Windows equivalent, and the behavioural half of that file runs everywhere. "
         "The issue #1524 probe caps it the same way, so a 34 GB result fails as "
         "MemoryError instead of being allocated; macOS does not enforce the cap",
+    ),
+    (
+        "VirtualFree and VirtualQuery are Windows'",
+        _ANYWHERE,
+        "issue #2106's probe asks Windows with VirtualQuery whether MIR's code was "
+        "released with VirtualFree; the bug and the fix are Windows-only, and on "
+        "other platforms MirJit releases code through MIR's default allocator as before",
     ),
     ("tomllib is 3.11+", _ANYWHERE, "stdlib module absent on 3.10, which is still supported"),
     (

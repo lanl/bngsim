@@ -25,6 +25,7 @@ and three on a decaying state (``state_step``, ``min_bend``, ``abs_bend``).
 
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
@@ -1928,3 +1929,810 @@ def log_drain(t_end: float = 30.0):
     # t* is a crossing where the window reaches it, so that the aligned and
     # offset grids put a row on it and beside it, as for every other switch.
     return ClosedForm(fn, lambda p: (p["x0"] / p["kd"],) if reaches(p) else (), owes=owes)
+
+
+# ── #2046, part 2: states on a surface, switches classified together, time
+#    conditions with no closed form, ties with an event or a time switch, and
+#    periodic and integer conditions ─────────────────────────────────────────
+#
+# The contract's gaps G9 (a state that starts on a surface or that an event
+# leaves on one, D13, and two switches classified together), D11 (a time
+# condition with no closed form), G7 (a state switch on one instant with an
+# event or a time switch, #945 and #946) and G2 (a periodic condition on a
+# clock; ``floor`` and ``%`` of a state).
+#
+# Several crossing times here are found by a solve, not a formula, and their
+# columns come from the implicit function's derivative. ``_D`` carries a value
+# and its derivatives by parameter through the arithmetic, so each closed form
+# states its crossings once and the columns follow from them.
+
+
+class _D:
+    """A number and its derivatives by parameter name (forward mode)."""
+
+    __slots__ = ("v", "g")
+
+    def __init__(self, v: float, g: dict | None = None):
+        self.v = float(v)
+        self.g = dict(g or {})
+
+    @staticmethod
+    def var(p: dict, q: str) -> _D:
+        return _D(p[q], {q: 1.0})
+
+    def d(self, q: str) -> float:
+        return self.g.get(q, 0.0)
+
+    def _comb(self, o, a: float, b: float) -> dict:
+        out = {k: a * x for k, x in self.g.items()}
+        for k, x in o.g.items():
+            out[k] = out.get(k, 0.0) + b * x
+        return out
+
+    def __add__(self, o):
+        o = _lift(o)
+        return _D(self.v + o.v, self._comb(o, 1.0, 1.0))
+
+    __radd__ = __add__
+
+    def __sub__(self, o):
+        o = _lift(o)
+        return _D(self.v - o.v, self._comb(o, 1.0, -1.0))
+
+    def __rsub__(self, o):
+        return _lift(o) - self
+
+    def __mul__(self, o):
+        o = _lift(o)
+        return _D(self.v * o.v, self._comb(o, o.v, self.v))
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, o):
+        o = _lift(o)
+        return _D(self.v / o.v, self._comb(o, 1.0 / o.v, -self.v / o.v**2))
+
+    def __rtruediv__(self, o):
+        return _lift(o) / self
+
+    def __neg__(self):
+        return _D(-self.v, {k: -x for k, x in self.g.items()})
+
+    def apply(self, f: float, df: float) -> _D:
+        """f(self), given f and f' at self.v."""
+        return _D(f, {k: df * x for k, x in self.g.items()})
+
+
+def _lift(o) -> _D:
+    return o if isinstance(o, _D) else _D(o)
+
+
+def _dlog(x: _D) -> _D:
+    return x.apply(math.log(x.v), 1.0 / x.v)
+
+
+def _implicit(root: float, dfdt: float, dfdq: dict[str, float]) -> _D:
+    """A root ``t`` of ``f(t; q) = 0`` and its derivatives, ``-df/dq / df/dt``."""
+    return _D(root, {q: -v / dfdt for q, v in dfdq.items()})
+
+
+#: A piece of a path: from ``tau`` on, ``A + B*(t - tau)``, each a ``_D``.
+Piece = tuple
+
+
+def _linear(t, side: str, pieces: list[Piece], names) -> tuple[np.ndarray, dict]:
+    """A piecewise-linear path at ``t``, and its column by each of ``names``:
+    each piece holds from its ``tau`` (read through ``past()``, so a time on a
+    boundary takes the piece its side gives) to the next one's."""
+    t = np.asarray(t, dtype=float)
+    idx = np.zeros(t.shape, dtype=int)
+    for i, (tau, _, _) in enumerate(pieces[1:], start=1):
+        idx = np.where(past(t, tau.v, side), i, idx)
+    val = np.zeros_like(t)
+    cols = {q: np.zeros_like(t) for q in names}
+    for i, (tau, A, B) in enumerate(pieces):
+        on = idx == i
+        dt = t - tau.v
+        val = np.where(on, A.v + B.v * dt, val)
+        for q in names:
+            cols[q] = np.where(on, A.d(q) + B.d(q) * dt - B.v * tau.d(q), cols[q])
+    return val, cols
+
+
+def _exp_decay(t, side: str, pieces: list[Piece], x0: float, names):
+    """``x0*exp(-E)`` and ``x0 - x0*exp(-E)``, E piecewise linear (``_linear``):
+    a species drained at a switched rate into another, and their columns."""
+    E, dE = _linear(t, side, pieces, names)
+    X = x0 * np.exp(-E)
+    colX = {q: -X * dE[q] for q in names}
+    colY = {q: X * dE[q] for q in names}
+    return X, x0 - X, colX, colY
+
+
+# ── G9: a state on its surface, at the start and after an event ───────────
+
+#: G9's six kinds, for ``if(X > th, a, b)`` with X on th: W is b's branch (the
+#: condition as written is false on the surface), O is a's.
+G9_KINDS = ("cross", "slide", "park_o", "leave_w", "park_w", "d13")
+
+#: The refusal a column owes where it has no derivative because it moves a
+#: state on its surface off it: the jump at D13's surface, and the kink of the
+#: other kinds, whose one-sided derivatives differ (D12's class).
+SURFACE_REFUSAL = "SensitivityRefusedForParametersError"
+#: A slide's columns may be refused by name until the engine computes them (D4):
+#: this class, with this text in its message. The class alone is too broad:
+#: ``SensitivityRefusedForParametersError`` is a subclass of it.
+SLIDE_REFUSAL = "SensitivityRefusedDuringRunError"
+SLIDE_MATCH = "held on the surface of a state-dependent rate-law switch"
+
+
+def g9_kind(a: float, b: float) -> str:
+    """Which of G9's kinds a state on ``X = th`` falls in, for ``X' = if(X >
+    th, a, b)``: 1 ``cross`` (W's flow carries it to O's side, O's on into it),
+    2 ``slide`` (O's points back into the surface), 3 ``park_o`` (O's holds it),
+    4 ``leave_w`` (W's carries it into W's side, O's into the surface), 5
+    ``park_w`` (W's holds it, O's into the surface or holds it), 6 ``d13`` (O's
+    carries it into O's side while W's carries it into W's or holds it: more
+    than one solution leaves, and the condition as written, W, decides)."""
+    if b > 0:
+        return "cross" if a > 0 else "slide" if a < 0 else "park_o"
+    if a > 0:
+        return "d13"
+    return "leave_w" if b < 0 else "park_w"
+
+
+def _settle(p: dict) -> tuple[str, _D, _D]:
+    """The kind of a state on the surface, and X's and Y's rates from there:
+    O's branch (a, k1), W's (b, k0), or Filippov's blend on a slide (X held,
+    Y at ``lam*k1 + (1 - lam)*k0``, ``lam = b/(b - a)``)."""
+    a, b, k0, k1 = (_D.var(p, q) for q in ("a", "b", "k0", "k1"))
+    kind = g9_kind(a.v, b.v)
+    if kind in ("cross", "park_o"):
+        return kind, a, k1
+    if kind == "slide":
+        lam = b / (b - a)
+        return kind, _D(0.0), lam * k1 + (1 - lam) * k0
+    return kind, b, k0
+
+
+def _surface_pieces(p: dict, ts: _D, xs: _D, ys: _D):
+    """X's and Y's pieces from X = xs, Y = ys at time ts, for ``X' = if(X > th,
+    a, b)`` and ``Y' = if(X > th, k1, k0)``: off the surface, the branch the
+    condition gives until X reaches th (if its flow carries it there); on it,
+    G9's kind. Returns the pieces, the kind it settles in (None if it never
+    reaches the surface), and the time it reaches it (None likewise)."""
+    a, b, th, k0, k1 = (_D.var(p, q) for q in ("a", "b", "th", "k0", "k1"))
+    xp, yp = [], []
+    if xs.v == th.v:
+        # On the surface already. Where W's flow carries the state to O's side
+        # (b > 0), t1 keeps the derivatives of the time it would take from W's
+        # side: on a slide, the one kind whose columns of xs and th have a
+        # value, both sides draw the state in and agree with it; the other
+        # kinds owe those columns' refusal (``_surface_owes``).
+        t1 = ts + (th - xs) / b if b.v > 0 else ts
+        ys = ys + k0 * (t1 - ts)
+    else:
+        rx, ry = (b, k0) if xs.v < th.v else (a, k1)
+        xp.append((ts, xs, rx))
+        yp.append((ts, ys, ry))
+        if (th.v - xs.v) * rx.v <= 0:
+            return xp, yp, None, None
+        t1 = ts + (th - xs) / rx
+        ys = ys + ry * (t1 - ts)
+    kind, rx, ry = _settle(p)
+    xp.append((t1, th, rx))
+    yp.append((t1, ys, ry))
+    return xp, yp, kind, t1
+
+
+def _surface_owes(kind: str | None, moving: set, sens) -> Owed | None:
+    """What a state left on its surface owes: a column of a parameter that
+    moves it off has no derivative, except on a slide, where the state is
+    drawn back from either side; at D13's surface it jumps, elsewhere the two
+    one-sided derivatives differ. On a kind's border (a = 0 or b = 0) the flow
+    that moves sorts it into a neighbour: b at ``park_w`` and at ``d13`` with b
+    = 0, a at ``park_o``."""
+    if kind is None or kind == "slide":
+        return None
+    hit = moving & set(sens)
+    if not hit:
+        return None
+    off = hit - {"a", "b"}
+    if off:
+        why = (
+            "more than one solution leaves the surface (D13), so the run's answer jumps as it moves"
+            if kind == "d13"
+            else f"its one-sided derivatives differ (G9's {kind})"
+        )
+        what = f"a column that moves a state on its surface off it ({', '.join(sorted(off))})"
+    else:
+        why = "its one-sided derivatives differ, or the answer jumps as it moves"
+        what = (
+            f"a flow's column on a border of G9's kinds ({', '.join(sorted(hit))}), which sorts "
+            f"the state on its surface into a neighbour of {kind}"
+        )
+    return Owed(f"{what}: {why}", SURFACE_REFUSAL)
+
+
+def _border(p: dict, kind: str | None) -> set:
+    """The flow parameters that sort a state on its surface into another kind."""
+    if kind == "park_o":
+        return {"a"}
+    if kind == "park_w" or (kind == "d13" and p["b"] == 0):
+        return {"b"}
+    return set()
+
+
+def surface_start(t_end: float = 30.0):
+    """``X' = if(X > th, a, b)``, ``Y' = if(X > th, k1, k0)``, from X = x0, Y = 0
+    (G9 at the start). At x0 = th the state starts on the surface and settles
+    by G9's kind (``g9_kind``): it crosses to O's side at a, slides (X held, Y
+    at Filippov's blend), parks on O's or W's branch, or leaves on W's side at
+    b. Off th, it takes the branch the condition gives until its flow carries
+    it onto th, where it settles the same way.
+
+    A column of x0 or th moves a state on the surface off it, and owes its
+    refusal (``_surface_owes``); so do a's and b's on a kind's border. On a
+    slide every column has a value, and may be refused by name (D4)."""
+    names = ("a", "b", "k0", "k1", "x0", "th")
+
+    def path(p):
+        xs, ys = _D.var(p, "x0"), _D(0.0)
+        return _surface_pieces(p, _D(0.0), xs, ys)
+
+    def fn(p, t, side):
+        xp, yp, _, _ = path(p)
+        X, cx = _linear(t, side, xp, names)
+        Y, cy = _linear(t, side, yp, names)
+        # At t = 0 itself the state is the start, X = x0, whatever it settles
+        # into after: on a slide dX/dx0 is 1 there and 0 at any later time.
+        start = np.asarray(t, dtype=float) == 0.0
+        X, Y = np.where(start, p["x0"], X), np.where(start, 0.0, Y)
+        for q in names:
+            cx[q] = np.where(start, float(q == "x0"), cx[q])
+            cy[q] = np.where(start, 0.0, cy[q])
+        cols = {("X()", q): cx[q] for q in names}
+        cols.update({("Y()", q): cy[q] for q in names})
+        return {"X()": X, "Y()": Y}, cols
+
+    def kind_at_start(p):
+        return g9_kind(p["a"], p["b"]) if p["x0"] == p["th"] else None
+
+    def owes(p, sens):
+        kind = kind_at_start(p)
+        return _surface_owes(kind, {"x0", "th"} | _border(p, kind), sens)
+
+    def permits(p, sens):
+        if sens and path(p)[2] == "slide":
+            return Permitted(
+                "a slide, whose columns an engine may refuse by name until it computes them (D4)",
+                SLIDE_REFUSAL,
+                match=SLIDE_MATCH,
+            )
+        return None
+
+    def crossings(p):
+        _, _, _, t1 = path(p)
+        return () if t1 is None or not 0 < t1.v < t_end else (t1.v,)
+
+    return ClosedForm(fn, crossings, owes=owes, permits=permits)
+
+
+def surface_event(t_end: float = 30.0, x_init: float = 1.0):
+    """``surface_start``'s flows from X = ``x_init`` (below th), with an event
+    at ``time >= te`` that sets X = xr: before te, X = x_init + b*t and Y =
+    k0*t (X stays below th: the rows keep ``x_init + b*te < th``); from te, the
+    path ``surface_start`` takes from X = xr. At xr = th the event leaves the
+    state on its surface, and G9's kind decides (gap 7 is ``cross``: its flows
+    carry it across; gap 3's D13 is ``d13``). A column of xr or th moves it
+    off, and owes its refusal as at the start; te's moves only when it lands."""
+    names = ("a", "b", "k0", "k1", "te", "xr", "th")
+
+    def path(p):
+        b, k0, te = _D.var(p, "b"), _D.var(p, "k0"), _D.var(p, "te")
+        if not x_init + p["b"] * p["te"] < p["th"]:
+            raise ValueError("X must stay below th until the event")
+        xp, yp, kind, t1 = _surface_pieces(p, te, _D.var(p, "xr"), k0 * te)
+        return [(_D(0.0), _D(x_init), b), *xp], [(_D(0.0), _D(0.0), k0), *yp], kind, t1
+
+    def fn(p, t, side):
+        xp, yp, _, _ = path(p)
+        X, cx = _linear(t, side, xp, names)
+        Y, cy = _linear(t, side, yp, names)
+        cols = {("X", q): cx[q] for q in names}
+        cols.update({("Y", q): cy[q] for q in names})
+        return {"X": X, "Y": Y}, cols
+
+    def kind_on_landing(p):
+        return g9_kind(p["a"], p["b"]) if p["xr"] == p["th"] else None
+
+    def owes(p, sens):
+        kind = kind_on_landing(p)
+        return _surface_owes(kind, {"xr", "th"} | _border(p, kind), sens)
+
+    def permits(p, sens):
+        if sens and path(p)[2] == "slide":
+            return Permitted(
+                "a slide, whose columns an engine may refuse by name until it computes them (D4)",
+                SLIDE_REFUSAL,
+                match=SLIDE_MATCH,
+            )
+        return None
+
+    def crossings(p):
+        _, _, _, t1 = path(p)
+        out = {p["te"]}
+        if t1 is not None and 0 < t1.v < t_end:
+            out.add(t1.v)
+        return tuple(sorted(out))
+
+    return ClosedForm(fn, crossings, owes=owes, permits=permits)
+
+
+def _ramp(rate0: _D, changes: list[tuple[_D, _D]]) -> list[Piece]:
+    """The pieces of ``int_0^t rate``, from 0 at rate ``rate0``, the rate
+    changing to each ``(time, rate)`` in turn (times in order; a tie keeps the
+    order given, which a tie's owed refusal makes moot for its columns)."""
+    pieces = [(_D(0.0), _D(0.0), rate0)]
+    for tau, r in changes:
+        t0, A, B = pieces[-1]
+        pieces.append((tau, A + B * (tau - t0), r))
+    return pieces
+
+
+# ── G9: two switches located together ───────────────────────────────────────
+
+#: The most crossings ``joint_pair`` follows before it calls the path
+#: chattering and refuses.
+JOINT_MAX = 16
+
+
+def joint_pair(t_end: float = 5.0):
+    """``X' = if(Z > c2, p, 1)``, ``Z' = if(X > c1, q, 1)`` from X = Z = 0:
+    each species' flow reads the other's switch. At c1 = c2 both reach their
+    thresholds at t = c1, one instant, and the two are classified together
+    (G9): each switch's flows are read with the other on the branch the rule
+    gives it, so ``s1 = [X' > 0]`` and ``s2 = [Z' > 0]`` with X' read at s2 and
+    Z' at s1. The rows take (p, q) where that has one solution: (-2, 0.5) gives
+    (W, O), X turning back at p while Z goes on at 1, where reading each switch
+    with the other on its old branch would flip both. Off the tie each crossing
+    is taken alone. A column of c1 or c2 at the tie moves one crossing past the
+    other, and owes its refusal (D12); p's and q's have values."""
+    names = ("c1", "c2", "p", "q")
+
+    def path(pv: dict):
+        P = {q_: _D.var(pv, q_) for q_ in names}
+        one = _D(1.0)
+
+        def flows(s1, s2):
+            return (P["p"] if s2 else one), (P["q"] if s1 else one)
+
+        t, X, Z = _D(0.0), _D(0.0), _D(0.0)
+        s1 = s2 = False
+        if not (pv["c1"] > 0 and pv["c2"] > 0):
+            raise ValueError("both thresholds must lie above the start")
+
+        def reach(t, v, c, f, s):
+            # The time a species reaches its threshold moving toward it.
+            if (not s and f.v > 0) or (s and f.v < 0):
+                return t + (c - v) / f
+            return None
+
+        xp, zp, cross, tie = [], [], [], False
+        for _ in range(JOINT_MAX):
+            fX, fZ = flows(s1, s2)
+            xp.append((t, X, fX))
+            zp.append((t, Z, fZ))
+            tx, tz = reach(t, X, P["c1"], fX, s1), reach(t, Z, P["c2"], fZ, s2)
+            hits = [h for h in (tx, tz) if h is not None and h.v <= t_end]
+            if not hits:
+                return xp, zp, cross, tie
+            tn = min(hits, key=lambda h: h.v)
+            both = tx is not None and tz is not None and _near(tx.v, tz.v)
+            X, Z, t = X + fX * (tn - t), Z + fZ * (tn - t), tn
+            cross.append(t.v)
+            if both:
+                tie = True
+                X, Z = P["c1"], P["c2"]
+                sols = [
+                    (a, b)
+                    for a in (False, True)
+                    for b in (False, True)
+                    if a == (flows(a, b)[0].v > 0) and b == (flows(a, b)[1].v > 0)
+                ]
+                if len(sols) != 1 or 0 in (flows(*sols[0])[0].v, flows(*sols[0])[1].v):
+                    raise ReferenceUnavailable(
+                        f"the joint classification at t = {t.v} has {len(sols)} solutions"
+                    )
+                s1, s2 = sols[0]
+            elif tn is tx:
+                X, s1 = P["c1"], fX.v > 0
+            else:
+                Z, s2 = P["c2"], fZ.v > 0
+        raise ReferenceUnavailable(f"more than {JOINT_MAX} crossings")
+
+    def fn(pv, t, side):
+        xp, zp, _, _ = path(pv)
+        X, cx = _linear(t, side, xp, names)
+        Z, cz = _linear(t, side, zp, names)
+        cols = {("X()", q_): cx[q_] for q_ in names}
+        cols.update({("Z()", q_): cz[q_] for q_ in names})
+        return {"X()": X, "Z()": Z}, cols
+
+    def owes(pv, sens):
+        hit = {"c1", "c2"} & set(sens)
+        if hit and path(pv)[3]:
+            return Owed(
+                "both switches are located at one instant, and moving a threshold moves one "
+                "crossing past the other, whose order decides the path: no derivative (D12)",
+                SURFACE_REFUSAL,
+            )
+        return None
+
+    def crossings(pv):
+        return tuple(sorted(set(path(pv)[2])))
+
+    return ClosedForm(fn, crossings, owes=owes)
+
+
+def _near(u: float, v: float) -> bool:
+    """Two times within ``AT_CROSSING_ULPS``-style roundoff: one instant."""
+    return abs(u - v) <= 4 * np.spacing(max(abs(u), abs(v)))
+
+
+# ── D11: time conditions with no closed form ───────────────────────────────
+
+
+def kepler_time(x0: float = 10.0, t_end: float = 30.0):
+    """``X -> Y`` at ``if(time() - e*sin(time()) > M, k1, k0)`` from X = x0:
+    the condition crosses once, at Kepler's equation's root ``t* - e*sin(t*) =
+    M``, which has no closed form; ``t - e*sin(t)`` rises monotonically for |e| <
+    1, so a pass can bracket the root and solve it before the run (D11 (b)).
+    t* is taken at 30 digits; ``dt*/de = sin(t*)/(1 - e*cos(t*))`` and
+    ``dt*/dM = 1/(1 - e*cos(t*))``."""
+    import mpmath
+
+    names = ("e", "M", "k0", "k1")
+
+    def tstar(p):
+        e, M = p["e"], p["M"]
+        if not abs(e) < 1:
+            raise ValueError(f"|e| = {abs(e)} must be under 1, where t - e*sin(t) rises")
+        with mpmath.workdps(30):
+            E, MM = mpmath.mpf(e), mpmath.mpf(M)
+            r = float(mpmath.findroot(lambda s: s - E * mpmath.sin(s) - MM, MM))
+        return _implicit(r, 1 - e * math.cos(r), {"e": -math.sin(r), "M": -1.0})
+
+    def fn(p, t, side):
+        k0, k1 = _D.var(p, "k0"), _D.var(p, "k1")
+        E = _ramp(k0, [(tstar(p), k1)])
+        X, Y, cx, cy = _exp_decay(t, side, E, x0, names)
+        cols = {("X()", q): cx[q] for q in names}
+        cols.update({("Y()", q): cy[q] for q in names})
+        return {"X()": X, "Y()": Y}, cols
+
+    def crossings(p):
+        ts = tstar(p).v
+        return (ts,) if 0 < ts < t_end else ()
+
+    return ClosedForm(fn, crossings)
+
+
+#: ``quasi_time``'s scan step. Two roots inside one cell of it put g within
+#: ``max|g''|*h^2/2`` of 0 at both of the cell's samples, ``max|g''| = 1 + w^2``,
+#: so where every sample beside an extremum lies twice that from 0, none can
+#: hide between samples.
+QUASI_SCAN = 1e-3
+
+
+def quasi_time(x0: float = 10.0, t_end: float = 30.0):
+    """``X -> Y`` at ``if(sin(time()) + sin(w*time()) > c, k1, k0)`` from X =
+    x0, w irrational: a quasi-periodic condition, neither periodic nor monotone,
+    so a pass cannot bracket its crossings and they are roots on t (D11 (a)).
+    The reference finds every one by a scan fine enough that no pair can hide
+    (``QUASI_SCAN``, and the margin it checks), each refined at 30 digits. With ``g = sin(t) + sin(w*t) -
+    c``, each crossing moves by ``dt/dc = 1/g'`` and ``dt/dw = -t*cos(w*t)/g'``."""
+    import mpmath
+
+    names = ("c", "w", "k0", "k1")
+
+    @functools.lru_cache(maxsize=64)
+    def roots(c: float, w: float) -> tuple[float, ...]:
+        n = int(round(t_end / QUASI_SCAN))
+        ts = np.linspace(0.0, t_end, n + 1)
+        g = np.sin(ts) + np.sin(w * ts) - c
+        dg = np.cos(ts) + w * np.cos(w * ts)
+        ext = np.nonzero(np.sign(dg[:-1]) != np.sign(dg[1:]))[0]
+        margin = (1 + w * w) * QUASI_SCAN**2
+        beside = np.concatenate([g[ext], g[ext + 1], g[:1]])
+        if np.any(np.abs(beside) < margin):
+            raise ReferenceUnavailable("the condition comes within the scan's margin of 0")
+        cells = np.nonzero((g[:-1] > 0) != (g[1:] > 0))[0]
+        out = []
+        with mpmath.workdps(30):
+            C, W = mpmath.mpf(c), mpmath.mpf(w)
+            for i in cells:
+                lo, hi = mpmath.mpf(float(ts[i])), mpmath.mpf(float(ts[i + 1]))
+                r = mpmath.findroot(
+                    lambda s: mpmath.sin(s) + mpmath.sin(W * s) - C, (lo, hi), solver="anderson"
+                )
+                out.append(float(r))
+        return tuple(out)
+
+    def cross(p):
+        c, w = p["c"], p["w"]
+        return [
+            _implicit(r, math.cos(r) + w * math.cos(w * r), {"c": -1.0, "w": r * math.cos(w * r)})
+            for r in roots(c, w)
+        ]
+
+    def fn(p, t, side):
+        k0, k1 = _D.var(p, "k0"), _D.var(p, "k1")
+        on = p["c"] < 0.0  # g(0) = -c
+        start = k1 if on else k0
+        changes = []
+        for r in cross(p):
+            on = not on
+            changes.append((r, k1 if on else k0))
+        E = _ramp(start, changes)
+        X, Y, cx, cy = _exp_decay(t, side, E, x0, names)
+        cols = {("X()", q): cx[q] for q in names}
+        cols.update({("Y()", q): cy[q] for q in names})
+        return {"X()": X, "Y()": Y}, cols
+
+    return ClosedForm(fn, lambda p: tuple(r.v for r in cross(p)))
+
+
+# ── G7: a state switch on one instant with an event, or with a time switch ──
+#
+# X decays from x0 at k, so it falls through th at t* = ln(x0/th)/k, a state
+# crossing located only to the run's own accuracy. The rows place the event or
+# the time switch exactly on t* (a derived parameter), or well apart from it.
+
+
+def _decay_cross(p: dict, x0: float) -> _D:
+    """t* = ln(x0/th)/k, where X = x0*exp(-k*t) falls through th."""
+    k, th = _D.var(p, "k"), _D.var(p, "th")
+    return (math.log(x0) - _dlog(th)) / k
+
+
+def _decay(p: dict, t, x0: float, name: str) -> tuple[dict, dict]:
+    X = x0 * np.exp(-p["k"] * t)
+    return {name: X}, {(name, "k"): -t * X}
+
+
+def state_event_tie(x0: float = 10.0):
+    """#945's shape on a state that is no clock: X decays through th at t*, W
+    grows at ``q*Z`` while ``X < th``, and an event at ``time >= tau`` sets Z =
+    r*Z. ``W = q*((min(t, tau) - t*)+ + r*(t - max(tau, t*))+)``. At tau = t*
+    the order of the two decides W's columns: from above dW/dtau is q*(1 - r),
+    from below 0, so a column of tau, or of k or th (which move t*), owes its
+    refusal (D12). q's and r's have values, and so does every column off the
+    tie."""
+    names = ("k", "th", "q", "r", "tau")
+
+    def parts(p):
+        ts, tau = _decay_cross(p, x0), _D.var(p, "tau")
+        q, r = _D.var(p, "q"), _D.var(p, "r")
+        if tau.v < ts.v:
+            return _ramp(_D(0.0), [(tau, _D(0.0)), (ts, q * r)]), ts, tau
+        return _ramp(_D(0.0), [(ts, q), (tau, q * r)]), ts, tau
+
+    def fn(p, t, side):
+        pieces, ts, tau = parts(p)
+        W, cw = _linear(t, side, pieces, names)
+        sp, cols = _decay(p, t, x0, "X")
+        # The event's row owes its right-hand limit (D1 (a)); at the tie the
+        # row's two limits are the state crossing's, the event applied on each.
+        ie = past(t, tau.v, "right" if _near(ts.v, tau.v) else side, ulps=0)
+        Z = np.where(ie, p["r"], 1.0)
+        zero = np.zeros_like(t)
+        cols.update({("X", q): zero for q in names if q != "k"})
+        cols.update({("Z", q): zero for q in names})
+        cols[("Z", "r")] = np.where(ie, 1.0, 0.0)
+        cols.update({("W", q): cw[q] for q in names})
+        return {**sp, "Z": Z, "W": W}, cols
+
+    def owes(p, sens):
+        hit = {"tau", "k", "th"} & set(sens)
+        _, ts, tau = parts(p)
+        if hit and p["r"] != 1 and _near(ts.v, tau.v):
+            return Owed(
+                "the event and the state crossing share their instant, and their order decides "
+                f"W: no derivative in {', '.join(sorted(hit))} (D12)",
+                SURFACE_REFUSAL,
+            )
+        return None
+
+    def crossings(p):
+        _, ts, tau = parts(p)
+        return tuple(sorted({ts.v, tau.v}))
+
+    return ClosedForm(fn, crossings, owes=owes)
+
+
+def state_time(product: bool, x0: float = 10.0):
+    """#946's shape on a state that is no clock: X decays through th at t*, U
+    grows at k2 once ``time() > thr``, and V at k3 once ``X < th`` (``product``
+    False: the two in separate rate laws) or once both hold (``product``: their
+    product in one). Additive, the order of the two at thr = t* does not matter
+    and every column is owed (G7, as ``coincident_sum``); as a product, V's
+    column of thr is -k3 from above and 0 from below, so a column of thr, k or th
+    owes its refusal there (D12)."""
+    names = ("k", "th", "thr", "k2", "k3")
+
+    def parts(p):
+        ts, thr = _decay_cross(p, x0), _D.var(p, "thr")
+        k2, k3 = _D.var(p, "k2"), _D.var(p, "k3")
+        U = _ramp(_D(0.0), [(thr, k2)])
+        if product:
+            on = ts if ts.v >= thr.v else thr
+            V = _ramp(_D(0.0), [(on, k3)])
+        else:
+            V = _ramp(_D(0.0), [(ts, k3)])
+        return U, V, ts, thr
+
+    def fn(p, t, side):
+        U, V, ts, thr = parts(p)
+        # A row on a time crossing owes its right-hand limit (D1 (a)); one on a
+        # state crossing may give either (D1). At the tie both are on one row,
+        # so its two limits are the state crossing's, with the time switch's
+        # jump taken on each.
+        u, cu = _linear(t, "right" if _near(ts.v, thr.v) else side, U, names)
+        v, cv = _linear(t, side, V, names)
+        sp, cols = _decay(p, t, x0, "X()")
+        zero = np.zeros_like(t)
+        cols.update({("X()", q): zero for q in names if q != "k"})
+        cols.update({("U()", q): cu[q] for q in names})
+        cols.update({("V()", q): cv[q] for q in names})
+        return {**sp, "U()": u, "V()": v}, cols
+
+    def owes(p, sens):
+        hit = {"thr", "k", "th"} & set(sens)
+        _, _, ts, thr = parts(p)
+        if product and hit and _near(ts.v, thr.v):
+            return Owed(
+                "the time switch and the state crossing share their instant in one product, "
+                f"whose order decides V: no derivative in {', '.join(sorted(hit))} (D12)",
+                SURFACE_REFUSAL,
+            )
+        return None
+
+    def crossings(p):
+        _, _, ts, thr = parts(p)
+        return tuple(sorted({ts.v, thr.v}))
+
+    return ClosedForm(fn, crossings, owes=owes)
+
+
+# ── G2: a periodic condition on a clock; floor and % of a state ─────────────
+
+
+def periodic_clock(t_end: float = 10.0):
+    """``periodic_window`` on a counter clock: T' = kc from T0, and ``X' =
+    c*[sin(w*T) > thr] - kd*X`` from 0. The windows lie at ``T`` in
+    ``((a0 + 2*pi*m)/w, (pi - a0 + 2*pi*m)/w)``, ``a0 = asin(thr)``, so in time at
+    ``(T - T0)/kc``: a periodic condition whose crossings the clock carries,
+    each moved by kc, T0, w and thr. Each window [lo, hi] adds
+    ``c*(exp(-kd*(t - min(t, hi))) - exp(-kd*(t - lo)))/kd`` past lo."""
+    names = ("c", "kd", "kc", "T0", "w", "thr")
+
+    def windows(p, t_last: float):
+        kc, T0, w, thr = (_D.var(p, q) for q in ("kc", "T0", "w", "thr"))
+        a0 = thr.apply(math.asin(thr.v), 1 / math.sqrt(1 - thr.v**2))
+        out, m = [], 0
+        while True:
+            lo = ((a0 + 2 * math.pi * m) / w - T0) / kc
+            hi = ((math.pi - a0 + 2 * math.pi * m) / w - T0) / kc
+            m += 1
+            if hi.v <= 0:
+                continue
+            if lo.v >= t_last:
+                return out
+            if lo.v <= 0:
+                raise ValueError("a window straddles the start; move T0")
+            out.append((lo, hi))
+
+    def fn(p, t, side):
+        c, kd = p["c"], p["kd"]
+        t = np.asarray(t, dtype=float)
+        X = np.zeros_like(t)
+        cols = {q: np.zeros_like(t) for q in names}
+
+        def G(u):
+            return u * np.exp(-kd * u) / kd + np.exp(-kd * u) / kd**2
+
+        for lo, hi in windows(p, float(t.max()) + 1.0 if t.size else 0.0):
+            a, b = past(t, lo.v, side), past(t, hi.v, side)
+            u = np.where(b, hi.v, t)
+            el = np.exp(-kd * (t - lo.v))
+            eu = np.exp(-kd * (t - u))
+            inc = np.where(a, c * (eu - el) / kd, 0.0)
+            X += inc
+            cols["kd"] += np.where(a, c * (G(t - lo.v) - G(t - u)), 0.0)
+            dlo, dhi = np.where(a, -c * el, 0.0), np.where(b, c * eu, 0.0)
+            for q in ("kc", "T0", "w", "thr"):
+                cols[q] += dlo * lo.d(q) + dhi * hi.d(q)
+        cols["c"] = X / c
+        return {"X()": X, "T()": p["T0"] + p["kc"] * t}, {
+            **{("X()", q): v for q, v in cols.items()},
+            **{("T()", q): np.zeros_like(t) for q in names if q not in ("kc", "T0")},
+            ("T()", "kc"): t,
+            ("T()", "T0"): np.ones_like(t),
+        }
+
+    def crossings(p):
+        return tuple(x.v for lo_hi in windows(p, t_end) for x in lo_hi if x.v < t_end)
+
+    return ClosedForm(fn, crossings)
+
+
+def floor_state(t_end: float = 20.0):
+    """``Y' = ky*floor(X)``, X decaying from x0 at k: floor(X) drops by 1 each
+    time X falls through an integer n, at ``t_n = ln(x0/n)/k``, a state crossing
+    whose rate law jumps by ky (a surface per integer). ``Y = ky*(n0*t - sum of
+    (t - t_n)+)``, n0 = floor(x0), x0 not an integer."""
+    names = ("k", "x0", "ky")
+
+    def crosses(p):
+        x0, k, ky = _D.var(p, "x0"), _D.var(p, "k"), _D.var(p, "ky")
+        n0 = math.floor(x0.v)
+        if n0 == x0.v:
+            raise ValueError("x0 must not be an integer: X would start on a surface")
+        out = []
+        for n in range(n0, 0, -1):
+            tn = (_dlog(x0) - math.log(n)) / k
+            if tn.v >= t_end:
+                break
+            out.append((tn, ky * (n - 1)))
+        return ky * n0, out
+
+    def fn(p, t, side):
+        r0, ch = crosses(p)
+        Y, cy = _linear(t, side, _ramp(r0, ch), names)
+        X = p["x0"] * np.exp(-p["k"] * t)
+        zero = np.zeros_like(t)
+        cols = {("X()", "k"): -t * X, ("X()", "x0"): X / p["x0"], ("X()", "ky"): zero}
+        cols.update({("Y()", q): cy[q] for q in names})
+        return {"X()": X, "Y()": Y}, cols
+
+    return ClosedForm(fn, lambda p: tuple(tn.v for tn, _ in crosses(p)[1]))
+
+
+def mod_state(t_end: float = 20.0):
+    """``Y' = if(X % 1 < 0.5, ky, 0)``, X decaying from x0 at k: Y grows while
+    X lies in (n, n + 1/2). Falling through n + 1/2 turns it on, falling through
+    n turns it off (``X % 1`` jumps from 0 to near 1 there): a surface per half
+    integer, each at ``ln(x0/v)/k``. ``x0 % 1`` must not be 0 or 1/2."""
+    names = ("k", "x0", "ky")
+
+    def crosses(p):
+        x0, k, ky = _D.var(p, "x0"), _D.var(p, "k"), _D.var(p, "ky")
+        frac = x0.v % 1
+        if frac in (0.0, 0.5):
+            raise ValueError("x0 must not start on a surface")
+        on = frac < 0.5
+        r0 = ky if on else _D(0.0)
+        levels = sorted(
+            (v for n in range(math.floor(x0.v) + 1) for v in (n + 0.5, float(n)) if 0 < v < x0.v),
+            reverse=True,
+        )
+        out = []
+        for v in levels:
+            tv = (_dlog(x0) - math.log(v)) / k
+            if tv.v >= t_end:
+                break
+            on = v % 1 == 0.5
+            out.append((tv, ky if on else _D(0.0)))
+        return r0, out
+
+    def fn(p, t, side):
+        r0, ch = crosses(p)
+        Y, cy = _linear(t, side, _ramp(r0, ch), names)
+        X = p["x0"] * np.exp(-p["k"] * t)
+        zero = np.zeros_like(t)
+        cols = {("X()", "k"): -t * X, ("X()", "x0"): X / p["x0"], ("X()", "ky"): zero}
+        cols.update({("Y()", q): cy[q] for q in names})
+        return {"X()": X, "Y()": Y}, cols
+
+    return ClosedForm(fn, lambda p: tuple(tv.v for tv, _ in crosses(p)[1]))

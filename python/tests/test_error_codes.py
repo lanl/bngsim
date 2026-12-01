@@ -503,6 +503,9 @@ def test_a_run_with_no_compiler_on_path_is_env_no_compiler(tmp_path):
     env = {k: v for k, v in os.environ.items() if k not in ("CC", "BNGSIM_CODEGEN_JIT")}
     env["PATH"] = str(tmp_path / "bin")
     env["BNGSIM_CODEGEN_CACHE_DIR"] = str(tmp_path / "cache")
+    # The compiler and nothing else: a build with MIR, as every wheel is, runs
+    # this on MIR instead (issue #1852; test_codegen_mir_fallback.py).
+    env["BNGSIM_CODEGEN_JIT"] = "cc"
     script = (
         "import json, bngsim\n"
         "m = bngsim.examples.load('decay')\n"

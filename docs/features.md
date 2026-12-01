@@ -48,8 +48,9 @@ parameterization, uncertainty quantification, and model checking
   result files. The ODE and stochastic engines hold no global state, so many
   models and simulators coexist in one process, and the GIL is released during
   a run. Some steps do reach outside a run. BNG2.pl expands a `.bngl` file into
-  a network, which is cached on disk. The C compiler builds compiled code, which
-  is cached too. An NFsim run has effects on the whole process, among them one
+  a network, which is cached on disk. A C compiler, where there is one, builds
+  compiled code, which is cached too; otherwise the MIR JIT compiles it in the
+  process. An NFsim run has effects on the whole process, among them one
   shared random-number stream
   ([what an NFsim run changes](https://bngsim.readthedocs.io/en/latest/user-guide/network-free.html#what-an-nfsim-run-changes-in-your-process)).
   [PyBNF](https://github.com/lanl/PyBNF) and

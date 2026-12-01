@@ -805,3 +805,122 @@ def test_a_leaf_function_that_uses_the_link_register_returns_to_its_caller():
     )
     assert done.returncode == 0, (done.returncode, done.stdout[-200:], done.stderr[-2000:])
     assert json.loads(done.stdout.strip().splitlines()[-1]) == []
+
+
+# ── Issue #2106: on Windows, a MIR context gives its code memory back ────────
+# MIR's default code allocator releases a code mapping with VirtualFree (addr,
+# len, MEM_RELEASE), and VirtualFree accepts only a length of 0 with MEM_RELEASE
+# and fails otherwise (vnmakarov/mir#496). MirJit releases code through it in
+# two places: MIR_finish, for a context it finishes, and MirCodeMaps::unmap_all,
+# for one it abandons after a failure. The probe asks Windows with VirtualQuery,
+# in a child process, so that the executable memory it counts is its own.
+_CODE_RELEASE_PROBE = r"""
+import ctypes, gc, json
+from ctypes import wintypes
+from bngsim._bngsim_core import _MirJit, _mir_jit_compile
+
+class MBI(ctypes.Structure):  # MEMORY_BASIC_INFORMATION
+    _fields_ = [("BaseAddress", ctypes.c_void_p), ("AllocationBase", ctypes.c_void_p),
+                ("AllocationProtect", wintypes.DWORD), ("RegionSize", ctypes.c_size_t),
+                ("State", wintypes.DWORD),
+                ("Protect", wintypes.DWORD), ("Type", wintypes.DWORD)]
+
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel32.VirtualQuery.argtypes = [ctypes.c_void_p, ctypes.POINTER(MBI), ctypes.c_size_t]
+kernel32.VirtualQuery.restype = ctypes.c_size_t
+MEM_COMMIT, MEM_PRIVATE = 0x1000, 0x20000
+EXECUTE = 0x10 | 0x20 | 0x40 | 0x80  # PAGE_EXECUTE, _READ, _READWRITE, _WRITECOPY
+
+def region(addr):  # the region holding addr, or None past the last one
+    mbi = MBI()
+    n = kernel32.VirtualQuery(ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi))
+    return mbi if n else None
+
+def query(addr):
+    mbi = region(addr)
+    if mbi is None:
+        raise OSError(ctypes.get_last_error(), "VirtualQuery")
+    return mbi
+
+def executable(mbi):
+    return mbi.State == MEM_COMMIT and mbi.Type == MEM_PRIVATE and bool(mbi.Protect & EXECUTE)
+
+def executable_bytes():
+    # Committed private executable memory in the whole process: MIR's code.
+    total, addr = 0, 0
+    while True:
+        mbi = region(addr)
+        if mbi is None:
+            return total
+        if executable(mbi):
+            total += mbi.RegionSize
+        addr = (mbi.BaseAddress or 0) + mbi.RegionSize
+
+SOURCE = "double f (double x) { return x * x + 1.0; }\n"
+N = 20
+allocations, mappings = _mir_jit_compile(SOURCE)  # also the first compile, done before counting
+out = {"allocations": allocations, "mappings": mappings}
+# Control for the abandoned leg: refusing code mapping 0 as well as failing the last
+# allocation reports the mapping, so a mapping is made before that allocation and an
+# abandoned context has code to give back.
+try:
+    _mir_jit_compile(SOURCE, allocations - 1, 0)
+    out["mapping_before_last_allocation"] = False
+except RuntimeError as e:
+    out["mapping_before_last_allocation"] = "no address space to map code" in str(e)
+
+# A finished context: the code of f is executable while its MirJit lives, and
+# not once it is gone.
+base = executable_bytes()
+jit = _MirJit(SOURCE, 1)
+f = jit.address("f")
+out["f_executable_alive"] = executable(query(f))
+out["bytes_alive"] = executable_bytes() - base
+del jit
+gc.collect()
+out["f_executable_after"] = executable(query(f))
+
+# Many finished contexts, then many abandoned ones (a late allocation fails, after
+# the code mappings are made): the executable memory comes back each time.
+base = executable_bytes()
+for _ in range(N):
+    _mir_jit_compile(SOURCE)
+out["bytes_after_finished"] = executable_bytes() - base
+base = executable_bytes()
+out["abandoned"] = 0
+for _ in range(N):
+    try:
+        _mir_jit_compile(SOURCE, allocations - 1)
+    except RuntimeError:
+        out["abandoned"] += 1
+out["bytes_after_abandoned"] = executable_bytes() - base
+print(json.dumps(out))
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="VirtualFree and VirtualQuery are Windows' (#2106)"
+)
+def test_a_finished_or_abandoned_mir_context_gives_its_code_memory_back():
+    """While a MirJit lives, its function's code is committed executable memory;
+    once it is gone, it is not. Twenty finished contexts and twenty abandoned
+    after a failed allocation leave the process's committed private executable
+    memory where it was. Before the fix, VirtualFree failed for every code
+    mapping, so all of it stayed committed (issue #2106)."""
+    done = subprocess.run(
+        [sys.executable, "-c", _CODE_RELEASE_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env=dict(os.environ, PYTHON_JIT="0"),  # CPython's JIT maps executable memory too
+    )
+    assert done.returncode == 0, (done.returncode, done.stdout[-200:], done.stderr[-2000:])
+    got = json.loads(done.stdout.strip().splitlines()[-1])
+    shown = json.dumps(got)  # a str, so pytest does not shorten it
+    # Controls: the probe sees MIR's code, and the failures happened.
+    assert got["mappings"] >= 1 and got["f_executable_alive"] and got["bytes_alive"] > 0, shown
+    assert got["mapping_before_last_allocation"], shown
+    assert got["abandoned"] == 20, shown
+    assert not got["f_executable_after"], shown
+    assert got["bytes_after_finished"] == 0, shown
+    assert got["bytes_after_abandoned"] == 0, shown

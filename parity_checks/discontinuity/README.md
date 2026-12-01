@@ -329,7 +329,8 @@ their key and judge fewer points, their group having lost a flip or a carrier
 No other row's outcome or subclass changed, and one row's mark names another
 issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and
 #1985's now (below). The sweep had 11,727 rows; #2046's part 1 (below) adds
-1,185, for 12,912, and 56 table entries (`FLIPS_2046`), for 685.
+1,185, for 12,912, and 56 table entries (`FLIPS_2046`), for 685; its part 2
+adds 2,128 rows, for 15,040, and 79 entries (`FLIPS_2046_2`), for 764.
 
 - **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
   one outcome on every run, none near its allowance. The four clock cases did
@@ -1185,3 +1186,125 @@ tolerance; 300 crossings of one switch in plain runs, which no guard takes for
 Zeno behaviour; and every drain whose branch is not finite past its surface,
 the corpus's `sqrt(abs(x))` among them, in plain runs and, at q = 3/2, with
 the guard's columns.
+
+## #2046's gaps in the contract, part 2: states on a surface, switches classified together, D11, ties, periodic and integer conditions
+
+Part 2 adds a case for six more of the contract's gaps (`_cases/gap2.py`), each
+against a closed form or a refusal the contract owes:
+
+| case | law | rows |
+|---|---|---|
+| `surface_start` | X' = if(X > th, a, b) and Y' = if(X > th, k1, k0), X starting on th: G9's six kinds, by the two flows (W, b's branch, is the one the condition as written gives on the surface) | one row per kind, D13's twice (both flows leave; W's holds while O's leaves), and a start below th that crosses at t = 1.3 |
+| `surface_event` | the same flows, X rising from 1, and an event at te = 1.37 that sets X = xr: at xr = th the event leaves the state on its surface (gap 7 is the `cross` row; gap 3's D13 the `d13` rows) | as above, and a landing below th that crosses at 2.67 |
+| `joint_pair` | X' = if(Z > c2, p, 1), Z' = if(X > c1, q, 1) from 0: at c1 = c2 both switches are located at t = c1, and their flows read each other's branch, so they are classified together (G9) | the tie with (p, q) = (-2, 0.5) (W, O), (2, -0.5) (O, W) and (2, 3) (both cross), and c1 or c2 at 2.05 |
+| `kepler_time` | X -> Y at k1 once time() - e·sin(time()) > M: Kepler's equation, no closed form, monotone, so a pass can bracket it (D11 (b)) | (e, M) = (0.5, 10), (0.9, 20), (0, 15.37) |
+| `quasi_time` | X -> Y at k1 while sin(time()) + sin(√2·time()) > c: quasi-periodic, which a pass cannot bracket, so a root on t (D11 (a)) | c = 0.8 and 1 |
+| `state_event_tie` | #945's shape on a decaying X, which is no clock: W grows at q·Z while X < th, and an event at tau halves Z | tau on X's crossing t*, and 1 either side |
+| `state_time_sum`, `state_time_and` | #946's shape on the same X: U grows at k2 once time() > thr, and V at k3 once X < th, in a rate law of its own or as a product with the time switch | thr on t*, and 1 either side |
+| `periodic_clock` | `periodic_window` on a counter clock: X made at c while sin(w·T) > thr, T = T0 + kc·t | the base (0.0142 wide every 0.314), kc = 0.5, T0 = 0.05, thr = 0.5 |
+| `floor_state`, `mod_state` | Y' = ky·floor(X) and Y' = ky·[X % 1 < 1/2], X decaying: a surface per integer (or half integer) | k = 0.1 and 0.2; x0 = 10.3 and 10.7 |
+
+**What the cases owe.** Every value and column has a closed form, and the
+branch-by-branch reference agrees with each one it can follow (it refuses a
+start on a surface and two crossings at one instant) to 2e-13. Owed refusals,
+all `SensitivityRefusedForParametersError` (D12):
+
+* a column that moves a state on its surface off it (x0's or xr's, and th's)
+  wherever it has no derivative: at D13's surface the answer jumps as it moves,
+  and at the cross, park and leave kinds the two one-sided derivatives differ.
+  On the slide both sides draw the state in, the columns have values, and an
+  engine may refuse them by name (D4). a's and b's owe it on a kind's border
+  (a = 0 at `park_o`, b = 0 at `park_w` and D13's second row), where the flow that
+  moves sorts the state into a neighbour; k0's and k1's never do, and say which
+  branch held;
+* c1's and c2's columns at `joint_pair`'s tie, which move one crossing past the
+  other;
+* tau's, k's and th's at `state_event_tie`'s tie, and thr's, k's and th's at
+  `state_time_and`'s, where the order decides the answer. `state_time_sum`'s
+  are owed at its tie: additive, the order does not matter (G7).
+
+(p, q) = (-1, -1) in `joint_pair`, where reading each switch with the other on
+its branch has two solutions, is not swept: the contract decides neither, and
+the reference refuses it. Nor are rows a state crossing's own error from an
+event or a time switch, which no decision covers either.
+
+**The budget.** `surface_event` cuts a run at 2 s: its slide row's plain runs
+chatter on main (#2023: an SBML threshold over the state never slides) and
+would hold a worker for minutes, where every other run of the case takes under
+0.1 s.
+
+**What the sweep found.** Every point was run 480 times, on `runs1915`, as
+#1915's were, on main 97485c0a's core (macOS arm64), in three records of the
+same build: five cases at suite 5f64eed5; the three tie cases at 115f0925, once
+their reference read a tie's time switch on its right-hand side; and
+`surface_start`, `surface_event` and `quasi_time` at add1955a, after review
+round 1 changed their rows, columns and reference (the slide's weight 1/4, te's
+column apart, the slide's refusal named by its text, the scan's margin). The
+588 marks fail on all 480. Every other point passes on all 480, apart from 79
+entries in `_cases/_flips.py` (`FLIPS_2046_2`): 72 that changed outcome, and 7
+carriers left out so their groups' convergence rows hold. The sweep adds 2,128
+rows (15,040 in all).
+
+* **#2091 (new)**: `periodic_clock`'s windows on a counter clock, sin(w·T) >
+  thr, are lost whole in plain runs, with no warning, where the same window on
+  `time()` is right: the narrow ones (0.0142 wide every 0.314) at every rtol,
+  X(10) 0.14 to 0.27 for 0.284 to 0.285, and the wide ones (thr = 0.5, a third of the
+  period) at rtol 1e-6 and 1e-10. A lost window adds nothing from its opening
+  edge to its closing edge, with a row asked for on each edge (aligned2) or on
+  neither (66 marks; 16 entries, on which some step sequences get every window).
+  On aligned2 the column runs come back with those rows short as well (#1799, 32
+  marks).
+* **#2098 (new)**: a state switch's column jump takes dt*/dθ from finite
+  differences, so over the 64 crossings of `periodic_clock[thr=0.5]` its thr
+  column stops converging near 3e-9 of itself at rtol 1e-12, 2.76e3 times its
+  tolerance, where X is right (2 marks).
+* **#2092 (new)**: at `joint_pair`'s tie, p's and q's columns, which move
+  neither crossing, are refused on some step sequences at rtol 1e-8 and on many
+  at 1e-10 and 1e-12: their crossing times' derivatives, both 0 to rounding, read
+  as differing, or the two roots as two instants 4e-14 apart (29 entries, 5 of
+  them at 1e-8; and on 8 of c1's and c2's points some runs refuse those the
+  second way, as during the run).
+* **#2093 (new)**: at `state_event_tie`'s and `state_time_and`'s tie, the
+  refusal #945's and #946's fixes give misses on 4 of 480 step sequences at rtol
+  1e-12, and the columns of one order come back with no warning (4 entries).
+* **#2096 (new)**: an event assignment's columns come from a central difference
+  of its value, so `X = xr` gives dX/dxr 4.4e-11 off at every rtol: 43.7 times
+  its tolerance at 1e-12 on `surface_event`'s landing below th (3 carriers).
+* **#2055** (phase 3.8, G9's rule at every surface): `surface_start`'s columns
+  that move the state off the surface come back one-sided (48), as do a's and
+  b's on a border of the kinds (24); `joint_pair`'s c1 and c2 columns come back
+  at the tie (31; at rtol 1e-10 and 1e-12 some step sequences refuse them as
+  owed, 17 entries); `quasi_time`'s c and w columns (32) and `floor_state`'s and
+  `mod_state`'s columns (64) are refused as unsupported.
+* **#2056** (phase 3.9, events and one instant): `surface_event`'s columns that
+  move the state off the surface come back one-sided (60; at `park_o` they are
+  refused as owed, read as a crossing near the event), as do a's and b's on
+  a border of the kinds (36); where W's flow carries the state to O's side, te's
+  column, which has a value, is refused (24); on the slide, te's, xr's and th's
+  columns are refused as by parameters, not as a slide (24); `state_time_sum`'s
+  thr, k and th columns are refused at its tie at rtol 1e-8 (4).
+* **#2052** (phase 3.5, D11's solve before the run): `kepler_time`'s e and M
+  columns are refused as unsupported (48).
+* **#2082**: `kepler_time`'s and `quasi_time`'s k0 and k1 columns, which move no
+  crossing, are refused because the condition's parameters sit in a time
+  condition (80).
+* **#2023**: `surface_event`'s slide row chatters in plain runs (12).
+* **#1799**: `joint_pair`'s aligned rows come back short on some step
+  sequences (6 entries, and 6 more beside #2092's refusals; 1 mark).
+
+The carriers: `surface_event`'s landing below th, whose xr column comes back
+4.4e-11 off at every rtol (#2096), 43.7 times its tolerance at rtol 1e-12 (3);
+`state_event_tie`'s row a time unit before t*, whose dX/dk on the smooth decay
+reads up to 70 times its tolerance at rtol 1e-12, the floor (G11) (1); the
+product and sum ties' rows there, at rtol 1e-10, between 1e-8 and that floor
+(2); and `floor_state[k=0.2]`'s plain run at rtol 1e-10, which steps through
+floor's jumps with no root today (1).
+
+What behaves: G9's six kinds in plain runs, at the start and after an event,
+with k0's and k1's columns saying which branch held, but for the slide, whose
+columns are refused by name (as D4 permits) and whose plain run after an event
+chatters (#2023); two switches located together and classified together in plain runs;
+the time conditions with no closed form in plain runs; #945's and #946's ties,
+refused where owed and answered where not, but for the rare misses above and
+`state_time_sum`'s refusal at rtol 1e-8; and
+`floor` and `%` of a state in plain runs.

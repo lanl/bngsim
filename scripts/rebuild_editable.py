@@ -599,6 +599,101 @@ happening again:
 """
 
 
+#: The build tool each generator a rebuild can be handed runs. A generator not
+#: here (Xcode, Visual Studio) is left to cmake: it finds its own tool.
+_GENERATOR_TOOLS = {
+    "Ninja": "ninja",
+    "Ninja Multi-Config": "ninja",
+    "Unix Makefiles": "make",
+    "MSYS Makefiles": "make",
+    "MinGW Makefiles": "mingw32-make",
+    "NMake Makefiles": "nmake",
+}
+
+
+def _runnable(program: str, build_dir: Path) -> bool:
+    """Whether the tool a cache names can be run: a bare name found on ``PATH``,
+    or a path (relative to the tree, as cmake reads it) to an executable file."""
+    if os.sep not in program and (os.altsep is None or os.altsep not in program):
+        return shutil.which(program) is not None
+    path = Path(program)
+    if not path.is_absolute():
+        path = build_dir / path
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def _live_make_program(tool: str) -> str | None:
+    """``tool`` where it exists here: on ``PATH``, or, for ninja, the ``ninja``
+    package's binary where that is importable. ``None`` where there is none."""
+    found = shutil.which(tool)
+    if found is not None or tool != "ninja":
+        return found
+    try:
+        import ninja  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    return shutil.which(tool, path=str(getattr(ninja, "BIN_DIR", "")))
+
+
+def _make_program_override(build_dir: Path) -> str | None:
+    """The build tool to configure ``build_dir`` with, where the one its cache
+    names cannot be run; ``None`` where it can, where none is cached, or where
+    the generator is one whose tool cmake finds for itself.
+
+    uv builds the package in a throwaway environment that brings its own
+    ``ninja`` and deletes it when the build ends, so every tree it configured
+    names a ``CMAKE_MAKE_PROGRAM`` under ``~/.cache/uv/builds-v0/.tmpXXXX`` that
+    no longer exists, and reusing the tree failed with cmake's "'.../ninja'
+    '--version' failed with: no such file or directory". The interpreter is the
+    same story, which :func:`_configure_cmd` answers with ``Python_EXECUTABLE``.
+    A tree's generator cannot change in place, so the tool looked for is that
+    generator's own.
+    """
+    cached = _cmake_cache_values(build_dir, ("CMAKE_MAKE_PROGRAM", "CMAKE_GENERATOR"))
+    program = cached.get("CMAKE_MAKE_PROGRAM")
+    tool = _GENERATOR_TOOLS.get(cached.get("CMAKE_GENERATOR", "Ninja"))
+    if program is None or tool is None or _runnable(program, build_dir):
+        return None
+    live = _live_make_program(tool)
+    if live is None:
+        raise SystemExit(_dead_make_program_message(build_dir, program, tool))
+    print(f"make program: {program} cannot be run; using {live}", flush=True)
+    return live
+
+
+def _dead_make_program_message(build_dir: Path, program: str, tool: str) -> str:
+    """What to say when the tree's build tool cannot be run and nothing replaces it."""
+    if tool == "ninja":
+        why = (
+            "A tree built by uv names the ninja from uv's own build environment, which uv\n"
+            "deletes when the build ends."
+        )
+        install = (
+            "    uv pip install ninja        (a later `uv sync` removes it; brew or apt keep one)"
+        )
+    else:
+        why = f"The tree was configured with {tool}, and this rebuild keeps its generator."
+        install = f"    put {tool} on PATH"
+    return f"""\
+The build tool CMake recorded for
+
+    {build_dir}
+
+cannot be run:
+
+    {program}
+
+{why} No {tool} is on PATH here to take its place. Either install one and run
+this again:
+
+{install}
+
+or rebuild the way CONTRIBUTING.md gives first, which brings its own:
+
+    uv sync --extra <your extras> --reinstall-package bngsim\
+"""
+
+
 def _configure_cmd(
     source_dir: Path,
     build_dir: Path,
@@ -607,6 +702,7 @@ def _configure_cmd(
     pybind11_cmake_dir: str | None,
     sdkroot: str | None,
     macos_architectures: str | None,
+    make_program: str | None = None,
 ) -> list[str]:
     """The cmake configure argv for an editable rebuild of ``_bngsim_core``."""
     cmd = [
@@ -636,6 +732,10 @@ def _configure_cmd(
         cmd.append(f"-DCMAKE_OSX_SYSROOT={sdkroot}")
     if macos_architectures:
         cmd.append(f"-DCMAKE_OSX_ARCHITECTURES={macos_architectures}")
+    # Only where the tree's own is gone (:func:`_make_program_override`): a tree
+    # whose tool is still there keeps it.
+    if make_program:
+        cmd.append(f"-DCMAKE_MAKE_PROGRAM={make_program}")
     # Every option that decides what ends up in the binary, named outright. What
     # is *not* here is inherited from CMakeCache.txt, and the cache belongs to
     # whichever build ran last in this tree rather than to this environment
@@ -1180,6 +1280,7 @@ def main() -> int:
             pybind11_cmake_dir=pybind11_cmake_dir,
             sdkroot=cmake_sdkroot,
             macos_architectures=macos_architectures,
+            make_program=_make_program_override(build_dir),
         )
 
         try:

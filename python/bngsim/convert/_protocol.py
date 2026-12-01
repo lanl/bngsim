@@ -51,7 +51,7 @@ import math
 import re
 import warnings
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, NamedTuple, overload
 
@@ -596,7 +596,109 @@ class _SavedBeforeGeneration(NamedTuple):
     declared: bool
 
 
-def _saved_before_generation(steps: Sequence[object]) -> _SavedBeforeGeneration:
+_NAME = re.compile(r"(?<![\w.])[A-Za-z_]\w*(?!\w)")
+
+
+def _puts_back_at_a_moment(steps: Sequence[object]) -> bool:
+    """Whether a save among *steps* (those before generation) can be put back
+    at an action's moment (issue #1829), so that the expressions the network
+    declares are worth reading. Worked out as if every value read every
+    parameter an action sets, the most an expression can read: a save the
+    network holds as the same actions at the same moments stays held (round
+    6: fceri_gamma, loaded again for nothing, took 40 s for 21), and two adds
+    of ``r`` at two values of ``q`` do not look alike (round 7)."""
+    if not any(
+        isinstance(s, StateChange)
+        and s.value is None
+        and bool(s.value_expr)
+        and (s.kind == "add_concentration" or (s.kind == "set_concentration" and s.evaluated_once))
+        for s in steps
+    ):
+        return False
+    before = _saved_before_generation(steps, reads_everything=True)
+    return any(back != () for back in before.conc.values())
+
+
+#: Actions BNG2.pl builds the network at, which the parser leaves out of the
+#: steps: visualize({type=>"reaction_network"}) (Viz.pm) and writeMDL()
+#: (BNGOutput.pm). Only their names are kept.
+_BUILDS_A_NETWORK = ("visualize", "writeMDL")
+
+
+def _observables_are_zero_before_generation(protocol: ProtocolSpec) -> bool:
+    """Whether every action before the generation point ran with no network,
+    so that BNG2.pl read each observable as 0 (issue #2090). Not where one of
+    :data:`_BUILDS_A_NETWORK` came before it: the network existed from that
+    action on, and where it stood among the others, or whether a
+    ``visualize`` drew the network at all, is not kept."""
+    before = protocol.dropped[: protocol.dropped_before_generation]
+    return not any(name in _BUILDS_A_NETWORK for name in before)
+
+
+def _with_observables_zero(step: StateChange, observables: frozenset[str]) -> StateChange:
+    """*step* with each of *observables* its value names read as 0, as BNG2.pl
+    reads an observable before ``generate_network``, with no network yet
+    (issue #2090)."""
+    if step.value is not None or not step.value_expr:
+        return step
+    text = step.value_expr
+    for name in sorted(observables & set(_NAME.findall(text)), key=len, reverse=True):
+        text = re.sub(rf"(?<![\w.]){re.escape(name)}(?:\(\s*\))?(?!\w)", "(0)", text)
+    return step if text == step.value_expr else replace(step, value_expr=text)
+
+
+def _function_bodies(model: Any) -> dict[str, str]:
+    """Each function of *model*, to its body: what a value that calls it
+    reads (``f() = 2*q``), for :func:`_saved_before_generation`."""
+    return {
+        str(f["name"]): str(f["expression"])
+        for f in model._core.codegen_data().get("functions", [])
+        if f.get("expression")
+    }
+
+
+def _held_as_numbers(model: Any) -> frozenset[str]:
+    """The parameters declared by an expression that a ``.net`` written from
+    *model* holds as a number, so that they do not follow what they read: one
+    whose expression is not live, and one folded at load (#1792)."""
+    stale = (
+        n
+        for n, e, live in zip(
+            model.param_names, model.param_expressions, model.param_is_expression, strict=True
+        )
+        if e and not live
+    )
+    return frozenset(stale) | frozenset(model.frozen_params)
+
+
+def _network_expressions(model: Any) -> dict[str, str]:
+    """Each parameter *model* holds by an expression that follows what it reads:
+    a live one, or one that reads another parameter (#188). Function and
+    observable slots aside. What :func:`_saved_before_generation` follows."""
+    computed = set(model.function_names) | set(model.observable_names)
+    names = [n for n in model.param_names if n not in computed]
+
+    def reads_one(text: str) -> bool:
+        return any(re.search(rf"(?<![\w.]){re.escape(n)}(?!\w)", text) for n in names)
+
+    return {
+        n: e
+        for n, e, live in zip(
+            model.param_names, model.param_expressions, model.param_is_expression, strict=True
+        )
+        if e and (live or reads_one(e))
+    }
+
+
+def _saved_before_generation(
+    steps: Sequence[object],
+    *,
+    expressions: Mapping[str, str] | None = None,
+    fixed: frozenset[str] = frozenset(),
+    reads_everything: bool = False,
+    state_names: frozenset[str] = frozenset(),
+    observables: frozenset[str] = frozenset(),
+) -> _SavedBeforeGeneration:
     """:class:`_SavedBeforeGeneration` for *steps*, the steps before a
     protocol's generation point (issue #1668).
 
@@ -607,23 +709,59 @@ def _saved_before_generation(steps: Sequence[object]) -> _SavedBeforeGeneration:
     the network holds the record at generation. A saved value the network
     does not hold is put back by its own actions where it has them; one that
     is the value as declared is not known, since the network holds only the
-    changed one."""
+    changed one.
+
+    An ``addConcentration`` makes its species a number at its own moment, from
+    the parameters as they stood then (BNGModel.pm, addConcentration), so one
+    whose value reads a parameter that a later ``setParameter`` before
+    generation moved is put back between ``setParameter`` steps: the values of
+    its moment before it, then the network's again: a save and a reset of the
+    parameters around them (issue #1829). Where
+    the value of its moment was the one declared, which the network does not
+    hold, the save is not known. *expressions* maps a parameter to the
+    expression the network declares it by (``k3 3*k1``), so that a value
+    reading ``k3`` reads ``k1`` too; without it, only the parameters a value
+    names, and those an action set to an expression, are followed. *fixed*
+    names a parameter declared by an expression that the network holds as a
+    number, so it does not follow what it reads: a value read through one
+    whose expression reads a moved parameter is not known. *state_names* are
+    what reads an observable: before generation BNG2.pl reads every observable
+    as 0, so an action put back that reads one of *observables* is written
+    with it 0, and one that reads another of *state_names* (a rule of an
+    observable, whose formula is not given here) makes the save not known to
+    a writer that sets it again on the network (issue #2090). *reads_everything*
+    takes every value to read every parameter an action sets, for a bound
+    that needs no expressions (:func:`_puts_back_at_a_moment`)."""
     default = "DEFAULT"  # BNG2.pl's label for an unlabeled save or reset
-    conc: dict[str, tuple[StateChange, ...]] | None = {}
+    # A species' record holds each action with the parameters of its moment
+    # (``None`` where they are not known: after a reset to an unknown save).
+    # Each entry: the action, the parameters of its moment, its index among
+    # *steps*, and the index of each of those parameters' steps.
+    Entry = tuple[StateChange, "dict[str, StateChange] | None", int, "dict[str, int]"]
+    Record = tuple[Entry, ...]
+    conc: dict[str, Record] | None = {}
     params: dict[str, StateChange] | None = {}
-    conc_saves: dict[str, dict[str, tuple[StateChange, ...]] | None] = {}
+    params_at: dict[str, int] = {}  # where each of params' steps is
+    conc_saves: dict[str, dict[str, Record] | None] = {}
     param_saves: dict[str, dict[str, StateChange] | None] = {}
-    for step in steps:
+    saved_at: dict[str, dict[str, int]] = {}
+    for index, step in enumerate(steps):
         if not isinstance(step, StateChange):
             continue
         label = step.label or default
         target = step.target or ""
         if step.kind == "set_concentration":
             if conc is not None:
-                conc[target] = (step,)
+                # One evaluated once (a SED-ML change) holds the number of its
+                # moment, as an add does; one BNG2.pl keeps as an expression
+                # follows its parameters to generation, and needs none.
+                once = step.evaluated_once and step.value is None and bool(step.value_expr)
+                moment = dict(params) if once and params is not None else None
+                conc[target] = ((step, moment, index, dict(params_at)),)
         elif step.kind == "add_concentration":
             if conc is not None:
-                conc[target] = conc.get(target, ()) + (step,)
+                moment = None if params is None else dict(params)
+                conc[target] = conc.get(target, ()) + ((step, moment, index, dict(params_at)),)
         elif step.kind == "save_concentrations":
             conc_saves[label] = None if conc is None else dict(conc)
         elif step.kind == "reset_concentrations":
@@ -637,11 +775,115 @@ def _saved_before_generation(steps: Sequence[object]) -> _SavedBeforeGeneration:
         elif step.kind == "set_parameter":
             if params is not None:
                 params[target] = step
+                params_at[target] = index
         elif step.kind == "save_parameters":
             param_saves[label] = None if params is None else dict(params)
+            saved_at[label] = dict(params_at)
         elif step.kind == "reset_parameters":
             saved_p = param_saves.get(label)
             params = None if saved_p is None else dict(saved_p)
+            params_at = dict(saved_at.get(label, {}))
+
+    # Every parameter an action sets, for reads_everything.
+    set_anywhere = {
+        s.target or "" for s in steps if isinstance(s, StateChange) and s.kind == "set_parameter"
+    }
+
+    def same(was: StateChange | None, now: StateChange | None) -> bool:
+        """Whether a parameter holds one value at the add and at generation: one
+        step, or equal steps, but not two SED-ML changes evaluated once, each a
+        number of its own moment."""
+        if was is now:
+            return True
+        return was == now and not (was is not None and was.evaluated_once)
+
+    def reads(text: str, moment: dict[str, StateChange]) -> set[str]:
+        """The names *text* reads, through each parameter's expression as an
+        action left it at the moment or at generation, or as the network
+        declares it. A change evaluated once holds a number, so what it read
+        counts only where it is set again, and evaluated again, around the add."""
+        final = params or {}
+        seen: set[str] = set()
+        todo = set(_NAME.findall(text)) | (set_anywhere if reads_everything else set())
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            moves = not same(moment.get(name), final.get(name))
+            for by in (moment.get(name), final.get(name)):
+                if by is None or by.value is not None or not by.value_expr:
+                    continue
+                if moves or not by.evaluated_once:
+                    todo |= set(_NAME.findall(by.value_expr))
+            if expressions and name in expressions and (name not in moment or name not in final):
+                todo |= set(_NAME.findall(expressions[name]))
+        return seen
+
+    def at_its_moment(
+        step: StateChange, moment: dict | None, here: int, moment_at: dict[str, int]
+    ) -> list[StateChange] | None:
+        """*step*, put back with the parameters of its moment around it where
+        they differ from generation's for a name its value reads; ``None``
+        where a value of that moment or of generation is the one declared."""
+        if step.value is not None or not step.value_expr:
+            return [step]
+        if step.kind == "set_concentration" and not step.evaluated_once:
+            return [step]  # an expression that follows its parameters to generation
+        names = reads(step.value_expr, moment or {})
+        if moment is None or params is None:
+            # The parameters are not known (a reset to an unknown save): known
+            # only where nothing it reads is set after it, and no reset after
+            # it moves them.
+            later = [s for s in steps[here + 1 :] if isinstance(s, StateChange)]
+            if any(s.kind == "reset_parameters" for s in later):
+                return None
+            set_later = {s.target for s in later if s.kind == "set_parameter"}
+            return None if names & set_later else [step]
+        moved = {n for n in names if not same(moment.get(n), params.get(n))}
+        if any(n not in moment for n in moved):
+            # Declared at the add, and changed by generation: the network holds
+            # only the changed value. (Declared at generation is what the
+            # network holds, and what the reset after the add goes back to.)
+            return None
+        if any(
+            f in names
+            and (f not in moment or f not in params)  # followed by its declaration
+            and reads(expressions[f], moment) & moved
+            for f in fixed
+            if expressions and f in expressions
+        ):
+            return None  # read through a number the network holds, which cannot follow
+        if any(
+            moment[n].evaluated_once and moment[n].value is None and moment[n].value_expr
+            for n in moved
+        ):
+            # A SED-ML change evaluated once holds the number of its own moment;
+            # set again, its expression is read at another: not known.
+            return None
+        if not moved:
+            return [step]
+        # The parameters of the add's moment, set in the order the actions set
+        # them (one can read another), between a save of the network's and a
+        # reset to it: what generation left comes back exactly, a value as
+        # declared or one an action set alike.
+        before = sorted(moved, key=lambda n: moment_at[n])
+        return [
+            StateChange(kind="save_parameters", label=_NETWORK_LABEL),
+            *(moment[n] for n in before),
+            step,
+            StateChange(kind="reset_parameters", label=_NETWORK_LABEL),
+        ]
+
+    def decides(entry: Entry) -> tuple:
+        """What decides an entry's amount: the action, and, for one read at
+        its moment, the steps of the parameters it reads then. Not where in
+        *steps* it stands: two equal adds at two places make one amount."""
+        step, moment = entry[0], entry[1]
+        if moment is None or step.value is not None or not step.value_expr:
+            return (step, moment is None)
+        read = reads(step.value_expr, moment)
+        return (step, tuple(sorted(((n, moment.get(n)) for n in read), key=lambda x: x[0])))
 
     def back_conc(saved: dict | None) -> tuple[StateChange, ...] | None:
         if saved is None or conc is None:
@@ -649,11 +891,42 @@ def _saved_before_generation(steps: Sequence[object]) -> _SavedBeforeGeneration:
         out: list[StateChange] = []
         for key in dict.fromkeys([*saved, *conc]):
             was, now = saved.get(key, ()), conc.get(key, ())
-            if was == now:
+            if [decides(e) for e in was] == [decides(e) for e in now]:
                 continue
-            if not was or was[0].kind != "set_concentration":
+            if not was or was[0][0].kind != "set_concentration":
                 return None  # the amount as declared, which the network does not hold
-            out.extend(was)
+            if state_names and any(
+                e[0].value is None
+                and set(_NAME.findall(e[0].value_expr or "")) & (state_names - observables)
+                for e in was
+            ):
+                # It read a rule of an observable before the network existed,
+                # where BNG2.pl reads the observable as 0; set again on the network
+                # it reads the network's amounts, and the rule's formula is not
+                # here to write it so (issue #2090). The runner reads the zeros
+                # itself.
+                return None
+            if observables:
+                # An observable read before the network existed is 0 (issue
+                # #2090): written so, the action is BNG2.pl's on any network.
+                was = tuple((_with_observables_zero(e[0], observables), *e[1:]) for e in was)
+            first = was[0][0]
+            if (
+                first.value is None
+                and first.value_expr
+                and not first.evaluated_once
+                and any(e[0].kind == "add_concentration" for e in was[1:])
+            ):
+                # An add after a setConcentration that BNG2.pl keeps as an
+                # expression adds to the species' declared amount (BNGModel.pm,
+                # addConcentration), which the network does not hold; the
+                # runner refuses it too.
+                return None
+            for step, moment, here, moment_at in was:
+                put = at_its_moment(step, moment, here, moment_at)
+                if put is None:
+                    return None
+                out.extend(put)
         return tuple(out)
 
     def back_params(saved: dict | None) -> tuple[StateChange, ...] | None:
@@ -681,7 +954,14 @@ def _saved_before_generation(steps: Sequence[object]) -> _SavedBeforeGeneration:
 _NETWORK_LABEL = "bngsim_network"
 
 
-def _on_its_network(protocol: ProtocolSpec) -> tuple[ProtocolSpec, list[str]]:
+def _on_its_network(
+    protocol: ProtocolSpec,
+    *,
+    expressions: Mapping[str, str] | None = None,
+    fixed: frozenset[str] = frozenset(),
+    state_names: frozenset[str] = frozenset(),
+    observables: frozenset[str] = frozenset(),
+) -> tuple[ProtocolSpec, list[str]]:
     """*protocol* as an actions block for the network it generated, loaded on
     its own: what :func:`~bngsim.convert.omex_to_net` writes beside its
     ``.net`` (issue #1687).
@@ -692,13 +972,24 @@ def _on_its_network(protocol: ProtocolSpec) -> tuple[ProtocolSpec, list[str]]:
     generation was added twice. A save among them is made again on the
     network, with the actions that made what it saved (issue #1668). One whose
     values were as declared, which the network does not hold, cannot be: each
-    reset the block makes to such a state is returned as a note."""
+    reset the block makes to such a state is returned as a note. *expressions*,
+    the parameters the network declares by an expression, and *fixed*, those it
+    holds as numbers, are read as :func:`_saved_before_generation` says (issue
+    #1829). *observables* read before the network existed are written as 0,
+    as BNG2.pl reads them; another of *state_names* (a rule of one) makes such
+    a save unknown (issue #2090)."""
     from bngsim._protocol_run import _DEFAULT_LABEL
 
     generation = protocol.generation_step or 0
     if not generation:
         return protocol, []
-    before = _saved_before_generation(protocol.steps[:generation])
+    before = _saved_before_generation(
+        protocol.steps[:generation],
+        expressions=expressions,
+        fixed=fixed,
+        state_names=state_names,
+        observables=observables,
+    )
     after = protocol.steps[generation:]
     prelude: list[object] = []
     unknown: list[tuple[str, str]] = []
@@ -709,6 +1000,18 @@ def _on_its_network(protocol: ProtocolSpec) -> tuple[ProtocolSpec, list[str]]:
             else ("save_parameters", "reset_parameters")
         )
         for label, back in saves.items():
+            if back is not None and any(
+                isinstance(s, StateChange)
+                and s.kind == "set_concentration"
+                and s.evaluated_once
+                and s.value is None
+                and s.value_expr
+                for s in back
+            ):
+                # BNG2.pl keeps a setConcentration of an expression as one, so
+                # the block's would follow the network's parameters after the
+                # reset, not hold its moment's number (round 7 of the review).
+                back = None
             if back is None:
                 unknown.append((reset, label))
                 continue
@@ -731,7 +1034,9 @@ def _on_its_network(protocol: ProtocolSpec) -> tuple[ProtocolSpec, list[str]]:
             state = f"saved under {label!r}" if saved else "as declared"
             notes.append(
                 f"the actions block goes back to the {what} {state} before the network was "
-                "generated, whose values are the model's as declared; the network holds what "
+                "generated, whose values the network does not hold (the model's as declared, "
+                "what an action read at its own moment, or an observable it read before the "
+                "network existed, which BNG2.pl reads as 0); the network holds what "
                 "an action before generation changed them to, so the block cannot make that "
                 "state, and BNG2.pl, run on the network, goes back to another"
             )
