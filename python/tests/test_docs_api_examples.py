@@ -454,15 +454,6 @@ _BNG2 = _Need(
     "no BNG2.pl found",
     False,
 )
-#: The dev extra brings libRoadRunner, so every Python leg of a pull request runs
-#: these blocks; an install without it gets a second_engine that is a skip.
-_ROADRUNNER = _Need(
-    "needs libRoadRunner, the roadrunner extra",
-    _importable("roadrunner"),
-    re.compile(r"\bsecond_engine\b"),
-    "could not import 'roadrunner'",
-    True,
-)
 #: Never run: a test must not reach the internet.
 _NETWORK = _Need(
     "needs the network: it downloads a BioModels entry",
@@ -486,7 +477,6 @@ _NOT_RUN: dict[tuple[str, str], _Need] = {
     ("docs/user-guide/loading-models.md", "The actions block"): _BNG2,
     ("docs/user-guide/loading-models.md", "Run the file's own experiment"): _BNG2,
     ("docs/user-guide/loading-models.md", "The network cache"): _BNG2,
-    ("docs/user-guide/checking.md", "More checks (2)"): _ROADRUNNER,
     ("docs/user-guide/loading-models.md", "Models from BioModels"): _NETWORK,
     ("docs/user-guide/pybnf.md", "Checkpoint and restart"): _HDF5,
     ("docs/user-guide/results.md", "Read a result by name"): _PANDAS,

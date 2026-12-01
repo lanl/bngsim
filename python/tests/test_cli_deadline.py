@@ -244,23 +244,24 @@ def test_timeout_still_bounds_the_run_alone():
 
 
 def test_time_is_charged_to_the_innermost_phase(monkeypatch):
+    # A clock the test moves, so a busy machine's sleeps cannot skew it.
+    now = [100.0]
+    monkeypatch.setattr(_phases.time, "monotonic", lambda: now[0])
     # The listing begin() makes counts as load; here it is made at once.
     monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
     try:
         _phases.begin("load")
-        time.sleep(0.05)
+        now[0] += 0.05
         _phases.switch("run")
         with _phases.phase("compile"):
-            time.sleep(0.1)
-        time.sleep(0.05)
+            now[0] += 0.1
+        now[0] += 0.05
         current, spent = _phases.snapshot()
     finally:
         _phases.end()
     assert current == "run"
     assert list(spent) == ["load", "run", "compile"]
-    assert spent["compile"] == pytest.approx(0.1, abs=0.05)
-    assert spent["load"] == pytest.approx(0.05, abs=0.04)
-    assert spent["run"] == pytest.approx(0.05, abs=0.04)
+    assert spent == pytest.approx({"load": 0.05, "run": 0.05, "compile": 0.1})
 
 
 def test_nothing_is_counted_unless_a_command_turns_it_on():
