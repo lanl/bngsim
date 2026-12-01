@@ -180,10 +180,12 @@ def test_a3_reaction_without_kinetic_law_raises():
     assert "r_no_law" in msg
 
 
-def _empty_law(level: int, version: int, moves: str, law: bool = True) -> str:
-    """A model whose reaction R3 has a kineticLaw with no math (or, with
-    *law* False, no kineticLaw), and *moves* a reactant, a product or no
-    species, beside a reaction R1 with a law."""
+def _empty_law(level: int, version: int, moves: str, law: str | None = "no math") -> str:
+    """A model whose reaction R3 has a kineticLaw with no math (*law*: ``"no
+    math"``, an empty ``"<math/>"``, or ``"local, no math"``, a law that
+    holds a local parameter and no math) or, with *law* None, no kineticLaw,
+    and *moves* a reactant, a product or no species, beside a reaction R1
+    with a law."""
     import libsbml
 
     doc = libsbml.SBMLDocument(level, version)
@@ -220,31 +222,41 @@ def _empty_law(level: int, version: int, moves: str, law: bool = True) -> str:
             ref.setConstant(True)
         if rid == "R1":
             r.createKineticLaw().setMath(libsbml.parseL3Formula("k * A"))
-        elif law:
-            r.createKineticLaw()
-    return libsbml.writeSBMLToString(doc)
+        elif law is not None:
+            kl = r.createKineticLaw()
+            if law == "local, no math":
+                lp = kl.createLocalParameter() if level >= 3 else kl.createParameter()
+                lp.setId("kl")
+                lp.setValue(2.0)
+    text = libsbml.writeSBMLToString(doc)
+    if law == "<math/>":
+        empty = '<kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"/></kineticLaw>'
+        assert text.count("<kineticLaw/>") == 1
+        text = text.replace("<kineticLaw/>", empty)
+    return text
 
 
+@pytest.mark.parametrize("law", ["no math", "<math/>", "local, no math"])
 @pytest.mark.parametrize("moves", ["reactant", "product", "nothing"])
 @pytest.mark.parametrize(("level", "version"), [(2, 4), (3, 1), (3, 2)])
-def test_a3_kinetic_law_without_math_is_refused_as_no_kinetic_law_is(level, version, moves):
-    """A kineticLaw with no math gives the reaction no rate, as SBML reads an
-    empty element. A reaction that moved a species reached the build with a
-    rate named after the reaction that nothing defined, and failed there with
-    a bare ExprTk "Undefined symbol"; one that moved none loaded. Both are
-    now refused, with the code and the kind of details of a reaction with no
-    kineticLaw at all."""
+def test_a3_kinetic_law_without_math_is_refused_as_no_kinetic_law_is(level, version, moves, law):
+    """A kineticLaw with no math, or an empty ``<math/>``, defines no rate. A
+    reaction that moved a species reached the build with a rate named after
+    the reaction that nothing defined, and failed there with a bare ExprTk
+    "Undefined symbol" (for ``<math/>``, the translator's "unsupported AST
+    node type"); one that moved none loaded. Both are now refused, with the
+    code and the kind of details of a reaction with no kineticLaw at all."""
     with pytest.raises(bngsim.ModelError) as no_law:
-        bngsim.Model.from_sbml_string(_empty_law(level, version, moves, law=False))
+        bngsim.Model.from_sbml_string(_empty_law(level, version, moves, law=None))
     with pytest.raises(bngsim.ModelError) as no_math:
-        bngsim.Model.from_sbml_string(_empty_law(level, version, moves))
+        bngsim.Model.from_sbml_string(_empty_law(level, version, moves, law))
     assert no_math.value.code == no_law.value.code == "model.unsupported_construct"
     assert no_math.value.details["constructs"] == [
         {"construct": "reaction with a kineticLaw with no math", "where": "reaction:R3"}
     ]
     msg = str(no_math.value)
     assert "Reaction 'R3' has a kineticLaw with no math" in msg
-    assert "Undefined symbol" not in msg
+    assert "Undefined symbol" not in msg and "AST node" not in msg
 
 
 # ─── C2 (#94): referenced missing-value parameter — reject by default ──
