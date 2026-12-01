@@ -5954,8 +5954,9 @@ def _display_names(sbml_model) -> dict[str, dict[str, str]]:
     file sets one other than the id: what the paper and every SBML tool's plot
     call it. ``species``, ``parameters`` and ``compartments`` are keyed by the
     names the model uses (``_safe_name``), ``reactions`` by the file's ids, as
-    :meth:`Model.describe` lists each. A display name is not a key of the file:
-    two elements may share one."""
+    :meth:`Model.describe` lists each. A reaction's local parameter is a
+    parameter, by the model's name for it, ``_lp_<reaction>_<id>``. A display
+    name is not a key of the file: two elements may share one."""
     out: dict[str, dict[str, str]] = {}
     for kind, count, get, key in (
         ("species", sbml_model.getNumSpecies(), sbml_model.getSpecies, _safe_name),
@@ -5972,6 +5973,12 @@ def _display_names(sbml_model) -> dict[str, dict[str, str]]:
             if name and name != sid:
                 names[key(sid)] = name
         out[kind] = names
+    for i in range(sbml_model.getNumReactions()):
+        r = sbml_model.getReaction(i)
+        kl = r.getKineticLaw()
+        for lp in _kinetic_law_local_params(kl) if kl is not None else ():
+            if lp.isSetName() and lp.getName() and lp.getName() != lp.getId():
+                out["parameters"][f"_lp_{r.getId()}_{lp.getId()}"] = lp.getName()
     return out
 
 
@@ -5979,18 +5986,26 @@ def _every_id(sbml_model, ids: set[str]) -> set[str]:
     """Every id of the file, as it writes it and as the model renamed it
     (``_safe_name``), for the rule that an id wins over a display name (issue
     #1970): those of its parameters, species, compartments and reactions
-    (*ids*), and of its function definitions, events and species references,
-    which no lookup reads but which are ids of the file all the same."""
+    (*ids*), and the others no lookup reads but which are ids of the file all
+    the same: the model's own, its function definitions', events', rules',
+    initial assignments' and constraints', and each reaction's species
+    references' and local parameters'."""
     out = set(ids)
-    out.update(
-        sbml_model.getFunctionDefinition(i).getId()
-        for i in range(sbml_model.getNumFunctionDefinitions())
-    )
-    out.update(sbml_model.getEvent(i).getId() for i in range(sbml_model.getNumEvents()))
+    out.add(sbml_model.getId())
+    for count, get in (
+        (sbml_model.getNumFunctionDefinitions(), sbml_model.getFunctionDefinition),
+        (sbml_model.getNumEvents(), sbml_model.getEvent),
+        (sbml_model.getNumRules(), sbml_model.getRule),
+        (sbml_model.getNumInitialAssignments(), sbml_model.getInitialAssignment),
+        (sbml_model.getNumConstraints(), sbml_model.getConstraint),
+    ):
+        out.update(get(i).getId() for i in range(count))
     for i in range(sbml_model.getNumReactions()):
         r = sbml_model.getReaction(i)
         for refs in (r.getListOfReactants(), r.getListOfProducts(), r.getListOfModifiers()):
             out.update(refs.get(k).getId() for k in range(refs.size()))
+        kl = r.getKineticLaw()
+        out.update(lp.getId() for lp in (_kinetic_law_local_params(kl) if kl is not None else ()))
     out.discard("")
     return out | {_safe_name(i) for i in out}
 

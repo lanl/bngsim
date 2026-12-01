@@ -5050,6 +5050,35 @@ def _display_reads_none(display: tuple[Any, Any] | None, name: str) -> tuple[lis
     return shared, is_an_id
 
 
+def _display_where(
+    name: str, display: tuple[Any, Any] | None, names_by_kind: tuple[list[str], ...]
+) -> str | None:
+    """What a lookup that read no column learns of *name* as an SBML display
+    name (issue #1970): the column of the other block it reads, or why it
+    reads none, with each column it is of. ``None`` where it is no column's."""
+    blocks = {"species": "species", "observables": "observables"}
+    of = {
+        kind: [n for n in _display_index(display, kind).get(name, ()) if n in names]
+        for kind, names in zip(blocks, names_by_kind, strict=False)
+    }
+    reads = " or ".join(f"result.{blocks[k]}[{n!r}]" for k, ns in of.items() for n in ns)
+    if not reads:
+        return None
+    shared, is_an_id = _display_reads_none(display, name)
+    if is_an_id:
+        return (
+            f"{name!r} is an SBML display name, but also an id of the model's file, which is "
+            f"what it names, so it reads no column: read the one you mean by its name, {reads}."
+        )
+    if shared:
+        listed = ", ".join(repr(n) for n in shared[:-1]) + f" and {shared[-1]!r}"
+        return (
+            f"{name!r} is the SBML display name of {len(shared)} elements of the model's file, "
+            f"{listed}, so it names none of them: read the one you mean by its name, {reads}."
+        )
+    return f"{name!r} is the SBML display name of a column: {reads}."
+
+
 def _params(display: tuple[Any, Any] | None) -> tuple[str, ...] | list[str]:
     """The parameter names a result's record holds, which are ids a display
     name never stands for, as for the model's own lookups."""
@@ -5167,6 +5196,8 @@ class _SpeciesArray(np.ndarray[Any, np.dtype[np.float64]]):
         where = f"Close matches: {_foreign_names.quote_list(close)}." if loose else None
         if where is None:
             where = _where_is(name, self._names_by_kind, besides="species")
+        if where is None:
+            where = _display_where(name, self._display, self._names_by_kind)
         if where is None and close:
             where = f"Close matches: {_foreign_names.quote_list(close)}."
         text = f"Species {name!r} not found."
@@ -5309,6 +5340,8 @@ class _ObservableAccessor:
     def _not_found(self, key: str) -> str:
         text = f"{self._kind.capitalize()} '{key}' not found."
         where = _where_is(key, self._names_by_kind, besides=self._kind)
+        if where is None and self._kind == "observable":
+            where = _display_where(key, self._display, self._names_by_kind)
         if where is None:
             close = _foreign_names.near_matches(key, self._names)
             where = f"Close matches: {_foreign_names.quote_list(close)}." if close else None

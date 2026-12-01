@@ -528,3 +528,93 @@ def test_a_function_definition_or_event_id_is_an_id_too(src):
         m.get_concentration(name)
     with pytest.raises(NotFoundError):
         _run(m).species[name]
+
+
+def _local_and_ids() -> str:
+    """A reaction-local parameter with a display name, and species named
+    like the model's id and like that local parameter's id (L3V2)."""
+    doc = libsbml.SBMLDocument(3, 2)
+    m = doc.createModel()
+    m.setId("mdl")
+    c = m.createCompartment()
+    c.setId("c")
+    c.setSize(1.0)
+    c.setConstant(True)
+    for sid, name in (("A", None), ("B", "mdl"), ("Q", "kl")):
+        s = m.createSpecies()
+        s.setId(sid)
+        if name is not None:
+            s.setName(name)
+        s.setCompartment("c")
+        s.setInitialConcentration(1.0)
+        s.setHasOnlySubstanceUnits(False)
+        s.setBoundaryCondition(False)
+        s.setConstant(False)
+    r = m.createReaction()
+    r.setId("R1")
+    r.setReversible(False)
+    ref = r.createReactant()
+    ref.setSpecies("A")
+    ref.setStoichiometry(1.0)
+    ref.setConstant(True)
+    kl = r.createKineticLaw()
+    lp = kl.createLocalParameter()
+    lp.setId("kl")
+    lp.setName("local k")
+    lp.setValue(2.0)
+    kl.setMath(libsbml.parseL3Formula("kl * A"))
+    return libsbml.writeSBMLToString(doc)
+
+
+def test_a_local_parameter_has_its_display_name_and_local_and_model_ids_win():
+    m = bngsim.Model.from_sbml_string(_local_and_ids())
+    entry = {p["name"]: p for p in m.describe()["parameters"]}["_lp_R1_kl"]
+    assert entry["display_name"] == "local k"
+    assert m.get_param("local k") == m.get_param("_lp_R1_kl") == 2.0
+    for name in ("mdl", "kl"):  # the model's id, and the local parameter's
+        with pytest.raises(ModelError, match="also an id of the model's file"):
+            m.get_concentration(name)
+        with pytest.raises(NotFoundError, match="also an id of the model's file"):
+            _run(m).species[name]
+
+
+def test_a_result_names_the_other_blocks_column_of_a_display_name():
+    # q is a parameter an event sets: a state with an observable, and no
+    # species column.
+    m = bngsim.Model.from_antimony_string(
+        'species S; q is "switch"\nS = 1; q = 1; k = 0.1\nJ0: S -> ; k*q*S\n'
+        "E1: at time > 1: q = 0\n"
+    )
+    r = _run(m)
+    assert "q" not in r.species_names
+    np.testing.assert_array_equal(r.observables["switch"], r.observables["q"])
+    with pytest.raises(
+        NotFoundError, match=r"display name of a column: result\.observables\['q'\]"
+    ):
+        r.species["switch"]
+
+
+@pytest.mark.parametrize("how", ["squeeze", "run_batch", "run_replicates"])
+def test_a_stack_keeps_display_names(model, how, tmp_path):
+    sim = bngsim.Simulator(model, method="ssa" if how == "run_replicates" else "ode")
+    if how == "squeeze":
+        stack = bngsim.Result.squeeze([_run(model), _run(model)])
+    elif how == "run_batch":
+        stack = sim.run_batch(
+            params=[{"k1": 0.5}, {"k1": 0.6}], t_span=(0, 2), n_points=3, squeeze=True
+        )
+    else:
+        model.reset()
+        stack = sim.run_replicates(3, t_span=(0, 2), n_points=3, seed=1, squeeze=True)
+    stacks = [stack]
+    if importlib.util.find_spec("h5py") is not None:
+        stack.save(str(tmp_path / "s.h5"))
+        stacks.append(bngsim.Result.load(str(tmp_path / "s.h5")))
+    for s in stacks:
+        columns = {c["name"]: c for c in s.record["columns"]["species"]}
+        assert columns["s2"]["display_name"] == "ERK"
+        assert columns["s0"]["display_name_shared"] == ["s0", "s1", "p"]
+        assert columns["x"]["display_name_is_an_id"] is True
+        np.testing.assert_array_equal(s.species["ERK"], s.species["s2"])
+        with pytest.raises(NotFoundError):
+            s.species["Mb"]

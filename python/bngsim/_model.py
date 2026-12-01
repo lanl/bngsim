@@ -4238,6 +4238,18 @@ def _what_it_is(
             )
         return what
     shown = _display_matches(model, name)
+    if not shown and model._is_an_id(name):
+        # A display name spelled like an id of the file reads nothing else.
+        of = [
+            *model._display_index("species").get(name, ()),
+            *model._display_index("parameters").get(name, ()),
+        ]
+        if of:
+            return (
+                f"{name!r} is the SBML display name of {_both(list(dict.fromkeys(of)))}, but "
+                "also an id of the model's file, which is what it names, so it reads nothing "
+                "else: give the one you mean by its name."
+            )
     if shown:
         record = model._sbml_record or {}
         valued = [m for m in shown if m[0] != "reaction"] or shown
