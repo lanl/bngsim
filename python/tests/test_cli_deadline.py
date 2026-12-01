@@ -1347,14 +1347,19 @@ def test_a_finished_print_iter_with_a_suffix_loads_the_network_it_wrote_last(tmp
 # ─── Review round 8 ─────────────────────────────────────────────────────────
 
 
-@pytest.mark.skipif(_DOTS_SUFFIX != ".npz", reason="this Python reads no suffix in '..npz'")
-def test_out_of_leading_dots_under_a_deadline_is_an_npz(tmp_path):
+def test_out_of_leading_dots_under_a_deadline_is_an_npz_or_refused(tmp_path):
+    # Read as Result.save reads it: where pathlib finds the suffix .npz in
+    # "..npz", NumPy's file (not HDF5 under the .npz name); where it finds none,
+    # a name that is only a suffix, refused before the run.
     import numpy as np
 
     out = tmp_path / "..npz"
     run, _ = _bngsim("run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", "60", "--json")
+    if _DOTS_SUFFIX != ".npz":
+        assert run.returncode == _cli.EXIT_USAGE, run.stderr
+        return
     assert run.returncode == 0, run.stderr
-    with np.load(out) as arrays:  # NumPy's, not HDF5 under the .npz name
+    with np.load(out) as arrays:
         assert "time" in arrays.files
 
 
