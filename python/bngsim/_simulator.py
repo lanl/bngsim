@@ -8574,9 +8574,12 @@ class Simulator:
         # model can be rewound afterward.
         invocation_state = self._model.get_state()
         # ...and the species the caller set in it, which set_state forgets
-        # (issue #2014).
+        # (issue #2014): the model's own tracking, to leave it as found, and
+        # what a point that starts from that state may claim, None where a
+        # run has written it, since a point's restore clears that mark.
         invocation_held = self._model._conc_set
         invocation_held = None if invocation_held is None else dict(invocation_held)
+        point_held = self._model._start_set(invocation_state)
         # run() now advances the interactive clock with the state (issue #553),
         # so the clock is part of what the finally: below puts back — otherwise a
         # scan would leave it at the last point's end time over a rewound model.
@@ -8635,7 +8638,7 @@ class Simulator:
                 self._model.restore_concentrations(reset_to)
             else:
                 self._model.set_state(invocation_state)
-                self._model._conc_set = None if invocation_held is None else dict(invocation_held)
+                self._model._conc_set = None if point_held is None else dict(point_held)
             # Issue #141: the restore above declares this point a fresh start from
             # the invocation baseline, but neither set_state nor
             # restore_concentrations clears GH #210's carry-over marker — and the
@@ -13038,6 +13041,9 @@ class Simulator:
         for name, value in snapshot["species"].items():
             with contextlib.suppress(Exception):
                 self._model.set_concentration(name, value)
+        # Written through set_concentration, but a snapshot's state, which an
+        # earlier run may have computed: no start the caller set (issue #2014).
+        self._model._conc_set = None
 
         # ...and the event state the snapshot's run left (issue #693). A
         # snapshot from before that existed has none: a fresh start.

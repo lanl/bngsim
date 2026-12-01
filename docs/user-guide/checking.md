@@ -176,7 +176,8 @@ uses another simulator. It applies only where, among other things:
   a restored named snapshot;
 - each species set by `set_concentration` is one the file does not declare
   constant and no rule sets, in a compartment whose size the file gives as a
-  constant (no rule, initial assignment or event sets it);
+  constant (no rule, initial assignment or event sets it), and the file has no
+  events, whose triggers libRoadRunner reads at the file's start;
 - each parameter the run changed is a global parameter of the file that no
   rule and no initial assignment sets, so that libRoadRunner can be given it
   (a compartment's size or a reaction's local parameter is not);

@@ -3555,8 +3555,8 @@ class Result:
               parameter of the file that no rule and no initial assignment
               sets, and so are its sample times and each set species' start,
               where the file does not declare it constant, no rule sets it,
-              and its compartment's size is a constant of the file (issue
-              #2014); the verdict's ``applied`` names them. A start written
+              its compartment's size is a constant of the file, and the file
+              has no events (issue #2014); the verdict's ``applied`` names them. A start written
               any other way (the end of another run, ``set_state``, a restored
               named snapshot) is a skip: the engine is given what the file and
               the caller gave, never a state bngsim computed. The other

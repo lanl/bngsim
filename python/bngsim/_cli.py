@@ -309,9 +309,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "run",
         parents=[common, runner],
         help="run a model; print its record and a digest of its values",
-        description="Run a model once from its initial state (Simulator.run()) and "
-        "print the run's record and a digest of its values (Result.record, "
-        "Result.digest()). Arrays never go to the terminal: --out writes them. "
+        description="Run a model once (Simulator.run()), from its initial state with "
+        "any species --set sets, and print the run's record and a digest of its "
+        "values (Result.record, Result.digest()). Arrays never go to the terminal: "
+        "--out writes them. "
         "Every run has a wall-clock limit (--timeout).",
     )
     del run
@@ -1596,7 +1597,9 @@ def _load_for_run(
     species set this way becomes the model's initial state
     (``save_concentrations``), so the run starts from its initial state; with
     ``save=False`` it is the model's state alone, where a call that starts from
-    that state (``parameter_scan``) starts."""
+    that state starts: ``parameter_scan``, and ``run`` and ``check``, whose
+    sensitivities a saved start would cut from the parameters every start
+    follows (a saved state is a list of numbers)."""
     from bngsim._exceptions import BngsimError, UsageError
 
     model = _load_model(args)

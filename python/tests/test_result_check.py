@@ -16,6 +16,7 @@ import json
 import math
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import bngsim
 import numpy as np
@@ -646,6 +647,19 @@ def test_the_second_engine_is_given_the_species_the_caller_set(monkeypatch):
     c = _second(r)
     assert c["status"] == "skip", c
     assert c["note"] == "the run's start holds A = 2.5, not the 3 set_concentration gave it"
+    # Nor is one whose set start carries the events' state of an earlier run.
+    r._run_info = r._run_info._replace(
+        concentrations_set={"A": 2.5}, start_carry=((0.0, [True], []), False)
+    )
+    c = _second(r)
+    assert c["status"] == "skip" and "events' state an earlier run left" in c["note"], c
+    # A rerun starts where the run did, and says what was set in that start.
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", 2.5)
+    again = Simulator(m, method="ode").run(t_span=(0, 10), n_points=21).rerun()
+    assert again.record["run"]["concentrations_set"] == {"A": 2.5}
+    c = _second(again)
+    assert c["status"] == "pass" and c["applied"]["concentrations"] == {"A": 2.5}, c
     # bngsim starting from another value than the one it records is a diff:
     # libRoadRunner started from the recorded one.
     _starts_at_twice(monkeypatch, "A")
@@ -757,11 +771,60 @@ def test_a_start_the_caller_did_not_set_is_still_a_skip():
     m.reset()
     m.restore_concentrations("dose")
     restored = Simulator(m, method="ode").run(t_span=(0, 1), n_points=3)
-    for r in (after_a_run, by_set_state, restored):
+    # Simulator.restore writes a snapshot's species through set_concentration,
+    # and a snapshot may hold a state a run computed: here, saved, so that the
+    # snapshot carries no mark of the run, and restored on another model.
+    m = model()
+    sim = Simulator(m, method="ode")
+    sim.run(t_span=(0, 3), n_points=4)
+    m.save_concentrations()
+    snap = sim.snapshot()
+    other = Simulator(model(), method="ode")
+    other.restore(snap)
+    from_a_snapshot = other.run(t_span=(0, 3), n_points=4)
+    for r in (after_a_run, by_set_state, restored, from_a_snapshot):
         assert r.started_from == "live" and r.record["run"]["concentrations_set"] is None
         c = _second(r)
         assert c["status"] == "skip" and "continued another run, or set_state" in c["note"], c
         assert "applied" not in c
+    # A record from before bngsim said which species a start set says so.
+    ctx = SimpleNamespace(rec={"model": {}}, run={"started_from": "live"})
+    c = _check.file_run(ctx, "second_engine", "libRoadRunner")
+    assert c["status"] == "skip" and "from an earlier bngsim" in c["note"], c
+
+
+@pytest.mark.parametrize("t0", ["false", "true"])
+def test_a_set_start_in_a_file_with_events_is_a_skip(tmp_path, t0):
+    # libRoadRunner reads each trigger at the file's start when it loads the
+    # file, and fires a t0=false event there, before a start can be set: with
+    # B set to 5 over the file's 1, bngsim fires E1 at t = 0 (C = 10) and
+    # libRoadRunner did not, a false diff. With t0=true the trigger's value
+    # at the start differs between the two the same way.
+    pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        f"""
+        model m
+          species A, B, C
+          A = 4; B = 1; C = 0
+          k1 = 0.01
+          J1: A -> B; k1*A
+          E1: at (B > 3), t0={t0}: C = C + 10
+        end
+        """,
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 5.0)
+    r = Simulator(m, method="ode").run(t_span=(0, 2), n_points=5)
+    c = _second(r)
+    assert c["status"] == "skip", c
+    assert c["note"] == (
+        "the run's start sets B = 5 (set_concentration), and the file has events, whose "
+        "triggers libRoadRunner reads at the file's start, not the run's"
+    )
+    # From the file's own start, the events are libRoadRunner's to run.
+    r = Simulator(bngsim.Model.load(str(path)), method="ode").run(t_span=(0, 2), n_points=5)
+    assert _second(r)["status"] == "pass"
 
 
 def test_a_set_species_the_engine_cannot_be_given_is_a_skip_with_its_reason(tmp_path):

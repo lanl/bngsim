@@ -373,6 +373,15 @@ def test_the_set_start_travels_with_a_clone_a_batch_row_and_a_file(tmp_path: Pat
     # leaves the model as it found it, the set species with it.
     scan = Simulator(m, method="ode").parameter_scan("k", [0.2, 0.3], t_span=(0, 1), n_points=2)
     assert [r.record["run"]["concentrations_set"] for r in scan] == [{"A": 3.0}] * 2
+    # A scan from a state a run wrote, every species set since, starts each
+    # point from that state with the run's mark cleared: no point claims it.
+    after = _sbml()
+    sim = Simulator(after, method="ode")
+    sim.run(t_span=(0, 1), n_points=2)
+    after.set_concentration("A", 3.0)
+    after.set_concentration("N", 1.0)
+    scan = sim.parameter_scan("k", [0.2, 0.3], t_span=(0, 1), n_points=2)
+    assert [r.record["run"]["concentrations_set"] for r in scan] == [None, None]
     pytest.importorskip("h5py")
     r = Simulator(m, method="ode").run(t_span=(0, 1), n_points=2)
     r.save(tmp_path / "r.h5")

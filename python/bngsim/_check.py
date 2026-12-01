@@ -178,8 +178,8 @@ WHAT_RUNS_IT = {
     "with species set by set_concentration (not from where another run ended, a set_state "
     "or a restored named snapshot), each parameter the run changed a global parameter of "
     "the file that no rule and no initial assignment sets, each species set one the file "
-    "does not declare constant and no rule sets, in a compartment of constant size, with "
-    "libRoadRunner installed (pip install 'bngsim[roadrunner]')",
+    "does not declare constant and no rule sets, in a compartment of constant size, of a "
+    "file with no events, with libRoadRunner installed (pip install 'bngsim[roadrunner]')",
     "sensitivity": "an ODE run that computed forward sensitivities (Simulator("
     "sensitivity_params=...) or sensitivity_ic=...) and did not stop at a steady state",
     "sensitivity_fd": "an ODE run that computed forward sensitivities and did not stop at a "
@@ -1850,15 +1850,27 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
     # holds none, of a start from the initial state, has none set.
     set_by_caller = ctx.run.get("concentrations_set")
     if set_by_caller is None and ctx.run.get("started_from") != "initial":
+        how = (
+            "it continued another run, or set_state or a restored snapshot wrote its start"
+            if "concentrations_set" in ctx.run
+            else "its record, from an earlier bngsim, does not say how its start was set"
+        )
         return _verdict(
             name,
             "skip",
             note="the run did not start from the model's initial state with only "
-            "set_concentration's changes (it continued another run, or set_state or a "
-            f"restored snapshot wrote its start): {engine} is given the run's parameters, the "
+            f"set_concentration's changes ({how}): {engine} is given the run's parameters, the "
             "species set by set_concentration and its sample times, not a state bngsim computed",
         )
     set_by_caller = dict(set_by_caller or {})
+    carried = (ctx.run.get("start_carry") or {}).get("events")
+    if set_by_caller and carried is not None:
+        return _verdict(
+            name,
+            "skip",
+            note="the run's start, with species set by set_concentration, carries the events' "
+            f"state an earlier run left, which {engine} cannot be given",
+        )
     if model.get("edits"):
         return _verdict(name, "skip", note="the model was changed after its load")
     if ctx.run.get("steady_state"):
@@ -2004,6 +2016,17 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
                     note=f"the run's start sets {s} = {v:g} (set_concentration), and "
                     f"{why_not}, so {engine} is not given it",
                 )
+        if doc.getNumEvents():
+            # An engine reads each trigger's value at the start from the file's
+            # start when it loads the file (libRoadRunner fires a t0 event
+            # then), before a start of the run's own is set.
+            s, v = next(iter(starts.items()))
+            return _verdict(
+                name,
+                "skip",
+                note=f"the run's start sets {s} = {v:g} (set_concentration), and the file has "
+                f"events, whose triggers {engine} reads at the file's start, not the run's",
+            )
     times = None
     if ctx.run.get("sample_times") is not None:
         times = [float(t) for t in np.asarray(ctx.result._time, dtype=float)]

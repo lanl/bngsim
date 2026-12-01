@@ -2449,7 +2449,11 @@ class Model:
         ``∂x_k(0)/∂θ = 0``. It therefore supersedes whatever the species' declared
         initial condition depended on — if the ``.net`` set it from a parameter
         (``R() R0``), that parameter no longer reaches this species' IC and its seed
-        row is dropped (issue #113). When the value you assign *does* depend on a
+        row is dropped (issue #113). A value equal to the one the species'
+        initial condition already gives it supersedes nothing, and its
+        ``∂x_k(0)/∂θ`` still follows that condition: the species whose rows are
+        dropped are those whose value differs from the initial conditions'.
+        When the value you assign *does* depend on a
         differentiated parameter, say so with :meth:`declare_ic_sensitivity`.
         On a state a run advanced, the other species are still ``x(θ)``: a
         sensitivity run from it raises, and saving it does not change that
