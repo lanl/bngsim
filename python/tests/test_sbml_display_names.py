@@ -549,6 +549,9 @@ def _local_and_ids() -> str:
         ("RU", "ruleid"),
         ("IA", "iaid"),
         ("G", "ghost"),
+        ("S_trig", "trig"),
+        ("S_eaid", "eaid"),
+        ("S_klid", "klid"),
     ):
         s = m.createSpecies()
         s.setId(sid)
@@ -588,6 +591,19 @@ def _local_and_ids() -> str:
     ia.setIdAttribute("iaid")
     ia.setSymbol("q")
     ia.setMath(libsbml.parseL3Formula("3"))
+    # Ids Level 3 Version 2 lets an event's parts and a kinetic law have.
+    kl.setIdAttribute("klid")
+    ev = m.createEvent()
+    ev.setUseValuesFromTriggerTime(True)
+    trigger = ev.createTrigger()
+    trigger.setIdAttribute("trig")
+    trigger.setInitialValue(False)
+    trigger.setPersistent(True)
+    trigger.setMath(libsbml.parseL3Formula("time > 5"))
+    assign = ev.createEventAssignment()
+    assign.setIdAttribute("eaid")
+    assign.setVariable("A")
+    assign.setMath(libsbml.parseL3Formula("1"))
     return libsbml.writeSBMLToString(doc)
 
 
@@ -598,7 +614,7 @@ def test_a_local_parameter_has_its_display_name_and_local_and_model_ids_win():
     assert m.get_param("local k") == m.get_param("_lp_R1_kl") == 2.0
     r = _run(m)
     # The model's id, a local parameter's, a rule's and an initial assignment's.
-    for name in ("mdl", "kl", "ruleid", "iaid"):
+    for name in ("mdl", "kl", "ruleid", "iaid", "trig", "eaid", "klid"):
         with pytest.raises(ModelError, match="also an id of the model's file"):
             m.get_concentration(name)
         with pytest.raises(NotFoundError, match="also an id of the model's file"):

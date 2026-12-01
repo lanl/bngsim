@@ -10,6 +10,7 @@ regression cases.
 from __future__ import annotations
 
 import math
+import re
 
 import bngsim
 import pytest
@@ -240,12 +241,13 @@ def _empty_law(level: int, version: int, moves: str, law: str | None = "no math"
 @pytest.mark.parametrize("moves", ["reactant", "product", "nothing"])
 @pytest.mark.parametrize(("level", "version"), [(2, 4), (3, 1), (3, 2)])
 def test_a3_kinetic_law_without_math_is_refused_as_no_kinetic_law_is(level, version, moves, law):
-    """A kineticLaw with no math, or an empty ``<math/>``, defines no rate. A
-    reaction that moved a species reached the build with a rate named after
-    the reaction that nothing defined, and failed there with a bare ExprTk
-    "Undefined symbol" (for ``<math/>``, the translator's "unsupported AST
-    node type"); one that moved none loaded. Both are now refused, with the
-    code and the kind of details of a reaction with no kineticLaw at all."""
+    """A kineticLaw with no math, or an empty ``<math/>``, defines no rate. With
+    no math, a reaction that moved a species reached the build with a rate
+    named after the reaction that nothing defined, and failed there with a
+    bare ExprTk "Undefined symbol", and one that moved none loaded; with
+    ``<math/>``, either failed with the translator's "unsupported AST node
+    type". All are now refused, with the code and the kind of details of a
+    reaction with no kineticLaw at all."""
     with pytest.raises(bngsim.ModelError) as no_law:
         bngsim.Model.from_sbml_string(_empty_law(level, version, moves, law=None))
     with pytest.raises(bngsim.ModelError) as no_math:
@@ -257,6 +259,42 @@ def test_a3_kinetic_law_without_math_is_refused_as_no_kinetic_law_is(level, vers
     msg = str(no_math.value)
     assert "Reaction 'R3' has a kineticLaw with no math" in msg
     assert "Undefined symbol" not in msg and "AST node" not in msg
+
+
+@pytest.mark.parametrize("reads", ["R3 + 1", "rateOf(B)"])
+@pytest.mark.parametrize("law", [None, "no math", "<math/>"])
+def test_a3_an_initial_assignment_reading_a_rateless_reaction_names_it(law, reads):
+    """An initialAssignment that reads the rate of a reaction the file gives
+    none (its id, or the rateOf a species it makes) was evaluated before the
+    reaction was refused, and failed with "cannot be evaluated at load",
+    which named no reaction. The reaction is now refused first, and a
+    duplicate local parameter in its empty law no longer gets a refusal of
+    its own (``model.error``) in place of that one."""
+    import libsbml
+
+    doc = libsbml.readSBMLFromString(_empty_law(3, 2, "product", law))
+    m = doc.getModel()
+    x = m.createParameter()
+    x.setId("x")
+    x.setConstant(True)
+    ia = m.createInitialAssignment()
+    ia.setSymbol("x")
+    ia.setMath(libsbml.parseL3Formula(reads))
+    if law == "<math/>":
+        # Two local parameters of one id: refused on its own (model.error)
+        # where the law's math is read; the missing rate comes first.
+        text = libsbml.writeSBMLToString(doc)
+        local = '<listOfLocalParameters><localParameter id="kl" value="1"/>'
+        local += '<localParameter id="kl" value="2"/></listOfLocalParameters>'
+        text = re.sub(r'MathML"/>\s*</kineticLaw>', f'MathML"/>{local}</kineticLaw>', text)
+        assert local in text
+    else:
+        text = libsbml.writeSBMLToString(doc)
+    with pytest.raises(bngsim.ModelError) as info:
+        bngsim.Model.from_sbml_string(text)
+    assert info.value.code == "model.unsupported_construct"
+    assert info.value.details["constructs"][0]["where"] == "reaction:R3"
+    assert "cannot be evaluated" not in str(info.value)
 
 
 # ─── C2 (#94): referenced missing-value parameter — reject by default ──

@@ -5387,14 +5387,67 @@ def _capped_names(names: list[str], cap: int = 10) -> str:
     return shown
 
 
+def _check_rateless_reactions(sbml_model) -> None:
+    """Refuse a reaction whose rate the file does not define: one with no
+    kineticLaw, or with a kineticLaw that has no math (or an empty
+    ``<math/>``, :func:`_rate_math`). Treating its rate as 0 would be a guess.
+
+    A reaction with no kineticLaw fell through to a Functional reaction whose
+    rate function nothing made, which failed validate() with "references
+    unknown function". One whose law had no math, and that moved a species,
+    reached the build with a rate named after the reaction and failed with a
+    bare ExprTk "Undefined symbol", and one that moved none loaded; one whose
+    law was ``<math/>`` failed with "unsupported AST node type" either way.
+    Run before the initialAssignments are evaluated, so one that reads the
+    reaction's rate is not the error the caller sees."""
+    from bngsim._exceptions import ModelError
+
+    for i in range(sbml_model.getNumReactions()):
+        rxn = sbml_model.getReaction(i)
+        rid = rxn.getId()
+        kl = rxn.getKineticLaw()
+        if kl is None:
+            raise ModelError(
+                f"Reaction '{rid}' has no kineticLaw. bngsim cannot load "
+                "models with rate-less reactions because treating them as "
+                "rate=0 would silently produce wrong dynamics. This pattern "
+                "typically comes from SBML extension packages (e.g. FBC) "
+                "that bngsim does not implement; rewrite the SBML with an "
+                "explicit kineticLaw on each reaction, or simulate with a "
+                "different engine.",
+                code="model.unsupported_construct",
+                details={
+                    "constructs": [
+                        {"construct": "reaction with no kineticLaw", "where": f"reaction:{rid}"}
+                    ]
+                },
+            )
+        if _rate_math(kl) is None:
+            raise ModelError(
+                f"Reaction '{rid}' has a kineticLaw with no math, so the file "
+                "defines no rate for it. bngsim refuses a reaction whose rate the "
+                "file does not define, as it refuses one with no kineticLaw, rather "
+                "than guess one: a rate of 0 would be a guess, and wrong wherever "
+                "the reaction moves a species or its rate is read. Give the "
+                "kineticLaw its math (in Level 1, a formula), or remove the reaction.",
+                code="model.unsupported_construct",
+                details={
+                    "constructs": [
+                        {
+                            "construct": "reaction with a kineticLaw with no math",
+                            "where": f"reaction:{rid}",
+                        }
+                    ]
+                },
+            )
+
+
 def _rate_math(kl):
     """A kineticLaw's math, or ``None`` where it has none: no math element, or
     an empty one (``<math/>``, which libsbml reads as a node of unknown type
     with no children), either of which defines no rate."""
-    import libsbml as _libsbml
-
     math = kl.getMath()
-    if math is None or (math.getType() == _libsbml.AST_UNKNOWN and math.getNumChildren() == 0):
+    if math is None or (math.getType() == libsbml.AST_UNKNOWN and math.getNumChildren() == 0):
         return None
     return math
 
@@ -6000,8 +6053,10 @@ def _every_id(sbml_model, ids: set[str]) -> set[str]:
     #1970): those of its parameters, species, compartments and reactions
     (*ids*), and the others no lookup reads but which are ids of the file all
     the same: the model's own, its function definitions', events', rules',
-    initial assignments' and constraints', and each reaction's species
-    references' and local parameters'."""
+    initial assignments' and constraints', each event's trigger's, delay's,
+    priority's and assignments', and each reaction's kinetic law's, species
+    references' and local parameters' (Level 3 Version 2 lets each of those
+    have an id)."""
     out = set(ids)
     out.add(sbml_model.getId())
     # getIdAttribute: a rule's and an initial assignment's getId() is the
@@ -6014,12 +6069,20 @@ def _every_id(sbml_model, ids: set[str]) -> set[str]:
         (sbml_model.getNumConstraints(), sbml_model.getConstraint),
     ):
         out.update(get(i).getIdAttribute() for i in range(count))
+    for i in range(sbml_model.getNumEvents()):
+        ev = sbml_model.getEvent(i)
+        parts = [ev.getTrigger(), ev.getDelay(), ev.getPriority()]
+        parts += [ev.getEventAssignment(j) for j in range(ev.getNumEventAssignments())]
+        # An event assignment's getId() is the variable it sets, as a rule's.
+        out.update(p.getIdAttribute() for p in parts if p is not None)
     for i in range(sbml_model.getNumReactions()):
         r = sbml_model.getReaction(i)
         for refs in (r.getListOfReactants(), r.getListOfProducts(), r.getListOfModifiers()):
             out.update(refs.get(k).getId() for k in range(refs.size()))
         kl = r.getKineticLaw()
-        out.update(lp.getId() for lp in (_kinetic_law_local_params(kl) if kl is not None else ()))
+        if kl is not None:
+            out.add(kl.getIdAttribute())
+            out.update(lp.getId() for lp in _kinetic_law_local_params(kl))
     out.discard("")
     return out | {_safe_name(i) for i in out}
 
@@ -6273,6 +6336,12 @@ def _build_model_from_sbml_doc_in_context(doc):
     _check_rateof_targets(sbml_model, func_defs, rated_funcs)
     # What no rule sets has rate 0 wherever it is read (see _rateof_call).
     _RATEOF_CONSTANT_SYMBOLS.set(_rateof_constant_symbols(sbml_model))
+
+    # ── 0e. Refuse a reaction whose rate the file does not define ──────
+    # Before section 0 evaluates the initialAssignments: one that reads such a
+    # reaction's rate (``x = R3 + 1``, or ``rateOf`` of a species it moves)
+    # failed there with "cannot be evaluated at load", which named no reaction.
+    _check_rateless_reactions(sbml_model)
 
     # ── 0. Evaluate initialAssignments ────────────────────────────────
     # SBML initialAssignment elements compute ICs from expressions.
@@ -8997,8 +9066,7 @@ def _build_model_from_sbml_doc_in_context(doc):
         if kl is None:
             continue
         math = _rate_math(kl)
-        if math is None:
-            # Refused at emission (section 9), as a reaction with no kineticLaw.
+        if math is None:  # pragma: no cover - refused in section 0e
             continue
 
         # conversionFactor (GH #232): does this reaction change species with
@@ -10844,60 +10912,8 @@ def _build_model_from_sbml_doc_in_context(doc):
         else:
             _cf_i, _cf_mixed_i = 1.0, False
 
-        # SBML reactions without a kineticLaw have no defined rate. Step 7
-        # already skipped them (no Functional emission, no mass-action
-        # classification). Refusing to load is the right call — silently
-        # treating these as rate=0 would produce wrong dynamics that a user
-        # could miss, and the existing fall-through emits a Functional
-        # reaction whose `function_name=rid` references a function that was
-        # never added (which fails validate() with a confusing
-        # "reaction N (Functional) references unknown function 'rid'"
-        # message). Reject loudly with an actionable message instead.
-        _rate_law = rxn.getKineticLaw()
-        if _rate_law is None:
-            from bngsim._exceptions import ModelError
-
-            raise ModelError(
-                f"Reaction '{rid}' has no kineticLaw. bngsim cannot load "
-                "models with rate-less reactions because treating them as "
-                "rate=0 would silently produce wrong dynamics. This pattern "
-                "typically comes from SBML extension packages (e.g. FBC) "
-                "that bngsim does not implement; rewrite the SBML with an "
-                "explicit kineticLaw on each reaction, or simulate with a "
-                "different engine.",
-                code="model.unsupported_construct",
-                details={
-                    "constructs": [
-                        {"construct": "reaction with no kineticLaw", "where": f"reaction:{rid}"}
-                    ]
-                },
-            )
-        # A kineticLaw with no math (or an empty <math/>) defines no rate either.
-        # A reaction that moved a species reached the build with a rate function
-        # named after the reaction that nothing made, and failed there with a
-        # bare ExprTk error ("Undefined symbol"), or, for <math/>, with the
-        # translator's "unsupported AST node type"; one that moved none loaded.
-        # Both are refused, as a reaction with no kineticLaw is.
-        if _rate_math(_rate_law) is None:
-            from bngsim._exceptions import ModelError
-
-            raise ModelError(
-                f"Reaction '{rid}' has a kineticLaw with no math, so the file "
-                "defines no rate for it. bngsim refuses a reaction whose rate the "
-                "file does not define, as it refuses one with no kineticLaw, rather "
-                "than guess one: a rate of 0 would be a guess, and wrong wherever "
-                "the reaction moves a species or its rate is read. Give the "
-                "kineticLaw its math, or remove the reaction.",
-                code="model.unsupported_construct",
-                details={
-                    "constructs": [
-                        {
-                            "construct": "reaction with a kineticLaw with no math",
-                            "where": f"reaction:{rid}",
-                        }
-                    ]
-                },
-            )
+        # A reaction with no kineticLaw, or one with no math, was refused in
+        # section 0e (_check_rateless_reactions), before anything read its rate.
 
         # Trivially-mass-action kinetic laws (#16) take the Elementary
         # path so analytical sensitivity codegen can chain-rule through
