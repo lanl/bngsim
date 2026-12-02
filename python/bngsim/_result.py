@@ -887,11 +887,14 @@ class Result:
           ``start_state``, the state it began from (ordered like
           :attr:`Model.species_names`, whose unreported states it includes);
           ``concentrations_set``, the species the caller set in that start
-          with :meth:`Model.set_concentration`, each with its value, where
-          the start is the loaded initial conditions with those set (``{}``
-          for none set; a set saved with :meth:`Model.save_concentrations`
-          is in the state :meth:`Model.reset` returns to), and ``None`` for a
-          start of another history: the end of an earlier run, a
+          with :meth:`Model.set_concentration` to a value of their own, each
+          with its value, where the start is the loaded initial conditions
+          with those set (``{}`` for none set; a species set to the value its
+          initial condition gives still follows that condition and is not
+          listed until saved; a set saved with
+          :meth:`Model.save_concentrations` is in the state
+          :meth:`Model.reset` returns to, and listed), and ``None`` for a start of
+          another history: the end of an earlier run, a
           :meth:`Model.set_state`, a restored named snapshot;
           ``parameters``, each parameter's value at the start, synthesized
           slots left out, and ``parameters_pinned``, the derived ones a

@@ -219,7 +219,9 @@ print(report["checks"][0]["applied"]["concentrations"])  # {'A': 2.5}
 The record's `concentrations_set` holds the species the caller set and their
 values, and is `None` for a start of any other history, which libRoadRunner
 is not given: it is given what the file and the caller gave, never a state
-BNGsim computed.
+BNGsim computed. A species set to the value its initial condition gives is not
+listed: it still follows that condition, as one not set does, until
+`save_concentrations()` makes it a number of the saved baseline.
 
 The verdict's `applied` names what libRoadRunner ran at beyond the file, and
 its note ends by saying so; a verdict that judged nothing (a `skip` or a

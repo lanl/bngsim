@@ -720,7 +720,11 @@ def _warn_if_rows_start_off_the_current_state(model, what, remedy):
     word. So the message says so, and names ``Model.reset()`` for that case.
     """
     core = model._core
-    if np.array_equal(core.get_initial_state(), core.get_state(), equal_nan=True):
+    # A species set off its condition is off it where a set_param has moved the
+    # condition onto its value: the reset gives it the condition (issue #2120).
+    if not core.ic_superseded_species.size and np.array_equal(
+        core.get_initial_state(), core.get_state(), equal_nan=True
+    ):
         return
     _notices.warn(
         f"{what} from the model's initial conditions (Model.reset), not from its "
@@ -7851,6 +7855,9 @@ class Simulator:
             before = np.asarray(core.get_initial_state(), dtype=float)
             seeded = np.zeros(len(before), dtype=bool)
             on = (state == before) | (np.isnan(state) & np.isnan(before))
+            # A species an assignment took off its condition is off it, where
+            # a set_param has moved the condition onto its value (issue #2120).
+            on[list(core.ic_superseded_species)] = False
             # In a sensitivity scan no write moves a species, so one that sits on
             # its initial condition is dropped too, where a scan value asks for
             # another: a scan of only the value held asks it for nothing.
@@ -8301,10 +8308,11 @@ class Simulator:
 
     def _capture_carryover_state(
         self, core: Any = None
-    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float]:
+    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray]:
         """Snapshot the model's carry-over state: the sensitivity seed (issue #81),
-        the event state a continuing run starts from (issue #693), and the
-        model's clock. ``core`` defaults to this Simulator's model; a
+        the event state a continuing run starts from (issue #693), the model's
+        clock, and the species whose initial condition an assignment superseded
+        (issue #2120). ``core`` defaults to this Simulator's model; a
         :meth:`run_batch` row passes its clone's."""
         core = self._model._core if core is None else core
         seed = (
@@ -8325,17 +8333,22 @@ class Simulator:
             # (issue #1754). Left where a run in between ended, after
             # run_replicates over (4, 8) it read [S] at c(8) = 11 for c(4) = 7.
             float(core.current_time),
+            # ...and the species an assignment took off their initial
+            # conditions, which a set_state() that puts the state back reads
+            # again from the values alone (issue #2120).
+            core.ic_superseded_species,
         )
 
     def _restore_carryover_state(
         self,
-        snapshot: tuple[np.ndarray | None, list[str], bool, Any, bool, float],
+        snapshot: tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray],
         core: Any = None,
     ) -> None:
         """Put back what :meth:`_capture_carryover_state` captured."""
-        seed, names, dirty, events, advanced, clock = snapshot
+        seed, names, dirty, events, advanced, clock, superseded = snapshot
         core = self._model._core if core is None else core
         core.current_time = clock
+        core.ic_superseded_species = superseded
         if seed is None:
             core.set_pending_sensitivity_seed(np.zeros((0, 0), dtype=np.float64), [])
         else:
@@ -8639,6 +8652,10 @@ class Simulator:
             else:
                 self._model.set_state(invocation_state)
                 self._model._conc_set = None if point_held is None else dict(point_held)
+                # ...and the species an assignment took off their initial
+                # conditions at the call, which the scanned parameter must not
+                # re-dose where it moves a condition onto them (issue #2120).
+                self._model._core.ic_superseded_species = invocation_sens[6]
             # Issue #141: the restore above declares this point a fresh start from
             # the invocation baseline, but neither set_state nor
             # restore_concentrations clears GH #210's carry-over marker — and the
@@ -12991,6 +13008,11 @@ class Simulator:
             # ...and whether that run had moved it off the IC baseline, which
             # decides the initial-condition axis (sensitivity_ic).
             "advanced_since_baseline": bool(self._model._core.advanced_since_baseline),
+            # ...and the species an assignment took off their initial
+            # conditions (issue #2120).
+            "ic_superseded_species": [
+                self._model.species_names[i] for i in self._model._core.ic_superseded_species
+            ],
         }
         self._snapshot_stack.append(copy.deepcopy(snap))
         logger.debug(
@@ -13060,6 +13082,18 @@ class Simulator:
             self._model._core.ic_state_dirty = True
         if snapshot.get("advanced_since_baseline", False):
             self._model._core.advanced_since_baseline = True
+        # The snapshot's own marks, by name, beside each species it puts off
+        # the condition it lands on; a species a caller set since is the
+        # snapshot's again (issue #2120). A snapshot from before the marks
+        # keeps what set_concentration above gave.
+        held = snapshot.get("ic_superseded_species")
+        if held is not None:
+            from bngsim._model import _marks_of
+
+            index = {n: i for i, n in enumerate(self._model.species_names)}
+            ours = [index[n] for n in held if n in index]
+            core = self._model._core
+            core.ic_superseded_species = _marks_of(core, core.get_state(), ours)
 
         # Recreate simulator with restored state
         self._recreate_interactive_sim()

@@ -859,13 +859,21 @@ def _net_lines(model: Model, header: str | None, name: str) -> list[str]:
         divisor = divisors[k] if k < len(divisors) else 1.0
         if divisor == 1.0 and 0 <= p_i < len(params) and params[p_i]["name"] not in called:
             ic_param_name[sp_i] = params[p_i]["name"]
+    # A species an assignment took off its condition keeps its literal where a
+    # set_param has since moved the condition onto it (issue #2120): written as
+    # the parameter, a reload would give it the condition back.
+    superseded = set(core.ic_superseded_species.tolist())
     lines.append("begin species")
     for i, s in enumerate(species, 1):
         nm = s["name"]
         marker = "$" if s.get("fixed", False) else ""
         val = init_state[i - 1] if i - 1 < len(init_state) else 0.0
         ref = ic_param_name.get(i - 1)
-        if ref is not None and float(params_by_name[ref]["value"]) == float(val):
+        if (
+            ref is not None
+            and (i - 1) not in superseded
+            and float(params_by_name[ref]["value"]) == float(val)
+        ):
             lines.append(f"    {i} {marker}{nm} {ref}")
         else:
             lines.append(f"    {i} {marker}{nm} {_fmt(val)}")

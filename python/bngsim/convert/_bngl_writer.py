@@ -810,8 +810,13 @@ def _bngl_text(model: Model, name: str, protocol: Any) -> tuple[str, str]:
     # one to a shadow name, which this file does not declare.
     ic_value: dict[int, str] = {}
     divisors = list(core.species_ic_param_ref_divisors)
+    # A species an assignment took off its condition keeps its literal where a
+    # set_param has since moved the condition onto it (issue #2120).
+    superseded = set(core.ic_superseded_species.tolist())
     for k, (sp_i, p_i) in enumerate(core.species_ic_param_refs):
         if not (0 <= p_i < len(params) and 0 <= sp_i < len(init_state)):
+            continue
+        if sp_i in superseded:
             continue
         pname = params[p_i]["name"]
         if pname in shadow:
