@@ -85,7 +85,7 @@ Simulation:
 - **`run_batch(t_span, n_points, *, params, seed, num_processors, squeeze, timeout, steady_state, steady_state_tol)`** → `list[Result]` or `Result` — clones + resets each point to the `.net` seed
 - **`parameter_scan(parameter, par_scan_vals=None, *, par_min, par_max, n_scan_pts, log_scale, t_span, n_points, reset_conc=True, reset_to=None, on_point=None, seed, squeeze, …)`** → `list[Result]` or `Result` — BNG `parameter_scan`. With `reset_conc=True`, each point resets to the state *at scan invocation* (or to the named snapshot `reset_to`), not the seed — so a pre-equilibrate → intervene → scan protocol carries its post-intervention state. `on_point(model, value)` applies coupled `setConcentration` overrides that track the scanned value.
 - **`bifurcate(parameter, par_scan_vals=None, *, …)`** → `list[Result]` or `Result` — continuation scan (`reset_conc=0`): each point continues from the previous point's end-state
-- **`compute_all_sensitivities(t_span, n_points, *, params, chunk_size, n_workers, rtol, atol, max_steps)`** → `Result` with full sensitivity tensor
+- **`compute_all_sensitivities(t_span, n_points, *, sample_times, params, chunk_size, n_workers, rtol, atol, max_steps)`** → `Result` with full sensitivity tensor; `sample_times` as in `run()`
 
 `timeout` is a wall-clock budget in seconds (or `None` to disable, the default).
 When the budget is exceeded, `run` / `run_batch` raise

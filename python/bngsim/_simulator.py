@@ -9198,10 +9198,11 @@ class Simulator:
     @_notices.collected
     def compute_all_sensitivities(
         self,
-        t_span: tuple[float, float] = (0.0, 100.0),
+        t_span: tuple[float, float] | None = None,
         n_points: int = 101,
         # Issue #1700: catch-alls for a wrong call only, as on run().
         *_extra: NoReturn,
+        sample_times: list[float] | None = None,
         params: list[str] | None = None,
         chunk_size: int = 2,
         n_workers: int | None = None,
@@ -9225,10 +9226,21 @@ class Simulator:
 
         Parameters
         ----------
-        t_span : tuple[float, float]
-            ``(t_start, t_end)`` time interval.
+        t_span : tuple[float, float], optional
+            ``(t_start, t_end)`` time interval. Default ``None``: ``(0, 100)``,
+            or with ``sample_times`` the sample times' own span.
         n_points : int
-            Number of output time points (including t_start).
+            Number of output time points (including t_start). Not read when
+            ``sample_times`` is given, as in :meth:`run`.
+        sample_times : list[float], optional
+            Explicit output times, in place of ``n_points``, as in
+            :meth:`run`: at least 2, all finite, sorted for you, a repeated
+            time a row of its own. Every chunk reports at these times, so the
+            stitched tensor is on them (issue #2100). With ``t_span`` given
+            too, each chunk integrates from ``t_span[0]`` to ``t_span[1]``
+            and reports at these times, each of which must lie in ``t_span``
+            (one outside it raises :class:`bngsim.UsageError`); without it,
+            the run starts at the first sample time.
         params : list[str], optional
             Parameter names to compute sensitivities for. Default
             (``None``): :attr:`Model.primary_param_names` — the model's
@@ -9288,7 +9300,8 @@ class Simulator:
         ValueError
             If method is not 'ode', or ``t_span`` / ``n_points`` are ones
             :meth:`run` refuses (a time that is not finite, ``t_end <=
-            t_start``, ``n_points < 2``; issue #1523), or params contains
+            t_start``, ``n_points < 2``; issue #1523), or ``sample_times`` is
+            (fewer than 2 times, or one not finite), or params contains
             unknown names, or the analytical sensitivity RHS every chunk needs
             cannot be built —
             ``codegen=False`` / ``BNGSIM_NO_CODEGEN``, no codegen backend, or
@@ -9300,6 +9313,9 @@ class Simulator:
             #329) — under ``params=None`` those are dropped with the warning
             below, and naming one gets the same answer as a hard refusal rather
             than the identically-zero column it would otherwise produce.
+        UsageError
+            If a sample time lies outside the ``t_span`` given beside them
+            (code ``usage.conflicting_arguments``), as :meth:`run` refuses it.
         SimulationError
             If a chunk simulation fails *and* the column-by-column retry shows
             at least one of its columns cannot be integrated on its own either
@@ -9368,8 +9384,28 @@ class Simulator:
         # three rows at t = 10 with zero sensitivities. The JAX bridge's JVP rule
         # and the per-column retry (_recover_failed_chunk) reach the core through
         # here, so this covers them too.
-        t_start, t_end, n_points = validate_time_span(t_span, n_points)
-        t_span = (t_start, t_end)
+        # Issue #2100 — explicit output times, read as run() reads them (issue
+        # #2012): a t_span beside them is the interval integrated, and the rows
+        # its ends add are dropped from each chunk's result. Every chunk runs on
+        # the one grid, so the stitched tensor is on the times asked for.
+        sample: tuple[list[float], int, int] | None = None
+        if sample_times is not None:
+            sorted_times = normalize_sample_times(sample_times)
+            span = None if t_span is None else validate_time_span(t_span, 101)[:2]
+            sample = sample_grid(
+                sorted_times,
+                None if span is None else span[0],
+                None if span is None else span[1],
+                span=f"t_span={span!r}",
+            )
+            grid = sample[0]
+            t_span = (grid[0], grid[-1])
+            n_points = len(grid)
+        else:
+            t_start, t_end, n_points = validate_time_span(
+                DEFAULT_T_SPAN if t_span is None else t_span, n_points
+            )
+            t_span = (t_start, t_end)
 
         # Determine parameter list
         all_param_names = self._model.param_names
@@ -9655,6 +9691,7 @@ class Simulator:
                     effective_rtol,
                     effective_atol_spec,
                     effective_max_steps,
+                    sample=sample,
                 )
 
         @_notices.collected
@@ -9700,6 +9737,7 @@ class Simulator:
                     effective_rtol,
                     effective_atol_spec,
                     effective_max_steps,
+                    sample=sample,
                 )
 
         # Run chunks (parallel or serial). GH #243 — a chunk that fails is not
@@ -9775,6 +9813,8 @@ class Simulator:
         rtol: float,
         atol_spec: _ResolvedAtol,
         max_steps: int,
+        *,
+        sample: tuple[list[float], int, int] | None = None,
     ) -> list[Result]:
         """Retry a failed sensitivity chunk one column at a time (GH #243).
 
@@ -9825,7 +9865,7 @@ class Simulator:
                 try:
                     solo_results.append(
                         self._run_sensitivity_chunk(
-                            [name], t_span, n_points, rtol, atol_spec, max_steps
+                            [name], t_span, n_points, rtol, atol_spec, max_steps, sample=sample
                         )
                     )
                 except Exception as solo:  # noqa: BLE001 — classified, then reported below
@@ -9926,6 +9966,8 @@ class Simulator:
         rtol: float,
         atol_spec: _ResolvedAtol,
         max_steps: int,
+        *,
+        sample: tuple[list[float], int, int] | None = None,
     ) -> Result:
         """Run a single sensitivity chunk (thread-safe).
 
@@ -9950,6 +9992,9 @@ class Simulator:
         ts.t_start = t_span[0]
         ts.t_end = t_span[1]
         ts.n_points = n_points
+        if sample is not None:
+            # Issue #2100 — sample_grid's grid, whose ends are t_span's.
+            ts.sample_times = sample[0]
 
         opts = SolverOptions()
         opts.rtol = rtol
@@ -9998,6 +10043,10 @@ class Simulator:
         # Recorded with the chunk, which holds its warnings; the stitched
         # result warns of them on the caller's thread (issue #1837).
         _say_roundoff_steps(core_result)
+        if sample is not None:
+            # The rows t_span's ends added to the grid, which the caller did not
+            # ask for, as run() drops them (issue #2012).
+            drop_added_rows(core_result, len(sample[0]), sample[1], sample[2])
 
         # Against the clone the chunk ran on: the stamp writes each rule target
         # back into the model it names (#1510), and this call never advances

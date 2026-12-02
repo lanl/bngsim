@@ -120,6 +120,17 @@ result = sim.compute_all_sensitivities(
 print(result.sensitivity_params)  # == model.primary_param_names
 ```
 
+For output times that no uniform grid holds, such as half decades from 1e-2 to
+1e8, pass `sample_times=` as you would to `run()`. Every chunk reports at those
+times, and a `t_span` given beside them is the interval integrated:
+
+```python
+model.reset()
+times = [0.0, *np.logspace(-2, 8, 21)]
+result = sim.compute_all_sensitivities(sample_times=times, n_workers=8)
+print(result.time[:3].tolist())  # [0.0, 0.01, 0.0316...]
+```
+
 ### Which columns you get by default
 
 With no `params=` list, the columns are `model.primary_param_names`, not
