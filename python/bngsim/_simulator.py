@@ -13082,16 +13082,18 @@ class Simulator:
             self._model._core.ic_state_dirty = True
         if snapshot.get("advanced_since_baseline", False):
             self._model._core.advanced_since_baseline = True
-        # set_concentration above marks a species superseded where its value
-        # is not its initial condition's now; the snapshot's own marks too
-        # (issue #2120).
+        # The snapshot's own marks, by name, beside each species it puts off
+        # the condition it lands on; a species a caller set since is the
+        # snapshot's again (issue #2120). A snapshot from before the marks
+        # keeps what set_concentration above gave.
         held = snapshot.get("ic_superseded_species")
         if held is not None:
-            # The snapshot put back with its own marks exactly: a species a
-            # caller set since is the snapshot's again.
+            from bngsim._model import _marks_of
+
             index = {n: i for i, n in enumerate(self._model.species_names)}
-            ours = np.asarray([index[n] for n in held if n in index], dtype=np.int64)
-            self._model._core.ic_superseded_species = ours
+            ours = [index[n] for n in held if n in index]
+            core = self._model._core
+            core.ic_superseded_species = _marks_of(core, core.get_state(), ours)
 
         # Recreate simulator with restored state
         self._recreate_interactive_sim()

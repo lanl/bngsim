@@ -78,6 +78,19 @@ def _ic_carrier_name(species_id: str) -> str:
     return _safe_name(f"_ic_{species_id}")
 
 
+def _marks_of(core: Any, state: np.ndarray, held: Any) -> np.ndarray:
+    """The marks (``core.ic_superseded_species``) of *state* put back with the
+    marks *held* saved beside it: those, and each species *state* leaves off
+    the initial condition it lands on, which a ``set_param`` could move onto
+    its value (issue #2120)."""
+    initial = np.asarray(core.get_initial_state(), dtype=np.float64)
+    state = np.asarray(state, dtype=np.float64)
+    off = np.flatnonzero(~((state == initial) | (np.isnan(state) & np.isnan(initial))))
+    if held is None or not len(held):
+        return off.astype(np.int64)
+    return np.union1d(np.asarray(held, dtype=np.int64), off).astype(np.int64)
+
+
 class Model:
     """A BioNetGen reaction network model.
 
@@ -2324,11 +2337,17 @@ class Model:
         ``run(carry_sensitivities=True)`` measures from the right seed
         (issue #81). A snapshot of a state a run advanced restores its
         carried-over mark too, seed or not, so a sensitivity run from it raises
-        without one (issue #1528). Restoring a snapshot never clears a mark the
-        model already carries, as :meth:`set_state` does not. Like the state a
-        run left, a restored snapshot of an advanced state is not re-dosed by a
-        later :meth:`set_param` of an initial-condition parameter; dose it with
-        :meth:`set_concentration`.
+        without one (issue #1528). Restoring a snapshot never clears that
+        carried-over mark where the model already carries it, as
+        :meth:`set_state` does not. Like the state a run left, a restored
+        snapshot of an advanced state is not re-dosed by a later
+        :meth:`set_param` of an initial-condition parameter; dose it with
+        :meth:`set_concentration`. A species the snapshot holds off its
+        initial condition, set off it when saved or off the condition it is
+        restored onto, stays off it, as one :meth:`set_concentration` set
+        does: a later :meth:`set_param` that moves the condition onto its value
+        does not re-dose it, and its parameter seed stays dropped (issue
+        #2120).
 
         Parameters
         ----------
@@ -2357,17 +2376,18 @@ class Model:
             )
         # set_state drops any pending seed (it cannot know an externally supplied
         # state's derivative) — so re-install this snapshot's own, if it has one.
-        # The snapshot put back, with its own marks exactly (below): a species
-        # a caller had set since is the snapshot's again (issue #2120).
+        # The snapshot put back with its own marks (below): a species a caller
+        # had set since is the snapshot's again (issue #2120).
         self._core.set_state(snapshot)
         self._core.ssa_counts_stored = key in self._named_ssa_counts  # issue #1463
         # A snapshot's history is not kept (issue #2014), but its superseded
-        # initial conditions are, beside those its values differ from now
-        # (issue #2120).
+        # initial conditions are, beside each species it puts off the
+        # condition it lands on (issue #2120): set_param could move that
+        # condition onto the restored value.
         self._conc_set = None
         core = self._core
         held = self._named_ic_superseded.get(key)
-        core.ic_superseded_species = held if held is not None else np.zeros(0, dtype=np.int64)
+        core.ic_superseded_species = _marks_of(core, snapshot, held)
         if self._ic_write_log is not None:
             self._ic_write_log.add("*")
         seeded = self._named_sens_seeds.get(key)

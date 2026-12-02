@@ -370,6 +370,28 @@ def test_the_mark_survives_a_scan_snapshots_replicates_and_a_clone(tmp_path):
         assert _sens(m.clone(), "k0", "B")[0] == pytest.approx(2.0)
         m.set_param("k0", 2.5)
         assert m.get_concentration("B") == 5.0, restore
+
+    # ...and a species a named snapshot puts off the condition it lands on is
+    # off it: B saved at 3 (k0 = 1.5), restored at k0 = 2 (its condition 4),
+    # stays 3 where k0 = 1.5 moves the condition back onto it, with a seed of
+    # 0. (Simulator.restore puts the parameters back too, so B lands on its
+    # condition there.)
+    def restored(k0: float) -> bngsim.Model:
+        m = _sbml(tmp_path)
+        m.save_concentrations("s0")
+        m.set_param("k0", 2.0)
+        m.restore_concentrations("s0")
+        m.set_param("k0", k0)
+        return m
+
+    def b(k0: float) -> np.ndarray:
+        return Simulator(restored(k0), method="ode").run(**TIMES, **TIGHT).species["B"]
+
+    np.testing.assert_allclose(_central(b, 1.5), 0.0, atol=1e-9)
+    assert np.allclose(_sens(restored(1.5), "k0", "B"), 0.0, atol=1e-9)
+    m = restored(1.5)
+    m.set_param("k0", 2.5)
+    assert m.get_concentration("B") == 3.0
     # Simulator.snapshot, restored after a run, and on a model at k0 = 2 that
     # no run advanced, where restore's set_concentration of B = 4 is the
     # value B's condition gives: the snapshot's mark goes back with it.
