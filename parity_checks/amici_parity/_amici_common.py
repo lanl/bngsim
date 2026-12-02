@@ -17,7 +17,8 @@ integration-timing taxonomy. This module adds only what is AMICI-specific:
   * ``set_amici_quiet``      — silence AMICI's logger and compiler chatter.
   * ``classify_reference_refusal`` — map an AMICI failure to a refusal subclass.
 
-AMICI 1.0.1 API notes (verified against the installed source; the older
+AMICI 1.0.1 API notes (verified against the installed source, which the pin has
+since moved past to 1.2.0-22, AMICI_PIN.json; the older
 ``getModel``/``runAmiciSimulation`` names used by ``harness/comparison/
 bench_ode_vs_amici.py`` are GONE):
     importer = amici.SbmlImporter(sbml_str, from_file=False)        # libSBML parse
@@ -85,9 +86,10 @@ DEFAULT_ATOL = _rc.DEFAULT_ATOL
 # --------------------------------------------------------------------------- #
 # AMICI's `amici_` id-collision prefix (issue #321)
 # --------------------------------------------------------------------------- #
-# AMICI renames any SBML id that collides with a symbol in its own generated C++
-# namespace — `x` IS the state vector there — so `<species id="x">` is reported
-# as `amici_x` in `rdata.state_ids`. The exact-id intersection in
+# AMICI 1.0.1 renamed any SBML id that collides with a symbol in its own
+# generated C++ namespace — `x` IS the state vector there — so `<species id="x">`
+# was reported as `amici_x` in `rdata.state_ids`. The pinned commit keeps the
+# file's ids; the prefix is still undone wherever an AMICI adds it. The exact-id intersection in
 # `_rr_common.align_common` then comes out EMPTY and the job is reported as a
 # structural loader divergence at value=inf: the loudest verdict the suite has,
 # on models where the two engines agree perfectly.
@@ -513,7 +515,7 @@ def amici_value_of(model, sbml_str: str):
     for RoadRunner.
 
     A parameter's AMICI value is taken after its ``<initialAssignment>`` (AMICI
-    evaluates it at import). AMICI renames an id that collides with its own
+    evaluates it at import). AMICI 1.0.1 renamed an id that collides with its own
     symbols (``p`` is its parameter vector), so ``p`` is found as ``amici_p``;
     that rename is read only when the SBML has no ``amici_p`` of its own, the
     same no-guessing rule as :func:`normalize_amici_names`. An id AMICI keeps no

@@ -19,9 +19,10 @@ What this module adds:
 Parameter alignment — the one genuinely new problem
 ---------------------------------------------------
 Both engines read the same SBML, so their *species* ids match, and
-``align_common`` handles them with only one adjustment: AMICI renames an id that
-collides with its own generated C++ symbols (``x`` IS the state vector there), so
-``_amici_common.align_common`` undoes that ``amici_`` prefix first (issue #321).
+``align_common`` handles them with only one adjustment: AMICI 1.0.1 renamed an id
+that collides with its own generated C++ symbols (``x`` IS the state vector
+there), so ``_amici_common.align_common`` undoes that ``amici_`` prefix first
+wherever an AMICI adds it (issue #321; the pinned commit keeps the file's ids).
 Their *parameter* ids do NOT match, because each engine flattens SBML **local**
 (per-reaction ``kineticLaw``) parameters under its own naming scheme:
 

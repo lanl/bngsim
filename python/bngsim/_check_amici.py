@@ -43,8 +43,8 @@ cannot import, and only what the check needs:
   parameter that reads it gets the whole chain in both engines). Scaling is
   pinned to none, so AMICI's ``dx/dp`` is compared, not its ``dx/d ln p``.
 - *Ids.* AMICI 1.0.1 renamed an id that collides with a symbol of its own
-  (``k``, ``p``, ``x``, ``h``, ``w``, ``y``) to ``amici_<id>``; the pinned
-  commit keeps the file's ids. Where an AMICI adds the prefix, it is undone
+  (``x``, ``k``, ``p``, ``y``, ``w``, ``h``, ``t``) to ``amici_<id>``; the
+  pinned commit keeps the file's ids. Where an AMICI adds the prefix, it is undone
   only where the file has no element of the prefixed id itself, and an id that
   two of AMICI's would map to is matched to neither (the parity suite's
   no-guessing rule).
