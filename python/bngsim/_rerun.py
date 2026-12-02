@@ -263,7 +263,9 @@ def _model_changed(message: str, **details: Any) -> Exception:
     )
 
 
-def _put_start(model: Model, rec: dict[str, Any]) -> None:
+def _put_start(
+    model: Model, rec: dict[str, Any], seeded: dict[str, dict[str, float]] | None = None
+) -> None:
     """Give *model* the table data, parameter values, state and event state
     *rec*'s run started with, and refuse where the model cannot hold them."""
     from bngsim._simulator import _attachment
@@ -326,8 +328,12 @@ def _put_start(model: Model, rec: dict[str, Any]) -> None:
         # Each is a start of the caller's own, which the species' initial
         # condition no longer reaches, though a set_param since may have moved
         # the condition onto it (issue #2120): marked so, as in the run.
+        # A species the run seeded from its condition (*seeded*, the run's
+        # dx(0)/dθ rows) followed it: a record from before the marks lists a
+        # species set to its condition's value too.
         index = {n: i for i, n in enumerate(model.species_names)}
-        claimed = [index[n] for n in held if n in index]
+        followed = {n for n, row in (seeded or {}).items() if any(v != 0.0 for v in row.values())}
+        claimed = [index[n] for n in held if n in index and n not in followed]
         core.ic_superseded_species = np.union1d(core.ic_superseded_species, claimed)
     carry = _record.carry_state(run["start_carry"])
     if carry is not None:
@@ -609,7 +615,7 @@ def _rerun(
     _check_sample_times(run, changes)
     method = changes.get("method", run["method"])
     model = build_model(result, rec["model"])
-    _put_start(model, rec)
+    _put_start(model, rec, result._ic_sensitivity_seed)
     if state:
         start = np.asarray(model._core.get_state(), dtype=np.float64)
         for i, value in state.items():

@@ -305,7 +305,7 @@ def test_a_batch_from_a_set_species_on_its_moved_condition_warns(tmp_path):
 def test_the_writers_keep_a_superseded_species_literal(tmp_path):
     # Written as the parameter its condition names, A reloaded follows A0
     # again: dA/dA0 = 1 where the source model gives 0, and A = 5 at A0 = 5.
-    from bngsim.convert import write_net, write_sbml
+    from bngsim.convert import write_bngl, write_net, write_sbml
 
     m = _net(tmp_path)
     m.set_concentration("A()", 4.0)
@@ -321,6 +321,9 @@ def test_the_writers_keep_a_superseded_species_literal(tmp_path):
     with pytest.warns(bngsim.ConversionWarning, match="an assignment set its start to 4.0"):
         sbml = write_sbml(m, strict=False)
     assert "<initialAssignment" not in sbml
+    bngl = write_bngl(m, strict=False)
+    species = bngl[bngl.index("begin species") : bngl.index("end species")]
+    assert "A() 4" in species and "A() A0" not in species
 
 
 # ─── What puts a state back puts the mark back ───────────────────────────────
@@ -346,16 +349,27 @@ def test_the_mark_survives_a_scan_snapshots_replicates_and_a_clone(tmp_path):
     m.reset()
     m.restore_concentrations("dose")
     assert holds(m)
-    # A snapshot restored is an assignment of its values: B saved at 3, the
-    # condition at k0 = 1.5, restored at k0 = 2 (B's condition 4), is the
-    # caller's 3 from then on, where k0 = 1.5 moves the condition onto it.
-    m = _sbml(tmp_path)
-    m.save_concentrations("unset")
-    m.set_param("k0", 2.0)
-    m.restore_concentrations("unset")
-    m.set_param("k0", 1.5)
-    m.set_param("k0", 2.5)
-    assert m.get_concentration("B") == 3.0
+    # A snapshot is put back with its own marks exactly: B saved on its
+    # condition is on it again once a write brings the condition back to its
+    # value, whatever was set between. B set to 3 while k0 was 2 (marked),
+    # then the snapshot of B on its condition at k0 = 1.5 restored: B follows
+    # k0 again, as it did when saved (the set's mark had stayed, giving 0).
+    for restore in ("named", "simulator"):
+        m = _sbml(tmp_path)
+        sim = Simulator(m, method="ode")
+        m.save_concentrations("s0")
+        snap = sim.snapshot()
+        m.set_param("k0", 2.0)
+        m.set_concentration("B", 3.0)
+        m.set_param("k0", 1.5)
+        if restore == "named":
+            m.restore_concentrations("s0")
+        else:
+            sim.restore(snap)
+        assert m._core.ic_superseded_species.tolist() == [], restore
+        assert _sens(m.clone(), "k0", "B")[0] == pytest.approx(2.0)
+        m.set_param("k0", 2.5)
+        assert m.get_concentration("B") == 5.0, restore
     # Simulator.snapshot, restored after a run, and on a model at k0 = 2 that
     # no run advanced, where restore's set_concentration of B = 4 is the
     # value B's condition gives: the snapshot's mark goes back with it.
@@ -474,6 +488,16 @@ def test_the_record_and_a_rerun_say_the_start_is_the_callers(tmp_path):
     assert again.record["run"]["concentrations_set"] == {"B": 4.0}
     (c,) = r.check(["sensitivity"])["checks"]
     assert c["status"] == "pass", c
+    # A record from before the marks lists a species set to its condition's
+    # value, which the run seeded from the condition: the rerun leaves it on
+    # the condition too, and is one run with it.
+    m = _sbml(tmp_path)
+    m.set_concentration("B", 3.0)
+    r = Simulator(m, method="ode", sensitivity_params=["k0"]).run(**TIMES)
+    assert np.asarray(r.sensitivities)[0, b, 0] == pytest.approx(2.0)
+    r._run_info = r._run_info._replace(concentrations_set={"B": 3.0})
+    again = r.rerun()
+    assert np.asarray(again.sensitivities)[0, b, 0] == pytest.approx(2.0)
     # A mark the model's own record of set species does not explain (a write
     # past set_concentration, then the condition moved onto it) is no claim.
     m = _sbml(tmp_path)
@@ -503,6 +527,14 @@ def test_a_species_set_to_its_conditions_value_and_saved_is_the_callers(tmp_path
     assert r.species["B"][0] == 3.0 and r.record["run"]["concentrations_set"] == {"B": 3.0}
     run = _check.file_run(_check._Context(r, r.record, None), "second_engine", "libRoadRunner")
     assert isinstance(run, _check.FileRun) and run.starts == {"B": 3.0}, run
+    # Re-dosed by k0 = 2 before the save, B followed its condition: the
+    # saved baseline is the file's at k0 = 2, with nothing set.
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 3.0)
+    m.set_param("k0", 2.0)
+    m.save_concentrations()
+    r = Simulator(m, method="ode").run(**TIMES)
+    assert r.species["B"][0] == 4.0 and r.record["run"]["concentrations_set"] == {}
 
 
 def test_the_engines_are_given_a_set_start_equal_to_the_files(tmp_path):

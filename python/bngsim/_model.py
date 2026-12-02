@@ -2357,9 +2357,9 @@ class Model:
             )
         # set_state drops any pending seed (it cannot know an externally supplied
         # state's derivative) — so re-install this snapshot's own, if it has one.
-        # An assignment of the snapshot's values, which marks the species it
-        # moves as Model.set_state does (issue #2120).
-        self._core.assign_state(snapshot)
+        # The snapshot put back, with its own marks exactly (below): a species
+        # a caller had set since is the snapshot's again (issue #2120).
+        self._core.set_state(snapshot)
         self._core.ssa_counts_stored = key in self._named_ssa_counts  # issue #1463
         # A snapshot's history is not kept (issue #2014), but its superseded
         # initial conditions are, beside those its values differ from now
@@ -2367,8 +2367,7 @@ class Model:
         self._conc_set = None
         core = self._core
         held = self._named_ic_superseded.get(key)
-        if held is not None and held.size:
-            core.ic_superseded_species = np.union1d(core.ic_superseded_species, held)
+        core.ic_superseded_species = held if held is not None else np.zeros(0, dtype=np.int64)
         if self._ic_write_log is not None:
             self._ic_write_log.add("*")
         seeded = self._named_sens_seeds.get(key)
@@ -2538,8 +2537,14 @@ class Model:
         if core.ic_baseline_saved or as_saved:
             # A saved baseline is a list of numbers, which no condition
             # reaches (the seeding retires every row): each species set in it
-            # is a start of the caller's own.
-            superseded |= {index[n] for n in held if n in index}
+            # that holds its value is a start of the caller's own. One a
+            # set_param re-dosed since follows its condition, as one not set.
+            for n, value in held.items():
+                i = index.get(n)
+                if i is not None and (
+                    float(now[i]) == value or (math.isnan(now[i]) and math.isnan(value))
+                ):
+                    superseded.add(i)
         free = np.ones(now.shape, dtype=bool)
         claim: dict[str, float] = {}
         for name, value in held.items():

@@ -13086,11 +13086,12 @@ class Simulator:
         # is not its initial condition's now; the snapshot's own marks too
         # (issue #2120).
         held = snapshot.get("ic_superseded_species")
-        if held:
-            core = self._model._core
+        if held is not None:
+            # The snapshot put back with its own marks exactly: a species a
+            # caller set since is the snapshot's again.
             index = {n: i for i, n in enumerate(self._model.species_names)}
-            ours = [index[n] for n in held if n in index]
-            core.ic_superseded_species = np.union1d(core.ic_superseded_species, ours)
+            ours = np.asarray([index[n] for n in held if n in index], dtype=np.int64)
+            self._model._core.ic_superseded_species = ours
 
         # Recreate simulator with restored state
         self._recreate_interactive_sim()

@@ -2267,9 +2267,11 @@ PYBIND11_MODULE(_bngsim_core, m) {
             },
             "Bulk-copy the IC baseline (species[].initial_conc) into a new float64 "
             "ndarray, ordered like species_names(). This is what reset() restores "
-            "the live state to, so get_state() != get_initial_state() marks the "
+            "the live state to, so get_state() != get_initial_state() marks "
             "species whose initial condition an assignment has superseded — the "
-            "rows whose parameter-graph ∂x_i(0)/∂p seed no longer applies (GH #113).")
+            "rows whose parameter-graph ∂x_i(0)/∂p seed no longer applies (GH #113) "
+            "— with ic_superseded_species, which holds those a set_param has moved "
+            "the condition onto since (issue #2120).")
         .def(
             "set_state",
             [](bngsim::NetworkModel &self,

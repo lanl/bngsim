@@ -891,8 +891,9 @@ class Result:
           with its value, where the start is the loaded initial conditions
           with those set (``{}`` for none set; a species set to the value its
           initial condition gives still follows that condition and is not
-          listed; a set saved with :meth:`Model.save_concentrations` is in the
-          state :meth:`Model.reset` returns to), and ``None`` for a start of
+          listed until saved; a set saved with
+          :meth:`Model.save_concentrations` is in the state
+          :meth:`Model.reset` returns to, and listed), and ``None`` for a start of
           another history: the end of an earlier run, a
           :meth:`Model.set_state`, a restored named snapshot;
           ``parameters``, each parameter's value at the start, synthesized
