@@ -681,7 +681,10 @@ FOREIGN_NAMES: tuple[ForeignName, ...] = tuple(
             "run() takes explicit ones, sample_times=.",
             "bngsim" if name == "sample_times" else ("SciPy" if name == "t_eval" else "guess"),
         )
+        # compute_all_sensitivities takes sample_times (issue #2100), so its
+        # times= and t_eval= get run()'s rows, which say sample_times=.
         for method in RUN_CALLS[1:]
+        if method != "compute_all_sensitivities"
         for name in ("sample_times", "times", "t_eval")
     ]
     # ── Patterns: for the agent guide only ───────────────────────────────

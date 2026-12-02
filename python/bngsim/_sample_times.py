@@ -25,7 +25,8 @@ nor the count, and ``n_points=0`` there killed the interpreter).
 (issue #2012): an interval and the times to report in it, as SciPy's
 ``t_span`` and ``t_eval`` are. ``run``, ``NfsimSession.simulate`` and
 ``RuleMonkeySession.simulate`` take both, and each used to drop the interval
-without a word and start at the first sample time.
+without a word and start at the first sample time. ``compute_all_sensitivities``
+takes both too (issue #2100), and gives every chunk the one grid.
 """
 
 from __future__ import annotations
@@ -140,9 +141,11 @@ def _number_for_t_span(t: Any, n_points: object) -> str:
     return text + f": a run from {start!r} to {end!r} is t_span=({start!r}, {end!r})."
 
 
-#: :meth:`bngsim.Simulator.run`'s interval when it is given none. The keyword's
-#: default is ``None`` (issue #2012), so that a ``t_span`` the caller passed
-#: beside ``sample_times`` can be told from this one, which they did not.
+#: The interval :meth:`bngsim.Simulator.run` and
+#: :meth:`bngsim.Simulator.compute_all_sensitivities` use when given none. The
+#: keyword's default is ``None`` (issues #2012, #2100), so that a ``t_span`` the
+#: caller passed beside ``sample_times`` can be told from this one, which they
+#: did not.
 DEFAULT_T_SPAN: tuple[float, float] = (0.0, 100.0)
 
 
