@@ -52,7 +52,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from bngsim._exceptions import MissingFileError, ModelError
@@ -853,7 +853,7 @@ def last_network(stdout: str | None) -> str | None:
 
 def net_files_written(stdout: str | None) -> list[str]:
     """Every .net file BNG2.pl said it wrote, as it said it, in order."""
-    found = []
+    found: list[str] = []
     for line in (stdout or "").splitlines():
         match = _NET_WRITE.fullmatch(line.strip())
         if match:
@@ -873,10 +873,10 @@ def printed_paths(said: str) -> list[str]:
     raws = [printed]
     with contextlib.suppress(UnicodeError):
         raws.append(said.encode("latin-1"))  # perl's encoding undone
-    decoders = [os.fsdecode]
+    decoders: list[Callable[[bytes], str]] = [os.fsdecode]
     if os.name == "nt":
         decoders.append(lambda raw: raw.decode("mbcs"))
-    paths = []
+    paths: list[str] = []
     for raw in raws:
         for decode in decoders:
             with contextlib.suppress(UnicodeError):
