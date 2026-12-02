@@ -28,6 +28,8 @@ emitted for interop with other SED-ML tools.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import dataclasses
 import math
@@ -573,22 +575,34 @@ def read_sedml(
     resolved_source = model_source
     if resolved_source is None:
         resolved_source = chain[-1].get("source") if chain else ""
+    # A change of a kinetic law's local parameter names it as the model loaded
+    # from the source names it, where the source is a file to read. As given
+    # first: that is the file the spec loads (EvaluationSpec.load reads
+    # model_source as it stands, so a relative one from the working directory).
+    # Beside the document only where there is none.
+    sbml_file = Path(resolved_source) if resolved_source else None
+    if sbml_file is not None and not sbml_file.is_absolute() and not sbml_file.is_file():
+        inline = isinstance(source, str) and source.lstrip().startswith("<")
+        sbml_file = None if inline else Path(source).parent / sbml_file
     params: dict[str, float] = {}
-    for elem in chain[::-1]:
-        for change in _model_changes(elem):
-            named = _target_name(change.get("target") or "")
-            kind = _local(change.tag)
-            value = _number_or_none(change.get("newValue")) if kind == "changeAttribute" else None
-            if named is not None and named[0] == "param" and value is not None:
-                params[named[1]] = value
-                continue
-            warnings.warn(
-                f"model {elem.get('id')!r}: its {kind} of {change.get('target')!r} is not a "
-                "parameter value, which is all an EvaluationSpec carries; read_sedml_protocol "
-                "reads the document's model changes in full",
-                ConversionWarning,
-                stacklevel=2,
-            )
+    with _local_names_from(sbml_file):
+        for elem in chain[::-1]:
+            for change in _model_changes(elem):
+                named = _target_name(change.get("target") or "")
+                kind = _local(change.tag)
+                value = (
+                    _number_or_none(change.get("newValue")) if kind == "changeAttribute" else None
+                )
+                if named is not None and named[0] == "param" and value is not None:
+                    params[named[1]] = value
+                    continue
+                warnings.warn(
+                    f"model {elem.get('id')!r}: its {kind} of {change.get('target')!r} is not "
+                    "a parameter value, which is all an EvaluationSpec carries; "
+                    "read_sedml_protocol reads the document's model changes in full",
+                    ConversionWarning,
+                    stacklevel=2,
+                )
 
     return EvaluationSpec(
         model_source=resolved_source or "",
@@ -2495,6 +2509,17 @@ def _read_sedml_protocol(
     comes from the standard elements: a file fetched from elsewhere is
     untrusted, and an annotation would replace what its elements say (issue
     #1972)."""
+    # A target that names a reaction's local parameter is read by the name the
+    # model loaded from *sbml* holds it under (_target_name).
+    with _local_names_from(sbml):
+        return _read_sedml_protocol_of(
+            source, sbml=sbml, by_sbml_ids=by_sbml_ids, annotation=annotation
+        )
+
+
+def _read_sedml_protocol_of(
+    source: str | Path, *, sbml: str | Path | None, by_sbml_ids: bool, annotation: bool
+):
     from bngsim.convert._protocol import ProtocolSpec
 
     text = _read_text(source)
@@ -2685,17 +2710,74 @@ _TARGET_LOCAL = re.compile(
 _TARGET_PARAM = re.compile(r"""parameter\[\s*@id\s*=\s*['"]([^'"]+)['"]\s*\](?:/@value)?\s*$""")
 
 
+class _LocalNames:
+    """The name the model loaded from an SBML document holds each reaction's
+    local parameter under, read from the document at the first target that
+    names one. The loader makes that name, ``_lp_<reaction>_<id>``, and gives
+    it a suffix where an id of the document or another local parameter's name
+    is spelled so (issue #1520), so the ids alone do not always spell it."""
+
+    def __init__(self, sbml: str | Path | None) -> None:
+        self._sbml = sbml
+        self._names: dict[tuple[str, str], str] | None = None
+
+    def name(self, reaction: str, local: str) -> str:
+        if self._names is None:
+            self._names = {}
+            # A source that cannot be read as text (a file in another
+            # encoding, a path the system refuses) or that is no SBML (a
+            # ``.net``) leaves the ids' own spelling, as before. Only the read
+            # is guarded: the naming itself is not expected to fail.
+            try:
+                text = _sbml_text(self._sbml)
+            except (OSError, ValueError):
+                text = None
+            if text is not None:
+                import libsbml
+
+                from bngsim._sbml_loader import sbml_local_param_names
+
+                sbml_model = libsbml.readSBMLFromString(text).getModel()
+                if sbml_model is not None:
+                    self._names = sbml_local_param_names(sbml_model)
+        return self._names.get((reaction, local), f"_lp_{reaction}_{local}")
+
+
+# The SBML a document is being read against (read_sedml, _read_sedml_protocol),
+# for _target_name. None where there is none: the name the ids spell.
+_LOCAL_NAMES: contextvars.ContextVar[_LocalNames | None] = contextvars.ContextVar(
+    "_LOCAL_NAMES", default=None
+)
+
+
+@contextlib.contextmanager
+def _local_names_from(sbml: str | Path | None):
+    """Within it, a target's local parameter is named as the model loaded from
+    *sbml* (its text, or a path to it) names it."""
+    token = _LOCAL_NAMES.set(None if sbml is None else _LocalNames(sbml))
+    try:
+        yield
+    finally:
+        _LOCAL_NAMES.reset(token)
+
+
 def _target_name(target: str) -> tuple[str, str, str | None] | None:
     """What a SED-ML target names in the model bngsim loads from the SBML:
     ``("species", id, attribute)`` or ``("param", name, "value")``, or ``None``
     for anything else (a compartment's size, a reaction's attribute). A kinetic
-    law's local parameter is the SBML loader's ``_lp_<reaction>_<id>``."""
+    law's local parameter is named as the SBML loader names it: the name the
+    loaded model holds it under where the SBML was given (:class:`_LocalNames`),
+    else ``_lp_<reaction>_<id>``."""
     m = _TARGET_SPECIES.search(target)
     if m is not None:
         return ("species", m.group(1), m.group(2))
     if "reaction[" in target:
         m = _TARGET_LOCAL.search(target)
-        return ("param", f"_lp_{m.group(1)}_{m.group(2)}", "value") if m is not None else None
+        if m is None:
+            return None
+        names = _LOCAL_NAMES.get()
+        made = f"_lp_{m.group(1)}_{m.group(2)}"
+        return ("param", made if names is None else names.name(m.group(1), m.group(2)), "value")
     m = _TARGET_PARAM.search(target)
     return ("param", m.group(1), "value") if m is not None else None
 

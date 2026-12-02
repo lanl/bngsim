@@ -1921,22 +1921,32 @@ def _not_a_file(engine: str, fmt: Any) -> str:
     return f"{engine} reads SBML and Antimony; this model is {fmt!r}"
 
 
-def _not_settable(model: Any, pid: str) -> str | None:
+def _not_settable(
+    model: Any, pid: str, local_names: dict[tuple[str, str], str] | None = None
+) -> str | None:
     """Why the parameter *pid* of a run cannot be set by its id in another
     engine reading the libSBML *model*, or None where it can: a global
-    parameter of the file that no rule and no initial assignment sets."""
+    parameter of the file that no rule and no initial assignment sets.
+    *local_names* is the model's ``sbml_local_param_names``, for a caller that
+    asks about many parameters of one model."""
     from bngsim._check_amici import LOCAL_PREFIX
+    from bngsim._sbml_loader import sbml_local_param_names
 
     # A plain id is the global's where the file has one (bngsim names a local
-    # parameter of the same id _lp_<reaction>_<id>); the prefixed form is
-    # always a local's.
+    # parameter of the same id _lp_<reaction>_<id>, or that with a suffix where
+    # the file has an id spelled so: the name its load made is a local's).
+    if local_names is None:
+        local_names = sbml_local_param_names(model)
     plain = model.getParameter(pid) is not None or model.getCompartment(pid) is not None
     for r in model.getListOfReactions():
         if not r.isSetKineticLaw():
             continue
         law = r.getKineticLaw()
         for q in list(law.getListOfLocalParameters()) + list(law.getListOfParameters()):
-            ids = [f"{LOCAL_PREFIX}{r.getId()}_{q.getId()}"] + ([] if plain else [q.getId()])
+            made = local_names.get(
+                (r.getId(), q.getId()), f"{LOCAL_PREFIX}{r.getId()}_{q.getId()}"
+            )
+            ids = [made] + ([] if plain else [q.getId()])
             if pid in ids:
                 return f"it is reaction {r.getId()}'s local parameter {q.getId()}"
     if model.getCompartment(pid) is not None:
@@ -2110,8 +2120,11 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
     if moved:
         if isinstance(file_doc(), str):
             return _verdict(name, "skip", note=doc)
+        from bngsim._sbml_loader import sbml_local_param_names
+
+        local_names = sbml_local_param_names(doc)  # once, not per parameter
         for p, (a, b) in moved.items():
-            why_not = _not_settable(doc, p)
+            why_not = _not_settable(doc, p, local_names)
             if why_not:
                 return _verdict(
                     name,

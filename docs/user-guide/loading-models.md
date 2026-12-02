@@ -146,7 +146,8 @@ The main fields:
   BNGL file states no units, so this is `None`, and its species have no
   `quantity` or `compartment` key: they are absent, not guessed.
 - **`reactions`**, **`parameters`** and **`functions`**: as the file declares
-  them. A local parameter is named `_lp_<reaction>_<id>`, and a function
+  them. A local parameter is named `_lp_<reaction>_<id>`, with `_1`, `_2`, ...
+  added where the file already has that name, and a function
   definition a law calls is listed under `function_definitions`. BNGsim may run one reaction as several channels; `Model.n_reactions`
   counts those. A size or parameter that a rule or event changes is listed
   under `other_states`.
