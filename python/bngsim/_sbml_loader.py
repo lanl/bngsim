@@ -3891,9 +3891,15 @@ def load_sbml_string(text: str, compartment_sizes: dict | None = None):
     # Timed here and stamped on the model; the doc → _core interpretation and the
     # analytical-Jacobian derivation are timed separately inside _build (T-instr).
     t0 = time.perf_counter()
-    doc = libsbml.readSBMLFromString(text)
-    _check_sbml_errors(doc, "<string>", lambda: text)
-    reported = _check_required_packages(doc, "<string>", raw_xml=io.StringIO(text))
+    from bngsim._xml_text import xml_str
+
+    # libSBML reads the string as UTF-8 bytes: a declaration naming another
+    # encoding, or a leading U+FEFF, would have it misread them (issue #1881).
+    # The model records the text as given.
+    read = xml_str(text)
+    doc = libsbml.readSBMLFromString(read)
+    _check_sbml_errors(doc, "<string>", lambda: read)
+    reported = _check_required_packages(doc, "<string>", raw_xml=io.StringIO(read))
     if _doc_uses_comp(doc):
         # A string has no location, so libSBML resolves an ExternalModel-
         # Definition's source against the working directory.
@@ -5744,12 +5750,19 @@ _ROOT_XMLNS = re.compile(r"<(?:\w+:)?sbml\b[^>]*?\sxmlns\s*=\s*[\"']([^\"']*)[\"
 
 
 def _document_text(path) -> str:
-    """A file's text, for :func:`_check_sbml_errors`; UTF-16 is told by its byte-order mark."""
+    """A file's text, for :func:`_check_sbml_errors`, decoded as XML says, as
+    libSBML read it (issue #1881); where it cannot be, as UTF-8 with what is not
+    replaced, or UTF-16 where a byte-order mark says so."""
+    from bngsim._xml_text import xml_text
+
     try:
         with open(path, "rb") as stream:
             raw = stream.read()
     except OSError:
         return ""
+    text = xml_text(raw)
+    if text is not None:
+        return text
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return raw.decode("utf-16", errors="replace")
     return raw.decode("utf-8", errors="replace")

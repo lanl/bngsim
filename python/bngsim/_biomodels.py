@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from bngsim._exceptions import ConversionError, ModelError, UsageError
+from bngsim._xml_text import looks_like_xml, read_xml_text, xml_codec, xml_text
 
 #: BioModels' host. The old https://www.ebi.ac.uk/biomodels/ URLs redirect here.
 BASE = "https://www.biomodels.org"
@@ -206,7 +207,7 @@ def _fetch(model_id: str, version: int | None) -> tuple[dict[str, Any], bytes]:
             f"the file it sent for {where} ({name}) has sha256 {sha256}, not the "
             f"{published} it publishes for that file; try again later"
         )
-    if b"<sbml" not in data[:8192].lower():
+    if not _is_sbml(data, name, {"id": model_id, "version": version, "file": name, "host": BASE}):
         # The entry's main file is another format (MATLAB, Python, an archive):
         # no retry will make it SBML.
         raise ModelError(
@@ -313,8 +314,11 @@ def is_template_content(data: bytes) -> bool:
     entries, 14 of them under descriptions that did not say template, one
     naming a figure. The fetch checks a file against its published sha256, so
     no change to BioModels' descriptions can take this label off."""
+    text = xml_text(data)  # as XML says, not by expat, which has no multi-byte codecs
+    if text is None:
+        return False
     try:
-        root = ET.fromstring(data)
+        root = ET.fromstring(text)
     except (ET.ParseError, LookupError, ValueError):
         return False
     simulations = [
@@ -575,7 +579,11 @@ def experiment(
         model = {k: got.get(k) for k in ("file", "sha256", "path", "data")}
     else:
         sbml = _file(model_id, version, model_file, published, ".xml", cache, refresh, cache_dir)
-        if b"<sbml" not in sbml[:8192].lower():
+        if not _is_sbml(
+            sbml,
+            model_file,
+            {"id": model_id, "version": version, "file": model_file, "host": BASE},
+        ):
             raise ModelError(
                 f"{model_file}, the model file {name} of BioModels entry {where} runs, is "
                 "not SBML, which is what BNGsim reads",
@@ -637,16 +645,39 @@ def _file(
     return data
 
 
+def _is_sbml(data: bytes, name: str, details: dict[str, Any]) -> bool:
+    """Whether *data* opens as SBML: an ``<sbml`` in its head, read in the
+    encoding XML names, so a UTF-16 or UTF-32 file is seen as one (issue #1881)."""
+    if b"<sbml" in data[:8192].lower():
+        return True
+    if xml_codec(data)[1] in (
+        "as its byte-order mark says",
+        "as its first bytes say",
+    ) and looks_like_xml(data):
+        # Wide or marked: read it, so a file that does not decode says why,
+        # rather than "not SBML".
+        try:
+            text = read_xml_text(data, name)
+        except ConversionError as exc:
+            raise ModelError(str(exc), code="model.biomodels_not_sbml", details=details) from None
+        return "<sbml" in text[:8192].lower()
+    # In any other encoding Python reads that is ASCII where "<sbml" is, the
+    # check above sees it; one that is not (EBCDIC) is not read as SBML here.
+    return False
+
+
 def _model_file(
     data: bytes, model_id: str, version: int | None, name: str, listed: dict[str, Any]
 ) -> str:
     """The one SBML file of the entry the SED-ML file *name* runs. A file it
     names is compared with the entry's files as a string, and never read as a
     path."""
+    # Decoded as XML says (issue #1881): expat, handed the bytes, refuses every
+    # multi-byte encoding (Shift_JIS, EUC-JP, GB2312) a declaration can name.
+    text = read_xml_text(data, name)
     try:
-        root = ET.fromstring(data)
-    except (ET.ParseError, LookupError, ValueError) as exc:
-        # LookupError: an encoding the XML declaration names that Python lacks.
+        root = ET.fromstring(text)
+    except (ET.ParseError, ValueError) as exc:
         raise ConversionError(f"{name} is not a parseable SED-ML document: {exc}") from None
     if _local(root.tag) not in ("sedML", "sedml"):
         raise ConversionError(

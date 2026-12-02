@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from bngsim._atol import ExactAtol
 from bngsim._eval_spec import EvaluationSpec
 from bngsim._exceptions import ConversionError, ConversionWarning
+from bngsim._xml_text import looks_like_xml, read_xml_text, xml_str
 
 if TYPE_CHECKING:
     from bngsim._model import Model
@@ -779,12 +780,13 @@ def _selector_from_var(var: ET.Element) -> str | None:
 
 
 def _read_text(source: str | Path) -> str:
+    # Decoded as XML says, not as strict UTF-8 (issue #1881).
     if isinstance(source, Path):
-        return source.read_text(encoding="utf-8")
+        return read_xml_text(source.read_bytes(), str(source))
     s = str(source)
-    if s.lstrip().startswith("<"):  # inline XML (well-formed or not), not a path
-        return s
-    return Path(s).read_text(encoding="utf-8")
+    if s.removeprefix("\ufeff").lstrip().startswith("<"):  # inline XML, not a path
+        return xml_str(s)
+    return read_xml_text(Path(s).read_bytes(), s)
 
 
 def _float_attr(elem: ET.Element, name: str, default: float) -> float:
@@ -957,12 +959,27 @@ def _sbml_text(sbml) -> str | None:
     if sbml is None:
         return None
     if isinstance(sbml, Path):
-        return sbml.read_text(encoding="utf-8") if sbml.is_file() else None
+        return _sbml_file_text(sbml, str(sbml))
     text = str(sbml)
-    if text.lstrip().startswith("<"):
-        return text
-    path = Path(text)
-    return path.read_text(encoding="utf-8") if path.is_file() else None
+    if text.removeprefix("\ufeff").lstrip().startswith("<"):
+        return xml_str(text)
+    return _sbml_file_text(Path(text), text)
+
+
+def _sbml_file_text(path: Path, name: str) -> str | None:
+    """*path*'s text, decoded as XML says (issue #1881): a file that is XML and
+    does not decode raises, naming it; one that is not XML (a ``.net`` or
+    ``.bngl`` model source) is ``None``, as one that does not parse is skipped.
+    A compressed file is refused by name: it is read uncompressed here."""
+    if not path.is_file():
+        return None
+    raw = path.read_bytes()
+    if raw.startswith((b"\x1f\x8b", b"BZh", b"PK\x03\x04")):
+        raise ConversionError(
+            f"{name} is compressed (gzip, bzip2 or zip): the SBML beside a SED-ML file is "
+            "read as it is, so decompress it first"
+        )
+    return read_xml_text(raw, name) if looks_like_xml(raw) else None
 
 
 class _SbmlTargets:
@@ -2741,7 +2758,9 @@ class _LocalNames:
             # is guarded: the naming itself is not expected to fail.
             try:
                 text = _sbml_text(self._sbml)
-            except (OSError, ValueError):
+            except (OSError, ValueError, ConversionError):
+                # A file that is not text in the encoding it declares (issue
+                # #1881) leaves the ids' own spelling too.
                 text = None
             if text is not None:
                 import libsbml

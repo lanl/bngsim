@@ -204,6 +204,64 @@ FILES: dict[str, tuple[bytes, str | None, bool]] = {
         True,
     ),
     "utf16.sedml": (_reencoded(sedml(k=0.25), "utf-16", "UTF-16"), "SED-ML file in UTF-16.", True),
+    # Issue #1881: a SED-ML file in a multi-byte encoding, which expat refuses.
+    "sjis.sedml": (
+        sedml(k=0.25)
+        .decode()
+        .replace('encoding="UTF-8"', 'encoding="Shift_JIS"')
+        .replace('id="model"', 'id="model" name="\u30e2\u30c7\u30eb"')
+        .encode("shift_jis"),
+        "SED-ML file in Shift_JIS.",
+        True,
+    ),
+    # Issue #1881: a model in UTF-16, whose bytes hold no "<sbml" to find.
+    "variant_utf16.sedml": (sedml("variant_utf16.xml"), "SED-ML file of a model in UTF-16.", True),
+    "variant_utf16.xml": (
+        VARIANT.decode()
+        .replace('encoding="UTF-8"', 'encoding="UTF-16"')
+        .replace('<species id="A"', '<species id="A" name="Modèle"', 1)
+        .encode("utf-16"),
+        "The model with k = 2, in UTF-16.",
+        True,
+    ),
+    # Issue #1881: a model whose bytes are not the encoding it declares.
+    "variant_bad.sedml": (
+        sedml("variant_bad.xml"),
+        "SED-ML file of a model that is not cp1252.",
+        True,
+    ),
+    "variant_bad.xml": (
+        VARIANT.replace(b'encoding="UTF-8"', b'encoding="windows-1252"').replace(
+            b'<species id="A"', b'<species id="A" name="\x81"', 1
+        ),
+        "The model with k = 2, declared windows-1252, holding a byte it lacks.",
+        True,
+    ),
+    # Issue #1881: a UTF-16 model whose declaration says UTF-8.
+    "variant_liar16.sedml": (
+        sedml("variant_liar16.xml"),
+        "SED-ML file of a UTF-16 model declared UTF-8.",
+        True,
+    ),
+    "variant_liar16.xml": (
+        VARIANT.decode().encode("utf-16"),
+        "The model in UTF-16, declared UTF-8.",
+        True,
+    ),
+    # Issue #1881: the model a SED-ML file names, itself in ISO-8859-1.
+    "variant_latin1.sedml": (
+        sedml("variant_latin1.xml"),
+        "SED-ML file of a model in ISO-8859-1.",
+        True,
+    ),
+    "variant_latin1.xml": (
+        VARIANT.decode()
+        .replace('encoding="UTF-8"', 'encoding="ISO-8859-1"')
+        .replace('<species id="A"', '<species id="A" name="Modèle"', 1)
+        .encode("latin-1"),
+        "The model with k = 2, in ISO-8859-1.",
+        True,
+    ),
     "huge.sedml": (sedml(steps=4_000_000_000_000), "SED-ML file of very many points.", True),
     "unmapped.sedml": (
         sedml(algorithm='<algorithm kisaoID="KISAO:0000304"/>'),

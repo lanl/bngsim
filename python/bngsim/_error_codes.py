@@ -142,10 +142,11 @@ _CODES = (
     ErrorCode(
         "model.biomodels_not_sbml",
         "ModelError",
-        "A BioModels entry's main file is not SBML (MATLAB, Python, an archive), so "
-        "BNGsim cannot load it.",
-        "``details['file']`` names the file. Use another entry, or convert the model to "
-        "SBML yourself.",
+        "A BioModels entry's main file is not SBML (MATLAB, Python, an archive), or is "
+        "XML that does not decode as its byte-order mark, first bytes or declaration "
+        "say, so BNGsim cannot load it.",
+        "``details['file']`` names the file, and the message why. Use another entry, or "
+        "convert the model to SBML yourself.",
     ),
     ErrorCode(
         "model.fetch_failed",

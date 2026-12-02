@@ -814,6 +814,10 @@ def test_read_sedml_names_a_local_parameter_from_the_model_file_beside_it(tmp_pa
     (tmp_path / "model.xml").write_bytes(
         text.replace("UTF-8", "ISO-8859-1").encode() + b"<!--\xe9-->"
     )
+    # Valid ISO-8859-1, so read in the encoding it declares (issue #1881); a
+    # file that is not text in its encoding leaves the ids' spelling.
+    assert read_sedml(sedml).params == {"_lp_R_k_1": 2.0}
+    (tmp_path / "model.xml").write_bytes(text.encode() + b"<!--\xe9-->")
     assert read_sedml(sedml).params == {"_lp_R_k": 2.0}
 
 

@@ -48,6 +48,45 @@ pytestmark = pytest.mark.skipif(
 
 _TEMPFILES = {"NamedTemporaryFile", "TemporaryFile", "SpooledTemporaryFile"}
 _SUBPROCESS = {"run", "Popen", "check_output", "check_call", "call"}
+# Always text, in the locale's encoding, with no encoding= to give (issue #1881).
+_SUBPROCESS_TEXT = {"getoutput", "getstatusoutput"}
+
+
+def _is_zipfile_path_call(node: ast.AST) -> bool:
+    """``zipfile.Path(...)``, written inline."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "Path"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "zipfile"
+    )
+
+
+def _is_path_call(node: ast.AST) -> bool:
+    """``Path(...)``, ``pathlib.Path(...)``, ``PurePath(...)`` and the like, written
+    inline: a path bound to a name first (``p = Path(x); p.open()``) is not
+    seen. ``zipfile.Path(...)`` is not one: its open() hands what follows the
+    mode to TextIOWrapper, the encoding first."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "zipfile"
+    ):
+        return False  # its own case below
+    name = (
+        func.id
+        if isinstance(func, ast.Name)
+        else func.attr
+        if isinstance(func, ast.Attribute)
+        else ""
+    )
+    return name.endswith("Path")
+
+
 _COMPRESSED = {"gzip", "bz2", "lzma"}
 
 
@@ -67,7 +106,11 @@ def _names_an_encoding(call: ast.Call, position: int | None) -> bool:
     for kw in call.keywords:
         if kw.arg == "encoding":
             return not (isinstance(kw.value, ast.Constant) and kw.value.value is None)
-    return position is not None and len(call.args) > position
+    if position is None or len(call.args) <= position:
+        return False
+    # open(p, "r", -1, None) names none (issue #1881).
+    arg = call.args[position]
+    return not (isinstance(arg, ast.Constant) and arg.value is None)
 
 
 def _imported(tree: ast.AST) -> dict[str, tuple[str, str]]:
@@ -105,6 +148,27 @@ def unnamed_text_io(source: str) -> list[int]:
             text = mode is not None and "t" in mode  # the default mode is binary
         elif name in ("read_text", "write_text") and isinstance(func, ast.Attribute):
             text = True
+        elif name == "open" and _is_zipfile_path_call(func.value):
+            # zipfile.Path(...).open(mode, *args): what follows the mode goes to
+            # TextIOWrapper, the encoding first.
+            mode = _mode(node, 0)
+            text, encoding_at = mode is None or "b" not in mode, 1
+        elif name == "open" and _is_path_call(func.value):
+            # Path(...).open(mode, buffering, encoding) (issue #1881). Only where
+            # the receiver is a Path(...) call: an archive's or a port's open()
+            # (zf.open(member, mode="r")) is not a text file's.
+            mode = _mode(node, 0)
+            text, encoding_at = mode is None or "b" not in mode, 2
+        elif name == "open" and module == "codecs":
+            # codecs.open(p, mode, encoding): without one, the builtin text open.
+            mode = _mode(node, 1)
+            text, encoding_at = mode is None or "b" not in mode, 2
+        elif name == "popen" and module == "os":
+            text = True  # always text, in the locale's encoding, with none to give
+        elif name in _SUBPROCESS_TEXT and module == "subprocess":
+            text = True
+        elif name == "TextIOWrapper" and module == "io":
+            text, encoding_at = True, 1
         elif name in _TEMPFILES and module in ("tempfile", "?"):
             mode = _mode(node, 0)
             text = mode is not None and "b" not in mode  # the default mode is binary
@@ -154,6 +218,21 @@ def test_every_text_open_in_the_package_names_an_encoding():
         "io.open(p)",
         "os.fdopen(fd, 'w')",
         "gzip.open(p, 'rt')",
+        # Issue #1881: the forms the guard missed.
+        "Path(p).open()",
+        "Path(p).open('r')",
+        "Path(p).open(mode='w')",
+        "pathlib.Path(p).open('w')",
+        "codecs.open(p, 'r')",
+        "codecs.open(p)",
+        "os.popen(cmd)",
+        "zipfile.Path(z, 'a').open('r')",
+        "zipfile.Path(z, 'a').open()",
+        "subprocess.getoutput(cmd)",
+        "subprocess.getstatusoutput(cmd)",
+        "io.TextIOWrapper(b)",
+        "from io import TextIOWrapper\nTextIOWrapper(b)",
+        "open(p, 'r', -1, None)",
     ],
 )
 def test_the_guard_finds_a_text_open_without_an_encoding(snippet):
@@ -180,6 +259,23 @@ def test_the_guard_finds_a_text_open_without_an_encoding(snippet):
         "gzip.open(p)",  # binary by default
         "gzip.open(p, 'rt', encoding='utf-8')",
         "tarfile.open(p)",
+        # Issue #1881: the same forms, binary or named.
+        "Path(p).open('rb')",
+        "Path(p).open(encoding='utf-8')",
+        "Path(p).open('r', -1, 'utf-8')",
+        "codecs.open(p, 'r', 'utf-8')",
+        "codecs.open(p, 'rb')",
+        # An archive's or a port's open() is not a text file's (issue #1881).
+        "zf.open(name, mode='r')",
+        "zipfile.ZipFile(p).open('a', mode='w')",
+        "port.open()",
+        "zipfile.Path(z, 'a').open('r', 'utf-8')",
+        "zipfile.Path(z, 'a').open('rb')",
+        "x.open('w')",
+        "io.TextIOWrapper(b, encoding='utf-8')",
+        "io.TextIOWrapper(b, 'utf-8')",
+        "zipfile.ZipFile(p).open('a', 'w')",
+        "gzip.open(p, mode='rb')",
     ],
 )
 def test_the_guard_leaves_binary_and_named_opens_alone(snippet):

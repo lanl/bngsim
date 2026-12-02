@@ -148,7 +148,6 @@ event, but the version is still part of what was compared against.
 
 from __future__ import annotations
 
-import codecs
 import hashlib
 import json
 import math
@@ -180,6 +179,8 @@ from bngsim._check import (
     path_margins,
     spread,
 )
+from bngsim._exceptions import ConversionError
+from bngsim._xml_text import read_xml_text
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -255,9 +256,10 @@ def _sbml_text(path: str, fmt: str, sha256: str | None) -> tuple[str | None, str
     if fmt == "sbml":
         import libsbml
 
-        text = _xml_text(data)
-        if text is None:
-            return None, "the model file's bytes are not text in the encoding it declares"
+        try:
+            text = read_xml_text(data, "the model file")
+        except ConversionError as exc:
+            return None, str(exc)
         doc = libsbml.readSBMLFromString(text)
         if doc.getModel() is None:
             return None, "libSBML read no model from the file"
@@ -270,39 +272,6 @@ def _sbml_text(path: str, fmt: str, sha256: str | None) -> tuple[str | None, str
         return None, "Antimony is not installed, so the model cannot be read again as SBML"
     except Exception as e:  # noqa: BLE001 - a file the load read and this cannot is a skip
         return None, f"Antimony could not read the model again: {_first_line(e)}"
-
-
-_XML_ENCODING = re.compile(r"""\A\s*<\?xml[^>]*?encoding\s*=\s*["']([A-Za-z0-9._-]+)["']""")
-
-
-def _xml_text(data: bytes) -> str | None:
-    """An XML file's bytes as text, decoded as its byte-order mark or its XML
-    declaration says (UTF-8 where neither does), the declaration then naming
-    UTF-8, as the text libSBML is handed is; None where they do not decode."""
-    codec = None
-    for bom, name in (
-        (codecs.BOM_UTF8, "utf-8-sig"),
-        (codecs.BOM_UTF16_LE, "utf-16"),
-        (codecs.BOM_UTF16_BE, "utf-16"),
-    ):
-        if data.startswith(bom):
-            codec = name
-            break
-    if codec is None and data[:4] in (b"<\x00?\x00", b"\x00<\x00?"):
-        # UTF-16 with no mark (XML 1.0's Appendix F, as libSBML reads it).
-        codec = "utf-16-le" if data[0] == 0x3C else "utf-16-be"
-    if codec is None:
-        # With no mark, the declaration is ASCII in any encoding it can name.
-        m = _XML_ENCODING.match(data[:200].decode("latin-1"))
-        codec = m.group(1) if m else "utf-8"
-    try:
-        text = data.decode(codec)
-    except (LookupError, UnicodeDecodeError):
-        return None
-    m = _XML_ENCODING.match(text)
-    if m:
-        text = text[: m.start(1)] + "UTF-8" + text[m.end(1) :]
-    return text
 
 
 def _switch_types() -> dict[int, str]:
