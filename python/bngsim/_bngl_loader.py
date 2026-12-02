@@ -710,11 +710,120 @@ def _run_bng2(
             net = found[0]
     if not net.is_file():
         tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
+        hint = ""
+        if re.search(r"Expecting operator argument in tfun\(", tail, re.IGNORECASE):
+            # BioNetGen 2.9.3 and earlier read no tfun() in a BNGL file (issue #1674).
+            hint = (
+                f"\ntfun() in a BNGL file needs BioNetGen 2.9.5 or later, and {bng2} "
+                "is older: point $BNGPATH at BioNetGen 2.9.5."
+            )
         raise ModelError(
             f"BNG2.pl generated no network from {source_name} (exit {proc.returncode}). "
-            f"BNG2.pl said:\n{tail}"
+            f"BNG2.pl said:\n{tail}{hint}"
         )
     return net
+
+
+_TFUN_CALL_RE = re.compile(r"(?<![\w.])tfun\(")
+_NUMBER_RE = re.compile(r"(?<![\w.])(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_NAME_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def _as_bng2_compares(expr: str) -> str:
+    """``expr`` as BioNetGen 2.9.5 compares two functions: each ``tfun(...)``
+    call read as the number 0, since it parses a table into a ``0.0``
+    placeholder and keeps the table apart, and numbers by value."""
+    out: list[str] = []
+    i = 0
+    while (m := _TFUN_CALL_RE.search(expr, i)) is not None:
+        out += [expr[i : m.start()], "0"]
+        j, depth, quote = m.end(), 1, ""
+        while j < len(expr) and depth:
+            c = expr[j]
+            if quote:
+                quote = "" if c == quote else quote
+            elif c in "'\"":
+                quote = c
+            elif c in "([":
+                depth += 1
+            elif c in ")]":
+                depth -= 1
+            j += 1
+        i = j
+    out.append(expr[i:])
+    return _NUMBER_RE.sub(lambda n: repr(float(n.group())), "".join(out))
+
+
+def _refuse_merged_tables(net: Path, source_name: str) -> None:
+    """Refuse a network in which BNG2.pl may have run two rules' different
+    table functions as one (issue #1674 review).
+
+    BNG2.pl merges the reactions two rules make when their rate laws are
+    equivalent, and BioNetGen 2.9.5 compares functions with each ``tfun()`` read
+    as 0: ``f1() = tfun("a.tfun", time)`` and ``f2() = tfun("b.tfun", time)`` are
+    one function to it, so the reaction both rules make runs ``2*f1`` and
+    ``f2``'s table is lost, with only a "Duplicate of rxn" warning. BNG2.pl's own
+    simulate runs the same wrong network. The rules a reaction stands for are
+    in its comment, ``#_R1,_R2``; the rate laws they had are not in the network,
+    so a reaction of more than one rule whose function has such a twin is
+    refused.
+    """
+    functions: dict[str, str] = {}
+    block = ""
+    merged: list[tuple[str, str, list[str]]] = []
+    with open(net, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            words = line.split()
+            if len(words) == 2 and words[0] in ("begin", "end"):
+                block = words[1] if words[0] == "begin" else ""
+                # BNG2.pl writes the functions before the species and reactions,
+                # and only a table function can be read as another function.
+                done = words == ["end", "functions"] or block in ("species", "reactions")
+                if done and not any(_TFUN_CALL_RE.search(e) for e in functions.values()):
+                    return
+                continue
+            if not words or words[0].startswith("#"):
+                continue
+            if block == "functions" and len(words) >= 3:
+                functions[words[1].split("(", 1)[0]] = words[2]
+            elif block == "reactions" and len(words) >= 5 and words[4].startswith("#"):
+                rules = list(dict.fromkeys(words[4][1:].split(",")))
+                if len(rules) > 1:
+                    merged.append((words[0], words[3], rules))
+    if not merged:
+        return
+    compared = {name: _as_bng2_compares(e) for name, e in functions.items()}
+    for index, rate, rules in merged:
+        for f in dict.fromkeys(_NAME_RE.findall(rate)):
+            if f not in functions:
+                continue
+            twins = [
+                g
+                for g in functions
+                if g != f and compared[g] == compared[f] and functions[g] != functions[f]
+            ]
+            if not twins:
+                continue
+            g = twins[0]
+            raise ModelError(
+                f"BNG2.pl made reaction {index} of {source_name}, rate {rate}, from rules "
+                f"{', '.join(rules)}, and it may have run them all with {f}() where a rule "
+                f"gave {', '.join(twins)}(). BioNetGen 2.9.5 takes functions that differ "
+                f"only inside tfun() for one function, so it reads {f}() = {functions[f]} "
+                f"and {g}() = {functions[g]} as the same and keeps one rate for the reaction "
+                "the rules share. BNGsim refuses the network rather than run it with one "
+                "table where the model has two. Write the functions so they differ outside "
+                f"tfun(), for example {g}() = 1*{functions[g]}, and BNG2.pl keeps them apart.",
+                code="model.unsupported_construct",
+                details={
+                    "constructs": [
+                        {
+                            "construct": f"reaction {index} ({rate}) of rules {', '.join(rules)}",
+                            "where": f"functions {', '.join([f, *twins])}",
+                        }
+                    ]
+                },
+            )
 
 
 def load_bngl(
@@ -736,9 +845,11 @@ def load_bngl(
     )
 
     net = bngl_to_net(path, bng2_pl=bng2_pl, net_out=net_out, timeout=timeout, cache=cache)
-    # A tfun('file') in the model names its file relative to the model's
-    # directory, where BNG2.pl ran, and the network is loaded from the cache
-    # or net_out: the files are read from the model's directory (issue #1674).
+    _refuse_merged_tables(net, Path(path).name)
+    # BNG2.pl reads a relative tfun('file') from the directory it runs in, the
+    # model's, and writes the name as the model gave it; the network is loaded
+    # from the cache or net_out, so its table files are read from the model's
+    # directory too (issue #1674).
     model = Model.from_net(
         net,
         defer_jacobian=defer_jacobian,

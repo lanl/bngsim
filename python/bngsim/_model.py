@@ -1085,16 +1085,18 @@ class Model:
         ----------
         path : str or Path
             Path to the ``.net`` file.
-        table_dir : str or Path, optional
-            The directory a relative ``tfun('file.tfun')`` path is read from.
-            Default: the ``.net``'s own directory. :meth:`from_bngl` passes the
-            model's directory, where the table files its ``tfun()`` names are,
-            since the network it loads is kept in bngsim's cache.
         defer_jacobian : bool, optional
             GH #145 escape hatch. The analytical Functional Jacobian (GH #76) is
             derived lazily at the first ODE-solve setup by default (``None``);
             pass ``defer_jacobian=False`` (or set ``BNGSIM_EAGER_JACOBIAN=1``) to
             derive it eagerly at load instead (pre-#145 behavior, for A/B).
+        table_dir : str or Path, optional
+            The directory a relative ``tfun('file.tfun')`` path is read from.
+            Default: the ``.net``'s own directory. :meth:`from_bngl` passes the
+            model's directory, where the table files its ``tfun()`` names are,
+            since the network it loads is kept in bngsim's cache: to load that
+            network, or one written with ``net_out=``, on its own, pass the
+            model's directory here. The run record keeps it, for ``rerun()``.
 
         Returns
         -------
@@ -1117,15 +1119,15 @@ class Model:
         path = Path(path)
         if not path.exists():
             raise MissingFileError(f"Net file not found: {path}", path)
+        tables = None if table_dir is None else str(Path(table_dir).resolve())
         try:
-            core = NetworkModel.from_net(
-                str(path), "" if table_dir is None else str(Path(table_dir).resolve())
-            )
+            core = NetworkModel.from_net(str(path), "" if tables is None else tables)
         except (ValueError, RuntimeError) as e:
             raise ModelError(f"Failed to load {path}: {e}") from e
         m = cls(_core=core)
         m._net_path = str(path)
-        _record_source(m, "net", path=path)
+        # The tables' directory too, for a rerun to read them from (issue #1674).
+        _record_source(m, "net", path=path, table_dir=tables)
         m._ar_report_map = _ar_report_map_from_net(core)
         _mark_ar_targets_continuous(core, m._ar_report_map)
         m._frozen_params = _unit_conversion_folds(_unit_conversions_in(path), core)
@@ -1239,7 +1241,10 @@ class Model:
             ``$BNG2_PL``, ``$BNGPATH``, ``PATH`` and an installed PyBioNetGen.
         net_out : str or Path, optional
             Write the generated network here and load it from there, instead of
-            from the cache. The way to keep the ``.net`` as an artifact.
+            from the cache. The way to keep the ``.net`` as an artifact. A
+            relative ``tfun('file.tfun')`` in it names a file in the model's
+            directory: load it on its own with ``Model.from_net(net_out,
+            table_dir=<the model's directory>)``.
         timeout : int
             Seconds to allow ``generate_network`` (default 600). A rule set whose
             network is unbounded hits this.

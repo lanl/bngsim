@@ -90,12 +90,21 @@ begin functions
 end functions
 ```
 
-A relative table file, here `schedule.tfun`, is read from the model's own
-directory. BioNetGen 2.9.3 and earlier stop at any `tfun()` in a BNGL file with
+BNG2.pl reads a relative table file, here `schedule.tfun`, from the directory
+it runs in, and `Model.from_bngl` runs it from the model's directory, so keep the
+file beside the model; bngsim reads it from there too, wherever the network is
+kept. BioNetGen 2.9.3 and earlier stop at any `tfun()` in a BNGL file with
 `ABORT: Expecting operator argument in tfun(...)`. The PyBioNetGen that
 `pip install 'bngsim[bngl]'` installs bundles 2.9.3, so point `$BNGPATH` at a
 BioNetGen 2.9.5 to load such a model (see
 [Loading models](loading-models.md)).
+
+BioNetGen 2.9.5 takes two functions that differ only inside `tfun()` for one
+function. When two rules with such functions make the same reaction, it keeps
+one rule's function for both and warns only "Duplicate of rxn", so BNG2.pl's own
+`simulate` runs one table where the model has two. `Model.from_bngl` refuses
+that network. Write the functions so they differ outside `tfun()`, as in
+`f2() = 1*tfun("f2.tfun", time)`, and BNG2.pl keeps the reactions apart.
 
 ## Giving a table new data
 
@@ -192,8 +201,8 @@ something else:
 | `tfun([0,1,2], [0,10,20], time)` | `time`, with inline data and no file |
 | `tfun('file.tfun', h)` | the function `h` |
 
-The index may be written as a call, `A_tot()` or `time()`, as BioNetGen 2.9.5
-writes it into a `.net` file. The table returns its interpolated value at the index's
+The index may be written as a call, `A_tot()` or `time()`; BioNetGen 2.9.5 copies
+the index into the `.net` file as the model wrote it. The table returns its interpolated value at the index's
 current value.
 
 ## `tfun(...)` inside a larger expression
