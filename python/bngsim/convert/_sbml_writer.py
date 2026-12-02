@@ -62,6 +62,7 @@ from bngsim._codegen import (
     _normalize_exprtk_operators,
 )
 from bngsim._exceptions import ConversionError, ConversionWarning
+from bngsim.convert._undefined import undefined_names
 
 if TYPE_CHECKING:
     from bngsim._model import Model
@@ -598,7 +599,29 @@ def _walk_fix_pi(node: Any) -> None:
         _walk_fix_pi(node.getChild(i))
 
 
-def _exprtk_to_ast(expr: str, *, where: str, scalar_names: frozenset[str] = frozenset()) -> Any:
+def _walk_drop_undefined_otherwise(node: Any, undefined: frozenset[str]) -> None:
+    """A ``piecewise`` whose ``otherwise`` is the SBML loader's
+    undefined-piecewise parameter loses it, as it was read (issue #2114)."""
+    import libsbml
+
+    if node is None:
+        return
+    n = node.getNumChildren()
+    if node.getType() == libsbml.AST_FUNCTION_PIECEWISE and n % 2 == 1:
+        last = node.getChild(n - 1)
+        if last.getType() == libsbml.AST_NAME and last.getName() in undefined:
+            node.removeChild(n - 1)
+    for i in range(node.getNumChildren()):
+        _walk_drop_undefined_otherwise(node.getChild(i), undefined)
+
+
+def _exprtk_to_ast(
+    expr: str,
+    *,
+    where: str,
+    scalar_names: frozenset[str] = frozenset(),
+    undefined: frozenset[str] = frozenset(),
+) -> Any:
     """Translate an engine ExprTk expression to a libsbml AST node.
 
     ``scalar_names`` are model symbols (parameters/observables/functions) that
@@ -622,6 +645,8 @@ def _exprtk_to_ast(expr: str, *, where: str, scalar_names: frozenset[str] = froz
     _walk_set_time(ast)
     _walk_fix_pi(ast)
     _walk_restore_symbols(ast)
+    if undefined:
+        _walk_drop_undefined_otherwise(ast, undefined)
     return ast
 
 
@@ -891,6 +916,9 @@ def write_sbml(
 
     core = model._core
     data = core.codegen_data()
+    # The SBML loader's undefined-piecewise parameter is no parameter of the
+    # model: each piecewise that reads it is written with no otherwise again.
+    undefined = undefined_names(core)
     params = data["parameters"]
     species = data["species"]
     observables = data["observables"]
@@ -926,7 +954,7 @@ def write_sbml(
     # symbol name. This separation is what lets a species ``S1()`` and an
     # observable ``S1`` coexist (the species becomes e.g. ``S1_2``) and keeps
     # an observable's own rule (``obs = species``) from self-referencing.
-    shadow = func_names | obs_names
+    shadow = func_names | obs_names | undefined
     sym_sid: dict[str, str] = {}  # engine symbol name → SId (params/obs/funcs)
     param_emit: list[tuple[dict[str, Any], str]] = []
     for p in params:
@@ -1014,6 +1042,7 @@ def write_sbml(
                 p["expression"],
                 where=f"derived parameter {p['name']!r}",
                 scalar_names=scalar_names,
+                undefined=undefined,
             )
             ia = m.createInitialAssignment()
             _check(ia.setSymbol(sid), "derived parameter initialAssignment symbol")
@@ -1121,6 +1150,7 @@ def write_sbml(
             f["expression"],
             where=f"function {f['name']!r}",
             scalar_names=scalar_names,
+            undefined=undefined,
         )
         rule = m.createAssignmentRule()
         _check(rule.setVariable(sid), "function rule variable")

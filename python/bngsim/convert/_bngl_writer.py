@@ -64,6 +64,7 @@ from bngsim.convert._sbml_writer import (
     _dedup_functions,
     _rewrite_unary_call,
 )
+from bngsim.convert._undefined import inline_undefined
 
 if TYPE_CHECKING:
     from bngsim._model import Model
@@ -249,7 +250,7 @@ def bngl_capability_report(
     Pure; no I/O, no warnings.
     """
     core = model._core
-    data = core.codegen_data()
+    data = _codegen_data(core)
     species = data["species"]
     reactions = data["reactions"]
 
@@ -411,13 +412,26 @@ def bngl_capability_report(
             ".bngl would not build"
         )
 
+    # A parameter whose expression reads an SBML piecewise with no otherwise
+    # where none of its pieces holds (issue #2114): undefined, which BNG2.pl
+    # can write only inside a function.
+    if data.get("undefined_in_parameters"):
+        names = data["undefined_in_parameters"]
+        lossy.append(
+            f"{len(names)} parameter(s) (e.g. {_eg(names)}) read an SBML piecewise with no "
+            "otherwise, undefined where none of its pieces holds; BNG2.pl evaluates a "
+            "parameter as a number and has no NaN, so the value would be written as 0"
+        )
+
     # Non-finite parameter values (±inf / nan — e.g. FBA flux bounds `_lp_*`): BNG2.pl
     # has no `inf` literal and reads the token as an undefined parameter, aborting at
     # network generation. The .net/ExprTk channel carries them, so cBNGL-only.
     nonfinite = sorted(
         p["name"]
         for p in data["parameters"]
-        if not p.get("expression") and not math.isfinite(float(p["value"]))
+        if not p.get("expression")
+        and not math.isfinite(float(p["value"]))
+        and p["name"] not in data.get("undefined_names", ())
     )
     if nonfinite:
         lossy.append(
@@ -637,11 +651,23 @@ def write_bngl(
     return text
 
 
+def _codegen_data(core: Any) -> dict:
+    """``core.codegen_data()``, the SBML loader's undefined-piecewise parameter
+    (issue #2114) written as ``(0/0)`` where a function reads it, as BNG2.pl
+    reads it (see :mod:`bngsim.convert._undefined`); its names under
+    ``"undefined_names"``, left out of the parameters block, and the parameters
+    whose own expression reads it under ``"undefined_in_parameters"``."""
+    data, names, unwritable = inline_undefined(core.codegen_data(), core)
+    data["undefined_names"] = names
+    data["undefined_in_parameters"] = unwritable
+    return data
+
+
 def _bngl_text(model: Model, name: str, protocol: Any) -> tuple[str, str]:
     """The model block for *model*, every parameter written, and the actions
     that follow it (empty without a protocol)."""
     core = model._core
-    data = core.codegen_data()
+    data = _codegen_data(core)
     params = data["parameters"]
     species = data["species"]
     observables = data["observables"]
@@ -657,7 +683,7 @@ def _bngl_text(model: Model, name: str, protocol: Any) -> tuple[str, str]:
     # The .net builder adds a constant *shadow parameter* per function/observable;
     # drop those so the BNGL symbol namespace stays single-valued (the function /
     # observable definition is the live one).
-    shadow = func_names | obs_names
+    shadow = func_names | obs_names | set(data["undefined_names"])
 
     # ── molecule names (one structureless molecule per species) ────────────
     used_ids, mol_names = _molecule_names(
@@ -779,16 +805,19 @@ def _bngl_text(model: Model, name: str, protocol: Any) -> tuple[str, str]:
     # _rate_token's reactant wrappers.
     if functions or wrappers or rxn_rate_funcs or obs_as_funcs or flux_helpers:
         lines.append("begin functions")
+        # `name() = expr`, with the `=`: a line without one has its first `=`
+        # taken by BNG2.pl as the definition's, the `=` of a `>=`, `<=` or
+        # `==` in the expression, so `time() >= 5` was read as `time() > 5`.
         for oname, oexpr in obs_as_funcs:
-            lines.append(f"    {oname}() {oexpr}")
+            lines.append(f"    {oname}() = {oexpr}")
         for f in functions:
-            lines.append(f"    {f['name']}() {_normalize_bngl_expr(f['expression'])}")
+            lines.append(f"    {f['name']}() = {_normalize_bngl_expr(f['expression'])}")
         for hname, hexpr in flux_helpers:
-            lines.append(f"    {hname}() {hexpr}")
+            lines.append(f"    {hname}() = {hexpr}")
         for wname, wexpr in wrappers:
-            lines.append(f"    {wname}() {wexpr}")
+            lines.append(f"    {wname}() = {wexpr}")
         for fn, expr in rxn_rate_funcs:
-            lines.append(f"    {fn}() {expr}")
+            lines.append(f"    {fn}() = {expr}")
         lines.append("end functions")
         lines.append("")
 

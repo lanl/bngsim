@@ -2054,6 +2054,19 @@ class Model:
         round-trip above is the one to rely on.
         """
         self._raise_if_folded_at_load(name, float(value))
+        if self._is_undefined_piecewise(name):
+            # What an SBML piecewise with no otherwise reads where none of its
+            # pieces holds (issue #2114): it holds NaN, which a full vector of
+            # the model's values writes back (NaN != NaN, so the core refused
+            # that), and nothing else.
+            if math.isnan(float(value)):
+                return
+            raise UsageError(
+                f"Cannot set {name!r}: it is not a parameter of the model but the value "
+                "bngsim reads where an SBML piecewise with no otherwise has no piece that "
+                "holds, which SBML leaves undefined. Give the piecewise an otherwise in "
+                "the SBML instead."
+            )
         self._maybe_pinned = True
         try:
             self._core.set_param(name, float(value), force_override=force_override)
@@ -2130,7 +2143,10 @@ class Model:
         if what is None:
             return
         try:
-            unchanged = value == self._core.get_param(name)
+            held = self._core.get_param(name)
+            # NaN is no change against NaN: a value an SBML piecewise with no
+            # otherwise left undefined at load (issue #2114) writes back so.
+            unchanged = value == held or (math.isnan(value) and math.isnan(held))
         except (KeyError, RuntimeError):
             return  # not a parameter: the write below says so
         if unchanged:
@@ -2273,6 +2289,15 @@ class Model:
             self._parameter_not_found(name), **self._not_found(name, "parameter")
         ) from missed
 
+    def _is_undefined_piecewise(self, name: str) -> bool:
+        """Whether *name* is the SBML loader's undefined-piecewise parameter."""
+        if not name.startswith("_piecewise_undefined"):
+            return False
+        try:
+            return name in self._internal_param_names()
+        except AttributeError:  # pragma: no cover - a core with no flags
+            return False
+
     def set_params(self, params: dict[str, float]) -> None:
         """Set multiple parameters from a dict.
 
@@ -2344,6 +2369,13 @@ class Model:
         # value is not a change, which is what keeps a full-vector round trip
         # working. Every other compartment size is an ordinary writable parameter
         # now (issue #170) and falls straight through to Phase 3.
+        # The undefined-piecewise parameter (issue #2114) holds NaN, which a full
+        # vector writes back: not a change, though NaN != NaN.
+        converted = {
+            n: v
+            for n, v in converted.items()
+            if not (math.isnan(v) and self._is_undefined_piecewise(n))
+        }
         refused = set(self.unwritable_compartment_size_params) | self._internal_param_names()
         for name, value in converted.items():
             self._raise_if_folded_at_load(name, value)

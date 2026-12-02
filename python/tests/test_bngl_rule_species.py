@@ -94,7 +94,7 @@ def test_the_species_is_written_beside_its_rule_and_warned_not_refused(tmp_path)
         warnings.simplefilter("always")
         text = write_bngl(model, strict=True)
     assert any(issubclass(w.category, ConversionWarning) for w in caught)
-    assert "@comp1:$__ar_B() " in text and "\n    B() (A*A)" in text
+    assert "@comp1:$__ar_B() " in text and "\n    B() = (A*A)" in text
 
 
 def test_a_species_that_cannot_be_marked_is_still_refused(tmp_path):
