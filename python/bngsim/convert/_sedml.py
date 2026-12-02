@@ -2485,10 +2485,16 @@ def read_sedml_protocol(source: str | Path, *, sbml: str | Path | None = None):
     return _read_sedml_protocol(source, sbml=sbml, by_sbml_ids=sbml is not None)
 
 
-def _read_sedml_protocol(source: str | Path, *, sbml: str | Path | None, by_sbml_ids: bool):
+def _read_sedml_protocol(
+    source: str | Path, *, sbml: str | Path | None, by_sbml_ids: bool, annotation: bool = True
+):
     """:func:`read_sedml_protocol`, with an annotation's protocol named by
     *sbml*'s ids only where *by_sbml_ids*: a protocol to run on the ``.net``
-    an archive bundles keeps the BNGL names its species have there."""
+    an archive bundles keeps the BNGL names its species have there. With
+    ``annotation=False`` a bngsim annotation is not read, and the protocol
+    comes from the standard elements: a file fetched from elsewhere is
+    untrusted, and an annotation would replace what its elements say (issue
+    #1972)."""
     from bngsim.convert._protocol import ProtocolSpec
 
     text = _read_text(source)
@@ -2503,7 +2509,7 @@ def _read_sedml_protocol(source: str | Path, *, sbml: str | Path | None, by_sbml
     _warn_if_synthesized_default(root)
 
     # Exact path: the bngsim annotation carries the verbatim ProtocolSpec.
-    for payload in root.iter():
+    for payload in root.iter() if annotation else ():
         if _local(payload.tag) == "protocol" and payload.text and payload.text.strip():
             try:
                 spec = ProtocolSpec.from_json(payload.text)

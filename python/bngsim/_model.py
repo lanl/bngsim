@@ -6,6 +6,7 @@ helpers for loading models, updating parameters, and inspecting model state.
 
 from __future__ import annotations
 
+import copy
 import logging
 import math
 import re
@@ -707,6 +708,35 @@ class Model:
         except Exception as e:
             raise ModelError(f"Failed to load Antimony string: {e}") from e
 
+    # `experiment` changes the return type, as `protocol` does from_bngl's.
+    @overload
+    @classmethod
+    def from_biomodels(
+        cls,
+        model_id: str,
+        *,
+        version: int | None = ...,
+        cache: bool = ...,
+        refresh: bool = ...,
+        experiment: None = ...,
+        defer_jacobian: bool | None = ...,
+        compartment_sizes: dict[str, float] | None = ...,
+    ) -> Model: ...
+
+    @overload
+    @classmethod
+    def from_biomodels(
+        cls,
+        model_id: str,
+        *,
+        version: int | None = ...,
+        cache: bool = ...,
+        refresh: bool = ...,
+        experiment: str,
+        defer_jacobian: bool | None = ...,
+        compartment_sizes: None = ...,
+    ) -> tuple[Model, ProtocolSpec]: ...
+
     @classmethod
     def from_biomodels(
         cls,
@@ -715,15 +745,29 @@ class Model:
         version: int | None = None,
         cache: bool = True,
         refresh: bool = False,
+        experiment: str | None = None,
         defer_jacobian: bool | None = None,
         compartment_sizes: dict[str, float] | None = None,
-    ) -> Model:
+    ) -> Model | tuple[Model, ProtocolSpec]:
         """Load a model from BioModels by its id, such as ``"BIOMD0000000010"``.
 
         Fetches the entry's main SBML file from https://www.biomodels.org,
         checks it against the sha256 BioModels publishes for it, and keeps a
         copy, so a second call needs no network. Nothing is fetched unless you
         call this.
+
+        SBML holds no simulation: no time span, no output times, no
+        tolerances. An entry's SED-ML files do. ``describe()`` lists them, each
+        with BioModels' description of it, and ``experiment=`` fetches one with
+        the model it runs (issue #1972). Nothing chooses one for you, and the
+        descriptions are free text: read them. BioModels' generic template, a
+        time course from 0 to 10 that the CRBM generated for most entries,
+        is not an experiment of the reference publication. The listing labels
+        a file ``"template"`` where BioModels' description says so, and a
+        fetched file is labeled too where it holds the ids the template's
+        generator writes, which some templates' descriptions leave out. A file
+        the listing does not label may still be a template until it is
+        fetched.
 
         Parameters
         ----------
@@ -740,14 +784,32 @@ class Model:
         refresh : bool, optional
             Fetch again even if a copy is cached, and update the cache. A cached
             latest version is otherwise used until you refresh it.
+        experiment : str, optional
+            The name of one of the entry's SED-ML files, as ``describe()`` lists
+            it (``"figure1.sedml"``). It is fetched, checked against its
+            published sha256 and cached as the SBML is, from the same version,
+            with the SBML file it runs, which is the entry's main file or
+            another file of the entry. The call then returns that model and the
+            file's protocol, for :func:`bngsim.run_protocol`. A template comes
+            back labeled and warns. A file that needs more than the one SBML file
+            (a data file, a second model, a file the entry does not list) is
+            refused, as is one with no published sha256.
         defer_jacobian, compartment_sizes
-            As for :meth:`from_sbml`.
+            As for :meth:`from_sbml`. ``compartment_sizes`` is refused with
+            ``experiment``, which runs the model as the entry has it.
 
         Returns
         -------
-        Model
-            The model. ``model.describe()["source"]`` records the id, the
-            version, the file name and its sha256.
+        Model or tuple[Model, ProtocolSpec]
+            The model, and with ``experiment`` the protocol too.
+            ``model.describe()["source"]`` records the id, the version, the
+            model file and its sha256; ``biomodels_experiments``, the entry's
+            SED-ML files (``None`` where the cached copy predates the listing,
+            or BioModels answered in another shape); and with ``experiment``,
+            ``biomodels_experiment``. A run :func:`bngsim.run_protocol` makes
+            from that protocol, on that model as loaded, names the experiment
+            in its record (``record["run"]["experiment"]``); a run you make by
+            hand names none.
 
         Raises
         ------
@@ -756,22 +818,52 @@ class Model:
         ModelError
             If BioModels has no such entry, or the file can't be fetched (no
             network, or a host BioModels refuses) and no copy is cached. The
-            message names the cache directory.
+            message names the cache directory. With ``experiment``: the entry
+            lists no SED-ML file of that name (``model.biomodels_no_experiment``),
+            the file needs files the fetch does not supply
+            (``model.biomodels_experiment_files``), or BioModels' answer is not
+            shaped as BNGsim reads it, or publishes no sha256
+            (``model.biomodels_unexpected``).
+        ConversionError
+            If the SED-ML file cannot be read as a protocol, such as one with
+            no time course.
 
         Examples
         --------
-        >>> model = bngsim.Model.from_biomodels("BIOMD0000000010")  # doctest: +SKIP
+        >>> model = bngsim.Model.from_biomodels("BIOMD0000000700")  # doctest: +SKIP
+        >>> print(model.describe())  # its SED-ML files               # doctest: +SKIP
+        >>> model, spec = bngsim.Model.from_biomodels(               # doctest: +SKIP
+        ...     "BIOMD0000000700", experiment="figure1.sedml")
+        >>> out = bngsim.run_protocol(model, spec)                   # doctest: +SKIP
+        >>> out[0].result.check()                                    # doctest: +SKIP
         """
         from bngsim import _biomodels
 
+        if experiment is not None:
+            if not isinstance(experiment, str):
+                raise ArgumentTypeError(
+                    f"experiment= takes the name of one of the entry's SED-ML files, such "
+                    f"as 'figure1.sedml', not a {type(experiment).__name__}"
+                )
+            if compartment_sizes:
+                raise UsageError(
+                    "compartment_sizes= is not taken with experiment=: the experiment runs "
+                    "the model as the entry has it",
+                    details={"argument": "compartment_sizes"},
+                )
         got = _biomodels.fetch(model_id, version=version, cache=cache, refresh=refresh)
-        if got["path"] is not None:
+        exp = None
+        file = got
+        if experiment is not None:
+            exp = _biomodels.experiment(got, experiment, cache=cache, refresh=refresh)
+            file = exp["model"]
+        if file["path"] is not None:
             model = cls.from_sbml(
-                got["path"], defer_jacobian=defer_jacobian, compartment_sizes=compartment_sizes
+                file["path"], defer_jacobian=defer_jacobian, compartment_sizes=compartment_sizes
             )
         else:
             model = cls.from_sbml_string(
-                got["data"].decode("utf-8"),
+                file["data"].decode("utf-8"),
                 defer_jacobian=defer_jacobian,
                 compartment_sizes=compartment_sizes,
             )
@@ -780,16 +872,29 @@ class Model:
         _record_source(
             model,
             "sbml",
-            path=got["path"],
-            text=None if got["path"] is not None else got["data"],
+            path=file["path"],
+            text=None if file["path"] is not None else file["data"],
             biomodels_id=got["id"],
             biomodels_version=got["version"],
-            biomodels_file=got["file"],
+            biomodels_file=file["file"],
         )
         assert model._source is not None
         for key, value in loaded.items():
             model._source.setdefault(key, value)
-        return model
+        # The entry's SED-ML files, or None where they are not known.
+        model._source["biomodels_experiments"] = copy.deepcopy(
+            got.get("experiments") if exp is None else exp["experiments"]
+        )
+        if exp is None:
+            return model
+        model._source["biomodels_experiment"] = {
+            k: exp[k] for k in ("file", "sha256", "description", "template")
+        }
+        # The file fetched is labeled by its content too, in the listing as here.
+        for row in model._source["biomodels_experiments"]:
+            if row["file"] == exp["file"]:
+                row["template"] = exp["template"]
+        return model, _experiment_protocol(model, got, exp)
 
     @classmethod
     def from_sbml(
@@ -1669,7 +1774,8 @@ class Model:
         # from another time continues that run as the original's would. Shared,
         # not copied: the vector is read-only, and the record is only replaced.
         m._last_run_end = self._last_run_end
-        m._source = dict(self._source) if self._source is not None else None
+        # A copy all the way down: a BioModels listing is a list of dicts.
+        m._source = copy.deepcopy(self._source)
         m._source_text = self._source_text
         m._edits = self._edits
         m._sbml_record = self._sbml_record  # read-only once the loader made it
@@ -4133,6 +4239,117 @@ def _record_source(
         "sha256": None if data is None else hashlib.sha256(data).hexdigest(),
         **{k: v for k, v in extra.items() if v is not None},
     }
+
+
+#: The most output points BNGsim takes from a fetched SED-ML file, over all of
+#: its runs, a scan's points each counted. On 2026-12-01 the most any of
+#: BioModels' curated files asked for was 41,652 (a scan), and 1,001 for one
+#: time course; a file is untrusted data, and billions of points can take the
+#: machine's memory.
+_MAX_FETCHED_POINTS = 1_000_000
+
+
+def _experiment_protocol(model: Model, got: dict[str, Any], exp: dict[str, Any]) -> ProtocolSpec:
+    """The protocol of the BioModels SED-ML file *exp*, read against the SBML
+    file *model* was loaded from, and marked with where it came from (issue
+    #1972): :func:`bngsim.run_protocol` names the experiment in a run's record
+    only where that mark still holds of the spec and the model.
+
+    The file is untrusted, so it is read from its standard elements only: a
+    bngsim annotation in it is not read, since it would replace what the
+    elements say. A file whose runs make more than :data:`_MAX_FETCHED_POINTS`
+    output points in all is refused. An algorithm BNGsim does not have, which
+    the reader runs as an ODE, is kept in the mark, so that no run of it names
+    the experiment: on 2026-12-01, two curated files named one (BIOMD0000000926
+    and BIOMD0000000952), and 1,157 of 1,179 named KISAO:0000694, an ODE solver.
+    """
+    import dataclasses
+    import hashlib
+    import xml.etree.ElementTree as ET
+
+    from bngsim.convert._protocol import Experiment
+    from bngsim.convert._sedml import _KISAO_TO_METHOD, _kisao_id, _local, _read_sedml_protocol
+
+    assert model._source is not None
+    entry = got["id"] if got["version"] is None else f"{got['id']} version {got['version']}"
+    path = model._source["path"]
+    sbml = path if path is not None else exp["model"]["data"].decode("utf-8")
+    text = _sedml_text(exp["data"], exp["file"])
+    spec = _read_sedml_protocol(text, sbml=sbml, by_sbml_ids=True, annotation=False)
+    points = 0
+    for step in spec.steps:
+        if not isinstance(step, Experiment):
+            continue
+        each = len(step.sample_times) if step.sample_times else step.n_points or 0
+        runs = len(step.scan_values) if step.scan_values else step.scan_points or 1
+        points += each * runs * (2 if step.kind == "bifurcate" else 1)
+    if points > _MAX_FETCHED_POINTS:
+        raise ModelError(
+            f"{exp['file']} of BioModels {entry} asks for {points:,} output points in all, "
+            f"more than the {_MAX_FETCHED_POINTS:,} BNGsim takes from a fetched file (the most "
+            "any curated BioModels file asked for on 2026-12-01 was 41,652).",
+            code="model.biomodels_unexpected",
+            details={"id": got["id"], "version": got["version"], "experiment": exp["file"]},
+        )
+    # The file parsed before (_biomodels._model_file), so this cannot fail. The
+    # algorithm of each simulation that runs: one a task runs, or with no task,
+    # each time course, as the reader runs them then; "" where it names none.
+    root = ET.fromstring(exp["data"])
+    tasks = [e for e in root.iter() if _local(e.tag) == "task"]
+    run = {e.get("simulationReference") for e in tasks}
+    kids: set[str] = set()
+    for sim in root.iter():
+        kind = _local(sim.tag)
+        if kind not in ("uniformTimeCourse", "steadyState", "oneStep"):
+            continue
+        if (sim.get("id") in run) if tasks else kind == "uniformTimeCourse":
+            algorithms = [a for a in sim if _local(a.tag) == "algorithm"]
+            kids |= {_kisao_id(a) for a in algorithms} if algorithms else {""}
+    unmapped = sorted(kid or "no algorithm" for kid in kids if kid not in _KISAO_TO_METHOD)
+    spec = dataclasses.replace(spec, source=f"BioModels {entry}, {exp['file']}")
+    origin = {
+        "biomodels_id": got["id"],
+        "version": got["version"],
+        "file": exp["file"],
+        "sha256": exp["sha256"],
+        "template": exp["template"],
+        "unmapped_algorithms": unmapped,
+        "model_sha256": model._source["sha256"],
+        "spec_sha256": hashlib.sha256(spec.to_json().encode()).hexdigest(),
+    }
+    if exp["template"]:
+        warnings.warn(
+            f"{exp['file']} of BioModels {entry} is the generic template the CRBM "
+            "generated for most entries (a time course from 0 to 10, whatever the "
+            "model's time scale), not an experiment of the reference publication. "
+            "model.describe() and the record of each run of it say so.",
+            UserWarning,
+            stacklevel=3,
+        )
+    return dataclasses.replace(spec, _origin=origin)
+
+
+def _sedml_text(data: bytes, name: str) -> str:
+    """A fetched SED-ML file's text, decoded as UTF-8, as UTF-16 where it
+    begins with a byte-order mark, or in the encoding its XML declaration
+    names."""
+    import codecs
+
+    from bngsim._exceptions import ConversionError
+
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encodings = ["utf-16"]
+    else:
+        declared = re.match(rb"\s*<\?xml[^>]*encoding=[\"']([A-Za-z0-9._-]+)[\"']", data)
+        encodings = ["utf-8-sig"] + ([declared.group(1).decode("ascii")] if declared else [])
+    for encoding in encodings:
+        try:
+            return data.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    raise ConversionError(
+        f"{name} is not in UTF-8 or the encoding its XML declaration names, so it cannot be read"
+    )
 
 
 def _require_core(core: object) -> None:

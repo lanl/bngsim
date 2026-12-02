@@ -5,7 +5,7 @@ BNGsim simulates biochemical reaction networks in Python. It loads BioNetGen
 stochastically, in process, and returns NumPy arrays. This page is for an AI
 agent, or anyone, new to BNGsim: rules and recipes, not a tutorial.
 
-This is the guide for the installed version. `bngsim.agent_guide()` returns it
+This guide is the installed version's. `bngsim.agent_guide()` returns it
 and `python -m bngsim guide` prints it, with no network. Every call has a full
 docstring (`help(bngsim.Simulator.run)`). The user guides are at
 <https://bngsim.readthedocs.io>, with an index for agents at
@@ -67,16 +67,16 @@ print(d["methods"]["ssa"]["status"])  # ok
 | to | call |
 |---|---|
 | load a file by its suffix | `bngsim.Model.load(path)` |
-| what the model is, and which methods it admits | `print(model.describe())`; `model.describe()["methods"]["ssa"]` gives a status and the reasons; `model.describe(limit=None)` lists all |
+| what the model is, and which methods it admits | `print(model.describe())`; `model.describe()["methods"]["ssa"]`, its status and reasons; `model.describe(limit=None)` lists all |
 | load one format | `Model.from_net(path)`, `Model.from_bngl(path)`, `Model.from_sbml(path)`, `Model.from_antimony(path)` |
 | load text | `Model.from_sbml_string(text)`, `Model.from_antimony_string(text)`; BNGL only from a file |
-| load a BioModels entry | `Model.from_biomodels("BIOMD0000000010")`: fetched once, then cached |
+| load a BioModels entry | `Model.from_biomodels("BIOMD0000000010")`: fetched once, then cached. `describe()` lists its SED-ML; `experiment="f.sedml"` adds a spec: `bngsim.run_protocol(model, spec)` |
 | choose the method | `bngsim.Simulator(model, method="ode")`; `"ssa"`, `"psa"`; network-free `"nf"` (NFsim) and `"rm"` (RuleMonkey) also take `xml_path=`; `Simulator.METHODS` lists all |
-| run | `sim.run(t_span=(t0, t1), n_points=n)` or `sim.run(sample_times=[...])`; tolerances `sim.run(t_span=(0, 10), rtol=1e-8, atol=1e-10)` |
+| run | `sim.run(t_span=(t0, t1), n_points=n)` or `sim.run(sample_times=[...])`; tolerances `sim.run(..., rtol=1e-8, atol=1e-10)` |
 | read a run | `result.time`, `result.species`, `result.observables`, `result.expressions`; each takes a name, and species and observables a unique display name: `result.observables["A"]` |
-| what a run's numbers are and how it went | `result.record`: a JSON-ready dict of what each column is, the method, the tolerances as applied, the start and the model file; `result.notices`, every warning of the run |
+| what a run's numbers are and how it went | `result.record`: JSON-ready, what each column is, the method, the tolerances as applied, the start and the model file; `result.notices`, every warning of the run |
 | make the same run again | `result.rerun()`, from the recorded file, parameters and start state, on a fresh model; `result.rerun(rtol=1e-10)` changes one setting and keeps the rest |
-| what the values did, without a plot | `print(result.digest())`: per column first, last, extremes, turns and whether it settled; a JSON-ready dict |
+| what the values did, without a plot | `print(result.digest())`: per column first, last, extremes, turns and whether it settled; JSON-ready |
 | read names | `model.param_names`, `model.species_names`, `model.observable_names` |
 | a table | `result.dataframe` (needs pandas); `result.to_csv("run.csv")` |
 | set a parameter | `model.set_param("kf", 1.0)`, `model.set_params({"kf": 1.0, "kr": 0.5})`; read with `model.get_param("kf")` |
@@ -89,8 +89,8 @@ print(d["methods"]["ssa"]["status"])  # ok
 | a BNGL file's own actions | `bngsim.run_bngl(path)` |
 | save a result | `result.save("run.npz")`, for `numpy.load`; `result.save("run.h5")` and `bngsim.Result.load("run.h5")` keep everything (need h5py) |
 
-The next block changes a parameter and runs again, scans one,
-finds the steady state, computes sensitivities and runs stochastic replicates:
+The next block changes a parameter, scans one, finds the steady state,
+computes sensitivities and runs replicates:
 
 ```python
 # Change a parameter and run again from the initial conditions.
@@ -98,8 +98,8 @@ model.set_param("kf", 1.0)
 fast = sim.run(t_span=(0, 10), n_points=101, start="initial")
 model.set_param("kf", 0.5)
 
-# A scan: one Result per value. Each point starts from the model's state at the
-# call, so reset it first to start them all from the initial conditions.
+# A scan: one Result per value, each from the model's state at the call, so
+# reset it first to start them all from the initial conditions.
 model.reset()
 scan = sim.parameter_scan("kf", [0.1, 0.5, 1.0], t_span=(0, 10), n_points=11)
 print([round(float(r.observables["A"][-1]), 2) for r in scan])  # [72.29, 33.37, 20.0]
@@ -157,17 +157,16 @@ print(reps.observables.shape)  # (50, 11, 2)
 6. **A stochastic run without a seed differs every time.** Pass `seed=n` to
    reproduce one. `result.seed` is the seed a run used, drawn or given. In a
    `run_replicates` or `run_batch` list, each row's `seed` reruns that row.
-7. **Set the primary parameters.** Set the ones in
-   `model.primary_param_names`. A parameter defined by an expression of others
-   follows them. If you set such a parameter to a value other than its
-   expression's, it keeps that value from then on, whatever its inputs do.
+7. **Set the primary parameters**, those in `model.primary_param_names`. A
+   parameter defined by an expression of others follows them; set to another
+   value, it keeps that value from then on, whatever its inputs do.
 8. **A run that fails raises an error.** `run()` returns only runs that
    finished, so there is no `success` flag to check. `bngsim.SimulationError`
    means the solver failed. `bngsim.StopConditionMet` carries the result a stop
    condition cut short. Read warnings; don't silence them. `result.notices`
    keeps every warning of the run, whatever the warning filters showed, each
-   with a `code` such as `atol.below_scale` to branch on, as an error has.
-   The error of a run that fails keeps them too, as `e.notices`.
+   with a `code` (`atol.below_scale`) to branch on, as an error has; a failed
+   run's error keeps them too, as `e.notices`.
 
 ```python
 model.reset()
@@ -191,9 +190,8 @@ symbol with no value (`bngsim.UnderSpecifiedModelError`), a rate law a
 stochastic method cannot take (`bngsim.SsaValidationError`), a sensitivity
 it cannot compute (`bngsim.SensitivityUnsupportedError`), or an SBML package
 or construct it does not support (`bngsim.ModelError`). All derive from
-`bngsim.BngsimError`. To check before a run, `model.describe()["methods"]`
-gives each method's status and the reasons, from the same checks the runs
-make.
+`bngsim.BngsimError`. Before a run, `model.describe()["methods"]` gives each
+method's status and reasons, from the checks the runs make.
 
 Report that **BNGsim cannot simulate the model as written**, and name the
 construct the error names. A refusal that mentions an environment variable
@@ -202,9 +200,9 @@ brings back the approximation the refusal prevents, and its numbers are not
 the model's. Change the model, or report the refusal.
 
 Every BNGsim error carries a `code`, such as `param.not_found`, which stays the
-same across releases where the message may not. Branch on the code. `details` says what the
-error is about, `remedies` lists fixes a program can act on, and `to_dict()`
-gives all of it as plain data. The codes are listed at
+same across releases where the message may not: branch on it. `details` says what it
+is about, `remedies` lists fixes a program can act on, and `to_dict()`
+gives all of it as plain data. The codes are at
 <https://bngsim.readthedocs.io/en/latest/reference/error-codes.html>. Every bngsim error is
 also the built-in it stands for, so either name catches it:
 `bngsim.DependencyError` an `ImportError` (its remedy gives the
@@ -237,7 +235,7 @@ for feature, why in caps["missing"].items():
 From a shell, `python -m bngsim doctor` prints the same, with the Python,
 platform and C compiler. `inspect MODEL` (a file or a BioModels id) prints
 the model's `describe()`; `run MODEL --t-end T` a run's record and
-digest, the arrays to `--out`; `check` also `result.check()` (`--require`);
+digest, the arrays to `--out` (`--experiment FILE`: an entry's SED-ML); `check` also `result.check()` (`--require`);
 `run-until`, `run-batch`, `parameter-scan`, `steady-state`,
 `steady-state-batch`, `steady-states` and `run-bngl` the call so named.
 `--json` gives one JSON object on stdout, errors as JSON on stderr, and an exit code
@@ -255,10 +253,9 @@ per outcome (`--help` lists them; 7, no steady state, still prints the JSON).
 
 ## If you know another tool
 
-What a user of another tool writes, and the BNGsim call to write instead. The
-first column is either that tool's habit tried on a BNGsim object
-(`bngsim.loada`, `sim.simulate`), which raises an error saying the same, or a
-call on the tool's own objects.
+What a user of another tool writes, and the BNGsim call to write instead: that
+tool's habit tried on a BNGsim object (`bngsim.loada`, `sim.simulate`), whose
+error says the same, or a call on the tool's own objects.
 
 <!-- translation-table: generated from bngsim._foreign_names; do not edit -->
 
@@ -391,10 +388,9 @@ call on the tool's own objects.
 
 ## Example models, and models built in Python
 
-`bngsim.examples` holds small models that ship with BNGsim, each with its
-exact solution, to try BNGsim or check that it works here.
-`bngsim.examples.formats(name)` lists
-the formats each comes in. `bngsim.ModelBuilder` builds a model in Python.
+`bngsim.examples` holds small models, each with its exact solution, to try
+BNGsim or check that it works here; `bngsim.examples.formats(name)` lists each
+one's formats. `bngsim.ModelBuilder` builds a model in Python.
 
 ```python
 print(bngsim.examples.names())  # ['binding', 'decay', 'chain', 'birth_death', 'bolus', 'schlogl']
@@ -437,8 +433,10 @@ print(bngsim.Simulator(built).run(t_span=(0, 2), n_points=3).observables["A"][-1
   standard error (`last_sem`; per time: the stack's `check()`), their number
   and the seed.
 - **The run started where it was meant to:** `result.started_from`.
-- **What the numbers are and how they were made:** `result.record` says it
-  from the result, not from memory; `result.notices` lists what the run warned of.
+- **What the numbers are and how they were made:** `result.record`, not
+  memory; `result.notices`, what the run warned of. A run is a paper's only
+  where `record["run"]["experiment"]` names a BioModels SED-ML file that is not
+  a `template` (a generic run, 0 to 10).
 - **What the values did:** `result.digest()`, not printed arrays.
 
 ```python

@@ -148,6 +148,10 @@ class RunCapture(NamedTuple):
     declared_ic_sensitivity: bool = False
     #: Of a :meth:`Result.rerun`: ``{"record_sha256", "changed"}``.
     rerun_of: dict[str, Any] | None = None
+    #: Of a run :func:`bngsim.run_protocol` made from a BioModels SED-ML file,
+    #: on the model as loaded (issue #1972): ``{"biomodels_id", "version",
+    #: "file", "sha256", "template", "step"}``.
+    experiment: dict[str, Any] | None = None
     #: The Simulator's ``codegen=``, ``strict_ssa=`` and ``reaction_stats=``.
     codegen_requested: bool | None = None
     strict_ssa: bool = True
@@ -206,6 +210,7 @@ def run_and_backend(info: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         "reaction_stats": bool(c.reaction_stats),
         "declared_ic_sensitivity": bool(c.declared_ic_sensitivity),
         "rerun_of": copy.deepcopy(c.rerun_of),
+        "experiment": copy.deepcopy(c.experiment),
     }
     backend = {
         "rhs": c.rhs,
@@ -232,6 +237,12 @@ def model_info(model: Model) -> ModelInfo:
         if model._source is not None
         else {"format": None, "path": None, "sha256": None}
     )
+    # Where the model came from, not what it was run as: the experiment a
+    # BioModels load fetched with it is named in a run's own part, by the runs
+    # run_protocol made of it (issue #1972), and the entry's listing is the
+    # model's description, not the run's.
+    source.pop("biomodels_experiment", None)
+    source.pop("biomodels_experiments", None)
     names = list(core.param_names)
     internal = list(getattr(core, "param_is_internal", [False] * len(names)))
     keep = [i for i, hidden in enumerate(internal) if not hidden]

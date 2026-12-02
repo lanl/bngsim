@@ -479,6 +479,7 @@ _NOT_RUN: dict[tuple[str, str], _Need] = {
     ("docs/user-guide/loading-models.md", "Run the file's own experiment"): _BNG2,
     ("docs/user-guide/loading-models.md", "The network cache"): _BNG2,
     ("docs/user-guide/loading-models.md", "Models from BioModels"): _NETWORK,
+    ("docs/user-guide/loading-models.md", "An entry's experiments"): _NETWORK,
     ("docs/user-guide/pybnf.md", "Checkpoint and restart"): _HDF5,
     ("docs/user-guide/results.md", "Read a result by name"): _PANDAS,
     ("docs/user-guide/results.md", "Save and load results (HDF5)"): _HDF5,

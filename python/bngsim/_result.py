@@ -919,7 +919,11 @@ class Result:
           ``strict_ssa`` and ``reaction_stats``, the Simulator's; and
           ``rerun_of``, of a :meth:`rerun`: the ``record_sha256`` of the
           record it repeated (as JSON with sorted keys) and the settings it
-          ``changed``, else ``None``.
+          ``changed``, else ``None``; and ``experiment``, of a run
+          :func:`bngsim.run_protocol` made of a BioModels SED-ML file as it is
+          written (``Model.from_biomodels(id, experiment=...)``): the
+          ``biomodels_id``, ``version``, ``file``, ``sha256``, ``template``
+          and the protocol's ``step``, else ``None`` (issue #1972).
           A result a stop condition cut keeps the record of the run it was
           cut from: ``time`` and :attr:`stop_condition` say where it ends.
         * ``backend``: which code ran. ``rhs``: ``"interpreted"``, ``"cc"``
