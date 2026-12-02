@@ -6483,6 +6483,10 @@ def _compile_rhs_uncached(
             _compile_installs.last = str(so_path)
         else:
             c_path = CACHE_DIR / f"{stem}.{token}.c"
+            # Not once a command's --deadline is stopping: its stop removed the
+            # registered path, and writing it now would leave the source in
+            # the cache (issue #2016 review).
+            _phases.refuse_if_stopping()
             # UTF-8: generated source has non-ASCII comment glyphs; the locale
             # default (cp1252 on Windows) would raise UnicodeEncodeError.
             c_path.write_text(c_source, encoding="utf-8")

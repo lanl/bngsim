@@ -205,10 +205,10 @@ def halt() -> tuple[str | None, dict[str, float], float, list[str]]:
     """Begin stopping, so no child starts, no scratch is made and no file is
     written from now; and say, as of that instant, the phase running, the
     seconds spent in each, the seconds since counting began and the files
-    written whole. Waits for a file being written to be whole, but no longer
-    than :data:`_HALT_WAIT`: a call stuck under the lock (a stalled file
-    system) must not hold the report; past it, the instant is read without
-    the lock."""
+    written whole. Waits in full for a file being put in place to be whole;
+    for anything else under the lock (a folder or a process being made) no
+    longer than :data:`_HALT_WAIT`, since a stalled file system must not hold
+    the report, and past it the instant is read without the lock."""
     held = _lock.acquire(timeout=_HALT_WAIT)
     if not held and _putting[0]:
         # A file being put in place: the deadline waits for it to be whole,
@@ -316,6 +316,12 @@ def written() -> list[str]:
     """The files the command has written whole under its deadline."""
     with _lock:
         return list(_written)
+
+
+def refuse_if_stopping() -> None:
+    """Raise :class:`Stopping` where the command is stopping at its deadline."""
+    if _active[0] and _stopping[0]:
+        raise Stopping("the command is ending at its --deadline")
 
 
 def stopping() -> bool:
@@ -459,6 +465,9 @@ _SWEEP_ROUNDS = 20
 #: How many listings that fail the sweep makes again before it gives up.
 _SWEEP_RETRIES = 3
 
+#: Seconds the sweep may take in all, its listings included.
+_SWEEP_BUDGET = 3.0
+
 
 def _remove(paths: list[Path]) -> None:
     for path in paths:
@@ -483,25 +492,35 @@ def _sweep(inherited: set[int] | None) -> None:
         return
     paused: list[int] = []
     failed = 0
-    for _ in range(_SWEEP_ROUNDS):
-        listed = _started_since(inherited)
-        if listed is None:
-            # A listing that failed is no listing, not "nothing new": try again,
-            # a few times, before leaving what it would have found.
-            failed += 1
-            if failed > _SWEEP_RETRIES:
+    # On a clock of its own, well inside the end's wait for the stop: a slow
+    # ps must not leave the paused unkilled, nor keep the registered stops
+    # from running (round 14).
+    until = time.monotonic() + _SWEEP_BUDGET
+    try:
+        for _ in range(_SWEEP_ROUNDS):
+            left = until - time.monotonic()
+            if left <= 0:
                 break
-            continue
-        new = [pid for pid in listed if pid not in paused]
-        if not new:
-            break
-        for pid in new:  # parents before their children, as listed
+            listed = _started_since(inherited, timeout=left)
+            if listed is None:
+                # A listing that failed is no listing, not "nothing new": try
+                # again, a few times, before leaving what it would have found.
+                failed += 1
+                if failed > _SWEEP_RETRIES:
+                    break
+                continue
+            new = [pid for pid in listed if pid not in paused]
+            if not new:
+                break
+            for pid in new:  # parents before their children, as listed
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGSTOP)
+                paused.append(pid)
+    finally:
+        # Whatever cut the sweep short, nothing it paused is left paused.
+        for pid in paused:
             with contextlib.suppress(OSError):
-                os.kill(pid, signal.SIGSTOP)
-            paused.append(pid)
-    for pid in paused:
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGKILL)
+                os.kill(pid, signal.SIGKILL)
 
 
 def _has_children() -> bool:
@@ -528,9 +547,9 @@ def _start_inherited() -> None:
     _inherited[0] = _children_of(os.getpid())
 
 
-def _parents() -> dict[int, int] | None:
+def _parents(timeout: float = 5.0) -> dict[int, int] | None:
     """Every process's parent, by pid, in one listing, or ``None`` where it
-    cannot be made (not POSIX, no ``ps``)."""
+    cannot be made (not POSIX, no ``ps``, or not within *timeout* seconds)."""
     if os.name != "posix" or shutil.which("ps") is None:
         return None
     try:
@@ -546,7 +565,7 @@ def _parents() -> dict[int, int] | None:
                 errors="replace",
             )
         try:
-            out, _ = lister.communicate(timeout=5)
+            out, _ = lister.communicate(timeout=timeout)
         except BaseException:
             lister.kill()
             lister.wait()
@@ -577,13 +596,13 @@ def _children_of(pid: int) -> set[int] | None:
     return {child for child, parent in parents.items() if parent == pid}
 
 
-def _started_since(inherited: set[int] | None) -> list[int] | None:
+def _started_since(inherited: set[int] | None, timeout: float = 5.0) -> list[int] | None:
     """This process's descendants, but for the children it had when counting
     began and theirs: empty where those were not listed, ``None`` where this
     listing failed. One listing of every process, however many there are."""
     if inherited is None:
         return []
-    parents = _parents()
+    parents = _parents(timeout)
     if parents is None:
         return None
     by_parent: dict[int, list[int]] = {}

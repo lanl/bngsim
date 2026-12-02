@@ -23,6 +23,7 @@ import stat
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import bngsim
@@ -285,7 +286,7 @@ def test_nothing_is_counted_unless_a_command_turns_it_on():
 
 
 def test_a_child_is_stopped_only_while_it_runs(monkeypatch):
-    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited, timeout=5.0: [])
     monkeypatch.setattr(_phases, "_at_stop", [])
     stopped = []
     try:
@@ -481,7 +482,7 @@ def test_phases_are_marked_on_the_thread_that_began_counting():
 
 
 def test_no_child_starts_once_the_command_is_stopping(tmp_path, monkeypatch):
-    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited, timeout=5.0: [])
     monkeypatch.setattr(_phases, "_at_stop", [])
     started = []
     junk = tmp_path / "half-built"
@@ -578,7 +579,7 @@ bngsim.Simulator.steady_state = lambda self, **k: time.sleep(60)
 
 
 def test_stopping_survives_a_cleanup_that_raises(tmp_path, monkeypatch):
-    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited, timeout=5.0: [])
     monkeypatch.setattr(_phases, "_at_stop", [])
     later = tmp_path / "later"
     later.mkdir()
@@ -896,7 +897,7 @@ def test_the_deadline_stops_the_perl_under_a_wrapper(tmp_path):
 @posix_only
 def test_outs_temporary_file_is_made_beside_the_file_it_names(tmp_path, monkeypatch):
     # Not in the temporary folder, which may have no room for the output.
-    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited, timeout=5.0: [])
     there = tmp_path / "there"
     there.mkdir()
     (there / "target.dat").write_text("old\n")
@@ -1140,7 +1141,7 @@ bngsim.Simulator.steady_state = lambda self, **k: time.sleep(60)
 
 
 def test_no_scratch_is_made_once_stopping(tmp_path, monkeypatch):
-    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited, timeout=5.0: [])
     monkeypatch.setattr(_phases, "_at_stop", [])
     made = []
     try:
@@ -1204,14 +1205,20 @@ def test_a_print_iter_snapshot_from_a_bng2_that_stopped_is_refused(tmp_path):
     assert not cache.exists() or list(cache.iterdir()) == []
 
 
-def test_wrote_network_names_the_file_itself():
-    from bngsim._bngl_loader import wrote_network
+def test_a_network_is_finished_where_the_last_generate_said_so():
+    from bngsim._bngl_loader import finished_network, last_network
 
-    said = "Wrote network in net format to ./out/poly_1.net.\n"
-    assert wrote_network(said, "poly_1.net")
-    assert not wrote_network(said, "poly.net")
-    assert not wrote_network("Wrote network in net format to ./xpoly.net.", "poly.net")
-    assert not wrote_network(None, "poly.net")
+    gen = "ACTION: generate_network( m )\n"
+    said = "Wrote network in net format to /out/m.net.\n"
+    later = 'ACTION: simulate( method=>"cvode" )\nABORT: no run_network\n'
+    assert finished_network(gen + said + later, "m.net")  # a later action failed
+    assert not finished_network(gen + said + gen, "m.net")  # rewritten, cut short
+    snap = "Wrote network in net format to /out/m_1.net.\n"
+    assert not finished_network(gen + snap, "m.net")  # a print_iter snapshot
+    assert not finished_network(None, "m.net")
+    assert last_network(said + "Wrote network in net format to /out/../x.net.\n") == (
+        "/out/../x.net"
+    )
 
 
 @posix_only
@@ -1451,7 +1458,7 @@ def test_taskkill_starts_though_the_command_is_stopping(tmp_path, monkeypatch):
     (shim / "taskkill").write_text(f'#!/bin/sh\necho "$@" > "{ran}"\n')
     (shim / "taskkill").chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited, timeout=5.0: [])
     monkeypatch.setattr(_phases, "_at_stop", [])
     try:
         _phases.begin("run")
@@ -1553,7 +1560,7 @@ def test_a_copy_refused_for_permission_is_refused_not_renamed_over(tmp_path):
 @posix_only
 def test_the_sweep_lists_again_after_a_listing_fails(monkeypatch):
     listings = iter([None, None, []])
-    monkeypatch.setattr(_phases, "_started_since", lambda inherited: next(listings))
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited, timeout=5.0: next(listings))
     monkeypatch.setattr(_phases, "_has_children", lambda: True)
     child = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     listings = iter([None, [child.pid], []])
@@ -1580,7 +1587,7 @@ def test_a_writer_that_opens_its_temporary_file_after_the_stop_makes_none(tmp_pa
     # The temporary file is in a folder of its own, which the stop removes: a
     # writer opening the file just after finds no folder to make it in (round
     # 11; a file beside --out was made again, and left).
-    monkeypatch.setattr(_phases, "_started_since", lambda inherited: [])
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited, timeout=5.0: [])
     monkeypatch.setattr(_phases, "_at_stop", [])
     try:
         _phases.begin("run")
@@ -1725,7 +1732,9 @@ def test_the_sweep_lists_nothing_where_the_process_has_no_child(monkeypatch):
     # where the process has a child, which the system is asked (round 13: a
     # flag the spawn guard set missed a child std::system started).
     listed = []
-    monkeypatch.setattr(_phases, "_started_since", lambda inherited: listed.append(1) or [])
+    monkeypatch.setattr(
+        _phases, "_started_since", lambda inherited, timeout=5.0: listed.append(1) or []
+    )
     monkeypatch.setattr(_phases, "_has_children", lambda: False)
     _phases._sweep(set())
     assert listed == []
@@ -1840,11 +1849,12 @@ def test_the_deadline_waits_for_the_lock_no_longer_than_a_second():
             held.set()
             release.wait(10)
 
+    # Counting begins first: begin() takes the lock itself, and would wait
+    # for the holder (round 14: the test then could not fail).
+    _phases.begin("run")
     t = threading.Thread(target=hold)
     t.start()
     held.wait(10)
-    with contextlib.suppress(Exception):
-        _phases.begin("run")
     start = time.monotonic()
     try:
         _phases.halt()
@@ -1893,3 +1903,150 @@ def test_no_folder_for_the_process_is_made_once_stopping(tmp_path, monkeypatch):
     finally:
         _phases.end()
     assert made == []
+
+
+# ─── Review round 14 ────────────────────────────────────────────────────────
+
+
+@posix_only
+def test_the_sweep_kills_what_it_paused_however_its_listing_stalls(monkeypatch):
+    # A ps that took 3 s a listing ran the sweep past the end's bound between
+    # its pause and its kill, and left the compiler paused (round 14).
+    child = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    calls = []
+
+    def listing(inherited, timeout=5.0):
+        calls.append(timeout)
+        if len(calls) == 1:
+            return [child.pid]
+        time.sleep(timeout)  # a ps that answers only at the timeout
+        return None
+
+    monkeypatch.setattr(_phases, "_started_since", listing)
+    monkeypatch.setattr(_phases, "_has_children", lambda: True)
+    monkeypatch.setattr(_phases, "_SWEEP_BUDGET", 0.6)
+    try:
+        start = time.monotonic()
+        _phases._sweep(set())
+        assert time.monotonic() - start < 0.6 + 0.5
+        assert child.wait(timeout=5) == -9  # killed, not left paused
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+def test_at_the_thread_limit_the_deadline_still_reports():
+    # The end's stop ran on a thread; with none to be had it exited with no
+    # report, for a plain --timeout too (round 14).
+    no_thread = """
+import threading, types, time, bngsim
+import bngsim._cli as cli
+class NoThread:
+    def __init__(self, *a, **k):
+        pass
+    def start(self):
+        raise RuntimeError("can't start new thread")
+real = {k: getattr(threading, k) for k in dir(threading) if not k.startswith("__")}
+cli.threading = types.SimpleNamespace(**{**real, "Thread": NoThread})
+bngsim.Simulator.steady_state = lambda self, **k: time.sleep(60)
+"""
+    for limit in ("--deadline", "--timeout"):
+        run, _ = _bngsim("steady-state", DECAY, limit, "3", "--json", script=no_thread)
+        assert run.returncode == _cli.EXIT_TIMEOUT, (limit, run.stderr)
+        assert json.loads(run.stderr)["code"] == "run.timeout"
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_a_last_network_in_another_folder_is_the_one_loaded(tmp_path):
+    # prefix=>"../x" writes the last network beside the work folder: it was
+    # looked for inside, missed, and an earlier one stood in (round 14).
+    def net(k):
+        return (
+            "begin parameters\\n1 k " + k + "\\nend parameters\\nbegin species\\n"
+            "1 A() 10\\nend species\\nbegin reactions\\n1 1 0 k\\nend reactions\\n"
+            "begin groups\\n1 A 1\\nend groups\\n"
+        )
+
+    body = (
+        "my ($out) = grep { $ARGV[$_] eq '--outdir' } 0..$#ARGV;\n"
+        "my $dir = $ARGV[$out + 1];\n"
+        "my ($src) = $ARGV[-1] =~ m{([^/]+)\\.bngl$};\n"
+        f'open(my $f, \'>\', "$dir/$src.net"); print $f "{net("1")}"; close $f;\n'
+        'print "Wrote network in net format to $dir/$src.net.\\n";\n'
+        f'open($f, \'>\', "$dir/../x.net"); print $f "{net("5")}"; close $f;\n'
+        'print "Wrote network in net format to $dir/../x.net.\\n"; exit 0;\n'
+    )
+    env, model = _bng2_standin(tmp_path, body)
+    run, _ = _bngsim("inspect", str(model), "--json", env=env)
+    assert run.returncode == 0, run.stderr
+    params = {p["name"]: p["value"] for p in json.loads(run.stdout)["parameters"]}
+    assert params["k"] == 5.0
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_a_last_network_that_is_not_there_is_refused(tmp_path):
+    body = (
+        "my ($out) = grep { $ARGV[$_] eq '--outdir' } 0..$#ARGV;\n"
+        "my $dir = $ARGV[$out + 1];\n"
+        "my ($src) = $ARGV[-1] =~ m{([^/]+)\\.bngl$};\n"
+        'open(my $f, \'>\', "$dir/$src.net"); print $f "begin species\\nend species\\n";'
+        " close $f;\n"
+        'print "Wrote network in net format to $dir/gone.net.\\n"; exit 0;\n'
+    )
+    env, model = _bng2_standin(tmp_path, body)
+    run, _ = _bngsim("inspect", str(model), "--json", env=env)
+    assert run.returncode == _cli.EXIT_ERROR, run.stderr
+    assert "and there is no file there" in json.loads(run.stderr)["message"]
+
+
+def test_no_source_is_written_once_stopping(monkeypatch):
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_at_stop", [])
+    monkeypatch.setattr(_phases, "_sweep", lambda inherited: None)
+    try:
+        _phases.begin("compile")
+        _phases.refuse_if_stopping()  # not yet
+        _phases.stop_children()
+        with pytest.raises(_phases.Stopping):
+            _phases.refuse_if_stopping()
+    finally:
+        _phases.end()
+    _phases.refuse_if_stopping()  # not counting: never
+
+
+def test_the_check_reserve_reads_the_runs_own_time_not_the_write_after_it(monkeypatch):
+    args = _cli._build_parser().parse_args(["check", DECAY, "--t-end", "1", "--deadline", "20"])
+    # The run phase took 4 s, of which the run itself nothing: the rest was
+    # writing --out (round 14 found that counted as the run's own time).
+    monkeypatch.setattr(_phases, "snapshot", lambda: ("check", {"load": 0.0, "run": 4.0}))
+    monkeypatch.setattr(_phases, "elapsed", lambda: 4.0)
+    args.run_seconds = 0.0
+    assert _cli._check_budget(args) == pytest.approx(20 - 4 - 2)
+
+
+def test_amicis_staging_is_scratch_a_deadline_removes(tmp_path, monkeypatch):
+    from bngsim import _check_amici
+
+    seen = []
+
+    class Importer:
+        def __init__(self, sbml, from_file=False):
+            pass
+
+        def sbml2amici(self, name, where, **kw):
+            seen.append(Path(where) in set(_phases._scratch.values()))
+            raise RuntimeError("stand-in build")
+
+    fake = types.SimpleNamespace(SbmlImporter=Importer, __version__="0.0", __commit__="x")
+    monkeypatch.setattr(_check_amici, "CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(_check_amici, "amici_version", lambda amici: ("0.0", "x"))
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    try:
+        _phases.begin("check")
+        why = _check_amici.build_engine(fake, "<sbml/>")
+    finally:
+        _phases.end()
+    assert seen == [True] and "stand-in build" in why

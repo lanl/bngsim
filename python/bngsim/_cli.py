@@ -71,6 +71,7 @@ import shutil
 import stat
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from typing import Any, NoReturn
 
@@ -1783,11 +1784,18 @@ def _do_run(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
         # run_replicates bounds each replicate by its timeout: share the
         # command's limit among them, so all N together keep it.
         kw["timeout"] = args.timeout / args.replicates
+        started = time.monotonic()
         rows = sim.run_replicates(args.replicates, **kw)
+        args.run_seconds = time.monotonic() - started
         assert isinstance(rows, list)
         extra["seeds"] = [r.seed for r in rows]
         return Result.squeeze(rows), extra
-    return sim.run(**kw), extra
+    started = time.monotonic()
+    result = sim.run(**kw)
+    # The run's own time, which a check's reruns repeat: not the write of
+    # --out or the digest after it (issue #2016 review).
+    args.run_seconds = time.monotonic() - started
+    return result, extra
 
 
 @contextlib.contextmanager
@@ -1845,9 +1853,10 @@ def _write_whole(path: str, write: Callable[[str], None]) -> None:
     own beside the file *path* names, or in the temporary folder where that one
     cannot take it; :func:`_put_in_place` then puts it at *path*, holding the
     lock a deadline takes, so that step is never cut short, and once the
-    deadline has fired it is not made. Where the temporary file runs out of
-    room beside the one there, *path* is written directly instead, as without
-    --deadline, under the same lock. Without --deadline, and for a FIFO or
+    deadline has fired it is not made. Where the temporary file cannot be
+    written (no room beside the one there, which h5py reports as a
+    RuntimeError, or any other failure), *path* is written directly instead,
+    as without --deadline, under the same lock. Without --deadline, and for a FIFO or
     another file that is not a regular one (writing it may wait for a reader),
     the file is written directly, as it always was."""
     from bngsim import _phases
@@ -2054,7 +2063,9 @@ def _check_budget(args: argparse.Namespace) -> float:
     spent = _phases.elapsed()
     if args.deadline is None or spent is None:
         return float(args.budget)
-    ran = _phases.snapshot()[1].get("run", 0.0)
+    ran = getattr(args, "run_seconds", None)
+    if ran is None:
+        ran = _phases.snapshot()[1].get("run", 0.0)
     reserve = min(_DEADLINE_RESERVE, 0.1 * args.deadline) + _RERUN_OVERRUN * ran
     # check() takes a budget > 0: none left is one too short for any rerun. The
     # floor is the deadline's; a smaller --budget is kept as given.
@@ -2789,7 +2800,7 @@ _ENDING = threading.Lock()
 
 #: Seconds the end of a command waits for its children to be stopped and its
 #: scratch removed, before it reports and ends regardless.
-_STOP_WAIT = 5.0
+_STOP_WAIT = 10.0
 
 
 def _stop_quietly() -> None:
@@ -2808,8 +2819,14 @@ def _end_with(error: BaseException) -> None:
         # Bounded: a stop stuck in a stalled file system (removing a folder)
         # must not keep the command past its limit for long.
         stopper = threading.Thread(target=_stop_quietly, daemon=True)
-        stopper.start()
-        stopper.join(_STOP_WAIT)
+        try:
+            stopper.start()
+        except RuntimeError:
+            # No thread to be had (the process at its limit): stopped here,
+            # unbounded, rather than not at all and with no report (round 14).
+            _stop_quietly()
+        else:
+            stopper.join(_STOP_WAIT)
         for stream in (sys.stdout, sys.stderr):
             with contextlib.suppress(Exception):
                 stream.flush()

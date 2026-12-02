@@ -23,7 +23,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from bngsim._bngl_loader import wrote_network
+from bngsim._bngl_loader import finished_network
 from bngsim._exceptions import ConversionError
 
 if TYPE_CHECKING:
@@ -203,7 +203,7 @@ def roundtrip_deltas(
             raise ConversionError(
                 f"BNG2.pl produced no network — the generated .bngl did not build:\n{tail}"
             )
-        if proc.returncode != 0 and not wrote_network(proc.stdout, net.name):
+        if proc.returncode != 0 and not finished_network(proc.stdout, net.name):
             # A network BNG2.pl wrote before it failed, and before it said the
             # file was whole, may be cut short: a verdict on it would be on a
             # smaller model (issue #2016 review). A later action that fails

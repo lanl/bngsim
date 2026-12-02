@@ -796,14 +796,22 @@ def _run_bng2(
     # The network is the last one BNG2.pl says it wrote: the generate_network
     # the loader appends runs last, after any a read file holds, whose network
     # (written before the setParameter after it) is not the model, and after
-    # every print_iter snapshot (issue #2016 review; main took the first). The
-    # source's own generate_network may carry prefix=>/suffix=>, which renames
-    # it. Where BNG2.pl says nothing, the expected name, or the one .net there.
+    # every print_iter snapshot (issue #2016 review; main took the first). It
+    # is taken where BNG2.pl says, a prefix=> that names another folder too; a
+    # network it says it wrote and that is not there is refused, not stood in
+    # for by an earlier one. Where BNG2.pl says nothing, the expected name, or
+    # the one .net there.
+    said = last_network(proc.stdout)
+    if said is not None:
+        net = Path(said) if os.path.isabs(said) else cwd / said
+        if not net.is_file():
+            raise ModelError(
+                f"BNG2.pl said it wrote the network of {source_name} to {said}, and there "
+                "is no file there, so no other network it wrote is used"
+            )
+        return net
     net = workdir / f"{scratch.stem}.net"
-    last = last_network(proc.stdout)
-    if last is not None and (workdir / last).is_file():
-        net = workdir / last
-    elif not net.is_file():
+    if not net.is_file():
         found = sorted(workdir.glob("*.net"))
         if len(found) == 1:
             net = found[0]
@@ -816,28 +824,35 @@ def _run_bng2(
     return net
 
 
+_WROTE = "Wrote network in net format to "
+
+
 def last_network(stdout: str | None) -> str | None:
-    """The file name of the last network BNG2.pl said it wrote, if any."""
+    """The path of the last network BNG2.pl said it wrote, as it said it
+    ("Wrote network in net format to /out/m.net."), if any."""
     last = None
     for line in (stdout or "").splitlines():
         line = line.strip()
-        if line.startswith("Wrote network in net format to "):
-            last = os.path.basename(line[len("Wrote network in net format to ") :].rstrip("."))
+        if line.startswith(_WROTE):
+            last = line[len(_WROTE) :].rstrip(".")
     return last
 
 
-def wrote_network(stdout: str | None, name: str) -> bool:
-    """Whether BNG2.pl's output says it finished writing the network *name*
-    ("Wrote network in net format to ./m.net."), which it prints once the file
-    is whole: a later action that fails leaves that network as it was."""
+def finished_network(stdout: str | None, name: str) -> bool:
+    """Whether BNG2.pl's last ``generate_network`` finished writing the network
+    *name*: the last network it says it wrote after the last
+    ``ACTION: generate_network`` it began is that file (by name: a print_iter
+    snapshot is m_1.net, not m.net). A later action that fails leaves that
+    network as it was; a generate_network begun again and stopped before it
+    said so leaves one that may be cut short."""
+    done: str | None = None
     for line in (stdout or "").splitlines():
         line = line.strip()
-        if line.startswith("Wrote network in net format to "):
-            where = line[len("Wrote network in net format to ") :].rstrip(".")
-            # The name itself: a print_iter snapshot is m_1.net, not m.net.
-            if os.path.basename(where) == name:
-                return True
-    return False
+        if line.startswith("ACTION: generate_network"):
+            done = None
+        elif line.startswith(_WROTE):
+            done = os.path.basename(line[len(_WROTE) :].rstrip("."))
+    return done == name
 
 
 def load_bngl(
