@@ -53,6 +53,18 @@ def test_pin_json_and_dependency_group_pin_the_same_commit():
     )
 
 
+def test_contributing_installs_the_pinned_commit():
+    """CONTRIBUTING.md's command that brings AMICI alone to the pin names the
+    commit too: it has to be AMICI_PIN.json's."""
+    pin_sha = json.loads(_PIN.read_text())["commit"]
+    matches = set(_PIN_RE.findall((_REPO / "CONTRIBUTING.md").read_text(encoding="utf-8")))
+    assert matches, "CONTRIBUTING.md no longer installs AMICI by commit"
+    assert matches == {pin_sha}, (
+        f"CONTRIBUTING.md installs AMICI at {sorted(matches)}, AMICI_PIN.json pins "
+        f"{pin_sha!r}: update CONTRIBUTING.md to match it."
+    )
+
+
 def test_amici_group_is_not_an_extra():
     """A direct reference in ``[project.optional-dependencies]`` makes the
     distribution unpublishable — PyPI rejects any metadata containing one. The

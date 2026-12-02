@@ -211,8 +211,21 @@ reference in published metadata would make BNGsim unpublishable — the same
 trade `parity` makes. The commit must match
 `parity_checks/amici_parity/AMICI_PIN.json`, which is the source of truth;
 `test_amici_pin_agreement.py` fails if they drift. Do not relax it to
-`amici==1.0.1` off PyPI: the pin is 12 commits past that tag and they touch the
-engine, not just its tests.
+`amici==1.2.0` off PyPI: the pin is 22 commits past that tag, and the release
+fires a time trigger whose threshold an event moves only once (AMICI #3397,
+fixed on AMICI's main by #3490); `AMICI_PIN.json` has the detail.
+
+An environment built before the pin last moved still has the AMICI it built
+then (`python -c "import amici; print(amici.__version__)"`; the pin is
+`1.2.0`). To bring AMICI alone to the pin, without re-syncing anything else:
+
+```bash
+echo "swig==4.4.1" > /tmp/swig-constraint.txt
+uv pip install --python .venv/bin/python --build-constraint /tmp/swig-constraint.txt "amici @ git+https://github.com/AMICI-dev/AMICI.git@7fb8c571ac9e4d5aafb85d5da08982ea7c5a19dc#subdirectory=python/sdist"
+```
+
+The constraint is `[tool.uv]`'s `build-constraint-dependencies`, which only
+`uv sync` reads.
 
 Building it needs **swig, a C++ toolchain, and a BLAS** (macOS: Accelerate,
 nothing to install; Linux: the build fetches `scipy-openblas64` itself).
