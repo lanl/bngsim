@@ -581,7 +581,7 @@ def read_sedml(
     # model_source as it stands, so a relative one from the working directory).
     # Beside the document only where there is none.
     sbml_file = Path(resolved_source) if resolved_source else None
-    if sbml_file is not None and not sbml_file.is_absolute() and not sbml_file.is_file():
+    if sbml_file is not None and not sbml_file.is_absolute() and not _is_file(sbml_file):
         inline = isinstance(source, str) and source.lstrip().startswith("<")
         sbml_file = None if inline else Path(source).parent / sbml_file
     params: dict[str, float] = {}
@@ -2708,6 +2708,16 @@ _TARGET_LOCAL = re.compile(
     r"""(?:/@value)?\s*$"""
 )
 _TARGET_PARAM = re.compile(r"""parameter\[\s*@id\s*=\s*['"]([^'"]+)['"]\s*\](?:/@value)?\s*$""")
+
+
+def _is_file(path: Path) -> bool:
+    """Whether *path* is a file. A source no file can have, such as a name
+    longer than the system allows (a long URL), is none, as it is to the
+    loader's read of it, and is not an error here."""
+    try:
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
 
 
 class _LocalNames:

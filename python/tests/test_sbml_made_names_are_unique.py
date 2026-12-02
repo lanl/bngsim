@@ -435,6 +435,114 @@ def test_a_parameter_spelled_like_a_carrier_is_reported_as_any_other():
         assert at_2(model, "U")[0] == pytest.approx(5.0 * math.exp(-0.2), abs=TOL)
 
 
+@pytest.mark.parametrize(
+    ("rule", "expected"),
+    [
+        # X = R's rate, 0.1 [S](t): at t = 2, 0.1 * 3 exp(-0.2).
+        ("assignmentRule", 0.1 * S_AT_2),
+        # X' = R's rate from X(0) = 0: what S lost by t = 2, 3 - 3 exp(-0.2).
+        ("rateRule", 3.0 - S_AT_2),
+    ],
+)
+def test_a_rule_that_reads_a_reaction_reads_its_own_local_parameter(rule, expected):
+    """A rule that names reaction R reads R's rate, with R's local k = 0.1,
+    never the parameter ``_lp_R_k`` = 5 beside it, which would give 50 times
+    the rate."""
+    model = load(
+        document(
+            species_='<species id="X" compartment="C" initialConcentration="0" '
+            'hasOnlySubstanceUnits="false" boundaryCondition="true" constant="false"/>',
+            parameters=parameter("_lp_R_k", 5),
+            rules=f'<{rule} variable="X">{MATH}<ci>R</ci></math></{rule}>',
+            reactions=R_LOCAL_K,
+        )
+    )
+    s, x = at_2(model, "S", "X")
+    assert s == pytest.approx(S_AT_2, abs=TOL)
+    assert x == pytest.approx(expected, abs=TOL)
+
+
+def test_an_initial_value_read_through_another_carrier_reads_the_one_the_load_gave():
+    """B(0) = a b and A(0) = 2 B a; B's value reaches A's through B's carrier,
+    which a parameter ``_ic_B`` = 100 pushes to ``_ic_B_1``. With a = 3, b = 2:
+    B(0) = 6 and A(0) = 2 * 6 * 3 = 36. Read through the parameter it would be
+    2 * 100 * 3 = 600."""
+    model = load(
+        document(
+            species_=species("A", 0) + species("B", 0),
+            parameters=parameter("a", 1.5) + parameter("b", 2) + parameter("_ic_B", 100),
+            assignments=f'<initialAssignment symbol="B">{MATH}<apply><times/><ci>a</ci>'
+            "<ci>b</ci></apply></math></initialAssignment>"
+            f'<initialAssignment symbol="A">{MATH}<apply><times/><cn>2</cn><ci>B</ci>'
+            "<ci>a</ci></apply></math></initialAssignment>",
+            reactions=R_LOCAL_K,
+        )
+    )
+    model.set_param("a", 3.0)
+    result = bngsim.Simulator(model, method="ode").run(t_span=(0, 1), n_points=2)
+    a0, b0 = (float(v) for v in result.as_roadrunner(["[A]", "[B]"])[0])
+    assert (a0, b0) == (pytest.approx(36.0, abs=TOL), pytest.approx(6.0, abs=TOL))
+    assert model.get_param("_ic_B") == 100
+
+
+RATE_OF = (
+    '<csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/rateOf">'
+    "rateOf</csymbol>"
+)
+
+
+def test_a_local_parameter_frozen_behind_an_initial_value_is_named_as_the_load_gave():
+    """p(0) = rateOf(S) = -k [S](0) = -0.3 reads R's local k, which the load
+    freezes behind p: k is the one held as ``_lp_R_k_1``, and the parameter
+    ``_lp_R_k`` beside it, which p does not read, stays settable."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the frozen parameters are said
+        model = bngsim.Model.from_sbml_string(
+            document(
+                parameters=parameter("p", 0) + parameter("_lp_R_k", 5),
+                assignments=f'<initialAssignment symbol="p">{MATH}<apply>{RATE_OF}<ci>S</ci>'
+                "</apply></math></initialAssignment>",
+                reactions=R_LOCAL_K,
+            )
+        )
+    assert model.get_param("p") == pytest.approx(-0.3, abs=1e-15)
+    assert set(model.frozen_params) == {"C", "_lp_R_k_1"}
+    model.set_param("_lp_R_k", 1.0)
+    with pytest.raises(bngsim.ParameterError, match="_lp_R_k_1"):
+        model.set_param("_lp_R_k_1", 1.0)
+
+
+def test_an_id_that_only_begins_like_a_local_parameters_name_is_not_frozen():
+    """p(0) = 3 ``_lp_Q`` = 3 (2 + 0) = 6 reads a parameter an assignment
+    rule sets, which nothing freezes. It is the file's own id and no local
+    parameter's, whatever its first letters."""
+    model = load(
+        document(
+            parameters=parameter("p", 0) + parameter("_lp_Q", 0, constant=False),
+            rules=f'<assignmentRule variable="_lp_Q">{TWO_PLUS_T}</assignmentRule>',
+            assignments=f'<initialAssignment symbol="p">{MATH}<apply><times/><cn>3</cn>'
+            "<ci>_lp_Q</ci></apply></math></initialAssignment>",
+            reactions=R_LOCAL_K,
+        )
+    )
+    assert model.get_param("p") == 6.0
+    assert list(model.frozen_params) == []
+
+
+def test_a_local_parameters_display_name_is_kept_under_the_name_the_load_gave():
+    local = R_LOCAL_K.replace('<localParameter id="k"', '<localParameter id="k" name="local rate"')
+    model = load(
+        document(
+            parameters='<parameter id="_lp_R_k" name="global" value="5" constant="true"/>',
+            reactions=local,
+        )
+    )
+    assert model._sbml_record["display_names"]["parameters"] == {
+        "_lp_R_k": "global",
+        "_lp_R_k_1": "local rate",
+    }
+
+
 # ─── the names themselves ─────────────────────────────────────────────────────
 
 
@@ -690,6 +798,20 @@ def test_read_sedml_names_a_local_parameter_from_the_model_file_beside_it(tmp_pa
     assert read_sedml(sedml).params == {"_lp_R_k": 2.0}
 
 
+@pytest.mark.parametrize("source", ["m" * 300 + ".xml", "https://example.org/get?" + "q=1;" * 300])
+def test_read_sedml_takes_a_model_source_no_file_can_have(source):
+    """A source longer than a file name can be (a long URL) names no file to
+    read the local names from: the change keeps the name the ids spell, and
+    the source is the spec's as written. Probing it for a file raised
+    OSError (File name too long)."""
+    from bngsim.convert import read_sedml
+
+    sedml = _sedml("R", "k", 2, "S").replace('source="model.xml"', f'source="{source}"')
+    spec = read_sedml(sedml)
+    assert spec.params == {"_lp_R_k": 2.0}
+    assert spec.model_source == source
+
+
 def test_a_description_writes_each_law_in_the_names_the_load_gave():
     text = document(
         species_=species("Q", 3),
@@ -705,6 +827,26 @@ def test_a_description_writes_each_law_in_the_names_the_load_gave():
         "C * _lp_R_f_k_1 * Q",
     ]
     assert np.isfinite(at_2(model, "S", "Q")).all()
+
+
+def test_a_description_of_a_law_whose_local_is_a_parser_word_names_it_as_the_load_gave():
+    """A local spelled like a word of the L3 parser (``pi``) is written from
+    the law in model scope, with the local renamed to the name it is held
+    under: ``_lp_R_pi_1``, beside the parameter ``_lp_R_pi`` = 5. R runs at
+    its own pi = 0.1: [S](2) = 3 exp(-0.2)."""
+    from bngsim._sbml_loader import sbml_rates_in_model_names
+
+    model = load(
+        document(
+            parameters=parameter("_lp_R_pi", 5),
+            reactions=reaction("R", "S", times("C", "pi", "S"), {"pi": 0.1}),
+        )
+    )
+    record = model._sbml_record
+    assert sbml_rates_in_model_names(record["reactions"], record["renamed"]) == [
+        "C * _lp_R_pi_1 * S"
+    ]
+    assert at_2(model, "S")[0] == pytest.approx(S_AT_2, abs=TOL)
 
 
 def _timed_event(eid: str, at: float, variable: str, value: float) -> str:

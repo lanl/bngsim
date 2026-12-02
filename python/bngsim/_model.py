@@ -2890,12 +2890,16 @@ class Model:
         if injected:
             record = self._sbml_record
             carriers = None if record is None else _ic_carriers(record)
+            # Issue #715: a carrier is seeded, never reported. Not the row's
+            # own species' carrier, nor another species' one that its initial
+            # value reads, whose part the original symbols' entries hold.
+            unreported = {_ic_carrier_name(self, s, carriers) for s in species} - {None}
             for sp_i, p_i, coeff in triples:
                 if sp_i < 0:
                     continue  # the sentinel row, which seeds nothing
                 pname = pnames[p_i]
-                if pname not in wanted or pname == _ic_carrier_name(self, species[sp_i], carriers):
-                    continue  # issue #715: the carrier is seeded, never reported
+                if pname not in wanted or pname in unreported:
+                    continue
                 row = out.setdefault(species[sp_i], {})
                 # The C++ seeding accumulates (`yS[iS][i] += coeff`): one initial
                 # condition can reach the same primary by more than one path.
