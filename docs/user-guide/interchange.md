@@ -338,7 +338,8 @@ wrote:
 
 - Each `task` runs its model from the model's initial state, with the model's
   `changeAttribute` and `computeChange` changes applied first. A kinetic
-  law's local parameter is named `_lp_<reaction>_<id>`. Tasks are
+  law's local parameter is named `_lp_<reaction>_<id>`, or, given `sbml=`,
+  as the model loaded from that file names it. Tasks are
   independent. A time course no task runs isn't run.
 - The tasks run in order, each once. A chain replays the tasks it names
   before its last, as `write_sedml_protocol` writes a run that continues
