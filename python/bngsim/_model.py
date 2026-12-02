@@ -72,13 +72,31 @@ _LOAD_DISPATCH: dict[str, str] = {
 }
 
 
-def _ic_carrier_name(species_id: str) -> str:
+def _ic_carrier_name(model: Model, species: str, _of: dict[str, str] | None = None) -> str | None:
     """The synthetic parameter the SBML loader declares to carry a compound
-    ``<initialAssignment>`` on ``species_id`` (issue #147). It is seeded like any
-    derived parameter (issue #715), and never reported as a model symbol."""
-    from bngsim._sbml_loader import _safe_name
+    ``<initialAssignment>`` on ``species`` (issue #147). It is seeded like any
+    derived parameter (issue #715), and never reported as a model symbol.
 
-    return _safe_name(f"_ic_{species_id}")
+    For a model loaded from SBML it is the name that load gave the carrier,
+    ``_ic_<id>`` or that with a suffix where the file has an id spelled so
+    (issue #1520), and None for a species with no carrier. Any other model (a
+    ``.net`` written from one) has it as ``_ic_<species>``."""
+    record = model._sbml_record
+    if record is None:
+        return f"_ic_{species}"
+    if _of is None:
+        _of = _ic_carriers(record)
+    return _of.get(species)
+
+
+def _ic_carriers(record: dict[str, Any]) -> dict[str, str]:
+    """Species name to its carrier's name, from an SBML load's record."""
+    renamed = record["renamed"]
+    return {
+        renamed.get(key[1], key[1]): name
+        for key, name in (record.get("made_names") or {}).items()
+        if key[0] == "ic"
+    }
 
 
 def _marks_of(core: Any, state: np.ndarray, held: Any) -> np.ndarray:
@@ -2958,12 +2976,18 @@ class Model:
         species, pnames = self.species_names, self.param_names
         out: dict[str, dict[str, float]] = {}
         if injected:
+            record = self._sbml_record
+            carriers = None if record is None else _ic_carriers(record)
+            # Issue #715: a carrier is seeded, never reported. Not the row's
+            # own species' carrier, nor another species' one that its initial
+            # value reads, whose part the original symbols' entries hold.
+            unreported = {_ic_carrier_name(self, s, carriers) for s in species} - {None}
             for sp_i, p_i, coeff in triples:
                 if sp_i < 0:
                     continue  # the sentinel row, which seeds nothing
                 pname = pnames[p_i]
-                if pname not in wanted or pname == _ic_carrier_name(species[sp_i]):
-                    continue  # issue #715: the carrier is seeded, never reported
+                if pname not in wanted or pname in unreported:
+                    continue
                 row = out.setdefault(species[sp_i], {})
                 # The C++ seeding accumulates (`yS[iS][i] += coeff`): one initial
                 # condition can reach the same primary by more than one path.
@@ -4162,7 +4186,8 @@ class Model:
           at load went into. Synthesized slots (:attr:`param_is_internal`) are
           left out, and for SBML every parameter the loader made: the list is
           the file's own, its compartments and its reactions' local ones
-          (``_lp_<reaction>_<id>``).
+          (``_lp_<reaction>_<id>``, with a suffix where a model id is spelled
+          so).
         * ``compartments`` (SBML and Antimony only): ``name``, the file's
           ``id`` where bngsim renamed it, ``size`` (where a run from the
           initial state starts: the parameter's value, which ``set_param``
@@ -4197,9 +4222,9 @@ class Model:
           function's ``expression``) or ``"rate_rule"``, and a ``multiplier``
           other than 1. For SBML, as the file writes them: ``id``,
           ``rate_law`` ``"kinetic_law"`` with the law as ``rate``, in the
-          model's names (a local parameter as ``_lp_<reaction>_<id>``, the
-          parameter the run reads), ``reversible``, and ``modifiers`` and
-          ``fast`` where set.
+          model's names (a local parameter as ``_lp_<reaction>_<id>``, with a
+          suffix where a model id is spelled so: the parameter the run
+          reads), ``reversible``, and ``modifiers`` and ``fast`` where set.
         * ``events``: ``id``, ``trigger``, what it ``assigns``, and its
           ``delay`` where it has one.
         * ``omitted``: how many entries each list lost to ``limit``.

@@ -413,10 +413,32 @@ def amici_ids(raw: list[str], file_ids: set[str]) -> list[str | None]:
     return [s if counts[s] == 1 else None for s in out]
 
 
-def bngsim_ids(names: list[str]) -> list[str | None]:
-    """bngsim's parameter names as the file's: a local parameter's ``_lp_``
-    prefix stripped, None for one another name maps to as well."""
-    out = [n[len(LOCAL_PREFIX) :] if n.startswith(LOCAL_PREFIX) else n for n in names]
+def bngsim_ids(
+    names: list[str],
+    local_names: dict[tuple[str, str], str] | None = None,
+    file_ids: set[str] | frozenset[str] = frozenset(),
+) -> list[str | None]:
+    """bngsim's parameter names as the file's: a local parameter's as
+    ``<reaction>_<id>``, AMICI's name for it, None for one another name maps
+    to as well. *local_names* is the loader's name for each local parameter
+    (:func:`bngsim._sbml_loader.sbml_local_param_names`), which can carry a
+    suffix where its ``_lp_<reaction>_<id>`` spelling is a model id (issue
+    #1520). A name with the ``_lp_`` prefix that it does not hold is taken for
+    a local's too (a comp submodel's, which the file as written does not
+    list), unless it is an id of the file (*file_ids*)."""
+    file_of = (
+        {}
+        if local_names is None
+        else {name: f"{rid}_{lid}" for (rid, lid), name in local_names.items()}
+    )
+    out = [
+        file_of[n]
+        if n in file_of
+        else n[len(LOCAL_PREFIX) :]
+        if n.startswith(LOCAL_PREFIX) and n not in file_ids
+        else n
+        for n in names
+    ]
     counts: dict[str, int] = {}
     for s in out:
         counts[s] = counts.get(s, 0) + 1
@@ -980,18 +1002,22 @@ def _from_file(
     n_par = len(cols.params)
     for ic in cols.ics:
         not_judged[ic] = "an initial amount: AMICI gives sensitivities to parameters only"
-    by_file = bngsim_ids(cols.params)
+    from bngsim._sbml_loader import sbml_local_param_names
+
+    local_names = sbml_local_param_names(doc.getModel())
+    by_file = bngsim_ids(cols.params, local_names, _element_ids(doc))
     globals_, locals_ = parameter_ids(doc.getModel())
+    loader_locals = set(local_names.values())
     wanted = []
     for j in range(n_par):
         name, sid = cols.params[j], by_file[j]
         if sid is None:
             not_judged[name] = "another of the run's parameters has its id in the file"
-        elif name.startswith(LOCAL_PREFIX) and sid in globals_:
+        elif name in loader_locals and sid in globals_:
             not_judged[name] = (
                 f"the file has a global parameter {sid} as well, the name AMICI gives that one"
             )
-        elif not name.startswith(LOCAL_PREFIX) and sid in locals_:
+        elif name not in loader_locals and sid in locals_:
             not_judged[name] = "a reaction's local parameter has its name in AMICI's naming too"
         else:
             wanted.append(j)
@@ -1041,7 +1067,9 @@ def compare(
     changed: dict[str, Any] = {"engine": label}
     sbml_model = doc.getModel()
     file_ids = _element_ids(doc)
-    by_file = bngsim_ids(cols.params)
+    from bngsim._sbml_loader import sbml_local_param_names
+
+    by_file = bngsim_ids(cols.params, sbml_local_param_names(sbml_model), file_ids)
     am_by_file = {
         s: k for k, s in enumerate(amici_ids(engine.free_ids, file_ids)) if s is not None
     }

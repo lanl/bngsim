@@ -1614,6 +1614,57 @@ def test_a_local_parameter_beside_a_global_of_its_amici_name_is_not_judged(tmp_p
     assert v["not_judged"] == {"_lp_J2_kl": reason, "J2_kl": reason}, v
 
 
+def test_a_local_parameter_the_loader_renamed_is_judged_under_amicis_name(tmp_path, engine):
+    # The file's global _lp_J2_kl is spelled like the loader's name for J2's
+    # local kl, so the local is held as _lp_J2_kl_1 (issue #1520). Each is
+    # judged, and AMICI is asked for each by its own name: the local as
+    # J2_kl, the global by its id.
+    path = _write_sbml(
+        tmp_path / "made.xml",
+        species=[("A", A0, False), ("B", 1.0, False)],
+        params={"k": K0, "_lp_J2_kl": 0.7},
+        reactions=[
+            ("J1", ["A"], [], "k*A", {}),
+            ("J2", ["B"], [], "kl*B", {"kl": 0.2}),
+            ("J3", ["B"], [], "_lp_J2_kl*B", {}),
+        ],
+    )
+    model = Model.load(str(path))
+    assert {"_lp_J2_kl", "_lp_J2_kl_1"} <= set(model.param_names)
+    r = Simulator(model, method="ode", sensitivity_params=["k", "_lp_J2_kl_1", "_lp_J2_kl"]).run(
+        t_span=(0, 5), n_points=6
+    )
+    fake = engine(
+        _ClosedForm({"A": A0, "B": 1.0}, free={"amici_k": K0, "J2_kl": 0.2, "_lp_J2_kl": 0.7})
+    )
+    v = _verdict(r)
+    assert v["not_judged"] == {}, v
+    assert fake.asked["ids"] == ["amici_k", "J2_kl", "_lp_J2_kl"]
+    # A global spelled like AMICI's name for a local (reaction _lp_J4's kl is
+    # AMICI's _lp_J4_kl) is not judged, whatever its first letters: it is no
+    # local of the loader's, which holds that one as _lp__lp_J4_kl.
+    path = _write_sbml(
+        tmp_path / "amici_name.xml",
+        species=[("A", A0, False), ("B", 1.0, False)],
+        params={"k": K0, "_lp_J4_kl": 0.7},
+        reactions=[
+            ("J1", ["A"], [], "k*A", {}),
+            ("_lp_J4", ["B"], [], "kl*B", {"kl": 0.2}),
+            ("J3", ["B"], [], "_lp_J4_kl*B", {}),
+        ],
+    )
+    model = Model.load(str(path))
+    assert "_lp__lp_J4_kl" in model.param_names
+    r = Simulator(model, method="ode", sensitivity_params=["k", "_lp_J4_kl"]).run(
+        t_span=(0, 5), n_points=6
+    )
+    engine(_ClosedForm({"A": A0, "B": 1.0}))
+    v = _verdict(r)
+    assert v["not_judged"] == {
+        "_lp_J4_kl": "a reaction's local parameter has its name in AMICI's naming too"
+    }, v
+
+
 def test_a_column_the_run_gives_as_zero_is_judged_on_amicis_scale(engine):
     v = _verdict(_scaled(_decay(), 0, 0.0))
     assert v["status"] == "diff" and v["margin"] > 100, v
