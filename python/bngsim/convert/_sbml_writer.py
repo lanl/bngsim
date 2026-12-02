@@ -1035,6 +1035,10 @@ def write_sbml(
         ic_refs = []
     all_param_names = list(core.param_names)
     param_value_by_name = {p["name"]: float(p["value"]) for p in params}
+    # A species an assignment took off its condition is written as its value,
+    # as one whose value the parameter's no longer is, where a set_param has
+    # since moved the condition onto it (issue #2120).
+    superseded = set(core.ic_superseded_species.tolist())
     for sp_idx, p_idx in ic_refs:
         if not (0 <= sp_idx < len(species) and 0 <= p_idx < len(all_param_names)):
             continue
@@ -1047,16 +1051,23 @@ def write_sbml(
         stored = float(init_state[sp_idx]) if sp_idx < len(init_state) else 0.0
         emitted = stored * vol if bool(s.get("amount_valued", False)) else stored
         p_value = param_value_by_name[p_name]
-        if abs(p_value - emitted) > 1e-9 * max(1.0, abs(emitted)):
+        if sp_idx in superseded or abs(p_value - emitted) > 1e-9 * max(1.0, abs(emitted)):
             _apply_capability_policy(
                 {
                     "dropped": [],
                     "lossy": [
-                        f"species {s['name']!r} takes its initial value from parameter "
-                        f"{p_name!r} (= {p_value!r}) but the loaded initial state is "
-                        f"{emitted!r}; the initial-condition reference is not emitted, so "
-                        "a fitted parameter acting only through this initial condition "
-                        "would read as having no effect"
+                        (
+                            f"species {s['name']!r} takes its initial value from parameter "
+                            f"{p_name!r}, but an assignment set its start to {emitted!r}, "
+                            "which that parameter no longer reaches"
+                            if sp_idx in superseded
+                            else f"species {s['name']!r} takes its initial value from "
+                            f"parameter {p_name!r} (= {p_value!r}) but the loaded initial "
+                            f"state is {emitted!r}"
+                        )
+                        + "; the initial-condition reference is not emitted, so a fitted "
+                        "parameter acting only through this initial condition would read as "
+                        "having no effect"
                     ],
                 },
                 strict=strict,

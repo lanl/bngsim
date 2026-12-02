@@ -96,8 +96,9 @@ struct Species {
     // names). The #113 seeding and the #79 re-dose read it beside the value
     // test `concentration != initial_conc`, which alone took a coincidence for
     // the condition. Cleared by reset() and save_concentrations(), and by an
-    // assignment of the value the condition gives (the ambiguous case #113
-    // keeps the row for); copied by clone().
+    // assignment that changes the species to the value the condition gives
+    // (the ambiguous case #113 keeps the row for); an assignment that leaves
+    // the species as it is leaves the mark; copied by clone().
     bool ic_superseded = false;
 
     // Storage→amount conversion factor used by the SSA fire step. The SBML

@@ -6874,7 +6874,12 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
             const auto &species_vec = model.species();
             static const std::vector<std::pair<int, int>> no_refs;
             const auto &refs = model.ic_baseline_saved() ? no_refs : model.species_ic_param_refs();
-            for (const auto &ref : refs) {
+            // Over the volume the loader divides an amount-valued species by,
+            // as the steady-state seeding takes it: it seeded 1 where the
+            // start is k0/V.
+            const std::vector<double> divisors = model.species_ic_param_ref_divisors();
+            for (std::size_t r = 0; r < refs.size(); ++r) {
+                const auto &ref = refs[r];
                 const int species_idx0 = ref.first;
                 const int param_idx0 = ref.second;
                 auto it = param_to_sens_idx.find(param_idx0);
@@ -6894,8 +6899,9 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
                 if (sp.concentration != sp.initial_conc || sp.ic_superseded) {
                     continue; // ...or kept off it, issue #2120
                 }
+                const double d = r < divisors.size() ? divisors[r] : 1.0;
                 for (const int iS : it->second) {
-                    N_VGetArrayPointer(yS_guard[iS])[species_idx0] = 1.0;
+                    N_VGetArrayPointer(yS_guard[iS])[species_idx0] = 1.0 / d;
                 }
             }
         }

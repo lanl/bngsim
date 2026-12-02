@@ -974,11 +974,12 @@ class NetworkModel {
     // back, which set_state() alone would read again from the values.
     std::vector<int> ic_superseded_species() const;
     void set_ic_superseded_species(const std::vector<int> &species_idx0);
-    // Mark each species superseded exactly where its value is not its declared
-    // initial condition's: what an assignment of the whole state says
-    // (Model.set_state). set_state_from() does not, since the solvers write and
-    // put back states through it.
-    void mark_ic_superseded_by_value();
+    // Assign the whole state as a caller does (Model.set_state): set_state_from,
+    // and each species the write changes is marked superseded exactly where its
+    // new value is not its declared initial condition's; one it leaves as it
+    // is keeps its mark. set_state_from() marks nothing, since the solvers
+    // write and put back states through it (issue #2120).
+    void assign_state_from(const double *in);
 
     // The prior phase's final species forward-sensitivity matrix dx/dθ, stored
     // row-major as [species_idx * n_params + param_idx] (n_species × n_params),

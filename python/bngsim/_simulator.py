@@ -720,7 +720,11 @@ def _warn_if_rows_start_off_the_current_state(model, what, remedy):
     word. So the message says so, and names ``Model.reset()`` for that case.
     """
     core = model._core
-    if np.array_equal(core.get_initial_state(), core.get_state(), equal_nan=True):
+    # A species set off its condition is off it where a set_param has moved the
+    # condition onto its value: the reset gives it the condition (issue #2120).
+    if not core.ic_superseded_species.size and np.array_equal(
+        core.get_initial_state(), core.get_state(), equal_nan=True
+    ):
         return
     _notices.warn(
         f"{what} from the model's initial conditions (Model.reset), not from its "
@@ -13006,7 +13010,9 @@ class Simulator:
             "advanced_since_baseline": bool(self._model._core.advanced_since_baseline),
             # ...and the species an assignment took off their initial
             # conditions (issue #2120).
-            "ic_superseded_species": self._model._core.ic_superseded_species.tolist(),
+            "ic_superseded_species": [
+                self._model.species_names[i] for i in self._model._core.ic_superseded_species
+            ],
         }
         self._snapshot_stack.append(copy.deepcopy(snap))
         logger.debug(
@@ -13082,7 +13088,9 @@ class Simulator:
         held = snapshot.get("ic_superseded_species")
         if held:
             core = self._model._core
-            core.ic_superseded_species = np.union1d(core.ic_superseded_species, held)
+            index = {n: i for i, n in enumerate(self._model.species_names)}
+            ours = [index[n] for n in held if n in index]
+            core.ic_superseded_species = np.union1d(core.ic_superseded_species, ours)
 
         # Recreate simulator with restored state
         self._recreate_interactive_sim()

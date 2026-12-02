@@ -2274,7 +2274,7 @@ class Model:
             # The species set that the state, now the baseline, has over the
             # loaded initial conditions, read before the save makes it the
             # baseline and clears the mark of a run's write-back (issue #2014).
-            held = self._start_set()
+            held = self._start_set(as_saved=True)
             self._core.save_concentrations()
             self._baseline_conc_set = held
             self._conc_set = None if held is None else dict(held)
@@ -2357,14 +2357,15 @@ class Model:
             )
         # set_state drops any pending seed (it cannot know an externally supplied
         # state's derivative) — so re-install this snapshot's own, if it has one.
-        self._core.set_state(snapshot)
+        # An assignment of the snapshot's values, which marks the species it
+        # moves as Model.set_state does (issue #2120).
+        self._core.assign_state(snapshot)
         self._core.ssa_counts_stored = key in self._named_ssa_counts  # issue #1463
         # A snapshot's history is not kept (issue #2014), but its superseded
         # initial conditions are, beside those its values differ from now
         # (issue #2120).
         self._conc_set = None
         core = self._core
-        core.mark_ic_superseded_by_value()
         held = self._named_ic_superseded.get(key)
         if held is not None and held.size:
             core.ic_superseded_species = np.union1d(core.ic_superseded_species, held)
@@ -2489,7 +2490,11 @@ class Model:
             self._ic_write_log.add(name)
 
     def _start_set(
-        self, state: np.ndarray | None = None, started_from: str | None = None
+        self,
+        state: np.ndarray | None = None,
+        started_from: str | None = None,
+        *,
+        as_saved: bool = False,
     ) -> dict[str, float] | None:
         """The species the caller set with :meth:`set_concentration` to a start
         of its own, by the model's name, with the value each was given, where
@@ -2514,7 +2519,10 @@ class Model:
         know of gives ``None``, never a claim the state does not bear out.
         *started_from* is :func:`bngsim._simulator._start_record`'s verdict on
         the state, where the caller has it: ``"initial"`` with none set needs
-        no look at the vector."""
+        no look at the vector. *as_saved* asks it of the state as a baseline
+        :meth:`save_concentrations` is about to save, where each species set
+        is listed (issue #2120): a species set to its condition's value there
+        holds that value through any later write of the parameter."""
         held = self._conc_set
         core = self._core
         if held is None or core.advanced_since_baseline:
@@ -2527,7 +2535,7 @@ class Model:
         if now.shape != initial.shape:
             return None
         index = {n: i for i, n in enumerate(core.species_names)}
-        if core.ic_baseline_saved:
+        if core.ic_baseline_saved or as_saved:
             # A saved baseline is a list of numbers, which no condition
             # reaches (the seeding retires every row): each species set in it
             # is a start of the caller's own.
@@ -2657,11 +2665,11 @@ class Model:
             If ``state`` is not 1-D or its length differs from
             :attr:`n_species`.
         """
-        self._core.set_state(np.asarray(state, dtype=np.float64))
-        # Each species the state takes off its initial condition is superseded
+        # Each species the write takes off its initial condition is superseded
         # until reset(), even where a set_param moves the condition onto its
-        # value later; one the state leaves on it is not (issue #2120).
-        self._core.mark_ic_superseded_by_value()
+        # value later; one it puts on the condition is not, and one it leaves
+        # as it is keeps its mark (issue #2120).
+        self._core.assign_state(np.asarray(state, dtype=np.float64))
         self._declared_ic_sens.clear()
         self._conc_set = None  # a vector of unknown history (issue #2014)
         if self._ic_write_log is not None:
@@ -2821,11 +2829,15 @@ class Model:
         superseded = set(self._core.ic_superseded_species.tolist())  # issue #2120
         # A saved baseline is reached by no parameter, as the core seeds it.
         refs = [] if self._core.ic_baseline_saved else self._core.species_ic_param_refs
-        for sp_i, p_i in refs:
+        divisors = list(self._core.species_ic_param_ref_divisors)
+        for k, (sp_i, p_i) in enumerate(refs):
             pname = pnames[p_i]
             if pname not in wanted or live[sp_i] != baseline[sp_i] or sp_i in superseded:
                 continue
-            out.setdefault(species[sp_i], {})[pname] = 1.0
+            # Over the volume the loader divides an amount-valued species by,
+            # as the core seeds it.
+            divisor = divisors[k] if k < len(divisors) else 1.0
+            out.setdefault(species[sp_i], {})[pname] = 1.0 / divisor
         return out
 
     def _ic_sensitivity_triples(self) -> tuple[list[tuple[int, int, float]], bool]:

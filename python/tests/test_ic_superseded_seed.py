@@ -244,11 +244,11 @@ def test_set_state_marks_each_species_it_takes_off_its_condition(tmp_path):
         m.set_param("k0", 2.0)
         return m
 
-    assert model()._core.ic_superseded_species.tolist() == [0]
     assert np.allclose(_sens(model(), "k0", "B"), 0.0, atol=1e-9)
     m = model()
     m.set_param("k0", 2.5)
     assert m.get_concentration("B") == 4.0
+    assert model()._core.ic_superseded_species.tolist() == [0]
 
 
 def test_a_species_set_to_the_value_its_condition_gives_still_follows_it(tmp_path):
@@ -259,9 +259,68 @@ def test_a_species_set_to_the_value_its_condition_gives_still_follows_it(tmp_pat
     m.set_param("k0", 2.0)
     assert m.get_concentration("B") == 4.0
     assert _sens(m, "k0", "B")[0] == pytest.approx(2.0)
+    m = _sbml(tmp_path)
+    state = m.get_state()
+    state[m.species_names.index("B")] = 3.0
+    m.set_state(state)
+    m.set_param("k0", 2.0)
+    assert m.get_concentration("B") == 4.0
+
+
+def test_an_assignment_that_leaves_a_species_as_it_is_leaves_its_mark(tmp_path):
+    # set_state(get_state()), a set_state that changes another species, and
+    # B set again to the 4 it holds are no assignment of B: its mark stays.
+    # Rewriting the marks from the values gave B its condition back.
+    def again(m: bngsim.Model) -> bngsim.Model:
+        m.set_state(m.get_state())
+        return m
+
+    def other(m: bngsim.Model) -> bngsim.Model:
+        state = m.get_state()
+        state[m.species_names.index("D")] = 1.0
+        m.set_state(state)
+        return m
+
+    def same(m: bngsim.Model) -> bngsim.Model:
+        m.set_concentration("B", 4.0)
+        return m
+
+    for write in (again, other, same):
+        assert np.allclose(_sens(write(_coincident(tmp_path)), "k0", "B"), 0.0, atol=1e-9)
+        m = write(_coincident(tmp_path))
+        m.set_param("k0", 2.5)
+        assert m.get_concentration("B") == 4.0, write.__name__
+
+
+def test_a_batch_from_a_set_species_on_its_moved_condition_warns(tmp_path):
+    # Its rows start from the initial conditions, B's condition at each row's
+    # k0: B = 5 at k0 = 2.5 over the caller's 4. That start differs from the
+    # model's state, which the warning says; the state's values alone hid it.
     m = _coincident(tmp_path)
-    m.set_state(m.get_state())
-    assert _sens(m, "k0", "B")[0] == pytest.approx(2.0)
+    with pytest.warns(UserWarning, match="initial conditions"):
+        rows = Simulator(m, method="ode").run_batch(params=[{"k0": 2.5}], **TIMES)
+    assert rows[0].species["B"][0] == 5.0
+
+
+def test_the_writers_keep_a_superseded_species_literal(tmp_path):
+    # Written as the parameter its condition names, A reloaded follows A0
+    # again: dA/dA0 = 1 where the source model gives 0, and A = 5 at A0 = 5.
+    from bngsim.convert import write_net, write_sbml
+
+    m = _net(tmp_path)
+    m.set_concentration("A()", 4.0)
+    m.set_param("A0", 4.0)
+    net = write_net(m)
+    species = net[net.index("begin species") : net.index("end species")]
+    assert "A() 4" in species and "A() A0" not in species
+    path = tmp_path / "again.net"
+    path.write_text(net, encoding="utf-8")
+    back = bngsim.Model.from_net(str(path))
+    back.set_param("A0", 5.0)
+    assert back.get_concentration("A()") == 4.0
+    with pytest.warns(bngsim.ConversionWarning, match="an assignment set its start to 4.0"):
+        sbml = write_sbml(m, strict=False)
+    assert "<initialAssignment" not in sbml
 
 
 # ─── What puts a state back puts the mark back ───────────────────────────────
@@ -310,12 +369,30 @@ def test_the_mark_survives_a_scan_snapshots_replicates_and_a_clone(tmp_path):
     other.set_param("k0", 2.0)
     Simulator(other, method="ode").restore(snap)
     assert holds(other)
+    # ...by name: onto a model that lists D before B, B is marked, not D.
+    first = SBML.index('<species id="B"')
+    block_end = SBML.index("</listOfSpecies>")
+    b_end = SBML.index('<species id="D"')
+    swapped = SBML[:first] + SBML[b_end:block_end] + SBML[first:b_end] + SBML[block_end:]
+    reordered = _sbml(tmp_path, swapped)
+    assert reordered.species_names == ["D", "B"]
+    reordered.set_param("k0", 2.0)
+    Simulator(reordered, method="ode").restore(snap)
+    assert reordered._core.ic_superseded_species.tolist() == [1]
+    assert holds(reordered)
     # run_replicates puts the model back as it found it.
     m = _coincident(tmp_path)
     Simulator(m, method="ssa").run_replicates(2, t_span=(0, 1), n_points=2, seed=1)
     assert holds(m)
     # A clone keeps it.
     assert holds(_coincident(tmp_path).clone())
+
+
+def test_a_bad_mark_is_refused_before_any_mark_is_cleared(tmp_path):
+    m = _coincident(tmp_path)
+    with pytest.raises(IndexError):
+        m._core.ic_superseded_species = [99]
+    assert m._core.ic_superseded_species.tolist() == [0]
 
 
 def test_a_failed_run_from_the_initial_state_puts_the_mark_back(tmp_path, monkeypatch):
@@ -329,9 +406,9 @@ def test_a_failed_run_from_the_initial_state_puts_the_mark_back(tmp_path, monkey
         patch.setattr(Simulator, "_ode_run", fail)
         with pytest.raises(bngsim.SimulationError):
             sim.run(**TIMES, start="initial")
-    assert m.get_concentration("B") == 4.0 and m._core.ic_superseded_species.tolist() == [0]
     m.set_param("k0", 2.5)
     assert m.get_concentration("B") == 4.0
+    assert m._core.ic_superseded_species.tolist() == [0]
 
 
 def test_a_saved_baseline_is_seeded_by_no_parameter_in_the_core_seeding(tmp_path, monkeypatch):
@@ -356,6 +433,33 @@ def test_a_saved_baseline_is_seeded_by_no_parameter_in_the_core_seeding(tmp_path
     np.testing.assert_allclose(_central(a, 1.5), 0.0, atol=1e-9)
     assert np.allclose(_sens(saved(), "A0", "A()"), 0.0, atol=1e-9)
     assert saved().effective_ic_sensitivity() == {}
+
+
+def test_the_core_seeding_divides_an_amount_by_its_volume(tmp_path, monkeypatch):
+    # B, declared in amounts, starts at k0 in c of size 2: its stored start
+    # is k0/2, so dB/dk0 = 0.5. The core's own loop seeded 1.
+    import bngsim._codegen as codegen
+
+    text = AMOUNT.replace('initialAmount="10"', 'initialAmount="0"').replace(
+        "    <listOfReactions>",
+        """    <listOfInitialAssignments>
+      <initialAssignment symbol="B">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>k0</ci></math>
+      </initialAssignment>
+    </listOfInitialAssignments>
+    <listOfReactions>""",
+    )
+
+    def b0(k0: float) -> np.ndarray:
+        m = _sbml(tmp_path, text)
+        m.set_param("k0", k0)
+        return Simulator(m, method="ode").run(**TIMES, **TIGHT).species["B"][:1]
+
+    np.testing.assert_allclose(_central(b0, 1.5), 0.5, rtol=1e-8)
+    assert _sens(_sbml(tmp_path, text), "k0", "B")[0] == pytest.approx(0.5)
+    monkeypatch.setattr(codegen, "compute_ic_param_sens_seed", lambda core: [])
+    assert _sens(_sbml(tmp_path, text), "k0", "B")[0] == pytest.approx(0.5)
+    assert _sbml(tmp_path, text).effective_ic_sensitivity() == {"B": {"k0": 0.5}}
 
 
 # ─── The record, a rerun and the engine checks ───────────────────────────────
@@ -383,6 +487,22 @@ def test_the_record_and_a_rerun_say_the_start_is_the_callers(tmp_path):
     m.set_concentration("B", 3.0)
     r = Simulator(m, method="ode").run(**TIMES)
     assert r.record["run"]["concentrations_set"] == {}
+
+
+def test_a_species_set_to_its_conditions_value_and_saved_is_the_callers(tmp_path):
+    """Control: main got this right, and the first version of this fix did
+    not. Saved, B's 3 is a number that k0 = 2 does not move, where the file's
+    condition gives 4: the record lists it, and the engines are given it."""
+    path = tmp_path / "m.xml"
+    path.write_text(SBML, encoding="utf-8")
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 3.0)
+    m.save_concentrations()
+    m.set_param("k0", 2.0)
+    r = Simulator(m, method="ode").run(**TIMES)
+    assert r.species["B"][0] == 3.0 and r.record["run"]["concentrations_set"] == {"B": 3.0}
+    run = _check.file_run(_check._Context(r, r.record, None), "second_engine", "libRoadRunner")
+    assert isinstance(run, _check.FileRun) and run.starts == {"B": 3.0}, run
 
 
 def test_the_engines_are_given_a_set_start_equal_to_the_files(tmp_path):
