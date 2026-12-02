@@ -2479,7 +2479,8 @@ def read_sedml_protocol(source: str | Path, *, sbml: str | Path | None = None):
     :class:`~bngsim.ConversionWarning`, and recorded in the spec's ``lossy``
     list, which :func:`bngsim.run_protocol` refuses unless ``allow_lossy``. A
     kinetic law's local parameter is named as the SBML loader names it,
-    ``_lp_<reaction>_<id>``.
+    ``_lp_<reaction>_<id>``, with a suffix where a model id is spelled so,
+    as read from *sbml* where it is given.
 
     Parameters
     ----------

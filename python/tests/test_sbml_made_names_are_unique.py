@@ -543,6 +543,25 @@ def test_a_local_parameters_display_name_is_kept_under_the_name_the_load_gave():
     }
 
 
+def test_a_renamed_species_carrier_is_not_reported():
+    """A species ``log``, an evaluator's word, is held as ``_ant_log``; its
+    initial value a*b is carried by ``_ic_log``, a carrier like any other:
+    the row is d/da = b = 2 and d/db = a = 1.5, with no ``_ic_log`` entry."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = bngsim.Model.from_sbml_string(
+            document(
+                species_=species("log", 0),
+                parameters=parameter("a", 1.5) + parameter("b", 2),
+                assignments=f'<initialAssignment symbol="log">{MATH}<apply><times/>'
+                "<ci>a</ci><ci>b</ci></apply></math></initialAssignment>",
+                reactions=R_LOCAL_K,
+            )
+        )
+    assert "_ant_log" in model.species_names and "_ic_log" in model.param_names
+    assert model.effective_ic_sensitivity()["_ant_log"] == {"a": 2.0, "b": 1.5}
+
+
 # ─── the names themselves ─────────────────────────────────────────────────────
 
 
@@ -901,6 +920,10 @@ def test_another_engines_name_for_a_local_parameter_is_read_from_its_ids():
     text = document(parameters=parameter("_lp_R_k", 7), reactions=R_LOCAL_K)
     names = sbml_local_param_names(libsbml.readSBMLFromString(text).getModel())
     assert names == {("R", "k"): "_lp_R_k_1"}
-    assert bngsim_ids(["_lp_R_k_1", "_lp_R_k", "C"], names) == ["R_k", "_lp_R_k", "C"]
+    ids = {"C", "S", "R", "_lp_R_k"}
+    assert bngsim_ids(["_lp_R_k_1", "_lp_R_k", "C"], names, ids) == ["R_k", "_lp_R_k", "C"]
+    # A comp model's submodel local (``_lp_sub__R_k`` once flattened) is no
+    # local of the file as written and no id of it: still a local's name.
+    assert bngsim_ids(["_lp_sub__R_k"], names, ids) == ["sub__R_k"]
     # With no names given, the prefix alone says what is a local parameter.
     assert bngsim_ids(["_lp_R_k", "C"]) == ["R_k", "C"]

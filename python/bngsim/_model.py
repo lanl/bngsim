@@ -4084,7 +4084,8 @@ class Model:
           at load went into. Synthesized slots (:attr:`param_is_internal`) are
           left out, and for SBML every parameter the loader made: the list is
           the file's own, its compartments and its reactions' local ones
-          (``_lp_<reaction>_<id>``).
+          (``_lp_<reaction>_<id>``, with a suffix where a model id is spelled
+          so).
         * ``compartments`` (SBML and Antimony only): ``name``, the file's
           ``id`` where bngsim renamed it, ``size`` (where a run from the
           initial state starts: the parameter's value, which ``set_param``
@@ -4119,9 +4120,9 @@ class Model:
           function's ``expression``) or ``"rate_rule"``, and a ``multiplier``
           other than 1. For SBML, as the file writes them: ``id``,
           ``rate_law`` ``"kinetic_law"`` with the law as ``rate``, in the
-          model's names (a local parameter as ``_lp_<reaction>_<id>``, the
-          parameter the run reads), ``reversible``, and ``modifiers`` and
-          ``fast`` where set.
+          model's names (a local parameter as ``_lp_<reaction>_<id>``, with a
+          suffix where a model id is spelled so: the parameter the run
+          reads), ``reversible``, and ``modifiers`` and ``fast`` where set.
         * ``events``: ``id``, ``trigger``, what it ``assigns``, and its
           ``delay`` where it has one.
         * ``omitted``: how many entries each list lost to ``limit``.
