@@ -15,7 +15,9 @@ import copy
 import json
 import math
 import sys
+import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import bngsim
 import numpy as np
@@ -30,6 +32,7 @@ KEYS = [
     "required_not_passed",
     "method",
     "stochastic",
+    "n_runs",
     "rtol",
     "atol",
     "drift",
@@ -113,8 +116,262 @@ def test_a_check_named_runs_alone_and_unknown_names_are_refused():
 def test_a_stack_is_refused():
     sim = Simulator(examples.load("decay"), method="ode")
     stack = sim.run_batch(t_span=(0, 1), n_points=3, params=[{"k": 1.0}, {"k": 2.0}], squeeze=True)
-    with pytest.raises(UsageError, match="stack"):
+    with pytest.raises(UsageError, match="stack") as e:
         stack.check()
+    # It says what the rows differ in, and what to do (issue #2017).
+    assert "run.parameters.k" in str(e.value) and "Check each row" in str(e.value)
+    assert e.value.details["rows_differ"] == stack.record["rows_differ"]
+
+
+def test_a_stack_of_stochastic_runs_that_are_not_replicates_is_refused():
+    # Rows at different parameters, or from different starts, are no draws of
+    # one run, so their mean has no standard error to report.
+    ssa = Simulator(examples.load("birth_death"), method="ssa")
+    kdeg = [{"kdeg": 0.1}, {"kdeg": 0.2}]
+    scan = ssa.run_batch(t_span=(0, 1), n_points=3, params=kdeg, seed=1, squeeze=True)
+    with pytest.raises(UsageError, match="run.parameters.kdeg"):
+        scan.check()
+    first = ssa.run(t_span=(0, 1), n_points=3, seed=1)
+    with pytest.warns(bngsim.LiveStartWarning):
+        second = ssa.run(t_span=(0, 1), n_points=3, seed=2)
+    with pytest.raises(UsageError, match="run.start"):
+        Result.squeeze([first, second]).check()
+    with pytest.raises(UsageError, match="seed"):
+        Result.squeeze([first, first]).check()  # one draw twice
+    ode = Simulator(examples.load("decay"), method="ode")
+    alike = Result.squeeze([ode.run(t_span=(0, 1), n_points=3, start="initial") for _ in "ab"])
+    with pytest.raises(UsageError, match="deterministic method ode"):
+        alike.check()
+    t = np.linspace(0, 1, 3)
+    block = np.ones((2, 3, 1))
+    bare = Result(_time=t, _species=block, _observables=block)
+    with pytest.raises(UsageError, match="record"):
+        bare.check()
+    bare._record_frozen = {"run": {"method": "ssa", "seed": None}}  # an older file's
+    with pytest.raises(UsageError, match="does not say how its rows were run"):
+        bare.check()
+
+
+# ─── A stack of replicates (issue #2017) ─────────────────────────────────────
+
+
+def test_rows_from_one_start_written_two_ways_are_replicates():
+    # The start is the start_state and its digest; whether set_concentration
+    # or set_state wrote it is concentrations_set, which may differ between
+    # draws of one run (issue #2014).
+    rows = []
+    for how in ("set_concentration", "set_state"):
+        model = examples.load("birth_death")
+        name = model.species_names[0]
+        if how == "set_concentration":
+            model.set_concentration(name, 40.0)
+        else:
+            state = model.get_state().copy()
+            state[0] = 40.0
+            model.set_state(state)
+        sim = Simulator(model, method="ssa")
+        rows.append(sim.run(t_span=(0, 1), n_points=3, seed=11 + len(rows)))
+    assert [r.record["run"]["concentrations_set"] for r in rows] == [{name: 40.0}, None]
+    stack = Result.squeeze(rows)
+    assert "run.concentrations_set" in stack.record["rows_differ"]
+    assert [c["name"] for c in stack.check()["checks"]] == ["replicates"]
+
+
+def _replicates(n: int = 20, t_end: float = 10.0, seed: int = 1) -> Result:
+    sim = Simulator(examples.load("birth_death"), method="ssa")
+    return sim.run_replicates(n, t_span=(0, t_end), n_points=11, seed=seed, squeeze=True)
+
+
+def test_a_replicate_stack_gives_each_mean_and_its_standard_error_at_each_time():
+    stack = _replicates()
+    rep = stack.check()
+    assert list(rep)[: len(KEYS) - 3] == KEYS[:-3] and list(rep)[-3:] == KEYS[-3:]
+    assert rep["n_runs"] == 20 and rep["stochastic"] is True and rep["method"] == "ssa"
+    (c,) = rep["checks"]
+    assert c["name"] == "replicates" and c["status"] == "info"
+    assert list(c)[: len(CHECK_KEYS)] == CHECK_KEYS
+    assert c["n_replicates"] == 20 and c["changed"] == {}
+    assert c["time"] == [float(x) for x in stack.time]
+    (col,) = c["columns"]
+    assert col["name"] == "A"
+    a = np.asarray(stack.observables)[:, :, 0]
+    sd = a.std(axis=0, ddof=1)
+    assert col["mean"] == pytest.approx(a.mean(axis=0), rel=1e-12)
+    assert col["se"] == pytest.approx(sd / math.sqrt(20), rel=1e-12)
+    assert col["n"] == [20] * 11
+    assert (col["mean_last"], col["se_last"], col["n_last"]) == (
+        col["mean"][-1],
+        col["se"][-1],
+        20,
+    )
+    assert col["sd_last"] == pytest.approx(sd[-1], rel=1e-12)
+    assert col["se_last"] == pytest.approx(23.01, abs=0.01)  # the issue's number
+    assert col["relative_se_last"] == pytest.approx(col["se_last"] / col["mean_last"])
+    assert c["value"] == pytest.approx(col["relative_se_last"]) and c["worst_column"] == "A"
+    # The means are the closed form's, within their standard errors.
+    exact = examples.exact("birth_death", stack.time)["A"]
+    z = (np.array(col["mean"][1:]) - exact[1:]) / np.array(col["se"][1:])
+    assert np.all(np.abs(z) < 5), z
+    # It judges nothing, so the report is not ok, and says what to report.
+    assert rep["ok"] is False and rep["n_info"] == 1 and rep["n_pass"] == 0
+    assert "standard error" in rep["next"] and "20 replicates" in rep["next"]
+    assert "under 1%" in rep["next"]
+    head = str(rep).splitlines()[0]
+    assert head.startswith("NOT OK: 0 passed") and "1 judged nothing" in head, head
+    assert json.loads(json.dumps(rep, allow_nan=False)) == rep
+
+
+def test_next_says_how_many_replicates_bring_the_largest_relative_error_under_one_percent():
+    stack = _replicates(n=12, t_end=0.05)  # about 50 molecules: a noisy mean
+    rep = stack.check()
+    (c,) = rep["checks"]
+    (col,) = c["columns"]
+    rel = col["relative_se_last"]
+    assert rel > _check.RELATIVE_SE_TARGET == 0.01
+    need = math.ceil(12 * (rel / 0.01) ** 2)
+    assert f"about {need} replicates" in rep["next"], rep["next"]
+    assert "A" in rep["next"]
+
+
+def test_a_column_whose_mean_is_zero_has_no_relative_error():
+    stack = _replicates(n=4, t_end=1.0)
+    obs = np.array(stack.observables, dtype=float)
+    stack._observables = np.concatenate([obs, np.zeros_like(obs), -obs], axis=2)
+    stack._observable_names = ["A", "Z", "minus_A"]
+    (c,) = stack.check()["checks"]
+    a, z, minus = c["columns"]
+    assert z["name"] == "Z" and z["mean_last"] == 0.0 and z["se_last"] == 0.0
+    assert z["relative_se_last"] is None
+    # A negative mean's relative error is over its size.
+    assert minus["mean_last"] == -a["mean_last"] and minus["se_last"] == a["se_last"]
+    assert minus["relative_se_last"] == a["relative_se_last"] > 0
+    assert c["worst_column"] == "A"
+
+
+def test_a_replicate_stack_with_no_columns_says_so():
+    stack = _replicates(n=3, t_end=1.0)
+    empty = np.zeros(np.asarray(stack.observables).shape[:2] + (0,))
+    stack._observables, stack._observable_names = empty, []
+    stack._species, stack._species_names = empty.copy(), []
+    rep = stack.check()
+    (c,) = rep["checks"]
+    assert c["columns"] == [] and c["value"] is None
+    assert "no observable or species column" in rep["next"]
+
+
+def test_a_replicate_stack_takes_no_replicates_and_no_deterministic_check():
+    stack = _replicates(n=3, t_end=1.0)
+    with pytest.raises(UsageError, match="over its own rows"):
+        stack.check(replicates=5)
+    rep = stack.check("all")
+    assert [c["name"] for c in rep["checks"]] == ["replicates"]
+    (c,) = stack.check("tolerance")["checks"]
+    assert c["status"] == "unsupported" and "stochastic" in c["note"]
+    rep = stack.check(require=["second_engine"])
+    assert rep["ok"] is False and rep["required_not_passed"] == ["second_engine"]
+    assert "second_engine was required and did not pass" in rep["next"]
+    with pytest.raises(UsageError, match="cannot take 'replicates'"):
+        stack.check(require=["replicates"])
+
+
+def test_a_point_with_one_finite_replicate_has_no_standard_error_and_says_so():
+    stack = _replicates(n=3, t_end=1.0)
+    obs = np.array(stack.observables, dtype=float)
+    obs[1:, 5:, 0] = np.nan
+    stack._observables = obs
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no "degrees of freedom" warning
+        rep = stack.check()
+    (c,) = rep["checks"]
+    (col,) = c["columns"]
+    assert col["n"] == [3] * 5 + [1] * 6
+    assert col["se"][5:] == [None] * 6 and None not in col["se"][:5]
+    assert col["mean"][5:] == [float(x) for x in obs[0, 5:, 0]]
+    assert col["sd_last"] is None and col["se_last"] is None and col["n_last"] == 1
+    assert c["value"] is None and c["worst_column"] is None
+    assert "two or more" in rep["next"]
+    json.dumps(rep, allow_nan=False)
+    # One replicate is one run, not a stack: its check reruns it at other seeds.
+    one = _replicates(n=1, t_end=1.0)
+    (c,) = one.check()["checks"]
+    assert c["n_replicates"] == 10 and "z" in c["columns"][0]
+
+
+def test_a_stack_that_counts_a_draw_twice_is_refused():
+    def ensemble():
+        sim = Simulator(examples.load("birth_death"), method="ssa")
+        return sim.run_replicates(20, t_span=(0, 10), n_points=3, seed=1)
+
+    with pytest.raises(UsageError, match="20 of its 40 rows repeat another row's seed"):
+        Result.squeeze(ensemble() + ensemble()).check()
+
+
+def test_reruns_at_other_seeds_are_checked_as_replicates():
+    sim = Simulator(examples.load("birth_death"), method="ssa")
+    r = sim.run(t_span=(0, 1), n_points=11, seed=1)
+    stack = Result.squeeze([r] + [r.rerun(seed=k) for k in range(2, 6)])
+    (c,) = stack.check()["checks"]
+    assert c["status"] == "info" and c["n_replicates"] == 5
+    a = np.asarray(stack.observables)[:, :, 0]
+    assert c["columns"][0]["se"][1:] == pytest.approx(
+        list(a.std(axis=0, ddof=1)[1:] / math.sqrt(5)), rel=1e-12
+    )
+
+
+def test_next_says_how_many_replicates_a_standard_error_rests_on():
+    rep = _replicates(n=2, t_end=1.0).check()
+    assert "over 2 replicates" in rep["next"]
+    # 1/sqrt(2(n - 1)): from two replicates a standard error is good to 71%.
+    assert "uncertain by about 71% of itself" in rep["next"], rep["next"]
+    rep = _replicates(n=20).check()
+    assert "over 20 replicates" in rep["next"] and "about 16% of itself" in rep["next"]
+
+
+def test_the_count_needed_is_over_the_worst_columns_finite_replicates():
+    stack = _replicates(n=12, t_end=0.05)
+    obs = np.array(stack.observables, dtype=float)
+    obs[:3, -1, 0] = np.nan  # A's last value is finite in 9 of the 12
+    stack._observables = obs
+    (c,) = stack.check()["checks"]
+    (col,) = c["columns"]
+    assert col["n_last"] == 9
+    ok = obs[3:, -1, 0]
+    assert col["se_last"] == pytest.approx(ok.std(ddof=1) / 3.0, rel=1e-12)
+    need = math.ceil(9 * (col["relative_se_last"] / 0.01) ** 2)
+    assert f"about {need} replicates" in stack.check()["next"]
+
+
+def test_a_standard_error_that_overflows_is_none_and_said_so():
+    stack = _replicates(n=4, t_end=1.0)
+    obs = np.array(stack.observables, dtype=float)
+    obs[:, -1, 0] = [1e200, 3e200, 1e200, 0.0]
+    stack._observables = obs
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no overflow warning
+        rep = stack.check()
+    (col,) = rep["checks"][0]["columns"]
+    assert col["se_last"] is None and col["n_last"] == 4
+    assert "no standard error is a finite share of its mean" in rep["next"], rep["next"]
+
+
+def test_a_replicate_stack_is_checked_from_a_file(tmp_path):
+    pytest.importorskip("h5py")
+    stack = _replicates(n=5, t_end=1.0)
+    stack.save(tmp_path / "reps.h5")
+    back = Result.load(tmp_path / "reps.h5")
+    (c,) = back.check()["checks"]
+    assert c["status"] == "info" and c["n_replicates"] == 5
+    assert c["columns"] == stack.check()["checks"][0]["columns"]
+
+
+def test_one_runs_report_has_no_n_runs_and_points_to_the_replicates():
+    r = Simulator(examples.load("birth_death"), method="ssa").run(
+        t_span=(0, 1), n_points=3, seed=1
+    )
+    rep = r.check()
+    assert rep["n_runs"] is None
+    assert "squeeze=True" in rep["next"]
+    assert _run().check()["n_runs"] is None
 
 
 def test_a_result_with_no_record_has_nothing_to_check():
@@ -359,11 +616,12 @@ def test_the_second_engine_runs_at_the_runs_parameters_and_names_them(monkeypatc
     m.set_param("kf", 0.02)
     c = _second(Simulator(m, method="ode").run(t_span=(0, 10), n_points=21))
     assert c["status"] == "pass", c
-    assert c["applied"] == {"parameters": {"kf": 0.02}, "sample_times": None}
+    assert c["applied"] == {"parameters": {"kf": 0.02}, "concentrations": {}, "sample_times": None}
     assert c["note"].endswith("; libRoadRunner was given the run's kf = 0.02"), c["note"]
     # A run at the file's own parameters is given nothing.
     c = _second(_run("binding"))
-    assert c["status"] == "pass" and c["applied"] == {"parameters": {}, "sample_times": None}
+    assert c["status"] == "pass"
+    assert c["applied"] == {"parameters": {}, "concentrations": {}, "sample_times": None}
     assert "was given" not in c["note"]
     # A verdict that judged nothing says nothing of what the engine was given.
     m = examples.load("binding", format="sbml")
@@ -445,7 +703,11 @@ def test_the_second_engine_is_compared_at_the_runs_sample_times(monkeypatch):
     c = _second(r)
     assert c["status"] == "pass", c
     assert asked == [[0.0, 3.0, 7.0, 10.0]]
-    assert c["applied"] == {"parameters": {"kf": 0.02}, "sample_times": [0.0, 3.0, 7.0, 10.0]}
+    assert c["applied"] == {
+        "parameters": {"kf": 0.02},
+        "concentrations": {},
+        "sample_times": [0.0, 3.0, 7.0, 10.0],
+    }
     assert c["note"].endswith("libRoadRunner was given the run's kf = 0.02, its 4 sample times")
     # A first sample past the start: libRoadRunner starts where the run did,
     # and that row is not compared.
@@ -569,6 +831,358 @@ def test_only_a_global_parameter_no_rule_or_assignment_sets_is_given(tmp_path):
     assert _check._not_settable(doc, "kr") == "the file sets it by a rule"
     assert _check._not_settable(doc, "c") == "it is a compartment's size"
     assert _check._not_settable(doc, "_V0_c") == "the file has no global parameter of that id"
+
+
+# ─── The second engine from a start the caller set (issue #2014) ────────────
+
+
+def _starts_at_twice(monkeypatch, species: str) -> None:
+    """Every run bngsim makes, the check's reruns among them, starts from
+    twice the value *species* holds, and records the start, and the species
+    the caller set, as the model holds them: bngsim applying another start
+    than the one it reports. Its own checks agree with it; a reference given
+    the reported start must not. Nothing of libRoadRunner's is changed."""
+    real_run = Simulator.run
+
+    def run(self, *a, **kw):
+        model = self._model
+        held = model._conc_set
+        start = np.array(model.get_state(), dtype=np.float64)
+        doubled = start.copy()
+        doubled[model.species_names.index(species)] *= 2.0
+        model._core.set_state(doubled)  # under the model's tracking
+        out = real_run(self, *a, **kw)
+        start.setflags(write=False)
+        out._start_state, out._start_state_sha256 = start, None
+        out._run_info = out._run_info._replace(
+            concentrations_set=None if held is None else dict(held)
+        )
+        return out
+
+    monkeypatch.setattr(Simulator, "run", run)
+
+
+def test_the_second_engine_is_given_the_species_the_caller_set(monkeypatch):
+    # A start set by set_concentration was a skip ("it continued another run,
+    # or a species was set"): the record could not tell the two apart. Now it
+    # names the species the caller set, and libRoadRunner is given them.
+    pytest.importorskip("roadrunner")
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", 2.5)
+    r = Simulator(m, method="ode").run(t_span=(0, 10), n_points=21)
+    assert r.started_from == "live" and r.record["run"]["concentrations_set"] == {"A": 2.5}
+    c = _second(r)
+    assert c["status"] == "pass", c
+    assert c["applied"] == {"parameters": {}, "concentrations": {"A": 2.5}, "sample_times": None}
+    assert c["note"].endswith("; libRoadRunner was given the run's start A = 2.5"), c["note"]
+    # With a parameter and sample times besides.
+    m = examples.load("binding", format="sbml")
+    m.set_param("kf", 0.02)
+    m.set_concentration("B", 40.0)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 10), sample_times=[0, 3, 7, 10]))
+    assert c["status"] == "pass", c
+    assert c["applied"] == {
+        "parameters": {"kf": 0.02},
+        "concentrations": {"B": 40.0},
+        "sample_times": [0.0, 3.0, 7.0, 10.0],
+    }
+    assert c["note"].endswith(
+        "libRoadRunner was given the run's kf = 0.02, start B = 40, its 4 sample times"
+    ), c["note"]
+    # A species set to the file's own start is no change, and none is given.
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", m.get_concentration("A"))
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 10), n_points=21))
+    assert c["status"] == "pass" and c["applied"]["concentrations"] == {}, c
+    # A record whose start does not hold the value it says was set (a file
+    # edited, say) is not believed.
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", 2.5)
+    r = Simulator(m, method="ode").run(t_span=(0, 10), n_points=21)
+    r._run_info = r._run_info._replace(concentrations_set={"A": 3.0})
+    c = _second(r)
+    assert c["status"] == "skip", c
+    assert c["note"] == "the run's start holds A = 2.5, not the 3 set_concentration gave it"
+    # Nor is one whose set start carries the events' state of an earlier run.
+    r._run_info = r._run_info._replace(
+        concentrations_set={"A": 2.5}, start_carry=((0.0, [True], []), False)
+    )
+    c = _second(r)
+    assert c["status"] == "skip" and "events' state an earlier run left" in c["note"], c
+    # A rerun starts where the run did, and says what was set in that start.
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", 2.5)
+    again = Simulator(m, method="ode").run(t_span=(0, 10), n_points=21).rerun()
+    assert again.record["run"]["concentrations_set"] == {"A": 2.5}
+    c = _second(again)
+    assert c["status"] == "pass" and c["applied"]["concentrations"] == {"A": 2.5}, c
+    # bngsim starting from another value than the one it records is a diff:
+    # libRoadRunner started from the recorded one.
+    _starts_at_twice(monkeypatch, "A")
+    m = examples.load("binding", format="sbml")
+    m.set_concentration("A", 2.5)
+    r = Simulator(m, method="ode").run(t_span=(0, 10), n_points=21)
+    assert r.species["A"][0] == 5.0 and r.record["run"]["start_state"][0] == 2.5
+    assert r.record["run"]["concentrations_set"] == {"A": 2.5}
+    by = _by_name(r.check(["tolerance", "second_engine"]))
+    assert by["tolerance"]["status"] == "pass", by["tolerance"]
+    c = by["second_engine"]
+    assert c["status"] == "diff" and c["applied"]["concentrations"] == {"A": 2.5}, c
+
+
+def test_the_second_engine_gives_a_species_held_in_amounts_its_amount(tmp_path):
+    # set_concentration takes a concentration. A species the file declares in
+    # amounts (hasOnlySubstanceUnits), in a compartment of size 2, is given
+    # libRoadRunner as twice that amount; given the value as the amount, A
+    # would start at half the run's start.
+    roadrunner = pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          compartment c = 2
+          species A in c, B in c
+          substanceOnly species A
+          A = 100; B = 3
+          k = 0.02
+          J1: A + B -> ; k*A*B
+        end
+        """,
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("A", 7.0)
+    m.set_concentration("B", 4.0)
+    r = Simulator(m, method="ode").run(t_span=(0, 5), n_points=11)
+    assert r.species["A"][0] == 7.0 and r.observables["A"][0] == 14.0
+    c = _second(r)
+    assert c["status"] == "pass", c
+    assert c["applied"]["concentrations"] == {"A": 7.0, "B": 4.0}
+    # The naive reading: 7 given as A's amount.
+    rr = roadrunner.RoadRunner(str(path))
+    rr.setValue("A", 7.0)
+    rr.setValue("[B]", 4.0)
+    naive = np.asarray(rr.simulate(0, 5, 11, ["[A]"]), dtype=float)[:, 0]
+    assert naive[0] == 3.5
+    assert np.all(np.abs(naive - r.species["A"]) > 0.1 * np.abs(r.species["A"]))
+
+
+def test_the_second_engine_leaves_what_the_file_derives_from_a_set_start(tmp_path):
+    # D starts at 2*B by an initial assignment. set_concentration of B moves
+    # B alone in bngsim, and D starts at 6; libRoadRunner given B's initial
+    # value and reset would compute D = 10 from it. Given B's value after the
+    # reset, it leaves D at 6. D itself, an initial assignment's species, is
+    # set as any species is.
+    roadrunner = pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          compartment c = 1.5
+          species B in c, D in c
+          B = 3
+          D = 2*B
+          k1 = 0.3; k2 = 0.2
+          J1: B -> ; k1*B
+          J2: D -> ; k2*D
+        end
+        """,
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 5.0)
+    r = Simulator(m, method="ode").run(t_span=(0, 5), n_points=11)
+    assert r.species["D"][0] == 6.0
+    c = _second(r)
+    assert c["status"] == "pass" and c["applied"]["concentrations"] == {"B": 5.0}, c
+    rr = roadrunner.RoadRunner(str(path))
+    rr.setValue("init([B])", 5.0)
+    rr.reset()
+    assert rr["[D]"] == 10.0
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("D", 1.0)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 5), n_points=11))
+    assert c["status"] == "pass" and c["applied"]["concentrations"] == {"D": 1.0}, c
+
+
+def test_a_start_the_caller_did_not_set_is_still_a_skip():
+    # The engine is given what the file and the caller gave, never a state
+    # bngsim computed: a run that continued another, set_state and a
+    # restored named snapshot keep their skip, and a species set after a run
+    # is set on a state that run computed.
+    pytest.importorskip("roadrunner")
+
+    def model() -> bngsim.Model:
+        return examples.load("binding", format="sbml")
+
+    m = model()
+    sim = Simulator(m, method="ode")
+    sim.run(t_span=(0, 1), n_points=3)
+    m.set_concentration("A", 2.5)
+    after_a_run = sim.run(t_span=(0, 1), n_points=3)
+    m = model()
+    m.set_state(m.get_state() * 0.5)
+    by_set_state = Simulator(m, method="ode").run(t_span=(0, 1), n_points=3)
+    m = model()
+    m.set_concentration("A", 2.5)
+    m.save_concentrations("dose")
+    m.reset()
+    m.restore_concentrations("dose")
+    restored = Simulator(m, method="ode").run(t_span=(0, 1), n_points=3)
+    # Simulator.restore writes a snapshot's species through set_concentration,
+    # and a snapshot may hold a state a run computed: here, saved, so that the
+    # snapshot carries no mark of the run, and restored on another model.
+    m = model()
+    sim = Simulator(m, method="ode")
+    sim.run(t_span=(0, 3), n_points=4)
+    m.save_concentrations()
+    snap = sim.snapshot()
+    other = Simulator(model(), method="ode")
+    other.restore(snap)
+    from_a_snapshot = other.run(t_span=(0, 3), n_points=4)
+    for r in (after_a_run, by_set_state, restored, from_a_snapshot):
+        assert r.started_from == "live" and r.record["run"]["concentrations_set"] is None
+        c = _second(r)
+        assert c["status"] == "skip" and "continued another run, or set_state" in c["note"], c
+        assert "applied" not in c
+    # A record from before bngsim said which species a start set says so.
+    ctx = SimpleNamespace(rec={"model": {}}, run={"started_from": "live"})
+    c = _check.file_run(ctx, "second_engine", "libRoadRunner")
+    assert c["status"] == "skip" and "from an earlier bngsim" in c["note"], c
+
+
+def test_a_species_a_set_param_put_back_on_its_initial_condition_is_not_set(tmp_path):
+    # B set to the 3 its initial assignment gives, then k0 = 2 re-doses it to
+    # 4 from the file; A set afterwards. The start is the file's at k0 = 2
+    # with A set: B is no longer the caller's, and the run is checked with A
+    # alone given. It was a skip that blamed another run or set_state.
+    pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          species A, B, D
+          k0 = 1.5; k1 = 0.3
+          A = 4; B = 2*k0; D = 0
+          J1: A -> B; k1*A
+          J2: B -> D; 0.05*B
+        end
+        """,
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 3.0)
+    m.set_param("k0", 2.0)
+    m.set_concentration("A", 7.0)
+    assert m.get_concentration("B") == 4.0
+    r = Simulator(m, method="ode").run(t_span=(0, 5), n_points=11)
+    assert r.record["run"]["concentrations_set"] == {"A": 7.0}
+    c = _second(r)
+    assert c["status"] == "pass", c
+    assert c["applied"]["parameters"] == {"k0": 2.0}
+    assert c["applied"]["concentrations"] == {"A": 7.0}
+
+
+@pytest.mark.parametrize("t0", ["false", "true"])
+def test_a_set_start_in_a_file_with_events_is_a_skip(tmp_path, t0):
+    # libRoadRunner reads each trigger at the file's start when it loads the
+    # file, and fires a t0=false event there, before a start can be set: with
+    # B set to 5 over the file's 1, bngsim fires E1 at t = 0 (C = 10) and
+    # libRoadRunner did not, a false diff. With t0=true this model agrees,
+    # but libRoadRunner still holds the trigger's value at the file's start,
+    # so a set start in a file with events is not given in either case.
+    pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        f"""
+        model m
+          species A, B, C
+          A = 4; B = 1; C = 0
+          k1 = 0.01
+          J1: A -> B; k1*A
+          E1: at (B > 3), t0={t0}: C = C + 10
+        end
+        """,
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 5.0)
+    r = Simulator(m, method="ode").run(t_span=(0, 2), n_points=5)
+    c = _second(r)
+    assert c["status"] == "skip", c
+    assert c["note"] == (
+        "the run's start sets B = 5 (set_concentration), and the file has events, whose "
+        "triggers libRoadRunner reads at the file's start, not the run's"
+    )
+    # From the file's own start, the events are libRoadRunner's to run.
+    r = Simulator(bngsim.Model.load(str(path)), method="ode").run(t_span=(0, 2), n_points=5)
+    assert _second(r)["status"] == "pass"
+
+
+def test_a_set_species_the_engine_cannot_be_given_is_a_skip_with_its_reason(tmp_path):
+    import libsbml
+
+    pytest.importorskip("roadrunner")
+    path = _sbml(
+        tmp_path,
+        """
+        model m
+          compartment c = 2, v = 1
+          species A in c, B in v, R in c, X in c
+          kv = 1
+          v = 2*kv
+          A = 10; B = 5; X = 1
+          R := A/2
+          k = 0.1
+          J1: A -> ; k*A
+          J2: B -> ; k*B
+        end
+        """,
+    )
+    doc = libsbml.readSBMLFromFile(str(path)).getModel()
+    doc.getSpecies("X").setConstant(True)  # which Antimony does not write
+    assert _check._not_settable_species(doc, "A") is None
+    assert _check._not_settable_species(doc, "k") == "the file has no species of that id"
+    assert _check._not_settable_species(doc, "X") == "the file declares it constant"
+    assert _check._not_settable_species(doc, "R") == "the file sets it by a rule"
+    assert _check._not_settable_species(doc, "B").startswith(
+        "its compartment v's size is not a constant of the file"
+    )
+    # So is one in a compartment the file gives no size, or a size of 0.
+    w = doc.createCompartment()
+    w.setId("w"), w.setConstant(True), w.setSpatialDimensions(3)
+    species = doc.createSpecies()
+    species.setId("W"), species.setCompartment("w"), species.setConstant(False)
+    species.setHasOnlySubstanceUnits(False), species.setBoundaryCondition(False)
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
+    w.setSize(0.0)
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
+    w.setSize(4.0)
+    assert _check._not_settable_species(doc, "W") is None
+    # Or one an initial assignment sizes, given a size besides, or a rule.
+    ia = doc.createInitialAssignment()
+    ia.setSymbol("w"), ia.setMath(libsbml.parseL3Formula("2*kv"))
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
+    doc.removeInitialAssignment("w")
+    rule = doc.createAssignmentRule()
+    rule.setVariable("w"), rule.setMath(libsbml.parseL3Formula("2*kv"))
+    assert _check._not_settable_species(doc, "W").startswith("its compartment w's size")
+    # So is one in a compartment an event resizes.
+    event = doc.createEvent()
+    event.setUseValuesFromTriggerTime(True)
+    trigger = event.createTrigger()
+    trigger.setMath(libsbml.parseL3Formula("time > 1"))
+    trigger.setInitialValue(False), trigger.setPersistent(True)
+    assignment = event.createEventAssignment()
+    assignment.setVariable("c"), assignment.setMath(libsbml.parseL3Formula("3"))
+    assert _check._not_settable_species(doc, "A").startswith(
+        "its compartment c's size is not a constant of the file"
+    )
+    m = bngsim.Model.load(str(path))
+    m.set_concentration("B", 1.0)
+    c = _second(Simulator(m, method="ode").run(t_span=(0, 2), n_points=5))
+    assert c["status"] == "skip", c
+    assert c["note"].startswith(
+        "the run's start sets B = 1 (set_concentration), and its compartment v's size is not "
+        "a constant of the file"
+    ), c["note"]
+    assert "applied" not in c
 
 
 # ─── What ok does not say, and require= (issue #2009) ────────────────────────
@@ -1167,12 +1781,25 @@ def test_a_run_on_a_difference_quotient_jacobian_skips_that_check():
     assert r.check(["tolerance", "jacobian"])["ok"] is True
 
 
-def test_the_second_engine_skips_a_run_from_a_saved_state():
+def test_the_second_engine_runs_from_a_saved_set_and_skips_a_saved_run():
+    # A species set and then saved is the initial state reset() returns to,
+    # and libRoadRunner is given it, as it is a set start (issue #2014); it
+    # used to be a skip. A state a run left and then saved is still one.
     pytest.importorskip("roadrunner")
     m = examples.load("chain", format="sbml")
     m.set_concentration("A", 3.0)
     m.save_concentrations()
+    m.reset()
     r = Simulator(m, method="ode").run(t_span=(0, 5), n_points=6)
+    assert r.started_from == "initial" and r.record["run"]["concentrations_set"] == {"A": 3.0}
+    (c,) = r.check("second_engine")["checks"]
+    assert c["status"] == "pass" and c["applied"]["concentrations"] == {"A": 3.0}, c
+    m = examples.load("chain", format="sbml")
+    Simulator(m, method="ode").run(t_span=(0, 1), n_points=3)
+    m.save_concentrations()
+    m.reset()
+    r = Simulator(m, method="ode").run(t_span=(0, 5), n_points=6)
+    assert r.started_from == "initial" and r.record["run"]["concentrations_set"] is None
     (c,) = r.check("second_engine")["checks"]
     assert c["status"] == "skip" and "file's initial state" in c["note"], c
 

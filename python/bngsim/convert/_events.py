@@ -302,9 +302,26 @@ def _trigger_fire_time(
 
 
 def _codegen_species_names(model: Model) -> dict[str, int]:
-    """Map each codegen species name to its index (for target resolution)."""
+    """Map each codegen species name to its index (for target resolution), and
+    each SBML id the model holds under another name to that name's index. The
+    loader renames an evaluator's word, to ``_ant_<id>`` or to that with a
+    suffix where the file has an id spelled so (issue #1520): the load's
+    record says which. A model with no record has ``_ant_<id>``."""
     species = model._core.codegen_data()["species"]
-    return {s["name"]: i for i, s in enumerate(species)}
+    out = {s["name"]: i for i, s in enumerate(species)}
+    record = model._sbml_record
+    if record is None:
+        renamed = {name[len("_ant_") :]: name for name in out if name.startswith("_ant_")}
+    else:
+        renamed = {
+            key[1]: name
+            for key, name in (record.get("made_names") or {}).items()
+            if key[0] == "ant"
+        }
+    for sid, name in renamed.items():
+        if name in out and sid not in out:
+            out[sid] = out[name]
+    return out
 
 
 def _resolve_target(var: str, name_to_idx: dict[str, int]) -> int | None:
@@ -312,13 +329,11 @@ def _resolve_target(var: str, name_to_idx: dict[str, int]) -> int | None:
 
     Both an SBML *species* and an SBML *parameter/compartment* event target end
     up as a codegen species (the loader promotes assigned parameters to species),
-    so every tractable target resolves here. ``_safe_name`` only rewrites ExprTk
-    reserved words, so the id matches directly or as ``_ant_<id>``.
+    so every tractable target resolves here: by the id, which
+    :func:`_codegen_species_names` maps for an ExprTk reserved word too, to the
+    ``_ant_`` name the load made for it (not always ``_ant_<id>``, issue #1520).
     """
-    if var in name_to_idx:
-        return name_to_idx[var]
-    alt = f"_ant_{var}"
-    return name_to_idx.get(alt)
+    return name_to_idx.get(var)
 
 
 # ─── what executes when ──────────────────────────────────────────────────────
@@ -650,8 +665,16 @@ def _run_value(core, text: str, at: float) -> float | None:
 
 def _run_param(model: Model, sid: str) -> float | None:
     """The value the loaded model holds for SBML parameter or compartment
-    ``sid`` (renamed where it is an evaluator's word), or None."""
-    for name in (sid, f"_ant_{sid}"):
+    ``sid`` (by the name the load gave it where it is an evaluator's word), or
+    None."""
+    from bngsim._sbml_loader import sbml_made_name
+
+    # The load's record says the name a renamed id took; with none, either.
+    if model._sbml_record is None:
+        names: tuple[str, ...] = (sid, f"_ant_{sid}")
+    else:
+        names = (sbml_made_name(model, sid, "ant", sid),)
+    for name in names:
         try:
             value = float(model.get_param(name))
         except Exception:
@@ -845,9 +868,25 @@ def sbml_events_to_protocol(
     The horizon for the trailing ``simulate`` phase comes from ``t_span``; if an
     event fires past it the horizon is extended so no scheduled change is dropped.
     """
+    from bngsim._sbml_loader import _loaded_names
+
+    # Every name spelled below is spelled as the model's load spelled it: a
+    # name the loader makes up is not always the one its ids alone give.
+    with _loaded_names(model):
+        return _sbml_events_to_protocol(sbml_path, model, t_span=t_span, n_points=n_points)
+
+
+def _sbml_events_to_protocol(
+    sbml_path: str | Path,
+    model: Model,
+    *,
+    t_span: tuple[float, float],
+    n_points: int,
+) -> tuple[ProtocolSpec | None, list[str]]:
+    """:func:`sbml_events_to_protocol`, within the model's names."""
     import libsbml
 
-    from bngsim._sbml_loader import _doc_uses_comp, _flatten_comp
+    from bngsim._sbml_loader import _doc_uses_comp, _flatten_comp, sbml_made_name
 
     sbml_path = Path(sbml_path)
     doc = libsbml.readSBMLFromFile(str(sbml_path))
@@ -909,7 +948,8 @@ def sbml_events_to_protocol(
                 changed = True
     for sid in unruled:
         env.pop(sid)
-    # The loader names an event its id, or `_event_<i>` where it has none.
+    # The loader names an event its id, or where it has none a name it made
+    # (`_event_<i>`, unless the file has an id spelled so).
     run_events = {e["id"]: e for e in core.events_as_written()}
 
     t_start = float(t_span[0])
@@ -919,7 +959,7 @@ def sbml_events_to_protocol(
     for i in range(n_events):
         ev = sbml_model.getEvent(i)
         eid = ev.getId() or f"event #{i + 1}"
-        run_ev = run_events.get(ev.getId() or f"_event_{i}")
+        run_ev = run_events.get(ev.getId() or sbml_made_name(model, f"_event_{i}", "event", i))
         if run_ev is None:
             # The loader leaves out an event with nothing to assign; the run
             # has no such event, and neither have the actions.

@@ -62,6 +62,7 @@ from bngsim._codegen import (
     _normalize_exprtk_operators,
 )
 from bngsim._exceptions import ConversionError, ConversionWarning
+from bngsim.convert._undefined import undefined_names
 
 if TYPE_CHECKING:
     from bngsim._model import Model
@@ -182,11 +183,11 @@ _MATHML_RESERVED_SIDS = frozenset(
 def _dedup_functions(functions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse functions that repeat the same name *and* expression to one.
 
-    A ``.net`` synthesized from a cross-compartment volume-scaled model can carry
-    the same helper function (e.g. ``_vd_reaction_1_compartment_1``) many times
-    over — the engine keys functions by index and tolerates the duplication, but
-    SBML keys by ``SId``, so emitting each as its own parameter produces a
-    document with duplicate ids (which bngsim's own ``from_sbml`` then rejects).
+    A model can carry the same function many times over (a ``.net`` that repeats
+    one; the SBML loader's ``_vd_`` copies before #2077) — the engine keys
+    functions by index and tolerates the duplication, but SBML keys by ``SId``,
+    so emitting each as its own parameter produces a document with duplicate ids
+    (which bngsim's own ``from_sbml`` then rejects).
     Functions share one symbol namespace keyed by name, so two entries with the
     same name *must* denote the same function; we keep the first and drop exact
     repeats. A name reused with a *different* expression is a genuine conflict —
@@ -598,7 +599,29 @@ def _walk_fix_pi(node: Any) -> None:
         _walk_fix_pi(node.getChild(i))
 
 
-def _exprtk_to_ast(expr: str, *, where: str, scalar_names: frozenset[str] = frozenset()) -> Any:
+def _walk_drop_undefined_otherwise(node: Any, undefined: frozenset[str]) -> None:
+    """A ``piecewise`` whose ``otherwise`` is the SBML loader's
+    undefined-piecewise parameter loses it, as it was read (issue #2114)."""
+    import libsbml
+
+    if node is None:
+        return
+    n = node.getNumChildren()
+    if node.getType() == libsbml.AST_FUNCTION_PIECEWISE and n % 2 == 1:
+        last = node.getChild(n - 1)
+        if last.getType() == libsbml.AST_NAME and last.getName() in undefined:
+            node.removeChild(n - 1)
+    for i in range(node.getNumChildren()):
+        _walk_drop_undefined_otherwise(node.getChild(i), undefined)
+
+
+def _exprtk_to_ast(
+    expr: str,
+    *,
+    where: str,
+    scalar_names: frozenset[str] = frozenset(),
+    undefined: frozenset[str] = frozenset(),
+) -> Any:
     """Translate an engine ExprTk expression to a libsbml AST node.
 
     ``scalar_names`` are model symbols (parameters/observables/functions) that
@@ -622,6 +645,8 @@ def _exprtk_to_ast(expr: str, *, where: str, scalar_names: frozenset[str] = froz
     _walk_set_time(ast)
     _walk_fix_pi(ast)
     _walk_restore_symbols(ast)
+    if undefined:
+        _walk_drop_undefined_otherwise(ast, undefined)
     return ast
 
 
@@ -891,6 +916,9 @@ def write_sbml(
 
     core = model._core
     data = core.codegen_data()
+    # The SBML loader's undefined-piecewise parameter is no parameter of the
+    # model: each piecewise that reads it is written with no otherwise again.
+    undefined = undefined_names(core)
     params = data["parameters"]
     species = data["species"]
     observables = data["observables"]
@@ -926,7 +954,7 @@ def write_sbml(
     # symbol name. This separation is what lets a species ``S1()`` and an
     # observable ``S1`` coexist (the species becomes e.g. ``S1_2``) and keeps
     # an observable's own rule (``obs = species``) from self-referencing.
-    shadow = func_names | obs_names
+    shadow = func_names | obs_names | undefined
     sym_sid: dict[str, str] = {}  # engine symbol name → SId (params/obs/funcs)
     param_emit: list[tuple[dict[str, Any], str]] = []
     for p in params:
@@ -1014,6 +1042,7 @@ def write_sbml(
                 p["expression"],
                 where=f"derived parameter {p['name']!r}",
                 scalar_names=scalar_names,
+                undefined=undefined,
             )
             ia = m.createInitialAssignment()
             _check(ia.setSymbol(sid), "derived parameter initialAssignment symbol")
@@ -1035,6 +1064,10 @@ def write_sbml(
         ic_refs = []
     all_param_names = list(core.param_names)
     param_value_by_name = {p["name"]: float(p["value"]) for p in params}
+    # A species an assignment took off its condition is written as its value,
+    # as one whose value the parameter's no longer is, where a set_param has
+    # since moved the condition onto it (issue #2120).
+    superseded = set(core.ic_superseded_species.tolist())
     for sp_idx, p_idx in ic_refs:
         if not (0 <= sp_idx < len(species) and 0 <= p_idx < len(all_param_names)):
             continue
@@ -1047,16 +1080,23 @@ def write_sbml(
         stored = float(init_state[sp_idx]) if sp_idx < len(init_state) else 0.0
         emitted = stored * vol if bool(s.get("amount_valued", False)) else stored
         p_value = param_value_by_name[p_name]
-        if abs(p_value - emitted) > 1e-9 * max(1.0, abs(emitted)):
+        if sp_idx in superseded or abs(p_value - emitted) > 1e-9 * max(1.0, abs(emitted)):
             _apply_capability_policy(
                 {
                     "dropped": [],
                     "lossy": [
-                        f"species {s['name']!r} takes its initial value from parameter "
-                        f"{p_name!r} (= {p_value!r}) but the loaded initial state is "
-                        f"{emitted!r}; the initial-condition reference is not emitted, so "
-                        "a fitted parameter acting only through this initial condition "
-                        "would read as having no effect"
+                        (
+                            f"species {s['name']!r} takes its initial value from parameter "
+                            f"{p_name!r}, but an assignment set its start to {emitted!r}, "
+                            "which that parameter no longer reaches"
+                            if sp_idx in superseded
+                            else f"species {s['name']!r} takes its initial value from "
+                            f"parameter {p_name!r} (= {p_value!r}) but the loaded initial "
+                            f"state is {emitted!r}"
+                        )
+                        + "; the initial-condition reference is not emitted, so a fitted "
+                        "parameter acting only through this initial condition would read as "
+                        "having no effect"
                     ],
                 },
                 strict=strict,
@@ -1110,6 +1150,7 @@ def write_sbml(
             f["expression"],
             where=f"function {f['name']!r}",
             scalar_names=scalar_names,
+            undefined=undefined,
         )
         rule = m.createAssignmentRule()
         _check(rule.setVariable(sid), "function rule variable")

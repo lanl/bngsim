@@ -2743,30 +2743,43 @@ def _check_derivation_deadline(deadline: float | None) -> None:
     """Raise :class:`_DerivationBudgetExceeded` if the build-time symbolic
     derivation has run past ``deadline`` (GH #90).
 
-    ``deadline`` is a ``time.perf_counter()`` stamp, or ``None`` for unbounded —
-    which is what every caller outside the sensitivity build passes, so this is a
-    no-op for them. One spelling for every check site so the sensitivity budget
-    cannot drift from the Jacobian's, whose per-observable check
-    (``_jacobian.differentiate_rate_law``) this mirrors.
-    """
-    if deadline is not None and time.perf_counter() > deadline:
-        from bngsim._jacobian import _DerivationBudgetExceeded
+    ``deadline`` is a :func:`bngsim._jacobian._derivation_clock` reading, or
+    ``None`` for unbounded — which is what every caller outside the sensitivity
+    build passes, so this is a no-op for them. One spelling for every check site
+    so the sensitivity budget cannot drift from the Jacobian's, whose
+    per-observable check (``_jacobian.differentiate_rate_law``) this mirrors.
 
+    It is asked on entry to each differentiation, so it is where sympy is loaded,
+    off the budget's clock (issue #2101).
+    """
+    if deadline is None:
+        return
+    from bngsim._jacobian import (
+        _derivation_clock,
+        _DerivationBudgetExceeded,
+        _load_derivation_modules,
+    )
+
+    _load_derivation_modules()
+    if _derivation_clock() > deadline:
         raise _DerivationBudgetExceeded
 
 
 def _sens_derivation_deadline(n_species: int) -> float | None:
-    """Absolute ``time.perf_counter()`` deadline for one sensitivity-RHS build, or
-    ``None`` when the budget is disabled (GH #90).
+    """Absolute deadline for one sensitivity-RHS build, a reading of
+    :func:`bngsim._jacobian._derivation_clock`, or ``None`` when the budget is
+    disabled (GH #90).
 
     Resolved once per :func:`generate_sens_from_model` call and threaded down, so
     every ``sp.diff`` on the ∂f/∂p path shares a single wall-clock bound instead of
     each site getting its own.
     """
-    from bngsim._jacobian import _sens_derivation_budget_s
+    from bngsim._jacobian import _derivation_clock, _sens_derivation_budget_s
 
     budget = _sens_derivation_budget_s(n_species=n_species)
-    return None if budget is None else time.perf_counter() + budget
+    # Issue #2101: on the clock that leaves out sympy's loading, which an
+    # all-Elementary build never does.
+    return None if budget is None else _derivation_clock() + budget
 
 
 def _sens_budget_cache_tag() -> str:
@@ -2782,15 +2795,43 @@ def _sens_budget_cache_tag() -> str:
     Empty when unset, so the default key — and every ``.so`` already cached — is
     byte-identical to before.
 
-    This does not make a *default*-budget expiry cache-safe: the budget is
-    wall-clock, so a model that derives near the limit can emit on one run and
-    decline on the next, and whichever came first is what the cache holds.
-    Raising the budget is the fix, and doing so lands in a fresh namespace.
+    The tag alone did not make an expiry cache-safe: the budget is wall-clock, so
+    a model that derives near the limit can emit on one run and decline on the
+    next, and whichever came first was what the cache held. A build cut by any
+    budget is now kept under its source's hash instead (:func:`_clock_cut_build`,
+    issue #2101).
     """
     from bngsim._jacobian import _SENS_BUDGET_ENV
 
     raw = os.environ.get(_SENS_BUDGET_ENV)
     return "" if raw is None else f":sens_budget={raw.strip().lower()}"
+
+
+#: Issue #2101: ``{model key: artifact}`` for the builds this process made that a
+#: derivation budget cut, which the cache keeps under their source's hash. A later
+#: build of the same model in this process takes the artifact from here, as it
+#: would a cache hit under the model's key, and does not derive again: it is the
+#: next process that tries again. One entry per model key, a path each.
+_clock_cut_builds: dict[str, Path] = {}
+
+
+def _clock_cut_build(model, cuts_before: int, emit_output_sens: bool) -> bool:
+    """Whether a derivation budget ran out on the build that began when this
+    thread's count of them was *cuts_before* (issue #2101).
+
+    Any budget, not only the default one: each is wall-clock, so how far a
+    derivation gets before it depends on the machine and its load whatever the
+    number of seconds. The output-sensitivity analysis is memoized on the model,
+    and the build that reads it may not be the one that ran it, so its own record
+    says whether it was cut.
+    """
+    from bngsim._jacobian import _budget_cuts
+
+    if _budget_cuts() != cuts_before:
+        return True
+    if not emit_output_sens:
+        return False
+    return bool(_analyze_output_sens(model).get("budget_cut"))
 
 
 def _sens_budget_decline_reason(n_species: int, progress: str) -> str:
@@ -2857,7 +2898,7 @@ def _output_sens_derivation_steps(
 
 
 def _output_sens_derivation_deadline(n_steps: int = 0) -> float | None:
-    """Absolute ``time.perf_counter()`` deadline for one #198 output-sensitivity
+    """Absolute deadline (a ``_derivation_clock`` reading) for one #198 output-sensitivity
     analysis, or ``None`` when the budget is disabled (GH #97).
 
     Resolved once per :func:`_analyze_output_sens` — which is memoized on the
@@ -2873,10 +2914,11 @@ def _output_sens_derivation_deadline(n_steps: int = 0) -> float | None:
     of work and cut a model that today derives in full. Sharing would have been a
     behaviour change on real corpus models, which is exactly what #90 avoided.
     """
-    from bngsim._jacobian import _output_sens_derivation_budget_s
+    from bngsim._jacobian import _derivation_clock, _output_sens_derivation_budget_s
 
     budget = _output_sens_derivation_budget_s(n_steps=n_steps)
-    return None if budget is None else time.perf_counter() + budget
+    # Issue #2101: on the clock that leaves out sympy's loading.
+    return None if budget is None else _derivation_clock() + budget
 
 
 def _output_sens_budget_reason(progress: str, n_steps: int = 0) -> str:
@@ -2968,7 +3010,7 @@ def _derived_param_jacobian_checked(
     back to CVODES' correct-but-slower internal difference quotient) rather than
     ship a gradient component that is confidently, exactly wrong.
 
-    ``deadline`` (GH #90) is a ``time.perf_counter()`` stamp bounding the caller's
+    ``deadline`` (GH #90) is a ``_jacobian._derivation_clock`` reading bounding the caller's
     whole build-time derivation. It is checked on entry to every expression the
     DAG walk visits (parsing one is itself unbounded work) and again before each
     ``sp.diff``, so a single pathological expression overshoots by at most one
@@ -2998,6 +3040,12 @@ def _derived_param_jacobian_checked(
     if not s:
         return None, None
     _check_derivation_deadline(deadline)
+    # Issue #2101: sympy is loaded off every budget's clock, also where this is
+    # asked with no deadline of its own during a budgeted build (a derived
+    # Michaelis-Menten constant).
+    from bngsim._jacobian import _load_derivation_modules
+
+    _load_derivation_modules()
     try:
         import sympy  # noqa: F401
         from sympy.parsing.sympy_parser import parse_expr  # noqa: F401
@@ -3152,7 +3200,7 @@ def _names_referenced_in(text: str, names) -> list[str]:
     nothing here guarantees it) is not a maximal run and cannot be found that
     way, so those names keep the per-name search.
     """
-    return _names_referenced_in_split(text, *_split_word_names(names))
+    return _names_referenced_in_split(text, *_split_word_names_of(frozenset(names)))
 
 
 def _split_word_names(names) -> tuple[frozenset[str], tuple[str, ...]]:
@@ -3165,6 +3213,21 @@ def _split_word_names(names) -> tuple[frozenset[str], tuple[str, ...]]:
     """
     word = frozenset(n for n in names if not _HAS_NON_WORD_RE.search(n))
     return word, tuple(n for n in names if n not in word)
+
+
+@functools.lru_cache(maxsize=8)
+def _split_word_names_of(names: frozenset[str]) -> tuple[frozenset[str], tuple[str, ...]]:
+    """``_split_word_names`` paid once per name set (issue #2099).
+
+    ``_prepare_derived_expr`` asks about every derived expression of a model
+    against the same name set, and split per call, the walk (one regex search per
+    name) was paid once per expression: 1,100 times over 8,350 names on
+    Froehlich_CellSystems2018. Keyed on the set's contents, so a caller that
+    builds a new set per call still hits; that build, its hash and the key's
+    comparison are what each call still pays, a sixth of the walk's cost. Up to
+    eight name sets are kept, about one per model.
+    """
+    return _split_word_names(names)
 
 
 def _names_referenced_in_split(
@@ -10711,14 +10774,21 @@ def _functional_rate_law_partials(
         mapped = scope.c_ref.get(name)
         return mapped if mapped is not None else _MATH_CONSTANT_C.get(name)
 
-    allowed = set(scope.c_ref) | {_TIME_SYM} | set(_MATH_CONSTANT_C)
+    # Each set below is asked only about this law's own symbols, so each is
+    # built from them, not from the scope's tables: copying c_ref (9,746 names on
+    # Froehlich_CellSystems2018) per law cost 1,578 copies a build (issue #2099).
     free = {str(s) for s in sym_expr.free_symbols}
-    unknown = free - allowed
+    unknown = {
+        s for s in free if s not in scope.c_ref and s != _TIME_SYM and s not in _MATH_CONSTANT_C
+    }
     if unknown:
         return None, "references unrecognized symbol(s): " + ", ".join(sorted(unknown))
 
     if scope.bends_analytic:
-        moving = {a for a, ref in scope.c_ref.items() if ref.startswith("obs[")} | {_TIME_SYM}
+        # _bend_under_a_break intersects it with a part's free symbols, every one
+        # of which is a symbol of the law (bound or not).
+        in_law = {str(s) for s in sym_expr.atoms(sp.Symbol)}
+        moving = {a for a in in_law if scope.c_ref.get(a, "").startswith("obs[")} | {_TIME_SYM}
         broken = _bend_under_a_break(sym_expr, moving)
         if broken is not None:
             return None, f"uses unsupported construct: {broken} under a call, division or power"
@@ -10730,18 +10800,23 @@ def _functional_rate_law_partials(
                 "does not carry"
             )
 
-    targets = free & (set(scope.param_of_alias) | set(scope.obs_volume_weights))
+    targets = {a for a in free if a in scope.param_of_alias or a in scope.obs_volume_weights}
     # Issue #1126: an abs over a differentiation variable differentiates to
     # sign(a)·a', and min / max to the Heaviside _finish_kinks spells as if().
     sym_expr = _prepare_kinks(sym_expr, targets)
     # Issue #541: a power with a zero base — an ``if(c, u, 0)`` raised to a
     # parameter-dependent exponent — differentiates to 0, not to sympy's nan.
+    # _prepare_zero_bases asks whether an exponent's symbols are all constants;
+    # every one is a symbol of the law as _prepare_kinks left it.
+    named = {s.name for s in sym_expr.atoms(sp.Symbol)}
     sym_expr = _prepare_zero_bases(
-        sym_expr, targets, set(scope.param_of_alias) | set(_MATH_CONSTANT_C)
+        sym_expr,
+        targets,
+        {a for a in named if a in scope.param_of_alias or a in _MATH_CONSTANT_C},
     )
 
     terms: list[tuple[int, str]] = []
-    for a in sorted(free & set(scope.param_of_alias)):
+    for a in sorted(a for a in free if a in scope.param_of_alias):
         pname = scope.param_of_alias[a]
         _check_derivation_deadline(scope.deadline)
         deriv = _finish_zero_bases(_finish_kinks(sp.diff(sym_expr, sp.Symbol(a))))
@@ -10796,7 +10871,7 @@ def _functional_rate_law_partials(
     # ``obs_volume_weights`` is empty for every model without a writable
     # compartment size holding an amount-valued species — including all of .net —
     # so this loop does not run and the emitted text is unchanged.
-    for a in sorted(free & set(scope.obs_volume_weights)):
+    for a in sorted(a for a in free if a in scope.obs_volume_weights):
         _check_derivation_deadline(scope.deadline)
         deriv = _finish_zero_bases(_finish_kinks(sp.diff(sym_expr, sp.Symbol(a))))
         if deriv == 0:
@@ -12115,9 +12190,13 @@ def _edge_parameters_by_name(
                     continue
                 test = " || ".join(under_one)
                 reads = _value_symbol_names(sp.numer(sp.together(node.base)), sp)
-                if reads - clocks - set(scope.param_of_alias) - set(_MATH_CONSTANT_C):
+                # Read in place, not copied per power node (issue #2099).
+                if any(
+                    r not in clocks and r not in scope.param_of_alias and r not in _MATH_CONSTANT_C
+                    for r in reads
+                ):
                     found.append((None, test))  # a state: every parameter
-                for alias in sorted(reads & set(scope.param_of_alias)):
+                for alias in sorted(a for a in reads if a in scope.param_of_alias):
                     for name in sorted(reach(scope.param_of_alias[alias])):
                         found.append((name, test))
         except Exception:  # noqa: BLE001 - a law that is not read
@@ -12551,6 +12630,15 @@ def generate_sens_from_model(
     from bngsim._jacobian import _DerivationBudgetExceeded
 
     deadline = _sens_derivation_deadline(n_sp)
+    # Issue #2101: a Functional rate law is differentiated by sympy, which is
+    # loaded here, off the budget's clock: its first import comes before the
+    # deadline is first asked. A derived rate constant loads it where it is
+    # differentiated (_derived_param_jacobian_checked); an all-Elementary model
+    # with nothing to differentiate loads none, as before.
+    if deadline is not None and any(r["type"] == "functional" for r in reactions):
+        from bngsim._jacobian import _load_derivation_modules
+
+        _load_derivation_modules()
 
     # (#232) Every decline below goes through here, so exactly one place decides
     # whether the difference quotient it falls back to may be called correct.
@@ -13585,6 +13673,11 @@ def _compute_output_sens_analysis(model, core) -> dict:
     # further work.
     n_steps = _output_sens_derivation_steps(relevant, n_syms, derived_exprs, set(param_names))
     deadline = _output_sens_derivation_deadline(n_steps)
+    if deadline is not None:
+        # Issue #2101: everything below is sympy; loaded off the budget's clock.
+        from bngsim._jacobian import _load_derivation_modules
+
+        _load_derivation_modules()
     budget_reason: str | None = None
 
     derived_expansion: dict[str, dict[str, str]] = {}
@@ -13741,6 +13834,9 @@ def _compute_output_sens_analysis(model, core) -> dict:
         "primary_param_names": primary_param_names,
         "derived_expansion": derived_expansion,
         "tfun_call_by_name": tfun_call_by_name,
+        # Issue #2101: the cut depends on the machine, so an artifact emitted
+        # from this analysis is not cached under the model's key.
+        "budget_cut": budget_reason is not None,
         **base,
     }
 
@@ -14484,6 +14580,13 @@ def prepare_model_codegen(model) -> Path | None:
         # Check cache — before generating anything, which is the whole point.
         if model_hash is not None:
             cached = get_cached_so(model_hash)
+            if cached is None:
+                # Issue #2101: a build of this model that a budget cut in this
+                # process, kept by its source's hash. Later builds here take it as
+                # they would a hit; a new process derives again.
+                cut = _clock_cut_builds.get(model_hash)
+                if cut is not None and cut.parent == Path(CACHE_DIR) and cut.exists():
+                    cached = cut
             if cached is not None:
                 logger.debug("Model codegen cache hit: %s", cached)
                 cache_hit = True
@@ -14500,16 +14603,30 @@ def prepare_model_codegen(model) -> Path | None:
             if broken is not None:
                 raise CodegenToolchainError(broken)
 
+        from bngsim._jacobian import _budget_cuts
+
+        cuts_before = _budget_cuts()
         c_source, has_sens = generate_combined_from_model(
             model,
             emit_output_sens=emit_output_sens,
             emit_sens_rhs=emit_sens_rhs,
         )
+        # Issue #2101: a derivation that ran out of its wall-clock budget made a
+        # source another machine, or this one under less load, would not have.
+        # Kept under the model's key, it was served to every later build there,
+        # which then never derived again. Keyed by its source instead, it is
+        # still reused where a build cuts the same way, and the model's key is
+        # left for the build that completes.
+        cut_key = None
+        if model_hash is not None and _clock_cut_build(model, cuts_before, emit_output_sens):
+            cut_key, model_hash = model_hash, None
         if model_hash is None:
             # Its own namespace, so a source-keyed artifact is never handed to a
             # structural-key lookup or the other way round.
             model_hash = "src_" + hashlib.sha256(c_source.encode()).hexdigest()[:16]
             cached = get_cached_so(model_hash)
+            if cached is not None and cut_key is not None:
+                _clock_cut_builds[cut_key] = cached
             if cached is not None:
                 logger.debug("Model codegen cache hit (source-hash fallback): %s", cached)
                 cache_hit = True
@@ -14546,6 +14663,8 @@ def prepare_model_codegen(model) -> Path | None:
         _compile_installs.last = None
         so_path = compile_rhs(c_source, model_hash)
         built_here = getattr(_compile_installs, "last", None) == str(so_path)
+        if cut_key is not None:
+            _clock_cut_builds[cut_key] = so_path
         if declines and not has_sens:
             # Issue #438: beside the artifact, so the next construction of this
             # model — which will resolve that same .so from the cache without

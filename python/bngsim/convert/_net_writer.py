@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 from bngsim._exceptions import ConversionError, ConversionWarning
 from bngsim.convert import _frozen
 from bngsim.convert._sbml_writer import _LOG_TOKEN
+from bngsim.convert._undefined import inline_undefined
 
 if TYPE_CHECKING:
     from bngsim._model import Model
@@ -137,7 +138,7 @@ def capability_report(
     warnings.
     """
     core = model._core
-    data = core.codegen_data()
+    data, undefined, undefined_in_parameters = inline_undefined(core.codegen_data(), core)
     species = data["species"]
     reactions = data["reactions"]
 
@@ -166,6 +167,17 @@ def capability_report(
             f"{len(amt_vol)} amount-valued species in a compartment whose volume is "
             f"not 1 (e.g. {_eg(amt_vol)}) — plain .net cannot store a per-species "
             "volume factor; the reloaded network would mis-scale these amounts"
+        )
+
+    # A parameter whose expression reads an SBML piecewise with no otherwise
+    # where none of its pieces holds (issue #2114): undefined, which a .net can
+    # write only inside a function (see bngsim.convert._undefined).
+    if undefined_in_parameters:
+        lossy.append(
+            f"{len(undefined_in_parameters)} parameter(s) (e.g. "
+            f"{_eg(undefined_in_parameters)}) read an SBML piecewise with no otherwise, "
+            "undefined where none of its pieces holds; BNG2.pl evaluates a parameter as a "
+            "number and has no NaN, so the value would be written as 0"
         )
 
     live_vol = [s["name"] for s in species if int(s.get("ode_live_volume_idx0", -1)) >= 0]
@@ -656,7 +668,8 @@ def _functions_in_dependency_order(functions: list, *, model_name: str = "model"
 
     index: dict[str, int] = {}
     for i, (name, _) in enumerate(functions):
-        # A name written twice (the `_vd_` copies) is read as its first copy.
+        # A name written twice (a model loaded from a .net that repeats one, or
+        # the SBML loader's `_vd_` copies before #2077) is read as its first copy.
         index.setdefault(name, i)
     reads = [
         {index[t] for t in _READ_TOKEN.findall(str(expr)) if t in index} for _, expr in functions
@@ -753,7 +766,7 @@ def write_net(
 def _net_lines(model: Model, header: str | None, name: str) -> list[str]:
     """The lines of the ``.net`` for *model*, every parameter written."""
     core = model._core
-    data = core.codegen_data()
+    data, undefined, undefined_in_parameters = inline_undefined(core.codegen_data(), core)
     params = data["parameters"]
     params_by_name = {p["name"]: p for p in params}
     species = data["species"]
@@ -806,7 +819,8 @@ def _net_lines(model: Model, header: str | None, name: str) -> list[str]:
         rs = ",".join(str(i + 1) for i in r["reactants"]) or "0"
         ps = ",".join(str(i + 1) for i in r["products"]) or "0"
         rxn_lines.append(f"    {n + 1} {rs} {ps} {token}")
-    called = frozenset(func_names_all | {w for w, _ in wrappers})
+    # The undefined-piecewise parameter is written inline, not as a row.
+    called = frozenset(func_names_all | {w for w, _ in wrappers} | undefined)
 
     # parameters — a literal is exact and avoids re-evaluation hazards, so it
     # stays the default. A non-constant parameter is not a constant expression
@@ -858,13 +872,21 @@ def _net_lines(model: Model, header: str | None, name: str) -> list[str]:
         divisor = divisors[k] if k < len(divisors) else 1.0
         if divisor == 1.0 and 0 <= p_i < len(params) and params[p_i]["name"] not in called:
             ic_param_name[sp_i] = params[p_i]["name"]
+    # A species an assignment took off its condition keeps its literal where a
+    # set_param has since moved the condition onto it (issue #2120): written as
+    # the parameter, a reload would give it the condition back.
+    superseded = set(core.ic_superseded_species.tolist())
     lines.append("begin species")
     for i, s in enumerate(species, 1):
         nm = s["name"]
         marker = "$" if s.get("fixed", False) else ""
         val = init_state[i - 1] if i - 1 < len(init_state) else 0.0
         ref = ic_param_name.get(i - 1)
-        if ref is not None and float(params_by_name[ref]["value"]) == float(val):
+        if (
+            ref is not None
+            and (i - 1) not in superseded
+            and float(params_by_name[ref]["value"]) == float(val)
+        ):
             lines.append(f"    {i} {marker}{nm} {ref}")
         else:
             lines.append(f"    {i} {marker}{nm} {_fmt(val)}")

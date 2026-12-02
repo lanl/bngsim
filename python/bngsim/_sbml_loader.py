@@ -104,15 +104,121 @@ def _exprtk_builtin_function_names() -> frozenset[str]:
         return frozenset()
 
 
-def _safe_name(name: str) -> str:
-    """Rename identifiers that clash with ExprTk reserved words or built-ins."""
-    if (
+class _MadeNames:
+    """The names one load makes up, each unlike every id of the file and every
+    other name made (issue #1520).
+
+    The model holds its parameters, species, observables and functions under
+    one set of names, and binds a function to a parameter of its name (#266).
+    The loader adds names of its own to the file's ids: ``_lp_<reaction>_<id>``
+    for a kinetic law's local parameter, ``_ant_<id>`` for an id the evaluator
+    reserves, ``_rhs_<id>`` for a rate rule, and the rest. SBML lets an id be
+    spelled like any of them (a species ``_lp_R_k``), and two of them can be
+    spelled alike from ordinary ids, which are joined by ``_`` (reaction ``R``
+    with local ``f_k``, reaction ``R_f`` with local ``k``). Either way two
+    quantities shared one name, and one read the other's value, or the load
+    was refused.
+
+    So every made name is asked for here. A name that is taken gets the first
+    ``_<n>`` that frees it, as ``_V0_`` and ``_rateLaw_`` names have since #170
+    and #1124. An id of the file is never changed. ``given`` maps what each
+    name was made for, ``(kind, *ids)``, to the name, and is what a reader
+    outside the load looks a name up in (``Model._sbml_record["made_names"]``).
+    ``suffixed`` maps each name that needed a suffix to the name it would
+    have been (``Model._sbml_record["made_names_suffixed"]``): empty for a
+    file none of whose names meet.
+    """
+
+    __slots__ = ("taken", "given", "suffixed", "_closed")
+
+    def __init__(self, ids=(), given: dict[tuple, str] | None = None) -> None:
+        self.taken: set[str] = set(ids)
+        self.suffixed: dict[str, str] = {}
+        # A finished load's names, read back (_loaded_names): nothing is added.
+        self._closed = given is not None
+        self.given: dict[tuple, str] = {} if given is None else given
+
+    def fresh(self, base: str) -> str:
+        """*base*, or *base* with the first ``_<n>`` that no id and no name
+        made so far has. A new name at every call."""
+        name = base
+        n = 0
+        while name in self.taken:
+            n += 1
+            name = f"{base}_{n}"
+        self.taken.add(name)
+        if n:
+            self.suffixed[name] = base
+        return name
+
+    def name(self, base: str, *key: str | int) -> str:
+        """The name made for *key*, which is *base* unless that was taken: the
+        same name every time *key* is asked for."""
+        name = self.given.get(key)
+        if name is None:
+            if self._closed:
+                return base
+            name = self.given[key] = self.fresh(base)
+        return name
+
+
+# The load in progress, for the name makers below. None outside a load, where
+# each returns the name as it is first spelled.
+_MADE_NAMES: contextvars.ContextVar[_MadeNames | None] = contextvars.ContextVar(
+    "_MADE_NAMES", default=None
+)
+
+
+def _is_evaluator_word(name: str) -> bool:
+    """Whether the evaluator keeps *name* for itself: a reserved word, the
+    clock, or a built-in function."""
+    return (
         name.lower() in EXPRTK_RESERVED_WORDS
         or name in EXPRTK_TIME
         or name in _exprtk_builtin_function_names()
-    ):
-        return f"_ant_{name}"
+    )
+
+
+def _safe_name(name: str) -> str:
+    """Rename identifiers that clash with ExprTk reserved words or built-ins."""
+    if _is_evaluator_word(name):
+        made = _MADE_NAMES.get()
+        base = f"_ant_{name}"
+        return base if made is None else made.name(base, "ant", name)
     return name
+
+
+def _local_param_name(rid: str, lid: str) -> str:
+    """The model's name for reaction *rid*'s local parameter *lid*."""
+    made = _MADE_NAMES.get()
+    base = f"_lp_{rid}_{lid}"
+    return base if made is None else made.name(base, "lp", rid, lid)
+
+
+@contextlib.contextmanager
+def _loaded_names(model):
+    """Within it, a name is made as *model*'s load made it, so text written
+    for the model after the load reads the model's names. No effect for a
+    model that is not from SBML."""
+    record = getattr(model, "_sbml_record", None)
+    given = None if record is None else record.get("made_names")
+    if given is None:
+        yield
+        return
+    token = _MADE_NAMES.set(_MadeNames(given=given))
+    try:
+        yield
+    finally:
+        _MADE_NAMES.reset(token)
+
+
+def sbml_made_name(model, base: str, *key: str | int) -> str:
+    """The name *model*'s load made for *key* (``("lp", reaction, id)``,
+    ``("ant", id)``, ``("ic", species)``, ``("event", index)``), or *base*,
+    the name as it is first spelled, for a model whose load made none."""
+    record = getattr(model, "_sbml_record", None)
+    given = (record or {}).get("made_names") or {}
+    return given.get(key, base)
 
 
 def _register_ic_param_ref(
@@ -240,6 +346,136 @@ _RATEOF_FUNCDEF = object()
 _RATEOF_CONSTANT_SYMBOLS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
     "_RATEOF_CONSTANT_SYMBOLS", default=frozenset()
 )
+
+
+# The parameter a `piecewise` with no `otherwise` reads where none of its
+# pieces holds (issue #2114). SBML leaves the value undefined there; it was read
+# as 0, so a rate or a rule switched off without a word. The parameter holds
+# NaN, so a run that reaches such a time fails there, naming the expression.
+# It is a name, not a NaN literal, so the analytical Jacobian, which declines
+# a symbolic NaN, still differentiates the pieces: the name's derivative is 0.
+# Set by the build for its own model; ``None`` outside one (a NaN literal).
+_PIECEWISE_UNDEFINED: contextvars.ContextVar[_Undefined | None] = contextvars.ContextVar(
+    "_PIECEWISE_UNDEFINED", default=None
+)
+
+
+# A relation and its complement, with the operands as written or swapped:
+# x < a and x >= a, or x < a and a <= x, cover every x (issue #2114).
+_COMPLEMENT = {
+    libsbml.AST_RELATIONAL_LT: (libsbml.AST_RELATIONAL_GEQ, libsbml.AST_RELATIONAL_LEQ),
+    libsbml.AST_RELATIONAL_GEQ: (libsbml.AST_RELATIONAL_LT, libsbml.AST_RELATIONAL_GT),
+    libsbml.AST_RELATIONAL_GT: (libsbml.AST_RELATIONAL_LEQ, libsbml.AST_RELATIONAL_GEQ),
+    libsbml.AST_RELATIONAL_LEQ: (libsbml.AST_RELATIONAL_GT, libsbml.AST_RELATIONAL_LT),
+    libsbml.AST_RELATIONAL_EQ: (libsbml.AST_RELATIONAL_NEQ, libsbml.AST_RELATIONAL_NEQ),
+    libsbml.AST_RELATIONAL_NEQ: (libsbml.AST_RELATIONAL_EQ, libsbml.AST_RELATIONAL_EQ),
+}
+
+
+def _complementary(a, b) -> bool:
+    """Whether conditions *a* and *b* are each other's complement as written:
+    ``c`` and ``!c``, or one relation and its complement on the same operands."""
+
+    def same(x, y) -> bool:
+        return libsbml.formulaToL3String(x) == libsbml.formulaToL3String(y)
+
+    for p, q in ((a, b), (b, a)):
+        negates = q.getType() == libsbml.AST_LOGICAL_NOT and q.getNumChildren() == 1
+        if negates and same(p, q.getChild(0)):
+            return True
+    ta, tb = a.getType(), b.getType()
+    if ta not in _COMPLEMENT or a.getNumChildren() != 2 or b.getNumChildren() != 2:
+        return False
+    as_written, swapped = _COMPLEMENT[ta]
+    a0, a1, b0, b1 = a.getChild(0), a.getChild(1), b.getChild(0), b.getChild(1)
+    return (tb == as_written and same(a0, b0) and same(a1, b1)) or (
+        tb == swapped and same(a0, b1) and same(a1, b0)
+    )
+
+
+def _pieces_cover(node) -> bool:
+    """Whether two of a ``piecewise``'s conditions are complements, so that
+    one of its pieces holds wherever the conditions have a truth value."""
+    conds = [node.getChild(i) for i in range(1, node.getNumChildren(), 2)]
+    return any(
+        _complementary(conds[i], conds[j])
+        for i in range(len(conds))
+        for j in range(i + 1, len(conds))
+    )
+
+
+def _has_piecewise_without_otherwise(node) -> bool:
+    """Whether *node* holds a ``piecewise`` with pieces, no ``otherwise``, and
+    no two conditions that are complements."""
+    if node is None:
+        return False
+    n = node.getNumChildren()
+    if (
+        node.getType() == libsbml.AST_FUNCTION_PIECEWISE
+        and n
+        and n % 2 == 0
+        and not _pieces_cover(node)
+    ):
+        return True
+    return any(_has_piecewise_without_otherwise(node.getChild(i)) for i in range(n))
+
+
+def _elements_with_piecewise_without_otherwise(sbml_model) -> list[str]:
+    """The model's elements whose math holds a ``piecewise`` with pieces and
+    no ``otherwise``, as a warning names them."""
+    has = _has_piecewise_without_otherwise
+
+    found: list[str] = []
+    for fd in sbml_model.getListOfFunctionDefinitions():
+        if has(fd.getMath()):
+            found.append(f"function {fd.getId()!r}")
+    for ia in sbml_model.getListOfInitialAssignments():
+        if has(ia.getMath()):
+            found.append(f"the initialAssignment of {ia.getSymbol()!r}")
+    for rule in sbml_model.getListOfRules():
+        if has(rule.getMath()):
+            found.append(f"the rule of {rule.getVariable()!r}")
+    for rxn in sbml_model.getListOfReactions():
+        if rxn.isSetKineticLaw() and has(rxn.getKineticLaw().getMath()):
+            found.append(f"the rate law of reaction {rxn.getId()!r}")
+        for ref in (*rxn.getListOfReactants(), *rxn.getListOfProducts()):
+            get = getattr(ref, "getStoichiometryMath", None)
+            sm = get() if get is not None else None
+            if sm is not None and has(sm.getMath()):
+                found.append(
+                    f"the stoichiometryMath of {ref.getSpecies()!r} in reaction {rxn.getId()!r}"
+                )
+    for event in sbml_model.getListOfEvents():
+        parts = [event.getTrigger(), event.getDelay(), event.getPriority()]
+        parts += list(event.getListOfEventAssignments())
+        if any(part is not None and has(part.getMath()) for part in parts):
+            found.append(f"event {event.getId() or '(no id)'!r}")
+    return found
+
+
+class _Undefined:
+    """The build's undefined-piecewise parameter: its name, made as the load
+    makes every name (unlike every id of the model), on its first use; whether
+    the translator wrote it, and whether the build added it. Once the build has
+    its parameters, a first use (which nothing makes after the build today)
+    gets the NaN literal: the name would read nothing."""
+
+    def __init__(self) -> None:
+        self.name = ""
+        self.used = False
+        self.folded = False  # a constant fold met one (an initial assignment's)
+        self.added = False
+        self.sealed = False
+
+    def written(self) -> str:
+        if self.sealed and not self.added:
+            return "(0.0/0.0)"
+        if not self.used:
+            made = _MADE_NAMES.get()
+            base = "_piecewise_undefined"
+            self.name = base if made is None else made.name(base, "piecewise_undefined")
+        self.used = True
+        return self.name
 
 
 def _rateof_constant_symbols(sbml_model) -> frozenset[str]:
@@ -2068,11 +2304,15 @@ def _eval_ast_numeric(
         a, b = _c(0), _c(1)
         if a is None or b is None or b == 0:
             return None
+        if not _math.isfinite(a / b):
+            return float("nan")  # an undefined piecewise reaches it so (#2114)
         return float(_math.trunc(a / b))
     if t == libsbml.AST_FUNCTION_REM:
         a, b = _c(0), _c(1)
         if a is None or b is None or b == 0:
             return None
+        if not _math.isfinite(a / b):
+            return float("nan")  # an undefined piecewise reaches it so (#2114)
         return a - b * _math.trunc(a / b)
     if t == libsbml.AST_FUNCTION_MAX:
         vals = [_c(i) for i in range(nc)]
@@ -2116,7 +2356,16 @@ def _eval_ast_numeric(
             i += 2
         if nc % 2 == 1:
             return _c(nc - 1)
-        return 0.0
+        if _pieces_cover(node):
+            # Complements, so no piece holds only where a condition has no truth
+            # value (a NaN operand): 0, as before and as the translator writes.
+            return 0.0
+        # No piece holds and there is no otherwise: undefined (issue #2114), as
+        # the engine reads it, where 0 was answered.
+        undefined = _PIECEWISE_UNDEFINED.get()
+        if undefined is not None:
+            undefined.folded = True
+        return float("nan")
 
     # Lambda (return body)
     if t == libsbml.AST_LAMBDA:
@@ -3016,11 +3265,15 @@ def _periodic_time_disc_max_step(
             if kind == libsbml.AST_FUNCTION_REM:
                 a = _eval_ast_numeric(n.getChild(0), nctx, func_defs, time_value=t)
                 b = _eval_ast_numeric(n.getChild(1), nctx, func_defs, time_value=t)
-                sig.append(None if (a is None or b is None or b == 0) else _math.trunc(a / b))
+                # Not finite, as where an undefined piecewise reads (#2114): unknown.
+                ratio = a / b if a is not None and b is not None and b != 0 else None
+                sig.append(
+                    _math.trunc(ratio) if ratio is not None and _math.isfinite(ratio) else None
+                )
             else:
                 a = _eval_ast_numeric(n.getChild(0), nctx, func_defs, time_value=t)
                 fn = _math.floor if kind == libsbml.AST_FUNCTION_FLOOR else _math.ceil
-                sig.append(None if a is None else fn(a))
+                sig.append(fn(a) if a is not None and _math.isfinite(a) else None)
         for n, lv in piecewise_nodes:
             nctx = {**ctx, **lv} if lv else ctx
             nc = n.getNumChildren()
@@ -3785,9 +4038,15 @@ def load_sbml_string(text: str, compartment_sizes: dict | None = None):
     # Timed here and stamped on the model; the doc → _core interpretation and the
     # analytical-Jacobian derivation are timed separately inside _build (T-instr).
     t0 = time.perf_counter()
-    doc = libsbml.readSBMLFromString(text)
-    _check_sbml_errors(doc, "<string>", lambda: text)
-    reported = _check_required_packages(doc, "<string>", raw_xml=io.StringIO(text))
+    from bngsim._xml_text import xml_str
+
+    # libSBML reads the string as UTF-8 bytes: a declaration naming another
+    # encoding, or a leading U+FEFF, would have it misread them (issue #1881).
+    # The model records the text as given.
+    read = xml_str(text)
+    doc = libsbml.readSBMLFromString(read)
+    _check_sbml_errors(doc, "<string>", lambda: read)
+    reported = _check_required_packages(doc, "<string>", raw_xml=io.StringIO(read))
     if _doc_uses_comp(doc):
         # A string has no location, so libSBML resolves an ExternalModel-
         # Definition's source against the working directory.
@@ -5492,15 +5751,16 @@ def _kinetic_law_local_params(kl) -> list:
 
 def _law_math_in_model_scope(rxn):
     """A reaction's kinetic law as the reaction's id reads in a rule or an event:
-    a copy with each local parameter renamed to ``_lp_<rid>_<id>``, the name §9
-    registers it by, so that a global of the same id does not take its place.
+    a copy with each local parameter renamed to the name §9 registers it by
+    (``_lp_<rid>_<id>``, _local_param_name), so that a global of the same id
+    does not take its place.
     None when the reaction has no law."""
     kl = rxn.getKineticLaw()
     if kl is None or kl.getMath() is None:
         return None
     math = kl.getMath().deepCopy()
     for lp in _kinetic_law_local_params(kl):
-        math.renameSIdRefs(lp.getId(), f"_lp_{rxn.getId()}_{lp.getId()}")
+        math.renameSIdRefs(lp.getId(), _local_param_name(rxn.getId(), lp.getId()))
     return math
 
 
@@ -5621,7 +5881,7 @@ def _collect_local_params(kl, rid, builder):
             continue
         orig_id = lp.getId()
         val = _local_param_value(lp)
-        lpid = f"_lp_{rid}_{orig_id}"
+        lpid = _local_param_name(rid, orig_id)
         builder.add_parameter(lpid, val)
         local_param_map[orig_id] = lpid
         local_param_values[lpid] = val
@@ -5637,12 +5897,19 @@ _ROOT_XMLNS = re.compile(r"<(?:\w+:)?sbml\b[^>]*?\sxmlns\s*=\s*[\"']([^\"']*)[\"
 
 
 def _document_text(path) -> str:
-    """A file's text, for :func:`_check_sbml_errors`; UTF-16 is told by its byte-order mark."""
+    """A file's text, for :func:`_check_sbml_errors`, decoded as XML says, as
+    libSBML read it (issue #1881); where it cannot be, as UTF-8 with what is not
+    replaced, or UTF-16 where a byte-order mark says so."""
+    from bngsim._xml_text import xml_text
+
     try:
         with open(path, "rb") as stream:
             raw = stream.read()
     except OSError:
         return ""
+    text = xml_text(raw)
+    if text is not None:
+        return text
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return raw.decode("utf-16", errors="replace")
     return raw.decode("utf-8", errors="replace")
@@ -6002,6 +6269,7 @@ def _sbml_record(
                 ],
                 "law": formula,
                 "local_ids": local_ids,
+                "local_names": {lid: _local_param_name(r.getId(), lid) for lid in local_ids},
                 "in_model_names": in_model_names,
                 "reversible": bool(r.getReversible()),
                 "fast": bool(r.isSetFast() and r.getFast()),
@@ -6019,6 +6287,10 @@ def _sbml_record(
         "reactions": reactions,
         "ids": {_safe_name(sid) for sid in ids},
         "renamed": renamed,
+        # What each name the load made was made for, by (kind, *ids): the one
+        # the load fills, so every name made before it ends is here.
+        "made_names": made.given if (made := _MADE_NAMES.get()) is not None else {},
+        "made_names_suffixed": made.suffixed if made is not None else {},
         # A rate calls these by name; the model inlines them.
         "function_definitions": [
             {
@@ -6067,7 +6339,7 @@ def _display_names(sbml_model) -> dict[str, dict[str, str]]:
         kl = r.getKineticLaw()
         for lp in _kinetic_law_local_params(kl) if kl is not None else ():
             if lp.isSetName() and lp.getName() not in ("", lp.getId()):
-                out["parameters"][f"_lp_{r.getId()}_{lp.getId()}"] = lp.getName()
+                out["parameters"][_local_param_name(r.getId(), lp.getId())] = lp.getName()
     return out
 
 
@@ -6076,14 +6348,48 @@ def _every_id(sbml_model, ids: set[str]) -> set[str]:
     (``_safe_name``), for the rule that an id wins over a display name (issue
     #1970): those of its parameters, species, compartments and reactions
     (*ids*), and the others no lookup reads but which are ids of the file all
-    the same: the ``<sbml>`` element's and the model's own, its function
+    the same (:func:`_other_ids`), the reactions' local parameters' among
+    them."""
+    out = ids | _other_ids(sbml_model, local_parameters=True)
+    made = _MADE_NAMES.get()
+    if made is None:
+        return out | {_safe_name(i) for i in out}
+    # In a load, the ``_ant_`` names it made, and none made here: a name made
+    # for an id the model holds nothing under (a local parameter ``log``) would
+    # be on the record as a rename, and could take a suffix, for nothing.
+    return out | {name for key, name in made.given.items() if key[0] == "ant"}
+
+
+def _model_ids(sbml_model) -> set[str]:
+    """The ids the file gives in its one model-wide set, none of which a name
+    the load makes may be spelled like (issue #1520): those of its parameters,
+    species, compartments and reactions, which the model holds values under,
+    and the rest of :func:`_other_ids`, which it does not but which are ids of
+    the file as well. A reaction's local parameters are not among them: their
+    ids are the reaction's own, and the model holds each under a made name."""
+    out = _other_ids(sbml_model, local_parameters=False)
+    for count, get in (
+        (sbml_model.getNumParameters(), sbml_model.getParameter),
+        (sbml_model.getNumSpecies(), sbml_model.getSpecies),
+        (sbml_model.getNumCompartments(), sbml_model.getCompartment),
+        (sbml_model.getNumReactions(), sbml_model.getReaction),
+    ):
+        out.update(get(i).getId() for i in range(count))
+    out.discard("")
+    return out
+
+
+def _other_ids(sbml_model, *, local_parameters: bool) -> set[str]:
+    """The ids of the file other than its parameters', species', compartments'
+    and reactions': the ``<sbml>`` element's and the model's own, its function
     definitions', events', rules',
     initial assignments' and constraints', each event's trigger's, delay's,
     priority's and assignments', each reaction's kinetic law's, species
-    references' and local parameters', each unit's, and each list's that
+    references' and (where *local_parameters*) local parameters', each
+    unit's, and each list's that
     holds any of them (Level 3 Version 2 lets each of those have an id; a
     unit definition's own id is of another namespace)."""
-    out = set(ids)
+    out = set()
     out.add(sbml_model.getId())
     document = sbml_model.getSBMLDocument()
     if document is not None:  # the <sbml> element's own id (Level 3 Version 2)
@@ -6129,11 +6435,44 @@ def _every_id(sbml_model, ids: set[str]) -> set[str]:
         kl = r.getKineticLaw()
         if kl is not None:
             out.add(kl.getIdAttribute())
-            out.update(lp.getId() for lp in _kinetic_law_local_params(kl))
+            if local_parameters:
+                out.update(lp.getId() for lp in _kinetic_law_local_params(kl))
             lists += [kl.getListOfLocalParameters(), kl.getListOfParameters()]
     out.update(each.getIdAttribute() for each in lists if each is not None)
     out.discard("")
-    return out | {_safe_name(i) for i in out}
+    return out
+
+
+def _made_names_of(sbml_model) -> _MadeNames:
+    """The load's names (issue #1520), with the two kinds that the file's ids
+    alone decide already made: ``_ant_<id>`` for each id the evaluator
+    reserves, and ``_lp_<reaction>_<id>`` for each reaction's local
+    parameters, in the file's order. So neither depends on what the load
+    reads first, and the file alone tells a reader what a local parameter is
+    called (:func:`sbml_local_param_names`)."""
+    ids = _model_ids(sbml_model)
+    made = _MadeNames(ids)
+    # No two ids have one ``_ant_`` name, so their order decides nothing.
+    for sid in sorted(ids):
+        if _is_evaluator_word(sid):
+            made.name(f"_ant_{sid}", "ant", sid)
+    for i in range(sbml_model.getNumReactions()):
+        r = sbml_model.getReaction(i)
+        kl = r.getKineticLaw()
+        if kl is not None:
+            rid = r.getId()
+            for lp in _kinetic_law_local_params(kl):
+                made.name(f"_lp_{rid}_{lp.getId()}", "lp", rid, lp.getId())
+    return made
+
+
+def sbml_local_param_names(sbml_model) -> dict[tuple[str, str], str]:
+    """``(reaction id, local parameter id)`` to the name a model loaded from
+    the libSBML *sbml_model* holds that local parameter under:
+    ``_lp_<reaction>_<id>``, with a suffix where an id of the file or an
+    earlier local parameter's name is spelled so (issue #1520)."""
+    given = _made_names_of(sbml_model).given
+    return {(key[1], key[2]): name for key, name in given.items() if key[0] == "lp"}
 
 
 def _display_index(
@@ -6256,7 +6595,7 @@ def _rename_tokens(formula: str, names: dict[str, str]) -> str:
 
 def sbml_rates_in_model_names(reactions: list[dict], renamed: dict[str, str]) -> list[str]:
     """Recorded reactions' laws in the model's names: each local parameter as
-    the model's ``_lp_<reaction>_<id>`` (so a global of the same id is not read
+    the model's name for it, ``local_names`` (so a global of the same id is not read
     for it, as in _law_math_in_model_scope), and an id the model renamed
     (_safe_name) as its name there. A law the record already holds in those
     names, one whose ids the parser could confuse with its words, is taken as
@@ -6268,7 +6607,7 @@ def sbml_rates_in_model_names(reactions: list[dict], renamed: dict[str, str]) ->
     out = []
     for r in reactions:
         formula = r["law"]
-        names = {lid: f"_lp_{r['id']}_{lid}" for lid in r["local_ids"]}
+        names = dict(r["local_names"])
         names.update({sid: safe for sid, safe in renamed.items() if sid not in names})
         if r["in_model_names"] or not formula or not names:
             out.append(formula)
@@ -6314,6 +6653,12 @@ def _build_model_from_sbml_doc_in_context(doc):
     # without this the per-reaction/per-parameter interpret loops are O(n²) and
     # genome-scale models hang for minutes (GH #164).
     sbml_model = _FastSbmlModel(sbml_model)
+
+    # The names this load makes up (issue #1520), each unlike every id of the
+    # file and every other one. Set before anything below spells a name: every
+    # maker of one (_safe_name, _local_param_name, made_names.name) asks it.
+    made_names = _made_names_of(sbml_model)
+    _MADE_NAMES.set(made_names)
 
     builder = ModelBuilder()
 
@@ -6385,6 +6730,7 @@ def _build_model_from_sbml_doc_in_context(doc):
     _check_rateof_targets(sbml_model, func_defs, rated_funcs)
     # What no rule sets has rate 0 wherever it is read (see _rateof_call).
     _RATEOF_CONSTANT_SYMBOLS.set(_rateof_constant_symbols(sbml_model))
+    _PIECEWISE_UNDEFINED.set(_Undefined())
 
     # ── 0e. Refuse a reaction whose rate the file does not define ──────
     # Before section 0 evaluates the initialAssignments: one that reads such a
@@ -7909,7 +8255,7 @@ def _build_model_from_sbml_doc_in_context(doc):
                     # That state's IC *is* a parameter; read it straight.
                     subs[dep] = _safe_name(ia_single_param_ref[dep])
                 elif dep in ia_param_expr:
-                    subs[dep] = _safe_name(f"_ic_{dep}")
+                    subs[dep] = made_names.name(f"_ic_{dep}", "ic", dep)
                 elif dep in _ia_state_targets:
                     # It HAS an initialAssignment that did not lower, so its own
                     # ∂x(0)/∂p is unavailable. Folding it to a number here would
@@ -8129,7 +8475,7 @@ def _build_model_from_sbml_doc_in_context(doc):
     # stable against the `.net` round trip.
     ia_expr_param: dict[str, str] = {}  # species id → synthetic parameter name
     for sym, expr in ia_param_expr.items():
-        pname = _safe_name(f"_ic_{sym}")
+        pname = made_names.name(f"_ic_{sym}", "ic", sym)
         builder.add_parameter(
             pname, float(ia_values.get(sym, 0.0)), expression=expr, is_expression=True
         )
@@ -8602,7 +8948,9 @@ def _build_model_from_sbml_doc_in_context(doc):
         if sid in linear_assignment_rules:
             builder.add_observable(_safe_name(sid), linear_assignment_rules[sid])
         elif sid in assignment_targets:
-            builder.add_observable(f"_obs_{_safe_name(sid)}", [(species_idx[sid], 1.0)])
+            builder.add_observable(
+                made_names.name(f"_obs_{_safe_name(sid)}", "obs", sid), [(species_idx[sid], 1.0)]
+            )
         else:
             builder.add_observable(_safe_name(sid), [(species_idx[sid], 1.0)])
 
@@ -8810,37 +9158,9 @@ def _build_model_from_sbml_doc_in_context(doc):
     # pre-existing hazard as well. A species' id is a symbol of its own too, and
     # a reaction's id the function its rate law is read by: a function the
     # loader names after either overwrote it or failed to register (#1124).
-    _taken_param_names: set[str] = (
-        {
-            _safe_name(sbml_model.getParameter(j).getId())
-            for j in range(sbml_model.getNumParameters())
-        }
-        | {
-            _safe_name(sbml_model.getCompartment(j).getId())
-            for j in range(sbml_model.getNumCompartments())
-        }
-        | {_safe_name(sp.getId()) for sp in sbml_model.getListOfSpecies()}
-        | {
-            _safe_name(element.getId())
-            for rxn in sbml_model.getListOfReactions()
-            for element in (
-                rxn,
-                *rxn.getListOfReactants(),
-                *rxn.getListOfProducts(),
-                *rxn.getListOfModifiers(),
-            )
-            if element.getId()
-        }
-    )
-
-    def _unique_param_name(base: str) -> str:
-        name = base
-        n = 0
-        while name in _taken_param_names:
-            n += 1
-            name = f"{base}_{n}"
-        _taken_param_names.add(name)
-        return name
+    # Issue #1520 made that guard the load's one set of names (made_names),
+    # which every name the loader makes up is asked of, not these few alone.
+    _unique_param_name = made_names.fresh
 
     def _load_time_volume_param(cid: str) -> str:
         """Name of a constant parameter holding compartment ``cid``'s load-time
@@ -9364,7 +9684,7 @@ def _build_model_from_sbml_doc_in_context(doc):
                 )
 
             expr = "0" if math is None else _ast_to_exprtk_with_funcdefs(math, func_defs)
-            fname = f"_rhs_{_safe_name(var)}"
+            fname = made_names.name(f"_rhs_{_safe_name(var)}", "rhs", var)
             builder.add_function(fname, expr)
             # GH #75: a rate rule on an hOSU=true species defines d(amount)/dt,
             # and the emitted law reads referenced species as amounts (the
@@ -9440,7 +9760,7 @@ def _build_model_from_sbml_doc_in_context(doc):
                 # −[S]·V̇/V. S resolves to the stored concentration (its
                 # same-named observable; hOSU=false ⇒ not amount-valued), c_safe
                 # to the live compartment volume, and the rate-rule RHS to V̇.
-                dil_name = f"_dil_{s_safe}_{c_safe}"
+                dil_name = made_names.name(f"_dil_{s_safe}_{c_safe}", "dil", sid, comp)
                 builder.add_function(
                     dil_name,
                     f"-1.0*({s_safe})*({comp_rate_rule_expr[comp]})/({c_safe})",
@@ -9989,7 +10309,7 @@ def _build_model_from_sbml_doc_in_context(doc):
                     _readers[child] = _readers.get(child, 0) + 1
                     _walk.append(child)
         _rate_fn = {
-            r: f"_ddt_{r}"
+            r: made_names.name(f"_ddt_{r}", "ddt", r)
             for r, n in sorted(_readers.items())
             if n > 1 and not _rule_rate[r].is_Atom
         }
@@ -10824,7 +11144,7 @@ def _build_model_from_sbml_doc_in_context(doc):
                         builder.add_function(fn, fn_ex)
                 s_safe = _safe_name(sid)
                 c_safe = _safe_name(comp)
-                dil_name = f"_dil_{s_safe}_{c_safe}"
+                dil_name = made_names.name(f"_dil_{s_safe}_{c_safe}", "dil", sid, comp)
                 builder.add_function(
                     dil_name,
                     f"-1.0*({s_safe})*({vdot_ex})/({c_safe})",
@@ -11332,7 +11652,9 @@ def _build_model_from_sbml_doc_in_context(doc):
                     else:
                         _vdivisor = _safe_name(_vcomp)
                     _vfunc_expr = f"({_vfunc_expr})/{_vdivisor}"
-                _vfunc_name = f"_vs_{rid}_{_safe_name(_vsid)}_{_k}"
+                _vfunc_name = made_names.name(
+                    f"_vs_{rid}_{_safe_name(_vsid)}_{_k}", "vs", rid, _vsid, _k
+                )
                 with contextlib.suppress(RuntimeError):
                     builder.add_function(_vfunc_name, _vfunc_expr)
                 builder.add_reaction(
@@ -11501,7 +11823,7 @@ def _build_model_from_sbml_doc_in_context(doc):
                         divisor = repr(float(comp_volumes.get(rep_comp, 1.0)))
                     else:
                         divisor = _safe_name(rep_comp)
-                    vf_name = f"_vd_{rid}_varvol"
+                    vf_name = made_names.name(f"_vd_{rid}_varvol", "vd_varvol", rid)
                     with contextlib.suppress(RuntimeError):
                         builder.add_function(vf_name, f"{base_func}/{divisor}")
                     use_func = vf_name
@@ -11554,7 +11876,7 @@ def _build_model_from_sbml_doc_in_context(doc):
                         species_hosu.get(s, False) for s in net if net[s] != 0
                     )
                     if not _rep_is_vstatic and rep_comp in live_volume_param_comps:
-                        vf_name = f"_vd_{rid}_unified"
+                        vf_name = made_names.name(f"_vd_{rid}_unified", "vd_unified", rid)
                         with contextlib.suppress(RuntimeError):
                             builder.add_function(vf_name, f"{base_func}/{_safe_name(rep_comp)}")
                         use_func = vf_name
@@ -11578,7 +11900,7 @@ def _build_model_from_sbml_doc_in_context(doc):
                     divisor = repr(float(comp_volumes.get(rep_comp, 1.0)))
                 else:
                     divisor = _safe_name(rep_comp)
-                vf_name = f"_vd_{rid}_unified"
+                vf_name = made_names.name(f"_vd_{rid}_unified", "vd_unified", rid)
                 with contextlib.suppress(RuntimeError):
                     builder.add_function(vf_name, f"{base_func}/{divisor}")
                 use_func = vf_name
@@ -11720,7 +12042,9 @@ def _build_model_from_sbml_doc_in_context(doc):
             for _sid in _xc_ar_species:
                 _n = net[_sid]
                 _c = species_comp[_sid]
-                _corr = f"_vd_{_safe_name(rid)}_{_safe_name(_sid)}_live"
+                _corr = made_names.name(
+                    f"_vd_{_safe_name(rid)}_{_safe_name(_sid)}_live", "vd_live", rid, _sid
+                )
                 builder.add_function(
                     _corr,
                     f"({float(_n) * _cf_i!r})*({base_func})"
@@ -11796,6 +12120,7 @@ def _build_model_from_sbml_doc_in_context(doc):
         # Not exercised by DSMTS or the SSA roundtrip corpus; Phase 3's
         # validate_for_ssa() will reject non-integer stoichiometry under SSA
         # with a clear error.
+        divided: set[str] = set()
         for sid, coeff in net.items():
             if coeff == 0.0:
                 continue
@@ -11818,17 +12143,21 @@ def _build_model_from_sbml_doc_in_context(doc):
                 # exact, so no number moves at the nominal point.
                 # One function per divisor. A reaction that changes a
                 # concentration and an amount-valued species in the same
-                # changing compartment needs both, and under one name the
-                # second registration was dropped: both rows then divided by
-                # whichever came first.
+                # changing compartment needs both, and under one name every
+                # row read the body registered last.
                 if comp in vstatic_divide_comps and species_hosu.get(sid, False):
                     divisor = repr(float(vol))
-                    vf_name = f"_vds_{rid}_{comp}"
+                    vf_name = made_names.name(f"_vds_{rid}_{comp}", "vds", rid, comp)
                 else:
                     divisor = _safe_name(comp)
-                    vf_name = f"_vd_{rid}_{comp}"
-                with contextlib.suppress(RuntimeError):
+                    vf_name = made_names.name(f"_vd_{rid}_{comp}", "vd", rid, comp)
+                # The name fixes the divisor, so the species of one compartment
+                # share one function. Register it once: the builder keeps every
+                # add_function, and copies under one name would each be listed
+                # and evaluated.
+                if vf_name not in divided:
                     builder.add_function(vf_name, f"{base_func}/{divisor}")
+                    divided.add(vf_name)
                 use_func = vf_name
             else:
                 use_func = base_func
@@ -11966,7 +12295,7 @@ def _build_model_from_sbml_doc_in_context(doc):
 
         for i in range(n_events):
             event = sbml_model.getEvent(i)
-            eid = event.getId() or f"_event_{i}"
+            eid = event.getId() or made_names.name(f"_event_{i}", "event", i)
 
             # ── Trigger ───────────────────────────────────────────────
             trigger = event.getTrigger()
@@ -12346,7 +12675,7 @@ def _build_model_from_sbml_doc_in_context(doc):
                 ar_dilution_species.add(sid)
         _add_resize_helpers_read_by(expr for _, expr in assignments)
         builder.add_event(
-            f"_size_jump_{_safe_name(comp)}_{k}",
+            made_names.name(f"_size_jump_{_safe_name(comp)}_{k}", "size_jump", comp, k),
             trigger,
             assignments,
             persistent=True,
@@ -12717,7 +13046,9 @@ def _build_model_from_sbml_doc_in_context(doc):
             continue
         _own = {_lp.getId() for _lp in _kinetic_law_local_params(_kl_f)}
         if _own:
-            _reads[_rid_f] = {f"_lp_{_rid_f}_{_n}" if _n in _own else _n for _n in _reads[_rid_f]}
+            _reads[_rid_f] = {
+                _local_param_name(_rid_f, _n) if _n in _own else _n for _n in _reads[_rid_f]
+            }
     for _j in range(sbml_model.getNumSpecies()):
         _sp_f = sbml_model.getSpecies(_j)
         if _sp_f.getId() in _ia_math:
@@ -12730,6 +13061,9 @@ def _build_model_from_sbml_doc_in_context(doc):
             _reads.setdefault(_sp_f.getId(), set()).add(_sp_f.getCompartment())
 
     _folded_into: dict[str, str] = {}
+    # By what the load named, not by the prefix: an id of the file may begin
+    # with ``_lp_`` as well.
+    _local_names = {name for key, name in made_names.given.items() if key[0] == "lp"}
 
     def _fold(names, what: str) -> set[str]:
         """Freeze what ``names`` reach behind ``what``; return what it froze."""
@@ -12747,7 +13081,7 @@ def _build_model_from_sbml_doc_in_context(doc):
             if (
                 (_n in _param_decl_index and _n not in _ar_targets)
                 or _n in comp_param_idx
-                or _n.startswith("_lp_")
+                or _n in _local_names
             ):
                 _folded_into.setdefault(_safe_name(_n), what)
                 frozen.add(_safe_name(_n))
@@ -12894,6 +13228,30 @@ def _build_model_from_sbml_doc_in_context(doc):
         _sp = sbml_model.getSpecies(_sid)
         if _sp is not None and _sp.isSetConversionFactor():
             _fold([_sp.getConversionFactor()], f"the conversionFactor of species {_sid!r}")
+
+    _undefined = _PIECEWISE_UNDEFINED.get()
+    _elements = (
+        _elements_with_piecewise_without_otherwise(sbml_model)
+        if _undefined is not None and (_undefined.used or _undefined.folded)
+        else []
+    )
+    if _elements:
+        logger.warning(
+            "%s %s a piecewise with no otherwise: %s. SBML leaves its value undefined "
+            "where none of its pieces holds, and bngsim reads NaN there: a rate, or a state "
+            "it sets (an event's assignment too), stops a run that gets there, a value that "
+            "only reports reads NaN, and an event trigger reads false. "
+            "Give the piecewise an otherwise if its pieces do not cover every case.",
+            len(_elements),
+            "element has" if len(_elements) == 1 else "elements have",
+            ", ".join(_elements[:10])
+            + (f", ... ({len(_elements) - 10} more)" if len(_elements) > 10 else ""),
+        )
+    if _undefined is not None:
+        if _undefined.used:
+            builder.add_parameter(_undefined.name, float("nan"), is_internal=True)
+            _undefined.added = True
+        _undefined.sealed = True
 
     # ── 11. Build ─────────────────────────────────────────────────────
     core = builder.build()
@@ -13631,7 +13989,6 @@ def _ast_to_exprtk_recursive(node, func_defs, local_params):
             # whose pieces all fail).
             raise _names_nothing_error(node)
         pieces = []
-        otherwise = "0"
         j = 0
         while j < nc - 1:
             val = _r(j)
@@ -13640,6 +13997,15 @@ def _ast_to_exprtk_recursive(node, func_defs, local_params):
             j += 2
         if nc % 2 == 1:
             otherwise = _r(nc - 1)
+        elif _pieces_cover(node):
+            # Two conditions are complements: one piece always holds, so this
+            # is never read (#2114), and the expression stays as it was.
+            otherwise = "0"
+        else:
+            # Where no piece holds, SBML leaves the value undefined (#2114):
+            # NaN, through the build's parameter, so a run that gets there fails.
+            undefined = _PIECEWISE_UNDEFINED.get()
+            otherwise = undefined.written() if undefined is not None else "(0.0/0.0)"
         result = otherwise
         for cond, val in reversed(pieces):
             result = f"if({cond},{val},{result})"

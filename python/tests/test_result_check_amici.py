@@ -209,6 +209,8 @@ class _ClosedForm:
         self.loose_edit = None
         #: Each (id, value) the check gave a free parameter.
         self.set_to: list[tuple[str, float]] = []
+        #: Whether the run starts from x0 whatever start the check gave.
+        self.ignore_start = False
 
     def set_parameter(self, k: int, value: float) -> None:
         self.set_to.append((self.free_ids[k], float(value)))
@@ -221,7 +223,7 @@ class _ClosedForm:
         """The first run's settings: AMICI at the run's tolerance."""
         return self.calls[0]
 
-    def simulate(self, ids, t0, times, *, rtol, atol, atol_sens, method):
+    def simulate(self, ids, t0, times, *, rtol, atol, atol_sens, method, start=None):
         self.calls.append(
             dict(
                 ids=list(ids),
@@ -231,6 +233,7 @@ class _ClosedForm:
                 atol=atol,
                 atol_sens=atol_sens,
                 method=method,
+                start=None if start is None else dict(start),
             )
         )
         if self.fail and (self.fail != "tight" or len(self.calls) > 1):
@@ -238,6 +241,11 @@ class _ClosedForm:
             return failure, np.empty((0, 0)), np.empty((0, 0, 0))
         t = np.asarray(times, dtype=float)[:, None]
         x0 = np.asarray([self.x0[s.removeprefix("amici_")] for s in self.state_ids])[None, :]
+        if start and not self.ignore_start:
+            # A state given as a number starts there (issue #2014).
+            x0 = x0.copy()
+            for i, value in start.items():
+                x0[0, i] = value
         x = x0 * np.exp(-self.k * t)
         sx = np.zeros((t.size, x.shape[1], len(ids)))
         for c, p in enumerate(ids):
@@ -321,13 +329,20 @@ def test_a_net_model_and_a_steady_state_run_are_not_its_to_judge():
 
 def test_a_run_another_engine_cannot_make_again_from_the_file_is_skipped(tmp_path, engine):
     sbml = examples.path("decay", format="sbml")
-    # Started from a saved state.
+    # Started from a state set_state wrote and then saved. A species set and
+    # then saved is a set start, which AMICI is given (issue #2014).
+    m = Model.load(str(sbml))
+    m.set_state(m.get_state() * 0.5)
+    m.save_concentrations()
+    r = Simulator(m, method="ode", sensitivity_params=["k"]).run(t_span=(0, 5), n_points=6)
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "skip" and "file's initial state" in v["note"], v
     m = Model.load(str(sbml))
     m.set_concentration("A", 3.0)
     m.save_concentrations()
     r = Simulator(m, method="ode", sensitivity_params=["k"]).run(t_span=(0, 5), n_points=6)
     (v,) = r.check([NAME])["checks"]
-    assert v["status"] == "skip" and "file's initial state" in v["note"], v
+    assert v["status"] == "pass" and v["applied"]["concentrations"] == {"A": 3.0}, v
     # A model loaded from text names no file.
     m = Model.from_sbml_string(sbml.read_text())
     r = Simulator(m, method="ode", sensitivity_params=["k"]).run(t_span=(0, 5), n_points=6)
@@ -513,13 +528,14 @@ def test_an_sbml_file_is_read_in_the_encoding_it_declares(tmp_path, engine):
         path = _decay_bytes(tmp_path, data)
         sbml, why = _check_amici._sbml_text(str(path), "sbml", None)
         assert sbml is not None and _parameter(sbml, "k") == K0, why
-    # Bytes that are not text in the encoding declared: a skip that says so.
+    # Bytes that are not text in the encoding declared: a skip that says which
+    # encoding and where (issue #1881: the decoder is shared, bngsim._xml_text).
     path = _decay_bytes(tmp_path, text.encode("utf-8").replace(b"<sbml", b"<!-- \xff -->\n<sbml"))
     sbml, why = _check_amici._sbml_text(str(path), "sbml", None)
-    assert (
-        sbml is None and why == "the model file's bytes are not text in the encoding it declares"
-    )
-    assert _check_amici._xml_text(b'<?xml version="1.0" encoding="no-such"?><a/>') is None
+    assert sbml is None and why.startswith("the model file is not valid UTF-8"), why
+    from bngsim._xml_text import xml_text
+
+    assert xml_text(b'<?xml version="1.0" encoding="no-such"?><a/>') is None
 
 
 def test_a_model_with_an_event_or_a_switch_is_not_compared(tmp_path, engine):
@@ -637,7 +653,7 @@ def test_amici_is_given_the_runs_parameters_and_sample_times(engine):
     (v,) = _decay_at(0.7).check([NAME])["checks"]
     assert v["status"] == "pass", v
     assert fake.set_to == [("amici_k", 0.7)] and fake.k == 0.7
-    assert v["applied"] == {"parameters": {"k": 0.7}, "sample_times": None}
+    assert v["applied"] == {"parameters": {"k": 0.7}, "concentrations": {}, "sample_times": None}
     assert v["note"].endswith("; AMICI was given the run's k = 0.7"), v["note"]
     # Sample times: AMICI runs from the run's start to its rows.
     fake = engine(_ClosedForm({"A": A0}))
@@ -645,7 +661,11 @@ def test_amici_is_given_the_runs_parameters_and_sample_times(engine):
     (v,) = r.check([NAME])["checks"]
     assert v["status"] == "pass", v
     assert (fake.asked["t0"], fake.asked["times"]) == (0.0, [1.0, 4.0, 9.0])
-    assert v["applied"] == {"parameters": {"k": 0.7}, "sample_times": [1.0, 4.0, 9.0]}
+    assert v["applied"] == {
+        "parameters": {"k": 0.7},
+        "concentrations": {},
+        "sample_times": [1.0, 4.0, 9.0],
+    }
     # An AMICI the value never reached reads k as the file's, and the column
     # is not judged against it.
     fake = engine(_ClosedForm({"A": A0}))
@@ -658,6 +678,31 @@ def test_amici_is_given_the_runs_parameters_and_sample_times(engine):
     assert v["status"] == "skip", v
     assert v["note"] == "AMICI has no free parameter for k, which the run sets to 0.7", v
     # AMICI ran at nothing, so the verdict says it was given nothing.
+    assert "applied" not in v
+
+
+def test_amici_is_given_the_start_the_caller_set(engine):
+    # A start set by set_concentration was a skip (issue #2014). AMICI is
+    # given it as the state it holds; a stand-in that starts from the file's
+    # value whatever it is given is a diff.
+    m = Model.load(str(examples.path("decay", format="sbml")))
+    m.set_concentration("A", 40.0)
+    r = Simulator(m, method="ode", sensitivity_params=["k"]).run(t_span=(0, 10), n_points=11)
+    fake = engine(_ClosedForm({"A": A0}))
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "pass", v
+    assert all(call["start"] == {0: 40.0} for call in fake.calls), fake.calls
+    assert v["applied"] == {"parameters": {}, "concentrations": {"A": 40.0}, "sample_times": None}
+    assert v["note"].endswith("; AMICI was given the run's start A = 40"), v["note"]
+    fake = engine(_ClosedForm({"A": A0}))
+    fake.ignore_start = True
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "diff", v
+    # A species AMICI holds no state for is a skip, with its reason.
+    engine(_ClosedForm({"B": A0}))
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "skip", v
+    assert v["note"] == "AMICI has no state for A, whose start the run sets to 40", v
     assert "applied" not in v
 
 
@@ -1567,6 +1612,57 @@ def test_a_local_parameter_beside_a_global_of_its_amici_name_is_not_judged(tmp_p
     v = _verdict(r)
     reason = "another of the run's parameters has its id in the file"
     assert v["not_judged"] == {"_lp_J2_kl": reason, "J2_kl": reason}, v
+
+
+def test_a_local_parameter_the_loader_renamed_is_judged_under_amicis_name(tmp_path, engine):
+    # The file's global _lp_J2_kl is spelled like the loader's name for J2's
+    # local kl, so the local is held as _lp_J2_kl_1 (issue #1520). Each is
+    # judged, and AMICI is asked for each by its own name: the local as
+    # J2_kl, the global by its id.
+    path = _write_sbml(
+        tmp_path / "made.xml",
+        species=[("A", A0, False), ("B", 1.0, False)],
+        params={"k": K0, "_lp_J2_kl": 0.7},
+        reactions=[
+            ("J1", ["A"], [], "k*A", {}),
+            ("J2", ["B"], [], "kl*B", {"kl": 0.2}),
+            ("J3", ["B"], [], "_lp_J2_kl*B", {}),
+        ],
+    )
+    model = Model.load(str(path))
+    assert {"_lp_J2_kl", "_lp_J2_kl_1"} <= set(model.param_names)
+    r = Simulator(model, method="ode", sensitivity_params=["k", "_lp_J2_kl_1", "_lp_J2_kl"]).run(
+        t_span=(0, 5), n_points=6
+    )
+    fake = engine(
+        _ClosedForm({"A": A0, "B": 1.0}, free={"amici_k": K0, "J2_kl": 0.2, "_lp_J2_kl": 0.7})
+    )
+    v = _verdict(r)
+    assert v["not_judged"] == {}, v
+    assert fake.asked["ids"] == ["amici_k", "J2_kl", "_lp_J2_kl"]
+    # A global spelled like AMICI's name for a local (reaction _lp_J4's kl is
+    # AMICI's _lp_J4_kl) is not judged, whatever its first letters: it is no
+    # local of the loader's, which holds that one as _lp__lp_J4_kl.
+    path = _write_sbml(
+        tmp_path / "amici_name.xml",
+        species=[("A", A0, False), ("B", 1.0, False)],
+        params={"k": K0, "_lp_J4_kl": 0.7},
+        reactions=[
+            ("J1", ["A"], [], "k*A", {}),
+            ("_lp_J4", ["B"], [], "kl*B", {"kl": 0.2}),
+            ("J3", ["B"], [], "_lp_J4_kl*B", {}),
+        ],
+    )
+    model = Model.load(str(path))
+    assert "_lp__lp_J4_kl" in model.param_names
+    r = Simulator(model, method="ode", sensitivity_params=["k", "_lp_J4_kl"]).run(
+        t_span=(0, 5), n_points=6
+    )
+    engine(_ClosedForm({"A": A0, "B": 1.0}))
+    v = _verdict(r)
+    assert v["not_judged"] == {
+        "_lp_J4_kl": "a reaction's local parameter has its name in AMICI's naming too"
+    }, v
 
 
 def test_a_column_the_run_gives_as_zero_is_judged_on_amicis_scale(engine):
@@ -2583,7 +2679,110 @@ def test_amici_runs_at_the_runs_parameter_and_sample_times(_amici):
     assert np.allclose(np.asarray(r.sensitivities)[:, 0, 0], exact, rtol=1e-6, atol=1e-8)
     (v,) = r.check([NAME])["checks"]
     assert v["status"] == "pass", v
-    assert v["applied"] == {"parameters": {"k": 0.8}, "sample_times": [1.0, 2.5, 5.0]}
+    assert v["applied"] == {
+        "parameters": {"k": 0.8},
+        "concentrations": {},
+        "sample_times": [1.0, 2.5, 5.0],
+    }
+
+
+def test_amici_starts_where_the_caller_set_it(_amici, tmp_path):
+    # A in amounts in a compartment of size 2; D starts at 2*k0 by an initial
+    # assignment (issue #2014). set_concentration's A = 7 is a concentration,
+    # which AMICI holds as the amount 14; D set to 5 is a number, whose
+    # derivative to k0 is 0 where the file's start's is 2.
+    path = _write_sbml(
+        tmp_path / "m.xml",
+        species=[("A", 10.0, True), ("B", 3.0, False), ("D", 0.0, False)],
+        params={"k0": 1.5, "kf": 0.1, "kr": 0.05},
+        initial={"D": "2*k0"},
+        reactions=[("J1", ["A", "B"], [], "kf*A*B", {}), ("J2", ["D"], [], "kr*D", {})],
+        size=2.0,
+    )
+    m = Model.load(str(path))
+    m.set_concentration("A", 7.0)
+    m.set_concentration("D", 5.0)
+    sim = Simulator(m, method="ode", sensitivity_params=["k0", "kf"])
+    r = sim.run(t_span=(0, 5), n_points=11)
+    d = r.species_names.index("D")
+    t = np.asarray(r.time)
+    assert np.asarray(r.sensitivities)[0, d, 0] == 0.0
+    # A law is an amount per time: D, a concentration in size 2, decays at kr/2.
+    assert np.allclose(r.species["D"], 5.0 * np.exp(-0.025 * t), rtol=1e-6)
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "pass", v
+    assert v["applied"]["concentrations"] == {"A": 7.0, "D": 5.0}
+    # Unset, or set to the start the file gives it, D's start follows k0 in
+    # bngsim, and AMICI is not given it.
+    for d_set in (None, 3.0):
+        m = Model.load(str(path))
+        m.set_concentration("A", 7.0)
+        if d_set is not None:
+            m.set_concentration("D", d_set)
+        sim = Simulator(m, method="ode", sensitivity_params=["k0", "kf"])
+        r = sim.run(t_span=(0, 5), n_points=11)
+        sens = np.asarray(r.sensitivities)[:, d, 0]
+        assert np.allclose(sens, 2.0 * np.exp(-0.025 * t), rtol=1e-6)
+        (v,) = r.check([NAME])["checks"]
+        assert v["status"] == "pass" and v["applied"]["concentrations"] == {"A": 7.0}, v
+
+
+@pytest.mark.parametrize("order", [["k1", "k0"], ["k0", "k1"]])
+def test_amici_starts_from_its_own_derivative_of_each_parameter(_amici, tmp_path, order):
+    # B starts at 2*k0 and D at k1; A is set. AMICI 1.0.1's
+    # get_initial_state_sensitivities() puts every listed parameter's start
+    # derivative into the first's row when it lists more than one, so with
+    # k1 first AMICI started D's derivative on k1 at 0 and B's at 2 on k1,
+    # a false diff (issue #2014). Each is read one parameter at a time.
+    path = _write_sbml(
+        tmp_path / "m.xml",
+        species=[("A", 10.0, False), ("B", 0.0, False), ("D", 0.0, False)],
+        params={"k0": 1.5, "k1": 0.4, "kr": 0.05},
+        initial={"B": "2*k0", "D": "k1"},
+        reactions=[("J1", ["A"], ["B"], "kr*A", {}), ("J2", ["B"], ["D"], "kr*B", {})],
+    )
+    m = Model.load(str(path))
+    m.set_concentration("A", 7.0)
+    r = Simulator(m, method="ode", sensitivity_params=order).run(t_span=(0, 5), n_points=11)
+    s0 = np.asarray(r.sensitivities)[0]
+    names = list(r.species_names)
+    k0, k1 = order.index("k0"), order.index("k1")
+    assert (s0[names.index("B"), k0], s0[names.index("D"), k1]) == (2.0, 1.0)
+    assert (s0[names.index("B"), k1], s0[names.index("D"), k0]) == (0.0, 0.0)
+    (v,) = r.check([NAME])["checks"]
+    assert v["status"] == "pass", v
+    assert v["applied"]["concentrations"] == {"A": 7.0}
+
+
+def test_an_engine_run_again_starts_from_its_own_start_or_the_one_given(_amici, tmp_path):
+    # AMICI's getters return a start an earlier call set: an Engine run with
+    # one start, then another, or none, or at another parameter value, starts
+    # as a fresh Engine does.
+    path = _write_sbml(
+        tmp_path / "m.xml",
+        species=[("A", 4.0, False), ("B", 0.0, False)],
+        params={"k0": 1.5, "kr": 0.05},
+        initial={"B": "2*k0"},
+        reactions=[("J1", ["A"], ["B"], "kr*A", {})],
+    )
+    sbml = path.read_text()
+    amici = _check_amici._import_amici()
+
+    def start_of(engine, start=None):
+        failure, x, sx = engine.simulate(
+            ["k0"], 0.0, np.array([0.0, 1.0]), rtol=1e-8, atol=1e-10, atol_sens=1e-10,
+            method="staggered", start=start,
+        )  # fmt: skip
+        assert not failure, failure
+        return list(x[0]), list(sx[0, :, 0])
+
+    reused = _check_amici.build_engine(amici, sbml)
+    a, b = reused.state_ids.index("A"), reused.state_ids.index("B")
+    assert start_of(reused, {a: 7.0}) == ([7.0, 3.0], [0.0, 2.0])
+    assert start_of(reused, {b: 5.0}) == ([4.0, 5.0], [0.0, 0.0])
+    assert start_of(reused) == ([4.0, 3.0], [0.0, 2.0])
+    reused.set_parameter(reused.free_ids.index("k0"), 2.5)
+    assert start_of(reused, {a: 7.0}) == ([7.0, 5.0], [0.0, 2.0])
 
 
 def test_amici_agrees_with_the_closed_form_and_a_shared_defect_fails(_amici, monkeypatch, capfd):

@@ -34,6 +34,9 @@ NOT_OF_A_RUN: dict[tuple[str, str], str] = {
     ("_build_provenance.py", "enforce"): "the import's check of the build",
     ("_codegen.py", "prepare_codegen"): "a deprecated call, not a run",
     ("_model.py", "Model.add_table_function"): "an edit of the model",
+    ("_model.py", "_experiment_protocol"): (
+        "a BioModels load, of a template asked for by name; each run of it records its own"
+    ),
     ("_model.py", "_warn_dropped_state_changes"): "a BNGL load",
     ("_net_reader.py", "parse_net_file"): "a .net load",
     ("_protocol_run.py", "*"): (

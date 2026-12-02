@@ -216,6 +216,20 @@ def test_bionetgen_xml_saved_as_utf16_is_named(tmp_path, encoding):
     assert "'http://www.sbml.org/sbml/level3'" in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    ("encoding", "declared"),
+    [("utf-16-le", "UTF-16"), ("utf-16-be", "UTF-16"), ("latin-1", "ISO-8859-1")],
+    ids=["utf-16-le-no-mark", "utf-16-be-no-mark", "iso-8859-1"],
+)
+def test_bionetgen_xml_in_another_encoding_with_no_mark_is_named(tmp_path, encoding, declared):
+    # Issue #1881: libSBML reads these by their first bytes or their
+    # declaration, and the text the refusal reads is now decoded the same way.
+    path = tmp_path / "model.xml"
+    path.write_bytes(BNG_XML.replace("UTF-8", declared).encode(encoding))
+    with pytest.raises(bngsim.ModelError, match="is BioNetGen's XML"):
+        bngsim.Model.load(str(path))
+
+
 def test_a_root_with_no_namespace_is_not_said_to_name_one():
     with pytest.raises(bngsim.ModelError, match="is not SBML") as raised:
         bngsim.Model.from_sbml_string('<sbml level="3" version="1"><model/></sbml>')

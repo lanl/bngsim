@@ -6,7 +6,9 @@ helpers for loading models, updating parameters, and inspecting model state.
 
 from __future__ import annotations
 
+import copy
 import logging
+import math
 import re
 import time
 import warnings
@@ -19,6 +21,7 @@ import numpy as np
 from bngsim import _foreign_names, _notices
 from bngsim._exceptions import (
     ArgumentTypeError,
+    ConversionError,
     InvalidModelError,
     MissingFileError,
     ModelError,
@@ -29,6 +32,7 @@ from bngsim._exceptions import (
 )
 from bngsim._extension_handle import raise_cannot_pickle, raise_cannot_shallow_copy
 from bngsim._species_graph import SpeciesIndex
+from bngsim._xml_text import read_xml_text
 
 
 def _guard_function_expressions(core) -> list[tuple[str, str, str]]:
@@ -68,13 +72,44 @@ _LOAD_DISPATCH: dict[str, str] = {
 }
 
 
-def _ic_carrier_name(species_id: str) -> str:
+def _ic_carrier_name(model: Model, species: str, _of: dict[str, str] | None = None) -> str | None:
     """The synthetic parameter the SBML loader declares to carry a compound
-    ``<initialAssignment>`` on ``species_id`` (issue #147). It is seeded like any
-    derived parameter (issue #715), and never reported as a model symbol."""
-    from bngsim._sbml_loader import _safe_name
+    ``<initialAssignment>`` on ``species`` (issue #147). It is seeded like any
+    derived parameter (issue #715), and never reported as a model symbol.
 
-    return _safe_name(f"_ic_{species_id}")
+    For a model loaded from SBML it is the name that load gave the carrier,
+    ``_ic_<id>`` or that with a suffix where the file has an id spelled so
+    (issue #1520), and None for a species with no carrier. Any other model (a
+    ``.net`` written from one) has it as ``_ic_<species>``."""
+    record = model._sbml_record
+    if record is None:
+        return f"_ic_{species}"
+    if _of is None:
+        _of = _ic_carriers(record)
+    return _of.get(species)
+
+
+def _ic_carriers(record: dict[str, Any]) -> dict[str, str]:
+    """Species name to its carrier's name, from an SBML load's record."""
+    renamed = record["renamed"]
+    return {
+        renamed.get(key[1], key[1]): name
+        for key, name in (record.get("made_names") or {}).items()
+        if key[0] == "ic"
+    }
+
+
+def _marks_of(core: Any, state: np.ndarray, held: Any) -> np.ndarray:
+    """The marks (``core.ic_superseded_species``) of *state* put back with the
+    marks *held* saved beside it: those, and each species *state* leaves off
+    the initial condition it lands on, which a ``set_param`` could move onto
+    its value (issue #2120)."""
+    initial = np.asarray(core.get_initial_state(), dtype=np.float64)
+    state = np.asarray(state, dtype=np.float64)
+    off = np.flatnonzero(~((state == initial) | (np.isnan(state) & np.isnan(initial))))
+    if held is None or not len(held):
+        return off.astype(np.int64)
+    return np.union1d(np.asarray(held, dtype=np.int64), off).astype(np.int64)
 
 
 class Model:
@@ -152,8 +187,11 @@ class Model:
         "_named_ssa_counts",
         "_named_advanced",
         "_named_advanced_since_baseline",
+        "_named_ic_superseded",
         "_declared_ic_sens",
         "_ic_write_log",
+        "_conc_set",
+        "_baseline_conc_set",
         "_guarded_functions",
         "_stoich_coo",
         "_volume_factors_memo",
@@ -452,6 +490,11 @@ class Model:
         # carried-over mark back with it, so a sensitivity run from it raises.
         self._named_advanced: set[str] = set()
         self._named_advanced_since_baseline: set[str] = set()
+        # Issue #2120: each label's species whose initial condition an
+        # assignment had superseded when it was saved, which a restore marks
+        # again: set_state() reads the marks from the values alone, and a
+        # set_param since may have moved a condition onto a saved value.
+        self._named_ic_superseded: dict[str, np.ndarray] = {}
         # Issue #111: ∂x_k(0)/∂θ declared by a per-point hook for the initial
         # conditions it assigns, ``{species: {param: value}}``. Written by
         # declare_ic_sensitivity(); read and cleared per point by
@@ -465,6 +508,17 @@ class Model:
         # assigned — that is the set whose ∂x_k(0)/∂θ is no longer the carried
         # derivative. Never observable to a caller that does not arm it.
         self._ic_write_log: set[str] | None = None
+        # Issue #2014: the species the caller has set with set_concentration,
+        # and the value each was given, since the state was last the initial
+        # conditions; None where something else has written it since (a run's
+        # end state, set_state, a restored named snapshot). The baseline's own,
+        # for reset() to restore: what save_concentrations() saved over the
+        # loaded initial conditions, None where it saved a state of another
+        # history. A run's record holds _start_set(), which checks it against
+        # the state, so that libRoadRunner and AMICI can be given the run's
+        # start from the file and these values alone.
+        self._conc_set: dict[str, float] | None = {}
+        self._baseline_conc_set: dict[str, float] | None = {}
         # GH #333: rewrite any rate law of the form ``base^exp · ln(base)`` to its
         # limit at ``base == 0``, so the *value* path agrees with the derivative
         # path that #310/#317 already guard. Applied here rather than in either
@@ -693,6 +747,35 @@ class Model:
         except Exception as e:
             raise ModelError(f"Failed to load Antimony string: {e}") from e
 
+    # `experiment` changes the return type, as `protocol` does from_bngl's.
+    @overload
+    @classmethod
+    def from_biomodels(
+        cls,
+        model_id: str,
+        *,
+        version: int | None = ...,
+        cache: bool = ...,
+        refresh: bool = ...,
+        experiment: None = ...,
+        defer_jacobian: bool | None = ...,
+        compartment_sizes: dict[str, float] | None = ...,
+    ) -> Model: ...
+
+    @overload
+    @classmethod
+    def from_biomodels(
+        cls,
+        model_id: str,
+        *,
+        version: int | None = ...,
+        cache: bool = ...,
+        refresh: bool = ...,
+        experiment: str,
+        defer_jacobian: bool | None = ...,
+        compartment_sizes: None = ...,
+    ) -> tuple[Model, ProtocolSpec]: ...
+
     @classmethod
     def from_biomodels(
         cls,
@@ -701,15 +784,29 @@ class Model:
         version: int | None = None,
         cache: bool = True,
         refresh: bool = False,
+        experiment: str | None = None,
         defer_jacobian: bool | None = None,
         compartment_sizes: dict[str, float] | None = None,
-    ) -> Model:
+    ) -> Model | tuple[Model, ProtocolSpec]:
         """Load a model from BioModels by its id, such as ``"BIOMD0000000010"``.
 
         Fetches the entry's main SBML file from https://www.biomodels.org,
         checks it against the sha256 BioModels publishes for it, and keeps a
         copy, so a second call needs no network. Nothing is fetched unless you
         call this.
+
+        SBML holds no simulation: no time span, no output times, no
+        tolerances. An entry's SED-ML files do. ``describe()`` lists them, each
+        with BioModels' description of it, and ``experiment=`` fetches one with
+        the model it runs (issue #1972). Nothing chooses one for you, and the
+        descriptions are free text: read them. BioModels' generic template, a
+        time course from 0 to 10 that the CRBM generated for most entries,
+        is not an experiment of the reference publication. The listing labels
+        a file ``"template"`` where BioModels' description says so, and a
+        fetched file is labeled too where it holds the ids the template's
+        generator writes, which some templates' descriptions leave out. A file
+        the listing does not label may still be a template until it is
+        fetched.
 
         Parameters
         ----------
@@ -726,14 +823,32 @@ class Model:
         refresh : bool, optional
             Fetch again even if a copy is cached, and update the cache. A cached
             latest version is otherwise used until you refresh it.
+        experiment : str, optional
+            The name of one of the entry's SED-ML files, as ``describe()`` lists
+            it (``"figure1.sedml"``). It is fetched, checked against its
+            published sha256 and cached as the SBML is, from the same version,
+            with the SBML file it runs, which is the entry's main file or
+            another file of the entry. The call then returns that model and the
+            file's protocol, for :func:`bngsim.run_protocol`. A template comes
+            back labeled and warns. A file that needs more than the one SBML file
+            (a data file, a second model, a file the entry does not list) is
+            refused, as is one with no published sha256.
         defer_jacobian, compartment_sizes
-            As for :meth:`from_sbml`.
+            As for :meth:`from_sbml`. ``compartment_sizes`` is refused with
+            ``experiment``, which runs the model as the entry has it.
 
         Returns
         -------
-        Model
-            The model. ``model.describe()["source"]`` records the id, the
-            version, the file name and its sha256.
+        Model or tuple[Model, ProtocolSpec]
+            The model, and with ``experiment`` the protocol too.
+            ``model.describe()["source"]`` records the id, the version, the
+            model file and its sha256; ``biomodels_experiments``, the entry's
+            SED-ML files (``None`` where the cached copy predates the listing,
+            or BioModels answered in another shape); and with ``experiment``,
+            ``biomodels_experiment``. A run :func:`bngsim.run_protocol` makes
+            from that protocol, on that model as loaded, names the experiment
+            in its record (``record["run"]["experiment"]``); a run you make by
+            hand names none.
 
         Raises
         ------
@@ -742,22 +857,66 @@ class Model:
         ModelError
             If BioModels has no such entry, or the file can't be fetched (no
             network, or a host BioModels refuses) and no copy is cached. The
-            message names the cache directory.
+            message names the cache directory. With ``experiment``: the entry
+            lists no SED-ML file of that name (``model.biomodels_no_experiment``),
+            the file needs files the fetch does not supply
+            (``model.biomodels_experiment_files``), or BioModels' answer is not
+            shaped as BNGsim reads it, or publishes no sha256
+            (``model.biomodels_unexpected``).
+        ConversionError
+            If the SED-ML file cannot be read as a protocol, such as one with
+            no time course.
 
         Examples
         --------
-        >>> model = bngsim.Model.from_biomodels("BIOMD0000000010")  # doctest: +SKIP
+        >>> model = bngsim.Model.from_biomodels("BIOMD0000000700")  # doctest: +SKIP
+        >>> print(model.describe())  # its SED-ML files               # doctest: +SKIP
+        >>> model, spec = bngsim.Model.from_biomodels(               # doctest: +SKIP
+        ...     "BIOMD0000000700", experiment="figure1.sedml")
+        >>> out = bngsim.run_protocol(model, spec)                   # doctest: +SKIP
+        >>> out[0].result.check()                                    # doctest: +SKIP
         """
         from bngsim import _biomodels
 
+        if experiment is not None:
+            if not isinstance(experiment, str):
+                raise ArgumentTypeError(
+                    f"experiment= takes the name of one of the entry's SED-ML files, such "
+                    f"as 'figure1.sedml', not a {type(experiment).__name__}"
+                )
+            if compartment_sizes:
+                raise UsageError(
+                    "compartment_sizes= is not taken with experiment=: the experiment runs "
+                    "the model as the entry has it",
+                    details={"argument": "compartment_sizes"},
+                )
         got = _biomodels.fetch(model_id, version=version, cache=cache, refresh=refresh)
-        if got["path"] is not None:
+        exp = None
+        file = got
+        if experiment is not None:
+            exp = _biomodels.experiment(got, experiment, cache=cache, refresh=refresh)
+            file = exp["model"]
+        if file["path"] is not None:
             model = cls.from_sbml(
-                got["path"], defer_jacobian=defer_jacobian, compartment_sizes=compartment_sizes
+                file["path"], defer_jacobian=defer_jacobian, compartment_sizes=compartment_sizes
             )
         else:
+            try:
+                sbml_text = read_xml_text(file["data"], file["file"])
+            except ConversionError as exc:
+                # A model that cannot be read, as the fetch says one is.
+                raise ModelError(
+                    str(exc),
+                    code="model.biomodels_not_sbml",
+                    details={
+                        "id": model_id,
+                        "version": got["version"],
+                        "file": file["file"],
+                        "host": _biomodels.BASE,
+                    },
+                ) from None
             model = cls.from_sbml_string(
-                got["data"].decode("utf-8"),
+                sbml_text,
                 defer_jacobian=defer_jacobian,
                 compartment_sizes=compartment_sizes,
             )
@@ -766,16 +925,29 @@ class Model:
         _record_source(
             model,
             "sbml",
-            path=got["path"],
-            text=None if got["path"] is not None else got["data"],
+            path=file["path"],
+            text=None if file["path"] is not None else file["data"],
             biomodels_id=got["id"],
             biomodels_version=got["version"],
-            biomodels_file=got["file"],
+            biomodels_file=file["file"],
         )
         assert model._source is not None
         for key, value in loaded.items():
             model._source.setdefault(key, value)
-        return model
+        # The entry's SED-ML files, or None where they are not known.
+        model._source["biomodels_experiments"] = copy.deepcopy(
+            got.get("experiments") if exp is None else exp["experiments"]
+        )
+        if exp is None:
+            return model
+        model._source["biomodels_experiment"] = {
+            k: exp[k] for k in ("file", "sha256", "description", "template")
+        }
+        # The file fetched is labeled by its content too, in the listing as here.
+        for row in model._source["biomodels_experiments"]:
+            if row["file"] == exp["file"]:
+                row["template"] = exp["template"]
+        return model, _experiment_protocol(model, got, exp)
 
     @classmethod
     def from_sbml(
@@ -1655,7 +1827,8 @@ class Model:
         # from another time continues that run as the original's would. Shared,
         # not copied: the vector is read-only, and the record is only replaced.
         m._last_run_end = self._last_run_end
-        m._source = dict(self._source) if self._source is not None else None
+        # A copy all the way down: a BioModels listing is a list of dicts.
+        m._source = copy.deepcopy(self._source)
         m._source_text = self._source_text
         m._edits = self._edits
         m._sbml_record = self._sbml_record  # read-only once the loader made it
@@ -1744,11 +1917,17 @@ class Model:
         m._named_ssa_counts = set(self._named_ssa_counts)  # issue #1463
         m._named_advanced = set(self._named_advanced)  # issue #1528
         m._named_advanced_since_baseline = set(self._named_advanced_since_baseline)
+        m._named_ic_superseded = {k: v.copy() for k, v in self._named_ic_superseded.items()}
         # Issue #111: pending IC-sensitivity declarations travel with the snapshot
         # they describe. The write log does not: it belongs to whoever armed it on
         # the original, and a clone is not inside that scope.
         m._declared_ic_sens = {k: dict(v) for k, v in self._declared_ic_sens.items()}
         m._ic_write_log = None
+        # Issue #2014: the clone holds the same state, set the same way.
+        m._conc_set = None if self._conc_set is None else dict(self._conc_set)
+        m._baseline_conc_set = (
+            None if self._baseline_conc_set is None else dict(self._baseline_conc_set)
+        )
         return m
 
     # ─── SSA validation ───────────────────────────────────────────────────
@@ -1875,6 +2054,19 @@ class Model:
         round-trip above is the one to rely on.
         """
         self._raise_if_folded_at_load(name, float(value))
+        if self._is_undefined_piecewise(name):
+            # What an SBML piecewise with no otherwise reads where none of its
+            # pieces holds (issue #2114): it holds NaN, which a full vector of
+            # the model's values writes back (NaN != NaN, so the core refused
+            # that), and nothing else.
+            if math.isnan(float(value)):
+                return
+            raise UsageError(
+                f"Cannot set {name!r}: it is not a parameter of the model but the value "
+                "bngsim reads where an SBML piecewise with no otherwise has no piece that "
+                "holds, which SBML leaves undefined. Give the piecewise an otherwise in "
+                "the SBML instead."
+            )
         self._maybe_pinned = True
         try:
             self._core.set_param(name, float(value), force_override=force_override)
@@ -1951,7 +2143,10 @@ class Model:
         if what is None:
             return
         try:
-            unchanged = value == self._core.get_param(name)
+            held = self._core.get_param(name)
+            # NaN is no change against NaN: a value an SBML piecewise with no
+            # otherwise left undefined at load (issue #2114) writes back so.
+            unchanged = value == held or (math.isnan(value) and math.isnan(held))
         except (KeyError, RuntimeError):
             return  # not a parameter: the write below says so
         if unchanged:
@@ -2094,6 +2289,15 @@ class Model:
             self._parameter_not_found(name), **self._not_found(name, "parameter")
         ) from missed
 
+    def _is_undefined_piecewise(self, name: str) -> bool:
+        """Whether *name* is the SBML loader's undefined-piecewise parameter."""
+        if not name.startswith("_piecewise_undefined"):
+            return False
+        try:
+            return name in self._internal_param_names()
+        except AttributeError:  # pragma: no cover - a core with no flags
+            return False
+
     def set_params(self, params: dict[str, float]) -> None:
         """Set multiple parameters from a dict.
 
@@ -2165,6 +2369,13 @@ class Model:
         # value is not a change, which is what keeps a full-vector round trip
         # working. Every other compartment size is an ordinary writable parameter
         # now (issue #170) and falls straight through to Phase 3.
+        # The undefined-piecewise parameter (issue #2114) holds NaN, which a full
+        # vector writes back: not a change, though NaN != NaN.
+        converted = {
+            n: v
+            for n, v in converted.items()
+            if not (math.isnan(v) and self._is_undefined_piecewise(n))
+        }
         refused = set(self.unwritable_compartment_size_params) | self._internal_param_names()
         for name, value in converted.items():
             self._raise_if_folded_at_load(name, value)
@@ -2196,6 +2407,9 @@ class Model:
         # Wholesale IC change: any declared ∂x(0)/∂θ described the assignment this
         # just discarded (issue #111).
         self._declared_ic_sens.clear()
+        # The baseline's species set, set again (issue #2014).
+        held = self._baseline_conc_set
+        self._conc_set = None if held is None else dict(held)
         if self._ic_write_log is not None:
             self._ic_write_log.add("*")
 
@@ -2242,7 +2456,13 @@ class Model:
         ``dx(0)/dθ = 0``, with no error (issue #1528).
         """
         if label is None:
+            # The species set that the state, now the baseline, has over the
+            # loaded initial conditions, read before the save makes it the
+            # baseline and clears the mark of a run's write-back (issue #2014).
+            held = self._start_set(as_saved=True)
             self._core.save_concentrations()
+            self._baseline_conc_set = held
+            self._conc_set = None if held is None else dict(held)
             return
         # A named snapshot is a copy of the live state vector; storing get_state()
         # (which already returns a fresh array) is safe, but copy defensively so a
@@ -2274,6 +2494,9 @@ class Model:
             self._named_advanced_since_baseline.add(key)
         else:
             self._named_advanced_since_baseline.discard(key)
+        # ...and which species an assignment had taken off their initial
+        # conditions (issue #2120).
+        self._named_ic_superseded[key] = np.asarray(core.ic_superseded_species)
 
     def restore_concentrations(self, label: str | None = None) -> None:
         """Restore species concentrations from a saved snapshot.
@@ -2286,11 +2509,17 @@ class Model:
         ``run(carry_sensitivities=True)`` measures from the right seed
         (issue #81). A snapshot of a state a run advanced restores its
         carried-over mark too, seed or not, so a sensitivity run from it raises
-        without one (issue #1528). Restoring a snapshot never clears a mark the
-        model already carries, as :meth:`set_state` does not. Like the state a
-        run left, a restored snapshot of an advanced state is not re-dosed by a
-        later :meth:`set_param` of an initial-condition parameter; dose it with
-        :meth:`set_concentration`.
+        without one (issue #1528). Restoring a snapshot never clears that
+        carried-over mark where the model already carries it, as
+        :meth:`set_state` does not. Like the state a run left, a restored
+        snapshot of an advanced state is not re-dosed by a later
+        :meth:`set_param` of an initial-condition parameter; dose it with
+        :meth:`set_concentration`. A species the snapshot holds off its
+        initial condition, set off it when saved or off the condition it is
+        restored onto, stays off it, as one :meth:`set_concentration` set
+        does: a later :meth:`set_param` that moves the condition onto its value
+        does not re-dose it, and its parameter seed stays dropped (issue
+        #2120).
 
         Parameters
         ----------
@@ -2319,8 +2548,18 @@ class Model:
             )
         # set_state drops any pending seed (it cannot know an externally supplied
         # state's derivative) — so re-install this snapshot's own, if it has one.
+        # The snapshot put back with its own marks (below): a species a caller
+        # had set since is the snapshot's again (issue #2120).
         self._core.set_state(snapshot)
         self._core.ssa_counts_stored = key in self._named_ssa_counts  # issue #1463
+        # A snapshot's history is not kept (issue #2014), but its superseded
+        # initial conditions are, beside each species it puts off the
+        # condition it lands on (issue #2120): set_param could move that
+        # condition onto the restored value.
+        self._conc_set = None
+        core = self._core
+        held = self._named_ic_superseded.get(key)
+        core.ic_superseded_species = _marks_of(core, snapshot, held)
         if self._ic_write_log is not None:
             self._ic_write_log.add("*")
         seeded = self._named_sens_seeds.get(key)
@@ -2419,7 +2658,13 @@ class Model:
         ``∂x_k(0)/∂θ = 0``. It therefore supersedes whatever the species' declared
         initial condition depended on — if the ``.net`` set it from a parameter
         (``R() R0``), that parameter no longer reaches this species' IC and its seed
-        row is dropped (issue #113). When the value you assign *does* depend on a
+        row is dropped (issue #113). It stays dropped until :meth:`reset`, and a
+        :meth:`set_param` of that parameter leaves the species at the value set,
+        even where it moves the condition onto that value (issue #2120). A value
+        equal to the one the species' initial condition gives it when set
+        supersedes nothing: its ``∂x_k(0)/∂θ`` still follows that condition, and
+        so does the species, at a later :meth:`set_param`.
+        When the value you assign *does* depend on a
         differentiated parameter, say so with :meth:`declare_ic_sensitivity`.
         On a state a run advanced, the other species are still ``x(θ)``: a
         sensitivity run from it raises, and saving it does not change that
@@ -2430,8 +2675,87 @@ class Model:
         # A fresh assignment supersedes whatever this species' initial condition
         # was declared to depend on; declare again after the write (issue #111).
         self._declared_ic_sens.pop(name, None)
+        if self._conc_set is not None:
+            self._conc_set[name] = value  # issue #2014
         if self._ic_write_log is not None:
             self._ic_write_log.add(name)
+
+    def _start_set(
+        self,
+        state: np.ndarray | None = None,
+        started_from: str | None = None,
+        *,
+        as_saved: bool = False,
+    ) -> dict[str, float] | None:
+        """The species the caller set with :meth:`set_concentration` to a start
+        of its own, by the model's name, with the value each was given, where
+        the state (*state*, a run's start, or the live one) is the model's
+        loaded initial conditions with those set, and nothing else has written
+        it since: no run's end state, :meth:`set_state` or restored named
+        snapshot. ``{}`` for the initial conditions with none set, ``None``
+        for a state of another history (issue #2014).
+
+        A species is listed where its initial condition no longer reaches it
+        (``core.ic_superseded_species``, issue #2120): set to another value
+        than the condition gave it, it holds that value through any
+        :meth:`set_param`, and its start's derivative is 0. A species set to
+        the value its condition gives, or since re-dosed by a
+        :meth:`set_param` of a parameter its condition names, still follows
+        the condition, and is checked as one that was not set. After an
+        unlabeled :meth:`save_concentrations` no condition reaches any species,
+        and each one set is listed.
+
+        Each value, and every other species' agreement with the initial
+        conditions, is checked against the state, so a write this does not
+        know of gives ``None``, never a claim the state does not bear out.
+        *started_from* is :func:`bngsim._simulator._start_record`'s verdict on
+        the state, where the caller has it: ``"initial"`` with none set needs
+        no look at the vector. *as_saved* asks it of the state as a baseline
+        :meth:`save_concentrations` is about to save, where each species set
+        is listed (issue #2120): a species set to its condition's value there
+        holds that value through any later write of the parameter."""
+        held = self._conc_set
+        core = self._core
+        if held is None or core.advanced_since_baseline:
+            return None
+        superseded = set(core.ic_superseded_species.tolist())
+        if not held and not superseded and started_from == "initial":
+            return {}
+        now = np.asarray(core.get_state() if state is None else state, dtype=np.float64)
+        initial = np.asarray(core.get_initial_state(), dtype=np.float64)
+        if now.shape != initial.shape:
+            return None
+        index = {n: i for i, n in enumerate(core.species_names)}
+        if core.ic_baseline_saved or as_saved:
+            # A saved baseline is a list of numbers, which no condition
+            # reaches (the seeding retires every row): each species set in it
+            # that holds its value is a start of the caller's own. One a
+            # set_param re-dosed since follows its condition, as one not set.
+            for n, value in held.items():
+                i = index.get(n)
+                if i is not None and (
+                    float(now[i]) == value or (math.isnan(now[i]) and math.isnan(value))
+                ):
+                    superseded.add(i)
+        free = np.ones(now.shape, dtype=bool)
+        claim: dict[str, float] = {}
+        for name, value in held.items():
+            i = index.get(name)
+            if i is None:
+                return None
+            if i not in superseded:
+                continue  # it follows its initial condition, checked below
+            x = float(now[i])
+            if not (x == value or (math.isnan(x) and math.isnan(value))):
+                return None
+            free[i] = False
+            claim[name] = value
+        if any(free[i] for i in superseded):
+            return None  # superseded by a write this did not see
+        same = (now == initial) | (np.isnan(now) & np.isnan(initial))
+        if not bool(same[free].all()):
+            return None
+        return claim
 
     def get_concentration(self, name: str) -> float:
         """Get a single species concentration by name.
@@ -2538,8 +2862,13 @@ class Model:
             If ``state`` is not 1-D or its length differs from
             :attr:`n_species`.
         """
-        self._core.set_state(np.asarray(state, dtype=np.float64))
+        # Each species the write takes off its initial condition is superseded
+        # until reset(), even where a set_param moves the condition onto its
+        # value later; one it puts on the condition is not, and one it leaves
+        # as it is keeps its mark (issue #2120).
+        self._core.assign_state(np.asarray(state, dtype=np.float64))
         self._declared_ic_sens.clear()
+        self._conc_set = None  # a vector of unknown history (issue #2014)
         if self._ic_write_log is not None:
             self._ic_write_log.add("*")
 
@@ -2679,12 +3008,18 @@ class Model:
         species, pnames = self.species_names, self.param_names
         out: dict[str, dict[str, float]] = {}
         if injected:
+            record = self._sbml_record
+            carriers = None if record is None else _ic_carriers(record)
+            # Issue #715: a carrier is seeded, never reported. Not the row's
+            # own species' carrier, nor another species' one that its initial
+            # value reads, whose part the original symbols' entries hold.
+            unreported = {_ic_carrier_name(self, s, carriers) for s in species} - {None}
             for sp_i, p_i, coeff in triples:
                 if sp_i < 0:
                     continue  # the sentinel row, which seeds nothing
                 pname = pnames[p_i]
-                if pname not in wanted or pname == _ic_carrier_name(species[sp_i]):
-                    continue  # issue #715: the carrier is seeded, never reported
+                if pname not in wanted or pname in unreported:
+                    continue
                 row = out.setdefault(species[sp_i], {})
                 # The C++ seeding accumulates (`yS[iS][i] += coeff`): one initial
                 # condition can reach the same primary by more than one path.
@@ -2694,11 +3029,18 @@ class Model:
         # report *its* rows. Reporting {} here would be a silent under-count.
         live = np.asarray(self.get_state(), dtype=np.float64)
         baseline = np.asarray(self._core.get_initial_state(), dtype=np.float64)
-        for sp_i, p_i in self._core.species_ic_param_refs:
+        superseded = set(self._core.ic_superseded_species.tolist())  # issue #2120
+        # A saved baseline is reached by no parameter, as the core seeds it.
+        refs = [] if self._core.ic_baseline_saved else self._core.species_ic_param_refs
+        divisors = list(self._core.species_ic_param_ref_divisors)
+        for k, (sp_i, p_i) in enumerate(refs):
             pname = pnames[p_i]
-            if pname not in wanted or live[sp_i] != baseline[sp_i]:
+            if pname not in wanted or live[sp_i] != baseline[sp_i] or sp_i in superseded:
                 continue
-            out.setdefault(species[sp_i], {})[pname] = 1.0
+            # Over the volume the loader divides an amount-valued species by,
+            # as the core seeds it.
+            divisor = divisors[k] if k < len(divisors) else 1.0
+            out.setdefault(species[sp_i], {})[pname] = 1.0 / divisor
         return out
 
     def _ic_sensitivity_triples(self) -> tuple[list[tuple[int, int, float]], bool]:
@@ -2769,7 +3111,11 @@ class Model:
         A caller that re-asserts a species' *own* IC value keeps its row: the
         assignment and the expression then agree numerically, and which of the two
         was meant is genuinely ambiguous — ``declare_ic_sensitivity`` says so
-        either way.
+        either way. An assignment of another value supersedes the condition for
+        good, until :meth:`reset`, even where a later :meth:`set_param` moves
+        the condition onto that value (``core.ic_superseded_species``, issue
+        #2120): the value test alone gave such a species its condition's
+        derivative.
         """
         rows = {entry[0] for entry in seeds}
         if not rows:
@@ -2777,6 +3123,9 @@ class Model:
         live = np.asarray(self.get_state(), dtype=np.float64)
         baseline = np.asarray(self._core.get_initial_state(), dtype=np.float64)
         moved = {int(i) for i in np.nonzero(live != baseline)[0]}
+        # ...or an assignment set it off the condition, which a set_param has
+        # since moved onto the same value (issue #2120).
+        moved |= set(self._core.ic_superseded_species.tolist())
         if not moved:
             return set()
         spoken_for = {i for i, name in enumerate(self.species_names) if name in declared}
@@ -3869,7 +4218,8 @@ class Model:
           at load went into. Synthesized slots (:attr:`param_is_internal`) are
           left out, and for SBML every parameter the loader made: the list is
           the file's own, its compartments and its reactions' local ones
-          (``_lp_<reaction>_<id>``).
+          (``_lp_<reaction>_<id>``, with a suffix where a model id is spelled
+          so).
         * ``compartments`` (SBML and Antimony only): ``name``, the file's
           ``id`` where bngsim renamed it, ``size`` (where a run from the
           initial state starts: the parameter's value, which ``set_param``
@@ -3904,9 +4254,9 @@ class Model:
           function's ``expression``) or ``"rate_rule"``, and a ``multiplier``
           other than 1. For SBML, as the file writes them: ``id``,
           ``rate_law`` ``"kinetic_law"`` with the law as ``rate``, in the
-          model's names (a local parameter as ``_lp_<reaction>_<id>``, the
-          parameter the run reads), ``reversible``, and ``modifiers`` and
-          ``fast`` where set.
+          model's names (a local parameter as ``_lp_<reaction>_<id>``, with a
+          suffix where a model id is spelled so: the parameter the run
+          reads), ``reversible``, and ``modifiers`` and ``fast`` where set.
         * ``events``: ``id``, ``trigger``, what it ``assigns``, and its
           ``delay`` where it has one.
         * ``omitted``: how many entries each list lost to ``limit``.
@@ -4048,6 +4398,94 @@ def _record_source(
         "sha256": None if data is None else hashlib.sha256(data).hexdigest(),
         **{k: v for k, v in extra.items() if v is not None},
     }
+
+
+#: The most output points BNGsim takes from a fetched SED-ML file, over all of
+#: its runs, a scan's points each counted. On 2026-12-01 the most any of
+#: BioModels' curated files asked for was 41,652 (a scan), and 1,001 for one
+#: time course; a file is untrusted data, and billions of points can take the
+#: machine's memory.
+_MAX_FETCHED_POINTS = 1_000_000
+
+
+def _experiment_protocol(model: Model, got: dict[str, Any], exp: dict[str, Any]) -> ProtocolSpec:
+    """The protocol of the BioModels SED-ML file *exp*, read against the SBML
+    file *model* was loaded from, and marked with where it came from (issue
+    #1972): :func:`bngsim.run_protocol` names the experiment in a run's record
+    only where that mark still holds of the spec and the model.
+
+    The file is untrusted, so it is read from its standard elements only: a
+    bngsim annotation in it is not read, since it would replace what the
+    elements say. A file whose runs make more than :data:`_MAX_FETCHED_POINTS`
+    output points in all is refused. An algorithm BNGsim does not have, which
+    the reader runs as an ODE, is kept in the mark, so that no run of it names
+    the experiment: on 2026-12-01, two curated files named one (BIOMD0000000926
+    and BIOMD0000000952), and 1,157 of 1,179 named KISAO:0000694, an ODE solver.
+    """
+    import dataclasses
+    import hashlib
+    import xml.etree.ElementTree as ET
+
+    from bngsim.convert._protocol import Experiment
+    from bngsim.convert._sedml import _KISAO_TO_METHOD, _kisao_id, _local, _read_sedml_protocol
+
+    assert model._source is not None
+    entry = got["id"] if got["version"] is None else f"{got['id']} version {got['version']}"
+    path = model._source["path"]
+    sbml = path if path is not None else read_xml_text(exp["model"]["data"], exp["model"]["file"])
+    text = read_xml_text(exp["data"], exp["file"])
+    spec = _read_sedml_protocol(text, sbml=sbml, by_sbml_ids=True, annotation=False)
+    points = 0
+    for step in spec.steps:
+        if not isinstance(step, Experiment):
+            continue
+        each = len(step.sample_times) if step.sample_times else step.n_points or 0
+        runs = len(step.scan_values) if step.scan_values else step.scan_points or 1
+        points += each * runs * (2 if step.kind == "bifurcate" else 1)
+    if points > _MAX_FETCHED_POINTS:
+        raise ModelError(
+            f"{exp['file']} of BioModels {entry} asks for {points:,} output points in all, "
+            f"more than the {_MAX_FETCHED_POINTS:,} BNGsim takes from a fetched file (the most "
+            "any curated BioModels file asked for on 2026-12-01 was 41,652).",
+            code="model.biomodels_unexpected",
+            details={"id": got["id"], "version": got["version"], "experiment": exp["file"]},
+        )
+    # The file parsed before (_biomodels._model_file), so this cannot fail. The
+    # algorithm of each simulation that runs: one a task runs, or with no task,
+    # each time course, as the reader runs them then; "" where it names none.
+    root = ET.fromstring(text)
+    tasks = [e for e in root.iter() if _local(e.tag) == "task"]
+    run = {e.get("simulationReference") for e in tasks}
+    kids: set[str] = set()
+    for sim in root.iter():
+        kind = _local(sim.tag)
+        if kind not in ("uniformTimeCourse", "steadyState", "oneStep"):
+            continue
+        if (sim.get("id") in run) if tasks else kind == "uniformTimeCourse":
+            algorithms = [a for a in sim if _local(a.tag) == "algorithm"]
+            kids |= {_kisao_id(a) for a in algorithms} if algorithms else {""}
+    unmapped = sorted(kid or "no algorithm" for kid in kids if kid not in _KISAO_TO_METHOD)
+    spec = dataclasses.replace(spec, source=f"BioModels {entry}, {exp['file']}")
+    origin = {
+        "biomodels_id": got["id"],
+        "version": got["version"],
+        "file": exp["file"],
+        "sha256": exp["sha256"],
+        "template": exp["template"],
+        "unmapped_algorithms": unmapped,
+        "model_sha256": model._source["sha256"],
+        "spec_sha256": hashlib.sha256(spec.to_json().encode()).hexdigest(),
+    }
+    if exp["template"]:
+        warnings.warn(
+            f"{exp['file']} of BioModels {entry} is the generic template the CRBM "
+            "generated for most entries (a time course from 0 to 10, whatever the "
+            "model's time scale), not an experiment of the reference publication. "
+            "model.describe() and the record of each run of it say so.",
+            UserWarning,
+            stacklevel=3,
+        )
+    return dataclasses.replace(spec, _origin=origin)
 
 
 def _require_core(core: object) -> None:

@@ -6867,9 +6867,19 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
             // Legacy fallback (no Python injection, e.g. sympy unavailable):
             // a species IC that names a requested primary directly seeds
             // yS_species(0) = 1. Derived-parameter ICs stay unseeded here —
-            // the pre-#43 behavior — but direct ICs remain correct.
+            // the pre-#43 behavior — but direct ICs remain correct. None once
+            // save_concentrations() has made the state its own baseline, which
+            // no parameter reaches (issue #79), as the steady-state seeding and
+            // the Python path read it: it seeded such a baseline's species 1.
             const auto &species_vec = model.species();
-            for (const auto &ref : model.species_ic_param_refs()) {
+            static const std::vector<std::pair<int, int>> no_refs;
+            const auto &refs = model.ic_baseline_saved() ? no_refs : model.species_ic_param_refs();
+            // Over the volume the loader divides an amount-valued species by,
+            // as the steady-state seeding takes it: it seeded 1 where the
+            // start is k0/V.
+            const std::vector<double> divisors = model.species_ic_param_ref_divisors();
+            for (std::size_t r = 0; r < refs.size(); ++r) {
+                const auto &ref = refs[r];
                 const int species_idx0 = ref.first;
                 const int param_idx0 = ref.second;
                 auto it = param_to_sens_idx.find(param_idx0);
@@ -6886,11 +6896,12 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
                 // no longer has. (The Python injection path above applies the
                 // same rule, plus issue #111's explicit declarations.)
                 const auto &sp = species_vec[static_cast<std::size_t>(species_idx0)];
-                if (sp.concentration != sp.initial_conc) {
-                    continue;
+                if (sp.concentration != sp.initial_conc || sp.ic_superseded) {
+                    continue; // ...or kept off it, issue #2120
                 }
+                const double d = r < divisors.size() ? divisors[r] : 1.0;
                 for (const int iS : it->second) {
-                    N_VGetArrayPointer(yS_guard[iS])[species_idx0] = 1.0;
+                    N_VGetArrayPointer(yS_guard[iS])[species_idx0] = 1.0 / d;
                 }
             }
         }

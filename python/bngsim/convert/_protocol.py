@@ -488,6 +488,13 @@ class ProtocolSpec:
     # compared, not written by to_dict or to_json, and False in a spec read back from
     # them or built by hand.
     _generated_with_defaults: bool = field(default=False, compare=False, repr=False)
+    # Where a protocol read from a BioModels entry's SED-ML file came from (issue
+    # #1972): the entry, the file and its sha256, whether it is a template, the
+    # sha256 of the SBML file it runs, and the sha256 of this spec's JSON as it
+    # was read. run_protocol names the experiment in each run's record only where
+    # the spec and the model are still those. Like _generated_with_defaults it is
+    # not part of the spec's value, and a spec read back from JSON has none.
+    _origin: dict[str, Any] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _hold_plain(self)

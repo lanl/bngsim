@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from bngsim._exceptions import ConversionError
+from bngsim._xml_text import read_xml_text, xml_str
 
 if TYPE_CHECKING:
     from bngsim._eval_spec import EvaluationSpec
@@ -484,7 +485,8 @@ def read_omex(source: str | Path, *, extract_dir: str | Path | None = None) -> O
             manifest_member = _find_manifest_member(zf)
             if manifest_member is None:
                 raise ConversionError(f"{src} has no manifest.xml — not a valid COMBINE archive")
-            manifest_text = zf.read(manifest_member).decode("utf-8")
+            # Decoded as XML says, not as strict UTF-8 (issue #1881).
+            manifest_text = read_xml_text(zf.read(manifest_member), f"{src}'s {manifest_member}")
         entries = _parse_manifest(manifest_text)
     except ConversionError:
         if tempdir is not None:
@@ -538,7 +540,13 @@ def _coerce_content(
     elif isinstance(payload, bytes):
         data = payload
     else:
-        data = str(payload).encode("utf-8")
+        text = str(payload)
+        if text.removeprefix("\ufeff").lstrip().startswith("<"):
+            # Stored as UTF-8, so an XML declaration naming another encoding is
+            # renamed to UTF-8, or a reader would decode the bytes as it says
+            # (issue #1881).
+            text = xml_str(text)
+        data = text.encode("utf-8")
     rel = _archive_relpath(location)
     if not rel:
         raise ConversionError(

@@ -183,6 +183,10 @@ class NetworkModel:
         """
         Add a table function from a .tfun file
         """
+    def assign_state(self, state: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> None:
+        """
+        set_state() as a caller assigns the state (Model.set_state): each species the write changes is marked superseded (ic_superseded_species) exactly where its new value is not its declared initial condition's, and one it leaves as it is keeps its mark (issue #2120). set_state() itself marks nothing: the solvers write and put back states through it.
+        """
     def clone(self) -> NetworkModel:
         """
         Deep copy the model (for parallel workers)
@@ -285,7 +289,7 @@ class NetworkModel:
         """
     def get_initial_state(self) -> numpy.typing.NDArray[numpy.float64]:
         """
-        Bulk-copy the IC baseline (species[].initial_conc) into a new float64 ndarray, ordered like species_names(). This is what reset() restores the live state to, so get_state() != get_initial_state() marks the species whose initial condition an assignment has superseded — the rows whose parameter-graph ∂x_i(0)/∂p seed no longer applies (GH #113).
+        Bulk-copy the IC baseline (species[].initial_conc) into a new float64 ndarray, ordered like species_names(). This is what reset() restores the live state to, so get_state() != get_initial_state() marks species whose initial condition an assignment has superseded — the rows whose parameter-graph ∂x_i(0)/∂p seed no longer applies (GH #113) — with ic_superseded_species, which holds those a set_param has moved the condition onto since (issue #2120).
         """
     def get_param(self, name: str) -> float:
         """
@@ -475,6 +479,14 @@ class NetworkModel:
         """
     @ic_state_dirty.setter
     def ic_state_dirty(self, arg1: bool) -> None:
+        ...
+    @property
+    def ic_superseded_species(self) -> numpy.typing.NDArray[numpy.int64]:
+        """
+        The 0-based species (int64 ndarray) whose declared initial condition an assignment has superseded: set_concentration() or Model.set_state() gave each a value its initial condition did not give it then. Its parameter-graph sensitivity seed is dropped and set_param() does not re-dose it, even where a later set_param() moves the condition onto the same value (issue #2120). Cleared by reset() and save_concentrations(), and for a species by an assignment that changes it to the value its condition gives; left as it is by an assignment that does not change the species, and by set_state(), which the solvers write through; copied by clone(). Writable so a protocol primitive that puts a captured state back can put the marks back with it.
+        """
+    @ic_superseded_species.setter
+    def ic_superseded_species(self, arg1: typing.Annotated[numpy.typing.ArrayLike, numpy.int64]) -> None:
         ...
     @property
     def jacobian_sparsity(self) -> dict:

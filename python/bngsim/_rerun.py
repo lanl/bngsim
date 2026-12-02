@@ -246,8 +246,17 @@ def build_model(result: Result, source: dict[str, Any]) -> Model:
         return Model.from_antimony_string(text, compartment_sizes=sizes)  # type: ignore[arg-type]
     if fmt == "sbml":
         if isinstance(text, bytes):
-            # A BioModels file, which the load read as UTF-8.
-            text = text.decode("utf-8")
+            # A BioModels file, read as the load read it: in the encoding XML
+            # names (issue #1881).
+            from bngsim._exceptions import ConversionError, ModelError
+            from bngsim._xml_text import read_xml_text
+
+            try:
+                text = read_xml_text(text, "the model's recorded source")
+            except ConversionError as exc:
+                # A model that cannot be read, as a model load says one is. Not
+                # the fetch's code: the record, not BioModels, is what is read.
+                raise ModelError(str(exc)) from None
         return Model.from_sbml_string(text, compartment_sizes=sizes)
     raise _missing(f"model loader for text of format {fmt!r}")  # pragma: no cover
 
@@ -263,7 +272,9 @@ def _model_changed(message: str, **details: Any) -> Exception:
     )
 
 
-def _put_start(model: Model, rec: dict[str, Any]) -> None:
+def _put_start(
+    model: Model, rec: dict[str, Any], seeded: dict[str, dict[str, float]] | None = None
+) -> None:
     """Give *model* the table data, parameter values, state and event state
     *rec*'s run started with, and refuse where the model cannot hold them."""
     from bngsim._simulator import _attachment
@@ -317,6 +328,22 @@ def _put_start(model: Model, rec: dict[str, Any]) -> None:
     now = np.asarray(core.get_state(), dtype=np.float64)
     if not np.array_equal(now, state, equal_nan=True):
         model.set_state(state)
+    # The species the caller set in the start, as the run recorded them, so
+    # that the rerun's record says so too (issue #2014). Its own run checks
+    # them against the start, as any run does.
+    held = run.get("concentrations_set")
+    model._conc_set = None if held is None else {str(k): float(v) for k, v in held.items()}
+    if held:
+        # Each is a start of the caller's own, which the species' initial
+        # condition no longer reaches, though a set_param since may have moved
+        # the condition onto it (issue #2120): marked so, as in the run.
+        # A species the run seeded from its condition (*seeded*, the run's
+        # dx(0)/dθ rows) followed it: a record from before the marks lists a
+        # species set to its condition's value too.
+        index = {n: i for i, n in enumerate(model.species_names)}
+        followed = {n for n, row in (seeded or {}).items() if any(v != 0.0 for v in row.values())}
+        claimed = [index[n] for n in held if n in index and n not in followed]
+        core.ic_superseded_species = np.union1d(core.ic_superseded_species, claimed)
     carry = _record.carry_state(run["start_carry"])
     if carry is not None:
         core.set_event_carry_state(carry)
@@ -597,7 +624,7 @@ def _rerun(
     _check_sample_times(run, changes)
     method = changes.get("method", run["method"])
     model = build_model(result, rec["model"])
-    _put_start(model, rec)
+    _put_start(model, rec, result._ic_sensitivity_seed)
     if state:
         start = np.asarray(model._core.get_state(), dtype=np.float64)
         for i, value in state.items():

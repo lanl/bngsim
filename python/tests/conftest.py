@@ -512,6 +512,13 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "committed stub to inspect. Same source-tree-only class as the two above",
     ),
     (
+        "the repository's model files are not beside this test",
+        _ANYWHERE,
+        "issue #1520's sweep loads each SBML model the source tree holds; a "
+        "wheel/subtree checkout has too few of them to sweep. Same source-tree-only "
+        "class as the three above",
+    ),
+    (
         "CMake",
         _ANYWHERE,
         "CMakeCache cross-checks need a configured build dir; the "

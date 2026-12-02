@@ -44,6 +44,10 @@ CODES: dict[str, str] = {
         "Species stayed below their absolute tolerance throughout while reaching a "
         "share of the largest; their error was not controlled."
     ),
+    "biomodels.template": (
+        "The run is of BioModels' generic template, a time course from 0 to 10 that the "
+        "CRBM generated for most entries, not of an experiment of the reference publication."
+    ),
     "codegen.cache_key_unavailable": (
         "The structural codegen cache key could not be made; the generated source was "
         "hashed instead."
@@ -166,6 +170,11 @@ ACTIONS: dict[str, str] = {
     "atol.below_scale": (
         "Pass a smaller `atol`, or one per species, for the species the message names, "
         "and run again."
+    ),
+    "biomodels.template": (
+        "Do not report it as the paper's experiment. `Model.from_biomodels(id).describe()` "
+        "lists the entry's other SED-ML files, each with BioModels' description of it; an "
+        "entry may have none but the template."
     ),
     "codegen.cache_key_unavailable": (
         "Nothing to fix: the cache still works, keyed on the generated source."

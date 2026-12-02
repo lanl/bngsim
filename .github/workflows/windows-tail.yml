@@ -261,6 +261,7 @@ jobs:
             python/tests/test_model_codegen_sensitivity.py \
             python/tests/test_codegen_xcompartment_sens.py \
             python/tests/test_codegen_sens_budget.py \
+            python/tests/test_codegen_budget_cut_cache.py \
             python/tests/test_codegen_sens_fd_oracle.py \
             python/tests/test_codegen_output_sens_budget.py \
             python/tests/test_codegen_power_denominator.py \
@@ -277,6 +278,7 @@ jobs:
             python/tests/test_codegen_exprtk_functions.py \
             python/tests/test_codegen_alias_rule.py \
             python/tests/test_codegen_name_scan.py \
+            python/tests/test_codegen_name_sets_once.py \
             python/tests/test_ssa_propensity_export.py \
             python/tests/test_ic_sensitivity_seed.py \
             python/tests/test_model_load_dispatch.py \

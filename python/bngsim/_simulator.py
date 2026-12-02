@@ -332,6 +332,37 @@ _SKIP_WARN_NAME_LIMIT = 8
 _CVODE_FAILURES = ("CVODE integration failed at t=", "CVODE made no progress ")
 
 
+def _undefined_piecewise_named(message: str, core: Any) -> str:
+    """The loader's undefined-piecewise parameter (issue #2114) where a CVODE
+    failure's non-finite expressions read it, else ``""``."""
+    if "non-finite" not in message:
+        return ""
+    names = getattr(core, "param_names", ())
+    internal = getattr(core, "param_is_internal", ())
+    for name, is_internal in zip(names, internal, strict=False):
+        if (
+            is_internal
+            and name.startswith("_piecewise_undefined")
+            and re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", message)
+        ):
+            return name
+    return ""
+
+
+def _undefined_piecewise_clause(message: str, core: Any) -> str:
+    """For the retry's warning: where the failure's non-finite expressions read
+    the undefined-piecewise parameter (issue #2114), a sentence saying that the
+    NaN may be that, which no Jacobian changes; else ``""``."""
+    name = _undefined_piecewise_named(message, core)
+    if not name:
+        return ""
+    return (
+        f" The non-finite expressions also read {name}, the value of an SBML piecewise "
+        "with no otherwise where none of its pieces holds: if the run reached such a "
+        "time or state, the NaN is that, and the retry fails the same way."
+    )
+
+
 def _grid(times: Any) -> np.ndarray:
     """The rows a core ``TimeSpec`` asks for, as ``TimeSpec::output_times``
     makes them."""
@@ -720,7 +751,11 @@ def _warn_if_rows_start_off_the_current_state(model, what, remedy):
     word. So the message says so, and names ``Model.reset()`` for that case.
     """
     core = model._core
-    if np.array_equal(core.get_initial_state(), core.get_state(), equal_nan=True):
+    # A species set off its condition is off it where a set_param has moved the
+    # condition onto its value: the reset gives it the condition (issue #2120).
+    if not core.ic_superseded_species.size and np.array_equal(
+        core.get_initial_state(), core.get_state(), equal_nan=True
+    ):
         return
     _notices.warn(
         f"{what} from the model's initial conditions (Model.reset), not from its "
@@ -2175,6 +2210,15 @@ class Simulator:
         """
         if not param_names:
             return
+        # The SBML loader's undefined-piecewise parameter (issue #2114) holds
+        # NaN and is no coordinate: set_param refuses it, and so does this.
+        undefined = sorted(n for n in param_names if self._model._is_undefined_piecewise(n))
+        if undefined:
+            raise UsageError(
+                f"Cannot take a sensitivity to {undefined[0]!r}: it is not a parameter of "
+                "the model but the value bngsim reads where an SBML piecewise with no "
+                "otherwise has no piece that holds, which SBML leaves undefined."
+            )
         bad = sorted(set(param_names) & self._function_backed_params())
         if not bad:
             return
@@ -4640,6 +4684,7 @@ class Simulator:
         jacobian: str | None = None,
         carry: Any = None,
         model: Model | None = None,
+        concentrations_set: dict[str, float] | None = None,
     ) -> None:
         """Leave on *result* what its record says of its run (issue #1703):
         what the call was asked and what it did, the parameter values it
@@ -4650,7 +4695,9 @@ class Simulator:
         attempt used (:meth:`_jacobian_used`). *carry* is the event state the
         run started from, ``(core.event_carry(), core.ssa_counts_stored)``, and
         *model* the one it
-        ran, where that is not this Simulator's own (a batch row's clone)."""
+        ran, where that is not this Simulator's own (a batch row's clone).
+        *concentrations_set* is :meth:`Model._start_set` of the run's start
+        (issue #2014)."""
         ode = self._method == "ode"
         sens = bool(self._sensitivity_params or self._sensitivity_ic)
         info, values = params
@@ -4718,6 +4765,7 @@ class Simulator:
             ),
             propensities=result._ssa_diagnostics.get("propensity_backend") if ssa else None,
             start_carry=carry,
+            concentrations_set=concentrations_set,
             declared_ic_sensitivity=bool(
                 ode and sens and (self._model if model is None else model)._declared_ic_sens
             ),
@@ -6074,7 +6122,7 @@ class Simulator:
         """
         sim = self._sim if sim is None else sim
         try:
-            out = self._ode_attempts(times, opts, restore, sim, core)
+            out = self._ode_attempts_noted(times, opts, restore, sim, core)
         except _ONCE_PLAIN:
             # A refusal of the run's arguments, its span among them (issue
             # #1838): there are no rows for such steps to be wrong in, and over
@@ -6086,6 +6134,28 @@ class Simulator:
             raise
         _say_roundoff_steps(out)
         return out
+
+    def _ode_attempts_noted(self, times, opts, restore, sim=None, core=None):
+        """:meth:`_ode_attempts`, a failure whose non-finite expressions
+        read an SBML piecewise with no otherwise said so (issue #2114)."""
+        try:
+            return self._ode_attempts(times, opts, restore, sim=sim, core=core)
+        except RuntimeError as e:
+            undefined = _undefined_piecewise_named(
+                str(e), self._model._core if core is None else core
+            )
+            if not undefined:
+                raise
+            # Named, not proved: the name is in every such expression's text,
+            # whichever branch made the NaN, so the note says what it would mean.
+            said = (
+                f"{e} The non-finite expressions read {undefined}, the value of an SBML "
+                "piecewise with no otherwise where none of its pieces holds, which SBML "
+                "leaves undefined: if the run reached such a time or state, that is the NaN."
+            )
+            if isinstance(e, BngsimError):  # its code, details and remedies kept
+                raise type(e)(said, code=e.code, details=e.details, remedies=e.remedies) from e
+            raise type(e)(said) from e
 
     def _ode_attempts(self, times, opts, restore, sim=None, core=None):
         """The attempts :meth:`_run_ode_with_jacobian_fallback` makes, with
@@ -6142,8 +6212,9 @@ class Simulator:
                 "condition crosses a threshold), or its derivative is infinite "
                 "where the state sits (e.g. sqrt(S) at S = 0), which "
                 "the exact Jacobian cannot represent. Pass jacobian='fd' to skip "
-                "this attempt, or jacobian='analytical' to surface the failure.",
+                "this attempt, or jacobian='analytical' to surface the failure.%s",
                 e,
+                _undefined_piecewise_clause(str(e), core),
             )
             restore()
             opts.jacobian = "fd"
@@ -6589,9 +6660,10 @@ class Simulator:
             self._model.reset()
         started_from, start_state = _start_record(core)
         # And the parameter values and event state it starts with, for its
-        # record (issue #1703).
+        # record (issue #1703), and the species the caller set in it (#2014).
         start_params = _record.parameter_values(self._model)
         start_carry = (core.event_carry(), core.ssa_counts_stored)
+        start_set = self._model._start_set(start_state, started_from)
         # A sensitivity run from a carried state is refused by the engine, with
         # its own remedy (carry_sensitivities=True, GH #210; issue #1528), which
         # a warning first would only bury, and stop under `-W error`.
@@ -6846,6 +6918,7 @@ class Simulator:
             start=start,
             jacobian=run_jacobian,
             carry=start_carry,
+            concentrations_set=start_set,
         )
 
         # Issue #553 — the interactive clock moves with the state, here, rather
@@ -7556,9 +7629,12 @@ class Simulator:
         # (issue #693), where reset() cleared them.
         start_state = self._model.get_state()
         start_carry = self._capture_carryover_state()
+        start_held = self._model._conc_set
+        start_held = None if start_held is None else dict(start_held)
         # Issue #1701: that start, said of each replicate and warned of where it
         # is the end of a run with the clock set back, as a second run() is.
         started_from, start_vector = _start_record(self._model._core, start_state)
+        start_set = self._model._start_set(start_vector, started_from)
         _warn_if_start_restarts_the_clock(
             self._model,
             t_start,
@@ -7611,6 +7687,7 @@ class Simulator:
                 sample_times=None,
                 timeout=eff_timeout,
                 carry=(None if start_carry[3] is None else (start_carry[3][0], start_carry[3][3])),
+                concentrations_set=start_set,
             )
             self._warn_ssa_boundary(r)
             return r
@@ -7662,6 +7739,8 @@ class Simulator:
             finally:
                 self._model.set_state(start_state)
                 self._restore_carryover_state(start_carry)
+                # ...and the species set in it (issue #2014).
+                self._model._conc_set = None if start_held is None else dict(start_held)
 
         # As run_batch's rows (issue #1369).
         if self._stop_conditions:
@@ -7839,6 +7918,9 @@ class Simulator:
             before = np.asarray(core.get_initial_state(), dtype=float)
             seeded = np.zeros(len(before), dtype=bool)
             on = (state == before) | (np.isnan(state) & np.isnan(before))
+            # A species an assignment took off its condition is off it, where
+            # a set_param has moved the condition onto its value (issue #2120).
+            on[list(core.ic_superseded_species)] = False
             # In a sensitivity scan no write moves a species, so one that sits on
             # its initial condition is dropped too, where a scan value asks for
             # another: a scan of only the value held asks it for nothing.
@@ -8257,36 +8339,43 @@ class Simulator:
         plus, minus = out
         return (plus - minus) / (2.0 * h), np.maximum(np.abs(plus), np.abs(minus))
 
-    def _capture_start_undo(self) -> tuple[np.ndarray, Any, bool, dict]:
+    def _capture_start_undo(self) -> tuple[np.ndarray, Any, bool, dict, dict | None]:
         """What ``run(start="initial")``'s reset changes, to put back if the run
         raises before it has a result (issue #1701): the state, the carry-over
         :meth:`_capture_carryover_state` holds (which the reset clears), the SSA
-        counts mark, and the declared IC sensitivities the reset drops."""
+        counts mark, the declared IC sensitivities the reset drops, and the
+        species set in the state (issue #2014)."""
         core = self._model._core
+        held = self._model._conc_set
         return (
             np.array(core.get_state(), dtype=np.float64),
             self._capture_carryover_state(),
             bool(core.ssa_counts_stored),
             {k: dict(v) for k, v in self._model._declared_ic_sens.items()},
+            None if held is None else dict(held),
         )
 
-    def _undo_start_reset(self, undo: tuple[np.ndarray, Any, bool, dict] | None) -> None:
+    def _undo_start_reset(
+        self, undo: tuple[np.ndarray, Any, bool, dict, dict | None] | None
+    ) -> None:
         """Put back what :meth:`_capture_start_undo` captured; no-op for ``None``."""
         if undo is None:
             return
-        state, carry, ssa_counts, declared = undo
+        state, carry, ssa_counts, declared, held = undo
         core = self._model._core
         core.set_state(state)
         core.ssa_counts_stored = ssa_counts
         self._restore_carryover_state(carry)
         self._model._declared_ic_sens = declared
+        self._model._conc_set = held
 
     def _capture_carryover_state(
         self, core: Any = None
-    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float]:
+    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray]:
         """Snapshot the model's carry-over state: the sensitivity seed (issue #81),
-        the event state a continuing run starts from (issue #693), and the
-        model's clock. ``core`` defaults to this Simulator's model; a
+        the event state a continuing run starts from (issue #693), the model's
+        clock, and the species whose initial condition an assignment superseded
+        (issue #2120). ``core`` defaults to this Simulator's model; a
         :meth:`run_batch` row passes its clone's."""
         core = self._model._core if core is None else core
         seed = (
@@ -8307,17 +8396,22 @@ class Simulator:
             # (issue #1754). Left where a run in between ended, after
             # run_replicates over (4, 8) it read [S] at c(8) = 11 for c(4) = 7.
             float(core.current_time),
+            # ...and the species an assignment took off their initial
+            # conditions, which a set_state() that puts the state back reads
+            # again from the values alone (issue #2120).
+            core.ic_superseded_species,
         )
 
     def _restore_carryover_state(
         self,
-        snapshot: tuple[np.ndarray | None, list[str], bool, Any, bool, float],
+        snapshot: tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray],
         core: Any = None,
     ) -> None:
         """Put back what :meth:`_capture_carryover_state` captured."""
-        seed, names, dirty, events, advanced, clock = snapshot
+        seed, names, dirty, events, advanced, clock, superseded = snapshot
         core = self._model._core if core is None else core
         core.current_time = clock
+        core.ic_superseded_species = superseded
         if seed is None:
             core.set_pending_sensitivity_seed(np.zeros((0, 0), dtype=np.float64), [])
         else:
@@ -8555,6 +8649,13 @@ class Simulator:
         # post-scan restore point). Captured even for reset_conc=False so the
         # model can be rewound afterward.
         invocation_state = self._model.get_state()
+        # ...and the species the caller set in it, which set_state forgets
+        # (issue #2014): the model's own tracking, to leave it as found, and
+        # what a point that starts from that state may claim, None where a
+        # run has written it, since a point's restore clears that mark.
+        invocation_held = self._model._conc_set
+        invocation_held = None if invocation_held is None else dict(invocation_held)
+        point_held = self._model._start_set(invocation_state)
         # run() now advances the interactive clock with the state (issue #553),
         # so the clock is part of what the finally: below puts back — otherwise a
         # scan would leave it at the last point's end time over a rewound model.
@@ -8613,6 +8714,11 @@ class Simulator:
                 self._model.restore_concentrations(reset_to)
             else:
                 self._model.set_state(invocation_state)
+                self._model._conc_set = None if point_held is None else dict(point_held)
+                # ...and the species an assignment took off their initial
+                # conditions at the call, which the scanned parameter must not
+                # re-dose where it moves a condition onto them (issue #2120).
+                self._model._core.ic_superseded_species = invocation_sens[6]
             # Issue #141: the restore above declares this point a fresh start from
             # the invocation baseline, but neither set_state nor
             # restore_concentrations clears GH #210's carry-over marker — and the
@@ -8801,6 +8907,7 @@ class Simulator:
             # Leave the persistent model + simulator as we found them.
             self._model.set_param(parameter, original_value)
             self._model.set_state(invocation_state)
+            self._model._conc_set = None if invocation_held is None else dict(invocation_held)
             self._current_time = invocation_time
             self._model._last_run_end = invocation_run_end
             self._restore_carryover_state(invocation_sens)
@@ -8949,6 +9056,7 @@ class Simulator:
         # Where the row starts, its initial conditions by construction, and
         # the parameters it starts with, for its record (issues #1701, #1703).
         row_started, row_start_state = _start_record(clone._core)
+        row_set = clone._start_set(row_start_state, row_started)
         start_params = _record.parameter_values(clone)
         row_carry = (clone._core.event_carry(), clone._core.ssa_counts_stored)
 
@@ -9144,6 +9252,7 @@ class Simulator:
             jacobian=row_jacobian,
             carry=row_carry,
             model=clone,
+            concentrations_set=row_set,
         )
         return result
 
@@ -9152,10 +9261,11 @@ class Simulator:
     @_notices.collected
     def compute_all_sensitivities(
         self,
-        t_span: tuple[float, float] = (0.0, 100.0),
+        t_span: tuple[float, float] | None = None,
         n_points: int = 101,
         # Issue #1700: catch-alls for a wrong call only, as on run().
         *_extra: NoReturn,
+        sample_times: list[float] | None = None,
         params: list[str] | None = None,
         chunk_size: int = 2,
         n_workers: int | None = None,
@@ -9179,10 +9289,21 @@ class Simulator:
 
         Parameters
         ----------
-        t_span : tuple[float, float]
-            ``(t_start, t_end)`` time interval.
+        t_span : tuple[float, float], optional
+            ``(t_start, t_end)`` time interval. Default ``None``: ``(0, 100)``,
+            or with ``sample_times`` the sample times' own span.
         n_points : int
-            Number of output time points (including t_start).
+            Number of output time points (including t_start). Not read when
+            ``sample_times`` is given, as in :meth:`run`.
+        sample_times : list[float], optional
+            Explicit output times, in place of ``n_points``, as in
+            :meth:`run`: at least 2, all finite, sorted for you, a repeated
+            time a row of its own. Every chunk reports at these times, so the
+            stitched tensor is on them (issue #2100). With ``t_span`` given
+            too, each chunk integrates from ``t_span[0]`` to ``t_span[1]``
+            and reports at these times, each of which must lie in ``t_span``
+            (one outside it raises :class:`bngsim.UsageError`); without it,
+            the run starts at the first sample time.
         params : list[str], optional
             Parameter names to compute sensitivities for. Default
             (``None``): :attr:`Model.primary_param_names` — the model's
@@ -9242,7 +9363,8 @@ class Simulator:
         ValueError
             If method is not 'ode', or ``t_span`` / ``n_points`` are ones
             :meth:`run` refuses (a time that is not finite, ``t_end <=
-            t_start``, ``n_points < 2``; issue #1523), or params contains
+            t_start``, ``n_points < 2``; issue #1523), or ``sample_times`` is
+            (fewer than 2 times, or one not finite), or params contains
             unknown names, or the analytical sensitivity RHS every chunk needs
             cannot be built —
             ``codegen=False`` / ``BNGSIM_NO_CODEGEN``, no codegen backend, or
@@ -9254,6 +9376,9 @@ class Simulator:
             #329) — under ``params=None`` those are dropped with the warning
             below, and naming one gets the same answer as a hard refusal rather
             than the identically-zero column it would otherwise produce.
+        UsageError
+            If a sample time lies outside the ``t_span`` given beside them
+            (code ``usage.conflicting_arguments``), as :meth:`run` refuses it.
         SimulationError
             If a chunk simulation fails *and* the column-by-column retry shows
             at least one of its columns cannot be integrated on its own either
@@ -9322,8 +9447,28 @@ class Simulator:
         # three rows at t = 10 with zero sensitivities. The JAX bridge's JVP rule
         # and the per-column retry (_recover_failed_chunk) reach the core through
         # here, so this covers them too.
-        t_start, t_end, n_points = validate_time_span(t_span, n_points)
-        t_span = (t_start, t_end)
+        # Issue #2100 — explicit output times, read as run() reads them (issue
+        # #2012): a t_span beside them is the interval integrated, and the rows
+        # its ends add are dropped from each chunk's result. Every chunk runs on
+        # the one grid, so the stitched tensor is on the times asked for.
+        sample: tuple[list[float], int, int] | None = None
+        if sample_times is not None:
+            sorted_times = normalize_sample_times(sample_times)
+            span = None if t_span is None else validate_time_span(t_span, 101)[:2]
+            sample = sample_grid(
+                sorted_times,
+                None if span is None else span[0],
+                None if span is None else span[1],
+                span=f"t_span={span!r}",
+            )
+            grid = sample[0]
+            t_span = (grid[0], grid[-1])
+            n_points = len(grid)
+        else:
+            t_start, t_end, n_points = validate_time_span(
+                DEFAULT_T_SPAN if t_span is None else t_span, n_points
+            )
+            t_span = (t_start, t_end)
 
         # Determine parameter list
         all_param_names = self._model.param_names
@@ -9451,8 +9596,15 @@ class Simulator:
                 # Two kinds under one flag, wrong for different reasons, so each
                 # gets its own sentence and neither claims the other's names.
                 functions = internal & set(self._model.function_names)
-                sizes = internal - functions
+                undefined = {n for n in internal if self._model._is_undefined_piecewise(n)}
+                sizes = internal - functions - undefined
                 why = ""
+                if undefined:
+                    why += (
+                        f" {len(undefined)} {_abbreviate(sorted(undefined))} hold the "
+                        "value of an SBML piecewise with no otherwise where none of its "
+                        "pieces holds, NaN, which is no coordinate."
+                    )
                 if functions:
                     why += (
                         f" {len(functions)} of them "
@@ -9609,6 +9761,7 @@ class Simulator:
                     effective_rtol,
                     effective_atol_spec,
                     effective_max_steps,
+                    sample=sample,
                 )
 
         @_notices.collected
@@ -9654,6 +9807,7 @@ class Simulator:
                     effective_rtol,
                     effective_atol_spec,
                     effective_max_steps,
+                    sample=sample,
                 )
 
         # Run chunks (parallel or serial). GH #243 — a chunk that fails is not
@@ -9729,6 +9883,8 @@ class Simulator:
         rtol: float,
         atol_spec: _ResolvedAtol,
         max_steps: int,
+        *,
+        sample: tuple[list[float], int, int] | None = None,
     ) -> list[Result]:
         """Retry a failed sensitivity chunk one column at a time (GH #243).
 
@@ -9779,7 +9935,7 @@ class Simulator:
                 try:
                     solo_results.append(
                         self._run_sensitivity_chunk(
-                            [name], t_span, n_points, rtol, atol_spec, max_steps
+                            [name], t_span, n_points, rtol, atol_spec, max_steps, sample=sample
                         )
                     )
                 except Exception as solo:  # noqa: BLE001 — classified, then reported below
@@ -9880,6 +10036,8 @@ class Simulator:
         rtol: float,
         atol_spec: _ResolvedAtol,
         max_steps: int,
+        *,
+        sample: tuple[list[float], int, int] | None = None,
     ) -> Result:
         """Run a single sensitivity chunk (thread-safe).
 
@@ -9904,6 +10062,9 @@ class Simulator:
         ts.t_start = t_span[0]
         ts.t_end = t_span[1]
         ts.n_points = n_points
+        if sample is not None:
+            # Issue #2100 — sample_grid's grid, whose ends are t_span's.
+            ts.sample_times = sample[0]
 
         opts = SolverOptions()
         opts.rtol = rtol
@@ -9952,6 +10113,10 @@ class Simulator:
         # Recorded with the chunk, which holds its warnings; the stitched
         # result warns of them on the caller's thread (issue #1837).
         _say_roundoff_steps(core_result)
+        if sample is not None:
+            # The rows t_span's ends added to the grid, which the caller did not
+            # ask for, as run() drops them (issue #2012).
+            drop_added_rows(core_result, len(sample[0]), sample[1], sample[2])
 
         # Against the clone the chunk ran on: the stamp writes each rule target
         # back into the model it names (#1510), and this call never advances
@@ -12730,6 +12895,7 @@ class Simulator:
         out._record_frozen = result._record_frozen
         out._source_text = result._source_text
         out._record_differs = result._record_differs
+        out._record_seeds = result._record_seeds
         out._notices = result._notices
         return out
 
@@ -12961,6 +13127,11 @@ class Simulator:
             # ...and whether that run had moved it off the IC baseline, which
             # decides the initial-condition axis (sensitivity_ic).
             "advanced_since_baseline": bool(self._model._core.advanced_since_baseline),
+            # ...and the species an assignment took off their initial
+            # conditions (issue #2120).
+            "ic_superseded_species": [
+                self._model.species_names[i] for i in self._model._core.ic_superseded_species
+            ],
         }
         self._snapshot_stack.append(copy.deepcopy(snap))
         logger.debug(
@@ -13012,6 +13183,9 @@ class Simulator:
         for name, value in snapshot["species"].items():
             with contextlib.suppress(Exception):
                 self._model.set_concentration(name, value)
+        # Written through set_concentration, but a snapshot's state, which an
+        # earlier run may have computed: no start the caller set (issue #2014).
+        self._model._conc_set = None
 
         # ...and the event state the snapshot's run left (issue #693). A
         # snapshot from before that existed has none: a fresh start.
@@ -13027,6 +13201,18 @@ class Simulator:
             self._model._core.ic_state_dirty = True
         if snapshot.get("advanced_since_baseline", False):
             self._model._core.advanced_since_baseline = True
+        # The snapshot's own marks, by name, beside each species it puts off
+        # the condition it lands on; a species a caller set since is the
+        # snapshot's again (issue #2120). A snapshot from before the marks
+        # keeps what set_concentration above gave.
+        held = snapshot.get("ic_superseded_species")
+        if held is not None:
+            from bngsim._model import _marks_of
+
+            index = {n: i for i, n in enumerate(self._model.species_names)}
+            ours = [index[n] for n in held if n in index]
+            core = self._model._core
+            core.ic_superseded_species = _marks_of(core, core.get_state(), ours)
 
         # Recreate simulator with restored state
         self._recreate_interactive_sim()

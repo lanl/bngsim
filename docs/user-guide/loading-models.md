@@ -146,7 +146,8 @@ The main fields:
   BNGL file states no units, so this is `None`, and its species have no
   `quantity` or `compartment` key: they are absent, not guessed.
 - **`reactions`**, **`parameters`** and **`functions`**: as the file declares
-  them. A local parameter is named `_lp_<reaction>_<id>`, and a function
+  them. A local parameter is named `_lp_<reaction>_<id>`, with `_1`, `_2`, ...
+  added where the file already has that name, and a function
   definition a law calls is listed under `function_definitions`. BNGsim may run one reaction as several channels; `Model.n_reactions`
   counts those. A size or parameter that a rule or event changes is listed
   under `other_states`.
@@ -447,6 +448,60 @@ BioModels publishes. It keeps a copy in `~/.cache/bngsim/biomodels` (or
 - **From a shell.** Every `bngsim` command that takes MODEL takes an id too,
   as `bngsim run BIOMD0000000010 --t-end 100`, with `--biomodels-version N`
   and `--biomodels-refresh` for `version=` and `refresh=` (see
+  [the command](../reference/command-line.md)).
+
+### An entry's experiments
+
+SBML holds no simulation: no time span, no output times, no tolerances. Most
+BioModels entries also have SED-ML files, which do. `describe()` lists an
+entry's SED-ML files, each with BioModels' own description of it, and
+`experiment=` fetches one with the SBML file it runs. The call then returns the
+model and the file's protocol, for `bngsim.run_protocol`:
+
+```python
+model = bngsim.Model.from_biomodels("BIOMD0000000700")
+print(model.describe())  # lists figure1.sedml: "SED-ML file reproducing figure 1B ..."
+
+model, spec = bngsim.Model.from_biomodels("BIOMD0000000700", experiment="figure1.sedml")
+out = bngsim.run_protocol(model, spec)
+print(out[0].result.check())
+```
+
+- **Nothing chooses one for you.** BioModels' descriptions are free text, and
+  a file's name does not say what it holds. Read the descriptions. A name the
+  entry does not list is `model.biomodels_no_experiment`, with the entry's
+  files in its details. An entry may have none.
+- **Templates.** Most entries have a generic template: a time course from 0 to
+  10, whatever the model's time scale, that the CRBM generated for the entry.
+  It is not an experiment of the reference publication. The listing labels a
+  file a template where BioModels' description says so. Some templates'
+  descriptions do not, and one names a figure, so a file you fetch is labeled
+  by its content too: the ids the template's generator wrote. A file the
+  listing leaves unlabeled may still be a template until it is fetched. A
+  template you ask for by name comes back labeled `"template": True`, with a
+  warning, and each run of it carries the notice `biomodels.template`.
+- **The model it runs.** Most SED-ML files run the entry's main SBML file. Some
+  run another SBML file of the entry, which is then fetched and loaded instead,
+  and `describe()["source"]["biomodels_file"]` names it. A file that needs more
+  (a data file, a second model, a file the entry does not list) is
+  `model.biomodels_experiment_files`.
+- **The record.** `describe()["source"]["biomodels_experiment"]` names the file
+  and its sha256. A run that `run_protocol` makes of the file as it is written
+  names them in `result.record["run"]["experiment"]`, with the protocol's step:
+  the protocol as returned, on the model as loaded, with the file's tolerances
+  and steps and an algorithm BNGsim has. A run you make yourself names none, and
+  neither does a run of a changed protocol or model, with `rtol=` or `atol=`, or
+  with a lossy step (those warn). A seed changes nothing here: it seeds only the
+  runs the file names none for.
+- **Untrusted data.** A fetched file is read from its standard SED-ML elements
+  only, never from a bngsim annotation in it, and a time course of more than a
+  million points is refused.
+- **Checking.** Each file is checked against the sha256 BioModels publishes and
+  cached under it, as the SBML is. A file with no published sha256, or an
+  answer from BioModels in a shape BNGsim does not read, is
+  `model.biomodels_unexpected`: BNGsim refuses rather than guess.
+- **From a shell.** `bngsim run BIOMD0000000700 --experiment figure1.sedml` runs
+  it, and `bngsim check` with the same arguments checks each run (see
   [the command](../reference/command-line.md)).
 
 ## `.net` files

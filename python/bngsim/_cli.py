@@ -323,9 +323,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "run",
         parents=[common, runner],
         help="run a model; print its record and a digest of its values",
-        description="Run a model once from its initial state (Simulator.run()) and "
-        "print the run's record and a digest of its values (Result.record, "
-        "Result.digest()). Arrays never go to the terminal: --out writes them. "
+        description="Run a model once (Simulator.run()), from its initial state with "
+        "any species --set sets, and print the run's record and a digest of its "
+        "values (Result.record, Result.digest()). Arrays never go to the terminal: "
+        "--out writes them. "
         "Every run has a wall-clock limit (--timeout).",
     )
     del run
@@ -406,8 +407,9 @@ def _run_arguments(p: argparse.ArgumentParser) -> None:
         "--replicates",
         type=_positive_int,
         default=None,
-        help="N stochastic runs from N seeds, digested as a stack (run only; N = 1 "
-        "is one run); each may take --timeout/N, so all N together keep --timeout",
+        help="N stochastic runs from N seeds, digested as a stack, and for check, "
+        "checked as one: each observable's mean and its standard error at each time "
+        "(N = 1 is one run); each may take --timeout/N, so all N together keep --timeout",
     )
     _timeout_argument(
         p,
@@ -416,6 +418,24 @@ def _run_arguments(p: argparse.ArgumentParser) -> None:
     )
     _digest_arguments(p)
     _out_arguments(p)
+    p.add_argument(
+        "--experiment",
+        default=None,
+        metavar="FILE",
+        help="for a BioModels id: run one of the entry's SED-ML files as written "
+        "(Model.from_biomodels(ID, experiment=FILE), then bngsim.run_protocol): it sets "
+        "the time course, the method, the tolerances and the values it starts from, so "
+        "it takes none of those options; --seed seeds its stochastic runs that name no "
+        "seed. `bngsim inspect ID` lists the files, each with BioModels' description; "
+        "nothing chooses one for you. --out is then a directory, as for run-bngl",
+    )
+    p.add_argument(
+        "--allow-lossy",
+        action="store_true",
+        help="with --experiment: run a step BNGsim holds only approximately, with a "
+        "warning, instead of refusing the file; the runs are then not recorded as the "
+        "experiment",
+    )
 
 
 #: MODEL's help, wherever a command takes one.
@@ -1232,12 +1252,24 @@ def _load_model(args: argparse.Namespace) -> Any:
                 _refuse(f"{flag} is for a BioModels id, and {args.model!r} is not one", flag)
         return Model.load(args.model)
     try:
+        experiment = getattr(args, "experiment", None)
+        if experiment is not None:
+            return Model.from_biomodels(
+                args.model,
+                version=args.biomodels_version,
+                refresh=args.biomodels_refresh,
+                experiment=experiment,
+            )
         return Model.from_biomodels(
             args.model, version=args.biomodels_version, refresh=args.biomodels_refresh
         )
     except BngsimError as error:
         # Name the command's options where the Python call's keywords are named.
-        flags = {"version": "--biomodels-version", "refresh": "--biomodels-refresh"}
+        flags = {
+            "version": "--biomodels-version",
+            "refresh": "--biomodels-refresh",
+            "experiment": "--experiment",
+        }
         remedies = getattr(error, "_remedies", None)
         if remedies:
             error._remedies = [
@@ -1299,6 +1331,12 @@ def _validate(args: argparse.Namespace) -> None:
     options its call can use, so this asks only of those it has."""
     has = vars(args).__contains__
     command = args.command
+    if has("experiment"):
+        if args.experiment is not None:
+            _validate_experiment(args)
+            return
+        if args.allow_lossy:
+            _refuse("--allow-lossy is for --experiment", "--allow-lossy")
     method = str(args.method).lower() if has("method") else None
     if has("t_end"):
         sample_times = getattr(args, "sample_times", None)
@@ -1393,12 +1431,6 @@ def _validate(args: argparse.Namespace) -> None:
             )
         if isinstance(args.atol, str):
             _refuse("run_bngl takes a number for --atol, not 'auto' or 'tracking'", "--atol")
-    if command == "check" and args.replicates is not None:
-        _refuse(
-            "`bngsim check` checks one run; --replicates is for `bngsim run` (the "
-            "replicates check reruns a stochastic run at other seeds itself)",
-            "--replicates",
-        )
     if getattr(args, "replicates", None) is not None:
         if method not in _STOCHASTIC_METHODS:
             _refuse(f"--replicates is for a stochastic method, not {method}", "--replicates")
@@ -1445,6 +1477,60 @@ def _validate(args: argparse.Namespace) -> None:
         )
     if has("set"):
         _parse_sets(args.set)
+
+
+def _validate_experiment(args: argparse.Namespace) -> None:
+    """``run`` and ``check`` with ``--experiment`` (issue #1972): a BioModels id,
+    and none of the options the SED-ML file sets. Asked before anything is
+    fetched."""
+    if not _is_biomodels_id(args):
+        _refuse(
+            f"--experiment runs a SED-ML file of a BioModels entry, and {args.model!r} is "
+            "not a BioModels id; bngsim.convert.read_sedml_protocol(path, sbml=...) reads "
+            "a SED-ML file of your own",
+            "--experiment",
+        )
+    if not args.experiment.strip():
+        _refuse("--experiment takes the name of one of the entry's SED-ML files", "--experiment")
+    sets = (
+        ("--t-start", args.t_start),
+        ("--t-end", args.t_end),
+        ("--n-points", args.n_points),
+        ("--sample-times", args.sample_times),
+        ("--xml", args.xml),
+        ("--poplevel", args.poplevel),
+        ("--set", args.set or None),
+        ("--sensitivity-params", args.sensitivity_params),
+        ("--sensitivity-ic", args.sensitivity_ic),
+        ("--steady-state", args.steady_state or None),
+        ("--replicates", args.replicates),
+        ("--out-kind", args.out_kind),
+        ("--rtol", args.rtol),
+        ("--atol", args.atol),
+        ("--network", args.network or None),
+    )
+    for flag, value in sets:
+        if value is not None:
+            _refuse(
+                "--experiment runs the SED-ML file as it is written, which sets the time "
+                "course, the method, the tolerances and the values the runs start from; it "
+                f"takes no {flag}",
+                flag,
+            )
+    if str(args.method).lower() != "ode":
+        _refuse("--experiment runs the SED-ML file's own method; it takes no --method", "--method")
+    out = args.out
+    if out is not None:
+        if os.path.exists(out) and not os.path.isdir(out):
+            _refuse(
+                f"--out {out!r} is a file; with --experiment it is a directory for each run's "
+                "arrays",
+                "--out",
+                value=out,
+            )
+        parent = os.path.dirname(os.path.abspath(out))
+        if not os.path.isdir(parent):
+            _refuse(f"--out {out!r}: the directory {parent!r} does not exist", "--out", value=out)
 
 
 def _validate_sensitivities(args: argparse.Namespace, method: str | None) -> bool:
@@ -1643,7 +1729,9 @@ def _load_for_run(
     species set this way becomes the model's initial state
     (``save_concentrations``), so the run starts from its initial state; with
     ``save=False`` it is the model's state alone, where a call that starts from
-    that state (``parameter_scan``) starts."""
+    that state starts: ``parameter_scan``, and ``run`` and ``check``, whose
+    sensitivities a saved start would cut from the parameters every start
+    follows (a saved state is a list of numbers)."""
     from bngsim._exceptions import BngsimError, UsageError
 
     model = _load_model(args)
@@ -1749,7 +1837,11 @@ def _do_run(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     adds to its record (the values set, a stack's seeds)."""
     from bngsim import Result, Simulator
 
-    model, done = _load_for_run(args)
+    # A species --set is the run's start, as set_concentration left it, not a
+    # saved initial state: saving makes the start a list of numbers, which
+    # drops what every species' start follows of the parameters, so the run's
+    # sensitivities to one that sets a start (d D(0)/d k0 for D = 2*k0) were 0.
+    model, done = _load_for_run(args, save=False)
     extra: dict[str, Any] = {"set": done}
     sim_kwargs: dict[str, Any] = {"method": args.method}
     if args.xml is not None:
@@ -1967,9 +2059,156 @@ def _run_payload(
 
 def _run(args: argparse.Namespace) -> tuple[Any, str]:
     _validate(args)
+    if args.experiment is not None:
+        payload, lines, _ = _experiment(args)
+        return payload, "\n".join(lines) + "\n"
     result, extra = _do_run(args)
     payload, lines = _run_payload(result, args, extra)
     return payload, "\n".join(lines) + "\n"
+
+
+def _experiment(
+    args: argparse.Namespace, checking: tuple[Any, Any] | None = None
+) -> tuple[dict[str, Any], list[str], bool]:
+    """``run`` and ``check`` of ``--experiment`` (issue #1972): the entry's
+    SED-ML file run by :func:`bngsim.run_protocol`, a digest and the record of
+    each run, and with *checking* (``checks``, ``require``) each result's
+    check. Returns the payload, the text's lines, and whether every check was
+    ok."""
+    import json
+    import warnings
+
+    from bngsim import Result, _record, run_protocol
+    from bngsim._exceptions import ConversionError, ConversionWarning
+    from bngsim._protocol_run import _check_runnable, _method_of
+    from bngsim.convert._protocol import Experiment
+
+    try:
+        with warnings.catch_warnings():
+            # run_protocol says what it cannot run, once; the read and the check
+            # before it would say it too (as run-bngl has it).
+            warnings.simplefilter("ignore", ConversionWarning)
+            model, protocol = _load_model(args)
+            # What run_protocol refuses before anything runs.
+            _check_runnable(protocol, allow_lossy=args.allow_lossy)
+    except ConversionError as error:
+        # The file cannot be read as a protocol (no time course), or not run as
+        # written: a refusal of the file (exit 3), as run-bngl has it.
+        error._cli_refusal = True  # type: ignore[attr-defined]
+        raise
+    experiments = [step for step in protocol.steps if isinstance(step, Experiment)]
+    methods = {_method_of(step) for step in experiments}
+    seeded = [s for s in experiments if _method_of(s) in ("ssa", "psa") and "seed" not in s.extra]
+    if args.seed is not None and not seeded:
+        _refuse(
+            "--seed seeds the file's stochastic runs that name no seed of their own, and "
+            f"it has none: its runs are {', '.join(sorted(methods)) or 'none'}",
+            "--seed",
+        )
+    with _deadline(args.timeout, "run_protocol"):
+        ran = run_protocol(model, protocol, allow_lossy=args.allow_lossy, **_given(args, "seed"))
+    out_dir = None
+    if args.out is not None:
+        os.makedirs(args.out, exist_ok=True)
+        out_dir = os.path.abspath(args.out)
+    loaded = model.describe()["source"]["biomodels_experiment"]
+    lines = [
+        f"{args.model}, {loaded['file']} (sha256 {loaded['sha256'][:12]})"
+        + (
+            ": a template, BioModels' generic time course, not the paper's"
+            if loaded["template"]
+            else ""
+        )
+        + ": "
+        + json.dumps(loaded["description"], ensure_ascii=False)
+    ]
+    to_check = [
+        r
+        for run in ran
+        for r in (run.result, *run.scan_results, *run.backward_results)
+        if r is not None
+    ]
+    # run_protocol names the experiment only on runs of the file as it is
+    # written, and warns why where it does not (a lossy step, an algorithm
+    # BNGsim does not have).
+    recorded = bool(to_check) and all(r.record["run"]["experiment"] for r in to_check)
+    if not recorded:
+        lines.append(
+            "no run is recorded as the experiment as it is written; the warning above says why"
+        )
+    budget = None
+    if checking is not None and to_check:
+        budget = args.budget / len(to_check)
+    ok = True
+    digest_kw = {"species": args.species, "max_columns": args.max_columns}
+    runs = []
+    for i, run in enumerate(ran):
+        entry: dict[str, Any] = {
+            "index": i,
+            "kind": run.kind,
+            "label": run.label,
+            "method": run.method,
+        }
+        name = f"{i}" + (f"-{_file_word(run.label)}" if run.label else "")
+        parts: list[tuple[str, tuple[Any, ...], tuple[float, ...]]] = []
+        if run.result is not None:
+            parts.append(("", (run.result,), ()))
+        if run.scan_results:
+            parts.append(("", run.scan_results, run.scan_values))
+        if run.backward_results:
+            parts.append(("backward", run.backward_results, run.backward_values))
+        for side, results, values in parts:
+            result = (
+                results[0] if len(results) == 1 and not values else Result.squeeze(list(results))
+            )
+            digest = result.digest(**digest_kw)
+            block: dict[str, Any] = {
+                "record": _record.record(result, start_state=False),
+                "digest": dict(digest),
+            }
+            if values:
+                block["values"] = [float(v) for v in values]
+            if out_dir is not None:
+                path = os.path.join(out_dir, name + (f"-{side}" if side else "") + ".npz")
+                result.save(path)
+                block["out"] = path
+            lines.append(
+                f"run {i}"
+                + (f" ({run.label})" if run.label else "")
+                + f", {run.kind}{' ' + side if side else ''}: {digest}"
+            )
+            if checking is not None:
+                checks, require = checking
+                reports = [r.check(checks, require=require, budget=budget) for r in results]
+                ok = ok and all(report["ok"] for report in reports)
+                if values:
+                    block["checks"] = [dict(report) for report in reports]
+                else:
+                    block["check"] = dict(reports[0])
+                if values:
+                    lines.extend(
+                        f"{run.experiment.scan_parameter} = {v:g}: {report}"
+                        for v, report in zip(values, reports, strict=True)
+                    )
+                else:
+                    lines.append(str(reports[0]))
+            if side:
+                entry[side] = block
+            else:
+                entry.update(block)
+        runs.append(entry)
+    if not runs:
+        lines.append(f"{loaded['file']} makes no run")
+    if out_dir:
+        lines.append(f"arrays written to {out_dir}")
+    payload = {
+        "model": _model_name(args),
+        "experiment": loaded,
+        "recorded_as_experiment": recorded,
+        "runs": runs,
+        "out": out_dir,
+    }
+    return payload, lines, ok
 
 
 class _NotOk(Exception):
@@ -2010,6 +2249,12 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
             _refuse("--require takes check names separated by commas", "--require")
         _require_known(require)
     _validate(args)
+    if args.experiment is not None:
+        payload, lines, ok = _experiment(args, (checks, require))
+        text = "\n".join(lines) + "\n"
+        if not ok:
+            raise _CheckNotOk(payload, text)
+        return payload, text
     result, extra = _do_run(args)
     payload, lines = _run_payload(result, args, extra)
     from bngsim import _phases

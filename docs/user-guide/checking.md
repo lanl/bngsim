@@ -1,5 +1,5 @@
 ---
-summary: "Check a result before relying on it: what Result.check() runs, how to read pass, diff, skip, unsupported, no_base, timeout, exception and info, species the run does not resolve, when a result has been checked against another engine, and what a check of a stochastic run does not judge."
+summary: "Check a result before relying on it: what Result.check() runs, how to read pass, diff, skip, unsupported, no_base, timeout, exception and info, species the run does not resolve, when a result has been checked against another engine, what a check of a stochastic run does not judge, and the means and standard errors the check of a stack of replicates gives."
 ---
 
 # Check a result before you rely on it
@@ -171,8 +171,13 @@ uses another simulator. It applies only where, among other things:
   file, so the check is `unsupported`), and no edit to it is recorded;
 - libRoadRunner is installed (`pip install bngsim[roadrunner]`) and can run
   the model;
-- the run started from the model's initial state, not from where another run
-  ended or from a species set by `set_concentration`;
+- the run started from the model's initial state, or from it with species set
+  by `set_concentration`, not from where another run ended, a `set_state` or
+  a restored named snapshot;
+- each species set by `set_concentration` is one the file does not declare
+  constant and no rule sets, in a compartment whose size the file gives as a
+  constant (no rule, initial assignment or event sets it), and the file has no
+  events, whose triggers libRoadRunner reads at the file's start;
 - each parameter the run changed is a global parameter of the file that no
   rule and no initial assignment sets, so that libRoadRunner can be given it
   (a compartment's size or a reaction's local parameter is not);
@@ -191,9 +196,32 @@ sbml_model.set_param("kf", 0.02)
 changed = bngsim.Simulator(sbml_model).run(t_span=(0, 10), n_points=11)
 report = changed.check(["second_engine"])
 print([(c["name"], c["status"]) for c in report["checks"]])  # [('second_engine', 'pass')]
-print(report["checks"][0]["applied"])  # {'parameters': {'kf': 0.02}, 'sample_times': None}
+print(report["checks"][0]["applied"])  # {'parameters': {'kf': 0.02}, 'concentrations': {}, 'sample_times': None}
 print(report["ok"])  # True
 ```
+
+So is a species' start set by `set_concentration`: libRoadRunner reads the
+file, and then takes the species' start, a concentration, as a concentration
+or, for a species the file declares in amounts, as that concentration times
+its compartment's size. Nothing the file computes from that species' own start
+follows it, as in BNGsim, where `set_concentration` sets the one species:
+
+```python
+dosed = bngsim.examples.load("binding", format="sbml")
+dosed.set_concentration("A", 2.5)
+from_a_dose = bngsim.Simulator(dosed).run(t_span=(0, 10), n_points=11)
+print(from_a_dose.record["run"]["concentrations_set"])  # {'A': 2.5}
+report = from_a_dose.check(["second_engine"])
+print(report["checks"][0]["status"])  # pass
+print(report["checks"][0]["applied"]["concentrations"])  # {'A': 2.5}
+```
+
+The record's `concentrations_set` holds the species the caller set and their
+values, and is `None` for a start of any other history, which libRoadRunner
+is not given: it is given what the file and the caller gave, never a state
+BNGsim computed. A species set to the value its initial condition gives is not
+listed: it still follows that condition, as one not set does, until
+`save_concentrations()` makes it a number of the saved baseline.
 
 The verdict's `applied` names what libRoadRunner ran at beyond the file, and
 its note ends by saying so; a verdict that judged nothing (a `skip` or a
@@ -291,10 +319,49 @@ mean over many replicates, with its standard error, the number of replicates
 and the seed. To check a stochastic answer, compare that mean with a closed
 form or with another simulator, allowing for the standard errors.
 
+### A stack of replicates
+
+Run the replicates as one stack, `run_replicates(n, ..., squeeze=True)`, and
+check the stack. Its `replicates` check makes no rerun. At each output time
+it gives each observable's mean over the replicates (`mean`), the standard
+error of that mean (`se`, the standard deviation over the square root of the
+number of replicates) and `n`, the number of replicates whose value there is
+finite. At the last time it also gives `mean_last`, `sd_last`, `se_last`,
+`n_last` and `relative_se_last`, the standard error as a share of the mean.
+Its status is `info` here too, so the report is not ok. Its `next` says how
+many replicates would bring the largest relative standard error at the last
+time under 1%. The stack's digest gives the same standard error at the last
+time, as `last_sem`.
+
+```python
+model.reset()
+reps = ssa.run_replicates(20, t_span=(0, 10), n_points=11, seed=1, squeeze=True)
+report = reps.check()
+(c,) = report["checks"]
+a = c["columns"][0]
+print((c["name"], c["status"], c["n_replicates"], a["name"]))  # ('replicates', 'info', 20, 'A')
+print((round(a["mean_last"], 2), round(a["se_last"], 2)))  # (35.85, 0.83)
+print((c["worst_column"], round(c["value"], 4)))  # ('B', 0.0524)
+```
+
+Here B's standard error is 5.2% of its mean, and `next` says how many
+replicates would bring it under 1%: a standard error falls as one over the
+square root of the number of replicates. It also says how uncertain the
+standard error itself is: from 20 replicates, by about 16% of itself.
+
+Only a stack whose rows are replicates of one run is checked this way: rows
+whose seeds all differ, and that differ in nothing else that changes a draw. A
+stack of a parameter scan's rows, of rows that started from different states,
+or of rows that repeat a seed (one draw counted twice) is refused, and the
+error says why. The mean of a scan's rows estimates nothing about one run, and
+a repeated draw would make a standard error too small.
+Check each row instead.
+
 ## From the command line
 
 `bngsim check` makes the run and then the checks, and prints the same report.
-It exits 6 when the report is not ok, `--require` included:
+With `--replicates N` it makes N replicates of a stochastic run and checks
+their stack. It exits 6 when the report is not ok, `--require` included:
 
 ```bash
 bngsim check model.xml --t-end 100 --checks all --json
@@ -317,7 +384,8 @@ Whether you are a person or an agent reporting a result:
    Even then, AMICI's pass covers only the series it judged: name the ones in
    its `no_reference`. The other checks compare BNGsim with itself.
 5. **A stochastic run's check is no check of its answer.** Its report is never
-   ok. Report means over replicates.
+   ok. Report means over replicates, each with its standard error and the
+   number of replicates, as the check of their stack gives them.
 6. **Keep the evidence.** Save `json.dumps(report)` beside `result.record`.
 
 ```python

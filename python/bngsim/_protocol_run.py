@@ -235,6 +235,13 @@ def run_protocol(
 ) -> ProtocolResult:
     """Run a BNGL protocol's steps on *model*, in order, as BNG2.pl runs them.
 
+    A protocol :meth:`Model.from_biomodels` read from a BioModels entry's SED-ML
+    file (``experiment=``) names the experiment in the record of each run it
+    makes (``result.record["run"]["experiment"]``) where it runs as the file is
+    written: the protocol as returned, on the model returned with it, unchanged,
+    with no ``rtol``, ``atol`` or lossy step, and with an algorithm BNGsim has.
+    Otherwise its runs name none, and it warns why (issue #1972).
+
     Parameters
     ----------
     model : Model
@@ -274,9 +281,112 @@ def run_protocol(
         a state nothing saved, which BNG2.pl refuses too.
     """
     _check_runnable(protocol, allow_lossy=allow_lossy)
+    origin = protocol._origin
+    stamp = None
+    if origin is not None:
+        why = _not_the_experiment(model, protocol, origin, rtol=rtol, atol=atol)
+        if why is None:
+            stamp = {
+                k: origin[k] for k in ("biomodels_id", "version", "file", "sha256", "template")
+            }
+        else:
+            warnings.warn(
+                f"run_protocol ran the protocol read from {origin['file']} of BioModels "
+                f"{origin['biomodels_id']}, but {why}, so its runs are not recorded as that "
+                "experiment as it is written. A run is recorded as the experiment only where "
+                "run_protocol runs the protocol Model.from_biomodels(id, experiment=...) "
+                "returned, on the model it returned with it, unchanged, with no rtol=, atol= "
+                "or lossy step.",
+                UserWarning,
+                stacklevel=2,
+            )
     runner = _Runner(model.clone(), protocol, seed=seed, rtol=rtol, atol=atol)
     runs = runner.run()
+    if stamp is not None:
+        _stamp(runs, protocol, stamp)
     return ProtocolResult(runs, runner.model, protocol)
+
+
+def _not_the_experiment(
+    model: Model,
+    protocol: ProtocolSpec,
+    origin: dict[str, Any],
+    *,
+    rtol: float | None = None,
+    atol: float | None = None,
+) -> str | None:
+    """Why a run of *protocol* on *model* is not the BioModels experiment
+    *origin* names, as the file is written (issue #1972), or ``None`` where it
+    is: the protocol as it was read, every step of it run as written, with the
+    file's own tolerances and an algorithm BNGsim has, on the model loaded from
+    the SBML file the experiment runs, with nothing changed since its load. A
+    seed is not one of these: it seeds only the runs the file names none for."""
+    import hashlib
+
+    if hashlib.sha256(protocol.to_json().encode()).hexdigest() != origin["spec_sha256"]:
+        return "the protocol has changed since it was read"
+    if protocol.lossy:
+        return f"it ran steps BNGsim holds only approximately ({'; '.join(protocol.lossy)})"
+    if rtol is not None or atol is not None:
+        return "rtol= or atol= replaced the tolerances the file gives"
+    if origin.get("unmapped_algorithms"):
+        return (
+            f"the file's algorithm ({', '.join(origin['unmapped_algorithms'])}) is not one "
+            "BNGsim has, and its runs used another method"
+        )
+    source = model._source or {}
+    if (
+        source.get("format") != "sbml"
+        or source.get("sha256") is None
+        or source.get("sha256") != origin["model_sha256"]
+    ):
+        return "the model is not the SBML file the experiment runs"
+    if source.get("compartment_sizes"):
+        return "the model's compartment sizes were set at its load"
+    if model._edits:
+        return f"the model was changed since its load ({', '.join(model._edits)})"
+    core = model._core
+    for name, value in model._loaded_params.items():
+        now = float(core.get_param(name))
+        if now != value and not (np.isnan(now) and np.isnan(value)):
+            return f"its parameter {name} has changed since the model was loaded"
+    attached = tuple(bool(x) for x in getattr(core, "param_is_expression", ()))
+    if (attached if any(attached) else ()) != model._loaded_attachment:
+        return "a parameter set since the model was loaded no longer follows its expression"
+    state = np.asarray(core.get_state(), dtype=float)
+    if not np.array_equal(state, np.asarray(model._loaded_state, dtype=float), equal_nan=True):
+        return "the model's species have changed since it was loaded"
+    return None
+
+
+def _stamp(runs: list[ProtocolRun], protocol: ProtocolSpec, stamp: dict[str, Any]) -> None:
+    """Name the experiment in the record of each result of *runs*, with the
+    index of its step in *protocol*, and give a template's results a notice."""
+    from bngsim import _record
+
+    notes: list[_notices.Notice] = []
+    if stamp["template"]:
+        with _notices.collecting() as notes:
+            _notices.note(
+                "UserWarning",
+                "biomodels.template",
+                f"{stamp['file']} of BioModels {stamp['biomodels_id']} is the generic template "
+                "the CRBM generated for most entries, not an experiment of the reference "
+                "publication.",
+            )
+    for run in runs:
+        step = next((i for i, s in enumerate(protocol.steps) if s is run.experiment), None)
+        for result in (run.result, *run.scan_results, *run.backward_results):
+            if result is None:
+                continue
+            info = result._run_info
+            if isinstance(info, _record.RunCapture):
+                result._run_info = info._replace(experiment={**stamp, "step": step})
+            elif isinstance(info, dict):
+                info["run"]["experiment"] = {**stamp, "step": step}
+            else:
+                continue
+            _notices.attach(result, notes)
 
 
 def run_bngl(

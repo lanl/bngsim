@@ -110,12 +110,33 @@ Raised as `ModelError`. BioModels has no such entry, or no such released version
 
 Check the id, and ``details['version']`` when one was asked for.
 
+(code-model-biomodels-no-experiment)=
+### `model.biomodels_no_experiment`
+
+Raised as `ModelError`. ``Model.from_biomodels(id, experiment=...)`` names a file the BioModels entry does not list as SED-ML. An entry may have none.
+
+``details['experiments']`` lists the entry's SED-ML files, and ``Model.from_biomodels(id).describe()`` gives BioModels' description of each. Choose one by reading them; a template is BioModels' generic time course, not the paper's experiment.
+
+(code-model-biomodels-experiment-files)=
+### `model.biomodels_experiment_files`
+
+Raised as `ModelError`. A BioModels SED-ML file needs files the fetch does not supply: a data file, a second model, a model file the entry does not list, or a model in a language other than SBML. The fetch supplies one SBML file the entry lists.
+
+``details['files']`` names the files it reads. Download them yourself and read the SED-ML with ``bngsim.convert.read_sedml_protocol(path, sbml=...)``.
+
+(code-model-biomodels-unexpected)=
+### `model.biomodels_unexpected`
+
+Raised as `ModelError`. BioModels' answer is not shaped as BNGsim reads it: its list of an entry's files is missing or in another form, or it publishes no sha256 for a file the fetch needs, so the file cannot be checked. BNGsim refuses rather than guess.
+
+The message says what was missing. BioModels may have changed its answers: download the files yourself and read the SED-ML with ``bngsim.convert.read_sedml_protocol(path, sbml=...)``, and report it to BNGsim.
+
 (code-model-biomodels-not-sbml)=
 ### `model.biomodels_not_sbml`
 
-Raised as `ModelError`. A BioModels entry's main file is not SBML (MATLAB, Python, an archive), so BNGsim cannot load it.
+Raised as `ModelError`. A BioModels entry's main file is not SBML (MATLAB, Python, an archive), or is XML that does not decode as its byte-order mark, first bytes or declaration say, so BNGsim cannot load it.
 
-``details['file']`` names the file. Use another entry, or convert the model to SBML yourself.
+``details['file']`` names the file, and the message why. Use another entry, or convert the model to SBML yourself.
 
 (code-model-fetch-failed)=
 ### `model.fetch_failed`
@@ -426,6 +447,7 @@ A run's warnings and fallbacks are kept on `result.notices`, and on the error of
 | code | meaning | what to do |
 |---|---|---|
 | `atol.below_scale` | Species stayed below their absolute tolerance throughout while reaching a share of the largest; their error was not controlled. | Pass a smaller `atol`, or one per species, for the species the message names, and run again. |
+| `biomodels.template` | The run is of BioModels' generic template, a time course from 0 to 10 that the CRBM generated for most entries, not of an experiment of the reference publication. | Do not report it as the paper's experiment. `Model.from_biomodels(id).describe()` lists the entry's other SED-ML files, each with BioModels' description of it; an entry may have none but the template. |
 | `codegen.cache_key_unavailable` | The structural codegen cache key could not be made; the generated source was hashed instead. | Nothing to fix: the cache still works, keyed on the generated source. |
 | `codegen.failed` | Building the compiled right-hand side failed; the run used the interpreted one. | The numbers stand; only speed is lost. The message gives the compiler's error. |
 | `codegen.skipped` | The compiled right-hand side was not built, because an earlier build of this model failed; the run used the interpreted one. | The numbers stand; only speed is lost. The message gives when and why the build failed; pass `codegen=True`, or raise `BNGSIM_CODEGEN_TIMEOUT` or `BNGSIM_CODEGEN_JOBS`, to try it again. |

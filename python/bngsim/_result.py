@@ -344,6 +344,7 @@ class Result:
         "_model_info",
         "_record_frozen",
         "_record_differs",
+        "_record_seeds",
         "_source_text",
         "_notices",
         "_time",
@@ -741,6 +742,9 @@ class Result:
         # Of a stack (squeeze): the record's paths at which its rows differ,
         # each None in the stack's record. None for a single run.
         self._record_differs: tuple[str, ...] | None = None
+        # Of a stack: each row's seed, which tells replicates from a draw
+        # counted twice (issue #2017). None for a single run.
+        self._record_seeds: tuple[int | None, ...] | None = None
         # The text the model was loaded from, where it came from a string, of
         # a result loaded from a file (a run's is on _model_info): what
         # rerun() builds the model again from.
@@ -882,6 +886,16 @@ class Result:
           with ``"live"``), and ``started_from``, ``start_state_sha256`` and
           ``start_state``, the state it began from (ordered like
           :attr:`Model.species_names`, whose unreported states it includes);
+          ``concentrations_set``, the species the caller set in that start
+          with :meth:`Model.set_concentration` to a value of their own, each
+          with its value, where the start is the loaded initial conditions
+          with those set (``{}`` for none set; a species set to the value its
+          initial condition gives still follows that condition and is not
+          listed until saved; a set saved with
+          :meth:`Model.save_concentrations` is in the state
+          :meth:`Model.reset` returns to, and listed), and ``None`` for a start of
+          another history: the end of an earlier run, a
+          :meth:`Model.set_state`, a restored named snapshot;
           ``parameters``, each parameter's value at the start, synthesized
           slots left out, and ``parameters_pinned``, the derived ones a
           ``set_param`` had pinned to a number so that they no longer follow
@@ -908,7 +922,11 @@ class Result:
           ``strict_ssa`` and ``reaction_stats``, the Simulator's; and
           ``rerun_of``, of a :meth:`rerun`: the ``record_sha256`` of the
           record it repeated (as JSON with sorted keys) and the settings it
-          ``changed``, else ``None``.
+          ``changed``, else ``None``; and ``experiment``, of a run
+          :func:`bngsim.run_protocol` made of a BioModels SED-ML file as it is
+          written (``Model.from_biomodels(id, experiment=...)``): the
+          ``biomodels_id``, ``version``, ``file``, ``sha256``, ``template``
+          and the protocol's ``step``, else ``None`` (issue #1972).
           A result a stop condition cut keeps the record of the run it was
           cut from: ``time`` and :attr:`stop_condition` say where it ends.
         * ``backend``: which code ran. ``rhs``: ``"interpreted"``, ``"cc"``
@@ -952,6 +970,9 @@ class Result:
         * ``rows_differ``: of a :meth:`squeeze`, each path (``"run.seed"``,
           ``"run.parameters.kf"``) whose value is ``None`` there because the
           rows differ; ``None`` for a single run.
+        * ``row_seeds``: of a :meth:`squeeze`, each row's seed, in order
+          (``None`` for a row that records none), which tells replicates from
+          a draw counted twice (issue #2017); ``None`` for a single run.
         * ``notices``: :attr:`notices`.
 
         Recorded by :meth:`Simulator.run` and the calls that make their
@@ -3348,7 +3369,12 @@ class Result:
             For the run: ``digest_version`` (1; a key removed or changed in
             meaning changes it, a key added does not), ``method``,
             ``stochastic``, ``n_runs`` (a stack's number of runs, else
-            ``None``), ``t_start``, ``t_end``, ``n_points`` (of the rows
+            ``None``), ``replicates`` (of a stack, whether its rows are
+            replicates of one stochastic run, as ``run_replicates(...,
+            squeeze=True)`` makes them: rows whose seeds all differ, and that
+            differ in nothing else that changes a draw; ``None`` for one run,
+            or a stack whose record does not say;
+            issue #2017), ``t_start``, ``t_end``, ``n_points`` (of the rows
             reported; a run given ``t_span`` beside ``sample_times``
             integrated from the record's ``t_start``, issue #2012),
             ``n_sensitivity_params``, ``n_sensitivity_ic_species``,
@@ -3376,6 +3402,10 @@ class Result:
               alone, as its shape is noise or cannot be judged;
             - of a stack of runs (:meth:`squeeze`, ``run_batch(squeeze=True)``):
               statistics across the runs at the last time, ``last_mean``,
+              ``last_sem`` (the mean's standard error, ``last_std`` over the
+              square root of ``last_n_finite``, where ``replicates`` is True
+              and two or more runs are finite; else ``None``, as the mean of
+              a scan's rows estimates nothing of one run),
               ``last_std`` (the sample standard deviation; ``None`` of one run),
               ``last_min``, ``last_q05``, ``last_q25``, ``last_median``,
               ``last_q75``, ``last_q95``, ``last_max`` and ``last_n_finite``
@@ -3492,7 +3522,7 @@ class Result:
         *,
         require: str | list[str] | None = None,
         budget: float | None = None,
-        replicates: int = 10,
+        replicates: int | None = None,
     ) -> dict[str, Any]:
         """Make this run again with one setting changed, and say whether the
         answer moved (issue #1707).
@@ -3500,6 +3530,15 @@ class Result:
         Each check is a :meth:`rerun` from the state this run started from, on
         a fresh model: the session's model is neither read nor changed. A
         disagreement is reported, not raised.
+
+        A stack of replicates of one stochastic run
+        (``run_replicates(..., squeeze=True)``, whose rows' seeds all
+        differ, and which differ in nothing else that changes a draw) is
+        checked as one, with no rerun: its ``"replicates"``
+        check gives each observable's mean over the rows and that mean's
+        standard error at each output time (issue #2017). Any other stack (a
+        scan's rows, rows from different starts, or rows that repeat a seed)
+        is refused, with what its rows differ in: check each row.
 
         Parameters
         ----------
@@ -3542,10 +3581,17 @@ class Result:
               is present.
             - ``"second_engine"``: the model run in libRoadRunner, where it is
               installed, for an SBML or Antimony model run from its initial
-              state over a time span. A parameter the run changed is given to
-              libRoadRunner where it is a global parameter of the file that no
-              rule and no initial assignment sets, and so are its sample times
-              (issue #2014); the verdict's ``applied`` names them. The other
+              state, or from it with species set by
+              :meth:`Model.set_concentration`, over a time span. A parameter
+              the run changed is given to libRoadRunner where it is a global
+              parameter of the file that no rule and no initial assignment
+              sets, and so are its sample times and each set species' start,
+              where the file does not declare it constant, no rule sets it,
+              its compartment's size is a constant of the file, and the file
+              has no events (issue #2014); the verdict's ``applied`` names them. A start written
+              any other way (the end of another run, ``set_state``, a restored
+              named snapshot) is a skip: the engine is given what the file and
+              the caller gave, never a state bngsim computed. The other
               checks all read the model as bngsim loaded it; only this one
               does not.
             - ``"sensitivity"``: the forward sensitivities of the tolerance
@@ -3643,7 +3689,16 @@ class Result:
               ``diff_not_converged``), and None where that does not settle
               it. AMICI's build is cached in
               ``~/.cache/bngsim/amici`` (or ``$BNGSIM_AMICI_CACHE_DIR``).
-            - ``"replicates"``: a stochastic run made again at ``replicates``
+            - ``"replicates"``: of a stack of replicates, at each output time
+              each observable's mean over the rows (``mean``), the mean's
+              standard error (``se``, the sample standard deviation over
+              ``sqrt(n)``) and ``n``, the rows finite there; at the last time
+              also ``mean_last``, ``sd_last``, ``se_last``, ``n_last`` and
+              ``relative_se_last`` (``se_last`` over ``|mean_last|``, ``None``
+              where the mean is 0). Its ``value`` is the largest
+              ``relative_se_last`` and ``worst_column`` its observable, and
+              ``next`` says how many replicates would bring that under 1%.
+              Of one stochastic run: the run made again at ``replicates``
               other seeds; for each observable at the last time, the mean
               over them (``mean_last``), their standard deviation
               (``sd_last``), the mean's standard error (``se_last``), and
@@ -3682,8 +3737,10 @@ class Result:
             verdict from them. Loading the model, running libRoadRunner, and
             building and running AMICI are not bounded, though neither engine
             starts once the budget is spent.
-        replicates : int
-            The reruns of the replicates check (default 10, at least 2).
+        replicates : int, optional
+            The reruns of the replicates check of one stochastic run (default
+            10, at least 2). A stack of replicates is checked over its own
+            rows and refuses it.
 
         Returns
         -------
@@ -3698,7 +3755,8 @@ class Result:
             of the trajectory, the other of the sensitivities, so read which
             passed),
             ``required`` and ``required_not_passed``,
-            ``method``, ``stochastic``,
+            ``method``, ``stochastic``, ``n_runs`` (a stack's number of
+            replicates, else ``None``),
             ``rtol``, ``atol``, ``drift`` (the largest move of a species at
             the tighter tolerance), ``bound`` (1e-3) and ``converged``
             (whether every species is under it; a report on a run that is
@@ -3711,7 +3769,8 @@ class Result:
             ``worst_column``, ``changed`` (the setting changed) and
             ``note``; the two engine checks, where they pass or find a diff,
             also give ``applied``, the run's ``parameters`` that are not the
-            file's and its ``sample_times``, which the other engine ran at),
+            file's, the ``concentrations`` the caller set in its start, and
+            its ``sample_times``, which the other engine ran at),
             ``n_pass``, ``n_diff``, ``n_info`` (checks that
             judged nothing) and ``next``, what to do. An ``ok`` report whose
             checks include one that did not run names it and its reason in
@@ -3725,7 +3784,9 @@ class Result:
             (the check reports numbers and judges nothing: ``"replicates"``,
             whose verdict also gives ``n_replicates``, ``seeds`` and
             ``columns``, each observable's ``name``, ``run_last``,
-            ``mean_last``, ``sd_last``, ``se_last`` and ``z``). A path's
+            ``mean_last``, ``sd_last``, ``se_last`` and ``z``; of a stack of
+            replicates, ``seeds`` is ``None``, ``time`` the output times,
+            and each column's keys are those given above). A path's
             verdict also gives ``margin`` (its largest difference over the
             allowance; at most 1 passes), ``n_not_judged`` and ``n_trace``.
             A sensitivity check's verdict names its worst series as
@@ -3953,6 +4014,11 @@ class Result:
                                 None
                                 if self._record_differs is None
                                 else list(self._record_differs)
+                            ),
+                            "row_seeds": (
+                                None
+                                if self._record_seeds is None
+                                else [None if s is None else int(s) for s in self._record_seeds]
                             ),
                         }
                     ),
@@ -4318,12 +4384,15 @@ class Result:
             record_parts: dict[str, Any] | None = None
             notices: tuple[Notice, ...] = ()
             rows_differ: tuple[str, ...] | None = None
+            row_seeds: tuple[int | None, ...] | None = None
             if "record" in f:
                 held = json.loads(_text(f["record"][()]))
                 record_parts = held.get("parts")
                 notices = tuple(Notice(**n) for n in held.get("notices", ()))
                 if held.get("rows_differ") is not None:
                     rows_differ = tuple(held["rows_differ"])
+                if held.get("row_seeds") is not None:
+                    row_seeds = tuple(held["row_seeds"])
 
             # GH #155: absent ⇒ None, not recorded, as in a file that predates
             # saving the seed.
@@ -4411,6 +4480,7 @@ class Result:
         result._start_state = start_state
         result._record_frozen = record_parts
         result._record_differs = rows_differ
+        result._record_seeds = row_seeds
         result._source_text = model_text
         result._notices = notices
         logger.info(

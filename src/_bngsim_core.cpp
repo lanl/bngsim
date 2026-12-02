@@ -2273,9 +2273,11 @@ PYBIND11_MODULE(_bngsim_core, m) {
             },
             "Bulk-copy the IC baseline (species[].initial_conc) into a new float64 "
             "ndarray, ordered like species_names(). This is what reset() restores "
-            "the live state to, so get_state() != get_initial_state() marks the "
+            "the live state to, so get_state() != get_initial_state() marks "
             "species whose initial condition an assignment has superseded — the "
-            "rows whose parameter-graph ∂x_i(0)/∂p seed no longer applies (GH #113).")
+            "rows whose parameter-graph ∂x_i(0)/∂p seed no longer applies (GH #113) "
+            "— with ic_superseded_species, which holds those a set_param has moved "
+            "the condition onto since (issue #2120).")
         .def(
             "set_state",
             [](bngsim::NetworkModel &self,
@@ -2341,6 +2343,55 @@ PYBIND11_MODULE(_bngsim_core, m) {
                       "state a run moved off the baseline (issue #1528). Writable so a "
                       "protocol primitive that puts a captured state back can put the flag "
                       "back with it.")
+        .def_property(
+            "ic_superseded_species",
+            [](const bngsim::NetworkModel &self) {
+                const std::vector<int> idx = self.ic_superseded_species();
+                py::array_t<int64_t> out(static_cast<py::ssize_t>(idx.size()));
+                auto *p = out.mutable_data();
+                for (std::size_t i = 0; i < idx.size(); ++i)
+                    p[i] = idx[i];
+                return out;
+            },
+            [](bngsim::NetworkModel &self,
+               py::array_t<int64_t, py::array::c_style | py::array::forcecast> arr) {
+                if (arr.ndim() != 1)
+                    throw py::value_error("ic_superseded_species expects a 1-D array");
+                std::vector<int> idx(static_cast<std::size_t>(arr.shape(0)));
+                const auto *p = arr.data();
+                for (std::size_t i = 0; i < idx.size(); ++i)
+                    idx[i] = static_cast<int>(p[i]);
+                self.set_ic_superseded_species(idx);
+            },
+            "The 0-based species (int64 ndarray) whose declared initial condition an "
+            "assignment has superseded: set_concentration() or Model.set_state() gave each a "
+            "value its initial condition did not give it then. Its parameter-graph "
+            "sensitivity seed is dropped and set_param() does not re-dose it, even where a "
+            "later set_param() moves the condition onto the same value (issue #2120). "
+            "Cleared by reset() and save_concentrations(), and for a species by an "
+            "assignment that changes it to the value its condition gives; left as it is by an "
+            "assignment that does not change the species, and by set_state(), which the "
+            "solvers write through; copied by clone(). Writable so a protocol "
+            "primitive that puts a captured state back can put the marks back with it.")
+        .def(
+            "assign_state",
+            [](bngsim::NetworkModel &self,
+               py::array_t<double, py::array::c_style | py::array::forcecast> arr) {
+                if (arr.ndim() != 1)
+                    throw py::value_error("assign_state expects a 1-D array");
+                if (arr.shape(0) != self.n_species())
+                    throw py::value_error("assign_state: expected " +
+                                          std::to_string(self.n_species()) + " values, got " +
+                                          std::to_string(arr.shape(0)));
+                if (self.n_species() > 0)
+                    self.assign_state_from(arr.data());
+            },
+            py::arg("state"),
+            "set_state() as a caller assigns the state (Model.set_state): each species the "
+            "write changes is marked superseded (ic_superseded_species) exactly where its new "
+            "value is not its declared initial condition's, and one it leaves as it is keeps "
+            "its mark (issue #2120). set_state() itself marks nothing: the solvers write and "
+            "put back states through it.")
         .def_property_readonly(
             "ic_baseline_saved", &bngsim::NetworkModel::ic_baseline_saved,
             "True once save_concentrations() has redefined the IC baseline "

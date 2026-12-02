@@ -57,6 +57,14 @@ check does not apply to this run), ``exception`` (the changed run raised),
 judges nothing: the replicates check of a stochastic run, which neither passes
 nor fails, so a report whose only check it is, is never ok).
 
+A stochastic answer is a mean over replicates, so a stack of replicates of one
+stochastic run (``run_replicates(..., squeeze=True)``: rows whose seeds all
+differ, and that differ in nothing else that changes a draw,
+:func:`bngsim._record.replicates`) is checked as one: its
+replicates check makes no rerun, and gives each observable's mean over the rows
+and the mean's standard error at each output time (issue #2017). Any other
+stack is refused: the mean of a scan's rows estimates nothing of one run.
+
 ``ok`` says that nothing which ran moved the answer, not that every check ran:
 a ``skip`` or an ``unsupported`` check leaves it True. So a report that is ok
 with a check that did not run names that check and its reason in ``next``, and
@@ -130,6 +138,10 @@ MAX_NAMED = 20
 GRID_FACTOR = 8
 #: How many reruns the replicates check makes of a stochastic run.
 DEFAULT_REPLICATES = 10
+#: The share of its mean under which the check of a stack of replicates says a
+#: mean's standard error is, or how many replicates would bring it there
+#: (issue #2017).
+RELATIVE_SE_TARGET = 0.01
 
 #: The checks, in the order they run; ``tolerance`` first, as the others are
 #: judged against its drift.
@@ -174,9 +186,12 @@ WHAT_RUNS_IT = {
     "backend": "an ODE run with both paths here: a C compiler for the compiled one, and no "
     "forward sensitivities, which only compiled code computes",
     "second_engine": "an SBML or Antimony model loaded from a file, unchanged since its "
-    "load, run over a time span (t_span or sample_times) from its initial state, each "
-    "parameter the run changed a global parameter of the file that no rule and no initial "
-    "assignment sets, with libRoadRunner installed (pip install 'bngsim[roadrunner]')",
+    "load, run over a time span (t_span or sample_times) from its initial state or from it "
+    "with species set by set_concentration (not from where another run ended, a set_state "
+    "or a restored named snapshot), each parameter the run changed a global parameter of "
+    "the file that no rule and no initial assignment sets, each species set one the file "
+    "does not declare constant and no rule sets, in a compartment of constant size, of a "
+    "file with no events, with libRoadRunner installed (pip install 'bngsim[roadrunner]')",
     "sensitivity": "an ODE run that computed forward sensitivities (Simulator("
     "sensitivity_params=...) or sensitivity_ic=...) and did not stop at a steady state",
     "sensitivity_fd": "an ODE run that computed forward sensitivities and did not stop at a "
@@ -186,7 +201,8 @@ WHAT_RUNS_IT = {
     "sensitivity_second_engine": "a sensitivity run second_engine could make again from the "
     "file, of a model with no event and no switch in its math, with AMICI installed (pip "
     "install amici)",
-    "replicates": "a stochastic run (method='ssa' or 'psa') whose record gives its seed",
+    "replicates": "a stochastic run (method='ssa' or 'psa') whose record gives its seed, or a "
+    "stack of a stochastic run's replicates (run_replicates(..., squeeze=True))",
 }
 
 #: What to do about a required check that ran and still did not pass, by its
@@ -440,19 +456,34 @@ def check(
     checks: Any = None,
     require: Any = None,
     budget: float | None = None,
-    replicates: int = DEFAULT_REPLICATES,
+    replicates: int | None = None,
 ) -> Report:
     """:meth:`Result.check`."""
-    if result._species.ndim == 3:
-        raise UsageError(
-            "Result.check() checks one run; this is a stack of runs. Check each row "
-            "(the list run_batch or run_replicates returns without squeeze=True).",
-            code="usage.invalid_argument",
-        )
+    stack = result._species.ndim == 3
+    if stack:
+        is_replicates, why = _record.replicates(result)
+        if is_replicates is not True:
+            raise UsageError(
+                "Result.check() checks one run, or a stack of replicates of one stochastic "
+                f"run (run_replicates(..., squeeze=True)). This stack is neither: {why}. "
+                "Check each row (the list run_batch or run_replicates returns without "
+                "squeeze=True).",
+                code="usage.invalid_argument",
+                details={"reason": why, "rows_differ": result.record["rows_differ"]},
+            )
+        if replicates is not None:
+            raise UsageError(
+                "check(replicates=...) is how many times the check makes one stochastic run "
+                "again; a stack of replicates is checked over its own rows, so it takes none.",
+                code="usage.invalid_argument",
+                details={"replicates": repr(replicates)},
+            )
     if budget is not None and (
         isinstance(budget, bool) or not isinstance(budget, int | float) or not budget > 0
     ):
         raise UsageError(f"check(budget=...) takes seconds > 0 or None, got {budget!r}")
+    if replicates is None:
+        replicates = DEFAULT_REPLICATES
     if isinstance(replicates, bool) or not isinstance(replicates, int) or replicates < 2:
         raise UsageError(
             f"check(replicates=...) takes a whole number of 2 or more, got {replicates!r}"
@@ -464,7 +495,7 @@ def check(
     known = DETERMINISTIC + SENSITIVITY + STOCHASTIC
     from bngsim import _check_sensitivity
 
-    sens = not stochastic and _check_sensitivity.present(result)
+    sens = not stochastic and not stack and _check_sensitivity.present(result)
     if checks is None:
         names = list(DEFAULT_STOCHASTIC if stochastic else DEFAULT_DETERMINISTIC)
         names += list(DEFAULT_SENSITIVITY) if sens else []
@@ -495,6 +526,7 @@ def check(
     out["required_not_passed"] = []
     out["method"] = method
     out["stochastic"] = stochastic
+    out["n_runs"] = int(result._species.shape[0]) if stack else None
     out["rtol"] = None
     out["atol"] = None
     out["drift"] = None
@@ -506,6 +538,15 @@ def check(
     out["checks"] = []
 
     roundoff = any(n.code == "solver.roundoff_steps" for n in result._notices)
+    if stack:
+        # A stack of replicates (issue #2017): nothing is made again.
+        for name in [n for n in known if n in names]:
+            if name == "replicates":
+                out["checks"].append(_ensemble(result))
+            else:
+                note = f"a {method} run is stochastic: see replicates"
+                out["checks"].append(_verdict(name, "unsupported", note=note))
+        return _finish(out, roundoff)
     if run is None:
         for name in names:
             out["checks"].append(
@@ -804,12 +845,16 @@ def _next_alone(out: Report, roundoff: bool = False, *, unseen: str | None = Non
             "The run is not converged at its own tolerance, so no path could be judged: "
             "rerun at a tighter rtol and atol and check that."
         )
-    if any(c["name"] == "replicates" and c["status"] == INFO for c in out["checks"]):
+    info = [c for c in out["checks"] if c["name"] == "replicates" and c["status"] == INFO]
+    if info and out.get("n_runs") is not None:
+        return _ensemble_next(info[0])
+    if info:
         return (
             "The replicates check judges nothing, so this run is not checked: a stochastic "
             "run is one draw. Report the mean over replicates with its standard error, not "
-            "this trajectory, and check that mean against a closed form or another "
-            "simulator, allowing for its standard error."
+            "this trajectory: check() of run_replicates(n, ..., squeeze=True) gives both at "
+            "each output time. Check that mean against a closed form or another simulator, "
+            "allowing for its standard error."
         )
     if not out["ok"]:
         return "No check could run on this result: see each check's note."
@@ -965,6 +1010,130 @@ def _verdict(
     if extra:
         v.update(extra)
     return v
+
+
+def _ensemble(result: Result) -> dict[str, Any]:
+    """The replicates check of a stack of replicates (issue #2017): at each
+    output time, each observable's (else each species') mean over the rows
+    whose value there is finite, ``n`` of them, and the mean's standard error,
+    ``sd/sqrt(n)`` with ``sd`` the sample standard deviation (``None`` where
+    ``n`` is under 2). Its value is the largest standard error at the last
+    time as a share of its mean, of the columns whose mean there is not 0."""
+    names = list(result._observable_names)
+    block = np.asarray(result._observables, dtype=np.float64)
+    if not names:
+        names, block = list(result._species_names), np.asarray(result._species, dtype=np.float64)
+    n_rows = int(block.shape[0])
+    finite = np.isfinite(block)
+    count = finite.sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        mean = np.where(finite, block, 0.0).sum(axis=0) / count
+        dev = np.where(finite, block - mean, 0.0)
+        sd = np.sqrt((dev * dev).sum(axis=0) / np.maximum(count - 1, 1))
+        se = sd / np.sqrt(count)
+    sd = np.where(count >= 2, sd, np.nan)
+    se = np.where(count >= 2, se, np.nan)
+    cols: list[dict[str, Any]] = []
+    for j, name in enumerate(names):
+        m, e = _num(mean[-1, j]), _num(se[-1, j])
+        rel = None if m is None or e is None or m == 0.0 else _num(e / abs(m))
+        cols.append(
+            {
+                "name": name,
+                "mean": [_num(x) for x in mean[:, j]],
+                "se": [_num(x) for x in se[:, j]],
+                "n": [int(x) for x in count[:, j]],
+                "mean_last": m,
+                "sd_last": _num(sd[-1, j]),
+                "se_last": e,
+                "n_last": int(count[-1, j]),
+                "relative_se_last": rel,
+            }
+        )
+    ranked = [c for c in cols if c["relative_se_last"] is not None]
+    worst = max(ranked, key=lambda c: c["relative_se_last"]) if ranked else None
+    note = (
+        f"the stack's {n_rows} replicates, rows whose seeds all differ: at each output time "
+        "each observable's mean over them and the mean's standard error, sd/sqrt(n) "
+        "(None where fewer than 2 are finite); it reports, and judges nothing"
+    )
+    return _verdict(
+        "replicates",
+        INFO,
+        None if worst is None else worst["relative_se_last"],
+        note,
+        worst=None if worst is None else worst["name"],
+        extra={
+            "n_replicates": n_rows,
+            "seeds": None,
+            "time": [float(t) for t in np.asarray(result._time, dtype=np.float64)],
+            "columns": cols,
+        },
+    )
+
+
+def _ensemble_next(c: dict[str, Any]) -> str:
+    """What to do with a stack of replicates' report: report each mean with
+    its standard error and the number of replicates, and how many replicates
+    would bring the largest standard error at the last time under
+    :data:`RELATIVE_SE_TARGET` of its mean. A standard error from ``n``
+    replicates is itself an estimate, good to about ``1/sqrt(2(n - 1))`` of
+    itself, which it says too."""
+    n = c["n_replicates"]
+    cols = c["columns"]
+    if not cols:
+        return (
+            f"The replicates check judges nothing, and the stack's {n} replicates have no "
+            "observable or species column to report."
+        )
+    target = f"{RELATIVE_SE_TARGET:.0%}"
+    said = (
+        f"The replicates check judges nothing: it gives each observable's mean over the "
+        f"stack's {n} replicates, and the mean's standard error, at each output time. Report "
+        "a mean with its standard error and the number of replicates, and check it against a "
+        "closed form or another simulator, allowing for that standard error."
+    )
+    rel = c["value"]
+    if rel is None:
+        if all(col["n_last"] < 2 for col in cols):
+            return said + (
+                " At the last time no mean has a standard error: that takes two or more "
+                "finite replicates."
+            )
+        with_se = [col for col in cols if col["se_last"] is not None]
+        if with_se and all(col["mean_last"] == 0.0 for col in with_se):
+            return (
+                said + " At the last time every mean is 0, so none has a relative standard error."
+            )
+        return said + " At the last time no standard error is a finite share of its mean."
+    worst = next(col for col in cols if col["name"] == c["worst_column"])
+    n_last = worst["n_last"]
+    rough = (
+        f" A standard error from {n_last} replicates is itself uncertain by about "
+        f"{1.0 / math.sqrt(2.0 * (n_last - 1)):.0%} of itself."
+    )
+    if rel == 0.0:
+        return said + (
+            f" At the last time the {n_last} replicates agree in every column whose mean is not "
+            "0, so each standard error there is 0."
+        )
+    share = f"{rel:.2%}" if rel < 0.1 else f"{rel:.0%}"
+    lead = (
+        f" At the last time the largest standard error is {share} of its mean "
+        f"({c['worst_column']}, over {n_last} replicates)"
+    )
+    if rel <= RELATIVE_SE_TARGET:
+        return said + lead + f", under {target}." + rough
+    need = math.ceil(n_last * (rel / RELATIVE_SE_TARGET) ** 2)
+    return (
+        said
+        + lead
+        + (
+            f": about {need} replicates would bring it under {target} (a standard error falls as "
+            "one over the square root of their number)."
+        )
+        + rough
+    )
 
 
 class _Context:
@@ -1697,16 +1866,29 @@ FILE_CHANGED = "the model file changed after the run's model was loaded from it"
 class FileRun:
     """How another engine makes a run again from its model file (issue
     #2014): the run's parameters that are not the file's, by the file's ids,
-    which the engine sets through its own API, and the run's output times
-    where it was given ``sample_times``. :func:`file_run` makes one."""
+    which the engine sets through its own API; the species whose start the
+    caller set with ``set_concentration`` to other than the file's, with the
+    concentration each was given, which the engine sets in its start as the
+    quantity it holds the species as; and the run's output times where it was
+    given ``sample_times``. :func:`file_run` makes one."""
 
-    def __init__(self, parameters: dict[str, float], times: list[float] | None) -> None:
+    def __init__(
+        self,
+        parameters: dict[str, float],
+        times: list[float] | None,
+        starts: dict[str, float] | None = None,
+    ) -> None:
         self.parameters = parameters
         self.times = times
+        self.starts = dict(starts or {})
 
     def applied(self) -> dict[str, Any]:
         """The verdict's ``applied``: what the engine was given beyond the file."""
-        return {"parameters": dict(self.parameters), "sample_times": self.times}
+        return {
+            "parameters": dict(self.parameters),
+            "concentrations": dict(self.starts),
+            "sample_times": self.times,
+        }
 
     def stamp(self, v: dict[str, Any], engine: str) -> dict[str, Any]:
         """*v* with ``applied`` and its note's clause where the engine's run
@@ -1720,6 +1902,7 @@ class FileRun:
     def said(self, engine: str) -> str:
         """The note's clause on what *engine* was given, or ``""``."""
         parts = [f"{p} = {v:g}" for p, v in self.parameters.items()]
+        parts += [f"start {s} = {v:g}" for s, v in self.starts.items()]
         if self.times is not None:
             parts.append(f"its {len(self.times)} sample times")
         if not parts:
@@ -1738,22 +1921,32 @@ def _not_a_file(engine: str, fmt: Any) -> str:
     return f"{engine} reads SBML and Antimony; this model is {fmt!r}"
 
 
-def _not_settable(model: Any, pid: str) -> str | None:
+def _not_settable(
+    model: Any, pid: str, local_names: dict[tuple[str, str], str] | None = None
+) -> str | None:
     """Why the parameter *pid* of a run cannot be set by its id in another
     engine reading the libSBML *model*, or None where it can: a global
-    parameter of the file that no rule and no initial assignment sets."""
+    parameter of the file that no rule and no initial assignment sets.
+    *local_names* is the model's ``sbml_local_param_names``, for a caller that
+    asks about many parameters of one model."""
     from bngsim._check_amici import LOCAL_PREFIX
+    from bngsim._sbml_loader import sbml_local_param_names
 
     # A plain id is the global's where the file has one (bngsim names a local
-    # parameter of the same id _lp_<reaction>_<id>); the prefixed form is
-    # always a local's.
+    # parameter of the same id _lp_<reaction>_<id>, or that with a suffix where
+    # the file has an id spelled so: the name its load made is a local's).
+    if local_names is None:
+        local_names = sbml_local_param_names(model)
     plain = model.getParameter(pid) is not None or model.getCompartment(pid) is not None
     for r in model.getListOfReactions():
         if not r.isSetKineticLaw():
             continue
         law = r.getKineticLaw()
         for q in list(law.getListOfLocalParameters()) + list(law.getListOfParameters()):
-            ids = [f"{LOCAL_PREFIX}{r.getId()}_{q.getId()}"] + ([] if plain else [q.getId()])
+            made = local_names.get(
+                (r.getId(), q.getId()), f"{LOCAL_PREFIX}{r.getId()}_{q.getId()}"
+            )
+            ids = [made] + ([] if plain else [q.getId()])
             if pid in ids:
                 return f"it is reaction {r.getId()}'s local parameter {q.getId()}"
     if model.getCompartment(pid) is not None:
@@ -1764,6 +1957,45 @@ def _not_settable(model: Any, pid: str) -> str | None:
         return "the file sets it by an initial assignment"
     if model.getRuleByVariable(pid) is not None:
         return "the file sets it by a rule"
+    return None
+
+
+def _not_settable_species(model: Any, sid: str) -> str | None:
+    """Why the species *sid*, whose start a run set with ``set_concentration``,
+    cannot be given that start by its id in another engine reading the
+    libSBML *model*, or None where it can (issue #2014): a species of the file
+    that it does not declare constant and that no rule sets, in a compartment
+    whose size the file gives as a constant, set by no rule, initial
+    assignment or event, so that the concentration bngsim holds is the one
+    the engine reads at the start, whether the file holds the species as an
+    amount or a concentration."""
+    species = model.getSpecies(sid)
+    if species is None:
+        return "the file has no species of that id"
+    if species.getConstant():
+        return "the file declares it constant"
+    if model.getRuleByVariable(sid) is not None:
+        return "the file sets it by a rule"
+    cid = species.getCompartment()
+    comp = model.getCompartment(cid)
+    sized = comp is not None and comp.isSetSize() and comp.getConstant()
+    if sized:
+        size = float(comp.getSize())
+        sized = math.isfinite(size) and size > 0.0
+    moved = (
+        model.getRuleByVariable(cid) is not None
+        or model.getInitialAssignmentBySymbol(cid) is not None
+        or any(
+            ea.getVariable() == cid
+            for ev in model.getListOfEvents()
+            for ea in ev.getListOfEventAssignments()
+        )
+    )
+    if not sized or moved:
+        return (
+            f"its compartment {cid}'s size is not a constant of the file (declared constant, "
+            "given, and set by no rule, initial assignment or event)"
+        )
     return None
 
 
@@ -1778,19 +2010,42 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
     parameter of the file that no rule and no initial assignment sets (issue
     #2014). A parameter that follows one of those through an expression
     follows it in both engines, and the run must have started from the
-    initial state the file gives at the run's parameters. Shared by
+    initial state the file gives at the run's parameters, but for the species
+    the caller set with ``set_concentration`` (the record's
+    ``concentrations_set``), each of which the engine is given where it can
+    be (:func:`_not_settable_species`). A start written any other way (the
+    end of another run, ``set_state``, a restored named snapshot) is a skip:
+    the engine is given only what the file and the caller gave, never a state
+    bngsim computed. Shared by
     :func:`_second_engine` and the AMICI check (:mod:`bngsim._check_amici`),
     whose runs read the file and nothing the session did to the model."""
     import hashlib
 
     model = ctx.rec.get("model") or {}
-    if ctx.run.get("started_from") != "initial":
+    # The species the caller set in the start (issue #2014); a record that
+    # holds none, of a start from the initial state, has none set.
+    set_by_caller = ctx.run.get("concentrations_set")
+    if set_by_caller is None and ctx.run.get("started_from") != "initial":
+        how = (
+            "it continued another run, or set_state or a restored snapshot wrote its start"
+            if "concentrations_set" in ctx.run
+            else "its record, from an earlier bngsim, does not say how its start was set"
+        )
         return _verdict(
             name,
             "skip",
-            note=f"the run did not start from the model's initial state (it continued another "
-            f"run, or a species was set): {engine} is given the run's parameters and sample "
-            "times, not a start of its own",
+            note="the run did not start from the model's initial state with only "
+            f"set_concentration's changes ({how}): {engine} is given the run's parameters, the "
+            "species set by set_concentration and its sample times, not a state bngsim computed",
+        )
+    set_by_caller = dict(set_by_caller or {})
+    carried = (ctx.run.get("start_carry") or {}).get("events")
+    if set_by_caller and carried is not None:
+        return _verdict(
+            name,
+            "skip",
+            note="the run's start, with species set by set_concentration, carries the events' "
+            f"state an earlier run left, which {engine} cannot be given",
         )
     if model.get("edits"):
         return _verdict(name, "skip", note="the model was changed after its load")
@@ -1845,17 +2100,31 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
     primary = set(fresh.primary_param_names)
     moved = {p: ab for p in fresh.param_names if p in primary for ab in [differs(p)] if ab}
     given: dict[str, float] = {}
+    doc: Any = None
+
+    def file_doc() -> Any:
+        """The file's libSBML model, read once; a str where it cannot be."""
+        nonlocal doc
+        if doc is None:
+            from bngsim._check_amici import _sbml_text
+
+            sbml, why = _sbml_text(str(path), str(model.get("format")), sha256)
+            if sbml is None:
+                doc = why
+            else:
+                import libsbml
+
+                doc = libsbml.readSBMLFromString(sbml).getModel()
+        return doc
+
     if moved:
-        from bngsim._check_amici import _sbml_text
+        if isinstance(file_doc(), str):
+            return _verdict(name, "skip", note=doc)
+        from bngsim._sbml_loader import sbml_local_param_names
 
-        sbml, why = _sbml_text(str(path), str(model.get("format")), sha256)
-        if sbml is None:
-            return _verdict(name, "skip", note=why)
-        import libsbml
-
-        doc = libsbml.readSBMLFromString(sbml).getModel()
+        local_names = sbml_local_param_names(doc)  # once, not per parameter
         for p, (a, b) in moved.items():
-            why_not = _not_settable(doc, p)
+            why_not = _not_settable(doc, p, local_names)
             if why_not:
                 return _verdict(
                     name,
@@ -1875,29 +2144,83 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
                 "at the run's parameters",
             )
     start = ctx.run.get("start_state")
-    if start is None or not np.allclose(
-        np.asarray(start, dtype=float),
-        np.asarray(fresh.get_state(), dtype=float),
-        rtol=1e-12,
-        atol=0.0,
-        equal_nan=True,
-    ):
+    own = np.asarray(fresh.get_state(), dtype=float)
+    if start is None or len(start) != own.size:
         return _verdict(
             name,
             "skip",
             note="the run did not start from the file's initial state at its parameters",
         )
+    start = np.asarray(start, dtype=float)
+    index = {s: i for i, s in enumerate(fresh.species_names)}
+    free = np.ones(own.shape, dtype=bool)
+    starts: dict[str, float] = {}
+    for s, v in set_by_caller.items():
+        i = index.get(s)
+        if i is None:
+            return _verdict(
+                name,
+                "skip",
+                note=f"the run's start sets {s}, which the file's model has no species of",
+            )
+        value = float(v)
+        x = float(start[i])
+        if not (x == value or (math.isnan(x) and math.isnan(value))):
+            return _verdict(
+                name,
+                "skip",
+                note=f"the run's start holds {s} = {x:g}, not the {value:g} set_concentration "
+                "gave it",
+            )
+        free[i] = False
+        # Each is a start of the caller's own, whose initial condition no
+        # longer reaches it, given even where the file's start at the run's
+        # parameters is the same number: its derivative is 0 in bngsim, and
+        # the engine's must be too (issue #2120). A species set to the value
+        # its condition gave follows the condition, and is not in the record.
+        starts[s] = value
+    if not np.allclose(start[free], own[free], rtol=1e-12, atol=0.0, equal_nan=True):
+        return _verdict(
+            name,
+            "skip",
+            note="the run did not start from the file's initial state at its parameters"
+            + (", but for the species set_concentration set" if set_by_caller else ""),
+        )
+    if starts:
+        if isinstance(file_doc(), str):
+            return _verdict(name, "skip", note=doc)
+        for s, v in starts.items():
+            why_not = _not_settable_species(doc, s)
+            if why_not:
+                return _verdict(
+                    name,
+                    "skip",
+                    note=f"the run's start sets {s} = {v:g} (set_concentration), and "
+                    f"{why_not}, so {engine} is not given it",
+                )
+        if doc.getNumEvents():
+            # An engine reads each trigger's value at the start from the file's
+            # start when it loads the file (libRoadRunner fires a t0 event
+            # then), before a start of the run's own is set.
+            s, v = next(iter(starts.items()))
+            return _verdict(
+                name,
+                "skip",
+                note=f"the run's start sets {s} = {v:g} (set_concentration), and the file has "
+                f"events, whose triggers {engine} reads at the file's start, not the run's",
+            )
     times = None
     if ctx.run.get("sample_times") is not None:
         times = [float(t) for t in np.asarray(ctx.result._time, dtype=float)]
-    return FileRun(given, times)
+    return FileRun(given, times, starts)
 
 
 def _second_engine(ctx: _Context) -> dict[str, Any]:
     """The run made again in libRoadRunner, from the model file, where it can be
     made the same (:func:`file_run`): an SBML or Antimony model, unchanged
     since its load, run from its initial state, with the run's parameters
-    where they are not the file's and its sample times."""
+    where they are not the file's, the species the caller set in its start
+    and its sample times."""
     name = "second_engine"
     model = ctx.rec.get("model") or {}
     fmt = model.get("format")
@@ -1946,6 +2269,15 @@ def _rr_compare(ctx: _Context, roadrunner: Any, run: FileRun) -> dict[str, Any]:
             for p, value in run.parameters.items():
                 rr.setValue(f"init({p})", float(value))
             rr.reset()
+        # Each species the caller set: its value now, after what the file
+        # computes at the start, so that nothing the file derives from the
+        # species' own start (an initial assignment of another) follows it,
+        # as set_concentration leaves those in bngsim. The value is a
+        # concentration, which libRoadRunner's [S] is for every species: for
+        # one the file holds in amounts it sets the amount to that times
+        # libRoadRunner's own size of the compartment (issue #2014).
+        for s, value in run.starts.items():
+            rr.setValue(f"[{s}]", float(value))
         assert ctx.rtol is not None and ctx.atol is not None
         rr.integrator.relative_tolerance = float(ctx.rtol)
         rr.integrator.absolute_tolerance = (
@@ -2012,7 +2344,9 @@ def text(r: dict[str, Any]) -> str:
         head += f", {r['n_not_resolved']} species not resolved"
     if r.get("n_between"):
         head += f", {r['n_between']} judged between the run's points"
-    if r.get("method"):
+    if r.get("method") and r.get("n_runs") is not None:
+        head += f" ({r['method']}, a stack of {r['n_runs']} replicates)"
+    elif r.get("method"):
         head += f" ({r['method']} run"
         if r.get("rtol") is not None:
             head += f", rtol {_g(r['rtol'])}"

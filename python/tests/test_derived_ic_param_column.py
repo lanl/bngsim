@@ -156,3 +156,49 @@ def test_a_carrier_is_seeded_when_named_and_never_reported(tmp_path):
     np.testing.assert_allclose(np.asarray(run.sensitivities)[:, 0, 0], DECAY, rtol=1e-8)
     report = bngsim.Model.from_antimony_string(text).effective_ic_sensitivity()
     assert report == {"S": {"p1": 3.0}}
+
+
+_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+
+
+def _species(sid: str) -> str:
+    return (
+        f'<species id="{sid}" compartment="C" initialConcentration="0" '
+        'hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>'
+    )
+
+
+# B(0) = a*b and A(0) = 2*B*a, with a = 1.5, b = 2; A -> at k*A.
+READS_ANOTHER_CARRIER = f"""<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="m">
+<listOfCompartments><compartment id="C" size="1" spatialDimensions="3" constant="true"/>
+</listOfCompartments>
+<listOfSpecies>{_species("A")}{_species("B")}</listOfSpecies>
+<listOfParameters><parameter id="a" value="1.5" constant="true"/>
+<parameter id="b" value="2" constant="true"/><parameter id="k" value="0.1" constant="true"/>
+</listOfParameters>
+<listOfInitialAssignments>
+<initialAssignment symbol="B">{_MATH}<apply><times/><ci>a</ci><ci>b</ci></apply></math>
+</initialAssignment>
+<initialAssignment symbol="A">{_MATH}<apply><times/><cn>2</cn><ci>B</ci><ci>a</ci></apply></math>
+</initialAssignment>
+</listOfInitialAssignments>
+<listOfReactions><reaction id="R" reversible="false"><listOfReactants>
+<speciesReference species="A" stoichiometry="1" constant="true"/></listOfReactants>
+<kineticLaw>{_MATH}<apply><times/><ci>k</ci><ci>A</ci></apply></math></kineticLaw></reaction>
+</listOfReactions></model></sbml>"""
+
+
+def test_a_carrier_another_initial_value_reads_is_not_reported_either():
+    """B's value is lowered to a carrier ``_ic_B = a*b``, and A's, which reads
+    B, to ``_ic_A = 2*_ic_B*a`` (issue #147). A(0) = 2a²b, so ∂A(0)/∂a = 4ab = 12
+    and ∂A(0)/∂b = 2a² = 4.5, both whole in A's row; ∂B(0)/∂a = b = 2 and
+    ∂B(0)/∂b = a = 1.5. The partial through B's carrier, 2a = 3, was reported
+    in A's row beside them as ``_ic_B``."""
+    model = bngsim.Model.from_sbml_string(READS_ANOTHER_CARRIER)
+    assert {"_ic_A", "_ic_B"} <= set(model.param_names)
+    report = model.effective_ic_sensitivity(list(model.param_names))
+    assert report == {
+        "A": pytest.approx({"a": 12.0, "b": 4.5}, rel=1e-12),
+        "B": pytest.approx({"a": 2.0, "b": 1.5}, rel=1e-12),
+    }

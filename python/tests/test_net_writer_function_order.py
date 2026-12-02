@@ -245,6 +245,7 @@ def test_names_are_read_as_the_engines_sort_reads_them():
 
 
 def test_a_name_written_twice_is_read_as_its_first_copy():
-    # The `_vd_` copies: a reader of the first is in order, and stays where it is.
+    # A function block can name a function twice (the SBML loader once wrote a
+    # `_vd_` function per species): a reader of the first is in order, and stays.
     pairs = [("_vd", "2"), ("r1", "_vd*k"), ("_vd", "2")]
     assert _order(pairs) == ["_vd", "r1", "_vd"]

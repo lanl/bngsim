@@ -109,13 +109,13 @@ def test_run_takes_sample_times_and_set():
     )
     m = Model.load(CHAIN)
     m.set_param("k1", 2.0)
-    m.set_concentration("A", 50.0)
-    m.save_concentrations()  # the command's set species are the initial state
+    m.set_concentration("A", 50.0)  # the command's set species are the run's start
     r = Simulator(m, method="ode").run(sample_times=[0, 1, 3, 7])
     assert d["digest"] == _plain(r.digest())
     assert d["digest"]["n_points"] == 4
     assert d["record"]["run"]["parameters"]["k1"] == 2.0
-    assert d["record"]["run"]["started_from"] == "initial"
+    assert d["record"]["run"]["started_from"] == "live"
+    assert d["record"]["run"]["concentrations_set"] == {"A": 50.0}
     assert d["set"] == {"k1": 2.0, "A": 50.0}
 
 
@@ -167,6 +167,29 @@ def test_run_replicates_digest_a_stack(tmp_path):
         last = f["observables"][:, -1, 0]
     assert row["last_mean"] == pytest.approx(last.mean())
     assert row["last_std"] == pytest.approx(last.std(ddof=1))
+
+
+def test_check_replicates_checks_the_stack(tmp_path):
+    # `bngsim check --replicates N` checks the N replicates as one stack, as
+    # Result.check() of run_replicates(..., squeeze=True) does (issue #2017).
+    out = tmp_path / "reps.npz"
+    run = _bngsim(
+        "check", BIRTH_DEATH, "--method", "ssa", "--t-end", "10", "--n-points", "11",
+        "--replicates", "6", "--seed", "3", "--out", str(out), "--json",
+    )  # fmt: skip
+    d = _json(run, exit_code=6)  # the check judges nothing, so it is not ok
+    assert d["digest"]["replicates"] is True
+    assert d["record"]["row_seeds"] == d["seeds"]
+    (row,) = d["digest"]["observables"]["columns"]
+    with np.load(out, allow_pickle=False) as f:
+        block = f["observables"][:, :, 0]
+    assert row["last_sem"] == pytest.approx(block[:, -1].std(ddof=1) / np.sqrt(6))
+    report = d["check"]
+    assert report["n_runs"] == 6 and report["ok"] is False
+    (c,) = report["checks"]
+    assert c["name"] == "replicates" and c["status"] == "info" and c["n_replicates"] == 6
+    (col,) = c["columns"]
+    assert col["se"] == pytest.approx(block.std(axis=0, ddof=1) / np.sqrt(6))
 
 
 def test_a_steady_state_run():
@@ -472,7 +495,7 @@ def test_a_canonical_network_free_method_takes_a_seed_and_the_xml():
     assert _json(run)["record"]["run"]["seed"] == 1
 
 
-def test_a_species_set_is_a_concentration_and_the_initial_state(tmp_path):
+def test_a_species_set_is_a_concentration_and_the_runs_start(tmp_path):
     # A species declared in amounts, 100 in a compartment of size 2: --set A=7
     # is Model.set_concentration's 7, and the run starts from it.
     model = tmp_path / "amt.ant"
@@ -483,10 +506,10 @@ def test_a_species_set_is_a_concentration_and_the_initial_state(tmp_path):
     d = _json(_bngsim("run", str(model), "--t-end", "1", "--set", "A=7", "--species", "--json"))
     m = Model.load(str(model))
     m.set_concentration("A", 7.0)
-    m.save_concentrations()
     r = Simulator(m, method="ode").run(t_span=(0, 1), n_points=101)
     assert d["digest"] == _plain(r.digest(species=True))
-    assert d["record"]["run"]["started_from"] == "initial"
+    assert d["record"]["run"]["started_from"] == "live"
+    assert d["record"]["run"]["concentrations_set"] == {"A": 7.0}
 
 
 def test_a_derived_parameter_in_set_is_a_usage_error(tmp_path):

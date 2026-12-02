@@ -269,8 +269,9 @@ def check_one(path: Path, seed: int) -> dict:
                         row["n_value_differences"] = row.get("n_value_differences", 0) + 1
     row.update(
         counts=counts,
-        # A loader can declare one function twice with the same text
-        # (BIOMD0000000463's _vd_reaction_11_compartment_1, three times); its
+        # A model can declare one function twice with the same text (a .net that
+        # repeats one; the SBML loader's _vd_ copies before #2077, such as
+        # BIOMD0000000463's _vd_reaction_11_compartment_1, three times); its
         # value is one.
         n_functions=len(set(core.function_names)),
         n_swapped=len(swaps),

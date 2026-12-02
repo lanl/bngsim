@@ -16,10 +16,13 @@ BLAS, and Python 3.12 or later from 1.1 on). Elsewhere the check is a ``skip``
 that says why. The run must be one AMICI can make again from the file alone,
 as for ``"second_engine"`` (:func:`bngsim._check.file_run`): an SBML or
 Antimony model, unchanged since its load and read from a file whose bytes are
-still the ones bngsim read, run from its initial state over a time span. A
-parameter the run changed is given to AMICI by its id, where it is a global
-parameter of the file that no rule and no initial assignment sets, and the
-verdict's ``applied`` names it (issue #2014). ``budget=`` bounds bngsim's reruns, not
+still the ones bngsim read, run from its initial state, or from it with species
+set by ``set_concentration``, over a time span. A parameter the run changed is
+given to AMICI by its id, where it is a global parameter of the file that no
+rule and no initial assignment sets, and a species' set start as the state
+AMICI holds it as (an amount for one the file holds in amounts), with its
+initial sensitivity 0, as ``set_concentration`` makes it in bngsim; the
+verdict's ``applied`` names them (issue #2014). ``budget=`` bounds bngsim's reruns, not
 AMICI's build (about 15 s cold for a small model, minutes for a large one) or
 its runs; a build is cached under ``~/.cache/bngsim/amici`` (or
 ``$BNGSIM_AMICI_CACHE_DIR``), keyed by the SBML text and the AMICI install,
@@ -145,7 +148,6 @@ event, but the version is still part of what was compared against.
 
 from __future__ import annotations
 
-import codecs
 import hashlib
 import json
 import math
@@ -177,6 +179,8 @@ from bngsim._check import (
     path_margins,
     spread,
 )
+from bngsim._exceptions import ConversionError
+from bngsim._xml_text import read_xml_text
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -252,9 +256,10 @@ def _sbml_text(path: str, fmt: str, sha256: str | None) -> tuple[str | None, str
     if fmt == "sbml":
         import libsbml
 
-        text = _xml_text(data)
-        if text is None:
-            return None, "the model file's bytes are not text in the encoding it declares"
+        try:
+            text = read_xml_text(data, "the model file")
+        except ConversionError as exc:
+            return None, str(exc)
         doc = libsbml.readSBMLFromString(text)
         if doc.getModel() is None:
             return None, "libSBML read no model from the file"
@@ -267,39 +272,6 @@ def _sbml_text(path: str, fmt: str, sha256: str | None) -> tuple[str | None, str
         return None, "Antimony is not installed, so the model cannot be read again as SBML"
     except Exception as e:  # noqa: BLE001 - a file the load read and this cannot is a skip
         return None, f"Antimony could not read the model again: {_first_line(e)}"
-
-
-_XML_ENCODING = re.compile(r"""\A\s*<\?xml[^>]*?encoding\s*=\s*["']([A-Za-z0-9._-]+)["']""")
-
-
-def _xml_text(data: bytes) -> str | None:
-    """An XML file's bytes as text, decoded as its byte-order mark or its XML
-    declaration says (UTF-8 where neither does), the declaration then naming
-    UTF-8, as the text libSBML is handed is; None where they do not decode."""
-    codec = None
-    for bom, name in (
-        (codecs.BOM_UTF8, "utf-8-sig"),
-        (codecs.BOM_UTF16_LE, "utf-16"),
-        (codecs.BOM_UTF16_BE, "utf-16"),
-    ):
-        if data.startswith(bom):
-            codec = name
-            break
-    if codec is None and data[:4] in (b"<\x00?\x00", b"\x00<\x00?"):
-        # UTF-16 with no mark (XML 1.0's Appendix F, as libSBML reads it).
-        codec = "utf-16-le" if data[0] == 0x3C else "utf-16-be"
-    if codec is None:
-        # With no mark, the declaration is ASCII in any encoding it can name.
-        m = _XML_ENCODING.match(data[:200].decode("latin-1"))
-        codec = m.group(1) if m else "utf-8"
-    try:
-        text = data.decode(codec)
-    except (LookupError, UnicodeDecodeError):
-        return None
-    m = _XML_ENCODING.match(text)
-    if m:
-        text = text[: m.start(1)] + "UTF-8" + text[m.end(1) :]
-    return text
 
 
 def _switch_types() -> dict[int, str]:
@@ -441,10 +413,32 @@ def amici_ids(raw: list[str], file_ids: set[str]) -> list[str | None]:
     return [s if counts[s] == 1 else None for s in out]
 
 
-def bngsim_ids(names: list[str]) -> list[str | None]:
-    """bngsim's parameter names as the file's: a local parameter's ``_lp_``
-    prefix stripped, None for one another name maps to as well."""
-    out = [n[len(LOCAL_PREFIX) :] if n.startswith(LOCAL_PREFIX) else n for n in names]
+def bngsim_ids(
+    names: list[str],
+    local_names: dict[tuple[str, str], str] | None = None,
+    file_ids: set[str] | frozenset[str] = frozenset(),
+) -> list[str | None]:
+    """bngsim's parameter names as the file's: a local parameter's as
+    ``<reaction>_<id>``, AMICI's name for it, None for one another name maps
+    to as well. *local_names* is the loader's name for each local parameter
+    (:func:`bngsim._sbml_loader.sbml_local_param_names`), which can carry a
+    suffix where its ``_lp_<reaction>_<id>`` spelling is a model id (issue
+    #1520). A name with the ``_lp_`` prefix that it does not hold is taken for
+    a local's too (a comp submodel's, which the file as written does not
+    list), unless it is an id of the file (*file_ids*)."""
+    file_of = (
+        {}
+        if local_names is None
+        else {name: f"{rid}_{lid}" for (rid, lid), name in local_names.items()}
+    )
+    out = [
+        file_of[n]
+        if n in file_of
+        else n[len(LOCAL_PREFIX) :]
+        if n.startswith(LOCAL_PREFIX) and n not in file_ids
+        else n
+        for n in names
+    ]
     counts: dict[str, int] = {}
     for s in out:
         counts[s] = counts.get(s, 0) + 1
@@ -601,6 +595,8 @@ class Engine:
         self.free_ids = [str(i) for i in model.get_free_parameter_ids()]
         self.free_values = [float(v) for v in model.get_unscaled_parameters()]
         self.state_ids = [str(i) for i in model.get_state_ids()]
+        #: The start :meth:`simulate` was given, AMICI's x0 and sx0 for it.
+        self._start: tuple[Any, list[float], list[float]] | None = None
 
     def set_parameter(self, k: int, value: float) -> None:
         """Give free parameter *k* the run's *value*, unscaled, as
@@ -610,6 +606,7 @@ class Engine:
         self.model.set_parameter_scale([ss.ParameterScaling_none] * len(self.free_ids))
         self.model.set_free_parameter_by_id(self.free_ids[k], float(value))
         self.free_values[k] = float(value)
+        self._start = None  # read again, at the parameters it runs at
 
     def solver(self, *, rtol: float, atol: float, atol_sens: float, method: str) -> Any:
         """AMICI's solver for the run: forward sensitivities, by the run's
@@ -641,17 +638,52 @@ class Engine:
         atol: float,
         atol_sens: float,
         method: str,
+        start: dict[int, float] | None = None,
     ) -> tuple[str, NDArray[np.float64], NDArray[np.float64]]:
         """``(failure, x, sx)``: the states ``(n_times, n_states)`` and their
         sensitivities to *ids* ``(n_times, n_states, len(ids))``, bngsim's
-        layout, or what went wrong."""
+        layout, or what went wrong. *start* gives states AMICI starts at
+        other than its own initial state, by state index, as AMICI holds them
+        (issue #2014): each is a number, so its initial sensitivity is 0, as
+        ``set_concentration`` makes it in bngsim; every other state starts
+        as AMICI computes it from the file at the parameters set."""
         import amici.sim.sundials as ss
 
         m = self.model
         m.set_parameter_scale([ss.ParameterScaling_none] * len(self.free_ids))
-        m.set_parameter_list([self.free_ids.index(p) for p in ids])
-        solver = self.solver(rtol=rtol, atol=atol, atol_sens=atol_sens, method=method)
+        plist = [self.free_ids.index(p) for p in ids]
         m.set_t0(float(t0))
+        if start:
+            key = (tuple(plist), float(t0), tuple(sorted(start.items())))
+            if self._start is None or self._start[0] != key:
+                # AMICI's own start, and its derivative, read once, with no
+                # start of an earlier call set (the getters return a set one).
+                # The derivative is read one parameter at a time: AMICI
+                # 1.0.1's get_initial_state_sensitivities() puts every
+                # parameter's into the first's row when the list holds more
+                # than one (fixed upstream since; one at a time is right in
+                # both).
+                m.set_initial_state([])
+                m.set_unscaled_initial_state_sensitivities([])
+                x0 = [float(v) for v in m.get_initial_state()]
+                sx0 = np.zeros((len(plist), len(x0)))
+                for row, k in enumerate(plist):
+                    m.set_parameter_list([k])
+                    sx0[row] = np.asarray(m.get_initial_state_sensitivities(), dtype=float)
+                for k, value in start.items():
+                    x0[k] = float(value)
+                    sx0[:, k] = 0.0
+                self._start = (key, x0, [float(v) for v in sx0.ravel()])
+            _, x0, flat = self._start
+            m.set_parameter_list(plist)
+            m.set_initial_state(x0)
+            m.set_unscaled_initial_state_sensitivities(flat)
+        else:
+            # AMICI's own start, not one an earlier call set.
+            m.set_initial_state([])
+            m.set_unscaled_initial_state_sensitivities([])
+            m.set_parameter_list(plist)
+        solver = self.solver(rtol=rtol, atol=atol, atol_sens=atol_sens, method=method)
         m.set_timepoints([float(t) for t in times])
         errors: list[str] = []
         with _amici_log_to(errors), warnings.catch_warnings():
@@ -979,18 +1011,22 @@ def _from_file(
     n_par = len(cols.params)
     for ic in cols.ics:
         not_judged[ic] = "an initial amount: AMICI gives sensitivities to parameters only"
-    by_file = bngsim_ids(cols.params)
+    from bngsim._sbml_loader import sbml_local_param_names
+
+    local_names = sbml_local_param_names(doc.getModel())
+    by_file = bngsim_ids(cols.params, local_names, _element_ids(doc))
     globals_, locals_ = parameter_ids(doc.getModel())
+    loader_locals = set(local_names.values())
     wanted = []
     for j in range(n_par):
         name, sid = cols.params[j], by_file[j]
         if sid is None:
             not_judged[name] = "another of the run's parameters has its id in the file"
-        elif name.startswith(LOCAL_PREFIX) and sid in globals_:
+        elif name in loader_locals and sid in globals_:
             not_judged[name] = (
                 f"the file has a global parameter {sid} as well, the name AMICI gives that one"
             )
-        elif not name.startswith(LOCAL_PREFIX) and sid in locals_:
+        elif name not in loader_locals and sid in locals_:
             not_judged[name] = "a reaction's local parameter has its name in AMICI's naming too"
         else:
             wanted.append(j)
@@ -1034,12 +1070,15 @@ def compare(
 ) -> dict[str, Any]:
     """AMICI's run of the model against the run: the columns *wanted* that
     AMICI has, the species it integrates, AMICI given the run's parameters
-    that are not the file's (*run*, issue #2014)."""
+    that are not the file's and the starts the caller set (*run*, issue
+    #2014)."""
     label = _engine_label(engine)
     changed: dict[str, Any] = {"engine": label}
     sbml_model = doc.getModel()
     file_ids = _element_ids(doc)
-    by_file = bngsim_ids(cols.params)
+    from bngsim._sbml_loader import sbml_local_param_names
+
+    by_file = bngsim_ids(cols.params, sbml_local_param_names(sbml_model), file_ids)
     am_by_file = {
         s: k for k, s in enumerate(amici_ids(engine.free_ids, file_ids)) if s is not None
     }
@@ -1095,6 +1134,32 @@ def compare(
     state_of = {s: k for k, s in enumerate(amici_ids(engine.state_ids, file_ids)) if s is not None}
     amounts = amount_species(sbml_model)
     sizes = compartment_sizes(sbml_model)
+    # Each start the caller set, as AMICI holds the species: a
+    # concentration, or for one in amounts that concentration times the
+    # size the file gives its compartment (issue #2014).
+    start: dict[int, float] = {}
+    for sid, value in (run.starts if run is not None else {}).items():
+        k = state_of.get(sid)
+        if k is None:
+            return _verdict(
+                NAME,
+                "skip",
+                note=f"AMICI has no state for {sid}, whose start the run sets to {value:g}",
+                changed=changed,
+            )
+        size = 1.0
+        if sid in amounts:
+            v = sizes.get(amounts[sid])
+            if v is None or not math.isfinite(v) or not v > 0:
+                return _verdict(
+                    NAME,
+                    "skip",
+                    note=f"AMICI holds {sid} as an amount, in a compartment whose size the file "
+                    "does not give as a constant",
+                    changed=changed,
+                )
+            size = v
+        start[k] = float(value) * size
     rows: dict[int, tuple[int, float]] = {}
     species_not_compared: dict[str, str] = {}
     for i, s in enumerate(cols.species):
@@ -1168,6 +1233,7 @@ def compare(
                 atol=atol / by,
                 atol_sens=atol_sens / by,
                 method=method,
+                start=start,
             )
         except Exception as e:  # noqa: BLE001 - AMICI's failure is not bngsim's
             return f"AMICI could not run it{at}: {type(e).__name__}: {_first_line(e)}", None
