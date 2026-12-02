@@ -130,7 +130,8 @@ def canonical_species_name(name: str, strip_compartment: bool) -> str:
         n = n[1:-1]
     if n.startswith("_ant_"):
         n = n[5:]
-    # AMICI-generated state IDs are commonly prefixed (e.g., amici_X).
+    # AMICI 1.0.1 prefixed a state id that collides with its own symbols
+    # (e.g., amici_x); a later AMICI keeps the file's ids.
     if n.startswith("amici_"):
         n = n[6:]
     if strip_compartment and "." in n:

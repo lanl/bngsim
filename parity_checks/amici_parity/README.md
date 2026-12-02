@@ -425,9 +425,10 @@ method pinning.
 ### Parameter alignment — the one hard part
 
 Species ids match across engines (same SBML), so `align_common` handles them with
-one adjustment: AMICI renames any id that collides with a symbol in its own
+one adjustment: AMICI 1.0.1 renamed any id that collides with a symbol in its own
 generated C++ namespace — `x` *is* the state vector there — so `<species id="x">`
-comes back as `amici_x`. `_amici_common.align_common` undoes that leading prefix
+came back as `amici_x` (the pinned commit keeps the file's ids).
+`_amici_common.align_common` undoes that leading prefix wherever an AMICI adds it
 before intersecting (issue #321); without it, `BIOMD0000000114`/`115`/`346`/`919`
 were reported as fully disjoint species sets at `value=inf` despite the engines
 agreeing to `max_rel_err=0`. The strip is positional, and an ambiguous one (a

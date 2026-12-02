@@ -42,10 +42,12 @@ cannot import, and only what the check needs:
   and its column is not judged (bngsim's is then a partial derivative; a
   parameter that reads it gets the whole chain in both engines). Scaling is
   pinned to none, so AMICI's ``dx/dp`` is compared, not its ``dx/d ln p``.
-- *Ids.* AMICI renames an id that collides with a symbol of its own (``k``,
-  ``p``, ``x``) to ``amici_<id>``. The prefix is undone only where the file has
-  no element of that id itself, and an id that two of AMICI's would map to is
-  matched to neither (the parity suite's no-guessing rule).
+- *Ids.* AMICI 1.0.1 renamed an id that collides with a symbol of its own
+  (``x``, ``k``, ``p``, ``y``, ``w``, ``h``, ``t``) to ``amici_<id>``; the
+  pinned commit keeps the file's ids. Where an AMICI adds the prefix, it is undone
+  only where the file has no element of the prefixed id itself, and an id that
+  two of AMICI's would map to is matched to neither (the parity suite's
+  no-guessing rule).
 - *States.* AMICI keeps a ``hasOnlySubstanceUnits`` species as an amount, in
   its states and its sensitivities alike, where bngsim reports a
   concentration. Such a species is divided by its compartment's size where the

@@ -2803,7 +2803,13 @@ def test_amici_agrees_with_the_closed_form_and_a_shared_defect_fails(_amici, mon
     # corrector method and rtol, at least as tight as bngsim on every series.
     sbml, _ = _check_amici._sbml_text(str(examples.path("decay", format="sbml")), "sbml", None)
     engine = _check_amici.build_engine(amici, sbml)
-    assert engine.cached is True and engine.free_ids == ["amici_k"]
+    # AMICI's id for k, read back as the file's: 1.0.1 called it amici_k, the
+    # pinned commit keeps k.
+    import libsbml
+
+    file_ids = _check_amici._element_ids(libsbml.readSBMLFromString(sbml))
+    assert engine.cached is True and len(engine.free_ids) == 1
+    assert _check_amici.amici_ids(engine.free_ids, file_ids) == ["k"]
     s = engine.solver(rtol=1e-7, atol=1e-11, atol_sens=1e-13, method="simultaneous")
     assert (s.get_relative_tolerance(), s.get_absolute_tolerance()) == (1e-7, 1e-11)
     assert (s.get_relative_tolerance_fsa(), s.get_absolute_tolerance_fsa()) == (1e-7, 1e-13)
@@ -2816,7 +2822,7 @@ def test_amici_agrees_with_the_closed_form_and_a_shared_defect_fails(_amici, mon
     # dx/d ln p.
     engine.model.set_parameter_scale([_amici.ParameterScaling_ln])
     failure, x_am, sx_am = engine.simulate(
-        ["amici_k"],
+        list(engine.free_ids),
         0.0,
         np.linspace(0, 10, 11),
         rtol=1e-8,

@@ -152,7 +152,7 @@ version for a release does not need it: edit the `version = "..."` line under
 `[[package]] name = "bngsim"` in `uv.lock` by hand, and confirm with
 `uv lock --check`, which exits 0. Running `uv lock` on an unchanged tree
 rewrites roughly 118 unrelated lines, dropping redundant
-`python_full_version >= '3.11'` markers from inside the `amici` package block.
+`python_full_version >= '3.12'` markers from inside the `amici` package block.
 That churn is cosmetic — the `amici` gate itself survives, and both forms export
 an identical dependency set — but which form you get depends on your uv version,
 so the file ping-pongs between contributors for no reason. `uv lock --check`
@@ -211,8 +211,24 @@ reference in published metadata would make BNGsim unpublishable — the same
 trade `parity` makes. The commit must match
 `parity_checks/amici_parity/AMICI_PIN.json`, which is the source of truth;
 `test_amici_pin_agreement.py` fails if they drift. Do not relax it to
-`amici==1.0.1` off PyPI: the pin is 12 commits past that tag and they touch the
-engine, not just its tests.
+`amici==1.2.0` off PyPI: the pin is 22 commits past that tag, and the release
+fires a time trigger whose threshold an event moves only once (AMICI #3397,
+fixed on AMICI's main by #3490); `AMICI_PIN.json` has the detail.
+
+An environment built before the pin last moved still has the AMICI it built
+then. `uv pip freeze | grep amici` names the commit it was built from;
+`amici.__version__` says `1.2.0` for the pin and for the 1.2.0 release alike.
+To bring AMICI and its dependencies to the lock's versions without touching
+anything else (Python 3.12 or later, which AMICI needs from 1.1 on):
+
+```bash
+uv sync --frozen --inexact --only-group amici
+```
+
+`--only-group amici` installs that group alone, `--inexact` keeps every package
+it does not name, and `--frozen` takes the lock as it is. Building AMICI reads
+`[tool.uv]`'s swig constraint. `uv pip install` of the pin's URL does not read
+the lock, so it would take the newest of AMICI's dependencies instead.
 
 Building it needs **swig, a C++ toolchain, and a BLAS** (macOS: Accelerate,
 nothing to install; Linux: the build fetches `scipy-openblas64` itself).
