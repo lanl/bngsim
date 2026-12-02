@@ -360,6 +360,16 @@ pathological model cannot hang the load:
   raises an error naming the budget. Species and observable sensitivities are
   not affected.
 
+The budgets are wall-clock time, so a model close to one can run out on a busy
+or slower machine and not on another. The codegen cache does not keep a build
+that ran out under the model's entry. The next process derives again, and only a
+completed build is served to the builds after it. A model that always runs out
+pays for the derivation in every new process. It reuses the compiled code where
+the budget runs out at the same point each time, as it does where the
+sensitivity derivation is declined; an expression output-sensitivity analysis
+cut at different functions compiles again. Loading sympy is not counted against
+any budget.
+
 ## Linear solver
 
 Each Newton iteration solves a linear system. How that system is factored is

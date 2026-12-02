@@ -107,9 +107,10 @@ def _artifacts(cache_dir: Path) -> list[Path]:
 @needs_cc
 @under_jit_no_cc_artifact
 def test_a_later_process_raises_the_reason_the_build_was_cut_for(isolated_cache):
-    """The first run's analysis is cut after ``scaled``; the second is not cut
-    and is handed the first one's compiled code. It returned NaN for
-    ``ratio``: ``[nan, nan, nan, nan]``."""
+    """The first run's analysis is cut after ``scaled``; the second is cut the
+    same way and is handed the first one's compiled code. A build that a
+    budget cut is cached under its source's hash, not the model's key (issue
+    #2101), so the second is handed it only where its own source is the same."""
     with _cut_after_the_first():
         _sim, first = _run()
         with pytest.raises(Exception, match="'ratio' has no output sensitivity.*budget"):
@@ -117,11 +118,28 @@ def test_a_later_process_raises_the_reason_the_build_was_cut_for(isolated_cache)
         cut_scaled = np.asarray(first.output_sensitivities(["scaled"]))
     assert len(_artifacts(isolated_cache)) == 1
 
-    _sim, second = _run()
+    cg._clock_cut_builds.clear()  # what a new process starts without
+    with _cut_after_the_first():
+        _sim, second = _run()
     assert len(_artifacts(isolated_cache)) == 1  # the first one's, from the cache
     with pytest.raises(Exception, match="'ratio' has no output sensitivity.*budget"):
         second.output_sensitivities(["ratio"])
     np.testing.assert_array_equal(np.asarray(second.output_sensitivities(["scaled"])), cut_scaled)
+
+
+@needs_cc
+@under_jit_no_cc_artifact
+def test_a_later_process_that_is_not_cut_is_not_handed_the_cut_build(isolated_cache):
+    """The case issue #1004 was found on, since issue #2101: the first run is
+    cut, the second is not. The second used to be handed the first one's code
+    under the model's key and told by its note which functions it has no
+    derivative for. It now derives them, and ``ratio`` is returned."""
+    with _cut_after_the_first():
+        _run()
+    cg._clock_cut_builds.clear()  # what a new process starts without
+    _sim, second = _run()
+    assert len(_artifacts(isolated_cache)) == 2  # the cut build's, and its own
+    assert np.all(np.isfinite(np.asarray(second.output_sensitivities(["ratio"]))))
 
 
 @needs_cc
@@ -156,12 +174,17 @@ def test_the_other_way_round_the_artifact_that_was_not_cut_is_not_refused(isolat
 def test_a_build_that_finds_the_artifact_installed_leaves_its_note(isolated_cache, monkeypatch):
     """Two processes can miss the cache together. One that reaches the
     compiler after the other has installed the artifact is handed that one,
-    with whatever its own budget did: the note beside it is the first one's,
-    and stays. (Two that are both compiling each install their own: see the
-    pull request's "Left alone".)"""
+    and the note beside it is the first one's, and stays. Neither build is cut
+    here: a cut one is not kept under the model's key (issue #2101). So that
+    the two notes can be told apart, the first one's is marked; the second
+    build would write the note its own analysis makes."""
     _sim, first = _run()
     want = np.asarray(first.output_sensitivities(["ratio"]))
+    (artifact,) = _artifacts(isolated_cache)
     (note,) = _notes(isolated_cache)
+    payload = json.loads(note.read_text())
+    payload["marked"] = "the first build's"
+    note.write_text(json.dumps(payload))
     before = note.read_text()
 
     real = cg.get_cached_so
@@ -171,12 +194,21 @@ def test_a_build_that_finds_the_artifact_installed_leaves_its_note(isolated_cach
         looked[0] += 1
         return None if looked[0] == 1 else real(model_hash)
 
+    compiled = []
+    real_compile = cg.compile_rhs
+
+    def compile_rhs(src, key):
+        compiled.append(key)
+        return real_compile(src, key)
+
     monkeypatch.setattr(cg, "get_cached_so", missed_once)
-    with _cut_after_the_first():
-        _sim, second = _run()
-        assert looked[0] >= 1
-        assert note.read_text() == before
-        np.testing.assert_array_equal(np.asarray(second.output_sensitivities(["ratio"])), want)
+    monkeypatch.setattr(cg, "compile_rhs", compile_rhs)
+    _sim, second = _run()
+    assert looked[0] >= 1
+    assert compiled, "premise: the second build reached the compiler"
+    assert _artifacts(isolated_cache) == [artifact]
+    assert note.read_text() == before
+    np.testing.assert_array_equal(np.asarray(second.output_sensitivities(["ratio"])), want)
 
 
 @needs_cc
@@ -303,8 +335,12 @@ def test_what_a_cut_build_has_no_derivative_for_holds_under_another_key(isolated
         built = built_sim.run(t_span=(0.0, 8.0), n_points=5)
     want = np.asarray(built.output_sensitivities(["scaled"]))
     if who != "the builder":
+        # Cut the same way, so it is handed the build (issue #2101).
         model = bngsim.Model.from_net(CHAIN_NET)
-        handed = bngsim.Simulator(model, **RUN).run(t_span=(0.0, 8.0), n_points=5)
+        cg._clock_cut_builds.clear()  # what a new process starts without
+        with _cut_after_the_first():
+            handed = bngsim.Simulator(model, **RUN).run(t_span=(0.0, 8.0), n_points=5)
+        assert len(_artifacts(isolated_cache)) == 1  # handed, not built again
         with pytest.raises(Exception, match="'ratio' has no output sensitivity.*budget"):
             handed.output_sensitivities(["ratio"])
     model.reset()
@@ -318,11 +354,16 @@ def test_what_a_cut_build_has_no_derivative_for_holds_under_another_key(isolated
 
 
 def _handed_a_cut_artifact():
-    """A model that is handed the artifact of a cut build and runs it."""
+    """A model that is handed the artifact of a cut build and runs it. Its own
+    build is cut the same way: a cut build is kept under its source's hash, so
+    only a build with that source is handed it (issue #2101)."""
     with _cut_after_the_first():
         _run()
     model = bngsim.Model.from_net(CHAIN_NET)
-    bngsim.Simulator(model, **RUN).run(t_span=(0.0, 8.0), n_points=5)
+    cg._clock_cut_builds.clear()  # what a new process starts without
+    with _cut_after_the_first():
+        bngsim.Simulator(model, **RUN).run(t_span=(0.0, 8.0), n_points=5)
+    assert len(_artifacts(cg.CACHE_DIR)) == 1  # handed, not built again
     model.reset()
     return model
 

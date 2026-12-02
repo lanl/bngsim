@@ -73,6 +73,15 @@ requires_cc = pytest.mark.skipif(not _has_cc(), reason="no C compiler available"
 
 
 @pytest.fixture(autouse=True)
+def _sympy_loaded_before_any_fake_clock():
+    """Tests here replace ``time.perf_counter`` with a clock that ticks per
+    reading. Loading sympy reads it too, and its time is left off the
+    derivation clock (issue #2101), so a first load under a fake clock moved
+    the cut by a tick: load it first, on the real one."""
+    bngsim._jacobian._load_derivation_modules()
+
+
+@pytest.fixture(autouse=True)
 def _clear_budget_env(monkeypatch):
     """Both budgets resolve from their env var first, so every case here starts
     from the size-derived default unless it sets one explicitly."""
@@ -314,7 +323,9 @@ class TestDeadlinePlumbing:
         jac, reason = cg._derived_param_jacobian_checked(*args)
         assert reason is None and jac
         with pytest.raises(_DerivationBudgetExceeded):
-            cg._derived_param_jacobian_checked(*args, deadline=cg.time.perf_counter() - 1.0)
+            cg._derived_param_jacobian_checked(
+                *args, deadline=bngsim._jacobian._derivation_clock() - 1.0
+            )
 
     def test_no_deadline_is_the_unbudgeted_path(self):
         """Every caller outside the sensitivity build passes ``None``, so the
@@ -333,7 +344,7 @@ class TestDeadlinePlumbing:
         assert cg._functional_jacobian_groups(model._core, data, cg._jacv_add) is not None
         with pytest.raises(_DerivationBudgetExceeded):
             cg._functional_jacobian_groups(
-                model._core, data, cg._jacv_add, cg.time.perf_counter() - 1.0
+                model._core, data, cg._jacv_add, bngsim._jacobian._derivation_clock() - 1.0
             )
 
     def test_the_budget_is_enforced_mid_derivation(self, tmp_path, monkeypatch):
