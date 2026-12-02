@@ -134,9 +134,9 @@ The message says what was missing. BioModels may have changed its answers: downl
 (code-model-biomodels-not-sbml)=
 ### `model.biomodels_not_sbml`
 
-Raised as `ModelError`. A BioModels entry's main file is not SBML (MATLAB, Python, an archive), so BNGsim cannot load it.
+Raised as `ModelError`. A BioModels entry's main file is not SBML (MATLAB, Python, an archive), or is XML that does not decode as its byte-order mark, first bytes or declaration say, so BNGsim cannot load it.
 
-``details['file']`` names the file. Use another entry, or convert the model to SBML yourself.
+``details['file']`` names the file, and the message why. Use another entry, or convert the model to SBML yourself.
 
 (code-model-fetch-failed)=
 ### `model.fetch_failed`

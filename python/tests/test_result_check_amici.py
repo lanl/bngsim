@@ -528,13 +528,14 @@ def test_an_sbml_file_is_read_in_the_encoding_it_declares(tmp_path, engine):
         path = _decay_bytes(tmp_path, data)
         sbml, why = _check_amici._sbml_text(str(path), "sbml", None)
         assert sbml is not None and _parameter(sbml, "k") == K0, why
-    # Bytes that are not text in the encoding declared: a skip that says so.
+    # Bytes that are not text in the encoding declared: a skip that says which
+    # encoding and where (issue #1881: the decoder is shared, bngsim._xml_text).
     path = _decay_bytes(tmp_path, text.encode("utf-8").replace(b"<sbml", b"<!-- \xff -->\n<sbml"))
     sbml, why = _check_amici._sbml_text(str(path), "sbml", None)
-    assert (
-        sbml is None and why == "the model file's bytes are not text in the encoding it declares"
-    )
-    assert _check_amici._xml_text(b'<?xml version="1.0" encoding="no-such"?><a/>') is None
+    assert sbml is None and why.startswith("the model file is not valid UTF-8"), why
+    from bngsim._xml_text import xml_text
+
+    assert xml_text(b'<?xml version="1.0" encoding="no-such"?><a/>') is None
 
 
 def test_a_model_with_an_event_or_a_switch_is_not_compared(tmp_path, engine):

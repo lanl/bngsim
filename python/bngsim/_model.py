@@ -21,6 +21,7 @@ import numpy as np
 from bngsim import _foreign_names, _notices
 from bngsim._exceptions import (
     ArgumentTypeError,
+    ConversionError,
     InvalidModelError,
     MissingFileError,
     ModelError,
@@ -31,6 +32,7 @@ from bngsim._exceptions import (
 )
 from bngsim._extension_handle import raise_cannot_pickle, raise_cannot_shallow_copy
 from bngsim._species_graph import SpeciesIndex
+from bngsim._xml_text import read_xml_text
 
 
 def _guard_function_expressions(core) -> list[tuple[str, str, str]]:
@@ -881,8 +883,22 @@ class Model:
                 file["path"], defer_jacobian=defer_jacobian, compartment_sizes=compartment_sizes
             )
         else:
+            try:
+                sbml_text = read_xml_text(file["data"], file["file"])
+            except ConversionError as exc:
+                # A model that cannot be read, as the fetch says one is.
+                raise ModelError(
+                    str(exc),
+                    code="model.biomodels_not_sbml",
+                    details={
+                        "id": model_id,
+                        "version": got["version"],
+                        "file": file["file"],
+                        "host": _biomodels.BASE,
+                    },
+                ) from None
             model = cls.from_sbml_string(
-                file["data"].decode("utf-8"),
+                sbml_text,
                 defer_jacobian=defer_jacobian,
                 compartment_sizes=compartment_sizes,
             )
@@ -4359,8 +4375,8 @@ def _experiment_protocol(model: Model, got: dict[str, Any], exp: dict[str, Any])
     assert model._source is not None
     entry = got["id"] if got["version"] is None else f"{got['id']} version {got['version']}"
     path = model._source["path"]
-    sbml = path if path is not None else exp["model"]["data"].decode("utf-8")
-    text = _sedml_text(exp["data"], exp["file"])
+    sbml = path if path is not None else read_xml_text(exp["model"]["data"], exp["model"]["file"])
+    text = read_xml_text(exp["data"], exp["file"])
     spec = _read_sedml_protocol(text, sbml=sbml, by_sbml_ids=True, annotation=False)
     points = 0
     for step in spec.steps:
@@ -4380,7 +4396,7 @@ def _experiment_protocol(model: Model, got: dict[str, Any], exp: dict[str, Any])
     # The file parsed before (_biomodels._model_file), so this cannot fail. The
     # algorithm of each simulation that runs: one a task runs, or with no task,
     # each time course, as the reader runs them then; "" where it names none.
-    root = ET.fromstring(exp["data"])
+    root = ET.fromstring(text)
     tasks = [e for e in root.iter() if _local(e.tag) == "task"]
     run = {e.get("simulationReference") for e in tasks}
     kids: set[str] = set()
@@ -4413,29 +4429,6 @@ def _experiment_protocol(model: Model, got: dict[str, Any], exp: dict[str, Any])
             stacklevel=3,
         )
     return dataclasses.replace(spec, _origin=origin)
-
-
-def _sedml_text(data: bytes, name: str) -> str:
-    """A fetched SED-ML file's text, decoded as UTF-8, as UTF-16 where it
-    begins with a byte-order mark, or in the encoding its XML declaration
-    names."""
-    import codecs
-
-    from bngsim._exceptions import ConversionError
-
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        encodings = ["utf-16"]
-    else:
-        declared = re.match(rb"\s*<\?xml[^>]*encoding=[\"']([A-Za-z0-9._-]+)[\"']", data)
-        encodings = ["utf-8-sig"] + ([declared.group(1).decode("ascii")] if declared else [])
-    for encoding in encodings:
-        try:
-            return data.decode(encoding)
-        except (UnicodeDecodeError, LookupError):
-            continue
-    raise ConversionError(
-        f"{name} is not in UTF-8 or the encoding its XML declaration names, so it cannot be read"
-    )
 
 
 def _require_core(core: object) -> None:

@@ -308,12 +308,76 @@ def test_an_annotation_in_a_fetched_file_is_not_read(biomodels):
     assert np.allclose(_a(run), exact, rtol=1e-6)
 
 
-@pytest.mark.parametrize("name", ["latin1.sedml", "utf16.sedml"])
+@pytest.mark.parametrize("name", ["latin1.sedml", "utf16.sedml", "sjis.sedml"])
 def test_a_file_in_another_encoding_is_read(biomodels, name):
     model, spec = bngsim.Model.from_biomodels(ID, experiment=name)
     run = bngsim.run_protocol(model, spec)[0]
     assert run.result.record["run"]["experiment"]["file"] == name
     assert _a(run)[-1] == pytest.approx(100 * np.exp(-0.25 * 4), rel=1e-6)
+
+
+@pytest.mark.parametrize("cache", [True, False], ids=["from-the-cache", "in-memory"])
+@pytest.mark.parametrize(
+    ("sedml", "codec"),
+    [("variant_latin1.sedml", "ISO-8859-1"), ("variant_utf16.sedml", "UTF-16")],
+    ids=["iso-8859-1", "utf-16"],
+)
+def test_a_model_in_another_encoding_is_read(biomodels, cache, sedml, codec):
+    name = "Modèle"
+    # Issue #1881: the SBML the experiment names is in ISO-8859-1. Kept in
+    # memory (cache=False), its bytes were decoded as strict UTF-8; from the
+    # cache, libSBML reads the file. Either way, the same model, its names read
+    # as written.
+    assert (
+        entry.FILES[sedml.replace(".sedml", ".xml")][0]
+        .decode("utf-16" if codec == "UTF-16" else "latin-1")
+        .count(f'encoding="{codec}"')
+        == 1
+    )
+    model, spec = bngsim.Model.from_biomodels(ID, experiment=sedml, cache=cache)
+    assert f'A "{name}"' in str(model.describe())
+    run = bngsim.run_protocol(model, spec)[0]
+    assert _a(run)[-1] == pytest.approx(100 * np.exp(-2 * 4), rel=1e-6)
+    # Rebuilt from its record, the model's recorded bytes are read the same way.
+    assert np.array_equal(run.result.rerun().species["A"], _a(run))
+
+
+def test_a_wide_model_that_cannot_be_read_says_why_not_that_it_is_not_sbml(biomodels):
+    # UTF-16 by its mark, declared UTF-8: the encoding is the problem, and the
+    # message says so, where it said "is not SBML".
+    with pytest.raises(
+        ModelError,
+        match=r"variant_liar16\.xml is UTF-16 by its byte-order mark but declares 'UTF-8'",
+    ):
+        bngsim.Model.from_biomodels(ID, experiment="variant_liar16.sedml")
+
+
+def test_a_wide_model_that_cannot_be_read_keeps_the_not_sbml_code(biomodels):
+    with pytest.raises(ModelError) as info:
+        bngsim.Model.from_biomodels(ID, experiment="variant_liar16.sedml")
+    assert info.value.code == "model.biomodels_not_sbml"
+    assert info.value.details == {
+        "id": ID,
+        "version": 2,
+        "file": "variant_liar16.xml",
+        "host": "https://www.biomodels.org",
+    }
+
+
+def test_a_model_that_is_not_its_declared_encoding_is_refused_as_a_model(biomodels):
+    # Kept in memory, it is a ModelError naming the file and the encoding, as
+    # a model load says a model cannot be read.
+    with pytest.raises(ModelError, match=r"variant_bad\.xml is not valid windows-1252") as info:
+        bngsim.Model.from_biomodels(ID, experiment="variant_bad.sedml", cache=False)
+    # The fetch's code and details, as the sniff gives a wide file it cannot read.
+    assert info.value.code == "model.biomodels_not_sbml"
+    # As the sniff gives them: the version fetched, and the host.
+    assert info.value.details == {
+        "id": ID,
+        "version": 2,
+        "file": "variant_bad.xml",
+        "host": "https://www.biomodels.org",
+    }
 
 
 @pytest.mark.parametrize(

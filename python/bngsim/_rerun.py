@@ -246,8 +246,17 @@ def build_model(result: Result, source: dict[str, Any]) -> Model:
         return Model.from_antimony_string(text, compartment_sizes=sizes)  # type: ignore[arg-type]
     if fmt == "sbml":
         if isinstance(text, bytes):
-            # A BioModels file, which the load read as UTF-8.
-            text = text.decode("utf-8")
+            # A BioModels file, read as the load read it: in the encoding XML
+            # names (issue #1881).
+            from bngsim._exceptions import ConversionError, ModelError
+            from bngsim._xml_text import read_xml_text
+
+            try:
+                text = read_xml_text(text, "the model's recorded source")
+            except ConversionError as exc:
+                # A model that cannot be read, as a model load says one is. Not
+                # the fetch's code: the record, not BioModels, is what is read.
+                raise ModelError(str(exc)) from None
         return Model.from_sbml_string(text, compartment_sizes=sizes)
     raise _missing(f"model loader for text of format {fmt!r}")  # pragma: no cover
 
