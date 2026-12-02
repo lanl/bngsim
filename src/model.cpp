@@ -3075,6 +3075,9 @@ const std::vector<StoichEntry> &NetworkModel::stoichiometry() const {
 const JacobianSparsity &NetworkModel::jacobian_sparsity() const {
     return impl_->shared->jac_sparsity;
 }
+const std::vector<std::vector<int>> &NetworkModel::function_species_reads() const {
+    return impl_->shared->function_species_reads;
+}
 const JacobianSparsity &NetworkModel::ensure_jacobian_coloring() const {
     // Qualified: the member name hides the namespace-scope helper it forwards to.
     return bngsim::ensure_jacobian_coloring(*impl_->shared);
