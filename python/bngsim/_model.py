@@ -1072,13 +1072,24 @@ class Model:
         return model
 
     @classmethod
-    def from_net(cls, path: str | Path, *, defer_jacobian: bool | None = None) -> Model:
+    def from_net(
+        cls,
+        path: str | Path,
+        *,
+        defer_jacobian: bool | None = None,
+        table_dir: str | Path | None = None,
+    ) -> Model:
         """Load a model from a BNG ``.net`` file.
 
         Parameters
         ----------
         path : str or Path
             Path to the ``.net`` file.
+        table_dir : str or Path, optional
+            The directory a relative ``tfun('file.tfun')`` path is read from.
+            Default: the ``.net``'s own directory. :meth:`from_bngl` passes the
+            model's directory, where the table files its ``tfun()`` names are,
+            since the network it loads is kept in bngsim's cache.
         defer_jacobian : bool, optional
             GH #145 escape hatch. The analytical Functional Jacobian (GH #76) is
             derived lazily at the first ODE-solve setup by default (``None``);
@@ -1107,7 +1118,9 @@ class Model:
         if not path.exists():
             raise MissingFileError(f"Net file not found: {path}", path)
         try:
-            core = NetworkModel.from_net(str(path))
+            core = NetworkModel.from_net(
+                str(path), "" if table_dir is None else str(Path(table_dir).resolve())
+            )
         except (ValueError, RuntimeError) as e:
             raise ModelError(f"Failed to load {path}: {e}") from e
         m = cls(_core=core)

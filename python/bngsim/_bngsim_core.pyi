@@ -141,9 +141,9 @@ class ModelBuilder:
         """
 class NetworkModel:
     @staticmethod
-    def from_net(path: str) -> NetworkModel:
+    def from_net(path: str, table_dir: str = '') -> NetworkModel:
         """
-        Load a model from a BNG .net file
+        Load a model from a BNG .net file. A relative tfun('file') path is read from table_dir where it is given, else from the .net's own directory (issue #1674).
         """
     def __repr__(self) -> str:
         ...

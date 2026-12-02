@@ -77,6 +77,26 @@ print(model.table_function_names)   # ['cumNcases', 'response', 'drive', 'inline
 No change to BNG2.pl is needed, so you can add `tfun()` to a `.net` file by
 hand or build it through the Python API.
 
+## In a BNGL file
+
+A BNGL model can declare the same tables in its `functions` block, with BioNetGen
+2.9.5 or later. `Model.from_bngl` hands the model to BNG2.pl, which writes each
+`tfun()` into the `.net` it generates:
+
+```
+begin functions
+  drive() = tfun("schedule.tfun", time, method=>"step")
+  inline() = tfun([0,1,2], [0,10,20], time)
+end functions
+```
+
+A relative table file, here `schedule.tfun`, is read from the model's own
+directory. BioNetGen 2.9.3 and earlier stop at any `tfun()` in a BNGL file with
+`ABORT: Expecting operator argument in tfun(...)`. The PyBioNetGen that
+`pip install 'bngsim[bngl]'` installs bundles 2.9.3, so point `$BNGPATH` at a
+BioNetGen 2.9.5 to load such a model (see
+[Loading models](loading-models.md)).
+
 ## Giving a table new data
 
 `add_table_function`, under the name of one of the model's tables, replaces that
@@ -150,7 +170,7 @@ the table's range, the first or last value is held.
 ### Header and index spellings
 
 The headers and the index name are normalized before they are checked, as in
-BioNetGen's `TfunReader.pm`, so one file works with any spelling BNG accepts:
+BioNetGen 2.9.5's `TfunReader.pm`, so one file works with any spelling BNG accepts:
 
 - The time index matches case-insensitively: `time`, `Time`, `T`, `TIME` and
   `t()` all name the model's time.
@@ -172,8 +192,8 @@ something else:
 | `tfun([0,1,2], [0,10,20], time)` | `time`, with inline data and no file |
 | `tfun('file.tfun', h)` | the function `h` |
 
-The index may be written as a call, `A_tot()` or `time()`, as BioNetGen writes
-it into a `.net` file. The table returns its interpolated value at the index's
+The index may be written as a call, `A_tot()` or `time()`, as BioNetGen 2.9.5
+writes it into a `.net` file. The table returns its interpolated value at the index's
 current value.
 
 ## `tfun(...)` inside a larger expression

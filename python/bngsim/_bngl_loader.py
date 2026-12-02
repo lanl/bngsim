@@ -736,7 +736,14 @@ def load_bngl(
     )
 
     net = bngl_to_net(path, bng2_pl=bng2_pl, net_out=net_out, timeout=timeout, cache=cache)
-    model = Model.from_net(net, defer_jacobian=defer_jacobian)
+    # A tfun('file') in the model names its file relative to the model's
+    # directory, where BNG2.pl ran, and the network is loaded from the cache
+    # or net_out: the files are read from the model's directory (issue #1674).
+    model = Model.from_net(
+        net,
+        defer_jacobian=defer_jacobian,
+        table_dir=os.path.dirname(os.path.abspath(os.fspath(path))),
+    )
     # Issue #1792: a parameter folded when an SBML model was loaded is marked in
     # a comment on its line, which BNG2.pl does not carry into its network.
     model._frozen_params.update(_folded_at_load(_folded_at_load_in(_file_text(path)), model._core))
