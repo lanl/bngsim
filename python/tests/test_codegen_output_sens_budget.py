@@ -97,6 +97,15 @@ def _clear_budget_env(monkeypatch):
     monkeypatch.delenv(_JAC_ENV, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _sympy_loaded_before_any_fake_clock():
+    """Tests here replace ``time.perf_counter`` with a clock that ticks per
+    reading. Loading sympy reads it too, and its time is left off the
+    derivation clock (issue #2101), so a first load under a fake clock moved
+    the cut by a tick: load it first, on the real one."""
+    bngsim._jacobian._load_derivation_modules()
+
+
 class _Clock:
     """A ``time.perf_counter`` that advances exactly 1 s per reading.
 
@@ -222,6 +231,9 @@ class TestPolicy:
         today derives in full."""
         ticks = iter([0.0, 15.0])
         monkeypatch.setattr(cg.time, "perf_counter", lambda: next(ticks))
+        # The deadlines are read on the derivation clock, which leaves out the
+        # time this process spent loading sympy (issue #2101): none, here.
+        monkeypatch.setattr(jac, "_derivation_load_s", 0.0)
         dfdp = cg._sens_derivation_deadline(n_species=3)
         # ∂f/∂p has already spent 15 of its 20 s when this phase starts; it still
         # gets a full budget, where a shared deadline would have left it 5 s.
@@ -252,7 +264,7 @@ class TestDeadlinePlumbing:
         "stop attempting the rest" and the other does not."""
         with pytest.raises(_DerivationBudgetExceeded):
             jac.differentiate_expression_output_partials(
-                "k*A_obs", deadline=cg.time.perf_counter() - 1.0, **self._CREF
+                "k*A_obs", deadline=bngsim._jacobian._derivation_clock() - 1.0, **self._CREF
             )
 
     def test_the_deadline_is_checked_between_partials(self, monkeypatch):

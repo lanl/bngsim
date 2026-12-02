@@ -1666,7 +1666,7 @@ def differentiate_rate_law(
         hidden state (e.g. a rate-rule-target parameter) instead of silently
         differentiating it as a constant.
     deadline : float, optional
-        Absolute ``time.perf_counter()`` value past which the differentiation is
+        Absolute :func:`_derivation_clock` reading past which the differentiation is
         abandoned by raising :class:`_DerivationBudgetExceeded` (GH #95), checked
         before each per-observable ``sp.diff`` so one pathological rate law cannot
         run the build-time derivation unbounded. ``None`` (the default, used by
@@ -1749,7 +1749,7 @@ def differentiate_rate_law(
     for alias, obs_name in sorted(obs_alias.items()):
         if alias not in free:
             continue
-        if deadline is not None and time.perf_counter() > deadline:
+        if _check_deadline(deadline):
             # GH #95: bail out of an over-budget derivation mid-rate-law so a
             # single law coupling many observables cannot blow the budget.
             raise _DerivationBudgetExceeded
@@ -3623,7 +3623,7 @@ def differentiate_expression_output_partials(
     matches the value path's ``_build_ident_lookup_model``: function > observable
     > species > parameter.
 
-    ``deadline`` (GH #97) is a ``time.perf_counter()`` stamp bounding the caller's
+    ``deadline`` (GH #97) is a :func:`_derivation_clock` reading bounding the caller's
     whole build-time analysis. It is checked on entry — parsing the body is itself
     unbounded work — and again before each ``sp.diff``, so one pathological
     function overshoots by at most one partial. Expiry raises
@@ -3641,7 +3641,7 @@ def differentiate_expression_output_partials(
     except ImportError:  # pragma: no cover - sympy is a hard dep of codegen sens
         return None, "sympy is required for expression output sensitivities"
 
-    if deadline is not None and time.perf_counter() > deadline:
+    if _check_deadline(deadline):
         raise _DerivationBudgetExceeded
 
     sym_expr = _exprtk_to_sympy(body, closed_forms=True)
@@ -3706,7 +3706,7 @@ def differentiate_expression_output_partials(
     for alias in sorted(free):
         if alias in ignored:
             continue
-        if deadline is not None and time.perf_counter() > deadline:
+        if _check_deadline(deadline):
             # GH #97: bail mid-function so one body referencing many symbols
             # cannot run the whole analysis past its budget in a single call.
             raise _DerivationBudgetExceeded
@@ -3837,6 +3837,8 @@ def build_per_species_terms(
     )
     if native is not None:
         return native
+    if deadline is not None:
+        _load_derivation_modules()  # issue #2101: off the budget's clock
 
     terms = build_per_species_sympy(
         rate_expr,
@@ -3888,6 +3890,8 @@ def build_per_observable_terms(
     native = _native_per_observable_terms(rate_expr, func_map, observable_names, constant_names)
     if native is not None:
         return native
+    if deadline is not None:
+        _load_derivation_modules()  # issue #2101: off the budget's clock
 
     dd = differentiate_rate_law(rate_expr, func_map, observable_names, constant_names, deadline)
     if dd is None:
@@ -4262,7 +4266,87 @@ class _DerivationBudgetExceeded(Exception):
     and leaves the model on the finite-difference Jacobian (GH #95), and by
     ``_codegen.generate_sens_from_model``, which declines
     the analytic sensitivity RHS and leaves the model on CVODES' internal
-    difference quotient (GH #90)."""
+    difference quotient (GH #90).
+
+    Making one counts it on this thread (:func:`_budget_cuts`): what a build
+    emits after one depends on the machine and its load, so the codegen cache
+    must not keep it under the model's key (issue #2101). Counted here, where it
+    is made, and not where it is caught, because some catch sites carry on with
+    less (the comoving axes) and still change the emitted source."""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*args)
+        _budget_cut_count.n = getattr(_budget_cut_count, "n", 0) + 1
+
+
+#: How many derivation budgets ran out on this thread (issue #2101). A count, not
+#: a flag, so a build reads whether one ran out during it by comparing two reads,
+#: with nothing to reset and nothing a nested build can clear.
+_budget_cut_count = threading.local()
+
+
+def _budget_cuts() -> int:
+    """How many derivation budgets have run out on this thread so far."""
+    return getattr(_budget_cut_count, "n", 0)
+
+
+def _load_derivation_modules() -> None:
+    """Import what a symbolic derivation imports, on a clock of its own.
+
+    The first derivation in a process imported sympy and the modules it pulls
+    in (about 500, 2 s on a cluster node) under its wall-clock budget, so how
+    much of the budget a model got depended on whether something had imported
+    sympy already (issue #2101). Called where a budgeted derivation is about to
+    run sympy, and not before: a model whose laws all take a native path
+    imports no sympy at all (GH #151). The time it takes is left off
+    :func:`_derivation_clock`, which every budget is read on.
+
+    One small derivation as well: sympy imports some of its modules only when
+    a derivative first needs them (its combinatorics, on a ``sin``), and a
+    list of them would be sympy's internals, which move between its versions.
+    Without sympy this does nothing, and the caller's own import reports it.
+    """
+    global _derivation_modules_loaded, _derivation_load_s
+    if _derivation_modules_loaded:
+        return
+    _derivation_modules_loaded = True
+    start = time.perf_counter()
+    try:
+        import sympy
+        import sympy.codegen.cfunctions  # noqa: F401
+        import sympy.parsing.sympy_parser  # noqa: F401
+        import sympy.printing.c  # noqa: F401
+
+        x = sympy.Symbol("x", positive=True)
+        sympy.diff(sympy.sin(x / 2) * sympy.exp(x) / (1 + x**2), x)
+    except ImportError:
+        pass
+    finally:
+        _derivation_load_s += time.perf_counter() - start
+
+
+_derivation_modules_loaded = False
+#: Seconds :func:`_load_derivation_modules` took, which no budget is charged.
+_derivation_load_s = 0.0
+
+
+def _derivation_clock() -> float:
+    """The clock every derivation budget is read on: ``time.perf_counter()``
+    less the time spent loading sympy (issue #2101). A deadline is a reading of
+    this clock, so one set before the load and checked after it is not moved
+    by it.
+
+    One load per process, shared by its threads. A deadline live in one thread
+    while another loads is moved by that load too, once, by its length; and a
+    thread that needs sympy while another is loading it waits on the import,
+    and that wait is on its clock. Both happen once per process and only with
+    concurrent builds."""
+    return time.perf_counter() - _derivation_load_s
+
+
+def _check_deadline(deadline: float | None) -> bool:
+    """Whether *deadline*, a :func:`_derivation_clock` reading, has passed."""
+    return deadline is not None and _derivation_clock() > deadline
 
 
 def _budget_env_override(env_var: str, default: float | None) -> float | None:
@@ -4613,7 +4697,7 @@ def attach_functional_jacobian(core) -> bool:
     # intractable FD solve.
     n_species = len(species_meta)
     budget = _derivation_budget_s(n_species=n_species)
-    start = time.perf_counter()
+    start = _derivation_clock()
     deadline = (start + budget) if budget is not None else None
 
     # Issue #1255: a rate law that writes out past the inlining limit and does not
@@ -4671,7 +4755,7 @@ def attach_functional_jacobian(core) -> bool:
     derived: dict[tuple[bool, str], list] = {}
     try:
         for rxn in rxns:
-            if deadline is not None and time.perf_counter() > deadline:
+            if _check_deadline(deadline):
                 # Between-reaction check: catches the accumulating cost of many
                 # moderately-priced reactions (the per-observable check inside
                 # differentiate_rate_law catches a single expensive rate law).
@@ -4721,7 +4805,7 @@ def attach_functional_jacobian(core) -> bool:
             len(derived),
         )
     except _DerivationBudgetExceeded:
-        elapsed = time.perf_counter() - start
+        elapsed = _derivation_clock() - start
         if n_species >= _FD_COSTLY_SPECIES:
             # GH #187 option 3: on a large model the FD fallback is costly (it needs
             # ~n_species RHS evals per Newton setup) and may not converge at all, so
