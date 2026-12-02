@@ -2758,7 +2758,9 @@ class _LocalNames:
             # is guarded: the naming itself is not expected to fail.
             try:
                 text = _sbml_text(self._sbml)
-            except (OSError, ValueError):
+            except (OSError, ValueError, ConversionError):
+                # A file that is not text in the encoding it declares (issue
+                # #1881) leaves the ids' own spelling too.
                 text = None
             if text is not None:
                 import libsbml
