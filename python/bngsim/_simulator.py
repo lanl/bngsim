@@ -332,6 +332,37 @@ _SKIP_WARN_NAME_LIMIT = 8
 _CVODE_FAILURES = ("CVODE integration failed at t=", "CVODE made no progress ")
 
 
+def _undefined_piecewise_named(message: str, core: Any) -> str:
+    """The loader's undefined-piecewise parameter (issue #2114) where a CVODE
+    failure's non-finite expressions read it, else ``""``."""
+    if "non-finite" not in message:
+        return ""
+    names = getattr(core, "param_names", ())
+    internal = getattr(core, "param_is_internal", ())
+    for name, is_internal in zip(names, internal, strict=False):
+        if (
+            is_internal
+            and name.startswith("_piecewise_undefined")
+            and re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", message)
+        ):
+            return name
+    return ""
+
+
+def _undefined_piecewise_clause(message: str, core: Any) -> str:
+    """For the retry's warning: where the failure's non-finite expressions read
+    the undefined-piecewise parameter (issue #2114), a sentence saying that the
+    NaN may be that, which no Jacobian changes; else ``""``."""
+    name = _undefined_piecewise_named(message, core)
+    if not name:
+        return ""
+    return (
+        f" The non-finite expressions also read {name}, the value of an SBML piecewise "
+        "with no otherwise where none of its pieces holds: if the run reached such a "
+        "time or state, the NaN is that, and the retry fails the same way."
+    )
+
+
 def _grid(times: Any) -> np.ndarray:
     """The rows a core ``TimeSpec`` asks for, as ``TimeSpec::output_times``
     makes them."""
@@ -2179,6 +2210,15 @@ class Simulator:
         """
         if not param_names:
             return
+        # The SBML loader's undefined-piecewise parameter (issue #2114) holds
+        # NaN and is no coordinate: set_param refuses it, and so does this.
+        undefined = sorted(n for n in param_names if self._model._is_undefined_piecewise(n))
+        if undefined:
+            raise UsageError(
+                f"Cannot take a sensitivity to {undefined[0]!r}: it is not a parameter of "
+                "the model but the value bngsim reads where an SBML piecewise with no "
+                "otherwise has no piece that holds, which SBML leaves undefined."
+            )
         bad = sorted(set(param_names) & self._function_backed_params())
         if not bad:
             return
@@ -6082,7 +6122,7 @@ class Simulator:
         """
         sim = self._sim if sim is None else sim
         try:
-            out = self._ode_attempts(times, opts, restore, sim, core)
+            out = self._ode_attempts_noted(times, opts, restore, sim, core)
         except _ONCE_PLAIN:
             # A refusal of the run's arguments, its span among them (issue
             # #1838): there are no rows for such steps to be wrong in, and over
@@ -6094,6 +6134,28 @@ class Simulator:
             raise
         _say_roundoff_steps(out)
         return out
+
+    def _ode_attempts_noted(self, times, opts, restore, sim=None, core=None):
+        """:meth:`_ode_attempts`, a failure whose non-finite expressions
+        read an SBML piecewise with no otherwise said so (issue #2114)."""
+        try:
+            return self._ode_attempts(times, opts, restore, sim=sim, core=core)
+        except RuntimeError as e:
+            undefined = _undefined_piecewise_named(
+                str(e), self._model._core if core is None else core
+            )
+            if not undefined:
+                raise
+            # Named, not proved: the name is in every such expression's text,
+            # whichever branch made the NaN, so the note says what it would mean.
+            said = (
+                f"{e} The non-finite expressions read {undefined}, the value of an SBML "
+                "piecewise with no otherwise where none of its pieces holds, which SBML "
+                "leaves undefined: if the run reached such a time or state, that is the NaN."
+            )
+            if isinstance(e, BngsimError):  # its code, details and remedies kept
+                raise type(e)(said, code=e.code, details=e.details, remedies=e.remedies) from e
+            raise type(e)(said) from e
 
     def _ode_attempts(self, times, opts, restore, sim=None, core=None):
         """The attempts :meth:`_run_ode_with_jacobian_fallback` makes, with
@@ -6150,8 +6212,9 @@ class Simulator:
                 "condition crosses a threshold), or its derivative is infinite "
                 "where the state sits (e.g. sqrt(S) at S = 0), which "
                 "the exact Jacobian cannot represent. Pass jacobian='fd' to skip "
-                "this attempt, or jacobian='analytical' to surface the failure.",
+                "this attempt, or jacobian='analytical' to surface the failure.%s",
                 e,
+                _undefined_piecewise_clause(str(e), core),
             )
             restore()
             opts.jacobian = "fd"
@@ -9533,8 +9596,15 @@ class Simulator:
                 # Two kinds under one flag, wrong for different reasons, so each
                 # gets its own sentence and neither claims the other's names.
                 functions = internal & set(self._model.function_names)
-                sizes = internal - functions
+                undefined = {n for n in internal if self._model._is_undefined_piecewise(n)}
+                sizes = internal - functions - undefined
                 why = ""
+                if undefined:
+                    why += (
+                        f" {len(undefined)} {_abbreviate(sorted(undefined))} hold the "
+                        "value of an SBML piecewise with no otherwise where none of its "
+                        "pieces holds, NaN, which is no coordinate."
+                    )
                 if functions:
                     why += (
                         f" {len(functions)} of them "

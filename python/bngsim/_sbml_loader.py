@@ -348,6 +348,136 @@ _RATEOF_CONSTANT_SYMBOLS: contextvars.ContextVar[frozenset[str]] = contextvars.C
 )
 
 
+# The parameter a `piecewise` with no `otherwise` reads where none of its
+# pieces holds (issue #2114). SBML leaves the value undefined there; it was read
+# as 0, so a rate or a rule switched off without a word. The parameter holds
+# NaN, so a run that reaches such a time fails there, naming the expression.
+# It is a name, not a NaN literal, so the analytical Jacobian, which declines
+# a symbolic NaN, still differentiates the pieces: the name's derivative is 0.
+# Set by the build for its own model; ``None`` outside one (a NaN literal).
+_PIECEWISE_UNDEFINED: contextvars.ContextVar[_Undefined | None] = contextvars.ContextVar(
+    "_PIECEWISE_UNDEFINED", default=None
+)
+
+
+# A relation and its complement, with the operands as written or swapped:
+# x < a and x >= a, or x < a and a <= x, cover every x (issue #2114).
+_COMPLEMENT = {
+    libsbml.AST_RELATIONAL_LT: (libsbml.AST_RELATIONAL_GEQ, libsbml.AST_RELATIONAL_LEQ),
+    libsbml.AST_RELATIONAL_GEQ: (libsbml.AST_RELATIONAL_LT, libsbml.AST_RELATIONAL_GT),
+    libsbml.AST_RELATIONAL_GT: (libsbml.AST_RELATIONAL_LEQ, libsbml.AST_RELATIONAL_GEQ),
+    libsbml.AST_RELATIONAL_LEQ: (libsbml.AST_RELATIONAL_GT, libsbml.AST_RELATIONAL_LT),
+    libsbml.AST_RELATIONAL_EQ: (libsbml.AST_RELATIONAL_NEQ, libsbml.AST_RELATIONAL_NEQ),
+    libsbml.AST_RELATIONAL_NEQ: (libsbml.AST_RELATIONAL_EQ, libsbml.AST_RELATIONAL_EQ),
+}
+
+
+def _complementary(a, b) -> bool:
+    """Whether conditions *a* and *b* are each other's complement as written:
+    ``c`` and ``!c``, or one relation and its complement on the same operands."""
+
+    def same(x, y) -> bool:
+        return libsbml.formulaToL3String(x) == libsbml.formulaToL3String(y)
+
+    for p, q in ((a, b), (b, a)):
+        negates = q.getType() == libsbml.AST_LOGICAL_NOT and q.getNumChildren() == 1
+        if negates and same(p, q.getChild(0)):
+            return True
+    ta, tb = a.getType(), b.getType()
+    if ta not in _COMPLEMENT or a.getNumChildren() != 2 or b.getNumChildren() != 2:
+        return False
+    as_written, swapped = _COMPLEMENT[ta]
+    a0, a1, b0, b1 = a.getChild(0), a.getChild(1), b.getChild(0), b.getChild(1)
+    return (tb == as_written and same(a0, b0) and same(a1, b1)) or (
+        tb == swapped and same(a0, b1) and same(a1, b0)
+    )
+
+
+def _pieces_cover(node) -> bool:
+    """Whether two of a ``piecewise``'s conditions are complements, so that
+    one of its pieces holds wherever the conditions have a truth value."""
+    conds = [node.getChild(i) for i in range(1, node.getNumChildren(), 2)]
+    return any(
+        _complementary(conds[i], conds[j])
+        for i in range(len(conds))
+        for j in range(i + 1, len(conds))
+    )
+
+
+def _has_piecewise_without_otherwise(node) -> bool:
+    """Whether *node* holds a ``piecewise`` with pieces, no ``otherwise``, and
+    no two conditions that are complements."""
+    if node is None:
+        return False
+    n = node.getNumChildren()
+    if (
+        node.getType() == libsbml.AST_FUNCTION_PIECEWISE
+        and n
+        and n % 2 == 0
+        and not _pieces_cover(node)
+    ):
+        return True
+    return any(_has_piecewise_without_otherwise(node.getChild(i)) for i in range(n))
+
+
+def _elements_with_piecewise_without_otherwise(sbml_model) -> list[str]:
+    """The model's elements whose math holds a ``piecewise`` with pieces and
+    no ``otherwise``, as a warning names them."""
+    has = _has_piecewise_without_otherwise
+
+    found: list[str] = []
+    for fd in sbml_model.getListOfFunctionDefinitions():
+        if has(fd.getMath()):
+            found.append(f"function {fd.getId()!r}")
+    for ia in sbml_model.getListOfInitialAssignments():
+        if has(ia.getMath()):
+            found.append(f"the initialAssignment of {ia.getSymbol()!r}")
+    for rule in sbml_model.getListOfRules():
+        if has(rule.getMath()):
+            found.append(f"the rule of {rule.getVariable()!r}")
+    for rxn in sbml_model.getListOfReactions():
+        if rxn.isSetKineticLaw() and has(rxn.getKineticLaw().getMath()):
+            found.append(f"the rate law of reaction {rxn.getId()!r}")
+        for ref in (*rxn.getListOfReactants(), *rxn.getListOfProducts()):
+            get = getattr(ref, "getStoichiometryMath", None)
+            sm = get() if get is not None else None
+            if sm is not None and has(sm.getMath()):
+                found.append(
+                    f"the stoichiometryMath of {ref.getSpecies()!r} in reaction {rxn.getId()!r}"
+                )
+    for event in sbml_model.getListOfEvents():
+        parts = [event.getTrigger(), event.getDelay(), event.getPriority()]
+        parts += list(event.getListOfEventAssignments())
+        if any(part is not None and has(part.getMath()) for part in parts):
+            found.append(f"event {event.getId() or '(no id)'!r}")
+    return found
+
+
+class _Undefined:
+    """The build's undefined-piecewise parameter: its name, made as the load
+    makes every name (unlike every id of the model), on its first use; whether
+    the translator wrote it, and whether the build added it. Once the build has
+    its parameters, a first use (which nothing makes after the build today)
+    gets the NaN literal: the name would read nothing."""
+
+    def __init__(self) -> None:
+        self.name = ""
+        self.used = False
+        self.folded = False  # a constant fold met one (an initial assignment's)
+        self.added = False
+        self.sealed = False
+
+    def written(self) -> str:
+        if self.sealed and not self.added:
+            return "(0.0/0.0)"
+        if not self.used:
+            made = _MADE_NAMES.get()
+            base = "_piecewise_undefined"
+            self.name = base if made is None else made.name(base, "piecewise_undefined")
+        self.used = True
+        return self.name
+
+
 def _rateof_constant_symbols(sbml_model) -> frozenset[str]:
     """Parameters, compartments and speciesReference ids (stoichiometries)
     that no rate or assignment rule sets.
@@ -2174,11 +2304,15 @@ def _eval_ast_numeric(
         a, b = _c(0), _c(1)
         if a is None or b is None or b == 0:
             return None
+        if not _math.isfinite(a / b):
+            return float("nan")  # an undefined piecewise reaches it so (#2114)
         return float(_math.trunc(a / b))
     if t == libsbml.AST_FUNCTION_REM:
         a, b = _c(0), _c(1)
         if a is None or b is None or b == 0:
             return None
+        if not _math.isfinite(a / b):
+            return float("nan")  # an undefined piecewise reaches it so (#2114)
         return a - b * _math.trunc(a / b)
     if t == libsbml.AST_FUNCTION_MAX:
         vals = [_c(i) for i in range(nc)]
@@ -2222,7 +2356,16 @@ def _eval_ast_numeric(
             i += 2
         if nc % 2 == 1:
             return _c(nc - 1)
-        return 0.0
+        if _pieces_cover(node):
+            # Complements, so no piece holds only where a condition has no truth
+            # value (a NaN operand): 0, as before and as the translator writes.
+            return 0.0
+        # No piece holds and there is no otherwise: undefined (issue #2114), as
+        # the engine reads it, where 0 was answered.
+        undefined = _PIECEWISE_UNDEFINED.get()
+        if undefined is not None:
+            undefined.folded = True
+        return float("nan")
 
     # Lambda (return body)
     if t == libsbml.AST_LAMBDA:
@@ -3122,11 +3265,15 @@ def _periodic_time_disc_max_step(
             if kind == libsbml.AST_FUNCTION_REM:
                 a = _eval_ast_numeric(n.getChild(0), nctx, func_defs, time_value=t)
                 b = _eval_ast_numeric(n.getChild(1), nctx, func_defs, time_value=t)
-                sig.append(None if (a is None or b is None or b == 0) else _math.trunc(a / b))
+                # Not finite, as where an undefined piecewise reads (#2114): unknown.
+                ratio = a / b if a is not None and b is not None and b != 0 else None
+                sig.append(
+                    _math.trunc(ratio) if ratio is not None and _math.isfinite(ratio) else None
+                )
             else:
                 a = _eval_ast_numeric(n.getChild(0), nctx, func_defs, time_value=t)
                 fn = _math.floor if kind == libsbml.AST_FUNCTION_FLOOR else _math.ceil
-                sig.append(None if a is None else fn(a))
+                sig.append(fn(a) if a is not None and _math.isfinite(a) else None)
         for n, lv in piecewise_nodes:
             nctx = {**ctx, **lv} if lv else ctx
             nc = n.getNumChildren()
@@ -6570,6 +6717,7 @@ def _build_model_from_sbml_doc_in_context(doc):
     _check_rateof_targets(sbml_model, func_defs, rated_funcs)
     # What no rule sets has rate 0 wherever it is read (see _rateof_call).
     _RATEOF_CONSTANT_SYMBOLS.set(_rateof_constant_symbols(sbml_model))
+    _PIECEWISE_UNDEFINED.set(_Undefined())
 
     # ── 0e. Refuse a reaction whose rate the file does not define ──────
     # Before section 0 evaluates the initialAssignments: one that reads such a
@@ -13068,6 +13216,30 @@ def _build_model_from_sbml_doc_in_context(doc):
         if _sp is not None and _sp.isSetConversionFactor():
             _fold([_sp.getConversionFactor()], f"the conversionFactor of species {_sid!r}")
 
+    _undefined = _PIECEWISE_UNDEFINED.get()
+    _elements = (
+        _elements_with_piecewise_without_otherwise(sbml_model)
+        if _undefined is not None and (_undefined.used or _undefined.folded)
+        else []
+    )
+    if _elements:
+        logger.warning(
+            "%s %s a piecewise with no otherwise: %s. SBML leaves its value undefined "
+            "where none of its pieces holds, and bngsim reads NaN there: a rate, or a state "
+            "it sets (an event's assignment too), stops a run that gets there, a value that "
+            "only reports reads NaN, and an event trigger reads false. "
+            "Give the piecewise an otherwise if its pieces do not cover every case.",
+            len(_elements),
+            "element has" if len(_elements) == 1 else "elements have",
+            ", ".join(_elements[:10])
+            + (f", ... ({len(_elements) - 10} more)" if len(_elements) > 10 else ""),
+        )
+    if _undefined is not None:
+        if _undefined.used:
+            builder.add_parameter(_undefined.name, float("nan"), is_internal=True)
+            _undefined.added = True
+        _undefined.sealed = True
+
     # ── 11. Build ─────────────────────────────────────────────────────
     core = builder.build()
     model = Model(_core=core)
@@ -13804,7 +13976,6 @@ def _ast_to_exprtk_recursive(node, func_defs, local_params):
             # whose pieces all fail).
             raise _names_nothing_error(node)
         pieces = []
-        otherwise = "0"
         j = 0
         while j < nc - 1:
             val = _r(j)
@@ -13813,6 +13984,15 @@ def _ast_to_exprtk_recursive(node, func_defs, local_params):
             j += 2
         if nc % 2 == 1:
             otherwise = _r(nc - 1)
+        elif _pieces_cover(node):
+            # Two conditions are complements: one piece always holds, so this
+            # is never read (#2114), and the expression stays as it was.
+            otherwise = "0"
+        else:
+            # Where no piece holds, SBML leaves the value undefined (#2114):
+            # NaN, through the build's parameter, so a run that gets there fails.
+            undefined = _PIECEWISE_UNDEFINED.get()
+            otherwise = undefined.written() if undefined is not None else "(0.0/0.0)"
         result = otherwise
         for cond, val in reversed(pieces):
             result = f"if({cond},{val},{result})"
