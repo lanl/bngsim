@@ -750,8 +750,11 @@ def _run_bng2(
                     text=True,
                     cwd=str(cwd),
                     env=env,
+                    # Every byte kept, so a path BNG2.pl prints names the file it
+                    # wrote (printed_paths); its messages are shown with
+                    # shown(), as "replace" showed them.
                     encoding="utf-8",
-                    errors="replace",
+                    errors="surrogateescape",
                 )
 
             with _phases.started(start, lambda p: p.kill()) as child:
@@ -787,7 +790,7 @@ def _run_bng2(
         # read file's own setParameter): never taken, and never cached
         # (issue #2016 review). validate="bng2" runs actions after its network
         # and takes one BNG2.pl said it wrote (convert/_bng2.py).
-        tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
+        tail = shown((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
         raise ModelError(
             f"BNG2.pl failed on {source_name} (exit {proc.returncode}), so no network it "
             f"may have written is used. BNG2.pl said:\n{tail}"
@@ -797,26 +800,30 @@ def _run_bng2(
     # the loader appends runs last, after any a read file holds, whose network
     # (written before the setParameter after it) is not the model, and after
     # every print_iter snapshot (issue #2016 review; main took the first). It
-    # is taken where BNG2.pl says, a prefix=> that names another folder too; a
-    # network it says it wrote and that is not there is refused, not stood in
-    # for by an earlier one. Where BNG2.pl says nothing, the expected name, or
-    # the one .net there.
+    # is taken where BNG2.pl says, a prefix=> that names another folder too.
+    # Where the path it printed names no file (perl encoded its output, or
+    # printed another code page, and no reading of it is a file there), the
+    # network is found as main found it, but only where every .net BNG2.pl
+    # wrote was that one file: an earlier one is never stood in for the last.
+    # Where BNG2.pl says nothing, the expected name, or the one .net there.
     said = last_network(proc.stdout)
     if said is not None:
-        net = Path(said) if os.path.isabs(said) else cwd / said
-        if not net.is_file():
+        for name in printed_paths(said):
+            net = Path(name) if os.path.isabs(name) else cwd / name
+            if net.is_file():
+                return net
+        if len(set(net_files_written(proc.stdout))) > 1:
             raise ModelError(
-                f"BNG2.pl said it wrote the network of {source_name} to {said}, and there "
-                "is no file there, so no other network it wrote is used"
+                f"BNG2.pl said it wrote the network of {source_name} to {shown(said)}, and "
+                "no file is there by that name, so no other network it wrote is used"
             )
-        return net
     net = workdir / f"{scratch.stem}.net"
     if not net.is_file():
         found = sorted(workdir.glob("*.net"))
         if len(found) == 1:
             net = found[0]
     if not net.is_file():
-        tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
+        tail = shown((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
         raise ModelError(
             f"BNG2.pl generated no network from {source_name} (exit {proc.returncode}). "
             f"BNG2.pl said:\n{tail}"
@@ -825,6 +832,12 @@ def _run_bng2(
 
 
 _WROTE = "Wrote network in net format to "
+
+#: Every .net BNG2.pl writes, it writes in writeFile, which says so once the
+#: file is whole: "Wrote network in net format to F." (generate_network,
+#: writeNetwork), "Wrote model and network ..." or "Wrote model ..." (writeFile
+#: of format net with the model).
+_NET_WRITE = re.compile(r"Wrote (?:model and network|network|model) in net format to (.*)\.")
 
 
 def last_network(stdout: str | None) -> str | None:
@@ -838,21 +851,63 @@ def last_network(stdout: str | None) -> str | None:
     return last
 
 
+def net_files_written(stdout: str | None) -> list[str]:
+    """Every .net file BNG2.pl said it wrote, as it said it, in order."""
+    found = []
+    for line in (stdout or "").splitlines():
+        match = _NET_WRITE.fullmatch(line.strip())
+        if match:
+            found.append(match.group(1))
+    return found
+
+
+def printed_paths(said: str) -> list[str]:
+    """The paths a path BNG2.pl printed may be, read from its output as UTF-8
+    with every other byte kept (``surrogateescape``): the bytes it printed, as
+    this system names files; those bytes where perl encoded its output
+    (``PERL_UNICODE``, ``-C``), which writes each byte of a path it was given
+    as a character of its own, in UTF-8; and on Windows, each of those read
+    in the ANSI code page, which perl prints a path in. A path BNG2.pl wrote
+    is one of them; one that names no file is not taken for another."""
+    printed = said.encode("utf-8", "surrogateescape")
+    raws = [printed]
+    with contextlib.suppress(UnicodeError):
+        raws.append(said.encode("latin-1"))  # perl's encoding undone
+    decoders = [os.fsdecode]
+    if os.name == "nt":
+        decoders.append(lambda raw: raw.decode("mbcs"))
+    paths = []
+    for raw in raws:
+        for decode in decoders:
+            with contextlib.suppress(UnicodeError):
+                path = decode(raw)
+                if path not in paths:
+                    paths.append(path)
+    return paths
+
+
+def shown(text: str) -> str:
+    """BNG2.pl's output, read with every byte kept, as a message shows it: a
+    byte that is not UTF-8 as U+FFFD."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
 def finished_network(stdout: str | None, name: str) -> bool:
     """Whether BNG2.pl's last ``generate_network`` finished writing the network
     *name*: the last network it says it wrote after the last
     ``ACTION: generate_network`` it began is that file (by name: a print_iter
-    snapshot is m_1.net, not m.net). A later action that fails leaves that
-    network as it was; a generate_network begun again and stopped before it
-    said so leaves one that may be cut short."""
+    snapshot is m_1.net, not m.net, read as :func:`printed_paths` reads it).
+    A later action that fails leaves that network as it was; a generate_network
+    begun again and stopped before it said so leaves one that may be cut
+    short."""
     done: str | None = None
     for line in (stdout or "").splitlines():
         line = line.strip()
         if line.startswith("ACTION: generate_network"):
             done = None
         elif line.startswith(_WROTE):
-            done = os.path.basename(line[len(_WROTE) :].rstrip("."))
-    return done == name
+            done = line[len(_WROTE) :].rstrip(".")
+    return done is not None and any(os.path.basename(path) == name for path in printed_paths(done))
 
 
 def load_bngl(

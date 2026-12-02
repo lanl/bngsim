@@ -19,6 +19,7 @@ import errno
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1497,9 +1498,13 @@ def test_without_json_the_finished_run_is_printed_with_the_error():
 
 
 def test_the_mir_fallback_check_compile_counts_as_compile():
+    import inspect
+
     from bngsim import _codegen
 
-    assert hasattr(_codegen.prepare_model_codegen_artifact, "__wrapped__")
+    marked = _codegen.prepare_model_codegen_artifact
+    assert hasattr(marked, "__wrapped__")
+    assert inspect.getclosurevars(marked).nonlocals["name"] == "compile"
 
 
 # ─── Review round 10 ────────────────────────────────────────────────────────
@@ -1885,9 +1890,11 @@ def test_a_plain_timeout_leaves_atexits_work_as_main_does(monkeypatch):
     ran = []
     monkeypatch.setattr(_phases, "_at_stop", [lambda: ran.append(1)])
     monkeypatch.setattr(_phases, "_sweep", lambda inherited: None)
-    _phases.stop_children()  # a --timeout expiry: nothing counting
-    assert ran == []
-    _phases.end()
+    try:
+        _phases.stop_children()  # a --timeout expiry: nothing counting
+        assert ran == []
+    finally:
+        _phases.end()  # the stop set, cleared whatever the assert found
 
 
 def test_no_folder_for_the_process_is_made_once_stopping(tmp_path, monkeypatch):
@@ -1988,18 +1995,22 @@ def test_a_last_network_in_another_folder_is_the_one_loaded(tmp_path):
 @posix_only
 @pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
 def test_a_last_network_that_is_not_there_is_refused(tmp_path):
+    # BNG2.pl wrote two networks and the last is not where it said: the one
+    # there is not taken for it (round 14; round 15 found the file by any
+    # reading of the name first, and asks that it wrote another).
     body = (
         "my ($out) = grep { $ARGV[$_] eq '--outdir' } 0..$#ARGV;\n"
         "my $dir = $ARGV[$out + 1];\n"
         "my ($src) = $ARGV[-1] =~ m{([^/]+)\\.bngl$};\n"
         'open(my $f, \'>\', "$dir/$src.net"); print $f "begin species\\nend species\\n";'
         " close $f;\n"
+        'print "Wrote network in net format to $dir/$src.net.\\n";\n'
         'print "Wrote network in net format to $dir/gone.net.\\n"; exit 0;\n'
     )
     env, model = _bng2_standin(tmp_path, body)
     run, _ = _bngsim("inspect", str(model), "--json", env=env)
     assert run.returncode == _cli.EXIT_ERROR, run.stderr
-    assert "and there is no file there" in json.loads(run.stderr)["message"]
+    assert "no file is there by that name" in json.loads(run.stderr)["message"]
 
 
 def test_no_source_is_written_once_stopping(monkeypatch):
@@ -2037,7 +2048,9 @@ def test_amicis_staging_is_scratch_a_deadline_removes(tmp_path, monkeypatch):
             pass
 
         def sbml2amici(self, name, where, **kw):
-            seen.append(Path(where) in set(_phases._scratch.values()))
+            paths = set(_phases._scratch.values())
+            log = [p for p in paths if p.name.startswith(".building_") and p.suffix == ".log"]
+            seen.append(Path(where) in paths and len(log) == 1)
             raise RuntimeError("stand-in build")
 
     fake = types.SimpleNamespace(SbmlImporter=Importer, __version__="0.0", __commit__="x")
@@ -2050,3 +2063,449 @@ def test_amicis_staging_is_scratch_a_deadline_removes(tmp_path, monkeypatch):
     finally:
         _phases.end()
     assert seen == [True] and "stand-in build" in why
+
+
+# ─── Review round 15 ────────────────────────────────────────────────────────
+
+
+@posix_only
+def test_bng2s_printed_path_is_read_back_to_the_file_it_names():
+    from bngsim._bngl_loader import finished_network, net_files_written, printed_paths, shown
+
+    real = "/tmp/dossier é/modèle.net"
+    # perl that encodes its output (PERL_UNICODE=S, -CS) writes each byte of
+    # the path it was given as a character of its own, in UTF-8.
+    doubled = os.fsencode(real).decode("latin-1")
+    assert doubled != real and real in printed_paths(doubled)
+    assert printed_paths(real)[0] == real
+    # A byte that is not UTF-8 is kept, and read back as this system names files.
+    odd = b"/tmp/mod\xe8le.net".decode("utf-8", "surrogateescape")
+    assert os.fsencode(printed_paths(odd)[0]) == b"/tmp/mod\xe8le.net"
+    assert shown(odd) == "/tmp/mod\ufffdle.net"
+    gen = "ACTION: generate_network\n"
+    assert finished_network(gen + f"Wrote network in net format to {doubled}.\n", "modèle.net")
+    assert not finished_network(gen + f"Wrote network in net format to {doubled}.\n", "m.net")
+    assert net_files_written(
+        "Wrote network in net format to a.net.\nWrote model and network in net format to b.net.\n"
+        "Wrote model in net format to c.net.\nWrote model in bngl format to d.bngl.\n"
+    ) == ["a.net", "b.net", "c.net"]
+
+
+def _net_body(*writes: tuple[str, str]) -> str:
+    """A stand-in BNG2.pl that writes, and says it wrote, each (path, k) in
+    turn: the path in perl, with $dir the --outdir and $src the model's name."""
+    body = (
+        "my ($out) = grep { $ARGV[$_] eq '--outdir' } 0..$#ARGV;\n"
+        "my $dir = $ARGV[$out + 1];\n"
+        "my ($src) = $ARGV[-1] =~ m{([^/]+)\\.bngl$};\n"
+    )
+    for path, k in writes:
+        net = (
+            "begin parameters\\n1 k " + k + "\\nend parameters\\nbegin species\\n"
+            "1 A() 10\\nend species\\nbegin reactions\\n1 1 0 k\\nend reactions\\n"
+            "begin groups\\n1 A 1\\nend groups\\n"
+        )
+        body += (
+            f'open(my $f, \'>\', "{path}") or die; print $f "{net}"; close $f;\n'
+            f'print "Wrote network in net format to {path}.\\n";\n'
+        )
+    return body + "exit 0;\n"
+
+
+def _accented(tmp_path: Path, body: str, perl: dict) -> tuple[dict, Path]:
+    """The stand-in, run on modèle.bngl with a temporary folder that has an
+    accent too, and *perl*'s settings in the environment."""
+    env, model = _bng2_standin(tmp_path, body)
+    tmp = tmp_path / "tmp é"
+    tmp.mkdir()
+    accented = model.rename(tmp_path / "modèle.bngl")
+    return {**env, "TMPDIR": str(tmp), **perl}, accented
+
+
+def _k(run) -> float:
+    assert run.returncode == 0, run.stderr
+    return {p["name"]: p["value"] for p in json.loads(run.stdout)["parameters"]}["k"]
+
+
+_ENCODING_PERL = [{"PERL_UNICODE": "S"}, {"PERL_UNICODE": ""}, {"PERL5OPT": "-CS"}]
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+@pytest.mark.parametrize("perl", _ENCODING_PERL, ids=["S", "empty", "PERL5OPT"])
+def test_a_network_perl_printed_encoded_is_loaded(tmp_path, perl):
+    # The path BNG2.pl printed came back as mojibake, named no file, and the
+    # load was refused where main loaded it (round 15).
+    env, model = _accented(tmp_path, _net_body(("$dir/$src.net", "3")), perl)
+    run, _ = _bngsim("inspect", str(model), "--json", env=env)
+    assert _k(run) == 3.0
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_the_last_of_several_networks_perl_printed_encoded_is_loaded(tmp_path):
+    # A print_iter snapshot first, and a last network beside the work folder.
+    for writes, k in (
+        ((("$dir/${src}_1.net", "1"), ("$dir/$src.net", "5")), 5.0),
+        ((("$dir/$src.net", "1"), ("$dir/../x.net", "7")), 7.0),
+    ):
+        case = tmp_path / str(int(k))
+        case.mkdir()
+        env, model = _accented(case, _net_body(*writes), {"PERL_UNICODE": "S"})
+        run, _ = _bngsim("inspect", str(model), "--json", env=env)
+        assert _k(run) == k
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_one_network_whose_printed_name_names_no_file_is_found_as_main_finds_it(tmp_path):
+    # A name no reading brings back (a code page this system does not name
+    # files in): BNG2.pl wrote one network, so the one there is it.
+    body = (
+        "my ($out) = grep { $ARGV[$_] eq '--outdir' } 0..$#ARGV;\n"
+        "my $dir = $ARGV[$out + 1];\n"
+        "my ($src) = $ARGV[-1] =~ m{([^/]+)\\.bngl$};\n"
+        'open(my $f, \'>\', "$dir/$src.net"); print $f "begin parameters\\n1 k 4\\n'
+        'end parameters\\nbegin species\\n1 A() 10\\nend species\\n"; close $f;\n'
+        'print "Wrote network in net format to $dir/\\xff$src.net.\\n"; exit 0;\n'
+    )
+    env, model = _bng2_standin(tmp_path, body)
+    run, _ = _bngsim("inspect", str(model), "--json", env=env)
+    assert _k(run) == 4.0
+
+
+_BNG = None
+
+
+def _real_bng2():
+    global _BNG
+    if _BNG is None:
+        from bngsim._bngpath import resolve_bng
+
+        _BNG = resolve_bng()
+    return _BNG
+
+
+@posix_only
+@pytest.mark.skipif(not _real_bng2().ok, reason="needs BNG2.pl")
+@pytest.mark.parametrize("perl", _ENCODING_PERL, ids=["S", "empty", "PERL5OPT"])
+def test_a_real_bng2_printing_encoded_paths_loads_the_model(tmp_path, perl):
+    model = tmp_path / "modèle.bngl"
+    model.write_text(
+        "begin model\nbegin parameters\nk 2\nend parameters\n"
+        "begin molecule types\nA()\nend molecule types\n"
+        "begin seed species\nA() 10\nend seed species\n"
+        "begin observables\nMolecules A A()\nend observables\n"
+        "begin reaction rules\nA() -> 0 k\nend reaction rules\nend model\n"
+    )
+    tmp = tmp_path / "tmp é"
+    tmp.mkdir()
+    env = {"TMPDIR": str(tmp), "BNGSIM_BNGL_CACHE_DIR": str(tmp_path / "cache"), **perl}
+    run, _ = _bngsim("inspect", str(model), "--json", env=env)
+    assert _k(run) == 2.0
+
+
+@posix_only
+def test_the_sweep_kills_only_what_it_paused(monkeypatch):
+    # A pid gone before its pause may be another process's by the kill, up to
+    # the sweep's 3 s later: it is not signalled again (round 15).
+    sent = []
+    real = os.kill
+
+    def kill(pid, sig):
+        if pid not in (999_001, 999_002):
+            return real(pid, sig)
+        sent.append((pid, sig))
+        if pid == 999_001:
+            raise ProcessLookupError
+
+    listings = iter([[999_001, 999_002], [999_001, 999_002]])
+    monkeypatch.setattr(os, "kill", kill)
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited, timeout=5.0: next(listings))
+    monkeypatch.setattr(_phases, "_has_children", lambda: True)
+    _phases._sweep(set())
+    assert sent == [
+        (999_001, signal.SIGSTOP),
+        (999_002, signal.SIGSTOP),
+        (999_002, signal.SIGKILL),
+    ]
+
+
+@posix_only
+def test_the_sweep_kills_what_it_paused_when_its_listing_raises(monkeypatch):
+    child = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    calls = []
+
+    def listing(inherited, timeout=5.0):
+        calls.append(1)
+        if len(calls) == 1:
+            return [child.pid]
+        raise RuntimeError("a listing that broke")
+
+    monkeypatch.setattr(_phases, "_started_since", listing)
+    monkeypatch.setattr(_phases, "_has_children", lambda: True)
+    try:
+        with pytest.raises(RuntimeError):
+            _phases._sweep(set())
+        assert child.wait(timeout=5) == -signal.SIGKILL  # killed, not left paused
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+def test_nothing_is_paused_once_the_process_is_ending(monkeypatch):
+    sent = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    try:
+        _phases.kill_paused(seal=True)
+        assert _phases._pause(999_003) is False
+        assert sent == []
+        _phases.begin("run")  # a command begun again pauses again
+        assert _phases._pause(999_003) is True
+        _phases.kill_paused()
+        assert sent == [(999_003, signal.SIGSTOP), (999_003, signal.SIGKILL)]
+    finally:
+        _phases.end()
+        with _phases._pause_lock:
+            _phases._sealed[0] = False
+            _phases._paused.clear()
+
+
+@posix_only
+def test_the_end_kills_what_the_sweep_paused_when_its_wait_gives_up(tmp_path):
+    # The end's wait for the stop gave up with the sweep between its pause and
+    # its kill, and os._exit left the child stopped (round 15).
+    pidfile = tmp_path / "pid"
+    script = f"""
+import subprocess, time, bngsim
+import bngsim._cli as cli
+from bngsim import _phases
+cli._STOP_WAIT = 1.0
+real = _phases._started_since
+calls = []
+def listing(inherited, timeout=5.0):
+    calls.append(1)
+    if len(calls) == 1:
+        return real(inherited, timeout)
+    time.sleep(30)  # a listing that stalls past the end's wait
+    return None
+_phases._started_since = listing
+def slow(self, *a, **k):
+    child = subprocess.Popen(["sleep", "60"])
+    open({str(pidfile)!r}, "w").write(str(child.pid))
+    time.sleep(60)
+bngsim.Simulator.steady_state = slow
+"""
+    run, elapsed = _bngsim("steady-state", DECAY, "--deadline", "2", "--json", script=script)
+    pid = int(pidfile.read_text())
+    try:
+        assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
+        assert json.loads(run.stderr)["code"] == "run.timeout"
+        assert _gone(pid)  # killed, not left stopped
+        assert elapsed < 2 + ALLOWANCE
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_out_is_written_directly_where_no_folder_can_be_made(tmp_path, monkeypatch):
+    # No folder beside the file and none in the temporary folder: the file is
+    # written, as without --deadline, where the command failed after its run.
+    import tempfile
+
+    def no_folder(*args, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, "no such folder")
+
+    monkeypatch.setattr(tempfile, "mkdtemp", no_folder)
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    target = tmp_path / "run.csv"
+    try:
+        _phases.begin("run")
+        _cli._write_whole(str(target), lambda where: Path(where).write_text("a,b\n"))
+        assert _phases.written() == [str(target)]
+    finally:
+        _phases.end()
+    assert target.read_text() == "a,b\n"
+
+
+def test_a_run_records_its_own_time_for_the_check_reserve():
+    args = _cli._build_parser().parse_args(["check", DECAY, "--t-end", "1"])
+    _cli._validate(args)
+    start = time.monotonic()
+    _cli._do_run(args)
+    assert 0.0 <= args.run_seconds <= time.monotonic() - start
+
+
+def test_no_c_source_is_written_once_stopping(tmp_path, monkeypatch):
+    # The stop removed the source's registered path; written after it, it was
+    # left in the cache when the process ended (round 14; round 15 found no
+    # test of the call before the write).
+    from bngsim import _codegen
+
+    written = []
+    real = Path.write_text
+
+    def write_text(self, *args, **kwargs):
+        written.append(self)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+    monkeypatch.setattr(_codegen, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(_codegen._toolchain, "check", lambda: (["cc"], None))
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_at_stop", [])
+    monkeypatch.setattr(_phases, "_sweep", lambda inherited: None)
+    try:
+        _phases.begin("compile")
+        _phases.stop_children()
+        with pytest.raises(_phases.Stopping):
+            _codegen._compile_rhs_uncached(
+                "double x;\n", "m", tmp_path / "m.so", "t", tmp_path / "m.t.so"
+            )
+    finally:
+        _phases.end()
+    assert [p for p in written if p.suffix == ".c"] == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_biomodels_cache_write_is_scratch_a_deadline_removes(tmp_path, monkeypatch):
+    from bngsim import _biomodels
+
+    seen = []
+    real = Path.write_bytes
+
+    def write_bytes(self, data):
+        seen.append(self in set(_phases._scratch.values()))
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    try:
+        _phases.begin("load")
+        _biomodels._write_atomic(tmp_path / "entry.json", b"{}")
+    finally:
+        _phases.end()
+    assert seen == [True]
+    assert [p.name for p in tmp_path.iterdir()] == ["entry.json"]
+
+
+def _experiment_script(extra: str = "") -> str:
+    """The command run on the tests' BioModels entry, served from memory."""
+    return f"""
+import os, sys
+sys.path.insert(0, {os.path.dirname(os.path.abspath(__file__))!r})
+import _biomodels_entry
+from bngsim import _biomodels
+_biomodels._get = _biomodels_entry.FakeBioModels()
+{extra}
+"""
+
+
+def _experiment_env(tmp_path: Path) -> dict:
+    return {"BNGSIM_BIOMODELS_CACHE_DIR": str(tmp_path / "cache")}
+
+
+def test_an_experiments_run_is_the_run_phase(tmp_path):
+    # main's --experiment (#1972) ran its runs under the load's phase.
+    from _biomodels_entry import ID
+
+    slow = "import time, bngsim\nbngsim.run_protocol = lambda *a, **k: time.sleep(60)\n"
+    run, elapsed = _bngsim(
+        "run",
+        ID,
+        "--experiment",
+        "figure1.sedml",
+        "--deadline",
+        "4",
+        "--json",
+        script=_experiment_script(slow),
+        env=_experiment_env(tmp_path),
+        cwd=tmp_path,
+    )
+    _deadline_error(run, 4.0, elapsed, "run")
+
+
+def test_a_deadline_in_an_experiments_checks_keeps_its_runs(tmp_path):
+    # main's --experiment wrote its arrays directly, and a deadline in its
+    # checks lost its runs.
+    from _biomodels_entry import ID
+
+    slow = "import time, bngsim\nbngsim.Result.check = lambda *a, **k: time.sleep(60)\n"
+    run, elapsed = _bngsim(
+        "check",
+        ID,
+        "--experiment",
+        "figure1.sedml",
+        "--deadline",
+        "6",
+        "--json",
+        "--out",
+        "arrays",
+        script=_experiment_script(slow),
+        env=_experiment_env(tmp_path),
+        cwd=tmp_path,
+    )
+    error = _deadline_error(run, 6.0, elapsed, "check")
+    arrays = str(tmp_path / "arrays" / "0.npz")
+    assert error["details"]["written"] == [arrays]
+    finished = error["details"]["finished"]
+    assert finished["experiment"]["file"] == "figure1.sedml"
+    (only,) = finished["runs"]
+    assert "check" not in only and only["out"] == arrays
+    assert only["digest"]["observables"]["columns"][0]["last"] > 0
+    assert np_load_time_end(arrays) == 4.0
+
+
+def np_load_time_end(path: str) -> float:
+    import numpy as np
+
+    with np.load(path) as data:
+        return float(data["time"][-1])
+
+
+def test_an_experiments_check_budget_is_cut_by_the_deadline(tmp_path):
+    from _biomodels_entry import ID
+
+    log = tmp_path / "budgets"
+    record = (
+        "import bngsim\n"
+        "real = bngsim.Result.check\n"
+        "def check(self, *a, budget=None, **k):\n"
+        f"    open({str(log)!r}, 'a').write(repr(budget) + '\\n')\n"
+        "    return real(self, *a, budget=budget, **k)\n"
+        "bngsim.Result.check = check\n"
+    )
+    run, _ = _bngsim(
+        "check",
+        ID,
+        "--experiment",
+        "figure1.sedml",
+        "--deadline",
+        "40",
+        "--json",
+        script=_experiment_script(record),
+        env=_experiment_env(tmp_path),
+        cwd=tmp_path,
+    )
+    assert run.returncode in (0, _cli.EXIT_CHECK_FAILED), run.stderr
+    payload = json.loads(run.stdout)
+    (given,) = [float(b) for b in log.read_text().split()]
+    budget = payload["budget"]
+    assert budget["given"] == 600.0 and budget["cut_by"] == "--deadline"
+    assert budget["limit"] == pytest.approx(given) and 0 < given < 40 - 4
+    # Without --deadline, --budget as main gives it.
+    log.unlink()
+    run, _ = _bngsim(
+        "check",
+        ID,
+        "--experiment",
+        "figure1.sedml",
+        "--json",
+        script=_experiment_script(record),
+        env=_experiment_env(tmp_path),
+        cwd=tmp_path,
+    )
+    assert "budget" not in json.loads(run.stdout)
+    assert [float(b) for b in log.read_text().split()] == [600.0]

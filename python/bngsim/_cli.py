@@ -1945,12 +1945,13 @@ def _write_whole(path: str, write: Callable[[str], None]) -> None:
     own beside the file *path* names, or in the temporary folder where that one
     cannot take it; :func:`_put_in_place` then puts it at *path*, holding the
     lock a deadline takes, so that step is never cut short, and once the
-    deadline has fired it is not made. Where the temporary file cannot be
-    written (no room beside the one there, which h5py reports as a
-    RuntimeError, or any other failure), *path* is written directly instead,
-    as without --deadline, under the same lock. Without --deadline, and for a FIFO or
-    another file that is not a regular one (writing it may wait for a reader),
-    the file is written directly, as it always was."""
+    deadline has fired it is not made. Where no folder can be made for it, or
+    the temporary file cannot be written (no room beside the one there, which
+    h5py reports as a RuntimeError, or any other failure), *path* is written
+    directly instead, as without --deadline, under the same lock. Without
+    --deadline, and for a FIFO or another file that is not a regular one
+    (writing it may wait for a reader), the file is written directly, as it
+    always was."""
     from bngsim import _phases
 
     try:
@@ -1960,20 +1961,28 @@ def _write_whole(path: str, write: Callable[[str], None]) -> None:
     if not _phases.counting() or (st is not None and not stat.S_ISREG(st.st_mode)):
         write(path)  # no deadline (as it always was), or a FIFO
         return
-    with _phases.scratch_file(path) as tmp:
+    with contextlib.ExitStack() as made:
         try:
-            write(tmp)
+            tmp: str | None = made.enter_context(_phases.scratch_file(path))
         except Exception:
-            # The temporary file could not be written (no room beside the file
-            # there, which h5py reports as a RuntimeError): the file is written
-            # directly below, as without --deadline, which gives what that
-            # would, an error included. A Stopping is not caught.
-            pass
-        else:
-            with _phases.unless_stopping():
-                _put_in_place(tmp, path, st)
-                _phases.wrote(path)
-            return
+            # No folder for a temporary file, beside the file or in the
+            # temporary folder: written directly below (round 15). A Stopping
+            # is not caught.
+            tmp = None
+        if tmp is not None:
+            try:
+                write(tmp)
+            except Exception:
+                # The temporary file could not be written (no room beside the
+                # file there, which h5py reports as a RuntimeError): the file is
+                # written directly below, as without --deadline, which gives
+                # what that would, an error included. A Stopping is not caught.
+                pass
+            else:
+                with _phases.unless_stopping():
+                    _put_in_place(tmp, path, st)
+                    _phases.wrote(path)
+                return
     # Written directly, as without --deadline, which waits for it.
     with _phases.unless_stopping():
         write(path)
@@ -2089,6 +2098,9 @@ def _experiment(
             # before it would say it too (as run-bngl has it).
             warnings.simplefilter("ignore", ConversionWarning)
             model, protocol = _load_model(args)
+            from bngsim import _phases
+
+            _phases.switch("run")
             # What run_protocol refuses before anything runs.
             _check_runnable(protocol, allow_lossy=args.allow_lossy)
     except ConversionError as error:
@@ -2105,8 +2117,11 @@ def _experiment(
             f"it has none: its runs are {', '.join(sorted(methods)) or 'none'}",
             "--seed",
         )
+    started = time.monotonic()
     with _deadline(args.timeout, "run_protocol"):
         ran = run_protocol(model, protocol, allow_lossy=args.allow_lossy, **_given(args, "seed"))
+    # The runs' own time, which the checks' reruns repeat (_check_budget).
+    args.run_seconds = time.monotonic() - started
     out_dir = None
     if args.out is not None:
         os.makedirs(args.out, exist_ok=True)
@@ -2136,19 +2151,14 @@ def _experiment(
         lines.append(
             "no run is recorded as the experiment as it is written; the warning above says why"
         )
-    budget = None
-    if checking is not None and to_check:
-        budget = args.budget / len(to_check)
     ok = True
     digest_kw = {"species": args.species, "max_columns": args.max_columns}
-    runs = []
+    # Each run's digest and arrays first, as `bngsim run --experiment` gives
+    # them, then for check each result's check: a --deadline that ends the
+    # checks still gives the runs, as details.finished (issue #2016).
+    made: list[tuple[int, Any, list[tuple[str, dict[str, Any], Any, Any, list[str]]]]] = []
+    chunks: list[list[str]] = []
     for i, run in enumerate(ran):
-        entry: dict[str, Any] = {
-            "index": i,
-            "kind": run.kind,
-            "label": run.label,
-            "method": run.method,
-        }
         name = f"{i}" + (f"-{_file_word(run.label)}" if run.label else "")
         parts: list[tuple[str, tuple[Any, ...], tuple[float, ...]]] = []
         if run.result is not None:
@@ -2157,6 +2167,7 @@ def _experiment(
             parts.append(("", run.scan_results, run.scan_values))
         if run.backward_results:
             parts.append(("backward", run.backward_results, run.backward_values))
+        blocks = []
         for side, results, values in parts:
             result = (
                 results[0] if len(results) == 1 and not values else Result.squeeze(list(results))
@@ -2170,45 +2181,99 @@ def _experiment(
                 block["values"] = [float(v) for v in values]
             if out_dir is not None:
                 path = os.path.join(out_dir, name + (f"-{side}" if side else "") + ".npz")
-                result.save(path)
+                # Whole or not at all under --deadline, as run-bngl's (#2016).
+                _write_whole(path, result.save)
                 block["out"] = path
-            lines.append(
+            chunk = [
                 f"run {i}"
                 + (f" ({run.label})" if run.label else "")
                 + f", {run.kind}{' ' + side if side else ''}: {digest}"
-            )
-            if checking is not None:
-                checks, require = checking
-                reports = [r.check(checks, require=require, budget=budget) for r in results]
-                ok = ok and all(report["ok"] for report in reports)
-                if values:
-                    block["checks"] = [dict(report) for report in reports]
+            ]
+            chunks.append(chunk)
+            blocks.append((side, block, results, values, chunk))
+        made.append((i, run, blocks))
+    tail = []
+    if not made:
+        tail.append(f"{loaded['file']} makes no run")
+    if out_dir:
+        tail.append(f"arrays written to {out_dir}")
+
+    def answer() -> tuple[dict[str, Any], list[str]]:
+        runs = []
+        for i, run, blocks in made:
+            entry: dict[str, Any] = {
+                "index": i,
+                "kind": run.kind,
+                "label": run.label,
+                "method": run.method,
+            }
+            for side, block, *_ in blocks:
+                if side:
+                    entry[side] = dict(block)
                 else:
-                    block["check"] = dict(reports[0])
+                    entry.update(block)
+            runs.append(entry)
+        payload = {
+            "model": _model_name(args),
+            "experiment": loaded,
+            "recorded_as_experiment": recorded,
+            "runs": runs,
+            "out": out_dir,
+        }
+        return payload, lines + [line for chunk in chunks for line in chunk] + tail
+
+    if checking is None or not to_check:
+        payload, text = answer()
+        return payload, text, ok
+    from bngsim import _phases
+
+    checks, require = checking
+    budget = _check_budget(args)
+    if args.deadline is not None:
+        # A copy of its own: the deadline's thread reads it while this one goes
+        # on to add the checks.
+        finished, text = answer()
+        _FINISHED[0] = (_json_safe(finished), "\n".join(text))
+    note = ""
+    if budget < args.budget:
+        # The deadline, not --budget, was the limit: say so where a report
+        # says to pass a larger budget (issue #2016).
+        note = (
+            f" The budget was {budget:.3g} s, what --deadline {args.deadline:g} left of "
+            f"--budget {args.budget:g}: a later --deadline gives the checks more time."
+        )
+    cut = False
+    with _phases.phase("check"):
+        for _, run, blocks in made:
+            for _side, block, results, values, chunk in blocks:
+                reports = [
+                    r.check(checks, require=require, budget=budget / len(to_check))
+                    for r in results
+                ]
+                ok = ok and all(report["ok"] for report in reports)
+                given = [dict(report) for report in reports]
+                for report in given:
+                    if note and any(
+                        c.get("status") == "timeout" for c in report.get("checks", [])
+                    ):
+                        report["next"] = (report.get("next") or "") + note
+                        cut = True
                 if values:
-                    lines.extend(
+                    block["checks"] = given
+                    chunk.extend(
                         f"{run.experiment.scan_parameter} = {v:g}: {report}"
                         for v, report in zip(values, reports, strict=True)
                     )
                 else:
-                    lines.append(str(reports[0]))
-            if side:
-                entry[side] = block
-            else:
-                entry.update(block)
-        runs.append(entry)
-    if not runs:
-        lines.append(f"{loaded['file']} makes no run")
-    if out_dir:
-        lines.append(f"arrays written to {out_dir}")
-    payload = {
-        "model": _model_name(args),
-        "experiment": loaded,
-        "recorded_as_experiment": recorded,
-        "runs": runs,
-        "out": out_dir,
-    }
-    return payload, lines, ok
+                    block["check"] = given[0]
+                    chunk.append(str(reports[0]))
+    _FINISHED[0] = None
+    payload, text = answer()
+    if note:
+        payload["budget"] = {"given": float(args.budget), "limit": budget, "cut_by": "--deadline"}
+        if cut:
+            text.append(note.strip())
+    return payload, text, ok
 
 
 class _NotOk(Exception):
@@ -3072,6 +3137,10 @@ def _end_with(error: BaseException) -> None:
             _stop_quietly()
         else:
             stopper.join(_STOP_WAIT)
+        # A stop the wait gave up on may be in the sweep, between pausing a
+        # process and killing it: what it paused is killed here, and it pauses
+        # none after (round 15).
+        _kill_paused()
         for stream in (sys.stdout, sys.stderr):
             with contextlib.suppress(Exception):
                 stream.flush()
@@ -3083,7 +3152,15 @@ def _end_with(error: BaseException) -> None:
             log = _read_all(held)
         _write_fd(fd, _error_text(error, _AS_JSON[0], log))
     finally:
+        _kill_paused()  # where the report failed before it
         os._exit(EXIT_TIMEOUT)
+
+
+def _kill_paused() -> None:
+    from bngsim import _phases
+
+    with contextlib.suppress(Exception):
+        _phases.kill_paused(seal=True)
 
 
 def _read_all(fd: int) -> str:

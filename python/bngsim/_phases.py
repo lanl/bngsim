@@ -76,6 +76,9 @@ def begin(name: str, at: float | None = None) -> None:
     """Start counting, in phase *name*, from *at* (a ``time.monotonic()``
     reading; default now), and guard every process ``subprocess`` starts."""
     start = time.monotonic() if at is None else at
+    with _pause_lock:
+        _sealed[0] = False
+        _paused.clear()
     with _lock:
         _active[0] = True
         _owner[0] = threading.get_ident()
@@ -490,7 +493,7 @@ def _sweep(inherited: set[int] | None) -> None:
         # for. Asked of the system, so a child started any way counts (a
         # compiler std::system starts, os.posix_spawn, multiprocessing).
         return
-    paused: list[int] = []
+    seen: set[int] = set()
     failed = 0
     # On a clock of its own, well inside the end's wait for the stop: a slow
     # ps must not leave the paused unkilled, nor keep the registered stops
@@ -509,18 +512,57 @@ def _sweep(inherited: set[int] | None) -> None:
                 if failed > _SWEEP_RETRIES:
                     break
                 continue
-            new = [pid for pid in listed if pid not in paused]
+            new = [pid for pid in listed if pid not in seen]
             if not new:
                 break
             for pid in new:  # parents before their children, as listed
-                with contextlib.suppress(OSError):
-                    os.kill(pid, signal.SIGSTOP)
-                paused.append(pid)
+                seen.add(pid)  # paused or not, not tried again
+                if not _pause(pid):
+                    return  # the process is ending: kill_paused has run
     finally:
         # Whatever cut the sweep short, nothing it paused is left paused.
-        for pid in paused:
+        kill_paused()
+
+
+#: The processes the sweep has paused and not yet killed, which the end of the
+#: process kills too (:func:`kill_paused`): ``os._exit`` cuts the sweep short
+#: wherever it is, and runs no ``finally`` (round 15).
+_paused: list[int] = []
+#: Held across one pause and its record, and by :func:`kill_paused`; never
+#: across anything that waits.
+_pause_lock = threading.Lock()
+#: Set by the end of the process: no process is paused after it.
+_sealed = [False]
+
+
+def _pause(pid: int) -> bool:
+    """Pause *pid* (SIGSTOP) and record it to be killed; one that could not be
+    paused (gone, or not this process's to signal) is not recorded, so no
+    signal goes to a pid that may since be another process's. False once the
+    process is ending, where nothing more may be paused."""
+    with _pause_lock:
+        if _sealed[0]:
+            return False
+        try:
+            os.kill(pid, signal.SIGSTOP)
+        except OSError:
+            return True
+        _paused.append(pid)
+        return True
+
+
+def kill_paused(seal: bool = False) -> None:
+    """Kill every process the sweep has paused and not yet killed. With
+    *seal* (the process is about to end), none is paused after this. Killed
+    under the lock, so a call that returns has seen every one killed, by
+    itself or by the call before it, and the process can end."""
+    with _pause_lock:
+        if seal:
+            _sealed[0] = True
+        for pid in _paused:
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
+        _paused.clear()
 
 
 def _has_children() -> bool:
@@ -623,8 +665,11 @@ def _started_since(inherited: set[int] | None, timeout: float = 5.0) -> list[int
 def _after_fork_in_child() -> None:
     """A forked child starts with nothing counting and a lock of its own: the
     parent's may have been held by another thread at the fork."""
-    global _lock
+    global _lock, _pause_lock
     _lock = threading.RLock()
+    _pause_lock = threading.Lock()
+    _paused.clear()
+    _sealed[0] = False
     _active[0] = False
     _stopping[0] = False
     _putting[0] = False
