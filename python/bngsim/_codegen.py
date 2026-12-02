@@ -3152,7 +3152,7 @@ def _names_referenced_in(text: str, names) -> list[str]:
     nothing here guarantees it) is not a maximal run and cannot be found that
     way, so those names keep the per-name search.
     """
-    return _names_referenced_in_split(text, *_split_word_names(names))
+    return _names_referenced_in_split(text, *_split_word_names_of(frozenset(names)))
 
 
 def _split_word_names(names) -> tuple[frozenset[str], tuple[str, ...]]:
@@ -3165,6 +3165,21 @@ def _split_word_names(names) -> tuple[frozenset[str], tuple[str, ...]]:
     """
     word = frozenset(n for n in names if not _HAS_NON_WORD_RE.search(n))
     return word, tuple(n for n in names if n not in word)
+
+
+@functools.lru_cache(maxsize=8)
+def _split_word_names_of(names: frozenset[str]) -> tuple[frozenset[str], tuple[str, ...]]:
+    """``_split_word_names`` paid once per name set (issue #2099).
+
+    ``_prepare_derived_expr`` asks about every derived expression of a model
+    against the same name set, and split per call, the walk (one regex search per
+    name) was paid once per expression: 1,100 times over 8,350 names on
+    Froehlich_CellSystems2018. Keyed on the set's contents, so a caller that
+    builds a new set per call still hits; that build, its hash and the key's
+    comparison are what each call still pays, a sixth of the walk's cost. Up to
+    eight name sets are kept, about one per model.
+    """
+    return _split_word_names(names)
 
 
 def _names_referenced_in_split(
@@ -10615,14 +10630,21 @@ def _functional_rate_law_partials(
         mapped = scope.c_ref.get(name)
         return mapped if mapped is not None else _MATH_CONSTANT_C.get(name)
 
-    allowed = set(scope.c_ref) | {_TIME_SYM} | set(_MATH_CONSTANT_C)
+    # Each set below is asked only about this law's own symbols, so each is
+    # built from them, not from the scope's tables: copying c_ref (9,746 names on
+    # Froehlich_CellSystems2018) per law cost 1,578 copies a build (issue #2099).
     free = {str(s) for s in sym_expr.free_symbols}
-    unknown = free - allowed
+    unknown = {
+        s for s in free if s not in scope.c_ref and s != _TIME_SYM and s not in _MATH_CONSTANT_C
+    }
     if unknown:
         return None, "references unrecognized symbol(s): " + ", ".join(sorted(unknown))
 
     if scope.bends_analytic:
-        moving = {a for a, ref in scope.c_ref.items() if ref.startswith("obs[")} | {_TIME_SYM}
+        # _bend_under_a_break intersects it with a part's free symbols, every one
+        # of which is a symbol of the law (bound or not).
+        in_law = {str(s) for s in sym_expr.atoms(sp.Symbol)}
+        moving = {a for a in in_law if scope.c_ref.get(a, "").startswith("obs[")} | {_TIME_SYM}
         broken = _bend_under_a_break(sym_expr, moving)
         if broken is not None:
             return None, f"uses unsupported construct: {broken} under a call, division or power"
@@ -10634,18 +10656,23 @@ def _functional_rate_law_partials(
                 "does not carry"
             )
 
-    targets = free & (set(scope.param_of_alias) | set(scope.obs_volume_weights))
+    targets = {a for a in free if a in scope.param_of_alias or a in scope.obs_volume_weights}
     # Issue #1126: an abs over a differentiation variable differentiates to
     # sign(a)·a', and min / max to the Heaviside _finish_kinks spells as if().
     sym_expr = _prepare_kinks(sym_expr, targets)
     # Issue #541: a power with a zero base — an ``if(c, u, 0)`` raised to a
     # parameter-dependent exponent — differentiates to 0, not to sympy's nan.
+    # _prepare_zero_bases asks whether an exponent's symbols are all constants;
+    # every one is a symbol of the law as _prepare_kinks left it.
+    named = {s.name for s in sym_expr.atoms(sp.Symbol)}
     sym_expr = _prepare_zero_bases(
-        sym_expr, targets, set(scope.param_of_alias) | set(_MATH_CONSTANT_C)
+        sym_expr,
+        targets,
+        {a for a in named if a in scope.param_of_alias or a in _MATH_CONSTANT_C},
     )
 
     terms: list[tuple[int, str]] = []
-    for a in sorted(free & set(scope.param_of_alias)):
+    for a in sorted(a for a in free if a in scope.param_of_alias):
         pname = scope.param_of_alias[a]
         _check_derivation_deadline(scope.deadline)
         deriv = _finish_zero_bases(_finish_kinks(sp.diff(sym_expr, sp.Symbol(a))))
@@ -10700,7 +10727,7 @@ def _functional_rate_law_partials(
     # ``obs_volume_weights`` is empty for every model without a writable
     # compartment size holding an amount-valued species — including all of .net —
     # so this loop does not run and the emitted text is unchanged.
-    for a in sorted(free & set(scope.obs_volume_weights)):
+    for a in sorted(a for a in free if a in scope.obs_volume_weights):
         _check_derivation_deadline(scope.deadline)
         deriv = _finish_zero_bases(_finish_kinks(sp.diff(sym_expr, sp.Symbol(a))))
         if deriv == 0:
@@ -12019,9 +12046,13 @@ def _edge_parameters_by_name(
                     continue
                 test = " || ".join(under_one)
                 reads = _value_symbol_names(sp.numer(sp.together(node.base)), sp)
-                if reads - clocks - set(scope.param_of_alias) - set(_MATH_CONSTANT_C):
+                # Read in place, not copied per power node (issue #2099).
+                if any(
+                    r not in clocks and r not in scope.param_of_alias and r not in _MATH_CONSTANT_C
+                    for r in reads
+                ):
                     found.append((None, test))  # a state: every parameter
-                for alias in sorted(reads & set(scope.param_of_alias)):
+                for alias in sorted(a for a in reads if a in scope.param_of_alias):
                     for name in sorted(reach(scope.param_of_alias[alias])):
                         found.append((name, test))
         except Exception:  # noqa: BLE001 - a law that is not read
