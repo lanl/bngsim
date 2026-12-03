@@ -42,10 +42,13 @@ def _sbml(
     sets: dict[str, float],
     boundary: tuple[str, ...] = (),
     moving: dict[str, float] | None = None,
+    catalyst: str | None = None,
 ) -> str:
     """Each of *species* decaying at k = 0.1, and one event at t = 1 that sets
     *sets*. A species in *boundary* is a boundary condition and does not decay.
-    *moving* are parameters that are not constant, which an event may set."""
+    *moving* are parameters that are not constant, which an event may set.
+    *catalyst* is a species that does not decay: it is a reactant and a product
+    of one more reaction, which consumes the first other species."""
     moved = "".join(
         f'<parameter id="{pid}" value="{value!r}" constant="false"/>'
         for pid, value in (moving or {}).items()
@@ -62,8 +65,19 @@ def _sbml(
         f"</listOfReactants><kineticLaw>{_M}<apply><times/><ci>k</ci><ci>{sid}</ci></apply>"
         "</math></kineticLaw></reaction>"
         for sid in species
-        if sid not in boundary
+        if sid not in boundary and sid != catalyst
     )
+    if catalyst is not None:
+        first = next(sid for sid in species if sid != catalyst)
+        decays += (
+            '<reaction id="Jcat" reversible="false"><listOfReactants>'
+            f'<speciesReference species="{first}" stoichiometry="1" constant="true"/>'
+            f'<speciesReference species="{catalyst}" stoichiometry="1" constant="true"/>'
+            "</listOfReactants><listOfProducts>"
+            f'<speciesReference species="{catalyst}" stoichiometry="1" constant="true"/>'
+            f"</listOfProducts><kineticLaw>{_M}<apply><times/><ci>k</ci><ci>{first}</ci>"
+            f"<ci>{catalyst}</ci></apply></math></kineticLaw></reaction>"
+        )
     assignments = "".join(
         f'<eventAssignment variable="{sid}">{_M}<cn>{value!r}</cn></math></eventAssignment>'
         for sid, value in sets.items()
@@ -114,7 +128,7 @@ def test_a_molar_models_phases_name_an_atol_under_its_species(tmp_path):
     report = _convert(tmp_path, _sbml({"A": 3e-9, "B": 7e-8}, {"A": 5e-9}))
     atol, rtol = _tolerances(report)
     assert rtol == 1e-8
-    assert atol == pytest.approx(1e-8 * 3e-9, rel=1e-12)
+    assert atol == pytest.approx(1e-8 * 3e-9, rel=1e-12, abs=0.0)
 
 
 def test_the_tolerances_are_in_the_text_of_every_simulate(tmp_path):
@@ -137,7 +151,7 @@ def test_a_value_an_event_sets_gives_the_scale_too(tmp_path):
     second phase integrates from."""
     report = _convert(tmp_path, _sbml({"A": 1e-3, "B": 2e-3}, {"A": 5e-7}))
     atol, _ = _tolerances(report)
-    assert atol == pytest.approx(1e-8 * 5e-7, rel=1e-12)
+    assert atol == pytest.approx(1e-8 * 5e-7, rel=1e-12, abs=0.0)
 
 
 def test_a_species_far_below_the_largest_does_not_set_the_scale(tmp_path):
@@ -145,7 +159,7 @@ def test_a_species_far_below_the_largest_does_not_set_the_scale(tmp_path):
     largest, as the default of Simulator.run does."""
     report = _convert(tmp_path, _sbml({"A": 1e-12, "B": 0.5}, {"B": 0.25}))
     atol, _ = _tolerances(report)
-    assert atol == pytest.approx(1e-8 * 0.5e-6, rel=1e-12)
+    assert atol == pytest.approx(1e-8 * 0.5e-6, rel=1e-12, abs=0.0)
 
 
 def test_a_boundary_species_gives_no_scale(tmp_path):
@@ -153,7 +167,15 @@ def test_a_boundary_species_gives_no_scale(tmp_path):
     small or large, is no scale: A at 1e-9 is fixed, B and D are at 1e-3."""
     xml = _sbml({"A": 1e-9, "B": 1e-3, "D": 1e-3}, {"B": 2e-3}, boundary=("A",))
     atol, _ = _tolerances(_convert(tmp_path, xml))
-    assert atol == pytest.approx(1e-8 * 1e-3, rel=1e-12)
+    assert atol == pytest.approx(1e-8 * 1e-3, rel=1e-12, abs=0.0)
+
+
+def test_a_catalyst_gives_no_scale(tmp_path):
+    """E is a reactant and a product of its one reaction, so nothing changes
+    it: at 1e-9 beside species at 1e-3 it does not set the scale."""
+    xml = _sbml({"A": 1e-3, "B": 2e-3, "E": 1e-9}, {"A": 2e-3}, catalyst="E")
+    atol, _ = _tolerances(_convert(tmp_path, xml))
+    assert atol == pytest.approx(1e-8 * 1e-3, rel=1e-12, abs=0.0)
 
 
 def test_species_that_all_start_at_zero_keep_bng2s_own_tolerance(tmp_path):
@@ -169,7 +191,7 @@ def test_a_parameter_an_event_sets_gives_no_scale(tmp_path):
     0.4 to 3.6 times their peak off."""
     xml = _sbml({"A": 1e-9, "B": 2e-9}, {"kon": 2e6}, moving={"kon": 1e6})
     atol, _ = _tolerances(_convert(tmp_path, xml))
-    assert atol == pytest.approx(1e-8 * 1e-9, rel=1e-12)
+    assert atol == pytest.approx(1e-8 * 1e-9, rel=1e-12, abs=0.0)
 
 
 def test_a_small_parameter_an_event_sets_leaves_a_model_of_counts_alone(tmp_path):
@@ -184,7 +206,7 @@ def test_species_that_start_at_zero_take_the_scale_of_a_fixed_one(tmp_path, star
     ``atol=>1e-08`` BNG2.pl ran them a fifth of their peak off."""
     xml = _sbml({"S": start, "A": 0.0, "B": 0.0}, {"S": set_to}, boundary=("S",))
     atol, _ = _tolerances(_convert(tmp_path, xml))
-    assert atol == pytest.approx(1e-8 * 1e-9, rel=1e-12)
+    assert atol == pytest.approx(1e-8 * 1e-9, rel=1e-12, abs=0.0)
 
 
 def test_the_written_tolerances_read_back(tmp_path):
@@ -197,7 +219,7 @@ def test_the_written_tolerances_read_back(tmp_path):
     phases = [s for s in read.steps if isinstance(s, Experiment)]
     assert len(phases) == 2
     for phase in phases:
-        assert float(phase.extra["atol"]) == pytest.approx(3e-17, rel=1e-12)
+        assert float(phase.extra["atol"]) == pytest.approx(3e-17, rel=1e-12, abs=0.0)
         assert float(phase.extra["rtol"]) == 1e-8
 
 
@@ -212,7 +234,7 @@ def test_the_issues_model_names_a_tolerance_below_its_species():
     atol, rtol = _tolerances(report)
     state = np.asarray(model.get_state())[~np.asarray(model._core.species_is_fixed, dtype=bool)]
     assert rtol == 1e-8
-    assert atol == pytest.approx(1e-8 * 1e-6 * state.max(), rel=1e-12)
+    assert atol == pytest.approx(1e-8 * 1e-6 * state.max(), rel=1e-12, abs=0.0)
     assert atol < 1e-8 * 1e-8
 
 
