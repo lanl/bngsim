@@ -616,6 +616,12 @@ def sbml_to_bngl(
     t_span, n_points : tuple[float, float], int
         The horizon for the events→actions ``simulate`` phases (the trailing
         phase runs to ``t_span[1]``; ignored when the model has no events).
+        Each phase names its tolerances (issue #1830): ``rtol=>1e-08``, and
+        an ``atol`` of ``rtol`` times the smallest value a species BNG2.pl
+        integrates starts from or an event sets it to, but not under 1e-6 of
+        the largest, and never above BNG2.pl's own ``1e-08``. BNG2.pl runs a
+        ``simulate`` that names none at ``atol = 1e-08``, above the species of
+        a model in molar units. A model of counts gets ``atol=>1e-08``.
 
     Returns
     -------
