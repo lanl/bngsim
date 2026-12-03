@@ -123,7 +123,9 @@ def fake_bng2(tmp_path, monkeypatch):
     bng2.write_text("# not run\n")
     fake = FakeBng2()
 
-    def run(bng2_path, scratch, workdir, *, timeout, source_name, cwd=None, env=None):
+    def run(
+        bng2_path, scratch, workdir, *, timeout, source_name, cwd=None, env=None, confine=None
+    ):
         fake.calls.append(cwd)
         net = workdir / f"{scratch.stem}.net"
         net.write_text(fake.net, encoding="utf-8")
