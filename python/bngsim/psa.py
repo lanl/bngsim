@@ -76,8 +76,9 @@ def psa_cost_decision(
         from bngsim._exceptions import UsageError
 
         hint = (
-            " (a stack whose rows are not replicates of one run has no one speedup: "
-            "take each row's from result.psa_diagnostics_per_run)"
+            " (NaN is the speedup of a run that used no partial scaling, and of a stack "
+            "whose rows are not replicates of one run: take each row's from "
+            "result.psa_diagnostics_per_run)"
             if speedup != speedup
             else ""
         )
