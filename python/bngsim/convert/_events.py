@@ -1245,25 +1245,44 @@ def _phase_tolerances(model: Model, fires: list[_Fire]) -> dict[str, float]:
     peak, under a report that listed nothing lost.
 
     BNG2.pl takes one ``atol`` for every species, so it is the scalar the
-    smallest species needs: ``rtol`` of the smallest value a species the solver
-    integrates starts from or an event sets it to, but not under 1e-6 of the
-    largest, and never above 1e-8. That is the floor of the default
-    :meth:`bngsim.Simulator.run` derives per species. A model of counts, whose
-    species start at 0 or at least 1, keeps 1e-8, as does one with no positive
-    value to take a scale from.
+    smallest species needs: ``rtol`` of the smallest value a species a
+    reaction or a rate rule changes starts from or an event sets it to, but not
+    under 1e-6 of the largest, and never above 1e-8. That is the floor of the
+    default :meth:`bngsim.Simulator.run` derives per species. A model of
+    counts, whose species start at 0 or at least 1, keeps 1e-8.
+
+    A species nothing changes gives no scale. The loader holds a parameter an
+    event sets as one, so a rate constant of 1e6 beside species at 1e-9 would
+    put the floor at 1, and a small one would tighten a model of counts. Where
+    the species that change give no positive value (all start at 0), the
+    scale is the ``$``-fixed species', as ``Simulator.run``'s is: a stimulus
+    held at 1e-9 drives species of that size.
     """
     import numpy as np
 
+    data = model._core.codegen_data()
     state = np.abs(np.asarray(model.get_state(), dtype=float))
-    fixed = np.asarray(model._core.species_is_fixed, dtype=bool)
-    values = [float(v) for v in state[~fixed[: len(state)]]]
-    values += [abs(float(val)) for f in fires for sp, val, _var in f.assigns if not fixed[sp]]
-    finite = [v for v in values if math.isfinite(v)]
-    positive = [v for v in finite if v > 0.0]
-    atol = _BNG_TOLERANCE
-    if positive:
-        floor = max(min(positive), _SCALE_SHARE * max(positive))
-        atol = min(atol, _BNG_TOLERANCE * floor)
+    fixed = {i for i, s in enumerate(data["species"]) if s.get("fixed", False)}
+    changed: set[int] = set()
+    for rxn in data["reactions"]:
+        reactants, products = list(rxn["reactants"]), list(rxn["products"])
+        changed.update(
+            i for i in {*reactants, *products} if reactants.count(i) != products.count(i)
+        )
+    changed -= fixed
+
+    def scale(of: set[int]) -> float | None:
+        values = [float(state[i]) for i in of if i < len(state)]
+        values += [abs(float(val)) for f in fires for sp, val, _var in f.assigns if sp in of]
+        positive = [v for v in values if math.isfinite(v) and v > 0.0]
+        if not positive:
+            return None
+        return max(min(positive), _SCALE_SHARE * max(positive))
+
+    floor = scale(changed)
+    if floor is None:
+        floor = scale(fixed)
+    atol = _BNG_TOLERANCE if floor is None else min(_BNG_TOLERANCE, _BNG_TOLERANCE * floor)
     return {"atol": atol, "rtol": _BNG_TOLERANCE}
 
 

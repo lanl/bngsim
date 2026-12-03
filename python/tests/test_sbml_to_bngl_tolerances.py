@@ -38,10 +38,18 @@ _TIME = (
 
 
 def _sbml(
-    species: dict[str, float], sets: dict[str, float], boundary: tuple[str, ...] = ()
+    species: dict[str, float],
+    sets: dict[str, float],
+    boundary: tuple[str, ...] = (),
+    moving: dict[str, float] | None = None,
 ) -> str:
     """Each of *species* decaying at k = 0.1, and one event at t = 1 that sets
-    *sets*. A species in *boundary* is a boundary condition and does not decay."""
+    *sets*. A species in *boundary* is a boundary condition and does not decay.
+    *moving* are parameters that are not constant, which an event may set."""
+    moved = "".join(
+        f'<parameter id="{pid}" value="{value!r}" constant="false"/>'
+        for pid, value in (moving or {}).items()
+    )
     listed = "".join(
         f'<species id="{sid}" compartment="C" initialConcentration="{x0!r}" '
         f'hasOnlySubstanceUnits="false" boundaryCondition="{str(sid in boundary).lower()}" '
@@ -66,7 +74,8 @@ def _sbml(
         '<model id="m"><listOfCompartments>'
         '<compartment id="C" size="1" spatialDimensions="3" constant="true"/>'
         f"</listOfCompartments><listOfSpecies>{listed}</listOfSpecies>"
-        '<listOfParameters><parameter id="k" value="0.1" constant="true"/></listOfParameters>'
+        '<listOfParameters><parameter id="k" value="0.1" constant="true"/>'
+        f"{moved}</listOfParameters>"
         f"<listOfReactions>{decays}</listOfReactions>"
         '<listOfEvents><event id="E" useValuesFromTriggerTime="true">'
         f'<trigger initialValue="true" persistent="true">{_M}<apply><geq/>{_TIME}<cn>1</cn>'
@@ -151,6 +160,31 @@ def test_species_that_all_start_at_zero_keep_bng2s_own_tolerance(tmp_path):
     """No positive value to take a scale from, but for the one the event sets."""
     report = _convert(tmp_path, _sbml({"A": 0.0, "B": 0.0}, {"A": 0.0}))
     assert _tolerances(report) == (1e-8, 1e-8)
+
+
+def test_a_parameter_an_event_sets_gives_no_scale(tmp_path):
+    """The loader holds a parameter an event sets as a species nothing changes.
+    A rate constant of 1e6 beside species at 1e-9 put the floor, 1e-6 of the
+    largest, at 1: the phases named ``atol=>1e-08`` and BNG2.pl ran the species
+    0.4 to 3.6 times their peak off."""
+    xml = _sbml({"A": 1e-9, "B": 2e-9}, {"kon": 2e6}, moving={"kon": 1e6})
+    atol, _ = _tolerances(_convert(tmp_path, xml))
+    assert atol == pytest.approx(1e-8 * 1e-9, rel=1e-12)
+
+
+def test_a_small_parameter_an_event_sets_leaves_a_model_of_counts_alone(tmp_path):
+    xml = _sbml({"A": 14.0, "B": 60.0}, {"p": 7e-5}, moving={"p": 4e-5})
+    assert _tolerances(_convert(tmp_path, xml)) == (1e-8, 1e-8)
+
+
+@pytest.mark.parametrize(("start", "set_to"), [(1e-9, 0.0), (0.0, 1e-9)])
+def test_species_that_start_at_zero_take_the_scale_of_a_fixed_one(tmp_path, start, set_to):
+    """A stimulus held at 1e-9, or switched to it by the event, drives species
+    of that size. They all start at 0, so they give no scale, and at
+    ``atol=>1e-08`` BNG2.pl ran them a fifth of their peak off."""
+    xml = _sbml({"S": start, "A": 0.0, "B": 0.0}, {"S": set_to}, boundary=("S",))
+    atol, _ = _tolerances(_convert(tmp_path, xml))
+    assert atol == pytest.approx(1e-8 * 1e-9, rel=1e-12)
 
 
 def test_the_written_tolerances_read_back(tmp_path):
