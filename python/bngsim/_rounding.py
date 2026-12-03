@@ -36,7 +36,7 @@ from typing import Any
 __all__ = ["round_half_up"]
 
 
-def warn_rounded_seeds(core: Any, engine: str, stacklevel: int = 1) -> None:
+def warn_rounded_seeds(core: Any, engine: str) -> None:
     """Emit one :class:`bngsim.SsaRoundingWarning` if *core*, a network-free
     simulator that has just been started, rounded a seed amount that was not a
     whole number (issue #1954).
@@ -46,8 +46,8 @@ def warn_rounded_seeds(core: Any, engine: str, stacklevel: int = 1) -> None:
     of a half or more, and nothing said so. That is said only of amounts the
     engine alone would read, the XML's and those a parameter gives: an amount
     set on the model (``set_concentration``, or the state a run left) is one it
-    never sees. *stacklevel* counts from the caller of this function, as for
-    :func:`warnings.warn`.
+    never sees. The warning is given at the first line outside bngsim, the
+    caller's, however many of bngsim's own frames lie between.
     """
     rounded = core.rounded_seed_amounts()
     if not rounded:
@@ -81,7 +81,7 @@ def warn_rounded_seeds(core: Any, engine: str, stacklevel: int = 1) -> None:
         "silence this.",
         SsaRoundingWarning,
         code="network_free.rounded_seeds",
-        stacklevel=stacklevel + 1,
+        stacklevel=_notices.OUTSIDE,
     )
 
 

@@ -217,7 +217,7 @@ class RuleMonkeySession:
         self._initialized = True
         self._seed = used_seed
         self._start_unset = t_start is None
-        warn_rounded_seeds(self._core, "RuleMonkey", stacklevel=2)
+        warn_rounded_seeds(self._core, "RuleMonkey")
         logger.info("RuleMonkeySession initialized (seed=%d, t_start=%g)", used_seed, t0)
 
     def destroy(self) -> None:

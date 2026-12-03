@@ -341,7 +341,7 @@ class NfsimSession:
             raise SimulationError(f"NFsim initialization failed: {e}") from e
         self._initialized = True
         self._seed = used_seed
-        warn_rounded_seeds(self._core, "NFsim", stacklevel=2)
+        warn_rounded_seeds(self._core, "NFsim")
         logger.info("NfsimSession initialized (seed=%d)", used_seed)
 
     def destroy(self) -> None:

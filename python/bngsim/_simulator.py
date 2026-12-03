@@ -6967,9 +6967,7 @@ class Simulator:
             from bngsim._rounding import warn_rounded_seeds
 
             # The seed amounts this run rounded, as an SSA run warns of its own.
-            warn_rounded_seeds(
-                self._sim, "NFsim" if self._method == "nfsim" else "RuleMonkey", stacklevel=2
-            )
+            warn_rounded_seeds(self._sim, "NFsim" if self._method == "nfsim" else "RuleMonkey")
         if self._atol_is_default(atol):
             self._warn_atol_above_scale([result], "ODE run", atol_vector)
 
