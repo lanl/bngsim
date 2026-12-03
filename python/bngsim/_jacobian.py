@@ -814,6 +814,17 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
     except ImportError:
         return None
 
+    # ExprTk's `%` on doubles is fmod, its `mod()`. Left as written, Python's
+    # parser reads it as sympy's floored Mod, which folds two numbers at once
+    # (`-2.5 % 2` to 1.5 for the engine's -0.5: the law `k*((-2.5 % 2)+1)` was
+    # read as 2.5*k, and dA/dk came back five times too large) and simplifies
+    # by identities fmod does not have (`(p + 2) % 2` to `Mod(p, 2)`). Spelled
+    # as the call, it is read as `mod()` already was. A law that also reads a
+    # scalar named `mod` keeps the operator: the call would be of that symbol.
+    if "%" in expr and not re.search(r"\bmod\b(?!\s*\()", expr):
+        from bngsim._codegen import _spell_mod
+
+        expr = _spell_mod(expr)
     s = _preprocess_exprtk(expr)
     # log10(x) → log(x)/log(10); log2(x) → log(x)/log(2). Done on the string so
     # the function-call form is gone before parsing.
