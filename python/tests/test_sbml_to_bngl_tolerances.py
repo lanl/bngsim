@@ -209,6 +209,14 @@ def test_species_that_start_at_zero_take_the_scale_of_a_fixed_one(tmp_path, star
     assert atol == pytest.approx(1e-8 * 1e-9, rel=1e-12, abs=0.0)
 
 
+def test_species_that_start_at_zero_take_the_scale_of_a_parameter_an_event_sets(tmp_path):
+    """Nothing else gives one: MODEL7743528808's species all start at 0, and
+    the parameter its event sets to 0.0025 is what they grow to the size of."""
+    xml = _sbml({"A": 0.0, "B": 0.0}, {"p": 2.5e-3}, moving={"p": 0.0})
+    atol, _ = _tolerances(_convert(tmp_path, xml))
+    assert atol == pytest.approx(1e-8 * 2.5e-3, rel=1e-12, abs=0.0)
+
+
 def test_the_written_tolerances_read_back(tmp_path):
     """The reader of a .bngl's actions keeps what the writer wrote."""
     report = _convert(tmp_path, _sbml({"A": 3e-9, "B": 7e-8}, {"A": 5e-9}))

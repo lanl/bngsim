@@ -1255,8 +1255,9 @@ def _phase_tolerances(model: Model, fires: list[_Fire]) -> dict[str, float]:
     event sets as one, so a rate constant of 1e6 beside species at 1e-9 would
     put the floor at 1, and a small one would tighten a model of counts. Where
     the species that change give no positive value (all start at 0), the
-    scale is the ``$``-fixed species', as ``Simulator.run``'s is: a stimulus
-    held at 1e-9 drives species of that size.
+    scale is every species', the ``$``-fixed ones and those parameters too, as
+    ``Simulator.run``'s is: a stimulus held at 1e-9 drives species of that
+    size, and nothing else in the model says how large they grow.
     """
     import numpy as np
 
@@ -1281,7 +1282,7 @@ def _phase_tolerances(model: Model, fires: list[_Fire]) -> dict[str, float]:
 
     floor = scale(changed)
     if floor is None:
-        floor = scale(fixed)
+        floor = scale(set(range(len(data["species"]))))
     atol = _BNG_TOLERANCE if floor is None else min(_BNG_TOLERANCE, _BNG_TOLERANCE * floor)
     return {"atol": atol, "rtol": _BNG_TOLERANCE}
 
