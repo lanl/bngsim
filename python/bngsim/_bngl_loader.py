@@ -46,6 +46,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -339,7 +340,15 @@ def _value(model, text: str) -> float | None:
     try:
         return float(model._core.evaluate_over_times(text, [0.0])[0])
     except Exception:
+        pass
+    # "inf", "nan" and "infinity" (any case, under a sign) are the model's
+    # parameters where it has them, read above. Where it has none they are the
+    # numbers float() reads them as, which an action that sets one always was.
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
         return None
+    return None if math.isfinite(number) else number
 
 
 def _network_spelling(pattern: str) -> str:

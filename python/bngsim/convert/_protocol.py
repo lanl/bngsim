@@ -2195,9 +2195,17 @@ def _build_state_change(kind: str, argstr: str) -> StateChange:
     # A string value (a parameter reference or expression) — keep verbatim; the
     # numeric consumer (the L3 gate) skips it, the carrier (SED-ML) records it.
     try:
-        return StateChange(kind=kind, target=target, value=float(raw))
+        number = float(raw)
     except (TypeError, ValueError):
         return StateChange(kind=kind, target=target, value_expr=str(raw))
+    if not math.isfinite(number):
+        # float() reads "inf", "nan" and "infinity", in any case and under a
+        # sign, as numbers. BNG2.pl takes a parameter of such a name, and
+        # setParameter("k2","inf") then sets its value: kept as the text, which
+        # the model evaluates, and which is the number where the model has no
+        # such name (bngsim._bngl_loader._value).
+        return StateChange(kind=kind, target=target, value_expr=str(raw))
+    return StateChange(kind=kind, target=target, value=number)
 
 
 # ─── Lexing helpers ─────────────────────────────────────────────────────────

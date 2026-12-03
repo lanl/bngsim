@@ -900,10 +900,22 @@ def _not_as_generated(model: Any, bngl: Path, protocol: ProtocolSpec | None) -> 
         return abs(a - b) <= 1e-12 * max(abs(a), abs(b)) or a == b
 
     before = protocol.steps[: protocol.generation_step or 0] if protocol is not None else ()
+    declared_names = {pname for pname, _ in params}
+
+    def number(pname: str, declared_text: str) -> float:
+        """A declared value as the number it is; ValueError for an expression.
+        One that is another parameter's name is an expression also where
+        float() reads the name: ``k2 nan`` beside a parameter ``nan`` is that
+        parameter, under a sign too."""
+        named = declared_text.strip().lstrip("+-").strip()
+        if named != pname and named in declared_names:
+            raise ValueError(declared_text)
+        return float(declared_text)
+
     want_params: dict[str, float] = {}
     for pname, declared_text in params:
         try:
-            want_params[pname] = float(declared_text)
+            want_params[pname] = number(pname, declared_text)
         except ValueError:
             continue  # an expression: it follows the parameters it reads
     for step in before:
@@ -960,7 +972,7 @@ def _not_as_generated(model: Any, bngl: Path, protocol: ProtocolSpec | None) -> 
         for pname, declared_text in params:
             if pname in moved:
                 try:
-                    float(declared_text)
+                    number(pname, declared_text)
                 except ValueError:
                     pending[pname] = declared_text
 
@@ -974,7 +986,7 @@ def _not_as_generated(model: Any, bngl: Path, protocol: ProtocolSpec | None) -> 
     declared_expr: dict[str, str] = {}
     for pname, declared_text in params:
         try:
-            float(declared_text)
+            number(pname, declared_text)
         except ValueError:
             declared_expr[pname] = declared_text
 

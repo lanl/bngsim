@@ -309,8 +309,14 @@ static std::vector<ParsedParam> parse_parameters(std::ifstream &file) {
     std::unordered_set<std::string> declared;
     for (const auto &p : params)
         declared.insert(p.name);
+    // The same under one sign, which c_stod reads too: BNG2.pl writes `k2 -inf`.
     for (auto &p : params) {
-        if (!p.is_expression && p.expression != p.name && declared.count(p.expression) != 0) {
+        if (p.is_expression)
+            continue;
+        const std::string &text = p.expression;
+        const bool is_signed = text.size() > 1 && (text[0] == '-' || text[0] == '+');
+        const std::string named = is_signed ? text.substr(1) : text;
+        if (named != p.name && declared.count(named) != 0) {
             p.is_expression = true;
             p.value = 0.0;
         }
@@ -422,10 +428,12 @@ parse_species(std::ifstream &file, std::unordered_map<std::string, int> &param_n
             species.push_back(std::move(s));
             continue;
         }
-        if (param_name_to_idx.count(conc_str) != 0) {
+        const bool conc_signed = conc_str.size() > 1 && (conc_str[0] == '-' || conc_str[0] == '+');
+        if (param_name_to_idx.count(conc_signed ? conc_str.substr(1) : conc_str) != 0) {
             // A declared parameter's name is that parameter, before it is tried
             // as a number: `2 B() inf` beside a parameter named `inf` seeds its
             // value, as BNG2.pl does, not the infinity c_stod reads the word as.
+            // Under a sign (`-inf`) it is an expression, lifted below.
             s.is_param_ref = true;
             s.param_ref_name = conc_str;
         } else {
