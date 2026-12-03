@@ -793,6 +793,27 @@ def _build_local_dict(preprocessed: str, sp):
     return local, alias_of
 
 
+def _fmod_as_mod(sp):
+    """The engine's ``mod`` for a rate-law parse: two numbers fold as C's
+    ``fmod`` (the sign follows the first argument), and anything else stays
+    the call ``mod(a, b)`` every emitter and scanner already reads by that
+    name. One class for the process, as :func:`engine_sympy_bindings` keeps
+    its own: two built separately would not compare equal.
+
+    Left an undefined function, a constant call did not evaluate: a law with
+    ``7 % 3`` in it lost its analytic sensitivity right-hand side to the
+    difference quotient, and a pulse centred on ``t0 % period`` had no centre
+    to stop at (issue #1815)."""
+    cls = _engine_sympy_cache.get("fmod_as_mod")
+    if cls is None:
+        from bngsim._codegen import _engine_rounding_classes
+
+        _, fmod, _ = _engine_rounding_classes()
+        cls = type("mod", (fmod,), {})
+        _engine_sympy_cache["fmod_as_mod"] = cls
+    return cls
+
+
 def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = False):
     """Parse an ExprTk rate-law string into a sympy expression, or ``None``.
 
@@ -819,12 +840,14 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
     # (`-2.5 % 2` to 1.5 for the engine's -0.5: the law `k*((-2.5 % 2)+1)` was
     # read as 2.5*k, and dA/dk came back five times too large) and simplifies
     # by identities fmod does not have (`(p + 2) % 2` to `Mod(p, 2)`). Spelled
-    # as the call, it is read as `mod()` already was. A law that also reads a
-    # scalar named `mod` keeps the operator: the call would be of that symbol.
-    if "%" in expr and not re.search(r"\bmod\b(?!\s*\()", expr):
-        from bngsim._codegen import _spell_mod
+    # as a call of a private name before the parse, it is bound below to a
+    # `mod` that folds numbers as fmod; the name is private so that a model's
+    # own scalar named `mod` is not called.
+    spelled_mod = "%" in expr
+    if spelled_mod:
+        from bngsim._codegen import _ENGINE_ROUNDING_NAMES, _spell_mod
 
-        expr = _spell_mod(expr)
+        expr = _spell_mod(expr, call=_ENGINE_ROUNDING_NAMES[1])
     s = _preprocess_exprtk(expr)
     # log10(x) → log(x)/log(10); log2(x) → log(x)/log(2). Done on the string so
     # the function-call form is gone before parsing.
@@ -832,6 +855,14 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
     s = re.sub(r"\blog2\s*\(", "(1.0/log(2))*log(", s)
 
     local, alias_of = _build_local_dict(s, sp)
+    if spelled_mod or re.search(r"\bmod\s*\(", s):
+        fmod = _fmod_as_mod(sp)
+        if spelled_mod:
+            local[_ENGINE_ROUNDING_NAMES[1]] = fmod
+        # The call as a model writes it, unless `mod` is a scalar of the model
+        # in this law: then every `mod(` is that scalar's, as it was.
+        if not re.search(r"\bmod\b(?!\s*\()", s):
+            local["mod"] = fmod
     if bends and re.search(r"\bclamp\s*\(", s):
         local["clamp"] = _kink_bindings(sp)["clampval"]
     if closed_forms:

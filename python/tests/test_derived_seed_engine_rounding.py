@@ -155,16 +155,19 @@ def test_rint_of_an_infinity_is_that_infinity():
     assert _derived_expr_value_numeric("rint(p)", {"p"}, set(), {"p": 0}, [-math.inf]) == -math.inf
 
 
-def test_the_kink_check_reads_a_percent_as_main_does():
-    # The kink check is not this change's: it reads the rate-law parse's
-    # expressions (#1815), where (p + 2) % 2 is sympy's Mod(p, 2), 1.5 at -0.5.
-    # A rewrite of that to fmod after the parse read -0.5 there.
+def test_the_kink_check_reads_a_percent_as_fmod():
+    # The kink check reads the rate-law parse's expressions, where % is now
+    # the engine's fmod (#1815): (p + 2) % 2 at p = -2.5 is fmod(-0.5, 2), -0.5.
+    # Read as sympy's Mod(p, 2) it was 1.5.
     import sympy as sp
     from bngsim._jacobian import _exprtk_to_sympy
     from bngsim._parameter_kinks import _values
 
     p = sp.Symbol("p")
-    assert _values([_exprtk_to_sympy("(p + 2) % 2", bends=True)], {p: -0.5}, sp) == [1.5]
+    parsed = [_exprtk_to_sympy("(p + 2) % 2", bends=True)]
+    assert _values(parsed, {p: -0.5}, sp) == [1.5]
+    assert _values(parsed, {p: -2.5}, sp) == [-0.5]
+    assert _values([_exprtk_to_sympy("mod(p + 2, 2)", bends=True)], {p: -2.5}, sp) == [-0.5]
 
 
 def test_percent_beside_a_parameter_named_mod_parses():
