@@ -11,7 +11,8 @@ case count, a dosing schedule.
 ## Declaring one
 
 Declare a table function in the model's `functions` block. BNGsim reads `tfun`
-in a `.net` file directly:
+in a `.net` file directly, and in a BNGL file through BioNetGen 2.9.5 or later
+(see [In a BNGL file](#in-a-bngl-file)):
 
 ```
 begin functions
@@ -99,12 +100,20 @@ kept. BioNetGen 2.9.3 and earlier stop at any `tfun()` in a BNGL file with
 BioNetGen 2.9.5 to load such a model (see
 [Loading models](loading-models.md)).
 
-BioNetGen 2.9.5 takes two functions that differ only inside `tfun()` for one
-function. When two rules with such functions make the same reaction, it keeps
-one rule's function for both and warns only "Duplicate of rxn", so BNG2.pl's own
-`simulate` runs one table where the model has two. `Model.from_bngl` refuses
-that network. Write the functions so they differ outside `tfun()`, as in
-`f2() = 1*tfun("f2.tfun", time)`, and BNG2.pl keeps the reactions apart.
+BioNetGen 2.9.5 writes some tables into the network wrongly, and BNG2.pl's own
+`simulate` runs them so; `Model.from_bngl` refuses each such network:
+
+- It takes two functions that differ only inside `tfun()` for one function.
+  When two rules with such functions make the same reaction, it keeps one
+  rule's function for both and warns only "Duplicate of rxn", so the network
+  runs one table where the model has two. Write the functions so they differ
+  outside `tfun()`, as in `f2() = 1*tfun("f2.tfun", time)`.
+- It writes the table where the expression's first `0.0` is, so
+  `max(0.0, tfun("f.tfun", time) - 15)` becomes
+  `max(tfun('f.tfun',time),(0.0-15))`. Write `0` for `0.0` beside a `tfun()`.
+- It copies an index of more than one name, `tfun("f.tfun", time + 1)`, into
+  the network, where only one name can index a table. Define a function for the
+  expression, `shifted() = time + 1`, and index the table by it.
 
 ## Giving a table new data
 

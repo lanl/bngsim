@@ -711,11 +711,18 @@ def _run_bng2(
     if not net.is_file():
         tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
         hint = ""
-        if re.search(r"Expecting operator argument in tfun\(", tail, re.IGNORECASE):
-            # BioNetGen 2.9.3 and earlier read no tfun() in a BNGL file (issue #1674).
+        # BioNetGen 2.9.3 and earlier read no tfun() in a BNGL file (issue
+        # #1674); 2.9.5 says the same of a tfun() it cannot parse, so its
+        # version, from its banner, decides.
+        banner = re.search(r"BioNetGen version (\d+(?:\.\d+)+)", proc.stdout or "")
+        if (
+            banner is not None
+            and tuple(int(x) for x in banner.group(1).split(".")) < (2, 9, 5)
+            and re.search(r"Expecting operator argument in tfun\(", tail)
+        ):
             hint = (
-                f"\ntfun() in a BNGL file needs BioNetGen 2.9.5 or later, and {bng2} "
-                "is older: point $BNGPATH at BioNetGen 2.9.5."
+                f"\ntfun() in a BNGL file needs BioNetGen 2.9.5 or later, and {bng2} is "
+                f"BioNetGen {banner.group(1)}: point $BNGPATH at BioNetGen 2.9.5."
             )
         raise ModelError(
             f"BNG2.pl generated no network from {source_name} (exit {proc.returncode}). "
@@ -727,16 +734,29 @@ def _run_bng2(
 _TFUN_CALL_RE = re.compile(r"(?<![\w.])tfun\(")
 _NUMBER_RE = re.compile(r"(?<![\w.])(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _NAME_RE = re.compile(r"[A-Za-z_]\w*")
+# A 0.0 as BioNetGen 2.9.5's `s/\b0\.0\b/tfun(...)/` finds one.
+_ZERO_POINT_ZERO_RE = re.compile(r"(?<!\w)0\.0(?!\w)")
 
 
-def _as_bng2_compares(expr: str) -> str:
-    """``expr`` as BioNetGen 2.9.5 compares two functions: each ``tfun(...)``
-    call read as the number 0, since it parses a table into a ``0.0``
-    placeholder and keeps the table apart, and numbers by value."""
+def _strip_net_comment(text: str) -> str:
+    """``text`` up to its first ``#`` outside quotes: BNG2.pl's ``# Constant``."""
+    quote = ""
+    for i, c in enumerate(text):
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#":
+            return text[:i].strip()
+    return text.strip()
+
+
+def _outside_tfun(expr: str, mark: str) -> str:
+    """``expr`` with each ``tfun(...)`` call replaced by ``mark``."""
     out: list[str] = []
     i = 0
     while (m := _TFUN_CALL_RE.search(expr, i)) is not None:
-        out += [expr[i : m.start()], "0"]
+        out += [expr[i : m.start()], mark]
         j, depth, quote = m.end(), 1, ""
         while j < len(expr) and depth:
             c = expr[j]
@@ -751,24 +771,42 @@ def _as_bng2_compares(expr: str) -> str:
             j += 1
         i = j
     out.append(expr[i:])
-    return _NUMBER_RE.sub(lambda n: repr(float(n.group())), "".join(out))
+    return "".join(out)
 
 
-def _refuse_merged_tables(net: Path, source_name: str) -> None:
-    """Refuse a network in which BNG2.pl may have run two rules' different
-    table functions as one (issue #1674 review).
+def _by_value(expr: str) -> str:
+    """``expr`` with its numbers written by value, as BioNetGen compares them."""
+    return _NUMBER_RE.sub(lambda n: repr(float(n.group())), expr)
 
-    BNG2.pl merges the reactions two rules make when their rate laws are
-    equivalent, and BioNetGen 2.9.5 compares functions with each ``tfun()`` read
-    as 0: ``f1() = tfun("a.tfun", time)`` and ``f2() = tfun("b.tfun", time)`` are
-    one function to it, so the reaction both rules make runs ``2*f1`` and
-    ``f2``'s table is lost, with only a "Duplicate of rxn" warning. BNG2.pl's own
-    simulate runs the same wrong network. The rules a reaction stands for are
-    in its comment, ``#_R1,_R2``; the rate laws they had are not in the network,
-    so a reaction of more than one rule whose function has such a twin is
-    refused.
+
+def _as_bng2_compares(expr: str) -> str:
+    """``expr`` as BioNetGen 2.9.5 compares two functions: each ``tfun(...)``
+    call read as the number 0, since it parses a table into a ``0.0``
+    placeholder and keeps the table apart, and numbers by value."""
+    return _by_value(_outside_tfun(expr, "0"))
+
+
+def _refuse_bng2_table_faults(net: Path, source_name: str) -> None:
+    """Refuse a network into which BioNetGen 2.9.5 wrote a table wrongly
+    (issue #1674 review). BNG2.pl's own simulate runs the same wrong network.
+
+    - **A table where the model's 0.0 was.** BioNetGen 2.9.5 parses a ``tfun()``
+      into a ``0.0`` placeholder and writes the table back over the first
+      ``0.0`` in the expression, so ``max(0.0, tfun("f.tfun", time) - 15)`` is
+      written ``max(tfun('f.tfun',time),(0.0-15))``. An expression with a
+      ``tfun()`` and a ``0.0`` of its own is refused; ``0`` is written as given.
+    - **Two rules' tables as one.** BNG2.pl merges the reactions two rules make
+      when their rate laws are equivalent, and BioNetGen 2.9.5 compares
+      functions with each ``tfun()`` read as 0: ``f1() = tfun("a.tfun", time)``
+      and ``f2() = tfun("b.tfun", time)`` are one function to it, so the
+      reaction both rules make runs ``2*f1`` and ``f2``'s table is lost, with
+      only a "Duplicate of rxn" warning. The rules a reaction stands for are in
+      its comment, ``#_R1,_R2``; the rate laws they had are not in the network,
+      so a reaction of more than one rule whose function has such a twin is
+      refused.
     """
     functions: dict[str, str] = {}
+    tables: dict[str, str] = {}
     block = ""
     merged: list[tuple[str, str, list[str]]] = []
     with open(net, encoding="utf-8", errors="replace") as fh:
@@ -776,44 +814,66 @@ def _refuse_merged_tables(net: Path, source_name: str) -> None:
             words = line.split()
             if len(words) == 2 and words[0] in ("begin", "end"):
                 block = words[1] if words[0] == "begin" else ""
-                # BNG2.pl writes the functions before the species and reactions,
-                # and only a table function can be read as another function.
-                done = words == ["end", "functions"] or block in ("species", "reactions")
-                if done and not any(_TFUN_CALL_RE.search(e) for e in functions.values()):
+                # BNG2.pl writes the parameters and functions before the
+                # species and reactions, and only a table is written wrongly.
+                if block in ("species", "reactions") and not tables:
                     return
                 continue
             if not words or words[0].startswith("#"):
                 continue
-            if block == "functions" and len(words) >= 3:
-                functions[words[1].split("(", 1)[0]] = words[2]
+            if block in ("parameters", "functions") and len(words) >= 3:
+                # The whole expression: a file name may hold a blank.
+                expr = _strip_net_comment(line.split(None, 2)[2])
+                name = words[1].split("(", 1)[0]
+                if block == "functions":
+                    functions[name] = expr
+                if _TFUN_CALL_RE.search(expr):
+                    tables[name] = expr
             elif block == "reactions" and len(words) >= 5 and words[4].startswith("#"):
                 rules = list(dict.fromkeys(words[4][1:].split(",")))
                 if len(rules) > 1:
                     merged.append((words[0], words[3], rules))
+    for name, expr in tables.items():
+        if _ZERO_POINT_ZERO_RE.search(_outside_tfun(expr, "tfun()")):
+            raise ModelError(
+                f"BNG2.pl wrote {name} = {expr} into the network of {source_name}, and "
+                "BioNetGen 2.9.5 writes a table where the expression's first 0.0 is: with "
+                "a 0.0 of the model's own beside tfun(), the table and the 0.0 may have "
+                "traded places (max(0.0, tfun(...) - 15) is written "
+                "max(tfun(...),(0.0-15))). BNGsim refuses the network rather than run it. "
+                "Write 0 for 0.0 in the model; BNG2.pl writes 0 as given.",
+                code="model.unsupported_construct",
+                details={"constructs": [{"construct": f"{name} = {expr}", "where": "0.0"}]},
+            )
     if not merged:
         return
+    # Functions BioNetGen 2.9.5 takes for one, by how it compares them: a
+    # group of more than one written form holds twins.
     compared = {name: _as_bng2_compares(e) for name, e in functions.items()}
+    forms: dict[str, set[str]] = {}
+    for name, e in functions.items():
+        forms.setdefault(compared[name], set()).add(_by_value(e))
     for index, rate, rules in merged:
         for f in dict.fromkeys(_NAME_RE.findall(rate)):
-            if f not in functions:
+            if f not in functions or len(forms[compared[f]]) < 2:
                 continue
             twins = [
                 g
                 for g in functions
-                if g != f and compared[g] == compared[f] and functions[g] != functions[f]
+                if compared[g] == compared[f]
+                and _by_value(functions[g]) != _by_value(functions[f])
             ]
-            if not twins:
-                continue
             g = twins[0]
             raise ModelError(
                 f"BNG2.pl made reaction {index} of {source_name}, rate {rate}, from rules "
                 f"{', '.join(rules)}, and it may have run them all with {f}() where a rule "
-                f"gave {', '.join(twins)}(). BioNetGen 2.9.5 takes functions that differ "
-                f"only inside tfun() for one function, so it reads {f}() = {functions[f]} "
-                f"and {g}() = {functions[g]} as the same and keeps one rate for the reaction "
-                "the rules share. BNGsim refuses the network rather than run it with one "
-                "table where the model has two. Write the functions so they differ outside "
-                f"tfun(), for example {g}() = 1*{functions[g]}, and BNG2.pl keeps them apart.",
+                f"gave {', '.join(t + '()' for t in twins)}. BioNetGen 2.9.5 takes functions "
+                f"that differ only inside tfun() for one function, so it reads "
+                f"{f}() = {functions[f]} and {g}() = {functions[g]} as the same and keeps one "
+                "rate for the reaction the rules share. BNGsim refuses the network rather "
+                "than run it with one table where the model has two. Write each of these "
+                "functions so it differs from the others outside tfun(), for example "
+                f"{g}() = 1*{functions[g]}, and BNG2.pl keeps them apart.",
                 code="model.unsupported_construct",
                 details={
                     "constructs": [
@@ -845,7 +905,7 @@ def load_bngl(
     )
 
     net = bngl_to_net(path, bng2_pl=bng2_pl, net_out=net_out, timeout=timeout, cache=cache)
-    _refuse_merged_tables(net, Path(path).name)
+    _refuse_bng2_table_faults(net, Path(path).name)
     # BNG2.pl reads a relative tfun('file') from the directory it runs in, the
     # model's, and writes the name as the model gave it; the network is loaded
     # from the cache or net_out, so its table files are read from the model's
