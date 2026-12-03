@@ -487,14 +487,18 @@ reviews of our own fixes, and each fix opened more issues than it closed.
 
 ### Fix review findings in the PR; do not file them
 
-A finding from a review of your PR is fixed in that PR, even outside the issue's
-original scope, when it is in code the PR touches or behavior it changes, or is
-the same kind of bug in a neighbouring path. Filing it instead turns one unit of
+A blocking finding from a review of your PR (see
+[How much to review](#how-much-to-review)) is fixed in that PR, even outside
+the issue's original scope, when it is in code the PR touches or behavior it
+changes, or is the same kind of bug in a neighboring path. Filing it instead turns one unit of
 work into several, each with its own branch, review, CI run and merge, and loses
 the context the reviewer had.
 
-- Rerun the review until it comes back clean.
-- Turn each reviewer probe into a test.
+- Once the blocking findings are fixed, look again at the fixes and the code
+  they touch, and stop there. Do not rerun whole-branch reviews until one comes
+  back with nothing: on most code a careful reviewer always finds one more
+  corner, and each fix for a corner adds code for the next round to pick at.
+- Turn each blocking finding's trigger into a test.
 - List what was found and fixed under a "Review" heading in the PR body.
 - Reviewers report findings to the author, not as new issues.
 
@@ -624,6 +628,64 @@ See the [development docs](docs/development/) for building and testing, and for 
 guide to adding built-in functions. `scripts/LOCAL_CI.md` covers building the wheel
 matrix locally.
 
+## How much to review
+
+BNGsim cares first about correct results and then about speed. A review earns
+its cost when it finds a way someone gets a wrong answer, a broken command or a
+slower run, and stops once there is none left. This section is guidance for
+whoever reviews, person or model, not a checklist; use judgment.
+
+A finding blocks the PR when it is one of:
+
+- **A wrong result.** A realistic model, input or command gives a wrong number
+  or exit code, or quietly accepts what it should refuse.
+- **Breakage.** A crash, a hang, a leaked process, or a lost or truncated user
+  file, on a path people take.
+- **A slowdown.** Measurable cost on a realistic workload (`benchmarks/perf_ab.py`
+  past its threshold), or any added cost on calls that succeed.
+
+and comes with a concrete trigger: the input or command, what happens, and what
+should. That trigger becomes the test. A concern without one is a note for the
+author, not a finding.
+
+What usually does not block: races that need a precise scheduling window,
+stalled file systems or hung tools, inputs no user writes, style and wording,
+and anything the PR already lists under "Left alone". A correct refusal of an
+unsupported case is not a finding.
+
+One full review of the branch, at a high but not the highest effort for a
+model, is usually enough, with a second look at the fixes. Rare cases that are
+real but not worth the code to close go under "Left alone" in the PR body, with
+their repro. That is a normal outcome, not a failure of the review.
+
+Some find it useful to give a model a prompt along these lines. Adapt it, or
+write your own:
+
+```text
+Review this PR for bngsim, whose priorities are (1) correct results and
+(2) speed. Read the whole diff and the code it touches.
+
+Report a finding only if it is one of:
+- WRONG RESULT: a realistic model/input/command gives a wrong number, wrong
+  exit code, or silently accepts something it should refuse.
+- BREAKAGE: crash, hang, leaked process, or lost/truncated user file on a
+  path users take.
+- SLOWDOWN: measurable cost on a realistic workload, or any added cost on
+  calls that succeed.
+
+For each finding give: the input or command, what happens, what should
+happen, and who would plausibly hit it. If you cannot give a concrete
+trigger, put it under NOTES, not findings.
+
+Do NOT report: timing races that need a precise OS scheduling window,
+stalled-filesystem or hung-tool scenarios, inputs no user writes, style,
+naming, docs wording, or anything already listed under "Left alone" in the
+PR body. A correct refusal of an unsupported case is not a finding.
+
+Rank findings by impact. At most 5. Zero findings is a normal outcome.
+On a second round, review only the fix commits and the code they touch.
+```
+
 ## Saying how a PR was reviewed
 
 Every PR says how it was reviewed, under a "Review" heading, so that whoever
@@ -634,12 +696,12 @@ in one of three forms:
 - **A person:** their name and handle. A careful read by a maintainer is enough
   for a small change to documentation.
 - **An AI model:** the model, the effort level, how many rounds the review took,
-  which round came back clean, and any commits made after the last round, with
-  what they change.
+  and any commits made after the last round, with what they change.
 - **Not reviewed:** say so. A maintainer then runs `/code-review` before the PR
   merges.
 
-For a reviewed PR, list what each round found and how it was fixed (see
+For a reviewed PR, list the blocking findings and how each was fixed, and what
+was left alone (see [How much to review](#how-much-to-review) and
 [Fix review findings in the PR](#fix-review-findings-in-the-pr-do-not-file-them)).
 
 ## Changelog entries

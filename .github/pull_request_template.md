@@ -17,11 +17,20 @@ whole branch. See "Saying how a PR was reviewed" in CONTRIBUTING.md.
 
 **By a person:** <name (@handle)>. <!-- e.g. "Read in full by Ada Lovelace (@alovelace)." Enough for a small documentation change. -->
 
-**By an AI model:** <model> at <effort> effort, <N> rounds of a whole-branch review; round <N> came back clean. Commits after the last round: <none | SHAs and what they change>.
+**By an AI model:** <model> at <effort> effort, <N> rounds of review. Commits after the last round: <none | SHAs and what they change>.
 
 **Not reviewed.** This PR needs `/code-review` before it merges.
 
-<!-- For a reviewed PR, list what each round found and how it was fixed. -->
+<!--
+For a reviewed PR, list the blocking findings and how each was fixed. A finding
+blocks when it is a wrong result, breakage or a slowdown with a concrete
+trigger; see "How much to review" in CONTRIBUTING.md. A review need not come
+back with nothing: list what is real but not worth closing here.
+-->
+
+### Left alone
+
+<!-- Real cases this PR does not close, each with its repro. Delete if none. -->
 
 ## Testing
 
