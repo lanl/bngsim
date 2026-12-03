@@ -226,7 +226,7 @@ def test_mir_x86_64_loop_padding_is_intels_recommended_nops():
 
     From -O2, ``target_translate`` aligns the head of each innermost loop to a
     ``LOOP_ALIGN`` (8) byte boundary, padding with ``nop_pats[n]`` for n = 0..7.
-    Upstream's 3- and 4-byte entries are the register forms ``0F 1F C0`` (nopl
+    Upstream's 3- and 4-byte entries were the register forms ``0F 1F C0`` (nopl
     %eax) and ``48 0F 1F C0`` (nopq %rax). An x86-64 CPU runs them, but Rosetta 2
     raises SIGILL on both, so an x86_64 Python on Apple Silicon died the first
     time it ran a 3- or 4-byte pad, and never at -O0 or -O1, which pad nothing.
@@ -237,8 +237,7 @@ def test_mir_x86_64_loop_padding_is_intels_recommended_nops():
     A source-level assertion, because no CI leg runs x86_64 code under Rosetta.
     """
     src = (MIR_DIR / "mir-gen-x86_64.c").read_text()
-    # Comments out, so the carry's note quoting the old bytes is not read as an
-    # entry.
+    # Comments out, so a note quoting other bytes is not read as an entry.
     code = re.sub(r"/\*.*?\*/", " ", src, flags=re.S)
     # Exactly one definition, of 8: a later #undef and #define, or one per #if
     # branch, would let a pad outgrow the table checked below.
@@ -347,15 +346,22 @@ def test_c2mir_allocates_only_through_the_contexts_allocator():
     pin since b1360f38), where MirJit's allocator reports a failure. A refresh
     that brings back a plain malloc, calloc, realloc or free fails this."""
     src = (MIR_DIR / "c2mir" / "c2mir.c").read_text()
-    # Comments and string literals out, so prose naming malloc is not a call.
-    code = re.sub(r"/\*.*?\*/|//[^\n]*", " ", src, flags=re.S)
-    code = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', code)
+    # Comments, string literals and character literals out, so prose naming
+    # malloc is not a call and a '"' does not open a string; each keeps its
+    # newlines, so a line number below is the file's.
+    code = re.sub(
+        r"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'",
+        lambda m: " " + "\n" * m.group(0).count("\n"),
+        src,
+        flags=re.S,
+    )
     plain = [
         (code.count("\n", 0, m.start()) + 1, m.group(0))
         for m in re.finditer(r"(?<![\w.>])(malloc|calloc|realloc|free)\s*\(", code)
     ]
     assert plain == [], f"c2mir.c calls the C allocator directly at (line, call): {plain}"
-    # The helper the records now come from reports a null, as the carry did.
+    # The helper the records now come from checks for a null and reports it
+    # through c2mir's alloc_error. Under MirJit, mir_allocated reports it first.
     helper = code[code.index("static void *c2mir_malloc (") :]
     helper = helper[: helper.index("\n}") + 2]
     assert "if (mem == NULL) alloc_error (c2m_ctx," in helper, helper

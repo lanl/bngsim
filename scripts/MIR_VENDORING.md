@@ -42,12 +42,19 @@ disagree, trust `VENDOR.json`.
   so those carries went (see "Past carries"): the x86-64 loop-padding NOPs
   (vnmakarov/mir#497), every c2mir allocation through the context's allocator
   (vnmakarov/mir#501) and the aarch64 link register in leaf functions
-  (vnmakarov/mir#499). The fourth is two fixes to MIR_gen's -O2 GVN:
+  (vnmakarov/mir#499). The fourth is two fixes to MIR_gen's -O2 passes: GVN's
   `mem_av_trans_func` now checks every store of a block, not only those still
   available at its end, so a load is no longer reused past a store that may
-  alias it (vnmakarov/mir#491), and an `addr` whose pseudo a narrower store
-  reaches is kept (vnmakarov/mir#492). `mir.c` did not change, so its carry
-  re-applied verbatim, and the far-branch carry re-applied with no conflict.
+  alias it (vnmakarov/mir#491), and `transform_addrs` keeps an `addr` whose
+  pseudo a narrower store reaches (vnmakarov/mir#492). Neither reaches the C
+  BNGsim generates, which has no `char`, `short` or `union` and no store
+  narrower than its variable: on macOS arm64 the machine code of 12,321
+  generated functions (ODE right-hand sides, Jacobians and sensitivity
+  right-hand sides of the in-repo corpus, at the automatic level and at
+  level 2) is the same on both pins, while upstream's two regression sources
+  give a wrong answer on the old pin and the right one on the new. `mir.c` did
+  not change, so its carry re-applied verbatim, and the far-branch carry
+  re-applied with no conflict.
 - `bngsim/third_party/mir/README.md.bngsim` is the BNGsim-specific note that lives
   alongside the tree (why it's here, what is built, the header-free-source rule).
   MIR's own upstream `README.md` is preserved next to it.
