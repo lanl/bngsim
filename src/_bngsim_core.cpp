@@ -1954,6 +1954,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "function or derived parameter that does; a rate accessor is not the clock (issue "
             "#961). A model whose rates read none has a steady state to solve for.")
         .def_property_readonly(
+            "function_species_reads",
+            [](const bngsim::NetworkModel &self) {
+                py::dict out;
+                const auto &funcs = self.functions();
+                const auto &reads = self.function_species_reads();
+                for (std::size_t f = 0; f < funcs.size() && f < reads.size(); ++f) {
+                    out[py::str(funcs[f].name)] = py::cast(reads[f]);
+                }
+                return out;
+            },
+            "The species each function reads, by function name: 0-based species indices, "
+            "sorted, through the observables, functions and table-function indexes it names and "
+            "the rates it reads, as the Jacobian's pattern reads them (issue #2034).")
+        .def_property_readonly(
             "functions_reading_clock",
             [](const bngsim::NetworkModel &self) {
                 std::vector<std::string> names;

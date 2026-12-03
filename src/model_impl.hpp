@@ -103,6 +103,8 @@ struct SharedModelData {
     // for its col_ptrs/row_indices races with no one; readers of the *coloring*
     // must go through ensure_jacobian_coloring().
     mutable JacobianSparsity jac_sparsity;
+    // The species each function reads (function_species_reads(), issue #2034).
+    std::vector<std::vector<int>> function_species_reads;
     mutable std::once_flag jac_coloring_once;
 
     // Estimated fill of an LU factorization of the Newton matrix I - gamma*J:

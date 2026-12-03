@@ -895,19 +895,25 @@ std::vector<std::string> extract_ids(const std::string &expr) {
 // `rateof_species_idx` maps each species name to its 0-based index where the
 // model registers the `rate_of__<species>` accessors (uses_rateof), and is
 // empty where it does not: there a `rate_of__` name is the model's own symbol.
-JacobianSparsity
-build_jac_sparsity(const std::vector<Reaction> &reactions, int n_species,
-                   const std::vector<Observable> &observables,
-                   const std::unordered_map<std::string, int> &obs_name_to_idx,
-                   const std::vector<Function> &functions,
-                   const std::unordered_map<std::string, int> &func_name_to_idx,
-                   const std::vector<Species> &species,
-                   const std::unordered_map<std::string, int> &rateof_species_idx,
-                   const std::unordered_map<std::string, std::string> &tfun_index_by_call) {
+// The species each function reads, resolved once at build (GH #164): through
+// the observables its expression names, the functions it names (transitively),
+// and a table function's index (issue #781); and, apart, the species whose live
+// rate it reads through `rate_of__` (issue #1239). The Jacobian's pattern is
+// built from it, and SharedModelData::function_species_reads keeps it for the
+// steady-state mask, which holds a kept assignment-rule target to the species
+// its rule reads (issue #2034).
+struct FunctionReads {
+    std::vector<std::vector<int>> species;
+    std::vector<std::vector<int>> rates;
+};
 
-    if (n_species == 0)
-        return {};
-
+static FunctionReads
+resolve_function_reads(int n_species, const std::vector<Observable> &observables,
+                       const std::unordered_map<std::string, int> &obs_name_to_idx,
+                       const std::vector<Function> &functions,
+                       const std::unordered_map<std::string, int> &func_name_to_idx,
+                       const std::unordered_map<std::string, int> &rateof_species_idx,
+                       const std::unordered_map<std::string, std::string> &tfun_index_by_call) {
     std::vector<std::vector<int>> obs_species(observables.size());
     for (int oi = 0; oi < static_cast<int>(observables.size()); ++oi) {
         for (const auto &entry : observables[oi].entries) {
@@ -1010,6 +1016,19 @@ build_jac_sparsity(const std::vector<Reaction> &reactions, int n_species,
             }
         }
     }
+    return {std::move(func_deps), std::move(func_rateof)};
+}
+
+JacobianSparsity build_jac_sparsity(const std::vector<Reaction> &reactions, int n_species,
+                                    const FunctionReads &reads,
+                                    const std::unordered_map<std::string, int> &func_name_to_idx,
+                                    const std::vector<Species> &species) {
+
+    if (n_species == 0)
+        return {};
+
+    const std::vector<std::vector<int>> &func_deps = reads.species;
+    const std::vector<std::vector<int>> &func_rateof = reads.rates;
 
     // Per-column row adjacency (GH #102). Sparse construction avoids the dense
     // n_species×n_species bool matrix the previous implementation allocated —
@@ -2718,10 +2737,20 @@ NetworkModel ModelBuilder::build() {
 
     // A `rate_of__` name reads a rate only where the accessors are registered.
     const std::unordered_map<std::string, int> no_rate_accessors;
-    sd->jac_sparsity = build_jac_sparsity(
-        sd->reactions, ns, impl.observables, sd->observable_name_to_idx, impl.functions,
-        sd->function_name_to_idx, impl.species,
+    FunctionReads func_reads = resolve_function_reads(
+        ns, impl.observables, sd->observable_name_to_idx, impl.functions, sd->function_name_to_idx,
         impl.uses_rateof ? sd->species_name_to_idx : no_rate_accessors, tfun_index_by_call);
+    sd->jac_sparsity =
+        build_jac_sparsity(sd->reactions, ns, func_reads, sd->function_name_to_idx, impl.species);
+    // Both kinds of read, per function, for function_species_reads() (issue #2034).
+    sd->function_species_reads.resize(func_reads.species.size());
+    for (size_t fi = 0; fi < func_reads.species.size(); ++fi) {
+        std::vector<int> all = func_reads.species[fi];
+        all.insert(all.end(), func_reads.rates[fi].begin(), func_reads.rates[fi].end());
+        std::sort(all.begin(), all.end());
+        all.erase(std::unique(all.begin(), all.end()), all.end());
+        sd->function_species_reads[fi] = std::move(all);
+    }
 
     sd->analytical_jac = build_anal_jac(sd->reactions, ns, np, sd->jac_sparsity, impl.species);
 

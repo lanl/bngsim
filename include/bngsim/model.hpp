@@ -473,6 +473,11 @@ class NetworkModel {
     const std::vector<int> &discontinuity_triggers() const;
     const std::vector<StoichEntry> &stoichiometry() const;
     const JacobianSparsity &jacobian_sparsity() const;
+    // The species each function reads, by function index, 0-based and sorted
+    // (issue #2034): through the observables, functions and table-function
+    // indexes it names and the rates it reads, as the Jacobian's pattern reads
+    // them.
+    const std::vector<std::vector<int>> &function_species_reads() const;
 
     // Same pattern jacobian_sparsity() returns, with the Curtis-Powell-Reid
     // coloring materialized (computed on first call, then cached and shared
