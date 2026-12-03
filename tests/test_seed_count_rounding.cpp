@@ -205,6 +205,7 @@ static int test_rounded_seeds_are_reported() {
     std::string literal = std::string(XML_HEAD) + XML_MID +
                           "    <Species id=\"S1\" concentration=\"7\" name=\"C()\"/>\n" + XML_TAIL;
     auto in_literal = write_temp(literal);
+    rounded.clear(); // or the last call's S3, the same amount, would pass for this one's
     auto unchanged = seedround::write_seed_rounded_xml(in_literal.string(), {}, {{"S1", 6.6}},
                                                        &applied, &rounded);
     CHECK(!unchanged.has_value());
