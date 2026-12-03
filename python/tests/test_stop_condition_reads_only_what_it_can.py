@@ -14,10 +14,9 @@ t = 10 ln 10 = 23.03, the sample t = 24 of a 0..100 grid at unit spacing.
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
-
-import math
 
 import bngsim
 import pytest

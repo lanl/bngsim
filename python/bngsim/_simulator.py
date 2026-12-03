@@ -8905,9 +8905,10 @@ class Simulator:
                     ) from None
                 except StopConditionMet as stop:
                     # One point's stop is not the scan's (issue #1369): the point
-                    # comes back cut, as a run_batch row does. run() integrated the
-                    # whole span and left the model at its end, so a continuation
-                    # point (reset_conc=False) starts from there, as it would have.
+                    # comes back cut, as a run_batch row does. run() left the model
+                    # where the run ended, at the stop where it asked the condition
+                    # as it went (issue #2018), else at the span's end, so a
+                    # continuation point (reset_conc=False) starts from there.
                     if not isinstance(stop.result, Result):  # pragma: no cover
                         raise
                     result = stop.result
@@ -12579,7 +12580,7 @@ class Simulator:
         *,
         label: str = "",
     ) -> None:
-        """Add a stop condition checked after each simulation.
+        """Add a stop condition, which ends a simulation where it holds.
 
         Parameters
         ----------
@@ -12594,8 +12595,8 @@ class Simulator:
               NaN is not met, and one RuntimeWarning names it (issue #1556).
               Example: ``"A_tot < 10"``
             - **callable**: A function ``f(result) -> bool`` called
-              after the simulation. If it returns a true value (in
-              Python's sense), the stop condition is triggered.
+              after the simulation, with its whole result. If it returns a
+              true value (in Python's sense), the stop condition is triggered.
         label : str
             Human-readable label for the condition.
 
@@ -12614,19 +12615,38 @@ class Simulator:
 
         Notes
         -----
-        A result that meets a condition is cut at the first sample it holds
-        at, and :attr:`Result.stop_condition` names the condition (its label,
+        An ODE, SSA or PSA run asks an expression condition at each sample
+        it records, and ends at the first one it holds at: the result ends
+        there, and the model is left at that sample's state, with
+        :attr:`current_time` its time. An ODE run also ends where a condition
+        of the form ``lhs < rhs`` (or ``<=``, ``>``, ``>=``), or a number,
+        starts to hold between two samples, over arithmetic of what it
+        reads: the crossing is found as an event's trigger is, and the
+        result's last row is at its time (issue #2018). A long span met early
+        costs the short run, and a model that fails after the condition holds
+        stops before it fails.
+
+        A callable, a condition that reads a species whose reported value is
+        set after the run (an assignment rule's target, a species in a
+        compartment whose size changes), and a network-free run's
+        conditions are asked of the whole result instead: that run goes to
+        its end, the model is left there, and the result is cut at the first
+        sample a condition holds at.
+
+        A result that meets a condition is cut at the first sample any
+        condition holds at; where several hold there, the one added first
+        names it, so a condition added later that holds earlier ends the
+        run. :attr:`Result.stop_condition` names the condition (its label,
         else its expression). :meth:`run` raises :class:`StopConditionMet`
         with that result. :meth:`run_batch`, :meth:`run_replicates` and
-        :meth:`parameter_scan` (and so :meth:`bifurcate`) check every row the
+        :meth:`parameter_scan` (and so :meth:`bifurcate`) end every row the
         same way and return the cut rows in their list, beside the rest,
         raising nothing; they refuse ``squeeze=True`` while a condition is
-        registered (issue #1369). Conditions are checked in the order they
-        were added, and the first one met cuts the row where it first holds,
-        even where a condition added later held earlier. A callable
-        is met at the last sample, so the row it cuts keeps every sample. A cut
-        result carries the reported blocks only, as the one :meth:`run` raises
-        with always has: :attr:`Result.state` refuses on it.
+        registered (issue #1369). A callable is met at the last sample, so
+        the row it cuts keeps every sample, and is called only where no
+        condition added before it is met. A cut result carries the reported
+        blocks only, as the one :meth:`run` raises with always has:
+        :attr:`Result.state` refuses on it.
 
         Examples
         --------

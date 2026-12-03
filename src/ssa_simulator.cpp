@@ -601,9 +601,8 @@ Result SsaSimulator::run_psa(const TimeSpec &times, uint64_t seed, double poplev
             "PSA poplevel (N_c) must be > 1. Got " + std::to_string(poplevel) +
             ". For exact stochastic simulation, use run() instead of run_psa().");
     }
-    return restoring_on_raise(impl_->model, [&] {
-        return run_internal(times, seed, poplevel, timeout_seconds, stop);
-    });
+    return restoring_on_raise(
+        impl_->model, [&] { return run_internal(times, seed, poplevel, timeout_seconds, stop); });
 }
 
 // ─── Unified SSA/PSA simulation loop ─────────────────────────────────────────
@@ -2334,9 +2333,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         const int k = next_output - 1;
         const double tk = origin != 0.0 ? t_reported[k] : t_out[k];
         const double *xs = result.species_data().data() + static_cast<std::size_t>(k) * ns;
-        const double *os = n_obs > 0 ? result.observable_data().data() +
-                                           static_cast<std::size_t>(k) * n_obs
-                                     : obs_buf.data();
+        const double *os =
+            n_obs > 0 ? result.observable_data().data() + static_cast<std::size_t>(k) * n_obs
+                      : obs_buf.data();
         if (stop(k, tk, xs, ns, os, n_obs, false)) {
             stop_met = true;
             n_out = next_output;

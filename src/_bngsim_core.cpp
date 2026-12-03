@@ -895,9 +895,9 @@ static bngsim::StopCheck make_stop_check(py::object fn, std::vector<int> species
         py::gil_scoped_acquire acquire;
         delete p;
     });
-    return [held, species_cols = std::move(species_cols), obs_cols = std::move(obs_cols)](
-               int row, double t, const double *x, int n_x, const double *obs, int n_obs,
-               bool at_root) -> bool {
+    return [held, species_cols = std::move(species_cols),
+            obs_cols = std::move(obs_cols)](int row, double t, const double *x, int n_x,
+                                            const double *obs, int n_obs, bool at_root) -> bool {
         const auto pick = [](const std::vector<int> &cols, const double *from, int n,
                              const char *what) {
             py::array_t<double> out(static_cast<py::ssize_t>(cols.size()));
@@ -3329,20 +3329,23 @@ PYBIND11_MODULE(_bngsim_core, m) {
         // observables it reports, in order, as ResultCore projects them.
         .def_property_readonly("reported_species_indices",
                                [](const bngsim::NetworkModel &self) {
-                                   std::vector<std::size_t> keep = self.reported_species_indices();
-                                   if (keep.empty()) {
-                                       keep.resize(static_cast<std::size_t>(self.n_species()));
-                                       for (std::size_t i = 0; i < keep.size(); ++i) {
-                                           keep[i] = i;
-                                       }
-                                   }
-                                   return keep;
-                               })
+                std::vector<std::size_t> keep = self.reported_species_indices();
+                if (keep.empty()) {
+                    keep.resize(static_cast<std::size_t>(self.n_species()));
+                    for (std::size_t i = 0; i < keep.size(); ++i) {
+                        keep[i] = i;
+                    }
+                }
+                return keep;
+                               },
+                               "Issue #2018: the 0-based state entries a result reports as "
+                               "its species columns, in their order.")
         .def_property_readonly("public_observable_indices",
                                [](const bngsim::NetworkModel &self) {
-                                   return bngsim::public_observable_indices(
-                                       self.observable_names());
-                               })
+                return bngsim::public_observable_indices(self.observable_names());
+                               },
+                               "Issue #2018: the 0-based observables a result reports, in "
+                               "their order (the internal __bngsim_ ones left out).")
 
         // Issue #74 — 0-based indices of the write-only accumulator species: a
         // product of some reaction, a reactant of none, read by no other

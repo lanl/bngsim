@@ -3896,17 +3896,20 @@ static int cvode_run_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, void 
 // condition linear in the time (`t > 5`, a species made at a constant rate),
 // is where a strict one (`>`, `<`) is not yet met, and CVODE reports no root
 // as g leaves 0. It is asked a few roundings past the root, inside the step
-// CVODE has taken and before the next output, which asks it in any case;
+// CVODE has taken and before the row's output (t_row), which asks it in any
+// case. A root on that output itself, which CVODE returns again each time it
+// is asked for the same output, is the output's row, and the time past it
+// stands in for the row up to the next output (t_after; none past the last);
 // NaN where there is no such time.
-static double stop_root_past(void *cvode_mem, double t_root, double t_next_out) {
+static double stop_root_past(void *cvode_mem, double t_root, double t_row, double t_after) {
     sunrealtype tn = 0.0;
     sunrealtype h = 0.0;
     CVodeGetCurrentTime(cvode_mem, &tn);
     CVodeGetLastStep(cvode_mem, &h);
-    const double t_past =
-        t_root + 16.0 * std::numeric_limits<double>::epsilon() *
-                     (std::fabs(t_root) + std::fabs(static_cast<double>(h)));
-    if (t_past > t_root && t_past <= static_cast<double>(tn) && t_past < t_next_out) {
+    const double t_past = t_root + 16.0 * std::numeric_limits<double>::epsilon() *
+                                       (std::fabs(t_root) + std::fabs(static_cast<double>(h)));
+    const double t_limit = t_root < t_row ? t_row : t_after;
+    if (t_past > t_root && t_past <= static_cast<double>(tn) && t_past < t_limit) {
         return t_past;
     }
     return std::numeric_limits<double>::quiet_NaN();
@@ -6454,7 +6457,8 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
                 const double t_root = static_cast<double>(t_ret);
                 bool met = ask(t_root);
                 if (!met) {
-                    const double t_past = stop_root_past(cvode_mem, t_root, t_out[i]);
+                    const double t_past = stop_root_past(cvode_mem, t_root, t_out[i],
+                                                         i + 1 < n_out ? t_out[i + 1] : t_out[i]);
                     if (std::isfinite(t_past) && CVodeGetDky(cvode_mem, t_past, 0, w.y) == 0) {
                         met = ask(t_past);
                         if (met) {
@@ -6467,6 +6471,13 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
                 if (met) {
                     t_out[i] = static_cast<double>(t_ret);
                     stop_met = true;
+                    break;
+                }
+                // A root on the output is the output's row, recorded and asked
+                // below: asked for the same output again, CVODE returns the
+                // same root, and the run went round that for ever.
+                if (!(t_root < t_out[i])) {
+                    flag = CV_SUCCESS;
                     break;
                 }
                 if (budget.active())
@@ -23359,8 +23370,8 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                     info[static_cast<size_t>(r)] = 0;
                 }
                 // Of the model's roots: a stop root beside them is asked below.
-                only_held_left = std::all_of(info.begin(), info.begin() + n_roots,
-                                             [](int r) { return r == 0; });
+                only_held_left =
+                    std::all_of(info.begin(), info.begin() + n_roots, [](int r) { return r == 0; });
                 // On a stop's instant, the return CVODE makes without that root.
                 if (only_held_left &&
                     ((stop_at_crossing && same_instant(static_cast<double>(t_ret), t_crossing)) ||
@@ -23516,7 +23527,8 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                     double t_stop = t_root;
                     bool met = ask(t_root);
                     if (!met) {
-                        const double t_past = stop_root_past(cvode_mem, t_root, t_out[i]);
+                        const double t_past = stop_root_past(
+                            cvode_mem, t_root, t_out[i], i + 1 < n_out ? t_out[i + 1] : t_out[i]);
                         if (std::isfinite(t_past) && CVodeGetDky(cvode_mem, t_past, 0, y) == 0) {
                             met = ask(t_past);
                             if (met) {

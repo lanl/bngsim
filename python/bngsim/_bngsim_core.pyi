@@ -564,9 +564,19 @@ class NetworkModel:
         Parameter names labeling the columns of pending_sensitivity_seed() (GH #210).
         """
     @property
+    def public_observable_indices(self) -> list[int]:
+        """
+        Issue #2018: the 0-based observables a result reports, in their order (the internal __bngsim_ ones left out).
+        """
+    @property
     def rate_laws_read_clock(self) -> bool:
         """
         Whether a reaction's rate reads the clock, through time, a time-indexed table, or a function or derived parameter that does; a rate accessor is not the clock (issue #961). A model whose rates read none has a steady state to solve for.
+        """
+    @property
+    def reported_species_indices(self) -> list[int]:
+        """
+        Issue #2018: the 0-based state entries a result reports as its species columns, in their order.
         """
     @property
     def rhs_eval_count(self) -> int:
@@ -1073,6 +1083,14 @@ class SolverOptions:
         """
         Parallel to set_state_switch_conditions: the 0-based reactions whose rate law reads each condition. The sensitivity jump reads what a crossing changes from these reactions' flux alone, so no other species can hide or fake a jump (issue #763). A condition with no entry is judged over the whole right-hand side, as before; an empty entry means no listed rate law reads it, so the crossing is continuous. A jump the listed reactions do not account for is judged as before.
         """
+    def set_stop_check(self, fn: typing.Any, species_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex], observable_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        """
+        Issue #2018: fn(row, t, state, observables, at_root) -> bool, asked at each row the run records, and at each stop root, with copies of the state entries and observables at the columns named. True ends the run on that row. None clears it.
+        """
+    def set_stop_roots(self, roots: collections.abc.Sequence[collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]]]) -> None:
+        """
+        Issue #2018: the stop conditions' root functions, each a list of (kind, index, value) operations on a stack (bngsim._stop_in_run); CVODE finds where each changes sign, and the stop check decides there. Needs a stop check.
+        """
     def set_switch_pinned_params(self, param_idx0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         """
         Hold these parameters (0-based indices) at their nominal value against CVODES' internal finite-difference sensitivity probe (issue #48). A switch-time parameter enters the RHS only through an `if()` condition, so ∂f/∂p is 0 in every branch interior — but an FD probe of it MOVES the switch, dragging the kink into the approach to the crossing and stalling the solver at mxstep. Pinning returns the correct (zero) source term and leaves the switch where the model puts it. Set only for parameters bngsim._switch_sensitivity has verified appear solely in conditions.
@@ -1317,15 +1335,15 @@ class SsaSimulator:
         """
         Create a stochastic simulator (SSA/PSA) for the given model
         """
-    def run(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> ResultCore:
+    def run(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0, stop: typing.Any = None, stop_species_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], stop_observable_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = []) -> ResultCore:
         """
-        Run exact SSA simulation with deterministic seed (releases GIL). timeout_seconds > 0 enables a wall-clock budget; on overrun, raises bngsim.SimulationTimeout.
+        Run exact SSA simulation with deterministic seed (releases GIL). timeout_seconds > 0 enables a wall-clock budget; on overrun, raises bngsim.SimulationTimeout. stop (issue #2018), when given, is called as stop(row, t, species, observables, at_root) at each row recorded, with the stop_species_columns of the state and the stop_observable_columns of the observables; where it returns True the run ends at that row.
         """
-    def run_psa(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, poplevel: typing.SupportsFloat | typing.SupportsIndex = 100.0, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> ResultCore:
+    def run_psa(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, poplevel: typing.SupportsFloat | typing.SupportsIndex = 100.0, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0, stop: typing.Any = None, stop_species_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], stop_observable_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = []) -> ResultCore:
         """
         Run PSA (Partial Scaling Algorithm) simulation.
         Lin, Feng, Hlavacek, J. Chem. Phys. 150, 244101 (2019).
-        poplevel = N_c (critical population size, must be > 1). Releases GIL. timeout_seconds > 0 enables a wall-clock budget; on overrun, raises bngsim.SimulationTimeout.
+        poplevel = N_c (critical population size, must be > 1). Releases GIL. timeout_seconds > 0 enables a wall-clock budget; on overrun, raises bngsim.SimulationTimeout. stop, stop_species_columns and stop_observable_columns as for run().
         """
     def set_breakpoints(self, times: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         """

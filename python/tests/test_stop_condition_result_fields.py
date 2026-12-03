@@ -236,8 +236,9 @@ def test_a_run_the_stop_ends_is_the_whole_run_s_prefix(net, kw):
             assert np.array_equal(
                 np.asarray(getattr(partial, block)), np.asarray(getattr(full, block))[:n]
             )
-        assert partial.ssa_diagnostics["propensity_backend"] == (
-            full.ssa_diagnostics["propensity_backend"]
+        assert (
+            partial.ssa_diagnostics["propensity_backend"]
+            == (full.ssa_diagnostics["propensity_backend"])
         )
         return
     for block in ("time", "species", "observables", "sensitivities"):
