@@ -301,6 +301,24 @@ def test_twin_tables_in_files_named_with_a_blank_are_refused(tmp_path, cache, fa
         bngsim.Model.from_bngl(model)
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("1.tfun", "01.tfun"), ("d-1.0.tfun", "d-1.00.tfun")],
+)
+def test_twin_tables_in_files_named_alike_by_value_are_refused(
+    tmp_path, cache, fake_bng2, first, second
+):
+    # The by-value comparison read the numbers in the file names too, so these
+    # were one function and the merge loaded: A = 10t^2 where the model gives
+    # 15t^2.
+    fake_bng2.net = MERGED.format(f2=f"tfun('{second}',time)", rate="f1").replace(
+        "tfun('f1.tfun',time)", f"tfun('{first}',time)"
+    )
+    model = _model_dir(tmp_path / "model") / "m.bngl"
+    with pytest.raises(bngsim.ModelError, match="differ only inside tfun"):
+        bngsim.Model.from_bngl(model)
+
+
 def test_functions_equal_by_value_merge_rightly_and_load(tmp_path, cache, fake_bng2):
     # 1e1*k and 10.0*k are one function to BioNetGen and to the model: 2*f1 is
     # right. A table elsewhere in the model brings the check to them.
@@ -360,6 +378,22 @@ def test_a_table_beside_a_zero_point_zero_is_refused(tmp_path, cache, fake_bng2,
 
 
 @pytest.mark.parametrize(
+    ("function", "param"),
+    [
+        ("(tfun('B.tfun',time)+1)/(tfun('A.tfun',time)+1)", "0"),
+        ("0", "tfun('A.tfun',dose)*tfun('B.tfun',dose)"),
+    ],
+)
+def test_two_tables_in_one_expression_are_refused(tmp_path, cache, fake_bng2, function, param):
+    # BioNetGen 2.9.5 wrote (tfun(B)+1)/(tfun(A)+1) as (tfun(A)+1)/(tfun(B)+1),
+    # and it loaded: 72% off.
+    fake_bng2.net = SWAPPED.format(function=function, param=param)
+    model = _model_dir(tmp_path / "model") / "m.bngl"
+    with pytest.raises(bngsim.ModelError, match="more than one tfun"):
+        bngsim.Model.from_bngl(model)
+
+
+@pytest.mark.parametrize(
     ("function", "exact"),
     [
         ("max(tfun('F.tfun',time),(0-15))", lambda t: 10.0 * t**2 / 2),
@@ -407,6 +441,7 @@ def test_a_table_index_of_more_than_one_name_is_refused(tmp_path, body):
         ("tfun('lin.tfun',dose )", 3.0 * T),
         ("tfun('lin.tfun', dose)", 3.0 * T),
         ("tfun('lin.tfun',dose() ,method=>\"linear\")", 3.0 * T),
+        ("tfun('lin.tfun',dose ())", 3.0 * T),
         ("tfun([0,100],[0,1000], time )", 5.0 * T**2),
     ],
 )
@@ -416,6 +451,43 @@ def test_a_one_name_index_with_blanks_around_it_loads(tmp_path, body, exact):
     net.write_text(NET.replace("tfun('lin.tfun',dose)", body), encoding="utf-8")
     (tmp_path / "lin.tfun").write_text(_table(10.0), encoding="utf-8")
     np.testing.assert_allclose(_a(bngsim.Model.from_net(net)), exact, rtol=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("parameters", "driver"),
+    [
+        ('  kt tfun("f1.tfun", time)', False),
+        ("  kt 1 + tfun([0,10],[0,1], dose)", False),
+        ('  kt tfun("f1.tfun", time)', True),
+    ],
+)
+def test_a_table_in_the_parameters_block_is_refused(
+    tmp_path, cache, fake_bng2, parameters, driver
+):
+    # BioNetGen 2.9.5 wrote kt tfun(...) into the network as kt 0.0, and
+    # 1 + tfun(...) as 1+0.0, with nothing said.
+    model = _model_dir(tmp_path / "model") / "m.bngl"
+    model.write_text(BNGL.replace("  dose 0.3\n", f"  dose 0.3\n{parameters}\n"), encoding="utf-8")
+    if driver:
+        # Read from BNG2.pl's working directory, the driver's.
+        (model.parent / "inner").mkdir()
+        model.rename(model.parent / "inner" / "m.bngl")
+        model = model.parent / "drive.bngl"
+        model.write_text('readFile({file=>"inner/m.bngl"})\ngenerate_network({overwrite=>1})\n')
+    with pytest.raises(bngsim.ModelError, match="table in its parameters block") as e:
+        bngsim.Model.from_bngl(model)
+    assert e.value.code == "model.unsupported_construct"
+    assert fake_bng2.calls == []
+
+
+def test_a_table_in_a_parameters_comment_loads(tmp_path, cache, fake_bng2):
+    # Control.
+    model = _model_dir(tmp_path / "model") / "m.bngl"
+    model.write_text(
+        BNGL.replace("  dose 0.3\n", '  dose 0.3  # was tfun("f1.tfun", time)\n'),
+        encoding="utf-8",
+    )
+    np.testing.assert_allclose(_a(bngsim.Model.from_bngl(model)), 3.0 * T, rtol=1e-8)
 
 
 def test_an_old_bionetgen_abort_on_tfun_says_which_version_to_use(tmp_path, monkeypatch):
@@ -437,6 +509,17 @@ def test_an_old_bionetgen_abort_on_tfun_says_which_version_to_use(tmp_path, monk
         bngsim.Model.from_bngl(tmp_path / "m.bngl", bng2_pl=bng2, cache=False)
     assert "Expecting operator argument" in str(e.value)
     assert "is BioNetGen 2.9.3" in str(e.value)
+    # The abort quotes the whole expression, which need not begin with tfun(,
+    # and its line can be longer than the output an error quotes.
+    for said[0] in (
+        "BioNetGen version 2.9.3\nABORT: Expecting operator argument in "
+        'max(0, tfun("f.tfun", time) - 15) at "f.tfun", time) - 15)\n',
+        "BioNetGen version 2.9.3\nABORT: Expecting operator argument in tfun(["
+        + ",".join(["0"] * 1000)
+        + "], [0], time) at x\n",
+    ):
+        with pytest.raises(bngsim.ModelError, match="needs BioNetGen 2.9.5 or later"):
+            bngsim.Model.from_bngl(tmp_path / "m.bngl", bng2_pl=bng2, cache=False)
     # Controls: BioNetGen 2.9.5 says the same of a tfun() it cannot parse, such
     # as two in one function; another abort; no banner. None gets the word.
     for said[0] in (
@@ -600,3 +683,28 @@ def test_bionetgen_2_9_5_twin_tables_named_with_a_blank_are_refused(tmp_path):
         (tmp_path / f"my {name}.tfun").write_text(_table(slope, "time", name), encoding="utf-8")
     with pytest.raises(bngsim.ModelError, match="differ only inside tfun"):
         bngsim.Model.from_bngl(tmp_path / "m.bngl", cache=False)
+
+
+@needs_bng_2_9_5
+@pytest.mark.parametrize("split", [False, True])
+def test_bionetgen_2_9_5_two_tables_in_one_function(tmp_path, split):
+    """BioNetGen 2.9.5 wrote (tfun(B)+1)/(tfun(A)+1) as (tfun(A)+1)/(tfun(B)+1);
+    it is refused, and each table in a function of its own gives the model's
+    answer: A' = (0.2t+1)/(0.1t+1), A = 2t - 10 ln(1+0.1t)."""
+    a = "tfun([0,10],[0,1],time)"
+    b = "tfun([0,10],[0,2],time)"
+    body = (
+        f"fa() = {a}\n  fb() = {b}\n  F() = (fb()+1)/(fa()+1)"
+        if split
+        else f"F() = ({b}+1)/({a}+1)"
+    )
+    text = BNGL.replace('  F() = tfun("lin.tfun", dose)', f"  {body}")
+    (tmp_path / "m.bngl").write_text(text, encoding="utf-8")
+    if not split:
+        with pytest.raises(bngsim.ModelError, match="more than one tfun"):
+            bngsim.Model.from_bngl(tmp_path / "m.bngl", cache=False)
+        return
+    model = bngsim.Model.from_bngl(tmp_path / "m.bngl", cache=False)
+    r = bngsim.Simulator(model, method="ode").run(sample_times=list(T), rtol=1e-10, atol=1e-12)
+    exact = 2.0 * T - 10.0 * np.log1p(0.1 * T)
+    np.testing.assert_allclose(np.asarray(r.observables["Atot"]), exact, rtol=1e-7, atol=1e-9)

@@ -111,6 +111,12 @@ BioNetGen 2.9.5 writes some tables into the network wrongly, and BNG2.pl's own
 - It writes the table where the expression's first `0.0` is, so
   `max(0.0, tfun("f.tfun", time) - 15)` becomes
   `max(tfun('f.tfun',time),(0.0-15))`. Write `0` for `0.0` beside a `tfun()`.
+- It may write two tables in one expression in each other's places:
+  `(tfun("b.tfun", time)+1)/(tfun("a.tfun", time)+1)` becomes
+  `(tfun('a.tfun',time)+1)/(tfun('b.tfun',time)+1)`. Put each table in a
+  function of its own, `fa() = tfun("a.tfun", time)`, and combine the functions.
+- It writes a `tfun()` in the `parameters` block into the network as `0.0`.
+  Declare the table in the `functions` block and use the function instead.
 - It copies an index of more than one name, `tfun("f.tfun", time + 1)`, into
   the network, where only one name can index a table. Define a function for the
   expression, `shifted() = time + 1`, and index the table by it.

@@ -718,7 +718,10 @@ def _run_bng2(
         if (
             banner is not None
             and tuple(int(x) for x in banner.group(1).split(".")) < (2, 9, 5)
-            and re.search(r"Expecting operator argument in tfun\(", tail)
+            and re.search(
+                r"Expecting operator argument in [^\n]*(?<![\w.])tfun\s*\(",
+                (proc.stdout or "") + (proc.stderr or ""),
+            )
         ):
             hint = (
                 f"\ntfun() in a BNGL file needs BioNetGen 2.9.5 or later, and {bng2} is "
@@ -774,9 +777,17 @@ def _outside_tfun(expr: str, mark: str) -> str:
     return "".join(out)
 
 
+_QUOTED_RE = re.compile(r"('[^']*'|\"[^\"]*\")")
+
+
 def _by_value(expr: str) -> str:
-    """``expr`` with its numbers written by value, as BioNetGen compares them."""
-    return _NUMBER_RE.sub(lambda n: repr(float(n.group())), expr)
+    """``expr`` with its numbers written by value, as BioNetGen compares them,
+    outside quotes: ``'1.tfun'`` and ``'01.tfun'`` are two files."""
+    parts = _QUOTED_RE.split(expr)
+    return "".join(
+        part if i % 2 else _NUMBER_RE.sub(lambda n: repr(float(n.group())), part)
+        for i, part in enumerate(parts)
+    )
 
 
 def _as_bng2_compares(expr: str) -> str:
@@ -834,6 +845,17 @@ def _refuse_bng2_table_faults(net: Path, source_name: str) -> None:
                 if len(rules) > 1:
                     merged.append((words[0], words[3], rules))
     for name, expr in tables.items():
+        if len(_TFUN_CALL_RE.findall(expr)) > 1:
+            raise ModelError(
+                f"BNG2.pl wrote {name} = {expr} into the network of {source_name}: more "
+                "than one tfun() in one expression, and BioNetGen 2.9.5 may write them in "
+                "each other's places ((tfun(B)+1)/(tfun(A)+1) is written "
+                "(tfun(A)+1)/(tfun(B)+1)). BNGsim refuses the network rather than run it. "
+                "Put each table in a function of its own, fa() = tfun(...), and combine "
+                "the functions: (fb()+1)/(fa()+1).",
+                code="model.unsupported_construct",
+                details={"constructs": [{"construct": f"{name} = {expr}", "where": "tfun()"}]},
+            )
         if _ZERO_POINT_ZERO_RE.search(_outside_tfun(expr, "tfun()")):
             raise ModelError(
                 f"BNG2.pl wrote {name} = {expr} into the network of {source_name}, and "
@@ -886,6 +908,49 @@ def _refuse_bng2_table_faults(net: Path, source_name: str) -> None:
             )
 
 
+_PARAMETERS_BLOCK_RE = re.compile(
+    r"^[ \t]*begin[ \t]+parameters\b(.*?)^[ \t]*end[ \t]+parameters\b", re.M | re.S
+)
+_ANY_TFUN_RE = re.compile(r"(?<![\w.])tfun\s*\(")
+_READ_FILE_ARG_RE = re.compile(
+    r"\breadFile\s*\(\s*\{[^}]*?\bfile\s*=>\s*(['\"])(.*?)\1", re.IGNORECASE | re.S
+)
+
+
+def _refuse_tables_in_parameters(path: Path, cwd: Path, seen: set[Path] | None = None) -> None:
+    """Refuse a model that declares a table in its parameters block (issue #1674
+    review): BioNetGen 2.9.5 writes ``kt tfun("f.tfun", time)`` into the network
+    as ``kt 0.0``, and ``1 + tfun(...)`` as ``1+0.0``, with nothing said. The
+    files a driver reads with ``readFile`` are read too, from ``cwd``, where
+    BNG2.pl runs."""
+    seen = set() if seen is None else seen
+    path = path.absolute()
+    if path in seen:
+        return
+    seen.add(path)
+    try:
+        text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    except OSError:
+        return
+    if not _ANY_TFUN_RE.search(text) and not _READ_FILE_ARG_RE.search(text):
+        return
+    text = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    for block in _PARAMETERS_BLOCK_RE.findall(text):
+        for line in block.splitlines():
+            if _ANY_TFUN_RE.search(line):
+                raise ModelError(
+                    f"{path.name} declares a table in its parameters block: "
+                    f"{line.strip()}. BioNetGen 2.9.5 writes a tfun() there into the "
+                    "network as 0.0, with nothing said, so the parameter would be 0. "
+                    "Declare the table in the functions block, as F() = tfun(...), and use "
+                    "F() where the parameter was.",
+                    code="model.unsupported_construct",
+                    details={"constructs": [{"construct": line.strip(), "where": str(path)}]},
+                )
+    for _, name in _READ_FILE_ARG_RE.findall(text):
+        _refuse_tables_in_parameters(cwd / name, cwd, seen)
+
+
 def load_bngl(
     path: str | Path,
     *,
@@ -904,6 +969,7 @@ def load_bngl(
         _record_source,
     )
 
+    _refuse_tables_in_parameters(Path(path), Path(path).absolute().parent)
     net = bngl_to_net(path, bng2_pl=bng2_pl, net_out=net_out, timeout=timeout, cache=cache)
     _refuse_bng2_table_faults(net, Path(path).name)
     # BNG2.pl reads a relative tfun('file') from the directory it runs in, the

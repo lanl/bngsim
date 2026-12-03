@@ -1002,7 +1002,13 @@ static std::string read_tfun_index(const std::string &expr, size_t &p) {
 // it, and `time + 1` was read as `time` (and `k + time` as `k`) with nothing
 // said, since the index stops at a blank (issue #1674 review).
 static void require_one_name_index(const std::string &expr, size_t start, size_t p) {
-    const size_t next = expr.find_first_not_of(" \t", p);
+    size_t next = expr.find_first_not_of(" \t", p);
+    if (next != std::string::npos && expr[next] == '(') {
+        // `time ()`: a call written with a blank, still one name.
+        const size_t close = expr.find_first_not_of(" \t", next + 1);
+        if (close != std::string::npos && expr[close] == ')')
+            next = expr.find_first_not_of(" \t", close + 1);
+    }
     if (next == std::string::npos || expr[next] == ',' || expr[next] == ')')
         return;
     size_t end = expr.find_first_of(",)", next);
