@@ -17,6 +17,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import math
+
 import bngsim
 import pytest
 
@@ -29,6 +31,9 @@ NET = (
 )
 KW = dict(t_span=(0, 100), n_points=101)
 MET_AT = 24.0  # the first sample where 100*exp(-0.1 t) < 10
+# Where it crosses 10, which a run ends at for a comparison or a number it can
+# find the crossing of (issue #2018).
+CROSSING = math.log(10.0) / 0.1
 
 # S := 2*A by an SBML assignment rule, which loads as a model function.
 SBML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -141,9 +146,10 @@ def test_an_sbml_assignment_rule_is_refused_as_a_function(tmp_path):
     sim = bngsim.Simulator(bngsim.Model.from_sbml(str(path)), method="ode")
     with pytest.raises(ValueError, match="S is a function of the model"):
         sim.add_stop_condition("S < 5")
-    # Control: the species reads as before. A(t) = 10*exp(-t) < 5 past t = ln 2.
+    # Control: the species reads as before. A(t) = 10*exp(-t) < 5 past t = ln 2,
+    # where the run ends (issue #2018).
     sim.add_stop_condition("A < 5")
-    assert _stop_time(sim, t_span=(0, 2), n_points=21) == pytest.approx(0.7)
+    assert _stop_time(sim, t_span=(0, 2), n_points=21) == pytest.approx(math.log(2.0), rel=1e-5)
 
 
 def test_caret_is_refused_with_the_power_spelled(net):
@@ -165,7 +171,7 @@ def test_a_number_is_met_where_it_is_positive(net):
     Any nonzero value met it, so 10 - A_tot (-90 at t = 0) was met at t = 0."""
     sim = _sim(net)
     sim.add_stop_condition("10 - A_tot")
-    assert _stop_time(sim) == MET_AT
+    assert _stop_time(sim) == pytest.approx(CROSSING, rel=1e-5)
 
 
 def test_a_number_that_is_nan_does_not_meet_the_condition(net):
@@ -302,26 +308,29 @@ def test_a_species_is_refused_on_a_network_free_run(method):
 
 
 @pytest.mark.parametrize(
-    "condition",
+    "condition, at",
     [
-        "A_tot < 10",
-        "A__ < 10",
-        "t >= 24",
-        "time >= 24",
-        "A_tot**2 < 100",
-        "(lambda x: x < 10)(A_tot)",
-        "[x < 10 for x in (A_tot,)][0]",
-        "(a := A_tot) < 10 and a >= 0",
-        "A_tot.real < 10",
+        ("A_tot < 10", CROSSING),
+        ("A__ < 10", CROSSING),
+        ("t >= 24", MET_AT),
+        ("time >= 24", MET_AT),
+        ("A_tot**2 < 100", CROSSING),
+        ("(lambda x: x < 10)(A_tot)", MET_AT),
+        ("[x < 10 for x in (A_tot,)][0]", MET_AT),
+        ("(a := A_tot) < 10 and a >= 0", MET_AT),
+        ("A_tot.real < 10", MET_AT),
         # A name the expression binds in an inner scope and reads outside it.
-        "(lambda A_tot: A_tot < 10)(A_tot)",
-        "(A_tot := A_tot) < 10",
+        ("(lambda A_tot: A_tot < 10)(A_tot)", MET_AT),
+        ("(A_tot := A_tot) < 10", MET_AT),
     ],
 )
-def test_the_names_a_condition_can_read_read_as_before(net, condition):
-    """Control: the observables, a species by its identifier spelling, the time, a
-    power spelled **, names the expression binds itself and an attribute are read,
-    and each condition is met at t = 24."""
+def test_the_names_a_condition_can_read_read_as_before(net, condition, at):
+    """The observables, a species by its identifier spelling, the time, a power
+    spelled **, names the expression binds itself and an attribute are read. A
+    comparison of arithmetic over what a sample binds ends the run where it
+    starts to hold, at the crossing; any other form at the first sample it holds
+    at, t = 24 (issue #2018)."""
     sim = _sim(net)
     sim.add_stop_condition(condition)
-    assert _stop_time(sim) == MET_AT
+    got = _stop_time(sim)
+    assert got == MET_AT if at == MET_AT else got == pytest.approx(at, rel=1e-5)

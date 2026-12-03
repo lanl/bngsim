@@ -19,6 +19,7 @@ that closed form.
 
 from __future__ import annotations
 
+import math
 import subprocess
 import sys
 import warnings
@@ -81,8 +82,9 @@ def _told(caught: list[warnings.WarningMessage], condition: str) -> list[str]:
         # 1/(t - 50) is negative before t = 50 and 1/0 = +inf there: met at 50.
         ("1 / (t - 50) > 0", 50.0, "divide by zero"),
         # A_tot**1000 overflows to +inf while A_tot > 2.03 (t < 39), and is < 1
-        # once A_tot < 1 (t > 10 ln 100 = 46.05): 1.005**1000 = 175 at t = 46.
-        ("A_tot ** 1000 < 1", 47.0, "overflow"),
+        # once A_tot < 1, past t = 10 ln 100 = 46.05, where the run ends: a
+        # comparison's crossing is found as it goes (issue #2018).
+        ("A_tot ** 1000 < 1", pytest.approx(10 * math.log(100), rel=1e-5), "overflow"),
     ],
 )
 def test_an_arithmetic_error_is_read_as_its_value_and_told_from_outside(
@@ -226,11 +228,11 @@ def test_a_kind_set_to_call_or_log_with_nowhere_to_go_refuses_the_run_as_numpy_r
 
 
 def test_a_clean_condition_warns_nothing_and_leaves_numpys_state_alone(net):
-    """A_tot < 10 meets no error: met at t = 24, nothing told, and numpy's
-    modes and callback are what they were before the run."""
+    """A_tot < 10 meets no error: met where it crosses, t = 10 ln 10, nothing
+    told, and numpy's modes and callback are what they were before the run."""
     before = (np.geterr(), np.geterrcall())
     got, caught = _run(net, "A_tot < 10")
-    assert got == 24.0
+    assert got == pytest.approx(10 * math.log(10), rel=1e-5)
     assert [str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)] == []
     assert (np.geterr(), np.geterrcall()) == before
     # And after a run that met errors, too.

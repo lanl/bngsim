@@ -6816,10 +6816,16 @@ class Simulator:
                 run_jacobian = self._jacobian_used(opts, self._model._core)
             elif self._method == "ssa":
                 self._apply_ssa_breakpoints([self._sim], self._model, t_start, t_end)
-                core_result = self._sim.run(times, used_seed, timeout_seconds)
+                stops = self._ssa_stops(self._model, n_rows, lead, trail)
+                stops_given = bool(stops)
+                core_result = self._sim.run(times, used_seed, timeout_seconds, **stops)
             elif self._method == "psa":
                 self._apply_ssa_breakpoints([self._sim], self._model, t_start, t_end)
-                core_result = self._sim.run_psa(times, used_seed, self._poplevel, timeout_seconds)
+                stops = self._ssa_stops(self._model, n_rows, lead, trail)
+                stops_given = bool(stops)
+                core_result = self._sim.run_psa(
+                    times, used_seed, self._poplevel, timeout_seconds, **stops
+                )
             elif self._method == "nfsim" or self._method == "rulemonkey":
                 from bngsim._network_free_params import parameter_overrides, species_amounts
 
@@ -7504,13 +7510,10 @@ class Simulator:
             self._warn_atol_above_scale(results, "ODE batch", per_result=row_atols)
 
         # Each row meets the stop conditions as run() does, and one that meets
-        # one comes back cut there, beside the rest (issue #1369); an ODE row
-        # ends there too (issue #2018).
+        # one comes back cut there, beside the rest (issue #1369); an ODE, SSA
+        # or PSA row's run ends there too (issue #2018).
         if self._stop_conditions:
-            results = [
-                self._stopped(r, ended=self._method == "ode" and _ended_on_a_stop(r, n_points))
-                for r in results
-            ]
+            results = [self._stopped(r, ended=_ended_on_a_stop(r, n_points)) for r in results]
 
         # Each row is stamped already, against its own clone (issues #698, #743).
         if squeeze:
@@ -7661,6 +7664,9 @@ class Simulator:
         # One set of parameters for every replicate, for each one's record
         # (issue #1703).
         start_params = _record.parameter_values(self._model)
+        # The stop conditions each replicate's run can ask as it goes (issue
+        # #2018); a clone has the same columns as the model it was made from.
+        stops = self._ssa_stops(self._model, n_points, 0, 0)
 
         @_notices.collected
         def _run_one(sim: Any, model: Model, times: Any, i: int) -> Result:
@@ -7677,9 +7683,9 @@ class Simulator:
             # sees a refusal on the sequential path as it does on the threaded one.
             try:
                 if self._method == "psa":
-                    cr = sim.run_psa(times, used, self._poplevel, eff_timeout)
+                    cr = sim.run_psa(times, used, self._poplevel, eff_timeout, **stops)
                 else:
-                    cr = sim.run(times, used, eff_timeout)
+                    cr = sim.run(times, used, eff_timeout, **stops)
             except SimulationTimeout:
                 raise
             except RuntimeError as e:
@@ -7753,9 +7759,9 @@ class Simulator:
                 # ...and the species set in it (issue #2014).
                 self._model._conc_set = None if start_held is None else dict(start_held)
 
-        # As run_batch's rows (issue #1369).
+        # As run_batch's rows (issues #1369, #2018).
         if self._stop_conditions:
-            results = [self._stopped(r) for r in results]
+            results = [self._stopped(r, ended=_ended_on_a_stop(r, n_points)) for r in results]
 
         # Every row is stamped already; stamping the stack again would replace
         # the rows' own report metadata with the parent's (issue #743).
@@ -9182,10 +9188,13 @@ class Simulator:
                 sim = self._new_ssa_engine(clone._core)
                 # This row's parameters place its crossings, so resolve on the clone.
                 self._apply_ssa_breakpoints([sim], clone, t_span[0], t_span[1])
+                stops = self._ssa_stops(clone, n_points, 0, 0)
                 if self._method == "psa":
-                    core_result = sim.run_psa(times, row_seed, self._poplevel, timeout_seconds)
+                    core_result = sim.run_psa(
+                        times, row_seed, self._poplevel, timeout_seconds, **stops
+                    )
                 else:
-                    core_result = sim.run(times, row_seed, timeout_seconds)
+                    core_result = sim.run(times, row_seed, timeout_seconds, **stops)
             else:
                 raise ValueError(f"Unknown method: {self._method}")
         except _ConditionReadOtherwise as e:
@@ -12846,6 +12855,26 @@ class Simulator:
         if roots:
             opts.set_stop_roots(roots)
         return True
+
+    def _ssa_stops(self, model: Model, n_rows: int, lead: int, trail: int) -> dict[str, Any]:
+        """The keywords that hand an SSA or PSA run the stop conditions it can
+        ask at each row it records, those ``lead <= row < n_rows - trail`` the
+        result reports (issue #2018); none where it can ask none."""
+        if not self._stop_conditions:
+            return {}
+        from bngsim._stop_in_run import in_run_stops
+
+        got = in_run_stops(
+            self._stop_conditions, model, first=lead, end=n_rows - trail, roots=False
+        )
+        if got is None:
+            return {}
+        check, species_cols, obs_cols, _ = got
+        return {
+            "stop": check,
+            "stop_species_columns": species_cols,
+            "stop_observable_columns": obs_cols,
+        }
 
     def _refuse_squeeze_with_stop_conditions(self, where: str, squeeze: bool) -> None:
         """Refuse ``squeeze=True`` on a batch while a stop condition is registered.

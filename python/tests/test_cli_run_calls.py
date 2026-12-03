@@ -73,9 +73,10 @@ def test_run_until_a_condition_met_exits_0_with_the_result_it_cut():
     assert d["stop_condition"] == met.value.condition == "C > 50"
     assert d["digest"] == _plain(met.value.result.digest())
     assert d["digest"]["t_end"] == float(met.value.result.time[-1]) < 50.0
-    # Cut at the first output point where the condition holds: on the default
-    # grid of one point per unit of time, C passes 50 between t = 2 and t = 3.
-    assert d["digest"]["t_end"] == 3.0
+    # Ended where C passes 50, between the default grid's t = 2 and t = 3:
+    # the run finds the crossing as it goes (issue #2018).
+    assert 2.0 < d["digest"]["t_end"] < 3.0
+    assert met.value.result.observables["C"][-1] == pytest.approx(50.0, rel=1e-6)
     assert d["record"]["run"]["timeout"] is None  # run_until takes none: the command's own
 
 
@@ -90,9 +91,10 @@ def test_run_until_with_no_condition_met_is_the_whole_run():
     assert text.returncode == 0 and "stopped" not in text.stdout
 
 
-def test_run_until_conditions_are_checked_in_order_and_seeded():
-    # Two conditions: the first one added that holds cuts the run, even where
-    # a later one held earlier; and a stochastic run takes its seed.
+def test_run_until_conditions_end_the_run_at_the_first_row_one_holds_and_seeded():
+    # Two conditions: the run ends at the first row either holds at, even where
+    # the one that holds there was added later (issue #2018); where both hold,
+    # the one added first names it. And a stochastic run takes its seed.
     args = ("run-until", BIRTH_DEATH, "--method", "ssa", "--t-end", "20", "--seed", "5")
     d = _json(_bngsim(*args, "--stop-when", "A > 9000", "--stop-when", "A > 10", "--json"))
     sim = Simulator(Model.load(BIRTH_DEATH), method="ssa")
@@ -100,9 +102,13 @@ def test_run_until_conditions_are_checked_in_order_and_seeded():
     sim.add_stop_condition("A > 10")
     with pytest.raises(StopConditionMet) as met:
         sim.run_until(20.0, seed=5)
-    assert d["stop_condition"] == met.value.condition == "A > 9000"
+    assert d["stop_condition"] == met.value.condition == "A > 10"
     assert d["digest"] == _plain(met.value.result.digest())
     assert d["record"]["run"]["seed"] == 5
+    # A count is a whole number: A >= 11 holds where A > 10 does.
+    tie = _json(_bngsim(*args, "--stop-when", "A >= 11", "--stop-when", "A > 10", "--json"))
+    assert tie["stop_condition"] == "A >= 11"
+    assert tie["digest"]["t_end"] == d["digest"]["t_end"]
     text = _bngsim(*args, "--stop-when", "A > 9000")
     assert text.returncode == 0 and "stopped: A > 9000 held at t=" in text.stdout
 
@@ -697,11 +703,11 @@ bngsim.Simulator.steady_state = steady_state
 
 
 def test_run_until_and_steady_state_are_bounded_too():
-    # run_until integrates the whole span before a condition cuts it, so a
-    # condition met early does not shorten it: the span counts.
+    # A condition never met: the run goes the whole span, which the limit
+    # bounds. (One met early ends the run there, issue #2018.)
     start = time.monotonic()
     run = _bngsim("run-until", BIRTH_DEATH, "--method", "ssa", "--set", "ksyn=1e6", "--t-end",
-                  "1000", "--stop-when", "A > 1", "--timeout", "0.5", "--json")  # fmt: skip
+                  "1000", "--stop-when", "A < 0", "--timeout", "0.5", "--json")  # fmt: skip
     error = _error(run, _cli.EXIT_TIMEOUT, "run.timeout")
     assert error["message"].startswith("run_until took longer than 0.5 s")
     run = _bngsim("steady-state", CHAIN, "--timeout", "0.5", "--json", script=_SLOW_STEADY_STATE)

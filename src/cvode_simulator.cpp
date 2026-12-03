@@ -3834,7 +3834,7 @@ static double stop_root_value(const StopRoot &root, double t, const double *x,
 
 // Refuse a stop root whose program would read outside the run's state or
 // observables, or leave its stack other than one deep, before CVODE is given
-// it. Python compiles them (bngsim._stop_roots), so a refusal here is a bug
+// it. Python compiles them (bngsim._stop_in_run), so a refusal here is a bug
 // there.
 static void validate_stop_roots(const SolverOptions &opts, int n_state, int n_obs) {
     if (!opts.stop_roots.empty() && !opts.stop_check) {

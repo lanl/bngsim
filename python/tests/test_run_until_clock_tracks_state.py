@@ -11,6 +11,10 @@ saying t=0, with no error or warning.
 
 ``run()`` now advances the clock itself, the moment the backend writes the state
 back, so every post-solve raise leaves the two agreeing.
+
+Since issue #2018 an expression condition is asked during the run, which ends
+where it holds: the model is left at the stop's state and the clock at its time.
+A condition the run cannot ask (a callable) is still asked of the whole span.
 """
 
 from __future__ import annotations
@@ -99,21 +103,40 @@ def _analytic(t: float) -> float:
     return DECAY_A0 * np.exp(-DECAY_K * t)
 
 
+# Where A_tot = 50 and 5 on the closed form, which an expression condition's
+# run now ends at (issue #2018).
+HALF_AT = np.log(DECAY_A0 / 50.0) / DECAY_K
+TWENTIETH_AT = np.log(DECAY_A0 / 5.0) / DECAY_K
+
+
 class TestClockAfterStopCondition:
     def test_current_time_is_where_the_backend_left_the_state(self, data_dir: Path) -> None:
-        """The reported stop time and the clock differ, and the clock is the honest one."""
+        """The run ends at the stop: the model holds its state, the clock its time."""
         sim = _decay(data_dir)
         sim.add_stop_condition("A_tot < 50", label="half")
         with pytest.raises(StopConditionMet) as excinfo:
             sim.run_until(t=100)
 
-        assert excinfo.value.result.time[-1] == pytest.approx(7.0)
-        # The model holds the end-of-interval state, not the trigger-point one.
+        stop = excinfo.value.result.time[-1]
+        assert stop == pytest.approx(HALF_AT, rel=1e-5)
+        assert sim.model.get_state()[0] == pytest.approx(50.0, rel=1e-5)
+        assert sim.model.get_state()[0] == excinfo.value.result.species[-1, 0]
+        assert sim.current_time == stop
+
+    def test_a_callable_condition_still_runs_the_whole_span(self, data_dir: Path) -> None:
+        """Control. A callable is asked of the whole result, so the run goes to
+        its end, and the clock says so."""
+        sim = _decay(data_dir)
+        sim.add_stop_condition(lambda r: r.observables["A_tot"][-1] < 50, label="half")
+        with pytest.raises(StopConditionMet) as excinfo:
+            sim.run_until(t=100)
+
+        assert excinfo.value.result.time[-1] == 100.0
         assert sim.model.get_state()[0] == pytest.approx(_analytic(100.0), rel=1e-4)
         assert sim.current_time == 100.0
 
     def test_next_leg_time_axis_matches_its_own_first_row(self, data_dir: Path) -> None:
-        """The headline symptom: a Result labelled t=0 whose first row was the t=100 state."""
+        """The headline symptom: a Result labelled t=0 whose first row was a later state."""
         sim = _decay(data_dir)
         sim.add_stop_condition("A_tot < 50", label="half")
         with pytest.raises(StopConditionMet):
@@ -121,10 +144,10 @@ class TestClockAfterStopCondition:
         sim.clear_stop_conditions()
 
         result = sim.run_until(t=150)
-        assert result.time[0] == pytest.approx(100.0)
+        assert result.time[0] == pytest.approx(HALF_AT, rel=1e-5)
         assert result.time[-1] == pytest.approx(150.0)
-        # Row 0 is the t=100 state and the axis now says so.
-        assert result.species[0, 0] == pytest.approx(_analytic(100.0), rel=1e-4)
+        # Row 0 is the stop's state and the axis says so.
+        assert result.species[0, 0] == pytest.approx(50.0, rel=1e-5)
         assert result.species[-1, 0] == pytest.approx(_analytic(150.0), rel=1e-3)
         assert sim.current_time == 150.0
 
@@ -136,8 +159,8 @@ class TestClockAfterStopCondition:
             sim.run_until(t=100)
         sim.clear_stop_conditions()
 
-        with pytest.raises(ValueError, match=r"must be > current time \(100"):
-            sim.run_until(t=50)
+        with pytest.raises(ValueError, match=r"must be > current time \(6\.93"):
+            sim.run_until(t=5)
 
     def test_snapshot_restore_still_returns_to_the_leg_start(self, data_dir: Path) -> None:
         """The documented way to continue from before the stop, clock included."""
@@ -147,7 +170,7 @@ class TestClockAfterStopCondition:
         sim.add_stop_condition("A_tot < 5", label="low")
         with pytest.raises(StopConditionMet):
             sim.run_until(t=100)
-        assert sim.current_time == 100.0
+        assert sim.current_time == pytest.approx(TWENTIETH_AT, rel=1e-5)
 
         sim.restore(snap)
         assert sim.current_time == 10.0

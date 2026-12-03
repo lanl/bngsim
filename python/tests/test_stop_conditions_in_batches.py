@@ -173,11 +173,18 @@ def test_to_xarray_carries_the_condition(net):
 @pytest.mark.parametrize("condition", ["A__ < 10", "A_tot < 10 and t > 0"])
 def test_an_expression_reads_species_and_time_as_before(net, condition):
     """An expression is evaluated against the names it reads only; a species, by
-    its sanitized name, and the time still read as they did."""
+    its sanitized name, and the time still read as they did. Each stops where
+    A_tot < 10 does: a comparison at the crossing, the run finds it as it goes;
+    the conjunction, which it cannot, at the first sample past it (issue
+    #2018)."""
     want = _sim(net, "ode").run_batch(params=[{"k": 0.1}], **KW)[0]
     got = _sim(net, "ode", condition=condition).run_batch(params=[{"k": 0.1}], **KW)[0]
     assert got.stop_condition == "low"
-    np.testing.assert_array_equal(got.time, want.time)
+    np.testing.assert_array_equal(got.time[:-1], want.time[:-1])
+    if condition == "A__ < 10":
+        assert got.time[-1] == want.time[-1]
+    else:
+        assert want.time[-2] < want.time[-1] < got.time[-1] == want.time[-2] + 1.0
 
 
 def test_a_condition_on_the_time_alone_cuts_there(net):

@@ -587,21 +587,23 @@ template <class Run> static Result restoring_on_raise(NetworkModel &model, Run &
     }
 }
 
-Result SsaSimulator::run(const TimeSpec &times, uint64_t seed, double timeout_seconds) {
+Result SsaSimulator::run(const TimeSpec &times, uint64_t seed, double timeout_seconds,
+                         const StopCheck &stop) {
     // poplevel = 0.0 means no scaling (exact SSA)
-    return restoring_on_raise(impl_->model,
-                              [&] { return run_internal(times, seed, 0.0, timeout_seconds); });
+    return restoring_on_raise(
+        impl_->model, [&] { return run_internal(times, seed, 0.0, timeout_seconds, stop); });
 }
 
 Result SsaSimulator::run_psa(const TimeSpec &times, uint64_t seed, double poplevel,
-                             double timeout_seconds) {
+                             double timeout_seconds, const StopCheck &stop) {
     if (!(poplevel > 1.0)) { // NaN too: it read as no scaling, exact SSA
         throw std::invalid_argument(
             "PSA poplevel (N_c) must be > 1. Got " + std::to_string(poplevel) +
             ". For exact stochastic simulation, use run() instead of run_psa().");
     }
-    return restoring_on_raise(impl_->model,
-                              [&] { return run_internal(times, seed, poplevel, timeout_seconds); });
+    return restoring_on_raise(impl_->model, [&] {
+        return run_internal(times, seed, poplevel, timeout_seconds, stop);
+    });
 }
 
 // ─── Unified SSA/PSA simulation loop ─────────────────────────────────────────
@@ -625,7 +627,7 @@ Result SsaSimulator::run_psa(const TimeSpec &times, uint64_t seed, double poplev
 //   - Sum tree: O(log N) reaction selection + O(log N) propensity updates
 
 Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, double poplevel,
-                                  double timeout_seconds) {
+                                  double timeout_seconds, const StopCheck &stop) {
     // Issue #1504 — a last time of inf ran a birth-death model until the budget
     // and for ever without one, and a NaN came back as a row at t = nan.
     times_in.require_walkable("SsaSimulator::run");
@@ -759,7 +761,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
 
     // Output time points
     std::vector<double> t_out = times.output_times();
-    const int n_out = static_cast<int>(t_out.size());
+    // Not const: a stop (issue #2018) ends the run at the row it holds at by
+    // making that row the last, so every loop below ends as at the last row.
+    int n_out = static_cast<int>(t_out.size());
 
     // Working arrays: species populations (0-based). conc[] holds each species
     // in its storage units, n/V, which is what rate laws, observables and the
@@ -2316,6 +2320,30 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     int next_output = 1;
     long total_steps = 0;
 
+    // Issue #2018: the stop, asked of each row once it is recorded, as the
+    // result holds it (a resized compartment's observables re-read by
+    // relive_row included), at the time the row reports. Where it holds, that
+    // row is the run's last: n_out comes down to it, and every loop below
+    // ends as it does at the last row.
+    bool stop_met = false;
+    const std::vector<double> t_reported =
+        (stop && origin != 0.0) ? times_in.output_times() : std::vector<double>();
+    auto ask_stop = [&]() {
+        if (!stop || stop_met)
+            return;
+        const int k = next_output - 1;
+        const double tk = origin != 0.0 ? t_reported[k] : t_out[k];
+        const double *xs = result.species_data().data() + static_cast<std::size_t>(k) * ns;
+        const double *os = n_obs > 0 ? result.observable_data().data() +
+                                           static_cast<std::size_t>(k) * n_obs
+                                     : obs_buf.data();
+        if (stop(k, tk, xs, ns, os, n_obs, false)) {
+            stop_met = true;
+            n_out = next_output;
+        }
+    };
+    ask_stop();
+
     // Times at which a rate or a trigger may jump: those the caller resolved
     // (set_breakpoints, from the model's time conditions) and the knots of every
     // time-indexed table function, whose value or slope breaks there. Sorted and
@@ -2675,6 +2703,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                     if (live_tags)
                         relive_row(next_output, t_out[next_output], conc.data());
                     ++next_output;
+                    ask_stop();
                 }
                 break;
             }
@@ -2716,6 +2745,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 if (live_tags)
                     relive_row(next_output, t_out[next_output], conc.data());
                 ++next_output;
+                ask_stop();
             }
             if (next_output >= n_out)
                 break;
@@ -3107,6 +3137,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             if (live_tags)
                 relive_row(next_output, tk, conc.data());
             ++next_output;
+            ask_stop();
         };
 
         // The triggers the panel's probe watches: with rate rules any trigger
@@ -3169,7 +3200,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         constexpr long MAX_TINY_PANELS = 1000000;
         long tiny_panels = 0;
 
-        while (t < times.t_end) {
+        while (t < times.t_end && !stop_met) {
             if (budget.active() && ++steps_since_timeout_check >= TIMEOUT_CHECK_STRIDE) {
                 budget.check();
                 steps_since_timeout_check = 0;
@@ -3614,6 +3645,15 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                     break;
                 record_at(tk, (tk - tp) / hh);
             }
+            if (stop_met) {
+                // The run ends at the row the stop held at, inside the panel:
+                // its state, which record_at loaded, is the one the model is
+                // left at (issue #2018). The diagnostics' integrals run to it.
+                bank_dyn((t_out[n_out - 1] - tp) / hh);
+                if (m > 0)
+                    y = ytmp;
+                break;
+            }
             // The hazard to where the loop goes on from. A firing goes on from
             // th_cut, in the panel's θ, where the solve above put the hazard at
             // E: the static part is counted in θ too, as the solve counts it;
@@ -3840,6 +3880,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                             if (live_tags)
                                 relive_row(next_output, t_out[next_output], conc.data());
                             ++next_output;
+                            ask_stop();
                         }
                         if (next_output >= n_out)
                             break;
@@ -3872,6 +3913,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                         if (live_tags)
                             relive_row(next_output, t_out[next_output], conc.data());
                         ++next_output;
+                        ask_stop();
                     }
                     if (next_output >= n_out)
                         break;
@@ -3907,6 +3949,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                     if (live_tags)
                         relive_row(next_output, t_out[next_output], conc.data());
                     ++next_output;
+                    ask_stop();
                 }
                 break;
             }
@@ -3978,6 +4021,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 if (live_tags)
                     relive_row(next_output, t_out[next_output], conc.data());
                 ++next_output;
+                ask_stop();
             }
 
             if (next_output >= n_out)
@@ -4035,14 +4079,27 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 recompute_all_propensities();
         }
 
+    // A stop ends the result at its row (issue #2018).
+    if (stop_met && n_out < result.n_times())
+        result.truncate(n_out);
+
     // ─── Write final state back to model ─────────────────────────────────────
     //
     // The discrete loop ends at the last firing it took, somewhere before t_end;
     // nothing fires in (t, t_end], so every count is already its t_end value. The
     // continuous loop runs to t_end itself, rate-rule targets and the events
     // they trigger included (issues #718, #751).
-    if (t < times.t_end)
+    //
+    // A stop ends the run at its row, whose state the counts hold: no firing
+    // was taken past it (issue #2018).
+    if (stop_met)
+        t = t_out[n_out - 1];
+    else if (t < times.t_end)
         t = times.t_end;
+    // The time the last row reports, which the next run continues from.
+    const double t_last_abs = stop_met && origin != 0.0 ? t_reported[n_out - 1]
+                              : t == times.t_end        ? times_in.t_end
+                                                        : origin + t;
     {
         auto &species = const_cast<std::vector<Species> &>(model.species());
         for (int i = 0; i < ns; ++i) {
@@ -4063,12 +4120,12 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         model.clear_pending_sens_seed();
         // t_end itself: the next run continues from the time the last row
         // reports (issue #693).
-        model.set_current_time(t == times.t_end ? times_in.t_end : origin + t);
+        model.set_current_time(t_last_abs);
         // ...and the event state that goes with it (issue #693), with the
         // executions still waiting (issue #526).
         NetworkModel::EventCarry carry;
         carry.valid = true;
-        carry.t = t == times.t_end ? times_in.t_end : origin + t;
+        carry.t = t_last_abs;
         carry.trigger.assign(trigger_was_true.begin(), trigger_was_true.end());
         for (auto &pe : pending)
             carry.pending.push_back(NetworkModel::CarriedEventExecution{
