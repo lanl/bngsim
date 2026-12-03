@@ -791,9 +791,14 @@ class SsaRoundingWarning(UserWarning):
 
     A network-free run gives it too (issue #1954): ``method="nf"`` and
     ``method="rm"``, and :class:`NfsimSession` and :class:`RuleMonkeySession` at
-    ``initialize()``, round a seed amount that is not a whole number the same
-    way, where NFsim and RuleMonkey run on their own truncate it. The message
-    names the first such species and what the engine alone would start it at::
+    ``initialize()``, round a seed amount that is not a whole number half up,
+    where NFsim and RuleMonkey run on their own truncate it. The message names
+    the first such species and, for an amount the XML gives, what the engine
+    alone would start it at. ``ssa_diagnostics`` does not count these: a
+    ``Simulator`` run's are in ``result.notices``
+    (``network_free.rounded_seeds``), and a session's are in the warning alone.
+
+    To make either an error::
 
         import warnings, bngsim
         warnings.simplefilter("error", bngsim.SsaRoundingWarning)  # promote

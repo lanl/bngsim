@@ -699,7 +699,7 @@ class NfsimSimulator:
         """
     def rounded_seed_amounts(self) -> list:
         """
-        The seed species started at a whole count because their amounts were not whole numbers, as (species, amount, count) in the XML's order (issue #1954).
+        The seed species the last run() or initialize() started at a whole count because their amounts were not whole numbers, as (species, amount, count, set_by_caller) in the XML's order; empty before the first of either (issue #1954).
         """
     def run(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> ResultCore:
         """
@@ -948,7 +948,7 @@ class RuleMonkeySimulator:
         """
     def rounded_seed_amounts(self) -> list:
         """
-        The seed species started at a whole count because their amounts were not whole numbers, as (species, amount, count) in the XML's order (issue #1954).
+        The seed species the next run() or initialize() starts at a whole count because their amounts are not whole numbers, as (species, amount, count, set_by_caller) in the XML's order, under the parameters and amounts set so far (issue #1954).
         """
     def run(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> ResultCore:
         """

@@ -59,6 +59,9 @@ struct RoundedSeed {
     std::string name; // <Species name=>, the BNGL pattern; empty if absent
     double amount = 0.0;
     long long count = 0;
+    // Whether the amount is the caller's own (`species_amount_overlay`), which
+    // the engine run on the XML alone never reads, and not the XML's.
+    bool from_caller = false;
 };
 
 namespace detail {
@@ -228,8 +231,9 @@ write_seed_rounded_xml(const std::string &src_xml_path,
         // Published to *applied only on a return that loads what was written.
         std::vector<std::string> hit;
         std::vector<RoundedSeed> rounded_here;
-        auto note_rounded = [&](const std::string &species_line, double amount) {
+        auto note_rounded = [&](const std::string &species_line, double amount, bool from_caller) {
             RoundedSeed seed;
+            seed.from_caller = from_caller;
             seed.id = detail::extract_attr(species_line, "id").value_or("");
             seed.name = detail::extract_attr(species_line, "name").value_or("");
             seed.amount = amount;
@@ -272,7 +276,7 @@ write_seed_rounded_xml(const std::string &src_xml_path,
                         const std::string count =
                             std::to_string(round_half_up_count(pinned->second));
                         if (std::floor(pinned->second) != pinned->second) {
-                            note_rounded(trimmed, pinned->second);
+                            note_rounded(trimmed, pinned->second, true);
                         }
                         if (*tok != count) {
                             line = line.substr(0, vb) + count + line.substr(ve);
@@ -283,7 +287,7 @@ write_seed_rounded_xml(const std::string &src_xml_path,
                 } else if (auto tok = detail::extract_attr(line, "concentration", &vb, &ve)) {
                     if (auto value = detail::resolve_token(*tok, param_value_overlay, xml_values)) {
                         if (std::floor(*value) != *value) {
-                            note_rounded(trimmed, *value);
+                            note_rounded(trimmed, *value, false);
                             const long long count = round_half_up_count(*value);
                             line = line.substr(0, vb) + std::to_string(count) + line.substr(ve);
                             changed = true;

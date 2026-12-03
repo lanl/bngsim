@@ -42,9 +42,12 @@ def warn_rounded_seeds(core: Any, engine: str, stacklevel: int = 1) -> None:
     whole number (issue #1954).
 
     *engine* run on its own truncates such an amount, so a run compared with it
-    started one molecule apart wherever a seed amount had a fraction of a half
-    or more, and nothing said so. *stacklevel* counts from the caller of this
-    function, as for :func:`warnings.warn`.
+    started one molecule apart wherever a seed amount of the XML had a fraction
+    of a half or more, and nothing said so. That is said only of amounts the
+    engine alone would read, the XML's and those a parameter gives: an amount
+    set on the model (``set_concentration``, or the state a run left) is one it
+    never sees. *stacklevel* counts from the caller of this function, as for
+    :func:`warnings.warn`.
     """
     rounded = core.rounded_seed_amounts()
     if not rounded:
@@ -52,26 +55,30 @@ def warn_rounded_seeds(core: Any, engine: str, stacklevel: int = 1) -> None:
     from bngsim import _notices
     from bngsim._exceptions import SsaRoundingWarning
 
-    name, amount, count = rounded[0]
+    name, amount, count, _ = rounded[0]
     more = f", and {len(rounded) - 1} more" if len(rounded) > 1 else ""
+    read_by_engine = [(n, a, c) for n, a, c, set_by_caller in rounded if not set_by_caller]
     # Where the two rules part: a fraction of a half or more.
-    apart = [(n, a) for n, a, c in rounded if math.trunc(a) != int(c)]
+    apart = [(n, a) for n, a, c in read_by_engine if math.trunc(a) != int(c)]
     if apart:
         first, first_amount = apart[0]
         truncated = (
-            f"{engine} run on its own truncates such an amount, and starts {len(apart)} of "
+            f" {engine} run on its own truncates a seed amount, and starts {len(apart)} of "
             f"them one molecule lower (first: {first} at {math.trunc(first_amount)}), so a "
             "run compared with it starts from different counts."
         )
-    else:
+    elif read_by_engine:
         truncated = (
-            f"{engine} run on its own truncates such an amount, which gives the same counts here."
+            f" {engine} run on its own truncates a seed amount, which gives the same counts here."
         )
+    else:
+        # Every one was set on the model, which the engine alone does not read.
+        truncated = ""
     _notices.warn(
         f"{engine}: {len(rounded)} seed amount(s) were not whole numbers and were rounded "
         f"to the nearest one, halves up, as run_network rounds them (first: {name} "
-        f"{amount!r} -> {int(count)}{more}). {truncated} Give whole-number seed amounts "
-        "to silence this.",
+        f"{amount!r} -> {int(count)}{more}).{truncated} Give whole-number amounts to "
+        "silence this.",
         SsaRoundingWarning,
         code="network_free.rounded_seeds",
         stacklevel=stacklevel + 1,

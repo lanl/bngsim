@@ -2211,11 +2211,14 @@ inline double ode_elapsed_clock_origin(const TimeSpec &times) {
 
 // A seed species a network-free engine was started with at a whole count
 // because its amount was not one (issue #1954): the species' BNGL pattern (its
-// XML id where it has no name), the amount, and the count, rounded half-up.
+// XML id where it has no name), the amount, the count, rounded half-up, and
+// whether the amount was set by the caller (`set_species_amounts`) and is not
+// the XML's, which is the one the engine run on its own reads.
 struct RoundedSeedAmount {
     std::string species;
     double amount = 0.0;
     double count = 0.0;
+    bool set_by_caller = false;
 };
 
 } // namespace bngsim

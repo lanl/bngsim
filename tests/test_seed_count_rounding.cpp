@@ -190,7 +190,27 @@ static int test_rounded_seeds_are_reported() {
     CHECK(rounded[2].id == "S4" && rounded[2].name == "D()");
     CHECK(rounded[2].amount == 0.5 && rounded[2].count == 1);
     CHECK(rounded[3].id == "S5" && rounded[3].name.empty() && rounded[3].count == 3);
+    // Only S4's amount is the caller's; the engine alone reads the others.
+    CHECK(!rounded[0].from_caller && !rounded[1].from_caller);
+    CHECK(rounded[2].from_caller && !rounded[3].from_caller);
     std::filesystem::remove(*out);
+
+    // The caller's amount rounds to the count the XML already holds, and no
+    // other line changes: no copy is written, and the rounding is still told.
+    auto same = seedround::write_seed_rounded_xml(in.string(), {{"LT", 1806.0}},
+                                                  {{"S2", 19.0}, {"S3", 6.6}, {"S5", 2.0}},
+                                                  &applied, &rounded);
+    CHECK(same.has_value()); // S2 and S5 are written as given
+    std::filesystem::remove(*same);
+    std::string literal = std::string(XML_HEAD) + XML_MID +
+                          "    <Species id=\"S1\" concentration=\"7\" name=\"C()\"/>\n" + XML_TAIL;
+    auto in_literal = write_temp(literal);
+    auto unchanged = seedround::write_seed_rounded_xml(in_literal.string(), {}, {{"S1", 6.6}},
+                                                       &applied, &rounded);
+    CHECK(!unchanged.has_value());
+    CHECK(rounded.size() == 1 && rounded[0].name == "C()" && rounded[0].from_caller);
+    CHECK(rounded[0].amount == 6.6 && rounded[0].count == 7);
+    std::filesystem::remove(in_literal);
 
     // Whole numbers throughout: nothing rewritten, nothing reported.
     rounded.assign(1, seedround::RoundedSeed{});

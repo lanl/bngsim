@@ -227,17 +227,19 @@ struct RuleMonkeySimulator::Impl {
         sim->clear_initial_amount_overrides();
         rounded_seeds.clear();
         const auto rows = sim->initial_species();
-        auto note_rounded = [&](const std::string &id, const std::string &name, double amount) {
+        auto note_rounded = [&](const std::string &id, const std::string &name, double amount,
+                                bool set_by_caller) {
             rounded_seeds.push_back(
                 {name.empty() ? id : name, amount,
-                 static_cast<double>(bngsim::seedround::round_half_up_count(amount))});
+                 static_cast<double>(bngsim::seedround::round_half_up_count(amount)),
+                 set_by_caller});
         };
         for (const auto &row : rows) {
             if (auto pinned = species_amounts.find(row.id); pinned != species_amounts.end()) {
                 // Laid down below; reported here, in the XML's order.
                 if (std::isfinite(pinned->second) && pinned->second >= 0.0 &&
                     std::floor(pinned->second) != pinned->second) {
-                    note_rounded(row.id, row.name, pinned->second);
+                    note_rounded(row.id, row.name, pinned->second, true);
                 }
                 continue;
             }
@@ -248,7 +250,7 @@ struct RuleMonkeySimulator::Impl {
                 std::floor(row.amount) == row.amount) {
                 continue;
             }
-            note_rounded(row.id, row.name, row.amount);
+            note_rounded(row.id, row.name, row.amount, false);
             sim->set_initial_amount(
                 row.id, static_cast<double>(bngsim::seedround::round_half_up_count(row.amount)));
         }

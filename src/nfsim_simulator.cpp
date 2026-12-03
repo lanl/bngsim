@@ -1079,7 +1079,7 @@ std::vector<RoundedSeedAmount> NfsimSimulator::rounded_seed_amounts() const {
     out.reserve(impl_->rounded_seeds.size());
     for (const auto &seed : impl_->rounded_seeds) {
         out.push_back({seed.name.empty() ? seed.id : seed.name, seed.amount,
-                       static_cast<double>(seed.count)});
+                       static_cast<double>(seed.count), seed.from_caller});
     }
     return out;
 }
