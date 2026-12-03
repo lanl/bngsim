@@ -461,7 +461,7 @@ def bngl_capability_report(
     # Issue #1792: a parameter folded at load is left out where nothing in the
     # model block reads it, and marked for bngsim's reader where something does.
     left_out, marked = _folded_parameters(model, read_by_actions)
-    gone, kept = _frozen.notes(left_out, marked)
+    gone, kept = _frozen.notes(left_out, marked, model)
     dropped += gone
     bngsim_only += kept
 
@@ -471,7 +471,8 @@ def bngl_capability_report(
 def _folded_parameters(
     model: Model, read_by_actions: Iterable[str] = ()
 ) -> tuple[list[str], list[str]]:
-    """The frozen parameters :func:`write_bngl` leaves out, and the ones it
+    """The frozen parameters and refused compartment sizes (issue #1992)
+    :func:`write_bngl` leaves out, and the ones it
     marks, read off the model block it writes (:mod:`bngsim.convert._frozen`).
     *read_by_actions* names what the actions after the block read, which
     stays."""
@@ -618,7 +619,8 @@ def write_bngl(
         ``setConcentration`` state changes. Its ``StateChange.target`` is a
         *codegen species name*, which this writer translates to the
         compartment-qualified pattern (``@comp:Mol()``) the model declares.
-        A parameter folded at load is left out or marked by what the model
+        A parameter folded at load, or a compartment size the model refuses
+        to change (issue #1992), is left out or marked by what the model
         block reads and by what the actions read in a value to evaluate
         (``setConcentration("A()", "f*0.5")`` keeps ``f``, marked; issue
         #1792). What an action sets is no read: a ``setParameter`` on a

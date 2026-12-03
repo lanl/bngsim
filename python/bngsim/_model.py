@@ -2139,7 +2139,12 @@ class Model:
         which the written network or its actions still read, has ``folded_at_load=`` and
         what it was folded into in a comment on its line, and is listed again
         in the model loaded from the file. (One that nothing in the network
-        reads is left out of the file.) The comment may be written by hand
+        reads is left out of the file.) A compartment size of the SBML model
+        in :attr:`unwritable_compartment_size_params` is written the same way
+        (issue #1992), since the file holds what the size was folded into as
+        a number: a marked one is listed here on the model loaded from
+        the file, and a write to one left out is refused as a name the model
+        has not. The comment may be written by hand
         on a parameter line of either format, to the same effect; one on a
         line that declares no parameter of the model says nothing.
 
@@ -2242,6 +2247,11 @@ class Model:
         of rebuilds at ``V ± h``, reload with
         ``Model.from_sbml(..., compartment_sizes={...})``; that refuses a size an
         assignment rule sets, which moves with what the rule reads.
+
+        A ``.net`` or ``.bngl`` that ``sbml_to_net`` or ``sbml_to_bngl`` writes
+        leaves one out where nothing in it reads the size, and marks it
+        otherwise, so the model loaded from the file has it in
+        :attr:`frozen_params` (issue #1992).
 
         Returns
         -------

@@ -176,9 +176,11 @@ class ConversionReport:
     # the protocol from its annotation. ``ok`` and ``lossy`` judge the network.
     sedml_lossy: list[str] = field(default_factory=list)
     # The parameters folded into a number when the source model loaded
-    # (Model.frozen_params), by what the written file does with each: left
-    # out, since nothing in it reads one, or marked with a folded_at_load
-    # comment (sbml_to_net and sbml_to_bngl, issue #1792). n_parameters is the
+    # (Model.frozen_params) and the compartment sizes it refuses to change
+    # (Model.unwritable_compartment_size_params, issue #1992), by what the
+    # written file does with each: left out, since nothing in it reads one, or
+    # marked with a folded_at_load comment (sbml_to_net and sbml_to_bngl,
+    # issue #1792). n_parameters is the
     # source model's count less the ones left out, which is the count the
     # structural check compares. New fields go after every older one, so a
     # report built by position keeps its meaning.
@@ -380,7 +382,8 @@ def sbml_to_net(
         mirror of :func:`net_to_sbml`'s ``bngl=`` (avoids the blanket-grid
         stiff-hang and exercises the trajectory the modeller actually ran). The
         parsed :class:`~bngsim.convert.ProtocolSpec` is attached to the report.
-        A parameter folded at load that one of its actions reads in a value it
+        A parameter folded at load, or a compartment size the model refuses
+        to change (issue #1992), that one of its actions reads in a value it
         evaluates stays in the network, marked (issue #1792).
     read_by_actions : iterable of str
         Further names that actions to be run on the network read, as for
