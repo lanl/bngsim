@@ -43,12 +43,15 @@ def _sbml(
     boundary: tuple[str, ...] = (),
     moving: dict[str, float] | None = None,
     catalyst: str | None = None,
+    boundary_reacts: bool = False,
 ) -> str:
     """Each of *species* decaying at k = 0.1, and one event at t = 1 that sets
     *sets*. A species in *boundary* is a boundary condition and does not decay.
     *moving* are parameters that are not constant, which an event may set.
     *catalyst* is a species that does not decay: it is a reactant and a product
-    of one more reaction, which consumes the first other species."""
+    of one more reaction, which consumes the first other species. With
+    *boundary_reacts* a boundary species is its decay's reactant all the same,
+    and the reaction does not change it."""
     moved = "".join(
         f'<parameter id="{pid}" value="{value!r}" constant="false"/>'
         for pid, value in (moving or {}).items()
@@ -65,7 +68,7 @@ def _sbml(
         f"</listOfReactants><kineticLaw>{_M}<apply><times/><ci>k</ci><ci>{sid}</ci></apply>"
         "</math></kineticLaw></reaction>"
         for sid in species
-        if sid not in boundary and sid != catalyst
+        if (boundary_reacts or sid not in boundary) and sid != catalyst
     )
     if catalyst is not None:
         first = next(sid for sid in species if sid != catalyst)
@@ -166,6 +169,16 @@ def test_a_boundary_species_gives_no_scale(tmp_path):
     """BNG2.pl does not integrate a ``$``-fixed species, so its value, however
     small or large, is no scale: A at 1e-9 is fixed, B and D are at 1e-3."""
     xml = _sbml({"A": 1e-9, "B": 1e-3, "D": 1e-3}, {"B": 2e-3}, boundary=("A",))
+    atol, _ = _tolerances(_convert(tmp_path, xml))
+    assert atol == pytest.approx(1e-8 * 1e-3, rel=1e-12, abs=0.0)
+
+
+def test_a_boundary_species_a_reaction_consumes_gives_no_scale(tmp_path):
+    """A is the reactant of a reaction and is held all the same: its 1e-9 is
+    no scale beside species at 1e-3 that move."""
+    xml = _sbml(
+        {"A": 1e-9, "B": 1e-3, "D": 1e-3}, {"B": 2e-3}, boundary=("A",), boundary_reacts=True
+    )
     atol, _ = _tolerances(_convert(tmp_path, xml))
     assert atol == pytest.approx(1e-8 * 1e-3, rel=1e-12, abs=0.0)
 
