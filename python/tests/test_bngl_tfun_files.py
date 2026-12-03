@@ -123,7 +123,9 @@ def fake_bng2(tmp_path, monkeypatch):
     bng2.write_text("# not run\n")
     fake = FakeBng2()
 
-    def run(bng2_path, scratch, workdir, *, timeout, source_name, cwd=None, env=None):
+    def run(
+        bng2_path, scratch, workdir, *, timeout, source_name, cwd=None, env=None, confine=None
+    ):
         fake.calls.append(cwd)
         net = workdir / f"{scratch.stem}.net"
         net.write_text(fake.net, encoding="utf-8")
@@ -499,11 +501,25 @@ def test_an_old_bionetgen_abort_on_tfun_says_which_version_to_use(tmp_path, monk
         'ABORT: Expecting operator argument in tfun("lin.tfun", dose) at "lin.tfun", dose)\n'
     ]
 
-    def run(*args, **kwargs):
-        return subprocess.CompletedProcess(args, 1, stdout=said[0], stderr="")
+    class Popen:
+        # BNG2.pl, as the loader starts it, aborting with what it said.
+        returncode = 1
+        stdout = stderr = None
+
+        def __init__(self, args, **kwargs):
+            self.args = args
+
+        def communicate(self, timeout=None):
+            return said[0], ""
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 1
 
     monkeypatch.setattr(_bngl_loader, "resolve_bng2", lambda explicit=None: bng2)
-    monkeypatch.setattr(_bngl_loader.subprocess, "run", run)
+    monkeypatch.setattr(_bngl_loader.subprocess, "Popen", Popen)
     (tmp_path / "m.bngl").write_text(BNGL, encoding="utf-8")
     with pytest.raises(bngsim.ModelError, match="needs BioNetGen 2.9.5 or later") as e:
         bngsim.Model.from_bngl(tmp_path / "m.bngl", bng2_pl=bng2, cache=False)

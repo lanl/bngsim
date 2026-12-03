@@ -65,10 +65,13 @@ import errno
 import json
 import math
 import os
+import pathlib
 import shlex
 import shutil
 import stat
 import sys
+import threading
+import time
 from collections.abc import Callable, Iterator
 from typing import Any, NoReturn
 
@@ -88,7 +91,8 @@ EXIT_USAGE = 2
 EXIT_REFUSED = 3
 #: A run started and failed (the solver gave up).
 EXIT_RUN_FAILED = 4
-#: A run took longer than its wall-clock limit.
+#: A run took longer than its wall-clock limit, or the command than its
+#: --deadline.
 EXIT_TIMEOUT = 5
 #: ``bngsim check``: the run finished and its check is not ok (an answer moved,
 #: a changed run raised or ran out of time, the run is not converged, no check
@@ -108,7 +112,7 @@ EXIT_CODES: dict[int, str] = {
     EXIT_USAGE: "usage error: the command line is wrong",
     EXIT_REFUSED: "refusal: the model cannot be simulated faithfully",
     EXIT_RUN_FAILED: "failed run: the solver gave up",
-    EXIT_TIMEOUT: "timeout: a run took longer than its limit",
+    EXIT_TIMEOUT: "timeout: a run took longer than its limit, or the command than --deadline",
     EXIT_CHECK_FAILED: "check not ok: the run's answer moved, or could not be checked",
     EXIT_NOT_CONVERGED: "not converged: the steady state the command was asked for was not found",
 }
@@ -174,7 +178,16 @@ def error_dict(error: BaseException) -> dict[str, Any]:
         error = UsageError(str(error), details=details or None)
     to_dict = getattr(error, "to_dict", None)
     if callable(to_dict):
-        return dict(to_dict())
+        d = dict(to_dict())
+        if d.get("code") == "run.timeout":
+            # The command's option, where the Python call's keyword is named.
+            d["remedies"] = [
+                {**r, "argument": "--timeout"}
+                if r.get("kind") == "pass_argument" and r.get("argument") == "timeout"
+                else r
+                for r in d.get("remedies") or []
+            ]
+        return d
     return {
         "type": type(error).__name__,
         "code": "error",
@@ -289,6 +302,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     inspect.add_argument("model", metavar="MODEL", help=_MODEL_HELP)
     _biomodels_arguments(inspect)
+    _command_deadline_argument(inspect)
     inspect.add_argument(
         "--limit",
         type=_limit,
@@ -343,7 +357,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--budget",
         type=_seconds,
         default=_DEFAULT_TIMEOUT,
-        help=f"seconds for all the checks' reruns (default {_DEFAULT_TIMEOUT:g})",
+        help=f"seconds for all the checks' reruns (default {_DEFAULT_TIMEOUT:g}); with "
+        "--deadline, no more than the deadline leaves",
     )
     _add_run_calls(sub, common)
     sub.add_parser("cache", help="the codegen artifact cache (bngsim cache --help)")
@@ -450,6 +465,7 @@ def _biomodels_arguments(p: argparse.ArgumentParser) -> None:
 def _model_arguments(p: argparse.ArgumentParser, *, network: bool = True) -> None:
     p.add_argument("model", metavar="MODEL", help=_MODEL_HELP)
     _biomodels_arguments(p)
+    _command_deadline_argument(p)
     if network:
         p.add_argument(
             "--network",
@@ -548,6 +564,19 @@ def _sensitivity_arguments(p: argparse.ArgumentParser) -> None:
 
 def _timeout_argument(p: argparse.ArgumentParser, help: str) -> None:
     p.add_argument("--timeout", type=_seconds, default=_DEFAULT_TIMEOUT, help=help)
+
+
+def _command_deadline_argument(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--deadline",
+        type=_seconds,
+        default=None,
+        metavar="SECONDS",
+        help="seconds the whole command may take, from its start: loading the model, "
+        "BNG2.pl, compiling the model's code, the run and a check's reruns (default: "
+        "none beyond each one's own limit). Past it, exit 5 with the phase it was in and "
+        "the seconds spent in each, and BNG2.pl or the compiler stopped",
+    )
 
 
 def _digest_arguments(p: argparse.ArgumentParser, *, species: bool = True) -> None:
@@ -785,6 +814,7 @@ def _add_run_calls(sub: Any, common: argparse.ArgumentParser) -> None:
         "generates the network first, under its own limit.",
     )
     bngl.add_argument("model", metavar="MODEL", help="a .bngl file")
+    _command_deadline_argument(bngl)
     _solver_arguments(bngl)
     bngl.add_argument(
         "--allow-lossy",
@@ -1257,7 +1287,11 @@ def _model_name(args: argparse.Namespace) -> str:
 
 
 def _inspect(args: argparse.Namespace) -> tuple[Any, str]:
-    description = _load_model(args).describe(limit=args.limit)
+    from bngsim import _phases
+
+    model = _load_model(args)
+    _phases.switch("describe")
+    description = model.describe(limit=args.limit)
     return dict(description), str(description) + "\n"
 
 
@@ -1555,6 +1589,19 @@ def _validate_out(args: argparse.Namespace) -> None:
             "--out",
             value=out,
         )
+    if (
+        suffixes != (".npz",)
+        and out.lower().endswith(".npz")
+        and pathlib.Path(out).suffix.lower() != ".npz"
+    ):
+        # Result.save reads the format from Path.suffix, which a name that is
+        # only a suffix (".npz") has none of, and so writes HDF5 there, or
+        # fails after the run without h5py. A bare ".h5" is HDF5 all the same.
+        _refuse(
+            f"--out {out!r} is a suffix with no name before it; name the file, as run.npz",
+            "--out",
+            value=out,
+        )
     if os.path.isdir(out):
         _refuse(f"--out {out!r} is a directory", "--out", value=out)
     parent = os.path.dirname(os.path.abspath(out))
@@ -1722,6 +1769,9 @@ def _load_for_run(
             _refuse_lost_doses(probe, rows, args, done, held_only=scanned is not None)
     if species and save:
         model.save_concentrations()
+    from bngsim import _phases
+
+    _phases.switch("run")
     return model, done
 
 
@@ -1826,11 +1876,18 @@ def _do_run(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
         # run_replicates bounds each replicate by its timeout: share the
         # command's limit among them, so all N together keep it.
         kw["timeout"] = args.timeout / args.replicates
+        started = time.monotonic()
         rows = sim.run_replicates(args.replicates, **kw)
+        args.run_seconds = time.monotonic() - started
         assert isinstance(rows, list)
         extra["seeds"] = [r.seed for r in rows]
         return Result.squeeze(rows), extra
-    return sim.run(**kw), extra
+    started = time.monotonic()
+    result = sim.run(**kw)
+    # The run's own time, which a check's reruns repeat: not the write of
+    # --out or the digest after it (issue #2016 review).
+    args.run_seconds = time.monotonic() - started
+    return result, extra
 
 
 @contextlib.contextmanager
@@ -1878,18 +1935,138 @@ def _sensitivity_names_from(args: argparse.Namespace) -> Iterator[None]:
         raise
 
 
+def _write_whole(path: str, write: Callable[[str], None]) -> None:
+    """Write *path* with ``write(name)``, put in place only once the file is
+    whole: a command its --deadline ends (issue #2016) leaves the file that
+    was there, not one cut short.
+
+    The writer writes a temporary file of the same suffix (its format is read
+    from the suffix of *path*, not of a file a link names), in a folder of its
+    own beside the file *path* names, or in the temporary folder where that one
+    cannot take it; :func:`_put_in_place` then puts it at *path*, holding the
+    lock a deadline takes, so that step is never cut short, and once the
+    deadline has fired it is not made. Where no folder can be made for it, or
+    the temporary file runs out of room (beside the one there; h5py may report
+    it as a RuntimeError), *path* is written directly instead, as without
+    --deadline, under the same lock; any other failure to write it is the
+    command's error, as it would be written directly, not a second try. Without
+    --deadline, and for a FIFO or another file that is not a regular one
+    (writing it may wait for a reader), the file is written directly, as it
+    always was."""
+    from bngsim import _phases
+
+    try:
+        st: os.stat_result | None = os.stat(path)
+    except OSError:
+        st = None
+    if not _phases.counting() or (st is not None and not stat.S_ISREG(st.st_mode)):
+        write(path)  # no deadline (as it always was), or a FIFO
+        return
+    with contextlib.ExitStack() as made:
+        try:
+            tmp: str | None = made.enter_context(_phases.scratch_file(path))
+        except Exception:
+            # No folder for a temporary file, beside the file or in the
+            # temporary folder: written directly below (round 15). A Stopping
+            # is not caught.
+            tmp = None
+        if tmp is not None:
+            try:
+                write(tmp)
+            except Exception as error:
+                # No room for the temporary file beside the file there: the
+                # file is written directly below, as without --deadline, which
+                # gives what that would, an error included. Any other failure
+                # would fail again there, after as long again, and with the
+                # deadline waiting on it (review of round 15): it is raised.
+                # A Stopping is not caught.
+                if not _out_of_room(error):
+                    raise
+            else:
+                with _phases.unless_stopping():
+                    _put_in_place(tmp, path, st)
+                    _phases.wrote(path)
+                return
+    # Written directly, as without --deadline, which waits for it.
+    with _phases.unless_stopping():
+        write(path)
+        _phases.wrote(path)
+
+
+#: The errors of a write that ran out of room on its file system.
+_NO_ROOM = frozenset(e for e in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) if e is not None)
+
+
+def _out_of_room(error: BaseException) -> bool:
+    """Whether *error*, or one it was raised from, is a write that ran out of
+    room: an OSError of :data:`_NO_ROOM`, or h5py's error that says so in its
+    text (its RuntimeError carries no errno)."""
+    import re
+
+    said = [os.strerror(e).lower() for e in _NO_ROOM]
+    seen: set[int] = set()
+    at: BaseException | None = error
+    while at is not None and id(at) not in seen:
+        seen.add(id(at))
+        if isinstance(at, OSError) and at.errno in _NO_ROOM:
+            return True
+        text = str(at).lower()
+        if any(s in text for s in said) or any(
+            re.search(rf"errno\s*=\s*{e}\b", text) for e in _NO_ROOM
+        ):
+            return True
+        at = at.__cause__ or at.__context__
+    return False
+
+
+def _put_in_place(tmp: str, path: str, st: os.stat_result | None) -> None:
+    """Put the whole file *tmp* at *path*, under the deadline's lock: written
+    into *path* in place, as writing it directly would, so a new file gets the
+    mode and the ACL its folder hands down, and one that is there keeps a link,
+    every hard link, its owner, ACLs and attributes, and is refused where it is
+    not writable. If that copy runs out of room on the file system *tmp* is
+    on too, *tmp* is read into memory and removed, and the file written in
+    place again with the room that frees; elsewhere (*tmp* in the temporary
+    folder) removing it frees none there, so the error is raised, as a direct
+    write that ran out of room raises it."""
+    import shutil
+
+    del st  # the file is written in place whatever it was
+    try:
+        with open(tmp, "rb") as src, open(path, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+    except OSError as error:
+        if error.errno not in _NO_ROOM:
+            raise  # refused (a file not writable): as writing it directly is
+        try:
+            shared = os.stat(tmp).st_dev == os.stat(path).st_dev
+        except OSError:
+            shared = False
+        if not shared:
+            raise  # removing tmp would free nothing where the file is
+        with open(tmp, "rb") as src:
+            data = src.read()
+        os.unlink(tmp)  # the room it held, for the file in place
+        with open(path, "wb") as dst:
+            dst.write(data)
+
+
 def _write_out(result: Any, args: argparse.Namespace) -> str | None:
     if args.out is None:
         return None
     lower = args.out.lower()
-    if lower.endswith((".csv", ".tsv")):
-        result.to_csv(
-            args.out,
-            kind=args.out_kind or "observables",
-            sep="\t" if lower.endswith(".tsv") else ",",
-        )
-    else:
-        result.save(args.out)
+
+    def write(where: str) -> None:
+        if lower.endswith((".csv", ".tsv")):
+            result.to_csv(
+                where,
+                kind=args.out_kind or "observables",
+                sep="\t" if lower.endswith(".tsv") else ",",
+            )
+        else:
+            result.save(where)
+
+    _write_whole(args.out, write)
     return os.path.abspath(args.out)
 
 
@@ -1954,6 +2131,9 @@ def _experiment(
             # before it would say it too (as run-bngl has it).
             warnings.simplefilter("ignore", ConversionWarning)
             model, protocol = _load_model(args)
+            from bngsim import _phases
+
+            _phases.switch("run")
             # What run_protocol refuses before anything runs.
             _check_runnable(protocol, allow_lossy=args.allow_lossy)
     except ConversionError as error:
@@ -1970,8 +2150,10 @@ def _experiment(
             f"it has none: its runs are {', '.join(sorted(methods)) or 'none'}",
             "--seed",
         )
+    started = time.monotonic()
     with _deadline(args.timeout, "run_protocol"):
         ran = run_protocol(model, protocol, allow_lossy=args.allow_lossy, **_given(args, "seed"))
+    ran_for = time.monotonic() - started
     out_dir = None
     if args.out is not None:
         os.makedirs(args.out, exist_ok=True)
@@ -1997,23 +2179,23 @@ def _experiment(
     # written, and warns why where it does not (a lossy step, an algorithm
     # BNGsim does not have).
     recorded = bool(to_check) and all(r.record["run"]["experiment"] for r in to_check)
+    # One result's time, which one rerun repeats (_check_budget): not the
+    # protocol's whole time, which reserved a rerun's overrun once per run
+    # and cut the checks of a many-run experiment to nothing (review of
+    # round 15).
+    args.run_seconds = ran_for / max(len(to_check), 1)
     if not recorded:
         lines.append(
             "no run is recorded as the experiment as it is written; the warning above says why"
         )
-    budget = None
-    if checking is not None and to_check:
-        budget = args.budget / len(to_check)
     ok = True
     digest_kw = {"species": args.species, "max_columns": args.max_columns}
-    runs = []
+    # Each run's digest and arrays first, as `bngsim run --experiment` gives
+    # them, then for check each result's check: a --deadline that ends the
+    # checks still gives the runs, as details.finished (issue #2016).
+    made: list[tuple[int, Any, list[tuple[str, dict[str, Any], Any, Any, list[str]]]]] = []
+    chunks: list[list[str]] = []
     for i, run in enumerate(ran):
-        entry: dict[str, Any] = {
-            "index": i,
-            "kind": run.kind,
-            "label": run.label,
-            "method": run.method,
-        }
         name = f"{i}" + (f"-{_file_word(run.label)}" if run.label else "")
         parts: list[tuple[str, tuple[Any, ...], tuple[float, ...]]] = []
         if run.result is not None:
@@ -2022,6 +2204,7 @@ def _experiment(
             parts.append(("", run.scan_results, run.scan_values))
         if run.backward_results:
             parts.append(("backward", run.backward_results, run.backward_values))
+        blocks = []
         for side, results, values in parts:
             result = (
                 results[0] if len(results) == 1 and not values else Result.squeeze(list(results))
@@ -2035,45 +2218,114 @@ def _experiment(
                 block["values"] = [float(v) for v in values]
             if out_dir is not None:
                 path = os.path.join(out_dir, name + (f"-{side}" if side else "") + ".npz")
-                result.save(path)
+                # Whole or not at all under --deadline, as run-bngl's (#2016).
+                _write_whole(path, result.save)
                 block["out"] = path
-            lines.append(
+            chunk = [
                 f"run {i}"
                 + (f" ({run.label})" if run.label else "")
                 + f", {run.kind}{' ' + side if side else ''}: {digest}"
-            )
-            if checking is not None:
-                checks, require = checking
-                reports = [r.check(checks, require=require, budget=budget) for r in results]
-                ok = ok and all(report["ok"] for report in reports)
-                if values:
-                    block["checks"] = [dict(report) for report in reports]
+            ]
+            chunks.append(chunk)
+            blocks.append((side, block, results, values, chunk))
+        made.append((i, run, blocks))
+    tail = []
+    if not made:
+        tail.append(f"{loaded['file']} makes no run")
+    if out_dir:
+        tail.append(f"arrays written to {out_dir}")
+
+    def answer() -> tuple[dict[str, Any], list[str]]:
+        runs = []
+        for i, run, blocks in made:
+            entry: dict[str, Any] = {
+                "index": i,
+                "kind": run.kind,
+                "label": run.label,
+                "method": run.method,
+            }
+            for side, block, *_ in blocks:
+                if side:
+                    entry[side] = dict(block)
                 else:
-                    block["check"] = dict(reports[0])
+                    entry.update(block)
+            runs.append(entry)
+        payload = {
+            "model": _model_name(args),
+            "experiment": loaded,
+            "recorded_as_experiment": recorded,
+            "runs": runs,
+            "out": out_dir,
+        }
+        return payload, lines + [line for chunk in chunks for line in chunk] + tail
+
+    if checking is None or not to_check:
+        payload, text = answer()
+        return payload, text, ok
+    from bngsim import _phases
+
+    checks, require = checking
+    budget = _check_budget(args)
+    if args.deadline is not None:
+        # A copy of its own: the deadline's thread reads it while this one goes
+        # on to add the checks.
+        finished, text = answer()
+        _FINISHED[0] = (_json_safe(finished), "\n".join(text))
+    note = ""
+    if budget < args.budget:
+        # The deadline, not --budget, was the limit: say so where a report
+        # says to pass a larger budget (issue #2016).
+        note = (
+            f" The budget was {budget:.3g} s, what --deadline {args.deadline:g} left of "
+            f"--budget {args.budget:g}: a later --deadline gives the checks more time."
+        )
+    cut = False
+    left = len(to_check)
+    checking_since = time.monotonic()
+
+    def share() -> float:
+        # Without --deadline, each result's check has an even share of
+        # --budget, as it always had. Under it, each has an even share of what
+        # is left then, of --budget and of the deadline: a check that overran
+        # its share leaves the later ones less, so they report timeout (exit
+        # 6) rather than the deadline ending the command (review of round 15).
+        nonlocal left
+        if args.deadline is None or left == len(to_check):
+            left -= 1
+            return budget / len(to_check)
+        spent = time.monotonic() - checking_since
+        now = max(min(budget - spent, _check_budget(args)), 1e-3)
+        given, left = now / max(left, 1), left - 1
+        return given
+
+    with _phases.phase("check"):
+        for _, run, blocks in made:
+            for _side, block, results, values, chunk in blocks:
+                reports = [r.check(checks, require=require, budget=share()) for r in results]
+                ok = ok and all(report["ok"] for report in reports)
+                given = [dict(report) for report in reports]
+                for report in given:
+                    if note and any(
+                        c.get("status") == "timeout" for c in report.get("checks", [])
+                    ):
+                        report["next"] = (report.get("next") or "") + note
+                        cut = True
                 if values:
-                    lines.extend(
+                    block["checks"] = given
+                    chunk.extend(
                         f"{run.experiment.scan_parameter} = {v:g}: {report}"
                         for v, report in zip(values, reports, strict=True)
                     )
                 else:
-                    lines.append(str(reports[0]))
-            if side:
-                entry[side] = block
-            else:
-                entry.update(block)
-        runs.append(entry)
-    if not runs:
-        lines.append(f"{loaded['file']} makes no run")
-    if out_dir:
-        lines.append(f"arrays written to {out_dir}")
-    payload = {
-        "model": _model_name(args),
-        "experiment": loaded,
-        "recorded_as_experiment": recorded,
-        "runs": runs,
-        "out": out_dir,
-    }
-    return payload, lines, ok
+                    block["check"] = given[0]
+                    chunk.append(str(reports[0]))
+    _FINISHED[0] = None
+    payload, text = answer()
+    if note:
+        payload["budget"] = {"given": float(args.budget), "limit": budget, "cut_by": "--deadline"}
+        if cut:
+            text.append(note.strip())
+    return payload, text, ok
 
 
 class _NotOk(Exception):
@@ -2122,13 +2374,64 @@ def _check(args: argparse.Namespace) -> tuple[Any, str]:
         return payload, text
     result, extra = _do_run(args)
     payload, lines = _run_payload(result, args, extra)
-    report = result.check(checks, require=require, budget=args.budget)
+    from bngsim import _phases
+
+    budget = _check_budget(args)
+    # A rerun tests its timeout only between its output points, so one can
+    # overrun the reserve; the run is not lost if the deadline ends the checks.
+    if args.deadline is not None:
+        # A copy of its own: the deadline's thread reads it while this one goes
+        # on to add the report to the payload.
+        _FINISHED[0] = (_json_safe(payload), "\n".join(lines))
+    with _phases.phase("check"):
+        report = result.check(checks, require=require, budget=budget)
+    _FINISHED[0] = None
     payload["check"] = dict(report)
     lines.append(str(report))
+    if budget < args.budget:
+        # The deadline, not --budget, was the limit: say so where the report
+        # says to pass a larger budget (issue #2016).
+        payload["budget"] = {"given": float(args.budget), "limit": budget, "cut_by": "--deadline"}
+        if any(c.get("status") == "timeout" for c in payload["check"].get("checks", [])):
+            note = (
+                f" The budget was {budget:.3g} s, what --deadline {args.deadline:g} left of "
+                f"--budget {args.budget:g}: a later --deadline gives the checks more time."
+            )
+            payload["check"]["next"] = (payload["check"].get("next") or "") + note
+            lines.append(note.strip())
     text = "\n".join(lines) + "\n"
     if not report["ok"]:
         raise _CheckNotOk(payload, text)
     return payload, text
+
+
+#: What --deadline keeps back from the check's reruns, for the report and the
+#: output after them: at most this, and a tenth of the deadline below 50 s.
+_DEADLINE_RESERVE = 5.0
+
+#: And, per second the run itself took, this many more: a rerun's timeout is
+#: first tested some way into it, after its setup and its first output steps,
+#: so one started near the end of its budget overruns it by up to about a run.
+_RERUN_OVERRUN = 1.5
+
+
+def _check_budget(args: argparse.Namespace) -> float:
+    """``--budget``, or the time ``--deadline`` leaves less a reserve where that
+    is shorter (issue #2016): the run and the report of the checks that fit come
+    back, with those that do not as ``timeout``, rather than the deadline
+    ending the command with neither."""
+    from bngsim import _phases
+
+    spent = _phases.elapsed()
+    if args.deadline is None or spent is None:
+        return float(args.budget)
+    ran = getattr(args, "run_seconds", None)
+    if ran is None:
+        ran = _phases.snapshot()[1].get("run", 0.0)
+    reserve = min(_DEADLINE_RESERVE, 0.1 * args.deadline) + _RERUN_OVERRUN * ran
+    # check() takes a budget > 0: none left is one too short for any rerun. The
+    # floor is the deadline's; a smaller --budget is kept as given.
+    return min(float(args.budget), max(args.deadline - spent - reserve, 1e-3))
 
 
 def _require_known(require: list[str]) -> None:
@@ -2311,8 +2614,11 @@ def _steady_payload(
     if args.out is not None:
         import numpy as np
 
-        with open(args.out, "wb") as f:
-            np.savez(f, **arrays)
+        def savez(where: str) -> None:
+            with open(where, "wb") as f:
+                np.savez(f, **arrays)
+
+        _write_whole(args.out, savez)
         out = os.path.abspath(args.out)
     return {
         "model": _model_name(args),
@@ -2464,6 +2770,9 @@ def _run_bngl(args: argparse.Namespace) -> tuple[Any, str]:
         # too (as bngsim.run_bngl has it).
         warnings.simplefilter("ignore", ConversionWarning)
         model, protocol = Model.from_bngl(args.model, protocol=True)
+        from bngsim import _phases
+
+        _phases.switch("run")
     from bngsim._protocol_run import _check_runnable, _method_of
     from bngsim.convert._protocol import Experiment
 
@@ -2526,7 +2835,7 @@ def _run_bngl(args: argparse.Namespace) -> tuple[Any, str]:
                 block["values"] = [float(v) for v in values]
             if out_dir is not None:
                 path = os.path.join(out_dir, name + (f"-{side}" if side else "") + ".npz")
-                result.save(path)
+                _write_whole(path, result.save)
                 block["out"] = path
             if side:
                 entry[side] = block
@@ -2665,9 +2974,15 @@ _HELD: list[tuple[int, int]] = []
 #: writes its error as.
 _AS_JSON: list[bool] = [False]
 
+#: A copy of standard error, held while a --deadline runs: where it writes its
+#: error when --json does not hold standard error.
+_STDERR: list[int] = [-1]
+
 
 @contextlib.contextmanager
-def _deadline(seconds: float, call: str) -> Iterator[None]:
+def _deadline(
+    seconds: float, call: str, report: Callable[[float], None] | None = None
+) -> Iterator[None]:
     """Bound a call that takes no ``timeout`` of its own by *seconds* of wall
     clock: the steady-state calls, ``run_until`` and ``run_protocol``.
 
@@ -2675,7 +2990,8 @@ def _deadline(seconds: float, call: str) -> Iterator[None]:
     watchdog thread reports a :class:`~bngsim.SimulationTimeout` as the
     command reports any error (exit 5, with what standard error held), and ends
     the process there, the call still running. The call itself runs where it
-    would without a limit, on the main thread."""
+    would without a limit, on the main thread. *report*, given the seconds
+    elapsed, makes that report instead (a command's ``--deadline``)."""
     import threading
     import time
 
@@ -2687,7 +3003,11 @@ def _deadline(seconds: float, call: str) -> Iterator[None]:
         with lock:
             if done[0]:
                 return
-            _expire(call, seconds, time.monotonic() - start)
+            elapsed = time.monotonic() - start
+            if report is not None:
+                report(elapsed)
+            else:
+                _expire(call, seconds, elapsed)
 
     # A limit past what a timer can wait (about 292 years) is no limit.
     watchdog = threading.Timer(min(seconds, threading.TIMEOUT_MAX), expire)
@@ -2701,6 +3021,44 @@ def _deadline(seconds: float, call: str) -> Iterator[None]:
         watchdog.cancel()
 
 
+@contextlib.contextmanager
+def _command_deadline(args: argparse.Namespace) -> Iterator[None]:
+    """Bound the whole command by ``--deadline`` seconds, from before its model
+    is loaded (issue #2016)."""
+    seconds = getattr(args, "deadline", None)
+    if seconds is None:
+        yield
+        return
+    import time
+
+    from bngsim import _phases
+
+    start = time.monotonic()
+    with contextlib.suppress(OSError):
+        _STDERR[0] = os.dup(2)
+    # The listing of the processes the command inherits counts against it too.
+    _phases.begin("load", at=start, within=seconds)
+    _FINISHED[0] = None
+    try:
+        with _deadline(
+            max(seconds - (time.monotonic() - start), 1e-3),
+            "the command",
+            report=lambda elapsed: _expire_command(seconds, elapsed),
+        ):
+            yield
+    finally:
+        _phases.end()
+        _FINISHED[0] = None
+        if _STDERR[0] >= 0:
+            os.close(_STDERR[0])
+            _STDERR[0] = -1
+
+
+#: The output of a run ``check`` has finished, while its checks run: what the
+#: deadline's error carries if it ends them (issue #2016).
+_FINISHED: list[tuple[dict[str, Any], str] | None] = [None]
+
+
 def _expire(call: str, seconds: float, elapsed: float) -> None:
     """Report that *call* ran out of time, and end the process. Called on the
     watchdog's thread, with the call still running on the main thread."""
@@ -2712,18 +3070,149 @@ def _expire(call: str, seconds: float, elapsed: float) -> None:
         timeout=seconds,
         elapsed=elapsed,
     )
-    for stream in (sys.stdout, sys.stderr):
-        with contextlib.suppress(Exception):
-            stream.flush()
-    _flush_c_stdio()
-    fd, log = 2, ""
-    if _HELD:
-        fd, held = _HELD[-1]
-        log = _read_all(held)
+    from bngsim._error_codes import pass_argument
+
+    error._remedies = [pass_argument("--timeout")]  # the command's option, not the keyword
+    _end_with(error)
+
+
+#: What a command was doing in each phase its --deadline names (issue #2016).
+_DOING = {
+    "load": "loading the model",
+    "describe": "describing the model",
+    "generate": "generating the network (BNG2.pl)",
+    "compile": "compiling the model's code",
+    "run": "running",
+    "check": "checking the run",
+}
+
+
+def _expire_command(seconds: float, elapsed: float) -> None:
+    """Report that the command ran past its ``--deadline``, in which phase and
+    after how long in each, and end the process. Called on the watchdog's
+    thread, with the command still running on the main thread. Whatever goes
+    wrong in making the report, the process ends with exit 5."""
     try:
+        error = _deadline_error(seconds, elapsed)
+    except Exception:
+        from bngsim._error_codes import pass_argument
+        from bngsim._exceptions import SimulationTimeout
+
+        error = SimulationTimeout(
+            f"the command took longer than {seconds:g} s, its --deadline, and was stopped",
+            timeout=seconds,
+            # The inner timer starts after the start-up listing: never below the
+            # limit, as the full report gives it.
+            elapsed=max(elapsed, seconds),
+        )
+        error._details = {**error.details, "limit": "--deadline"}
+        error._remedies = [pass_argument("--deadline")]
+    _end_with(error)
+
+
+def _deadline_error(seconds: float, elapsed: float) -> BaseException:
+    """The ``run.timeout`` error a command's ``--deadline`` ends it with."""
+    from bngsim import _phases
+    from bngsim._error_codes import pass_argument
+    from bngsim._exceptions import SimulationTimeout
+
+    # One instant for all of it: a file --out was writing as the deadline
+    # fired is waited for, and is then listed as written (issue #2016).
+    phase, spent, elapsed, written = _phases.halt()
+    phases = {name: round(t, 3) for name, t in spent.items()}
+    where = ", ".join(f"{name} {t:.1f} s" for name, t in phases.items())
+    error = SimulationTimeout(
+        f"the command took longer than {seconds:g} s, its --deadline, and was stopped "
+        f"while {_DOING.get(phase or '', phase or 'starting')} ({where})",
+        timeout=seconds,
+        elapsed=max(elapsed, seconds),
+    )
+    error._details = {
+        **error.details,
+        "limit": "--deadline",
+        "phase": phase,
+        "phases": phases,
+        "written": written,
+    }
+    message = error.args[0]
+    if written:
+        message += ". It wrote " + ", ".join(written) + " whole"
+    finished = _FINISHED[0]
+    if finished is not None:  # set only while the checks run, in any phase
+        # The run finished and the checks did not: its output, as `bngsim run`
+        # prints it, so the deadline does not cost the run.
+        payload, text = finished
+        error._details["finished"] = _json_safe(payload)
+        if _AS_JSON[0]:
+            message += (
+                ". The run had finished: its output, as `bngsim run` prints it, is "
+                "the error's details.finished"
+            )
+        else:
+            message += ". The run had finished, as `bngsim run` prints it:\n" + text
+    error.args = (message,)
+    error._remedies = [pass_argument("--deadline")]
+    return error
+
+
+#: Held by the watchdog that ends the process: two limits that run out at once
+#: report one error.
+_ENDING = threading.Lock()
+
+
+#: Seconds the end of a command waits for its children to be stopped and its
+#: scratch removed, before it reports and ends regardless.
+_STOP_WAIT = 10.0
+
+
+def _stop_quietly() -> None:
+    from bngsim import _phases
+
+    with contextlib.suppress(Exception):
+        _phases.stop_children()
+
+
+def _end_with(error: BaseException) -> None:
+    """Stop the command's child processes, report *error* as the command reports
+    any error (exit 5), and end the process."""
+
+    _ENDING.acquire()  # never released: the process ends here
+    try:
+        # Bounded: a stop stuck in a stalled file system (removing a folder)
+        # must not keep the command past its limit for long.
+        stopper = threading.Thread(target=_stop_quietly, daemon=True)
+        try:
+            stopper.start()
+        except RuntimeError:
+            # No thread to be had (the process at its limit): stopped here,
+            # unbounded, rather than not at all and with no report (round 14).
+            _stop_quietly()
+        else:
+            stopper.join(_STOP_WAIT)
+        # A stop the wait gave up on may be in the sweep, between pausing a
+        # process and killing it: what it paused is killed here, and it pauses
+        # none after (round 15).
+        _kill_paused()
+        for stream in (sys.stdout, sys.stderr):
+            with contextlib.suppress(Exception):
+                stream.flush()
+        _flush_c_stdio()
+        # Not fd 2 itself: a build (AMICI's) may have pointed it at its log.
+        fd, log = (_STDERR[0] if _STDERR[0] >= 0 else 2), ""
+        if _HELD:
+            fd, held = _HELD[-1]
+            log = _read_all(held)
         _write_fd(fd, _error_text(error, _AS_JSON[0], log))
     finally:
+        _kill_paused()  # where the report failed before it
         os._exit(EXIT_TIMEOUT)
+
+
+def _kill_paused() -> None:
+    from bngsim import _phases
+
+    with contextlib.suppress(Exception):
+        _phases.kill_paused(seal=True)
 
 
 def _read_all(fd: int) -> str:
@@ -2914,9 +3403,10 @@ def _command_word(argv: list[str]) -> int | None:
 def main(argv: list[str] | None = None) -> int:
     """``bngsim`` and ``python -m bngsim``. Returns the exit code, except where
     a call with no time limit of its own (``run-until``, the steady-state
-    commands, ``run-bngl``) runs past ``--timeout``: the process then ends
-    there with exit 5 (``os._exit``, so no ``atexit`` handler runs), whoever
-    called this, since the call cannot be stopped in its thread."""
+    commands, ``run-bngl``) runs past ``--timeout``, or any command past its
+    ``--deadline``: the process then ends there with exit 5 (``os._exit``, so
+    no ``atexit`` handler runs), whoever called this, since the call cannot be
+    stopped in its thread."""
     args_list = list(sys.argv[1:] if argv is None else argv)
     as_json = "--json" in args_list
     if sys.stdout is None or sys.stderr is None:
@@ -2988,7 +3478,8 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 with _stdout_to_stderr() as emit:
                     try:
-                        payload, text = _COMMANDS[args.command](args)
+                        with _command_deadline(args):
+                            payload, text = _COMMANDS[args.command](args)
                     except _NotOk as not_ok:
                         # A finished check that is not ok, or a steady state
                         # not found, is an answer, not an error: it goes to

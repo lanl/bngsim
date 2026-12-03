@@ -867,9 +867,17 @@ def build_engine(amici: Any, sbml: str) -> Engine | str:
             reason = "AMICI could not build it"
         return f"{reason} (an earlier try; remove {failed} to build it again)"
     if not cached:
+        from contextlib import ExitStack
+
+        from bngsim import _phases
+
         staging = root / f".building_{name}_{os.getpid()}"
         log = root / f".building_{name}_{os.getpid()}.log"
         errors: list[str] = []
+        # Removed by a command's --deadline too, which runs no finally (#2016).
+        registered = ExitStack()
+        registered.enter_context(_phases.scratch(staging))
+        registered.enter_context(_phases.scratch(log))
         try:
             root.mkdir(parents=True, exist_ok=True)
             _remove_dead_staging(root)
@@ -920,6 +928,7 @@ def build_engine(amici: Any, sbml: str) -> Engine | str:
             shutil.rmtree(staging, ignore_errors=True)
             with suppress(OSError):
                 log.unlink()
+            registered.close()
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

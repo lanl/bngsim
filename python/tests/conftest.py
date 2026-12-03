@@ -431,7 +431,8 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "working directory removed under it, which Windows refuses (#1761), and "
         "the empty PATH the no-compiler error test runs under (#1702), and the "
         "bngsim command's tests that write through C's stdio with ctypes.CDLL(None) "
-        "and close standard output with a shell (#1708)",
+        "and close standard output with a shell (#1708), and the /bin/sh stand-in "
+        "BNG2.pl and compiler --deadline stops (#2016)",
     ),
     (
         "RLIMIT_AS",

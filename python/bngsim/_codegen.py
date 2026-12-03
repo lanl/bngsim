@@ -26,7 +26,6 @@ import os
 import platform
 import re
 import shlex
-import signal
 import struct
 import subprocess
 import sys
@@ -39,7 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from bngsim import _codegen_toolchain as _toolchain
-from bngsim import _notices, _term_order
+from bngsim import _notices, _phases, _term_order
 from bngsim._exceptions import CodegenBuildError, CodegenToolchainError
 
 if TYPE_CHECKING:
@@ -171,6 +170,7 @@ def mir_fallback_available() -> bool:
     return bool(HAS_MIR) and _codegen_jit_setting() != "cc"
 
 
+@_phases.marked("compile")  # with the MIR fallback's check compile (#2016)
 def prepare_model_codegen_artifact(
     model, jit_backend: str, *, check_fallback: bool = False
 ) -> tuple[str, Path | str | None]:
@@ -5977,21 +5977,9 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
     reparented to PID 1 and keeps compiling, pegging a core for tens of minutes
     on a genome-scale source. We launch each compile in its own session /
     process group (see ``_run_compile``) so the whole tree can be torn down."""
-    if os.name == "posix":
-        # already gone, or reaped between getpgid and killpg
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    else:
-        # CREATE_NEW_PROCESS_GROUP only governs Ctrl-C/Ctrl-Break delivery, not
-        # tree teardown — taskkill /T reaps the MSVC backend children.
-        with contextlib.suppress(FileNotFoundError, OSError):
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                capture_output=True,
-                check=False,
-            )
-    with contextlib.suppress(ProcessLookupError, OSError):
-        proc.kill()  # belt-and-suspenders for the direct child
+    from bngsim._phases import kill_group
+
+    kill_group(proc)
 
 
 # The process each POSIX compile runs under (issue #1552), started as
@@ -6090,6 +6078,10 @@ os._exit(1 if status is None else os.waitstatus_to_exitcode(status))
 #: killing it outright. It kills its compiler at once, so this is only a bound.
 _SUPERVISOR_GRACE_S = 10.0
 
+#: The same wait when a command's --deadline ends it (issue #2016), which is
+#: kept short: the command reports and exits once its children are gone.
+_DEADLINE_GRACE_S = 2.0
+
 
 def _compile_supervisor_python() -> str | None:
     """The interpreter to run :data:`_COMPILE_SUPERVISOR` with, or ``None`` to run
@@ -6127,13 +6119,62 @@ def _run_compile(
     nobody else would). Letting go of it here, on a timeout or an abort, is the
     same signal to it.
     """
+    import shutil
+    import tempfile
+
+    from bngsim import _phases
+
+    if _phases.counting():
+        # Under a command's --deadline, the compiler's own temporary files go
+        # to a folder the deadline removes: killed, it cannot (issue #2016).
+        with _phases.made(lambda: tempfile.mkdtemp(prefix="bngsim-cc-tmp-")) as tmp:
+            try:
+                # TMPDIR for cc and clang, TMP and TEMP for MSVC's cl.
+                scratch_env = {"TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
+                return _run_compile_in(
+                    cmd, cwd=cwd, timeout=timeout, env={**(env or os.environ), **scratch_env},
+                    abandon=abandon,
+                )  # fmt: skip
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+    return _run_compile_in(cmd, cwd=cwd, timeout=timeout, env=env, abandon=abandon)
+
+
+def _run_compile_in(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    timeout: float | None = None,
+    env: dict[str, str] | None = None,
+    abandon: tuple[Path, ...] = (),
+) -> subprocess.CompletedProcess:
+    """:func:`_run_compile` with its environment settled."""
     supervisor = _compile_supervisor_python()
     if supervisor is None:
         return _run_compile_unsupervised(cmd, cwd=cwd, timeout=timeout, env=env)
 
+    from bngsim import _phases
+
     watch_r, watch_w = os.pipe()
-    try:
-        proc = subprocess.Popen(
+    held = threading.Lock()
+    watch = [watch_w]
+
+    def let_go(proc: subprocess.Popen, grace: float) -> None:
+        # Letting go of the pipe is what tells the supervisor to kill the
+        # compile and remove its files. Once only: a command's deadline
+        # (issue #2016) calls this from another thread.
+        with held:
+            if watch[0] < 0:
+                return
+            os.close(watch[0])
+            watch[0] = -1
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(proc)
+
+    def start() -> subprocess.Popen:
+        return subprocess.Popen(
             [
                 supervisor,
                 "-I",
@@ -6155,27 +6196,29 @@ def _run_compile(
             encoding=_toolchain.TOOL_OUTPUT_ENCODING,
             errors="replace",
         )
+
+    running = contextlib.ExitStack()
+    try:
+        proc = running.enter_context(
+            _phases.started(start, lambda p: let_go(p, _DEADLINE_GRACE_S))
+        )
     except BaseException:
         os.close(watch_w)
         raise
     finally:
         os.close(watch_r)
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except BaseException:
-        # Letting go of the pipe is what tells the supervisor to kill the
-        # compile and remove its files.
-        os.close(watch_w)
-        watch_w = -1
+    with running:
         try:
-            proc.wait(timeout=_SUPERVISOR_GRACE_S)
-        except subprocess.TimeoutExpired:
-            _kill_process_group(proc)
-        proc.communicate()
-        raise
-    finally:
-        if watch_w >= 0:
-            os.close(watch_w)
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except BaseException:
+            let_go(proc, _SUPERVISOR_GRACE_S)
+            proc.communicate()
+            raise
+        finally:
+            with held:
+                if watch[0] >= 0:
+                    os.close(watch[0])
+                    watch[0] = -1
     if proc.returncode == 127 and stderr.startswith(_SUPERVISOR_SPAWN_FAILED):
         code = int(stderr[len(_SUPERVISOR_SPAWN_FAILED) :].split()[0])
         raise OSError(code, os.strerror(code), cmd[0])
@@ -6199,27 +6242,28 @@ def _run_compile_unsupervised(
         # CREATE_NEW_PROCESS_GROUP is Windows-only; this branch only runs there.
         popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
 
-    proc = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        **popen_kwargs,
-        encoding=_toolchain.TOOL_OUTPUT_ENCODING,
-        errors="replace",
-    )
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_process_group(proc)
-        proc.communicate()  # reap the killed group before propagating
-        raise
-    except BaseException:
-        _kill_process_group(proc)
-        proc.communicate()
-        raise
+    from bngsim import _phases
+
+    def start() -> subprocess.Popen:
+        return subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            **popen_kwargs,
+            encoding=_toolchain.TOOL_OUTPUT_ENCODING,
+            errors="replace",
+        )
+
+    with _phases.started(start, _kill_process_group) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except BaseException:  # a timeout or an abort: reap the killed group first
+            _kill_process_group(proc)
+            proc.communicate()
+            raise
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
@@ -6306,11 +6350,34 @@ def _compile_sharded(
     UUID / build id and the linked library's name is relative. The scratch
     directory is removed on the way out.
     """
-    import concurrent.futures
-    import shutil
     import tempfile
 
-    work = Path(tempfile.mkdtemp(prefix=_shard_dir_prefix(), dir=CACHE_DIR))
+    from bngsim import _phases
+
+    # Made and registered as one step, so a command's --deadline, which runs no
+    # finally, removes it too, and none is made once it has fired (#2016).
+    with _phases.made(lambda: tempfile.mkdtemp(prefix=_shard_dir_prefix(), dir=CACHE_DIR)) as made:
+        work = Path(made)
+        _compile_shards(
+            driver_src, units, work, tmp_so_path, opt_flag, jobs, timeout, compiler, extra_flags
+        )
+
+
+def _compile_shards(
+    driver_src: str,
+    units: list[str],
+    work: Path,
+    tmp_so_path: Path,
+    opt_flag: str,
+    jobs: int,
+    timeout: float | None,
+    compiler: list[str],
+    extra_flags: tuple[str, ...] | list[str],
+) -> None:
+    """:func:`_compile_sharded` in its work directory, which it removes."""
+    import concurrent.futures
+    import shutil
+
     try:
         names: list[tuple[str, str]] = []  # (c_name, o_name), link order
         # Always UTF-8: the generated source carries non-ASCII comment glyphs
@@ -6329,9 +6396,13 @@ def _compile_sharded(
                 )
                 for cn, on in names
             ]
-            # Surface the first failure (cancels not-yet-started compiles).
-            for fut in concurrent.futures.as_completed(futures):
-                fut.result()
+            # Surface the first failure, and start no compile after it.
+            try:
+                for fut in concurrent.futures.as_completed(futures):
+                    fut.result()
+            except BaseException:
+                ex.shutdown(wait=True, cancel_futures=True)
+                raise
 
         linked = f"linked{tmp_so_path.suffix}"
         link_cmd = (
@@ -6415,12 +6486,29 @@ def compile_rhs(c_source: str, model_hash: str) -> Path:
         logger.debug("Using cached codegen lib: %s", so_path)
         return so_path
 
+    from bngsim import _phases
+
     # Compile to process-unique temp paths, then os.replace() into the cached
     # name. Concurrent Dask workers race to build the same model_hash; writing
     # to shared paths risks a compiler reading a half-written .c or a caller
     # loading a partially-linked .so. os.replace() is atomic on POSIX/Windows.
     token = f"{os.getpid()}_{next(_compile_counter)}"
     tmp_so_path = CACHE_DIR / f"{stem}.{token}{suffix}"
+    # A command's --deadline names the compile as where its time went, and
+    # removes the temp paths, as the finally clauses below otherwise do (#2016).
+    with (
+        _phases.phase("compile"),
+        _phases.scratch(tmp_so_path),
+        _phases.scratch(CACHE_DIR / f"{stem}.{token}.c"),
+    ):
+        return _compile_rhs_uncached(c_source, stem, so_path, token, tmp_so_path)
+
+
+def _compile_rhs_uncached(
+    c_source: str, stem: str, so_path: Path, token: str, tmp_so_path: Path
+) -> Path:
+    """:func:`compile_rhs` past its cache: build the library at ``tmp_so_path``
+    and install it at ``so_path``."""
 
     # Issue #1544: a toolchain already found unable to build anything (or not
     # there at all) is not asked again.
@@ -6458,6 +6546,10 @@ def compile_rhs(c_source: str, model_hash: str) -> Path:
             _compile_installs.last = str(so_path)
         else:
             c_path = CACHE_DIR / f"{stem}.{token}.c"
+            # Not once a command's --deadline is stopping: its stop removed the
+            # registered path, and writing it now would leave the source in
+            # the cache (issue #2016 review).
+            _phases.refuse_if_stopping()
             # UTF-8: generated source has non-ASCII comment glyphs; the locale
             # default (cp1252 on Windows) would raise UnicodeEncodeError.
             c_path.write_text(c_source, encoding="utf-8")
@@ -6480,6 +6572,10 @@ def compile_rhs(c_source: str, model_hash: str) -> Path:
             finally:
                 c_path.unlink(missing_ok=True)
     except _CompileFailed as err:
+        if _phases.stopping():
+            # Killed by the command's --deadline, not refused by the compiler:
+            # no probe of the toolchain, and no verdict on it (issue #2016).
+            raise _phases.Stopping("the command is ending at its --deadline") from err
         # Issue #1544: the model's failure, or the toolchain's? A trivial source
         # built the same way says; a toolchain that fails it too is kept as the
         # verdict, so the next build fails at once.
@@ -14400,6 +14496,7 @@ def last_codegen_error() -> BaseException | None:
     return getattr(_codegen_timing, "last_error", None)
 
 
+@_phases.marked("compile")  # generating the source counts as compiling (#2016)
 def prepare_model_codegen(model) -> Path | None:
     """Generate C code from a built model, compile, and return .so path.
 
@@ -14614,6 +14711,7 @@ def prepare_model_codegen(model) -> Path | None:
         )
 
 
+@_phases.marked("compile")  # generating the source counts as compiling (#2016)
 def prepare_model_codegen_source(model) -> str | None:
     """Generate the combined codegen C source for a built model (GH #78).
 
@@ -14662,6 +14760,7 @@ def prepare_model_codegen_source(model) -> str | None:
         )
 
 
+@_phases.marked("compile")  # generating the source counts as compiling (#2016)
 def prepare_ssa_propensity_lib(model, *, force_recompile: bool = False) -> str | None:
     """Compile the STRUCTURE-specialized SSA propensity vector to a cached .so.
 

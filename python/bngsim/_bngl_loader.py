@@ -52,7 +52,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from bngsim._exceptions import MissingFileError, ModelError
@@ -91,7 +91,13 @@ _SESSION_DIR: Path | None = None
 def _session_dir() -> Path:
     global _SESSION_DIR
     if _SESSION_DIR is None:
-        _SESSION_DIR = Path(tempfile.mkdtemp(prefix="bngsim-networks-"))
+        from bngsim import _phases
+
+        # A command's --deadline ends with os._exit, which runs no atexit: its
+        # removal is registered with the folder's making, as one step (#2016).
+        _SESSION_DIR = Path(
+            _phases.made_for_the_process(lambda: tempfile.mkdtemp(prefix="bngsim-networks-"))
+        )
         atexit.register(shutil.rmtree, _SESSION_DIR, True)
     return _SESSION_DIR
 
@@ -533,6 +539,13 @@ def _bng2_env() -> dict[str, str]:
     return env
 
 
+#: What the cache key starts with, raised when the networks the cache holds can
+#: no longer be trusted. 2: before it, a network from a BNG2.pl that failed (cut
+#: short, a print_iter snapshot, one an earlier generate_network wrote) was
+#: cached as the model's, so every entry is made again once (issue #2016).
+_CACHE_GENERATION = b"bngsim-bngl-cache-2\0"
+
+
 def _cache_key(effective_bngl: str, bng2: Path, env: dict[str, str] | None = None) -> str:
     """Digest of everything that determines the generated network.
 
@@ -544,6 +557,7 @@ def _cache_key(effective_bngl: str, bng2: Path, env: dict[str, str] | None = Non
     a BioNetGen checkout edits in place (issue #1494).
     """
     h = hashlib.sha256()
+    h.update(_CACHE_GENERATION)
     h.update(effective_bngl.encode("utf-8", "surrogateescape"))
     h.update(b"\0")
     h.update(str(bng2).encode())
@@ -575,10 +589,24 @@ def _publish(src: Path, dest: Path) -> Path:
     can never observe a half-written network. The token covers threads as well as
     processes — a parallel fitting run fans out both ways.
     """
+    from bngsim import _phases
+
     dest.parent.mkdir(parents=True, exist_ok=True)
-    staging = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:12]}.tmp")
-    shutil.copyfile(src, staging)
-    os.replace(staging, dest)
+
+    def stage() -> str:
+        name = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:12]}.tmp")
+        name.touch(exist_ok=False)
+        return str(name)
+
+    # Registered, so a command's --deadline removes it too (#2016).
+    with _phases.made(stage) as staged:
+        staging = Path(staged)
+        try:
+            shutil.copyfile(src, staging)
+            os.replace(staging, dest)
+        except BaseException:
+            staging.unlink(missing_ok=True)
+            raise
     return dest
 
 
@@ -623,20 +651,53 @@ def bngl_to_net(
         # at a path of their choosing, not for it to be regenerated.
         return cached if net_out is None else _publish(cached, Path(net_out))
 
-    workdir = Path(tempfile.mkdtemp(prefix="bngsim-bngl-"))
+    from bngsim import _phases
+
+    # Made and registered as one step, so a command's --deadline, which runs no
+    # finally, removes it too, and none is made once it has fired (#2016).
+    with _phases.made(lambda: tempfile.mkdtemp(prefix="bngsim-bngl-")) as made:
+        workdir = Path(made)
+        return _generate_in(
+            workdir, path, stem, effective, bng2, env, timeout, net_out, cache, cached, reads, key
+        )
+
+
+def _generate_in(
+    workdir: Path,
+    path: Path,
+    stem: str,
+    effective: str,
+    bng2: Path,
+    env: dict[str, str],
+    timeout: int,
+    net_out: str | Path | None,
+    cache: bool,
+    cached: Path,
+    reads: bool,
+    key: str,
+) -> Path:
+    """:func:`bngl_to_net` past its cache: run BNG2.pl in ``workdir``, which it
+    removes, and publish the network."""
     try:
         scratch = workdir / f"{stem}.bngl"
         scratch.write_text(effective, encoding="utf-8", errors="surrogateescape")
+        # BNG2.pl joins a relative prefix=> to --outdir, so prefix=>"../x"
+        # climbs out of it. The output folder sits as many levels inside the
+        # work folder as any prefix climbs, so the network stays this load's
+        # own: beside the work folder, another load's could take its place.
+        outdir = workdir.joinpath(*(["out"] * (_prefix_climb(effective) + 1)))
+        outdir.mkdir(parents=True)
         net = _run_bng2(
             bng2,
             scratch,
-            workdir,
+            outdir,
             timeout=timeout,
             source_name=path.name,
             # A relative readFile() path resolves as it does for BNG2.pl run
             # from the model's own directory (issue #1494).
             cwd=path.absolute().parent,
             env=env,
+            confine=workdir,
         )
 
         if net_out is not None:
@@ -674,22 +735,54 @@ def _run_bng2(
     source_name: str,
     cwd: Path,
     env: dict[str, str],
+    confine: Path | None = None,
 ) -> Path:
     """Run ``BNG2.pl`` on ``scratch`` from ``cwd`` and return the ``.net`` it wrote.
 
     Its output goes to ``--outdir``, so ``cwd`` decides only how a relative path
-    the model reads (``readFile``) resolves.
+    the model reads (``readFile``) resolves. With ``confine``, a network that
+    BNG2.pl wrote outside that folder is refused: a path other loads share
+    (an absolute ``prefix=>``) may hold another load's network by the time it
+    is read, or one being written again.
     """
+    from bngsim import _phases
+
+    # Kept in this process's group, so a caller that kills the group stops it
+    # too. A command's --deadline (issue #2016) kills it, and where ps can list
+    # them, anything it started (a perl wrapper's own perl).
     try:
-        proc = subprocess.run(
-            ["perl", str(bng2), "--outdir", str(workdir), str(scratch)],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=str(cwd),
-            env=env,
-            encoding="utf-8",
-            errors="replace",
+        with _phases.phase("generate"):
+
+            def start() -> subprocess.Popen[str]:
+                return subprocess.Popen(
+                    ["perl", str(bng2), "--outdir", str(workdir), str(scratch)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    cwd=str(cwd),
+                    env=env,
+                    # Every byte kept, so a path BNG2.pl prints names the file it
+                    # wrote (printed_paths); its messages are shown with
+                    # shown(), as "replace" showed them.
+                    encoding="utf-8",
+                    errors="surrogateescape",
+                )
+
+            with _phases.started(start, lambda p: p.kill()) as child:
+                try:
+                    out, err = child.communicate(timeout=timeout)
+                except BaseException:
+                    # As subprocess.run does on POSIX: wait for BNG2.pl, not for
+                    # its pipes, which a process it started may hold open.
+                    child.kill()
+                    child.wait()
+                    for pipe in (child.stdout, child.stderr):
+                        if pipe is not None:
+                            with contextlib.suppress(OSError):
+                                pipe.close()
+                    raise
+        proc: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
+            child.args, child.returncode, out, err
         )
     except subprocess.TimeoutExpired as e:
         raise ModelError(
@@ -700,38 +793,183 @@ def _run_bng2(
             "or simulate it network-free with NFsim instead."
         ) from e
 
-    # `--outdir` puts the network beside the scratch file, but the source's own
-    # generate_network may carry prefix=>/suffix=>, which renames it — so look
-    # for the expected name and fall back to whatever single .net appeared.
+    if proc.returncode != 0:
+        # BNG2.pl stopped on an error, or was killed. Nothing is run after the
+        # generate_network the loader appends, so the run did not reach it, and
+        # any network there is a cut-short file, a print_iter snapshot, or one an
+        # earlier generate_network wrote, before the actions that change it (a
+        # read file's own setParameter): never taken, and never cached
+        # (issue #2016 review). validate="bng2" runs actions after its network
+        # and takes one BNG2.pl said it wrote (convert/_bng2.py).
+        tail = shown((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
+        raise ModelError(
+            f"BNG2.pl failed on {source_name} (exit {proc.returncode}), so no network it "
+            f"may have written is used. BNG2.pl said:\n{tail}{_tfun_hint(proc, bng2)}"
+        )
+
+    # The network is the last one BNG2.pl says it wrote: the generate_network
+    # the loader appends runs last, after any a read file holds, whose network
+    # (written before the setParameter after it) is not the model, and after
+    # every print_iter snapshot (issue #2016 review; main took the first). It
+    # is taken where BNG2.pl says, a prefix=> that names another folder too.
+    # Where the path it printed names no file (perl encoded its output, or
+    # printed another code page, and no reading of it is a file there), the
+    # network is found as main found it, but only where every .net BNG2.pl
+    # wrote was that one file: an earlier one is never stood in for the last.
+    # Where BNG2.pl says nothing, the expected name, or the one .net there.
+    said = last_network(proc.stdout)
+    if said is not None:
+        for name in printed_paths(said):
+            net = Path(name) if os.path.isabs(name) else cwd / name
+            if net.is_file():
+                if confine is not None and not _inside(net, confine):
+                    raise ModelError(
+                        f"BNG2.pl wrote the network of {source_name} to {shown(said)}, "
+                        "outside the loader's own folder (an absolute prefix=>), where "
+                        "another load may write the same file, so it is not used. "
+                        "Drop the prefix=> option, or make it a relative one."
+                    )
+                return net
+        if len(set(net_files_written(proc.stdout))) > 1:
+            raise ModelError(
+                f"BNG2.pl said it wrote the network of {source_name} to {shown(said)}, and "
+                "no file is there by that name, so no other network it wrote is used"
+            )
     net = workdir / f"{scratch.stem}.net"
     if not net.is_file():
         found = sorted(workdir.glob("*.net"))
         if len(found) == 1:
             net = found[0]
     if not net.is_file():
-        tail = ((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
-        hint = ""
-        # BioNetGen 2.9.3 and earlier read no tfun() in a BNGL file (issue
-        # #1674); 2.9.5 says the same of a tfun() it cannot parse, so its
-        # version, from its banner, decides.
-        banner = re.search(r"BioNetGen version (\d+(?:\.\d+)+)", proc.stdout or "")
-        if (
-            banner is not None
-            and tuple(int(x) for x in banner.group(1).split(".")) < (2, 9, 5)
-            and re.search(
-                r"Expecting operator argument in [^\n]*(?<![\w.])tfun\s*\(",
-                (proc.stdout or "") + (proc.stderr or ""),
-            )
-        ):
-            hint = (
-                f"\ntfun() in a BNGL file needs BioNetGen 2.9.5 or later, and {bng2} is "
-                f"BioNetGen {banner.group(1)}: point $BNGPATH at BioNetGen 2.9.5."
-            )
+        tail = shown((proc.stdout or "")[-1200:] + (proc.stderr or "")[-600:]).strip()
         raise ModelError(
             f"BNG2.pl generated no network from {source_name} (exit {proc.returncode}). "
-            f"BNG2.pl said:\n{tail}{hint}"
+            f"BNG2.pl said:\n{tail}{_tfun_hint(proc, bng2)}"
         )
     return net
+
+
+def _tfun_hint(proc: subprocess.CompletedProcess[str], bng2: Path) -> str:
+    """Where BNG2.pl aborted on a tfun() it is too old to read, a line saying
+    so, for the error it ends with; else nothing. BioNetGen 2.9.3 and earlier
+    read no tfun() in a BNGL file (issue #1674); 2.9.5 says the same of a
+    tfun() it cannot parse, so its version, from its banner, decides."""
+    banner = re.search(r"BioNetGen version (\d+(?:\.\d+)+)", proc.stdout or "")
+    if (
+        banner is not None
+        and tuple(int(x) for x in banner.group(1).split(".")) < (2, 9, 5)
+        and re.search(
+            r"Expecting operator argument in [^\n]*(?<![\w.])tfun\s*\(",
+            (proc.stdout or "") + (proc.stderr or ""),
+        )
+    ):
+        return (
+            f"\ntfun() in a BNGL file needs BioNetGen 2.9.5 or later, and {bng2} is "
+            f"BioNetGen {banner.group(1)}: point $BNGPATH at BioNetGen 2.9.5."
+        )
+    return ""
+
+
+#: A prefix=> option's value, quoted either way.
+_PREFIX = re.compile(r"""\bprefix\s*=>\s*(["'])(.*?)\1""")
+
+
+def _prefix_climb(text: str) -> int:
+    """How many folders up any ``prefix=>`` in *text* can reach from
+    ``--outdir``: the most ``..`` parts in one value (an upper bound on how
+    far each climbs)."""
+    return max(
+        (
+            sum(part == ".." for part in re.split(r"[\\/]", value))
+            for _, value in _PREFIX.findall(text)
+        ),
+        default=0,
+    )
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """Whether *path*, its links followed, lies in *folder*."""
+    real, top = os.path.realpath(path), os.path.realpath(folder)
+    return os.path.commonpath([real, top]) == top
+
+
+_WROTE = "Wrote network in net format to "
+
+#: Every .net BNG2.pl writes, it writes in writeFile, which says so once the
+#: file is whole: "Wrote network in net format to F." (generate_network,
+#: writeNetwork), "Wrote model and network ..." or "Wrote model ..." (writeFile
+#: of format net with the model).
+_NET_WRITE = re.compile(r"Wrote (?:model and network|network|model) in net format to (.*)\.")
+
+
+def last_network(stdout: str | None) -> str | None:
+    """The path of the last network BNG2.pl said it wrote, as it said it
+    ("Wrote network in net format to /out/m.net."), if any."""
+    last = None
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith(_WROTE):
+            last = line[len(_WROTE) :].rstrip(".")
+    return last
+
+
+def net_files_written(stdout: str | None) -> list[str]:
+    """Every .net file BNG2.pl said it wrote, as it said it, in order."""
+    found: list[str] = []
+    for line in (stdout or "").splitlines():
+        match = _NET_WRITE.fullmatch(line.strip())
+        if match:
+            found.append(match.group(1))
+    return found
+
+
+def printed_paths(said: str) -> list[str]:
+    """The paths a path BNG2.pl printed may be, read from its output as UTF-8
+    with every other byte kept (``surrogateescape``): the bytes it printed, as
+    this system names files; those bytes where perl encoded its output
+    (``PERL_UNICODE``, ``-C``), which writes each byte of a path it was given
+    as a character of its own, in UTF-8; and on Windows, each of those read
+    in the ANSI code page, which perl prints a path in. A path BNG2.pl wrote
+    is one of them; one that names no file is not taken for another."""
+    printed = said.encode("utf-8", "surrogateescape")
+    raws = [printed]
+    with contextlib.suppress(UnicodeError):
+        raws.append(said.encode("latin-1"))  # perl's encoding undone
+    decoders: list[Callable[[bytes], str]] = [os.fsdecode]
+    if os.name == "nt":
+        decoders.append(lambda raw: raw.decode("mbcs"))
+    paths: list[str] = []
+    for raw in raws:
+        for decode in decoders:
+            with contextlib.suppress(UnicodeError):
+                path = decode(raw)
+                if path not in paths:
+                    paths.append(path)
+    return paths
+
+
+def shown(text: str) -> str:
+    """BNG2.pl's output, read with every byte kept, as a message shows it: a
+    byte that is not UTF-8 as U+FFFD."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def finished_network(stdout: str | None, name: str) -> bool:
+    """Whether BNG2.pl's last ``generate_network`` finished writing the network
+    *name*: the last network it says it wrote after the last
+    ``ACTION: generate_network`` it began is that file (by name: a print_iter
+    snapshot is m_1.net, not m.net, read as :func:`printed_paths` reads it).
+    A later action that fails leaves that network as it was; a generate_network
+    begun again and stopped before it said so leaves one that may be cut
+    short."""
+    done: str | None = None
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("ACTION: generate_network"):
+            done = None
+        elif line.startswith(_WROTE):
+            done = line[len(_WROTE) :].rstrip(".")
+    return done is not None and any(os.path.basename(path) == name for path in printed_paths(done))
 
 
 _TFUN_CALL_RE = re.compile(r"(?<![\w.])tfun\(")

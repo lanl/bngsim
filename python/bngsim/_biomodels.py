@@ -127,9 +127,14 @@ def _valid_listing(experiments: object, files: object) -> bool:
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
+    from bngsim import _phases
+
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    # Removed by a command's --deadline that ends it mid-write, which runs no
+    # finally; none is made once it has fired (issue #2016).
+    with _phases.scratch(tmp):
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
 
 
 def _meta(model_id: str, version: int | None) -> dict[str, Any]:

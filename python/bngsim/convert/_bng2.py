@@ -23,6 +23,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from bngsim._bngl_loader import finished_network, shown
 from bngsim._exceptions import ConversionError
 
 if TYPE_CHECKING:
@@ -178,24 +179,41 @@ def roundtrip_deltas(
         bp = d / f"{stem}.bngl"
         bp.write_text(bngl_text + "\ngenerate_network({overwrite=>1})\n", encoding="utf-8")
         try:
+            # Through perl, as the loader runs it: a BNG2.pl without its execute
+            # bit loads a model, so it validates one too (issue #2016 review).
             proc = subprocess.run(
-                [str(bng2), "--outdir", str(d), str(bp)],
+                ["perl", str(bng2), "--outdir", str(d), str(bp)],
                 capture_output=True,
                 text=True,
                 timeout=timeout,
+                # Every byte kept, so the path it prints names the file it
+                # wrote (finished_network); messages show it as "replace" did.
                 encoding="utf-8",
-                errors="replace",
+                errors="surrogateescape",
             )
         except subprocess.TimeoutExpired as e:
             raise ConversionError(
                 f"BNG2.pl generate_network timed out after {timeout}s — cannot "
                 "validate (network may be too combinatorial to flatten)"
             ) from e
+        except OSError as e:
+            # Not executable, or gone: a refusal to validate, not a crash.
+            raise ConversionError(f"BNG2.pl could not be run ({e}) — cannot validate") from e
         net = d / f"{stem}.net"
         if not net.is_file():
-            tail = ((proc.stdout or "")[-400:] + (proc.stderr or "")[-200:]).strip()
+            tail = shown((proc.stdout or "")[-400:] + (proc.stderr or "")[-200:]).strip()
             raise ConversionError(
                 f"BNG2.pl produced no network — the generated .bngl did not build:\n{tail}"
+            )
+        if proc.returncode != 0 and not finished_network(proc.stdout, net.name):
+            # A network BNG2.pl wrote before it failed, and before it said the
+            # file was whole, may be cut short: a verdict on it would be on a
+            # smaller model (issue #2016 review). A later action that fails
+            # (a simulate with no run_network) leaves a whole one.
+            tail = shown((proc.stdout or "")[-400:] + (proc.stderr or "")[-200:]).strip()
+            raise ConversionError(
+                f"BNG2.pl failed (exit {proc.returncode}) before it said the network was "
+                f"written — cannot validate:\n{tail}"
             )
         from bngsim.convert._validate import _ar_report_delta
 

@@ -393,9 +393,9 @@ Read the message.
 (code-run-timeout)=
 ### `run.timeout`
 
-Raised as `SimulationTimeout`. A run took longer than its wall-clock budget.
+Raised as `SimulationTimeout`. A run took longer than its wall-clock budget, or a ``bngsim`` command than its ``--deadline``.
 
-Pass a larger ``timeout``. ``details`` has the budget and the time taken.
+Pass a larger ``timeout`` (``--timeout``), or a later ``--deadline``. ``details`` has the budget and the time taken; for ``--deadline``, ``details['limit']`` is ``'--deadline'``, ``phase`` and ``phases`` say where the time went, and ``written`` lists the ``--out`` files written whole.
 
 (code-run-stop-condition)=
 ### `run.stop_condition`
