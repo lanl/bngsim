@@ -81,7 +81,9 @@ def fake_bng2(tmp_path, monkeypatch):
     bng2.write_text("# not run\n")
     calls: list[Path | None] = []
 
-    def run(bng2_path, scratch, workdir, *, timeout, source_name, cwd=None, env=None):
+    def run(
+        bng2_path, scratch, workdir, *, timeout, source_name, cwd=None, env=None, confine=None
+    ):
         calls.append(cwd)
         joined = re.sub(r"\\\s*\n", "", scratch.read_text())  # BNG2.pl's line continuation
         m = re.search(r'readFile\s*\(\s*\{\s*file=>"([^"]+)"', joined)

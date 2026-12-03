@@ -264,7 +264,7 @@ def test_time_is_charged_to_the_innermost_phase(monkeypatch):
     now = [100.0]
     monkeypatch.setattr(_phases.time, "monotonic", lambda: now[0])
     # The listing begin() makes counts as load; here it is made at once.
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
     try:
         _phases.begin("load")
         now[0] += 0.05
@@ -404,7 +404,7 @@ bngsim.Result.to_csv = to_csv
     assert list(tmp.iterdir()) == []
 
 
-def _bng2_standin(tmp_path: Path, body: str) -> tuple[dict, Path]:
+def _bng2_standin(tmp_path: Path, body: str, actions: str = "") -> tuple[dict, Path]:
     bng = tmp_path / "bng"
     bng.mkdir()
     (bng / "BNG2.pl").write_text(body)
@@ -414,7 +414,7 @@ def _bng2_standin(tmp_path: Path, body: str) -> tuple[dict, Path]:
         "begin molecule types\nA()\nend molecule types\n"
         "begin seed species\nA() 10\nend seed species\n"
         "begin observables\nMolecules A A()\nend observables\n"
-        "begin reaction rules\nA() -> 0 k\nend reaction rules\nend model\n"
+        "begin reaction rules\nA() -> 0 k\nend reaction rules\nend model\n" + actions
     )
     tmp = tmp_path / "tmp"
     tmp.mkdir()
@@ -1400,7 +1400,7 @@ def test_no_process_starts_once_the_command_is_stopping(tmp_path, monkeypatch):
     # The command's own main thread, past the sweep's listing, started one
     # that outlived the command (round 8). Asked in process: a command ends
     # too soon after its stop for a stand-in to reach its start (round 13).
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
     monkeypatch.setattr(_phases, "_at_stop", [])
     monkeypatch.setattr(_phases, "_sweep", lambda inherited: None)
     started = []
@@ -1551,6 +1551,57 @@ def test_a_copy_that_runs_out_of_room_leaves_the_whole_file(tmp_path, monkeypatc
     assert (out.stat().st_mode & 0o777) == 0o640
 
 
+@pytest.mark.parametrize("why", ["another file system", "a file size limit"])
+def test_a_copy_out_of_room_that_removing_the_copy_cannot_help_is_raised(
+    tmp_path, monkeypatch, why
+):
+    # Removing a temporary file on another file system, or under a file size
+    # limit (EFBIG), frees no room for the file: it was read whole into memory
+    # all the same, then failed again (review of round 15).
+    cli, tmp, out, st = _put(tmp_path, b"old\n")
+    code = errno.ENOSPC if why == "another file system" else errno.EFBIG
+
+    def full(src, dst, length=0):
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(shutil, "copyfileobj", full)
+    if why == "another file system":
+        real = os.stat
+
+        def stat(name, *a, **k):
+            got = real(name, *a, **k)
+            if os.fspath(name) == str(tmp):
+                return types.SimpleNamespace(st_dev=got.st_dev + 1)
+            return got
+
+        monkeypatch.setattr(os, "stat", stat)
+    with pytest.raises(OSError) as raised:
+        cli._put_in_place(str(tmp), str(out), st)
+    assert raised.value.errno == code
+    assert tmp.exists()  # not read in and removed for room it could not give
+
+
+def test_a_temporary_write_that_fails_otherwise_is_not_tried_again(tmp_path, monkeypatch):
+    # Any failure wrote the file again directly, as long again, with the
+    # deadline waiting on it, to fail the same way (review of round 15).
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
+    out = tmp_path / "run.h5"
+    out.write_text("old\n")
+    names = []
+
+    def write(name):
+        names.append(name)
+        raise TypeError("not data h5py can write")
+
+    try:
+        _phases.begin("run")
+        with pytest.raises(TypeError):
+            _cli._write_whole(str(out), write)
+    finally:
+        _phases.end()
+    assert len(names) == 1 and out.read_text() == "old\n"
+
+
 @posix_only
 def test_a_copy_refused_for_permission_is_refused_not_renamed_over(tmp_path):
     cli, tmp, out, st = _put(tmp_path, b"precious\n", mode=0o444)
@@ -1626,7 +1677,7 @@ def test_a_copy_that_runs_out_of_room_keeps_every_hard_link(tmp_path, monkeypatc
 def test_no_room_for_the_temporary_file_writes_the_file_directly(tmp_path, monkeypatch):
     # Room for the file but not for a temporary copy beside it (round 11): it is
     # written directly, as without --deadline.
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
     out = tmp_path / "run.csv"
     out.write_text("old\n")
     names = []
@@ -1776,7 +1827,7 @@ def test_the_listing_asks_ps_for_each_column_apart(monkeypatch):
     monkeypatch.setattr(_phases.shutil, "which", lambda name: "/bin/ps")
     monkeypatch.setattr(sp, "Popen", Lister)
     assert _phases._parents() == {os.getpid(): 1}
-    assert seen == [["ps", "-A", "-o", "pid=", "-o", "ppid="]]
+    assert seen == [["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "etime="]]
 
 
 # ─── Review round 13 ────────────────────────────────────────────────────────
@@ -1823,10 +1874,12 @@ bngsim.Simulator.run = run
             os.kill(pid, 9)
 
 
-def test_a_temporary_write_that_fails_any_way_writes_the_file_directly(tmp_path, monkeypatch):
-    # h5py reports a full disk as a RuntimeError (round 13): any failure to
+def test_a_temporary_write_h5py_says_is_out_of_room_writes_the_file_directly(
+    tmp_path, monkeypatch
+):
+    # h5py reports a full disk as a RuntimeError (round 13): that failure to
     # write the temporary file writes the file itself, as without --deadline.
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
     out = tmp_path / "run.h5"
     out.write_text("old\n")
 
@@ -1842,6 +1895,110 @@ def test_a_temporary_write_that_fails_any_way_writes_the_file_directly(tmp_path,
     finally:
         _phases.end()
     assert out.read_text() == "new\n"
+
+
+# ─── Review of round 15 ─────────────────────────────────────────────────────
+
+
+def test_a_stalled_lock_does_not_keep_the_stop_from_children_or_scratch(tmp_path, monkeypatch):
+    # halt() waited a second for a lock a stalled call held, and stop_children
+    # then waited for it without limit: the end gave up after 10 s with no
+    # child stopped and no scratch removed. A path the stalled call registers
+    # as it lets go is removed too.
+    import subprocess as sp
+    import threading
+    from pathlib import Path
+
+    monkeypatch.setattr(_phases, "_started_since", lambda inherited, timeout=5.0: [])
+    folder, late = tmp_path / "scratch", tmp_path / "late"
+    folder.mkdir()
+    late.mkdir()
+    _phases.begin("run")
+    child = sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    stopped: list[float] = []
+    registered = [
+        _phases.started(lambda: child, lambda p: stopped.append(time.monotonic()) or p.kill()),
+        _phases.scratch(folder),
+    ]
+    for cm in registered:
+        cm.__enter__()
+    held, release = threading.Event(), threading.Event()
+    let_go: list[float] = []
+
+    def stall():
+        with _phases._lock:
+            held.set()
+            release.wait(_phases._HALT_WAIT + 0.5)
+            _phases._scratch[-1] = Path(late)
+            let_go.append(time.monotonic())
+
+    t = threading.Thread(target=stall)
+    t.start()
+    held.wait(10)
+    start = time.monotonic()
+    try:
+        _phases.stop_children()
+        assert time.monotonic() - start < 2 * _phases._HALT_WAIT + 1.0
+        assert child.wait(5) is not None
+        # Stopped while the lock was still held, not once it was let go.
+        assert stopped and let_go and stopped[0] < let_go[0]
+        assert not folder.exists()
+        assert not late.exists()
+    finally:
+        release.set()
+        t.join()
+        child.kill()
+        child.wait()
+        _phases.end()
+
+
+def test_the_start_up_listing_waits_no_longer_than_the_deadline(monkeypatch):
+    # A ps that hangs held a short --deadline unarmed for 5 s.
+    asked = []
+    monkeypatch.setattr(_phases, "_listing", lambda timeout=5.0: asked.append(timeout))
+    try:
+        _phases.begin("load", at=time.monotonic(), within=1.0)
+        _phases.end()
+        _phases.begin("load", at=time.monotonic() - 10, within=1.0)
+    finally:
+        _phases.end()
+    assert asked[0] <= 1.0
+    assert asked[1] == _phases._LIST_FLOOR
+
+
+@posix_only
+def test_a_child_that_took_an_inherited_pid_is_swept(monkeypatch):
+    # The sweep spared any child whose pid had been an inherited one's: one
+    # the command started after that process ended survived the deadline.
+    me = os.getpid()
+    ages = {4242: 1.0}
+    monkeypatch.setattr(
+        _phases, "_listing", lambda timeout=5.0: ({me: 1, 4242: me, 4343: 4242}, ages)
+    )
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
+    _phases.begin("run", at=time.monotonic() - 30)
+    try:
+        assert sorted(_phases._started_since({4242})) == [4242, 4343]
+        ages[4242] = 31.0  # the inherited process itself: still spared
+        assert _phases._started_since({4242}) == []
+        ages.clear()  # no ages listed: spared, as before
+        assert _phases._started_since({4242}) == []
+    finally:
+        _phases.end()
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [
+        ("00:07", 7.0),
+        ("1:02:03", 3723.0),
+        ("2-00:00:01", 172801.0),
+        ("x", None),
+        ("1:2:3:4", None),
+    ],
+)
+def test_ps_elapsed_times_are_read(text, seconds):
+    assert _phases._etime(text) == seconds
 
 
 def test_the_deadline_waits_for_the_lock_no_longer_than_a_second():
@@ -1898,7 +2055,7 @@ def test_a_plain_timeout_leaves_atexits_work_as_main_does(monkeypatch):
 
 
 def test_no_folder_for_the_process_is_made_once_stopping(tmp_path, monkeypatch):
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
     monkeypatch.setattr(_phases, "_at_stop", [])
     monkeypatch.setattr(_phases, "_sweep", lambda inherited: None)
     made = []
@@ -1985,11 +2142,46 @@ def test_a_last_network_in_another_folder_is_the_one_loaded(tmp_path):
         f'open($f, \'>\', "$dir/../x.net"); print $f "{net("5")}"; close $f;\n'
         'print "Wrote network in net format to $dir/../x.net.\\n"; exit 0;\n'
     )
-    env, model = _bng2_standin(tmp_path, body)
+    env, model = _bng2_standin(tmp_path, body, 'generate_network({prefix=>"../x"})\n')
     run, _ = _bngsim("inspect", str(model), "--json", env=env)
     assert run.returncode == 0, run.stderr
     params = {p["name"]: p["value"] for p in json.loads(run.stdout)["parameters"]}
     assert params["k"] == 5.0
+    # It was written inside the load's own work folder, not beside it in the
+    # temporary folder, where every load with that prefix wrote the same file
+    # and one could read another's (review of round 15). Nothing is left.
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@posix_only
+@pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
+def test_a_network_written_outside_the_work_folder_is_refused(tmp_path):
+    # An absolute prefix=> names a file every load of the model shares: by the
+    # time it is read it may be another load's, or half written again.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    body = _net_body((f"{shared}/x.net", "5"))
+    env, model = _bng2_standin(tmp_path, body, f'generate_network({{prefix=>"{shared}/x"}})\n')
+    run, _ = _bngsim("inspect", str(model), "--json", env=env)
+    assert run.returncode != 0
+    error = json.loads(run.stderr)
+    assert "outside the loader's own folder" in error["message"], error
+
+
+@pytest.mark.parametrize(
+    ("text", "climb"),
+    [
+        ("generate_network({overwrite=>1})", 0),
+        ('generate_network({prefix=>"x"})', 0),
+        ('generate_network({prefix=>"../x"})', 1),
+        ("generate_network({prefix => '../../a/../x'})", 3),
+        ('generate_network({prefix=>"../x"})\ngenerate_network({prefix=>"..\\\\..\\\\y"})', 2),
+    ],
+)
+def test_the_output_folder_is_as_deep_as_a_prefix_climbs(text, climb):
+    from bngsim import _bngl_loader
+
+    assert _bngl_loader._prefix_climb(text) == climb
 
 
 @posix_only
@@ -2014,7 +2206,7 @@ def test_a_last_network_that_is_not_there_is_refused(tmp_path):
 
 
 def test_no_source_is_written_once_stopping(monkeypatch):
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
     monkeypatch.setattr(_phases, "_at_stop", [])
     monkeypatch.setattr(_phases, "_sweep", lambda inherited: None)
     try:
@@ -2056,7 +2248,7 @@ def test_amicis_staging_is_scratch_a_deadline_removes(tmp_path, monkeypatch):
     fake = types.SimpleNamespace(SbmlImporter=Importer, __version__="0.0", __commit__="x")
     monkeypatch.setattr(_check_amici, "CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(_check_amici, "amici_version", lambda amici: ("0.0", "x"))
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
     try:
         _phases.begin("check")
         why = _check_amici.build_engine(fake, "<sbml/>")
@@ -2112,10 +2304,10 @@ def _net_body(*writes: tuple[str, str]) -> str:
     return body + "exit 0;\n"
 
 
-def _accented(tmp_path: Path, body: str, perl: dict) -> tuple[dict, Path]:
+def _accented(tmp_path: Path, body: str, perl: dict, actions: str = "") -> tuple[dict, Path]:
     """The stand-in, run on modèle.bngl with a temporary folder that has an
     accent too, and *perl*'s settings in the environment."""
-    env, model = _bng2_standin(tmp_path, body)
+    env, model = _bng2_standin(tmp_path, body, actions)
     tmp = tmp_path / "tmp é"
     tmp.mkdir()
     accented = model.rename(tmp_path / "modèle.bngl")
@@ -2151,7 +2343,8 @@ def test_the_last_of_several_networks_perl_printed_encoded_is_loaded(tmp_path):
     ):
         case = tmp_path / str(int(k))
         case.mkdir()
-        env, model = _accented(case, _net_body(*writes), {"PERL_UNICODE": "S"})
+        actions = 'generate_network({prefix=>"../x"})\n' if k == 7.0 else ""
+        env, model = _accented(case, _net_body(*writes), {"PERL_UNICODE": "S"}, actions)
         run, _ = _bngsim("inspect", str(model), "--json", env=env)
         assert _k(run) == k
 
@@ -2257,7 +2450,7 @@ def test_the_sweep_kills_what_it_paused_when_its_listing_raises(monkeypatch):
 def test_nothing_is_paused_once_the_process_is_ending(monkeypatch):
     sent = []
     monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append((pid, sig)))
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
     try:
         _phases.kill_paused(seal=True)
         assert _phases._pause(999_003) is False
@@ -2319,7 +2512,7 @@ def test_out_is_written_directly_where_no_folder_can_be_made(tmp_path, monkeypat
         raise FileNotFoundError(errno.ENOENT, "no such folder")
 
     monkeypatch.setattr(tempfile, "mkdtemp", no_folder)
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
     target = tmp_path / "run.csv"
     try:
         _phases.begin("run")
@@ -2354,7 +2547,7 @@ def test_no_c_source_is_written_once_stopping(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "write_text", write_text)
     monkeypatch.setattr(_codegen, "CACHE_DIR", tmp_path)
     monkeypatch.setattr(_codegen._toolchain, "check", lambda: (["cc"], None))
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
     monkeypatch.setattr(_phases, "_at_stop", [])
     monkeypatch.setattr(_phases, "_sweep", lambda inherited: None)
     try:
@@ -2381,7 +2574,7 @@ def test_a_biomodels_cache_write_is_scratch_a_deadline_removes(tmp_path, monkeyp
         return real(self, data)
 
     monkeypatch.setattr(Path, "write_bytes", write_bytes)
-    monkeypatch.setattr(_phases, "_children_of", lambda pid: set())
+    monkeypatch.setattr(_phases, "_children_of", lambda pid, timeout=None: set())
     try:
         _phases.begin("load")
         _biomodels._write_atomic(tmp_path / "entry.json", b"{}")
@@ -2509,3 +2702,50 @@ def test_an_experiments_check_budget_is_cut_by_the_deadline(tmp_path):
     )
     assert "budget" not in json.loads(run.stdout)
     assert [float(b) for b in log.read_text().split()] == [600.0]
+
+
+def test_a_many_run_experiments_checks_share_what_the_deadline_leaves(tmp_path):
+    # The reserve for a rerun's overrun was 1.5 times the whole protocol's
+    # time, though a rerun repeats one result, and each check's share was
+    # fixed before the first ran, so one that overran its share left the later
+    # ones theirs whole (review of round 15). Five results, 10 s of runs in
+    # all: the reserve is now for one result's 2 s, and a first check that
+    # takes 7 s leaves the next a smaller share.
+    from _biomodels_entry import ID
+
+    log = tmp_path / "budgets"
+    record = (
+        "import time, bngsim\n"
+        "real_protocol = bngsim.run_protocol\n"
+        "def protocol(*a, **k):\n"
+        "    ran = real_protocol(*a, **k)\n"
+        "    time.sleep(10)\n"
+        "    return list(ran) * 5\n"
+        "bngsim.run_protocol = protocol\n"
+        "real = bngsim.Result.check\n"
+        "def check(self, *a, budget=None, **k):\n"
+        f"    open({str(log)!r}, 'a').write(repr(budget) + '\\n')\n"
+        "    if len(open(" + repr(str(log)) + ").read().split()) == 1:\n"
+        "        time.sleep(7)\n"
+        "    return real(self, *a, budget=budget, **k)\n"
+        "bngsim.Result.check = check\n"
+    )
+    run, _ = _bngsim(
+        "check",
+        ID,
+        "--experiment",
+        "figure1.sedml",
+        "--deadline",
+        "50",
+        "--json",
+        script=_experiment_script(record),
+        env=_experiment_env(tmp_path),
+        cwd=tmp_path,
+    )
+    assert run.returncode in (0, _cli.EXIT_CHECK_FAILED), run.stderr
+    given = [float(b) for b in log.read_text().split()]
+    assert len(given) == 5
+    # About 50 - 12 spent - (5 + 1.5 * 2) reserved = 30 s for five checks;
+    # the protocol's whole 10 s reserved 1.5 times left about 18.
+    assert 5 * given[0] > 24, given
+    assert given[1] < given[0], given

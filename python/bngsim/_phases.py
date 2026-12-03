@@ -72,10 +72,16 @@ def _charge(now: float) -> None:
     _since[0] = now
 
 
-def begin(name: str, at: float | None = None) -> None:
+def begin(name: str, at: float | None = None, within: float | None = None) -> None:
     """Start counting, in phase *name*, from *at* (a ``time.monotonic()``
-    reading; default now), and guard every process ``subprocess`` starts."""
+    reading; default now), and guard every process ``subprocess`` starts.
+    *within*, the seconds the command has from *at*, bounds the listing of
+    the processes it inherits: a ``ps`` that hangs must not keep a short
+    deadline from being armed (it then lists nothing, and the sweep is off)."""
     start = time.monotonic() if at is None else at
+    listing = _LIST_WAIT
+    if within is not None:
+        listing = max(min(listing, start + within - time.monotonic()), _LIST_FLOOR)
     with _pause_lock:
         _sealed[0] = False
         _paused.clear()
@@ -85,7 +91,7 @@ def begin(name: str, at: float | None = None) -> None:
         _stopping[0] = False
         _written.clear()
         _guard_spawns()
-        _start_inherited()
+        _start_inherited(listing)
         _stack[:] = [name]
         _spent.clear()
         _spent[name] = 0.0
@@ -436,29 +442,66 @@ def stop_children() -> None:
     registered: the command ends at its deadline. After this none may start.
     Where a command is counting, also kill what remains of the processes it
     started that no caller registered (AMICI's build), and nothing it
-    inherited. Nothing here raises: the command must still end."""
-    with _lock:
+    inherited. Nothing here raises: the command must still end.
+
+    The registry's lock is waited for no longer than :data:`_HALT_WAIT`, as
+    :func:`halt` waits: a call stalled under it (a folder or a process being
+    made in a stalled file system) must not keep every stop and removal from
+    running until the end gives up on them. Past the wait the registries are
+    read without it, and what the stalled call registers once it lets go is
+    stopped and removed after, if it lets go within another such wait."""
+    held = _lock.acquire(timeout=_HALT_WAIT)
+    try:
         _stopping[0] = True
-        stops = list(_children.values())
-        _children.clear()
+        stops, paths = _take_registered()
         inherited = _inherited[0]
-        paths = list(_scratch.values())
-        _scratch.clear()
         # atexit's work, which os._exit skips, only where a deadline ends the
         # command: a plain --timeout leaves it as main does.
         cleanups = list(_at_stop) if _active[0] else []
+    finally:
+        if held:
+            _lock.release()
     # The sweep first, while every process the command started is still there
     # to be found and none of them has been reaped: a stop that killed a
     # parent first (a compile's supervisor) would orphan its child out of reach.
     with contextlib.suppress(Exception):
         _sweep(inherited)
+    _stop_and_remove(stops, paths)
+    for cleanup in cleanups:
+        with contextlib.suppress(Exception):
+            cleanup()
+    if not held and _lock.acquire(timeout=_HALT_WAIT):
+        # The stalled call let go: what it made before it saw the stop.
+        try:
+            late = _take_registered()
+        finally:
+            _lock.release()
+        _stop_and_remove(*late)
+
+
+def _take_registered() -> tuple[list[Callable[[], None]], list[Path]]:
+    """Empty the registries of child stops and scratch paths, and return what
+    they held. Safe without the lock too: each entry is popped by its key, so
+    one a stalled holder adds meanwhile is left for the next take, not lost,
+    and a listing of the keys that meets such a change is made again."""
+
+    def take(registry: dict[int, Any]) -> list[Any]:
+        for _ in range(100):
+            try:
+                keys = list(registry)
+            except RuntimeError:  # changed as it was listed
+                continue
+            return [v for k in keys if (v := registry.pop(k, None)) is not None]
+        return []
+
+    return take(_children), take(_scratch)
+
+
+def _stop_and_remove(stops: list[Callable[[], None]], paths: list[Path]) -> None:
     for stop in stops:
         with contextlib.suppress(Exception):
             stop()
     _remove(paths)
-    for cleanup in cleanups:
-        with contextlib.suppress(Exception):
-            cleanup()
 
 
 #: How many listings the sweep makes at most, looking for processes started
@@ -580,26 +623,40 @@ def _has_children() -> bool:
     return True
 
 
-def _start_inherited() -> None:
+#: Seconds the listing of the processes a command inherits may take, at most,
+#: and at least, where the deadline leaves less (one shorter fails at once).
+_LIST_WAIT = 5.0
+_LIST_FLOOR = 0.25
+
+
+def _start_inherited(timeout: float = _LIST_WAIT) -> None:
     """List this process's children into ``_inherited``, before the command
     starts any: called from :func:`begin`, under the lock. Done before the
     command goes on (about 30 ms where many processes run), since a child
     listed here is never stopped, and a listing made later would take the
     command's own first children for inherited ones."""
-    _inherited[0] = _children_of(os.getpid())
+    _inherited[0] = _children_of(os.getpid(), timeout)
 
 
 def _parents(timeout: float = 5.0) -> dict[int, int] | None:
     """Every process's parent, by pid, in one listing, or ``None`` where it
     cannot be made (not POSIX, no ``ps``, or not within *timeout* seconds)."""
+    listing = _listing(timeout)
+    return None if listing is None else listing[0]
+
+
+def _listing(timeout: float = 5.0) -> tuple[dict[int, int], dict[int, float]] | None:
+    """Every process's parent and, where ``ps`` gives it, its age in seconds,
+    by pid, in one listing; ``None`` where it cannot be made."""
     if os.name != "posix" or shutil.which("ps") is None:
         return None
     try:
         with _unguarded():  # this ps starts though the command is stopping
             lister = subprocess.Popen(
-                # Two -o, not "pid=,ppid=": a ps of POSIX's or BusyBox's reading
-                # takes the comma form as one column, and lists nothing to go by.
-                ["ps", "-A", "-o", "pid=", "-o", "ppid="],
+                # One -o a column, not "pid=,ppid=": a ps of POSIX's or
+                # BusyBox's reading takes the comma form as one column, and
+                # lists nothing to go by. etime is POSIX's, BusyBox's too.
+                ["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "etime="],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
@@ -619,20 +676,43 @@ def _parents(timeout: float = 5.0) -> dict[int, int] | None:
         # child the process had in the sweep's way.
         return None
     parents: dict[int, int] = {}
+    ages: dict[int, float] = {}
     for line in out.splitlines():
         words = line.split()
-        if len(words) == 2 and words[0].isdigit() and words[1].isdigit():
+        if len(words) in (2, 3) and words[0].isdigit() and words[1].isdigit():
             parents[int(words[0])] = int(words[1])
+            age = _etime(words[2]) if len(words) == 3 else None
+            if age is not None:
+                ages[int(words[0])] = age
     # The listing's own ps is not one of the command's processes (and is gone).
     parents.pop(lister.pid, None)
     # A listing that misses this process lists nothing to go by.
-    return parents if os.getpid() in parents else None
+    return (parents, ages) if os.getpid() in parents else None
 
 
-def _children_of(pid: int) -> set[int] | None:
+def _etime(text: str) -> float | None:
+    """Seconds from ps's etime, ``[[dd-]hh:]mm:ss``, or ``None``."""
+    days, _, clock = text.rpartition("-")
+    parts = clock.split(":")
+    if not (days == "" or days.isdigit()) or not 2 <= len(parts) <= 3:
+        return None
+    if not all(part.isdigit() for part in parts):
+        return None
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + int(part)
+    return float(seconds + 86400 * int(days or 0))
+
+
+#: Seconds of slack in telling an inherited process from one that took its pid
+#: since: etime counts whole seconds, and the listing is not instant.
+_AGE_SLACK = 2.0
+
+
+def _children_of(pid: int, timeout: float = _LIST_WAIT) -> set[int] | None:
     """The processes whose parent is *pid*, or ``None`` where they cannot be
-    listed."""
-    parents = _parents()
+    listed within *timeout* seconds."""
+    parents = _parents(timeout)
     if parents is None:
         return None
     return {child for child, parent in parents.items() if parent == pid}
@@ -644,9 +724,16 @@ def _started_since(inherited: set[int] | None, timeout: float = 5.0) -> list[int
     listing failed. One listing of every process, however many there are."""
     if inherited is None:
         return []
-    parents = _parents(timeout)
-    if parents is None:
+    listing = _listing(timeout)
+    if listing is None:
         return None
+    parents, ages = listing
+    if ages and _active[0]:
+        # A pid listed as inherited that is younger than the counting is not
+        # that process: it exited, and the system gave its pid to one the
+        # command started, which is the command's to stop (review of round 15).
+        counted = time.monotonic() - _began[0]
+        inherited = {pid for pid in inherited if ages.get(pid, counted) >= counted - _AGE_SLACK}
     by_parent: dict[int, list[int]] = {}
     for child, parent in parents.items():
         by_parent.setdefault(parent, []).append(child)

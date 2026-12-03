@@ -1946,9 +1946,10 @@ def _write_whole(path: str, write: Callable[[str], None]) -> None:
     cannot take it; :func:`_put_in_place` then puts it at *path*, holding the
     lock a deadline takes, so that step is never cut short, and once the
     deadline has fired it is not made. Where no folder can be made for it, or
-    the temporary file cannot be written (no room beside the one there, which
-    h5py reports as a RuntimeError, or any other failure), *path* is written
-    directly instead, as without --deadline, under the same lock. Without
+    the temporary file runs out of room (beside the one there; h5py may report
+    it as a RuntimeError), *path* is written directly instead, as without
+    --deadline, under the same lock; any other failure to write it is the
+    command's error, as it would be written directly, not a second try. Without
     --deadline, and for a FIFO or another file that is not a regular one
     (writing it may wait for a reader), the file is written directly, as it
     always was."""
@@ -1972,12 +1973,15 @@ def _write_whole(path: str, write: Callable[[str], None]) -> None:
         if tmp is not None:
             try:
                 write(tmp)
-            except Exception:
-                # The temporary file could not be written (no room beside the
-                # file there, which h5py reports as a RuntimeError): the file is
-                # written directly below, as without --deadline, which gives
-                # what that would, an error included. A Stopping is not caught.
-                pass
+            except Exception as error:
+                # No room for the temporary file beside the file there: the
+                # file is written directly below, as without --deadline, which
+                # gives what that would, an error included. Any other failure
+                # would fail again there, after as long again, and with the
+                # deadline waiting on it (review of round 15): it is raised.
+                # A Stopping is not caught.
+                if not _out_of_room(error):
+                    raise
             else:
                 with _phases.unless_stopping():
                     _put_in_place(tmp, path, st)
@@ -1989,10 +1993,30 @@ def _write_whole(path: str, write: Callable[[str], None]) -> None:
         _phases.wrote(path)
 
 
-#: The errors of a write that ran out of room.
-_NO_ROOM = frozenset(
-    e for e in (errno.ENOSPC, getattr(errno, "EDQUOT", None), errno.EFBIG) if e is not None
-)
+#: The errors of a write that ran out of room on its file system.
+_NO_ROOM = frozenset(e for e in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) if e is not None)
+
+
+def _out_of_room(error: BaseException) -> bool:
+    """Whether *error*, or one it was raised from, is a write that ran out of
+    room: an OSError of :data:`_NO_ROOM`, or h5py's error that says so in its
+    text (its RuntimeError carries no errno)."""
+    import re
+
+    said = [os.strerror(e).lower() for e in _NO_ROOM]
+    seen: set[int] = set()
+    at: BaseException | None = error
+    while at is not None and id(at) not in seen:
+        seen.add(id(at))
+        if isinstance(at, OSError) and at.errno in _NO_ROOM:
+            return True
+        text = str(at).lower()
+        if any(s in text for s in said) or any(
+            re.search(rf"errno\s*=\s*{e}\b", text) for e in _NO_ROOM
+        ):
+            return True
+        at = at.__cause__ or at.__context__
+    return False
 
 
 def _put_in_place(tmp: str, path: str, st: os.stat_result | None) -> None:
@@ -2000,8 +2024,11 @@ def _put_in_place(tmp: str, path: str, st: os.stat_result | None) -> None:
     into *path* in place, as writing it directly would, so a new file gets the
     mode and the ACL its folder hands down, and one that is there keeps a link,
     every hard link, its owner, ACLs and attributes, and is refused where it is
-    not writable. If that copy runs out of room, *tmp* is read into memory and
-    removed, and the file written in place again with the room that frees."""
+    not writable. If that copy runs out of room on the file system *tmp* is
+    on too, *tmp* is read into memory and removed, and the file written in
+    place again with the room that frees; elsewhere (*tmp* in the temporary
+    folder) removing it frees none there, so the error is raised, as a direct
+    write that ran out of room raises it."""
     import shutil
 
     del st  # the file is written in place whatever it was
@@ -2011,6 +2038,12 @@ def _put_in_place(tmp: str, path: str, st: os.stat_result | None) -> None:
     except OSError as error:
         if error.errno not in _NO_ROOM:
             raise  # refused (a file not writable): as writing it directly is
+        try:
+            shared = os.stat(tmp).st_dev == os.stat(path).st_dev
+        except OSError:
+            shared = False
+        if not shared:
+            raise  # removing tmp would free nothing where the file is
         with open(tmp, "rb") as src:
             data = src.read()
         os.unlink(tmp)  # the room it held, for the file in place
@@ -2120,8 +2153,7 @@ def _experiment(
     started = time.monotonic()
     with _deadline(args.timeout, "run_protocol"):
         ran = run_protocol(model, protocol, allow_lossy=args.allow_lossy, **_given(args, "seed"))
-    # The runs' own time, which the checks' reruns repeat (_check_budget).
-    args.run_seconds = time.monotonic() - started
+    ran_for = time.monotonic() - started
     out_dir = None
     if args.out is not None:
         os.makedirs(args.out, exist_ok=True)
@@ -2147,6 +2179,11 @@ def _experiment(
     # written, and warns why where it does not (a lossy step, an algorithm
     # BNGsim does not have).
     recorded = bool(to_check) and all(r.record["run"]["experiment"] for r in to_check)
+    # One result's time, which one rerun repeats (_check_budget): not the
+    # protocol's whole time, which reserved a rerun's overrun once per run
+    # and cut the checks of a many-run experiment to nothing (review of
+    # round 15).
+    args.run_seconds = ran_for / max(len(to_check), 1)
     if not recorded:
         lines.append(
             "no run is recorded as the experiment as it is written; the warning above says why"
@@ -2243,13 +2280,28 @@ def _experiment(
             f"--budget {args.budget:g}: a later --deadline gives the checks more time."
         )
     cut = False
+    left = len(to_check)
+    checking_since = time.monotonic()
+
+    def share() -> float:
+        # Without --deadline, each result's check has an even share of
+        # --budget, as it always had. Under it, each has an even share of what
+        # is left then, of --budget and of the deadline: a check that overran
+        # its share leaves the later ones less, so they report timeout (exit
+        # 6) rather than the deadline ending the command (review of round 15).
+        nonlocal left
+        if args.deadline is None or left == len(to_check):
+            left -= 1
+            return budget / len(to_check)
+        spent = time.monotonic() - checking_since
+        now = max(min(budget - spent, _check_budget(args)), 1e-3)
+        given, left = now / max(left, 1), left - 1
+        return given
+
     with _phases.phase("check"):
         for _, run, blocks in made:
             for _side, block, results, values, chunk in blocks:
-                reports = [
-                    r.check(checks, require=require, budget=budget / len(to_check))
-                    for r in results
-                ]
+                reports = [r.check(checks, require=require, budget=share()) for r in results]
                 ok = ok and all(report["ok"] for report in reports)
                 given = [dict(report) for report in reports]
                 for report in given:
@@ -2985,7 +3037,7 @@ def _command_deadline(args: argparse.Namespace) -> Iterator[None]:
     with contextlib.suppress(OSError):
         _STDERR[0] = os.dup(2)
     # The listing of the processes the command inherits counts against it too.
-    _phases.begin("load", at=start)
+    _phases.begin("load", at=start, within=seconds)
     _FINISHED[0] = None
     try:
         with _deadline(

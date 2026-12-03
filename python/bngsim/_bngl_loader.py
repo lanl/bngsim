@@ -681,16 +681,23 @@ def _generate_in(
     try:
         scratch = workdir / f"{stem}.bngl"
         scratch.write_text(effective, encoding="utf-8", errors="surrogateescape")
+        # BNG2.pl joins a relative prefix=> to --outdir, so prefix=>"../x"
+        # climbs out of it. The output folder sits as many levels inside the
+        # work folder as any prefix climbs, so the network stays this load's
+        # own: beside the work folder, another load's could take its place.
+        outdir = workdir.joinpath(*(["out"] * (_prefix_climb(effective) + 1)))
+        outdir.mkdir(parents=True)
         net = _run_bng2(
             bng2,
             scratch,
-            workdir,
+            outdir,
             timeout=timeout,
             source_name=path.name,
             # A relative readFile() path resolves as it does for BNG2.pl run
             # from the model's own directory (issue #1494).
             cwd=path.absolute().parent,
             env=env,
+            confine=workdir,
         )
 
         if net_out is not None:
@@ -728,11 +735,15 @@ def _run_bng2(
     source_name: str,
     cwd: Path,
     env: dict[str, str],
+    confine: Path | None = None,
 ) -> Path:
     """Run ``BNG2.pl`` on ``scratch`` from ``cwd`` and return the ``.net`` it wrote.
 
     Its output goes to ``--outdir``, so ``cwd`` decides only how a relative path
-    the model reads (``readFile``) resolves.
+    the model reads (``readFile``) resolves. With ``confine``, a network that
+    BNG2.pl wrote outside that folder is refused: a path other loads share
+    (an absolute ``prefix=>``) may hold another load's network by the time it
+    is read, or one being written again.
     """
     from bngsim import _phases
 
@@ -811,6 +822,13 @@ def _run_bng2(
         for name in printed_paths(said):
             net = Path(name) if os.path.isabs(name) else cwd / name
             if net.is_file():
+                if confine is not None and not _inside(net, confine):
+                    raise ModelError(
+                        f"BNG2.pl wrote the network of {source_name} to {shown(said)}, "
+                        "outside the loader's own folder (an absolute prefix=>), where "
+                        "another load may write the same file, so it is not used. "
+                        "Drop the prefix=> option, or make it a relative one."
+                    )
                 return net
         if len(set(net_files_written(proc.stdout))) > 1:
             raise ModelError(
@@ -829,6 +847,29 @@ def _run_bng2(
             f"BNG2.pl said:\n{tail}"
         )
     return net
+
+
+#: A prefix=> option's value, quoted either way.
+_PREFIX = re.compile(r"""\bprefix\s*=>\s*(["'])(.*?)\1""")
+
+
+def _prefix_climb(text: str) -> int:
+    """How many folders up any ``prefix=>`` in *text* can reach from
+    ``--outdir``: the most ``..`` parts in one value (an upper bound on how
+    far each climbs)."""
+    return max(
+        (
+            sum(part == ".." for part in re.split(r"[\\/]", value))
+            for _, value in _PREFIX.findall(text)
+        ),
+        default=0,
+    )
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """Whether *path*, its links followed, lies in *folder*."""
+    real, top = os.path.realpath(path), os.path.realpath(folder)
+    return os.path.commonpath([real, top]) == top
 
 
 _WROTE = "Wrote network in net format to "
