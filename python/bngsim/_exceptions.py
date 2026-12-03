@@ -787,7 +787,13 @@ class SsaRoundingWarning(UserWarning):
     legs, or left fractional by an event assignment, is rounded at the next leg.
     A parameter or compartment that an event assigns and a rate-rule target
     hold continuous values and are never rounded. ``result.ssa_diagnostics``
-    carries the count (``n_rounded_populations``) regardless of filters::
+    carries the count (``n_rounded_populations``) regardless of filters.
+
+    A network-free run gives it too (issue #1954): ``method="nf"`` and
+    ``method="rm"``, and :class:`NfsimSession` and :class:`RuleMonkeySession` at
+    ``initialize()``, round a seed amount that is not a whole number the same
+    way, where NFsim and RuleMonkey run on their own truncate it. The message
+    names the first such species and what the engine alone would start it at::
 
         import warnings, bngsim
         warnings.simplefilter("error", bngsim.SsaRoundingWarning)  # promote

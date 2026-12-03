@@ -20,25 +20,25 @@
 static int tests_run = 0;
 static int tests_passed = 0;
 
-#define CHECK(cond)                                                                  \
-    do {                                                                             \
-        if (!(cond)) {                                                              \
-            std::cout << "    CHECK failed: " #cond " (line " << __LINE__ << ")\n"; \
-            return 1;                                                               \
-        }                                                                           \
+#define CHECK(cond)                                                                                \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::cout << "    CHECK failed: " #cond " (line " << __LINE__ << ")\n";                \
+            return 1;                                                                              \
+        }                                                                                          \
     } while (0)
 
-#define RUN_TEST(func)                                       \
-    do {                                                     \
-        ++tests_run;                                         \
-        std::cout << "  " << #func << "... " << std::flush;  \
-        int _rc = func();                                    \
-        if (_rc == 0) {                                      \
-            ++tests_passed;                                  \
-            std::cout << "OK" << std::endl;                  \
-        } else {                                             \
-            std::cout << "FAILED" << std::endl;              \
-        }                                                    \
+#define RUN_TEST(func)                                                                             \
+    do {                                                                                           \
+        ++tests_run;                                                                               \
+        std::cout << "  " << #func << "... " << std::flush;                                        \
+        int _rc = func();                                                                          \
+        if (_rc == 0) {                                                                            \
+            ++tests_passed;                                                                        \
+            std::cout << "OK" << std::endl;                                                        \
+        } else {                                                                                   \
+            std::cout << "FAILED" << std::endl;                                                    \
+        }                                                                                          \
     } while (0)
 
 namespace seedround = bngsim::seedround;
@@ -103,9 +103,9 @@ static int test_literal_fractional_rounds() {
 
 static int test_param_id_concentration_rounds() {
     // concentration references a parameter whose value= is fractional.
-    std::string xml = std::string(XML_HEAD) +
-                      "    <Parameter id=\"n_init\" value=\"1.9\"/>\n" + XML_MID +
-                      "    <Species id=\"S1\" concentration=\"n_init\" name=\"X()\"/>\n" + XML_TAIL;
+    std::string xml = std::string(XML_HEAD) + "    <Parameter id=\"n_init\" value=\"1.9\"/>\n" +
+                      XML_MID + "    <Species id=\"S1\" concentration=\"n_init\" name=\"X()\"/>\n" +
+                      XML_TAIL;
     auto in = write_temp(xml);
     auto out = seedround::write_seed_rounded_xml(in.string(), {});
     CHECK(out.has_value());
@@ -118,9 +118,9 @@ static int test_param_id_concentration_rounds() {
 
 static int test_overlay_wins_over_xml_value() {
     // Overlay (e.g. a setParameter override) supersedes the XML value= attr.
-    std::string xml = std::string(XML_HEAD) +
-                      "    <Parameter id=\"n_init\" value=\"1.9\"/>\n" + XML_MID +
-                      "    <Species id=\"S1\" concentration=\"n_init\" name=\"X()\"/>\n" + XML_TAIL;
+    std::string xml = std::string(XML_HEAD) + "    <Parameter id=\"n_init\" value=\"1.9\"/>\n" +
+                      XML_MID + "    <Species id=\"S1\" concentration=\"n_init\" name=\"X()\"/>\n" +
+                      XML_TAIL;
     auto in = write_temp(xml);
     std::unordered_map<std::string, double> overlay{{"n_init", 5.7}};
     auto out = seedround::write_seed_rounded_xml(in.string(), overlay);
@@ -134,10 +134,11 @@ static int test_overlay_wins_over_xml_value() {
 
 static int test_integer_only_returns_nullopt() {
     // No fractional seed → byte-identical → nullopt (fast path, no temp file).
-    std::string xml = std::string(XML_HEAD) +
-                      "    <Parameter id=\"k\" value=\"100\"/>\n" + XML_MID +
+    std::string xml = std::string(XML_HEAD) + "    <Parameter id=\"k\" value=\"100\"/>\n" +
+                      XML_MID +
                       "    <Species id=\"S1\" concentration=\"5000\" name=\"X()\"/>\n"
-                      "    <Species id=\"S2\" concentration=\"k\" name=\"Y()\"/>\n" + XML_TAIL;
+                      "    <Species id=\"S2\" concentration=\"k\" name=\"Y()\"/>\n" +
+                      XML_TAIL;
     auto in = write_temp(xml);
     auto out = seedround::write_seed_rounded_xml(in.string(), {});
     CHECK(!out.has_value());
@@ -148,9 +149,9 @@ static int test_integer_only_returns_nullopt() {
 static int test_unresolvable_token_left_verbatim() {
     // A compound expression bngsim does not resolve is left for the engine to
     // handle exactly as before (fail-safe): no rounding, nullopt.
-    std::string xml = std::string(XML_HEAD) +
-                      "    <Parameter id=\"a\" value=\"1.0\"/>\n" + XML_MID +
-                      "    <Species id=\"S1\" concentration=\"a+0.5\" name=\"X()\"/>\n" + XML_TAIL;
+    std::string xml = std::string(XML_HEAD) + "    <Parameter id=\"a\" value=\"1.0\"/>\n" +
+                      XML_MID + "    <Species id=\"S1\" concentration=\"a+0.5\" name=\"X()\"/>\n" +
+                      XML_TAIL;
     auto in = write_temp(xml);
     auto out = seedround::write_seed_rounded_xml(in.string(), {});
     CHECK(!out.has_value());
@@ -164,6 +165,52 @@ static int test_missing_source_is_fail_safe() {
     return 0;
 }
 
+// Issue #1954: each amount that is rounded is reported, from a literal, a
+// parameter id and the caller's own amount alike, with its species' name; a
+// whole-number amount is not, and an unreadable source reports none.
+static int test_rounded_seeds_are_reported() {
+    std::string xml = std::string(XML_HEAD) +
+                      "    <Parameter id=\"LT\" type=\"Constant\" value=\"1806.6\"/>\n" + XML_MID +
+                      "    <Species id=\"S1\" concentration=\"LT\" name=\"A()\"/>\n"
+                      "    <Species id=\"S2\" concentration=\"19.2\" name=\"B()\"/>\n"
+                      "    <Species id=\"S3\" concentration=\"7\" name=\"C()\"/>\n"
+                      "    <Species id=\"S4\" concentration=\"3\" name=\"D()\"/>\n"
+                      "    <Species id=\"S5\" concentration=\"2.5\"/>\n" +
+                      XML_TAIL;
+    auto in = write_temp(xml);
+    std::vector<std::string> applied;
+    std::vector<seedround::RoundedSeed> rounded;
+    auto out =
+        seedround::write_seed_rounded_xml(in.string(), {}, {{"S4", 0.5}}, &applied, &rounded);
+    CHECK(out.has_value());
+    CHECK(rounded.size() == 4);
+    CHECK(rounded[0].id == "S1" && rounded[0].name == "A()");
+    CHECK(rounded[0].amount == 1806.6 && rounded[0].count == 1807);
+    CHECK(rounded[1].name == "B()" && rounded[1].amount == 19.2 && rounded[1].count == 19);
+    CHECK(rounded[2].id == "S4" && rounded[2].name == "D()");
+    CHECK(rounded[2].amount == 0.5 && rounded[2].count == 1);
+    CHECK(rounded[3].id == "S5" && rounded[3].name.empty() && rounded[3].count == 3);
+    std::filesystem::remove(*out);
+
+    // Whole numbers throughout: nothing rewritten, nothing reported.
+    rounded.assign(1, seedround::RoundedSeed{});
+    auto whole = seedround::write_seed_rounded_xml(in.string(), {{"LT", 1806.0}},
+                                                   {{"S2", 19.0}, {"S5", 2.0}}, &applied, &rounded);
+    CHECK(whole.has_value()); // S2 and S5 are written as given
+    CHECK(rounded.empty());
+    std::filesystem::remove(*whole);
+    std::filesystem::remove(in);
+
+    // The fail-safe leaves the engine to truncate: nothing was rounded, and
+    // what the caller holds is left as it was.
+    rounded.assign(1, seedround::RoundedSeed{});
+    auto missing =
+        seedround::write_seed_rounded_xml("/no/such/file.xml", {}, {}, &applied, &rounded);
+    CHECK(!missing.has_value());
+    CHECK(rounded.size() == 1);
+    return 0;
+}
+
 int main() {
     std::cout << "Running seed-count rounding tests (GH #51)\n";
     RUN_TEST(test_round_half_up_count_matrix);
@@ -173,6 +220,7 @@ int main() {
     RUN_TEST(test_integer_only_returns_nullopt);
     RUN_TEST(test_unresolvable_token_left_verbatim);
     RUN_TEST(test_missing_source_is_fail_safe);
+    RUN_TEST(test_rounded_seeds_are_reported);
     std::cout << "\n" << tests_passed << "/" << tests_run << " tests passed\n";
     return (tests_passed == tests_run) ? 0 : 1;
 }

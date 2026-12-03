@@ -51,6 +51,16 @@ inline long long round_half_up_count(double x) {
                       : static_cast<long long>(std::ceil(x - 0.5));
 }
 
+// A seed species whose amount was not a whole number, and the count it was
+// given in its place (issue #1954): what the caller warns of, since NFsim and
+// RuleMonkey on their own truncate the same amount.
+struct RoundedSeed {
+    std::string id;   // <Species id=>
+    std::string name; // <Species name=>, the BNGL pattern; empty if absent
+    double amount = 0.0;
+    long long count = 0;
+};
+
 namespace detail {
 
 inline std::string trim(const std::string &s) {
@@ -186,6 +196,10 @@ class TempXmlFile {
 // added to `*applied` when given: the fail-safe above must not drop one of these
 // silently, so a caller that passes an overlay checks that every id came back.
 //
+// Each species whose amount was rounded (not a whole number, from either
+// source) is added to `*rounded` when given, on the returns that publish
+// `*applied`: on an error nothing was rounded, and the engine truncates.
+//
 // Returns the temp path if any concentration was rewritten; std::nullopt if the
 // copy would be byte-identical to the source (caller then loads the original and
 // pays no temp-file cost) or on any error (fail-safe: legacy truncation stands).
@@ -194,7 +208,8 @@ inline std::optional<std::filesystem::path>
 write_seed_rounded_xml(const std::string &src_xml_path,
                        const std::unordered_map<std::string, double> &param_value_overlay = {},
                        const std::unordered_map<std::string, double> &species_amount_overlay = {},
-                       std::vector<std::string> *applied = nullptr) {
+                       std::vector<std::string> *applied = nullptr,
+                       std::vector<RoundedSeed> *rounded = nullptr) {
     namespace fs = std::filesystem;
     try {
         std::ifstream in(src_xml_path);
@@ -212,6 +227,15 @@ write_seed_rounded_xml(const std::string &src_xml_path,
         bool changed = false;
         // Published to *applied only on a return that loads what was written.
         std::vector<std::string> hit;
+        std::vector<RoundedSeed> rounded_here;
+        auto note_rounded = [&](const std::string &species_line, double amount) {
+            RoundedSeed seed;
+            seed.id = detail::extract_attr(species_line, "id").value_or("");
+            seed.name = detail::extract_attr(species_line, "name").value_or("");
+            seed.amount = amount;
+            seed.count = round_half_up_count(amount);
+            rounded_here.push_back(std::move(seed));
+        };
 
         while (std::getline(in, line)) {
             const std::string trimmed = detail::trim(line);
@@ -247,6 +271,9 @@ write_seed_rounded_xml(const std::string &src_xml_path,
                     if (auto tok = detail::extract_attr(line, "concentration", &vb, &ve)) {
                         const std::string count =
                             std::to_string(round_half_up_count(pinned->second));
+                        if (std::floor(pinned->second) != pinned->second) {
+                            note_rounded(trimmed, pinned->second);
+                        }
                         if (*tok != count) {
                             line = line.substr(0, vb) + count + line.substr(ve);
                             changed = true;
@@ -256,8 +283,9 @@ write_seed_rounded_xml(const std::string &src_xml_path,
                 } else if (auto tok = detail::extract_attr(line, "concentration", &vb, &ve)) {
                     if (auto value = detail::resolve_token(*tok, param_value_overlay, xml_values)) {
                         if (std::floor(*value) != *value) {
-                            const long long rounded = round_half_up_count(*value);
-                            line = line.substr(0, vb) + std::to_string(rounded) + line.substr(ve);
+                            note_rounded(trimmed, *value);
+                            const long long count = round_half_up_count(*value);
+                            line = line.substr(0, vb) + std::to_string(count) + line.substr(ve);
                             changed = true;
                         }
                     }
@@ -270,6 +298,9 @@ write_seed_rounded_xml(const std::string &src_xml_path,
         if (!changed) {
             if (applied) {
                 *applied = std::move(hit);
+            }
+            if (rounded) {
+                *rounded = std::move(rounded_here);
             }
             return std::nullopt;
         }
@@ -290,6 +321,9 @@ write_seed_rounded_xml(const std::string &src_xml_path,
         }
         if (applied) {
             *applied = std::move(hit);
+        }
+        if (rounded) {
+            *rounded = std::move(rounded_here);
         }
         return tmp;
     } catch (const std::exception &) {

@@ -19,7 +19,7 @@ from bngsim._exceptions import (
 )
 from bngsim._extension_handle import raise_cannot_pickle, raise_cannot_shallow_copy
 from bngsim._result import Result
-from bngsim._rounding import round_half_up
+from bngsim._rounding import round_half_up, warn_rounded_seeds
 from bngsim._sample_times import (
     drop_added_rows,
     normalize_sample_times,
@@ -217,6 +217,7 @@ class RuleMonkeySession:
         self._initialized = True
         self._seed = used_seed
         self._start_unset = t_start is None
+        warn_rounded_seeds(self._core, "RuleMonkey", stacklevel=2)
         logger.info("RuleMonkeySession initialized (seed=%d, t_start=%g)", used_seed, t0)
 
     def destroy(self) -> None:

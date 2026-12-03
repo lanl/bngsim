@@ -48,6 +48,12 @@ What to watch out for:
 - **Amounts are rounded to counts,** half up, as every seed is. A changed amount
   takes precedence over the parameter its seed amount reads. Where a run passes
   any parameter, it passes every seed species' amount too.
+- **NFsim and RuleMonkey, run on their own, truncate the same XML.** So a
+  comparison with either engine's own program starts one molecule apart wherever
+  a seed amount has a fraction of a half or more: a seed of 19.703 starts at 20
+  here and in `run_network`, and at 19 in NFsim and `rm_driver`. A run or a
+  session that rounds a seed amount gives a `SsaRoundingWarning` naming the
+  first one; whole-number seed amounts start alike everywhere.
 - **The species must be a seed species in the XML,** under the name the `.net`
   gives it. If it isn't, a nonzero amount is refused, because the engine would
   start that species at 0.

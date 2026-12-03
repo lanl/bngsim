@@ -31,8 +31,51 @@ non-negative populations that occur in practice).
 from __future__ import annotations
 
 import math
+from typing import Any
 
 __all__ = ["round_half_up"]
+
+
+def warn_rounded_seeds(core: Any, engine: str, stacklevel: int = 1) -> None:
+    """Emit one :class:`bngsim.SsaRoundingWarning` if *core*, a network-free
+    simulator that has just been started, rounded a seed amount that was not a
+    whole number (issue #1954).
+
+    *engine* run on its own truncates such an amount, so a run compared with it
+    started one molecule apart wherever a seed amount had a fraction of a half
+    or more, and nothing said so. *stacklevel* counts from the caller of this
+    function, as for :func:`warnings.warn`.
+    """
+    rounded = core.rounded_seed_amounts()
+    if not rounded:
+        return
+    from bngsim import _notices
+    from bngsim._exceptions import SsaRoundingWarning
+
+    name, amount, count = rounded[0]
+    more = f", and {len(rounded) - 1} more" if len(rounded) > 1 else ""
+    # Where the two rules part: a fraction of a half or more.
+    apart = [(n, a) for n, a, c in rounded if math.trunc(a) != int(c)]
+    if apart:
+        first, first_amount = apart[0]
+        truncated = (
+            f"{engine} run on its own truncates such an amount, and starts {len(apart)} of "
+            f"them one molecule lower (first: {first} at {math.trunc(first_amount)}), so a "
+            "run compared with it starts from different counts."
+        )
+    else:
+        truncated = (
+            f"{engine} run on its own truncates such an amount, which gives the same counts here."
+        )
+    _notices.warn(
+        f"{engine}: {len(rounded)} seed amount(s) were not whole numbers and were rounded "
+        f"to the nearest one, halves up, as run_network rounds them (first: {name} "
+        f"{amount!r} -> {int(count)}{more}). {truncated} Give whole-number seed amounts "
+        "to silence this.",
+        SsaRoundingWarning,
+        code="network_free.rounded_seeds",
+        stacklevel=stacklevel + 1,
+    )
 
 
 def round_half_up(value: float) -> int:

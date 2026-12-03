@@ -85,6 +85,10 @@ CODES: dict[str, str] = {
     "linear_solver.dense_without_klu": (
         "A large model ran on the dense linear solver because this install has no KLU."
     ),
+    "network_free.rounded_seeds": (
+        "Seed amounts that were not whole numbers were rounded half up, where NFsim "
+        "and RuleMonkey run on their own truncate them."
+    ),
     "protocol.steady_state_not_reached": (
         "A protocol's run asked to stop at a steady state reached none by its end."
     ),
@@ -218,6 +222,10 @@ ACTIONS: dict[str, str] = {
     "linear_solver.dense_without_klu": (
         "The numbers stand. An install with KLU, which `bngsim.capabilities()` reports, "
         "runs a large model faster."
+    ),
+    "network_free.rounded_seeds": (
+        "Give whole-number seed amounts where the run is compared with NFsim or "
+        "RuleMonkey run on their own."
     ),
     "protocol.steady_state_not_reached": (
         "Lengthen that run's time window, or do not read its end state as steady."
