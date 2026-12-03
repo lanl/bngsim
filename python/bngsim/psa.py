@@ -75,7 +75,13 @@ def psa_cost_decision(
     if not speedup > 0.0:
         from bngsim._exceptions import UsageError
 
-        raise UsageError(f"speedup must be > 0, got {speedup!r}")
+        hint = (
+            " (a stack whose rows are not replicates of one run has no one speedup: "
+            "take each row's from result.psa_diagnostics_per_run)"
+            if speedup != speedup
+            else ""
+        )
+        raise UsageError(f"speedup must be > 0, got {speedup!r}{hint}")
     if not rho > 0.0:
         from bngsim._exceptions import UsageError
 
