@@ -27,6 +27,7 @@ LEFT_OUT = (
     "Model.from_bngl(protocol)",
     "Model.from_bngl(timeout)",
     "Model.from_net(defer_jacobian)",
+    "Model.from_net(table_dir)",
     "Model.from_sbml(compartment_sizes)",
     "Model.from_sbml(defer_jacobian)",
     "Model.from_sbml_string(compartment_sizes)",

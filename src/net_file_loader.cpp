@@ -997,6 +997,30 @@ static std::string read_tfun_index(const std::string &expr, size_t &p) {
     return expr.substr(start, p - start);
 }
 
+// The index read at `start`, ending at `p`, must be the whole argument: one
+// name. BioNetGen 2.9.5 copies a tfun's index into the .net as the model wrote
+// it, and `time + 1` was read as `time` (and `k + time` as `k`) with nothing
+// said, since the index stops at a blank (issue #1674 review).
+static void require_one_name_index(const std::string &expr, size_t start, size_t p) {
+    size_t next = expr.find_first_not_of(" \t", p);
+    if (next != std::string::npos && expr[next] == '(') {
+        // `time ()`: a call written with a blank, still one name.
+        const size_t close = expr.find_first_not_of(" \t", next + 1);
+        if (close != std::string::npos && expr[close] == ')')
+            next = expr.find_first_not_of(" \t", close + 1);
+    }
+    if (next == std::string::npos || expr[next] == ',' || expr[next] == ')')
+        return;
+    size_t end = expr.find_first_of(",)", next);
+    if (end == std::string::npos)
+        end = expr.size();
+    const size_t last = expr.find_last_not_of(" \t", end - 1);
+    throw std::runtime_error("tfun index '" + expr.substr(start, last + 1 - start) +
+                             "' is not one name. A table is indexed by time, a parameter, an "
+                             "observable or a function: define a function for the expression and "
+                             "index the table by it.");
+}
+
 // Whether the argument at `pos` is the method option, `method=>"step"`. An index
 // whose name begins with "method" (`method_k`) was taken for the option by its
 // first six letters, and the table was read over the clock with nothing said.
@@ -1033,7 +1057,10 @@ static bool parse_tfun_expression(const std::string &expr, TfunSpec &spec) {
         // Skip comma + whitespace to get index name
         while (p < expr.size() && (expr[p] == ',' || expr[p] == ' ' || expr[p] == '\t'))
             ++p;
+        const size_t index_start = p;
         const std::string index = read_tfun_index(expr, p);
+        if (!index.empty())
+            require_one_name_index(expr, index_start, p);
         spec.index_name = index.empty() ? "time" : index;
         spec.method = parse_method_option(expr, p);
         spec.filename = "";
@@ -1064,6 +1091,7 @@ static bool parse_tfun_expression(const std::string &expr, TfunSpec &spec) {
             } else {
                 size_t idx_end = idx_start;
                 spec.index_name = read_tfun_index(expr, idx_end);
+                require_one_name_index(expr, idx_start, idx_end);
                 // Check for method after index
                 spec.method = parse_method_option(expr, idx_end);
             }

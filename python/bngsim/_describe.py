@@ -931,6 +931,8 @@ def _text(d: dict[str, Any]) -> str:
             lines.extend(_experiment_lines(src))
         if src.get("network"):
             lines.append(f"  network: {src['network']}")
+        if src.get("table_dir"):
+            lines.append(f"  table files read from: {src['table_dir']}")
         if src.get("compartment_sizes"):
             sizes = ", ".join(f"{k}={_num(v)}" for k, v in src["compartment_sizes"].items())
             lines.append(f"  compartment sizes set at load: {sizes}")
