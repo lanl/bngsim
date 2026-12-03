@@ -63,9 +63,16 @@ NetworkModel &NetworkModel::operator=(NetworkModel &&) noexcept = default;
 
 // ─── Factory ─────────────────────────────────────────────────────────────────
 
-NetworkModel NetworkModel::from_net(const std::string &path) {
-    NetFileLoader loader;
-    return loader.load(path);
+NetworkModel NetworkModel::from_net(const std::string &path, const std::string &table_dir) {
+    if (table_dir.empty()) {
+        NetFileLoader loader;
+        return loader.load(path);
+    }
+    NetFileStructure parsed = parse_net_file_structure(path);
+    parsed.net_file_dir = table_dir;
+    NetworkModel model = build_net_file_structure(parsed);
+    model.set_load_warnings_(std::move(parsed.load_warnings));
+    return model;
 }
 
 std::vector<std::string> NetworkModel::load_warnings() const { return impl_->load_warnings; }
@@ -3074,6 +3081,9 @@ const std::vector<StoichEntry> &NetworkModel::stoichiometry() const {
 }
 const JacobianSparsity &NetworkModel::jacobian_sparsity() const {
     return impl_->shared->jac_sparsity;
+}
+const std::vector<std::vector<int>> &NetworkModel::function_species_reads() const {
+    return impl_->shared->function_species_reads;
 }
 const JacobianSparsity &NetworkModel::ensure_jacobian_coloring() const {
     // Qualified: the member name hides the namespace-scope helper it forwards to.

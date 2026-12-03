@@ -222,7 +222,7 @@ def build_model(result: Result, source: dict[str, Any]) -> Model:
                 remedies=[],
             )
         if fmt == "net":
-            return Model.from_net(path)
+            return Model.from_net(path, table_dir=source.get("table_dir"))
         if fmt == "bngl":
             return Model.from_bngl(path)
         if fmt == "sbml":

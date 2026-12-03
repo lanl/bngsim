@@ -378,6 +378,16 @@ ss["S"]                                   # 20.0, the rule's value at the steady
 ss.output_sensitivities(["observable:S"]) # [[20.]], dS/dks, the same derivative as its sensitivity row
 ```
 
+A `mask=` that keeps a rule target keeps the species its rule reads in its
+place, since the target's own slot never moves: `mask=["S"]` above is the
+solve `mask=["X"]` is, and `ss.excluded_species` lists `S` and not `X`. A rule
+that reads another rule target is read through to the species that one reads.
+`steady_states` reads its `mask=` the same way. So a kept target counts as at
+rest only once everything its rule reads is, even a total that stays constant
+while the species it sums move. A pure sink the rule reads is the exception:
+it has no steady value to wait for, so `mask=~model.is_pure_sink()` adds
+nothing.
+
 ## Unstable roots (saddles)
 
 Not every root of `f(y) = 0` is a state the system can rest at. A bistable

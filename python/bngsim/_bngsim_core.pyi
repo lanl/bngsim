@@ -141,9 +141,9 @@ class ModelBuilder:
         """
 class NetworkModel:
     @staticmethod
-    def from_net(path: str) -> NetworkModel:
+    def from_net(path: str, table_dir: str = '') -> NetworkModel:
         """
-        Load a model from a BNG .net file
+        Load a model from a BNG .net file. A relative tfun('file') path is read from table_dir where it is given, else from the .net's own directory (issue #1674).
         """
     def __repr__(self) -> str:
         ...
@@ -446,6 +446,11 @@ class NetworkModel:
     def function_names(self) -> list[str]:
         """
         Names of the model's functions, in declaration order. Each also names a parameter slot holding its evaluated value, which ``param_is_internal`` flags and ``primary_param_names`` omits (issue #227).
+        """
+    @property
+    def function_species_reads(self) -> dict:
+        """
+        The species each function reads, by function name: 0-based species indices, sorted, through the observables, functions and table-function indexes it names and the rates it reads, as the Jacobian's pattern reads them (issue #2034).
         """
     @property
     def functions_reading_clock(self) -> list[str]:

@@ -1912,14 +1912,14 @@ PYBIND11_MODULE(_bngsim_core, m) {
         // Factory: from_net (static method)
         .def_static(
             "from_net",
-            [](const std::string &path) {
+            [](const std::string &path, const std::string &table_dir) {
                 try {
                     // Read without Python's lock, so another thread (a bngsim
                     // command's --deadline watchdog, issue #2016) runs during a
                     // long read. The warnings below need the lock back.
-                    auto model = [&path] {
+                    auto model = [&path, &table_dir] {
                         py::gil_scoped_release unlocked;
-                        return bngsim::NetworkModel::from_net(path);
+                        return bngsim::NetworkModel::from_net(path, table_dir);
                     }();
                     for (const auto &warning : model.load_warnings()) {
                         if (PyErr_WarnEx(PyExc_UserWarning, warning.c_str(), 1) < 0) {
@@ -1933,7 +1933,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
                     throw py::value_error(std::string("Failed to load .net file: ") + e.what());
                 }
             },
-            py::arg("path"), "Load a model from a BNG .net file")
+            py::arg("path"), py::arg("table_dir") = "",
+            "Load a model from a BNG .net file. A relative tfun('file') path is read "
+            "from table_dir where it is given, else from the .net's own directory "
+            "(issue #1674).")
 
         // Clone (deep copy for parallel workers)
         .def("clone", &bngsim::NetworkModel::clone, "Deep copy the model (for parallel workers)")
@@ -1959,6 +1962,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "Whether a reaction's rate reads the clock, through time, a time-indexed table, or a "
             "function or derived parameter that does; a rate accessor is not the clock (issue "
             "#961). A model whose rates read none has a steady state to solve for.")
+        .def_property_readonly(
+            "function_species_reads",
+            [](const bngsim::NetworkModel &self) {
+                py::dict out;
+                const auto &funcs = self.functions();
+                const auto &reads = self.function_species_reads();
+                for (std::size_t f = 0; f < funcs.size() && f < reads.size(); ++f) {
+                    out[py::str(funcs[f].name)] = py::cast(reads[f]);
+                }
+                return out;
+            },
+            "The species each function reads, by function name: 0-based species indices, "
+            "sorted, through the observables, functions and table-function indexes it names and "
+            "the rates it reads, as the Jacobian's pattern reads them (issue #2034).")
         .def_property_readonly(
             "functions_reading_clock",
             [](const bngsim::NetworkModel &self) {

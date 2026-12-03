@@ -152,7 +152,7 @@ version for a release does not need it: edit the `version = "..."` line under
 `[[package]] name = "bngsim"` in `uv.lock` by hand, and confirm with
 `uv lock --check`, which exits 0. Running `uv lock` on an unchanged tree
 rewrites roughly 118 unrelated lines, dropping redundant
-`python_full_version >= '3.11'` markers from inside the `amici` package block.
+`python_full_version >= '3.12'` markers from inside the `amici` package block.
 That churn is cosmetic — the `amici` gate itself survives, and both forms export
 an identical dependency set — but which form you get depends on your uv version,
 so the file ping-pongs between contributors for no reason. `uv lock --check`
@@ -211,8 +211,24 @@ reference in published metadata would make BNGsim unpublishable — the same
 trade `parity` makes. The commit must match
 `parity_checks/amici_parity/AMICI_PIN.json`, which is the source of truth;
 `test_amici_pin_agreement.py` fails if they drift. Do not relax it to
-`amici==1.0.1` off PyPI: the pin is 12 commits past that tag and they touch the
-engine, not just its tests.
+`amici==1.2.0` off PyPI: the pin is 22 commits past that tag, and the release
+fires a time trigger whose threshold an event moves only once (AMICI #3397,
+fixed on AMICI's main by #3490); `AMICI_PIN.json` has the detail.
+
+An environment built before the pin last moved still has the AMICI it built
+then. `uv pip freeze | grep amici` names the commit it was built from;
+`amici.__version__` says `1.2.0` for the pin and for the 1.2.0 release alike.
+To bring AMICI and its dependencies to the lock's versions without touching
+anything else (Python 3.12 or later, which AMICI needs from 1.1 on):
+
+```bash
+uv sync --frozen --inexact --only-group amici
+```
+
+`--only-group amici` installs that group alone, `--inexact` keeps every package
+it does not name, and `--frozen` takes the lock as it is. Building AMICI reads
+`[tool.uv]`'s swig constraint. `uv pip install` of the pin's URL does not read
+the lock, so it would take the newest of AMICI's dependencies instead.
 
 Building it needs **swig, a C++ toolchain, and a BLAS** (macOS: Accelerate,
 nothing to install; Linux: the build fetches `scipy-openblas64` itself).
@@ -471,14 +487,18 @@ reviews of our own fixes, and each fix opened more issues than it closed.
 
 ### Fix review findings in the PR; do not file them
 
-A finding from a review of your PR is fixed in that PR, even outside the issue's
-original scope, when it is in code the PR touches or behavior it changes, or is
-the same kind of bug in a neighbouring path. Filing it instead turns one unit of
+A blocking finding from a review of your PR (see
+[How much to review](#how-much-to-review)) is fixed in that PR, even outside
+the issue's original scope, when it is in code the PR touches or behavior it
+changes, or is the same kind of bug in a neighboring path. Filing it instead turns one unit of
 work into several, each with its own branch, review, CI run and merge, and loses
 the context the reviewer had.
 
-- Rerun the review until it comes back clean.
-- Turn each reviewer probe into a test.
+- Once the blocking findings are fixed, look again at the fixes and the code
+  they touch, and stop there. Do not rerun whole-branch reviews until one comes
+  back with nothing: on most code a careful reviewer always finds one more
+  corner, and each fix for a corner adds code for the next round to pick at.
+- Turn each blocking finding's trigger into a test.
 - List what was found and fixed under a "Review" heading in the PR body.
 - Reviewers report findings to the author, not as new issues.
 
@@ -608,6 +628,64 @@ See the [development docs](docs/development/) for building and testing, and for 
 guide to adding built-in functions. `scripts/LOCAL_CI.md` covers building the wheel
 matrix locally.
 
+## How much to review
+
+BNGsim cares first about correct results and then about speed. A review earns
+its cost when it finds a way someone gets a wrong answer, a broken command or a
+slower run, and stops once there is none left. This section is guidance for
+whoever reviews, person or model, not a checklist; use judgment.
+
+A finding blocks the PR when it is one of:
+
+- **A wrong result.** A realistic model, input or command gives a wrong number
+  or exit code, or quietly accepts what it should refuse.
+- **Breakage.** A crash, a hang, a leaked process, or a lost or truncated user
+  file, on a path people take.
+- **A slowdown.** Measurable cost on a realistic workload (`benchmarks/perf_ab.py`
+  past its threshold), or any added cost on calls that succeed.
+
+and comes with a concrete trigger: the input or command, what happens, and what
+should. That trigger becomes the test. A concern without one is a note for the
+author, not a finding.
+
+What usually does not block: races that need a precise scheduling window,
+stalled file systems or hung tools, inputs no user writes, style and wording,
+and anything the PR already lists under "Left alone". A correct refusal of an
+unsupported case is not a finding.
+
+One full review of the branch, at a high but not the highest effort for a
+model, is usually enough, with a second look at the fixes. Rare cases that are
+real but not worth the code to close go under "Left alone" in the PR body, with
+their repro. That is a normal outcome, not a failure of the review.
+
+Some find it useful to give a model a prompt along these lines. Adapt it, or
+write your own:
+
+```text
+Review this PR for bngsim, whose priorities are (1) correct results and
+(2) speed. Read the whole diff and the code it touches.
+
+Report a finding only if it is one of:
+- WRONG RESULT: a realistic model/input/command gives a wrong number, wrong
+  exit code, or silently accepts something it should refuse.
+- BREAKAGE: crash, hang, leaked process, or lost/truncated user file on a
+  path users take.
+- SLOWDOWN: measurable cost on a realistic workload, or any added cost on
+  calls that succeed.
+
+For each finding give: the input or command, what happens, what should
+happen, and who would plausibly hit it. If you cannot give a concrete
+trigger, put it under NOTES, not findings.
+
+Do NOT report: timing races that need a precise OS scheduling window,
+stalled-filesystem or hung-tool scenarios, inputs no user writes, style,
+naming, docs wording, or anything already listed under "Left alone" in the
+PR body. A correct refusal of an unsupported case is not a finding.
+
+Rank findings by impact. At most 5. Zero findings is a normal outcome.
+On a second round, review only the fix commits and the code they touch.
+```
+
 ## Saying how a PR was reviewed
 
 Every PR says how it was reviewed, under a "Review" heading, so that whoever
@@ -618,12 +696,12 @@ in one of three forms:
 - **A person:** their name and handle. A careful read by a maintainer is enough
   for a small change to documentation.
 - **An AI model:** the model, the effort level, how many rounds the review took,
-  which round came back clean, and any commits made after the last round, with
-  what they change.
+  and any commits made after the last round, with what they change.
 - **Not reviewed:** say so. A maintainer then runs `/code-review` before the PR
   merges.
 
-For a reviewed PR, list what each round found and how it was fixed (see
+For a reviewed PR, list the blocking findings and how each was fixed, and what
+was left alone (see [How much to review](#how-much-to-review) and
 [Fix review findings in the PR](#fix-review-findings-in-the-pr-do-not-file-them)).
 
 ## Changelog entries

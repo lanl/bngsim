@@ -71,8 +71,11 @@ class NetworkModel {
     NetworkModel &operator=(NetworkModel &&) noexcept;
 
     // ─── Factory ─────────────────────────────────────────────────────────────
-    // Load from a .net file.
-    static NetworkModel from_net(const std::string &path);
+    // Load from a .net file. A relative `tfun('file')` path is read from
+    // `table_dir` where it is given, else from the .net's own directory: a
+    // network Model.from_bngl generated and keeps in its cache names its
+    // table files relative to the model's directory (issue #1674).
+    static NetworkModel from_net(const std::string &path, const std::string &table_dir = "");
 
     // ─── Clone ───────────────────────────────────────────────────────────────
     // Deep copy for parallel workers (each worker gets its own model instance)
@@ -473,6 +476,11 @@ class NetworkModel {
     const std::vector<int> &discontinuity_triggers() const;
     const std::vector<StoichEntry> &stoichiometry() const;
     const JacobianSparsity &jacobian_sparsity() const;
+    // The species each function reads, by function index, 0-based and sorted
+    // (issue #2034): through the observables, functions and table-function
+    // indexes it names and the rates it reads, as the Jacobian's pattern reads
+    // them.
+    const std::vector<std::vector<int>> &function_species_reads() const;
 
     // Same pattern jacobian_sparsity() returns, with the Curtis-Powell-Reid
     // coloring materialized (computed on first call, then cached and shared

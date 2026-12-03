@@ -1530,6 +1530,8 @@ class SteadyStateMarcher {
 
         double *y_data = y_.data();
         bool converged = false;
+        march_failed_ = false;
+        march_stalled_ = false;
 
         // Stagnation escape (issue #235). BDF can reach a configuration where the
         // state, the step size, the order and the accumulated history are
@@ -1592,7 +1594,7 @@ class SteadyStateMarcher {
                 // broken out of: under jacobian="auto" a hard integrator failure
                 // is what triggers the retry on difference quotients (issue #127,
                 // mirroring GH #176 on the time-course path).
-                integrator_failed_ = true;
+                integrator_failed_ = march_failed_ = true;
                 break;
             }
 
@@ -1650,7 +1652,7 @@ class SteadyStateMarcher {
                 // root, as run() does on one, so the steps after it read the
                 // law on its new side and not a history across the switch.
                 if (!restart_on_root(resid)) {
-                    integrator_failed_ = true;
+                    integrator_failed_ = march_failed_ = true;
                     break;
                 }
                 CVodeSetStopTime(cvode_mem_, t_stop);
@@ -1705,7 +1707,7 @@ class SteadyStateMarcher {
             } else if (++stagnant >= STAGNATION_STEPS) {
                 stagnant = 0;
                 if (++reinits > MAX_REINITS && step_budget_ < 0) {
-                    stalled_ = true;
+                    stalled_ = march_stalled_ = true;
                     // Escaped as often as it is worth escaping and still not
                     // settling: this is the model, not the history. Stop here
                     // rather than spend the rest of the budget confirming it.
@@ -1725,7 +1727,7 @@ class SteadyStateMarcher {
                 // CVodeReInit, so the only thing that changes is what the
                 // integrator believes about where it has been.
                 if (CVodeReInit(cvode_mem_, t_, y_) != CV_SUCCESS) {
-                    integrator_failed_ = true;
+                    integrator_failed_ = march_failed_ = true;
                     break;
                 }
                 CVodeSetStopTime(cvode_mem_, t_stop);
@@ -1759,7 +1761,7 @@ class SteadyStateMarcher {
                 *residual_out = dropped_residual_;
                 asked = false;
                 if (!reinit_here()) {
-                    integrator_failed_ = true;
+                    integrator_failed_ = march_failed_ = true;
                 }
             }
             // A march stopped between the steps the criterion is asked at, for
@@ -1786,12 +1788,35 @@ class SteadyStateMarcher {
             // came back with a residual of NaN. A failure is still reported,
             // so that a state the step does not take is retried on difference
             // quotients: MODEL1712050008's retry comes to rest.
+            //
+            // With a mask, the kept species can pass where they are at rest
+            // only for now, beside a masked species they read that is still
+            // moving (issue #2042). With 0 -> M, M -> 0, M -> M + X, X -> 0
+            // and only X kept, X' = M passed in the first steps, and a state
+            // from those steps came back from max_time 1, 3 and 10,
+            // unconverged (M = 1.9e-10 to 3.4e-10), where the model is at
+            // M = 0.63 to 1 and X = 0.31 to 1.97. So the
+            // state passed is returned where the step takes it, where the
+            // march ended at a state that is no number or failed, or where the
+            // masked inputs are at rest there too (passed_inputs_rest); a
+            // march that ended where it could go on returns that state, as it
+            // does with no mask and nothing passed. With no inputs, as with no
+            // mask, this is the rule above.
             if (by_distance_ && !converged && !passed.empty() && !(*residual_out < tol)) {
-                std::copy(passed.begin(), passed.end(), y_data);
-                *residual_out = passed_resid;
-                converged = !passed_asked && stops_at(passed.data(), passed_resid);
-                if (!reinit_here()) {
-                    integrator_failed_ = true;
+                const bool taken = !passed_asked && stops_at(passed.data(), passed_resid);
+                // A failure of this march, as integrator_failed() reports one
+                // (a stall after root restarts is retried as a failure), or a
+                // state that is no number.
+                const bool ended_unusable = march_failed_ ||
+                                            (march_stalled_ && root_restarts_ > 0) ||
+                                            !std::isfinite(*residual_out) || !state_finite();
+                if (taken || ended_unusable || passed_inputs_rest(passed.data())) {
+                    std::copy(passed.begin(), passed.end(), y_data);
+                    *residual_out = passed_resid;
+                    converged = taken;
+                    if (!reinit_here()) {
+                        integrator_failed_ = march_failed_ = true;
+                    }
                 }
             }
         }
@@ -1871,6 +1896,19 @@ class SteadyStateMarcher {
     bool stops_at(const double *y, double resid) {
         return ss_accepts(model_, rhs_, opts_, sub_, y, resid) &&
                ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y, opts_.tol);
+    }
+
+    // Whether the masked species the kept ones read (the inputs, issue #1526)
+    // are at rest at a state the kept species passed, for the state a march
+    // that stops unconverged returns (issue #2042), by the measure a root or
+    // a start is held to (ss_inputs_within_tolerance): the Newton step moves
+    // no input or kept species by more than its tolerance, which tol in the
+    // model's units cannot say, or where the step cannot be had, every rate
+    // is rounding. True with no inputs. Asked once, where the march stops.
+    // Where it is false the march returns the state it stopped at, which is
+    // where the dynamics went.
+    bool passed_inputs_rest(const double *y) {
+        return ss_inputs_within_tolerance(model_, rhs_, opts_, sub_, y);
     }
 
     // Whether such a run used up its steps.
@@ -2045,6 +2083,11 @@ class SteadyStateMarcher {
     SUNLinSolGuard LS_;
     sunrealtype t_ = 0.0;
     bool integrator_failed_ = false;
+    // Whether the current march failed or stalled, where integrator_failed_
+    // and stalled_ keep those of an earlier march on the same marcher (a
+    // burst).
+    bool march_failed_ = false;
+    bool march_stalled_ = false;
     // Work done before each stagnation escape (issue #235); CVodeReInit resets
     // CVODE's counters, and these carry the total across the resets.
     long int steps_before_reinit_ = 0;

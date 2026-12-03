@@ -11531,12 +11531,24 @@ class Simulator:
         inflate the divisor, making ``tol`` easier to meet the more rule targets a
         model has.
 
-        A caller's own ``mask=`` is intersected, never overridden. Returns
-        *mask_selector* unchanged when the model has no AR species (so a .net model
-        keeps the byte-identical no-mask path), and also when every species is one
-        — the core rejects an empty subspace, and a model that is nothing but
-        assignment rules has no ODE to solve anyway, so it should reach that error
-        on its own terms rather than a mask this method invented.
+        A caller's own ``mask=`` is intersected, with one addition (issue
+        #2034): a rule target the mask keeps is held at rest by the species its
+        rule reads, which are kept in its place, even where the mask left them
+        out (logged at info level). Its own slot
+        never moves, so kept alone it tested nothing: ``Z := 2 M`` with only Z
+        kept came back converged after one step at Z = 3e-11 for 2, and with Z
+        and a fast W kept, at Z = 0.0705, the moment W came to rest. The reads
+        are the rule's observable's species, or the species its function reads
+        as the Jacobian's pattern reads them (:func:`_mask_with_rule_reads`),
+        and a rule target among them is read through in turn. ``steady_states``
+        reads its ``mask`` the same way.
+
+        Returns *mask_selector* unchanged when the model has no AR species (so a
+        .net model keeps the byte-identical no-mask path), and also when every
+        species is one — the core rejects an empty subspace, and a model that is
+        nothing but assignment rules has no ODE to solve anyway, so it should
+        reach that error on its own terms rather than a mask this method
+        invented.
         """
         amap = getattr(self._model, "_ar_report_map", None)
         if not amap:
@@ -11545,12 +11557,17 @@ class Simulator:
         ar_idx = {i for i, n in enumerate(names) if n in amap}
         if not ar_idx or len(ar_idx) >= len(names):
             return mask_selector
-        base = mask_selector if mask_selector is not None else [1] * len(names)
+        base = (
+            _mask_with_rule_reads(self._model, mask_selector)
+            if mask_selector is not None
+            else [1] * len(names)
+        )
         keep = [0 if i in ar_idx else v for i, v in enumerate(base)]
         if not any(keep):
-            # The caller's mask kept only rule targets. Their own selection wins:
-            # let the core raise its "excludes every species" error against what
-            # they asked for.
+            # The caller's mask kept only rule targets whose rules read no
+            # species but pure sinks or fixed ones. Their own selection is passed
+            # on as main passed it: the core tests the slots they kept, which do
+            # not move, so the test passes at once.
             return mask_selector
         return keep
 
@@ -12090,7 +12107,10 @@ class Simulator:
         # Issue #710 — a row sets parameter values, not what the rates read.
         self._raise_if_no_steady_state_to_solve_for("steady_state_batch()")
 
-        mask_selector = _resolve_ss_mask(mask, self._model)
+        # A kept rule target keeps what its rule reads (issue #2034), read here,
+        # before a burst-free solve drops the $-fixed species, rule targets
+        # among them.
+        mask_selector = _mask_with_rule_reads(self._model, _resolve_ss_mask(mask, self._model))
         # Issue #524 — the unmasked Newton system keeps a $-fixed species as an
         # unknown with a zero row. The two-tier solver answers from integration
         # when that factorization fails; a burst-free one has nothing to fall
@@ -12152,6 +12172,9 @@ class Simulator:
         # is evaluated on this model, which a batch leaves as it found it.
         self._model._core.conservation_law_members()
 
+        # The same for every entry: each clone has the model's structure.
+        entry_mask = self._ss_mask_excluding_ar_species(mask_selector)
+
         def _run_one(i):
             clone = self._model.clone()
             clone.set_params(params[i])
@@ -12190,7 +12213,6 @@ class Simulator:
                 opts.codegen_c_source = self._codegen_c_source
             # Issue #904 — as steady_state(), of the entry's own model.
             opts.state_switch_conditions = list(clone._state_switch_roots_at_run_values())
-            entry_mask = self._ss_mask_excluding_ar_species(mask_selector)
             if entry_mask is not None:
                 opts.steady_state_mask = entry_mask
             try:
@@ -14251,6 +14273,86 @@ def _ss_output_sens_block(core: Any, attr: str) -> np.ndarray:
     return np.empty((0, 0))
 
 
+def _ar_rule_species_reads(model, targets) -> set[int]:
+    """The integrated species the rules of rule targets *targets* read (issue #2034).
+
+    A rule carried as an observable reads its entries' species; one carried as a
+    function reads what the core resolved for it at build, through the
+    observables, functions and table-function indexes it names and the rates it
+    reads (``function_species_reads``, the reads the Jacobian's pattern is built
+    from). A rule target among the reads is read through to its own rule, once
+    each. Rule targets are not in the result.
+    """
+    amap = getattr(model, "_ar_report_map", None) or {}
+    names = list(model.species_names)
+    ar_idx = {i for i, n in enumerate(names) if n in amap}
+    core = model._core
+    func_reads = core.function_species_reads
+    obs_entries: dict[str, list[int]] | None = None
+    out: set[int] = set()
+    seen: set[int] = set()
+    todo = [i for i in targets if i in ar_idx]
+    while todo:
+        i = todo.pop()
+        if i in seen:
+            continue
+        seen.add(i)
+        kind, carrier = amap[names[i]][0], amap[names[i]][1]
+        if kind == "expression":
+            reads = func_reads.get(carrier, [])
+        else:
+            if obs_entries is None:
+                obs_entries = {
+                    o["name"]: [int(j) for j, _ in o["entries"]]
+                    for o in core.codegen_data()["observables"]
+                }
+            reads = obs_entries.get(carrier, [])
+        for j in reads:
+            if j in ar_idx:
+                todo.append(j)
+            else:
+                out.add(j)
+    return out
+
+
+def _mask_with_rule_reads(model, mask_selector):
+    """*mask_selector* with each kept rule target's reads kept too (issue #2034).
+
+    A rule target's slot never moves, so a mask that keeps it is read as keeping
+    the species its rule reads (:func:`_ar_rule_species_reads`), but for a pure
+    sink, which has no steady value to wait for, and a $-fixed species, which has
+    no rate. The targets stay as given; the steady-state solve leaves them out
+    itself (#247). Returned as given where it keeps no rule target, or the model
+    has none.
+    """
+    amap = getattr(model, "_ar_report_map", None)
+    if not amap or mask_selector is None:
+        return mask_selector
+    names = list(model.species_names)
+    kept = [i for i, n in enumerate(names) if n in amap and mask_selector[i]]
+    if not kept:
+        return mask_selector
+    out = list(mask_selector)
+    # A write-only accumulator has no steady value (#74), so a rule that reads
+    # one cannot be held at rest by it: one the mask leaves out stays out, and
+    # mask=~model.is_pure_sink(), which keeps every rule target, adds nothing.
+    # A $-fixed species has no rate of its own: kept, it would only add a zero
+    # to the residual's average.
+    sink = np.asarray(model.is_pure_sink(), dtype=bool)
+    fixed = np.asarray(model._core.species_is_fixed, dtype=bool)
+    added = []
+    for j in _ar_rule_species_reads(model, kept):
+        if not sink[j] and not fixed[j] and not out[j]:
+            out[j] = 1
+            added.append(names[j])
+    if added:
+        logger.info(
+            "steady state: a kept rule target keeps what its rule reads: %s",
+            ", ".join(added),
+        )
+    return out
+
+
 def _manifold_partition(model, mask):
     """What the starts of issue #524 move, and the laws they move on.
 
@@ -14272,7 +14374,9 @@ def _manifold_partition(model, mask):
         else np.zeros((0, ns))
     )
     held = np.asarray(model._core.species_is_fixed, dtype=bool)
-    sel = _resolve_ss_mask(mask, model)
+    # A kept rule target keeps the species its rule reads (issue #2034), as
+    # steady_state() reads the mask: held, they could not move to its root.
+    sel = _mask_with_rule_reads(model, _resolve_ss_mask(mask, model))
     if sel is not None:
         held = held | ~np.asarray(sel, dtype=bool)
     in_law = (L != 0).any(axis=0) & ~held
