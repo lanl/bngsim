@@ -880,6 +880,67 @@ struct CNumericLocaleBlock {
 };
 } // namespace
 
+// Issue #2018: a Python stop check as the engines call it. Python is given
+// the row, its time, the state entries and observables at the columns named
+// (each a copy, as a numpy array), and whether the row is a stop root's, and
+// returns whether a condition is met there. The callable is held through a
+// shared pointer whose last owner takes the GIL to drop it, so the options
+// can be copied by a run with the GIL released.
+static bngsim::StopCheck make_stop_check(py::object fn, std::vector<int> species_cols,
+                                         std::vector<int> obs_cols) {
+    if (fn.is_none()) {
+        return nullptr;
+    }
+    std::shared_ptr<py::object> held(new py::object(std::move(fn)), [](py::object *p) {
+        py::gil_scoped_acquire acquire;
+        delete p;
+    });
+    return [held, species_cols = std::move(species_cols), obs_cols = std::move(obs_cols)](
+               int row, double t, const double *x, int n_x, const double *obs, int n_obs,
+               bool at_root) -> bool {
+        const auto pick = [](const std::vector<int> &cols, const double *from, int n,
+                             const char *what) {
+            py::array_t<double> out(static_cast<py::ssize_t>(cols.size()));
+            double *o = out.mutable_data();
+            for (std::size_t k = 0; k < cols.size(); ++k) {
+                const int j = cols[k];
+                if (j < 0 || j >= n) {
+                    throw std::out_of_range(std::string("stop check: ") + what + " column " +
+                                            std::to_string(j) + " is outside the run's " +
+                                            std::to_string(n) + " (issue #2018)");
+                }
+                o[k] = from[j];
+            }
+            return out;
+        };
+        py::gil_scoped_acquire acquire;
+        py::array_t<double> xs = pick(species_cols, x, n_x, "state");
+        py::array_t<double> os = pick(obs_cols, obs, n_obs, "observable");
+        return (*held)(row, t, xs, os, at_root).cast<bool>();
+    };
+}
+
+// Issue #2018: stop roots as Python hands them, one list of (kind, index,
+// value) operations per root (bngsim._stop_roots).
+static std::vector<bngsim::StopRoot>
+stop_roots_from(const std::vector<std::vector<std::tuple<int, int, double>>> &roots) {
+    std::vector<bngsim::StopRoot> out;
+    out.reserve(roots.size());
+    for (const auto &program : roots) {
+        bngsim::StopRoot root;
+        root.program.reserve(program.size());
+        for (const auto &[kind, index, value] : program) {
+            bngsim::StopRootOp op;
+            op.kind = kind;
+            op.index = index;
+            op.value = value;
+            root.program.push_back(op);
+        }
+        out.push_back(std::move(root));
+    }
+    return out;
+}
+
 PYBIND11_MODULE(_bngsim_core, m) {
     m.doc() = "bngsim C++ engine bindings (low-level)";
 
@@ -1080,6 +1141,27 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("steady_state_tol", &bngsim::SolverOptions::steady_state_tol)
         .def_readwrite("carry_sensitivities", &bngsim::SolverOptions::carry_sensitivities)
         .def_readwrite("event_seed", &bngsim::SolverOptions::event_seed)
+        .def(
+            "set_stop_check",
+            [](bngsim::SolverOptions &self, py::object fn, std::vector<int> species_columns,
+               std::vector<int> observable_columns) {
+                self.stop_check = make_stop_check(std::move(fn), std::move(species_columns),
+                                                  std::move(observable_columns));
+            },
+            py::arg("fn"), py::arg("species_columns"), py::arg("observable_columns"),
+            "Issue #2018: fn(row, t, state, observables, at_root) -> bool, asked at each row "
+            "the run records, and at each stop root, with copies of the state entries and "
+            "observables at the columns named. True ends the run on that row. None clears it.")
+        .def(
+            "set_stop_roots",
+            [](bngsim::SolverOptions &self,
+               const std::vector<std::vector<std::tuple<int, int, double>>> &roots) {
+                self.stop_roots = stop_roots_from(roots);
+            },
+            py::arg("roots"),
+            "Issue #2018: the stop conditions' root functions, each a list of (kind, index, "
+            "value) operations on a stack (bngsim._stop_roots); CVODE finds where each "
+            "changes sign, and the stop check decides there. Needs a stop check.")
         .def(
             "set_crossing_stops",
             [](bngsim::SolverOptions &self,
@@ -3243,6 +3325,24 @@ PYBIND11_MODULE(_bngsim_core, m) {
         // Named lists
         .def_property_readonly("species_names", &bngsim::NetworkModel::species_names)
         .def_property_readonly("observable_names", &bngsim::NetworkModel::observable_names)
+        // Issue #2018: the state entries a result reports as species, and the
+        // observables it reports, in order, as ResultCore projects them.
+        .def_property_readonly("reported_species_indices",
+                               [](const bngsim::NetworkModel &self) {
+                                   std::vector<std::size_t> keep = self.reported_species_indices();
+                                   if (keep.empty()) {
+                                       keep.resize(static_cast<std::size_t>(self.n_species()));
+                                       for (std::size_t i = 0; i < keep.size(); ++i) {
+                                           keep[i] = i;
+                                       }
+                                   }
+                                   return keep;
+                               })
+        .def_property_readonly("public_observable_indices",
+                               [](const bngsim::NetworkModel &self) {
+                                   return bngsim::public_observable_indices(
+                                       self.observable_names());
+                               })
 
         // Issue #74 — 0-based indices of the write-only accumulator species: a
         // product of some reaction, a reactant of none, read by no other
