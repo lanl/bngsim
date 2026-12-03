@@ -1,9 +1,9 @@
 # MIR (vendored) — in-process micro-JIT for the codegen RHS
 
 This is a pruned vendor copy of [MIR](https://github.com/vnmakarov/mir) by
-Vladimir Makarov, pinned at commit `dc2c763f` (MIT-licensed; see `LICENSE`),
-with five local carries, two for issue #1215, one for issue #1216 and two for
-issue #1575 (see `bngsim/scripts/MIR_VENDORING.md`).
+Vladimir Makarov, pinned at commit `b1360f38` (MIT-licensed; see `LICENSE`),
+with two local carries, one for issue #1215 and one for issue #1575 (see
+`bngsim/scripts/MIR_VENDORING.md`).
 MIR's own `README.md` is preserved alongside this file.
 
 ## Why it's here (GH #78)
@@ -81,10 +81,11 @@ context an allocator, a code allocator wrapping MIR's default one, and an error
 function, all of which return to `MirJit::compile` by `longjmp` (MIR.md asks only
 that an error function never return), and `MirJit` raises a `RuntimeError`. MIR cannot finish a context it
 failed in, so `MirJit` abandons it: its heap memory stays allocated, but its code
-mappings are unmapped. Two local carries make this reachable: `mir.c` exposes the
-default code allocator to wrap, and `c2mir.c` reports, through MIR's error
-function, a failure of the three records its preprocessor allocates with plain
-`malloc`.
+mappings are unmapped. A local carry makes this reachable: `mir.c` exposes the
+default code allocator to wrap. c2mir allocates through the context's allocator
+from `b1360f38` on (vnmakarov/mir#501), so a failure there reaches `MirJit` too;
+until then a second carry checked the three records its preprocessor allocated
+with plain `malloc`.
 
 For a large model the reservation is not most of what a live MIR context holds
 against such a cap: its compiled MIR is. `MirJit` finishes c2mir as soon as it

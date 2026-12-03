@@ -1110,10 +1110,7 @@ static void target_make_prolog_epilog (gen_ctx_t gen_ctx, bitmap_t used_hard_reg
       else
         saved_fregs_num++;
     }
-  /* BNGsim local carry (lanl/bngsim#1575, the link register): x30 is
-     allocatable and caller-saved, so a leaf function the register allocator
-     gave it to returned to whatever value it held last.  Only the prologue
-     saves it and the epilogue restores it.  */
+  /* lr is allocatable and call-used: a leaf function that uses it needs the prologue, which saves it */
   if (leaf_p && !alloca_p && saved_iregs_num == 0 && saved_fregs_num == 0 && !func->vararg_p
       && stack_slots_num == 0 && !block_arg_func_p && small_aggregate_save_area == 0
       && !bitmap_bit_p (used_hard_regs, LINK_HARD_REG))

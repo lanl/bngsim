@@ -28,7 +28,7 @@ disagree, trust `VENDOR.json`.
 ## Current Baseline
 
 - `bngsim/third_party/mir/VENDOR.json` records the pinned upstream commit
-  `dc2c763f1c8bc746102ce87933d866335f9e6c06`, canonical remote
+  `b1360f38e4e041b3f79a34e4ddee965214b5eace`, canonical remote
   `https://github.com/vnmakarov/mir.git`, branch `master`, the MIT license, the
   three built translation units, the prune set, the per-file SHA256 anchors, and
   the wrapper guardrails.
@@ -37,6 +37,17 @@ disagree, trust `VENDOR.json`.
   between include aarch64 and x86-64 code-generation fixes. Each of the five
   carries re-applied as its own diff against `439a90a2`, with no conflict and no
   fuzz (at offsets of 3 to 71 lines).
+- The pin moved from `dc2c763f` to `b1360f38` on 2026-12-03. Upstream's 14
+  commits in between touch four vendored files. Three are fixes BNGsim carried,
+  so those carries went (see "Past carries"): the x86-64 loop-padding NOPs
+  (vnmakarov/mir#497), every c2mir allocation through the context's allocator
+  (vnmakarov/mir#501) and the aarch64 link register in leaf functions
+  (vnmakarov/mir#499). The fourth is two fixes to MIR_gen's -O2 GVN:
+  `mem_av_trans_func` now checks every store of a block, not only those still
+  available at its end, so a load is no longer reused past a store that may
+  alias it (vnmakarov/mir#491), and an `addr` whose pseudo a narrower store
+  reaches is kept (vnmakarov/mir#492). `mir.c` did not change, so its carry
+  re-applied verbatim, and the far-branch carry re-applied with no conflict.
 - `bngsim/third_party/mir/README.md.bngsim` is the BNGsim-specific note that lives
   alongside the tree (why it's here, what is built, the header-free-source rule).
   MIR's own upstream `README.md` is preserved next to it.
@@ -46,7 +57,7 @@ disagree, trust `VENDOR.json`.
 
 - Authoritative repository: `https://github.com/vnmakarov/mir.git`
 - Authoritative branch: `master`
-- Pinned commit: `dc2c763f1c8bc746102ce87933d866335f9e6c06`
+- Pinned commit: `b1360f38e4e041b3f79a34e4ddee965214b5eace`
 - `bngsim/scripts/vendor_mir.py`: only supported exporter into
   `bngsim/third_party/mir`
 - `bngsim/third_party/mir/VENDOR.json`: authoritative record of the vendored
@@ -77,7 +88,7 @@ Fresh clone, then check out the pinned commit from `VENDOR.json`:
 
 ```sh
 git clone https://github.com/vnmakarov/mir.git /tmp/mir-vendor-candidate
-git -C /tmp/mir-vendor-candidate checkout dc2c763f1c8bc746102ce87933d866335f9e6c06
+git -C /tmp/mir-vendor-candidate checkout b1360f38e4e041b3f79a34e4ddee965214b5eace
 git -C /tmp/mir-vendor-candidate remote -v
 git -C /tmp/mir-vendor-candidate rev-parse HEAD
 ```
@@ -214,15 +225,13 @@ These behaviors are required by `mir_jit.hpp` and recorded under
 - **Find the JIT'd function by iteration.** `MirJit` locates the function by
   scanning `module->items` for the matching `MIR_func_item` (the version-stable
   approach `c2mir-driver` uses). `MIR_get_global_item`, declared but not defined
-  at `439a90a2`, is defined at `dc2c763f`, but it matches an item of any kind by
+  at `439a90a2`, is defined from `dc2c763f` on, but it matches an item of any kind by
   name (an import or an export too), so the scan stays.
 - **Single-maintainer upstream.** MIR is effectively single-maintainer and pinned
   to an immutable commit. Refresh deliberately.
-- **Local carries: five** (see "Current carries" below): two for issue
-  #1215, in `mir.c` and `c2mir/c2mir.c`, one for issue #1216,
-  `mir-gen-x86_64.c`'s 3- and 4-byte loop-padding NOPs, and two for issue
-  #1575 in `mir-gen-aarch64.c`: branches to labels out of reach, and the link
-  register in leaf functions. `VENDOR.json` →
+- **Local carries: two** (see "Current carries" below): one for issue
+  #1215, `mir.c`'s accessor for the default code allocator, and one for issue
+  #1575, `mir-gen-aarch64.c`'s branches to labels out of reach. `VENDOR.json` →
   `local_carries` records each deliberate BNGsim edit, and both
   `vendor_mir.py --check` and `test_mir_vendoring.py` verify every recorded
   carry is *still applied* — see "Local Carries" below.
@@ -266,18 +275,12 @@ would not survive — carry-adjacent facts belong in the carry entry.
 
 ### Current carries
 
-Two are issue #1215, which made running out of memory or address space a
-`RuntimeError` from `MirJit` instead of the end of the process, and both are
-marked `BNGsim local carry (lanl/bngsim#1215)`. Both were reported upstream on
-2026-10-29, the `mir.c` one as
-[vnmakarov/mir#493](https://github.com/vnmakarov/mir/issues/493) and the
-`c2mir.c` one as [vnmakarov/mir#494](https://github.com/vnmakarov/mir/issues/494).
-Both are open as of 2026-11-30, and upstream master `dc2c763f` (2026-10-23),
-the pin since issue #1490, still has the code they replace. The `c2mir.c` one
-also has a pull request with a fix,
-[vnmakarov/mir#501](https://github.com/vnmakarov/mir/pull/501) (2026-11-30,
-open), which takes every allocation and free in c2mir through the context's
-allocator; if upstream takes it, the `c2mir.c` carry can go at the next refresh.
+The first is issue #1215's, which made running out of memory or address space
+a `RuntimeError` from `MirJit` instead of the end of the process, marked
+`BNGsim local carry (lanl/bngsim#1215)`. It was reported upstream on 2026-10-29
+as [vnmakarov/mir#493](https://github.com/vnmakarov/mir/issues/493), open as of
+2026-12-03, and upstream master `b1360f38`, the pin, still has the code it
+replaces.
 
 - **`mir.c` — `_MIR_get_default_code_alloc`.** MirJit hands each context a code
   allocator that wraps MIR's default one, so that a failed mapping is reported
@@ -285,39 +288,8 @@ allocator; if upstream takes it, the `c2mir.c` carry can go at the next refresh.
   is static in `mir.c`; the carry adds a one-line accessor for it, so MirJit
   wraps it rather than copying its platform code. A refresh that drops it fails
   to link.
-- **`c2mir/c2mir.c` — `new_macro`, `new_macro_call`, `new_ifstate`.** c2mir's
-  preprocessor allocates these records with plain `malloc` and writes through
-  the result unchecked, out of reach of the allocator MirJit hands MIR. The
-  carry checks each and reports a null through MIR's error function as an
-  allocation error, as `c2mir_calloc` already does. `test_mir_vendoring.py`
-  checks every plain `malloc` of a struct in `c2mir.c`, so a refresh that adds
-  another fails it too.
 
-The third is issue #1216's, marked `BNGsim local carry (lanl/bngsim#1216)`.
-
-- **`mir-gen-x86_64.c` — the 3- and 4-byte loop-padding NOPs (issue #1216),
-  carried from 2026-10-27.** From -O2, `target_translate` aligns the head of
-  each innermost loop to an 8-byte boundary with 0 to 7 bytes of NOPs from
-  `nop_pats`. Upstream's 3- and 4-byte entries are the register forms
-  `0F 1F C0` (`nopl %eax`) and `48 0F 1F C0` (`nopq %rax`). An x86-64 CPU runs
-  them, but Rosetta 2 raises SIGILL on both, so an x86_64 Python on Apple
-  Silicon died the first time it ran a 3- or 4-byte pad (one reached by falling
-  into the loop; a jump to the label skips it). -O0 and -O1 pad nothing, which
-  is why only -O2 failed. The carry uses the memory forms Intel recommends,
-  `0F 1F 00` and `0F 1F 40 00`, as upstream's 5- to 7-byte entries already are.
-  They are the same length, so no offset moves, and a NOP reads no memory
-  whatever its operand. It is carried rather than waited for because it changes
-  nothing a CPU does, and without it a MIR build is unusable at -O2 in an x86_64
-  Python on Apple Silicon. Reported upstream on 2026-10-30 as a pull request
-  with the same two entries,
-  [vnmakarov/mir#497](https://github.com/vnmakarov/mir/pull/497), open as of
-  2026-11-30; upstream master (`dc2c763f`, the pin) still has the register forms.
-  `test_mir_vendoring.py::test_mir_x86_64_loop_padding_is_intels_recommended_nops`
-  holds the table to Intel's list, and stays when upstream takes the fix.
-
-The fourth and fifth are issue #1575's, marked
-`BNGsim local carry (lanl/bngsim#1575)` and
-`BNGsim local carry (lanl/bngsim#1575, the link register)`.
+The second is issue #1575's, marked `BNGsim local carry (lanl/bngsim#1575)`.
 
 - **`mir-gen-aarch64.c` — branches to labels out of reach (issue #1575),
   carried from 2026-11-09.** `target_translate` encodes each function in one
@@ -336,35 +308,56 @@ The fourth and fifth are issue #1575's, marked
   insn's reach and reports one still out of it (an `adr`, which has no longer
   form, or a `b` past 128 MiB) through MIR's error function, which `MirJit`
   turns into a `RuntimeError`. x86-64 needs nothing: it picks a short or a
-  32-bit jump from a size estimate. Upstream master (`dc2c763f`) still masks the
+  32-bit jump from a size estimate. Upstream master (`b1360f38`) still masks the
   offsets. The fix is proposed upstream as
   [vnmakarov/mir#503](https://github.com/vnmakarov/mir/pull/503) (2026-12-01,
-  open as of 2026-12-01), which at its head, 84005827, emits the same code as
+  open as of 2026-12-03), which at its head, 84005827, emits the same code as
   the carry; if upstream merges it, drop the carry at the next refresh and keep
   the tests below.
   `test_mir_equivalence.py`'s #1575 tests check every condition C has, forward
   and backward, against the closed form on the macOS arm64 MIR leg, and
   `test_mir_vendoring.py::test_mir_aarch64_label_insns_are_ones_the_far_branch_carry_handles`
   fails if a refresh encodes a label on an insn the carry does not know.
-- **`mir-gen-aarch64.c` — the link register in leaf functions (found in
-  issue #1575's review), carried from 2026-11-09.** The register allocator may
-  give x30 to a value, because it is caller-saved and the prologue and
-  epilogue save and restore it. But `target_make_prolog_epilog` skips both for
-  a leaf function that needs no callee-saved register and no stack slot. A
-  leaf function the allocator gave x30 to therefore returned to whatever value
-  x30 held last (SIGBUS, at every MIR level): it takes integer values that fill
-  every caller-saved register, x30 included, without needing a callee-saved
-  one. The carry keeps the prologue and epilogue when x30 is used, so a
-  function that does not use it is unchanged. Upstream master (`dc2c763f`) has
-  the same shortcut. Another contributor proposed the same change upstream on
-  2026-11-23 as [vnmakarov/mir#499](https://github.com/vnmakarov/mir/pull/499),
-  open as of 2026-11-30; if upstream takes it, this carry can go at the next
-  refresh.
-  `test_mir_equivalence.py::test_a_leaf_function_that_uses_the_link_register_returns_to_its_caller`
-  holds it at levels 0 to 3.
 
 ### Past carries
 
+- **`c2mir/c2mir.c` — `new_macro`, `new_macro_call`, `new_ifstate` (issue
+  #1215), carried 2026-10-29 to 2026-12-03.** c2mir's preprocessor allocated
+  these records with plain `malloc` and wrote through the result unchecked, out
+  of reach of the allocator MirJit hands MIR, and it freed blocks it got from
+  `MIR_malloc` with plain `free` (vnmakarov/mir#494). The carry checked the
+  three and reported a null through MIR's error function. Upstream took every
+  allocation and free in c2mir through the context's allocator
+  ([vnmakarov/mir#501](https://github.com/vnmakarov/mir/pull/501), merged
+  2026-12-02), so a failure now reaches MirJit's allocator, which reports it
+  before c2mir sees the null, and the carry was dropped when the pin moved to
+  `b1360f38`.
+  `test_mir_vendoring.py::test_c2mir_allocates_only_through_the_contexts_allocator`
+  fails if a refresh brings back a plain `malloc`, `calloc`, `realloc` or
+  `free`, and the #1215 tests in `test_mir_equivalence.py`, which fail each
+  allocation of a compile in turn, now reach c2mir's records too.
+- **`mir-gen-x86_64.c` — the 3- and 4-byte loop-padding NOPs (issue #1216),
+  carried 2026-10-27 to 2026-12-03.** From -O2, `target_translate` pads the
+  head of each innermost loop to 8 bytes from `nop_pats`, whose 3- and 4-byte
+  entries were the register forms `0F 1F C0` and `48 0F 1F C0`. Rosetta 2
+  raises SIGILL on both, so an x86_64 Python on Apple Silicon died the first
+  time it ran such a pad. The carry used the memory forms Intel recommends,
+  `0F 1F 00` and `0F 1F 40 00`. Upstream merged the same two entries
+  ([vnmakarov/mir#497](https://github.com/vnmakarov/mir/pull/497), 2026-12-02),
+  and the carry was dropped when the pin moved to `b1360f38`.
+  `test_mir_vendoring.py::test_mir_x86_64_loop_padding_is_intels_recommended_nops`
+  still holds the table to Intel's list.
+- **`mir-gen-aarch64.c` — the link register in leaf functions (found in issue
+  #1575's review), carried 2026-11-09 to 2026-12-03.** The register allocator
+  may give x30 to a value, but `target_make_prolog_epilog` skipped the prologue
+  and epilogue, which save and restore it, for a leaf function that needs no
+  callee-saved register and no stack slot, so such a function returned to
+  whatever x30 held last (SIGBUS, at every MIR level). The carry kept them when
+  x30 is used. Another contributor found the same bug and proposed the same
+  test ([vnmakarov/mir#499](https://github.com/vnmakarov/mir/pull/499), merged
+  2026-12-02), and the carry was dropped when the pin moved to `b1360f38`.
+  `test_mir_equivalence.py::test_a_leaf_function_that_uses_the_link_register_returns_to_its_caller`
+  still holds it at levels 0 to 3.
 - **`mir-gen.c` — `try_spilled_reg_mem` bounds check (issue #413), carried
   2026-08-18 to 2026-10-22.** MIR_gen's register allocator rewrites every operand
   naming one spilled register into a memory operand and records the rewritten
