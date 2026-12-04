@@ -254,11 +254,17 @@ first one it holds at, so a long interval met early costs only the run to the
 stop, and a model that would fail later stops before it fails. An ODE run also
 finds where a comparison (`lhs < rhs`, `<=`, `>`, `>=`) or a number starts to
 hold between two samples, and ends at that time: here `e.result.time[-1]` is
-where `Bound_hot` falls through 10000, not the sample after it. Two cases are
-asked at the samples alone: a condition that reads the time, in a run
-integrated on the time since a start far from zero; and a crossing at the
-instant an event fires, since a sample there holds the state after the event,
-so the run ends at the next sample that holds the condition. `e.result` ends at
+where `Bound_hot` falls through 10000, not the sample after it. A strict
+comparison that sits on its threshold at the start and leaves it at once
+(`Ctot > 0` with C made from 0) ends the run just after the start, within the
+solver's root tolerance of it. Three cases are asked at the samples alone, so
+the run ends at the next sample that holds the condition: a condition that
+reads the time, in a run integrated on the time since a start far from zero; a
+crossing that, in such a run, rounds onto the time of the sample before it; and
+a crossing at the instant an event's trigger rises, since a sample there holds
+the state after the event. A delayed event is not looked ahead to: a crossing
+within the root tolerance before its assignments are made ends the run with
+the state before them, as a sample there would record it. `e.result` ends at
 the stop, the model is left at its state, and `sim.current_time` is its time,
 so a following `run_until` continues from the stop.
 

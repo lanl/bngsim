@@ -7819,9 +7819,11 @@ void CvodeSimulator::Impl::register_roots(void *cvode_mem, SUNContext ctx, int n
     if (flag != CV_SUCCESS) {
         throw std::runtime_error("CVodeRootInit failed: " + std::to_string(flag));
     }
-    // A stop condition that holds on its surface from the start (`t > 0` at
-    // t = 0) is a root CVODE leaves inactive there, and says so on standard
-    // error; the condition is still asked at every row.
+    // A stop root reads an exact 0 on the side its condition is on there
+    // (StopRoot::at_zero), so CVODE never finds one on its surface at the
+    // start. One given side 0, through the engine's own options (Python always
+    // gives a side), can sit there: CVODE leaves it inactive and says so on
+    // standard error, and the condition is still asked at every row.
     if (n_stop_roots > 0) {
         CVodeSetNoInactiveRootWarn(cvode_mem);
     }
@@ -18183,9 +18185,21 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                                                           });
                                                   }),
                                    moved.stop_roots.end());
-            moved.stop_check = [&opts, &back, &root_row](int row, double t, const double *x,
-                                                         int n_x, const double *obs, int n_o,
-                                                         bool at_root) {
+            // A root lies past the row before it on the run's clock, but by
+            // about its root tolerance, and moved back it can round onto that
+            // row's time: from 1e9, `Ctot > 5` crossing on the sample at +5
+            // returned a second row at 1e9 + 5, and a condition met just past
+            // the start returned two rows at the start. Such a root is not the
+            // stop, and the condition is asked at the next row, as on main.
+            moved.stop_check = [&opts, &back, &root_row, &asked, t_first = times.t_start](
+                                   int row, double t, const double *x, int n_x, const double *obs,
+                                   int n_o, bool at_root) {
+                if (at_root) {
+                    const double before =
+                        row >= 1 ? asked[static_cast<std::size_t>(row - 1)] : t_first;
+                    if (!(back(t) > before))
+                        return false;
+                }
                 const bool met = opts.stop_check(row, back(t), x, n_x, obs, n_o, at_root);
                 if (met && at_root) {
                     root_row = row;
@@ -23491,8 +23505,9 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
             // ─── A stop condition's root (issue #2018) ───────────────────────
             // A return at stop conditions' roots alone. The condition is asked
             // there: met, the root's time becomes this row's and the run ends
-            // on it; not met (the row is one the caller did not ask for, or
-            // the condition is not true at its own surface), the return is no
+            // on it; not met (the row is one the caller did not ask for, the
+            // condition stops holding there rather than starts, or, far from
+            // zero, the root rounds onto the row before it), the return is no
             // event of the model's and the run goes on from it, as from a
             // step. A return that also holds a root of the model's is the
             // model's, handled below as it always was, and the condition is

@@ -1018,7 +1018,7 @@ static bngsim::StopCheck make_stop_check(py::object fn, std::vector<int> species
                 if (j < 0 || j >= n) {
                     throw std::out_of_range(std::string("stop check: ") + what + " column " +
                                             std::to_string(j) + " is outside the run's " +
-                                            std::to_string(n) + " (issue #2018)");
+                                            std::to_string(n));
                 }
                 o[k] = from[j];
             }

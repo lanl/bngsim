@@ -552,6 +552,27 @@ def test_a_condition_held_at_the_start_takes_no_step(nets, monkeypatch, net, met
 
 
 @pytest.mark.parametrize("warm", ["1", "0"])
+@pytest.mark.parametrize("net, condition", [("linear", "A_tot > 0"), ("decay", "A_tot < 100")])
+def test_a_strict_condition_on_its_threshold_at_the_start_ends_just_after_it(
+    nets, monkeypatch, warm, net, condition
+):
+    """A_tot starts on the threshold, where the strict condition does not hold,
+    and leaves it at once: the run ends at the crossing, within the root
+    tolerance of the start, and the condition holds at the row it ends on. Main
+    ended it at the first sample, t = 1."""
+    if warm == "0":
+        monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
+    sim = _sim(nets[net], "ode", condition)
+    met = _stop(sim, t_span=(0, 10), n_points=11)
+    assert met.result.time[0] == 0.0
+    assert len(met.result.time) == 2
+    assert 0.0 < met.result.time[-1] < 1e-12
+    a = met.result.species[-1, 0]
+    assert a > 0.0 if net == "linear" else a < 100.0
+    assert sim.current_time == met.result.time[-1]
+
+
+@pytest.mark.parametrize("warm", ["1", "0"])
 def test_a_rule_the_model_holds_is_read_at_the_stop(monkeypatch, warm):
     """p := time, read at the crossing the run ends at, 6.93: it was read at
     the span's end, 100."""
@@ -677,6 +698,30 @@ def test_a_start_far_from_zero_ends_at_its_crossing(nets, condition, at):
     sim = _sim(nets["decay"], "ode", condition)
     met = _stop(sim, t_span=(t0, t0 + 100), n_points=101)
     assert met.result.time[-1] - t0 == pytest.approx(at, abs=1e-3)
+    assert sim.current_time == met.result.time[-1]
+
+
+@pytest.mark.parametrize("t0", [1e9, 1e12])
+@pytest.mark.parametrize("condition, rows", [("A_tot > 5", 7), ("A_tot > 0", 2)])
+def test_a_root_that_rounds_onto_the_row_before_it_is_asked_at_the_next_row(
+    nets, t0, condition, rows
+):
+    """Far from zero the run keeps its own clock, and a root lies past the row
+    before it by about its root tolerance: moved back to the caller's clock, it
+    rounds onto that row's time. A_tot = t crosses 5 on the sample at +5, and 0
+    just past the start; each returned a second row with the time of the one
+    before it (+5 twice; the start twice, with the clock left there). Such a
+    root is not the stop, and the condition is asked at the next sample, +6 or
+    +1, the row main stopped at. Through run_batch too."""
+    kw = dict(t_span=(t0, t0 + 10), n_points=11)
+    sim = _sim(nets["linear"], "ode", condition)
+    met = _stop(sim, **kw)
+    batch = _sim(nets["linear"], "ode", condition).run_batch(params=[{"k": 1.0}], **kw)[0]
+    for r in (met.result, batch):
+        assert len(r.time) == rows
+        assert np.all(np.diff(r.time) > 0)
+        assert r.time[-1] == t0 + (rows - 1)
+        assert r.species[-1, 0] == pytest.approx(rows - 1, rel=1e-9)
     assert sim.current_time == met.result.time[-1]
 
 
