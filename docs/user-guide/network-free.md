@@ -306,4 +306,4 @@ molecule came from one generator for the whole process, which every
 `initialize()` and `run()` reseeded. Interleaved sessions then moved one
 another's trajectories in aggregation models such as BLBR and TLBR. That
 generator also ran in step with the session's own, which biased which reactant a
-bimolecular rule picked (issue #1438).
+bimolecular rule picked.
