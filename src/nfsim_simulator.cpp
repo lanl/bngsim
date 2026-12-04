@@ -20,7 +20,6 @@
 #include "NFcore/systemSnapshot.hh"
 #include "NFfunction/NFfunction.hh"
 #include "NFinput/NFinput.hh"
-#include "NFutil/NFutil.hh"
 
 #include <algorithm>
 #include <atomic>
@@ -963,10 +962,14 @@ struct NfsimSimulator::Impl {
     void prepare_system(::NFcore::System *system, uint64_t seed) {
         StreamSuppressor suppress;
         try {
+            // Every draw of a run, the picks of the molecules a reaction acts
+            // on included, comes from the System's own generator (NFsim carry
+            // 27). NFutil's process-wide generator is no longer reseeded here:
+            // shared by every session, a reseed moved the picks of every other
+            // live session, and seeded with the same value it ran in step with
+            // this stream, so a pick reused the number that chose the reaction
+            // (issue #1438).
             system->seedRNG(static_cast<unsigned long>(seed));
-            // Temporary parity bridge while vendored runtime still has global
-            // NFutil RNG callsites (e.g., ReactantList::pickRandom).
-            NFutil::SEED_RANDOM(static_cast<unsigned long>(seed));
             system->registerOutputFileLocation(bngsim::null_device);
             system->outputAllObservableNames();
             system->prepareForSimulation();
@@ -1290,11 +1293,11 @@ static void throw_if_nonfinite_propensity(::NFcore::System *system, const char *
     throw std::runtime_error(nonfinite);
 }
 
-// NFsim seeds both its generators, the System's NfsimRNG and the process-wide
-// MTRand, as reference MT19937's init_genrand does: from the seed's low 32
-// bits. A seed past 2**32 - 1 ran the trajectory of its low word, bit for bit,
-// while Result.seed and session.seed reported the value passed, so two runs
-// that read as independent were one (issue #1515). Such a seed is refused, as
+// NFsim seeds the System's NfsimRNG, which every draw of a run comes from, as
+// reference MT19937's init_genrand does: from the seed's low 32 bits. A seed
+// past 2**32 - 1 ran the trajectory of its low word, bit for bit, while
+// Result.seed and session.seed reported the value passed, so two runs that read
+// as independent were one (issue #1515). Such a seed is refused, as
 // numpy's legacy MT19937 refuses it; NFsim's own command line reads `-seed` as
 // an int. Checked before the XML is read, and before initialize() drops a
 // live session.

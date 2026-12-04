@@ -34,16 +34,22 @@ ReactantList::~ReactantList()
 }
 
 
-void ReactantList::pickRandom(MappingSet *&ms)
+// A pick draws from the owning System's generator, the stream the waiting time
+// and the choice of reaction draw from, so seeding the System fixes the whole
+// trajectory. NFutil's process-wide generator was shared by every System in the
+// process, so preparing one moved another's picks, and seeded with the same
+// value it ran in step with the System's, so a pick reused the number that chose
+// the reaction (bngsim GH #1438; RuleWorld/nfsim#124, #125).
+void ReactantList::pickRandom(MappingSet *&ms, NfsimRNG &rng)
 {
-	unsigned int rand = NFutil::RANDOM_INT(0,n_mappingSets);
+	unsigned int rand = rng.random_int(0,n_mappingSets);
 	ms = mappingSets[rand];
 }
 
 
-void ReactantList::pickRandomFromPopulation(MappingSet *&ms)
+void ReactantList::pickRandomFromPopulation(MappingSet *&ms, NfsimRNG &rng)
 {
-	int rand = NFutil::RANDOM_INT(0, getPopulation());
+	int rand = rng.random_int(0, getPopulation());
 
 	int cum = 0;
 	int ii = 0;

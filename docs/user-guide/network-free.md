@@ -297,10 +297,13 @@ NFsim runs inside your Python process, so a few of its effects are process-wide:
   BNGsim can use NFsim's output in its error messages. Both are restored when
   the call ends, however it ends. C++ output from another thread during the call
   is captured too. C `printf` and Python's `print` are not affected.
-- **One random-number stream is shared.** Which molecule a rule fires on is
-  drawn from NFsim's process-wide generator, which every `initialize()` and
-  `run()` reseeds; the rest of a run draws from its own session's stream. So a
-  session stepped over several `simulate()` calls draws
-  differently if another session is prepared between them. This shows in
-  aggregation models (BLBR, TLBR). For same-seed reproducibility, run sessions
-  one after another or in separate processes.
+
+Random numbers are not shared. Every draw of a run, including the choice of
+which molecule a rule fires on, comes from that session's own generator. A
+seeded session reproduces its trajectory even if other sessions are prepared or
+run between its `simulate()` calls. In bngsim 0.19.0 and earlier, the choice of
+molecule came from one generator for the whole process, which every
+`initialize()` and `run()` reseeded. Interleaved sessions then moved one
+another's trajectories in aggregation models such as BLBR and TLBR. That
+generator also ran in step with the session's own, which biased which reactant a
+bimolecular rule picked (issue #1438).
