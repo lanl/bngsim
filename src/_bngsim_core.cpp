@@ -1031,14 +1031,23 @@ static bngsim::StopCheck make_stop_check(py::object fn, std::vector<int> species
     };
 }
 
-// Issue #2018: stop roots as Python hands them, one list of (kind, index,
-// value) operations per root (bngsim._stop_in_run).
-static std::vector<bngsim::StopRoot>
-stop_roots_from(const std::vector<std::vector<std::tuple<int, int, double>>> &roots) {
+// Issue #2018: stop roots as Python hands them, one (program, side) per root:
+// the program a list of (kind, index, value) operations, and the side, +1 or
+// -1, a g of exactly 0 reads as (StopRoot::at_zero), or 0 for none
+// (bngsim._stop_in_run).
+using StopRootSpec = std::tuple<std::vector<std::tuple<int, int, double>>, double>;
+
+static std::vector<bngsim::StopRoot> stop_roots_from(const std::vector<StopRootSpec> &roots) {
     std::vector<bngsim::StopRoot> out;
     out.reserve(roots.size());
-    for (const auto &program : roots) {
+    for (const auto &[program, side] : roots) {
         bngsim::StopRoot root;
+        if (side != 0.0 && side != 1.0 && side != -1.0) {
+            throw std::invalid_argument("set_stop_roots: a root's side is +1, -1 or 0, not " +
+                                        std::to_string(side));
+        }
+        // The least normal double: below any g that is not 0 but a denormal.
+        root.at_zero = side * std::numeric_limits<double>::min();
         root.program.reserve(program.size());
         for (const auto &[kind, index, value] : program) {
             bngsim::StopRootOp op;
@@ -1265,14 +1274,15 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "observables at the columns named. True ends the run on that row. None clears it.")
         .def(
             "set_stop_roots",
-            [](bngsim::SolverOptions &self,
-               const std::vector<std::vector<std::tuple<int, int, double>>> &roots) {
+            [](bngsim::SolverOptions &self, const std::vector<StopRootSpec> &roots) {
                 self.stop_roots = stop_roots_from(roots);
             },
             py::arg("roots"),
-            "Issue #2018: the stop conditions' root functions, each a list of (kind, index, "
-            "value) operations on a stack (bngsim._stop_in_run); CVODE finds where each "
-            "changes sign, and the stop check decides there. Needs a stop check.")
+            "Issue #2018: the stop conditions' root functions, each (program, side): the "
+            "program a list of (kind, index, value) operations on a stack "
+            "(bngsim._stop_in_run), and the side (+1, -1 or 0) a value of exactly 0 reads as. "
+            "CVODE finds where each changes sign, and the stop check decides there. Needs a "
+            "stop check.")
         .def(
             "set_crossing_stops",
             [](bngsim::SolverOptions &self,

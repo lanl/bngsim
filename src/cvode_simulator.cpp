@@ -3823,14 +3823,14 @@ static double stop_root_value(const StopRoot &root, double t, const double *x,
     return stack.back();
 }
 
-// Refuse a stop root whose program would read outside the run's state or
+// Refuse a stop root (issue #2018) whose program would read outside the run's state or
 // observables, or leave its stack other than one deep, before CVODE is given
 // it. Python compiles them (bngsim._stop_in_run), so a refusal here is a bug
 // there.
 static void validate_stop_roots(const SolverOptions &opts, int n_state, int n_obs) {
     if (!opts.stop_roots.empty() && !opts.stop_check) {
         throw std::invalid_argument("SolverOptions: stop roots were given without a stop check, "
-                                    "which decides at each of them (issue #2018)");
+                                    "which decides at each of them");
     }
     for (std::size_t r = 0; r < opts.stop_roots.size(); ++r) {
         long depth = 0;
@@ -3844,14 +3844,13 @@ static void validate_stop_roots(const SolverOptions &opts, int n_state, int n_ob
             if ((!push && !binary && op.kind != StopRootOp::Neg) || !ok_index ||
                 (binary && depth < 2) || (op.kind == StopRootOp::Neg && depth < 1)) {
                 throw std::invalid_argument("SolverOptions: stop root " + std::to_string(r) +
-                                            " is not a program over this model's state "
-                                            "(issue #2018)");
+                                            " is not a program over this model's state");
             }
             depth += push ? 1 : (binary ? -1 : 0);
         }
         if (depth != 1) {
             throw std::invalid_argument("SolverOptions: stop root " + std::to_string(r) +
-                                        " does not leave one value (issue #2018)");
+                                        " does not leave one value");
         }
     }
 }
@@ -3870,8 +3869,12 @@ static int cvode_run_root_fn_body(sunrealtype t, N_Vector y, sunrealtype *gout, 
     const double *x = N_VGetArrayPointer(y);
     const std::vector<StopRoot> &roots = *data->stop_roots;
     for (std::size_t j = 0; j < roots.size(); ++j) {
-        gout[static_cast<std::size_t>(off) + j] =
+        double g =
             stop_root_value(roots[j], static_cast<double>(t), x, *data->model, *data->stop_stack);
+        if (g == 0.0 && roots[j].at_zero != 0.0) {
+            g = roots[j].at_zero; // StopRoot::at_zero
+        }
+        gout[static_cast<std::size_t>(off) + j] = g;
     }
     return 0;
 }
@@ -3879,30 +3882,6 @@ static int cvode_run_root_fn_body(sunrealtype t, N_Vector y, sunrealtype *gout, 
 static int cvode_run_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, void *user_data) {
     return guard_cvode_callback(user_data,
                                 [&] { return cvode_run_root_fn_body(t, y, gout, user_data); });
-}
-
-// Where a stop condition not met at its root is asked again (issue #2018). A
-// root CVODE finds on the boundary itself, g exactly 0, as it does for a
-// condition linear in the time (`t > 5`, a species made at a constant rate),
-// is where a strict one (`>`, `<`) is not yet met, and CVODE reports no root
-// as g leaves 0. It is asked a few roundings past the root, inside the step
-// CVODE has taken and before the row's output (t_row), which asks it in any
-// case. A root on that output itself, which CVODE returns again each time it
-// is asked for the same output, is the output's row, and the time past it
-// stands in for the row up to the next output (t_after; none past the last);
-// NaN where there is no such time.
-static double stop_root_past(void *cvode_mem, double t_root, double t_row, double t_after) {
-    sunrealtype tn = 0.0;
-    sunrealtype h = 0.0;
-    CVodeGetCurrentTime(cvode_mem, &tn);
-    CVodeGetLastStep(cvode_mem, &h);
-    const double t_past = t_root + 16.0 * std::numeric_limits<double>::epsilon() *
-                                       (std::fabs(t_root) + std::fabs(static_cast<double>(h)));
-    const double t_limit = t_root < t_row ? t_row : t_after;
-    if (t_past > t_root && t_past <= static_cast<double>(tn) && t_past < t_limit) {
-        return t_past;
-    }
-    return std::numeric_limits<double>::quiet_NaN();
 }
 
 // ─── Forward-sensitivity run state ───────────────────────────────────────────
@@ -6431,7 +6410,10 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
                                   });
             // A stop condition's root (issue #2018): asked there, of the
             // row's values as recorded below. Met, the row is the root's and
-            // the run ends on it; not met, the run goes on to the output.
+            // the run ends on it; not met, the run goes on to the output. A
+            // root is where g reads on the condition's new side
+            // (StopRoot::at_zero), so a condition that starts to hold there
+            // holds at it.
             const auto ask = [&](double t_ask) {
                 const double *fv = fill_row(t_ask);
                 std::copy(y_data, y_data + ns, stop_state.begin());
@@ -6443,20 +6425,7 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
             };
             while (flag == CV_ROOT_RETURN) {
                 const double t_root = static_cast<double>(t_ret);
-                bool met = ask(t_root);
-                if (!met) {
-                    const double t_past = stop_root_past(cvode_mem, t_root, t_out[i],
-                                                         i + 1 < n_out ? t_out[i + 1] : t_out[i]);
-                    if (std::isfinite(t_past) && CVodeGetDky(cvode_mem, t_past, 0, w.y) == 0) {
-                        met = ask(t_past);
-                        if (met) {
-                            t_ret = static_cast<sunrealtype>(t_past);
-                        } else {
-                            CVodeGetDky(cvode_mem, t_ret, 0, w.y); // the root's state back
-                        }
-                    }
-                }
-                if (met) {
+                if (ask(t_root)) {
                     t_out[i] = static_cast<double>(t_ret);
                     stop_met = true;
                     break;
@@ -21774,6 +21743,46 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // one buffer for the run rather than one allocated for each row.
     NVectorGuard row_ahead;
 
+    // Whether an event's trigger rises half a root tolerance past t, read as
+    // the row read-ahead below reads it at an output CVODE has stepped to
+    // (issue #2018): a row a stop root ends on there is recorded after that
+    // event fires. The model's species are put back.
+    auto trigger_rises_past = [&](double t) -> bool {
+        if (n_events == 0) {
+            return false;
+        }
+        sunrealtype t_step_end = static_cast<sunrealtype>(t);
+        CVodeGetCurrentTime(cvode_mem, &t_step_end);
+        sunrealtype h_last = 0.0;
+        CVodeGetLastStep(cvode_mem, &h_last);
+        const double t_ahead = t + 50.0 * std::numeric_limits<double>::epsilon() *
+                                       (std::fabs(static_cast<double>(t_step_end)) +
+                                        std::fabs(static_cast<double>(h_last)));
+        if (!row_ahead) {
+            row_ahead = NVectorGuard(N_VClone(y));
+        }
+        if (CVodeGetDky(cvode_mem, static_cast<sunrealtype>(t_ahead), 0, row_ahead) != CV_SUCCESS) {
+            return false; // the row's read-ahead reads none either
+        }
+        const double *x_ahead = row_ahead.data();
+        if (trigger_plan.full) {
+            impl_->sync_model_at(t, x_ahead, ns);
+        } else {
+            for (int si = 0; si < ns; ++si) {
+                sp_vec_outer[si].concentration = x_ahead[si];
+            }
+            model.evaluate_read_plan(t, x_ahead, trigger_plan);
+        }
+        bool rises = false;
+        for (int ei = 0; ei < n_events && !rises; ++ei) {
+            rises = !trigger_was_true[ei] && event_dormant[ei] == 0 && read_trigger(ei, t);
+        }
+        for (int si = 0; si < ns; ++si) {
+            sp_vec_outer[si].concentration = y_data[si];
+        }
+        return rises;
+    };
+
     // A step that crossed a state switch's surface, re-taken from its start
     // up to the crossing (kCrossingStepShare). CVODE's history at the step's
     // start is the state it stepped from: BDF's correction vanishes at the
@@ -23521,25 +23530,17 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                         return opts.stop_check(i, t_ask, stop_state.data(), ns, stop_obs.data(),
                                                n_obs, /*at_root=*/true);
                     };
+                    // A root is where g reads on the condition's new side
+                    // (StopRoot::at_zero), so one that starts to hold there
+                    // holds at it. Where a trigger rises there too, the row
+                    // the stop would end on holds the state after the event
+                    // (the row's read-ahead below fires it), not the state
+                    // the condition was asked of: that row is not the stop,
+                    // and the condition is asked at the next row recorded.
                     const double t_root = static_cast<double>(t_ret);
-                    double t_stop = t_root;
-                    bool met = ask(t_root);
-                    if (!met) {
-                        const double t_past = stop_root_past(
-                            cvode_mem, t_root, t_out[i], i + 1 < n_out ? t_out[i + 1] : t_out[i]);
-                        if (std::isfinite(t_past) && CVodeGetDky(cvode_mem, t_past, 0, y) == 0) {
-                            met = ask(t_past);
-                            if (met) {
-                                t_stop = t_past;
-                            } else {
-                                CVodeGetDky(cvode_mem, t_ret, 0, y); // the root's state back
-                            }
-                        }
-                    }
-                    if (met) {
-                        t_ret = static_cast<sunrealtype>(t_stop);
+                    if (ask(t_root) && !trigger_rises_past(t_root)) {
                         t_now = t_ret;
-                        t_out[i] = t_stop;
+                        t_out[i] = t_root;
                         stop_row_at_root = true;
                         break;
                     }

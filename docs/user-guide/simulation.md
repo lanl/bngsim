@@ -254,20 +254,30 @@ first one it holds at, so a long interval met early costs only the run to the
 stop, and a model that would fail later stops before it fails. An ODE run also
 finds where a comparison (`lhs < rhs`, `<=`, `>`, `>=`) or a number starts to
 hold between two samples, and ends at that time: here `e.result.time[-1]` is
-where `Bound_hot` falls through 10000, not the sample after it. (A condition
-that reads the time, in a run integrated on the time since a start far from
-zero, is asked at the samples alone.) `e.result`
-ends at the stop, the model is left at its state, and `sim.current_time` is its
-time, so a following `run_until` continues from the stop.
+where `Bound_hot` falls through 10000, not the sample after it. Two cases are
+asked at the samples alone: a condition that reads the time, in a run
+integrated on the time since a start far from zero; and a crossing at the
+instant an event fires, since a sample there holds the state after the event,
+so the run ends at the next sample that holds the condition. `e.result` ends at
+the stop, the model is left at its state, and `sim.current_time` is its time,
+so a following `run_until` continues from the stop.
 
-A callable is called with the whole result, so a run with one goes to the end
-of the interval and is then cut, and leaves the model at the end. So does a
-condition that reads a species whose reported value is set after the run (an
-assignment rule's target, or a species in a compartment whose size changes),
-any condition on a network-free run, and any on an ODE run of a `.net` model
-whose rate law switches on its state (an `if` that reads a species or an
-observable), which can record a sample again once it finds the switch's
-crossing. Where several conditions hold at the same
+A comparison that only rounding decides, such as a conserved total compared
+with its own value or a decaying species compared with 0, is met wherever
+rounding puts it past the value. An ODE run asks it between samples too, so
+where it is met depends on the solver's steps as well as on the samples.
+Compare with a margin (`Tot < 10 - 1e-6`) instead.
+
+A callable is called with the result after the run, and is met at its last
+sample. A run with one goes to the end of the interval and leaves the model
+there, unless an expression condition ends it first; the callable is then
+asked of the result up to that stop. These are also asked only after the run,
+which goes to the end: a condition that reads a species whose reported value
+is set after the run (an assignment rule's target, or a species in a
+compartment whose size changes), any condition on a network-free run, and any
+on an ODE run of a `.net` model whose rate law switches on its state (an `if`
+that reads a species or an observable), which can record a sample again once
+it finds the switch's crossing. Where several conditions hold at the same
 sample, the one added first names the stop; one added later that holds earlier
 ends the run first.
 

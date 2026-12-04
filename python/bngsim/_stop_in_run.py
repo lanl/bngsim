@@ -130,13 +130,19 @@ def _program(node: ast.AST, columns: dict[str, tuple[int, int]], out: list) -> b
     return False
 
 
-def root_program(tree: ast.Expression, columns: dict[str, tuple[int, int]]) -> list | None:
-    """The program for g, a function that changes sign where the condition
-    *tree* starts to hold: ``lhs - rhs`` for ``lhs OP rhs`` with OP one of
-    ``<``, ``<=``, ``>``, ``>=``, and the value itself for one that is a number.
-    None where the condition is neither, or reads something other than
-    *columns* (name -> (operation, index)) and real constants. A root of g is
-    only where to ask: the condition decides there."""
+def root_program(
+    tree: ast.Expression, columns: dict[str, tuple[int, int]]
+) -> tuple[list, float] | None:
+    """``(program, side)``: the program for g, a function that changes sign
+    where the condition *tree* starts to hold, ``lhs - rhs`` for ``lhs OP rhs``
+    with OP one of ``<``, ``<=``, ``>``, ``>=``, and the value itself for one
+    that is a number; and the side, +1 or -1, a g of exactly 0 is read on: the
+    one the condition is on at equality (``>=`` met, so +1; ``>`` not, so -1;
+    ``<=`` met, so -1; ``<`` not, so +1; a number is met where it is > 0, so
+    -1). The engine then finds a root where the condition already holds, and
+    no g parked at 0. None where the condition is neither, or reads something
+    other than *columns* (name -> (operation, index)) and real constants. A
+    root of g is only where to ask: the condition decides there."""
     body = tree.body
     out: list = []
     if isinstance(body, ast.Compare):
@@ -145,8 +151,8 @@ def root_program(tree: ast.Expression, columns: dict[str, tuple[int, int]]) -> l
         if not (_program(body.left, columns, out) and _program(body.comparators[0], columns, out)):
             return None
         out.append((_SUB, 0, 0.0))
-        return out
-    return out if _program(body, columns, out) else None
+        return out, (1.0 if isinstance(body.ops[0], (ast.GtE, ast.Lt)) else -1.0)
+    return (out, -1.0) if _program(body, columns, out) else None
 
 
 def screen_program(
@@ -248,7 +254,7 @@ def in_run_stops(
     first: int,
     end: int,
     roots: bool,
-) -> tuple[InRunStops, list[int], list[int], list[list]] | None:
+) -> tuple[InRunStops, list[int], list[int], list[tuple[list, float]]] | None:
     """The stop check for a run of *model* reporting rows ``first <= row <
     end``, the state and observable columns it reads, and the stop roots
     (none unless *roots*); None where no condition can be asked during it.
@@ -276,7 +282,7 @@ def in_run_stops(
     species_cols: list[int] = []
     obs_cols: list[int] = []
     asked: list = []
-    programs: list[list] = []
+    programs: list[tuple[list, float]] = []
     screens: list[tuple[list, bool]] | None = []
     for sc in conditions:
         if not isinstance(sc, _ExpressionStopCondition):

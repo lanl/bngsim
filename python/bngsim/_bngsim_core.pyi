@@ -1087,9 +1087,9 @@ class SolverOptions:
         """
         Issue #2018: fn(row, t, state, observables, at_root) -> bool, asked at each row the run records, and at each stop root, with copies of the state entries and observables at the columns named. True ends the run on that row. None clears it.
         """
-    def set_stop_roots(self, roots: collections.abc.Sequence[collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]]]) -> None:
+    def set_stop_roots(self, roots: collections.abc.Sequence[tuple[collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], typing.SupportsFloat | typing.SupportsIndex]]) -> None:
         """
-        Issue #2018: the stop conditions' root functions, each a list of (kind, index, value) operations on a stack (bngsim._stop_in_run); CVODE finds where each changes sign, and the stop check decides there. Needs a stop check.
+        Issue #2018: the stop conditions' root functions, each (program, side): the program a list of (kind, index, value) operations on a stack (bngsim._stop_in_run), and the side (+1, -1 or 0) a value of exactly 0 reads as. CVODE finds where each changes sign, and the stop check decides there. Needs a stop check.
         """
     def set_switch_pinned_params(self, param_idx0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         """

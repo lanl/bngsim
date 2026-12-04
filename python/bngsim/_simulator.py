@@ -7511,9 +7511,14 @@ class Simulator:
 
         # Each row meets the stop conditions as run() does, and one that meets
         # one comes back cut there, beside the rest (issue #1369); an ODE, SSA
-        # or PSA row's run ends there too (issue #2018).
+        # or PSA row's run ends there too (issue #2018), where its engine was
+        # given any to ask, as for run(). Every row was given the same ones: a
+        # clone reports the columns of the model it was made from.
         if self._stop_conditions:
-            results = [self._stopped(r, ended=_ended_on_a_stop(r, n_points)) for r in results]
+            given = bool(self._ssa_stops(self._model, n_points, 0, 0))
+            results = [
+                self._stopped(r, ended=given and _ended_on_a_stop(r, n_points)) for r in results
+            ]
 
         # Each row is stamped already, against its own clone (issues #698, #743).
         if squeeze:
@@ -7761,7 +7766,10 @@ class Simulator:
 
         # As run_batch's rows (issues #1369, #2018).
         if self._stop_conditions:
-            results = [self._stopped(r, ended=_ended_on_a_stop(r, n_points)) for r in results]
+            results = [
+                self._stopped(r, ended=bool(stops) and _ended_on_a_stop(r, n_points))
+                for r in results
+            ]
 
         # Every row is stamped already; stamping the stack again would replace
         # the rows' own report metadata with the parent's (issue #743).
@@ -12829,10 +12837,11 @@ class Simulator:
                 first, met = trigger_idx, sc
         if met is None:
             if ended:
+                # Issue #2018: the engine and this check ask the same rows.
                 raise BngsimError(
                     "The run ended on a stop condition at t="
                     f"{float(result.time[-1]):.17g}, and none holds at any sample its "
-                    "result reports. This is a bug in bngsim (issue #2018): please "
+                    "result reports. This is a bug in bngsim: please "
                     "report it, with the model and the condition."
                 )
             return result

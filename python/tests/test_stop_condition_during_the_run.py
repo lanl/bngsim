@@ -276,8 +276,8 @@ def test_a_crossing_the_run_lands_on_exactly_is_still_met(
 
     With 21 points the root is on the output at 5.0, where CVODE asked for the
     same output again returns the same root: the warm path went round that for
-    ever, and the cold one skipped the root and ended at 5.5. Control for
-    ``A_tot >= 5`` with 21 points: it holds at that output, and main ended there."""
+    ever, and the cold one skipped the root and ended at 5.5. Control. With 21
+    points ``A_tot >= 5`` holds at that output, and main ended there."""
     if warm == "0":
         monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
     met = _stop(_sim(nets["linear"], "ode", condition), t_span=(0, 10), n_points=n_points)
@@ -288,24 +288,31 @@ def test_a_crossing_the_run_lands_on_exactly_is_still_met(
 
 
 @pytest.mark.parametrize("warm", ["1", "0"])
-def test_a_root_on_a_row_it_cannot_stand_for_keeps_the_row_s_state(nets, monkeypatch, warm):
-    """Control. A - 5 is 0 at the output 5.0, whose row stands after one the
-    result does not report (t = 0): the root is not asked, nor the time past
-    it, and the row is recorded at the root's state, A = 5, not the state
-    asked past it, where A > 5 holds and the run ended with A = 5 + 1.2e-13 at
-    t = 5. The run ends at the next sample, 10, as main's did."""
+def test_a_crossing_on_an_output_is_taken_past_it_in_the_next_row_s_interval(
+    nets, monkeypatch, warm
+):
+    """A - 5 is 0 at the output 5.0, where ``A_tot > 5`` does not hold yet. The
+    row at 5.0 is recorded with A = 5, and the crossing belongs to the next
+    row's interval: the run ends just past 5, where the condition holds. It
+    ended at the next sample, 10, on main; and an earlier form of the fix
+    recorded the row at 5.0 with A = 5 + 1.2e-13, the state asked past it."""
     if warm == "0":
         monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
-    met = _stop(_sim(nets["linear"], "ode", "A_tot > 5"), t_span=(0, 10), sample_times=[5.0, 10.0])
-    assert list(met.result.time) == [5.0, 10.0]
-    assert list(met.result.observables["A_tot"]) == [5.0, 10.0]
+    sim = _sim(nets["linear"], "ode", "A_tot > 5")
+    met = _stop(sim, t_span=(0, 10), sample_times=[5.0, 10.0])
+    time = met.result.time
+    a = met.result.observables["A_tot"]
+    assert len(time) == 2
+    assert time[0] == 5.0 and a[0] == 5.0
+    assert 5.0 < time[1] < 5.0 + 1e-9 and a[1] > 5.0
+    assert sim.current_time == time[1]
 
 
 @pytest.mark.parametrize("warm", ["1", "0"])
 def test_a_root_on_the_last_output_ends_the_run_there(nets, monkeypatch, warm):
     """A strict condition whose root is the span's last output is not met in
     the span: the run is the one without it, and it ends (the warm path went
-    round the root for ever). Control: main ran it whole."""
+    round the root for ever). Control. Main ran it whole."""
     if warm == "0":
         monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
     plain = _sim(nets["linear"]).run(t_span=(0, 5), n_points=11)
@@ -313,6 +320,161 @@ def test_a_root_on_the_last_output_ends_the_run_there(nets, monkeypatch, warm):
     assert got.stop_condition is None
     np.testing.assert_array_equal(got.time, plain.time)
     np.testing.assert_array_equal(got.species, plain.species)
+
+
+@pytest.mark.parametrize("condition", ["A_tot > 5", "time > 5"])
+@pytest.mark.parametrize("warm", ["1", "0"])
+def test_a_crossing_on_the_last_sample_of_a_longer_span_is_not_a_stop(
+    nets, monkeypatch, warm, condition
+):
+    """Control. The condition starts to hold at t = 5, the last of the sample
+    times, and the span goes on to 10: no reported row holds it, and the run
+    is the one without it, clock at 10. An earlier form of the fix ended the
+    run on a row at 5.000000000000018 the caller never asked for."""
+    if warm == "0":
+        monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
+    kw = dict(t_span=(0, 10), sample_times=[1.0, 5.0])
+    plain_sim = _sim(nets["linear"])
+    plain = plain_sim.run(**kw)
+    sim = _sim(nets["linear"], "ode", condition)
+    got = sim.run(**kw)
+    assert got.stop_condition is None
+    np.testing.assert_array_equal(got.time, plain.time)
+    np.testing.assert_array_equal(got.species, plain.species)
+    assert sim.current_time == plain_sim.current_time == 10.0
+
+
+# An event whose trigger is the condition's threshold, and which undoes the
+# crossing: A rises at rate 1 and is reset to 0 as it passes 5, or falls and is
+# refilled to 20 as it passes 5.
+_RESET = """
+model m
+  species A, B; compartment c; c = 1; A in c; B in c;
+  A = 0; B = 0; k = 1;
+  J0: -> A; k;
+  E1: at (A > 5): A = 0;
+end
+"""
+_REFILL = """
+model m
+  species A, B; compartment c; c = 1; A in c; B in c;
+  A = 10; B = 0; k = 0.2;
+  J0: A -> B; k*A;
+  E1: at (A < 5): A = 20;
+end
+"""
+
+
+@pytest.mark.parametrize("n_points", [8, 11, 21])
+@pytest.mark.parametrize(
+    "model, condition",
+    [("reset", "A > 5"), ("reset", "A >= 5"), ("refill", "A < 5"), ("refill", "A <= 5")],
+)
+def test_a_crossing_an_event_undoes_is_not_a_stop(model, condition, n_points):
+    """Control. The condition starts to hold where the event fires, and the
+    event puts it back: no row holds it, and the run is the one without it, as
+    on main. An earlier form of the fix took the crossing for the stop and then
+    found no row holding it: "This is a bug in bngsim". The event fires where
+    CVODE finds its trigger after the stop root's return, which can move it
+    within the root tolerance, so the refill's values agree to rounding."""
+    pytest.importorskip("antimony")
+    text = _RESET if model == "reset" else _REFILL
+
+    def sim_of(*conditions):
+        sim = bngsim.Simulator(bngsim.Model.from_antimony_string(text), method="ode")
+        for c in conditions:
+            sim.add_stop_condition(c)
+        return sim
+
+    plain = sim_of().run(t_span=(0, 10), n_points=n_points)
+    sim = sim_of(condition)
+    got = sim.run(t_span=(0, 10), n_points=n_points)
+    assert got.stop_condition is None
+    np.testing.assert_array_equal(got.time, plain.time)
+    np.testing.assert_allclose(got.species, plain.species, rtol=1e-12, atol=1e-12)
+    assert sim.current_time == 10.0
+
+
+@pytest.mark.parametrize("n_points, t_stop", [(8, 40 / 7), (11, 5.0)])
+def test_a_stop_where_an_event_fires_is_asked_at_the_next_row(n_points, t_stop):
+    """``A > 5`` starts to hold where the event sets B = 7. The row a stop
+    there would end on holds the state after the event, which the condition
+    was not asked of, so the stop is not taken there: the condition is asked at
+    the next row recorded, which holds it with B = 7, as main's did. The model
+    is left at that row (main left it at 10)."""
+    pytest.importorskip("antimony")
+    text = """
+model m
+  species A, B; compartment c; c = 1; A in c; B in c;
+  A = 0; B = 0; k = 1;
+  J0: -> A; k;
+  E1: at (A > 5): B = 7;
+end
+"""
+    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(text), method="ode")
+    sim.add_stop_condition("A > 5")
+    met = _stop(sim, t_span=(0, 10), n_points=n_points)
+    assert met.result.time[-1] == pytest.approx(t_stop, abs=1e-12)
+    assert met.result.species[-1][1] == 7.0
+    assert met.result.species[-1][0] > 5.0
+    assert sim.current_time == met.result.time[-1]
+
+
+# A <-> B conserves A + B = 10: compared with 10, the total is met or not by
+# rounding. D and E decay, so the solver keeps stepping.
+_CONSERVED = """begin parameters
+    1 kf 1.0
+    2 kr 0.5
+end parameters
+begin species
+    1 A() 10
+    2 B() 0
+    3 D() 3
+    4 E() 3
+end species
+begin reactions
+    1 1 2 kf
+    2 2 1 kr
+    3 3 0 kf
+    4 4 0 kf
+end reactions
+begin groups
+    1 Atot 1
+    2 Btot 2
+    3 Tot 1,2
+end groups
+"""
+
+
+@pytest.mark.parametrize(
+    "condition, t_end, n_points",
+    [("Tot < 10", 2000, 11), ("Tot > 10", 20, 41), ("A__ + B__ < 10", 2000, 11)],
+)
+def test_a_total_compared_with_its_own_value_does_not_fail_the_run(
+    tmp_path, condition, t_end, n_points
+):
+    """The total sits at 10 to rounding, so ``Tot - 10`` is 0 at and near
+    roots CVODE finds: an earlier form of the fix failed the run there with
+    CV_ILL_INPUT ("root found at and very near t"). Whether the condition is
+    met is rounding, here as on main (which stopped ``Tot > 10`` at t = 0.5);
+    where it stops, it holds at the row it stops on and the model is left
+    there. Control. Main ran ``Tot < 10`` and ``A__ + B__ < 10`` whole."""
+    net = tmp_path / "conserved.net"
+    net.write_text(_CONSERVED)
+    sim = _sim(str(net), "ode", condition)
+    try:
+        result = sim.run(t_span=(0, t_end), n_points=n_points)
+    except StopConditionMet as met:
+        result = met.result
+        assert result.stop_condition == condition
+        obs = result.observables
+        tot = (
+            obs["Tot"][-1] if "Tot" in condition else result.species[-1][0] + result.species[-1][1]
+        )
+        assert tot < 10 if "<" in condition else tot > 10
+        assert sim.current_time == result.time[-1]
+    else:
+        assert sim.current_time == t_end
 
 
 def test_a_long_span_met_early_costs_the_short_run(nets):
@@ -487,7 +649,7 @@ def test_a_start_far_from_zero_ends_at_its_crossing(nets, condition, at):
     is asked at the samples alone, and ends the run at the one past it, 6: on
     the caller's clock the time moves in steps of 1.2e-4 there, which the root
     search, on the run's, took for flat, and the run failed (CV_ILL_INPUT).
-    Control for that one: main ended at the same sample."""
+    Control. Main ended the time condition at the same sample."""
     t0 = 1e12
     sim = _sim(nets["decay"], "ode", condition)
     met = _stop(sim, t_span=(t0, t0 + 100), n_points=101)
@@ -806,7 +968,7 @@ def test_a_stop_the_result_does_not_hold_is_a_bug_said_aloud(nets, monkeypatch, 
     run = dict(t_span=(0, 100), n_points=101)
     # A conjunction, which the engine asks Python of at every row.
     condition = "A_tot < 10 and t > 0"
-    with pytest.raises(bngsim.BngsimError, match="issue #2018"):
+    with pytest.raises(bngsim.BngsimError, match="none holds at any sample its result reports"):
         if entry == "run":
             _sim(nets["decay"], "ode", condition).run(**run)
         elif entry == "run_batch":

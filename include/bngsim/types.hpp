@@ -1924,8 +1924,16 @@ struct StopRootOp {
 // met where it is > 0): lhs - rhs, whose sign changes where the condition
 // turns. The ODE run finds it as a root, as it finds an event's trigger, and
 // asks StopCheck at it; the condition decides, the root only says where.
+//
+// at_zero is what a g of exactly 0 reads as: a number too small to be any
+// other g, on the side the condition is on at equality (`>`: not met, `>=`:
+// met). CVODE then sees g change sign exactly where the condition does, and
+// returns the root where it already holds; and it never sees a g parked at 0,
+// which it refuses to go on from ("root found at and very near t") where a
+// conserved total is compared with its own value. 0 reads 0 as 0.
 struct StopRoot {
     std::vector<StopRootOp> program;
+    double at_zero = 0.0;
 };
 
 // ─── Solver options ──────────────────────────────────────────────────────────
