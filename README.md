@@ -88,10 +88,10 @@ that Michael Mendy ([@Montana](https://github.com/Montana)) maintains in
 The launch badge in that section opens JupyterLab on
 [mybinder.org](https://mybinder.org), a free public service, with BNGsim and
 BioNetGen installed and a short tour and four lessons ready to run. A Binder
-session is temporary, and the first launch can take a few minutes. The same
-repository has Docker images that run BNGsim on a machine with Docker. Both are
-maintained outside this project, so they may run an earlier release of BNGsim
-than the latest one.
+session is temporary: nothing is kept when it ends, and the first launch can
+take a few minutes. The same repository has Docker images that run BNGsim on a
+machine with Docker. Both are maintained outside this project, so they may run
+an earlier release of BNGsim than the latest one.
 
 ## A first run
 
