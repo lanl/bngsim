@@ -149,8 +149,9 @@ then. No test checks that today, and it stays open.
 **Read, not run.** Each row was found by reading the constant's code, its
 comment, the commit that added it, its issue and the tests. No constant was
 moved and no test was run, so a pin is a judgment from the test's assertion and
-its own numbers. The one exception is `kAssignedDifferenceStep`, whose pin
-#2073 measured by moving it. Most margins ("against a rise past about 400") are
+its own numbers. The exceptions are `kAssignedDifferenceStep`, whose pin #2073
+measured by moving it, and #1002's three jump-mend constants, measured the same
+way in #2150. Most margins ("against a rise past about 400") are
 worked out from those numbers rather than stated by the test, so they are
 approximate, and three cells say they rest on arithmetic alone. Moving each
 constant and running its tests would settle every pin; that is not done here.
@@ -327,16 +328,23 @@ one step (PR #1604, #1623), #908's hold, the slides stepped along their surfaces
 
 Not of the form `constexpr … k…`, so not among the 107, but tuning numbers the
 same: the event guards in `run`, three defaults the environment variables below
-override, one `const`, and `kClampNoiseAtols`, from a header the file reads.
+override, one `const`, `kClampNoiseAtols`, from a header the file reads, and
+#1002's three jump-mend constants, from a header its Jacobians read.
 
 The file's two difference-quotient Jacobians, the dense one of `dq_jacobian.hpp`
 and the colored one of `sparse_jacobian.hpp`, also read three `constexpr`
 doubles of `include/bngsim/fd_jacobian.hpp`: `kFdJumpRatio`, `kFdJumpNoise`
 and `kFdJumpParked`, which set #1002's mend of a column whose step crosses a
-jump, a mend that goes in phase 3 (G1). They have no rows here; #2150 asks
-whether they should. That file's other seven are the step rule of the
-steady-state solver and of `Model.jacobian()`, which the integrator does not
-read.
+jump, a mend that goes in phase 3 (G1). Their rows are the last three below
+(#2150). Their pins were measured, by moving each constant, rebuilding and
+running the mend's tests (`test_difference_quotient_jump.py`,
+`test_differenced_jacobian_agreement.py`, `test_colored_fd_jacobian_steps.py`,
+`test_differential_shapes.py`, `test_jacobian_discontinuous_fallback.py`,
+`test_net_state_switch_stepping.py` and `test_steady_state_stagnation_escape.py`,
+1,277 tests): every test passes from a tenth of each constant to more than
+9,000 times it. That file's other seven, above the mend's banner, are the step
+rule of the steady-state solver and of `Model.jacobian()`, which the integrator
+does not read.
 
 | constant (line) | value and scale | what it guards | how it was set | first needed by | pinned by | phase 3 |
 |---|---|---|---|---|---|---|
@@ -348,6 +356,9 @@ read.
 | `ladder_ratio` (21093, in `run`) | 2.0 | The spacing of the ladder's rungs | **measured**: 14 of Smith2013's 16 columns finish at 10, all 16 at 3.16, 2 and 1.5 | #183 | **reached only**: `test_sensitivity_unresolvable_rows.py::test_smith_sensitivity_column_finishes` runs 4 of the 16 columns; which 2 a ratio of 10 loses is not recorded | stays; `BNGSIM_SENS_FLOOR_LADDER_RATIO` overrides it |
 | `kMinAtolS` (7079, `const`, not `constexpr`) | the smallest normal double | Floors each sensitivity tolerance that is not above 0, since CVODES rejects a zero error weight | **derived**: nothing in a sensitivity lives at 1e-308 | #326: MODEL1703150000's infinite flux bounds | **pinned** against removal: `test_sensitivity_nonfinite_scale.py::test_a_tolerance_that_underflows_to_zero_is_floored` | stays |
 | `kClampNoiseAtols` (`include/bngsim/nonneg_clamp.hpp`) | 1e6 of a slot's own atol | How far below 0 a step must have started for GH #135's retry to stop reading the slot at 0 (the mark behind `kAtPole` and `kCarriedToOverflow`) | **measured**: the RoadRunner corpus's rescued states sit 80 to 1.3e4 atols below 0, BIOMD0000000338's pole 1e9 | PR #1354 | **pinned** against a rise past about 1e9, by those numbers: `test_clamp_far_below_zero.py::test_338_carried_to_its_pole_raises_rather_than_returning_it` | stays |
+| `kFdJumpRatio` (`include/bngsim/fd_jacobian.hpp`) | 16 times the larger change of the row over the outer steps, f(y + 2h) − f(y + h) and f(y − h) − f(y − 2h) | A difference-quotient column reads a jump in a row, not a slope, where the row's change over the quotient's own step is more than this many times its change over each outer step, plus the floor below; the backward quotient that takes the entry's place is used only where it passes the same test. Without the test, beside X = 5 `if(X > 5, 0.04, 0.02)·X` read −1.3e6 for −0.02, and the run followed its predictor, 166% off at t = 60 | **none stated** for 16: the comment's argument (a slope, kink, extremum or inflection moves the row over one step by no more than a small factor of what it moves over the steps beside it; a jump moves it by the jump) puts it above a small factor and below any jump's size, which the measured range bears out | #1002, PR #1302 | **pinned** both ways, loosely, to (1, 1e8), measured in #2150: every test passes from 1.5 to 1e7. At 1 a parked sum's row reads a jump, and `test_difference_quotient_jump.py::test_a_sum_parked_on_its_threshold_is_not_mended` (two cases) and `test_net_state_switch_stepping.py::test_a_residual_on_an_unstable_surface_steps_on` fail; at 1e8 no jump is read, and 13 runs that start on a threshold follow their predictor, among them `test_difference_quotient_jump.py::test_a_run_that_starts_on_a_threshold` and `::test_a_stiff_run_that_starts_on_a_threshold` | **goes**, with the mend (G1: the Jacobian is the branch in force's, so no column steps across a jump) |
+| `kFdJumpNoise` (`include/bngsim/fd_jacobian.hpp`) | 1024 ε of the sum of the row's terms' sizes, the terms being the row's value and each entry times its species, from the matrix the solver formed | The floor under the jump test (`fd_jump_floor`): a row whose terms cancel answers a short step in counts of their last bit, which is a jump at that grain and none in the model | **none stated** for 1024. The floor's scale, the row's terms rather than its value, was **set by a case**: against a floor of the row's value BIOMD0000000091, mass action alone, had two entries taken for jumps | #1002, PR #1302 (27e990ab) | **pinned** against a rise past 1e7, measured in #2150: at 1e8 the floor hides the jumps and 14 tests fail, among them `test_difference_quotient_jump.py::test_a_run_that_starts_on_a_threshold` and `::test_a_run_that_starts_on_a_step_of_ceil`. Nothing holds it from below: at 0 every test passes, since BIOMD0000000091 is in no test, and PR #1302 found that the own-row rule now also excludes its false mends | **goes**, with the mend (G1) |
+| `kFdJumpParked` (`include/bngsim/fd_jacobian.hpp`) | 1e-6 of the terms of the species' own row in the mended matrix | Whether a tested column's species moves away, and keeps its mends where its own row is among them and the run came from across the jump, or is parked at its own balance, where its rate is the solver's noise and its mends are undone (`fd_jump_unparked`) | **set by a case**: with V's asymptote 9e-11 under the #176 step and tolerances of 1e-8, the steady-state march read V moving away at t = 27.7 and, mended, never converged (residual 18 where main reaches 5e-10) | #1002, PR #1302 (7a6e7062) | **pinned** against a rise past 0.1, measured in #2150: at 0.5 three moving species are read as parked and their mends undone, and `test_difference_quotient_jump.py::test_a_run_that_leaves_the_threshold_it_starts_on`, `::test_a_run_that_starts_on_a_threshold_between_basins` and `::test_a_stiff_run_that_starts_on_a_threshold` fail; at 1, 14 tests. Nothing holds it from below: at 0, the parked rule off, every test passes, as PR #1302 found, since the own-row rule now also excludes the #176 marches that set it | **goes**, with the mend (G1) |
 
 ## The new engine's constants
 
@@ -480,7 +491,8 @@ constants".
 `python/tests/test_tolerance_table_ratchet.py` (#2045) holds the table to that
 in every PR's suite. It reads every `constexpr` named `k…`, of any type, as
 the counts above do, in the integrator's sources, `INTEGRATOR_SOURCES` there: this file, the new engine's
-files and `nonneg_clamp.hpp`. It fails on such a constant with no row, or with
+files and `nonneg_clamp.hpp`; and in `fd_jacobian.hpp` from the mend's banner
+on, `INTEGRATOR_PARTS` there. It fails on such a constant with no row, or with
 a number of rows other than its declarations; on a row that names a test that
 does not exist, or that says **pinned** or **reached only** and names none; on
 a row whose constant is gone and that is not marked removed; and on a constant

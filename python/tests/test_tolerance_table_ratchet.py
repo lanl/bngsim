@@ -8,7 +8,8 @@ constant land without that row and a test that pins it. This file is the
 ratchet that keeps the table whole. It fails when:
 
 * a ``constexpr`` constant named ``k…``, of any type, in one of the
-  integrator's sources has no row, or has a different number of rows from its
+  integrator's sources, or in the part of a file the integrator reads
+  (``INTEGRATOR_PARTS``), has no row, or has a different number of rows from its
   declarations (``kGolden`` is declared twice, and has a row for each);
 * a row names a test that does not exist, or a name that is not a test's (one
   that begins with neither ``test`` nor ``Test``): a ``python/tests`` file, a
@@ -83,6 +84,16 @@ INTEGRATOR_SOURCES: tuple[str, ...] = (
     "include/bngsim/nonneg_clamp.hpp",
 )
 
+#: Files the integrator reads part of, each with the line its part starts at:
+#: every ``constexpr`` named ``k…`` from that line to the file's end needs a
+#: row, and those above it are outside. The integrator's two difference-quotient
+#: Jacobians (``dq_jacobian.hpp``, ``sparse_jacobian.hpp``) read #1002's jump
+#: mend from ``fd_jacobian.hpp`` (#2150); the file's step rule above it is the
+#: steady-state solver's and ``Model.jacobian()``'s.
+INTEGRATOR_PARTS: Mapping[str, str] = {
+    "include/bngsim/fd_jacobian.hpp": ("// ─── A quotient that steps across a jump (issue #1002)"),
+}
+
 #: Files under ``src/`` and ``include/`` that declare ``constexpr`` constants
 #: named ``k…`` and are not the integrator's, each with why.
 OUTSIDE_THE_INTEGRATOR: Mapping[str, str] = {
@@ -105,12 +116,6 @@ OUTSIDE_THE_INTEGRATOR: Mapping[str, str] = {
     "src/model_builder.cpp": "the model builder's bound on a scan",
     "src/net_file_loader.cpp": "the .net loader's cap on a message's length",
     "src/nfsim_simulator.cpp": "the network-free simulator's message cap and seed range",
-    "include/bngsim/fd_jacobian.hpp": (
-        "the step rule of the steady-state solver's and Model.jacobian()'s difference "
-        "quotient; the integrator's quotients read only its three jump-mend constants, "
-        "which the table names, without rows, under 'Named constants outside the count' "
-        "(#2150 asks whether they should have rows)"
-    ),
 }
 
 #: The ``constexpr`` constants whose row did not say **pinned** when this
@@ -420,14 +425,28 @@ def audit(
     root: Path = ROOT,
     not_yet_pinned: frozenset[str] = NOT_YET_PINNED,
     outside: Mapping[str, str] = OUTSIDE_THE_INTEGRATOR,
+    parts: Mapping[str, str] = INTEGRATOR_PARTS,
 ) -> list[str]:
     """What keeps the table from being whole, a line each; empty when it is.
 
-    ``integrator`` maps each of the integrator's sources to its text, and
-    ``elsewhere`` every other C or C++ file under ``src/`` and ``include/``.
+    ``integrator`` maps each of the integrator's sources, and each file of
+    ``parts``, to its text, and ``elsewhere`` every other C or C++ file under
+    ``src/`` and ``include/``. Of a file of ``parts`` only what follows its
+    line is read.
     """
     rows, problems = read_table(table_md)
-    code = {path: strip_cpp(text) for path, text in integrator.items()}
+    code: dict[str, str] = {}
+    for path, text in integrator.items():
+        if path in parts:
+            start = text.find(parts[path])
+            if start < 0:
+                problems.append(
+                    f"{path} no longer has the line {parts[path]!r}, where the part of it "
+                    "the integrator reads starts: mark that part again in INTEGRATOR_PARTS"
+                )
+                continue
+            text = text[start:]
+        code[path] = strip_cpp(text)
     declared: dict[str, list[str]] = {}  # name -> the file of each declaration
     for path, text in code.items():
         for name in named_constants(text):
@@ -462,7 +481,9 @@ def audit(
                 "removed, with the PR that removed it, rather than deleting it"
             )
         if row.declared_in and row.declared_in not in code:
-            problems.append(f"{at}: {row.declared_in} is not one of INTEGRATOR_SOURCES")
+            problems.append(
+                f"{at}: {row.declared_in} is not one of INTEGRATOR_SOURCES or INTEGRATOR_PARTS"
+            )
         elif row.declared_in and not re.search(rf"\b{row.name}\b", code[row.declared_in]):
             problems.append(f"{at}: `{row.name}` is not in {row.declared_in}, which its row names")
 
@@ -522,7 +543,9 @@ def audit(
 
 @lru_cache(maxsize=1)
 def _tree() -> tuple[dict[str, str], dict[str, str]]:
-    integrator = {p: (ROOT / p).read_text(encoding="utf-8") for p in INTEGRATOR_SOURCES}
+    integrator = {
+        p: (ROOT / p).read_text(encoding="utf-8") for p in (*INTEGRATOR_SOURCES, *INTEGRATOR_PARTS)
+    }
     elsewhere = {
         path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
         for top in ("src", "include")
@@ -821,3 +844,34 @@ def test_a_row_the_reader_cannot_read_fails(old, new, says):
 def test_a_row_is_read_with_or_without_its_closing_pipe():
     assert _cells("| `a|b` | stays |") == ["`a|b`", "stays"]
     assert _cells("| `a|b` | stays") == ["`a|b`", "stays"]
+
+
+_MEND = "include/bngsim/fd_jacobian.hpp"
+
+
+@pytest.mark.parametrize("name", ["kFdJumpSlack", "kTwoSteps"])
+def test_a_constant_added_to_the_jump_mend_without_a_row_fails(name):
+    # Any name, at the end of fd_jacobian.hpp: inside the part the integrator reads.
+    integrator, elsewhere = _tree()
+    added = dict(integrator, **{_MEND: integrator[_MEND] + f"\nconstexpr int {name} = 2;\n"})
+    assert audit(added, elsewhere, TABLE.read_text(encoding="utf-8")) == [
+        f"`{name}` ({_MEND}) has no row in the tolerance table: "
+        "give it one, with the test that pins it"
+    ]
+
+
+def test_a_constant_of_the_step_rule_above_the_mend_needs_no_row():
+    integrator, elsewhere = _tree()
+    text = integrator[_MEND]
+    at = text.index(INTEGRATOR_PARTS[_MEND])
+    above = text[:at] + "constexpr double kFdNewStepRule = 1e-8;\n" + text[at:]
+    md = TABLE.read_text(encoding="utf-8")
+    assert audit(dict(integrator, **{_MEND: above}), elsewhere, md) == []
+
+
+def test_the_line_the_mend_starts_at_gone_fails():
+    integrator, elsewhere = _tree()
+    text = integrator[_MEND].replace(INTEGRATOR_PARTS[_MEND], "// ─── The jump mend")
+    md = TABLE.read_text(encoding="utf-8")
+    problems = audit(dict(integrator, **{_MEND: text}), elsewhere, md)
+    assert any(p.startswith(f"{_MEND} no longer has the line") for p in problems), problems

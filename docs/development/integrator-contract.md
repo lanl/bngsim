@@ -180,7 +180,7 @@ What G1 retires (from #1781): the restart placed δt past the surface (#82,
 #187), the kept time and its column terms (#1455, #1776), the stall carries and
 their ulp reaches (#928, #1229), the zero holds and the landing ladders (the
 retries of a restart at other distances from the surface; #1279, #763),
-the numerical judgement of jump against bend (#763), and the slide detector's
+the numerical judgment of jump against bend (#763), and the slide detector's
 band (#926, #1331, #1452, #1634).
 
 **Today.** Every evaluation of the right-hand side compares each condition
@@ -199,7 +199,7 @@ root on its signed residual (`Model.state_switch_root_conditions`,
   the species a residual reads by 16 ulp, then 64, then 256;
 - the zero hold, which reports a residual that is exactly 0.0 as 2⁻⁴⁹ on the old
   side (#897), and the hold after 4 declined crossings (`StateSwitchHold`, #908);
-- the judgement of jump against bend, for each reaction that reads the switch,
+- the judgment of jump against bend, for each reaction that reads the switch,
   against a set of roundoff and slack constants (`kStateSwitch*`, #763);
 - the slide band (`refuse_slide_along_state_switch`, #926, #1452).
 
@@ -675,7 +675,7 @@ owed (#2055 at the start, #2056 after an event), except on the slide, which owes
 none, and after an event at `park_o`, where they are refused as owed, read as a
 crossing within about 5 times rtol of the event; and so
 does a flow's column (a's or b's) on a border of the kinds, which sorts the state
-into a neighbouring kind; where W's flow carries the state to O's side, te's
+into a neighboring kind; where W's flow carries the state to O's side, te's
 column, which has a value, is refused (#2056). `joint_pair`: two switches
 located together, classified together; `joint_corner`, the same pair where that
 classification has two solutions, which owes a refusal by name (D16): on main
@@ -686,7 +686,7 @@ AMICI fails the parked
 states, reading equalities as true after the state leaves, so it gives no second
 opinion here.
 
-### G10. Chattering and Zeno behaviour end in a named refusal
+### G10. Chattering and Zeno behavior end in a named refusal
 
 **Owed (D6).** A run never spends its budget flipping one switch back and forth.
 That happens two ways:
@@ -694,7 +694,7 @@ That happens two ways:
 - **chattering**: a slide that is not followed, so the branch flips at every
   step. Under G8 that is a slide the record misread: a curved surface, or a flow
   nearly tangent on one side;
-- **Zeno behaviour**: one switch's crossings accumulate toward an instant, each
+- **Zeno behavior**: one switch's crossings accumulate toward an instant, each
   gap a fraction of the last, so that infinitely many fall before it.
 
 The engine counts each switch's crossings. When they accumulate by D6's rule,
@@ -708,14 +708,14 @@ slide band are the only defence, and a slide they miss chatters until the run's
 budget runs out, as a `SimulationTimeout` or too much work. Events have two
 guards. An event that fires 50 times as a clamp goes dormant (`CHATTER_LIMIT`,
 GH #95), and 100,000 batches in a row, each within CVODES's root tolerance of the
-last, raise a `SimulationError` that names Zeno behaviour (`CASCADE_LIMIT`,
+last, raise a `SimulationError` that names Zeno behavior (`CASCADE_LIMIT`,
 #1158). The steady-state solver drops its roots after 1,000 restarts
 (`MAX_ROOT_RESTARTS`).
 
 **Checked by.** The chattering slides: `slide_curved` (#2021),
 `slide_species_sbml` (#2023: 45.6 million steps at rtol 1e-6), `slide_species`
 (#2030: 1.6 million steps on some step sequences, where others take 50),
-`slide_pair` and `slide_pair_joint` (#1634). Zeno behaviour: `zeno_time`, whose
+`slide_pair` and `slide_pair_joint` (#1634). Zeno behavior: `zeno_time`, whose
 `sin(1/(T - t))` crossings accumulate at T (refused today as `run.failed` in
 plain runs and its k column as unsupported, #2082, where D6 owes
 `solver.chattering`). It is a time switch, and its gaps go as 1/(πn²), so their
@@ -859,14 +859,14 @@ the narrower classes below (D12).
 | a column of a grazing jump that it moves (`ġ⁻` zero) | owed | `SensitivityRefusedForParametersError`, D12 | G5 | `graze_exact` (its columns are returned today, or refused as come to rest: #2079) |
 | a column of a jump at the edge of a slide that it moves (`ġ⁺` zero) | permitted | `SensitivityRefusedForParametersError` | G5 | none yet |
 | a column of a parameter that moves a state across a surface more than one solution leaves | owed | `SensitivityRefusedForParametersError`, D12 | G9, D13 | `surface_start` and `surface_event`, D13's rows (returned one-sided: #2055, #2056) |
-| a column that moves a state on its surface (at the start, or where an event leaves it) off it, at G9's other kinds, whose one-sided derivatives differ: a kink, which the suite owes a refusal at as at any other (#2046); and a flow's column on a border of the kinds, which sorts the state into a neighbouring kind | owed | `SensitivityRefusedForParametersError`, D12 | G9 | `surface_start` and `surface_event` (returned one-sided: #2055, #2056; refused as owed after an event at `park_o`); on the slide the columns have values, and their refusal is permitted (D4) |
+| a column that moves a state on its surface (at the start, or where an event leaves it) off it, at G9's other kinds, whose one-sided derivatives differ: a kink, which the suite owes a refusal at as at any other (#2046); and a flow's column on a border of the kinds, which sorts the state into a neighboring kind | owed | `SensitivityRefusedForParametersError`, D12 | G9 | `surface_start` and `surface_event` (returned one-sided: #2055, #2056; refused as owed after an event at `park_o`); on the slide the columns have values, and their refusal is permitted (D4) |
 | a column an ulp from such a tie, where it has a value | permitted (D2) | `SensitivityRefusedForParametersError` | G7 | `coincident_and`, `coincident_state`, `switch_event` |
 | a column whose value two crossings' order decides, where a state crossing falls within the run's own accuracy of an event's or a time switch's instant but not on it; a column returned must be the true order's | permitted (D15) | `SensitivityRefusedForParametersError` | G7 | `state_event_tie` and `state_time_and`, their rows a millionth either side of t* (refused at rtol 1e-6, the true order's from 1e-8) |
 | the columns of a slide, until the engine computes them | permitted (D4) | `SensitivityRefusedDuringRunError` (`sens.refused_during_run`) | G8 | `slide_constant`, `slide_species`, `slide_species_sbml`, `slide_time`, `slide_exit`, `slide_curved` |
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with a code of its own; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns owe a refusal today) |
 | the columns of a parked stretch whose exit lies inside the run | permitted | `SensitivityRefusedForParametersError` (`parked_on_surface`), or `SensitivityRefusedDuringRunError` naming the branch it holds (`parked_event_onto`) | G9 | `parked_on_surface`, `parked_event_onto` |
 | a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
-| chattering or Zeno behaviour | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface, or at rtol 1e-12 a's and b's columns refused by parameters: #2057) |
+| chattering or Zeno behavior | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface, or at rtol 1e-12 a's and b's columns refused by parameters: #2057) |
 | two switches located together whose joint classification has more than one solution | owed (D16) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (today it chatters to its budget, or returns one answer with no warning: #2055) |
 | a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
 | a switch a path cannot follow | owed | that path's refusal (D9) | G12 | `diffrax_state` (the JAX path's `UsageError`, `usage.method_unsupported`, which it gives today) |
@@ -1051,7 +1051,7 @@ answers.
 
 *Decided: (a), with (b) as the later child.* Piecewise-linear gene-network
 models, built from steep switches on several thresholds, slide along the
-intersections of their thresholds: a real modelling style, if rare in rule-based
+intersections of their thresholds: a real modeling style, if rare in rule-based
 models.
 
 **D6. The chattering and Zeno guard** (G10). The rule's shape:
@@ -1060,7 +1060,7 @@ models.
   the sliding mode; the run is refused only if the slide cannot hold either.
   This needs D4's sliding mode; under D4 (c), such a re-crossing is refused;
 - (b) K crossings of one switch whose gaps shrink geometrically, or fall under a
-  floor scaled to the run's time resolution, are Zeno behaviour, and refused.
+  floor scaled to the run's time resolution, are Zeno behavior, and refused.
 
 The refusal's type:
 - (i) a `SimulationError` with a code of its own (`solver.chattering`), and the
@@ -1069,7 +1069,7 @@ The refusal's type:
 
 And the events' own guards, apart from it: an event that fires 50 times as a
 clamp goes dormant (GH #95), and 100,000 batches at one instant are refused as
-Zeno behaviour (#1158).
+Zeno behavior (#1158).
 
 *Decided: (a) and (b), with (i), and the events' guards kept as they are.*
 bngsim's codes already tell failures apart without a class for each; the
@@ -1240,8 +1240,8 @@ the order in which the switches were declared. Its case is `joint_corner`
 
 Nothing, since #2046 added a case for each line this list held:
 
-- Zeno behaviour whose gaps shrink geometrically, each a fraction of the last
-  (D6 (b)'s first clause), and Zeno behaviour on a state switch (G10):
+- Zeno behavior whose gaps shrink geometrically, each a fraction of the last
+  (D6 (b)'s first clause), and Zeno behavior on a state switch (G10):
   `zeno_state`, the twisting oscillator;
 - the compiled and interpreted paths side by side, beyond `cube_switch` (G12):
   every case with a state switch runs its plain points on the compiled code
