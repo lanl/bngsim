@@ -51,7 +51,7 @@ def test_every_state_switch_case_on_ode_is_twinned_on_the_compiled_code_or_says_
     assert all(s for s in BY_NAME["graze_exact"].axes.sens)
     for n in (300, 3000):
         assert len(BY_NAME[f"many_switches_{n}"].observe) == 2 * n >= 256
-    assert len(TWINNED) == 70
+    assert len(TWINNED) == 73
 
 
 @pytest.mark.parametrize("case", TWINNED, ids=lambda c: c.name)

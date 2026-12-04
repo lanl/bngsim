@@ -562,14 +562,40 @@ FD_CASES_2046_2 = [
 ]
 
 
-@pytest.mark.parametrize(("cf", "values", "cols", "times", "h"), FD_CASES_2046_2)
+BAND_BASE = {"m": 2.0, "w": 1.0, "c1": 1.985, "c2": 2.015, "k": 1.0, "X0": 3.0, "V0": 2.0}
+
+#: #2071's band, at times 0.048 or more from every crossing; the rows move the
+#: amplitude and phase, the speed (V0 off m, where the amplitude is not
+#: stationary in V0), the band and its centre.
+FD_CASES_2071 = [
+    (
+        CF.band_oscillator(count=count),
+        {**BAND_BASE, **row},
+        CF.BAND_NAMES,
+        [0.0, 1.0, 3.0, 10.0, 22.0, 30.0],
+        1e-6,
+    )
+    for count in (False, True)
+    for row in (
+        {},
+        {"X0": 2.5, "V0": 2.6},
+        {"w": 1.7, "V0": 2.3},
+        {"c1": 1.9, "c2": 2.1},
+        {"m": 2.4, "X0": 3.1, "V0": 1.9},
+    )
+]
+
+
+@pytest.mark.parametrize(("cf", "values", "cols", "times", "h"), FD_CASES_2046_2 + FD_CASES_2071)
 def test_each_part_2_column_is_the_derivative_of_its_closed_forms_species(
     cf, values, cols, times, h
 ):
     """As above, with the difference quotient's own rounding as a floor: a
     species near 10 moved by h carries about eps*10/h of noise, so a column that
     is exactly 0 (Z's of c2 where Z = t throughout) or tiny beside its species
-    (Kepler's dY/de at t = 30, with Y = 10 - 1e-8) is held to that floor."""
+    (Kepler's dY/de at t = 30, with Y = 10 - 1e-8; the band's dY/dV0 at V0 = m,
+    where the amplitude is stationary) is held to that floor. #2071's band
+    cases are held to it too."""
     t = np.asarray(times, dtype=float)
     x, got = cf.fn(dict(values), t, "right")
     for q in cols:
@@ -621,6 +647,13 @@ def test_the_log_drains_closed_form_is_the_integral_of_its_flow():
         assert y == pytest.approx(want, rel=1e-11, abs=1e-12), (t, y, want)
 
 
+#: Sign scans finer than the branchwise reference's own: the band's windows,
+#: 0.03 to 0.038 wide, would hide between its 400 scan times 0.075 apart, as
+#: they hide inside one of CVODES's steps (#2071); 4,000 put three or more
+#: scan times inside each.
+SCANS = {"band_window": 4000, "band_window_sbml": 4000}
+
+
 @pytest.mark.parametrize(
     ("name", "row", "cols"),
     [
@@ -642,6 +675,11 @@ def test_the_log_drains_closed_form_is_the_integral_of_its_flow():
         ("state_time_sum", (("dthr", 1.0),), ("k", "th", "thr", "k2", "k3")),
         ("state_time_and", (("dthr", -1.0),), ("k", "th", "thr", "k2", "k3")),
         ("periodic_clock", (("kc", 0.5),), ("c", "kd", "kc", "T0", "w", "thr")),
+        # #2071's band, whose 20 crossings the branchwise reference finds on
+        # its own (``SCANS``).
+        ("band_window", (), CF.BAND_NAMES),
+        ("band_window", (("V0", 2.6), ("X0", 2.5)), CF.BAND_NAMES),
+        ("band_window_sbml", (), ("c1", "c2", "k")),
     ],
 )
 def test_the_new_closed_forms_agree_with_the_branchwise_reference(name, row, cols):
@@ -650,7 +688,7 @@ def test_the_new_closed_forms_agree_with_the_branchwise_reference(name, row, col
     span = case.window(values)
     cf = case.reference
     cross = cf.crossings(values, span)
-    bw = Branchwise(case.spec, expect=len(cross))
+    bw = Branchwise(case.spec, expect=len(cross), scan=SCANS.get(name, Branchwise.scan))
     np.testing.assert_allclose(bw.crossings(values, span), cross, rtol=1e-14)
     t = np.array(sorted(set(np.linspace(*span, 31)) | {float(c) for c in cross}))
     a = bw.solve(values, span, t, case.observe, cols)
@@ -685,6 +723,22 @@ def test_the_surface_slide_agrees_with_filippovs_branchwise_reference(a):
         # 0 here, and the 30-digit reference gives it as a rounding of 0.
         peak = np.maximum(np.maximum(np.abs(x), np.abs(y)).max(axis=0), 1.0)
         np.testing.assert_array_less(np.abs(x - y).max(axis=0), 2e-13 * peak, err_msg=side)
+
+
+def test_the_band_events_count_is_its_windows_openings():
+    """``band_window_event``'s N, the event's firings, counts the openings of
+    the band's windows: the event's crossings are every other crossing of the
+    band, the first of each window, and N steps by one at each."""
+    values = BY_NAME["band_window_event"].values()
+    band = CF.band_oscillator(("X", "V", "N"), count=False).crossings(values, SPAN)
+    opens = CF.band_oscillator(("X", "V", "N"), count=True).crossings(values, SPAN)
+    assert len(band) == 20 and list(opens) == list(band[::2])
+    windows = CF.band_windows(values, SPAN[1])
+    assert [lo.v for lo, _ in windows] == list(opens)
+    t = np.array([0.0, *(o + 1e-3 for o in opens), 30.0])
+    x, cols = CF.band_oscillator(("X", "V", "N"), count=True).fn(values, t, "right")
+    assert list(x["N"]) == [0.0, *range(1, 11), 10.0]
+    assert all(np.all(np.asarray(cols[("N", q)]) == 0) for q in CF.BAND_NAMES)
 
 
 def test_the_double_apart_events_fire_on_their_own_doubles_in_time_order():

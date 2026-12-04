@@ -2,10 +2,12 @@
 as the step sequence moves by an ulp or so, left out of the sweep and the slice
 with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
 family cases come first, #1915's below them with their own count of runs, then
-#1912's and #1913's cases on #1915's runs, and #2046's parts 1, 2 and 3 last,
-on #1915's runs too (part 3's section also holds the compiled code's twins of
-every state-switch case's plain points, the near ties' rows, and ``ode``'s
-plain points of every case that sweeps columns, on the interpreter).
+#1912's and #1913's cases on #1915's runs, then #2046's parts 1, 2 and 3, on
+#1915's runs too (part 3's section also holds the compiled code's twins of
+every earlier state-switch case's plain points, the near ties' rows, and
+``ode``'s plain points of every earlier case that sweeps columns, on the
+interpreter), and #2071's band cases last, on #1915's runs, their own twins
+and plain points included.
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -2467,6 +2469,42 @@ FLIPS_2046_3 = {
 }
 
 
+# ── #2071 (D14): a pair of crossings inside one step ─────────────────────────
+#
+# Each point of the three band cases, their compiled twins and their plain
+# points on the interpreter included, was run 480 times, as #1915's were. The
+# rule is #1915's part 2's, band included.
+WHY.update(
+    {
+        "pair": "on the runs that failed, Y came back short by whole windows: X ran through the band and out of it again inside one step, and the band's switch read one side at both of the step's ends, where D14 owes each window found and its crossings located (#2055)",
+        "near_3183_1066": "passed all 480 runs, but at up to 3183 times its tolerance against a median of 1066: within 2 times of the allowance from a low median, or within 1.5 times of it",
+        "near_2647_591": "passed all 480 runs, but at up to 2647 times its tolerance against a median of 591: within 2 times of the allowance from a low median, or within 1.5 times of it",
+    }
+)
+
+#: key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.
+FLIPS_2071 = {
+    "band_window[V0=2.6,X0=2.5]|rtol=1e-10,grid=aligned2,sens=none": (480, "near_3183_1066"),
+    "band_window[V0=2.6,X0=2.5]|rtol=1e-10,grid=aligned2,sens=none,engine=ode-compiled": (
+        480,
+        "near_3183_1066",
+    ),
+    "band_window[V0=2.6,X0=2.5]|rtol=1e-10,grid=aligned2,sens=w+X0+V0": (476, "short"),
+    "band_window_sbml|rtol=1e-12,grid=u31,sens=c1+c2+k": (480, "near_2647_591"),
+    "band_window_sbml|rtol=1e-12,grid=u31,sens=none": (476, "located"),
+    "band_window_sbml|rtol=1e-12,grid=u31,sens=none,engine=ode-compiled": (476, "located"),
+    "band_window_sbml|rtol=1e-12,grid=u4,sens=c1+c2+k": (475, "located"),
+    "band_window_sbml|rtol=1e-12,grid=u4,sens=none": (478, "located"),
+    "band_window_sbml|rtol=1e-12,grid=u4,sens=none,engine=ode-compiled": (478, "located"),
+    "band_window|rtol=1e-10,grid=u31,sens=none": (157, "pair"),
+    "band_window|rtol=1e-10,grid=u31,sens=none,engine=ode-compiled": (157, "pair"),
+    "band_window|rtol=1e-10,grid=u4,sens=none": (150, "pair"),
+    "band_window|rtol=1e-10,grid=u4,sens=none,engine=ode-compiled": (150, "pair"),
+    "band_window|rtol=1e-12,grid=u31,sens=w+X0+V0": (479, "located"),
+    "band_window|rtol=1e-12,grid=u4,sens=w+X0+V0": (479, "located"),
+}
+
+
 #: Part 3's points that time out were run SHORT_RUNS times, not RUNS_1915.
 from _cases._flips_input import SHORT, SHORT_RUNS  # noqa: E402
 
@@ -2478,6 +2516,7 @@ ALL = {
     **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},
     **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},
     **{k: (p, w, SHORT_RUNS if k in SHORT else RUNS_1915) for k, (p, w) in FLIPS_2046_3.items()},
+    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2071.items()},
 }
 
 

@@ -2914,3 +2914,113 @@ def joint_corner():
         return (p["c1"],)
 
     return ClosedForm(fn, crossings, owes=owes)
+
+
+# ── #2071 (D14): a pair of crossings inside one step ────────────────────────
+
+
+def _dsqrt(x: _D) -> _D:
+    r = math.sqrt(x.v)
+    return x.apply(r, 0.5 / r)
+
+
+def _dacos(x: _D) -> _D:
+    return x.apply(math.acos(x.v), -1.0 / math.sqrt(1.0 - x.v**2))
+
+
+def _datan2(y: _D, x: _D) -> _D:
+    """``atan2(y, x)`` and its derivatives."""
+    r2 = x.v**2 + y.v**2
+    return _D(math.atan2(y.v, x.v), {q: (x.v * y.d(q) - y.v * x.d(q)) / r2 for q in {*x.g, *y.g}})
+
+
+#: ``band_oscillator``'s parameters.
+BAND_NAMES = ("m", "w", "c1", "c2", "k", "X0", "V0")
+
+
+def band_windows(p: dict, t_last: float) -> list[tuple[_D, _D]]:
+    """The times ``band_oscillator``'s X lies in the band (c1, c2), as
+    (opening, closing) pairs of ``_D``, up to the first that opens past
+    ``t_last``. With ``a = X0 - m`` and ``s = V0 - m``, ``X = m + A*cos(theta)``,
+    ``theta = w*t - psi``, ``A = sqrt(a^2 + s^2)`` and ``psi = atan2(s, a)``. X
+    falls through the band while theta runs from ``acos((c2 - m)/A)`` to
+    ``acos((c1 - m)/A)``, and rises through it from ``2*pi`` less the second to
+    ``2*pi`` less the first, once a period each."""
+    m, w = _D.var(p, "m"), _D.var(p, "w")
+    a, s = _D.var(p, "X0") - m, _D.var(p, "V0") - m
+    amp = _dsqrt(a * a + s * s)
+    psi = _datan2(s, a)
+    u1, u2 = (_D.var(p, "c1") - m) / amp, (_D.var(p, "c2") - m) / amp
+    if not -1.0 < u1.v < u2.v < 1.0:
+        raise ValueError("the band (c1, c2) must lie inside the oscillation, c1 < c2")
+    top, bottom = _dacos(u2), _dacos(u1)  # theta where X is at c2, and at c1, falling
+    shapes = ((top, bottom), (2 * math.pi - bottom, 2 * math.pi - top))
+    out = []
+    n = math.floor(-psi.v / (2 * math.pi)) - 1
+    while True:
+        for lo_angle, hi_angle in shapes:
+            lo = (lo_angle + 2 * math.pi * n + psi) / w
+            hi = (hi_angle + 2 * math.pi * n + psi) / w
+            if hi.v <= 0:
+                continue
+            if lo.v <= 0:
+                raise ValueError("a window straddles the start; move X0 or V0")
+            if lo.v >= t_last:
+                return out
+            out.append((lo, hi))
+        n += 1
+
+
+def band_oscillator(species=("X()", "V()", "Y()"), count: bool = False, t_end: float = 30.0):
+    """#2071's case: a harmonic oscillator about m, ``X' = w*(V - m)`` and
+    ``V' = -w*(X - m)`` from (X0, V0), and a third species that reads whether X
+    lies in the band (c1, c2), as one product, ``(X - c1)*(c2 - X) > 0``. Each
+    time X runs through the band that product crosses 0 twice, a window as
+    narrow as ``(c2 - c1)/(A*w)`` at the band's middle, where X is fastest. With
+    ``count`` False the species grows at k inside each window, so it is k times
+    the time X has spent in the band; with ``count`` True it is the number of
+    windows opened, an event that adds 1 as each opens, and its columns are 0.
+    A window's edges move with every parameter but k (``band_windows``)."""
+    sx, sv, sy = species
+
+    def fn(p, t, side):
+        t = np.asarray(t, dtype=float)
+        m, w, k = p["m"], p["w"], p["k"]
+        a, s = p["X0"] - m, p["V0"] - m
+        cos, sin = np.cos(w * t), np.sin(w * t)
+        zero = np.zeros_like(t)
+        cols = {(sp, q): zero for sp in (sx, sv) for q in ("c1", "c2", "k")}
+        cols.update(
+            {
+                (sx, "m"): 1 - cos - sin,
+                (sx, "X0"): cos,
+                (sx, "V0"): sin,
+                (sx, "w"): t * (s * cos - a * sin),
+                (sv, "m"): 1 - cos + sin,
+                (sv, "X0"): -sin,
+                (sv, "V0"): cos,
+                (sv, "w"): -t * (s * sin + a * cos),
+            }
+        )
+        Y = np.zeros_like(t)
+        cy = {q: np.zeros_like(t) for q in BAND_NAMES}
+        for lo, hi in band_windows(p, float(t.max()) + 1.0 if t.size else 0.0):
+            on, off = past(t, lo.v, side), past(t, hi.v, side)
+            if count:
+                Y += np.where(on, 1.0, 0.0)
+                continue
+            Y += np.where(on, k * (np.where(off, hi.v, t) - lo.v), 0.0)
+            for q in BAND_NAMES:
+                cy[q] += np.where(on, k * (np.where(off, hi.d(q), 0.0) - lo.d(q)), 0.0)
+        if not count:
+            cy["k"] = Y / k
+        cols.update({(sy, q): v for q, v in cy.items()})
+        return {sx: m + a * cos + s * sin, sv: m + s * cos - a * sin, sy: Y}, cols
+
+    def crossings(p):
+        edges = band_windows(p, t_end)
+        return tuple(
+            x.v for lo, hi in edges for x in ((lo,) if count else (lo, hi)) if x.v < t_end
+        )
+
+    return ClosedForm(fn, crossings)
