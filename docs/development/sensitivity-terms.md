@@ -71,6 +71,9 @@ s' = f_x·s + f_p,      f_p = ∂f/∂p + Σ_d (∂f/∂d)·(∂d/∂p)   over d
   what reads it moves with it (#707).
 - Oracle: `rhs-dfdp`, `rhs-derived-chain`, `rhs-derived-own-column`,
   `dq-primary`, `dq-derived-own-column`.
+- A `%` in a rate law is read as the engine's `fmod`, its `mod()`, and not
+  as sympy's floored `Mod` (#1815). Oracle: `rate-law-mod-of-literals`,
+  `rate-law-mod-of-integer-literals`, `rate-law-mod-negative-divisor`.
 - **Open:** a compiled sensitivity RHS that is already attached is reused
   after `set_param` changes a derived parameter's attachment, so it keeps the
   old chain rule (#708, `stale-artifact-after-override`).
