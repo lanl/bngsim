@@ -767,15 +767,19 @@ def test_a_condition_the_engine_can_decide_is_not_asked_of_python_at_each_row(
         m.setattr(_stop_in_run, "screen_program", lambda *a: None)
         reference = _stop(_sim(nets["decay"], method, condition, **extra), **run)
     monkeypatch.setattr(_stop_in_run.InRunStops, "__call__", counted)
-    met = _stop(_sim(nets["decay"], method, condition, **extra), **run)
+    sim = _sim(nets["decay"], method, condition, **extra)
+    met = _stop(sim, **run)
     np.testing.assert_array_equal(met.result.species, reference.result.species)
     np.testing.assert_array_equal(met.result.time, reference.result.time)
+    # The run ended where the condition held, not at the end of its span
+    # with the result cut after it.
+    assert sim.current_time == met.result.time[-1] < 100
     n = len(met.result.time)
     if calls is None:
         assert len(asked) >= n
     else:
         # The row it holds at, and on the ODE run the root before it.
-        assert len(asked) <= calls + (method == "ode")
+        assert 1 <= len(asked) <= calls + (method == "ode")
 
 
 @pytest.mark.parametrize("method", ["ode", "ssa"])
