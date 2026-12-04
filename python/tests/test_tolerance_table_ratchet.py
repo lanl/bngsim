@@ -7,12 +7,14 @@ engine refactor (#1781) does with it. #1781's rules ask that no new tuning
 constant land without that row and a test that pins it. This file is the
 ratchet that keeps the table whole. It fails when:
 
-* a ``constexpr`` double named ``k…`` in one of the integrator's sources has no
-  row, or has a different number of rows from its declarations (``kGolden`` is
-  declared twice, and has a row for each);
-* a row names a test that does not exist: a ``python/tests`` file, a test in it
-  (``file.py::Class::test``, or ``::Class::test`` in the file named before it in
-  the row), or a C++ test under ``tests/`` (``tests/file.cpp::test``);
+* a ``constexpr`` constant named ``k…``, of any type, in one of the
+  integrator's sources has no row, or has a different number of rows from its
+  declarations (``kGolden`` is declared twice, and has a row for each);
+* a row names a test that does not exist, or a name that is not a test's (one
+  that begins with neither ``test`` nor ``Test``): a ``python/tests`` file, a
+  test in it (``file.py::Class::test``, or ``::Class::test`` in the file named
+  before it in the row), or a C++ test under ``tests/``
+  (``tests/file.cpp::test``);
 * a row says **pinned** or **reached only** and its "pinned by" cell names no
   test;
 * a row's constant is gone from the integrator's sources and the row is not
@@ -21,10 +23,10 @@ ratchet that keeps the table whole. It fails when:
   is still there with no live row of its name is an error too (one of
   ``kGolden``'s two declarations can go, its row marked removed, while the other
   keeps its row);
-* a ``constexpr`` double's row does not say **pinned**, and the constant is not
+* a ``constexpr`` constant's row does not say **pinned**, and the constant is not
   one of ``NOT_YET_PINNED``, those that had no pinning test when this ratchet
   landed. A new constant needs a test that pins it, and that list only shrinks;
-* a file under ``src/`` or ``include/`` declares a ``constexpr`` double named
+* a file under ``src/`` or ``include/`` declares a ``constexpr`` constant named
   ``k…`` and is neither one of the integrator's sources nor listed, with its
   reason, as outside them. Phase 3 builds its engine in new files, and a new
   file is not a way around the table.
@@ -32,11 +34,17 @@ ratchet that keeps the table whole. It fails when:
 A row this file cannot read is an error as well: the table is made readable
 rather than the reader loosened.
 
+#2045 asks for the ``constexpr`` doubles. The table counts every ``constexpr``
+named ``k…``, the counts and caps among them (107 declarations at 1627a15c, 72
+of them doubles), so this ratchet does as well: phase 3's numbers include
+counts, such as D6's K.
+
 What it cannot see: a row deleted together with its constant leaves nothing to
 compare, so that is for review; a parametrized test's id (``[b=0.1]``) is not
 checked, only the test it belongs to; and a tuning number not written as a
-``constexpr`` double named ``k…`` (a ``const``, an ``auto``, a macro, a bare
-literal) is not one this ratchet counts, as the table's own count does not.
+``constexpr`` named ``k…`` with ``=`` or braces (a ``const``, a macro, a bare
+literal, ``constexpr double kX(1.0)``, which reads as a function) is not one
+this ratchet counts, as the table's own count does not.
 
 The other two ratchets of #1781, a size cap for new functions and a tracked
 trend for file size, are phase 4's (#2068).
@@ -65,7 +73,7 @@ if _FOUND is None or not (_FOUND / "src" / "cvode_simulator.cpp").is_file():
 ROOT: Path = _FOUND
 TABLE = ROOT / "docs" / "development" / "tolerance-table.md"
 
-#: The files whose ``constexpr`` doubles named ``k…`` each need a row: today's
+#: The files whose ``constexpr`` constants named ``k…`` each need a row: today's
 #: engine, phase 3's engine (the crossing record, #2049, is its first file), and
 #: the one header whose constant the table lists from outside
 #: ``cvode_simulator.cpp``. Each new file of phase 3's engine joins this list.
@@ -75,13 +83,28 @@ INTEGRATOR_SOURCES: tuple[str, ...] = (
     "include/bngsim/nonneg_clamp.hpp",
 )
 
-#: Files under ``src/`` and ``include/`` that declare ``constexpr`` doubles
+#: Files under ``src/`` and ``include/`` that declare ``constexpr`` constants
 #: named ``k…`` and are not the integrator's, each with why.
 OUTSIDE_THE_INTEGRATOR: Mapping[str, str] = {
     "src/steady_state.cpp": "the steady-state solver's own criteria",
     "src/ssa_simulator.cpp": "the stochastic simulator's firing guard",
     "src/model.cpp": "the network model's algebraic-loop solve, which every method shares",
     "include/bngsim/types.hpp": "the run clock's origin, which the stochastic simulator reads",
+    "include/bngsim/model.hpp": (
+        "how many carried marks and event carries the model keeps between runs, "
+        "a history's length rather than a decision of the integrator's"
+    ),
+    "src/lapack_dense_linsol.cpp": (
+        "the dense linear solver's BLAS crossover and its bound on the rows it reads "
+        "alone: linear algebra, which decides no crossing"
+    ),
+    "include/bngsim/cc_jit.hpp": "the compiled-code cache's format tag",
+    "include/bngsim/mir_jit.hpp": "the MIR compiler's choice of optimization level",
+    "src/_bngsim_core.cpp": "the Python binding's compile-time switches",
+    "src/expression.cpp": "the expression parser's sentinels",
+    "src/model_builder.cpp": "the model builder's bound on a scan",
+    "src/net_file_loader.cpp": "the .net loader's cap on a message's length",
+    "src/nfsim_simulator.cpp": "the network-free simulator's message cap and seed range",
     "include/bngsim/fd_jacobian.hpp": (
         "the step rule of the steady-state solver's and Model.jacobian()'s difference "
         "quotient; the integrator's quotients read only its three jump-mend constants, "
@@ -90,28 +113,35 @@ OUTSIDE_THE_INTEGRATOR: Mapping[str, str] = {
     ),
 }
 
-#: The ``constexpr`` doubles whose row did not say **pinned** when this ratchet
-#: landed. A new constant is not added here: it lands with a test that pins it.
+#: The ``constexpr`` constants whose row did not say **pinned** when this
+#: ratchet landed. A new constant is not added here: it lands with a test that pins it.
 #: A name leaves once its row says **pinned** or is marked removed.
 NOT_YET_PINNED: frozenset[str] = frozenset(
     {
         "kAssignedDerivativeRelTol",
         "kAssignedFlatSlope",
         "kAssignedSmoothRelTol",
+        "kCrossingRetakesMost",
         "kEventJumpRelTol",
         "kEventJumpUlps",
         "kEventShiftFloor",
         "kEventShiftRelTol",
         "kFarStartFloor",
+        "kFiresKept",
         "kFirstStepGrowth",
         "kFirstStepRoom",
         "kGolden",
+        "kHeldProbeDoublings",
         "kHeldSlideFailShare",
         "kHeldSlideFlowKept",
         "kHeldSlideOffset",
         "kLookFails",
+        "kLookWatchMost",
         "kLookWindow",
         "kLooksInsideAt",
+        "kMaxNamed",
+        "kOrdersKept",
+        "kReadsTime",
         "kRestReadShare",
         "kScreenSpan",
         "kSensUnresolvableRelease",
@@ -119,14 +149,20 @@ NOT_YET_PINNED: frozenset[str] = frozenset(
         "kStateSwitchApartUlps",
         "kStateSwitchContinuousRelTol",
         "kStateSwitchExtendedRoundoff",
+        "kStateSwitchHoldAfter",
         "kStateSwitchHoldGradKept",
+        "kStateSwitchHoldMaxSpecies",
         "kStateSwitchHoldShare",
+        "kStateSwitchHoldStepGap",
         "kStateSwitchLandingSteps",
+        "kStateSwitchResolveSamples",
         "kStateSwitchSlideRelTol",
         "kStateSwitchSlideUlps",
         "kStateSwitchSumRoundoff",
         "kStateSwitchTauAgreeTol",
+        "kStateSwitchTreadDoublings",
         "kStepGrowth",
+        "kWatchSteps",
     }
 )
 
@@ -144,10 +180,8 @@ _NOT_CODE = re.compile(
     """,
     re.S | re.X,
 )
-_K_NAME = re.compile(r"k[A-Z][A-Za-z0-9_]*")
-_CONSTEXPR_DOUBLE = re.compile(
-    r"\bconstexpr\b(?:\s+(?:const|static|inline))*\s+(?:long\s+)?double\b"
-)
+_K_NAME = re.compile(r"k[A-Z0-9]\w*")
+_ATTRIBUTE = re.compile(r"\[\[.*?\]\]", re.S)
 
 
 @lru_cache(maxsize=256)
@@ -156,11 +190,12 @@ def strip_cpp(text: str) -> str:
     return _NOT_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)
 
 
-def _declarators(code: str, start: int) -> list[str]:
-    """The names one declaration declares, read from ``start`` to its ``;``."""
+def _later_declarators(code: str, start: int) -> list[str]:
+    """The names a declaration declares after its first, read from ``start``,
+    inside the first declarator, to the declaration's ``;``."""
     names: list[str] = []
     depth = 0
-    piece: list[str] = []
+    piece: list[str] | None = None  # None while still in the first declarator
     for i in range(start, len(code)):
         c = code[i]
         if c in "([{":
@@ -168,23 +203,39 @@ def _declarators(code: str, start: int) -> list[str]:
         elif c in ")]}":
             depth -= 1
         if depth == 0 and c in ",;":
-            m = re.match(r"\s*([A-Za-z_]\w*)", "".join(piece))
-            if m:
+            m = re.match(r"\s*([A-Za-z_]\w*)", "".join(piece or []))
+            if piece is not None and m:
                 names.append(m.group(1))
-            piece = []
             if c == ";":
                 break
+            piece = []
             continue
-        piece.append(c)
+        if piece is not None:
+            piece.append(c)
     return names
 
 
-def double_constants(code: str) -> list[str]:
-    """Each ``constexpr`` double named ``k…`` that comment-stripped ``code``
-    declares, a name declared twice listed twice."""
-    found = []
-    for m in _CONSTEXPR_DOUBLE.finditer(code):
-        found += [name for name in _declarators(code, m.end()) if _K_NAME.fullmatch(name)]
+def named_constants(code: str) -> list[str]:
+    """Each ``constexpr`` constant named ``k…``, of any type, that
+    comment-stripped ``code`` declares, a name declared twice listed twice.
+
+    A declaration's head runs from ``constexpr`` to the first ``{``, ``;`` or
+    ``(``, or ``=``, ``[`` or ``,`` outside its template's angle brackets, and
+    its last word is the first name declared. A ``(`` there first is a
+    function, a constructor or ``if constexpr``, none of which is a constant.
+    """
+    code = _ATTRIBUTE.sub(lambda m: " " * len(m.group()), code)
+    found: list[str] = []
+    for m in re.finditer(r"\bconstexpr\b", code):
+        i, angle = m.end(), 0
+        while i < len(code) and code[i] not in "{;(" and not (angle == 0 and code[i] in "=[,"):
+            angle += {"<": 1, ">": -1}.get(code[i], 0)
+            i += 1
+        words = re.findall(r"[A-Za-z_]\w*", code[m.end() : i])
+        if i == len(code) or code[i] == "(" or not words:
+            continue
+        names = [words[-1]] + _later_declarators(code, i)
+        found += [name for name in names if _K_NAME.fullmatch(name)]
     return found
 
 
@@ -283,7 +334,7 @@ def read_table(md: str) -> tuple[list[Row], list[str]]:
 
 _PY_REF = re.compile(r"(test_\w+\.py)?((?:::\w+)*)(?:\[[^\]]*\])?")
 _CPP_REF = re.compile(r"(tests/\w+\.cpp)((?:::\w+)*)")
-_LOOKS_LIKE_A_TEST = re.compile(r"test_|Test|::|tests/\w+\.cpp|[\w/]*\.py::")
+_LOOKS_LIKE_A_TEST = re.compile(r"test_|Test|::|tests/\w+\.cpp|[\w/]*\.py::|[\w/]*/test_\w+\.py")
 
 
 def named_tests(row: Row) -> tuple[list[tuple[int, str, tuple[str, ...]]], list[str]]:
@@ -379,7 +430,7 @@ def audit(
     code = {path: strip_cpp(text) for path, text in integrator.items()}
     declared: dict[str, list[str]] = {}  # name -> the file of each declaration
     for path, text in code.items():
-        for name in double_constants(text):
+        for name in named_constants(text):
             declared.setdefault(name, []).append(path)
     identifiers = set(re.findall(r"[A-Za-z_]\w*", "\n".join(code.values())))
     constants = [r for r in rows if r.kind == "constant"]
@@ -443,15 +494,20 @@ def audit(
                 "but its 'pinned by' cell names no test"
             )
         for _, file, parts in refs:
-            if not exists_in_tests(root, file, parts):
-                shown = file + "".join("::" + p for p in parts)
+            shown = file + "".join("::" + p for p in parts)
+            if parts and not parts[-1].startswith(("test", "Test")):
+                problems.append(
+                    f"tolerance-table.md:{row.line}: `{row.name}` names `{shown}`, "
+                    "which is not a test: a test's name begins with test or Test"
+                )
+            elif not exists_in_tests(root, file, parts):
                 problems.append(
                     f"tolerance-table.md:{row.line}: `{row.name}` names `{shown}`, "
                     "which does not exist"
                 )
 
     for path, text in sorted(elsewhere.items()):
-        names = double_constants(strip_cpp(text))
+        names = named_constants(strip_cpp(text))
         if names and path not in outside:
             problems.append(
                 f"{path} declares {', '.join(f'`{n}`' for n in names)}: add it to "
@@ -519,6 +575,12 @@ def test_every_constant_has_its_row_and_every_test_a_row_names_exists():
         ("void f() { constexpr const double kAddedWithoutARow = 1; }", "kAddedWithoutARow"),
         ("constexpr double kFirstOfTwo = 1.0, kSecondOfTwo = 2.0;", "kSecondOfTwo"),
         ("constexpr double kGolden = 0.6180339887498949;", "kGolden"),
+        ("static constexpr int kChatterMost = 8;", "kChatterMost"),
+        ("constexpr std::size_t kNewKept{64};", "kNewKept"),
+        ("constexpr std::array<double, 2> kNewSteps = {0.8, 1.25};", "kNewSteps"),
+        ("constexpr double const kAddedWithoutARow = 1;", "kAddedWithoutARow"),
+        ("constexpr [[maybe_unused]] sunrealtype kAddedWithoutARow = 1;", "kAddedWithoutARow"),
+        ("constexpr double k2Pi = 6.283185307179586;", "k2Pi"),
     ],
     ids=[
         "a-new-name",
@@ -526,6 +588,12 @@ def test_every_constant_has_its_row_and_every_test_a_row_names_exists():
         "a-const-one",
         "a-second-declarator",
         "a-third-kGolden",
+        "a-count",
+        "a-size-in-braces",
+        "a-std-array",
+        "const-after-the-type",
+        "an-attribute-and-a-typedef",
+        "a-digit-after-the-k",
     ],
 )
 def test_a_constant_added_without_a_row_fails(added, name):
@@ -557,6 +625,27 @@ def test_a_constant_only_in_a_comment_or_a_string_is_not_one():
         'char32_t c = U\'"\'; const char *t = "constexpr double kAfterAPrefixedQuote = 1;";\n'
     )
     assert _audit_with(add=added) == []
+
+
+def test_a_function_or_an_if_constexpr_is_not_a_constant():
+    added = (
+        "\nconstexpr double kHalf(double x) { return x / 2; }\n"
+        "static int n = 0, kNotAConstant = 1;\n"
+        "constexpr bool operator<(int a) const { return a < 1; }\nint kAfterIt = 2;\n"
+        "void g() { if constexpr (kOn) { int kInside = 1, kToo = 2; } }\n"
+        "auto f = []() constexpr { return 1; };\n"
+    )
+    assert _audit_with(add=added) == []
+
+
+def test_a_declaration_gone_from_a_constant_declared_five_times_fails():
+    integrator, elsewhere = _tree()
+    lines = integrator["src/cvode_simulator.cpp"].splitlines()
+    last = max(i for i, ln in enumerate(lines) if re.search(r"constexpr.*\bkMaxNamed\b", ln))
+    lines[last] = re.sub(r"\bconstexpr\b", "const", lines[last])
+    one_less = dict(integrator, **{"src/cvode_simulator.cpp": "\n".join(lines)})
+    problems = audit(one_less, elsewhere, TABLE.read_text(encoding="utf-8"))
+    assert len(problems) == 1 and "`kMaxNamed` is declared 4 times" in problems[0], problems
 
 
 @pytest.mark.parametrize(
@@ -703,6 +792,16 @@ def test_a_row_that_names_the_wrong_file_fails(file, says):
             "_cvode_call`",
             "reads as a test",
         ),
+        (
+            "`test_ode_step_overflow.py::test_a_timeout_stops_a_run_inside_one_cvode_call`",
+            "`python/tests/test_ode_step_overflow.py`",
+            "reads as a test",
+        ),
+        (
+            "`test_ode_step_overflow.py::test_a_timeout_stops_a_run_inside_one_cvode_call`",
+            "`test_ode_step_overflow.py::_net`",
+            "which is not a test",
+        ),
     ],
     ids=[
         "a-cell-too-many",
@@ -710,6 +809,8 @@ def test_a_row_that_names_the_wrong_file_fails(file, says):
         "no-backticked-name",
         "a-bare-test-name",
         "a-path-before-the-file",
+        "a-path-before-a-file-alone",
+        "a-helper-not-a-test",
     ],
 )
 def test_a_row_the_reader_cannot_read_fails(old, new, says):

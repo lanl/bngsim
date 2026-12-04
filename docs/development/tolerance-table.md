@@ -478,8 +478,8 @@ test. A constant of the new engine's files goes under "The new engine's
 constants".
 
 `python/tests/test_tolerance_table_ratchet.py` (#2045) holds the table to that
-in every PR's suite. It reads every `constexpr` double named `k…` in the
-integrator's sources, `INTEGRATOR_SOURCES` there: this file, the new engine's
+in every PR's suite. It reads every `constexpr` named `k…`, of any type, as
+the counts above do, in the integrator's sources, `INTEGRATOR_SOURCES` there: this file, the new engine's
 files and `nonneg_clamp.hpp`. It fails on such a constant with no row, or with
 a number of rows other than its declarations; on a row that names a test that
 does not exist, or that says **pinned** or **reached only** and names none; on
