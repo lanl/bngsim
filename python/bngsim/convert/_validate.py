@@ -997,8 +997,12 @@ def _folded_left_out(src: Model, dst: Model) -> set[str]:
     no parameter the two are to agree on. A parameter lost any other way does
     not hide here: one that the network still reads and that it no longer
     declares stops *dst* from loading, and one whose readers went with it
-    moves the right-hand side, which the next level compares."""
-    return set(getattr(src, "_frozen_params", None) or ()) - set(dst.param_names)
+    moves the right-hand side, which the next level compares. The compartment
+    sizes *src* refuses to change are left out on the same terms (issue
+    #1992)."""
+    from bngsim.convert._frozen import handled
+
+    return (set(getattr(src, "_frozen_params", None) or ()) | handled(src)) - set(dst.param_names)
 
 
 def _structural_metrics(src: Model, dst: Model) -> dict:
