@@ -1887,6 +1887,55 @@ struct CrossingStop {
     bool restart = true;
 };
 
+// ─── Stop conditions asked during the run (issue #2018) ──────────────────────
+// Asked after each row a run records, with the row's index in the run's grid,
+// its time, the state the row holds (every state entry, in the model's order)
+// and its observables; true ends the run there, with that row its last. At a
+// root of a StopRoot, `at_root` is true, the state and observables are those
+// at the root, and the row is the one the run was integrating toward; true
+// then makes the root's time that row's, and the run ends there. A condition
+// used to be read off the whole result after the run, so a run that failed
+// after the condition was met failed, and a long span was paid for in full.
+using StopCheck = std::function<bool(int row, double t, const double *state, int n_state,
+                                     const double *observables, int n_observables, bool at_root)>;
+
+// One instruction of a StopRoot's program, a stack machine over the run's
+// state: a number, an observable, a state entry or the time pushed, or the two
+// (one, for Neg) on top replaced by what the operation gives.
+struct StopRootOp {
+    enum Kind : int {
+        Const = 0,
+        Observable = 1, // index: the observable's 0-based index
+        Species = 2,    // index: the state entry's 0-based index
+        Time = 3,
+        Add = 4,
+        Sub = 5,
+        Mul = 6,
+        Div = 7,
+        Pow = 8,
+        Neg = 9,
+    };
+    int kind = Const;
+    int index = 0;
+    double value = 0.0;
+};
+
+// g(t, x) for a stop condition `lhs > rhs` (or <, >=, <=, or a number read as
+// met where it is > 0): lhs - rhs, whose sign changes where the condition
+// turns. The ODE run finds it as a root, as it finds an event's trigger, and
+// asks StopCheck at it; the condition decides, the root only says where.
+//
+// at_zero is what a g of exactly 0 reads as: a number too small to be any
+// other g, on the side the condition is on at equality (`>`: not met, `>=`:
+// met). CVODE then sees g change sign exactly where the condition does, and
+// returns the root where it already holds; and it never sees a g parked at 0,
+// which it refuses to go on from ("root found at and very near t") where a
+// conserved total is compared with its own value. 0 reads 0 as 0.
+struct StopRoot {
+    std::vector<StopRootOp> program;
+    double at_zero = 0.0;
+};
+
 // ─── Solver options ──────────────────────────────────────────────────────────
 struct SolverOptions {
     double rtol = 1e-8;         // relative tolerance
@@ -2087,6 +2136,11 @@ struct SolverOptions {
     // suite / any fit reproducible out of the box; callers that want an
     // independent random realization pass their own seed.
     uint64_t event_seed = 0x9E3779B97F4A7C15ULL;
+
+    // Stop conditions asked during the run (issue #2018; see StopCheck). Empty
+    // and unset by default, which leaves a run as it was.
+    StopCheck stop_check;
+    std::vector<StopRoot> stop_roots;
 };
 
 // ─── Time specification ──────────────────────────────────────────────────────

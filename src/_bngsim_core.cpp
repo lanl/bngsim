@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint> // uintptr_t (_MirJit.address, issue #1575)
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -880,6 +881,195 @@ struct CNumericLocaleBlock {
 };
 } // namespace
 
+// Issue #2018: a stop condition the engine decides without Python, as
+// bngsim._stop_in_run.screen_program writes it: a program for g, which the
+// condition holds exactly where g > 0 (strict) or g >= 0, wherever g is not
+// NaN (where it is, Python decides).
+struct StopScreen {
+    std::vector<bngsim::StopRootOp> program;
+    bool strict = true;
+};
+
+// g at a row, from the time and the state and observables the check is handed,
+// by the operations the condition's own evaluation does, in its order. NaN,
+// which leaves the row to Python, where the program reads a column the row
+// does not have or does anything a screen does not (a power).
+static double screen_value(const StopScreen &screen, double t, const double *x, int n_x,
+                           const double *obs, int n_obs, std::vector<double> &stack) {
+    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+    stack.clear();
+    for (const bngsim::StopRootOp &op : screen.program) {
+        switch (op.kind) {
+        case bngsim::StopRootOp::Const:
+            stack.push_back(op.value);
+            break;
+        case bngsim::StopRootOp::Observable:
+            if (op.index < 0 || op.index >= n_obs)
+                return kNaN;
+            stack.push_back(obs[op.index]);
+            break;
+        case bngsim::StopRootOp::Species:
+            if (op.index < 0 || op.index >= n_x)
+                return kNaN;
+            stack.push_back(x[op.index]);
+            break;
+        case bngsim::StopRootOp::Time:
+            stack.push_back(t);
+            break;
+        case bngsim::StopRootOp::Neg:
+            if (stack.empty())
+                return kNaN;
+            stack.back() = -stack.back();
+            break;
+        case bngsim::StopRootOp::Add:
+        case bngsim::StopRootOp::Sub:
+        case bngsim::StopRootOp::Mul:
+        case bngsim::StopRootOp::Div: {
+            if (stack.size() < 2)
+                return kNaN;
+            const double b = stack.back();
+            stack.pop_back();
+            double &a = stack.back();
+            if (op.kind == bngsim::StopRootOp::Add)
+                a = a + b;
+            else if (op.kind == bngsim::StopRootOp::Sub)
+                a = a - b;
+            else if (op.kind == bngsim::StopRootOp::Mul)
+                a = a * b;
+            else
+                a = a / b;
+            break;
+        }
+        default:
+            return kNaN;
+        }
+    }
+    return stack.size() == 1 ? stack.back() : kNaN;
+}
+
+// The screens a check carries (its `screens` attribute: (program, strict)
+// pairs, one per condition it asks), or none, where any is not one a screen
+// can be.
+static std::vector<StopScreen> stop_screens_of(const py::object &fn) {
+    std::vector<StopScreen> out;
+    if (!py::hasattr(fn, "screens")) {
+        return out;
+    }
+    for (const py::handle item : fn.attr("screens")) {
+        const auto [program, strict] =
+            item.cast<std::pair<std::vector<std::tuple<int, int, double>>, bool>>();
+        StopScreen screen;
+        screen.strict = strict;
+        for (const auto &[kind, index, value] : program) {
+            if (kind < bngsim::StopRootOp::Const || kind > bngsim::StopRootOp::Neg) {
+                return {};
+            }
+            bngsim::StopRootOp op;
+            op.kind = kind;
+            op.index = index;
+            op.value = value;
+            screen.program.push_back(op);
+        }
+        out.push_back(std::move(screen));
+    }
+    return out;
+}
+
+// Whether any screen is on the side its condition may hold on at this row (a
+// NaN may). A plain function, not a lambda inside the check: MSVC failed with
+// an internal compiler error (C1001) on a thread_local inside the check's
+// lambda read from a generic lambda nested in it.
+static bool a_screen_may_hold(const std::vector<StopScreen> &screens, double t, const double *x,
+                              int n_x, const double *obs, int n_obs) {
+    thread_local std::vector<double> stack;
+    for (const StopScreen &s : screens) {
+        const double g = screen_value(s, t, x, n_x, obs, n_obs, stack);
+        if (!(s.strict ? g <= 0.0 : g < 0.0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Issue #2018: a Python stop check as the engines call it. Python is given
+// the row, its time, the state entries and observables at the columns named
+// (each a copy, as a numpy array), and whether the row is a stop root's, and
+// returns whether a condition is met there. The callable is held through a
+// shared pointer whose last owner takes the GIL to drop it, so the options
+// can be copied by a run with the GIL released.
+//
+// Where the check carries a screen for each condition it asks, a row at which
+// every screen is on its side that does not hold is not met, and Python is not
+// called: the GIL, two arrays and an eval per row were 2 us, a
+// run of 1e5 rows 0.2 s, for a condition that held at none of them.
+static bngsim::StopCheck make_stop_check(py::object fn, std::vector<int> species_cols,
+                                         std::vector<int> obs_cols) {
+    if (fn.is_none()) {
+        return nullptr;
+    }
+    std::vector<StopScreen> screens = stop_screens_of(fn);
+    std::shared_ptr<py::object> held(new py::object(std::move(fn)), [](py::object *p) {
+        py::gil_scoped_acquire acquire;
+        delete p;
+    });
+    return [held, species_cols = std::move(species_cols), obs_cols = std::move(obs_cols),
+            screens = std::move(screens)](int row, double t, const double *x, int n_x,
+                                          const double *obs, int n_obs, bool at_root) -> bool {
+        if (!screens.empty() && !a_screen_may_hold(screens, t, x, n_x, obs, n_obs)) {
+            return false;
+        }
+        const auto pick = [](const std::vector<int> &cols, const double *from, int n,
+                             const char *what) {
+            py::array_t<double> out(static_cast<py::ssize_t>(cols.size()));
+            double *o = out.mutable_data();
+            for (std::size_t k = 0; k < cols.size(); ++k) {
+                const int j = cols[k];
+                if (j < 0 || j >= n) {
+                    throw std::out_of_range(std::string("stop check: ") + what + " column " +
+                                            std::to_string(j) + " is outside the run's " +
+                                            std::to_string(n));
+                }
+                o[k] = from[j];
+            }
+            return out;
+        };
+        py::gil_scoped_acquire acquire;
+        py::array_t<double> xs = pick(species_cols, x, n_x, "state");
+        py::array_t<double> os = pick(obs_cols, obs, n_obs, "observable");
+        return (*held)(row, t, xs, os, at_root).cast<bool>();
+    };
+}
+
+// Issue #2018: stop roots as Python hands them, one (program, side) per root:
+// the program a list of (kind, index, value) operations, and the side, +1 or
+// -1, a g of exactly 0 reads as (StopRoot::at_zero), or 0 for none
+// (bngsim._stop_in_run).
+using StopRootSpec = std::tuple<std::vector<std::tuple<int, int, double>>, double>;
+
+static std::vector<bngsim::StopRoot> stop_roots_from(const std::vector<StopRootSpec> &roots) {
+    std::vector<bngsim::StopRoot> out;
+    out.reserve(roots.size());
+    for (const auto &[program, side] : roots) {
+        bngsim::StopRoot root;
+        if (side != 0.0 && side != 1.0 && side != -1.0) {
+            throw std::invalid_argument("set_stop_roots: a root's side is +1, -1 or 0, not " +
+                                        std::to_string(side));
+        }
+        // The least normal double: below any g that is not 0 but a denormal.
+        root.at_zero = side * (std::numeric_limits<double>::min)(); // (): a Windows min macro
+        root.program.reserve(program.size());
+        for (const auto &[kind, index, value] : program) {
+            bngsim::StopRootOp op;
+            op.kind = kind;
+            op.index = index;
+            op.value = value;
+            root.program.push_back(op);
+        }
+        out.push_back(std::move(root));
+    }
+    return out;
+}
+
 PYBIND11_MODULE(_bngsim_core, m) {
     m.doc() = "bngsim C++ engine bindings (low-level)";
 
@@ -1080,6 +1270,28 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("steady_state_tol", &bngsim::SolverOptions::steady_state_tol)
         .def_readwrite("carry_sensitivities", &bngsim::SolverOptions::carry_sensitivities)
         .def_readwrite("event_seed", &bngsim::SolverOptions::event_seed)
+        .def(
+            "set_stop_check",
+            [](bngsim::SolverOptions &self, py::object fn, std::vector<int> species_columns,
+               std::vector<int> observable_columns) {
+                self.stop_check = make_stop_check(std::move(fn), std::move(species_columns),
+                                                  std::move(observable_columns));
+            },
+            py::arg("fn"), py::arg("species_columns"), py::arg("observable_columns"),
+            "Issue #2018: fn(row, t, state, observables, at_root) -> bool, asked at each row "
+            "the run records, and at each stop root, with copies of the state entries and "
+            "observables at the columns named. True ends the run on that row. None clears it.")
+        .def(
+            "set_stop_roots",
+            [](bngsim::SolverOptions &self, const std::vector<StopRootSpec> &roots) {
+                self.stop_roots = stop_roots_from(roots);
+            },
+            py::arg("roots"),
+            "Issue #2018: the stop conditions' root functions, each (program, side): the "
+            "program a list of (kind, index, value) operations on a stack "
+            "(bngsim._stop_in_run), and the side (+1, -1 or 0) a value of exactly 0 reads as. "
+            "CVODE finds where each changes sign, and the stop check decides there. Needs a "
+            "stop check.")
         .def(
             "set_crossing_stops",
             [](bngsim::SolverOptions &self,
@@ -3243,6 +3455,27 @@ PYBIND11_MODULE(_bngsim_core, m) {
         // Named lists
         .def_property_readonly("species_names", &bngsim::NetworkModel::species_names)
         .def_property_readonly("observable_names", &bngsim::NetworkModel::observable_names)
+        // Issue #2018: the state entries a result reports as species, and the
+        // observables it reports, in order, as ResultCore projects them.
+        .def_property_readonly("reported_species_indices",
+                               [](const bngsim::NetworkModel &self) {
+                std::vector<std::size_t> keep = self.reported_species_indices();
+                if (keep.empty()) {
+                    keep.resize(static_cast<std::size_t>(self.n_species()));
+                    for (std::size_t i = 0; i < keep.size(); ++i) {
+                        keep[i] = i;
+                    }
+                }
+                return keep;
+                               },
+                               "Issue #2018: the 0-based state entries a result reports as "
+                               "its species columns, in their order.")
+        .def_property_readonly("public_observable_indices",
+                               [](const bngsim::NetworkModel &self) {
+                return bngsim::public_observable_indices(self.observable_names());
+                               },
+                               "Issue #2018: the 0-based observables a result reports, in "
+                               "their order (the internal __bngsim_ ones left out).")
 
         // Issue #74 — 0-based indices of the write-only accumulator species: a
         // product of some reaction, a reactant of none, read by no other
@@ -3455,38 +3688,55 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def(
             "run",
             [](bngsim::SsaSimulator &self, const bngsim::TimeSpec &times, uint64_t seed,
-               double timeout_seconds) {
+               double timeout_seconds, py::object stop, std::vector<int> stop_species_columns,
+               std::vector<int> stop_observable_columns) {
+                const bngsim::StopCheck check =
+                    make_stop_check(std::move(stop), std::move(stop_species_columns),
+                                    std::move(stop_observable_columns));
                 // Release GIL during simulation
                 bngsim::Result result;
                 {
                     py::gil_scoped_release release;
-                    result = self.run(times, seed, timeout_seconds);
+                    result = self.run(times, seed, timeout_seconds, check);
                 }
                 return result;
             },
             py::arg("times"), py::arg("seed") = 42, py::arg("timeout_seconds") = 0.0,
+            py::arg("stop") = py::none(), py::arg("stop_species_columns") = std::vector<int>(),
+            py::arg("stop_observable_columns") = std::vector<int>(),
             "Run exact SSA simulation with deterministic seed (releases GIL). "
             "timeout_seconds > 0 enables a wall-clock budget; on overrun, "
-            "raises bngsim.SimulationTimeout.")
+            "raises bngsim.SimulationTimeout. stop (issue #2018), when given, is "
+            "called as stop(row, t, species, observables, at_root) at each row "
+            "recorded, with the stop_species_columns of the state and the "
+            "stop_observable_columns of the observables; where it returns True "
+            "the run ends at that row.")
         .def(
             "run_psa",
             [](bngsim::SsaSimulator &self, const bngsim::TimeSpec &times, uint64_t seed,
-               double poplevel, double timeout_seconds) {
+               double poplevel, double timeout_seconds, py::object stop,
+               std::vector<int> stop_species_columns, std::vector<int> stop_observable_columns) {
+                const bngsim::StopCheck check =
+                    make_stop_check(std::move(stop), std::move(stop_species_columns),
+                                    std::move(stop_observable_columns));
                 // Release GIL during simulation
                 bngsim::Result result;
                 {
                     py::gil_scoped_release release;
-                    result = self.run_psa(times, seed, poplevel, timeout_seconds);
+                    result = self.run_psa(times, seed, poplevel, timeout_seconds, check);
                 }
                 return result;
             },
             py::arg("times"), py::arg("seed") = 42, py::arg("poplevel") = 100.0,
-            py::arg("timeout_seconds") = 0.0,
+            py::arg("timeout_seconds") = 0.0, py::arg("stop") = py::none(),
+            py::arg("stop_species_columns") = std::vector<int>(),
+            py::arg("stop_observable_columns") = std::vector<int>(),
             "Run PSA (Partial Scaling Algorithm) simulation.\n"
             "Lin, Feng, Hlavacek, J. Chem. Phys. 150, 244101 (2019).\n"
             "poplevel = N_c (critical population size, must be > 1). Releases GIL. "
             "timeout_seconds > 0 enables a wall-clock budget; on overrun, "
-            "raises bngsim.SimulationTimeout.")
+            "raises bngsim.SimulationTimeout. stop, stop_species_columns and "
+            "stop_observable_columns as for run().")
         .def("set_propensity_library", &bngsim::SsaSimulator::set_propensity_library,
              py::arg("so_path"),
              "GH #190: supply a cc-compiled value-specialized propensity .so "

@@ -852,6 +852,11 @@ class NetworkModel {
     // conc is 0-based n_species array.
     void update_observables(const double *conc);
 
+    // Observable `oi`'s (0-based) total at species concentrations `conc`, as
+    // update_observables() would set it, without setting it: what a stop
+    // condition's root reads at the times CVODE asks (issue #2018).
+    double observable_total(size_t oi, const double *conc) const;
+
     // Evaluate all functions (updates variable parameters). The right-hand
     // side, the event roots and the analytic Jacobian's refresh pass
     // with_deferred = false: a deferred function is read only by event

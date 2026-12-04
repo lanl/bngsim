@@ -90,13 +90,19 @@ class SsaSimulator {
     // `timeout_seconds <= 0` (default) disables the wall-clock budget; a
     // positive value causes the loop to throw `bngsim::TimeoutError` once
     // elapsed time exceeds the limit.
-    Result run(const TimeSpec &times, uint64_t seed = 42, double timeout_seconds = 0.0);
+    //
+    // `stop` (issue #2018), when set, is asked at each row the run records,
+    // with the row as the result holds it; where it holds, the run ends
+    // there: the result is cut after that row and the model is left at its
+    // state and time.
+    Result run(const TimeSpec &times, uint64_t seed = 42, double timeout_seconds = 0.0,
+               const StopCheck &stop = StopCheck());
 
     // Run PSA (Partial Scaling Algorithm) simulation.
     // poplevel = N_c, the critical population size (must be > 1).
     // Lin, Feng, Hlavacek, J. Chem. Phys. 150, 244101 (2019).
     Result run_psa(const TimeSpec &times, uint64_t seed, double poplevel,
-                   double timeout_seconds = 0.0);
+                   double timeout_seconds = 0.0, const StopCheck &stop = StopCheck());
 
     // GH #190 — supply the path to a cc-compiled value-specialized propensity
     // .so (symbol bngsim_ssa_propensities), produced by the Python codegen
@@ -142,7 +148,7 @@ class SsaSimulator {
 
     // Internal: shared SSA/PSA simulation loop
     Result run_internal(const TimeSpec &times, uint64_t seed, double poplevel,
-                        double timeout_seconds);
+                        double timeout_seconds, const StopCheck &stop);
 };
 
 } // namespace bngsim

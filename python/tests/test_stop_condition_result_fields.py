@@ -17,6 +17,11 @@ losses showed up in what the result reports:
 The last test here is the one that keeps this fixed: it walks every field a
 Result holds rather than the handful this bug happened to cover, so a field
 added later cannot go missing from the truncated copy unnoticed.
+
+Since issue #2018 the run itself ends where an expression condition holds, so
+the copy is made of a result that ends there. The cut made after a whole run,
+which a condition the run cannot ask still takes, is the one these tests make,
+through ``Simulator._stopped``; the run that ends itself is tested at the end.
 """
 
 from __future__ import annotations
@@ -61,19 +66,35 @@ def _model(net):
         return bngsim.Model.from_net(net)
 
 
-def _stopped(net, **kw):
-    """Run until the stop condition fires; return (partial, full) results."""
-    sim = bngsim.Simulator(_model(net), **kw)
-    sim.add_stop_condition(STOP, label="half")
+def _run(kw):
     run = {"t_span": (0.0, 10.0), "n_points": 11}
     if kw.get("method") == "ssa":
         run["seed"] = 7
+    return run
+
+
+def _stopped(net, **kw):
+    """A whole run, and the copy the stop condition cuts of it after the run:
+    (partial, full)."""
+    sim = bngsim.Simulator(_model(net), **kw)
+    sim.add_stop_condition(STOP, label="half")
     with contextlib.redirect_stderr(io.StringIO()):
-        full = bngsim.Simulator(_model(net), **kw).run(**run)
-        with pytest.raises(bngsim.StopConditionMet) as exc:
-            sim.run(**run)
-    partial = exc.value.result
+        full = bngsim.Simulator(_model(net), **kw).run(**_run(kw))
+    partial = sim._stopped(full)
     # The cut is a real one: some of the run survives, and some is gone.
+    assert 0 < partial.time.shape[0] < full.time.shape[0]
+    return partial, full
+
+
+def _ended(net, **kw):
+    """A run the stop condition ends, and the whole run: (partial, full)."""
+    sim = bngsim.Simulator(_model(net), **kw)
+    sim.add_stop_condition(STOP, label="half")
+    with contextlib.redirect_stderr(io.StringIO()):
+        full = bngsim.Simulator(_model(net), **kw).run(**_run(kw))
+        with pytest.raises(bngsim.StopConditionMet) as exc:
+            sim.run(**_run(kw))
+    partial = exc.value.result
     assert 0 < partial.time.shape[0] < full.time.shape[0]
     return partial, full
 
@@ -139,7 +160,9 @@ def test_the_value_blocks_are_the_full_run_s_prefix(net, block):
 
 # `_core` is deliberately absent (a truncated result owns no C++ handle, which
 # is why the fields above have to be forwarded by hand in the first place).
-_NOT_FORWARDED = {"_core"}
+# `_species_view` is a cache the species accessor fills on its first read (of
+# the whole run here, by the stop check), keyed to the arrays it was made of.
+_NOT_FORWARDED = {"_core", "_species_view"}
 # The one field a stop sets rather than carries: the condition the result was
 # cut at, None on the full run (issue #1369). Checked on its own below.
 _SET_BY_THE_STOP = {"_stop_condition"}
@@ -190,3 +213,41 @@ def test_every_field_is_carried_over(net, kw):
         if not _same(got, want):
             missing.append(name)
     assert not missing, f"truncated result lost or changed: {missing}"
+
+
+# ── The run the stop ends (issue #2018) ──────────────────────────────────────
+
+# 100*exp(-0.3 t) = 50, where an ODE run now ends.
+HALF_AT = float(np.log(2.0) / 0.3)
+
+
+@pytest.mark.parametrize("kw", [{"method": "ode", "sensitivity_params": ["k"]}, {"method": "ssa"}])
+def test_a_run_the_stop_ends_is_the_whole_run_s_prefix(net, kw):
+    """The rows before the stop's are the whole run's, to the bit: asking the
+    condition as the run goes changes no step. An ODE run ends at the crossing,
+    with the state and its sensitivity there; an SSA run at the first sample the
+    condition holds at, the whole run's row."""
+    partial, full = _ended(net, **kw)
+    n = partial.time.shape[0]
+    assert partial.stop_condition == "half" and full.stop_condition is None
+    assert partial.seed == full.seed
+    if kw["method"] == "ssa":
+        for block in ("time", "species", "observables"):
+            assert np.array_equal(
+                np.asarray(getattr(partial, block)), np.asarray(getattr(full, block))[:n]
+            )
+        assert (
+            partial.ssa_diagnostics["propensity_backend"]
+            == (full.ssa_diagnostics["propensity_backend"])
+        )
+        return
+    for block in ("time", "species", "observables", "sensitivities"):
+        assert np.array_equal(
+            np.asarray(getattr(partial, block))[: n - 1], np.asarray(getattr(full, block))[: n - 1]
+        )
+    assert full.time[n - 2] < partial.time[-1] == pytest.approx(HALF_AT, rel=1e-6)
+    assert partial.time[-1] < full.time[n - 1]
+    assert partial.species[-1, 0] == pytest.approx(50.0, rel=1e-6)
+    # d/dk 100*exp(-k t) = -t * A.
+    assert partial.sensitivities[-1].ravel()[0] == pytest.approx(-HALF_AT * 50.0, rel=1e-6)
+    assert partial.output_sensitivities("A_tot").shape[0] == n

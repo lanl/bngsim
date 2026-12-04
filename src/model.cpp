@@ -4582,8 +4582,12 @@ void NetworkModel::update_observables(const double *conc) {
 // both take it (issue #1278): a read-ahead that summed it its own way would
 // read a trigger at a value the row's refresh never gives.
 void NetworkModel::update_observable_(size_t oi, const double *conc) {
+    impl_->observables[oi].total = observable_total(oi, conc);
+}
+
+double NetworkModel::observable_total(size_t oi, const double *conc) const {
     const auto &species_list = impl_->species;
-    auto &obs = impl_->observables[oi];
+    const auto &obs = impl_->observables[oi];
     double total = 0.0;
     for (const auto &entry : obs.entries) {
         // species_index is 1-based, conc array is 0-based
@@ -4608,7 +4612,7 @@ void NetworkModel::update_observable_(size_t oi, const double *conc) {
             total += entry.factor * v;
         }
     }
-    obs.total = total;
+    return total;
 }
 
 void NetworkModel::evaluate_functions(double t, bool with_deferred) {

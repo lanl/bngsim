@@ -259,9 +259,10 @@ class ReactionKernel:
 
         target = self._sim.current_time + dt
         # The state is about to move. A run_until that raises can still have
-        # moved it — StopConditionMet is raised after the whole interval was
-        # integrated and written back — and then neither the previous step's
-        # result nor a cached probe describes it.
+        # moved it — StopConditionMet is raised with the model left at the stop
+        # (or at the interval's end, for a condition asked after the run) — and
+        # then neither the previous step's result nor a cached probe describes
+        # it.
         self._last_result_is_current = False
         self._state_observables = None
         self._last_result = self._sim.run_until(target, n_points=n_points, seed=seed, **run_kwargs)

@@ -6688,6 +6688,10 @@ class Simulator:
             )
 
         core_result = None
+        # The rows the run walks, and whether the engine was given stop
+        # conditions to ask as it goes (issue #2018).
+        n_rows = n_grid if sample_times is not None else n_points
+        stops_given = False
         # The ∂x(0)/∂θ rows this run seeds, captured where they are built and
         # stamped onto the Result (issue #155). None ⇒ no parameter-sensitivity
         # request, so there is no `parameter` axis to describe.
@@ -6806,14 +6810,22 @@ class Simulator:
 
                     opts.set_jax_jac_fn(_jax_callback)
 
+                # Issue #2018: the stop conditions the run can ask as it goes.
+                stops_given = self._give_stops(opts, self._model, n_rows, lead, trail)
                 core_result = self._run_ode_with_jacobian_fallback(times, opts)
                 run_jacobian = self._jacobian_used(opts, self._model._core)
             elif self._method == "ssa":
                 self._apply_ssa_breakpoints([self._sim], self._model, t_start, t_end)
-                core_result = self._sim.run(times, used_seed, timeout_seconds)
+                stops = self._ssa_stops(self._model, n_rows, lead, trail)
+                stops_given = bool(stops)
+                core_result = self._sim.run(times, used_seed, timeout_seconds, **stops)
             elif self._method == "psa":
                 self._apply_ssa_breakpoints([self._sim], self._model, t_start, t_end)
-                core_result = self._sim.run_psa(times, used_seed, self._poplevel, timeout_seconds)
+                stops = self._ssa_stops(self._model, n_rows, lead, trail)
+                stops_given = bool(stops)
+                core_result = self._sim.run_psa(
+                    times, used_seed, self._poplevel, timeout_seconds, **stops
+                )
             elif self._method == "nfsim" or self._method == "rulemonkey":
                 from bngsim._network_free_params import parameter_overrides, species_amounts
 
@@ -6883,6 +6895,7 @@ class Simulator:
         # writer) holds the same rows. Where the solve left off is read first:
         # t_span[1], or the row a steady-state stop ended on.
         left_off: float | None = None
+        ended = stops_given and _ended_on_a_stop(core_result, n_rows)
         if lead or trail:
             left_off = float(core_result.time[-1])
             drop_added_rows(core_result, n_grid, lead, trail)
@@ -6973,7 +6986,7 @@ class Simulator:
 
         # Check stop conditions on the result
         if self._stop_conditions:
-            self._check_stop_conditions(result)
+            self._check_stop_conditions(result, ended=ended)
 
         logger.info(
             "Simulation complete: %d steps, %d RHS evals",
@@ -7502,9 +7515,12 @@ class Simulator:
             self._warn_atol_above_scale(results, "ODE batch", per_result=row_atols)
 
         # Each row meets the stop conditions as run() does, and one that meets
-        # one comes back cut there, beside the rest (issue #1369).
+        # one comes back cut there, beside the rest (issue #1369); an ODE, SSA
+        # or PSA row's run ends there too (issue #2018). A row ends short only
+        # there or at a steady state (a timeout raises), so a short row no
+        # condition holds at is a bug, and _stopped says so.
         if self._stop_conditions:
-            results = [self._stopped(r) for r in results]
+            results = [self._stopped(r, ended=_ended_on_a_stop(r, n_points)) for r in results]
 
         # Each row is stamped already, against its own clone (issues #698, #743).
         if squeeze:
@@ -7655,6 +7671,9 @@ class Simulator:
         # One set of parameters for every replicate, for each one's record
         # (issue #1703).
         start_params = _record.parameter_values(self._model)
+        # The stop conditions each replicate's run can ask as it goes (issue
+        # #2018); a clone has the same columns as the model it was made from.
+        stops = self._ssa_stops(self._model, n_points, 0, 0)
 
         @_notices.collected
         def _run_one(sim: Any, model: Model, times: Any, i: int) -> Result:
@@ -7671,9 +7690,9 @@ class Simulator:
             # sees a refusal on the sequential path as it does on the threaded one.
             try:
                 if self._method == "psa":
-                    cr = sim.run_psa(times, used, self._poplevel, eff_timeout)
+                    cr = sim.run_psa(times, used, self._poplevel, eff_timeout, **stops)
                 else:
-                    cr = sim.run(times, used, eff_timeout)
+                    cr = sim.run(times, used, eff_timeout, **stops)
             except SimulationTimeout:
                 raise
             except RuntimeError as e:
@@ -7747,9 +7766,9 @@ class Simulator:
                 # ...and the species set in it (issue #2014).
                 self._model._conc_set = None if start_held is None else dict(start_held)
 
-        # As run_batch's rows (issue #1369).
+        # As run_batch's rows (issues #1369, #2018).
         if self._stop_conditions:
-            results = [self._stopped(r) for r in results]
+            results = [self._stopped(r, ended=_ended_on_a_stop(r, n_points)) for r in results]
 
         # Every row is stamped already; stamping the stack again would replace
         # the rows' own report metadata with the parent's (issue #743).
@@ -8893,9 +8912,10 @@ class Simulator:
                     ) from None
                 except StopConditionMet as stop:
                     # One point's stop is not the scan's (issue #1369): the point
-                    # comes back cut, as a run_batch row does. run() integrated the
-                    # whole span and left the model at its end, so a continuation
-                    # point (reset_conc=False) starts from there, as it would have.
+                    # comes back cut, as a run_batch row does. run() left the model
+                    # where the run ended, at the stop where it asked the condition
+                    # as it went (issue #2018), else at the span's end, so a
+                    # continuation point (reset_conc=False) starts from there.
                     if not isinstance(stop.result, Result):  # pragma: no cover
                         raise
                     result = stop.result
@@ -9155,6 +9175,8 @@ class Simulator:
                     self._apply_state_switch_sens(opts, clone._core, clone, covered, t_span[0])
                 else:
                     self._apply_state_switch_roots(opts, clone, covered)
+                # Issue #2018: the row's stop conditions, asked as it goes.
+                self._give_stops(opts, clone, n_points, 0, 0)
                 # The GH #176 retry, as run() places it. Without it a row raised
                 # where the same run() fell back to FD and returned, which breaks
                 # the GH #203 contract above; issue #867 made a closed form still
@@ -9174,10 +9196,13 @@ class Simulator:
                 sim = self._new_ssa_engine(clone._core)
                 # This row's parameters place its crossings, so resolve on the clone.
                 self._apply_ssa_breakpoints([sim], clone, t_span[0], t_span[1])
+                stops = self._ssa_stops(clone, n_points, 0, 0)
                 if self._method == "psa":
-                    core_result = sim.run_psa(times, row_seed, self._poplevel, timeout_seconds)
+                    core_result = sim.run_psa(
+                        times, row_seed, self._poplevel, timeout_seconds, **stops
+                    )
                 else:
-                    core_result = sim.run(times, row_seed, timeout_seconds)
+                    core_result = sim.run(times, row_seed, timeout_seconds, **stops)
             else:
                 raise ValueError(f"Unknown method: {self._method}")
         except _ConditionReadOtherwise as e:
@@ -12562,7 +12587,7 @@ class Simulator:
         *,
         label: str = "",
     ) -> None:
-        """Add a stop condition checked after each simulation.
+        """Add a stop condition, which ends a simulation where it holds.
 
         Parameters
         ----------
@@ -12577,8 +12602,8 @@ class Simulator:
               NaN is not met, and one RuntimeWarning names it (issue #1556).
               Example: ``"A_tot < 10"``
             - **callable**: A function ``f(result) -> bool`` called
-              after the simulation. If it returns a true value (in
-              Python's sense), the stop condition is triggered.
+              after the simulation, with its whole result. If it returns a
+              true value (in Python's sense), the stop condition is triggered.
         label : str
             Human-readable label for the condition.
 
@@ -12597,19 +12622,43 @@ class Simulator:
 
         Notes
         -----
-        A result that meets a condition is cut at the first sample it holds
-        at, and :attr:`Result.stop_condition` names the condition (its label,
+        An ODE, SSA or PSA run asks an expression condition at each sample
+        it records, and ends at the first one it holds at: the result ends
+        there, and the model is left at that sample's state, with
+        :attr:`current_time` its time. An ODE run also ends where a condition
+        of the form ``lhs < rhs`` (or ``<=``, ``>``, ``>=``), or a number,
+        starts to hold between two samples, over arithmetic of what it
+        reads: the crossing is found as an event's trigger is, and the
+        result's last row is at its time (issue #2018); one that reads the
+        time, in a run integrated on the time since a start far from zero, is
+        asked at the samples alone. A long span met early
+        costs the short run, and a model that fails after the condition holds
+        stops before it fails.
+
+        A callable, a condition that reads a species whose reported value is
+        set after the run (an assignment rule's target, a species in a
+        compartment whose size changes), and the conditions of a network-free
+        run, and of an ODE run of a ``.net`` model whose rate law switches on
+        its state (an ``if`` that reads a species or an observable; such a
+        run can record a sample again once it finds the switch's crossing),
+        are asked of the whole result instead: that run goes to its end, the
+        model is left there, and the result is cut at the first sample a
+        condition holds at.
+
+        A result that meets a condition is cut at the first sample any
+        condition holds at; where several hold there, the one added first
+        names it, so a condition added later that holds earlier ends the
+        run. :attr:`Result.stop_condition` names the condition (its label,
         else its expression). :meth:`run` raises :class:`StopConditionMet`
         with that result. :meth:`run_batch`, :meth:`run_replicates` and
-        :meth:`parameter_scan` (and so :meth:`bifurcate`) check every row the
+        :meth:`parameter_scan` (and so :meth:`bifurcate`) end every row the
         same way and return the cut rows in their list, beside the rest,
         raising nothing; they refuse ``squeeze=True`` while a condition is
-        registered (issue #1369). Conditions are checked in the order they
-        were added, and the first one met cuts the row where it first holds,
-        even where a condition added later held earlier. A callable
-        is met at the last sample, so the row it cuts keeps every sample. A cut
-        result carries the reported blocks only, as the one :meth:`run` raises
-        with always has: :attr:`Result.state` refuses on it.
+        registered (issue #1369). A callable is met at the last sample, so
+        the row it cuts keeps every sample, and is called only where no
+        condition added before it is met. A cut result carries the reported
+        blocks only, as the one :meth:`run` raises with always has:
+        :attr:`Result.state` refuses on it.
 
         Examples
         --------
@@ -12767,32 +12816,52 @@ class Simulator:
                 stacklevel=3,
             )
 
-    def _stopped(self, result: Result) -> Result:
-        """*result* cut at the first registered stop condition it meets, in
-        the order they were added, with :attr:`Result.stop_condition` naming
-        it; *result* itself where none is met. One rule for :meth:`run`, which
-        raises with the cut result, and for the rows of :meth:`run_batch` and
-        :meth:`run_replicates`, which keep it (issue #1369)."""
-        for sc in self._stop_conditions:
-            trigger_idx = sc.check(result)
-            if trigger_idx is not None:
-                trunc = self._truncate_result(result, trigger_idx + 1)
-                trunc._stop_condition = sc.label or str(sc)
-                logger.info(
-                    "Stop condition triggered at t=%.6g: %s",
-                    result.time[trigger_idx],
-                    trunc._stop_condition,
-                )
-                return trunc
-        return result
+    def _stopped(self, result: Result, *, ended: bool = False) -> Result:
+        """*result* cut at the first sample a registered stop condition holds
+        at, with :attr:`Result.stop_condition` naming it, the one added first
+        where several hold there; *result* itself where none is met. One rule
+        for :meth:`run`, which raises with the cut result, and for the rows of
+        :meth:`run_batch` and :meth:`run_replicates`, which keep it (issue
+        #1369). A callable is met at the last sample, and is called only where
+        no condition added before it is met.
 
-    def _check_stop_conditions(self, result: Result) -> None:
+        *ended* says the engine ended the run on a stop condition (issue
+        #2018), at the last sample *result* holds: one is met at a sample, or
+        the engine and this check read different values, a bug."""
+        first: int | None = None
+        met = None
+        for sc in self._stop_conditions:
+            trigger_idx = sc.check(result, before=first)
+            if trigger_idx is not None:
+                first, met = trigger_idx, sc
+        if met is None:
+            if ended:
+                # Issue #2018: the engine and this check ask the same rows.
+                raise BngsimError(
+                    "The run ended on a stop condition at t="
+                    f"{float(result.time[-1]):.17g}, and none holds at any sample its "
+                    "result reports. This is a bug in bngsim: please "
+                    "report it, with the model and the condition."
+                )
+            return result
+        assert first is not None
+        trunc = self._truncate_result(result, first + 1)
+        trunc._stop_condition = met.label or str(met)
+        logger.info(
+            "Stop condition triggered at t=%.6g: %s",
+            result.time[first],
+            trunc._stop_condition,
+        )
+        return trunc
+
+    def _check_stop_conditions(self, result: Result, *, ended: bool = False) -> None:
         """Check stop conditions against a completed result.
 
         If any condition triggers, raises StopConditionMet with
-        the result truncated to the trigger point.
+        the result truncated to the trigger point. *ended* as for
+        :meth:`_stopped`.
         """
-        stopped = self._stopped(result)
+        stopped = self._stopped(result, ended=ended)
         if stopped is not result:
             label = str(stopped._stop_condition)
             raise StopConditionMet(
@@ -12800,6 +12869,45 @@ class Simulator:
                 result=stopped,
                 condition=label,
             )
+
+    def _give_stops(self, opts: Any, model: Model, n_rows: int, lead: int, trail: int) -> bool:
+        """Hand an ODE run's options the stop conditions the engine can ask
+        as it goes, at the rows ``lead <= row < n_rows - trail`` the result
+        reports (issue #2018). True where any was given."""
+        if not self._stop_conditions:
+            return False
+        from bngsim._stop_in_run import in_run_stops
+
+        got = in_run_stops(
+            self._stop_conditions, model, first=lead, end=n_rows - trail, roots=True
+        )
+        if got is None:
+            return False
+        check, species_cols, obs_cols, roots = got
+        opts.set_stop_check(check, species_cols, obs_cols)
+        if roots:
+            opts.set_stop_roots(roots)
+        return True
+
+    def _ssa_stops(self, model: Model, n_rows: int, lead: int, trail: int) -> dict[str, Any]:
+        """The keywords that hand an SSA or PSA run the stop conditions it can
+        ask at each row it records, those ``lead <= row < n_rows - trail`` the
+        result reports (issue #2018); none where it can ask none."""
+        if not self._stop_conditions:
+            return {}
+        from bngsim._stop_in_run import in_run_stops
+
+        got = in_run_stops(
+            self._stop_conditions, model, first=lead, end=n_rows - trail, roots=False
+        )
+        if got is None:
+            return {}
+        check, species_cols, obs_cols, _ = got
+        return {
+            "stop": check,
+            "stop_species_columns": species_cols,
+            "stop_observable_columns": obs_cols,
+        }
 
     def _refuse_squeeze_with_stop_conditions(self, where: str, squeeze: bool) -> None:
         """Refuse ``squeeze=True`` on a batch while a stop condition is registered.
@@ -13976,6 +14084,18 @@ def _refuse_stop_expression_shape(expression: str, tree: ast.Expression) -> None
         )
 
 
+def _ended_on_a_stop(result: Any, n_rows: int) -> bool:
+    """Whether the engine ended a run of *n_rows* rows on a stop condition
+    (issue #2018), from its result (a core result or a :class:`Result`): it
+    holds fewer, and no steady state ended it, the only other early end."""
+    stats = result.solver_stats
+    if isinstance(stats, dict):
+        reached = bool(stats.get("steady_state_reached", 0))
+    else:
+        reached = bool(getattr(stats, "steady_state_reached", False))
+    return len(result.time) < n_rows and not reached
+
+
 def _stop_value_met(value: Any, expression: str, time: np.ndarray, t_idx: int) -> bool:
     """Whether a stop-condition expression's *value* at sample *t_idx* meets it: a
     truth value as itself, a real number where it is > 0 (so NaN never does), as
@@ -14071,8 +14191,9 @@ class _StopCondition:
     def __init__(self, label: str = "") -> None:
         self.label = label
 
-    def check(self, result: Result) -> int | None:
-        """Check condition. Returns time index or None."""
+    def check(self, result: Result, before: int | None = None) -> int | None:
+        """Check condition. Returns time index or None; with *before*, an
+        index before it or None."""
         raise NotImplementedError
 
     def record_name(self) -> str:
@@ -14100,8 +14221,10 @@ class _ExpressionStopCondition(_StopCondition):
         self._expression = expression
         tree = ast.parse(expression, "<stop_condition>", mode="eval")
         _refuse_stop_expression_shape(expression, tree)
+        self._tree = tree
         self._code = compile(tree, "<stop_condition>", "eval")
         loads, binds = _expression_names(tree)
+        self._binds: frozenset[str] = binds
         # The names the expression loads. Only these are bound at each sample:
         # binding every observable and species there, for a condition that
         # reads one, was paid once per row of a batch (issue #1369). One the
@@ -14112,8 +14235,9 @@ class _ExpressionStopCondition(_StopCondition):
             if unknown:
                 raise UsageError(_unreadable_stop_names_message(expression, unknown, names))
 
-    def check(self, result: Result) -> int | None:
-        """Evaluate expression at each time point."""
+    def check(self, result: Result, before: int | None = None) -> int | None:
+        """Evaluate expression at each time point, or at each before *before*:
+        the first index it holds at."""
         obs_data = np.asarray(result.observables)
         sp_data = result.species
         time = result.time
@@ -14135,7 +14259,7 @@ class _ExpressionStopCondition(_StopCondition):
         errors = _StopArithmeticErrors()
         met = None
         with errors.errstate():
-            for t_idx in range(len(time)):
+            for t_idx in range(len(time) if before is None else min(before, len(time))):
                 # The globals, so a lambda or comprehension inside the expression
                 # sees them too: as locals, only its outermost scope did (#1509).
                 ns = {"__builtins__": {}, "time": time[t_idx], "t": time[t_idx]}
@@ -14191,14 +14315,18 @@ class _CallableStopCondition(_StopCondition):
         name = getattr(self._func, "__qualname__", None) or type(self._func).__qualname__
         return f"callable {name}"
 
-    def check(self, result: Result) -> int | None:
+    def check(self, result: Result, before: int | None = None) -> int | None:
         """Call the function; if it returns a true value, the last time index.
+        Not called where *before* leaves the last index out.
 
         An exception the callable raises propagates: swallowing it read as "not
         met" for a condition that was never evaluated (issue #1509).
         """
+        last = len(result.time) - 1
+        if before is not None and before <= last:
+            return None
         if self._func(result):
-            return len(result.time) - 1
+            return last
         return None
 
 

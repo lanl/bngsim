@@ -634,10 +634,11 @@ def _add_run_calls(sub: Any, common: argparse.ArgumentParser) -> None:
         help="run a model to a time, cut where a condition holds (Simulator.run_until)",
         description="Run a model from its initial state to --t-end "
         "(Simulator.add_stop_condition, then Simulator.run_until(T)), and print the "
-        "run's record and a digest of its values. The run goes to --t-end, and is then "
-        "cut at the first output point where a --stop-when condition holds: a "
-        "condition met is an answer, not an error, exit 0, with `stop_condition` "
-        "naming it. The whole span counts against --timeout.",
+        "run's record and a digest of its values. The run ends at the first output "
+        "point where a --stop-when condition holds, and an ODE run where a comparison "
+        "starts to hold between two of them: a condition met is an answer, not an "
+        "error, exit 0, with `stop_condition` naming it. What runs counts against "
+        "--timeout.",
     )
     _model_arguments(until)
     _engine_arguments(until, xml=False)
