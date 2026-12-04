@@ -25,6 +25,10 @@ where nothing else has changed since 1.14.3: a population pick, for one, takes a
 number now and took none in 1.14.3. On main no row below matched: the default
 selector gave its own rows, and the compatible one gave NFsim 2.0.1's row for
 ``pick_draw_order.xml``.
+
+Matching NFsim's rows shows only that bngsim draws as NFsim does. The last
+tests here hold each pick model's distribution over 1,000 seeds to the exact
+answer instead, and they fail on main for the bias and for a wrong spread.
 """
 
 from __future__ import annotations
@@ -116,3 +120,93 @@ def test_a_pick_does_not_reuse_the_number_that_chose_the_rule():
     rows = np.array([_run("pick_bias.xml", 0.1, 2, seed)[-1, :2] for seed in range(1, 21)])
     a0_bound, a1_bound = rows.mean(axis=0)
     assert abs(a0_bound - 86.89) < 10 and abs(a1_bound - 86.89) < 10, (a0_bound, a1_bound)
+
+
+# The rows above hold bngsim to NFsim's own order of draws, which says nothing
+# about whether either is right. The tests below hold what each pick model
+# produces over 1,000 seeds to the exact answer, which is the network BioNetGen
+# generates for the model: a closed form where there is one, and otherwise an
+# exact symmetry of the model. Each takes the z-score of the sample mean, and
+# of the log of the sample variance, which is about normal with variance
+# 2 / (n - 1). The seeds are fixed, so a test passes or fails the same way on
+# every run. |z| < 4 leaves a correct build about one chance in 16,000 per
+# check of failing after a re-vendor changes the order of draws.
+#
+# With the picks on NFutil's generator, three failed. The default selector
+# picked by the number that had chosen the rule (z about -300 on pick_bias's
+# symmetry). The 1.14.3 selector got the means right and the spreads wrong
+# (variance z of -6.2 on pick_thinning and -9.0 on pick_bias's symmetry). With
+# the picks on the System's generator, no |z| reaches 1.9 under either
+# selector. bngsim's SSA on each model's network, and RuleMonkey where it runs
+# the model, agree with the same references over 2,000 to 4,000 seeds.
+_N_SEEDS = 1000
+_Z_MAX = 4.0
+
+
+def _final_rows(name: str, t_end: float, v1143_compat: bool) -> np.ndarray:
+    """Each seed's observables at ``t_end``, one row per seed."""
+    seeds = range(1, _N_SEEDS + 1)
+    return np.array([_run(name, t_end, 2, seed, v1143_compat=v1143_compat)[-1] for seed in seeds])
+
+
+def _z_binomial(x: np.ndarray, n_molecules: int, p: float) -> tuple[float, float]:
+    """z-scores of the mean and of the log variance of ``x`` against
+    Binomial(n_molecules, p)."""
+    mean, var = n_molecules * p, n_molecules * p * (1 - p)
+    n = len(x)
+    return (
+        float((x.mean() - mean) / np.sqrt(var / n)),
+        float(np.log(x.var(ddof=1) / var) / np.sqrt(2 / (n - 1))),
+    )
+
+
+def _z_alike(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
+    """z-scores of the mean difference and of the log variance ratio of two
+    counts that the model makes alike. The variance ratio's z takes the two as
+    independent; they are slightly anticorrelated, which only makes it smaller."""
+    n = len(a)
+    d = a - b
+    return (
+        float(d.mean() / (d.std(ddof=1) / np.sqrt(n))),
+        float(np.log(a.var(ddof=1) / b.var(ddof=1)) / np.sqrt(4 / (n - 1))),
+    )
+
+
+_SELECTORS = [pytest.param(False, id="default"), pytest.param(True, id="v1143_compat")]
+
+
+@pytest.mark.parametrize("v1143_compat", _SELECTORS)
+def test_a_decay_picked_out_of_a_list_is_binomial(v1143_compat):
+    """A() -> 0 at k = 1 from 1,000: by t = 1, Binomial(1000, e^-1) remain."""
+    x = _final_rows("pick_draw_order.xml", 1.0, v1143_compat)[:, 0]
+    z = _z_binomial(x, 1000, np.exp(-1.0))
+    assert max(map(abs, z)) < _Z_MAX, z
+
+
+@pytest.mark.parametrize("v1143_compat", _SELECTORS)
+def test_a_decay_picked_out_of_a_population_is_binomial(v1143_compat):
+    """P_pop() -> 0 at k = 1 from 1,000, beside L + R binding: by t = 1,
+    Binomial(1000, e^-1) remain."""
+    x = _final_rows("pick_population.xml", 1.0, v1143_compat)[:, 0]
+    z = _z_binomial(x, 1000, np.exp(-1.0))
+    assert max(map(abs, z)) < _Z_MAX, z
+
+
+@pytest.mark.parametrize("v1143_compat", _SELECTORS)
+def test_a_thinned_homodimer_deletion_is_binomial(v1143_compat):
+    """A(d!1).A(d!1) -> 0 at k = 1e-2 from 1,000 dimers. BioNetGen's network
+    deletes each dimer at rate k, so by t = 25, Binomial(1000, e^-0.25) dimers
+    remain and A_m counts two A per dimer. (NFsim 1.14.3 deleted them at 2k.)"""
+    x = _final_rows("pick_thinning.xml", 25.0, v1143_compat)[:, 0] / 2
+    z = _z_binomial(x, 1000, np.exp(-0.25))
+    assert max(map(abs, z)) < _Z_MAX, z
+
+
+@pytest.mark.parametrize("v1143_compat", _SELECTORS)
+def test_a_bimolecular_pick_treats_alike_molecules_alike(v1143_compat):
+    """In pick_bias, A(t~0) and A(t~1) start at 1,000 each, and B binds either
+    by one rule that does not read t. So A0_bound and A1_bound have one
+    distribution, by t = 0.05 as at any time."""
+    rows = _final_rows("pick_bias.xml", 0.05, v1143_compat)
+    z = _z_alike(rows[:, 0], rows[:, 1])
+    assert max(map(abs, z)) < _Z_MAX, z
