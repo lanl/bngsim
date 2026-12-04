@@ -86,12 +86,19 @@ INTEGRATOR_SOURCES: tuple[str, ...] = (
 
 #: Files the integrator reads part of, each with the line its part starts at:
 #: every ``constexpr`` named ``k…`` from that line to the file's end needs a
-#: row, and those above it are outside. The integrator's two difference-quotient
-#: Jacobians (``dq_jacobian.hpp``, ``sparse_jacobian.hpp``) read #1002's jump
-#: mend from ``fd_jacobian.hpp`` (#2150); the file's step rule above it is the
-#: steady-state solver's and ``Model.jacobian()``'s.
+#: row, and those above it are outside, but for a name of the part's own
+#: (``INTEGRATOR_PART_NAMES``), which needs its row wherever it is declared.
+#: The integrator's two difference-quotient Jacobians (``dq_jacobian.hpp``,
+#: ``sparse_jacobian.hpp``) read #1002's jump mend from ``fd_jacobian.hpp``
+#: (#2150); the file's step rule above it is the steady-state solver's and
+#: ``Model.jacobian()``'s.
 INTEGRATOR_PARTS: Mapping[str, str] = {
     "include/bngsim/fd_jacobian.hpp": ("// ─── A quotient that steps across a jump (issue #1002)"),
+}
+
+#: For each file of ``INTEGRATOR_PARTS``, the names its part's constants take.
+INTEGRATOR_PART_NAMES: Mapping[str, str] = {
+    "include/bngsim/fd_jacobian.hpp": r"kFdJump\w*",
 }
 
 #: Files under ``src/`` and ``include/`` that declare ``constexpr`` constants
@@ -426,6 +433,7 @@ def audit(
     not_yet_pinned: frozenset[str] = NOT_YET_PINNED,
     outside: Mapping[str, str] = OUTSIDE_THE_INTEGRATOR,
     parts: Mapping[str, str] = INTEGRATOR_PARTS,
+    part_names: Mapping[str, str] = INTEGRATOR_PART_NAMES,
 ) -> list[str]:
     """What keeps the table from being whole, a line each; empty when it is.
 
@@ -445,7 +453,16 @@ def audit(
                     "the integrator reads starts: mark that part again in INTEGRATOR_PARTS"
                 )
                 continue
+            above = strip_cpp(text[:start])
             text = text[start:]
+            # A constant of the part's own name, declared above its line, is its too.
+            own = part_names.get(path)
+            for name in named_constants(above) if own else []:
+                if re.fullmatch(own, name):
+                    problems.append(
+                        f"`{name}` ({path}) is declared above the line its part starts at: "
+                        "declare it in the part, with its row"
+                    )
         code[path] = strip_cpp(text)
     declared: dict[str, list[str]] = {}  # name -> the file of each declaration
     for path, text in code.items():
@@ -867,6 +884,18 @@ def test_a_constant_of_the_step_rule_above_the_mend_needs_no_row():
     above = text[:at] + "constexpr double kFdNewStepRule = 1e-8;\n" + text[at:]
     md = TABLE.read_text(encoding="utf-8")
     assert audit(dict(integrator, **{_MEND: above}), elsewhere, md) == []
+
+
+def test_a_constant_of_the_mends_name_above_its_line_fails():
+    integrator, elsewhere = _tree()
+    text = integrator[_MEND]
+    at = text.index(INTEGRATOR_PARTS[_MEND])
+    above = text[:at] + "constexpr double kFdJumpSlack = 4.0;\n" + text[at:]
+    md = TABLE.read_text(encoding="utf-8")
+    assert audit(dict(integrator, **{_MEND: above}), elsewhere, md) == [
+        f"`kFdJumpSlack` ({_MEND}) is declared above the line its part starts at: "
+        "declare it in the part, with its row"
+    ]
 
 
 def test_the_line_the_mend_starts_at_gone_fails():
