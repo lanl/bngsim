@@ -236,11 +236,14 @@ def _a_clock_in_a_bump(core, t_start: float, raw: tuple[str, ...]) -> bool:
     clocks = set(_counter_clocks(core, t_start, lambda name: name))
     state = (set(core.observable_names) | set(core.species_names)) - clocks
     defs = dict(zip(core.function_names, raw, strict=True))
+    from bngsim._codegen import _products_written_out
+
+    scalars = set(core.param_names)
     for name, is_expr, expr in zip(
         core.param_names, core.param_is_expression, core.param_expressions, strict=True
     ):
         if is_expr and expr:
-            defs.setdefault(name, expr)
+            defs.setdefault(name, _products_written_out(expr, scalars))
 
     def reads(text: str) -> tuple[bool, bool, set[str]]:
         names = set(_NAME.findall(text))
@@ -283,6 +286,7 @@ def _resolve(core, t_start: float, t_end: float) -> list[Any]:
         _PY_KEYWORD_PARAM_NAMES,
         _alias_keyword_param,
         _inline_derived_param_refs,
+        _products_written_out,
     )
     from bngsim._jacobian import _TIME_SYM
     from bngsim._switch_sensitivity import CrossingStop
@@ -293,8 +297,11 @@ def _resolve(core, t_start: float, t_end: float) -> list[Any]:
         return _alias_keyword_param(name) if name in _PY_KEYWORD_PARAM_NAMES else name
 
     names = list(core.param_names)
+    # With the products ExprTk reads written out: `c = j(2)` inlined as it
+    # was written parsed as a call, and the pulse on it had no centre.
+    scalars = set(names)
     derived = {
-        n: e
+        n: _products_written_out(e, scalars)
         for n, is_expr, e in zip(
             names, core.param_is_expression, core.param_expressions, strict=True
         )

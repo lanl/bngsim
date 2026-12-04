@@ -835,6 +835,17 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
     except ImportError:
         return None
 
+    # The products ExprTk's lexer reads between operands written side by side
+    # (`2j`, `(a)b`, `x y`), written out: Python reads `2j` as an imaginary
+    # number, and the build failed on its `I`. This parse is not told which
+    # names are the model's scalars, so `k(x)` stays the call it reads as, and
+    # a law with ExprTk's square or curly brackets is left as written, to fail
+    # the parse and decline as it did: written round, `k[2]` would read as a
+    # call of `k`, a constant where it is the product `k*2`.
+    if "[" not in expr and "{" not in expr:
+        from bngsim._codegen import _products_written_out
+
+        expr = _products_written_out(expr)
     # ExprTk's `%` on doubles is fmod, its `mod()`. Left as written, Python's
     # parser reads it as sympy's floored Mod, which folds two numbers at once
     # (`-2.5 % 2` to 1.5 for the engine's -0.5: the law `k*((-2.5 % 2)+1)` was

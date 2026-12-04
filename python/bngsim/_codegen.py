@@ -3181,6 +3181,52 @@ _WORD_RUN_RE = re.compile(r"\w+")
 _HAS_NON_WORD_RE = re.compile(r"\W")
 
 
+class _ScalarNames:
+    """A set of names as the lookup :func:`_insert_implicit_products` takes,
+    each one a variable, without a dict built per expression."""
+
+    __slots__ = ("names",)
+
+    def __init__(self, names):
+        self.names = names
+
+    def __bool__(self) -> bool:
+        return bool(self.names)
+
+    def get(self, name: str):
+        return (name, True) if name in self.names else None
+
+
+def _products_written_out(expr: str, scalars=None) -> str:
+    """*expr* with the products ExprTk reads between operands written side by
+    side spelled with ``*`` (:func:`_insert_implicit_products`), for a reader
+    that scans it for names or hands it to sympy: ``2j`` holds no word ``j``,
+    and to Python it is an imaginary number. *scalars* are the names that are
+    variables (a set, or the emitter's lookup); with none, only the pairs the
+    lexer multiplies are written. A text the pass declines is returned as it
+    is, for the reader to decline in its own words."""
+    if not expr:
+        return expr
+    if isinstance(scalars, (set, frozenset)):
+        scalars = _ScalarNames(scalars)
+    try:
+        return _insert_implicit_products(expr, scalars)
+    except CodegenDeclined:
+        return expr
+
+
+def _derived_exprs_written_out(params) -> dict[str, str]:
+    """``{name: expression}`` over the derived parameters of ``codegen_data``'s
+    *params*, each with its implicit products written out, as every name scan
+    and parse downstream needs them (:func:`_products_written_out`)."""
+    scalars = _ScalarNames({p["name"] for p in params})
+    return {
+        p["name"]: _products_written_out(p.get("expression", ""), scalars)
+        for p in params
+        if not p.get("is_const", True) and p.get("expression", "")
+    }
+
+
 def _names_referenced_in(text: str, names) -> list[str]:
     """Sorted members of ``names`` that occur in ``text`` as whole words.
 
@@ -3315,9 +3361,17 @@ def _prepare_derived_expr(
     # the parse, it is read as fmod (issue #1800). The call is a private name,
     # so a parameter named `mod` is not called, and only this parse sees it: the
     # clock parser shares _preprocess_derived_expr and reads `%` as before.
+    diff_names = primary_names | set(derived_names)
+    # The products ExprTk reads between operands written side by side (`2j`,
+    # `(1+1)j`, `j(2)`), written out first, while the text is still the
+    # model's: the name scan below finds no `j` in `2j`, and the expression
+    # read as naming no parameter, a zero partial with nothing said.
+    try:
+        expr = _insert_implicit_products(expr, _ScalarNames(diff_names))
+    except CodegenDeclined as exc:
+        return None, str(exc)
     s_pre = _spell_mod(_preprocess_derived_expr(expr), call=_ENGINE_ROUNDING_NAMES[1])
 
-    diff_names = primary_names | set(derived_names)
     referenced = _names_referenced_in(s_pre, diff_names)
     if not referenced and not allow_no_reference:
         return None, None  # names no parameter — a genuine zero, not a failure
@@ -4099,7 +4153,12 @@ def compute_ic_param_sens_seed(core) -> list[tuple[int, int, float]]:
     values = [core.get_param(n) for n in names]
     param_idx = {n: i for i, n in enumerate(names)}
     primary_names = {names[i] for i in range(len(names)) if not is_expr[i]}
-    derived_exprs = {names[i]: exprs[i] for i in range(len(names)) if is_expr[i] and exprs[i]}
+    scalars = _ScalarNames(set(names))
+    derived_exprs = {
+        names[i]: _products_written_out(exprs[i], scalars)
+        for i in range(len(names))
+        if is_expr[i] and exprs[i]
+    }
 
     seeds: list[tuple[int, int, float]] = []
     for (species_idx0, param_idx0), divisor in zip(refs, ref_divisors, strict=True):
@@ -6752,7 +6811,9 @@ _IMPLICIT_PRODUCT_HINT = re.compile(
 _NAME_BEFORE_BRACKET_RE = re.compile("(" + _NAME + r")\s*[(\[{]")
 
 
-def _insert_implicit_products(expr: str, lookup: dict[str, tuple[str, bool]] | None = None) -> str:
+def _insert_implicit_products(
+    expr: str, lookup: dict[str, tuple[str, bool]] | _ScalarNames | None = None
+) -> str:
     """Write out the ``*`` ExprTk reads between two operands written side by side.
 
     ExprTk's lexer multiplies ``2x``, ``2(x + 1)``, ``(a)b`` and ``x y``, so
@@ -12302,11 +12363,7 @@ def _functional_dfdp_terms(
 
     param_idx_by_name = {p["name"]: i for i, p in enumerate(params)}
     primary_param_names = {p["name"] for p in params if p.get("is_const", True)}
-    derived_exprs = {
-        p["name"]: p.get("expression", "")
-        for p in params
-        if not p.get("is_const", True) and p.get("expression", "")
-    }
+    derived_exprs = _derived_exprs_written_out(params)
 
     # Python keywords only: every derivative below prints through
     # `sympy_to_c(expr, resolve)`, which resolves each symbol to a C reference and
@@ -12742,11 +12799,7 @@ def generate_sens_from_model(
     # ``primary -> p[idx]`` so it can be inlined into ``bngsim_dfdp``.
     param_idx_by_name = {p["name"]: i for i, p in enumerate(params)}
     primary_param_names = {p["name"] for p in params if p.get("is_const", True)}
-    derived_exprs = {
-        p["name"]: p.get("expression", "")
-        for p in params
-        if not p.get("is_const", True) and p.get("expression", "")
-    }
+    derived_exprs = _derived_exprs_written_out(params)
     # GH #55: the Michaelis–Menten half. Closed form, so no sympy and no
     # per-reaction cache — but it needs the analytical Jacobian plan, both for
     # ``J·v`` and to cross-check which species is the enzyme, so a model whose
@@ -12787,7 +12840,7 @@ def generate_sens_from_model(
         # differentiated, and only those can invalidate it.
         if p.get("is_const", True) or p["name"] not in rate_const_names:
             continue
-        expr = p.get("expression", "")
+        expr = derived_exprs.get(p["name"], "")
         if not expr:
             continue
         try:
@@ -13621,11 +13674,7 @@ def _compute_output_sens_analysis(model, core) -> dict:
     # Derived-parameter chain rule (#15 machinery): ∂p_d/∂primary as C strings.
     param_idx_by_name = {n: i for i, n in enumerate(param_names)}
     primary_param_names = {p["name"] for p in params if p.get("is_const", True)}
-    derived_exprs = {
-        p["name"]: p.get("expression", "")
-        for p in params
-        if not p.get("is_const", True) and p.get("expression", "")
-    }
+    derived_exprs = _derived_exprs_written_out(params)
     # Only USER functions are selectable — the auto-generated _rateLawN rate-law
     # intermediates are filtered out of the result block and never addressed by a
     # selector. A genome-scale model can carry thousands of them and running sympy

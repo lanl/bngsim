@@ -74,6 +74,11 @@ s' = f_x·s + f_p,      f_p = ∂f/∂p + Σ_d (∂f/∂d)·(∂d/∂p)   over d
 - A `%` in a rate law is read as the engine's `fmod`, its `mod()`, and not
   as sympy's floored `Mod` (#1815). Oracle: `rate-law-mod-of-literals`,
   `rate-law-mod-of-integer-literals`, `rate-law-mod-negative-divisor`.
+- The products ExprTk reads between operands written side by side (`2j`,
+  `(1+1)j`, `j(2)`) are written out before a derived expression is scanned
+  for names or parsed, and a rate law's lexer-level ones before its parse
+  (#1937). Oracle: `ic-seed-derived-implicit-product`,
+  `rhs-derived-chain-implicit-product`, `rate-law-implicit-product`.
 - **Open:** a compiled sensitivity RHS that is already attached is reused
   after `set_param` changes a derived parameter's attachment, so it keeps the
   old chain rule (#708, `stale-artifact-after-override`).
