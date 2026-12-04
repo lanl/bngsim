@@ -8,9 +8,10 @@ summary: "For contributors: what bngsim's ODE integrator owes at a rate-law swit
 [#1781](https://github.com/lanl/bngsim/issues/1781)). Phase 3's engine is built
 against this record, and phase 3's children are filed once it merges. Its
 decisions were taken by the maintainer, each as proposed: D1 to D13 on
-2026-11-29, D8 after a count of the corpora, and D15 and D16 on 2026-11-30, as
-#2046 built the cases for the last gaps. They are listed at the end with the
-options not taken. A guarantee that rests on one names it.
+2026-11-29, D8 after a count of the corpora, D15 and D16 on 2026-11-30, as
+#2046 built the cases for the last gaps, and D14 on 2026-12-04, as #2071 built
+its cases. They are listed at the end with the options not taken. A guarantee
+that rests on one names it.
 
 This page states what the integrator owes. It does not describe what the engine
 does today: [Forward-sensitivity terms](sensitivity-terms.md) does that, term by
@@ -18,10 +19,11 @@ term. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
 `parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
 this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; since its
-part 2, 88, 15,040 and 1,988; since its part 3, 99, 21,684 and 2,459; its
-`README.md` has every case and finding), and the run of the same points through
-AMICI, `parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are
-named as in `parity_checks/discontinuity/_cases/`.
+part 2, 88, 15,040 and 1,988; since its part 3, 99, 21,684 and 2,459; since
+#2071, 102, 21,907 and 2,513; its `README.md` has every case and finding), and
+the run of the same points through AMICI,
+`parity_checks/discontinuity/amici-verdicts/REPORT.md` (#2036). Cases are named
+as in `parity_checks/discontinuity/_cases/`.
 
 **Scope.** The ODE integrator, by every path that runs it: plain runs and
 forward-sensitivity runs, the compiled and interpreted right-hand sides, the JAX
@@ -315,6 +317,13 @@ A crossing is located where the run's solution crosses, not a fixed amount late
 (#1989), and not off in time on some step sequences beyond the run's own error
 (#2005).
 
+**Owed (D14).** A pair of crossings inside one step is found. After every step,
+every root of #1922's table, a state switch's residual, a boolean condition and
+an event's trigger alike, is read at places inside the step on CVODES's
+interpolant, and a crossing found there is located and restarted at as any
+other. A window narrower than the readings' spacing, or one that passes its
+surface by less than the bar a reading must clear, may be missed.
+
 **Today.** A plain run restarts on the located root, unmoved, but only where a
 test says the flow carries the state across (`flow_carries_state_switch`) or
 another root or stop shares the instant. Before that it may integrate the
@@ -322,6 +331,23 @@ crossing step again, up to 3 times (`retake_crossing_step`). A sensitivity run
 restarts at the kept time `t*` from `x + δt·f`, moved further where a residual
 the clock carries is still on the near side (G1's list). That moved state, with
 the time kept, is #1998.
+
+Inside a step CVODES reads no root, and two devices read some (both in
+`src/cvode_simulator.cpp`). The look (#998) reads three places inside a step
+that takes a quarter or more of what is left to the next stop, and leaves a
+stretch to CVODES after 2,000 watched calls (`kSpansAStretch`,
+`kLooksInsideAt`, `kLookWatchMost`). The window screen (PR #1604, #1623) reads
+15 even places inside the last step of each batch CVODES returns, where that
+step takes 1/64 or more of what is left, and reads a residual there only where
+its two ends suggest a window: it changed over the step by more than it is from
+its surface at the nearer end, or, for one that reads a clock, it is off its
+chord at the middle or the step spans a stretch (`screen_for_a_window`,
+`kScreenSpan`, `kEven`). Of the roots, both read only a state switch's signed
+residual: a boolean condition, which the SBML loader roots as `cond − 0.5`
+(GH #72), and an event's trigger are read at a step's ends only. So `band_window` loses 7 of its 10 windows at
+rtol 1e-6 and 6 at 1e-8, with no warning (#2055), its SBML piecewise keeps
+only 0 to 3 of the 10 at those rtols, and its SBML event fires 5 times of 10 at
+rtol 1e-6 (#2056).
 
 **Checked by.** `step_state`, `min_state`, `abs_state`, `decay_bend`,
 `triangle_clock` (the corners on the clock, which AMICI fails too),
@@ -331,10 +357,13 @@ and `slow_threshold_run` (#1989), `late_switch` (#1836: late in a long run, wher
 the doubles are coarse), `event_state_reset`, `event_trigger_step` (#1804) and
 `event_cross_switch`; `floor_state` and `mod_state`, a `floor` and a `%` of a
 decaying state, a surface per integer (their plain runs are right; their columns
-are refused as unsupported, #2055). Every family model keeps a witness clock, `T = T0 + k·t`
-exactly, so a state moved off its time shows directly (#1998: at each crossing a
-counter clock carries, a sensitivity run moves the whole state about 256·ε·t
-along the flow and keeps the time). #1998's 45 marks are on `step_clock`,
+are refused as unsupported, #2055); `band_window`, `band_window_sbml` and
+`band_window_event`, a pair of crossings inside one step (D14) written as a
+`.net` rate law, an SBML piecewise and an SBML event's trigger (#2055, #2056).
+Every family model keeps a witness clock, `T = T0 + k·t` exactly, so a state
+moved off its time shows directly (#1998: at each crossing a counter clock
+carries, a sensitivity run moves the whole state about 256·ε·t along the flow
+and keeps the time). #1998's 45 marks are on `step_clock`,
 `sawtooth_clock`, `triangle_clock`, `coupling_triangle` and `coupling_step`, and
 AMICI puts 18 of them on bngsim's design.
 
@@ -839,8 +868,10 @@ integration: the rest comes back right but with `converged=False`, #2058) and
 `steady_slide_newton` (the same by Newton, whose branches do not settle there,
 so D9 owes a refusal by name: today it returns the rest with
 `converged=False`, #2058). `counter_onset_sbml` (#1807: the SBML loader's extra
-root breaks a clock pulse's onset column) and `slide_species_sbml` (#2023) for
-the loaders.
+root breaks a clock pulse's onset column), `slide_species_sbml` (#2023), and
+`band_window_sbml` and `band_window_event` (D14: G3's pair of crossings in one
+step written as SBML, whose conditions today's screen does not read) for the
+loaders.
 
 ## Refusals
 
@@ -954,9 +985,9 @@ double apart, the triangles' corners and a crossing that lands on an output time
 
 ## Decisions
 
-The maintainer took D1 to D13 on 2026-11-29 and D15 and D16 on 2026-11-30, each
-as proposed, and D8 as (b) once the corpora were counted. The options not taken
-stay listed with each, and why.
+The maintainer took D1 to D13 on 2026-11-29, D15 and D16 on 2026-11-30 and D14
+on 2026-12-04, each as proposed, and D8 as (b) once the corpora were counted.
+The options not taken stay listed with each, and why.
 
 **D1. What a row exactly on a crossing reports** (G6). At a row on a jump whose
 time a column moves, the column has no derivative at all: moving the parameter
@@ -1165,7 +1196,9 @@ bracket. Options:
 
 *Decided: (b).* `periodic_window`'s `sin(10*time()) > 0.99` has a closed form,
 and is refused today for no reason a parameter gives (#1805). `kepler_time` is
-(b)'s case and `quasi_time` (a)'s (#2046).
+(b)'s case and `quasi_time` (a)'s (#2046). Since D14, (a)'s roots on t are
+screened after every step as every root is, so the pair of crossings (a) can
+miss is only one D14 concedes.
 
 **D12. The refusal classes** (Refusals). The suite held an owed refusal only to
 `SensitivityUnsupportedError` or a subclass (since #2046 it also holds one to a
@@ -1189,8 +1222,73 @@ holds it while the other carries it away. Options:
 surface there has no derivative, and its refusal is owed as at a tie (D12).
 Its cases are `surface_start`'s and `surface_event`'s D13 rows (#2046).
 
-**D14** is #2071's to take: what phase 3 owes for a pair of crossings a state
-switch makes inside one step.
+**D14. A pair of crossings inside one step** (G3). A residual can cross its
+surface and cross back within one CVODES step, on the same side at both of the
+step's ends: a window that opens and closes inside the step. CVODES's root
+finder reads only the ends, so it never sees the pair, and a run that loses it
+returns a wrong value with no warning. Options:
+- (a) a screen of every step after it is taken: every root of #1922's table
+  (a state switch's residual, a boolean condition, an event's trigger) read at
+  places inside the step on CVODES's interpolant, and a crossing found there
+  located and restarted at as any other (G3). It concedes a window narrower
+  than the readings' spacing, or one that passes its surface by less than the
+  bar a reading must clear;
+- (b) a bound on the step near a surface, small enough that no window fits
+  inside one step;
+- (c) the loss conceded, as D11 (a) concedes it for a root on t;
+- (d) a refusal by name where a window may have been lost.
+
+*Decided: (a).* It is today's window screen (PR #1604), run on every step
+rather than on the last of a batch that takes 1/64 or more of what is left, and
+on every root rather than on a state switch's signed residual only. Measured
+on a build of main that runs today's screen on every step and every residual,
+and reads every boolean condition and event trigger at the same 15 places
+(#2071; the build is kept out of the tree):
+
+- the suite's 75 cases with a state switch take 1.13 times as long (167.5 s of
+  run time against 148.8 s); 81 of `periodic_clock`'s rows that fail today pass,
+  and no row does worse. With the look also reading no switch, the outcomes are
+  the same, in 167.0 s. With neither the look nor the screen reading a switch,
+  88 rows that pass today fail (`graze_near`, `graze_close` and
+  `periodic_clock`), so the screen of every step does the look's work on the
+  switches;
+- of bng_parity's BNGL models, the 26 with state switches that run take a
+  median 1.48 times as long, and the slowest 2.56 times
+  (`mt_music_sequencer`). Two values move, by about 1e-6
+  (`mt_music_sequencer` and `sp_fourier_synthesizer`), and both were already
+  2.05e4 and 1.78e3 times their tolerance off a run at rtol 1e-12;
+- of the BioModels, the 16 with state switches take a median 1.10 times as
+  long, and the slowest 3.89 times (BIOMD0000001072). Every boolean condition
+  and event trigger, read at 15 places inside the steps of a run with 10,001
+  rows, showed no pair hidden in one step in any of the 1,266 BioModels that
+  run, 342 of them with a boolean condition or an event;
+- `band_window`'s `.net` form keeps all 10 windows at every rtol, within 517
+  times its tolerance.
+
+The cost is the engine's, judged with the rest of phase 3 under D10's "runs are
+no slower"; phase 3 also retires the look and the retakes that today's runs pay
+for. The readings' number and spacing, and the bar, are numbers for [#1917's
+table](tolerance-table.md#the-numbers-the-contract-leaves-to-this-table).
+
+What (a) concedes is a window both narrow and shallow, such as a near graze, and
+such a window is ill conditioned whatever the engine does: its width is known
+only to the run's error over its small depth (`graze_close`'s conditioning, and
+worse). (b) needs to know how near a state comes to a surface it does not
+cross. On an oscillator whose peak passes a threshold 1% to 0.05% under it, a
+bound that keeps any window deeper than 1e-8 to 1e-12 out of a single step
+takes 464 to 2,841 steps a period, where CVODES takes 140 to 490. (c) is
+today's loss, a silent wrong value. (d) needs the same readings as (a) to know
+that a window may have been lost, and with them the window can be located
+instead.
+
+D14 also covers D11 (a)'s roots on t, so that option misses only a pair D14
+concedes. Its cases are `band_window`, `band_window_sbml` and
+`band_window_event` (#2071): a harmonic oscillator whose state runs through a
+band 0.03 wide at its fastest, 10 windows over the run, written as a `.net` rate
+law, an SBML piecewise and an SBML event the band triggers. The band sits where
+the state is fastest, so each window is well conditioned: its edges are located
+to the run's error in X over |X'|, as any crossing's are. The marks name #2055
+and, for the event, #2056.
 
 **D15. A state crossing within the run's accuracy of an instant** (G3, G7). A
 state crossing is located only to the run's own accuracy (G3). Where it falls
@@ -1238,7 +1336,8 @@ the order in which the switches were declared. Its case is `joint_corner`
 
 ## What no case checks yet
 
-Nothing, since #2046 added a case for each line this list held:
+Nothing, since #2046 added a case for each line this list held, and #2071 the
+cases D14 asked for:
 
 - Zeno behaviour whose gaps shrink geometrically, each a fraction of the last
   (D6 (b)'s first clause), and Zeno behaviour on a state switch (G10):
@@ -1256,7 +1355,10 @@ Nothing, since #2046 added a case for each line this list held:
   switch's, but not on it (#945): `state_event_tie`'s, `state_time_sum`'s and
   `state_time_and`'s rows a millionth either side of t*, under D15;
 - two switches located together whose joint classification has two solutions:
-  `joint_corner`, under D16.
+  `joint_corner`, under D16;
+- a pair of crossings inside one step, on a state switch's residual, a boolean
+  condition and an event's trigger (G3): `band_window`, `band_window_sbml` and
+  `band_window_event`, under D14.
 
 ## The cases, and the guarantees each checks
 
@@ -1364,3 +1466,6 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `many_switches_3000` | step | G7 | none |
 | `zeno_state` | step | G10 | #2057 (72) |
 | `joint_corner` | coincident | G9 | #2055 (56) |
+| `band_window` | step | G3 | #1799 (3), #2055 (30) |
+| `band_window_sbml` | step | G3, G12 | #2055 (12) |
+| `band_window_event` | event | G3, G12 | #1799 (1), #2056 (8) |
