@@ -8,14 +8,14 @@
     "authoritative_branch": "master",
     "upstream_remote": "https://github.com/vnmakarov/mir.git",
     "branch_or_ref": "origin/master",
-    "commit": "dc2c763f1c8bc746102ce87933d866335f9e6c06"
+    "commit": "b1360f38e4e041b3f79a34e4ddee965214b5eace"
   },
   "license": {
     "spdx": "MIT",
     "holder": "Vladimir Makarov (2018-2024)",
     "file": "bngsim/third_party/mir/LICENSE"
   },
-  "imported_at_utc": "2026-11-30T17:27:12+00:00",
+  "imported_at_utc": "2026-12-03T20:50:30+00:00",
   "build": {
     "translation_units": [
       "mir.c",
@@ -38,10 +38,10 @@
       "sha256": "b89f11f042c764a27c32be888c387af0ac4672e2d79d32599acb1546d695222d"
     },
     "mir-gen.c": {
-      "sha256": "e625fbbfc1c1d3045250f2783223fba182309968813affd43352e486f336a268"
+      "sha256": "654016e40336e7616284e3f3598e6333e1ff9c6473380ab114bae8948df292ca"
     },
     "c2mir/c2mir.c": {
-      "sha256": "86e32f61a83d658d24729b6d5f35414907e0772a6094a326fcadd7f8a9b0bf4c"
+      "sha256": "9f3e2138721507cc253f3be46525456b135e167fa7ff5ddc771ac255d8ae7337"
     },
     "mir.h": {
       "sha256": "ac0923852ce510ab28ee6c182c5bba9279414e3db62e42dab69764cf63d78632"
@@ -81,55 +81,22 @@
       "function": "_MIR_get_default_code_alloc (new)",
       "marker": "BNGsim local carry (lanl/bngsim#1215)",
       "issue": "https://github.com/lanl/bngsim/issues/1215",
-      "upstream_status": "reported: https://github.com/vnmakarov/mir/issues/493 (2026-10-29, with the other ways running out ends the process), open as of 2026-11-30; upstream master dc2c763f (2026-10-23), the pin since lanl/bngsim#1490, still has the code this replaces.",
+      "upstream_status": "reported: https://github.com/vnmakarov/mir/issues/493 (2026-10-29, with the other ways running out ends the process), open as of 2026-12-03; upstream master b1360f38 (2026-12-02), the pin, still has the code this replaces (mir.c is unchanged since dc2c763f).",
       "summary": "MIR answers a failed code mapping with a NULL code address that most callers write through, and its default error function answers every other failure with exit(1), so under a cap on the address space enough live MIR-compiled models end the process. MirJit (include/bngsim/mir_jit.hpp) hands each context a code allocator that wraps MIR's default one and reports a failed mapping, as its allocator and error function report the rest, back to MirJit, which raises. The default allocator is static in mir.c; the carry adds a one-line accessor for it, so that MirJit wraps it rather than copying its platform code (MAP_JIT and the per-thread write protection on Apple Silicon, VirtualAlloc on Windows).",
       "reapply": "A refresh rewrites mir.c from upstream and drops the accessor; the build then fails to link _MIR_get_default_code_alloc, and scripts/vendor_mir.py --check fails while the marker is absent. Re-add the function after the #include of mir-code-alloc-default.c. python/tests/test_mir_equivalence.py's #1215 tests are the behavioral regression.",
       "upstream_file_sha256": "f2a13e05f069ba1c51200e952f7ec45e40152027520101131d597d771c598535",
       "upstream_file_sha256_note": "sha256 of mir.c as vendored from the pinned commit, before the carry. A refresh whose file matches this is upstream-unchanged, so the carry re-applies verbatim; a different hash means read the new code first."
     },
     {
-      "file": "c2mir/c2mir.c",
-      "function": "new_macro, new_macro_call, new_ifstate",
-      "marker": "BNGsim local carry (lanl/bngsim#1215)",
-      "issue": "https://github.com/lanl/bngsim/issues/1215",
-      "upstream_status": "reported: https://github.com/vnmakarov/mir/issues/494 (2026-10-29, with c2mir's plain free of blocks from MIR_malloc), open as of 2026-11-30; a pull request with a fix, https://github.com/vnmakarov/mir/pull/501 (2026-11-30, takes every allocation and free in c2mir through the context's allocator), open as of 2026-11-30; upstream master dc2c763f (2026-10-23), the pin since lanl/bngsim#1490, still has the code this replaces.",
-      "summary": "c2mir's preprocessor allocates its macro, macro-call and #if records with plain malloc and writes through the result unchecked, so a failed allocation there is a segfault, out of reach of the allocator MirJit hands MIR. The carry checks each and reports a null through MIR's error function as an allocation error, as c2mir_calloc already does, so MirJit raises its out-of-memory error. new_macro_call and new_ifstate take c2m_ctx for it.",
-      "reapply": "A refresh rewrites c2mir.c from upstream and drops the checks; scripts/vendor_mir.py --check fails while the marker is absent, and python/tests/test_mir_vendoring.py checks that every plain malloc of a struct in c2mir.c is checked. Re-add the three checks (and the c2m_ctx parameter where the function lacks one). If upstream has merged https://github.com/vnmakarov/mir/pull/501 (c2mir.c then has no plain malloc), drop this entry instead, and change test_c2mir_checks_every_struct_it_mallocs, which expects at least three.",
-      "upstream_file_sha256": "a81f2ea986efee95f1fb065071d4f552ea8fee0f96f6fa6d8eae651b33ef3569",
-      "upstream_file_sha256_note": "sha256 of c2mir/c2mir.c as vendored from the pinned commit, before the carry. A refresh whose file matches this is upstream-unchanged, so the carry re-applies verbatim; a different hash means read the new code first."
-    },
-    {
-      "file": "mir-gen-x86_64.c",
-      "function": "nop_pats (target_translate's loop-head padding)",
-      "marker": "BNGsim local carry (lanl/bngsim#1216)",
-      "issue": "https://github.com/lanl/bngsim/issues/1216",
-      "upstream_status": "reported: https://github.com/vnmakarov/mir/pull/497 (2026-10-30, a pull request with the same two entries), open as of 2026-11-30; upstream master dc2c763f (2026-10-23), the pin since lanl/bngsim#1490, still has the register forms.",
-      "summary": "From -O2, target_translate aligns the head of each innermost loop to an 8-byte boundary with 0 to 7 bytes of NOPs from nop_pats. Upstream's 3- and 4-byte entries are the register forms of NOP, 0F 1F C0 (nopl %eax) and 48 0F 1F C0 (nopq %rax). x86-64 CPUs execute them, but Rosetta 2 raises SIGILL on both, so an x86_64 process on Apple Silicon died the first time it ran a 3- or 4-byte pad (one reached by falling into the loop; a jump to the label skips it). The carry uses the memory forms Intel recommends for those lengths, 0F 1F 00 and 0F 1F 40 00, as upstream's 5- to 7-byte entries already do: the same lengths, and a NOP reads no memory.",
-      "reapply": "If upstream's nop_pats still has 0F 1F C0 or 48 0F 1F C0, set entries 3 and 4 to \"\\x0f\\x1f\\x00\" and \"\\x0f\\x1f\\x40\\x00\" with the marker comment. If upstream moved to memory forms, drop this entry and keep test_mir_x86_64_loop_padding_is_intels_recommended_nops as the guard.",
-      "upstream_file_sha256": "1bddb6b9703587f0875084cf7a274cbb246b4e56e1cb0bc22b173a778f231329",
-      "upstream_file_sha256_note": "sha256 of mir-gen-x86_64.c as vendored from the pinned commit, before the carry. A refresh whose file matches it can re-apply the carry verbatim; one that doesn't means upstream rewrote the file, so read nop_pats first."
-    },
-    {
       "file": "mir-gen-aarch64.c",
       "function": "target_translate, out_insn (with new label_ref_offset, label_ref_reach_p, far_label_ref_need, mark_far_label_refs, check_label_refs_reach, invert_short_branch)",
       "marker": "BNGsim local carry (lanl/bngsim#1575)",
       "issue": "https://github.com/lanl/bngsim/issues/1575",
-      "upstream_status": "proposed upstream as https://github.com/vnmakarov/mir/pull/503 (2026-12-01), open as of 2026-12-01. The pull request at 84005827 emits the same code as the carry; it differs in its comments, in returning early from mark_far_label_refs for a function under 1 MiB of code (where every short branch reaches its label, so the counting pass marks none), in dropping label_ref_reach_p's growth argument, which is always 0, and in dropping a bitmap_clear in target_bb_translate_start that has nothing to clear. Upstream master dc2c763f (2026-10-23), the pin since lanl/bngsim#1490, still masks each label offset unchecked in target_translate.",
+      "upstream_status": "proposed upstream as https://github.com/vnmakarov/mir/pull/503 (2026-12-01), open as of 2026-12-03. The pull request at 84005827 emits the same code as the carry; it differs in its comments, in returning early from mark_far_label_refs for a function under 1 MiB of code (where every short branch reaches its label, so the counting pass marks none), in dropping label_ref_reach_p's growth argument, which is always 0, and in dropping a bitmap_clear in target_bb_translate_start that has nothing to clear. Upstream master b1360f38 (2026-12-02), the pin, still masks each label offset unchecked in target_translate.",
       "summary": "target_translate encodes each branch in one pass and masks its offset to the insn's field: 19 bits of words for b.cond, cbz, cbnz and adr (+-1 MiB), 26 for b (+-128 MiB). A conditional branch over more than a megabyte of code went to a wrong address: BIOMD0000000471's forward-sensitivity run (25.8 MB of C in one function, MIR level 0) died with a bus error, and an if over 100,000 statements returned the wrong number without an error. The carry translates a second time when any short branch is that far, with each such branch, and each that the first ones' growth could push out of reach (8 bytes each: the extra insn and up to 4 bytes of a jump table's 8-byte alignment; a counting pass finds the least such set in linear time), emitted as the opposite condition over a b (b.cond flips the condition's low bit, cbz and cbnz swap); then it checks every label offset against its insn's reach and reports one out of reach (an adr, which has no longer form, or a b past 128 MiB) through MIR's error function, which MirJit turns into a RuntimeError. Functions under 1 MiB of code translate once, as before.",
       "reapply": "If upstream has merged https://github.com/vnmakarov/mir/pull/503 (mir-gen-aarch64.c then defines check_label_refs_reach, and target_translate calls it before the & 0x7ffff / & 0x3ffffff masks, which stay), drop this entry and keep python/tests/test_mir_equivalence.py's #1575 tests, which run on the macOS arm64 MIR leg, and test_mir_vendoring.py::test_mir_aarch64_label_insns_are_ones_the_far_branch_carry_handles. Otherwise, if upstream's target_translate still sets label offsets with a bare & 0x7ffff / & 0x3ffffff, re-apply the carry (search the marker in the carrying commit). If upstream relaxes or checks them another way, compare with the carry, drop this entry if it covers the same cases, and keep the same tests. test_mir_vendoring.py::test_mir_aarch64_label_insns_are_ones_the_far_branch_carry_handles fails if a refresh encodes a label on an insn the carry does not know.",
-      "upstream_file_sha256": "71c438fb75f5f6f30e6250ccf3dd77024a5d304992a3a826cf3bd6bf818ad881",
+      "upstream_file_sha256": "5ad9599d5c01624dddae7081edac658f99bdb5add6ed19df3122cbd8b58cb5d7",
       "upstream_file_sha256_note": "sha256 of mir-gen-aarch64.c as vendored from the pinned commit, before the carry. A refresh whose file matches it can re-apply the carry verbatim; one that doesn't means upstream rewrote the file, so read target_translate first."
-    },
-    {
-      "file": "mir-gen-aarch64.c",
-      "function": "target_make_prolog_epilog",
-      "marker": "BNGsim local carry (lanl/bngsim#1575, the link register)",
-      "issue": "https://github.com/lanl/bngsim/issues/1575",
-      "upstream_status": "proposed upstream by another contributor as https://github.com/vnmakarov/mir/pull/499 (2026-11-23, the same test of LINK_HARD_REG added to the leaf shortcut), open as of 2026-11-30; upstream master dc2c763f, the pin since lanl/bngsim#1490, still has the shortcut without it.",
-      "summary": "target_call_used_hard_reg_p counts x30, the link register, as caller-saved, so the register allocator may give it to a value; the prologue saves it and the epilogue restores it. But target_make_prolog_epilog skips both for a leaf function that needs no callee-saved register and no stack slot, so a leaf function the allocator gave x30 to returned to whatever value x30 held last: SIGBUS at every MIR level, for a leaf function whose integer values fill every caller-saved register, x30 included, without needing a callee-saved one. The carry keeps the prologue and epilogue when x30 is among the used hard registers. A function that does not use x30 is unchanged.",
-      "reapply": "If upstream's leaf shortcut in target_make_prolog_epilog still ignores x30 (LINK_HARD_REG), add !bitmap_bit_p (used_hard_regs, LINK_HARD_REG) to it with the marker. If upstream now fixes x30 another way (making it fixed, or saving it), drop this entry and keep python/tests/test_mir_equivalence.py::test_a_leaf_function_that_uses_the_link_register_returns_to_its_caller. If upstream's shortcut now tests LINK_HARD_REG as the carry does (https://github.com/vnmakarov/mir/pull/499), drop this entry and keep the same pytest.",
-      "upstream_file_sha256": "71c438fb75f5f6f30e6250ccf3dd77024a5d304992a3a826cf3bd6bf818ad881",
-      "upstream_file_sha256_note": "sha256 of mir-gen-aarch64.c as vendored from the pinned commit, before the carry. A refresh whose file matches it can re-apply the carry verbatim; one that doesn't means upstream rewrote the file, so read target_make_prolog_epilog first."
     }
   ],
   "notes": [

@@ -16,6 +16,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import threading
 import warnings
 from collections.abc import Callable, Iterable, Iterator
@@ -75,6 +76,43 @@ def _empty_psa_diagnostics() -> dict[str, Any]:
         "peak_population": 0.0,
         "activation_crossed": False,
     }
+
+
+def _stacked_psa_diagnostics(runs: list[dict[str, Any]], replicates: bool) -> dict[str, Any]:
+    """The one PSA report of a stack of runs, from each run's own (issue #1953).
+
+    ``active`` is whether any run used partial scaling, ``peak_population`` the
+    largest, ``activation_crossed`` whether any run crossed, and ``time`` the
+    horizon the runs that used it share (NaN where they differ). Where the
+    rows are *replicates* of one run, the two event integrals are the runs'
+    sums and ``speedup`` the ratio of the sums: the would-be exact events of
+    the ensemble over its scaled ones. Rows of a scan, or of different methods
+    or settings, have no one ratio (pooled, the row with the most events
+    decides it, and it is no row's), so there the integrals and ``speedup``
+    are NaN. The per-reaction lists stay empty either way. A stack in which no
+    run used partial scaling reports the inactive dict.
+
+    Started from the inactive dict and left there, ``time`` and both integrals
+    read 0.0 beside ``active = True``: a run that took no time and fired nothing.
+    """
+    summary = _empty_psa_diagnostics()
+    active = [run for run in runs if run.get("active")]
+    if not active:
+        return summary
+    nan = float("nan")
+    times = {float(run.get("time", nan)) for run in active}
+    summary["active"] = True
+    summary["time"] = times.pop() if len(times) == 1 else nan
+    summary["exact_event_integral"] = summary["scaled_event_integral"] = nan
+    if replicates:
+        exact = math.fsum(float(run.get("exact_event_integral", 0.0)) for run in active)
+        scaled = math.fsum(float(run.get("scaled_event_integral", 0.0)) for run in active)
+        summary["exact_event_integral"] = exact
+        summary["scaled_event_integral"] = scaled
+        summary["speedup"] = exact / scaled if scaled > 0.0 else nan
+    summary["peak_population"] = max(float(run.get("peak_population", 0.0)) for run in active)
+    summary["activation_crossed"] = any(run.get("activation_crossed") for run in active)
+    return summary
 
 
 def _psa_diagnostics_from_core(ssa_diag: Any) -> dict[str, Any]:
@@ -2817,12 +2855,19 @@ class Result:
         observable's variance-inflation ratio ``ρ`` (from a calibration/anchor
         run) via :func:`bngsim.psa_cost_decision`.
 
-        On a stacked batch (:meth:`squeeze`, ``squeeze=True``) the per-run
-        statistics are not combined into one: ``active`` is whether any run
-        used partial scaling, ``peak_population`` the largest and
-        ``activation_crossed`` whether any run crossed, and the per-reaction
-        lists, the integrals and ``speedup`` are left empty (NaN). Each run's
-        own report is in :attr:`psa_diagnostics_per_run`.
+        On a stacked batch (:meth:`squeeze`, ``squeeze=True``): ``active`` is
+        whether any run used partial scaling, ``peak_population`` the largest,
+        ``activation_crossed`` whether any run crossed, and ``time`` the
+        horizon of each run (NaN where the runs' differ). Where the rows are
+        replicates of one run (``run_replicates(..., squeeze=True)``; the rule
+        is :meth:`check`'s), ``exact_event_integral`` and
+        ``scaled_event_integral`` are the runs' sums, over ``time`` once per
+        run, and ``speedup`` is the ratio of those sums: the ensemble's
+        event-rate ratio, which :func:`bngsim.psa_cost_decision` takes as it
+        takes one run's. Rows of a scan or a batch, or of different methods or
+        settings, have no one ratio, so there the two integrals and ``speedup``
+        are NaN. The per-reaction lists are left empty. Each run's own report
+        is in :attr:`psa_diagnostics_per_run`.
         """
         return self._psa_diagnostics
 
@@ -4481,6 +4526,13 @@ class Result:
         result._record_frozen = record_parts
         result._record_differs = rows_differ
         result._record_seeds = row_seeds
+        if psa_runs is not None:
+            # The stack's report from its runs, as squeeze makes it, by the
+            # record the file holds: a file written before issue #1953 has 0.0
+            # for the stack's time and integrals.
+            result._psa_diagnostics = _stacked_psa_diagnostics(
+                psa_runs, _record.replicates(result)[0] is True
+            )
         result._source_text = model_text
         result._notices = notices
         logger.info(
@@ -4948,21 +5000,16 @@ class Result:
         out._volume_record_missing = next(
             (r._volume_record_missing for r in results if r._volume_record_missing), None
         )
-        # Each run's PSA report is kept as it was. The stack's own report says
-        # only what the runs agree on without a choice of statistic: whether any
-        # used partial scaling, the largest peak, whether any crossed the
-        # activation level. Dropped, a stack of PSA runs read as inactive, as if
+        # Each run's PSA report is kept as it was, and the stack's own report is
+        # made from them (_stacked_psa_diagnostics), by the record squeeze_into
+        # gave it above. Dropped, a stack of PSA runs read as inactive, as if
         # it had run exact SSA. A stack of stacks keeps every run's report.
         runs = [run for r in results for run in r.psa_diagnostics_per_run]
         out._psa_diagnostics_runs = runs
         if any(run.get("active") for run in runs):
-            summary = _empty_psa_diagnostics()
-            summary["active"] = True
-            summary["peak_population"] = max(
-                float(run.get("peak_population", 0.0)) for run in runs
+            out._psa_diagnostics = _stacked_psa_diagnostics(
+                runs, _record.replicates(out)[0] is True
             )
-            summary["activation_crossed"] = any(run.get("activation_crossed") for run in runs)
-            out._psa_diagnostics = summary
         return out
 
     # ─── Names that are not the API (issue #1700) ──────────────────

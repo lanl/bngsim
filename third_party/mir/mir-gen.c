@@ -2850,13 +2850,18 @@ static void finish_ssa (gen_ctx_t gen_ctx) {
    (skipping moves) are memory address.  Collect insns which bb_insn uses are memory in
    bb_mem_insns. */
 static int collect_addr_uses (gen_ctx_t gen_ctx, bb_insn_t bb_insn,
-                              VARR (bb_insn_t) * bb_mem_insns) {
+                              VARR (bb_insn_t) * bb_mem_insns, size_t var_size) {
   int res = TRUE;
 
   gen_assert (MIR_addr_code_p (bb_insn->insn->code) || move_p (bb_insn->insn));
   for (ssa_edge_t se = bb_insn->insn->ops[0].data; se != NULL; se = se->next_use) {
     if (se->use->insn->ops[se->use_op_num].mode == MIR_OP_VAR_MEM) {
       gen_assert (move_code_p (se->use->insn->code) && se->use_op_num <= 1);
+      /* A store of less than the whole pseudo changes only part of it, but
+         transform_addrs would make it an assignment of the whole pseudo: */
+      if (se->use_op_num == 0
+          && _MIR_type_size (gen_ctx->ctx, se->use->insn->ops[0].u.var_mem.type) < var_size)
+        res = FALSE;
       if (bb_mem_insns != NULL) VARR_PUSH (bb_insn_t, bb_mem_insns, se->use);
       continue;
     }
@@ -2874,14 +2879,25 @@ static int collect_addr_uses (gen_ctx_t gen_ctx, bb_insn_t bb_insn,
 static int addr_eliminable_p (gen_ctx_t gen_ctx, bb_insn_t bb_insn,
                               VARR (bb_insn_t) * bb_mem_insns) {
   int res = TRUE;
+  MIR_insn_t insn = bb_insn->insn;
+  /* The size of what the addr insn addresses: a part of the pseudo for addr8,
+     addr16 and addr32. */
+  size_t var_size
+    = (insn->code == MIR_ADDR8    ? 1
+       : insn->code == MIR_ADDR16 ? 2
+       : insn->code == MIR_ADDR32 ? 4
+                                  : _MIR_type_size (gen_ctx->ctx,
+                                                    MIR_reg_type (gen_ctx->ctx,
+                                                                  insn->ops[1].u.var - MAX_HARD_REG,
+                                                                  curr_func_item->u.func)));
 
   bitmap_clear (temp_bitmap2);
   VARR_TRUNC (bb_insn_t, temp_bb_insns2, 0);
   if (bb_mem_insns != NULL) VARR_TRUNC (bb_insn_t, bb_mem_insns, 0);
-  if (!collect_addr_uses (gen_ctx, bb_insn, bb_mem_insns)) res = FALSE;
+  if (!collect_addr_uses (gen_ctx, bb_insn, bb_mem_insns, var_size)) res = FALSE;
   while (VARR_LENGTH (bb_insn_t, temp_bb_insns2) != 0) {
     bb_insn_t copy_bb_insn = VARR_POP (bb_insn_t, temp_bb_insns2);
-    if (!collect_addr_uses (gen_ctx, copy_bb_insn, bb_mem_insns)) res = FALSE;
+    if (!collect_addr_uses (gen_ctx, copy_bb_insn, bb_mem_insns, var_size)) res = FALSE;
   }
   return res;
 }
@@ -3492,7 +3508,10 @@ static int mem_av_trans_func (gen_ctx_t gen_ctx, bb_t bb) {
       alias_p = FALSE;
       insn = VARR_GET (mem_expr_t, mem_exprs, nel)->insn;
       mem_ref = insn->ops[0].mode == MIR_OP_VAR_MEM ? &insn->ops[0] : &insn->ops[1];
-      FOREACH_BITMAP_BIT (bi2, bb->gen, nel2) { /* consider only stores */
+      /* Check every store of the BB, not only the ones still available at its end:
+         a store made unavailable by a later store which may alias it still changed
+         memory, and may-alias is not transitive (alias 0 aliases anything). */
+      FOREACH_BITMAP_BIT (bi2, bb->kill, nel2) { /* consider only stores */
         mem_insn = VARR_GET (mem_expr_t, mem_exprs, nel2)->insn;
         if (mem_insn->ops[0].mode == MIR_OP_VAR_MEM
             && may_mem_alias_p (mem_ref, &mem_insn->ops[0])) {
@@ -3542,6 +3561,7 @@ static void calculate_memory_availability (gen_ctx_t gen_ctx) {
   for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb)) {
     DEBUG (2, { fprintf (debug_file, "  BB%lu:\n", (unsigned long) bb->index); });
     bitmap_clear (bb->gen);
+    bitmap_clear (bb->kill); /* all stores of the BB, for mem_av_trans_func */
     for (bb_insn_t bb_insn = DLIST_HEAD (bb_insn_t, bb->bb_insns); bb_insn != NULL;
          bb_insn = DLIST_NEXT (bb_insn_t, bb_insn)) {
       MIR_insn_t insn = bb_insn->insn;
@@ -3566,6 +3586,7 @@ static void calculate_memory_availability (gen_ctx_t gen_ctx) {
       e->mem_num = (uint32_t) mem_num;
       e->next = NULL;
       VARR_PUSH (mem_expr_t, mem_exprs, e);
+      if (insn->ops[0].mode == MIR_OP_VAR_MEM) bitmap_set_bit_p (bb->kill, mem_num);
       if (insn->ops[0].mode == MIR_OP_VAR_MEM || insn->ops[1].mode == MIR_OP_VAR_MEM)
         update_mem_availability (gen_ctx, bb->gen, bb_insn);
     }

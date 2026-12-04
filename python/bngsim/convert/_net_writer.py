@@ -153,7 +153,8 @@ def capability_report(
     if n_events:
         dropped.append(
             f"{n_events} event(s) — events define simulation protocol, not the "
-            "network channel; emit them as a SED-ML sidecar instead"
+            "network channel; bngsim.convert.sbml_to_bngl carries the ones that fire "
+            "at fixed times, as BNGL actions"
         )
 
     # Aggregate per category so a 200-species model yields one readable note, not 200.

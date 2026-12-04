@@ -2915,11 +2915,6 @@ static const char *nop_pats[] = {
   "",
   "\x90" /* 1:nop */,
   "\x66\x90", /* 2: xchg ax,ax */
-  /* BNGsim local carry (lanl/bngsim#1216): the memory forms Intel recommends for
-     3 and 4 bytes, as entries 5-7 already are.  Upstream has the register forms
-     here, 0f 1f c0 (nopl eax) and 48 0f 1f c0 (nop rax), and Rosetta 2 raises
-     SIGILL on both: an x86_64 process on Apple Silicon died the first time it
-     ran a 3- or 4-byte pad.  */
   "\x0f\x1f\x00" /* 3: nopl (%rax) */,
   "\x0f\x1f\x40\x00" /* 4: nopl 0x0(%rax) */,
   "\x0f\x1f\x44\x00\x00" /* 5: nopl 0x0(%rax,%rax,1) */,

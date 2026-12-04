@@ -51,16 +51,19 @@ Modified:      No source changes. The CLI, tests, and examples are pruned and on
                (third_party/rulemonkey/VENDOR.json).
 
 --------------------------------------------------------------------------------
-MIR — lightweight JIT compiler (optional micro-JIT backend, default OFF)
+MIR — lightweight JIT compiler (micro-JIT backend for compiled code)
 --------------------------------------------------------------------------------
 Upstream:      https://github.com/vnmakarov/mir
-Version:       439a90a2
+Version:       b1360f38
 License:       MIT — Copyright (c) 2018-2024 Vladimir Makarov
 In repository: third_party/mir/
 License text:  third_party/mir/LICENSE
-Modified:      No. The upstream tree is pruned to the translation units BNGsim
-               builds (third_party/mir/VENDOR.json). The MIR backend is gated
-               behind the BNGSIM_ENABLE_MIR CMake option and is OFF by default.
+Modified:      Yes: two local changes, in mir.c and mir-gen-aarch64.c, each
+               marked in the source and listed under local_carries in
+               third_party/mir/VENDOR.json. The upstream tree is pruned to the
+               files BNGsim builds. The backend is built when the
+               BNGSIM_ENABLE_MIR CMake option is on, which the published wheels
+               turn on; a source build leaves it off by default.
 
 --------------------------------------------------------------------------------
 ExprTk — C++ Mathematical Expression Toolkit Library
