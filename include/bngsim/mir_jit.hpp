@@ -320,8 +320,9 @@ inline void *mir_realloc_counted(void *ptr, size_t, size_t new_size, void *) {
                          new_size);
 }
 
-// c2mir frees some of what it allocates through the context's allocator with
-// plain free(), so mir_alloc must stay on the C heap.
+// mir_alloc stays on the C heap: until vnmakarov/mir#501 (in the pin from
+// b1360f38), c2mir freed some of what it allocated through the context's
+// allocator with plain free().
 inline MIR_alloc_t mir_alloc() {
     static struct MIR_alloc plain = {mir_malloc, mir_calloc, mir_realloc, mir_free, nullptr};
     static struct MIR_alloc counted = {mir_malloc_counted, mir_calloc_counted, mir_realloc_counted,

@@ -19,7 +19,7 @@ MIR_DIR = BNGSIM_ROOT / "third_party" / "mir"
 MIR_VENDOR_METADATA = MIR_DIR / "VENDOR.json"
 CMAKE_LISTS = BNGSIM_ROOT / "CMakeLists.txt"
 
-PINNED_COMMIT = "dc2c763f1c8bc746102ce87933d866335f9e6c06"
+PINNED_COMMIT = "b1360f38e4e041b3f79a34e4ddee965214b5eace"
 UPSTREAM_REMOTE = "https://github.com/vnmakarov/mir.git"
 
 # The three translation units CMake compiles.
@@ -81,11 +81,12 @@ def test_mir_vendor_metadata_shape():
 def test_mir_local_carries_are_still_applied():
     """Every declared local carry must still be present in the vendored file.
 
-    Five carries today: issue #1215's two (in mir.c and c2mir/c2mir.c), issue
-    #1216's loop-padding NOPs in mir-gen-x86_64.c, and issue #1575's two in
-    mir-gen-aarch64.c (far branches; the link register in leaf functions).
-    Issue #413's was
-    dropped when upstream merged it (vnmakarov/mir#468). Checksum anchors cannot
+    Two carries today: issue #1215's accessor for the default code allocator
+    in mir.c, and issue #1575's far branches in mir-gen-aarch64.c. Issue #413's
+    was dropped when upstream merged it (vnmakarov/mir#468), and at b1360f38
+    three more were: #1215's c2mir.c checks (vnmakarov/mir#501), #1216's
+    loop-padding NOPs (vnmakarov/mir#497) and #1575's link register in leaf
+    functions (vnmakarov/mir#499). Checksum anchors cannot
     guard a carry — a refresh rewrites the file from upstream AND re-anchors it,
     so the patch vanishes with the tree still matching its own metadata. Each
     entry names a ``marker`` comment the patch itself carries; grepping for it is
@@ -225,18 +226,18 @@ def test_mir_x86_64_loop_padding_is_intels_recommended_nops():
 
     From -O2, ``target_translate`` aligns the head of each innermost loop to a
     ``LOOP_ALIGN`` (8) byte boundary, padding with ``nop_pats[n]`` for n = 0..7.
-    Upstream's 3- and 4-byte entries are the register forms ``0F 1F C0`` (nopl
+    Upstream's 3- and 4-byte entries were the register forms ``0F 1F C0`` (nopl
     %eax) and ``48 0F 1F C0`` (nopq %rax). An x86-64 CPU runs them, but Rosetta 2
     raises SIGILL on both, so an x86_64 Python on Apple Silicon died the first
     time it ran a 3- or 4-byte pad, and never at -O0 or -O1, which pad nothing.
-    The carry (VENDOR.json ``local_carries``) uses the memory forms Intel
-    recommends, as upstream's 5- to 7-byte entries already are.
+    A local carry used the memory forms Intel recommends, as upstream's 5- to
+    7-byte entries already were, until upstream took the same two entries
+    (vnmakarov/mir#497, in the pin since b1360f38). This keeps them.
 
     A source-level assertion, because no CI leg runs x86_64 code under Rosetta.
     """
     src = (MIR_DIR / "mir-gen-x86_64.c").read_text()
-    # Comments out, so the carry's note quoting the old bytes is not read as an
-    # entry.
+    # Comments out, so a note quoting other bytes is not read as an entry.
     code = re.sub(r"/\*.*?\*/", " ", src, flags=re.S)
     # Exactly one definition, of 8: a later #undef and #define, or one per #if
     # branch, would let a pad outgrow the table checked below.
@@ -264,7 +265,7 @@ def test_mir_x86_64_loop_padding_is_intels_recommended_nops():
     assert len(entries) == len(INTEL_RECOMMENDED_NOPS) and not wrong, (
         f"nop_pats is not Intel's recommended NOPs ({len(entries)} entries): "
         f"{'; '.join(wrong)}. Rosetta 2 raises SIGILL on the register forms "
-        "0f 1f c0 and 48 0f 1f c0; see VENDOR.json local_carries (#1216)."
+        '0f 1f c0 and 48 0f 1f c0 (#1216); MIR_VENDORING.md, "Past carries".'
     )
 
 
@@ -335,18 +336,32 @@ def test_cmake_sizes_the_mir_code_reservation():
     assert mir_c.count("#define MIR_CODE_RESERVE_SIZE") == 2
 
 
-def test_c2mir_checks_every_struct_it_mallocs():
+def test_c2mir_allocates_only_through_the_contexts_allocator():
     """Issue #1215: c2mir's preprocessor allocated its macro, macro-call and #if
     records with plain malloc and wrote through the result unchecked, so running
-    out there was a segfault the allocator MirJit hands MIR never sees. The
-    local carry checks each; this is the check a refresh that adds another
-    unchecked one fails."""
-    lines = (MIR_DIR / "c2mir" / "c2mir.c").read_text().splitlines()
-    struct_malloc = re.compile(r"\bmalloc \(sizeof \(struct \w+\)\);")
-    mallocs = [i for i, line in enumerate(lines) if struct_malloc.search(line)]
-    assert len(mallocs) >= 3
-    for i in mallocs:
-        var = re.search(r"(\w+) = malloc \(", lines[i]).group(1)
-        following = [line for line in lines[i + 1 : i + 5] if line.strip()]
-        assert following[0].strip().startswith(f"if ({var} == NULL)"), (i + 1, lines[i])
-        assert "(MIR_alloc_error," in following[1], (i + 1, lines[i])
+    out there was a segfault the allocator MirJit hands MIR never sees, and it
+    freed blocks it got from MIR_malloc with plain free (vnmakarov/mir#494). A
+    local carry checked the three mallocs until upstream took every allocation
+    and free in c2mir through the context's allocator (vnmakarov/mir#501, in the
+    pin since b1360f38), where MirJit's allocator reports a failure. A refresh
+    that brings back a plain malloc, calloc, realloc or free fails this."""
+    src = (MIR_DIR / "c2mir" / "c2mir.c").read_text()
+    # Comments, string literals and character literals out, so prose naming
+    # malloc is not a call and a '"' does not open a string; each keeps its
+    # newlines, so a line number below is the file's.
+    code = re.sub(
+        r"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'",
+        lambda m: " " + "\n" * m.group(0).count("\n"),
+        src,
+        flags=re.S,
+    )
+    plain = [
+        (code.count("\n", 0, m.start()) + 1, m.group(0))
+        for m in re.finditer(r"(?<![\w.>])(malloc|calloc|realloc|free)\s*\(", code)
+    ]
+    assert plain == [], f"c2mir.c calls the C allocator directly at (line, call): {plain}"
+    # The helper the records now come from checks for a null and reports it
+    # through c2mir's alloc_error. Under MirJit, mir_allocated reports it first.
+    helper = code[code.index("static void *c2mir_malloc (") :]
+    helper = helper[: helper.index("\n}") + 2]
+    assert "if (mem == NULL) alloc_error (c2m_ctx," in helper, helper
