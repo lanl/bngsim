@@ -1777,10 +1777,12 @@ class SteadyStateMarcher {
                 converged = stops_at(y_data, *residual_out);
             }
             // So is a march that waits for masked inputs (issue #2074), whose
-            // inputs are asked at the same doubling counts. With the inputs
-            // at rest and a kept species coming within its tolerance between
-            // the 1,024th and 2,048th steps it passed, a march called stalled
-            // at the 2,005th came back unconverged 2e-9 from its steady state.
+            // inputs are asked only at the 1st, 2nd, 4th, ... step at which
+            // the kept species pass and the inputs do not (inputs_steps). With
+            // the inputs at rest and a kept species coming within its
+            // tolerance between the 1,024th and 2,048th such step, a march
+            // called stalled at the 2,005th came back unconverged, X 2e-9
+            // (relative) from its steady state.
             if (waits_for_inputs_ && !inputs_asked && *residual_out < tol) {
                 converged = ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y_data, tol);
             }

@@ -1017,9 +1017,9 @@ def test_a_network_that_does_not_settle_is_given_up_on_as_with_no_mask():
     assert ss.n_steps < 10_000
 
 
-# I creeps to c = 1e12 at lam = 1e-10 from 1e-10 above it: its rate, 1e-8, is
+# I creeps to c = 1e12 at lam = 1e-10 from 1e-10 (relative) above it: its rate, 1e-8, is
 # over tol and stays there, so its residual does not fall. X' = ks I/c - kd X
-# reads I, X* = ks/kd = 2 from 1e-6 above it, its rate (1e-10) under tol from
+# reads I, X* = ks/kd = 2 from 2e-6 (1e-6 relative) above it, its rate (1e-10) under tol from
 # the start. U and V ring on at w and nothing reads them; they set the steps.
 STALL_BETWEEN_ASKS = """begin parameters
     1 lam 1.0e-10
@@ -1057,12 +1057,13 @@ end groups
 
 def test_a_march_that_waits_for_inputs_is_asked_where_it_stalls(tmp_path):
     # Issue #2074. X passes from the first step and the inputs are asked at
-    # the 1st, 2nd, 4th, ... step it passes: the Newton step moves X by more
-    # than its tolerance up to the 1,385th (X 1e-8 above X*), and by less
-    # from there. I's residual does not fall, so the march is called stalled
-    # at the 2,005th, between the asks at the 1,024th and the 2,048th, and
-    # came back unconverged at X 2e-9 above X*. Asked where it stalled, as
-    # the default criterion's march is, it is converged there.
+    # the 1st, 2nd, 4th, ... step at which it passes and I does not: the
+    # Newton step moves X by more than its tolerance up to the 1,385th (X
+    # 1e-8 relative above X*), and by less from there. I's residual does not
+    # fall, so the march is called stalled at the 2,005th, between the asks
+    # at the 1,024th and the 2,048th, and came back unconverged at X 2e-9
+    # relative above X*. Asked where it stalled, as the default criterion's
+    # march is, it is converged there.
     ss = _sim(tmp_path, STALL_BETWEEN_ASKS).steady_state(
         mask=["X()"], method="integration", criterion="residual", max_time=1e12
     )
