@@ -420,6 +420,29 @@ end
     assert sim.current_time == met.result.time[-1]
 
 
+@pytest.mark.parametrize("trigger", ["time > 1", "A < 90"])
+def test_a_trigger_already_true_at_the_crossing_does_not_hold_the_stop_back(trigger):
+    """The event fired near t = 1 and its trigger stays true: none rises at
+    the crossing of ``A < 50``, so the row there holds the condition and the
+    run ends at the crossing, 6.93, with B = 7. Main ended at the sample
+    after it, 7."""
+    pytest.importorskip("antimony")
+    text = f"""
+model m
+  species A, B; compartment c; c = 1; A in c; B in c;
+  A = 100; B = 0; k = 0.1;
+  J0: A -> ; k*A;
+  E1: at ({trigger}): B = 7;
+end
+"""
+    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(text), method="ode")
+    sim.add_stop_condition("A < 50")
+    met = _stop(sim, t_span=(0, 100), n_points=101)
+    assert met.result.time[-1] == pytest.approx(HALF_AT, rel=1e-6)
+    assert met.result.species[-1][1] == 7.0
+    assert sim.current_time == met.result.time[-1]
+
+
 # A <-> B conserves A + B = 10: compared with 10, the total is met or not by
 # rounding. D and E decay, so the solver keeps stepping.
 _CONSERVED = """begin parameters
