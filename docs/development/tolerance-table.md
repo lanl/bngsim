@@ -26,16 +26,17 @@ too, apart from the count. "Keeping it current", at the end, has the commands.
 
 ## What the table shows
 
-- **Most constants are held by a test only loosely.** Of the 107, 56 are pinned
-  by a test, but only 8 on both sides (`kFarStartScales`,
-  `kOrderConfirmMargin`, `kComovingMinStretch`, `kCrossingsKept`, `kMarksKept`,
-  `kRestartMoveReach`, `kStateSwitchResolveMargin`, `kStateSwitchSmoothShare`).
+- **Most constants are held by a test only loosely.** Of the 107, 57 are pinned
+  by a test, but only 9 on both sides (`kFarStartScales`,
+  `kOrderConfirmMargin`, `kComovingMinStretch`, `kAssignedDifferenceStep`,
+  `kCrossingsKept`, `kMarksKept`, `kRestartMoveReach`,
+  `kStateSwitchResolveMargin`, `kStateSwitchSmoothShare`).
   The other 48 are held only against a move one way, most of them a large one.
-  34 decide something in a test that would pass at a nearby value, often at any
+  33 decide something in a test that would pass at a nearby value, often at any
   value over decades. 17 decide nothing in any test: no test runs their code, or
   their decision always goes the same way, as a cap no test reaches.
-- **More than a third have no reason written down.** 34 are derived, 13
-  measured, 20 set to make one case pass, and 40 have no reason stated in the
+- **More than a third have no reason written down.** 33 are derived, 13
+  measured, 20 set to make one case pass, and 41 have no reason stated in the
   code, the commits or the issues. Eleven rows have neither a reason nor a test:
   the five `kMaxNamed` caps, `kHeldProbeDoublings`, `kCrossingRetakesMost`,
   `kSlidesApart`, and three of #908's hold
@@ -65,9 +66,14 @@ Found along the way, and left for the maintainer to decide:
   `kStateSwitchHoldShare`, `kStateSwitchHoldGradKept` and
   `kStateSwitchHoldMaxSpecies` decide only a hold. One run that counts holds
   would settle it.
-- **`kAssignedDifferenceStep` does not set the step it names.** The three
-  difference steps of an event's assigned value are written `1e-6` at lines
-  10837, 10872 and 10916; the constant is read only by a rounding cap.
+- **`kAssignedDifferenceStep` did not set the step it names; since #2073 it
+  does.** The three difference steps of an event's assigned value, in a species
+  it reads, a parameter and the time, were written `1e-6`, and the constant was
+  read only by the rounding cap worked out from them, so the two could drift
+  apart. They read it now. The value did not change: with the build's flags,
+  `cvode_simulator.cpp` compiles to the same object file as before, byte for
+  byte (Apple clang, x86-64). Moving it, which #2073 did to measure its pin,
+  fails tests both ways within a factor of two.
 - **No guarantee covers a window inside one step.** A state switch's residual
   can open and close a window within one step, on the same side at both ends,
   where CVODES's root finder never sees it. Today's look inside a step and its
@@ -137,10 +143,11 @@ then. No test checks that today, and it stays open.
 **Read, not run.** Each row was found by reading the constant's code, its
 comment, the commit that added it, its issue and the tests. No constant was
 moved and no test was run, so a pin is a judgement from the test's assertion and
-its own numbers. Most margins ("against a rise past about 400") are worked out
-from those numbers rather than stated by the test, so they are approximate, and
-three cells say they rest on arithmetic alone. Moving each constant and running
-its tests would settle every pin; that is not done here.
+its own numbers. The one exception is `kAssignedDifferenceStep`, whose pin
+#2073 measured by moving it. Most margins ("against a rise past about 400") are
+worked out from those numbers rather than stated by the test, so they are
+approximate, and three cells say they rest on arithmetic alone. Moving each
+constant and running its tests would settle every pin; that is not done here.
 
 Line numbers are at 1627a15c. Where a later commit moved a constant, its name
 finds it.
@@ -201,7 +208,7 @@ stretch before one step takes it (#998, #1192), the comoving frames' codes
 | `kAssignedDerivativeRelTol` (4238) | 1e-9 of the difference itself | When an event's assigned value's derivative keeps too few digits and is taken again over wider steps | **none stated** | #767: `X + D` at X = 1e-9, D = 100, gave ∂c/∂X 0 for 1 | **reached only**: `test_event_assignment_derivative_step.py::test_a_dose_into_a_species_that_has_run_down` fails only past about 2e4 times | stays: an assignment's derivative, not a switch |
 | `kAssignedSmoothRelTol` (4243) | 1e-3 of what the value moves across the step | Whether an assigned value is smooth across its difference; where it steps or turns inside it, the run is refused (#915) | **set by a case**: 1e-4 refused 20% to 65% of conservation laws | #915: `u := piecewise(5, time >= T0 + 1, 0)` at its own fire instant | **reached only**: `test_event_value_time_step_sensitivity.py::test_a_step_at_the_fire_instant_is_refused`, `::test_a_difference_that_rounds_by_more_than_it_resolves_is_refused` | stays |
 | `kAssignedFlatSlope` (4247) | 1e-6 of the value's scale, per relative change of what is moved | When a value that leaves the point as a power of order 1.75 or more is taken as flat, not refused | **set by a case**: an earlier relative test did not bind beside a large offset | #915: a ramp squared in a parameter of 1e9 | **reached only**: `test_event_value_time_step_sensitivity.py::test_a_power_from_the_point_that_is_a_slope_across_the_step_is_not_flat`, `::test_a_value_that_is_flat_where_it_is_read` leave decades of room | stays |
-| `kAssignedDifferenceStep` (4249) | 1e-6 of what is moved | Meant as the difference step for an assigned value; it is read only by a rounding cap. The steps themselves are written `1e-6` at lines 10837, 10872 and 10916, so changing it would not move them | **derived**: the cap's argument | #915: `(X + Y) − Y` with Y = 1e9 up to 5% off | **reached only**, through the cap, as `kAssignedSmoothRelTol` | stays; the three steps should read it |
+| `kAssignedDifferenceStep` (4249) | 1e-6 of what is moved, each way: the species, the parameter or the fire time (that step floored at 1e-12) | The central difference of an event's assigned value: its step in each species the value reads, in each parameter and in the time, and the rounding cap of the smooth test, which is worked out from that step. Until #2073 the three steps were written `1e-6` and only the cap read the constant, so a change to it moved the cap and not the steps | **none stated** for 1e-6. The cap is derived from it | the species and parameter steps before the public history; the time's, 1e-6 of the fire time, #735's review (a floor of one time unit cost a microsecond-scale model 0.17%); the cap #915: `(X + Y) − Y` with Y = 1e9 up to 5% off | **pinned** both ways, to (5e-7, 2e-6), measured in #2073: at 5e-7 seven tests fail and at 2e-6 two, `test_event_value_time_step_sensitivity.py::test_a_difference_that_rounds_by_more_than_it_resolves_is_refused` at both; at 5e-7 also `::test_a_step_or_a_turn_past_half_the_difference_is_not_taken_for_flat` and `test_event_assignment_derivative_step.py::test_a_smooth_value_that_curves_inside_every_wide_step`. At 2e-7, ten fail, `test_event_value_time_step_sensitivity.py::test_a_sawtooth_whose_period_divides_the_difference_step_is_refused` among them; at 1e-5, five | stays: an assignment's derivative, not a switch |
 | `kEventShiftRelTol` (4254) | 1e-6, relative, of two `∂t*/∂p` | When two crossings' shifts are one; shifts that differ mean the order flips with the parameter, and the run is refused | **set by a case**: 1e-9 refused a trigger differenced beside values near 1,000 | #767's second review | **reached only**: `test_event_on_clock_switch_sensitivity.py::test_a_trigger_time_differenced_beside_values_near_a_thousand` fails below about 1e-9 | re-derived: G7; a time crossing's τ is exact (G2) |
 | `kEventShiftFloor` (4255) | 1e-9 of the event's own time | When a shift is no shift: 1e-17 beside an exact 0 | **set by a case** | #767's second review: an event at t = 1e-9 | **reached only**: `test_event_on_clock_switch_sensitivity.py::test_a_shift_that_is_rounding_is_not_a_disagreement` and `::test_a_fixed_switch_under_an_event_early_in_time_is_refused` bound it decades away | re-derived, as `kEventShiftRelTol` |
 | `kEventRootSlack` (4258) | 4 instants of `kSwitchInstantUlps`: 256·ε·max(abs(t), 1) | How long after a switch stop an event's root still counts as on it | **derived**: CVODES's root tolerance, 100·ε·(abs(t) + abs(h)); covered only while abs(h) is at most 1.56·max(abs(t), 1), which the comment does not note | #767 | **pinned** against a fall below about 0.52: `test_event_on_clock_switch_sensitivity.py::test_an_event_between_two_switch_times_one_instant_apart_is_refused` | re-derived: G7 gathers every root at a stop's instant; the number should come from CVODES's tolerance, h included |
