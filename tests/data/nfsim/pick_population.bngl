@@ -1,0 +1,36 @@
+# A pick from a population species comes from the System's generator (bngsim
+# issue #1438).
+#
+# P_pop is a population type: one molecule carries the count of all 1000, and
+# P_pop() -> 0 takes one from it. NFsim picks the reactant of such a rule
+# weighted by population, which here always lands on the one molecule, but the
+# pick takes a number from the stream, so the draw it comes from shows in every
+# later waiting time and choice of rule. L + R binding sits beside it. The model
+# is the hybrid one BioNetGen's generate_hybrid_model writes for P() lumped
+# into P_pop().
+begin model
+begin parameters
+  k1  1e-3
+  k2  1
+end parameters
+begin molecule types
+  L(r)
+  R(l)
+  P_pop()  population
+end molecule types
+begin species
+  L(r)     500
+  R(l)     500
+  P_pop()  1000
+end species
+begin observables
+  Molecules Pt P_pop()
+  Molecules LR L(r!1).R(l!1)
+end observables
+begin reaction rules
+  L(r) + R(l) -> L(r!1).R(l!1)  k1
+  P_pop() -> 0  k2
+end reaction rules
+end model
+
+writeXML()

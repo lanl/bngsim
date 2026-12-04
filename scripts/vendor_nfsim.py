@@ -621,6 +621,35 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-picks-from-system-rng",
+        "kind": "local",
+        "status": (
+            "Draw every reactant pick from the owning System's NfsimRNG, the stream the "
+            "waiting time and the choice of reaction draw from: ReactantList::pickRandom "
+            "and pickRandomFromPopulation, the RuleMonkey pair pick in "
+            "BasicRxnClass::pickRuleMonkeyMappingSets, and the whole-complex and "
+            "MatchOnce thinning draw in ReactionClass::fire. They drew from NFutil's "
+            "process-wide Mersenne Twister, which the host reseeded at every prepare, "
+            "so preparing one session moved another's picks; and seeded with the same "
+            "value as the System's stream, it ran in step with it, so a pick reused the "
+            "number that had chosen the reaction (GH #1438; RuleWorld/nfsim#124, #125). "
+            "A seeded trajectory changes wherever a reaction picks a reactant, and the "
+            "v1.14.3 compatibility mode draws in 1.14.3's order again; it matches "
+            "1.14.3's trajectories exactly where nothing else has changed since "
+            "1.14.3 (a population pick takes a draw now and took none in 1.14.3). "
+            "This is "
+            "upstream 9a2b938, in v2.0.0, written against the pinned base; upstream's "
+            "whole-complex fix (#149) draws the thinning from the System's stream too. "
+            "Drop it when the base moves past v2.0.0 (GH #519)."
+        ),
+        "commits": [
+            {
+                "commit": "fae25bbaf4fbb56ba6dcc2a68cde4617af14fe4f",
+                "summary": "bngsim: draw reactant picks from the System's generator",
+            },
+        ],
+    },
 )
 
 SUMMARY_PREVIEW_LIMIT = 12

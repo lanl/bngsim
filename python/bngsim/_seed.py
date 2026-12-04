@@ -25,7 +25,7 @@ import secrets
 _DEFAULT_EVENT_SEED = 0x9E3779B97F4A7C15
 
 
-# The bindings take a seed as ``uint64_t``. NFsim seeds its generators from 32
+# The bindings take a seed as ``uint64_t``. NFsim seeds its generator from 32
 # bits and refuses a larger seed itself (issue #1515).
 _MAX_SEED = 2**64 - 1
 
@@ -53,7 +53,7 @@ def _resolve_seed(seed: int | None) -> int:
     2**64 - 1 (:func:`_check_seed`).
 
     The fresh draw is 31 bits, so it is the same number on every backend:
-    NFsim seeds its generators from 32 bits, and refuses a seed past
+    NFsim seeds its generator from 32 bits, and refuses a seed past
     2**32 - 1 (issue #1515).
     """
     if seed is None:

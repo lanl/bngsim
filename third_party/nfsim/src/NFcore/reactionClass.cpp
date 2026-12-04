@@ -489,13 +489,14 @@ string ReactionClass::fire(double random_A_number, bool track) {
 	// counted per complex already (contextCountsPerComplex), nor under a total
 	// rate, which is the rule's whole rate by definition.  Draws only where a
 	// complex holds two or more matches, so every other run keeps its random
-	// stream (bngsim issue #1525).
+	// stream (bngsim issue #1525), and draws from the System's generator, as a
+	// pick does (bngsim issue #1438).
 	if ( !this->totalRateFlag ) {
 		for (unsigned int k=0; k<n_reactants; k++) {
 			if ( !(deletesWholeComplex[k] || matchOncePerReactant[k])
 			     || contextCountsPerComplex[k] || isPopulationType[k] ) continue;
 			int matches = countMatchesInComplex(k, mappingSet[k]->get(0)->getMolecule());
-			if ( matches > 1 && NFutil::RANDOM_INT(0, matches) != 0 ) {
+			if ( matches > 1 && system->getRNG().random_int(0, matches) != 0 ) {
 				++(System::NULL_EVENT_COUNTER);
 				return string("");
 			}

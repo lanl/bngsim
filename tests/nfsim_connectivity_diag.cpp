@@ -7,7 +7,6 @@
 
 #include "NFcore/NFcore.hh"
 #include "NFinput/NFinput.hh"
-#include "NFutil/NFutil.hh"
 
 using namespace NFcore;
 
@@ -177,7 +176,6 @@ int main(int argc, char* argv[]) {
         }
 
         system->seedRNG(options.seed);
-        NFutil::SEED_RANDOM(options.seed);
         system->registerOutputFileLocation(options.out_path);
         system->outputAllObservableNames();
         system->prepareForSimulation();

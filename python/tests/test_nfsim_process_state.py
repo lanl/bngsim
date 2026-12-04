@@ -268,15 +268,15 @@ def test_the_streams_work_after_a_failed_load(places, capfd):
     good.destroy()
 
 
-def _segments(xml: str, between=None):
-    """Session A at seed 7 to t = 5, then on to 10; ``between`` runs between
-    the two segments."""
+def _segments(xml: str, between=None, t_end: float = 10.0):
+    """Session A at seed 7 to ``t_end / 2``, then on to ``t_end``; ``between``
+    runs between the two segments."""
     a = bngsim.NfsimSession(xml)
     a.initialize(seed=7)
-    first = np.asarray(a.simulate(0.0, 5.0, 6).observables)
+    first = np.asarray(a.simulate(0.0, t_end / 2, 6).observables)
     if between:
         between()
-    rest = np.asarray(a.simulate(5.0, 10.0, 6).observables)
+    rest = np.asarray(a.simulate(t_end / 2, t_end, 6).observables)
     a.destroy()
     return np.concatenate([first, rest])
 
@@ -293,21 +293,32 @@ def _another_session(xml: str):
 
 def test_exchangeable_molecules_hide_which_one_is_picked():
     """The control: on simple_system every molecule a rule can fire on is like
-    every other, so which one the shared RNG picks never shows."""
+    every other, so which one is picked never shows, and this passed before the
+    picks had a generator of their own as well."""
     xml = str(_fixture("simple_system.xml"))
     np.testing.assert_array_equal(_segments(xml, _another_session(xml)), _segments(xml))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="#1438: ReactantList::pickRandom (reactantList.cpp L39, L46) and reaction.cpp "
-    "L771 draw from NFutil's process-wide Mersenne Twister, which prepare_system() "
-    "reseeds: a session prepared between another's segments moves its picks. A "
-    "re-vendor of NFsim that changes those draws turns this into an XPASS",
+@pytest.mark.parametrize(
+    ("name", "t_end"),
+    [
+        # The molecules a rule can fire on sit in aggregates of every size, so
+        # which one is picked shows in the observables.
+        ("tlbr_shared_rng.xml", 10.0),
+        # Every dimer is like every other, but whether a pick deletes its dimer
+        # is a draw of its own (issue #1525), and it shows in A_m.
+        ("pick_thinning.xml", 10.0),
+        # The A picked decides which bound count rises. By t = 5 nearly every B
+        # is bound, so the segments split at 0.05, with about 80 binding picks
+        # in the second one.
+        ("pick_bias.xml", 0.1),
+    ],
 )
-def test_another_session_between_segments_does_not_move_a_seeded_trajectory():
-    """In a TLBR model the molecules a rule can fire on sit in aggregates of
-    every size, so which one is picked shows in the observables."""
-    xml = str(_fixture("tlbr_shared_rng.xml"))
-    np.testing.assert_array_equal(_segments(xml, _another_session(xml)), _segments(xml))
+def test_another_session_between_segments_does_not_move_a_seeded_trajectory(name, t_end):
+    """Every draw of a session comes from its own generator (issue #1438). The
+    picks came from NFutil's process-wide one, which every prepare reseeded, so
+    the session prepared between the two segments moved the second segment."""
+    xml = str(_fixture(name))
+    np.testing.assert_array_equal(
+        _segments(xml, _another_session(xml), t_end), _segments(xml, t_end=t_end)
+    )

@@ -1,0 +1,29 @@
+# The thinning draw of a whole-complex deletion comes from the System's
+# generator (bngsim issue #1438).
+#
+# Each homodimer holds two matches of A(d!1).A(d!1), and a deletion of the whole
+# complex fires on a pick with probability 1/2, so a dimer goes at k
+# (bngsim issue #1525). Every dimer is like every other, so the pick never shows
+# in A_m; the draw that keeps or drops a firing does. It came from NFsim's
+# process-wide generator, so a session prepared between two segments of another
+# moved how many dimers the first session deleted.
+begin model
+begin parameters
+  k   1e-2
+  X0  1000
+end parameters
+begin molecule types
+  A(d)
+end molecule types
+begin seed species
+  A(d!1).A(d!1)  X0
+end seed species
+begin observables
+  Molecules A_m A()
+end observables
+begin reaction rules
+  A(d!1).A(d!1) -> 0  k
+end reaction rules
+end model
+
+writeXML()
