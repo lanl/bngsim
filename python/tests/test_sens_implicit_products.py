@@ -199,6 +199,8 @@ _PULSES = [
     ("    1 j 2\n    2 c j(2)\n", "c"),
     ("    1 j 2\n", "2j"),
     ("    1 j 2\n", "(j)2"),
+    ("    1 j 2\n", "j(2)"),  # a name against a bracket, in the law itself
+    ("    1 j 2\n", "(j)(2)"),
     ("    1 j 2\n    2 c 2*j\n", "c"),  # the control
 ]
 
@@ -236,3 +238,132 @@ def test_a_time_switch_on_a_product_has_its_jump(tmp_path, c):
     a2 = 4 * math.exp(-1 - 3)
     assert float(result.species[-1, 0]) == pytest.approx(a2, rel=1e-7)
     assert float(result.sensitivities[-1, 0, 0]) == pytest.approx(4 * a2, rel=1e-6)
+
+
+def _fd(tmp_path, make, at: float, h: float = 1e-6) -> list[float]:
+    runs = []
+    for sign in (1, -1):
+        model = _model(tmp_path, make(at + sign * h))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = bngsim.Simulator(model, method="ode").run(
+                sample_times=T, rtol=1e-12, atol=1e-14
+            )
+        runs.append([float(v) for v in result.species[:, 0]])
+    return [(a - b) / (2 * h) for a, b in zip(*runs, strict=True)]
+
+
+def _ic_net(params: str, a0: str = "A0") -> str:
+    return (
+        f"begin parameters\n{params}end parameters\n"
+        f"begin species\n    1 A() {a0}\nend species\n"
+        "begin reactions\n    1 1 0 kd\nend reactions\n"
+    )
+
+
+@pytest.mark.parametrize("word", ["In", "IF", "Var", "XOR"])
+def test_a_reserved_word_in_another_case_is_a_name(tmp_path, word):
+    """The engine's ExprTk is case-sensitive: ``2In`` is twice the parameter."""
+    assert _products_written_out(f"2{word}", {word}) == f"2*{word}"
+
+    def make(v):
+        return _ic_net(f"    1 {word} {v!r}\n    2 A0 2{word}\n    3 kd 0.5\n")
+
+    got = _column(tmp_path, make(1.5), word)
+    assert got == pytest.approx(_fd(tmp_path, make, 1.5), rel=1e-5, abs=1e-7)
+    assert got[0] == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("word", ["in", "or", "and", "if", "not"])
+def test_a_reserved_word_as_written_is_never_a_factor(word):
+    assert _products_written_out(f"2 {word} j", {"j"}) == f"2 {word} j"
+
+
+@pytest.mark.parametrize("a0", ["2time", "2 time", "2*time", "2.5time/3"])
+def test_a_number_against_a_parameter_named_time_is_read_as_the_engine_reads_it(tmp_path, a0):
+    """The engine renames the clock at a word boundary, so ``2time`` is twice
+    the clock (0 where a constant is evaluated) and ``2 time`` twice the
+    parameter. Written out, the first would have the second's column."""
+
+    def make(v):
+        return _ic_net(f"    1 time {v!r}\n    2 A0 {a0}\n    3 kd 0.5\n")
+
+    assert _column(tmp_path, make(1.5), "time") == pytest.approx(
+        _fd(tmp_path, make, 1.5), rel=1e-5, abs=1e-7
+    )
+
+
+def test_a_text_with_a_number_against_time_is_left_as_written():
+    assert _products_written_out("2time + 3j", {"j", "time"}) == "2time + 3j"
+    assert _products_written_out("2time + 3j", {"j"}) == "2*time + 3*j"  # no such scalar
+
+
+@pytest.mark.parametrize("a0", ["j and k", "[j and k]", "not(j)", "j > 1", "j or k"])
+def test_a_derived_parameter_that_is_a_truth_value_has_a_zero_column(tmp_path, a0):
+    """Its value is 0 or 1; sympy's derivative of the bare ``And`` was 1."""
+
+    def make(v):
+        return _ic_net(f"    1 j {v!r}\n    2 k 0.7\n    3 A0 {a0}\n    4 kd 0.5\n")
+
+    assert _fd(tmp_path, make, 1.5) == pytest.approx([0.0, 0.0, 0.0], abs=1e-9)
+    assert _column(tmp_path, make(1.5)) == [0.0, 0.0, 0.0]
+
+
+@pytest.mark.parametrize("g", ["0.5Atot(2)", "2j(3)", "Atot(2) + 0.5kd"])
+def test_an_output_expression_with_a_name_against_a_bracket_is_refused(tmp_path, g):
+    """The law's parse is not told that ``Atot`` is a scalar: with the other
+    products written, ``Atot(2)`` parsed as a call, a constant, and the output
+    sensitivity came back zeros."""
+    assert _exprtk_to_sympy(g) is None
+    text = (
+        "begin parameters\n    1 j 1.5\n    2 kd 0.5\nend parameters\n"
+        "begin species\n    1 A() 4\nend species\n"
+        f"begin functions\n    1 g() {g}\nend functions\n"
+        "begin reactions\n    1 1 0 kd\nend reactions\n"
+        "begin groups\n    1 Atot 1\nend groups\n"
+    )
+    model = _model(tmp_path, text)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = bngsim.Simulator(model, method="ode", sensitivity_params=["kd"]).run(
+            sample_times=T, rtol=1e-10, atol=1e-12
+        )
+    with pytest.raises(bngsim.UsageError):
+        result.output_sensitivities("expression:g")
+
+
+def test_an_output_expression_of_lexer_products_has_its_column(tmp_path):
+    """g = 0.5Atot 2 = A: d g/d kd = -t*4*exp(-kd*t)."""
+    text = (
+        "begin parameters\n    1 kd 0.5\nend parameters\n"
+        "begin species\n    1 A() 4\nend species\n"
+        "begin functions\n    1 g() 0.5Atot 2\nend functions\n"
+        "begin reactions\n    1 1 0 kd\nend reactions\n"
+        "begin groups\n    1 Atot 1\nend groups\n"
+    )
+    model = _model(tmp_path, text)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = bngsim.Simulator(model, method="ode", sensitivity_params=["kd"]).run(
+            sample_times=T, rtol=1e-10, atol=1e-12
+        )
+    got = [float(v) for v in result.output_sensitivities("expression:g").ravel()]
+    assert got == pytest.approx([-t * 4 * math.exp(-0.5 * t) for t in T], rel=1e-6, abs=1e-9)
+
+
+@pytest.mark.parametrize("ks", ["2j", "(1+1)j", "j(2)"])
+def test_a_steady_state_column_through_a_product(tmp_path, ks):
+    """0 -> A at ks = 2j, A -> 0 at kd = 0.5: A* = 4j, dA*/dj = 4."""
+    text = (
+        f"begin parameters\n    1 j 1.5\n    2 ks {ks}\n    3 kd 0.5\nend parameters\n"
+        "begin species\n    1 A() 0\nend species\n"
+        "begin reactions\n    1 0 1 ks\n    2 1 0 kd\nend reactions\n"
+    )
+    model = _model(tmp_path, text)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = bngsim.Simulator(model, method="ode", sensitivity_params=["j"]).run(
+            sample_times=[0.0, 60.0], rtol=1e-10, atol=1e-12
+        )
+    assert float(result.species[-1, 0]) == pytest.approx(6.0, rel=1e-8)
+    assert float(result.sensitivities[-1, 0, 0]) == pytest.approx(4.0, rel=1e-6)

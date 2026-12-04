@@ -310,7 +310,8 @@ def _resolve(core, t_start: float, t_end: float) -> list[Any]:
     values = {spelled(n): float(core.get_param(n)) for n in names}
     bumps: list[tuple[str, float, float, float]] = []
     for text in texts:
-        expr = _parsed(_inline_derived_param_refs(text, derived))
+        # The law's own products too, with the names: `time() - j(2)`.
+        expr = _parsed(_inline_derived_param_refs(_products_written_out(text, scalars), derived))
         if expr is None:
             continue
         subs = {s: values[s.name] for s in expr.free_symbols if s.name in values}

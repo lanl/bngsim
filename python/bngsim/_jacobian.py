@@ -842,10 +842,12 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
     # a law with ExprTk's square or curly brackets is left as written, to fail
     # the parse and decline as it did: written round, `k[2]` would read as a
     # call of `k`, a constant where it is the product `k*2`.
+    as_written = expr
     if "[" not in expr and "{" not in expr:
         from bngsim._codegen import _products_written_out
 
         expr = _products_written_out(expr)
+    wrote_products = expr is not as_written and expr != as_written
     # ExprTk's `%` on doubles is fmod, its `mod()`. Left as written, Python's
     # parser reads it as sympy's floored Mod, which folds two numbers at once
     # (`-2.5 % 2` to 1.5 for the engine's -0.5: the law `k*((-2.5 % 2)+1)` was
@@ -890,9 +892,16 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
             s = re.sub(rf"\b{re.escape(ident)}\b", alias_of[ident], s)
 
     try:
-        return parse_expr(s, local_dict=local, evaluate=True)
+        parsed = parse_expr(s, local_dict=local, evaluate=True)
     except Exception:
         return None
+    # A law that also holds a name against a bracket (`0.5Atot(2)`) did not
+    # parse before its other products were written, and declined. Parsed now,
+    # the `Atot(2)` in it is a call of an unknown function, a constant to every
+    # derivative, where the engine reads the product `Atot*2`: it declines still.
+    if wrote_products and parsed.atoms(sp.core.function.AppliedUndef):
+        return None
+    return parsed
 
 
 # ─── Function inlining ─────────────────────────────────────────────────────

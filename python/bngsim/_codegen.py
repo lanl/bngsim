@@ -3209,10 +3209,19 @@ def _products_written_out(expr: str, scalars=None) -> str:
         return expr
     if isinstance(scalars, (set, frozenset)):
         scalars = _ScalarNames(scalars)
+    if scalars and scalars.get("time") is not None and _NUMBER_GLUED_TO_TIME.search(expr):
+        return expr
     try:
         return _insert_implicit_products(expr, scalars)
     except CodegenDeclined:
         return expr
+
+
+# A number written against the name `time`. The engine renames the clock at a
+# word boundary before ExprTk splits the pair, so in a model with a scalar
+# named `time`, `2time` is twice the clock and `2 time` twice the scalar.
+# Written out, both would read as the scalar: such a text is left as it is.
+_NUMBER_GLUED_TO_TIME = re.compile(r"[\d.]time\b")
 
 
 def _derived_exprs_written_out(params) -> dict[str, str]:
@@ -3366,10 +3375,11 @@ def _prepare_derived_expr(
     # `(1+1)j`, `j(2)`), written out first, while the text is still the
     # model's: the name scan below finds no `j` in `2j`, and the expression
     # read as naming no parameter, a zero partial with nothing said.
-    try:
-        expr = _insert_implicit_products(expr, _ScalarNames(diff_names))
-    except CodegenDeclined as exc:
-        return None, str(exc)
+    if not ("time" in diff_names and _NUMBER_GLUED_TO_TIME.search(expr)):
+        try:
+            expr = _insert_implicit_products(expr, _ScalarNames(diff_names))
+        except CodegenDeclined as exc:
+            return None, str(exc)
     s_pre = _spell_mod(_preprocess_derived_expr(expr), call=_ENGINE_ROUNDING_NAMES[1])
 
     referenced = _names_referenced_in(s_pre, diff_names)
@@ -3485,6 +3495,19 @@ _STEP_DERIVATIVE_REASON = (
     "floor(), ceil() or sign(), or mratio() differentiated in its first or "
     "second argument, which has no closed form"
 )
+
+
+def _is_truth_value(sym_expr) -> bool:
+    """Whether the whole expression is a logical operation (``j and k``,
+    ``not(j)``). The engine's value is then 0 or 1, constant in every
+    parameter between its switches: a zero partial, where sympy's derivative
+    of the unevaluated ``And`` came back 1. A bare comparison is not one of
+    these: the switch-time scan hands its thresholds through the same parse."""
+    import sympy as sp
+
+    return isinstance(sym_expr, sp.logic.boolalg.BooleanFunction) and not isinstance(
+        sym_expr, sp.core.relational.Relational
+    )
 
 
 def _derivative_is_unevaluated(deriv) -> bool:
@@ -3739,6 +3762,8 @@ def _direct_derived_partials(
     prep, reason = _prepare_derived_expr(expr, primary_names, derived_names)
     if prep is None:
         return None, reason
+    if _is_truth_value(prep.sym_expr):
+        return None, None
 
     # For round-tripping the ccode output: map each (possibly-aliased) sympy
     # symbol name back to ``p[idx]`` using the ORIGINAL parameter's index.
@@ -3980,6 +4005,8 @@ def _direct_derived_partials_numeric(
     prep, reason = _prepare_derived_expr(expr, primary_names, derived_names)
     if prep is None:
         return None, reason
+    if _is_truth_value(prep.sym_expr):
+        return None, None
 
     subs = {
         prep.sym_map[prep.sym_name_of[p]]: param_values[param_idx[p]]
@@ -6766,7 +6793,9 @@ _C_CALLS_AS_WRITTEN = frozenset(
 )  # fmt: skip
 
 # ExprTk's reserved words: never one side of an implicit product (its
-# commutative_inserter ignores them; `reserved_words` in exprtk.hpp).
+# commutative_inserter ignores them; `reserved_words` in exprtk.hpp). As
+# written: the engine builds ExprTk with exprtk_disable_caseinsensitivity, so
+# `In`, `Or` and `IF` are names, and `2In` is twice the parameter `In`.
 _EXPRTK_RESERVED_WORDS = frozenset(
     {
         "assert", "break", "case", "continue", "const", "default", "false", "for",
@@ -6861,7 +6890,7 @@ def _insert_implicit_products(
             continue
         if kind == "other":
             kind = text
-        elif kind == "sym" and text.lower() in _EXPRTK_RESERVED_WORDS:
+        elif kind == "sym" and text in _EXPRTK_RESERVED_WORDS:
             kind = "word"
         if kind in _BRACKET_CLOSES:
             if prev_call is not None:
@@ -6885,9 +6914,7 @@ def _insert_implicit_products(
             elif prev_operand or (prev, kind) in _IMPLICIT_PRODUCT_PAIRS:
                 out.append("*")
                 opened.append(None)
-            elif prev == "sym" or (
-                prev == "word" and prev_text.lower() not in _EXPRTK_OPERATOR_WORDS
-            ):
+            elif prev == "sym" or (prev == "word" and prev_text not in _EXPRTK_OPERATOR_WORDS):
                 opened.append(prev_text)
             else:
                 opened.append(None)
