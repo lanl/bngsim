@@ -34,7 +34,12 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _source_root import bngsim_source_root  # noqa: E402
+
+# The real tree, not run_tests.sh's stand-in: python/bngsim/ is not in the stand-in,
+# and a path resolved through its symlinks is not under it.
+REPO_ROOT = bngsim_source_root() or Path(__file__).resolve().parents[2]
 VENDOR_RULEMONKEY = REPO_ROOT / "scripts" / "vendor_rulemonkey.py"
 
 pytestmark = pytest.mark.skipif(
