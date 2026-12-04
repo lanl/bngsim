@@ -94,8 +94,8 @@ at the next refresh.
 python scripts/local_ci.py wheel --python 3.12
 ```
 
-`scripts/local_ci_smoke.py` is the quicker variant, and
-`scripts/local_ci_linux_docker.sh` runs the Linux leg in a container.
+`scripts/local_ci_smoke.py` is the quicker variant. The Linux wheels are
+built and tested by CI (`wheels.yml`) on every pull request.
 
 ## Contributors
 

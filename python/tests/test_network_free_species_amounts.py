@@ -288,3 +288,159 @@ def test_an_xml_that_cannot_be_read_refuses_a_changed_amount(tmp_path):
     assert species_amounts(_model(), None, "nf") == {}
     with pytest.raises(bngsim.ModelError, match="could not be read"):
         species_amounts(_model(**{FREE_L: 0.0}), None, "nf")
+
+
+# ─── Issue #1954: a seed amount that is rounded is warned of ───────────────────
+
+
+def _fractional(tmp_path: Path, amount: str = "1806.6") -> tuple[Path, Path]:
+    """The model with L0, which seeds L(r), at *amount* in the XML and the .net."""
+    xml = tmp_path / "frac.xml"
+    text = XML.read_text()
+    old = 'id="L0" type="Constant" value="300" expr="300"'
+    assert text.count(old) == 1
+    xml.write_text(text.replace(old, f'id="L0" type="Constant" value="{amount}" expr="{amount}"'))
+    net = tmp_path / "frac.net"
+    text, n = re.subn(r"(?m)^(\s*\d+\s+L0\s+)300\b", rf"\g<1>{amount}", NET.read_text())
+    assert n == 1
+    net.write_text(text)
+    return xml, net
+
+
+def _session(method: str):
+    return bngsim.NfsimSession if method == "nf" else bngsim.RuleMonkeySession
+
+
+def _engine(method: str) -> str:
+    return "NFsim" if method == "nf" else "RuleMonkey"
+
+
+def _rounding_warnings(caught) -> list[str]:
+    """Each rounding warning's text, every one given at a line of this file."""
+    mine = [w for w in caught if w.category is bngsim.SsaRoundingWarning]
+    assert all(Path(w.filename).name == Path(__file__).name for w in mine)
+    return [str(w.message) for w in mine]
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_session_warns_of_a_seed_amount_it_rounds(method, tmp_path):
+    """LT = 1806.6 (Posner 2004) started at 1807 here and at 1806 in NFsim and
+    rm_driver, with no word."""
+    import warnings
+
+    xml, _ = _fractional(tmp_path)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with _session(method)(str(xml)) as session:
+            session.initialize(seed=1)
+            start = session.simulate(0.0, 1e-9, n_points=2)
+    assert _observable(start, "Lfree")[0] == 1807.0
+    (message,) = _rounding_warnings(caught)
+    assert message.startswith(f"{_engine(method)}: 1 seed amount(s)")
+    assert "L(r) 1806.6 -> 1807" in message
+    assert "starts 1 of them one molecule lower (first: L(r) at 1806)" in message
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_run_warns_of_a_seed_amount_it_rounds_and_records_it(method, tmp_path):
+    xml, net = _fractional(tmp_path)
+    sim = bngsim.Simulator(bngsim.Model.from_net(str(net)), method=method, xml_path=str(xml))
+    for _ in range(2):  # at each run, as an SSA run warns at each
+        with pytest.warns(bngsim.SsaRoundingWarning, match=r"L\(r\) 1806\.6 -> 1807") as caught:
+            result = sim.run(t_span=(0, 1e-9), n_points=2, seed=1)
+        assert len(_rounding_warnings(caught)) == 1
+        assert _observable(result, "Lfree")[0] == 1807.0
+        assert [n["code"] for n in result.notices] == ["network_free.rounded_seeds"]
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_whole_number_seed_amounts_give_no_warning(method):
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with _session(method)(str(XML)) as session:
+            session.initialize(seed=1)
+        result = _run(method, _model(), t_end=1e-9)
+    assert result.notices == []
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize(("amount", "count"), [(49.5, 50), (299.6, 300)])
+def test_an_amount_set_on_the_model_is_warned_of_without_the_engines_count(method, amount, count):
+    """The amount the run hands the engine (issue #1373) is rounded the same
+    way and said to be. The engine run on its own reads the XML's 300, not
+    this amount, so the warning does not say what it would truncate it to:
+    for 299.6 that read "one molecule lower (first: L(r) at 299)"."""
+    with pytest.warns(bngsim.SsaRoundingWarning) as caught:
+        result = _run(method, _model(**{FREE_L: amount}), t_end=1e-9)
+    assert _observable(result, "Lfree")[0] == count
+    (message,) = _rounding_warnings(caught)
+    assert f"(first: L(r) {amount!r} -> {count})" in message
+    assert "truncates" not in message and "lower" not in message
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_the_engines_count_is_said_of_the_xmls_amounts_alone(method, tmp_path):
+    """One amount from the XML and one set on the model: both are counted, and
+    only the XML's is said to start lower in the engine alone."""
+    xml, net = _fractional(tmp_path)
+    model = bngsim.Model.from_net(str(net))
+    model.set_concentration("R(Y~0,l)", 2.5)
+    with pytest.warns(bngsim.SsaRoundingWarning) as caught:
+        _run(method, model, xml=xml, t_end=1e-9)
+    (message,) = _rounding_warnings(caught)
+    assert f"{_engine(method)}: 2 seed amount(s)" in message
+    assert "starts 1 of them one molecule lower (first: L(r) at 1806)" in message
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_seed_set_through_its_parameter_is_warned_of(method):
+    """L(r) reads L0: set before a session starts, and on the model before a run."""
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with _session(method)(str(XML)) as session:
+            session.set_param("L0", 10.7)
+            session.initialize(seed=1)
+    assert "L(r) 10.7 -> 11" in _rounding_warnings(caught)[0]
+    model = _model()
+    model.set_param("L0", 10.7)
+    with pytest.warns(bngsim.SsaRoundingWarning, match=r"L\(r\) 10\.7 -> 11"):
+        result = _run(method, model, t_end=1e-9)
+    assert _observable(result, "Lfree")[0] == 11.0
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_fraction_under_a_half_is_rounded_as_the_engine_truncates_it(method, tmp_path):
+    """19.2 starts at 19 under both rules: still said, as SSA says it, and said
+    to give the engine's own count."""
+    xml, _ = _fractional(tmp_path, "19.2")
+    with (
+        pytest.warns(bngsim.SsaRoundingWarning, match=r"L\(r\) 19\.2 -> 19") as caught,
+        _session(method)(str(xml)) as session,
+    ):
+        session.initialize(seed=1)
+    (message,) = _rounding_warnings(caught)
+    assert "which gives the same counts here" in message
+    assert "one molecule lower" not in message
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_each_rounded_seed_is_counted_and_the_first_named(method, tmp_path):
+    """Two fractional seeds, one of which the engine alone would start lower."""
+    xml, _ = _fractional(tmp_path, "19.2")
+    text = xml.read_text()
+    old = 'id="R0" type="Constant" value="200" expr="200"'
+    assert text.count(old) == 1
+    xml.write_text(text.replace(old, 'id="R0" type="Constant" value="2.5" expr="2.5"'))
+    with (
+        pytest.warns(bngsim.SsaRoundingWarning) as caught,
+        _session(method)(str(xml)) as session,
+    ):
+        session.initialize(seed=1)
+    (message,) = _rounding_warnings(caught)
+    assert f"{_engine(method)}: 2 seed amount(s)" in message
+    assert "(first: L(r) 19.2 -> 19, and 1 more)" in message
+    assert "starts 1 of them one molecule lower (first: R(Y~0,l) at 2)" in message

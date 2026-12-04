@@ -20,6 +20,15 @@ The two cases are told apart on the text that is written:
   ``Model.from_bngl`` read back into ``frozen_params``. Only bngsim reads the
   comment: any other reader of the file takes the parameter as free.
 
+A compartment size the SBML model refuses to change
+(:attr:`bngsim.Model.unwritable_compartment_size_params`, issue #1992) is
+handled the same way. It is not in ``frozen_params``, which leaves it to the
+size's own refusal, but the written file holds it as a parameter like any
+other, and what the SBML model folded it into as a number. A write could move
+a rate law that names the size and not that number, which is why the SBML
+model refuses it; the file now refuses it too, also where the write would
+have happened to move everything that reads the size.
+
 A parameter BNG2.pl folded into the rate constants of a compartmental network
 (a ``unit_conversion=`` comment, issue #711) is not handled here: it is
 written as before.
@@ -36,10 +45,38 @@ _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 _INDEX = re.compile(r"(\s*)\d+(?=\s)")
 
 
+def _size_reason(name: str) -> str:
+    """What a compartment size the model refuses to change was folded into
+    (issue #1992), for the comment on its line and the refusal of the model
+    loaded from the file."""
+    return (
+        f"what the SBML model fixed from the size of compartment {name}, a size it "
+        "cannot resolve to a live volume and refuses to change "
+        "(Model.unwritable_compartment_size_params of the SBML model)"
+    )
+
+
 def _reasons(model: Any) -> dict[str, str]:
-    """What each frozen parameter this module handles was folded into."""
+    """What each frozen parameter this module handles was folded into: the
+    model's frozen parameters, and the compartment sizes it refuses to change
+    (:attr:`bngsim.Model.unwritable_compartment_size_params`), which the
+    written file holds as parameters like any other (issue #1992)."""
     frozen = getattr(model, "_frozen_params", None) or {}
-    return {str(n): str(w) for n, w in frozen.items() if "unit_conversion=" not in str(w)}
+    reasons = {str(n): str(w) for n, w in frozen.items() if "unit_conversion=" not in str(w)}
+    # A stand-in with no such property (a test's) has no sizes; an error raised
+    # inside the property of a Model is its own, and is not taken for none.
+    if hasattr(type(model), "unwritable_compartment_size_params"):
+        for n in model.unwritable_compartment_size_params:
+            # A parameter frozen for its own reason keeps it, a unit_conversion=
+            # one too, which this module writes as before.
+            if str(n) not in frozen:
+                reasons[str(n)] = _size_reason(str(n))
+    return reasons
+
+
+def handled(model: Any) -> frozenset[str]:
+    """The parameters of *model* this module leaves out or marks."""
+    return frozenset(_reasons(model))
 
 
 def has_folded(model: Any) -> bool:
@@ -165,16 +202,27 @@ def fold(model: Any, text: str, also_read: Iterable[str] = ()) -> tuple[str, lis
     )
 
 
-def notes(left_out: list[str], marked: list[str]) -> tuple[list[str], list[str]]:
-    """``(dropped, bngsim_only)`` notes for a capability report."""
+def notes(
+    left_out: list[str], marked: list[str], model: Any = None
+) -> tuple[list[str], list[str]]:
+    """``(dropped, bngsim_only)`` notes for a capability report. With *model*,
+    the model written, a note on a compartment size among *left_out* names the
+    list it is in (issue #1992)."""
     dropped: list[str] = []
     bngsim_only: list[str] = []
     if left_out:
+        frozen = set(getattr(model, "_frozen_params", None) or ())
+        where = (
+            "Model.frozen_params of the model written"
+            if model is None or all(n in frozen for n in left_out)
+            else "Model.frozen_params, or Model.unwritable_compartment_size_params for a "
+            "compartment size, of the model written"
+        )
         dropped.append(
             f"{len(left_out)} parameter(s) folded into a number when the model was "
             f"loaded, which nothing in the written network reads ({', '.join(left_out)}): "
-            "a write to one moved nothing, and is now refused as a name the model "
-            "has not (Model.frozen_params of the model written)"
+            f"a write to one moved nothing, and is now refused as a name the model "
+            f"has not ({where})"
         )
     if marked:
         bngsim_only.append(

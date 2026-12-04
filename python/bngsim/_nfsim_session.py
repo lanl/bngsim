@@ -34,7 +34,7 @@ from bngsim._exceptions import (
 )
 from bngsim._extension_handle import raise_cannot_pickle, raise_cannot_shallow_copy
 from bngsim._result import Result
-from bngsim._rounding import round_half_up
+from bngsim._rounding import round_half_up, warn_rounded_seeds
 from bngsim._sample_times import (
     drop_added_rows,
     normalize_sample_times,
@@ -341,6 +341,7 @@ class NfsimSession:
             raise SimulationError(f"NFsim initialization failed: {e}") from e
         self._initialized = True
         self._seed = used_seed
+        warn_rounded_seeds(self._core, "NFsim")
         logger.info("NfsimSession initialized (seed=%d)", used_seed)
 
     def destroy(self) -> None:

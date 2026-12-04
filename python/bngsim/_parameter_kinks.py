@@ -36,6 +36,7 @@ as AMICI does (issue #382).
 from __future__ import annotations
 
 import functools
+import math
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -211,8 +212,13 @@ def _values(exprs, subs, sp) -> list[float]:
     printer = _double_printer()(
         {"fully_qualified_modules": False, "inline": True, "allow_unknown_functions": True}
     )
+    # `mod` is the engine's fmod: a law's `%` and `mod()` reach here as that
+    # call wherever an operand is not a number (issue #1815).
     f = sp.lambdify(
-        list(subs), list(exprs), modules=[{"clampval": _clamp}, "math"], printer=printer
+        list(subs),
+        list(exprs),
+        modules=[{"clampval": _clamp, "mod": math.fmod}, "math"],
+        printer=printer,
     )
     return [float(v) for v in f(*subs.values())]
 

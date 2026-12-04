@@ -74,7 +74,12 @@ What to watch out for:
   read in a value (`setConcentration("A()", "f*0.5")`) stays as well, marked,
   so that the actions run. These parameters are listed under `bngsim_only`, and
   the report names both kinds in `folded_left_out` and `folded_marked`. To
-  change one, edit the SBML and convert again. The other direction does not
+  change one, edit the SBML and convert again. A compartment size the SBML
+  model refuses to change (`Model.unwritable_compartment_size_params`) is
+  written the same way: the file holds what the size was folded into as a
+  number, so a write can move a rate law that names the size and not that
+  number, and the converted model refuses it as the SBML model does. The
+  other direction does not
   carry the comment: `net_to_sbml` and `net_to_omex` write a marked parameter
   as an ordinary one.
 
@@ -83,7 +88,9 @@ What to watch out for:
 A plain `.net` assumes unit volumes. To keep compartment volumes, convert to
 compartmental BNGL, a `.bngl` with a `begin compartments` block. It carries
 fixed compartment volumes, transport between compartments, and SBML events at
-fixed times, which become a BNGL actions block.
+fixed times, which become a BNGL actions block. Each `simulate` of that block names
+its tolerances, with an `atol` taken from the scale of the model's species:
+BNG2.pl's own `1e-8` is above the species of a model in molar units.
 
 ```python
 report = bngsim.convert.sbml_to_bngl("model.xml", "model_cbngl.bngl")

@@ -153,7 +153,8 @@ def capability_report(
     if n_events:
         dropped.append(
             f"{n_events} event(s) — events define simulation protocol, not the "
-            "network channel; emit them as a SED-ML sidecar instead"
+            "network channel; bngsim.convert.sbml_to_bngl carries the ones that fire "
+            "at fixed times, as BNGL actions"
         )
 
     # Aggregate per category so a 200-species model yields one readable note, not 200.
@@ -270,7 +271,7 @@ def capability_report(
     # Issue #1792: a parameter folded at load is left out where nothing in the
     # network reads it, and marked for bngsim's reader where something does.
     left_out, marked = _folded_parameters(model, read_by_actions)
-    gone, kept = _frozen.notes(left_out, marked)
+    gone, kept = _frozen.notes(left_out, marked, model)
     dropped += gone
     bngsim_only += kept
 
@@ -280,7 +281,8 @@ def capability_report(
 def _folded_parameters(
     model: Model, read_by_actions: Iterable[str] = ()
 ) -> tuple[list[str], list[str]]:
-    """The frozen parameters :func:`write_net` leaves out, and the ones it
+    """The frozen parameters and refused compartment sizes (issue #1992)
+    :func:`write_net` leaves out, and the ones it
     marks, read off the text it writes (:mod:`bngsim.convert._frozen`).
     *read_by_actions* names what actions run on the network read, which
     stays."""
@@ -736,9 +738,12 @@ def write_net(
         Names that actions to be run on the network read in a value to
         evaluate (:func:`bngsim.convert._frozen.names_read` of the protocol);
         a ``str`` is taken as one name.
-        A parameter folded at load (``Model.frozen_params``) that nothing in
-        the network reads is left out of it, unless it is among these: then it
-        stays, marked, so that the actions find it (issue #1792).
+        A parameter folded at load (``Model.frozen_params``), or a compartment
+        size the model refuses to change
+        (``Model.unwritable_compartment_size_params``, issue #1992), that
+        nothing in the network reads is left out of it, unless it is among
+        these: then it stays, marked, so that the actions find it (issue
+        #1792).
 
     Returns
     -------

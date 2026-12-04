@@ -191,9 +191,119 @@ def test_a_stack_keeps_each_runs_psa_report():
     assert summary["active"] is True
     assert summary["peak_population"] == max(r.psa_diagnostics["peak_population"] for r in runs)
     assert summary["activation_crossed"] is True
-    # The per-run statistics are not combined into one, for want of a meaning.
-    assert summary["mbar"] == [] and summary["qexc"] == []
-    assert math.isnan(summary["speedup"])
+    # The per-reaction statistics are not combined into one.
+    for key in ("reaction_index", "mbar", "qexc", "mbar_integral", "qexc_integral"):
+        assert summary[key] == [], key
+
+
+def test_a_stacks_integrals_are_its_runs_sums():
+    """Issue #1953: the stack's report was the inactive dict with ``active``
+    set, so ``time`` and both integrals read 0.0 beside ``active = True``."""
+    runs, stack = _stacked()
+    per_run = [r.psa_diagnostics for r in runs]
+    summary = stack.psa_diagnostics
+    exact = math.fsum(d["exact_event_integral"] for d in per_run)
+    scaled = math.fsum(d["scaled_event_integral"] for d in per_run)
+    assert exact > scaled > 0.0
+    assert summary["exact_event_integral"] == exact
+    assert summary["scaled_event_integral"] == scaled
+    assert summary["speedup"] == exact / scaled
+    # Between the runs' own ratios, as a pooled ratio is.
+    assert min(d["speedup"] for d in per_run) <= summary["speedup"]
+    assert summary["speedup"] <= max(d["speedup"] for d in per_run)
+    assert summary["time"] == 10.0 == per_run[0]["time"]
+
+
+def test_run_replicates_stack_feeds_the_cost_decision():
+    """The issue's own call: ``psa_cost_decision`` on an ensemble's ``speedup``
+    raised UsageError ("speedup must be > 0, got nan") on every ensemble."""
+    model = _birth_death(2000.0, 1.0, 2000.0)
+    sim = bngsim.Simulator(model, method="psa", poplevel=100.0)
+    stack = sim.run_replicates(3, seed=1, t_span=(0.0, 1.0), n_points=11, squeeze=True)
+    summary = stack.psa_diagnostics
+    per_run = stack.psa_diagnostics_per_run
+    assert len(per_run) == 3 and all(d["active"] for d in per_run)
+    assert summary["time"] == 1.0
+    assert summary["exact_event_integral"] == math.fsum(d["exact_event_integral"] for d in per_run)
+    assert summary["scaled_event_integral"] == math.fsum(
+        d["scaled_event_integral"] for d in per_run
+    )
+    decision = bngsim.psa_cost_decision(summary["speedup"], 1.5)
+    assert decision["speedup"] == summary["speedup"] > 1.0
+    assert decision["net_win"] is True
+
+
+def test_reports_that_disagree_on_the_time_give_no_one_time():
+    """Result.squeeze refuses rows on different time grids, so its runs share
+    their horizon; the stack's report is still not given one run's time where
+    the reports it is made from (a loaded file's, say) disagree."""
+    from bngsim._result import _stacked_psa_diagnostics
+
+    one = dict(_psa_result(poplevel=100.0).psa_diagnostics)
+    two = dict(one, time=2 * one["time"])
+    summary = _stacked_psa_diagnostics([one, two], replicates=True)
+    assert math.isnan(summary["time"])
+    assert summary["exact_event_integral"] == 2 * one["exact_event_integral"]
+    assert summary["speedup"] == one["speedup"]
+    model = _birth_death(2000.0, 1.0, 2000.0)
+    sim = bngsim.Simulator(model, method="psa", poplevel=100.0)
+    runs = [sim.run((0.0, t), n_points=11, seed=7, start="initial") for t in (1.0, 2.0)]
+    with pytest.raises(bngsim.UsageError, match="Cannot squeeze"):
+        bngsim.Result.squeeze(runs)
+
+
+def _same_report(one, two) -> bool:
+    """Equal key by key, a NaN equal to a NaN."""
+    return one.keys() == two.keys() and all(
+        (isinstance(v, float) and math.isnan(v) and math.isnan(two[k])) or v == two[k]
+        for k, v in one.items()
+    )
+
+
+def _not_pooled(summary, time):
+    assert summary["active"] is True
+    assert summary["time"] == time
+    for key in ("exact_event_integral", "scaled_event_integral", "speedup"):
+        assert math.isnan(summary[key]), key
+
+
+def test_a_scans_stack_has_no_one_speedup():
+    """Rows at different parameter values are not replicates. Pooled, the row
+    with the most events decided the ratio (33.4 for rows at 16.8 and 40.8),
+    and ``psa_cost_decision`` on it answered for no row."""
+    model = _birth_death(2000.0, 1.0, 2000.0)
+    sim = bngsim.Simulator(model, method="psa", poplevel=100.0)
+    stack = sim.parameter_scan(
+        "k", [500.0, 8000.0], t_span=(0.0, 1.0), n_points=11, seed=1, squeeze=True
+    )
+    rows = [d["speedup"] for d in stack.psa_diagnostics_per_run]
+    assert len(rows) == 2 and rows[1] > 1.5 * rows[0] > 1.5
+    _not_pooled(stack.psa_diagnostics, 1.0)
+    assert stack.psa_diagnostics["peak_population"] == max(
+        d["peak_population"] for d in stack.psa_diagnostics_per_run
+    )
+    with pytest.raises(bngsim.UsageError, match="psa_diagnostics_per_run"):
+        bngsim.psa_cost_decision(stack.psa_diagnostics["speedup"], 20.0)
+    # Each row's own still decides.
+    assert bngsim.psa_cost_decision(rows[1], 20.0)["net_win"] is True
+    assert bngsim.psa_cost_decision(rows[0], 20.0)["net_win"] is False
+
+
+def test_a_stack_with_an_exact_ssa_row_has_no_one_speedup():
+    """An exact row's events are in neither integral, so the PSA rows' ratio is
+    not the stack's."""
+    model = _birth_death(2000.0, 1.0, 2000.0)
+    exact = bngsim.Simulator(model, method="ssa").run((0.0, 10.0), n_points=51, seed=1)
+    scaled = _psa_result(poplevel=100.0, seed=2)
+    summary = bngsim.Result.squeeze([exact, scaled]).psa_diagnostics
+    assert exact.psa_diagnostics["active"] is False
+    _not_pooled(summary, 10.0)
+    assert summary["peak_population"] == scaled.psa_diagnostics["peak_population"]
+
+
+def test_a_stack_that_repeats_a_seed_has_no_one_speedup():
+    runs, _ = _stacked(seeds=(1, 1))
+    _not_pooled(bngsim.Result.squeeze(runs).psa_diagnostics, 10.0)
 
 
 def test_a_single_run_has_one_report_per_run():
@@ -217,6 +327,11 @@ def test_a_stack_of_stacks_keeps_every_run():
     nested = bngsim.Result.squeeze([stack, bngsim.Result.squeeze([*more, *more])])
     assert len(nested.psa_diagnostics_per_run) == 4
     assert nested.psa_diagnostics["active"] is True
+    # And reports what the four runs stacked at once report.
+    flat = bngsim.Result.squeeze(
+        [bngsim.Result.squeeze([r]) for r in _stacked(seeds=(1, 2, 3, 3))[0]]
+    )
+    assert _same_report(nested.psa_diagnostics, flat.psa_diagnostics)
 
 
 def test_a_stacks_psa_reports_survive_save_and_load(tmp_path):
@@ -226,4 +341,31 @@ def test_a_stacks_psa_reports_survive_save_and_load(tmp_path):
     stack.save(path)
     loaded = bngsim.Result.load(path)
     assert loaded.psa_diagnostics_per_run == stack.psa_diagnostics_per_run
-    assert loaded.psa_diagnostics["active"] is True
+    assert loaded.psa_diagnostics == stack.psa_diagnostics
+    assert loaded.psa_diagnostics["exact_event_integral"] > 0.0
+    # And a scan's stack, which has no one speedup, loads with none.
+    model = _birth_death(2000.0, 1.0, 2000.0)
+    sim = bngsim.Simulator(model, method="psa", poplevel=100.0)
+    scan = sim.parameter_scan(
+        "k", [500.0, 8000.0], t_span=(0.0, 1.0), n_points=11, seed=1, squeeze=True
+    )
+    scan.save(tmp_path / "scan.h5")
+    reloaded = bngsim.Result.load(tmp_path / "scan.h5")
+    _not_pooled(reloaded.psa_diagnostics, 1.0)
+    assert _same_report(reloaded.psa_diagnostics, scan.psa_diagnostics)
+
+
+def test_a_stack_saved_with_zero_integrals_loads_with_its_runs_sums(tmp_path):
+    """A file written before issue #1953 holds 0.0 for the stack's time and
+    integrals beside its runs' own reports, and is read from those."""
+    h5py = pytest.importorskip("h5py")
+    _, stack = _stacked()
+    path = tmp_path / "old_stack.h5"
+    stack.save(path)
+    with h5py.File(path, "r+") as f:
+        attrs = f["psa_diagnostics"].attrs
+        for key in ("time", "exact_event_integral", "scaled_event_integral"):
+            attrs[key] = 0.0
+        attrs["speedup"] = float("nan")
+    loaded = bngsim.Result.load(path)
+    assert loaded.psa_diagnostics == stack.psa_diagnostics
