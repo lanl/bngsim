@@ -1199,6 +1199,7 @@ def _build_protocol(
         t_end = max_fire
     total = max(t_end - t_start, 1.0)
     base_steps = max(n_points - 1, 1)
+    tolerances = _phase_tolerances(model, fires)
 
     # group assignments by fire time, in execution order within a time
     by_time: dict[float, list[tuple[int, float, str]]] = {}
@@ -1210,7 +1211,7 @@ def _build_protocol(
     first = True
     for ft in sorted(by_time):
         if ft > prev:
-            steps.append(_phase(prev, ft, total, base_steps, first))
+            steps.append(_phase(prev, ft, total, base_steps, first, tolerances))
             first = False
             prev = ft
         for sp_idx, val, _var in by_time[ft]:
@@ -1222,14 +1223,77 @@ def _build_protocol(
                 )
             )
     if t_end > prev:
-        steps.append(_phase(prev, t_end, total, base_steps, first))
+        steps.append(_phase(prev, t_end, total, base_steps, first, tolerances))
 
     return ProtocolSpec(steps=tuple(steps), source=None)
 
 
-def _phase(a: float, b: float, total: float, base_steps: int, first: bool) -> Experiment:
+# BNG2.pl's own ``atol`` and ``rtol``, and the share of the largest species
+# below which a species gives no scale: Simulator's (_ATOL_SCALE_RELEVANT).
+_BNG_TOLERANCE = 1e-8
+_SCALE_SHARE = 1e-6
+
+
+def _phase_tolerances(model: Model, fires: list[_Fire]) -> dict[str, float]:
+    """The ``atol`` and ``rtol`` every ``simulate`` phase is written with.
+
+    BNG2.pl runs a ``simulate`` that names none at ``atol = rtol = 1e-8``, an
+    absolute tolerance chosen for species held as molecule counts. An SBML
+    model in molar units holds species below it, and CVODE then controls none
+    of their error: BIOMD0000000571's actions, as written, put 57 of its 76
+    species over 1e-4 of their peak off the SBML, the worst at 2.6 times its
+    peak, under a report that listed nothing lost.
+
+    BNG2.pl takes one ``atol`` for every species, so it is the scalar the
+    smallest species needs: ``rtol`` of the smallest value a species a
+    reaction or a rate rule changes starts from or an event sets it to, but not
+    under 1e-6 of the largest, and never above 1e-8. That is the floor of the
+    default :meth:`bngsim.Simulator.run` derives per species. A model of
+    counts, whose species start at 0 or at least 1, keeps 1e-8.
+
+    A species nothing changes gives no scale. The loader holds a parameter an
+    event sets as one, so a rate constant of 1e6 beside species at 1e-9 would
+    put the floor at 1, and a small one would tighten a model of counts. Where
+    the species that change give no positive value (all start at 0), the
+    scale is every species', the ``$``-fixed ones and those parameters too, as
+    ``Simulator.run``'s is: a stimulus held at 1e-9 drives species of that
+    size, and nothing else in the model says how large they grow.
+    """
+    import numpy as np
+
+    data = model._core.codegen_data()
+    state = np.abs(np.asarray(model.get_state(), dtype=float))
+    fixed = {i for i, s in enumerate(data["species"]) if s.get("fixed", False)}
+    changed: set[int] = set()
+    for rxn in data["reactions"]:
+        reactants, products = list(rxn["reactants"]), list(rxn["products"])
+        changed.update(
+            i for i in {*reactants, *products} if reactants.count(i) != products.count(i)
+        )
+    changed -= fixed
+
+    def scale(of: set[int]) -> float | None:
+        values = [float(state[i]) for i in of if i < len(state)]
+        values += [abs(float(val)) for f in fires for sp, val, _var in f.assigns if sp in of]
+        positive = [v for v in values if math.isfinite(v) and v > 0.0]
+        if not positive:
+            return None
+        return max(min(positive), _SCALE_SHARE * max(positive))
+
+    floor = scale(changed)
+    if floor is None:
+        floor = scale(set(range(len(data["species"]))))
+    atol = _BNG_TOLERANCE if floor is None else min(_BNG_TOLERANCE, _BNG_TOLERANCE * floor)
+    return {"atol": atol, "rtol": _BNG_TOLERANCE}
+
+
+def _phase(
+    a: float, b: float, total: float, base_steps: int, first: bool, tolerances: dict[str, float]
+) -> Experiment:
     n_steps = max(1, round(base_steps * (b - a) / total))
-    extra: dict[str, Any] = {} if first else {"continue": 1}
+    extra: dict[str, Any] = dict(tolerances)
+    if not first:
+        extra["continue"] = 1
     return Experiment(
         kind="simulate",
         method="ode",
