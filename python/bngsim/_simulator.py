@@ -6963,6 +6963,11 @@ class Simulator:
         # stay on result.ssa_diagnostics regardless of warning filters. No-op on
         # non-SSA backends (counts are zero there).
         self._warn_ssa_boundary(result)
+        if self._method in ("nfsim", "rulemonkey"):
+            from bngsim._rounding import warn_rounded_seeds
+
+            # The seed amounts this run rounded, as an SSA run warns of its own.
+            warn_rounded_seeds(self._sim, "NFsim" if self._method == "nfsim" else "RuleMonkey")
         if self._atol_is_default(atol):
             self._warn_atol_above_scale([result], "ODE run", atol_vector)
 

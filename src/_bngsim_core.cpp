@@ -3536,6 +3536,19 @@ PYBIND11_MODULE(_bngsim_core, m) {
              "Set a parameter override (applied before each run)")
         .def("clear_param_overrides", &bngsim::NfsimSimulator::clear_param_overrides,
              "Clear all parameter overrides")
+        .def(
+            "rounded_seed_amounts",
+            [](const bngsim::NfsimSimulator &self) {
+                py::list out;
+                for (const auto &seed : self.rounded_seed_amounts()) {
+                    out.append(
+                        py::make_tuple(seed.species, seed.amount, seed.count, seed.set_by_caller));
+                }
+                return out;
+            },
+            "The seed species the last run() or initialize() started at a whole count because "
+            "their amounts were not whole numbers, as (species, amount, count, set_by_caller) "
+            "in the XML's order; empty before the first of either (issue #1954).")
         .def("set_species_amounts", &bngsim::NfsimSimulator::set_species_amounts,
              py::arg("amounts"),
              "Seed amounts for the next run by <Species id=>, replacing any set before")
@@ -3672,6 +3685,19 @@ PYBIND11_MODULE(_bngsim_core, m) {
              py::arg("value"), "Set a parameter override")
         .def("clear_param_overrides", &bngsim::RuleMonkeySimulator::clear_param_overrides,
              "Clear all parameter overrides")
+        .def(
+            "rounded_seed_amounts",
+            [](const bngsim::RuleMonkeySimulator &self) {
+                py::list out;
+                for (const auto &seed : self.rounded_seed_amounts()) {
+                    out.append(
+                        py::make_tuple(seed.species, seed.amount, seed.count, seed.set_by_caller));
+                }
+                return out;
+            },
+            "The seed species the next run() or initialize() starts at a whole count because "
+            "their amounts are not whole numbers, as (species, amount, count, set_by_caller) "
+            "in the XML's order, under the parameters and amounts set so far (issue #1954).")
         .def("set_species_amounts", &bngsim::RuleMonkeySimulator::set_species_amounts,
              py::arg("amounts"),
              "Seed amounts for the next run by <Species id=>, replacing any set before")

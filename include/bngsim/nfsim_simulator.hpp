@@ -238,6 +238,12 @@ class NfsimSimulator {
     /// live session, whose molecules already exist.
     void set_species_amounts(const std::unordered_map<std::string, double> &amounts);
 
+    /// The seed species the last run() or initialize() started at a whole
+    /// count because their amounts were not whole numbers (issue #1954), in
+    /// the XML's order. NFsim on its own truncates such an amount; bngsim
+    /// rounds it half-up (GH #51). Empty before the first of either.
+    std::vector<RoundedSeedAmount> rounded_seed_amounts() const;
+
     /// Evaluate an arbitrary BNG expression with the current overrides applied.
     /// Useful for re-rendering BNG functions or rate laws against the
     /// override namespace without piping every expression through Python.

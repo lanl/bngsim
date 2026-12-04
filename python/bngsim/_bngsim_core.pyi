@@ -697,6 +697,10 @@ class NfsimSimulator:
         """
         Restore the molecular state captured by save_concentrations() into slot 'label' (BNG resetConcentrations()). Raises if none saved under 'label'.
         """
+    def rounded_seed_amounts(self) -> list:
+        """
+        The seed species the last run() or initialize() started at a whole count because their amounts were not whole numbers, as (species, amount, count, set_by_caller) in the XML's order; empty before the first of either (issue #1954).
+        """
     def run(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> ResultCore:
         """
         Run NFsim simulation with deterministic seed (releases GIL). timeout_seconds > 0 enables a wall-clock budget checked between output points; on overrun, raises bngsim.SimulationTimeout.
@@ -941,6 +945,10 @@ class RuleMonkeySimulator:
     def remove_species(self, pattern: str, count: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
         Remove count exact BNGL species instances
+        """
+    def rounded_seed_amounts(self) -> list:
+        """
+        The seed species the next run() or initialize() starts at a whole count because their amounts are not whole numbers, as (species, amount, count, set_by_caller) in the XML's order, under the parameters and amounts set so far (issue #1954).
         """
     def run(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> ResultCore:
         """

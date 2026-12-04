@@ -225,8 +225,22 @@ struct RuleMonkeySimulator::Impl {
     // amount that is negative or not finite.
     void apply_seed_rounding() {
         sim->clear_initial_amount_overrides();
-        for (const auto &row : sim->initial_species()) {
-            if (species_amounts.count(row.id) != 0) {
+        rounded_seeds.clear();
+        const auto rows = sim->initial_species();
+        auto note_rounded = [&](const std::string &id, const std::string &name, double amount,
+                                bool set_by_caller) {
+            rounded_seeds.push_back(
+                {name.empty() ? id : name, amount,
+                 static_cast<double>(bngsim::seedround::round_half_up_count(amount)),
+                 set_by_caller});
+        };
+        for (const auto &row : rows) {
+            if (auto pinned = species_amounts.find(row.id); pinned != species_amounts.end()) {
+                // Laid down below; reported here, in the XML's order.
+                if (std::isfinite(pinned->second) && pinned->second >= 0.0 &&
+                    std::floor(pinned->second) != pinned->second) {
+                    note_rounded(row.id, row.name, pinned->second, true);
+                }
                 continue;
             }
             // Fail-safe, matching the overlay this replaced: an amount that is
@@ -236,6 +250,7 @@ struct RuleMonkeySimulator::Impl {
                 std::floor(row.amount) == row.amount) {
                 continue;
             }
+            note_rounded(row.id, row.name, row.amount, false);
             sim->set_initial_amount(
                 row.id, static_cast<double>(bngsim::seedround::round_half_up_count(row.amount)));
         }
@@ -250,6 +265,9 @@ struct RuleMonkeySimulator::Impl {
 
     // Seed amounts by <Species id=> (issue #1373).
     std::unordered_map<std::string, double> species_amounts;
+
+    // The seed species apply_seed_rounding last rounded (issue #1954).
+    std::vector<RoundedSeedAmount> rounded_seeds;
 
     std::string xml_path;
     std::unique_ptr<rulemonkey::RuleMonkeySimulator> sim;
@@ -431,6 +449,10 @@ void RuleMonkeySimulator::set_param(const std::string &name, double value) {
 void RuleMonkeySimulator::clear_param_overrides() {
     impl_->sim->clear_param_overrides();
     impl_->apply_seed_rounding();
+}
+
+std::vector<RoundedSeedAmount> RuleMonkeySimulator::rounded_seed_amounts() const {
+    return impl_->rounded_seeds;
 }
 
 void RuleMonkeySimulator::set_species_amounts(

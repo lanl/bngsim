@@ -767,6 +767,9 @@ struct NfsimSimulator::Impl {
     // place of each one's concentration= (issue #1373).
     std::unordered_map<std::string, double> species_amounts;
 
+    // The seed species the last load rounded (issue #1954).
+    std::vector<bngsim::seedround::RoundedSeed> rounded_seeds;
+
     // BNG XML parameter table — lazily loaded the first time we need to
     // propagate an override to dependents. Populated from the same XML the
     // NFsim System is built from, but kept separate so it remains accessible
@@ -867,8 +870,10 @@ struct NfsimSimulator::Impl {
         // fail-safe would load the XML's amounts instead, which is the silent
         // wrong start this exists to end: every id must come back written.
         std::vector<std::string> applied;
+        rounded_seeds.clear();
         if (auto rounded = bngsim::seedround::write_seed_rounded_xml(
-                xml_to_load.string(), resolved_param_values, species_amounts, &applied)) {
+                xml_to_load.string(), resolved_param_values, species_amounts, &applied,
+                &rounded_seeds)) {
             seed_round_guard.emplace(*rounded);
             xml_to_load = seed_round_guard->path();
         }
@@ -1067,6 +1072,16 @@ void NfsimSimulator::set_param(const std::string &name, double value) {
 
 void NfsimSimulator::set_species_amounts(const std::unordered_map<std::string, double> &amounts) {
     impl_->species_amounts = amounts;
+}
+
+std::vector<RoundedSeedAmount> NfsimSimulator::rounded_seed_amounts() const {
+    std::vector<RoundedSeedAmount> out;
+    out.reserve(impl_->rounded_seeds.size());
+    for (const auto &seed : impl_->rounded_seeds) {
+        out.push_back({seed.name.empty() ? seed.id : seed.name, seed.amount,
+                       static_cast<double>(seed.count), seed.from_caller});
+    }
+    return out;
 }
 
 void NfsimSimulator::clear_param_overrides() {

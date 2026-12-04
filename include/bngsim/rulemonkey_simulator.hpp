@@ -97,6 +97,10 @@ class RuleMonkeySimulator {
     // set before; rounded half-up like every seed and outranking a parameter
     // override the species reads (issue #1373). Empty seeds from the XML.
     void set_species_amounts(const std::unordered_map<std::string, double> &amounts);
+    // The seed species the next run or initialize starts at a whole count
+    // because their amounts are not whole numbers (issue #1954), in the XML's
+    // order. RuleMonkey on its own truncates such an amount.
+    std::vector<RoundedSeedAmount> rounded_seed_amounts() const;
     void set_molecule_limit(int limit);
     void set_block_same_complex_binding(bool enabled);
 
