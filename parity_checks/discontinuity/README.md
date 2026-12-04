@@ -343,7 +343,8 @@ issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and
 1,185, for 12,912, and 56 table entries (`FLIPS_2046`), for 685; its part 2
 adds 2,128 rows, for 15,040, and 79 entries (`FLIPS_2046_2`), for 764; its part
 3 adds 6,644 rows, for 21,684, and 199 entries (`FLIPS_2046_3`), 93 of them
-moved from earlier sections, for 870.
+moved from earlier sections, for 870; and #2071 (below) adds 223 rows, for
+21,907, and 15 entries (`FLIPS_2071`), for 885.
 
 - **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
   one outcome on every run, none near its allowance. The four clock cases did
@@ -1410,3 +1411,62 @@ returned.
   run on the interpreter was run 24 times, not 480 (`SHORT`), each run waiting
   out its time limit; each failed every run. `many_switches_3000`, a run time
   more than a flip, should not be drawn 480 times again.
+
+## #2071's pair of crossings inside one step (D14)
+
+`_cases/pair.py` adds the cases for the contract's D14, which the maintainer
+took on 2026-12-04: what the engine owes where a residual crosses its surface
+and crosses back inside one CVODES step, on the same side at both of the step's
+ends, so that the root finder never sees the pair. It owes a screen of every
+step, on every root: each window found, and its crossings located as any
+other's (G3). The contract has the options not taken and their costs.
+
+X' = w·(V - m) and V' = -w·(X - m), a harmonic oscillator about m = 2 from
+(X0, V0), runs X through the band (c1, c2) = (1.985, 2.015) twice a period,
+where X is fastest: a window of 0.03 each time, 10 over the run to t = 30, and
+Y grows at k inside the band. The band sits where X is fastest so that each
+window is well conditioned, its edges located to the run's error in X over
+|X'| as any crossing's are; at a peak, a window hidden in one step is a near
+graze (`graze_close`). The reference is a closed form (`band_oscillator` in
+`_closed_forms.py`): the windows' edges by the arcsine, and their derivatives
+in every parameter by the dual numbers (`_D`).
+
+| case | what | owed |
+|---|---|---|
+| `band_window` | the band in a `.net` rate law, which today's engine roots as a state switch's signed residual; rows of another amplitude and phase (X0 = 2.5, V0 = 2.6: 9 windows, 0.038 wide) and of a band 0.2 wide | values: Y is k times the time X spends in the band |
+| `band_window_sbml` | the same band as an SBML piecewise, which today's engine roots as a boolean condition (GH #72) | values |
+| `band_window_event` | an SBML event the band triggers, which adds 1 to N as each window opens | values: N = 10, and X's and V's columns in w, X0 and V0 |
+
+**Findings.**
+
+- **Today's engine loses whole windows, with no warning** (#2055). At rtol 1e-6
+  and 1e-8 CVODES's steps here often outrun a window, which opens and closes
+  inside one step: `band_window` loses 7 of the 10 windows at rtol 1e-6 and 6
+  at 1e-8, its SBML piecewise keeps only 0 to 3 of the 10, and its event fires
+  5 times of 10 at rtol 1e-6 (#2056). Today's look and window screen read a
+  step only where it takes a large enough share of what is left to the next
+  stop, and read only a state switch's signed residual, never a boolean
+  condition or an event's trigger. 54 marks, the twins' included: 30 on #2055
+  and 3 on #1799 in `band_window`, 12 on #2055 in `band_window_sbml`, and 8 on
+  #2056 and 1 on #1799 in `band_window_event`.
+- **At rtol 1e-10 the loss is a flip.** `band_window`'s plain points on u4 and
+  u31 come back two windows short on about two thirds of 480 draws, and pass on
+  the rest (`pair`, 4 entries).
+- **The compiled twins agree.** Each of the 60 passes on as many of the 480
+  draws as its interpreter point.
+- **Today's screen run on every step finds every window.** On a build of main
+  that runs it so, `band_window` keeps all 10 windows at every rtol, within 517
+  times its tolerance, as D14 owes.
+- **The rest are other issues' failures.** At rtol 1e-12, on 1 to 5 of 480
+  draws, a crossing is located off in time by about 1e-8 (#2005's kind,
+  `located`, 7 entries). A sensitivity run in w, X0 and V0 on aligned2 records
+  the row on a stop up to 1e-12 from the time asked: on every draw at rtol
+  1e-12 (#1799's 4 marks), and on 4 of 480 at rtol 1e-10 (a `short` entry).
+  Two points, and one's twin, that came within 2 times of their judge from
+  lower medians are left out as near misses (3 entries). The judges are 5e3,
+  G11's floor judge: Y is read off 20 crossing times, each located only to the
+  run's error in X over |X'|, so Y's error runs to some 130 times its tolerance
+  for each rtol of X's own.
+- **The FD-Jacobian retry is not a failure.** Ten of the draws' runs met
+  CVODE's `CV_ERR_FAILURE` at a band edge with no root yet, retried with the
+  difference-quotient Jacobian (GH #176), and passed, as designed.

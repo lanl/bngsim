@@ -4,9 +4,10 @@
 outcome rides on the step sequence, each with how many of its runs passed and
 why the others failed. This writes it from what records measured, section by
 section (#1914's cases from a record of ``runs1914_1915``, #1915's, #1912's,
-#1913's and #2046's parts 1, 2 and 3 from one of ``runs1915``; part 3's section
-also claims every state-switch case's compiled twins, the near ties' rows, and
-``ode``'s plain points of every case that sweeps columns, ``Section.claims``),
+#1913's, #2046's parts 1, 2 and 3 and #2071's from one of ``runs1915``; part
+3's section also claims every state-switch case's compiled twins of the cases
+before it, the near ties' rows, and ``ode``'s plain points of every case that
+sweeps columns, ``Section.claims``),
 with ``_cases/_flips_input.py`` holding what a record cannot
 give: the prose, the texts of each failure kind, and the entries no record of
 these sets can reproduce.
@@ -459,6 +460,36 @@ def kind_2046_3(key: str, pt: ST.Point) -> str | None:
     return _most(pt, run)
 
 
+#: #2071's band: a run whose error reached this over its rtol lost whole
+#: windows. Its ratio is its error over about rtol times Y's peak of 0.3, and
+#: each window is 0.03 of Y (0.038 of 0.35 on the other row), a tenth: half a
+#: window off is a ratio of about 0.05/rtol, a crossing located off in time
+#: (#2005) some 1e4 at any rtol.
+HALF_WINDOW = 0.05
+
+
+def kind_2071(key: str, pt: ST.Point) -> str | None:
+    """#2071's, run by run, each held to the failure its text names: a
+    sensitivity run's row on a stop come back short (#1799); Y, or a column of
+    it, off by half a window or more, a pair of the band's crossings inside one
+    step gone unread (#2055); off by less, a crossing located off in time
+    (#2005). A point whose runs failed both ways is named for its largest. The
+    event case's failures, and any other, are a finding, not a kind."""
+    if _lost(pt) or _case(key) == "band_window_event":
+        return None
+    rtol = float(key.split("rtol=", 1)[1].split(",", 1)[0])
+    whole = max(pt.ratios, default=0.0) * rtol >= HALF_WINDOW
+
+    def run(sig: str) -> str | None:
+        if sig == "short_row" and _sens(key) != "none":
+            return "short"
+        if not sig.startswith("tol:"):
+            return None
+        return "pair" if whole else "located"
+
+    return _most(pt, run)
+
+
 KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
     "1914": kind_1914,
     "1915-1": kind_1915_1,
@@ -468,6 +499,7 @@ KIND_RULES: dict[str, Callable[[str, ST.Point], str | None]] = {
     "2046-1": kind_2046_1,
     "2046-2": kind_2046_2,
     "2046-3": kind_2046_3,
+    "2071": kind_2071,
 }
 
 

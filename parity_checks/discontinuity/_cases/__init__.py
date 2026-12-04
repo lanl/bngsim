@@ -15,6 +15,7 @@ from _cases import (
     gap,
     gap2,
     gap3,
+    pair,
     parked,
     pulse,
     residual,
@@ -38,6 +39,7 @@ _FAMILIES = (
     gap,
     gap2,
     gap3,
+    pair,
 )
 
 # #2046 part 3 (G12): every case with a state switch also runs its plain points

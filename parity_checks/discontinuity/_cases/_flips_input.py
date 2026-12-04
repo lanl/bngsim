@@ -25,10 +25,12 @@ DOC = """The coin flips of the discontinuity suite: points whose outcome changes
 as the step sequence moves by an ulp or so, left out of the sweep and the slice
 with their counts (issues #1914, #1915 and #2037, phase 0 of #1781). #1914's
 family cases come first, #1915's below them with their own count of runs, then
-#1912's and #1913's cases on #1915's runs, and #2046's parts 1, 2 and 3 last,
-on #1915's runs too (part 3's section also holds the compiled code's twins of
-every state-switch case's plain points, the near ties' rows, and ``ode``'s
-plain points of every case that sweeps columns, on the interpreter).
+#1912's and #1913's cases on #1915's runs, then #2046's parts 1, 2 and 3, on
+#1915's runs too (part 3's section also holds the compiled code's twins of
+every earlier state-switch case's plain points, the near ties' rows, and
+``ode``'s plain points of every earlier case that sweeps columns, on the
+interpreter), and #2071's band cases last, on #1915's runs, their own twins
+and plain points included.
 
 Every point of the 14 family cases was run 545 times (#2037): at the committed
 atol, and at ``atol_ratio*(1 + d)`` for values of d up to 2.5e-11 in size. The
@@ -96,6 +98,8 @@ def _part3(key: str) -> bool:
 
     row, method = key.split("|", 1)
     case = BY_NAME.get(row.split("[", 1)[0])
+    if case is not None and _after_part3(case.name):
+        return False
     if case is not None and any(method.endswith(f",engine={e}") for e in case.axes.plain_engines):
         return True
     if (
@@ -106,6 +110,13 @@ def _part3(key: str) -> bool:
     ):
         return True
     return any(f"[{off}={num(d)}]" in row for off in ("dtau", "dthr") for d in (NEAR, -NEAR))
+
+
+def _after_part3(name: str) -> bool:
+    """Whether ``name`` is a case of a section after #2046 part 3's (#2071's
+    on), whose own section measures its twins and plain points."""
+    names = [sec.name for sec in SECTIONS]
+    return any(name in sec.cases for sec in SECTIONS[names.index("2046-3") + 1 :])
 
 
 SECTIONS = (
@@ -521,6 +532,30 @@ SECTIONS = (
         flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
         claims=_part3,
     ),
+    Section(
+        name="2071",
+        set="runs1915",
+        runs_name="RUNS_1915",
+        flips_name="FLIPS_2071",
+        cases=("band_window", "band_window_sbml", "band_window_event"),
+        band=True,
+        comment=(
+            "# ── #2071 (D14): a pair of crossings inside one step ─────────────────────────\n"
+            "#\n"
+            "# Each point of the three band cases, their compiled twins and their plain\n"
+            "# points on the interpreter included, was run 480 times, as #1915's were. The\n"
+            "# rule is #1915's part 2's, band included."
+        ),
+        why={
+            "pair": (
+                "on the runs that failed, Y came back short by whole windows: X ran through the "
+                "band and out of it again inside one step, and the band's switch read one side at "
+                "both of the step's ends, where D14 owes each window found and its crossings "
+                "located (#2055)"
+            ),
+        },
+        flips_doc="key: (runs passed, a kind of ``WHY`` or the reason itself), over ``RUNS_1915``.",
+    ),
 )
 
 #: key: (runs passed, kind), for entries a record of these sets cannot measure.
@@ -925,4 +960,4 @@ KIND_OVERRIDES: dict[str, tuple[str, str]] = {
 NEAR_MARK_PHRASE = {"moved": "with #1998's moved state"}
 
 #: The table's last lines, as written.
-TAIL = '#: Part 3\'s points that time out were run SHORT_RUNS times, not RUNS_1915.\nfrom _cases._flips_input import SHORT, SHORT_RUNS  # noqa: E402\n\n#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n    **{k: (p, w, SHORT_RUNS if k in SHORT else RUNS_1915) for k, (p, w) in FLIPS_2046_3.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        spread = "1 part in 1e12" if runs == SHORT_RUNS else "2.5 parts in 1e11"\n        out[k] = f"{head} whose atol differed by up to {spread}; {WHY.get(kind, kind)}"\n    return out\n'
+TAIL = '#: Part 3\'s points that time out were run SHORT_RUNS times, not RUNS_1915.\nfrom _cases._flips_input import SHORT, SHORT_RUNS  # noqa: E402\n\n#: Every case\'s flips, by key.\nALL = {\n    **{k: (p, w, RUNS) for k, (p, w) in FLIPS.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1915.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_1912.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2046_2.items()},\n    **{k: (p, w, SHORT_RUNS if k in SHORT else RUNS_1915) for k, (p, w) in FLIPS_2046_3.items()},\n    **{k: (p, w, RUNS_1915) for k, (p, w) in FLIPS_2071.items()},\n}\n\n\ndef for_case(name: str) -> dict[str, str]:\n    """The case\'s flips as ``Case.exclude``."""\n    out = {}\n    for k, (passed, kind, runs) in ALL.items():\n        if k.split("|", 1)[0].split("[", 1)[0] != name:\n            continue\n        if passed == 0:\n            head = f"failed all {runs} runs"\n        elif passed < runs:\n            head = f"a coin flip on the step sequence: passed {passed} of {runs} runs"\n        else:\n            head = f"rides on the step sequence: passed all {runs} runs"\n        spread = "1 part in 1e12" if runs == SHORT_RUNS else "2.5 parts in 1e11"\n        out[k] = f"{head} whose atol differed by up to {spread}; {WHY.get(kind, kind)}"\n    return out\n'
