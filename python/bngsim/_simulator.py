@@ -7511,14 +7511,11 @@ class Simulator:
 
         # Each row meets the stop conditions as run() does, and one that meets
         # one comes back cut there, beside the rest (issue #1369); an ODE, SSA
-        # or PSA row's run ends there too (issue #2018), where its engine was
-        # given any to ask, as for run(). Every row was given the same ones: a
-        # clone reports the columns of the model it was made from.
+        # or PSA row's run ends there too (issue #2018). A row ends short only
+        # there or at a steady state (a timeout raises), so a short row no
+        # condition holds at is a bug, and _stopped says so.
         if self._stop_conditions:
-            given = bool(self._ssa_stops(self._model, n_points, 0, 0))
-            results = [
-                self._stopped(r, ended=given and _ended_on_a_stop(r, n_points)) for r in results
-            ]
+            results = [self._stopped(r, ended=_ended_on_a_stop(r, n_points)) for r in results]
 
         # Each row is stamped already, against its own clone (issues #698, #743).
         if squeeze:
@@ -7766,10 +7763,7 @@ class Simulator:
 
         # As run_batch's rows (issues #1369, #2018).
         if self._stop_conditions:
-            results = [
-                self._stopped(r, ended=bool(stops) and _ended_on_a_stop(r, n_points))
-                for r in results
-            ]
+            results = [self._stopped(r, ended=_ended_on_a_stop(r, n_points)) for r in results]
 
         # Every row is stamped already; stamping the stack again would replace
         # the rows' own report metadata with the parent's (issue #743).

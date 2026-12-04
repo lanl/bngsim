@@ -994,3 +994,14 @@ def test_an_interrupt_in_the_check_reaches_the_caller(nets, monkeypatch, method)
         sim.run(t_span=(0, 100), n_points=101, seed=1)
     assert sim.current_time == 0.0
     np.testing.assert_array_equal(sim.model.get_state(), before)
+
+
+@pytest.mark.parametrize("side", [2.0, 0.5, -0.0001, float("nan")])
+def test_a_stop_root_s_side_is_one_of_three(side):
+    """A stop root's side says which way an exact 0 reads, +1, -1 or 0; any
+    other value is refused when the roots are set, not read as a scale."""
+    from bngsim._bngsim_core import SolverOptions
+
+    with pytest.raises(ValueError, match="side is"):
+        SolverOptions().set_stop_roots([([(0, 0, 1.0)], side)])
+    SolverOptions().set_stop_roots([([(0, 0, 1.0)], s) for s in (1.0, -1.0, 0.0)])
