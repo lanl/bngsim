@@ -159,7 +159,6 @@ repos:
       #
       #   pre-commit run --hook-stage manual local-ci-wheel   --all-files
       #   pre-commit run --hook-stage manual local-ci-matrix  --all-files
-      #   pre-commit run --hook-stage manual local-ci-linux   --all-files
       - id: local-ci-wheel
         name: local CI — wheel build + smoke (uv, current Python)
         entry: uv run python scripts/local_ci.py wheel
@@ -169,12 +168,6 @@ repos:
       - id: local-ci-matrix
         name: local CI — wheel matrix cp310-cp315 (uv, native arch)
         entry: uv run python scripts/local_ci.py matrix
-        language: system
-        pass_filenames: false
-        stages: [manual]
-      - id: local-ci-linux
-        name: local CI — manylinux2014 wheel + smoke (Docker)
-        entry: bash scripts/local_ci_linux_docker.sh
         language: system
         pass_filenames: false
         stages: [manual]

@@ -9,8 +9,6 @@ identical and the report is comparable.
 - **uv** — manages Pythons, venvs, and dependencies on every platform.
   - macOS / Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
   - Windows (PowerShell): `irm https://astral.sh/uv/install.ps1 | iex`
-- **Docker** — only for the Linux-via-Docker leg (`local_ci_linux_docker.sh`).
-  - On macOS: `brew install colima docker && colima start`.
 
 Everything else (Python 3.10–3.15, build deps, test deps) is provisioned by
 uv from inside the script.
@@ -21,7 +19,7 @@ uv from inside the script.
 |---|---|---|---|
 | macOS x86_64 | Intel mac | the project | `uv run python scripts/local_ci.py matrix` |
 | macOS arm64 | M4 Max | (Bill / you) | same command |
-| Linux x86_64 | Docker on Intel mac | the project | `scripts/local_ci_linux_docker.sh` (or `MATRIX=1 ...` for cp310-cp313; its pinned cibuildwheel predates 3.14, see #1492) |
+| Linux x86_64 | GitHub CI (`wheels.yml`) | CI | none locally: CI builds and tests the manylinux wheels on every PR |
 | Windows AMD64 | efm46's box | efm46 | same command as macOS, run from PowerShell or cmd |
 
 ## Subcommands
@@ -38,12 +36,6 @@ uv run python scripts/local_ci.py matrix
 
 # Smoke-test an already-built wheel.
 uv run python scripts/local_ci.py smoke --wheel path/to/wheel.whl --python 3.12
-
-# Linux leg: build cp312 manylinux_2_28 wheel + host-side smoke.
-scripts/local_ci_linux_docker.sh
-
-# Linux leg with full matrix:
-MATRIX=1 scripts/local_ci_linux_docker.sh
 ```
 
 The matrix subcommand on a single platform takes roughly:
@@ -55,8 +47,6 @@ The matrix subcommand on a single platform takes roughly:
 | Wheel install + smoke, per Python | ~30 sec |
 | Total per matrix run | ~25–35 min |
 
-The Linux Docker leg adds another ~10–15 min for the manylinux_2_28 image
-pull (~600 MB) and pinned SUNDIALS rebuild inside the container.
 
 ## Pre-commit integration
 
@@ -69,9 +59,6 @@ pre-commit run --hook-stage manual local-ci-wheel
 
 # Equivalent to: uv run python scripts/local_ci.py matrix
 pre-commit run --hook-stage manual local-ci-matrix
-
-# Equivalent to: scripts/local_ci_linux_docker.sh
-pre-commit run --hook-stage manual local-ci-linux
 ```
 
 Manual stage = does not auto-run on commit or push, only when invoked.
