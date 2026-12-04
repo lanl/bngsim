@@ -2001,3 +2001,56 @@ def test_part_3s_rule_reads_another_sections_case_by_that_sections_rule_first():
     own = G.KIND_RULES["1914"](pt.key, pt)
     assert own is not None
     assert G.kind_2046_3(pt.key, pt) == own
+
+
+def test_2071s_section_is_measured_on_1915s_runs_in_a_dict_of_its_own():
+    """#2071's band cases, on #1915's 480 runs, band included, their flips in
+    ``FLIPS_2071`` and through it in ``ALL``."""
+    sec = next(s for s in I.SECTIONS if s.name == "2071")
+    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
+    assert sec.flips_name == "FLIPS_2071"
+    from _cases import pair
+
+    assert set(sec.cases) == {c.name for c in pair.CASES}
+    assert _flips.FLIPS_2071
+    for k in _flips.FLIPS_2071:
+        assert _flips.ALL[k][2] == _flips.RUNS_1915, k
+        assert k.split("|")[0].split("[")[0] in sec.cases, k
+
+
+def test_2071s_rule_holds_each_kind_to_its_failure():
+    """#2071's kinds, read run by run: Y, or a column of it, off by half a
+    window or more is a pair of crossings gone unread inside one step (#2055),
+    and off by less a crossing located off in time (#2005); a sensitivity run's
+    row on a stop come back short is #1799's. The event case's failures, a plain
+    run's short row and a lost run are findings, not kinds."""
+
+    def pt(key, sigs, ratios=()):
+        p = ST.Point(key, key.split("|", 1)[0].split("[", 1)[0], n=10, passed=5)
+        p.sigs.update(sigs)
+        p.ratios = list(ratios)
+        return p
+
+    k = G.kind_2071
+    plain = "band_window|rtol=1e-10,grid=u31,sens=none"
+    # The bar is half a window, 0.05 of Y's peak, over the rtol: 5e8 at 1e-10.
+    assert k(plain, pt(plain, {"tol:Y()": 3}, (1.0, 5.05e8))) == "pair"
+    assert k(plain, pt(plain, {"tol:Y()": 3}, (1.0, 4.95e8))) == "located"
+    # At rtol 1e-12 it is 5e10; #2005's located crossings run to some 1e4.
+    tight = "band_window_sbml|rtol=1e-12,grid=u4,sens=none"
+    assert k(tight, pt(tight, {"tol:Y": 2}, (2.3e4,))) == "located"
+    assert k(tight, pt(tight, {"tol:Y": 2}, (4.95e10,))) == "located"
+    assert k(tight, pt(tight, {"tol:Y": 2}, (5.05e10,))) == "pair"
+    cols = "band_window[V0=2.6,X0=2.5]|rtol=1e-10,grid=aligned2,sens=w+X0+V0"
+    assert k(cols, pt(cols, {"short_row": 4}, (10.0,))) == "short"
+    both = pt(cols, {"short_row": 1, "tol:dY()/dw": 3}, (2e3,))
+    assert k(cols, both) == f"located{G.MIXED}short"
+    assert k(plain, pt(plain, {"short_row": 1})) is None  # a plain run's row
+    assert k(plain, pt(plain, {"timeout": 1})) is None
+    assert k(plain, pt(plain, {"lost:TIMEOUT": 1, "tol:Y()": 1}, (1e9,))) is None
+    event = "band_window_event|rtol=1e-06,grid=u4,sens=none"
+    assert k(event, pt(event, {"tol:N": 3}, (1e6,))) is None
+    assert G.KIND_RULES["2071"] is G.kind_2071
+    sec = next(s for s in I.SECTIONS if s.name == "2071")
+    assert sec.why["pair"].startswith(G.ON_FAILED)
+    assert "#2055" in sec.why["pair"]
