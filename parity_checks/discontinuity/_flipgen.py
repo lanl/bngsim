@@ -4,9 +4,10 @@
 outcome rides on the step sequence, each with how many of its runs passed and
 why the others failed. This writes it from what records measured, section by
 section (#1914's cases from a record of ``runs1914_1915``, #1915's, #1912's,
-#1913's and #2046's parts 1, 2 and 3 from one of ``runs1915``; part 3's section
-also claims every state-switch case's compiled twins, the near ties' rows, and
-``ode``'s plain points of every case that sweeps columns, ``Section.claims``),
+#1913's, #2046's parts 1, 2 and 3 and #2071's from one of ``runs1915``; part
+3's section also claims every state-switch case's compiled twins of the cases
+before it, the near ties' rows, and ``ode``'s plain points of every case that
+sweeps columns, ``Section.claims``),
 with ``_cases/_flips_input.py`` holding what a record cannot
 give: the prose, the texts of each failure kind, and the entries no record of
 these sets can reproduce.

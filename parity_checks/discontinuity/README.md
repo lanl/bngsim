@@ -1433,7 +1433,7 @@ in every parameter by the dual numbers (`_D`).
 
 | case | what | owed |
 |---|---|---|
-| `band_window` | the band in a `.net` rate law, which today's engine roots as a state switch's signed residual; rows of another amplitude and phase (X0 = 2.5, V0 = 2.6: windows 0.038 wide) and of a band 0.2 wide | values: Y is k times the time X spends in the band |
+| `band_window` | the band in a `.net` rate law, which today's engine roots as a state switch's signed residual; rows of another amplitude and phase (X0 = 2.5, V0 = 2.6: 9 windows, 0.038 wide) and of a band 0.2 wide | values: Y is k times the time X spends in the band |
 | `band_window_sbml` | the same band as an SBML piecewise, which today's engine roots as a boolean condition (GH #72) | values |
 | `band_window_event` | an SBML event the band triggers, which adds 1 to N as each window opens | values: N = 10, and X's and V's columns in w, X0 and V0 |
 
@@ -1452,6 +1452,8 @@ in every parameter by the dual numbers (`_D`).
 - **At rtol 1e-10 the loss is a flip.** `band_window`'s plain points on u4 and
   u31 come back two windows short on about two thirds of 480 draws, and pass on
   the rest (`pair`, 4 entries).
+- **The compiled twins agree.** Each of the 60 passes on as many of the 480
+  draws as its interpreter point.
 - **Today's screen run on every step finds every window.** On a build of main
   that runs it so, `band_window` keeps all 10 windows at every rtol, within 517
   times its tolerance, as D14 owes.

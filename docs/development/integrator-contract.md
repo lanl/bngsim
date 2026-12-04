@@ -838,12 +838,13 @@ code (6,211 of main's 6,447 plain rows that returned), and the interpreter only
 where a case sweeps no columns; each run type now has a model of its own. Since
 #2046 every case with a state switch also runs each plain point on the compiled
 code (`Axes.plain_engines`), beside its `ode` point: 5,685 points in 70
-cases, all but four that `_cases/gap3.py` names with its reason:
+cases at #2046, and 5,745 in 73 since #2071, all but four that
+`_cases/gap3.py` names with its reason:
 `cube_switch`, which runs both already (#1802: the compiled run never takes the
 switch; #1989 on both), a case whose plain run is not swept, and the two copies
-of many switches past 256 species. The two agree: the 5,315 twins whose
-interpreter point was run 480 times beside them give the same outcomes on its
-runs, and the 5,081 judged on every run the same errors, but for one point that
+of many switches past 256 species. The two agree. At #2046, the 5,315 twins
+whose interpreter point was run 480 times beside them give the same outcomes on
+its runs, and the 5,081 judged on every run the same errors, but for one point that
 fails every run on both, timed out or CVODE's `CV_CONV_FAILURE` in another mix
 (`slide_curved[b=3.0]` at rtol 1e-12 on u31); the base row at rtol 1e-8 comes
 back the same bit for bit in each of the 60 twinned cases where both return; the
@@ -851,7 +852,9 @@ back the same bit for bit in each of the 60 twinned cases where both return; the
 compiled code too; and the interpreter's plain points have the flip table's
 entries the compiled code's had, and the twins the 12 that earlier reviews' own
 draws found. The other 244 twins are of older cases that sweep no columns, whose
-`ode` points ran on the interpreter all along. The JAX path:
+`ode` points ran on the interpreter all along. #2071's 60 twins, of the band
+cases, pass on as many of its 480 runs as their interpreter points do, each of
+them. The JAX path:
 `diffrax_gaussian` (#1795, a smooth pulse with no switch), `diffrax_window`
 (the time-window case's pulse, which it splits its run at, right today) and
 `diffrax_state` (the step-state case's switch, which it refuses by name, a
@@ -1245,8 +1248,8 @@ on a build of main that runs today's screen on every step and every residual,
 and reads every boolean condition and event trigger at the same 15 places
 (#2071; the build is kept out of the tree):
 
-- the suite's 75 cases with a state switch take 1.13 times as long (167.5 s of
-  run time against 148.8 s); 81 of `periodic_clock`'s rows that fail today pass,
+- the 75 cases with a state switch that the suite had before #2071 take 1.13
+  times as long (167.5 s of run time against 148.8 s); 81 of `periodic_clock`'s rows that fail today pass,
   and no row does worse. With the look also reading no switch, the outcomes are
   the same, in 167.0 s. With neither the look nor the screen reading a switch,
   88 rows that pass today fail (`graze_near`, `graze_close` and

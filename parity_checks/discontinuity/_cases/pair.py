@@ -97,8 +97,9 @@ def _spec(x: str, v: str, y: str) -> Spec:
 
 PARAMS = {"m": 2.0, "w": 1.0, "c1": 1.985, "c2": 2.015, "k": 1.0, "X0": 3.0, "V0": 2.0}
 #: The base band, 0.03 wide in X and so about 0.03 in time where X crosses it at
-#: |X'| = A*w = 1; another amplitude and phase (A = 0.78, windows 0.038 wide);
-#: and a band 0.2 wide, whose windows of 0.2 today's run keeps at every rtol.
+#: |X'| = A*w = 1; another amplitude and phase (A = 0.78, windows 0.038 wide, 9
+#: of them before t = 30); and a band 0.2 wide, whose windows of 0.2 today's run
+#: keeps at every rtol.
 ROWS = ({}, {"X0": 2.5, "V0": 2.6}, {"c1": 1.9, "c2": 2.1})
 GRIDS = (Uniform(4), Uniform(31), Aligned(2))
 EDGES = ("c1", "c2", "k")
@@ -109,11 +110,12 @@ JUDGE = Judge(
     k_state=5e3,
     k_sens=5e3,
     why=(
-        "Y is k times the time X spends in the band, read off its 20 crossing times, each located "
-        "only to the run's error in X over |X'|: about 1 at the band, where X is 2. Y's "
-        "tolerance, rtol*0.3, is a tenth of X's there, so Y's error runs to some 20*2/0.3, about "
-        "130, times its tolerance for each rtol of X's own relative error, which grows past rtol "
-        "over the run's five periods. Over #2071's 480 draws on main, the worst point kept is "
+        "Y is k times the time X spends in the band, read off its 20 crossing times (18 on the "
+        "row X0 = 2.5), each located only to the run's error in X over |X'|: about 1 at the band, "
+        "where X is 2. Y's tolerance, rtol*0.3, is a tenth of X's there, so Y's error runs to "
+        "some 20*2/0.3, about 130, times its tolerance for each rtol of X's own relative error, "
+        "which grows past rtol over the run's five periods. Over #2071's 480 draws on main, the "
+        "worst point kept is "
         "2,236 times its tolerance (rtol 1e-12, aligned2, c1's, c2's and k's columns) against a "
         "median of 1,238, and two that came within 2 times of 5e3 from lower medians (3,183 and "
         "2,647) are left out as near misses: 5e3 is G11's floor judge, as graze_close's, 2.24 "
