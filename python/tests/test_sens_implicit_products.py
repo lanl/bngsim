@@ -124,8 +124,9 @@ def test_a_law_over_the_state_matches_its_star_spelling(tmp_path, s):
 @pytest.mark.parametrize("s", ["j[2]", "j{2}"])
 def test_a_law_with_exprtks_other_brackets_is_left_to_decline(tmp_path, s):
     """The law's parse is not told the model's scalars. Written round, ``j[2]``
-    would read as a call of ``j``, a constant: exact zeros for a column the
-    difference quotient gets right."""
+    reads as a call of ``j``, a constant: exact zeros for a column the
+    difference quotient gets right. A parse that calls an unknown name after
+    the text was rewritten declines."""
     assert _exprtk_to_sympy(f"({s})/8") is None
     assert _column(tmp_path, _net("law", s)) == pytest.approx(
         _closed_form("law"), rel=1e-5, abs=1e-8
@@ -367,3 +368,30 @@ def test_a_steady_state_column_through_a_product(tmp_path, ks):
         )
     assert float(result.species[-1, 0]) == pytest.approx(6.0, rel=1e-8)
     assert float(result.sensitivities[-1, 0, 0]) == pytest.approx(4.0, rel=1e-6)
+
+
+@pytest.mark.parametrize("law", ["[j + 1]2", "{2}j + 1", "(1+1)[j]"])
+def test_a_law_grouped_with_exprtks_other_brackets_is_parsed(law):
+    import sympy as sp
+
+    j = sp.Symbol("j")
+    parsed = _exprtk_to_sympy(law)
+    assert parsed is not None
+    assert float(parsed.diff(j)) == 2.0
+
+
+@pytest.mark.parametrize(
+    "kd", ["abs(j(2) - 3) + 0.5", "abs(2j - 3) + 0.5", "abs((1+1)j - 3) + 0.5"]
+)
+def test_a_parameter_on_a_derived_kink_is_refused(tmp_path, kd):
+    """j = 1.5 sits on the corner of abs(2j - 3). Read with ``j(2)`` a call,
+    the kink check saw no parameter in it and the column came back zeros."""
+    text = (
+        f"begin parameters\n    1 j 1.5\n    2 kd {kd}\nend parameters\n"
+        "begin species\n    1 A() 4\nend species\n"
+        "begin reactions\n    1 1 0 kd\nend reactions\n"
+    )
+    model = _model(tmp_path, text)
+    with warnings.catch_warnings(), pytest.raises(bngsim.SensitivityUnsupportedError):
+        warnings.simplefilter("ignore")
+        bngsim.Simulator(model, method="ode", sensitivity_params=["j"]).run(sample_times=T)

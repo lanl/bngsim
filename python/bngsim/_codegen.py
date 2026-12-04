@@ -3224,18 +3224,6 @@ def _products_written_out(expr: str, scalars=None) -> str:
 _NUMBER_GLUED_TO_TIME = re.compile(r"[\d.]time\b")
 
 
-def _derived_exprs_written_out(params) -> dict[str, str]:
-    """``{name: expression}`` over the derived parameters of ``codegen_data``'s
-    *params*, each with its implicit products written out, as every name scan
-    and parse downstream needs them (:func:`_products_written_out`)."""
-    scalars = _ScalarNames({p["name"] for p in params})
-    return {
-        p["name"]: _products_written_out(p.get("expression", ""), scalars)
-        for p in params
-        if not p.get("is_const", True) and p.get("expression", "")
-    }
-
-
 def _names_referenced_in(text: str, names) -> list[str]:
     """Sorted members of ``names`` that occur in ``text`` as whole words.
 
@@ -12390,7 +12378,11 @@ def _functional_dfdp_terms(
 
     param_idx_by_name = {p["name"]: i for i, p in enumerate(params)}
     primary_param_names = {p["name"] for p in params if p.get("is_const", True)}
-    derived_exprs = _derived_exprs_written_out(params)
+    derived_exprs = {
+        p["name"]: p.get("expression", "")
+        for p in params
+        if not p.get("is_const", True) and p.get("expression", "")
+    }
 
     # Python keywords only: every derivative below prints through
     # `sympy_to_c(expr, resolve)`, which resolves each symbol to a C reference and
@@ -12826,7 +12818,11 @@ def generate_sens_from_model(
     # ``primary -> p[idx]`` so it can be inlined into ``bngsim_dfdp``.
     param_idx_by_name = {p["name"]: i for i, p in enumerate(params)}
     primary_param_names = {p["name"] for p in params if p.get("is_const", True)}
-    derived_exprs = _derived_exprs_written_out(params)
+    derived_exprs = {
+        p["name"]: p.get("expression", "")
+        for p in params
+        if not p.get("is_const", True) and p.get("expression", "")
+    }
     # GH #55: the Michaelis–Menten half. Closed form, so no sympy and no
     # per-reaction cache — but it needs the analytical Jacobian plan, both for
     # ``J·v`` and to cross-check which species is the enzyme, so a model whose
@@ -12867,7 +12863,7 @@ def generate_sens_from_model(
         # differentiated, and only those can invalidate it.
         if p.get("is_const", True) or p["name"] not in rate_const_names:
             continue
-        expr = derived_exprs.get(p["name"], "")
+        expr = p.get("expression", "")
         if not expr:
             continue
         try:
@@ -13701,7 +13697,11 @@ def _compute_output_sens_analysis(model, core) -> dict:
     # Derived-parameter chain rule (#15 machinery): ∂p_d/∂primary as C strings.
     param_idx_by_name = {n: i for i, n in enumerate(param_names)}
     primary_param_names = {p["name"] for p in params if p.get("is_const", True)}
-    derived_exprs = _derived_exprs_written_out(params)
+    derived_exprs = {
+        p["name"]: p.get("expression", "")
+        for p in params
+        if not p.get("is_const", True) and p.get("expression", "")
+    }
     # Only USER functions are selectable — the auto-generated _rateLawN rate-law
     # intermediates are filtered out of the result block and never addressed by a
     # selector. A genome-scale model can carry thousands of them and running sympy

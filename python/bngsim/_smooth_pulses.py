@@ -236,14 +236,11 @@ def _a_clock_in_a_bump(core, t_start: float, raw: tuple[str, ...]) -> bool:
     clocks = set(_counter_clocks(core, t_start, lambda name: name))
     state = (set(core.observable_names) | set(core.species_names)) - clocks
     defs = dict(zip(core.function_names, raw, strict=True))
-    from bngsim._codegen import _products_written_out
-
-    scalars = set(core.param_names)
     for name, is_expr, expr in zip(
         core.param_names, core.param_is_expression, core.param_expressions, strict=True
     ):
         if is_expr and expr:
-            defs.setdefault(name, _products_written_out(expr, scalars))
+            defs.setdefault(name, expr)
 
     def reads(text: str) -> tuple[bool, bool, set[str]]:
         names = set(_NAME.findall(text))
