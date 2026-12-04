@@ -1,4 +1,4 @@
-From 8c25126407af455d60ead666257dec0701a8a6cd Mon Sep 17 00:00:00 2001
+From fae25bbaf4fbb56ba6dcc2a68cde4617af14fe4f Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 4 Dec 2026 13:21:25 -0700
 Subject: [PATCH] bngsim: draw reactant picks from the System's generator
@@ -22,9 +22,11 @@ about 87 at t = 0.1 came out 7.5 and 166.
 Every pick now draws from the owning System's NfsimRNG, so seeding the
 System fixes the whole trajectory, and NFutil's generator plays no part
 in a run. A seeded trajectory changes wherever a reaction picks a
-reactant. The v1.14.3 compatibility mode drew every number from one
-generator in 1.14.3, picks included, so with the picks on the System's
-stream it follows 1.14.3's draw order again.
+reactant. NFsim 1.14.3 drew every number from one generator, picks
+included, so with the picks on the System's stream the v1.14.3
+compatibility mode draws in 1.14.3's order again. It matches 1.14.3's
+trajectories exactly where nothing else has changed since 1.14.3: a
+population pick, for one, takes a draw now and took none in 1.14.3.
 
 This is the same change as upstream 9a2b938 ("Draw reactant picks from
 the System's generator (#124, #125)"), which is in v2.0.0, written

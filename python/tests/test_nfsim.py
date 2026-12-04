@@ -158,24 +158,23 @@ class TestNfsimMethod:
         sim = bngsim.Simulator(dummy_model, method="nfsim", xml_path=str(nfsim_xml))
         result = sim.run(t_span=(0, 1), n_points=6, seed=42)
 
-        # Trajectory re-pinned for the System::stepTo over-binding fix
-        # (PyBNF issue #391): stepTo() no longer discards the boundary-crossing
-        # reaction-time sample, so the seed=42 trajectory shifts from output
-        # step 2 onward. Conserved columns (Ytotal=500, Xtotal=5000) and the
-        # monotonic trends are intact; the run stays deterministic.
+        # NFsim 2.0.1's own trajectory and event count for this seed
+        # (BioNetGen 2.9.5: NFsim -xml simple_system.xml -sim 1 -oSteps 5 -cb
+        # -seed 42). With every pick on the System's generator (issue #1438),
+        # the default selector draws as NFsim 2.0.1 does.
         expected = np.array(
             [
                 [5000.0, 0.0, 0.0, 0.0, 500.0, 5000.0],
-                [4432.0, 68.0, 68.0, 500.0, 500.0, 5000.0],
-                [4364.0, 136.0, 136.0, 500.0, 500.0, 5000.0],
-                [4322.0, 178.0, 178.0, 500.0, 500.0, 5000.0],
-                [4271.0, 229.0, 229.0, 500.0, 500.0, 5000.0],
-                [4221.0, 279.0, 279.0, 500.0, 500.0, 5000.0],
+                [4438.0, 62.0, 62.0, 500.0, 500.0, 5000.0],
+                [4372.0, 128.0, 128.0, 500.0, 500.0, 5000.0],
+                [4316.0, 184.0, 184.0, 500.0, 500.0, 5000.0],
+                [4273.0, 227.0, 227.0, 500.0, 500.0, 5000.0],
+                [4234.0, 267.0, 267.0, 499.0, 500.0, 5000.0],
             ]
         )
 
         np.testing.assert_array_equal(np.asarray(result.observables), expected)
-        assert result.solver_stats["n_steps"] == 6155
+        assert result.solver_stats["n_steps"] == 6189
 
     def test_seeded_reference_snapshot_v1143_compat(self, dummy_model, nfsim_xml):
         """Compatibility mode preserves the standalone NFsim v1.14.3 trajectory."""
@@ -187,21 +186,24 @@ class TestNfsimMethod:
         )
         result = sim.run(t_span=(0, 1), n_points=6, seed=42)
 
-        # Trajectory re-pinned for the System::stepTo over-binding fix
-        # (PyBNF issue #391); see the note in test_seeded_reference_snapshot.
+        # NFsim 1.14.3's own trajectory and event count for this seed
+        # (BioNetGen 2.9.3: NFsim -xml simple_system.xml -sim 1 -oSteps 5 -cb
+        # -seed 42). 1.14.3 drew every number from one generator, picks
+        # included, so this holds since the picks moved onto the System's
+        # generator (issue #1438); before, the picks drew from another.
         expected = np.array(
             [
                 [5000.0, 0.0, 0.0, 0.0, 500.0, 5000.0],
-                [4430.0, 70.0, 70.0, 500.0, 500.0, 5000.0],
-                [4374.0, 126.0, 126.0, 500.0, 500.0, 5000.0],
-                [4307.0, 193.0, 193.0, 500.0, 500.0, 5000.0],
-                [4256.0, 244.0, 244.0, 500.0, 500.0, 5000.0],
-                [4221.0, 279.0, 279.0, 500.0, 500.0, 5000.0],
+                [4446.0, 54.0, 54.0, 500.0, 500.0, 5000.0],
+                [4366.0, 134.0, 134.0, 500.0, 500.0, 5000.0],
+                [4322.0, 178.0, 178.0, 500.0, 500.0, 5000.0],
+                [4282.0, 218.0, 218.0, 500.0, 500.0, 5000.0],
+                [4233.0, 267.0, 267.0, 500.0, 500.0, 5000.0],
             ]
         )
 
         np.testing.assert_array_equal(np.asarray(result.observables), expected)
-        assert result.solver_stats["n_steps"] == 6507
+        assert result.solver_stats["n_steps"] == 6363
 
     def test_connectivity_kwarg_is_forwarded_to_core(self, dummy_model, nfsim_xml, monkeypatch):
         """High-level Simulator forwards explicit connectivity to NFsim core."""

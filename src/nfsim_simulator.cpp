@@ -1304,7 +1304,7 @@ static void throw_if_nonfinite_propensity(::NFcore::System *system, const char *
 static void require_nfsim_seed(uint64_t seed) {
     constexpr uint64_t kMaxSeed = 0xFFFFFFFFull;
     if (seed > kMaxSeed) {
-        throw std::invalid_argument("NFsim seeds its generators from 32 bits, so seed " +
+        throw std::invalid_argument("NFsim seeds its generator from 32 bits, so seed " +
                                     std::to_string(seed) + " would run as seed " +
                                     std::to_string(seed & kMaxSeed) +
                                     ": an NFsim seed must be from 0 to 4294967295 (2**32 - 1)");
