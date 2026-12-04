@@ -2133,9 +2133,6 @@ struct SolverOptions {
     // and unset by default, which leaves a run as it was.
     StopCheck stop_check;
     std::vector<StopRoot> stop_roots;
-    // What a run moved onto its own clock (a far run, issue #1681) adds back
-    // to its time, in this order, where a stop root reads the time.
-    std::vector<double> stop_time_origins;
 };
 
 // ─── Time specification ──────────────────────────────────────────────────────

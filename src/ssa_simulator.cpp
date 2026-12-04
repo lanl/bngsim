@@ -4095,10 +4095,11 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         t = t_out[n_out - 1];
     else if (t < times.t_end)
         t = times.t_end;
-    // The time the last row reports, which the next run continues from.
-    const double t_last_abs = stop_met && origin != 0.0 ? t_reported[n_out - 1]
-                              : t == times.t_end        ? times_in.t_end
-                                                        : origin + t;
+    // The time the last row reports, which the next run continues from: a
+    // row's time on the run's clock is the time it reports less the origin,
+    // which is exact (both are on the reported time's spacing), so adding the
+    // origin back gives the reported time.
+    const double t_last_abs = t == times.t_end ? times_in.t_end : origin + t;
     {
         auto &species = const_cast<std::vector<Species> &>(model.species());
         for (int i = 0; i < ns; ++i) {

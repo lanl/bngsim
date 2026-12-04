@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint> // uintptr_t (_MirJit.address, issue #1575)
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -880,24 +881,134 @@ struct CNumericLocaleBlock {
 };
 } // namespace
 
+// Issue #2018: a stop condition the engine decides without Python, as
+// bngsim._stop_in_run.screen_program writes it: a program for g, which the
+// condition holds exactly where g > 0 (strict) or g >= 0, wherever g is not
+// NaN (where it is, Python decides).
+struct StopScreen {
+    std::vector<bngsim::StopRootOp> program;
+    bool strict = true;
+};
+
+// g at a row, from the time and the state and observables the check is handed,
+// by the operations the condition's own evaluation does, in its order. NaN,
+// which leaves the row to Python, where the program reads a column the row
+// does not have or does anything a screen does not (a power).
+static double screen_value(const StopScreen &screen, double t, const double *x, int n_x,
+                           const double *obs, int n_obs, std::vector<double> &stack) {
+    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+    stack.clear();
+    for (const bngsim::StopRootOp &op : screen.program) {
+        switch (op.kind) {
+        case bngsim::StopRootOp::Const:
+            stack.push_back(op.value);
+            break;
+        case bngsim::StopRootOp::Observable:
+            if (op.index < 0 || op.index >= n_obs)
+                return kNaN;
+            stack.push_back(obs[op.index]);
+            break;
+        case bngsim::StopRootOp::Species:
+            if (op.index < 0 || op.index >= n_x)
+                return kNaN;
+            stack.push_back(x[op.index]);
+            break;
+        case bngsim::StopRootOp::Time:
+            stack.push_back(t);
+            break;
+        case bngsim::StopRootOp::Neg:
+            if (stack.empty())
+                return kNaN;
+            stack.back() = -stack.back();
+            break;
+        case bngsim::StopRootOp::Add:
+        case bngsim::StopRootOp::Sub:
+        case bngsim::StopRootOp::Mul:
+        case bngsim::StopRootOp::Div: {
+            if (stack.size() < 2)
+                return kNaN;
+            const double b = stack.back();
+            stack.pop_back();
+            double &a = stack.back();
+            if (op.kind == bngsim::StopRootOp::Add)
+                a = a + b;
+            else if (op.kind == bngsim::StopRootOp::Sub)
+                a = a - b;
+            else if (op.kind == bngsim::StopRootOp::Mul)
+                a = a * b;
+            else
+                a = a / b;
+            break;
+        }
+        default:
+            return kNaN;
+        }
+    }
+    return stack.size() == 1 ? stack.back() : kNaN;
+}
+
+// The screens a check carries (its `screens` attribute: (program, strict)
+// pairs, one per condition it asks), or none, where any is not one a screen
+// can be.
+static std::vector<StopScreen> stop_screens_of(const py::object &fn) {
+    std::vector<StopScreen> out;
+    if (!py::hasattr(fn, "screens")) {
+        return out;
+    }
+    for (const py::handle item : fn.attr("screens")) {
+        const auto [program, strict] =
+            item.cast<std::pair<std::vector<std::tuple<int, int, double>>, bool>>();
+        StopScreen screen;
+        screen.strict = strict;
+        for (const auto &[kind, index, value] : program) {
+            if (kind < bngsim::StopRootOp::Const || kind > bngsim::StopRootOp::Neg) {
+                return {};
+            }
+            bngsim::StopRootOp op;
+            op.kind = kind;
+            op.index = index;
+            op.value = value;
+            screen.program.push_back(op);
+        }
+        out.push_back(std::move(screen));
+    }
+    return out;
+}
+
 // Issue #2018: a Python stop check as the engines call it. Python is given
 // the row, its time, the state entries and observables at the columns named
 // (each a copy, as a numpy array), and whether the row is a stop root's, and
 // returns whether a condition is met there. The callable is held through a
 // shared pointer whose last owner takes the GIL to drop it, so the options
 // can be copied by a run with the GIL released.
+//
+// Where the check carries a screen for each condition it asks, a row at which
+// every screen is on its side that does not hold is not met, and Python is not
+// called: the GIL, two arrays and an eval per row were 2 us, a
+// run of 1e5 rows 0.2 s, for a condition that held at none of them.
 static bngsim::StopCheck make_stop_check(py::object fn, std::vector<int> species_cols,
                                          std::vector<int> obs_cols) {
     if (fn.is_none()) {
         return nullptr;
     }
+    std::vector<StopScreen> screens = stop_screens_of(fn);
     std::shared_ptr<py::object> held(new py::object(std::move(fn)), [](py::object *p) {
         py::gil_scoped_acquire acquire;
         delete p;
     });
-    return [held, species_cols = std::move(species_cols),
-            obs_cols = std::move(obs_cols)](int row, double t, const double *x, int n_x,
-                                            const double *obs, int n_obs, bool at_root) -> bool {
+    return [held, species_cols = std::move(species_cols), obs_cols = std::move(obs_cols),
+            screens = std::move(screens)](int row, double t, const double *x, int n_x,
+                                          const double *obs, int n_obs, bool at_root) -> bool {
+        if (!screens.empty()) {
+            thread_local std::vector<double> stack;
+            const bool may_hold = std::any_of(screens.begin(), screens.end(), [&](const auto &s) {
+                const double g = screen_value(s, t, x, n_x, obs, n_obs, stack);
+                return !(s.strict ? g <= 0.0 : g < 0.0); // NaN: may hold
+            });
+            if (!may_hold) {
+                return false;
+            }
+        }
         const auto pick = [](const std::vector<int> &cols, const double *from, int n,
                              const char *what) {
             py::array_t<double> out(static_cast<py::ssize_t>(cols.size()));

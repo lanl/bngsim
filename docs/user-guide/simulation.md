@@ -254,15 +254,20 @@ first one it holds at, so a long interval met early costs only the run to the
 stop, and a model that would fail later stops before it fails. An ODE run also
 finds where a comparison (`lhs < rhs`, `<=`, `>`, `>=`) or a number starts to
 hold between two samples, and ends at that time: here `e.result.time[-1]` is
-where `Bound_hot` falls through 10000, not the sample after it. `e.result`
+where `Bound_hot` falls through 10000, not the sample after it. (A condition
+that reads the time, in a run integrated on the time since a start far from
+zero, is asked at the samples alone.) `e.result`
 ends at the stop, the model is left at its state, and `sim.current_time` is its
 time, so a following `run_until` continues from the stop.
 
 A callable is called with the whole result, so a run with one goes to the end
 of the interval and is then cut, and leaves the model at the end. So does a
 condition that reads a species whose reported value is set after the run (an
-assignment rule's target, or a species in a compartment whose size changes), and
-any condition on a network-free run. Where several conditions hold at the same
+assignment rule's target, or a species in a compartment whose size changes),
+any condition on a network-free run, and any on an ODE run of a `.net` model
+whose rate law switches on its state (an `if` that reads a species or an
+observable), which can record a sample again once it finds the switch's
+crossing. Where several conditions hold at the same
 sample, the one added first names the stop; one added later that holds earlier
 ends the run first.
 

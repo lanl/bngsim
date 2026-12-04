@@ -1084,11 +1084,9 @@ struct CvodeUserData {
     double put_below_tn = std::numeric_limits<double>::quiet_NaN();
     double put_below_h = std::numeric_limits<double>::quiet_NaN();
     // Issue #2018: the run's stop roots, after the model's own n_model_roots
-    // roots in CVODE's root vector (cvode_run_root_fn), the times a far run's
-    // clock adds back (SolverOptions::stop_time_origins), and the stack their
+    // roots in CVODE's root vector (cvode_run_root_fn), and the stack their
     // programs are evaluated on. Null where the run has none.
     const std::vector<StopRoot> *stop_roots = nullptr;
-    const std::vector<double> *stop_time_origins = nullptr;
     std::vector<double> *stop_stack = nullptr;
     int n_model_roots = 0;
 };
@@ -3775,10 +3773,10 @@ static int cvode_event_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, voi
 // A stop root is a program for g(t, x) = lhs - rhs of a stop condition (see
 // StopRoot), run on a stack. It reads an observable as the row's refresh sums
 // it (NetworkModel::observable_total), a state entry as it stands, and the
-// time on the clock the condition is written in.
+// time, on the run's clock: a far run, on a clock of its own, has no root
+// that reads the time (CvodeSimulator::run).
 static double stop_root_value(const StopRoot &root, double t, const double *x,
-                              const NetworkModel &model, const std::vector<double> *origins,
-                              std::vector<double> &stack) {
+                              const NetworkModel &model, std::vector<double> &stack) {
     stack.clear();
     for (const StopRootOp &op : root.program) {
         switch (op.kind) {
@@ -3791,16 +3789,9 @@ static double stop_root_value(const StopRoot &root, double t, const double *x,
         case StopRootOp::Species:
             stack.push_back(x[op.index]);
             break;
-        case StopRootOp::Time: {
-            double clock = t;
-            if (origins != nullptr) {
-                for (double o : *origins) {
-                    clock += o;
-                }
-            }
-            stack.push_back(clock);
+        case StopRootOp::Time:
+            stack.push_back(t);
             break;
-        }
         case StopRootOp::Neg:
             stack.back() = -stack.back();
             break;
@@ -3880,8 +3871,7 @@ static int cvode_run_root_fn_body(sunrealtype t, N_Vector y, sunrealtype *gout, 
     const std::vector<StopRoot> &roots = *data->stop_roots;
     for (std::size_t j = 0; j < roots.size(); ++j) {
         gout[static_cast<std::size_t>(off) + j] =
-            stop_root_value(roots[j], static_cast<double>(t), x, *data->model,
-                            data->stop_time_origins, *data->stop_stack);
+            stop_root_value(roots[j], static_cast<double>(t), x, *data->model, *data->stop_stack);
     }
     return 0;
 }
@@ -6371,13 +6361,11 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
                 CVodeRootInit(mem, 0, nullptr);
             }
             data.stop_roots = nullptr;
-            data.stop_time_origins = nullptr;
             data.stop_stack = nullptr;
         }
     } stop_roots_off{w.user_data, cvode_mem};
     if (n_stop_roots > 0) {
         w.user_data.stop_roots = &opts.stop_roots;
-        w.user_data.stop_time_origins = &opts.stop_time_origins;
         w.user_data.stop_stack = &stop_stack;
         w.user_data.n_model_roots = 0;
         stop_roots_off.on = true;
@@ -9570,7 +9558,6 @@ void CvodeSimulator::Impl::confirm_orders(const TimeSpec &times, const SolverOpt
     // A stop condition is the run's, which is over (issue #2018).
     tight.stop_check = nullptr;
     tight.stop_roots.clear();
-    tight.stop_time_origins.clear();
     // A compiled right-hand side is loaded again as it is; one compiled in
     // process would be compiled again for one run, and the interpreter
     // reads the same model.
@@ -18208,16 +18195,25 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                 t += *o;
             return t;
         };
-        // A stop condition reads the time asked for (issue #2018): its roots
-        // add the origins back in the order back() does, and its check is
-        // given each row's time as the row reports it. A root's row reports
-        // the root's time, moved back.
+        // A stop condition reads the time asked for (issue #2018): its check
+        // is given each row's time as the row reports it, and a root's row
+        // reports the root's time, moved back. A root that reads the time
+        // would read it on the caller's clock, which this far from zero moves
+        // in steps CVODE's root search, on the run's own clock, takes for
+        // flat: from 1e12, `t > 1e12 + 5.5` read 0 at the root and just past
+        // it, and the run failed with CV_ILL_INPUT. The run has none, and such
+        // a condition is asked at the rows alone.
         int root_row = -1;
         if (opts.stop_check) {
-            moved.stop_time_origins.assign(origins.rbegin(), origins.rend());
-            moved.stop_time_origins.insert(moved.stop_time_origins.end(),
-                                           opts.stop_time_origins.begin(),
-                                           opts.stop_time_origins.end());
+            moved.stop_roots.erase(std::remove_if(moved.stop_roots.begin(), moved.stop_roots.end(),
+                                                  [](const StopRoot &r) {
+                                                      return std::any_of(
+                                                          r.program.begin(), r.program.end(),
+                                                          [](const StopRootOp &op) {
+                                                              return op.kind == StopRootOp::Time;
+                                                          });
+                                                  }),
+                                   moved.stop_roots.end());
             moved.stop_check = [&opts, &back, &root_row](int row, double t, const double *x,
                                                          int n_x, const double *obs, int n_o,
                                                          bool at_root) {
@@ -19372,11 +19368,14 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // takes the steps it took without one.
     validate_stop_roots(opts, ns, n_obs);
     // A run that steps over a state switch's surface can go back and record
-    // rows again once a later return finds a window the step crossed
-    // (retake_from_row, below). A row asked of a stop condition there is not
-    // yet the row the run returns, so such a run takes a stop only at a row
-    // whose step has been screened to its end, and finds no crossing: a root's
-    // row would be read off a step not screened.
+    // rows again once a later return finds the crossing, or a window, the
+    // step that read them took (retake_from_row, below). A row asked of a stop
+    // condition there is not yet the row the run returns, and a crossing past
+    // the output is found only on the call after it: a step screened to its
+    // end for windows still had one, and the run stopped on a row read off it,
+    // Y = 9e-134 where it is 0.0063. Such a run asks no stop condition after
+    // its first row, which no re-take reaches, and its result is cut after the
+    // run, as it was before.
     const bool ss_checked =
         opts.steady_state && !(model.state_reads_clock() || model.n_events() > 0);
     const bool rows_retaken = n_state_switch > 0 && !ss_checked;
@@ -19390,7 +19389,6 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     bool stop_row_at_root = false;
     if (n_stop_roots > 0) {
         user_data.stop_roots = &opts.stop_roots;
-        user_data.stop_time_origins = &opts.stop_time_origins;
         user_data.stop_stack = &stop_stack;
         user_data.n_model_roots = n_roots;
     }
@@ -25074,20 +25072,12 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
         // ─── Stop conditions (issue #2018) ───────────────────────────────────
         // Asked at each row recorded, and the run ends at the first that
         // meets one. A root's row was asked above, at the root. A run whose
-        // rows can be recorded again stops only at a row no later return can
-        // go back past: its step screened to its end.
+        // rows can be recorded again asks none (rows_retaken, above).
         if (stop_row_at_root) {
             stop_met = true;
-        } else if (opts.stop_check &&
+        } else if (opts.stop_check && !rows_retaken &&
                    opts.stop_check(i, t_row, y_data, ns, obs_buf.data(), n_obs, false)) {
-            if (!rows_retaken) {
-                stop_met = true;
-            } else {
-                sunrealtype tn_s = 0.0;
-                CVodeGetCurrentTime(cvode_mem, &tn_s);
-                stop_met = std::isfinite(screen_t) && screen_reinits == impl_->reinits &&
-                           screen_t >= static_cast<double>(tn_s);
-            }
+            stop_met = true;
         }
     }
 

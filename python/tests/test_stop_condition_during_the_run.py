@@ -104,6 +104,92 @@ begin groups
 end groups
 """
 
+# A threshold that falls past S = 1.2 closes the window S < thr() at t_close;
+# Y integrates a Gaussian pulse while it is open (test_net_state_switch_stepping).
+# The step that crosses t_close reads the closed side's rate, and a row inside
+# it reads Y = 0 until the run re-takes the step up to the crossing.
+CLOSING_PULSE = """\
+begin parameters
+    1 k    10.0
+    2 A    0.5
+    3 tp   30.05
+    4 sig  0.001
+    5 tz   {tz!r}
+    6 wz   0.003
+    7 one  1.0
+end parameters
+begin functions
+    1 thr() 1+A*(1+tanh(-(time()-tp)/sig))/2
+    2 z() exp(-((time()-tz)/wz)^2)
+    3 r() if(Sobs<thr(),k,0)*z()
+end functions
+begin species
+    1 S() 1.2
+    2 Y() 0
+    3 C() 30.0
+end species
+begin reactions
+    1 0 2 r
+    2 0 3 one
+end reactions
+begin groups
+    1 Sobs 1
+    2 Cobs 3
+end groups
+"""
+
+# For each place a stochastic run records rows: ten molecules that die out
+# (the rows after hold still), a production a breakpoint turns on at t = 20 (the
+# rows before it hold still), and a decay whose rate reads the time (the
+# continuous loop's rows).
+EXTINCT = """begin parameters
+    1 k 1.0
+end parameters
+begin species
+    1 A() 10
+end species
+begin reactions
+    1 1 0 k
+end reactions
+begin groups
+    1 A_tot 1
+end groups
+"""
+
+SWITCHED_ON = """begin parameters
+    1 k 1.0
+end parameters
+begin species
+    1 A() 0
+end species
+begin functions
+    1 kon() if(time()>20,10,0)
+end functions
+begin reactions
+    1 0 1 kon
+end reactions
+begin groups
+    1 A_tot 1
+end groups
+"""
+
+TIMED_DECAY = """begin parameters
+    1 k 0.05
+end parameters
+begin species
+    1 A() 100
+end species
+begin functions
+    1 kt() k*time()
+end functions
+begin reactions
+    1 1 0 kt
+end reactions
+begin groups
+    1 A_tot 1
+end groups
+"""
+
 HALF_AT = math.log(2.0) / 0.1  # where the decay's A_tot = 50
 TENTH_AT = math.log(10.0) / 0.1  # where it is 10
 
@@ -117,6 +203,7 @@ def nets(tmp_path: Path) -> dict[str, str]:
         "grow": GROW,
         "linear": LINEAR,
         "cycle": CYCLE,
+        "timed_decay": TIMED_DECAY,
     }.items():
         path = tmp_path / f"{name}.net"
         path.write_text(text)
@@ -152,9 +239,13 @@ def test_a_blow_up_past_the_condition_stops_at_the_crossing(nets):
     np.testing.assert_array_equal(r.time[:-1], np.linspace(0, 2, 201)[:90])
 
 
-def test_a_condition_with_no_crossing_ends_at_the_first_sample_past_it(nets):
+@pytest.mark.parametrize("warm", ["1", "0"])
+def test_a_condition_with_no_crossing_ends_at_the_first_sample_past_it(nets, monkeypatch, warm):
     """A conjunction is not one the run can find the crossing of: it is asked at
-    the samples, and A = 9.5 at t = 0.8947 ends the run at the sample t = 0.90."""
+    the samples, and A = 9.5 at t = 0.8947 ends the run at the sample t = 0.90,
+    on the warm path and the cold one."""
+    if warm == "0":
+        monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
     met = _stop(_sim(nets["blow"], "ode", "Atot > 9.5 and t > 0"), t_span=(0, 2), n_points=201)
     assert met.result.time[-1] == pytest.approx(0.90, abs=1e-12)
     assert len(met.result.time) == 91
@@ -197,6 +288,20 @@ def test_a_crossing_the_run_lands_on_exactly_is_still_met(
 
 
 @pytest.mark.parametrize("warm", ["1", "0"])
+def test_a_root_on_a_row_it_cannot_stand_for_keeps_the_row_s_state(nets, monkeypatch, warm):
+    """Control. A - 5 is 0 at the output 5.0, whose row stands after one the
+    result does not report (t = 0): the root is not asked, nor the time past
+    it, and the row is recorded at the root's state, A = 5, not the state
+    asked past it, where A > 5 holds and the run ended with A = 5 + 1.2e-13 at
+    t = 5. The run ends at the next sample, 10, as main's did."""
+    if warm == "0":
+        monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
+    met = _stop(_sim(nets["linear"], "ode", "A_tot > 5"), t_span=(0, 10), sample_times=[5.0, 10.0])
+    assert list(met.result.time) == [5.0, 10.0]
+    assert list(met.result.observables["A_tot"]) == [5.0, 10.0]
+
+
+@pytest.mark.parametrize("warm", ["1", "0"])
 def test_a_root_on_the_last_output_ends_the_run_there(nets, monkeypatch, warm):
     """A strict condition whose root is the span's last output is not met in
     the span: the run is the one without it, and it ends (the warm path went
@@ -232,6 +337,48 @@ def test_the_model_and_the_clock_are_left_at_the_stop(nets):
     after = sim.run_until(20.0, n_points=3)
     assert after.time[0] == met.result.time[-1]
     assert after.species[0, 0] == met.result.species[-1, 0]
+
+
+@pytest.mark.parametrize(
+    "net, method, warm, kw",
+    [
+        ("decay", "ode", "1", {}),
+        ("decay", "ode", "0", {}),
+        ("decay", "ssa", "1", {"seed": 3}),
+        ("decay", "psa", "1", {"seed": 3}),
+        ("timed_decay", "ssa", "1", {"seed": 3}),
+        ("timed_decay", "psa", "1", {"seed": 3}),
+    ],
+)
+def test_a_condition_held_at_the_start_takes_no_step(nets, monkeypatch, net, method, warm, kw):
+    """A_tot < 1000 holds at t = 0: the run ends there, its one row the start,
+    and the model and the clock stay where they were. The whole span was run,
+    and the clock left at 100. A rate that reads the time puts a stochastic run
+    on its continuous loop, which ends there too."""
+    if warm == "0":
+        monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
+    extra = {"poplevel": 10} if method == "psa" else {}
+    sim = _sim(nets[net], method, "A_tot < 1000", **extra)
+    start = sim.model.get_state().copy()
+    met = _stop(sim, t_span=(0, 100), n_points=101, **kw)
+    assert list(met.result.time) == [0.0]
+    assert sim.current_time == 0.0
+    np.testing.assert_array_equal(sim.model.get_state(), start)
+
+
+@pytest.mark.parametrize("warm", ["1", "0"])
+def test_a_rule_the_model_holds_is_read_at_the_stop(monkeypatch, warm):
+    """p := time, read at the crossing the run ends at, 6.93: it was read at
+    the span's end, 100."""
+    pytest.importorskip("antimony")
+    if warm == "0":
+        monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
+    model = bngsim.Model.from_antimony_string("model m\n A' = -0.1*A\n A = 100\n p := time\nend\n")
+    sim = bngsim.Simulator(model, method="ode")
+    sim.add_stop_condition("A < 50")
+    met = _stop(sim, t_span=(0, 100), n_points=101)
+    assert met.result.time[-1] == pytest.approx(HALF_AT, rel=1e-6)
+    assert sim.model.get_param("p") == met.result.time[-1]
 
 
 def test_the_first_row_any_condition_holds_at_ends_the_run(nets):
@@ -290,6 +437,34 @@ def test_a_row_sample_times_do_not_report_is_not_asked(nets):
     np.testing.assert_array_equal(met.result.time, [5.0])
 
 
+@pytest.mark.parametrize("warm", ["1", "0"])
+def test_a_crossing_before_the_first_sample_time_ends_the_run_there(nets, monkeypatch, warm):
+    """A_tot passes 90 at t = 1.05, before the first sample time, 5: the run
+    ends at the sample, the first row it reports, and the model is left there.
+    The whole span was run."""
+    if warm == "0":
+        monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
+    sim = _sim(nets["decay"], "ode", "A_tot < 90")
+    met = _stop(sim, t_span=(0, 10), sample_times=[5, 10])
+    assert list(met.result.time) == [5.0]
+    assert sim.current_time == 5.0
+    assert sim.model.get_state()[0] == met.result.species[-1, 0]
+
+
+@pytest.mark.parametrize("warm", ["1", "0"])
+def test_a_crossing_past_the_last_sample_time_is_not_a_stop(nets, monkeypatch, warm):
+    """Control. A_tot passes 30 at t = 12.04, after the last sample time, 10,
+    and before the span's end, 20: the result reports no row it holds at, and
+    the run goes on to 20, where the model is left."""
+    if warm == "0":
+        monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
+    sim = _sim(nets["decay"], "ode", "A_tot < 30")
+    r = sim.run(t_span=(0, 20), sample_times=[0, 5, 10])
+    assert list(r.time) == [0.0, 5.0, 10.0]
+    assert sim.current_time == 20.0
+    assert sim.model.get_state()[0] == pytest.approx(100 * math.exp(-2), rel=1e-5)
+
+
 @pytest.mark.parametrize("warm", ["0", "1"])
 def test_a_later_leg_ends_at_its_crossing(nets, monkeypatch, warm):
     """The second leg of run_until, on the warm path and the cold one."""
@@ -305,13 +480,18 @@ def test_a_later_leg_ends_at_its_crossing(nets, monkeypatch, warm):
     assert sim.current_time == met.value.result.time[-1]
 
 
-def test_a_start_far_from_zero_ends_at_its_crossing(nets):
+@pytest.mark.parametrize("condition, at", [("A_tot < 50", HALF_AT), ("t > 1000000000005.5", 6.0)])
+def test_a_start_far_from_zero_ends_at_its_crossing(nets, condition, at):
     """From t = 1e12 the run keeps its own clock; the crossing is reported on the
-    caller's, 1e12 + 6.93, and the clock is left there."""
+    caller's, 1e12 + 6.93, and the clock is left there. A condition on the time
+    is asked at the samples alone, and ends the run at the one past it, 6: on
+    the caller's clock the time moves in steps of 1.2e-4 there, which the root
+    search, on the run's, took for flat, and the run failed (CV_ILL_INPUT).
+    Control for that one: main ended at the same sample."""
     t0 = 1e12
-    sim = _sim(nets["decay"], "ode", "A_tot < 50")
+    sim = _sim(nets["decay"], "ode", condition)
     met = _stop(sim, t_span=(t0, t0 + 100), n_points=101)
-    assert met.result.time[-1] - t0 == pytest.approx(HALF_AT, abs=1e-3)
+    assert met.result.time[-1] - t0 == pytest.approx(at, abs=1e-3)
     assert sim.current_time == met.result.time[-1]
 
 
@@ -358,6 +538,94 @@ def test_a_stochastic_run_ends_on_the_whole_runs_row_and_stays_there(nets, metho
     np.testing.assert_array_equal(met.result.time, full.time[:n])
     assert sim.current_time == met.result.time[-1]
     assert sim.model.get_state()[0] == met.result.species[-1, 0]
+
+
+@pytest.mark.parametrize(
+    "case, method, condition, at",
+    [
+        ("extinct", "ssa", "t > 50", 51.0),
+        ("extinct", "psa", "t > 50", 51.0),
+        ("switched_on", "ssa", "t > 5", 6.0),
+        ("timed_decay", "ssa", "A_tot < 50", None),
+        ("event", "ssa", "t > 5", 6.0),
+    ],
+)
+def test_each_place_a_stochastic_run_records_a_row_asks_it(tmp_path, case, method, condition, at):
+    """Rows held still after the last firing, held still before a breakpoint
+    or an event, and read on the continuous loop: the run ends at the row met,
+    and the model, and the clock its rules read, are left there. They were left
+    at the span's end, 100, past firings the result does not show."""
+    if case == "event":
+        pytest.importorskip("antimony")
+        model = bngsim.Model.from_antimony_string(
+            "model m\n J0: A -> ; k*A\n k = 1\n A = 0\n E1: at (time > 20): A = 10\nend\n"
+        )
+    else:
+        text = {"extinct": EXTINCT, "switched_on": SWITCHED_ON, "timed_decay": TIMED_DECAY}[case]
+        path = tmp_path / f"{case}.net"
+        path.write_text(text)
+        model = bngsim.Model.from_net(str(path))
+    sim = bngsim.Simulator(model, method=method, **({"poplevel": 10} if method == "psa" else {}))
+    sim.add_stop_condition(condition)
+    met = _stop(sim, t_span=(0, 100), n_points=101, seed=3)
+    r = met.result
+    if at is not None:
+        assert r.time[-1] == at
+    else:
+        assert r.observables["A_tot"][-1] < 50 <= r.observables["A_tot"][-2]
+    np.testing.assert_array_equal(sim.model.get_state(), r.species[-1])
+    assert sim.model._core.current_time == r.time[-1]
+
+
+def test_a_stopped_psa_run_banks_its_integrals_to_the_stop(tmp_path):
+    """A PSA run on the continuous loop (a rate that reads the time) stopped at
+    a row reports the event integrals of the run up to that row: those of a
+    plain run over the same rows with the same seed. They took in the run to
+    the span's end, 100."""
+    path = tmp_path / "timed_decay.net"
+    path.write_text(TIMED_DECAY)
+
+    def psa():
+        return bngsim.Simulator(bngsim.Model.from_net(str(path)), method="psa", poplevel=10)
+
+    sim = psa()
+    sim.add_stop_condition("A_tot < 50")
+    r = _stop(sim, t_span=(0, 100), n_points=101, seed=3).result
+    plain = psa().run(t_span=(0, r.time[-1]), n_points=len(r.time), seed=3)
+    np.testing.assert_array_equal(r.species, plain.species)
+    for key in ("exact_event_integral", "scaled_event_integral", "qexc_integral", "time"):
+        assert r.psa_diagnostics[key] == pytest.approx(plain.psa_diagnostics[key], rel=1e-12)
+
+
+@pytest.mark.parametrize("method", ["ssa", "psa"])
+@pytest.mark.parametrize("condition, at", [("t > 7", 8.0), ("p < 1", 0.0)])
+def test_a_rate_rule_target_is_read_at_the_stop(method, condition, at):
+    """A species a rate rule moves (``p' = 1``, so p = t) on a stochastic run's
+    continuous loop is left at the row the run stopped at, 8, or the start
+    where the condition holds there: it was left at the span's end, 100."""
+    pytest.importorskip("antimony")
+    model = bngsim.Model.from_antimony_string(
+        "model m\n J0: A -> ; k*A\n k = 0.1\n A = 100\n p' = 1\n p = 0\nend\n"
+    )
+    sim = bngsim.Simulator(model, method=method, **({"poplevel": 10} if method == "psa" else {}))
+    sim.add_stop_condition(condition)
+    r = _stop(sim, t_span=(0, 100), n_points=101, seed=3).result
+    assert r.time[-1] == at
+    assert sim.model.get_concentration("p") == pytest.approx(at, rel=1e-12, abs=0.0)
+    np.testing.assert_array_equal(sim.model.get_state(), r.species[-1])
+
+
+@pytest.mark.parametrize("method", ["ssa", "psa"])
+def test_a_stochastic_run_far_from_zero_reads_the_time_its_rows_report(nets, method):
+    """A run from 1e12 counts its clock from there; a condition on the time is
+    asked of the time the row reports, 1e12 + 51, and the model's clock is left
+    there. It was left at the span's end, 1e12 + 100."""
+    extra = {"poplevel": 10} if method == "psa" else {}
+    sim = _sim(nets["decay"], method, "t > 1000000000050.5", **extra)
+    r = _stop(sim, t_span=(1e12, 1e12 + 100), n_points=101, seed=3).result
+    assert r.time[-1] == 1e12 + 51
+    assert sim.model._core.current_time == r.time[-1]
+    np.testing.assert_array_equal(sim.model.get_state(), r.species[-1])
 
 
 def test_replicates_and_batch_rows_end_where_they_hold(nets):
@@ -437,15 +705,111 @@ def test_a_crossing_where_the_condition_does_not_hold_changes_nothing(nets):
 # ── What the engine asks and what the result says ────────────────────────────
 
 
-def test_a_stop_the_result_does_not_hold_is_a_bug_said_aloud(nets, monkeypatch):
+def test_a_row_a_re_take_records_again_is_not_asked_before_it(tmp_path):
+    """Control. A row read off a step that crossed a state switch before the
+    output is recorded again once the run finds the crossing: Y reads 9e-134
+    there first, and 0.0063 after. A condition that holds only on the first
+    reading stopped the run on it. Such a run asks its conditions after the
+    run, as main did, and gives the run without them."""
+    t_close = 30.05 + 0.001 * math.atanh(0.2)
+    path = tmp_path / "pulse.net"
+    path.write_text(CLOSING_PULSE.format(tz=t_close + 0.0015))
+    kw = {"sample_times": [30.0, t_close - 0.001, 31.0], "rtol": 1e-6, "atol": 1e-8}
+    plain = bngsim.Simulator(bngsim.Model.from_net(str(path))).run(**kw)
+    assert plain.species[1, 1] == pytest.approx(0.00634, rel=1e-2)
+    sim = bngsim.Simulator(bngsim.Model.from_net(str(path)))
+    sim.add_stop_condition("Y__ < 0.001 and time > 30.04")
+    got = sim.run(**kw)
+    assert got.stop_condition is None
+    np.testing.assert_array_equal(got.species, plain.species)
+
+
+@pytest.mark.filterwarnings("ignore:divide by zero encountered in stop condition")
+@pytest.mark.parametrize("method", ["ode", "ssa", "psa"])
+@pytest.mark.parametrize(
+    "condition, calls",
+    [
+        # Decided by the engine: Python is asked only where it may hold.
+        ("A_tot < 10", 1),
+        ("10 > A_tot", 1),
+        ("A_tot <= 10", 1),
+        ("-(A_tot - 10) > 0", 1),
+        ("10 - A_tot", 1),
+        ("A_tot / 2 < 2**53 + 1 - 2**53 + 4", 1),
+        # inf >= inf holds, and its g is inf - inf, NaN: Python decides it.
+        ("A_tot / 0 >= A_tot / 0", 1),
+        # Not decided by it: a conjunction and a power of a column are asked
+        # of Python at every row.
+        ("A_tot < 10 and t > 0", None),
+        ("A_tot**2 < 100", None),
+    ],
+)
+def test_a_condition_the_engine_can_decide_is_not_asked_of_python_at_each_row(
+    nets, monkeypatch, method, condition, calls
+):
+    """A comparison the engine can compute as numpy does is decided there at a
+    row it does not hold at, and Python is asked only at the rows it may: the
+    run, and where it ends, are the ones every row asked gives."""
+    from bngsim import _stop_in_run
+
+    asked: list[int] = []
+    call = _stop_in_run.InRunStops.__call__
+
+    def counted(self, row, *a):
+        asked.append(row)
+        return call(self, row, *a)
+
+    extra = {"poplevel": 10} if method == "psa" else {}
+    kw = {} if method == "ode" else {"seed": 3}
+    run = dict(t_span=(0, 100), n_points=101, **kw)
+    with monkeypatch.context() as m:
+        # Python asked at every row.
+        m.setattr(_stop_in_run, "screen_program", lambda *a: None)
+        reference = _stop(_sim(nets["decay"], method, condition, **extra), **run)
+    monkeypatch.setattr(_stop_in_run.InRunStops, "__call__", counted)
+    met = _stop(_sim(nets["decay"], method, condition, **extra), **run)
+    np.testing.assert_array_equal(met.result.species, reference.result.species)
+    np.testing.assert_array_equal(met.result.time, reference.result.time)
+    n = len(met.result.time)
+    if calls is None:
+        assert len(asked) >= n
+    else:
+        # The row it holds at, and on the ODE run the root before it.
+        assert len(asked) <= calls + (method == "ode")
+
+
+@pytest.mark.parametrize("method", ["ode", "ssa"])
+def test_a_condition_the_engine_cannot_decide_is_asked_beside_one_it_can(nets, method):
+    """A_tot < -1, which the engine decides, never holds; the conjunction
+    beside it, which it cannot, holds from A_tot < 10, and ends the run there.
+    The run went on to its end."""
+    kw = {} if method == "ode" else {"seed": 3}
+    sim = _sim(nets["decay"], method, "A_tot < -1", "A_tot < 10 and t > 0")
+    met = _stop(sim, t_span=(0, 100), n_points=101, **kw)
+    assert met.condition == "A_tot < 10 and t > 0"
+    assert met.result.observables["A_tot"][-1] < 10 <= met.result.observables["A_tot"][-2]
+    assert sim.current_time == met.result.time[-1]
+
+
+@pytest.mark.parametrize("entry", ["run", "run_batch", "run_replicates"])
+def test_a_stop_the_result_does_not_hold_is_a_bug_said_aloud(nets, monkeypatch, entry):
     """The engine ends a run where the check it is given says so; the result is
     then asked again. Were the two to differ, the run would end with no
     condition met: that is refused, not returned as a run that ended early."""
     from bngsim import _stop_in_run
 
     monkeypatch.setattr(_stop_in_run.InRunStops, "__call__", lambda self, row, *a: row == 3)
+    run = dict(t_span=(0, 100), n_points=101)
+    # A conjunction, which the engine asks Python of at every row.
+    condition = "A_tot < 10 and t > 0"
     with pytest.raises(bngsim.BngsimError, match="issue #2018"):
-        _sim(nets["decay"], "ode", "A_tot < 10").run(t_span=(0, 100), n_points=101)
+        if entry == "run":
+            _sim(nets["decay"], "ode", condition).run(**run)
+        elif entry == "run_batch":
+            params = [{"k": 0.1}, {"k": 0.2}]
+            _sim(nets["decay"], "ode", condition).run_batch(params=params, **run)
+        else:
+            _sim(nets["decay"], "ssa", condition).run_replicates(2, seed=3, **run)
 
 
 @pytest.mark.parametrize("method", ["ode", "ssa"])
@@ -458,7 +822,7 @@ def test_an_interrupt_in_the_check_reaches_the_caller(nets, monkeypatch, method)
         return False
 
     monkeypatch.setattr(_stop_in_run.InRunStops, "__call__", interrupt)
-    sim = _sim(nets["decay"], method, "A_tot < 10")
+    sim = _sim(nets["decay"], method, "A_tot < 10 and t > 0")
     before = sim.model.get_state().copy()
     with pytest.raises(KeyboardInterrupt):
         sim.run(t_span=(0, 100), n_points=101, seed=1)

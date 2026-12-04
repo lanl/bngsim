@@ -12622,16 +12622,21 @@ class Simulator:
         of the form ``lhs < rhs`` (or ``<=``, ``>``, ``>=``), or a number,
         starts to hold between two samples, over arithmetic of what it
         reads: the crossing is found as an event's trigger is, and the
-        result's last row is at its time (issue #2018). A long span met early
+        result's last row is at its time (issue #2018); one that reads the
+        time, in a run integrated on the time since a start far from zero, is
+        asked at the samples alone. A long span met early
         costs the short run, and a model that fails after the condition holds
         stops before it fails.
 
         A callable, a condition that reads a species whose reported value is
         set after the run (an assignment rule's target, a species in a
-        compartment whose size changes), and a network-free run's
-        conditions are asked of the whole result instead: that run goes to
-        its end, the model is left there, and the result is cut at the first
-        sample a condition holds at.
+        compartment whose size changes), and the conditions of a network-free
+        run, and of an ODE run of a ``.net`` model whose rate law switches on
+        its state (an ``if`` that reads a species or an observable; such a
+        run can record a sample again once it finds the switch's crossing),
+        are asked of the whole result instead: that run goes to its end, the
+        model is left there, and the result is cut at the first sample a
+        condition holds at.
 
         A result that meets a condition is cut at the first sample any
         condition holds at; where several hold there, the one added first

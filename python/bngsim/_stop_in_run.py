@@ -60,13 +60,55 @@ def remapped_species(model: Model) -> frozenset[str]:
     return frozenset(names)
 
 
-def _program(node: ast.AST, columns: dict[str, tuple[int, int]], out: list) -> bool:
-    """Append *node*'s value as stack operations to *out*; False where it is
-    not arithmetic over the columns and real constants."""
+_PY_BINARY = {
+    ast.Add: lambda a, b: a + b,
+    ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b,
+    ast.Div: lambda a, b: a / b,
+    ast.Pow: lambda a, b: a**b,
+}
+
+
+def _constant(node: ast.AST) -> int | float | None:
+    """The value of *node* where it is arithmetic over real constants alone,
+    as Python reckons it in the condition (its ints exact); None where it is
+    not, or the arithmetic fails."""
     if isinstance(node, ast.Constant):
         if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+            return None
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        v = _constant(node.operand)
+        if v is None:
+            return None
+        return -v if isinstance(node.op, ast.USub) else +v
+    if isinstance(node, ast.BinOp) and type(node.op) in _PY_BINARY:
+        a, b = _constant(node.left), _constant(node.right)
+        if a is None or b is None:
+            return None
+        try:
+            v = _PY_BINARY[type(node.op)](a, b)
+        except (ArithmeticError, ValueError):
+            return None
+        return v if isinstance(v, (int, float)) else None
+    return None
+
+
+def _program(node: ast.AST, columns: dict[str, tuple[int, int]], out: list) -> bool:
+    """Append *node*'s value as stack operations to *out*; False where it is
+    not arithmetic over the columns and real constants.
+
+    A part that reads no column is folded to the one number it is, as Python
+    computes it there and numpy then takes it (``float()``): ``2**53 + 1 -
+    2**53`` is 1, which a double at each step would make 0."""
+    if not any(isinstance(n, ast.Name) for n in ast.walk(node)):
+        value = _constant(node)
+        if value is None:
             return False
-        out.append((_CONST, 0, float(node.value)))
+        try:
+            out.append((_CONST, 0, float(value)))
+        except OverflowError:
+            return False
         return True
     if isinstance(node, ast.Name):
         column = columns.get(node.id)
@@ -107,6 +149,41 @@ def root_program(tree: ast.Expression, columns: dict[str, tuple[int, int]]) -> l
     return out if _program(body, columns, out) else None
 
 
+def screen_program(
+    tree: ast.Expression, columns: dict[str, tuple[int, int]]
+) -> tuple[list, bool] | None:
+    """The condition *tree* as the engine can decide it without Python:
+    ``(program, strict)``, for a g the condition holds exactly where g > 0
+    (strict) or g >= 0, wherever g is not NaN (where it is, Python decides).
+    ``lhs - rhs`` for ``>`` and ``>=``, its negation for ``<`` and ``<=``, the
+    value itself for a number. The program does the arithmetic the
+    condition's own evaluation does, in its order, on the values it reads, so
+    g is the double numpy computes; and ``lhs - rhs``, rounded, has the sign
+    of the exact difference, infinities included (``inf - inf``, whose
+    comparison it cannot tell, is NaN). None where the condition is neither,
+    or raises a column to a power (which one platform's numpy and its C++
+    need not round alike)."""
+    body = tree.body
+    out: list = []
+    if isinstance(body, ast.Compare):
+        if len(body.ops) != 1 or not isinstance(body.ops[0], _ORDERS):
+            return None
+        if not (_program(body.left, columns, out) and _program(body.comparators[0], columns, out)):
+            return None
+        out.append((_SUB, 0, 0.0))
+        op = body.ops[0]
+        if isinstance(op, (ast.Lt, ast.LtE)):
+            out.append((_NEG, 0, 0.0))
+        strict = isinstance(op, (ast.Lt, ast.Gt))
+    elif _program(body, columns, out):
+        strict = True
+    else:
+        return None
+    if any(kind == _POW for kind, _, _ in out):
+        return None
+    return out, strict
+
+
 class InRunStops:
     """The engine's stop check: whether any of the conditions holds at a row.
 
@@ -120,6 +197,11 @@ class InRunStops:
     An error a condition meets here is not raised: the condition is read as
     not met at that row, and the result's own check, which reads the same row,
     raises it as it always has. An interrupt is raised.
+
+    *screens*, where every condition has one (:func:`screen_program`), are read
+    by the engine's side of the check before it calls this one: a row at which
+    each is on its side that does not hold is not met, and Python is not asked
+    there.
     """
 
     def __init__(
@@ -127,10 +209,12 @@ class InRunStops:
         conditions: Sequence[tuple[Any, Sequence[tuple[str, int]], Sequence[tuple[str, int]]]],
         first: int,
         end: int,
+        screens: Sequence[tuple[list, bool]] = (),
     ) -> None:
         self._conditions = list(conditions)
         self._first = first
         self._end = end
+        self.screens = list(screens)
 
     def __call__(
         self, row: int, t: float, state: np.ndarray, observables: np.ndarray, at_root: bool
@@ -193,6 +277,7 @@ def in_run_stops(
     obs_cols: list[int] = []
     asked: list = []
     programs: list[list] = []
+    screens: list[tuple[list, bool]] | None = []
     for sc in conditions:
         if not isinstance(sc, _ExpressionStopCondition):
             continue
@@ -214,13 +299,20 @@ def in_run_stops(
                 species_reads.append((name, len(species_cols)))
                 species_cols.append(j)
                 columns[name] = (_SPECIES, j)
-            else:
+            elif kind == "time":
                 columns[name] = (_TIME, 0)
         asked.append((sc._code, obs_reads, species_reads))
-        if roots and not (sc._names & sc._binds):
+        if screens is not None:
+            screen = screen_program(sc._tree, columns)
+            # One condition the engine cannot decide asks Python at each row.
+            screens = None if screen is None else [*screens, screen]
+        if roots:
+            # A name the expression binds itself (a lambda's, a
+            # comprehension's, a walrus's) is never read by a root: a program
+            # is arithmetic alone, which binds nothing.
             program = root_program(sc._tree, columns)
             if program is not None:
                 programs.append(program)
     if not asked:
         return None
-    return InRunStops(asked, first, end), species_cols, obs_cols, programs
+    return InRunStops(asked, first, end, screens or ()), species_cols, obs_cols, programs
