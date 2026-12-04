@@ -11076,7 +11076,7 @@ void CvodeSimulator::Impl::apply_event_sensitivity_jump(
             std::vector<char> rough_x(static_cast<size_t>(ns), 0);
             for (int j : x_support) {
                 const double xj = xread[j];
-                double h = 1e-6 * std::fabs(xj);
+                double h = kAssignedDifferenceStep * std::fabs(xj);
                 if (h == 0.0) {
                     h = 1e-9;
                 }
@@ -11111,7 +11111,7 @@ void CvodeSimulator::Impl::apply_event_sensitivity_jump(
                     continue;
                 }
                 const double p0 = params[pidx].value;
-                double h = 1e-6 * std::fabs(p0);
+                double h = kAssignedDifferenceStep * std::fabs(p0);
                 if (h == 0.0) {
                     h = 1e-9;
                 }
@@ -11155,7 +11155,7 @@ void CvodeSimulator::Impl::apply_event_sensitivity_jump(
                 // Relative to the fire time itself, not floored at one time
                 // unit: a model timed in microseconds would otherwise take a
                 // step the size of its own dynamics.
-                const double ht = std::max(1e-6 * std::fabs(t_evt), 1e-12);
+                const double ht = std::max(kAssignedDifferenceStep * std::fabs(t_evt), 1e-12);
                 auto value_at = [&](double t) {
                     for (int i = 0; i < ns; ++i) {
                         sp_vec_outer[i].concentration = xwork[i];

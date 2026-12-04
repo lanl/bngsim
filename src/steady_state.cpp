@@ -1571,6 +1571,8 @@ class SteadyStateMarcher {
         double best_inputs_resid = std::numeric_limits<double>::infinity();
         long inputs_steps = 0;
         long inputs_check_at = 1;
+        // Whether the inputs were asked at the state the march stops at.
+        bool inputs_asked = false;
 
         while (t_ < t_stop) {
             // `tout` is NOT the budget (issue #235). In CV_ONE_STEP CVODE returns
@@ -1613,8 +1615,9 @@ class SteadyStateMarcher {
             // (ss_inputs_within_tolerance). Asked at the first such step and
             // then at each doubling of the count, as the criterion's step is
             // below: the test factors a Jacobian.
-            if (waits_for_inputs_ && resid < tol && !reached &&
-                (++inputs_steps >= inputs_check_at || flag == CV_TSTOP_RETURN)) {
+            inputs_asked = waits_for_inputs_ && resid < tol && !reached &&
+                           (++inputs_steps >= inputs_check_at || flag == CV_TSTOP_RETURN);
+            if (inputs_asked) {
                 inputs_check_at = 2 * inputs_steps;
                 reached = ss_inputs_within_tolerance(model_, rhs_, opts_, sub_, y_data);
             }
@@ -1760,6 +1763,7 @@ class SteadyStateMarcher {
                 std::copy(dropped_at_.begin(), dropped_at_.end(), y_data);
                 *residual_out = dropped_residual_;
                 asked = false;
+                inputs_asked = false;
                 if (!reinit_here()) {
                     integrator_failed_ = march_failed_ = true;
                 }
@@ -1771,6 +1775,16 @@ class SteadyStateMarcher {
             // and came back unconverged.
             if (by_distance_ && !asked) {
                 converged = stops_at(y_data, *residual_out);
+            }
+            // So is a march that waits for masked inputs (issue #2074), whose
+            // inputs are asked only at the 1st, 2nd, 4th, ... step at which
+            // the kept species pass and the inputs do not (inputs_steps). With
+            // the inputs at rest and a kept species coming within its
+            // tolerance between the 1,024th and 2,048th such step, a march
+            // called stalled at the 2,005th came back unconverged, X 2e-9
+            // (relative) from its steady state.
+            if (waits_for_inputs_ && !inputs_asked && *residual_out < tol) {
+                converged = ss_inputs_let_a_stop(model_, rhs_, opts_, sub_, y_data, tol);
             }
             // Stopped at a state the residual test refuses, the march returns
             // the last state it passed, asked there, where it was not, whether
