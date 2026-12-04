@@ -1017,6 +1017,61 @@ def test_a_network_that_does_not_settle_is_given_up_on_as_with_no_mask():
     assert ss.n_steps < 10_000
 
 
+# I creeps to c = 1e12 at lam = 1e-10 from 1e-10 above it: its rate, 1e-8, is
+# over tol and stays there, so its residual does not fall. X' = ks I/c - kd X
+# reads I, X* = ks/kd = 2 from 1e-6 above it, its rate (1e-10) under tol from
+# the start. U and V ring on at w and nothing reads them; they set the steps.
+STALL_BETWEEN_ASKS = """begin parameters
+    1 lam 1.0e-10
+    2 ks  1.0e-4
+    3 kd  5.0e-5
+    4 w   1.0e-3
+    5 c   1.0e12
+end parameters
+begin functions
+    1 fi() -lam*(Itot-c)
+    2 fx() ks*Itot/c
+    3 fu() -w*(Vtot-1)
+    4 fv() w*(Utot-1)
+end functions
+begin species
+    1 I() 1.0000000001e12
+    2 X() 2.000002
+    3 U() 2
+    4 V() 1
+end species
+begin reactions
+    1 0 1 fi
+    2 0 2 fx
+    3 2 0 kd
+    4 0 3 fu
+    5 0 4 fv
+end reactions
+begin groups
+    1 Itot 1
+    2 Utot 3
+    3 Vtot 4
+end groups
+"""
+
+
+def test_a_march_that_waits_for_inputs_is_asked_where_it_stalls(tmp_path):
+    # Issue #2074. X passes from the first step and the inputs are asked at
+    # the 1st, 2nd, 4th, ... step it passes: the Newton step moves X by more
+    # than its tolerance up to the 1,385th (X 1e-8 above X*), and by less
+    # from there. I's residual does not fall, so the march is called stalled
+    # at the 2,005th, between the asks at the 1,024th and the 2,048th, and
+    # came back unconverged at X 2e-9 above X*. Asked where it stalled, as
+    # the default criterion's march is, it is converged there.
+    ss = _sim(tmp_path, STALL_BETWEEN_ASKS).steady_state(
+        mask=["X()"], method="integration", criterion="residual", max_time=1e12
+    )
+    assert ss.converged
+    assert 1_024 < ss.n_steps < 2_048
+    assert ss.concentrations[0] == pytest.approx(1e12, rel=REL)
+    assert ss.concentrations[1] == pytest.approx(2.0, rel=REL)
+
+
 # Three pools as in _ring_beside_pools (kr = 7e4), X' = ks g S/(S + 1) - kd X
 # with g the mean of C/(K + C) over the pools, and E + S -> E with E at 0 and
 # only decaying: S stays at 3, and the rows of E and S in the Jacobian are
