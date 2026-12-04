@@ -3181,6 +3181,49 @@ _WORD_RUN_RE = re.compile(r"\w+")
 _HAS_NON_WORD_RE = re.compile(r"\W")
 
 
+class _ScalarNames:
+    """A set of names as the lookup :func:`_insert_implicit_products` takes,
+    each one a variable, without a dict built per expression."""
+
+    __slots__ = ("names",)
+
+    def __init__(self, names):
+        self.names = names
+
+    def __bool__(self) -> bool:
+        return bool(self.names)
+
+    def get(self, name: str):
+        return (name, True) if name in self.names else None
+
+
+def _products_written_out(expr: str, scalars=None) -> str:
+    """*expr* with the products ExprTk reads between operands written side by
+    side spelled with ``*`` (:func:`_insert_implicit_products`), for a reader
+    that scans it for names or hands it to sympy: ``2j`` holds no word ``j``,
+    and to Python it is an imaginary number. *scalars* are the names that are
+    variables (a set, or the emitter's lookup); with none, only the pairs the
+    lexer multiplies are written. A text the pass declines is returned as it
+    is, for the reader to decline in its own words."""
+    if not expr:
+        return expr
+    if isinstance(scalars, (set, frozenset)):
+        scalars = _ScalarNames(scalars)
+    if scalars and scalars.get("time") is not None and _NUMBER_GLUED_TO_TIME.search(expr):
+        return expr
+    try:
+        return _insert_implicit_products(expr, scalars)
+    except CodegenDeclined:
+        return expr
+
+
+# A number written against the name `time`. The engine renames the clock at a
+# word boundary before ExprTk splits the pair, so in a model with a scalar
+# named `time`, `2time` is twice the clock and `2 time` twice the scalar.
+# Written out, both would read as the scalar: such a text is left as it is.
+_NUMBER_GLUED_TO_TIME = re.compile(r"[\d.]time\b")
+
+
 def _names_referenced_in(text: str, names) -> list[str]:
     """Sorted members of ``names`` that occur in ``text`` as whole words.
 
@@ -3315,9 +3358,18 @@ def _prepare_derived_expr(
     # the parse, it is read as fmod (issue #1800). The call is a private name,
     # so a parameter named `mod` is not called, and only this parse sees it: the
     # clock parser shares _preprocess_derived_expr and reads `%` as before.
+    diff_names = primary_names | set(derived_names)
+    # The products ExprTk reads between operands written side by side (`2j`,
+    # `(1+1)j`, `j(2)`), written out first, while the text is still the
+    # model's: the name scan below finds no `j` in `2j`, and the expression
+    # read as naming no parameter, a zero partial with nothing said.
+    if not ("time" in diff_names and _NUMBER_GLUED_TO_TIME.search(expr)):
+        try:
+            expr = _insert_implicit_products(expr, _ScalarNames(diff_names))
+        except CodegenDeclined as exc:
+            return None, str(exc)
     s_pre = _spell_mod(_preprocess_derived_expr(expr), call=_ENGINE_ROUNDING_NAMES[1])
 
-    diff_names = primary_names | set(derived_names)
     referenced = _names_referenced_in(s_pre, diff_names)
     if not referenced and not allow_no_reference:
         return None, None  # names no parameter — a genuine zero, not a failure
@@ -3431,6 +3483,19 @@ _STEP_DERIVATIVE_REASON = (
     "floor(), ceil() or sign(), or mratio() differentiated in its first or "
     "second argument, which has no closed form"
 )
+
+
+def _is_truth_value(sym_expr) -> bool:
+    """Whether the whole expression is a logical operation (``j and k``,
+    ``not(j)``). The engine's value is then 0 or 1, constant in every
+    parameter between its switches: a zero partial, where sympy's derivative
+    of the unevaluated ``And`` came back 1. A bare comparison is not one of
+    these: the switch-time scan hands its thresholds through the same parse."""
+    import sympy as sp
+
+    return isinstance(sym_expr, sp.logic.boolalg.BooleanFunction) and not isinstance(
+        sym_expr, sp.core.relational.Relational
+    )
 
 
 def _derivative_is_unevaluated(deriv) -> bool:
@@ -3685,6 +3750,8 @@ def _direct_derived_partials(
     prep, reason = _prepare_derived_expr(expr, primary_names, derived_names)
     if prep is None:
         return None, reason
+    if _is_truth_value(prep.sym_expr):
+        return None, None
 
     # For round-tripping the ccode output: map each (possibly-aliased) sympy
     # symbol name back to ``p[idx]`` using the ORIGINAL parameter's index.
@@ -3926,6 +3993,8 @@ def _direct_derived_partials_numeric(
     prep, reason = _prepare_derived_expr(expr, primary_names, derived_names)
     if prep is None:
         return None, reason
+    if _is_truth_value(prep.sym_expr):
+        return None, None
 
     subs = {
         prep.sym_map[prep.sym_name_of[p]]: param_values[param_idx[p]]
@@ -4099,7 +4168,12 @@ def compute_ic_param_sens_seed(core) -> list[tuple[int, int, float]]:
     values = [core.get_param(n) for n in names]
     param_idx = {n: i for i, n in enumerate(names)}
     primary_names = {names[i] for i in range(len(names)) if not is_expr[i]}
-    derived_exprs = {names[i]: exprs[i] for i in range(len(names)) if is_expr[i] and exprs[i]}
+    scalars = _ScalarNames(set(names))
+    derived_exprs = {
+        names[i]: _products_written_out(exprs[i], scalars)
+        for i in range(len(names))
+        if is_expr[i] and exprs[i]
+    }
 
     seeds: list[tuple[int, int, float]] = []
     for (species_idx0, param_idx0), divisor in zip(refs, ref_divisors, strict=True):
@@ -6707,7 +6781,9 @@ _C_CALLS_AS_WRITTEN = frozenset(
 )  # fmt: skip
 
 # ExprTk's reserved words: never one side of an implicit product (its
-# commutative_inserter ignores them; `reserved_words` in exprtk.hpp).
+# commutative_inserter ignores them; `reserved_words` in exprtk.hpp). As
+# written: the engine builds ExprTk with exprtk_disable_caseinsensitivity, so
+# `In`, `Or` and `IF` are names, and `2In` is twice the parameter `In`.
 _EXPRTK_RESERVED_WORDS = frozenset(
     {
         "assert", "break", "case", "continue", "const", "default", "false", "for",
@@ -6752,7 +6828,9 @@ _IMPLICIT_PRODUCT_HINT = re.compile(
 _NAME_BEFORE_BRACKET_RE = re.compile("(" + _NAME + r")\s*[(\[{]")
 
 
-def _insert_implicit_products(expr: str, lookup: dict[str, tuple[str, bool]] | None = None) -> str:
+def _insert_implicit_products(
+    expr: str, lookup: dict[str, tuple[str, bool]] | _ScalarNames | None = None
+) -> str:
     """Write out the ``*`` ExprTk reads between two operands written side by side.
 
     ExprTk's lexer multiplies ``2x``, ``2(x + 1)``, ``(a)b`` and ``x y``, so
@@ -6800,7 +6878,7 @@ def _insert_implicit_products(expr: str, lookup: dict[str, tuple[str, bool]] | N
             continue
         if kind == "other":
             kind = text
-        elif kind == "sym" and text.lower() in _EXPRTK_RESERVED_WORDS:
+        elif kind == "sym" and text in _EXPRTK_RESERVED_WORDS:
             kind = "word"
         if kind in _BRACKET_CLOSES:
             if prev_call is not None:
@@ -6824,9 +6902,7 @@ def _insert_implicit_products(expr: str, lookup: dict[str, tuple[str, bool]] | N
             elif prev_operand or (prev, kind) in _IMPLICIT_PRODUCT_PAIRS:
                 out.append("*")
                 opened.append(None)
-            elif prev == "sym" or (
-                prev == "word" and prev_text.lower() not in _EXPRTK_OPERATOR_WORDS
-            ):
+            elif prev == "sym" or (prev == "word" and prev_text not in _EXPRTK_OPERATOR_WORDS):
                 opened.append(prev_text)
             else:
                 opened.append(None)

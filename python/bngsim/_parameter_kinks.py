@@ -241,6 +241,7 @@ def parameters_on_a_kink(
         _PY_KEYWORD_PARAM_NAMES,
         _alias_keyword_param,
         _inline_derived_param_refs,
+        _products_written_out,
     )
     from bngsim._jacobian import has_condition_construct
     from bngsim._switch_sensitivity import _BEND_CALL
@@ -248,8 +249,9 @@ def parameters_on_a_kink(
     all_names = list(core.param_names)
     # The derived parameters as switch_condition_scope reads them, without its
     # probe of the right-hand side for the clocks.
+    scalars = set(all_names)
     derived = {
-        n: e
+        n: _products_written_out(e, scalars)
         for n, is_e, e in zip(
             all_names, core.param_is_expression, core.param_expressions, strict=True
         )
