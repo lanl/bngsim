@@ -18,7 +18,9 @@ ratchet that keeps the table whole. It fails when:
 * a row's constant is gone from the integrator's sources and the row is not
   marked removed. A removed constant keeps its row, with ``removed`` in place of
   its line, so the table keeps its history. A row marked removed whose constant
-  is still there is an error too;
+  is still there with no live row of its name is an error too (one of
+  ``kGolden``'s two declarations can go, its row marked removed, while the other
+  keeps its row);
 * a ``constexpr`` double's row does not say **pinned**, and the constant is not
   one of ``NOT_YET_PINNED``, those that had no pinning test when this ratchet
   landed. A new constant needs a test that pins it, and that list only shrinks;
@@ -43,7 +45,9 @@ trend for file size, are phase 4's (#2068).
 from __future__ import annotations
 
 import ast
+import os
 import re
+import sys
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -52,7 +56,13 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _source_root import bngsim_source_root  # noqa: E402
+
+_FOUND = bngsim_source_root()
+if _FOUND is None or not (_FOUND / "src" / "cvode_simulator.cpp").is_file():
+    pytest.skip("src/cvode_simulator.cpp is not in this checkout", allow_module_level=True)
+ROOT: Path = _FOUND
 TABLE = ROOT / "docs" / "development" / "tolerance-table.md"
 
 #: The files whose ``constexpr`` doubles named ``k…`` each need a row: today's
@@ -122,14 +132,15 @@ NOT_YET_PINNED: frozenset[str] = frozenset(
 
 # --- reading C++ --------------------------------------------------------------
 
-#: A comment, a string or a character literal. A quote after a letter or a
-#: digit is not a literal's: ``1'000`` is a digit separator.
+#: A comment, a string or a character literal, with its encoding prefix. A
+#: quote after any other letter or digit is not a literal's: ``1'000`` is a
+#: digit separator.
 _NOT_CODE = re.compile(
     r"""//[^\n]*
       | /\*.*?\*/
-      | (?<!\w)R"(?P<delim>[^()\\\s"]{0,16})\(.*?\)(?P=delim)"
+      | (?<!\w)(?:u8|u|U|L)?R"(?P<delim>[^()\\\s"]{0,16})\(.*?\)(?P=delim)"
       | "(?:\\.|[^"\\\n])*"
-      | (?<!\w)'(?:\\.|[^'\\\n])*'
+      | (?<!\w)(?:u8|u|U|L)?'(?:\\.|[^'\\\n])*'
     """,
     re.S | re.X,
 )
@@ -199,7 +210,7 @@ def _cells(line: str) -> list[str]:
     cells: list[str] = []
     cur: list[str] = []
     in_code = False
-    for c in line.strip()[1:-1]:
+    for c in line.strip().removeprefix("|").removesuffix("|"):
         if c == "`":
             in_code = not in_code
         if c == "|" and not in_code:
@@ -272,7 +283,7 @@ def read_table(md: str) -> tuple[list[Row], list[str]]:
 
 _PY_REF = re.compile(r"(test_\w+\.py)?((?:::\w+)*)(?:\[[^\]]*\])?")
 _CPP_REF = re.compile(r"(tests/\w+\.cpp)((?:::\w+)*)")
-_LOOKS_LIKE_A_TEST = re.compile(r"test_|Test|::|tests/\w+\.cpp")
+_LOOKS_LIKE_A_TEST = re.compile(r"test_|Test|::|tests/\w+\.cpp|[\w/]*\.py::")
 
 
 def named_tests(row: Row) -> tuple[list[tuple[int, str, tuple[str, ...]]], list[str]]:
@@ -391,7 +402,7 @@ def audit(
         at = f"tolerance-table.md:{row.line}"
         here = row.name in declared or row.name in identifiers
         if row.removed:
-            if here:
+            if here and live[row.name] == 0:
                 problems.append(f"{at}: `{row.name}` is marked removed but is still there")
             continue
         if not here:
@@ -542,6 +553,8 @@ def test_a_constant_only_in_a_comment_or_a_string_is_not_one():
         "\n// constexpr double kOnlyInAComment = 1;\n/* constexpr double kInABlock = 1; */\n"
         'const char *s = "constexpr double kOnlyInAString = 1;";\nint n = 1\'000;\n'
         'auto r = R"x(constexpr double kOnlyInARawString = 1;)x";\n'
+        'auto w = LR"(constexpr double kInAWideRawString = 1;)";\n'
+        'char32_t c = U\'"\'; const char *t = "constexpr double kAfterAPrefixedQuote = 1;";\n'
     )
     assert _audit_with(add=added) == []
 
@@ -605,6 +618,26 @@ def test_a_removed_constant_keeps_its_row_marked_removed():
     )
 
 
+def test_one_of_two_declarations_removed_keeps_its_row_marked_removed():
+    # kGolden is declared twice, a row each. Dropping one declaration and
+    # marking its row removed is what the table asks, and passes; a row marked
+    # removed while both declarations stay is one row short of them.
+    integrator, elsewhere = _tree()
+    lines = integrator["src/cvode_simulator.cpp"].splitlines()
+    last = max(i for i, ln in enumerate(lines) if "constexpr double kGolden" in ln)
+    lines[last] = lines[last].replace("constexpr double kGolden", "const double kGolden")
+    one = dict(integrator, **{"src/cvode_simulator.cpp": "\n".join(lines)})
+    md = TABLE.read_text(encoding="utf-8")
+    assert audit(one, elsewhere, md) == [
+        "`kGolden` is declared 1 times (src/cvode_simulator.cpp) and has 2 rows: "
+        "a row for each declaration, a removed one marked removed, not deleted"
+    ]
+    marked = _edited("| `kGolden` (21823, in `run`) |", "| `kGolden` (removed in PR #1) |")
+    assert audit(one, elsewhere, marked) == []
+    both = audit(integrator, elsewhere, marked)
+    assert len(both) == 1 and "is declared 2 times" in both[0], both
+
+
 def test_a_new_constant_needs_a_test_that_pins_it():
     added = "\nconstexpr double kAddedReached = 1.0;\n"
     cells = (
@@ -664,9 +697,26 @@ def test_a_row_that_names_the_wrong_file_fails(file, says):
             "`test_a_far_start_inside_reach_still_returns`, start past",
             "reads as a test",
         ),
+        (
+            "`test_ode_step_overflow.py::test_a_timeout_stops_a_run_inside_one_cvode_call`",
+            "`python/tests/test_ode_step_overflow.py::test_a_timeout_stops_a_run_inside_one"
+            "_cvode_call`",
+            "reads as a test",
+        ),
     ],
-    ids=["a-cell-too-many", "no-verdict", "no-backticked-name", "a-bare-test-name"],
+    ids=[
+        "a-cell-too-many",
+        "no-verdict",
+        "no-backticked-name",
+        "a-bare-test-name",
+        "a-path-before-the-file",
+    ],
 )
 def test_a_row_the_reader_cannot_read_fails(old, new, says):
     problems = _audit_with(table=_edited(old, new))
     assert any(says in p for p in problems), problems
+
+
+def test_a_row_is_read_with_or_without_its_closing_pipe():
+    assert _cells("| `a|b` | stays |") == ["`a|b`", "stays"]
+    assert _cells("| `a|b` | stays") == ["`a|b`", "stays"]
