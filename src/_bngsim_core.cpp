@@ -975,6 +975,22 @@ static std::vector<StopScreen> stop_screens_of(const py::object &fn) {
     return out;
 }
 
+// Whether any screen is on the side its condition may hold on at this row (a
+// NaN may). A plain function, not a lambda inside the check: MSVC failed with
+// an internal compiler error (C1001) on a thread_local inside the check's
+// lambda read from a generic lambda nested in it.
+static bool a_screen_may_hold(const std::vector<StopScreen> &screens, double t, const double *x,
+                              int n_x, const double *obs, int n_obs) {
+    thread_local std::vector<double> stack;
+    for (const StopScreen &s : screens) {
+        const double g = screen_value(s, t, x, n_x, obs, n_obs, stack);
+        if (!(s.strict ? g <= 0.0 : g < 0.0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Issue #2018: a Python stop check as the engines call it. Python is given
 // the row, its time, the state entries and observables at the columns named
 // (each a copy, as a numpy array), and whether the row is a stop root's, and
@@ -999,15 +1015,8 @@ static bngsim::StopCheck make_stop_check(py::object fn, std::vector<int> species
     return [held, species_cols = std::move(species_cols), obs_cols = std::move(obs_cols),
             screens = std::move(screens)](int row, double t, const double *x, int n_x,
                                           const double *obs, int n_obs, bool at_root) -> bool {
-        if (!screens.empty()) {
-            thread_local std::vector<double> stack;
-            const bool may_hold = std::any_of(screens.begin(), screens.end(), [&](const auto &s) {
-                const double g = screen_value(s, t, x, n_x, obs, n_obs, stack);
-                return !(s.strict ? g <= 0.0 : g < 0.0); // NaN: may hold
-            });
-            if (!may_hold) {
-                return false;
-            }
+        if (!screens.empty() && !a_screen_may_hold(screens, t, x, n_x, obs, n_obs)) {
+            return false;
         }
         const auto pick = [](const std::vector<int> &cols, const double *from, int n,
                              const char *what) {
@@ -1047,7 +1056,7 @@ static std::vector<bngsim::StopRoot> stop_roots_from(const std::vector<StopRootS
                                         std::to_string(side));
         }
         // The least normal double: below any g that is not 0 but a denormal.
-        root.at_zero = side * std::numeric_limits<double>::min();
+        root.at_zero = side * (std::numeric_limits<double>::min)(); // (): a Windows min macro
         root.program.reserve(program.size());
         for (const auto &[kind, index, value] : program) {
             bngsim::StopRootOp op;
