@@ -178,8 +178,10 @@ def test_a_slow_compile_is_stopped_and_the_next_command_compiles(tmp_path):
     tmp.mkdir()
     env = {"CC": str(cc), "BNGSIM_CODEGEN_CACHE_DIR": str(cache), "TMPDIR": str(tmp)}
     args = ("run", DECAY, "--t-end", "1", "--sensitivity-params", "k", "--json")
-    run, elapsed = _bngsim(*args, "--deadline", "6", env=env)
-    error = _deadline_error(run, 6.0, elapsed, "compile")
+    # 15 s, as the sharded test below: on a loaded machine the stop can fall
+    # before the compiler has started.
+    run, elapsed = _bngsim(*args, "--deadline", "15", env=env)
+    error = _deadline_error(run, 15.0, elapsed, "compile")
     assert "compiling the model's code" in error["message"]
     # The stop is not a failed compile the run falls back from (round 3).
     assert "codegen failed" not in run.stderr
@@ -340,9 +342,13 @@ def test_a_sharded_compile_leaves_no_compiler_and_no_debris(tmp_path, supervised
     env = {"CC": str(cc), "BNGSIM_CODEGEN_CACHE_DIR": str(cache), "BNGSIM_CODEGEN_JOBS": "4"}
     net = _chain_net(tmp_path / "chain.net")
     run, elapsed = _bngsim(
-        "run", net, "--t-end", "1", "--deadline", "6", "--json", script=script, env=env
+        "run", net, "--t-end", "1", "--deadline", "15", "--json", script=script, env=env
     )
-    _deadline_error(run, 6.0, elapsed, "compile")
+    # 15 s, not 6: in a loaded pre-push run (6 workers, 27k tests) writing the
+    # 6,000 species' code took the whole of 6 s, the deadline fell in the
+    # compile phase before any compiler started, and there was no cc.pids to
+    # read. The compiler sleeps 120 s, so the stop is still mid-compile.
+    _deadline_error(run, 15.0, elapsed, "compile")
     time.sleep(0.5)  # a unit a pool thread would start after the stop
     started = [int(p) for p in pids.read_text().split()]
     assert started and all(_gone(p) for p in started), started
