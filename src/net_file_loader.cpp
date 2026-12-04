@@ -299,6 +299,28 @@ static std::vector<ParsedParam> parse_parameters(std::ifstream &file) {
         params.push_back(std::move(p));
     }
     require_block_end(got_end, "parameters");
+
+    // A value that is another parameter's name alone is that parameter, also
+    // where the name reads as a number. BNG2.pl takes a parameter named `inf`,
+    // `nan` or `Infinity` and writes `k2 inf` for one set to it; c_stod, like
+    // strtod, reads those words (in any case) as infinity or NaN, so k2 was
+    // infinite where BNG2.pl holds the parameter's 5, and `k4 1/k2` a silent 0.
+    // The whole block is read first: the name may be declared further down.
+    std::unordered_set<std::string> declared;
+    for (const auto &p : params)
+        declared.insert(p.name);
+    // The same under one sign, which c_stod reads too: BNG2.pl writes `k2 -inf`.
+    for (auto &p : params) {
+        if (p.is_expression)
+            continue;
+        const std::string &text = p.expression;
+        const bool is_signed = text.size() > 1 && (text[0] == '-' || text[0] == '+');
+        const std::string named = is_signed ? text.substr(1) : text;
+        if (named != p.name && declared.count(named) != 0) {
+            p.is_expression = true;
+            p.value = 0.0;
+        }
+    }
     return params;
 }
 
@@ -406,16 +428,26 @@ parse_species(std::ifstream &file, std::unordered_map<std::string, int> &param_n
             species.push_back(std::move(s));
             continue;
         }
-        try {
-            size_t pos;
-            s.concentration = c_stod(conc_str, &pos);
-            if (pos < conc_str.size()) {
+        const bool conc_signed = conc_str.size() > 1 && (conc_str[0] == '-' || conc_str[0] == '+');
+        if (param_name_to_idx.count(conc_signed ? conc_str.substr(1) : conc_str) != 0) {
+            // A declared parameter's name is that parameter, before it is tried
+            // as a number: `2 B() inf` beside a parameter named `inf` seeds its
+            // value, as BNG2.pl does, not the infinity c_stod reads the word as.
+            // Under a sign (`-inf`) it is an expression, lifted below.
+            s.is_param_ref = true;
+            s.param_ref_name = conc_str;
+        } else {
+            try {
+                size_t pos;
+                s.concentration = c_stod(conc_str, &pos);
+                if (pos < conc_str.size()) {
+                    s.is_param_ref = true;
+                    s.param_ref_name = conc_str;
+                }
+            } catch (...) {
                 s.is_param_ref = true;
                 s.param_ref_name = conc_str;
             }
-        } catch (...) {
-            s.is_param_ref = true;
-            s.param_ref_name = conc_str;
         }
 
         if (s.is_param_ref) {
