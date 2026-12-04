@@ -1028,3 +1028,38 @@ def test_a_stop_root_s_side_is_one_of_three(side):
     with pytest.raises(ValueError, match="side is"):
         SolverOptions().set_stop_roots([([(0, 0, 1.0)], side)])
     SolverOptions().set_stop_roots([([(0, 0, 1.0)], s) for s in (1.0, -1.0, 0.0)])
+
+
+@pytest.mark.parametrize("side", [0.0, -1.0, 1.0])
+@pytest.mark.parametrize("warm", ["1", "0"])
+def test_a_root_on_an_output_the_check_declines_lets_the_run_go_on(nets, monkeypatch, warm, side):
+    """Through the engine's own options: g = A - 5 with A = t is 0 at the
+    output 5.0, and the check says no at every row and root. Read as 0 there
+    (side 0, which Python never sends), CVODE asked for the same output again
+    returns the same root, and the warm path went round it for ever; it takes
+    the output's row and goes on. Read on a side, the root is where g changes
+    sign, at 5.0 or just past it, and the run goes on from it."""
+    from bngsim._bngsim_core import CvodeSimulator, SolverOptions, TimeSpec
+    from bngsim._stop_in_run import _CONST, _SPECIES, _SUB
+
+    if warm == "0":
+        monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
+    else:
+        monkeypatch.delenv("BNGSIM_NO_WARM_CVODE", raising=False)
+    asked = []
+
+    def check(row, t, x, obs, at_root):
+        asked.append((row, t, at_root))
+        return False
+
+    opts = SolverOptions()
+    opts.set_stop_check(check, [0], [])
+    opts.set_stop_roots([([(_SPECIES, 0, 0.0), (_CONST, 0, 5.0), (_SUB, 0, 0.0)], side)])
+    times = TimeSpec()
+    times.t_start, times.t_end, times.n_points = 0.0, 10.0, 21
+    model = bngsim.Model.from_net(nets["linear"])
+    result = CvodeSimulator(model._core).run(times, opts)
+    assert len(result.time) == 21
+    roots = [(row, t) for row, t, at_root in asked if at_root]
+    assert len(roots) == 1
+    assert 5.0 <= roots[0][1] < 5.0 + 1e-9
