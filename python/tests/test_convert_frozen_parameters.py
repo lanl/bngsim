@@ -983,6 +983,7 @@ def test_the_comment_is_read_off_parameter_lines_only():
     assert _folded_at_load_in(NET) == [("f", "a number"), ("j", "spaced out")]
     assert _folded_at_load_in(NET.replace("folded_at_load", "folded")) == []
     assert _folded_at_load_in(BNGL_FORMS) == [(name, f"reason {name}") for name in "fghjmnpst"]
+    assert _folded_at_load_in(BNGL_FORMS, bngl=True) == _folded_at_load_in(BNGL_FORMS)
     # Lines that declare nothing name nothing.
     nothing = (
         "begin parameters\n  =  # folded_at_load=x\n  : f 2  # folded_at_load=y\nend parameters\n"

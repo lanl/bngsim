@@ -88,7 +88,9 @@ What to watch out for:
 A plain `.net` assumes unit volumes. To keep compartment volumes, convert to
 compartmental BNGL, a `.bngl` with a `begin compartments` block. It carries
 fixed compartment volumes, transport between compartments, and SBML events at
-fixed times, which become a BNGL actions block.
+fixed times, which become a BNGL actions block. Each `simulate` of that block names
+its tolerances, with an `atol` taken from the scale of the model's species:
+BNG2.pl's own `1e-8` is above the species of a model in molar units.
 
 ```python
 report = bngsim.convert.sbml_to_bngl("model.xml", "model_cbngl.bngl")

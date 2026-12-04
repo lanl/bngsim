@@ -2146,7 +2146,11 @@ class Model:
         the file, and a write to one left out is refused as a name the model
         has not. The comment may be written by hand
         on a parameter line of either format, to the same effect; one on a
-        line that declares no parameter of the model says nothing.
+        line that declares no parameter of the model says nothing. In a
+        ``.bngl`` it is read off the declaration as BNG2.pl reads it: a line
+        continued with ``\\`` and the next are one declaration, and a comment
+        on either is its; and the name is the identifier the declaration
+        starts with, so ``f(2.0)`` and ``f-2.0`` declare ``f``.
 
         Empty for most models.
 
@@ -4833,46 +4837,132 @@ def _file_text(path: str | Path) -> str:
         return ""
 
 
-def _folded_at_load_in(text: str) -> list[tuple[str, str]]:
+def _folded_at_load_in(text: str, *, bngl: bool = False) -> list[tuple[str, str]]:
     """``(parameter, what it was folded into)`` for each ``folded_at_load=``
-    comment on a line of the parameters block of a ``.net`` or ``.bngl`` text
-    (issue #1792; :mod:`bngsim.convert._frozen` writes them).
+    comment on a declaration of the parameters block of a ``.net`` text, or of
+    a ``.bngl`` text with *bngl* (issue #1792; :mod:`bngsim.convert._frozen`
+    writes them).
 
-    The block is found as :func:`_unit_conversions_in` finds the reactions:
-    by the first two words of a line with its comment taken off. A parameter
-    line is ``<index> <name> <value>`` in a ``.net``. In a ``.bngl`` it may
-    also have no index, an ``=`` between the name and the value, and a label
-    before the name (``f 2``, ``f = 2``, ``3 f=2``, ``label: f 2``,
-    ``label : f 2``, ``3 label: f 2``), each of which BNG2.pl reads.
+    In a ``.net`` the block is found as :func:`_unit_conversions_in` finds
+    the reactions, by the first two words of a line with its comment taken
+    off, and a parameter line is ``[<index>] <name> <value>``, one to a line,
+    as the loader reads it. A ``.bngl`` is read as BNG2.pl reads it (issue
+    #1994): a line that ends in ``\\`` once its comment is taken off is
+    joined with the next, so the declaration is the two lines', and a comment
+    on either is the declaration's; the block opens on ``begin`` and its name,
+    with or without a blank between them, and closes on ``end`` and a blank;
+    and :func:`_bngl_parameter_name` gives the name.
     """
     if "folded_at_load" not in text:
         return []
     found: list[tuple[str, str]] = []
     inside = False
+    for code, comments in _bngl_text_lines(text) if bngl else _net_text_lines(text):
+        if bngl:
+            # BNG2.pl's readFile and read_block_array: a block opens on
+            # `begin` and its name, blanks between them or not, and closes on
+            # `end` and a blank.
+            opened = _BNGL_BEGIN.match(code)
+            if opened or (inside and _BNGL_END.match(code)):
+                inside = opened is not None and opened.group(1).split() == ["parameters"]
+                continue
+            if not inside or not code.strip(_ASCII_BLANKS):
+                continue
+        else:
+            words = code.split()
+            if not words:
+                continue
+            if words[0] in ("begin", "end"):
+                inside = words[:2] == ["begin", "parameters"]
+                continue
+            if not inside:
+                continue
+        said = next(
+            (m.group(1) for m in map(_FOLDED_AT_LOAD.search, comments) if m and m.group(1)),
+            None,
+        )
+        if said is None:
+            continue
+        name = _bngl_parameter_name(code) if bngl else _net_parameter_name(code)
+        if name:
+            found.append((name, said))
+    return found
+
+
+def _net_text_lines(text: str):
+    """``(code, [comment])`` for each line of a ``.net`` text: the loader reads
+    no line continuation."""
     for line in text.split("\n"):
         code, _, comment = line.partition("#")
-        words = code.split()
-        if not words:
-            continue
-        if words[0] in ("begin", "end"):
-            inside = words[:2] == ["begin", "parameters"]
-            continue
-        if not inside:
-            continue
-        said = _FOLDED_AT_LOAD.search(comment)
-        if said and said.group(1):
-            words = code.replace("=", " ").split()
-            if len(words) >= 3 and words[0].isdigit():
-                words = words[1:]  # the index
-            if words[:1] == [":"]:
-                continue  # a colon and no label before it
-            if words and words[0].endswith(":"):
-                words = words[1:]  # a label, its colon with it
-            elif words[1:2] == [":"]:
-                words = words[2:]  # a label, a blank, its colon
-            if words:
-                found.append((words[0], said.group(1)))
-    return found
+        yield code, [comment]
+
+
+def _bngl_text_lines(text: str):
+    """``(code, comments)`` for each line of a ``.bngl`` text as BNG2.pl reads
+    it (``get_line`` in ``BNGModel.pm``): a comment runs from the first ``#``;
+    a line whose code ends in ``\\`` and blanks has those taken off and the
+    next line's code appended, with nothing between, whatever that line holds.
+    The comments are each joined line's, in order."""
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        code, _, comment = lines[i].partition("#")
+        comments = [comment]
+        i += 1
+        while (cut := _CONTINUED.search(code)) is not None and i < len(lines):
+            more, _, comment = lines[i].partition("#")
+            code = code[: cut.start()] + more
+            comments.append(comment)
+            i += 1
+        yield code, comments
+
+
+# A .bngl line's continuation: a backslash and blanks at the end of its code.
+# Blanks and words as Perl reads them in BNG2.pl, which reads bytes: ASCII.
+_CONTINUED = re.compile(r"\\\s*$", re.ASCII)
+_ASCII_BLANKS = " \t\n\r\f\v"
+_BNGL_BEGIN = re.compile(r"\s*begin\s*(.*)$", re.ASCII)
+_BNGL_END = re.compile(r"\s*end\s", re.ASCII)
+
+
+def _net_parameter_name(code: str) -> str | None:
+    """The name a ``.net`` parameter line declares, as #1988 read it: the
+    first word after an index and a label, with ``=`` taken for a blank."""
+    words = code.replace("=", " ").split()
+    if len(words) >= 3 and words[0].isdigit():
+        words = words[1:]  # the index
+    if words[:1] == [":"]:
+        return None  # a colon and no label before it
+    if words and words[0].endswith(":"):
+        words = words[1:]  # a label, its colon with it
+    elif words[1:2] == [":"]:
+        words = words[2:]  # a label, a blank, its colon
+    return words[0] if words else None
+
+
+def _bngl_parameter_name(code: str) -> str | None:
+    """The name a ``.bngl`` parameter declaration declares, as
+    ``ParamList::readString`` reads it in BNG2.pl 2.5.1 and 2.9.3: blanks, an
+    index (digits and a blank) and a label (a word, a colon and a blank) are
+    taken off the front, and the name is the identifier that starts what is
+    left, whatever follows it (``f 2``, ``f=2``, ``f(2.0)``, ``f-2.0``,
+    ``lbl: f 2``, ``3 lbl : f 2``). ``None`` where no identifier starts it
+    or the label starts with a digit, which BNG2.pl refuses. (Some other
+    declarations BNG2.pl refuses, ``lbl:f 2`` among them, give a name: the
+    file fails to load before the name is read.)"""
+    rest = _BNGL_INDEX.sub("", code.lstrip(_ASCII_BLANKS), count=1)
+    labelled = _BNGL_LABEL.match(rest)
+    if labelled and labelled.group(1)[0].isdigit():
+        return None  # "label begins with a number"
+    rest = rest[labelled.end() :] if labelled else rest
+    name = _BNGL_NAME.match(rest)
+    return name.group(0) if name else None
+
+
+# ParamList::readString's three steps, \w as Perl reads it in BNG2.pl (ASCII).
+_BNGL_INDEX = re.compile(r"^\d+\s+", re.ASCII)
+_BNGL_LABEL = re.compile(r"^(\w+)\s*:\s+", re.ASCII)
+_BNGL_NAME = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 
 
 def _folded_at_load(found, core: Any) -> dict[str, str]:

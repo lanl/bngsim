@@ -234,6 +234,21 @@ begin reactions
 end reactions
 """
 
+# A -> 0 at f() = k*c, with c a constant the law writes with `%` (issue #1815).
+_MOD_NET = """begin parameters
+    1 k {k}
+end parameters
+begin species
+    1 A() 100
+end species
+begin functions
+    1 f() k*({c})
+end functions
+begin reactions
+    1 1 0 f #_R1
+end reactions
+"""
+
 _DERIVED_RATE_NET = """begin parameters
     1 k0   {k0}
     2 kd   {kd}
@@ -493,6 +508,42 @@ TERMS: list = [
         ("S", "P"),
         param="Km",
         note="∂f/∂p through a nonlinear law, nothing else",
+    ),
+    Term(
+        "rate-law-mod-of-literals",
+        "net",
+        _fill(_MOD_NET, "k", c="(-2.5 % 2)+1"),
+        "k",
+        "1.0",
+        1.0,
+        (0.0, 0.5, 1.0, 2.0),
+        ("A()",),
+        param="k",
+        note="fmod gives -0.5, so c = 0.5; read as a floored %, c was 2.5 (#1815)",
+    ),
+    Term(
+        "rate-law-mod-of-integer-literals",
+        "net",
+        _fill(_MOD_NET, "k", c="(-7 % 3)+2"),
+        "k",
+        "1.0",
+        1.0,
+        (0.0, 0.5, 1.0, 2.0),
+        ("A()",),
+        param="k",
+        note="fmod gives -1, so c = 1; floored, c was 4 (#1815)",
+    ),
+    Term(
+        "rate-law-mod-negative-divisor",
+        "net",
+        _fill(_MOD_NET, "k", c="(7.5 % -2)+1"),
+        "k",
+        "1.0",
+        1.0,
+        (0.0, 0.5, 1.0, 2.0),
+        ("A()",),
+        param="k",
+        note="fmod gives 1.5, so c = 2.5; floored, c was 0.5 (#1815)",
     ),
     Term(
         "ic-seed-param",

@@ -1221,7 +1221,9 @@ def load_bngl(
     )
     # Issue #1792: a parameter folded when an SBML model was loaded is marked in
     # a comment on its line, which BNG2.pl does not carry into its network.
-    model._frozen_params.update(_folded_at_load(_folded_at_load_in(_file_text(path)), model._core))
+    model._frozen_params.update(
+        _folded_at_load(_folded_at_load_in(_file_text(path), bngl=True), model._core)
+    )
     # Issue #1705: the model came from the .bngl, by way of the network BNG2.pl wrote.
     _record_source(model, "bngl", path=path, network=os.path.abspath(os.fspath(net)))
     return model
