@@ -85,11 +85,13 @@ carries. See the [installation guide](https://bngsim.readthedocs.io/en/latest/in
 To try BNGsim in a web browser with nothing installed, use the Binder notebooks
 that Michael Mendy ([@Montana](https://github.com/Montana)) maintains in
 [Montana/bngsim-docker](https://github.com/Montana/bngsim-docker#for-teachers).
-A single link opens JupyterLab on [mybinder.org](https://mybinder.org), with
-BNGsim and BioNetGen installed and a short tour and four lessons ready to run.
-The same repository has Docker images that run BNGsim on any machine with
-Docker. Both are maintained outside this project, so they may run an earlier
-release of BNGsim than the latest one.
+The launch badge in that section opens JupyterLab on
+[mybinder.org](https://mybinder.org), a free public service, with BNGsim and
+BioNetGen installed and a short tour and four lessons ready to run. A Binder
+session is temporary, and the first launch can take a few minutes. The same
+repository has Docker images that run BNGsim on a machine with Docker. Both are
+maintained outside this project, so they may run an earlier release of BNGsim
+than the latest one.
 
 ## A first run
 
