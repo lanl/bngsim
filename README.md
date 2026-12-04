@@ -82,6 +82,15 @@ Wheels ship for common platforms. Some features need an extra, such as
 compiler where there is one and otherwise with the JIT compiler every wheel
 carries. See the [installation guide](https://bngsim.readthedocs.io/en/latest/installation.html).
 
+To try BNGsim in a web browser with nothing installed, use the Binder notebooks
+that Michael Mendy ([@Montana](https://github.com/Montana)) maintains in
+[Montana/bngsim-docker](https://github.com/Montana/bngsim-docker#for-teachers).
+A single link opens JupyterLab on [mybinder.org](https://mybinder.org), with
+BNGsim and BioNetGen installed and a short tour and four lessons ready to run.
+The same repository has Docker images that run BNGsim on any machine with
+Docker. Both are maintained outside this project, so they may run an earlier
+release of BNGsim than the latest one.
+
 ## A first run
 
 This runs as written after `pip install bngsim`. It writes a two-species network
