@@ -763,6 +763,14 @@ def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
         # values is: where Y > d, the product is 0 below c and 1 above.
         (["max(0, X - c)*if(Y > d, 1, 2)"], ["bend", "jump"]),
         (["max(0, X - c)*if(Y > d, 1/(X - c), 0)"], ["jump", "jump"]),
+        # Not shown finite, though not shown infinite: tan(pi/2) is about
+        # 1.6e16, so where Y > d the product is 0 below c and -1 above. In a
+        # subtree kept whole, too.
+        (["max(0, X - c)*if(Y > d, tan(X - c + 1.5707963267948966), 0)"], ["jump", "jump"]),
+        (
+            ["max(0, X - c)*log(2 + if(Y > d, tan(X - c + 1.5707963267948966), 0))"],
+            ["jump", "jump"],
+        ),
         # A bend held in another switch's branch or argument, which is one
         # factor of what holds that switch, is read there too.
         (["if(Y > d, abs(X - c)/(X - c), 0)"], ["jump", "jump"]),
@@ -773,7 +781,13 @@ def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
         # A term that does not hold the node is the same on both sides, but
         # one infinite on the surface is the right-hand side's jump there.
         (["max(0, X - c) + k/Y"], ["bend"]),
+        (["log(max(c, X)) + k/Y"], ["bend"]),
         (["if(X > c, X - c, 0) + 1/(X - c)"], ["jump"]),
+        (["max(0, X - c) + atan((X - c)/(X - c))"], ["jump"]),
+        # exp(-1/(X - c)^2) is 0 at X = c, not 0/0: its 1/0 is infinite.
+        (["max(0, X - c) + exp(0 - 1/(X - c)^2)"], ["bend"]),
+        # What is infinite on the surface inside the node is its marks'.
+        (["if(X > c, X - c + 1/(X - c), 1/(X - c))"], ["bend"]),
         # Continuous as a function of the node's value: the node is c on
         # the surface from either side, and log(c), Y/c, 1/(1 - 0) are
         # finite there. A pole of tan is not shown away.
@@ -784,6 +798,12 @@ def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
         (["1/(1 - max(0, X - c))"], ["bend"]),
         (["log(if(X > c, X, c))"], ["bend"]),
         (["tan(max(c, X))"], ["jump"]),
+        # A root is finite where its argument is 0, whatever that argument
+        # holds: ml_kmeans reads a clamped exponent through one.
+        (["sqrt(1/(1 + exp(min(50, X)))^2 + 1e-4)"], ["bend"]),
+        # X/X is read as 1, but is not a number at X = 0: X/abs(X) is -1
+        # below 0 and 1 above.
+        (["X/max(X, 0 - X)"], ["jump"]),
         # A power above 0 of what is 0 on the surface is 0 there.
         (["abs(X - c)^1.5"], ["bend"]),
         (["abs(X)^1.5"], ["bend"]),

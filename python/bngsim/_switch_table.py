@@ -2379,9 +2379,13 @@ def _readers_held(
         sides = [poly(v) for v in values]
         maps = [{**switched, id(node): q} for q in sides]
         plain = [{id(node): q} for q in sides]
+        # The sides meet on the surface, an if's as its kind shows and a
+        # kink's as its residual is their difference: so a reader continuous
+        # in the node's value there does not jump.
+        meet = bool(comps) and _vanishes_on(_poly_add(sides[0], sides[1], -1.0), g, model, "all")
         for tree, owner in holders[k]:
             if not _reader_held(
-                tree, owner, s, g, comps, maps, plain, inside, sites, poly, model, reached
+                tree, owner, s, g, comps, maps, plain, meet, inside, sites, poly, model, reached
             ):
                 kinds[k] = "jump"
                 break
@@ -2389,14 +2393,15 @@ def _readers_held(
 
 
 def _reader_held(
-    tree, owner, s, g, comps, maps, plain, inside, sites, poly, model: _Model, reached
+    tree, owner, s, g, comps, maps, plain, meet, inside, sites, poly, model: _Model, reached
 ) -> bool:
     """Whether ``tree``, which holds a bend's switched node, is shown not to
     jump where the bend changes side. It must not be shown infinite on the
     surface; the difference of its values with the node on either side
     must be 0 at the residual's poles and edges; and on the surface either
     that difference is shown 0, or the tree is shown continuous there as a
-    function of the node's value (:func:`_continuous_on`)."""
+    function of the node's value, the sides shown to meet there (``meet``,
+    :func:`_continuous_on`)."""
     if not g:
         return True
     if _infinite_on(tree, owner, inside, g, poly, model, reached):
@@ -2415,24 +2420,28 @@ def _reader_held(
         return True
     if _vanishes_on(p, g, model, "all") and _switches_finite(p, comps, sites, poly, model):
         return True
-    return _continuous_on(tree, owner, plain, comps, model, reached)
+    return meet and _continuous_on(tree, owner, plain, comps, model, reached)
 
 
 def _continuous_on(tree, owner, plain, comps, model: _Model, reached) -> bool:
     """Whether ``tree`` is shown continuous on a surface as a function of a
     switched node's value, the node on either side of it put in (``plain``):
     each part of it that the node's side changes shown finite there, and
-    each restricted operation whose argument holds the node with that
-    argument shown not 0 there, as ``X/X``, read as 1, is not where X is 0.
-    The two sides are equal on the surface, so ``log(max(c, X))`` is
-    ``log(c)`` there from either side."""
+    each operation not finite where its argument is 0 (a division, a log),
+    that argument holding the node, with it shown not 0 there, as ``X/X``,
+    read as 1, is not where X is 0. One finite at 0, as ``sqrt``, at most
+    stops being a number past it, which a run names and a switch outside
+    it reads as an edge. The two sides are equal on the surface, so
+    ``log(max(c, X))`` is ``log(c)`` there from either side."""
     rs = [model.poly(tree, m) for m in plain]
     common = {m: c for m, c in rs[0].items() if rs[1].get(m) == c}
     for r in rs:
         part = _poly_add(r, common, -1.0)
         if not all(_finite_on(part, c, model, 0) for c in comps):
             return False
-    for op, w, *_ in _ops_reached(tree, owner, model, reached):
+    for op, w, _, on, *_ in _ops_reached(tree, owner, model, reached):
+        if not on and op != "atan2":
+            continue
         ws = [model.poly(w, m) for m in plain]
         if _frozen(ws[0]) == _frozen(model.poly(w)):
             continue  # it does not hold the node

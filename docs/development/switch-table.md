@@ -123,12 +123,32 @@ parameters followed. Anything it cannot show is a jump.
   where what reads it is not: `abs(X - c)/(X - c)` is −1 below c and 1 above,
   and `if(X > c, X - c, 0)/(X - c)` is 0 below and 1 above. So every
   expression that holds the switched node, in it or in a function or derived
-  parameter it reads, must be shown finite on the surface as a factor is
-  (below), each switched node in it read as finite, being one of its sides.
-  `max(0, X - c)/X` stays a bend, as X is c there, and so does
-  `max(0, X - c)*Y/(k + X)`. A rate that multiplies such an expression by
-  what cancels its pole, as a BNGL rate law `kd*abs(A)/A` times A does, is
-  still listed as a jump: the pass reads each expression on its own.
+  parameter it reads, is read as the `if` it stands for, the node's value on
+  either side put in its place. Its two values must meet at the residual's
+  poles and edges as an `if`'s branches must, and on the surface either their
+  difference is shown 0 there, or the expression is shown continuous there as
+  a function of the node's value, which is the same from either side: each
+  part of it that the side changes shown finite, and each division or log
+  whose argument holds the node with that argument shown not 0, as `X/X` is
+  read as 1 but is not a number at X = 0 (a root is finite at 0, and at most
+  stops being a number past it). So `log(max(c, X))`,
+  `Y/max(c, X)` and `1/(1 - max(0, X - c))` are bends, and so are
+  `max(0, X - c)/X` and `max(0, X - c)*Y/(k + X)`, as X is c there.
+  Another switch in the expression is one factor, read as finite only where
+  each of its values (an `if`'s branches, a kink's arguments) is shown
+  finite, and each branch of an `if` and argument of a kink is read as an
+  expression of its own: `if(Y > d, abs(X - c)/(X - c), 0)` makes the `abs` a
+  jump. A term that does not hold the node is the same on both sides and is
+  not read, unless it is shown infinite, or 0/0, on the surface:
+  `abs(X - c) + 1/(X - c)` is a jump, as the rate that holds it jumps there.
+  One that is infinite there inside the node is the node's own, read as its
+  marks (below): `if(X > c, X - c + 1/(X - c), 1/(X - c))` is a bend marked on
+  both sides. `tan(max(c, X))` is a jump, as a pole of tan is not shown away.
+  A function of numbers alone, such as `log(10)`, is not read as a number, so
+  `max(0, X - c)/log(10)` is a jump too. A rate that multiplies such an
+  expression by what cancels its pole, as a BNGL rate law `kd*abs(A)/A` times
+  A does, is still listed as a jump: the pass reads each expression on its
+  own.
 - **0 on a part.** A term holding a positive power of a factor that is 0 on the
   part is 0 there. The other terms must cancel where the part is solved for a
   factor it holds, every power of that factor in them a whole multiple of the
@@ -143,9 +163,9 @@ parameters followed. Anything it cannot show is a jump.
   parameter sets are finite where their arguments are shown finite and, for
   the first two, not 0; `root(x, n)` where n is not 0 either.
 - **A built-in's value on a part.** Where a built-in's argument is shown 0 on
-  the part, it is put in at its value there: `sin(u)`, `tan(u)`, `sqrt(u)` and
-  their kin are 0, `exp(u)`, `cos(u)` and `cosh(u)` are 1, and `log(u)` is 0
-  where u is 1. So `if(X > c, sin(X - c)*Y, 0)` and
+  the part, it is put in at its value there: `sin(u)`, `tan(u)`, `sqrt(u)`, a
+  power of u above 0 and their kin are 0, `exp(u)`, `cos(u)` and `cosh(u)` are
+  1, and `log(u)` is 0 where u is 1. So `if(X > c, sin(X - c)*Y, 0)` and
   `if(X > c, exp(X - c) - 1, 0)` are bends. `exp(X) - exp(c)` is not shown 0 at
   X = c, nor is `abs(X) - abs(c)`.
 - **For every value.** Names are read as free: each can take any value,
@@ -358,7 +378,9 @@ slowest table in the corpus takes 0.9 s.
     where the walk finds its surface, through a zero of the residual or a
     pole, at every crossing the walk finds; nor is read, through the model's
     functions and derived parameters, by an expression whose value jumps
-    there, if that expression holds no switch listed as a jump.
+    there, if that expression holds no switch listed as a jump. Where one
+    does, each branch of an `if` and argument of a kink in it that holds the
+    comparison, and no such jump, is read in its place.
 
   These share nothing with the pass but its parser and its residuals. They are
   one-sided: a part of a surface no walk crosses is not read.
