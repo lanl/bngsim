@@ -58,7 +58,11 @@ suite checks that list three ways:
    1e-9 of the branches' size reads as continuous. The walks move species off
    0 and parameters not at all, so a jump that comes only where a parameter or
    a start takes one value (the pass reads them as free, and does not claim
-   those either) is not tested.
+   those either) is not tested. The walk reads a change of branch only where
+   the residual changes sign: not at a domain edge, where it stops being a
+   number (`sqrt(X - k)` below k), nor across `atan2`'s cut, where it jumps.
+   And a kink's kind (`max`, `min`, `abs`, `clamp`, `iclamp`) is not probed.
+   Only the tests stand behind the pass's rules for these.
 3. **Against the discontinuity suite** (`--suite`): for each of
    `parity_checks/discontinuity`'s cases, one entry per surface that a rate law
    or an event trigger reads, its kind, and what it reads (a clock counted as
@@ -157,6 +161,13 @@ tracks, and the third over the whole suite.
     required on only some part of the surface; a kink's expression, or an
     `if`'s branch, not read for a 0/0; the 0/0 not carried up an `if`'s
     branch; and a numerator that holds a switched node read all the same.
+  - The fourth review's fixes, 15 changes: a kink's edges never read, its
+    sides' difference not read, an `iclamp`'s edges not read, `abs`'s edges
+    read, `atan2` read only with the edges, or the flag that keeps `abs` from
+    its edges ignored; a node ExprTk reads as a number still passing an
+    infinite value or a NaN on, or a division it reads as one still marked;
+    and the fold blind to a 0 times anything, a 0 over anything, arithmetic of
+    numbers, built-ins, their arguments, or a negation.
 
   The tests fail under each but two. One is the rule that a `%`'s divisor be
   shown not 0 for the `%` to be finite: dropping it changes only forms such
@@ -166,8 +177,10 @@ tracks, and the third over the whole suite.
   third and fourth sets, two changes survived at first: a factor that steps
   read as finite where it reads nothing the part reads, and each line read at
   its first sign change. In the fifth, two did: a negative power read as
-  keeping an infinite value, and branches equal everywhere held at an edge. A
-  test for each was added.
+  keeping an infinite value, and branches equal everywhere held at an edge. In
+  the seventh, one did, the fold blind to arithmetic of numbers; three more
+  would have, but for tests added before the run: `abs`'s edges read, either
+  way, and a folded node passing a NaN on. A test for each was added.
 
 ## Running it
 
@@ -190,13 +203,12 @@ output, is skipped: bng_parity writes a copy of each network it runs there.
 model `Model.from_bngl` has loaded on this machine; the SBML directories are
 materialized locally (`rr_parity/materialize.py`,
 `benchmarks/suites/biomodels/fetch.py`). It runs in no CI leg. A run over all
-of them takes about six and a half minutes on six workers (380 s at aada6823;
-the last run, on five workers beside other work, took 455 s). The slowest
-table takes 0.9 s, and the slowest engine checks 1.1 s.
+of them takes about six and a half minutes on six workers (379 s at
+de9c5004). The slowest table takes 0.9 s, and the slowest engine checks 1.1 s.
 
 ## The last run
 
-At e66dbe4c, 2026-12-05; the commits after it change docs only.
+At de9c5004, 2026-12-05; the commits after it change docs only.
 3,870 files, each once by content. 3,832 loaded; the engine refused the other
 38, 34 SBML models and four networks, as in the expression tree's run.
 
@@ -206,7 +218,7 @@ At e66dbe4c, 2026-12-05; the commits after it change docs only.
 | models with switches | 1,009 |
 | switches | 8,685 |
 | surfaces they cross on | 4,325 |
-| ... jumps / bends | 7,763 / 922 |
+| ... jumps / bends | 7,766 / 919 |
 | ... reading parameters only / time / a clock / the state | 1,063 / 2,951 / 3,439 / 1,232 |
 | counter clocks (contract D7) | 18,608, 3,251 of them made by a reaction |
 | switches reading a delayed value | 0 |
@@ -326,8 +338,12 @@ reads: BNGL's `poly`, one of the scan's two; MODEL1006230121, which writes the
 sign of x as `x/abs(x)`, 0/0 at x = 0, inside an `exp`; and the test network
 `edg_dynamic_rate_zero_obs`, whose rate is `k_consume*Pool/(Pool+0.0)`. The
 other 24 hold it in a function no rate law reads, such as an output. The
-scan's other, MODEL0478740924, holds its pole inside an `exp` that takes it to
-a number, so its branches are finite on their surfaces and are not marked.
+scan's other, MODEL0478740924, holds its pole inside an `exp`: its branch
+`1 - exp(S0*y0^2/((a00*y0+a02*y2)*(epsilon-y0)^2))` is 1 on `y0 = epsilon`,
+and tends to 1 from its own side of `a00*y0 + a02*y2 = 0`, though on that
+surface itself the engine gives −inf. The pass does not mark it, as an `exp`
+may take an infinite value to a number. Missing that mark is the safe
+direction: a run that reaches the value names it as not finite.
 
 Side 0 is where the residual is positive.
 

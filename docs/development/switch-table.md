@@ -66,13 +66,13 @@ comparison or kink inside another switch's condition: `floor(X) > 2` is two.
 
 Not listed: the smooth pulses of #1286, which flip no branch, and `atan2`'s cut
 (a jump of 2π where its first argument crosses 0 with its second below 0), which
-is no comparison or kink of the text. A comparison that reads `atan2` is listed,
-and read as a jump: its residual jumps at the cut.
+is no comparison or kink of the text. A comparison or a kink that reads `atan2`
+is listed, and read as a jump: its residual jumps at the cut.
 
 ## Jump or bend
 
-A kink is a bend. A comparison is a bend only where every expression it decides
-is continuous across its surface: the `if` it decides has two branches whose
+A kink is a bend, unless it can change side at an edge (below). A comparison is
+a bend only where every expression it decides is continuous across its surface: the `if` it decides has two branches whose
 difference is 0 on all of g = 0. The pass shows that from the expression,
 writing both as polynomials over the model's names, functions and derived
 parameters followed. Anything it cannot show is a jump.
@@ -93,7 +93,22 @@ parameters followed. Anything it cannot show is a jump.
   `if(X^0.5 > c, X^0.5 - c, 0)` jumps by −c at X = 0.
   So where g reads such an operation, the difference must be 0 on its
   argument's zero set as on a part, unless that argument is shown not 0:
-  `sqrt(1 + exp(X))` has no edge.
+  `sqrt(1 + exp(X))` has no edge. A sum is shown not 0 where each term is a
+  positive number times `exp`, `cosh` or a `max` above a positive number. A
+  name is not taken to be positive, nor a square to be at least 0, so
+  `sqrt(X^2 + 25)` and `sqrt((X - d)^2 + 25)` have an edge all the same.
+  A kink can change side there too. ExprTk's `max(a, b)` is `std::max`, which
+  drops a b that is not a number, so `max(-c, sqrt(X - k))` is −c below k and
+  0 at it; `min` and `clamp` drop one the same way. Their sides must meet at
+  the edge, as an `if`'s branches must: `max(0, sqrt(X - k))` is a bend.
+  `max(1, sqrt(X - k))` keeps 1 on both sides of the edge, but the pass does
+  not read which side holds there, and lists a jump. Four or five arguments
+  are taken in pairs, `max(max(a, b), max(c, d))`, which drops d with c; c's
+  edge is in the residual of d's part too, so that part's sides must meet
+  there as well. An `iclamp` reads a bound that is not a number as the far
+  side of it (`iclamp(sqrt(X - k), X, d)` is d below k, for X below d), so one
+  whose residual has an edge is a jump. `abs` passes a value that is not a
+  number on, so it changes side at no edge.
 - **0 on a part.** A term holding a positive power of a factor that is 0 on the
   part is 0 there. The other terms must cancel where the part is solved for a
   factor it holds, every power of that factor in them a whole multiple of the
@@ -219,7 +234,11 @@ division's 0/0 goes further: it is not a number, and a NaN passes on through a
 divisor, `exp` and `atan` too, though not through a comparison, an `if`'s
 branch or `sgn`. So a division whose numerator is shown 0 on every part of the
 surface is marked wherever its NaN reaches: MODEL1006230121's
-`exp(-x/abs(x)*c*(x/x0)^2)` is marked on x = 0.
+`exp(-x/abs(x)*c*(x/x0)^2)` is marked on x = 0. Nothing reaches through a node
+ExprTk's compiler reads as a number. It folds `0*e`, `e*0` and `0/e` to 0
+whatever e is, so `0/X` and `k + log(X)*0` are not marked on X = 0. It does
+not fold a 0 times a division (`0*(1/X)` is NaN at X = 0), but the pass reads
+that as folded too: a mark missed, not a wrong one.
 
 Either way, an argument is marked only where the pass shows it 0 on the
 surface, a built-in's value there put in as for a bend: `sqrt(sin(X - c))`,

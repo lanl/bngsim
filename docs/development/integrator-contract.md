@@ -1168,9 +1168,10 @@ Branches not finite on the surface itself are in 27 models, but only three hold
 one in a switch the integration reads: BNGL's `poly`, MODEL1006230121's sign
 written as `x/abs(x)` (0/0 at x = 0, inside an `exp`), and a test network's
 `Pool/(Pool+0.0)`. The other 24 hold it in a function no rate law reads, such
-as an output. The pass does not mark MODEL0478740924: the `exp` around its
-pole takes the infinite value to a number, so the branch is finite on the
-surface.
+as an output. The pass does not mark MODEL0478740924, whose branch holds its
+pole inside an `exp`: it tends to a number from its own side of the surface,
+though on the surface itself the engine gives −inf. Missing that mark is the
+safe direction: a run that reaches the value names it as not finite.
 
 (b) is done so that G1 still holds. #1922 marks a branch that is not finite past
 its own surface, a guard or a clamp alike. While the state is past the surface,

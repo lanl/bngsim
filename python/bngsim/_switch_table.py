@@ -665,8 +665,7 @@ def _folded(n: Node, folds: dict) -> float | None:
     and ``0*e``, ``e*0`` and ``0/e``, which it reads as 0 whatever ``e`` is
     (``0/X`` is 0 at X = 0). It does not fold a 0 times a division
     (``0*(1/X)`` is NaN at X = 0), so this errs toward a number, and so
-    toward a mark missed. Compiled code reads them all as written, and gives
-    NaN where ``e`` is not finite. Kept in ``folds``, by node id."""
+    toward a mark missed. Kept in ``folds``, by node id."""
     hit = folds.get(id(n))
     if hit is not None and hit[0] is n:
         return hit[1]

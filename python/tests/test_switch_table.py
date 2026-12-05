@@ -819,9 +819,9 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > c, sgn((X - c)/(X - c)), 0)", set()),
         ("if(X*Y > 0, atan(Y/X), 0)", set()),
         # ExprTk's compiler reads 0*e, e*0 and 0/e as 0 whatever e is: 0/X
-        # is 0 at X = 0. A past mark stays, as compiled code reads them as
-        # written. It does not fold a 0 times a division (0*(1/X) is NaN at
-        # X = 0), and that mark is dropped too: a mark missed.
+        # is 0 at X = 0. A past mark is read loosely, and stays. It does not
+        # fold a 0 times a division (0*(1/X) is NaN at X = 0), and that mark
+        # is dropped too: a mark missed.
         ("if(X > 0, 0/X, 1)", set()),
         ("if(X > 0, (1 - 1)/X, 1)", set()),
         ("if(X > 0, k + log(X)*0, 1)", {(0, 0, "log", False)}),
