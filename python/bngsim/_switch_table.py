@@ -1384,6 +1384,9 @@ def _poly_node(model: _Model, n: Node, kids: list[_Poly]) -> _Poly:
     p: _Poly | None = None
     if isinstance(n, Func) and n.name == "sqrt":
         p = _power(kids[0], 0.5, model.constant)
+    elif isinstance(n, Func) and n.name == "pow" and len(kids) == 2:
+        e = _number(n.args[1])
+        p = None if e is None else _power(kids[0], e, model.constant)
     elif isinstance(n, Arith):
         a, b = kids
         if n.op == "+":

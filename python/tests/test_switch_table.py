@@ -196,6 +196,19 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         ("if(X^(2.0/3.0) > c, k*X^(4.0/3.0) - k*c^2, 0)", "bend"),
         ("if(1 - k*(c + X)^(2.0/3.0) > d, 1 - k*(c + X)^(2.0/3.0) - d, 0)", "bend"),
         ("if(X^0.5 > c, X - c, 0)", "jump"),
+        # A residual solved only where the solved form's divisor is not 0 on
+        # it: (X - c)*(Y + 1), written out, is 0 at Y = -1 too, whatever X is.
+        ("if(X*Y + X > c*Y + c, X - c, 0)", "jump"),
+        # A negative power of the factor solved for: 1/X - 1 is 1/c - 1 there.
+        ("if(X > c, 1/X - 1, 0)", "jump"),
+        # A multiple of a residual not solved for any name (X^2 + X).
+        ("if(X^2 + X > c, (X^2 + X - c)*Y, 0)", "bend"),
+        # A power of the residual itself, 0 on each of its parts.
+        ("if(X*Y > c*Y, (X*Y - c*Y)^1.5, 0)", "bend"),
+        # pow is ^.
+        ("if(X > c, pow(X - c, 1.5), 0)", "bend"),
+        ("if(X > c, (X - c)*pow(X - c, 2), 0)", "bend"),
+        ("if(X > c, (X - c)*pow(X - c, n), 0)", "jump"),
         # A jump: the branches differ on the surface, or by a negative power of
         # the residual.
         ("if(X > c, X, d)", "jump"),
@@ -217,8 +230,9 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         ("if(time() > c, (time() - c)/sin(time() - c), 0)", "jump"),
         ("if(time() > c, (time() - c)/(time()^2 - c^2), 0)", "jump"),
         ("if(X > c, (X - c)^1.5/(X - c)^2, 0)", "jump"),
-        # A factor not finite on the surface.
+        # A factor not finite on the surface: (X - c)*cot(X - c) tends to 1.
         ("if(X > 0, X*exp(1/X), 0)", "jump"),
+        ("if(X > c, (X - c)*cot(X - c), 0)", "jump"),
         # A divisor shown not 0 on the surface, and a factor shown finite.
         ("if(X > c, (X - c)/Y, 0)", "bend"),
         ("if(X > c, (X - c)/(X + c), 0)", "bend"),
@@ -572,6 +586,10 @@ def test_sqrt_of_abs_marks_both_sides():
     [
         ("if(X > c, sqrt(X - c), 0)", {(0, 0, "sqrt", False)}),
         ("if(X < c, sqrt(c - X), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X < 0, sqrt(-X), 0)", {(0, 0, "sqrt", False)}),
+        # Past the surface every factor is read as finite: cot(X) is cot(c)
+        # on it, and past it (X - c)*cot(X) changes sign.
+        ("if(X > c, sqrt((X - c)*cot(X)), 0)", {(0, 0, "sqrt", False)}),
         ("if(X > c, 0, sqrt(c - X))", {(0, 1, "sqrt", False)}),
         ("if(not(X > c), 0, sqrt(X - c))", {(0, 0, "sqrt", False)}),
         # Under xor, either side of X > c may take either branch.
@@ -618,6 +636,12 @@ def test_sqrt_of_abs_marks_both_sides():
 )
 def test_a_branch_is_marked_where_it_feeds_a_restricted_operation_its_residual(text, marks):
     assert _marks(text)[1] == marks
+
+
+def test_a_mark_on_the_surface_is_shown_not_read_loosely():
+    # 1/(X - c) is not finite at X = c, and 1/(1/(X - c)) is 0 there.
+    table = _table("if(X > c, 1/(1/(X - c)), 0)")
+    assert {(m.text, m.on_surface) for m in table.marks} == {("1/(X-c)", True)}
 
 
 def test_a_mark_follows_a_function_a_branch_reads():
@@ -734,7 +758,8 @@ def test_the_table_holds_every_switch_todays_code_handles(model):
         assert not row[key], row[key]
 
 
-# A jump and a bend on a species, a jump at a time, a species made at a rate
+# A jump and two bends on a species (the residual of one has a pole where it
+# changes sign, at Xo = -c), a jump at a time, a species made at a rate
 # that reads another (no clock) and one made at rate 1 (a clock, and one of
 # today's unit-rate counters).
 _DOCTORED_NET = """\
@@ -748,6 +773,7 @@ begin functions
     2 bend() if(Xo>c,Xo-c,0)
     3 later() if(time()>c,1,0)
     4 fed() k*Xo
+    5 polar() if(Xo/(Xo+c)>0,Xo/(Xo+c),0)
 end functions
 begin species
     1 X() 1
@@ -761,6 +787,7 @@ begin reactions
     3 2 1 later #_R3
     4 0 3 fed #_R4
     5 0 4 one #_R5
+    6 1 2 polar #_R6
 end reactions
 begin groups
     1 Xo  1
@@ -770,10 +797,12 @@ end groups
 
 def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     """A positive control for the oracle's engine checks: a jump listed as a
-    bend, a switch on a species or on time listed as reading parameters only,
-    a species whose rate reads another listed as a clock, a clock a reaction
-    makes listed as one at rate 0, and a unit-rate counter of today's left out
-    of the clocks are each found; the table as the pass builds it is not."""
+    bend, a switch on a species or on time listed as reading parameters only
+    (or one on a species as reading time or a clock), a species whose rate
+    reads another listed as a clock, a clock a reaction makes listed as one at
+    rate 0, and a unit-rate counter of today's left out of the clocks are each
+    found; the table as the pass builds it is not, a pole of a residual
+    included."""
     import dataclasses
 
     import bngsim
@@ -791,6 +820,7 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
         "jump": ("jump", "state"),
         "bend": ("bend", "state"),
         "later": ("jump", "time"),
+        "polar": ("bend", "state"),
     }
     assert [(c.name, c.made) for c in table.clocks] == [("W()", True)]
 
@@ -804,7 +834,8 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
 
     clean = view()
     assert not clean["reads_wrong"] and not clean["clocks_wrong"] and not clean["kinds_wrong"]
-    assert clean["kinds"] == {"jump: jump": 2, "bend: continuous": 1}
+    # The pole of polar's residual is no surface: its if is continuous at 0.
+    assert clean["kinds"] == {"jump: jump": 2, "bend: continuous": 2}
 
     wrong = view(jump={"kind": "bend"})["kinds_wrong"]
     assert [w["switch"] for w in wrong] == [
@@ -817,6 +848,7 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
         ("parameter", ("time",)),
     ]
     assert view(jump={"reads": "time"})["reads_wrong"]
+    assert view(jump={"reads": "clock"})["reads_wrong"]
 
     (w,) = table.clocks
     z = st.Clock(species=2, name="Z()", observables=(), made=True, event_set=False)
