@@ -5,6 +5,9 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
+import os
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -58,7 +61,7 @@ class RuleMonkeySession:
 
     RuleMonkey reads BNG XML and implements the ``nf_exact`` network-free
     backend. Use this class for multi-action workflows that need to initialize,
-    simulate, add molecules, and simulate again.
+    simulate, change parameters or add molecules, and simulate again.
 
     The session clock is the model's clock: a rate law that reads ``time()``,
     or a table function indexed by time, reads absolute model time, as
@@ -166,17 +169,61 @@ class RuleMonkeySession:
         self._core.set_molecule_limit(int(limit))
 
     def set_param(self, name: str, value: float) -> None:
-        """Set a parameter value before initialization."""
+        """Set a parameter value, before or after :meth:`initialize`.
+
+        The value reaches every parameter whose BNG XML ``expr=`` reads *name*,
+        and the rate constants and functions that read them. Before
+        :meth:`initialize` it also reaches a seed species whose amount reads it,
+        when the session starts.
+
+        After :meth:`initialize` the live pool is kept, and the new value holds
+        from :attr:`current_time` on, as for
+        :meth:`bngsim.NfsimSession.set_param`. RuleMonkey takes a parameter
+        only while no session is live, so the session saves its state, closes,
+        takes the value, and loads the state back (issue #1482), as RuleMonkey's
+        own carry-over scans do. The pool, the clock, the event count and the
+        random stream go across unchanged, and :attr:`seed` still reads the
+        seed :meth:`initialize` used.
+
+        Raises
+        ------
+        ParameterError
+            If the model has no parameter *name*. A live session is left as it
+            was.
+        """
         self._require_alive()
-        try:
-            self._core.set_param(name, float(value))
-        except (RuntimeError, ValueError) as e:
-            raise ParameterError(f"Failed to set RuleMonkey parameter '{name}': {e}") from e
+
+        def set_value() -> None:
+            try:
+                self._core.set_param(name, float(value))
+            except (RuntimeError, ValueError) as e:
+                raise ParameterError(f"Failed to set RuleMonkey parameter '{name}': {e}") from e
+
+        if self._initialized:
+            self._carry_across(set_value)
+        else:
+            set_value()
 
     def clear_param_overrides(self) -> None:
-        """Clear all parameter overrides set via ``set_param``."""
+        """Clear all parameter overrides set via ``set_param``.
+
+        On a live session, parameters go back to their XML values from
+        :attr:`current_time` on, and the pool is kept, as for :meth:`set_param`.
+        """
         self._require_alive()
-        self._core.clear_param_overrides()
+        if not self._initialized:
+            self._core.clear_param_overrides()
+            return
+
+        def clear() -> None:
+            self._core.clear_param_overrides()
+            if self._offset:
+                from bngsim._rulemonkey_clock import OFFSET_PARAM
+
+                # Not the caller's: the start the session's elapsed clock counts from.
+                self._core.set_param(OFFSET_PARAM, self._t0)
+
+        self._carry_across(clear)
 
     def initialize(self, seed: int | None = None, t_start: float | None = None) -> None:
         """Initialize the RuleMonkey session.
@@ -694,6 +741,30 @@ class RuleMonkeySession:
             self._t0 = t_start
         else:
             self._core.initialize(seed, t_start if self._clock_readers else 0.0)
+
+    def _carry_across(self, change: Callable[[], None]) -> None:
+        """Make *change*, which RuleMonkey takes only while no session is live,
+        on the live session: save its state, close it, make the change, and load
+        the state back (issue #1482). The state is the core's, on the core's
+        clock, so an offset session's start stays where it is. A change that
+        raises leaves the session as it was."""
+        with tempfile.TemporaryDirectory(prefix="bngsim-rm-carry-") as tmp:
+            state = os.path.join(tmp, "state")
+            try:
+                self._core.save_state(state)
+            except RuntimeError as e:
+                raise SimulationError(f"RuleMonkey could not save the session's state: {e}") from e
+            self._core.destroy_session()
+            try:
+                change()
+            finally:
+                try:
+                    self._core.load_state(state)
+                except RuntimeError as e:
+                    self._initialized = False
+                    raise SimulationError(
+                        f"RuleMonkey could not load the session's state back: {e}"
+                    ) from e
 
     def _place_segment(self, start: float) -> bool:
         """Check a segment starting at *start* against the session clock, for a
