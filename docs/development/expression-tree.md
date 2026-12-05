@@ -218,7 +218,7 @@ does (both below). The printer carries what C reads differently from ExprTk:
   generated source's transcription of `fast_exp`, and `1.0 / bngsim_ipow(x, n)`
   for a negative `n`, for `x^n` and `pow(x, n)` alike. Whether the exponent is
   such a constant, and which, is what ExprTk folds it to when it parses:
-  `_expr_c.folded_value` follows its folds (`x^(1+2)` and `x^if(1,3,y)` are
+  `_expr_c.folded` follows its folds (`x^(1+2)` and `x^if(1,3,y)` are
   `x^3`; `x^rint(3)` is not, since ExprTk never folds a function the engine
   registers). A constant base, as `2^3` or `_pi^3`, ExprTk folds with
   `std::pow`, and the C's `pow()` is that. So is a base or an exponent that a

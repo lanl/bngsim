@@ -759,7 +759,7 @@ def folded_text_value(text: str) -> float | None:
     this cannot tell, or where the tree does not read it."""
     try:
         f = folded(parse(text))
-    except ExpressionSyntaxError:
+    except (ExpressionSyntaxError, ArithmeticError, ValueError):
         return None
     return f.value if f.kind == "constant" else None
 
