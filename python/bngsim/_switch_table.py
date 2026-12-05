@@ -2340,6 +2340,7 @@ def read_switches(text: ModelText) -> SwitchTable:
 
     reached: dict = {}
     kinds = [_kind(s, g_of(k), poly, model, reached) for k, s in enumerate(sites)]
+    _quiet_poles_held(kinds, sites, g_of, model, reached)
     _readers_held(kinds, sites, exprs, poly, g_of, model, switched, reached)
     _conditions_held(kinds, sites, poly, g_of, model, switched)
     reads = [model.reads(s.residual) for s in sites]
@@ -2453,6 +2454,335 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model, reached: dict) -> str:
     ):
         return "bend"
     return "jump"
+
+
+def _quiet_poles_held(kinds: list[str], sites, g_of, model: _Model, reached: dict) -> None:
+    """Make a jump of each bend on whose surface a quiet pole may step.
+
+    A pole of parameters alone (a divisor, a log's argument, the base of a
+    negative power) is read as finite elsewhere in the pass, where a
+    quantity of parameters alone is not shown not 0 (:func:`_params_nonzero`).
+    Where its infinite value reaches the right-hand side, a run that sets it
+    to 0 is refused, not silently wrong. A quiet one is taken in on its way
+    (``exp(-inf)`` is 0, ``max(0, -inf)`` is 0), and makes a step where its
+    infinite value changes sign: ``if(X > c, 1 - exp(-(X - c)/k), 0)`` is a
+    bend for each k but 0, and a step from 0 to 1 at k = 0. Where a
+    reaction's rate or an algebraic residual holds such a pole, each bend
+    is a jump on whose surface one of the pole's sign surfaces
+    (:func:`_quiet_steps`) is not shown not 0: the right-hand side, all of
+    it, steps there, whichever rate holds the bend. A step on no switch's
+    surface (``1/(1 + exp(-X/k))`` at X = 0, where k = 0) is no switch's
+    kind to show."""
+    steps: list = []
+    for root in _rate_roots(model):
+        steps.extend(_quiet_steps(root, model, reached))
+    if not steps:
+        return
+    for k, s in enumerate(sites):
+        if (
+            kinds[k] == "bend"
+            and model.reads(s.residual).kind() != "parameter"
+            and _steps_on(steps, g_of(k), model)
+        ):
+            kinds[k] = "jump"
+
+
+def _steps_on(steps: list, g: _Poly, model: _Model) -> bool:
+    """Whether a quiet pole whose sign surfaces are ``steps`` (``None`` for
+    one not read) may step on the surface ``g = 0``: where a sign surface is
+    not shown not 0 on a part of it."""
+    comps = _components(g, model) if g else []
+    if not comps:
+        return False  # the bend changes side only between runs
+    for z in steps:
+        if z is None:
+            return True
+        if not all(_nonzero_on(z, c, model, 0) for c in comps):
+            return True
+    return False
+
+
+def _rate_roots(model: _Model) -> list[Node]:
+    """The values the right-hand side holds as they are: each reaction's
+    rate that is a function or derived parameter, and each algebraic
+    residual. (A rate's value times its reactants is its flux.)"""
+    out: list[Node] = []
+    seen: set[str] = set()
+    for r in model.text.reactions:
+        for name in r.rate:
+            if name in seen:
+                continue
+            seen.add(name)
+            if model.has_body(name):
+                body = model.body(name)
+                if body is not None:
+                    out.append(body)
+            elif name in model.tables:
+                out.append(Call(name, ()))
+    for eq in model.text.algebraic:
+        if isinstance(eq, AlgebraicEquation):
+            out.append(eq.residual)
+        elif isinstance(eq, Node):
+            out.append(eq)
+        else:
+            out.append(model.parse(eq))
+    return out
+
+
+def _passes_infinite(n: Node, i: int, folds: dict) -> bool:
+    """Whether an infinite value of ``n``'s ``i``-th child reaches ``n``'s,
+    near a surface, as a value not finite: where :func:`_keeps_infinite`
+    says, and an ``if``'s branch on the side its condition takes it
+    (``if(X > c, (X - c)/k, 0)`` is not finite past c where k = 0). A ``max``
+    or ``min`` passes one sign and drops the other, and is read as passing
+    neither: ``min(1, max(0, (X - c)/k))`` is a step at k = 0."""
+    return _keeps_infinite(n, i, folds) or (isinstance(n, If) and i > 0)
+
+
+# The built-ins that make a finite value of an infinite argument, one value
+# for each sign of it: a step where its sign changes, and nowhere else.
+_ABSORBS_BY_SIGN = frozenset(("atan", "erf", "erfc", "exp", "expm1", "tanh", "max", "min"))
+
+# A numerator that is never below 0: its pole's infinite value has one sign.
+_NOT_NEGATIVE = frozenset(("abs", "cosh", "exp", "hypot", "sqrt"))
+
+# A name's quiet poles: those taken in inside its body or below (each its
+# sign surfaces and the nodes that, loud, hold it), the nodes whose infinite
+# value reaches its value, and the poles whose infinite value does (each its
+# quantity, sign surfaces so far, and whether it is not finite there for
+# every value of the rest).
+_NO_POLES: tuple = ((), frozenset(), ())
+
+
+def _quiet_steps(root: Node, model: _Model, memo: dict) -> list:
+    """The sign surfaces of the quiet poles ``root`` holds, in it or in the
+    functions, derived parameters and table indexes it reads: each a
+    polynomial whose sign the pole's infinite value takes where its quantity
+    of parameters alone is 0, or ``None`` for a pole not read so.
+
+    A pole is quiet where its infinite value is taken in before it reaches
+    ``root``'s (:func:`_passes_infinite`), in ``root`` or in a body it
+    reads: a body's value that may be infinite is a pole of its own where
+    it is read. One whose value goes into a comparison (``X/k > c``) moves
+    the comparison's surface, and makes no step of its own: where k is 0 the
+    comparison reads X's sign, and an ``if`` whose branches meet on its
+    surface for each k meets on it there too. One held beside a pole of the
+    same quantity whose infinite value reaches ``root`` where it does
+    (``((t - c)/d)^(n - 1)*(1 - (t - c)/d)``) is loud with it. Each other
+    pole steps where its infinite value changes sign: where its numerator,
+    a factor beside it, or a divisor below it does (:func:`_pole_steps`)."""
+    folds = memo.setdefault("folds", {})
+    by_name = memo.setdefault("quiet_steps", {})
+
+    def local(tree: Node):
+        parent: dict[int, tuple[Node, int]] = {}
+        for n in _walk(tree):
+            for i, c in enumerate(n.children):
+                parent.setdefault(id(c), (n, i))
+        # (node, quantity, sign surfaces so far, not finite for every value)
+        found: list[tuple[Node, tuple, list | None, bool]] = []
+        taken: list[tuple[list | None, frozenset[int]]] = []
+        for n in _walk(tree):
+            if _is_name(n):
+                if model.has_body(n.name):
+                    for key, steps, sure in by_name.get(n.name, _NO_POLES)[2]:
+                        found.append((n, key, steps, sure))
+                elif n.name in model.tables and model.tables[n.name].index is not None:
+                    # A table holds its end values past its knots: it takes
+                    # its index's infinite value in by its sign.
+                    index = model.tables[n.name].index
+                    for _, steps, _ in by_name.get(index, _NO_POLES)[2]:
+                        taken.append((steps, frozenset()))
+                continue
+            for _, w, _, on in _restricted_args(n, folds):
+                if not on:
+                    continue
+                q = model.poly(w)
+                if (
+                    q
+                    and all(model.is_constant(f) for m in q for f, _ in m)
+                    and not _params_nonzero(q, model)
+                ):
+                    first = _sign_surfaces(n.left, model) if isinstance(n, Arith) else []
+                    found.append((n, _sum_key(q), first, True))
+                    break
+        carried = {
+            id(n): _carried(n, parent, folds) if sure else {id(n)} for n, _, _, sure in found
+        }
+        exits: list[tuple[tuple, list | None, bool]] = []
+        for k, (n, key, start, _) in enumerate(found):
+            above = _ancestors(n, parent)
+            if any((isinstance(a, If) and i == 0) or isinstance(a, Compare) for a, i in above):
+                continue  # read into a comparison: the switch's own surface moves
+            ids = {id(a) for a, _ in above}
+            cover: set[int] = set()
+            for j, (m, other, _, sure) in enumerate(found):
+                if j != k and m is not n and other == key and sure:
+                    cover |= ids & carried[id(m)]
+            how, steps, sure = _pole_steps(n, start, parent, model, folds)
+            if how == "exits":
+                exits.append((key, steps, sure and found[k][3]))
+            else:
+                taken.append((steps, frozenset(cover)))
+        loud = {id(tree)}
+        stack = [tree]
+        loud_names: set[str] = set()
+        while stack:
+            n = stack.pop()
+            if _is_name(n) and model.has_body(n.name):
+                loud_names.add(n.name)
+            for i, c in enumerate(n.children):
+                if id(c) not in loud and _passes_infinite(n, i, folds):
+                    loud.add(id(c))
+                    stack.append(c)
+        return taken, loud, set(_names_held(tree, model)), loud_names, exits
+
+    # Each body once, after the bodies it reads, without recursing.
+    stack = [(n, False) for n in _names_held(root, model)]
+    opened: set[str] = set()
+    while stack:
+        name, done = stack.pop()
+        if name in by_name:
+            continue
+        body = model.body(name) if model.has_body(name) else None
+        if body is None:
+            by_name[name] = _NO_POLES
+            continue
+        if done:
+            taken, loud, names, loud_names, exits = local(body)
+            for m in names:
+                taken.extend(by_name.get(m, _NO_POLES)[0])
+            for m in loud_names:
+                loud |= by_name.get(m, _NO_POLES)[1]
+            by_name[name] = (tuple(taken), frozenset(loud), tuple(exits))
+            continue
+        if name in opened:
+            continue  # a cycle: a name reached from inside its own body adds nothing
+        opened.add(name)
+        stack.append((name, True))
+        stack.extend((m, False) for m in _names_held(body, model) if m not in by_name)
+    taken, loud, names, loud_names, _ = local(root)
+    for m in names:
+        taken.extend(by_name.get(m, _NO_POLES)[0])
+    for m in loud_names:
+        loud |= by_name.get(m, _NO_POLES)[1]
+    out: list = []
+    for steps, cover in taken:
+        if cover & loud:
+            continue
+        if steps is None:
+            return [None]
+        out.extend(steps)
+    return out
+
+
+def _ancestors(n: Node, parent: dict) -> list[tuple[Node, int]]:
+    """``n``'s ancestors in its tree, nearest first, each with the index of
+    the child it is reached by."""
+    out = []
+    while id(n) in parent:
+        a, i = parent[id(n)]
+        out.append((a, i))
+        n = a
+    return out
+
+
+def _carried(n: Node, parent: dict, folds: dict) -> set[int]:
+    """The nodes an infinite value of ``n`` makes not finite, for every value
+    of the rest (:func:`_keeps_infinite`): ``n`` and its ancestors up to the
+    first that may take it in."""
+    out = {id(n)}
+    while id(n) in parent:
+        a, i = parent[id(n)]
+        if not _keeps_infinite(a, i, folds):
+            break
+        out.add(id(a))
+        n = a
+    return out
+
+
+def _sign_surfaces(w: Node, model: _Model) -> list[_Poly]:
+    """The polynomials where ``w``'s sign may change: a product's or a
+    quotient's are its factors', a negation's its argument's, and each
+    other's is its own polynomial, where it reads what a run moves and may
+    be below 0 (``-abs(X - c)`` and ``-(X - c)^2`` have none)."""
+    if isinstance(w, Neg):
+        return _sign_surfaces(w.children[0], model)
+    if (isinstance(w, Arith) and w.op in ("*", "/")) or (isinstance(w, Func) and w.name == "mul"):
+        return [z for c in w.children for z in _sign_surfaces(c, model)]
+    if isinstance(w, Func) and w.name in _NOT_NEGATIVE:
+        return []
+    e = _number(w.right) if isinstance(w, Arith) and w.op == "^" else None
+    if e is not None and float(e).is_integer() and int(e) % 2 == 0:
+        return []
+    q = model.poly(w)
+    if q and not all(model.is_constant(f) for m in q for f, _ in m):
+        return [q]
+    return []
+
+
+def _pole_steps(
+    n: Node, first: list | None, parent: dict, model: _Model, folds: dict
+) -> tuple[str, list | None, bool]:
+    """``(how, steps, sure)`` for a pole at ``n`` whose infinite value may
+    change sign on ``first``: ``how`` is ``"taken"`` where an ancestor in
+    ``n``'s tree takes the value in, and ``"exits"`` where it reaches the
+    tree's own value; ``steps`` adds the sign surface of each factor and
+    divisor it is carried past, or is ``None`` where it is taken in other
+    than by its sign (the exponent of a power reads its base's size too);
+    ``sure`` is whether it reaches the tree's value for every value of the
+    rest, not by an ``if``'s branch. A divisor takes it in as 0 for either
+    sign, and steps nowhere."""
+    out = None if first is None else list(first)
+    sure = True
+    while id(n) in parent:
+        a, i = parent[id(n)]
+        if _passes_infinite(a, i, folds):
+            if isinstance(a, If):
+                sure = False
+            elif out is not None and isinstance(a, Arith) and a.op == "*":
+                out.extend(_sign_surfaces(a.children[1 - i], model))
+            elif out is not None and isinstance(a, Arith) and a.op == "/":
+                out.extend(_sign_surfaces(a.right, model))
+            elif out is not None and isinstance(a, Func) and a.name == "mul":
+                for j, c in enumerate(a.args):
+                    if j != i:
+                        out.extend(_sign_surfaces(c, model))
+            n = a
+            continue
+        if isinstance(a, Arith) and a.op in ("/", "%") and i == 1:
+            return "taken", [], sure
+        if isinstance(a, Func) and a.name in _ABSORBS_BY_SIGN:
+            return "taken", out, sure  # max(-inf, b) is b, and +inf is not finite
+        power = (isinstance(a, Arith) and a.op == "^") or (
+            isinstance(a, Func) and a.name == "pow" and len(a.args) == 2
+        )
+        if power and i == 0:
+            return "taken", out, sure
+        if power and out is not None:
+            # An infinite exponent: 0, 1 or not finite, as the base's size is
+            # below, at or above 1, and as the exponent's sign is.
+            base = a.children[0]
+            for w in (base, Arith("-", base, _ONE), Arith("+", base, _ONE)):
+                out.extend(_sign_surfaces(w, model))
+            return "taken", out, sure
+        return "taken", None, sure
+    return "exits", out, sure
+
+
+def _names_held(tree: Node, model: _Model) -> list[str]:
+    """The functions, derived parameters and table indexes ``tree`` reads by
+    name, directly."""
+    out: list[str] = []
+    for n in _walk(tree):
+        if _is_name(n):
+            if model.has_body(n.name):
+                out.append(n.name)
+            elif n.name in model.tables:
+                index = model.tables[n.name].index
+                if index is not None:
+                    out.append(index)
+    return sorted(set(out))
 
 
 def _readers_held(

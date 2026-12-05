@@ -210,9 +210,27 @@ parameters followed. Anything it cannot show is a jump.
   but the pass does not tell a value that is not finite from one that jumps.
   A quantity of parameters alone holding a step, a clamp or a choice is read
   as a name is: `max(0, d)` is 0 wherever d is below 0, while `max(1, d)` is
-  shown above 0. A quantity of parameters alone is read as finite: where a
-  parameter of 0 makes one infinite (`1/k`), the run divides by 0 wherever it
-  reads it.
+  shown above 0.
+
+  A quantity of parameters alone that may be 0 makes a value infinite where
+  it divides (`1/k`), or is a log's argument or a negative power's base.
+  Where that value reaches the right-hand side, the run divides by 0
+  wherever it reads it, and fails. Where it is taken in on its way
+  (`exp(-inf)` is 0, `tanh(inf)` is 1, `max(0, -inf)` is 0), the right-hand
+  side stays finite and steps where the infinite value changes sign:
+  `if(X > c, 1 - exp(-(X - c)/k), 0)` is a bend for each k but 0, and at k = 0
+  it is 0 below c and 1 above, so it is a jump. The sign changes where the
+  quantity divided does, or a factor carried with it, or a divisor it is
+  carried past; an exponent reads its base's size against 1 too. Each bend
+  on whose surface such a step may fall is a jump, whichever rate holds it:
+  `if(X > c, X - c, 0) + tanh((X - c)/k)` is a jump, and `if(X > c, X - c, 0)
+  + tanh((Y - d)/k)` and `if(X > c, X - c, 0) + exp(-(X - c)^2/k)` are bends.
+  An infinite value read into a comparison moves the comparison's surface
+  and makes no step of its own (`if(X/k > c, X - c*k, 0)` is a bend), and one
+  beside a value of the same quantity that reaches the right-hand side fails
+  with it (`exp(-(X - c)/k)*(1 - (X - c)/k)`). A step on no switch's surface
+  (`1/(1 + exp(-(X - c)/k))` at k = 0) is one the table has no switch to
+  mark.
 
   Names are read as free: each can take any value, whatever another holds, so
   what is shown holds at every point of the surface but a set of measure zero:
@@ -236,8 +254,8 @@ parameters followed. Anything it cannot show is a jump.
 
 So `if(X > c, X - c, 0)`, `if(X > c, X, c)`, `if(X > c, (X - c)^1.5, 0)`,
 `if(2*X > c, X - c/2, 0)`, `if(X^0.5 > c, X^0.5*(X^0.5 - c), 0)` and
-`if(X > c, (X - c)/(X + c), 0)` are bends. `if(X > c, X, d)`,
-`if(X > c, 1/(X - c), 0)`, `if(X^0.5 > c, X - c, 0)`,
+`if(X > c, (X - c)/(1 + exp(-X)), 0)` are bends. `if(X > c, X, d)`,
+`if(X > c, 1/(X - c), 0)`, `if(X > c, (X - c)/(X + c), 0)`, `if(X^0.5 > c, X - c, 0)`,
 `if(X^0.5 > c, X^0.5 - c, 0)`, `if(X > 0, X/(X + X^2), 0)`,
 `if(X*Y > 0, X, 0)` and `if(X/Y > c, X - c*Y, 0)` are jumps.
 

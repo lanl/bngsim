@@ -332,6 +332,14 @@ def test_a_kink_may_change_side_where_its_residual_stops_being_a_number(text, ki
         ("if(time() < c + d, k*((time() - c)/d)^(n - 1)*(1 - (time() - c)/d), 0)", "bend"),
         ("if(X > c, (X - c)/exp(Y), 0)", "bend"),
         ("if(X/c > 1, X - c, 0)", "bend"),
+        # A threshold that is a root of parameters, and a residual scaled by
+        # a number, a parameter or a factor not 0: each is a multiple of it.
+        ("if(X > sqrt(k), X - sqrt(k), 0)", "bend"),
+        ("if(X > sqrt(c - d), X - sqrt(c - d), 0)", "bend"),
+        ("if(X > c, (2*X - 2*c)^0.5, 0)", "bend"),
+        ("if(k*X - k*c > 0, (k*X - k*c)^0.5, 0)", "bend"),
+        ("if(k*(X - c) > 0, (k*(X - c))^0.5, 0)", "bend"),
+        ("if(exp(Y)*(X - c) > 0, (exp(Y)*(X - c))^0.5, 0)", "bend"),
         # A divisor that is 0 over a region (a step, a clamp, a choice) is not
         # read as a free factor, 0 only on a set of measure zero.
         ("if(X > c, (X - c)/max(Y - d, 0), 0)", "jump"),
@@ -913,6 +921,12 @@ def test_a_bend_is_a_jump_where_what_reads_it_jumps(functions, kinds):
         # A condition is read as what holds the bend, too: abs(X - c)/(X - c)
         # is -1 below c and 1 above, and is not 0 on either side.
         (["if(abs(X - c)/(X - c) > 0, 1, 0)"], ["jump", "jump"]),
+        # On a part of the surface: (X - c)*Y is 0 where Y is too, and there
+        # the condition is Y, 0; where k is -1, Y + k*Y is 0 on all of it.
+        (["if(max((X - c)*Y, 0) + Y > 0, 1, 0)"], ["jump", "jump"]),
+        (["if(max(X - c, 0) + Y + k*Y > 0, 1, 0)"], ["jump", "jump"]),
+        # A bend that reads parameters alone changes side only between runs.
+        (["if(max(c, 0) > X, 1, 0)"], ["jump", "bend"]),
         # Integers, and a table's knots, are not read: ceil(max(0, X - c)) is
         # 0 on the surface, an integer, and 0.5 is no knot of the table, but
         # either may be.
@@ -969,6 +983,58 @@ def test_a_linear_table_is_a_jump_where_its_index_may_jump(index, kind):
 )
 def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
     assert _table(text)[0].kind == kind
+
+
+@pytest.mark.parametrize(
+    ("functions", "unread", "kinds"),
+    [
+        # Where k is 0, exp(-(X - c)/k) is 0 above c and infinite below, and
+        # the branch takes only the side above: a step from 0 to 1 at c.
+        (["if(X > c, 1 - exp(-(X - c)/k), 0)"], (), ["jump"]),
+        # Not finite past c where k is 0, which the run reports.
+        (["if(X > c, (X - c)/k, 0)"], (), ["bend"]),
+        # Into a comparison: where k is 0 it reads X's sign, and the branches
+        # meet at X = 0 as they meet at X = c*k for every other k.
+        (["if(X/k > c, X - c*k, 0)"], (), ["bend"]),
+        (["if(X/k > c, X - c*k, 0)*exp(-Y)"], (), ["bend"]),
+        # A step where the pole's value changes sign: on the bend's surface
+        # (in any form), or not (Y = d, where no switch is).
+        (["if(X > c, X - c, 0) + tanh((X - c)/k)"], (), ["jump"]),
+        (["if(sinh(X - c) > 0, sinh(X - c), 0) + tanh((X - c)/k)"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh((Y - d)/k)"], (), ["bend"]),
+        # Its sign is a factor's beside it, or one past which it is carried.
+        (["if(X > c, X - c, 0) + exp(-(X - c)*(Y/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + exp(-Y/k*(X - c))"], (), ["jump"]),
+        # Of one sign: abs, and an even power, with a minus or without. A
+        # divisor takes it in as 0.
+        (["if(X > c, X - c, 0) + exp(-abs(X - c)/k)"], (), ["bend", "bend"]),
+        (["if(X > c, X - c, 0) + exp(-(X - c)^2/k)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + 1/(1 + (X - c)/k)"], (), ["bend"]),
+        # An infinite exponent reads its base's size against 1 too.
+        (["if(X > 1, X - 1, 0) + X^(Y/k)"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + 2^(Y/k)"], (), ["bend"]),
+        (["min(1, max(0, (X - c)/k))"], (), ["jump", "jump"]),
+        # Beside a pole of the same quantity that is not finite wherever it
+        # is read: (t - c)/d in 1 - (t - c)/d, where d is 0.
+        (["if(time() < c + d, k*((time() - c)/d)^(n - 1)*(1 - (time() - c)/d), 0)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + exp(-(X - c)/k)*(1 - (X - c)/k)"], (), ["bend"]),
+        # But not one that is so only where an if takes its branch.
+        (
+            ["if(Y > d, (X - c)/k, 0) + exp(-(X - c)/k) + if(X > c, X - c, 0)"],
+            (),
+            ["jump", "jump"],
+        ),
+        # Through a function's value, and onto a bend another rate holds: as
+        # 1/(1 + exp(-(X - Y)/k)) steps at X = Y where k is 0, the max of the
+        # two jumps there (a Q-learning model's choice of action).
+        (["(X - c)/k", "if(X > c, X - c, 0) + exp(-f0)"], (0,), ["jump"]),
+        (["if(X > Y, X, Y)", "1/(1 + exp(-(X - Y)/k))", "f0*f1"], (0, 1), ["jump"]),
+        (["if(X > c, X - c, 0)", "tanh((X - c)/k)"], (), ["jump"]),
+        (["if(X > c, X - c, 0)", "tanh((Y - d)/k)"], (), ["bend"]),
+    ],
+)
+def test_a_bend_is_a_jump_where_a_parameter_of_0_may_make_a_step_on_it(functions, unread, kinds):
+    assert [s.kind for s in _table(*functions, unread=unread)] == kinds
 
 
 def test_sqrt_of_abs_marks_both_sides():
