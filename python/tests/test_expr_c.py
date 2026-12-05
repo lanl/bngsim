@@ -342,6 +342,9 @@ _ZERO_OVER = [
     "(a+0)^3", "(1*a)^-2", "max(a)^1", "((a+0)*1)^2",
     # A condition, or an operand, only ExprTk's forms of three operands fold.
     "if(0*(a+1+a)<1,a+1,a)", "(0*(a+1+a)+a)", "(0*(a+1+a)+a)^2", "if(0*(a+1+a),a+1,a)",
+    # A symbol written as a call, which the engine reads as the name.
+    "zz_f1()", "zz_f1()^2", "(zz_f1()+0)^2", "max(zz_f1())^2", "(-(-zz_f1()))^2",
+    "(zz_f1()*1)^2", "zz_f1()^3", "zz_f1()^1", "(zz_f1()/1)", "(zz_f1()+0)",
 ]  # fmt: skip
 
 
@@ -352,6 +355,7 @@ def test_folded_value_claims_a_zero_fold_only_where_exprtk_makes_it(tmp_path):
     it claims none, ExprTk may still fold one (its forms of three operands,
     ``0*(a+1+a)``), and a power over it is #1514's."""
     probe = T.Probe(tmp_path, {"a"})
+    probe.core.set_function_eval_expression("zz_f1", "a")
     points = [{"a": v} for v in (math.inf, -math.inf, math.nan, 1.5, -0.0)]
     claimed = []
     for x in _ZERO_OVER:
@@ -366,13 +370,14 @@ def test_folded_value_claims_a_zero_fold_only_where_exprtk_makes_it(tmp_path):
                 for engine in _engine_at(probe, text, points):
                     assert same_double(engine, value), (text, value, engine)
     assert len(claimed) > 400, len(claimed)
-    for text in ("0*a", "a*0", "0/a", "0*sin(a)", "0*-a", "0*a^3", "0*(a+0)"):
+    for text in ("0*a", "a*0", "0/a", "0*sin(a)", "0*-a", "0*a^3", "0*(a+0)", "0*zz_f1()^3"):
         assert folded_value(parse(text, symbols={"a"})) == 0.0, text
     assert math.isnan(folded_value(parse("a/0", symbols={"a"})))
     for text in (
         "0*(a+1)", "(a*2)*0", "0*a^2", "0*(2^a)", "0*(a<1)", "0*(a*2*3)", "0*if(1,a+1,2)",
         "0*max(a+1)", "0*-(-(a+1))", "0*(a+0)^2", "0*max(a)^2", "0*pow(a^1,2)",
         "0*if(0*(a+1+a)<1,a+1,a)", "0*(0*(a+1+a)+a)", "roundn(2.5,1e300)/0",
+        "0*zz_f1()^2", "0*(zz_f1()+0)^2", "0*max(zz_f1())^2",
     ):  # fmt: skip
         assert folded_value(parse(text, symbols={"a"})) is None, text
 
@@ -391,11 +396,12 @@ def test_a_power_over_a_folded_zero_raises_as_exprtk_does(tmp_path):
         "(0*y+1.1)^7", "(y*0+1.1)^7", "(0/y+1.1)^5", "(sin(y)*0+1.1)^7", "pow(0*y+1.1,7)",
         "x^(0*y+3)", "x^(y*0+3)", "x^(0*y-2)", "pow(x,0*y+5)", "(0*(y+1)+x)^3",
         "x^((-1e200)^3<0)", "x^(2+((-1e200)^3<0))", "x^(3*((-1e-200)^-3<0))", "x^((-10)^401>0)",
-        "y*root(-8,1/0)",
+        "y*root(-8,1/0)", "(0*zz_f1()^2+1.1)^7", "(0/max(zz_f1())^2+1.1)^7",
     ]  # fmt: skip
     points = [{"x": x, "y": y} for x in _POWER_X[:12] + _POWER_X[20:40] for y in (0.5, -3.0)]
     probe = T.Probe(tmp_path, set(names))
-    refs = {n: f"p[{i}]" for i, n in enumerate(names)}
+    probe.core.set_function_eval_expression("zz_f1", "y")
+    refs = {n: f"p[{i}]" for i, n in enumerate(names)} | {"zz_f1": "p[1]"}
     lib = _Compiled(tmp_path, [to_c(parse(t, symbols=set(names)), refs) for t in texts], 2)
     compiled = _compiled_at(lib, names, points)
     for j, text in enumerate(texts):
@@ -418,9 +424,12 @@ def test_a_zero_exprtk_computes_leaves_the_exponent_to_pow(tmp_path):
     texts = [
         "x^(0*(y+0)^2+3)", "x^(0*(1*y)^2+3)", "x^(0*max(y)^2+3)", "x^(0*if(1,y,2)^2+3)",
         "x^(0*pow(y^1,2)+3)", "x^(0*(-(-y))^2+3)", "x^(0*if(0*(y+1+y)<1,y+1,y)+3)",
+        # A symbol written as a call is the name to the engine: squared, a name
+        # times a name.
+        "x^(0*zz_f1()^2+3)", "x^(zz_f1()^2*0+5)", "x^(0*(zz_f1()+0)^2-2)",
         # The folds it claims.
-        "x^(0*y+3)", "x^(0*(y+0)^3+3)", "x^(0*(-(-y))+2)", "x^(0*max(y)^1-2)",
-        "x^(0*if(1,sin(y),2)+4)",
+        "x^(0*y+3)", "x^(0*(y+0)^3+3)", "x^(0*(-(-y))+3)", "x^(0*max(y)^1-2)",
+        "x^(0*if(1,sin(y),2)+4)", "x^(0*zz_f1()^3+3)", "x^(0*zz_f1()+5)",
     ]  # fmt: skip
     points = [
         {"x": x, "y": y}
@@ -428,7 +437,8 @@ def test_a_zero_exprtk_computes_leaves_the_exponent_to_pow(tmp_path):
         for y in (0.5, -3.0, math.inf, -math.inf, math.nan)
     ]
     probe = T.Probe(tmp_path, set(names))
-    refs = {n: f"p[{i}]" for i, n in enumerate(names)}
+    probe.core.set_function_eval_expression("zz_f1", "y")
+    refs = {n: f"p[{i}]" for i, n in enumerate(names)} | {"zz_f1": "p[1]"}
     lib = _Compiled(tmp_path, [to_c(parse(t, symbols=set(names)), refs) for t in texts], 2)
     compiled = _compiled_at(lib, names, points)
     for j, text in enumerate(texts):

@@ -549,6 +549,10 @@ class Folded(NamedTuple):
       module does not know the double: ``roundn`` past an ``int`` of digits);
     - ``"name"``: the name alone, as ExprTk leaves ``y``, ``y+0``, ``1*y``,
       ``y/1``, ``y^1``, ``max(y)``, ``if(1,y,2)`` and ``-(-y)``;
+    - ``"name or call"``: ``f()``, which the engine reads as the name ``f``
+      where ``f`` is a symbol of the model, and as a call where it is a
+      function it registers (a table's ``tfun_<name>()``), and what ExprTk
+      leaves of it as it leaves a name;
     - ``"folds"``: no constant and no name, a node a constant zero times or
       over folds to 0 (NaN for ``x/0``): a call, the clock, a negation, a
       conditional, a power ExprTk multiplies out;
@@ -578,8 +582,16 @@ def _constant(value: float | None) -> Folded:
     return Folded("constant", value)
 
 
+_NAME_OR_CALL = Folded("name or call")
+
+# The kinds a constant zero times or over folds to 0: a name, through
+# synthesize_cov_expression and its twin, and a call or any of the other nodes
+# of "folds", through synthesize_cob_expression and its twin.
+_ZERO_FOLDS_OVER = ("name", "name or call", "folds")
+
+
 def _not_constant(f: Folded) -> bool:
-    return f.kind in ("name", "folds", "other")
+    return f.kind in ("name", "name or call", "folds", "other")
 
 
 def _power(base: Folded, exponent: Folded) -> Folded:
@@ -599,9 +611,10 @@ def _power(base: Folded, exponent: Folded) -> Folded:
         return _UNKNOWN
     if n is None:
         return _OTHER  # std::pow, which ExprTk keeps whole
-    if base.kind == "name":
+    if base.kind in ("name", "name or call"):
         # synthesize_voc_expression: y^1 is y, y^2 is y*y, y^n an ipow node.
-        return _NAME if n == 1 else (_OTHER if n == 2 else _FOLDS)
+        # A call's is a bipow node, which a zero folds over too, but not y*y.
+        return base if n == 1 else (_OTHER if n == 2 else _FOLDS)
     return _FOLDS  # a bipow node over a node that is no name
 
 
@@ -620,15 +633,17 @@ def _arith(op: str, left: Folded, right: Folded) -> Folded:
             # twins fold a zero times or over a name or one of the nodes of
             # "folds" (#1514); over the rest, ExprTk's forms of three and four
             # operands decide.
-            if x.kind in ("name", "folds"):
+            if x.kind in _ZERO_FOLDS_OVER:
                 return _constant(0.0 if op == "*" or on_left else math.nan)
             return _UNKNOWN
-        if x.kind == "name" and (
-            (op == "+" and c.value == 0.0)
-            or (op == "*" and c.value == 1.0)
-            or (op == "/" and not on_left and c.value == 1.0)
+        if x.kind in ("name", "name or call") and (
+            (op == "+" and c.value == 0.0) or (op == "*" and c.value == 1.0)
         ):
-            return _NAME
+            return x  # synthesize_voc_expression and synthesize_boc_expression
+        if x.kind in ("name", "name or call") and op == "/" and not on_left and c.value == 1.0:
+            # y/1 is y, but a call over 1 a node of its own (synthesize_boc_
+            # expression), which this claims no zero fold over.
+            return x if x.kind == "name" else _UNKNOWN
         return _OTHER
     return _UNKNOWN if "unknown" in (left.kind, right.kind) else _OTHER
 
@@ -656,8 +671,10 @@ def _folded(n: Node, kids: list[Folded]) -> Folded:
         return _constant(n.value)
     if isinstance(n, Sym):
         return _NAME
+    if isinstance(n, Call) and not n.args:
+        return _NAME_OR_CALL
     if isinstance(n, (Time, Call)):
-        return _FOLDS
+        return _FOLDS  # time() and a call with arguments: calls to ExprTk
     if isinstance(n, Neg):
         (x,) = kids
         if x.kind == "constant":
