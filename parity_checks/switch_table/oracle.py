@@ -1020,18 +1020,24 @@ def _is_sbml(path: Path) -> bool:
     return b"<sbml" in data and b"ListOfMoleculeTypes" not in data
 
 
+# Directories whose files are not models to read: the discontinuity suite's
+# (``--suite`` reads those), and a suite's ``runs``, its own output, which
+# git ignores (bng_parity writes a copy of each network it runs there).
+_SKIP_DIRS = frozenset(("discontinuity", "runs"))
+
+
 def _files(args) -> list[Path]:
     """The files under the directories given, once each by content."""
     found: list[Path] = []
     for d in args.net or ():
         found += sorted(
-            p for p in Path(d).expanduser().rglob("*.net") if "discontinuity" not in p.parts
+            p for p in Path(d).expanduser().rglob("*.net") if not _SKIP_DIRS & set(p.parts)
         )
     for d in args.sbml or ():
         found += sorted(
             p
             for p in Path(d).expanduser().rglob("*.xml")
-            if "discontinuity" not in p.parts and _is_sbml(p)
+            if not _SKIP_DIRS & set(p.parts) and _is_sbml(p)
         )
     files: list[Path] = []
     digests: set[str] = set()
