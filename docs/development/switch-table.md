@@ -214,23 +214,47 @@ parameters followed. Anything it cannot show is a jump.
 
   A quantity of parameters alone that may be 0 makes a value infinite where
   it divides (`1/k`), or is a log's argument or a negative power's base.
-  Where that value reaches the right-hand side, the run divides by 0
-  wherever it reads it, and fails. Where it is taken in on its way
-  (`exp(-inf)` is 0, `tanh(inf)` is 1, `max(0, -inf)` is 0), the right-hand
-  side stays finite and steps where the infinite value changes sign:
-  `if(X > c, 1 - exp(-(X - c)/k), 0)` is a bend for each k but 0, and at k = 0
-  it is 0 below c and 1 above, so it is a jump. The sign changes where the
+  Where that value reaches the right-hand side on either side of a surface,
+  the run fails there. Where it is taken in on both sides before it does,
+  the right-hand side stays finite and steps where the infinite value
+  changes sign: `if(X > c, 1 - exp(-(X - c)/k), 0)` is a bend for each k but
+  0, and at k = 0 it is 0 below c and 1 above, so it is a jump. The pass
+  follows each side up the expression: `tanh`, `atan` and `erf` make both
+  finite, a divisor makes both 0, `exp` and `max` make the minus side finite
+  and keep the plus side infinite, `min` the reverse, and an `if` may take
+  its other branch on either side. A side that is finite keeps its value
+  where it is a number (`exp(-inf)` is 0, so `1 - exp(-(X - c)/k)` is 1
+  there), and an `if` whose other branch has that value makes no step from
+  it: `if(X > c, X - c, 0) + if(Y > d, 1 - exp(-(X - c)/k), 1)` is a bend.
+  A divisor 0 on its finite side is not finite there and makes the other
+  side 0, so `if(X > c, X - c, 0) + 1/exp(-(X - c)/k)` is a bend too. An
+  `if`'s other branch that is a multiple of the pole's quantity is 0 where
+  the pole is infinite. So `if(X > c, X - c, 0) + tanh((X - c)/k)`
+  and `if(X > c, X - c, 0) + 1/(1 + exp((X - c)/k))` are jumps, while
+  `if(X > c, X - c, 0) + exp(-(X - c)/k)` is a bend: where k is 0 it is not
+  finite below c, which the run reports. The sign changes where the
   quantity divided does, or a factor carried with it, or a divisor it is
   carried past; an exponent reads its base's size against 1 too. Each bend
   on whose surface such a step may fall is a jump, whichever rate holds it:
-  `if(X > c, X - c, 0) + tanh((X - c)/k)` is a jump, and `if(X > c, X - c, 0)
-  + tanh((Y - d)/k)` and `if(X > c, X - c, 0) + exp(-(X - c)^2/k)` are bends.
-  An infinite value read into a comparison moves the comparison's surface
-  and makes no step of its own (`if(X/k > c, X - c*k, 0)` is a bend), and one
-  beside a value of the same quantity that reaches the right-hand side fails
-  with it (`exp(-(X - c)/k)*(1 - (X - c)/k)`). A step on no switch's surface
+  `if(X > c, X - c, 0) + tanh((Y - d)/k)` and
+  `if(X > c, X - c, 0) + tanh(exp(-(X - c)^2/k))` are bends. An infinite
+  value read into a comparison moves the comparison's surface and makes no
+  step of its own (`if(X/k > c, X - c*k, 0)` is a bend), and one beside a
+  value of the same quantity that reaches the right-hand side fails with it
+  (`tanh((X - c)/k)*(1 + (X - c)/k)`), as a value carried with such a one is
+  not finite on both sides: `if(X > c, (X - c)/(1 + ((X - c)/k)*(1 - exp(-(X
+  - c)/k))), X - c)` is 0 above c where k is 0. A step on no switch's surface
   (`1/(1 + exp(-(X - c)/k))` at k = 0) is one the table has no switch to
   mark.
+
+  A divisor that reads a species makes a value infinite on its own surface
+  alone, and where that value is taken in on both sides, the right-hand
+  side steps there if the divisor changes sign: `tanh(1/(X - c))` is -1
+  below c and 1 above, so `if(X > c, X - c, 0) + tanh(1/(X - c))` is a jump.
+  An even power (`exp(-1/(X - c)^2)`) and a log's argument are infinite with
+  one sign, or not a number on the other side, which the run reports, so
+  they make no step. Nor does a divisor of parameters alone between its own
+  switches (`if(time() > d, k, n)`): it changes sign only where they jump.
 
   Names are read as free: each can take any value, whatever another holds, so
   what is shown holds at every point of the surface but a set of measure zero:

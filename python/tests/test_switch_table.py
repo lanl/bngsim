@@ -991,8 +991,35 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         # Where k is 0, exp(-(X - c)/k) is 0 above c and infinite below, and
         # the branch takes only the side above: a step from 0 to 1 at c.
         (["if(X > c, 1 - exp(-(X - c)/k), 0)"], (), ["jump"]),
-        # Not finite past c where k is 0, which the run reports.
+        # Not finite on a side, which the run reports: no step.
         (["if(X > c, (X - c)/k, 0)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + exp(-(X - c)/k)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + max(0, (X - c)/k)"], (), ["bend", "bend"]),
+        # Finite on both sides: tanh(+-inf) is +-1, and exp, max and min keep
+        # one side not finite for what takes it in next.
+        (["if(X > c, X - c, 0) + min(1, exp((X - c)/k))"], (), ["jump", "jump"]),
+        (["if(X > c, X - c, 0) + exp(-exp((X - c)/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + exp(-exp(-(X - c)/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + 1/(1 + exp((X - c)/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + 1/(1 - 2*exp((X - c)/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(if(X > c, (X - c)/k, 0))"], (), ["jump", "jump"]),
+        (["if(X > c, X - c, 0) + tanh(((X - c)/k)^n)"], (), ["jump"]),
+        # 0 on both sides, or folded to a number: no step.
+        (["if(X > c, X - c, 0) + 1/(1 + ((X - c)/k)^(-2))"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + 0*exp((X - c)/k)"], (), ["bend"]),
+        # An if on each side, whose other branches are the same number, makes
+        # no step; with other branches apart it may (the pass does not read
+        # which side each condition takes).
+        (
+            ["if(X > c, X - c, 0) + if(Y > d, if(Y < 2*d, (X - c)/k, 0), 0)"],
+            (),
+            ["bend", "jump", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if(Y > d, if(Y < 2*d, (X - c)/k, 0), 1)"],
+            (),
+            ["jump", "jump", "jump"],
+        ),
         # Into a comparison: where k is 0 it reads X's sign, and the branches
         # meet at X = 0 as they meet at X = c*k for every other k.
         (["if(X/k > c, X - c*k, 0)"], (), ["bend"]),
@@ -1003,37 +1030,222 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["if(sinh(X - c) > 0, sinh(X - c), 0) + tanh((X - c)/k)"], (), ["jump"]),
         (["if(X > c, X - c, 0) + tanh((Y - d)/k)"], (), ["bend"]),
         # Its sign is a factor's beside it, or one past which it is carried.
-        (["if(X > c, X - c, 0) + exp(-(X - c)*(Y/k))"], (), ["jump"]),
-        (["if(X > c, X - c, 0) + exp(-Y/k*(X - c))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)*(Y/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(-Y/k*(X - c))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + exp(-(X - c)*(Y/k))"], (), ["bend"]),
         # Of one sign: abs, and an even power, with a minus or without. A
         # divisor takes it in as 0.
         (["if(X > c, X - c, 0) + exp(-abs(X - c)/k)"], (), ["bend", "bend"]),
         (["if(X > c, X - c, 0) + exp(-(X - c)^2/k)"], (), ["bend"]),
         (["if(X > c, X - c, 0) + 1/(1 + (X - c)/k)"], (), ["bend"]),
-        # An infinite exponent reads its base's size against 1 too.
-        (["if(X > 1, X - 1, 0) + X^(Y/k)"], (), ["jump"]),
+        # An infinite exponent reads its base's size against 1 too: X^(1/k)
+        # is 0 below 1 and not finite above, where k is 0.
+        (["if(X > 1, X - 1, 0) + tanh(X^(1/k))"], (), ["jump"]),
+        (["if(X > 1, X - 1, 0) + X^(Y/k)"], (), ["bend"]),
         (["if(X > c, X - c, 0) + 2^(Y/k)"], (), ["bend"]),
         (["min(1, max(0, (X - c)/k))"], (), ["jump", "jump"]),
         # Beside a pole of the same quantity that is not finite wherever it
         # is read: (t - c)/d in 1 - (t - c)/d, where d is 0.
         (["if(time() < c + d, k*((time() - c)/d)^(n - 1)*(1 - (time() - c)/d), 0)"], (), ["bend"]),
         (["if(X > c, X - c, 0) + exp(-(X - c)/k)*(1 - (X - c)/k)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)/k)*(1 + (X - c)/k)"], (), ["bend"]),
         # But not one that is so only where an if takes its branch.
         (
-            ["if(Y > d, (X - c)/k, 0) + exp(-(X - c)/k) + if(X > c, X - c, 0)"],
+            ["if(Y > d, (X - c)/k, 0) + tanh((X - c)/k) + if(X > c, X - c, 0)"],
             (),
             ["jump", "jump"],
         ),
         # Through a function's value, and onto a bend another rate holds: as
         # 1/(1 + exp(-(X - Y)/k)) steps at X = Y where k is 0, the max of the
         # two jumps there (a Q-learning model's choice of action).
-        (["(X - c)/k", "if(X > c, X - c, 0) + exp(-f0)"], (0,), ["jump"]),
+        (["(X - c)/k", "if(X > c, X - c, 0) + tanh(f0)"], (0,), ["jump"]),
+        (["(X - c)/k", "if(X > c, X - c, 0) + exp(-f0)"], (0,), ["bend"]),
+        # A table holds its end values past its knots: finite on both sides.
+        (
+            ["(X - c)/k", 'tfun([-1, 1], [0, 2], f0, method=>"linear")', "if(X > c, X - c, 0)"],
+            (0,),
+            ["jump", "jump"],
+        ),
+        (
+            ["(X - c)/k", 'tfun([-1, 1], [0, 2], f0, method=>"linear")', "if(Y > d, Y - d, 0)"],
+            (0,),
+            ["jump", "bend"],
+        ),
+        # Factors of a sign not known: exp(Y*exp((X - c)/k)) is 1 below c and
+        # 0 above where Y < 0 and k = 0, and exp(if(X < c, (X - c)/k, 0)) is
+        # 0 below c and 1 above.
+        (["if(X > c, X - c, 0) + exp(Y*exp((X - c)/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + exp(if(X < c, (X - c)/k, 0))"], (), ["jump", "jump"]),
+        # A pole that reads a species adds no surfaces of its factors, and
+        # covers no other.
+        (["if(Y > d, Y - d, 0) + tanh((Y - d)*(1/(X - c)))"], (), ["bend"]),
+        (["1/(X - c)", "if(X > c, X - c, 0) + tanh(1/(X - c)) + f0"], (0,), ["jump"]),
         (["if(X > Y, X, Y)", "1/(1 + exp(-(X - Y)/k))", "f0*f1"], (0, 1), ["jump"]),
         (["if(X > c, X - c, 0)", "tanh((X - c)/k)"], (), ["jump"]),
         (["if(X > c, X - c, 0)", "tanh((Y - d)/k)"], (), ["bend"]),
+        # A pole that reads a species is infinite on its own surface alone,
+        # and steps there where its divisor changes sign: tanh(1/(X - c)) is
+        # -1 below c and 1 above.
+        (["if(X > c, X - c, 0) + tanh(1/(X - c))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + atan(Y/(X - c))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + 1/(1 + exp(1/(c - X)))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)^(-3))"], (), ["jump"]),
+        (["if(X > c, X - c, 0)", "tanh(Y/(X - c))"], (), ["jump"]),
+        (["1/(X - c)", "if(X > c, X - c, 0) + tanh(f0)"], (0,), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(1/(Y - d))"], (), ["bend"]),
+        # Infinite with one sign: an even power, a log (not a number below).
+        (["if(X > c, X - c, 0) + exp(-1/(X - c)^2)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)^(-2))"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh(log(X - c))"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)^(-1.5))"], (), ["bend"]),
+        # Beside a loud one, it is still read: the run need not meet the
+        # point where the loud one is not finite.
+        (["if(X > c, X - c, 0) + tanh(1/(X - c)) + 1/(X - c)"], (), ["jump"]),
+        # A divisor of parameters alone between its own switches changes
+        # sign only where they jump.
+        (["if(time() > d, k, n)", "if(X > c, X - c, 0) + tanh(1/f0)"], (0,), ["jump", "bend"]),
+        (
+            ["if(time() > d, k, n)", "if(X > c, X - c, 0) + tanh(1/(f0 - c))"],
+            (0,),
+            ["jump", "bend"],
+        ),
+        (
+            ["if(time() > d, k, n)", "if(X > c, X - c, 0) + tanh(1/(f0 - X))"],
+            (0,),
+            ["jump", "jump"],
+        ),
+        (["if(time() > d, k, X - c)", "if(X > c, X - c, 0) + tanh(1/f0)"], (0,), ["jump", "jump"]),
+        # An if's other branch that is a multiple of the pole's quantity is 0
+        # where the pole is not finite: if(Y > d, Y/k, k) is not finite or 0
+        # on each side of Y = 0 where k is 0, as the outer if's 0 is.
+        (["if(Y > 0, Y, 0) + if(X > c, if(Y > d, Y/k, k), 0)"], (), ["bend", "jump", "jump"]),
+        (["if(Y > 0, Y, 0) + if(X > c, if(Y > d, Y/k, 1), 0)"], (), ["jump", "jump", "jump"]),
+        # Beside a pole of the same quantity that is not finite, a value is
+        # not finite on both sides: where k is 0 the divisor is not finite
+        # above c and the if takes X - c below.
+        (["if(X > c, (X - c)/(1 + ((X - c)/k)*(1 - exp(-(X - c)/k))), X - c)"], (), ["bend"]),
+        # A side that is finite carries its value where it is a number:
+        # exp(-inf) is 0, so where k is 0 the if below is 1 on both sides of
+        # X = c, or not finite on one, and steps only where its other branch
+        # is not the finite side's value. Each operation on that value is
+        # held to it.
+        (["if(X > c, X - c, 0) + if(Y > d, 1 - exp(-(X - c)/k), 1)"], (), ["bend", "jump"]),
+        (["if(X > c, X - c, 0) + if(Y > d, 1 - exp(k/(X - c)), 1)"], (), ["bend", "jump"]),
+        (["if(X > c, X - c, 0) + tanh(if(Y > d, 1 - exp(-(X - c)/k), 1))"], (), ["jump", "jump"]),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, -(exp(-(X - c)/k) + 2), -2)"],
+            (),
+            ["bend", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, -(exp(-(X - c)/k) + 2), 2)"],
+            (),
+            ["jump", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, 3 - exp(-(X - c)/k), 3)"],
+            (),
+            ["bend", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, 3 - exp(-(X - c)/k), -3)"],
+            (),
+            ["jump", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, exp(-(X - c)/k) - 1, -1)"],
+            (),
+            ["bend", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, exp(-(X - c)/k) - 1, 1)"],
+            (),
+            ["jump", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, 3*(exp(-(X - c)/k) + 1), 3)"],
+            (),
+            ["bend", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, 3*(exp(-(X - c)/k) + 1), 1)"],
+            (),
+            ["jump", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, (exp(-(X - c)/k) + 1)/4, 0.25)"],
+            (),
+            ["bend", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, (exp(-(X - c)/k) + 1)/4, 4)"],
+            (),
+            ["jump", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, exp(exp(-(X - c)/k)), 1)"],
+            (),
+            ["bend", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, exp(exp(-(X - c)/k)), 2)"],
+            (),
+            ["jump", "jump"],
+        ),
+        (["if(X > c, X - c, 0) + if((X - c)/k > 0, expm1(-(X - c)/k), -1)"], (), ["bend", "jump"]),
+        (["if(X > c, X - c, 0) + if((X - c)/k > 0, expm1(-(X - c)/k), 0)"], (), ["jump", "jump"]),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, max(2, exp(-(X - c)/k)), 2)"],
+            (),
+            ["bend", "jump", "bend"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, max(2, exp(-(X - c)/k)), 1)"],
+            (),
+            ["jump", "jump", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, max(2, exp(-(X - c)/k) + 3), 3)"],
+            (),
+            ["bend", "jump", "bend"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, max(2, exp(-(X - c)/k) + 3), 2)"],
+            (),
+            ["jump", "jump", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, min(-2, -exp(-(X - c)/k)), -2)"],
+            (),
+            ["bend", "jump", "bend"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, min(-2, -exp(-(X - c)/k)), 2)"],
+            (),
+            ["jump", "jump", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, min(-2, -exp(-(X - c)/k) - 3), -3)"],
+            (),
+            ["bend", "jump", "bend"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, min(-2, -exp(-(X - c)/k) - 3), -2)"],
+            (),
+            ["jump", "jump", "jump"],
+        ),
+        # c/0 is not finite and c/(+-inf) is 0: 1/exp(-(X - c)/k) is not
+        # finite above c, and 0 below, where k is 0, as 1/2^((X - c)/k) is
+        # below and above.
+        (["if(X > c, X - c, 0) + 1/exp(-(X - c)/k)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + 1/(2*exp(-(X - c)/k))"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + 1/2^((X - c)/k)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh(1/exp(-(X - c)/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(1/2^((X - c)/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + 1/(exp(-(X - c)/k) + 1)"], (), ["jump"]),
     ],
 )
-def test_a_bend_is_a_jump_where_a_parameter_of_0_may_make_a_step_on_it(functions, unread, kinds):
+def test_a_bend_is_a_jump_where_a_pole_may_make_a_step_on_it(functions, unread, kinds):
     assert [s.kind for s in _table(*functions, unread=unread)] == kinds
 
 
