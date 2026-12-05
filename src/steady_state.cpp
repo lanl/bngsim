@@ -34,6 +34,7 @@
 #include "bngsim/dynamic_library.hpp"
 #include "bngsim/fd_jacobian.hpp"
 #include "bngsim/function_columns.hpp"
+#include "bngsim/klu_ordering.hpp"
 #include "bngsim/mir_jit.hpp"
 #include "bngsim/model.hpp"
 #include "bngsim/nonneg_clamp.hpp"
@@ -2029,6 +2030,7 @@ class SteadyStateMarcher {
             if (!LS_) {
                 throw std::runtime_error("SUNLinSol_KLU failed (steady_state)");
             }
+            set_klu_ordering(LS_); // AMD, not SUNDIALS' COLAMD (issue #2176)
             CVodeSetLinearSolver(cvode_mem_, LS_, A_);
 
             if (!analytical) {

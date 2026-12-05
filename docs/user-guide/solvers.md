@@ -406,6 +406,16 @@ The route changes the cost, not the answer: trajectories agree to the solver
 tolerance. `steady_state()` picks its route by the same rule and reports the
 BLAS route as `"lapack-dense"`.
 
+**KLU's ordering.** KLU reorders the matrix before it factors it, to keep the
+factor sparse. BNGsim asks it for AMD, KLU's own default. SUNDIALS' default,
+COLAMD, which BNGsim used before, fills in several times as much on
+rule-derived networks, and refactoring that fill took most of a run: AMD made a
+network of 1,612 species 15 times as fast and one of 2,709 species 65 times,
+in about as many steps. `BNGSIM_KLU_ORDERING` picks another ordering: `colamd`,
+`natural` (none) or `amd`. It is read when the solver is made, so set it before
+making the `Simulator`. It applies to `run()` and `steady_state()` alike, and it
+changes the cost, not the answer.
+
 **`BNGSIM_LAPACK_DENSE=1`** turns on the BLAS solver for other dense models. It
 starts on the built-in factor and switches to BLAS after five factorizations,
 so a short run pays nothing extra. The count runs per integration: the steps of
