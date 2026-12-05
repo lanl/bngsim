@@ -729,55 +729,93 @@ def _shrinks(near, far) -> str:
 _DECIDING = ("compare", "truth", "inrange", "equal", "not_equal")
 
 
+# The kinks whose arguments are read as expressions of their own, as an
+# ``if``'s branches are.
+_KINKS = ("abs", "max", "min", "clamp", "iclamp")
+
+
 class _Readers:
     """The expressions that hold a switch, in them or through the functions
     and derived parameters they read, as the engine's text: each a function,
     a derived parameter or an algebraic equation that holds no switch the
-    table lists as a jump. Names are followed as written, apart from the
-    pass's reading of them."""
+    table lists as a jump, and each branch of an ``if`` and argument of a
+    kink in one that holds none either. A switch held in another's branch
+    is one the pass reads there too: ``if(Y > d, if(X > c, X - c, 0)/(X - c),
+    0)`` jumps at X = c where Y > d. Names are followed as written, apart
+    from the pass's reading of them."""
 
     def __init__(self, table, trees, st):
         self.st = st
         self.trees = trees
-        bodies = {o for (w, o) in trees if w in ("function", "parameter")}
+        self.bodies = {o for (w, o) in trees if w in ("function", "parameter")}
         self.where = {o: w for (w, o) in trees if w in ("function", "parameter")}
-        self.reads = {
-            key: {n.name for n in st._walk(tree) if st._is_name(n) and n.name in bodies}
-            for key, tree in trees.items()
-        }
+        self.reads = {key: self._names(tree) for key, tree in trees.items()}
         self.reach: dict = {}
         self.owners = collections.defaultdict(list)
         for o in table:
             self.owners[(o.where, o.owner)].append(o)
 
+    def _names(self, tree) -> frozenset[str]:
+        st = self.st
+        return frozenset(
+            n.name for n in st._walk(tree) if st._is_name(n) and n.name in self.bodies
+        )
+
+    def _closure(self, names) -> frozenset[str]:
+        seen: set[str] = set()
+        todo = list(names)
+        while todo:
+            name = todo.pop()
+            if name not in seen:
+                seen.add(name)
+                todo.extend(self.reads[(self.where[name], name)])
+        return frozenset(seen)
+
     def _reach(self, key) -> frozenset[str]:
         if key not in self.reach:
-            seen: set[str] = set()
-            todo = list(self.reads[key])
-            while todo:
-                name = todo.pop()
-                if name not in seen:
-                    seen.add(name)
-                    todo.extend(self.reads[(self.where[name], name)])
-            self.reach[key] = frozenset(seen)
+            self.reach[key] = self._closure(self.reads[key])
         return self.reach[key]
 
+    def _all_bends(self, key, prefix, names) -> bool:
+        held = [o for o in self.owners[key] if o.path[: len(prefix)] == prefix]
+        for name in names:
+            held.extend(self.owners[(self.where[name], name)])
+        return all(o.kind == "bend" for o in held)
+
+    def _branches(self, tree):
+        """``(path, subtree)`` for each branch of an ``if`` and argument of a
+        kink in ``tree``."""
+        st = self.st
+        stack = [(tree, ())]
+        while stack:
+            node, path = stack.pop()
+            kids = node.children
+            if isinstance(node, st.If):
+                yield from ((path + (i,), kids[i]) for i in (1, 2))
+            elif isinstance(node, st.Func) and node.name in _KINKS:
+                yield from ((path + (i,), k) for i, k in enumerate(kids))
+            stack.extend((k, path + (i,)) for i, k in enumerate(kids))
+
     def of(self, s) -> list[str]:
-        out = []
+        out: list[str] = []
+        named = s.where in ("function", "parameter")
         for key, tree in self.trees.items():
             if key[0] not in ("function", "parameter", "algebraic"):
                 continue
             names = self._reach(key)
-            if key != (s.where, s.owner) and not (
-                s.where in ("function", "parameter") and s.owner in names
-            ):
+            if key != (s.where, s.owner) and not (named and s.owner in names):
                 continue
-            held = [*self.owners[key]]
-            for name in names:
-                held.extend(self.owners[(self.where[name], name)])
-            if all(o.kind == "bend" for o in held):
+            if self._all_bends(key, (), names):
                 out.append(self.st.to_exprtk(tree))
-        return out
+                continue
+            for path, sub in self._branches(tree):
+                inner = self._closure(self._names(sub))
+                mine = key == (s.where, s.owner) and s.path[: len(path)] == path
+                if not (mine or (named and s.owner in inner)):
+                    continue
+                if self._all_bends(key, path, inner):
+                    out.append(self.st.to_exprtk(sub))
+        return list(dict.fromkeys(out))
 
 
 def _check_kinds(probe: _Probe, text, table, trees, st) -> dict:

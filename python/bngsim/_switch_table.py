@@ -32,12 +32,12 @@ delay or priority, and an algebraic equation (#2032, #2033). Each entry is a
   expression: an ``if`` whose two branches differ by a polynomial shown 0 on
   every part of the surface, its other factors shown finite there, for every
   value of the parameters (see :func:`_vanishes_on`). Either is a jump where
-  an expression that reads it is not shown finite on its surface
-  (``abs(X - c)/(X - c)``, see :func:`_readers_held`). Otherwise it is a
-  jump, the conservative reading: a
-  bend read as a jump restarts the run where it need not, while a jump read as
-  a bend would carry the sensitivities across it without the jump's correction
-  (contract G5);
+  an expression that holds it, read as the ``if`` it stands for, is not shown
+  continuous across its surface (``abs(X - c)/(X - c)`` is -1 below c and 1
+  above it, see :func:`_readers_held`). Otherwise it is a jump, the
+  conservative reading: a bend read as a jump restarts the run where it need
+  not, while a jump read as a bend would carry the sensitivities across it
+  without the jump's correction (contract G5);
 * what its condition ``reads``, functions followed to what they read: only
   parameters (``parameter``), time and parameters (``time``), a counter clock,
   alone or with time (``clock``, contract D7), or any other state (``state``);
@@ -1040,7 +1040,9 @@ def _atom_value_on(
 ) -> float | None:
     """A built-in's value on a component, where its argument shows it: 0 for
     ``sin(u)`` and its kin where ``u`` is 0, 1 for ``exp(u)``, ``cos(u)`` and
-    ``cosh(u)``, 0 for ``log(u)`` where ``u`` is 1; else ``None``."""
+    ``cosh(u)``, 0 for ``log(u)`` where ``u`` is 1, 0 for ``u^e`` with ``e``
+    a number above 0 where ``u`` is 0 (``(0 - X)^1.5``, which is no
+    polynomial); else ``None``."""
     if depth > _MAX_DEPTH:
         return None
     key = (f, comp.key, strict)
@@ -1059,6 +1061,18 @@ def _atom_value_on(
         )
         if known and _zero_on(u, comp, model, strict, depth + 1):
             out = 1.0 if node.name in _ONE_AT_ZERO else 0.0
+    elif (isinstance(node, Arith) and node.op == "^") or (
+        isinstance(node, Func) and node.name == "pow" and len(kids) == 2
+    ):
+        e = kids[1]
+        if (
+            len(e) == 1
+            and () in e
+            and e[()] > 0
+            and kids[0]
+            and _zero_on(kids[0], comp, model, strict, depth + 1)
+        ):
+            out = 0.0
     memo[key] = out
     return out
 
@@ -1490,8 +1504,9 @@ class _Model:
 
     def poly(self, tree: Node, switched: Mapping[int, tuple] | None = None) -> _Poly:
         """``tree`` as a polynomial. ``switched`` maps a switched node's id
-        to its factor; each mapping, and no mapping, has its own memo, kept
-        for as long as the model."""
+        to its factor, or to a polynomial to read in its place; each
+        mapping, and no mapping, has its own memo, kept for as long as the
+        model or until :meth:`forget`."""
         return _to_poly(self, tree, switched or _NO_SWITCHES)
 
     def memo(self, switched: Mapping[int, tuple]) -> tuple[dict, dict]:
@@ -1502,6 +1517,13 @@ class _Model:
             hit = (switched, {}, {})
             self._memos[id(switched)] = hit
         return hit[1], hit[2]
+
+    def forget(self, mappings) -> None:
+        """Drop the memos of mappings read for a while only."""
+        for m in mappings:
+            hit = self._memos.get(id(m))
+            if hit is not None and hit[0] is m:
+                del self._memos[id(m)]
 
     def atom(self, key: tuple, node: Node, kids: list[_Poly]) -> tuple:
         """The factor of a subtree that is no polynomial: one number for each
@@ -1696,7 +1718,8 @@ def _to_poly(model: _Model, tree: Node, switched: Mapping[int, tuple]) -> _Poly:
                 results.append(hit[1])
                 continue
             if id(n) in switched:
-                p = {((switched[id(n)], 1.0),): 1.0}
+                v = switched[id(n)]
+                p = v if isinstance(v, dict) else {((v, 1.0),): 1.0}
             elif _is_name(n):
                 body = model.body(n.name) if model.has_body(n.name) else None
                 if body is not None and n.name not in by_name:
@@ -2197,7 +2220,7 @@ def read_switches(text: ModelText) -> SwitchTable:
 
     reached: dict = {}
     kinds = [_kind(s, g_of(k), poly, model, reached) for k, s in enumerate(sites)]
-    _readers_held(kinds, sites, exprs, poly, g_of, model)
+    _readers_held(kinds, sites, exprs, poly, g_of, model, switched, reached)
     reads = [model.reads(s.residual) for s in sites]
     # A switch that reads only parameters has no crossing in a run, and no
     # branch of it is held past its surface.
@@ -2304,35 +2327,192 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model, reached: dict) -> str:
     return "jump"
 
 
-def _readers_held(kinds: list[str], sites, exprs, poly, g_of, model: _Model) -> None:
-    """Make a jump of each bend an expression jumps at. A bend's value is
-    continuous across its surface, but what reads it need not be:
-    ``abs(X - c)/(X - c)`` is -1 below c and 1 above, and
-    ``if(X > c, X - c, 0)/(X - c)`` is 0 below and 1 above. So every
-    expression that holds the switched node, in it or in a function or
-    derived parameter it reads, must be shown finite on the bend's surface,
-    the node and every other switched node read as finite (each is one of its
-    sides). A table's knots are not read here."""
+def _readers_held(
+    kinds: list[str], sites, exprs, poly, g_of, model: _Model, switched: dict, reached: dict
+) -> None:
+    """Make a jump of each bend that what holds its value jumps at. A bend's
+    value is continuous across its surface, but an expression that holds it
+    need not be: ``abs(X - c)/(X - c)`` is -1 below c and 1 above, and
+    ``if(X > c, X - c, 0)/(X - c)`` is 0 below and 1 above. Such an
+    expression is the ``if`` it stands for, with the node's value on either
+    side of the surface put in the node's place (and in the functions and
+    derived parameters it reads), and is held to what :func:`_kind` holds an
+    ``if``'s branches to: see :func:`_reader_held`. Another switched node
+    in it is one factor of a polynomial, read as finite only where each of
+    its values is, and each branch of an ``if`` and each argument of a kink
+    is read as an expression too: ``if(Y > d, abs(X - c)/(X - c), 0)``
+    jumps at X = c where Y > d. A term that does not hold the node is the
+    same on both sides, unless it is shown infinite on the surface:
+    ``abs(X - c) + 1/(X - c)`` jumps there, as the right-hand side that
+    holds it does. What is infinite there inside the node is the node's own
+    to read (its marks, :func:`_marks`). A table's knots are not read
+    here."""
     bends: dict[int, list[int]] = {}
     for k, s in enumerate(sites):
         if kinds[k] == "bend" and s.construct != "table":
-            node = s.deciding_if if s.deciding_if is not None else s.node
-            bends.setdefault(id(node), []).append(k)
+            bends.setdefault(id(_switched_node(s)), []).append(k)
     if not bends:
         return
-    reached = _nodes_reached(exprs, frozenset(bends), model)
-    comps: dict[int, list[_Component]] = {}
-    for (_, _, tree), held in zip(exprs, reached, strict=True):
-        ks = sorted({k for nid in held for k in bends[nid] if kinds[k] == "bend"})
-        if not ks:
+    readers: dict[int, tuple[Node, str]] = {id(t): (t, owner) for _, owner, t in exprs}
+    for s in sites:
+        node = _switched_node(s)
+        if id(node) in switched:
+            kids = (node.then, node.otherwise) if isinstance(node, If) else node.children
+            for t in kids:
+                readers.setdefault(id(t), (t, s.owner))
+    trees = list(readers.values())
+    held = _nodes_reached([(None, None, t) for t, _ in trees], frozenset(bends), model)
+    holders: dict[int, list[tuple[Node, str]]] = {}
+    for reader, nodes in zip(trees, held, strict=True):
+        for k in {k for nid in nodes for k in bends[nid]}:
+            holders.setdefault(k, []).append(reader)
+    for k in sorted(holders):
+        s = sites[k]
+        values = _side_values(s)
+        if values is None:
+            kinds[k] = "jump"
             continue
-        p = poly(tree, True)
-        for k in ks:
-            if k not in comps:
-                g = g_of(k)
-                comps[k] = _components(g, model) if g else []
-            if not all(_finite_on(p, c, model, 0) for c in comps[k]):
+        node = _switched_node(s)
+        g = g_of(k)
+        comps = _components(g, model) if g else []
+        inside = {id(e[5]) for e in _ops_reached(node, s.owner, model, reached)}
+        sides = [poly(v) for v in values]
+        maps = [{**switched, id(node): q} for q in sides]
+        plain = [{id(node): q} for q in sides]
+        for tree, owner in holders[k]:
+            if not _reader_held(
+                tree, owner, s, g, comps, maps, plain, inside, sites, poly, model, reached
+            ):
                 kinds[k] = "jump"
+                break
+        model.forget(maps + plain)
+
+
+def _reader_held(
+    tree, owner, s, g, comps, maps, plain, inside, sites, poly, model: _Model, reached
+) -> bool:
+    """Whether ``tree``, which holds a bend's switched node, is shown not to
+    jump where the bend changes side. It must not be shown infinite on the
+    surface; the difference of its values with the node on either side
+    must be 0 at the residual's poles and edges; and on the surface either
+    that difference is shown 0, or the tree is shown continuous there as a
+    function of the node's value (:func:`_continuous_on`)."""
+    if not g:
+        return True
+    if _infinite_on(tree, owner, inside, g, poly, model, reached):
+        return False
+    p = _poly_add(model.poly(tree, maps[0]), model.poly(tree, maps[1]), -1.0)
+    if not p:
+        return True
+    if not (
+        _poles_held(p, g, model)
+        and _edges_held(p, s, poly, model, reached, edges=s.construct != "abs")
+    ):
+        return False
+    # A residual with no component is one term of parameters and numbers:
+    # its switch changes side only between runs.
+    if not comps:
+        return True
+    if _vanishes_on(p, g, model, "all") and _switches_finite(p, comps, sites, poly, model):
+        return True
+    return _continuous_on(tree, owner, plain, comps, model, reached)
+
+
+def _continuous_on(tree, owner, plain, comps, model: _Model, reached) -> bool:
+    """Whether ``tree`` is shown continuous on a surface as a function of a
+    switched node's value, the node on either side of it put in (``plain``):
+    each part of it that the node's side changes shown finite there, and
+    each restricted operation whose argument holds the node with that
+    argument shown not 0 there, as ``X/X``, read as 1, is not where X is 0.
+    The two sides are equal on the surface, so ``log(max(c, X))`` is
+    ``log(c)`` there from either side."""
+    rs = [model.poly(tree, m) for m in plain]
+    common = {m: c for m, c in rs[0].items() if rs[1].get(m) == c}
+    for r in rs:
+        part = _poly_add(r, common, -1.0)
+        if not all(_finite_on(part, c, model, 0) for c in comps):
+            return False
+    for op, w, *_ in _ops_reached(tree, owner, model, reached):
+        ws = [model.poly(w, m) for m in plain]
+        if _frozen(ws[0]) == _frozen(model.poly(w)):
+            continue  # it does not hold the node
+        if op == "atan2":
+            return False  # it jumps across its cut
+        if not any(all(_nonzero_on(q, c, model, 0) for c in comps) for q in ws):
+            return False
+    return True
+
+
+def _infinite_on(
+    tree: Node, owner: str, inside: set[int], g: _Poly, poly, model: _Model, reached: dict
+) -> bool:
+    """Whether ``tree`` is shown infinite, or 0/0, on part of the surface
+    ``g = 0`` by an operation that is not one of ``inside``'s: its argument
+    0 there, its value reaching the tree's (and, for a division whose 0/0
+    alone reaches it, its numerator 0 there too)."""
+    for _, w, _, on, _, node in _ops_reached(tree, owner, model, reached):
+        if not on or id(node) in inside:
+            continue
+        if not _vanishes_on(poly(w), g, model, "any"):
+            continue
+        if on == _ON_AS_NAN:
+            if not (isinstance(node, Arith) and node.op == "/"):
+                continue
+            if not _vanishes_on(poly(node.left), g, model, "all"):
+                continue
+        return True
+    return False
+
+
+def _switched_node(s: _Site) -> Node:
+    """The node whose value a site switches: the ``if`` a comparison decides,
+    or the kink."""
+    return s.deciding_if if s.deciding_if is not None else s.node
+
+
+def _side_values(s: _Site) -> tuple[Node, Node] | None:
+    """What a bend's switched node is worth on either side of its surface,
+    near it: an ``if``'s branches; a kink's sides; an ``iclamp``'s value and
+    the bound it passes. A ``max`` or ``min`` of more than two is worth one
+    of the two its part compares, or what follows them, which does not
+    change across the surface. A clamp whose bounds cross is worth its
+    lower bound on both sides of the upper one, a value no reader can jump
+    at."""
+    if s.deciding_if is not None:
+        return s.deciding_if.then, s.deciding_if.otherwise
+    if s.construct in ("abs", "clamp", "max", "min"):
+        return s.sides
+    node = s.node
+    if s.construct == "iclamp" and s.part < 2 and isinstance(node, Func):
+        lo, v, hi = node.args
+        return (v, lo) if s.part == 0 else (v, hi)
+    return None
+
+
+def _switches_finite(p: _Poly, comps, sites, poly, model: _Model) -> bool:
+    """Whether every switched node ``p`` holds, in it or in a subtree it keeps
+    whole, is shown finite on each component: each branch of an ``if``, each
+    argument of a kink. ``max(0, X - c)*if(Y > d, 1/(X - c), 0)`` is 0 below
+    c and 1 above it, where Y > d."""
+    seen: set[tuple] = set()
+    stack = [f for m in p for f, _ in m]
+    while stack:
+        f = stack.pop()
+        if f in seen:
+            continue
+        seen.add(f)
+        if f[0] == "k":
+            node = _switched_node(sites[f[1]])
+            values = (node.then, node.otherwise) if isinstance(node, If) else node.children
+            for v in values:
+                q = poly(v)
+                if not all(_finite_on(q, c, model, 0) for c in comps):
+                    return False
+        elif f[0] == "p":
+            stack.extend(h for m in _base(f) for h, _ in m)
+        elif f[0] == "a":
+            stack.extend(h for q in model.atom_info(f)[1] for m in q for h, _ in m)
+    return True
 
 
 def _nodes_reached(exprs, wanted: frozenset[int], model: _Model) -> list[frozenset[int]]:

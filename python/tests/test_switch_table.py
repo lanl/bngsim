@@ -759,8 +759,34 @@ def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
         (["max(0, X - c)*Y/(k + X)"], ["bend"]),
         (["abs(X - c)", "f0*Y/(k + X)"], ["bend"]),
         (["if(X > c, X - c, 0)*exp(Y)/Y"], ["bend"]),
-        # Each switched node in it is read as finite.
+        # Another switched node in it is read as finite where each of its
+        # values is: where Y > d, the product is 0 below c and 1 above.
         (["max(0, X - c)*if(Y > d, 1, 2)"], ["bend", "jump"]),
+        (["max(0, X - c)*if(Y > d, 1/(X - c), 0)"], ["jump", "jump"]),
+        # A bend held in another switch's branch or argument, which is one
+        # factor of what holds that switch, is read there too.
+        (["if(Y > d, abs(X - c)/(X - c), 0)"], ["jump", "jump"]),
+        (["if(Y > d, k, abs(X - c)/(X - c))"], ["jump", "jump"]),
+        (["max(Y - d, abs(X - c)/(X - c))"], ["jump", "jump"]),
+        (["if(Y > d, abs(X - c), 0)/(X - c)"], ["jump", "jump"]),
+        (["if(Y > d, max(0, X - c), 0)"], ["jump", "bend"]),
+        # A term that does not hold the node is the same on both sides, but
+        # one infinite on the surface is the right-hand side's jump there.
+        (["max(0, X - c) + k/Y"], ["bend"]),
+        (["if(X > c, X - c, 0) + 1/(X - c)"], ["jump"]),
+        # Continuous as a function of the node's value: the node is c on
+        # the surface from either side, and log(c), Y/c, 1/(1 - 0) are
+        # finite there. A pole of tan is not shown away.
+        (["log(max(c, X))"], ["bend"]),
+        (["log(max(1e-15, X))"], ["bend"]),
+        (["Y/max(c, X)"], ["bend"]),
+        (["Y/(1 + max(0, X - c))"], ["bend"]),
+        (["1/(1 - max(0, X - c))"], ["bend"]),
+        (["log(if(X > c, X, c))"], ["bend"]),
+        (["tan(max(c, X))"], ["jump"]),
+        # A power above 0 of what is 0 on the surface is 0 there.
+        (["abs(X - c)^1.5"], ["bend"]),
+        (["abs(X)^1.5"], ["bend"]),
     ],
 )
 def test_a_bend_is_a_jump_where_what_reads_it_jumps(functions, kinds):
@@ -1160,6 +1186,7 @@ begin functions
     16 ratio() if(Xo>c,Xo-c,0)/(Xo-c)
     17 inner() if(Xo>one,Xo-one,0)
     18 outer() inner()/(Xo-one)
+    19 nested() if(Yo>big,if(Xo>c,Xo-c,0)/(Xo-c),0)
 end functions
 begin species
     1 X() 1
@@ -1252,7 +1279,8 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     second crossing past a first where it is continuous, or where another
     part of the condition hides the jump at the probe's point, and an
     equality's; a bend whose `if` is continuous but an expression that reads
-    it jumps, in it or through a function; a switch on a
+    it jumps, in it, through a function, or in a branch of another switch's
+    `if`; a switch on a
     species or on time listed as reading parameters only (or one on a
     species as reading time or a clock); a species whose rate reads state,
     or a clock that grows, listed as a clock; a clock a reaction makes listed
@@ -1295,6 +1323,8 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
         ("held", "1-c/Xo"): ("bend", "state"),
         ("ratio", "Xo-c"): ("jump", "state"),
         ("inner", "Xo-one"): ("jump", "state"),
+        ("nested", "Yo-big"): ("jump", "state"),
+        ("nested", "Xo-c"): ("jump", "state"),
     }
     assert [(c.name, c.made) for c in table.clocks] == [("W()", True)]
 
@@ -1325,6 +1355,7 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
         "atk:1/(Xo-k)",
         "ratio:Xo-c",
         "inner:Xo-one",
+        "nested:Xo-c",
     ):
         wrong = view(**{key: {"kind": "bend"}})["kinds_wrong"]
         owner, residual = key.split(":", 1)
