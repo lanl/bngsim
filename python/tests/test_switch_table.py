@@ -758,10 +758,10 @@ def test_the_table_holds_every_switch_todays_code_handles(model):
         assert not row[key], row[key]
 
 
-# A jump and two bends on a species (the residual of one has a pole where it
-# changes sign, at Xo = -c), a jump at a time, a species made at a rate
-# that reads another (no clock) and one made at rate 1 (a clock, and one of
-# today's unit-rate counters).
+# A jump and two bends on a species (the residual of one changes sign at a
+# pole too, where Xo^2 = k, which no float lands on exactly), a jump at a
+# time, a species made at a rate that reads another (no clock), and one made
+# at rate 1 (a clock, and one of today's unit-rate counters).
 _DOCTORED_NET = """\
 begin parameters
     1 c  0.5
@@ -773,7 +773,7 @@ begin functions
     2 bend() if(Xo>c,Xo-c,0)
     3 later() if(time()>c,1,0)
     4 fed() k*Xo
-    5 polar() if(Xo/(Xo+c)>0,Xo/(Xo+c),0)
+    5 polar() if(Xo/(Xo*Xo-k)>0,Xo/(Xo*Xo-k),0)
 end functions
 begin species
     1 X() 1
