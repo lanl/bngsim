@@ -773,6 +773,21 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("exp(-c/abs(X))", set()),
         ("k*log(max(X, 0))", {(0, 0, "log", False), (0, 0, "log", True)}),
         ("exp(log(max(X, 0)))", {(0, 0, "log", False)}),
+        # A division whose numerator is 0 on the surface too is 0/0 there,
+        # not a number, and a NaN passes on through exp, atan and a divisor.
+        # MODEL1006230121 writes x's sign this way inside an exp.
+        ("exp(-X/abs(X)*c*X^2)", {(0, 0, "/", True), (0, 1, "/", True)}),
+        ("if(X > c, atan((X - c)/(X - c)), 0)", {(0, 0, "/", True)}),
+        ("if(X > c, exp(-(X - c)/(X - c)), 0)", {(0, 0, "/", True)}),
+        ("if(X > c, k/(1 + (X - c)/(X - c)), 0)", {(0, 0, "/", True)}),
+        # Not through a comparison or an inner if's branch, which need not
+        # pass a NaN on, or sgn, which gives 0 for one; nor where the
+        # numerator is 0 only on a part of the surface its divisor is not 0
+        # on: at X = 0, Y/X is infinite.
+        ("if(X > c, if((X - c)/(X - c) > d, 1, 0), 0)", set()),
+        ("if(X > c, if(Y > d, (X - c)/(X - c), 1), 0)", set()),
+        ("if(X > c, sgn((X - c)/(X - c)), 0)", set()),
+        ("if(X*Y > 0, atan(Y/X), 0)", set()),
     ],
 )
 def test_a_mark_on_the_surface_is_of_the_branch_s_value(text, marks):

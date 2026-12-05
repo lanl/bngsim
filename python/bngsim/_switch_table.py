@@ -2150,7 +2150,10 @@ def _marks(
     the mark costs only a check. A branch is marked not finite on its surface
     where the operation is not finite at 0, its value reaches the branch's (in
     a kink's case, the expression's: ``k/(1 + c/X)`` is 0 at X = 0), and the
-    argument is shown 0 on some part of the surface.
+    argument is shown 0 on some part of the surface. A division's 0/0 reaches
+    further than its infinite value (``exp(-x/abs(x)*x^2)`` is NaN at x = 0),
+    so a division whose numerator is shown 0 on every part of the surface is
+    marked where its NaN reaches.
 
     A comparison is read here where it holds on the side g > 0 (``>``,
     ``>=``, and ``<``, ``<=`` turned round): an equality has no side past its
@@ -2169,14 +2172,33 @@ def _marks(
                 seen.add(key)
                 marks.append(Mark(k, side, op, owner, text, on_surface))
 
-    def check(k: int, side: int, op: str, owner: str, node: Node, w: _Poly, past, on) -> None:
+    def check(
+        k: int, side: int, op: str, owner: str, node: Node, w: _Poly, past, on, num=None
+    ) -> None:
         # An argument 0 everywhere on this side has no surface of its own.
         if not w:
             return
         g = g_of(k)
         past = past and _vanishes_on(w, g, model, "loose")
-        on = on and _vanishes_on(w, g, model, "any")
+        # A division that reaches the branch only as a 0/0 needs its
+        # numerator 0 on every part of the surface, and so on the part its
+        # divisor is 0 on.
+        as_nan = on == _ON_AS_NAN
+        on = bool(on) and _vanishes_on(w, g, model, "any")
+        if on and as_nan:
+            on = num is not None and _vanishes_on(num, g, model, "all")
         mark(k, side, op, owner, node, past, on)
+
+    def numerator(node: Node, on, with_switched: bool) -> _Poly | None:
+        """A division's numerator, where its mark on the surface rests on a
+        0/0; ``None`` where it holds a switched node, whose side is not put
+        in."""
+        if on != _ON_AS_NAN or not (isinstance(node, Arith) and node.op == "/"):
+            return None
+        p = poly(node.left, with_switched)
+        if any(h[0] == "k" for m in p for h, _ in m):
+            return None
+        return p
 
     def surface(k: int) -> tuple | None:
         """A site's surface, and its orientation: the residual's sign and
@@ -2262,22 +2284,27 @@ def _marks(
     # switched on the same surface), and mark the side whose argument is then
     # 0 on the surface.
     for _, owner, tree in exprs:
-        reaching: set[int] | None = None
+        reaching: tuple[set[int], set[int]] | None = None
         for n in _walk(tree):
-            for op, w, past, on in _restricted_args(n):
-                if on:
+            for op, w, past, at_zero in _restricted_args(n):
+                on: bool | str = False
+                if at_zero:
                     if reaching is None:
-                        reaching = _reaching(tree)
-                    on = id(n) in reaching
+                        reaching = (_reaching(tree), _reaching(tree, _passes_nan))
+                    if id(n) in reaching[0]:
+                        on = True
+                    elif op == "/" and id(n) in reaching[1]:
+                        on = _ON_AS_NAN
                 if not (past or on):
                     continue
                 wp = poly(w, True)
+                num = numerator(n, on, True)
                 for f in sorted({h for m in wp for h, _ in m if h[0] == "k"}):
                     for k, side, value in options(factor_node[f]):
                         if surface(k) is None:
                             continue
                         for sub in put_sides(wp, f, k, side, value):
-                            check(k, side, op, owner, n, sub, past, on)
+                            check(k, side, op, owner, n, sub, past, on, num)
 
     # (b) An `if`'s branch that holds a restricted operation, in it or in a
     # function it reads, whose argument is 0 on a surface of the `if`'s
@@ -2295,7 +2322,7 @@ def _marks(
                     continue
                 wq = poly(w)
                 if _meets(model.poly_support(wq), support):
-                    check(k, side, op, owner, node, wq, past, on)
+                    check(k, side, op, owner, node, wq, past, on, numerator(node, on, False))
     return marks
 
 
@@ -2306,8 +2333,11 @@ def _ops_reached(root: Node, owner: str, model: _Model, memo: dict) -> frozenset
     node, and by name), without recursing. In a cycle of functions, a name
     reached from inside its own body adds nothing.
 
-    ``on`` holds only where the operation's value, not finite at ``w = 0``,
-    reaches ``root``'s (see :func:`_keeps_infinite`). Each ``atan2`` reached
+    ``on`` is true only where the operation's value, not finite at ``w = 0``,
+    reaches ``root``'s (see :func:`_keeps_infinite`). It is
+    :data:`_ON_AS_NAN` for a division whose infinite value does not reach
+    ``root``'s but whose 0/0 would (see :func:`_passes_nan`): the mark then
+    needs its numerator 0 on the surface too. Each ``atan2`` reached
     is listed too, as ``("atan2", node, False, False, owner, node)``: its value
     jumps across its cut, where no switch is."""
     by_node = memo.setdefault("nodes", {})
@@ -2337,8 +2367,11 @@ def _ops_reached(root: Node, owner: str, model: _Model, memo: dict) -> frozenset
             if _keeps_infinite(n, i):
                 found |= by_node[id(c)][1]
                 continue
+            nan = _passes_nan(n, i)
             for e in by_node[id(c)][1]:
-                if e[2] or e[0] == "atan2":
+                if nan and e[3] and e[0] == "/":
+                    found.add(e[:3] + (_ON_AS_NAN,) + e[4:])
+                elif e[2] or e[0] == "atan2":
                     found.add(e[:3] + (False,) + e[4:])
         if _is_name(n):
             found |= by_name.get(n.name, frozenset())
@@ -2386,15 +2419,51 @@ def _keeps_infinite(n: Node, i: int) -> bool:
     return False
 
 
-def _reaching(tree: Node) -> set[int]:
+# A division's 0/0 is not a number, and a NaN passes on through more than an
+# infinite value does: ``exp(-x/abs(x)*x^2)`` is NaN at x = 0. Built-ins of
+# one argument give NaN for NaN; ``sgn``, a choice (``min``, ``max``,
+# ``clamp``), a comparison and an ``if``'s branch need not.
+_PASSES_NAN = _KEEPS_INFINITE | frozenset(
+    ("acosh", "atan", "atanh", "erf", "erfc", "exp", "expm1", "tanh")
+)
+
+# ``Mark``'s ``on`` in :func:`_ops_reached` for a division that reaches the
+# branch's value only as a 0/0.
+_ON_AS_NAN = "nan"
+
+
+def _passes_nan(n: Node, i: int) -> bool:
+    """Whether a NaN as ``n``'s ``i``-th child makes ``n``'s value one that is
+    not a finite number, for every value of the others: where an infinite one keeps it from being a
+    number (:func:`_keeps_infinite`), and a divisor, the base of a power to a
+    number not 0, and the argument of :data:`_PASSES_NAN`."""
+    if _keeps_infinite(n, i):
+        return True
+    if isinstance(n, Arith):
+        if n.op in ("/", "%"):
+            return True
+        if n.op == "^":
+            e = _number(n.right)
+            return i == 0 and e is not None and e != 0
+        return False
+    if isinstance(n, Func):
+        if n.name == "pow" and len(n.args) == 2:
+            e = _number(n.args[1])
+            return i == 0 and e is not None and e != 0
+        return n.name in _PASSES_NAN
+    return False
+
+
+def _reaching(tree: Node, passes=_keeps_infinite) -> set[int]:
     """The ids of the nodes of ``tree`` whose infinite value keeps ``tree``'s
-    from being a finite number (see :func:`_keeps_infinite`)."""
+    from being a finite number (see :func:`_keeps_infinite`), or, with
+    ``passes`` :func:`_passes_nan`, whose NaN makes ``tree``'s NaN."""
     out = {id(tree)}
     stack = [tree]
     while stack:
         n = stack.pop()
         for i, c in enumerate(n.children):
-            if id(c) not in out and _keeps_infinite(n, i):
+            if id(c) not in out and passes(n, i):
                 out.add(id(c))
                 stack.append(c)
     return out
