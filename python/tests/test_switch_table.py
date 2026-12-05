@@ -195,6 +195,7 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         ("iclamp(sqrt(X - k), X, d)", ["jump", "bend", "jump"]),
         # abs passes a value that is not a number on.
         ("abs(sqrt(X - k))", ["bend"]),
+        ("abs(sqrt(X - k) - c)", ["bend"]),
         # Each changes side across atan2's cut, where the value jumps.
         ("abs(atan2(X - c, -1) - d)", ["jump"]),
         ("max(atan2(X - c, -1), d)", ["jump"]),
@@ -827,6 +828,7 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > 0, -(0*Y)/X, 1)", set()),
         ("if(X > 0, log2(1)*Y/X, 1)", set()),
         ("if(X > 0, 0*(1/X), 1)", set()),
+        ("if(X > c, k + 0/((X - c)/(X - c)), 1)", set()),
         ("if(X > 0, (0*X + Y)/X, 1)", {(0, 0, "/", True)}),
     ],
 )
