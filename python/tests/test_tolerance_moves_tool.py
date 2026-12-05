@@ -249,3 +249,14 @@ def test_each_results_file_answers_for_its_own_values_between(tmp_path):
     later.write_text(json.dumps(_doc(["test_b.py"], [[1, "failed"]], covers=True, stopped=False)))
     _, text = cells.cell("kOne", cells.merge([first, later])["kOne"])
     assert "passes down to 1; at 0, at least 2 fail" in text
+
+
+def test_a_count_from_a_run_on_some_of_the_tests_is_a_lower_bound(tmp_path):
+    # Past the walk's first failure, a value ran only the tests known to fail
+    # at the end, so it can fail more tests than it names.
+    doc = _doc("python/tests", [[0, "failed"]], covers=False, stopped=True)
+    doc["constants"]["kOne"]["moves"][0]["changed"] = [[1, "failed"]]
+    f = tmp_path / "r.json"
+    f.write_text(json.dumps(doc))
+    _, text = cells.cell("kOne", cells.merge([f])["kOne"])
+    assert "at 1, at least 1 fails" in text

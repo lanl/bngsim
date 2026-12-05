@@ -235,7 +235,9 @@ def cell(key: str, k: dict) -> tuple[str, str]:
         if not ch:
             return f"at {fmt(v)}, the run hangs (stopped at its time cap)"
         kd = Counter(kind(now) for _, now in ch).most_common(1)[0][0]
-        n = f"at least {len(ch)}" if m["stopped"] else str(len(ch))
+        # A run cut short, or one on only some of the tests the method asks
+        # for there, counts its failures from below.
+        n = f"at least {len(ch)}" if m["stopped"] or not m.get("covers", True) else str(len(ch))
         return f"at {fmt(v)}, {n} {verb(kd, len(ch))}: {names([c[0] for c in ch])}{hang}"
 
     def bad(v) -> bool:
