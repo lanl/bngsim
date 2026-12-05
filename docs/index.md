@@ -111,4 +111,5 @@ development/sensitivity-terms
 development/integrator-contract
 development/tolerance-table
 development/expression-tree
+development/switch-table
 ```

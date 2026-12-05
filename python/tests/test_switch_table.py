@@ -1,0 +1,611 @@
+"""The switch table lists every comparison and kink of a model (issue #1922).
+
+``bngsim._switch_table`` reads a model's expressions off the expression tree
+and lists one switch per comparison or kink, with its condition as a root
+function, its sides, its kind (a jump or a bend), what it reads, and contract
+D8's marks. Nothing reads the table yet; phase 3 of #1781 does. What is
+checked here:
+
+* each construct gives the switches, residuals and kinds its definition says,
+  and a comparison is a bend exactly where the ``if`` it decides is continuous
+  across its surface;
+* what a switch reads (parameters, time, a counter clock, state) follows
+  functions and observables, and the clocks are contract D7's;
+* the D8 marks fall on the branches that feed a restricted operation an
+  argument that vanishes on the surface, and nowhere else;
+* switches in event expressions and algebraic equations are listed where they
+  are, and deep trees and cycles of functions are read without recursion;
+* on the models the repository holds, the table holds every switch today's
+  code handles, and the discontinuity suite's declared switches, as
+  ``parity_checks/switch_table/oracle.py`` checks over the larger corpora.
+"""
+
+from __future__ import annotations
+
+import functools
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+from bngsim._expr_tree import AlgebraicEquation, parse, to_exprtk
+from bngsim._switch_table import (
+    KINDS,
+    READS,
+    SURFACES,
+    Event,
+    ModelText,
+    Reaction,
+    TableSpec,
+    read_switches,
+    switch_table,
+)
+
+# X (0) is consumed by a reaction, so it is state; Y (1) is made at a rate that
+# reads X, so it is state too.
+_SPECIES = ("X", "Y")
+_PARAMETERS = ("c", "d", "k", "n")
+_X_TO_Y = Reaction((0,), (1,), "elementary", ("k",))
+
+
+def _text(*functions: str, unread: tuple[int, ...] = (), **kw) -> ModelText:
+    """A model whose functions ``f0``, ``f1``, ... are the texts given, each
+    read by a reaction's rate unless its index is in ``unread``."""
+    fns = tuple((f"f{i}", t) for i, t in enumerate(functions))
+    reactions = (
+        _X_TO_Y,
+        *(
+            Reaction((0,), (1,), "functional", (name,))
+            for i, (name, _) in enumerate(fns)
+            if i not in unread
+        ),
+    )
+    kw.setdefault("parameters", tuple((p, "") for p in _PARAMETERS))
+    kw.setdefault("species", _SPECIES)
+    kw.setdefault("reactions", reactions)
+    return ModelText(functions=fns, **kw)
+
+
+def _table(*functions: str, **kw):
+    return read_switches(_text(*functions, **kw))
+
+
+def _one(*functions: str, **kw):
+    (s,) = _table(*functions, **kw)
+    return s
+
+
+def _residual(s) -> str:
+    return to_exprtk(s.residual)
+
+
+def _same(a: str, b: str) -> bool:
+    """Two texts are one tree."""
+    symbols = {"X", "Y", *_PARAMETERS}
+    return to_exprtk(parse(a, symbols=symbols)) == to_exprtk(parse(b, symbols=symbols))
+
+
+# ─── Constructs and kinds ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "construct", "holds", "residual", "kind"),
+    [
+        ("if(X > c, 1, 0)", "compare", ">", "X-c", "jump"),
+        ("if(X >= c, 1, 0)", "compare", ">=", "X-c", "jump"),
+        ("if(X < c, 1, 0)", "compare", ">", "c-X", "jump"),
+        ("if(X <= c, 1, 0)", "compare", ">=", "c-X", "jump"),
+        ("if(X == c, 1, 0)", "compare", "==", "X-c", "jump"),
+        ("if(X != c, 1, 0)", "compare", "!=", "X-c", "jump"),
+        ("if(0 < X, 1, 0)", "compare", ">", "X", "jump"),
+        ("if(X > 0, 1, 0)", "compare", ">", "X", "jump"),
+        ("if(0 > X, 1, 0)", "compare", ">", "-X", "jump"),
+        ("if(X, 1, 2)", "truth", "!=", "X", "jump"),
+        ("max(X, c)", "max", ">=", "X-c", "bend"),
+        ("min(X, c)", "min", ">=", "c-X", "bend"),
+        ("abs(X - c)", "abs", ">=", "X-c", "bend"),
+        ("sgn(X - c)", "sgn", ">", "X-c", "jump"),
+        ("sign(X - c)", "sign", ">", "X-c", "jump"),
+        ("floor(X)", "floor", "", "X", "jump"),
+        ("ceil(X)", "ceil", "", "X", "jump"),
+        ("trunc(X)", "trunc", "", "X", "jump"),
+        ("frac(X)", "frac", "", "X", "jump"),
+        ("round(X)", "round", "", "X", "jump"),
+        ("rint(X)", "rint", "", "X", "jump"),
+        ("roundn(X, 2)", "roundn", "", "X*10^2", "jump"),
+        ("X % c", "mod", "", "X/c", "jump"),
+        ("mod(X, c)", "mod", "", "X/c", "jump"),
+        ("equal(X, c)", "equal", "==", "X-c", "jump"),
+        ("not_equal(X, c)", "not_equal", "!=", "X-c", "jump"),
+    ],
+)
+def test_each_construct_is_one_switch_with_its_residual_and_kind(
+    text, construct, holds, residual, kind
+):
+    s = _one(text)
+    assert (s.construct, s.holds, s.kind) == (construct, holds, kind)
+    assert _same(_residual(s), residual), _residual(s)
+    assert s.kind in KINDS and s.reads in READS and s.surfaces in SURFACES
+    assert (s.where, s.owner, s.part) == ("function", "f0", 0)
+    assert s.in_rhs
+
+
+@pytest.mark.parametrize(
+    ("construct", "surfaces"),
+    [("floor", "integers"), ("ceil", "integers"), ("round", "half-integers"), ("abs", "zero")],
+)
+def test_a_step_function_has_a_surface_at_each_integer_or_half_integer(construct, surfaces):
+    assert _one(f"{construct}(X)").surfaces == surfaces
+
+
+def test_a_comparison_and_a_kink_have_their_two_sides():
+    cmp_ = _one("if(X > c, 2, 3)")
+    assert [to_exprtk(n) for n in cmp_.sides] == ["1", "0"]
+    mx = _one("max(X, c)")
+    assert [to_exprtk(n) for n in mx.sides] == ["X", "c"]
+    ab = _one("abs(X - c)")
+    assert _same(to_exprtk(ab.sides[0]), "X-c") and _same(to_exprtk(ab.sides[1]), "-(X-c)")
+    assert _one("floor(X)").sides is None
+
+
+def test_an_n_ary_max_is_a_left_fold_with_a_switch_per_argument_after_the_first():
+    a, b = _table("max(X, Y, c)")
+    assert (a.part, b.part) == (0, 1)
+    assert _same(_residual(a), "X-Y")
+    assert _same(_residual(b), "max(X, Y)-c")
+    assert a.kind == b.kind == "bend"
+    lo, hi = _table("min(X, Y, c)")
+    assert _same(_residual(lo), "Y-X") and _same(_residual(hi), "c-min(X, Y)")
+
+
+def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
+    lo, hi = _table("clamp(c, X, d)")
+    assert [(s.part, s.holds, s.kind) for s in (lo, hi)] == [(0, ">=", "bend"), (1, ">=", "bend")]
+    assert _same(_residual(lo), "X-c") and _same(_residual(hi), "d-X")
+    # iclamp is continuous at either bound, and jumps from lo to hi at their
+    # midpoint.
+    parts = _table("iclamp(c, X, d)")
+    assert [(s.part, s.holds, s.kind) for s in parts] == [
+        (0, ">", "bend"),
+        (1, ">", "bend"),
+        (2, ">=", "jump"),
+    ]
+    assert _same(_residual(parts[2]), "c+d-2*X")
+    a, b = _table("inrange(c, X, d)")
+    assert (a.construct, a.kind, b.kind) == ("inrange", "jump", "jump")
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        # Continuous: the branches differ by a multiple of the residual, or by
+        # terms that each hold a positive power of it.
+        ("if(X > c, X - c, 0)", "bend"),
+        ("if(X > c, X, c)", "bend"),
+        ("if(X > c, k*(X - c), 0)", "bend"),
+        ("if(X > c, (X - c)^2, 0)", "bend"),
+        ("if(X > c, (X - c)^1.5, 0)", "bend"),
+        ("if(X > c, (X - c)*exp(Y), 0)", "bend"),
+        ("if(2*X > c, X - c/2, 0)", "bend"),
+        ("if(X > c, X^2, c^2)", "bend"),
+        ("if(X > c, 0, c - X)", "bend"),
+        ("if(c > X, X - c, 0)", "bend"),
+        ("if(X/k > c, X - c*k, 0)", "bend"),
+        # A jump: the branches differ on the surface, or by a negative power of
+        # the residual.
+        ("if(X > c, X, d)", "jump"),
+        ("if(X > c, 1, 0)", "jump"),
+        ("if(X > c, 1/(X - c), 0)", "jump"),
+        ("if(X > c, X - d, 0)", "jump"),
+        ("if(X > c, Y - c, 0)", "jump"),
+        # Continuous only where a parameter is above 1: listed as a jump, the
+        # conservative reading.
+        ("if(X > c, (X - c)^(n - 1), 0)", "jump"),
+    ],
+)
+def test_a_comparison_is_a_bend_exactly_where_the_if_it_decides_is_continuous(text, kind):
+    assert _one(text).kind == kind
+
+
+def test_a_comparison_that_decides_no_if_is_a_jump():
+    # Its value, 1 or 0, is what the expression reads.
+    assert _one("k*(X > c)").kind == "jump"
+
+
+def test_a_value_read_as_a_truth_value_is_a_switch_but_a_comparison_is_not_two():
+    s = _one("if(X > c, 1, 0)")
+    assert s.construct == "compare"
+    t = _one("if(X - c, 1, 0)")
+    assert (t.construct, t.holds) == ("truth", "!=")
+    # A truth-valued built-in is its own switch only.
+    assert [s.construct for s in _table("if(equal(X, c), 1, 0)")] == ["equal"]
+
+
+def test_both_comparisons_of_a_logical_condition_are_switches():
+    a, b = _table("if(X > c && Y < d, 1, 0)")
+    assert _same(_residual(a), "X-c") and _same(_residual(b), "d-Y")
+
+
+# ─── Surfaces ─────────────────────────────────────────────────────────────────
+
+
+def test_switches_that_cross_together_share_a_surface():
+    table = _table(
+        "if(X > c, 1, 0)",
+        "if(c >= X, 2, 3)",
+        "if(2*X > 2*c, 4, 5)",
+        "if(k*X > k*c, 6, 7)",
+        "if(X > d, 8, 9)",
+        "floor(X)",
+        "floor(X)",
+        "floor(2*X)",
+    )
+    assert [s.surface for s in table] == [0, 0, 0, 0, 4, 5, 5, 7]
+
+
+# ─── What a switch reads ──────────────────────────────────────────────────────
+
+# C (2) is made at the constant rate k and nothing consumes it: a counter
+# clock.
+_CLOCK = dict(
+    species=("X", "Y", "C"),
+    reactions=(
+        _X_TO_Y,
+        Reaction((), (2,), "elementary", ("k",)),
+        Reaction((0,), (1,), "functional", ("f0",)),
+    ),
+    observables=(("C_obs", ((2, 1.0),)), ("XC", ((0, 1.0), (2, 1.0)))),
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "reads"),
+    [
+        ("if(c > d, 1, 0)", "parameter"),
+        ("if(time() > c, 1, 0)", "time"),
+        ("if(C > c, 1, 0)", "clock"),
+        ("if(C_obs > c, 1, 0)", "clock"),
+        ("if(C + time() > c, 1, 0)", "clock"),
+        ("if(X > c, 1, 0)", "state"),
+        ("if(XC > c, 1, 0)", "state"),
+        ("if(C + X > c, 1, 0)", "state"),
+    ],
+)
+def test_what_a_condition_reads(text, reads):
+    s = _one(text, **_CLOCK)
+    assert s.reads == reads
+    if reads == "clock":
+        assert s.clocks == frozenset({2})
+
+
+def test_what_a_condition_reads_follows_functions_and_derived_parameters():
+    table = _table(
+        "X*k",
+        "time()*k",
+        "if(f0 > c, 1, 0)",
+        "if(f1 > c, 1, 0)",
+        "if(p > c, 1, 0)",
+        parameters=(*((p, "") for p in _PARAMETERS), ("p", "c*d")),
+    )
+    assert [s.reads for s in table] == ["state", "time", "parameter"]
+    assert table[0].names == frozenset({"X", "k", "c"})
+    assert table[2].names == frozenset({"c", "d"})
+
+
+def test_a_delayed_value_is_marked_through_functions():
+    s = _one("if(delay(X, 1) > c, 1, 0)")
+    assert s.delayed
+    table = _table("delay(X, k)", "if(f0 > c, 1, 0)")
+    assert [s.delayed for s in table] == [True]
+    assert not _one("if(X > c, 1, 0)").delayed
+
+
+def test_a_name_no_one_declares_is_read_as_state_and_reported():
+    table = _table("if(W > c, 1, 0)")
+    assert table[0].reads == "state"
+    assert table.unresolved == frozenset({"W"})
+
+
+def test_a_cycle_of_functions_is_read_as_state_without_recursing():
+    table = _table("f1 + 1", "f0 + 1", "if(f0 > c, 1, 0)", "if(f3 > c, 1, 0)")
+    assert [s.reads for s in table] == ["state", "state"]
+
+
+# ─── Clocks (contract D7) ─────────────────────────────────────────────────────
+
+
+def _clocks(**kw):
+    return {c.name: c for c in read_switches(ModelText(**kw)).clocks}
+
+
+def test_a_species_made_at_a_constant_rate_and_never_consumed_is_a_clock():
+    clocks = _clocks(parameters=(("k", ""),), functions=(("f0", "X"),), **_CLOCK)
+    assert set(clocks) == {"C"}
+    c = clocks["C"]
+    assert (c.species, c.made, c.event_set, c.observables) == (2, True, False, ("C_obs",))
+
+
+def test_a_species_nothing_changes_is_a_clock_at_rate_0_and_an_event_may_set_it():
+    clocks = _clocks(
+        species=("X", "Y", "Z"),
+        parameters=(("k", ""),),
+        reactions=(_X_TO_Y,),
+        events=(Event("e", "time() > 1", assignments=((2, "5"),)),),
+    )
+    assert set(clocks) == {"Z"}
+    assert (clocks["Z"].made, clocks["Z"].event_set) == (False, True)
+
+
+def test_a_rate_reading_a_clock_at_rate_0_is_constant():
+    # Z is held between events; C is made at k*Z, a constant rate.
+    clocks = _clocks(
+        species=("X", "Y", "Z", "C"),
+        parameters=(("k", ""),),
+        functions=(("r", "k*Z"),),
+        reactions=(_X_TO_Y, Reaction((), (3,), "functional", ("r",), whole_flux=True)),
+    )
+    assert set(clocks) == {"Z", "C"}
+    assert clocks["C"].made and not clocks["Z"].made
+
+
+@pytest.mark.parametrize(
+    ("functions", "reactions", "extra"),
+    [
+        # Consumed.
+        (
+            (),
+            (Reaction((), (2,), "elementary", ("k",)), Reaction((2,), (), "elementary", ("k",))),
+            {},
+        ),
+        # Made at a rate that reads time, or state.
+        ((("r", "k*time()"),), (Reaction((), (2,), "functional", ("r",), whole_flux=True),), {}),
+        ((("r", "k*X"),), (Reaction((), (2,), "functional", ("r",), whole_flux=True),), {}),
+        # Made at a rate the engine multiplies by a reactant.
+        ((), (Reaction((0,), (0, 2), "elementary", ("k",)),), {}),
+        # Michaelis-Menten.
+        ((), (Reaction((), (2,), "mm", ("k",)),), {}),
+        # In a compartment whose size moves.
+        ((), (Reaction((), (2,), "elementary", ("k",)),), {"live_volume": frozenset({2})}),
+    ],
+)
+def test_what_is_no_clock(functions, reactions, extra):
+    clocks = _clocks(
+        species=("X", "Y", "C"),
+        parameters=(("k", ""),),
+        functions=functions,
+        reactions=(_X_TO_Y, *reactions),
+        **extra,
+    )
+    assert "C" not in clocks
+
+
+def test_a_fixed_species_is_a_clock_at_rate_0():
+    clocks = _clocks(
+        species=("X", "Y"),
+        parameters=(("k", ""),),
+        reactions=(_X_TO_Y,),
+        fixed=frozenset({0}),
+    )
+    assert "X" in clocks and not clocks["X"].made
+
+
+# ─── Where a switch is ────────────────────────────────────────────────────────
+
+
+def test_switches_in_events_and_algebraic_equations_are_listed_where_they_are():
+    table = _table(
+        "if(X > c, 1, 0)",
+        events=(
+            Event(
+                "e",
+                trigger="time() > c",
+                assignments=((0, "if(X > d, 1, 0)"),),
+                delay="max(X, c)",
+                priority="abs(X)",
+            ),
+        ),
+        algebraic=(
+            "if(Y > c, Y - c, 0) - X",
+            AlgebraicEquation(parse("floor(Y) - X", symbols={"X", "Y"})),
+        ),
+    )
+    assert [(s.where, s.owner) for s in table] == [
+        ("function", "f0"),
+        ("event trigger", "e"),
+        ("event delay", "e"),
+        ("event priority", "e"),
+        ("event assignment", "e[0]"),
+        ("algebraic", "algebraic 0"),
+        ("algebraic", "algebraic 1"),
+    ]
+    assert [s.in_rhs for s in table] == [True] + [False] * 6
+    assert table[5].kind == "bend"
+
+
+def test_a_switch_no_rate_law_reads_is_listed_and_says_so():
+    a, b = _table("if(X > c, 1, 0)", "if(X > d, 1, 0)", unread=(1,))
+    assert (a.in_rhs, b.in_rhs) == (True, False)
+
+
+def test_a_switch_knows_its_path_in_its_expression():
+    a, b = _table("k*if(X > c, 1, if(Y > d, 2, 3))")
+    assert a.path == (1, 0)
+    assert b.path == (1, 2, 0)
+
+
+def test_table_functions_have_a_surface_at_each_knot():
+    tables = (
+        TableSpec("s", None, "step", (0.0, 1.0, 2.0)),
+        TableSpec("l", None, "linear", (0.0, 5.0)),
+        TableSpec("x", "X", "linear", (1.0, 2.0)),
+    )
+    step, linear, at_x = _table("tfun_s()", "tfun_l()", "tfun_x()", tables=tables)
+    assert (step.construct, step.surfaces, step.knots, step.kind) == (
+        "table",
+        "knots",
+        (0.0, 1.0, 2.0),
+        "jump",
+    )
+    assert (linear.kind, linear.reads, at_x.reads) == ("bend", "time", "state")
+    inline_step, inline = _table(
+        'tfun([0, 1, 2], [0, 1, 0], time(), method=>"step")', "tfun([0, 3], [1, 2], X)"
+    )
+    assert (inline_step.kind, inline_step.knots, inline_step.reads) == (
+        "jump",
+        (0.0, 1.0, 2.0),
+        "time",
+    )
+    assert (inline.kind, inline.knots, inline.reads) == ("bend", (0.0, 3.0), "state")
+
+
+# ─── Contract D8's marks ──────────────────────────────────────────────────────
+
+
+def _marks(*functions: str, **kw):
+    table = _table(*functions, **kw)
+    return table, {(m.switch, m.side, m.op, m.on_surface) for m in table.marks}
+
+
+def test_sqrt_of_abs_marks_both_sides():
+    # BIOMD0000000373's sqrt(abs(x)): either sign of x, held past 0, is a
+    # square root of a negative number.
+    table, marks = _marks("sqrt(abs(X - c))")
+    assert marks == {(0, 0, "sqrt", False), (0, 1, "sqrt", False)}
+    assert table[0].not_finite_past == frozenset({0, 1})
+    assert not table[0].not_finite_on_surface
+
+
+@pytest.mark.parametrize(
+    ("text", "marks"),
+    [
+        ("if(X > c, sqrt(X - c), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X < c, sqrt(c - X), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X > c, 0, sqrt(c - X))", {(0, 1, "sqrt", False)}),
+        ("if(not(X > c), 0, sqrt(X - c))", {(0, 0, "sqrt", False)}),
+        ("if(X > c, log(X - c), 0)", {(0, 0, "log", False), (0, 0, "log", True)}),
+        ("if(X > c, 1/(X - c), 0)", {(0, 0, "/", True)}),
+        ("if(X > c, (X - c)^0.5, 0)", {(0, 0, "^", False)}),
+        ("if(X > 0, X^n, 0)", {(0, 0, "^", False)}),
+        ("if(X > c, k*sqrt(2*X - 2*c), 0)", {(0, 0, "sqrt", False)}),
+        ("sqrt(max(X, c) - c)", {(0, 0, "sqrt", False)}),
+        ("acos(min(X, 1))", {(0, 0, "acos", False)}),
+        # Nothing to mark: the argument does not vanish on the surface, or
+        # the switch reads parameters only.
+        ("if(X > c, sqrt(X), 0)", set()),
+        ("if(X > c, X^2, 0)", set()),
+        ("if(c > d, sqrt(c - d), 0)", set()),
+        ("sqrt(abs(X - c) + 1)", set()),
+        ("if(X > c, 1/(X - d), 0)", set()),
+    ],
+)
+def test_a_branch_is_marked_where_it_feeds_a_restricted_operation_its_residual(text, marks):
+    assert _marks(text)[1] == marks
+
+
+def test_a_mark_follows_a_function_a_branch_reads():
+    table = _table("sqrt(X - c)", "if(X > c, f0, 0)")
+    (m,) = table.marks
+    assert (m.switch, m.side, m.op, m.owner, m.text, m.on_surface) == (
+        0,
+        0,
+        "sqrt",
+        "f0",
+        "sqrt(X-c)",
+        False,
+    )
+    assert table[0].not_finite_past == frozenset({0})
+
+
+# ─── Depth ────────────────────────────────────────────────────────────────────
+
+
+def test_a_deep_tree_is_read_without_recursing():
+    # Deeper than Python's recursion limit.
+    depth = 3 * sys.getrecursionlimit()
+    nested = "if(X > c, 0, " * depth + "1" + ")" * depth
+    table = _table(nested, "if(" + "(" * depth + "X" + ")" * depth + " > c, 1, 0)")
+    assert len(table) == depth + 1
+    assert table[0].path == (0,)
+    assert table[depth - 1].path == (2,) * (depth - 1) + (0,)
+    assert len({s.surface for s in table}) == 1
+
+
+def test_a_long_chain_of_functions_is_read_without_recursing():
+    n = 3000
+    chain = ["X", *(f"f{i} + 1" for i in range(n - 1)), f"if(f{n - 1} > c, 1, 0)"]
+    table = _table(*chain)
+    (s,) = table
+    assert s.reads == "state" and "X" in s.names
+
+
+# ─── The models here ──────────────────────────────────────────────────────────
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _net_corpus  # noqa: E402
+
+# The source checkout, through the rig (#578): under run_tests.sh this file
+# runs from a copy in a temporary directory.
+_REPO = _net_corpus.ROOT
+
+
+@functools.cache
+def _oracle():
+    path = _REPO / "parity_checks" / "switch_table" / "oracle.py"
+    spec = importlib.util.spec_from_file_location("switch_table_oracle", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+@pytest.mark.filterwarnings("ignore:Legacy/deprecated BioNetGen")
+def test_a_loaded_model_is_read_through_its_core():
+    import bngsim
+
+    model = bngsim.Model.load(str(_REPO / "tests" / "data" / "hill_rewrite.net"))
+    table = switch_table(model)
+    assert switch_table(model._core).switches[0].residual == table.switches[0].residual
+    marked = {(m.switch, m.side, m.op, m.on_surface) for m in table.marks}
+    assert marked == {(0, 0, "^", False)}
+    assert {m.text.split("^")[1] for m in table.marks} == {"n", "(n-1)"}
+
+
+def test_the_discontinuity_suite_declares_every_switch_the_table_holds():
+    assert _oracle().suite() == 0
+
+
+def _is_sbml(path: Path) -> bool:
+    """SBML, not the BioNetGen XML NFsim reads, whose root is also <sbml>."""
+    data = path.read_bytes()
+    return b"<sbml" in data and b"ListOfMoleculeTypes" not in data
+
+
+# The .net files git tracks (CI has those alone), and the SBML tests/data and
+# the examples hold.
+_MODELS = sorted(
+    str(p.relative_to(_REPO))
+    for p in [
+        *_net_corpus.TRACKED,
+        *filter(_is_sbml, (_REPO / "tests" / "data").rglob("*.xml")),
+        *(_REPO / "python" / "bngsim" / "examples" / "models").glob("*.sbml"),
+    ]
+)
+
+
+def test_the_corpus_here_is_large_enough_to_mean_something():
+    assert sum(p.endswith(".net") for p in _MODELS) >= 150
+    assert sum(not p.endswith(".net") for p in _MODELS) >= 20
+
+
+@pytest.mark.parametrize("model", _MODELS)
+def test_the_table_holds_every_switch_todays_code_handles(model):
+    """Each of today's root conditions and stops, read back, is a switch of
+    the table; and each switch of the table that today has no surface for has
+    a reason (it reads parameters only, no rate law reads it, it sits inside
+    another switch's condition, ...)."""
+    row = _oracle().check_one(_REPO / model)
+    for key in ("load_error", "table_error", "today_error"):
+        assert key not in row, row[key]
+    assert not row["today_only"], row["today_only"]
+    assert not row["today_unread"], row["today_unread"]
+    unexplained = [h for h in row["here_only"] if h["why"] == "unexplained"]
+    assert not unexplained, unexplained
