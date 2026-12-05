@@ -465,15 +465,19 @@ def _check_reads(probe: _Probe, table, st) -> dict:
 
 def _check_clocks(probe: _Probe, table) -> dict:
     """Each clock's rate against the engine's right-hand side: at each base,
-    the clocks held and every other species and the time moved, a clock's
-    derivative is one number, and 0 for one no reaction makes."""
+    the clocks at rate 0 held and every other species (the clocks a reaction
+    makes among them) and the time moved, a clock's derivative is one number,
+    and 0 for one no reaction makes. A rate that reads a made clock, which
+    grows, is not one number."""
     wrong, checked = [], 0
     if not len(table.clocks):
         return {"clocks_wrong": wrong, "clocks_checked": 0}
-    nonclock = ~probe.is_clock
+    np = probe.np
+    moved = np.ones(probe.n, dtype=bool)
+    moved[[c.species for c in table.clocks if not c.made]] = False
     rates: dict[int, list[list[float]]] = {c.species: [] for c in table.clocks}
     for y, t in probe.bases:
-        per = [probe.at(probe.draw(y, nonclock), t + dt) for dt in (0.0, 2.9, 31.0 + 5 * t)]
+        per = [probe.at(probe.draw(y, moved), t + dt) for dt in (0.0, 2.9, 31.0 + 5 * t)]
         if any(d is None for d in per):
             continue
         for c in table.clocks:
@@ -528,13 +532,18 @@ class _KindProbe:
     """Whether the ``if`` a comparison decides is continuous across the
     comparison's surface, at the model's parameters.
 
-    It walks a line through state and time (the time; each clock the
+    It walks lines through state and time (the time; each clock the
     condition reads; every species but the clocks scaled together; each
     species of the observables it reads) until the residual changes sign
     between two points, bisects to rounding, and asks whether the change is
-    a zero (the residual shrinks with the bracket) and not a pole. There it
-    reads the ``if`` on either side: the change in its value shrinks with the
-    bracket where it is continuous, and stays where it jumps."""
+    a zero (the residual shrinks with the bracket) or a pole (it grows), not
+    a jump of the residual itself. There it reads the ``if``'s two branches at the same points, on either side: their
+    difference shrinks with the bracket where the ``if`` is continuous, and
+    stays where it jumps. Reading the branches, not the ``if``, sees a jump
+    that another part of the condition hides at the probe's point
+    (``if(X > c && Y > d, ...)`` with Y below d)."""
+
+    _RANK = {None: 0, "continuous": 1, "unclear": 2, "jump": 3}
 
     def __init__(self, probe: _Probe, text, st):
         self.probe = probe
@@ -578,20 +587,30 @@ class _KindProbe:
         x = self.probe.value(text, t)
         return x if x is not None and math.isfinite(x) else None
 
-    def check(self, s, node) -> tuple[str, str]:
+    def check(self, s, node, every: bool) -> tuple[str, str]:
         """``(verdict, line)``: ``continuous``, ``jump``, ``unclear`` (the
         change shrinks, but slower than a continuous one with a slope), or
-        ``unchecked`` (no sign change found that is a zero)."""
+        ``unchecked`` (no sign change found that is a zero or a pole). With ``every``,
+        each sign change on each line is read, and the worst verdict kept: a
+        surface of several parts (``X*(Y - d) > 0``) is read on each part a
+        line crosses. A part no line crosses is not read."""
         st = self.st
-        g, v = st.to_exprtk(s.residual), st.to_exprtk(node)
+        texts = (st.to_exprtk(s.residual), st.to_exprtk(node.then), st.to_exprtk(node.otherwise))
+        worst, where = None, ""
         for y, t in self.probe.bases:
             for label, point, walk in self.lines(s, y, t):
-                verdict = self.walk(point, walk, g, v)
-                if verdict is not None:
-                    return verdict, label
-        return "unchecked", ""
+                for verdict in self.walk(point, walk, texts):
+                    if not every:
+                        return verdict, label
+                    if self._RANK[verdict] > self._RANK[worst]:
+                        worst, where = verdict, label
+                    if worst == "jump":
+                        return worst, where
+        return (worst or "unchecked"), where
 
-    def walk(self, point, walk, g, v) -> str | None:
+    def walk(self, point, walk, texts):
+        """The verdict at each sign change of the residual along ``walk``."""
+        g = texts[0]
         prev = None
         for x in walk:
             gx = self.value(point, x, g)
@@ -601,17 +620,17 @@ class _KindProbe:
             if gx == 0.0:
                 continue
             if prev is not None and (prev[1] > 0) != (gx > 0):
-                verdict = self.bracket(point, prev, (x, gx), g, v)
+                verdict = self.bracket(point, prev, (x, gx), texts)
                 if verdict is not None:
-                    return verdict
+                    yield verdict
             prev = (x, gx)
-        return None
 
-    def bracket(self, point, lo, hi, g, v) -> str | None:
+    def bracket(self, point, lo, hi, texts) -> str | None:
         """Bisect a sign change to rounding; the verdict there, or ``None``
-        where it is a pole or the values give out. A point where the
+        where the residual jumps there or the values give out. A point where the
         residual is exactly 0 is stepped around, not stopped at: a branch
         may be 0/0 on the surface itself."""
+        g, then, otherwise = texts
         width = abs(hi[0] - lo[0])
         wide = None
         for _ in range(80):
@@ -637,15 +656,29 @@ class _KindProbe:
                 hi = (mid, gm)
         if wide is None:
             return None
-        if max(abs(lo[1]), abs(hi[1])) > 1e-3 * max(abs(wide[0][1]), abs(wide[1][1])):
-            return None  # it grows toward the change: a pole, or no zero there
-        near = [self.value(point, x, v) for x in (lo[0], hi[0])]
-        far = [self.value(point, x, v) for x in (wide[0][0], wide[1][0])]
-        if any(x is None for x in near + far):
+        # A zero shrinks with the bracket, and a pole grows; the switch's
+        # surface holds both, and the if switches at each. A residual that
+        # does neither jumps there, at another switch's surface (a floor in
+        # it), which is that switch's to read.
+        g_near = max(abs(lo[1]), abs(hi[1]))
+        g_far = max(abs(wide[0][1]), abs(wide[1][1]))
+        if 1e-3 * g_far < g_near < 1e3 * g_far:
             return None
-        d_near = abs(near[1] - near[0])
-        d_far = abs(far[1] - far[0])
-        size = max(abs(near[0]), abs(near[1]))
+
+        def apart(x):
+            """The branches at ``x``, and how far apart they are; ``None``
+            where either is not finite there (a branch may be read only on
+            its own side, as ``sqrt(X - c)``)."""
+            a, b = self.value(point, x, then), self.value(point, x, otherwise)
+            return None if a is None or b is None else (abs(a - b), max(abs(a), abs(b)))
+
+        near = [d for d in (apart(lo[0]), apart(hi[0])) if d is not None]
+        far = [d for d in (apart(wide[0][0]), apart(wide[1][0])) if d is not None]
+        if not near or not far:
+            return None
+        d_near = max(d for d, _ in near)
+        d_far = max(d for d, _ in far)
+        size = max(v for _, v in near)
         if d_near == 0.0 or d_near <= _SHRINK * d_far or d_near <= 1e-9 * size:
             return "continuous"
         if d_near >= 0.5 * d_far:
@@ -653,20 +686,25 @@ class _KindProbe:
         return "unclear"
 
 
+# The constructs whose kind is read from the ``if`` they decide.
+_DECIDING = ("compare", "truth", "inrange", "equal", "not_equal")
+
+
 def _check_kinds(probe: _Probe, text, table, trees, st) -> dict:
     """Each comparison's kind against the engine's values across its surface.
 
     A bend says the ``if`` it decides is continuous across the surface for
     every value of the parameters, so a jump at the model's own is a bend
-    misread. A jump is the safe reading; how many of those are continuous at
-    the model's parameters is counted (the pass cannot show they are for
-    every value), up to 40 a model."""
+    misread; every sign change the walks find is read. A jump is the safe
+    reading; how many of those are continuous at the model's parameters is
+    counted (the pass cannot show they are for every value), up to 40 a
+    model, each at the first sign change found."""
     kp = _KindProbe(probe, text, st)
     wrong: list[dict] = []
     counts = collections.Counter()
     jumps_probed = 0
     for s in table:
-        if s.construct not in ("compare", "truth") or s.reads == "parameter":
+        if s.construct not in _DECIDING or s.reads == "parameter":
             continue
         node = _deciding_if(trees[(s.where, s.owner)], s.path, st)
         if node is None:
@@ -675,7 +713,7 @@ def _check_kinds(probe: _Probe, text, table, trees, st) -> dict:
             if jumps_probed >= 40:
                 continue
             jumps_probed += 1
-        verdict, line = kp.check(s, node)
+        verdict, line = kp.check(s, node, every=s.kind == "bend")
         counts[f"{s.kind}: {verdict}"] += 1
         if s.kind == "bend" and verdict == "jump":
             wrong.append({"switch": repr(s), "line": line})

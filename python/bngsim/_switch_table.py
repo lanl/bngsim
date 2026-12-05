@@ -625,9 +625,16 @@ def _number(n: Node) -> float | None:
 # be shown not 0 on the component, and a factor that can be infinite (a log, a
 # division the polynomial could not take in, a power a parameter sets) shown
 # finite there. Names are read as free: each one any value, whatever another
-# name holds. A quantity of parameters alone is read as neither 0 nor
-# infinite: so what is shown holds for every value of the parameters but a set
-# of measure zero (``K + X`` at ``X = c`` is 0 only where ``K = -c``).
+# name holds, where the species they read are linearly independent (two names
+# for one species are not) and no factor holds a step, a clamp or a choice,
+# which may hold one value over a region. A quantity of parameters alone is
+# read as neither 0 nor infinite: so what is shown holds for every value of
+# the parameters and the start but a set of measure zero (``K + X`` at
+# ``X = c`` is 0 only where ``K = -c``; a clock made at rate 1 from 0 is
+# ``time()``, and so 0 where ``time()`` is, only at that start).
+#
+# A residual can change sign through a pole too (``1 - c/X`` at ``X = 0``),
+# which is a surface of its own: see :func:`_poles_held`.
 
 # How deep a proof that a factor is finite, or not 0, may go before it is read
 # as not shown.
@@ -648,8 +655,27 @@ _POLE_FREE = frozenset(
     )
 )  # fmt: skip
 # Built-ins finite wherever their arguments are and their first argument is
-# not 0.
+# not 0 (``root``'s second, too).
 _POLE_AT_ZERO = frozenset(("log", "ln", "log10", "log2", "pow", "root"))
+# Built-ins that may hold one value over a region of their arguments.
+_FLAT = frozenset(
+    (
+        "ceil", "clamp", "equal", "floor", "frac", "iclamp", "inrange", "mand",
+        "max", "min", "mod", "mor", "not", "not_equal", "rint", "round",
+        "roundn", "sgn", "sign", "trunc",
+    )
+)  # fmt: skip
+# Built-ins of one argument that are 0 where it is 0, and finite near it.
+_ZERO_AT_ZERO = frozenset(
+    (
+        "asin", "asinh", "atan", "atanh", "erf", "expm1", "log1p", "sin", "sinh",
+        "sqrt", "tan", "tanh",
+    )
+)  # fmt: skip
+# Built-ins of one argument that are 1 where it is 0.
+_ONE_AT_ZERO = frozenset(("cos", "cosh", "exp"))
+# Built-ins of one argument that are 0 where it is 1.
+_ZERO_AT_ONE = frozenset(("log", "ln", "log10", "log2"))
 
 
 @dataclass(frozen=True, eq=False)
@@ -816,20 +842,31 @@ def _finite_quotient(m: _Monomial, comp: _Component, model: _Model, strict: bool
     return True
 
 
-def _zero_on(p: _Poly, comp: _Component, model: _Model, strict: bool) -> bool:
-    """Whether ``p`` is 0 on one component: see :func:`_vanishes_on`."""
+def _zero_on(p: _Poly, comp: _Component, model: _Model, strict: bool, depth: int = 0) -> bool:
+    """Whether ``p`` is 0 on one component: see :func:`_vanishes_on`. A
+    built-in whose value on the component is known (``sin(u)`` 0 where ``u``
+    is, ``exp(u)`` 1) is put in as that value."""
     rest: _Poly = {}
     for m, c in p.items():
         hit = False
+        kept: list[tuple[tuple, float]] = []
         for f, e in m:
             if f in comp.zeros:
+                value: float | None = 0.0
+            elif f[0] == "a":
+                value = _atom_value_on(f, comp, model, strict, depth)
+            else:
+                value = None
+            if value == 0.0:
                 if e < 0:
                     return not strict
                 hit = True
-            elif strict and not _factor_finite_on(f, e, comp, model, 0):
-                return False
+            elif value != 1.0:
+                if strict and not _factor_finite_on(f, e, comp, model, depth):
+                    return False
+                kept.append((f, e))
         if not hit:
-            rest[m] = c
+            rest = _poly_add(rest, {tuple(kept): c})
     if not rest:
         return True
     m = _multiple(rest, comp.poly)
@@ -837,6 +874,106 @@ def _zero_on(p: _Poly, comp: _Component, model: _Model, strict: bool) -> bool:
         return True
     candidates = sorted({f for m in comp.poly for f, _ in m if not model.is_constant(f)})
     return any(_solved(rest, comp.poly, v, model) == {} for v in candidates)
+
+
+def _atom_value_on(
+    f: tuple, comp: _Component, model: _Model, strict: bool, depth: int
+) -> float | None:
+    """A built-in's value on a component, where its argument shows it: 0 for
+    ``sin(u)`` and its kin where ``u`` is 0, 1 for ``exp(u)``, ``cos(u)`` and
+    ``cosh(u)``, 0 for ``log(u)`` where ``u`` is 1; else ``None``."""
+    if depth > _MAX_DEPTH:
+        return None
+    key = (f, comp.key, strict)
+    memo = model.value_memo
+    if key in memo:
+        return memo[key]
+    memo[key] = None  # while it is open
+    node, kids = model.atom_info(f)
+    out = None
+    if isinstance(node, Func) and len(kids) == 1:
+        (u,) = kids
+        if node.name in _ZERO_AT_ONE:
+            u = _poly_add(u, {(): 1.0}, -1.0)
+        known = (
+            node.name in _ZERO_AT_ZERO or node.name in _ONE_AT_ZERO or node.name in _ZERO_AT_ONE
+        )
+        if known and _zero_on(u, comp, model, strict, depth + 1):
+            out = 1.0 if node.name in _ONE_AT_ZERO else 0.0
+    memo[key] = out
+    return out
+
+
+def _free(total: _Poly, comp: _Component, model: _Model) -> bool:
+    """Whether the factors of ``total`` and of the component's polynomial take
+    their values apart from one another, so that ``total``, not 0 as a
+    polynomial, is 0 on the surface only on a set of measure zero: each one
+    smooth (:meth:`_Model.smooth`), the names and time among them reading
+    linearly independent sums of species and time, and every other factor
+    reading nothing another does."""
+    factors = sorted(
+        {f for p in (total, comp.poly) for m in p for f, _ in m if not model.is_constant(f)}
+    )
+    forms: list[dict] = []
+    for f in factors:
+        if not model.smooth(f):
+            return False
+        form = model.linear_form(f)
+        if form is not None:
+            forms.append(form)
+            continue
+        support = model.support(f)
+        if any(h != f and _meets(support, model.support(h)) for h in factors):
+            return False
+    return _independent(forms)
+
+
+def _independent(forms: list[dict]) -> bool:
+    """Whether sums of species, each a dict of weights, are linearly
+    independent: Gaussian elimination, a weight within 1e-9 of the largest
+    read as 0."""
+    basis: list[tuple[tuple, dict]] = []
+    for form in forms:
+        row = dict(form)
+        top = max((abs(v) for v in row.values()), default=0.0)
+        for pivot, b in basis:
+            c = row.get(pivot, 0.0)
+            if c:
+                for k, v in b.items():
+                    row[k] = row.get(k, 0.0) - c * v
+        row = {k: v for k, v in row.items() if abs(v) > 1e-9 * top}
+        if not row:
+            return False
+        pivot = max(sorted(row), key=lambda k: abs(row[k]))
+        p = row[pivot]
+        basis.append((pivot, {k: v / p for k, v in row.items()}))
+    return True
+
+
+def _poles_held(p: _Poly, g: _Poly, model: _Model) -> bool:
+    """Whether ``p``, the difference of an ``if``'s branches, is shown 0
+    where its condition's residual ``g`` can change sign through a pole, not
+    a zero (``1 - c/X`` at ``X = 0``, ``(X-c)/sin(X-c)^2`` at ``X = c``): ``g``
+    holds no factor that may be infinite, but for a negative power of a factor
+    that may be 0, on whose zero set ``p`` is shown 0 as on a component."""
+    if not p:
+        return True
+    for f, e in sorted({(f, e) for m in g for f, e in m}):
+        if model.is_constant(f):
+            continue
+        if e > 0:
+            if f[0] in ("a", "p") and not _factor_finite_on(f, e, _EVERYWHERE, model, 0):
+                return False
+            continue
+        if _nonzero_on(_base(f), _EVERYWHERE, model, 0):
+            continue
+        if f[0] == "p":
+            poles = _find_components(_base(f), model)
+        else:
+            poles = [_Component(_base(f), frozenset((f,)), True, ("pole", f), model.support(f))]
+        if not poles or not all(_zero_on(p, c, model, True) for c in poles):
+            return False
+    return True
 
 
 def _finite_on(p: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
@@ -900,13 +1037,7 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
             continue
         if not total:
             return False
-        if all(
-            model.is_constant(f)
-            or (f[0] in ("s", "t") and not comp.single)
-            or not _meets(model.support(f), comp.support)
-            for m in total
-            for f, _ in m
-        ):
+        if _free(total, comp, model):
             return True
     return False
 
@@ -914,8 +1045,9 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
 def _atom_finite_on(f: tuple, comp: _Component, model: _Model, depth: int) -> bool:
     """Whether a subtree kept whole is shown finite on a component: free of
     it, or a node finite wherever its children are, they shown finite (and an
-    argument a pole is at shown not 0)."""
-    if not _meets(model.support(f), comp.support):
+    argument a pole is at shown not 0). Free of it means reading nothing it
+    reads, and smooth: ``1/max(Y - d, 0)`` is infinite over a region."""
+    if not _meets(model.support(f), comp.support) and model.smooth(f):
         return True
     node, kids = model.atom_info(f)
 
@@ -940,6 +1072,8 @@ def _atom_finite_on(f: tuple, comp: _Component, model: _Model, depth: int) -> bo
     if isinstance(node, Func):
         if node.name in _POLE_FREE:
             return finite(*kids)
+        if node.name == "root":  # root(x, n), x to the power 1/n
+            return finite(*kids) and all(nonzero(k) for k in kids)
         if node.name in _POLE_AT_ZERO:
             return finite(*kids) and nonzero(kids[0])
         if node.name == "log1p":
@@ -1063,7 +1197,9 @@ class _Model:
         self._atoms: dict[tuple, int] = {}
         self._atom_info: list[tuple[Node, list[_Poly]]] = []
         self._support: dict[tuple, frozenset] = {}
+        self._smooth: dict[tuple, bool] = {}
         self.finite_memo: dict[tuple, bool] = {}
+        self.value_memo: dict[tuple, float | None] = {}
         self.components_memo: dict[int, tuple[_Poly, list[_Component]]] = {}
 
     def forget_reads(self) -> None:
@@ -1306,10 +1442,76 @@ class _Model:
             return any(len(p) == 1 and p.get((), 0.0) > 0 for p in kids)
         return False
 
+    def smooth(self, f: tuple) -> bool:
+        """Whether a factor takes each of its values only on a set of measure
+        zero: it holds no step, clamp or choice (``floor``, ``max``, an ``if``,
+        a table), which may hold one value over a whole region, so that a
+        polynomial in it may be 0 there."""
+        memo = self._smooth
+        stack = [f]
+        while stack:
+            g = stack[-1]
+            if g in memo:
+                stack.pop()
+                continue
+            leaf, parts = self._smooth_parts(g)
+            if leaf is None:
+                todo = [h for h in parts if h not in memo]
+                if todo:
+                    stack.extend(todo)
+                    continue
+                leaf = all(memo[h] for h in parts)
+            memo[g] = leaf
+            stack.pop()
+        return memo[f]
+
+    def _smooth_parts(self, f: tuple) -> tuple[bool | None, list[tuple]]:
+        kind = f[0]
+        if kind == "t":
+            return True, []
+        if kind == "k":
+            return False, []
+        if kind == "s":
+            return f[1] not in self.tables, []
+        if kind == "p":
+            return None, [h for m, _ in f[1] for h, _ in m]
+        node, kids = self._atom_info[f[1]]
+        if isinstance(node, (If, Compare, Logic, TableFunction, Call)) or (
+            isinstance(node, Func) and node.name in _FLAT
+        ):
+            return False, []
+        if isinstance(node, Arith) and node.op == "%":
+            return False, []
+        return None, [h for p in kids for m in p for h, _ in m]
+
+    def linear_form(self, f: tuple) -> dict | None:
+        """A name, or time, as the sum of species (and time) it reads, with
+        its weights; ``None`` for any other factor. Two names that read the
+        same species are tied: SBML's loader gives an assignment rule's
+        species an observable of its own name beside the species it reads."""
+        if f[0] == "t":
+            return {("t",): 1.0}
+        if f[0] != "s":
+            return None
+        name = f[1]
+        if name in self.parameters or self.has_body(name) or name in self.tables:
+            return None
+        if name in self.observables:
+            form: dict = {}
+            for i, w in self.observables[name]:
+                form[("x", i)] = form.get(("x", i), 0.0) + float(w)
+            return form or {("n", name): 1.0}
+        if name in self.species_index:
+            return {("x", self.species_index[name]): 1.0}
+        return {("n", name): 1.0}
+
 
 _NO_SWITCHES: Mapping[int, tuple] = MappingProxyType({})
 # What a factor that may be anything depends on.
 _ANYTHING = frozenset(("*",))
+# Every state and time, as a component no factor is 0 on: a factor finite or
+# not 0 on it is so everywhere.
+_EVERYWHERE = _Component({}, frozenset(), False, ("everywhere",), _ANYTHING)
 
 # The states of a node on _to_poly's stack.
 _ENTER, _CHILDREN, _BODY = 0, 1, 2
@@ -1893,7 +2095,9 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model) -> str:
     if s.deciding_if is None:
         return "jump"
     branches = _poly_add(poly(s.deciding_if.then), poly(s.deciding_if.otherwise), -1.0)
-    return "bend" if _vanishes_on(branches, g, model, "all") else "jump"
+    if _vanishes_on(branches, g, model, "all") and _poles_held(branches, g, model):
+        return "bend"
+    return "jump"
 
 
 def _marks(

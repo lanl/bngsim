@@ -239,7 +239,31 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         ("if(X > c, (X - c)/(1 + exp(-X)), 0)", "bend"),
         ("if(X > c, (X - c)/max(Y, 0.01), 0)", "bend"),
         ("if(time() < c + d, k*((time() - c)/d)^(n - 1)*(1 - (time() - c)/d), 0)", "bend"),
-        ("if(X/Y > c, X/Y - c, 0)", "bend"),
+        ("if(X > c, (X - c)/exp(Y), 0)", "bend"),
+        ("if(X/c > 1, X - c, 0)", "bend"),
+        # A divisor that is 0 over a region (a step, a clamp, a choice) is not
+        # read as a free factor, 0 only on a set of measure zero.
+        ("if(X > c, (X - c)/max(Y - d, 0), 0)", "jump"),
+        ("if(X > c, (X - c)/floor(Y), 0)", "jump"),
+        ("if(X > c, (X - c)/if(Y > d, 1, 0), 0)", "jump"),
+        # root(x, n) is x^(1/n): its pole is at n = 0.
+        ("if(X > c, (X - c)*root(Y, X - c), 0)", "jump"),
+        # A built-in whose value on the surface its argument shows.
+        ("if(X > c, sin(X - c)*Y, 0)", "bend"),
+        ("if(X > c, exp(X - c) - 1, 0)", "bend"),
+        ("if(X > c, log(X/c), 0)", "bend"),
+        ("if(X > c, cos(X - c) - 1, 0)", "bend"),
+        ("if(X > c, sin(X) - sin(c), 0)", "jump"),
+        # A residual that changes sign through a pole switches there too: 1 -
+        # c/X at X = 0, where X - c is -c; X/Y - c at Y = 0, where X - c*Y is
+        # X and X/Y - c not finite; (X - c)/sin(X - c)^2 at X = c itself.
+        ("if(1 - c/X > 0, X - c, 0)", "jump"),
+        ("if(1 - c/X > 0, X*(X - c), 0)", "bend"),
+        ("if(X/Y > c, X/Y - c, 0)", "jump"),
+        ("if(X/Y > c, X - c*Y, 0)", "jump"),
+        ("if(X/Y > c, Y*(X - c*Y), 0)", "bend"),
+        ("if((X - c)/sin(X - c)^2 > 0, (X - c)/sin(X - c)^2, 0)", "jump"),
+        ("if(log(X) > c, log(X) - c, 0)", "jump"),
         # A residual that is a product is 0 where either factor is: the
         # branches must differ by 0 on each.
         ("if(X*Y > 0, X, 0)", "jump"),
@@ -261,6 +285,34 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
 def test_a_comparison_is_a_bend_exactly_where_the_if_it_decides_is_continuous(text, kind):
     # The comparison is the first switch; a max in a branch is one of its own.
     assert _table(text)[0].kind == kind
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        # A and B are both species 0, and Xo is X: a second name for what
+        # the surface reads is no free factor.
+        ("if(A > c, (A - c)/(B - c), 0)", "jump"),
+        ("if(Xo > c, (Xo - c)/(X - c), 0)", "jump"),
+        ("if(A + B > c, (A - B)/(A - B + Y), 0)", "jump"),
+        # T is X + Y: tied to the sum of two names, not to either.
+        ("if(T > c, (T - c)/(Xo + Yo - c), 0)", "jump"),
+        ("if(Xo + Yo > c, (Xo + Yo - c)/(T - c), 0)", "jump"),
+        ("if(Xo > c, (Xo - c)/(T - c), 0)", "bend"),
+        ("if(Xo > c, (Xo - c)/(Yo - c), 0)", "bend"),
+        # Two names other than the surface's, tied to each other.
+        ("if(Yo > c, (Yo - c)/(A - B + X - c), 0)", "jump"),
+    ],
+)
+def test_names_for_the_same_species_are_not_read_as_free(text, kind):
+    observables = (
+        ("A", ((0, 1.0),)),
+        ("B", ((0, 1.0),)),
+        ("Xo", ((0, 1.0),)),
+        ("Yo", ((1, 1.0),)),
+        ("T", ((0, 1.0), (1, 1.0))),
+    )
+    assert _table(text, observables=observables)[0].kind == kind
 
 
 def test_a_comparison_that_decides_no_if_is_a_jump():
@@ -613,6 +665,14 @@ def test_sqrt_of_abs_marks_both_sides():
         ("if(X > c, sqrt((X - c)/(X + c)), 0)", {(0, 0, "sqrt", False)}),
         ("if(X > c, log(X^2 - c^2), 0)", {(0, 0, "log", False), (0, 0, "log", True)}),
         ("if(X > 0, 1/(X*Y + X), 0)", {(0, 0, "/", True)}),
+        # An argument 0 on the surface by a built-in's value there.
+        ("if(X > c, sqrt(sin(X - c)), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X > c, sqrt(tanh(X - c)*Y), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X > c, sqrt(log(X/c)), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X > c, sqrt(exp(X - c) - 1), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X > c, sqrt(1 - cos(X - c)), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X > c, log(exp(X - c) - 1), 0)", {(0, 0, "log", False), (0, 0, "log", True)}),
+        ("if(X > c, 1/sin(X - c), 0)", {(0, 0, "/", True)}),
         # A residual that is a product: 0 where either factor is.
         ("if(X*Y > 0, sqrt(X), 0)", {(0, 0, "sqrt", False)}),
         # A kink to a power; two kinks on one surface, put on the same side;
@@ -636,6 +696,8 @@ def test_sqrt_of_abs_marks_both_sides():
         ("if(X > c, 1/(X - d), 0)", set()),
         ("sqrt(abs(X) - abs(X))", set()),
         ("sqrt(clamp(1, X, 5))", set()),
+        ("if(X > c, sqrt(cos(X - c)), 0)", set()),
+        ("if(X > c, sqrt(sin(X - d)), 0)", set()),
     ],
 )
 def test_a_branch_is_marked_where_it_feeds_a_restricted_operation_its_residual(text, marks):
@@ -771,19 +833,26 @@ begin parameters
     1 c  0.5
     2 k  2.0
     3 one  1.0
+    4 big  1000
 end parameters
 begin functions
     1 jump() if(Xo>c,1,0)
     2 bend() if(Xo>c,Xo-c,0)
     3 later() if(time()>c,1,0)
     4 fed() k*Xo
-    5 polar() if(Xo/(Xo*Xo-k)>0,Xo/(Xo*Xo-k),0)
+    5 polar() if(Xo/(Xo*Xo-k)>0,Xo*(Xo*Xo-k),0)
+    6 pole() if(Xo/(Xo*Xo-k)>0,Xo,0)
+    7 both() if(Xo>c&&Yo>big,1,0)
+    8 part() if(Xo*(Yo-c)>0,Xo,0)
+    9 stair() if(floor(Xo)>c,floor(Xo)-c,0)
+    10 grow() k*Wo
 end functions
 begin species
     1 X() 1
     2 Y() 1
     3 Z() 0
     4 W() 0
+    5 V() 0
 end species
 begin reactions
     1 1 2 jump #_R1
@@ -792,21 +861,33 @@ begin reactions
     4 0 3 fed #_R4
     5 0 4 one #_R5
     6 1 2 polar #_R6
+    7 1 2 pole #_R7
+    8 1 2 both #_R8
+    9 1 2 part #_R9
+    10 1 2 stair #_R10
+    11 0 5 grow #_R11
 end reactions
 begin groups
     1 Xo  1
+    2 Yo  2
+    3 Wo  4
 end groups
 """
 
 
 def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
-    """A positive control for the oracle's engine checks: a jump listed as a
-    bend, a switch on a species or on time listed as reading parameters only
-    (or one on a species as reading time or a clock), a species whose rate
-    reads another listed as a clock, a clock a reaction makes listed as one at
-    rate 0, and a unit-rate counter of today's left out of the clocks are each
-    found; the table as the pass builds it is not, a pole of a residual
-    included."""
+    """A positive control for the oracle's engine checks. Each of these is
+    found: a jump listed as a bend, where the residual changes sign through a
+    zero, through a pole, on one part of a surface of two, or where another
+    part of the condition hides the jump at the probe's point; a switch on a
+    species or on time listed as reading parameters only (or one on a
+    species as reading time or a clock); a species whose rate reads state,
+    or a clock that grows, listed as a clock; a clock a reaction makes listed
+    as one at rate 0; and a unit-rate counter of today's left out of the
+    clocks. The table as the pass builds it is caught by none: a bend
+    continuous through a zero and a pole of its residual, and one whose
+    residual only jumps (at the floor's surface, which is the floor's), are
+    not."""
     import dataclasses
 
     import bngsim
@@ -819,18 +900,26 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     text = st.ModelText.of(model)
     table = st.read_switches(text)
     trees = {(w, o): t for w, o, t in st._expressions(st._Model(text))}
-    by_owner = {s.owner: s for s in table}
-    assert {o: (s.kind, s.reads) for o, s in by_owner.items()} == {
-        "jump": ("jump", "state"),
-        "bend": ("bend", "state"),
-        "later": ("jump", "time"),
-        "polar": ("bend", "state"),
+    compares = {(s.owner, st.to_exprtk(s.residual)): s for s in table if s.construct == "compare"}
+    assert {k: (s.kind, s.reads) for k, s in compares.items()} == {
+        ("jump", "Xo-c"): ("jump", "state"),
+        ("bend", "Xo-c"): ("bend", "state"),
+        ("later", "time()-c"): ("jump", "time"),
+        ("polar", "Xo/(Xo*Xo-k)"): ("bend", "state"),
+        ("pole", "Xo/(Xo*Xo-k)"): ("jump", "state"),
+        ("both", "Xo-c"): ("jump", "state"),
+        ("both", "Yo-big"): ("jump", "state"),
+        ("part", "Xo*(Yo-c)"): ("jump", "state"),
+        ("stair", "floor(Xo)-c"): ("bend", "state"),
     }
     assert [(c.name, c.made) for c in table.clocks] == [("W()", True)]
 
     def view(**changes):
         switches = tuple(
-            dataclasses.replace(s, **changes[s.owner]) if s.owner in changes else s for s in table
+            dataclasses.replace(s, **changes[key])
+            if (key := f"{s.owner}:{st.to_exprtk(s.residual)}") in changes
+            else s
+            for s in table
         )
         clocks = changes.get("clocks", table.clocks)
         doctored = dataclasses.replace(table, switches=switches, clocks=clocks)
@@ -838,30 +927,36 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
 
     clean = view()
     assert not clean["reads_wrong"] and not clean["clocks_wrong"] and not clean["kinds_wrong"]
-    # The pole of polar's residual is no surface: its if is continuous at 0.
-    assert clean["kinds"] == {"jump: jump": 2, "bend: continuous": 2}
+    bends = {k: v for k, v in clean["kinds"].items() if k.startswith("bend")}
+    assert bends == {"bend: continuous": 2, "bend: unchecked": 1}
 
-    wrong = view(jump={"kind": "bend"})["kinds_wrong"]
-    assert [w["switch"] for w in wrong] == [
-        repr(dataclasses.replace(by_owner["jump"], kind="bend"))
-    ]
+    for key in ("jump:Xo-c", "pole:Xo/(Xo*Xo-k)", "both:Xo-c", "part:Xo*(Yo-c)"):
+        wrong = view(**{key: {"kind": "bend"}})["kinds_wrong"]
+        owner, residual = key.split(":", 1)
+        assert [w["switch"] for w in wrong] == [
+            repr(dataclasses.replace(compares[(owner, residual)], kind="bend"))
+        ], key
 
-    wrong = view(jump={"reads": "parameter"}, later={"reads": "parameter"})["reads_wrong"]
-    assert sorted((w["reads"], tuple(w["moved_by"])) for w in wrong) == [
+    wrong = view(**{"jump:Xo-c": {"reads": "parameter"}, "later:time()-c": {"reads": "parameter"}})
+    assert sorted((w["reads"], tuple(w["moved_by"])) for w in wrong["reads_wrong"]) == [
         ("parameter", ("other species", "species")),
         ("parameter", ("time",)),
     ]
-    assert view(jump={"reads": "time"})["reads_wrong"]
-    assert view(jump={"reads": "clock"})["reads_wrong"]
+    assert view(**{"jump:Xo-c": {"reads": "time"}})["reads_wrong"]
+    assert view(**{"jump:Xo-c": {"reads": "clock"}})["reads_wrong"]
 
     (w,) = table.clocks
     z = st.Clock(species=2, name="Z()", observables=(), made=True, event_set=False)
-    wrong = view(clocks=(w, z))["clocks_wrong"]
-    assert [x["name"] for x in wrong] == ["Z()"]
+    v = st.Clock(species=4, name="V()", observables=(), made=True, event_set=False)
+    wrong = view(clocks=(w, z, v))["clocks_wrong"]
+    assert [x["name"] for x in wrong] == ["Z()", "V()"]
     wrong = view(clocks=(dataclasses.replace(w, made=False),))["clocks_wrong"]
     assert [(x["name"], x["made"]) for x in wrong] == [("W()", False)]
 
     missed = _oracle()._today_clocks_missed
     assert missed(model, table, switch_condition_scope) == []
     no_clocks = dataclasses.replace(table, clocks=())
-    assert missed(model, no_clocks, switch_condition_scope) == [{"name": "W()", "species": 3}]
+    assert missed(model, no_clocks, switch_condition_scope) == [
+        {"name": "W()", "species": 3},
+        {"name": "Wo", "species": 3},
+    ]
