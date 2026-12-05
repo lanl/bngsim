@@ -4,7 +4,8 @@
      BNG2.pl 2.9.3 wrote for it (bng_nf reference archive). A trivalent ligand and a
      bivalent receptor: the molecules a rule can fire on sit in aggregates of every
      size, so which one NFsim picks changes the observables. Used to show that
-     NFutil's process-wide RNG is shared across sessions (#1314). -->
+     NFutil's process-wide RNG was shared across sessions (#1314), and that a
+     session's picks now come from its own generator (#1438). -->
 <!-- Created by BioNetGen 2.9.3  -->
 <sbml xmlns="http://www.sbml.org/sbml/level3" level="3" version="1">
   <model id="model">

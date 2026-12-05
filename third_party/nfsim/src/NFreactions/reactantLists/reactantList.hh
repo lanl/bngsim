@@ -91,14 +91,16 @@ namespace NFcore
 			virtual void removeMappingSet(unsigned int mappingSetId);
 
 			/*!
-				Randomly selects a MappingSet from the list of available MappingSets.
+				Randomly selects a MappingSet from the list of available MappingSets,
+				drawing from rng, the owning System's generator.
 			 */
-			void pickRandom(MappingSet *&ms);
+			void pickRandom(MappingSet *&ms, NfsimRNG &rng);
 
 			/*!
-				Randomly selects a MappingSet from the population weighted list of available MappingSets.
+				Randomly selects a MappingSet from the population weighted list of available MappingSets,
+				drawing from rng, the owning System's generator.
 			 */
-			void pickRandomFromPopulation(MappingSet *&ms);
+			void pickRandomFromPopulation(MappingSet *&ms, NfsimRNG &rng);
 
 
 			/**

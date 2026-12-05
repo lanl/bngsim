@@ -1,0 +1,27 @@
+# The order of NFsim's random draws, picks included (bngsim issue #1438).
+#
+# 1000 A decay at k. Every A is like every other, so which one a firing picks
+# never shows in A, but the pick takes a number from the stream, so the draw it
+# comes from shows in every later waiting time. With the picks on the System's
+# generator, A at t = 0, 0.2, ..., 1 for seed 42 is NFsim 2.0.1's row (1000,
+# 817, 672, 551, 449, 374), and with v1143_compat=True it is NFsim 1.14.3's
+# (1000, 829, 689, 579, 485, 392): 1.14.3 drew every number from one generator.
+begin model
+begin parameters
+  k  1
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A()  1000
+end seed species
+begin observables
+  Molecules A A()
+end observables
+begin reaction rules
+  A() -> 0  k
+end reaction rules
+end model
+
+writeXML()

@@ -65,7 +65,12 @@ import bngsim
 import numpy as np
 import pytest
 
-_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _source_root import bngsim_source_root  # noqa: E402
+
+# The real tree, not run_tests.sh's stand-in: python/bngsim/ is not in the stand-in,
+# and a path resolved through its symlinks is not under it.
+_ROOT = bngsim_source_root() or Path(__file__).resolve().parents[2]
 
 # ```python … ``` and its ```py alias. Indented fences (inside a list item) are
 # not matched: docs/ has none, and an indented block's dedent is a guess.

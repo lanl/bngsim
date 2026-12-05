@@ -1,12 +1,11 @@
-"""NFsim refuses a seed its generators cannot hold (issue #1515).
+"""NFsim refuses a seed its generator cannot hold (issue #1515).
 
-NFsim seeds both its generators, the System's ``NfsimRNG`` and the
-process-wide ``MTRand``, as reference MT19937's ``init_genrand`` does: from
-the seed's low 32 bits. ``seed=2**32 + 12345`` therefore ran the
-``seed=12345`` trajectory bit for bit, while ``Result.seed`` and
-``session.seed`` reported 4294979641, so two runs that read as independent
-were one. Such a seed is now refused by name, as numpy's legacy MT19937
-refuses it. Seeds up to 2**32 - 1 run as before.
+NFsim seeds the System's ``NfsimRNG``, which every draw of a run comes from, as
+reference MT19937's ``init_genrand`` does: from the seed's low 32 bits.
+``seed=2**32 + 12345`` therefore ran the ``seed=12345`` trajectory bit for
+bit, while ``Result.seed`` and ``session.seed`` reported 4294979641, so two
+runs that read as independent were one. Such a seed is now refused by name, as
+numpy's legacy MT19937 refuses it. Seeds up to 2**32 - 1 run as before.
 """
 
 from __future__ import annotations
@@ -93,8 +92,7 @@ def test_a_refused_reinitialize_leaves_the_live_session(nfsim_xml):
     ``initialize(seed=2**32)`` replaced the session with seed 0's and
     reported 4294967296. Refused halfway through, the session goes on from
     where it was, as a seed-7 session that was never refused does; one put
-    back at t = 0 would run its first half again. The two run one after the
-    other, since every ``initialize`` reseeds NFsim's process-wide generator."""
+    back at t = 0 would run its first half again."""
     with bngsim.NfsimSession(str(nfsim_xml)) as session:
         session.initialize(seed=7)
         session.simulate(0.0, 5.0, n_points=6)

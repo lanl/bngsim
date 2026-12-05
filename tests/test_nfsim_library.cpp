@@ -132,9 +132,6 @@ static bool test_prepare_simulation(const string &xml_path) {
 static bool test_run_simulation(const string &xml_path) {
     cout << "  Test 3: Run simulation (1 second, 10 steps) ... ";
 
-    // Seed RNG for reproducibility
-    NFutil::SEED_RANDOM(12345);
-
     int suggestedTraversalLimit = -1;
     System *s = NFinput::initializeFromXML(
         xml_path, false, 200000, false,
@@ -147,6 +144,7 @@ static bool test_run_simulation(const string &xml_path) {
 
     s->registerOutputFileLocation("/dev/null");
     s->outputAllObservableNames();
+    s->seedRNG(12345);
     s->prepareForSimulation();
 
     // Run for 1 second with 10 output steps
@@ -167,8 +165,6 @@ static bool test_run_simulation(const string &xml_path) {
 static bool test_observable_access(const string &xml_path) {
     cout << "  Test 4: Observable access ... ";
 
-    NFutil::SEED_RANDOM(42);
-
     int suggestedTraversalLimit = -1;
     System *s = NFinput::initializeFromXML(
         xml_path, false, 200000, false,
@@ -181,6 +177,7 @@ static bool test_observable_access(const string &xml_path) {
 
     s->registerOutputFileLocation("/dev/null");
     s->outputAllObservableNames();
+    s->seedRNG(42);
     s->prepareForSimulation();
 
     // Try to get the number of molecule types (should be > 0 for any real model)
@@ -276,8 +273,6 @@ static bool test_tfun_parse_simulate(const string &xml_path) {
     std::filesystem::path tfun_xml_abs = std::filesystem::absolute(tfun_xml);
     CwdGuard cwd_guard(tfun_xml_abs.parent_path());
 
-    NFutil::SEED_RANDOM(42);
-
     int suggestedTraversalLimit = -1;
     System *s = NFinput::initializeFromXML(
         tfun_xml_abs.string(), false, 200000, false,
@@ -298,6 +293,7 @@ static bool test_tfun_parse_simulate(const string &xml_path) {
 
     s->registerOutputFileLocation("/dev/null");
     s->outputAllObservableNames();
+    s->seedRNG(42);
     s->prepareForSimulation();
 
     // Run a short simulation
@@ -481,7 +477,6 @@ static bool test_reserved_param_simulate(const string & /*xml_path*/) {
         return true;
     }
 
-    NFutil::SEED_RANDOM(42);
     int suggestedTraversalLimit = -1;
     System *s = NFinput::initializeFromXML(
         std::filesystem::absolute(xml).string(), false, 200000, false,
@@ -494,6 +489,7 @@ static bool test_reserved_param_simulate(const string & /*xml_path*/) {
 
     s->registerOutputFileLocation("/dev/null");
     s->outputAllObservableNames();
+    s->seedRNG(42);
     s->prepareForSimulation();
 
     // A(s~0) starts at 100 and is consumed by the frac*Atot reaction. Run long
@@ -516,8 +512,6 @@ static bool test_system_destruction(const string &xml_path) {
     cout << "  Test 8: System create/destroy cycle (3x) ... ";
 
     for (int i = 0; i < 3; i++) {
-        NFutil::SEED_RANDOM(i + 1);
-
         int suggestedTraversalLimit = -1;
         System *s = NFinput::initializeFromXML(
             xml_path, false, 200000, false,
@@ -530,6 +524,7 @@ static bool test_system_destruction(const string &xml_path) {
 
         s->registerOutputFileLocation("/dev/null");
         s->outputAllObservableNames();
+        s->seedRNG(i + 1);
         s->prepareForSimulation();
         s->sim(0.1, 2, false);
 
@@ -644,7 +639,6 @@ static bool test_partner_type_sites(const string & /*xml_path*/) {
             continue;
         }
 
-        NFutil::SEED_RANDOM(1);
         int suggestedTraversalLimit = -1;
         System *s = NFinput::initializeFromXML(
             std::filesystem::absolute(xml).string(), false, 200000, false,
@@ -657,6 +651,7 @@ static bool test_partner_type_sites(const string & /*xml_path*/) {
 
         s->registerOutputFileLocation("/dev/null");
         s->outputAllObservableNames();
+        s->seedRNG(1);
         s->prepareForSimulation();
 
         Observable *a = s->getObservableByName(tc.obs1);
@@ -749,9 +744,7 @@ static bool test_running_total_stays_near_its_sum(const string & /*xml_path*/) {
     }
     s->registerOutputFileLocation("/dev/null");
     s->outputAllObservableNames();
-    // The waiting times and the picks draw from the System's own generator,
-    // seeded here. NFutil's process-wide one only chooses the molecules a
-    // reaction acts on, and here a flip has one A to choose and a birth none.
+    // Every draw of the run comes from the System's own generator, seeded here.
     // The result does not hang on the seed: every cycle rounds the same way.
     s->seedRNG(1);
     s->prepareForSimulation();
@@ -803,6 +796,92 @@ static bool test_running_total_stays_near_its_sum(const string & /*xml_path*/) {
         return false;
     }
     cout << "OK (off by " << drift << " after " << cycles << " cycles)" << endl;
+    return true;
+}
+
+// ─── Test 13: a System's run hangs on its own seed alone ─────────────────────
+// Every draw of a run, the molecules a reaction acts on included, comes from
+// the System's NfsimRNG (NFsim carry 27; bngsim GH #1438, RuleWorld/nfsim#125).
+// The picks drew from NFutil's process-wide generator, so seedRNG() alone did
+// not fix a trajectory: reseeding that generator, or drawing from it, partway
+// through a run moved the run's later picks. In tlbr_shared_rng.xml the
+// molecules a rule can fire on sit in aggregates of every size, so the pick
+// shows in the counts. A third run at another seed shows the counts move with
+// the System's seed, so the first two agreeing is not for want of a draw.
+static bool tlbr_counts(const string &xml, unsigned long seed, bool disturbNFutil,
+                        vector<int> &counts) {
+    NFutil::SEED_RANDOM(1);
+    int suggestedTraversalLimit = -1;
+    System *s = NFinput::initializeFromXML(std::filesystem::absolute(xml).string(), true,
+                                           200000, false, suggestedTraversalLimit, true, false);
+    if (s == nullptr) {
+        cout << "FAILED (initializeFromXML returned nullptr)" << endl;
+        return false;
+    }
+    s->registerOutputFileLocation("/dev/null");
+    s->outputAllObservableNames();
+    s->seedRNG(seed);
+    s->prepareForSimulation();
+    s->stepTo(5.0);
+    if (disturbNFutil) {
+        for (int i = 0; i < 1000; i++)
+            NFutil::RANDOM(1.0);
+        NFutil::SEED_RANDOM(12345);
+    }
+    s->stepTo(10.0);
+    counts.clear();
+    for (const char *name : {"Clusters", "LRmotif", "Lmonomer", "Rmonomer"}) {
+        Observable *o = s->getObservableByName(name);
+        if (o == nullptr) {
+            cout << "FAILED (observable " << name << " not found)" << endl;
+            delete s;
+            return false;
+        }
+        counts.push_back(o->getCount());
+    }
+    delete s;
+    return true;
+}
+
+static bool test_run_hangs_on_its_own_seed(const string & /*xml_path*/) {
+    cout << "  Test 13: a System's run hangs on its own seed alone ... ";
+
+    const string name = "tlbr_shared_rng.xml";
+    const string configured = string(NFSIM_TEST_DATA_DIR) + "/" + name;
+    const string relative = string("../../../tests/data/nfsim/") + name;
+    string xml;
+    for (const auto &c : {configured, relative}) {
+        if (file_exists(c)) {
+            xml = c;
+            break;
+        }
+    }
+    if (xml.empty()) {
+        cout << "FAILED (" << name << " not found; tried " << configured << " and "
+             << relative << ")" << endl;
+        return false;
+    }
+
+    vector<int> quiet, disturbed, otherSeed;
+    if (!tlbr_counts(xml, 7, false, quiet) || !tlbr_counts(xml, 7, true, disturbed) ||
+        !tlbr_counts(xml, 8, false, otherSeed))
+        return false;
+    auto show = [](const vector<int> &v) {
+        string out;
+        for (int c : v)
+            out += (out.empty() ? "" : " ") + std::to_string(c);
+        return out;
+    };
+    if (quiet != disturbed) {
+        cout << "FAILED (seed 7 gave " << show(quiet) << ", and " << show(disturbed)
+             << " with NFutil's generator drawn from and reseeded at t = 5)" << endl;
+        return false;
+    }
+    if (quiet == otherSeed) {
+        cout << "FAILED (seeds 7 and 8 both gave " << show(quiet) << ")" << endl;
+        return false;
+    }
+    cout << "OK" << endl;
     return true;
 }
 
@@ -863,6 +942,7 @@ int main(int argc, char *argv[]) {
     run(test_reserved_param_simulate);
     run(test_partner_type_sites);
     run(test_running_total_stays_near_its_sum);
+    run(test_run_hangs_on_its_own_seed);
     run(test_system_destruction);
 
     cout << "\n=== Results: " << passed << " passed, " << failed << " failed ===" << endl;

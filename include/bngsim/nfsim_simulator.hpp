@@ -45,10 +45,11 @@ namespace bngsim {
 // relative file= is made absolute against the XML's directory in the copy
 // NFsim reads); std::cout/std::cerr are redirected for the duration of each
 // NFsim call and restored on every exit path, which also captures C++ output
-// from other threads in that window (C stdio is not redirected); and which
-// molecule a rule fires on is drawn from NFutil's process-wide Mersenne
-// Twister, reseeded by every prepare, so interleaved sessions do not each
-// reproduce their seed where those molecules differ (aggregation models).
+// from other threads in that window (C stdio is not redirected). Random draws
+// are not process-wide: every draw of a run, the molecule a rule fires on
+// included, comes from its own System's generator, so a seeded session
+// reproduces its trajectory whatever other sessions are prepared or run in
+// between (#1438).
 //
 // Usage:
 //   NfsimSimulator sim("model.xml");

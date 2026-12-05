@@ -1,0 +1,41 @@
+# A reactant pick must not reuse the number that chose the rule (bngsim issue
+# #1438; RuleWorld/nfsim#124).
+#
+# B binds either of two A's that differ only in t, at the same rate, so the
+# bound counts of A(t~0) and A(t~1) should agree, about 87 each at t = 0.1. A
+# second binding rule, C + D, sits beside it, so the choice of rule is a real
+# draw. NFsim picked the reactant from a process-wide generator that bngsim
+# seeded with the session's seed, the same seed as the System's generator, so
+# the two streams ran in step: the A was picked with the number that had chosen
+# B + A, which falls in the low part of the total, and A(t~0) and A(t~1) came
+# out about 7 and 166.
+begin model
+begin parameters
+  k1  1e-3
+  k2  1e-3
+end parameters
+begin molecule types
+  A(b,t~0~1)
+  B(a)
+  C(d)
+  D(c)
+end molecule types
+begin seed species
+  A(b,t~0)  1000
+  A(b,t~1)  1000
+  B(a)      1000
+  C(d)      2000
+  D(c)      1000
+end seed species
+begin observables
+  Molecules A0_bound A(b!+,t~0)
+  Molecules A1_bound A(b!+,t~1)
+  Molecules CD       C(d!+)
+end observables
+begin reaction rules
+  B(a) + A(b) -> B(a!1).A(b!1)  k1
+  C(d) + D(c) -> C(d!1).D(c!1)  k2
+end reaction rules
+end model
+
+writeXML()

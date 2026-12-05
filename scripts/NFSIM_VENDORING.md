@@ -96,6 +96,7 @@ carry they replace.
 | 0024 product molecularity | #132, #133 → #139, #138 (on top of #103) | Drop only part of it. Upstream runs the product-side test only under complex bookkeeping (`transformationSet.cpp`, #103's `-no-bscb`), where the carry runs it however bookkeeping is set. An `NfsimSession(..., block_same_complex_binding=False)` turns that off, and in that mode upstream would open rings again: keep that half or refuse the mode. Upstream also still fires a rule whose product pattern holds a molecule joined to its reactant pattern by `.` alone (`A(b!1).B(a!1).C(c) -> A(b).C(c) + B(a)` on A-B-C with C bonded to B: 100 → 39 where BioNetGen gives no reaction), so check 0024's fixtures for that shape too. |
 | 0025 rates held until a firing is done | #115 → #117 (in v2.0.0) | Drop. |
 | 0026 total propensity summed afresh | #123, #130 → #128, #131 (in v2.0.0) | Reduce; don't drop yet. #131 adds the update count that #130 asked for. But the carry never sums afresh a total that is not finite, and the host relies on that: its check of a total that is not finite needs the NaN to still be there (the comment above that check in `nfsim_simulator.cpp`, GH #1818, #1788). Upstream's `getCheckedAtot` has no such guard and sums afresh every 4096 updates, so a passing `inf` can be cleared before the host looks (read from the code, not run). Keep that guard. The carry also keeps the peak at every update and tests the fall before a pick as well as before a draw; on an empty pick upstream's plain `stepTo` goes to the stopping time, and only its time-table branch draws again. |
+| 0027 picks from the System's generator | #124, #125 → 9a2b938 (in v2.0.0) | Drop. Upstream draws every pick from the System's `NfsimRNG`, the thinning of a whole-complex deletion included (#149). bngsim's default selector matches the v2.0.1 CLI draw for draw on the carry's fixtures (`tests/data/nfsim/pick_*.xml`, `tlbr_shared_rng.xml`), so the pinned rows in `python/tests/test_nfsim_pick_rng.py` should hold across the refresh unless another carry's change reaches them. |
 
 The exit→throw carries (0002, 0005, 0019) have to be audited over the whole
 range a refresh takes, `1a54f387..v2.0.1`, not just v2.0.1's own changes.
@@ -270,6 +271,22 @@ Current carry topics:
   to the count, moving `stepTo`'s redraw on an empty pick into the time-table
   carry (upstream's `stepTo` goes to the stopping time there), and drop it only
   once RuleWorld/nfsim#130 is fixed upstream (GH #519)
+- every reactant pick drawn from the owning System's `NfsimRNG`, the stream the
+  waiting time and the choice of reaction draw from:
+  `ReactantList::pickRandom` and `pickRandomFromPopulation`, the RuleMonkey
+  pair pick (unreachable here: nothing turns RuleMonkey mode on), and the
+  whole-complex thinning draw in `ReactionClass::fire`. They drew from NFutil's
+  process-wide Mersenne Twister, which the host reseeded at every prepare, so a
+  session prepared between two segments of another moved the other's picks;
+  and seeded with the same value as the System's stream, it ran in step with
+  it, so a bimolecular rule's reactant was picked with the number that had
+  chosen the rule (GH #1438; RuleWorld/nfsim#124, #125). The host no longer
+  reseeds NFutil's generator. With the picks on one stream, the v1.14.3
+  selector draws in 1.14.3's order again; it matches 1.14.3's trajectories
+  exactly where nothing else has changed since 1.14.3 (a population pick takes
+  a draw now and took none in 1.14.3). This is upstream 9a2b938, in v2.0.0,
+  written against the pinned base; drop it when the base moves past v2.0.0
+  (GH #519)
 
 Not a carry, but tied to the vendored NFsim: bngsim refuses, by name, the rate
 laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`
@@ -410,6 +427,8 @@ Expected carry order:
     (GH #1666, GH #1672; RuleWorld/nfsim#123, fixed upstream by
     RuleWorld/nfsim#128 as `7501f675` without the count, which
     RuleWorld/nfsim#130 asks for)
+27. every reactant pick drawn from the System's generator, not NFutil's
+    process-wide one (GH #1438; upstream 9a2b938, in v2.0.0)
 
 When you intentionally change the carry stack, regenerate the patch bundle
 afterward.

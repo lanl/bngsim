@@ -6297,7 +6297,7 @@ class Simulator:
             so consecutive ``run()`` calls produce independent
             trajectories. Pass an explicit integer for reproducibility,
             from 0 to 2**64 - 1, or to 2**32 - 1 under NFsim, whose
-            generators read 32 bits (issue #1515); a seed outside its
+            generator reads 32 bits (issue #1515); a seed outside its
             range raises ``ValueError``. The actual seed used is exposed
             via ``Result.seed``. For ``method="ode"`` it orders only
             simultaneous equal-priority events (GH #242).
