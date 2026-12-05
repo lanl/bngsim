@@ -611,8 +611,8 @@ def _number(n: Node) -> float | None:
     return values[0]
 
 
-# Built-ins of one argument whose value at a number ExprTk's compiler works
-# out: Python's ``math`` reads the same C library.
+# Built-ins of one argument whose value at a number the pass works out:
+# Python's ``math`` reads the same C library.
 _FOLDED_FUNCS: dict[str, Callable[[float], float]] = {
     "abs": abs, "acos": math.acos, "acosh": math.acosh, "asin": math.asin,
     "asinh": math.asinh, "atan": math.atan, "atanh": math.atanh, "ceil": math.ceil,
@@ -623,49 +623,100 @@ _FOLDED_FUNCS: dict[str, Callable[[float], float]] = {
     "tanh": math.tanh, "trunc": math.trunc,
 }  # fmt: skip
 
+# Nodes that read a name, the time, a model's function, a delayed value or a
+# table: never a number to ExprTk's compiler.
+_READS = (Sym, Time, Call, Delay, TableFunction)
+
 
 def _fold_kids(n: Node) -> tuple[Node, ...]:
-    if isinstance(n, (Neg, Arith)):
-        return n.children
-    if isinstance(n, Func) and n.name in _FOLDED_FUNCS and len(n.args) == 1:
-        return n.children
-    return ()
+    if isinstance(n, _READS) or (isinstance(n, Func) and not n.args):
+        return ()
+    return n.children
+
+
+def _worked_out(f: Callable[[], float]) -> float:
+    """``f()``, or NaN where it fails or is not a finite real number: a
+    number the compiler works out that the pass does not."""
+    try:
+        v = f()
+    except (KeyError, ArithmeticError, ValueError):
+        return math.nan
+    if isinstance(v, complex) or not math.isfinite(v):
+        return math.nan
+    return float(v)
+
+
+_COMPARE: dict[str, Callable[[float, float], bool]] = {
+    "<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
+    ">": lambda a, b: a > b, ">=": lambda a, b: a >= b,
+    "==": lambda a, b: a == b, "!=": lambda a, b: a != b,
+}  # fmt: skip
+_TRUTH: dict[str, Callable[[bool, bool], bool]] = {
+    "and": lambda a, b: a and b, "&": lambda a, b: a and b,
+    "or": lambda a, b: a or b, "|": lambda a, b: a or b,
+    "nand": lambda a, b: not (a and b), "nor": lambda a, b: not (a or b),
+    "xor": lambda a, b: a != b, "xnor": lambda a, b: a == b,
+}  # fmt: skip
 
 
 def _fold_one(n: Node, values: list[float | None]) -> float | None:
     if isinstance(n, (Num, Const)):
         return n.value
-    x = values[0] if values else None
-    if isinstance(n, Neg):
-        return None if x is None else -x
-    try:
-        if isinstance(n, Arith):
-            y = values[1]
-            if x is None or y is None:
-                if n.op == "*" and 0.0 in (x, y):
-                    return 0.0
-                if n.op == "/" and x == 0.0:
-                    return 0.0
-                return None
-            v = _ARITHMETIC[n.op](x, y)
-        elif isinstance(n, Func) and x is not None:
-            v = _FOLDED_FUNCS[n.name](x)
-        else:
+    if not values:
+        return None
+    if isinstance(n, If):
+        # ExprTk keeps only the branch a condition that is a number picks.
+        cond, then, other = values
+        if cond is None:
             return None
-    except (KeyError, ArithmeticError, ValueError):
+        if math.isnan(cond):
+            return math.nan if then is not None or other is not None else None
+        return then if cond != 0 else other
+    if isinstance(n, Arith) or (isinstance(n, Func) and n.name == "pow" and len(values) == 2):
+        op = n.op if isinstance(n, Arith) else "^"
+        x, y = values
+        if (op == "*" and 0.0 in (x, y)) or (op == "/" and x == 0.0):
+            return 0.0
+        if op == "^" and y == 0.0:
+            return 1.0
+        if x is None or y is None:
+            # A number not worked out may be 0, and 0*e, 0/e and e^0 are
+            # numbers.
+            maybe_0 = {"*": (x, y), "/": (x,), "^": (y,)}.get(op, ())
+            if any(v is not None and math.isnan(v) for v in maybe_0):
+                return math.nan
+            return None
+        return _worked_out(lambda: _ARITHMETIC[op](x, y))
+    nums = [v for v in values if v is not None]
+    if len(nums) < len(values):
         return None
-    if isinstance(v, complex) or not math.isfinite(v):
-        return None
-    return float(v)
+    if any(math.isnan(v) for v in nums):
+        return math.nan
+    if isinstance(n, Neg):
+        return -nums[0]
+    if isinstance(n, Compare):
+        return float(_COMPARE[n.op](nums[0], nums[1]))
+    if isinstance(n, Logic):
+        return float(_TRUTH[n.op](nums[0] != 0, nums[1] != 0))
+    if isinstance(n, Func) and n.name in ("max", "min"):
+        return max(nums) if n.name == "max" else min(nums)
+    if isinstance(n, Func) and n.name in _FOLDED_FUNCS and len(nums) == 1:
+        return _worked_out(lambda: _FOLDED_FUNCS[n.name](nums[0]))
+    return math.nan
 
 
 def _folded(n: Node, folds: dict) -> float | None:
     """``n``'s value where ExprTk's compiler reads it as a number, or
-    ``None``: numbers, arithmetic and built-ins of one argument, worked out,
-    and ``0*e``, ``e*0`` and ``0/e``, which it reads as 0 whatever ``e`` is
-    (``0/X`` is 0 at X = 0). It does not fold a 0 times a division
-    (``0*(1/X)`` is NaN at X = 0), so this errs toward a number, and so
-    toward a mark missed. Kept in ``folds``, by node id."""
+    ``None``. The compiler works out every node that reads no name (``(0 >
+    1)``, ``sgn(0)``); reads ``0*e``, ``e*0`` and ``0/e`` as 0 and ``e^0`` as 1
+    whatever ``e`` is (``0/X`` is 0 at X = 0); and keeps only the branch of an
+    ``if`` that a condition that is a number picks. The pass works out
+    arithmetic, comparisons, logic, ``max``, ``min`` and built-ins of one
+    argument, and gives NaN for any other number, which may be 0: a product,
+    a numerator or an exponent that holds one is read as a number too, as is
+    an ``if`` it decides. It does not fold a 0 times a division (``0*(1/X)``
+    is NaN at X = 0), so this errs toward a number, and so toward a mark
+    missed. Kept in ``folds``, by node id."""
     hit = folds.get(id(n))
     if hit is not None and hit[0] is n:
         return hit[1]
@@ -1099,7 +1150,7 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
         return False
     if all(model.is_constant(f) for m in q for f, _ in m):
         return True
-    if all(c > 0 and all(model.positive(f) for f, _ in m) for m, c in q.items()):
+    if _shown_positive(q, model):
         return True
     rest = {m: c for m, c in q.items() if not any(f in comp.zeros and e > 0 for f, e in m)}
     if not rest:
@@ -1918,6 +1969,11 @@ def _restricted_args(n: Node, folds: dict) -> list[tuple[str, Node, bool, bool]]
                 "arg-1": Arith("-", arg, _ONE),
             }[form]
             out.append((n.name, w, True, not finite_at_0))
+        if n.name == "logn" and len(n.args) == 2:
+            # log(x)/log(b): not a number below b = 0, and not finite at b = 1.
+            base = n.args[1]
+            out.append(("logn", base, True, False))
+            out.append(("logn", Arith("-", base, _ONE), False, True))
     elif isinstance(n, Arith) and n.op == "/":
         if _folded(n, folds) is None:
             out.append(("/", n.right, False, True))
@@ -2179,12 +2235,23 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model, reached: dict) -> str:
         # sqrt(X - k))`` is c below k), so its sides must meet at the
         # residual's edges too; an iclamp's bound that is not one gives the
         # other bound, so it may not have an edge. abs passes a value that
-        # is not a number on.
+        # is not a number on. Each changes side where its residual does
+        # through a pole, as a comparison does, so its sides must meet
+        # there too. A clamp whose bounds cross jumps from its lower bound to
+        # its upper one as its value passes the lower (``clamp(c, X, d)``
+        # with d below c), so they must be shown in order there; at the
+        # upper bound its value is the lower one on both sides.
         if s.sides is not None:
             p = _poly_add(poly(s.sides[0]), poly(s.sides[1]), -1.0)
         else:
             p = {(): 1.0}
-        held = _edges_held(p, s, poly, model, reached, edges=s.construct != "abs")
+        if s.construct == "clamp" and s.part == 0 and isinstance(s.node, Func):
+            lo, _, hi = s.node.args
+            if not _shown_positive(_poly_add(poly(hi), poly(lo), -1.0), model):
+                return "jump"
+        held = _poles_held(p, g, model) and _edges_held(
+            p, s, poly, model, reached, edges=s.construct != "abs"
+        )
         return "bend" if held else "jump"
     if s.construct == "table":
         if isinstance(s.node, TableFunction):
@@ -2203,6 +2270,12 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model, reached: dict) -> str:
     ):
         return "bend"
     return "jump"
+
+
+def _shown_positive(q: _Poly, model: _Model) -> bool:
+    """Whether ``q`` is shown above 0: a sum of positive numbers times
+    factors above 0 (see :meth:`_Model.positive`)."""
+    return bool(q) and all(c > 0 and all(model.positive(f) for f, _ in m) for m, c in q.items())
 
 
 def _edges_held(
@@ -2420,6 +2493,8 @@ def _marks(
                 wq = poly(w)
                 if _meets(model.poly_support(wq), support):
                     check(k, side, op, owner, node, wq, past, on, numerator(node, on, False))
+    # The operations come from sets, so the order is fixed here.
+    marks.sort(key=lambda m: (m.switch, m.side, m.op, m.owner, m.text, m.on_surface))
     return marks
 
 

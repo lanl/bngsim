@@ -43,15 +43,15 @@ expression's own names, oriented so that its first side holds where g > 0;
 | `a < b`, `a <= b` | 1 | b − a | `>`, `>=` | g = 0 | as above |
 | `a == b`, `a != b`, `equal`, `not_equal` | 1 | a − b | `==`, `!=` | g = 0 | as above |
 | a value read as a truth value, as in `if(x, 1, 2)` | 1 | x | `!=` | g = 0 | as above |
-| `max(a₁, …, aₙ)`, `min(…)` | n − 1, a left fold | max: the larger of the first k against the next; min: the next against the smaller | `>=` | g = 0 | a bend |
-| `abs(u)` | 1 | u | `>=` | g = 0 | a bend |
+| `max(a₁, …, aₙ)`, `min(…)` | n − 1, a left fold | max: the larger of the first k against the next; min: the next against the smaller | `>=` | g = 0 | a bend, but see below |
+| `abs(u)` | 1 | u | `>=` | g = 0 | a bend, but see below |
 | `sgn(u)`, `sign(u)` | 1 | u | `>` | g = 0 | a jump |
 | `floor`, `ceil`, `trunc`, `frac` | 1 | u | | each integer of g | a jump |
 | `round`, `rint` | 1 | u | | each half-integer | a jump |
 | `roundn(a, b)` | 1 | a·10^b | | each half-integer | a jump |
 | `mod(a, b)`, `a % b` | 1 | a/b | | each integer | a jump |
-| `clamp(lo, v, hi)` | 2 | v − lo, hi − v | `>=` | g = 0 | bends |
-| `iclamp(lo, v, hi)` | 3 | v − lo, hi − v, lo + hi − 2v | `>`, `>`, `>=` | g = 0 | a bend at either bound, a jump from lo to hi at their midpoint |
+| `clamp(lo, v, hi)` | 2 | v − lo, hi − v | `>=` | g = 0 | bends, but see below |
+| `iclamp(lo, v, hi)` | 3 | v − lo, hi − v, lo + hi − 2v | `>`, `>`, `>=` | g = 0 | a bend at either bound, but see below; a jump from lo to hi at their midpoint |
 | `inrange(lo, v, hi)` | 2 | v − lo, hi − v | `>=` | g = 0 | as a comparison |
 | a table function, `tfun(…)` or `tfun_<name>()` | 1 | its index | | each knot | a jump (`step`) or a bend (`linear`) |
 
@@ -71,8 +71,12 @@ is listed, and read as a jump: its residual jumps at the cut.
 
 ## Jump or bend
 
-A kink is a bend, unless it can change side at an edge (below). A comparison is
-a bend only where every expression it decides is continuous across its surface: the `if` it decides has two branches whose
+A kink is a bend, unless it can change side at a pole or an edge (below), or
+is a clamp whose bounds may cross. `clamp(lo, v, hi)` with hi below lo is lo
+for v below lo and hi above it; at v = hi it is lo on both sides. So its first
+switch is a bend only where hi − lo is shown above 0, as a sum is (below):
+`clamp(0, X, 1)` and `clamp(c, X, c + 1)` are bends, `clamp(c, X, d)` is a jump
+then a bend. A comparison is a bend only where every expression it decides is continuous across its surface: the `if` it decides has two branches whose
 difference is 0 on all of g = 0. The pass shows that from the expression,
 writing both as polynomials over the model's names, functions and derived
 parameters followed. Anything it cannot show is a jump.
@@ -85,9 +89,15 @@ parameters followed. Anything it cannot show is a jump.
   jumps by c. So where g holds a factor to a negative power that may be 0, the
   difference must be 0 on that factor's zero set as on a part, and g may hold
   no factor that may be infinite (a log, a `tan`, a power a parameter sets).
+  A kink changes side there too, and its value jumps: `max(-c, tanh(1/(X - k)))`
+  is −c below k and 1 above, and `tanh(max(0, 1/(X - k)))` is 0 below k and 1
+  above. Its sides differ by g, which is not 0 at a pole, so a kink whose
+  residual may have one is a jump, as the `if` it stands for would be:
+  `max(0, k*X/(c + X) - d)` at X = −c, but not `max(0, k*X/(1 + exp(X)) - d)`.
 - **Edges.** g can also stop being a number. Past the 0 of a root's argument,
-  a power's base where the power may not be whole, a log's, or the bounds of
-  `acos`, `asin`, `acosh` and `atanh`, g is not a number, a comparison of it
+  a power's base where the power may not be whole, a log's (and `logn(x, b)`'s
+  base b, as it is log(x)/log(b)), or the bounds of `acos`, `asin`, `acosh` and
+  `atanh`, g is not a number, a comparison of it
   is false (`!=` true), and the `if` can switch there as at a surface.
   `X^0.5 > c` with c < 0 holds at every X ≥ 0 and fails below, so
   `if(X^0.5 > c, X^0.5 - c, 0)` jumps by −c at X = 0.
@@ -235,10 +245,15 @@ divisor, `exp` and `atan` too, though not through a comparison, an `if`'s
 branch or `sgn`. So a division whose numerator is shown 0 on every part of the
 surface is marked wherever its NaN reaches: MODEL1006230121's
 `exp(-x/abs(x)*c*(x/x0)^2)` is marked on x = 0. Nothing reaches through a node
-ExprTk's compiler reads as a number. It folds `0*e`, `e*0` and `0/e` to 0
-whatever e is, so `0/X` and `k + log(X)*0` are not marked on X = 0. It does
-not fold a 0 times a division (`0*(1/X)` is NaN at X = 0), but the pass reads
-that as folded too: a mark missed, not a wrong one.
+ExprTk's compiler reads as a number. It works out every node that reads no name
+(`sgn(0)`, `(0 > 1)`, `max(0, 1)`); folds `0*e`, `e*0` and `0/e` to 0 and
+`e^0` to 1 whatever e is; and keeps only the branch of an `if` that a number
+decides. So `0/X`, `k + log(X)*0`, `(X^0 - 1)/X` and `if(1 > 0, 0, X)/X` are
+not marked on X = 0. The pass works out arithmetic, comparisons, logic, `max`,
+`min` and built-ins of one argument, and reads any other number as one that
+may be 0, so `round(0.2)/X` is not marked, though it is NaN at X = 0. ExprTk
+does not fold a 0 times a division (`0*(1/X)` is NaN at X = 0), but the pass
+reads that as folded too. Both are marks missed, not wrong ones.
 
 Either way, an argument is marked only where the pass shows it 0 on the
 surface, a built-in's value there put in as for a bend: `sqrt(sin(X - c))`,

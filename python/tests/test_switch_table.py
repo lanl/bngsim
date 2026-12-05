@@ -160,8 +160,13 @@ def test_an_n_ary_max_is_a_left_fold_with_a_switch_per_argument_after_the_first(
 
 def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
     lo, hi = _table("clamp(c, X, d)")
-    assert [(s.part, s.holds, s.kind) for s in (lo, hi)] == [(0, ">=", "bend"), (1, ">=", "bend")]
+    assert [(s.part, s.holds) for s in (lo, hi)] == [(0, ">="), (1, ">=")]
     assert _same(_residual(lo), "X-c") and _same(_residual(hi), "d-X")
+    # With d below c, clamp gives c below X = c and d above it; at X = d it
+    # gives c on both sides. Its bounds must be shown in order for a bend.
+    assert (lo.kind, hi.kind) == ("jump", "bend")
+    for text in ("clamp(0, X, 1)", "clamp(c, X, c + 1)", "clamp(0, X, exp(k))"):
+        assert [s.kind for s in _table(text)] == ["bend", "bend"], text
     # iclamp is continuous at either bound, and jumps from lo to hi at their
     # midpoint.
     parts = _table("iclamp(c, X, d)")
@@ -191,14 +196,28 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         # clamp drops a bound that is not a number, and iclamp gives the other
         # bound for it.
         ("clamp(sqrt(X - k), X, d)", ["jump", "bend"]),
-        ("clamp(c, X, sqrt(Y - k))", ["bend", "jump"]),
+        ("clamp(0, X, sqrt(Y - k) + 1)", ["jump", "jump"]),
         ("iclamp(sqrt(X - k), X, d)", ["jump", "bend", "jump"]),
+        # logn(x, b) is log(x)/log(b): not a number below b = 0, and 0 just
+        # above it.
+        ("max(0 - c, logn(2, X - k))", ["jump"]),
+        ("min(c, logn(2, X - k))", ["jump"]),
         # abs passes a value that is not a number on.
         ("abs(sqrt(X - k))", ["bend"]),
         ("abs(sqrt(X - k) - c)", ["bend"]),
         # Each changes side across atan2's cut, where the value jumps.
         ("abs(atan2(X - c, -1) - d)", ["jump"]),
         ("max(atan2(X - c, -1), d)", ["jump"]),
+        # Each changes side where its residual changes sign through a pole,
+        # and its value jumps there: max(-c, tanh(1/(X - k))) is -c below k
+        # and 1 above, clamp(0, 1/(X - k), 1) is 0 below k and 1 above, and
+        # tanh(max(0, 1/(X - k))) is 0 below k and 1 above.
+        ("max(0 - c, tanh(1/(X - k)))", ["jump"]),
+        ("max(0 - c, atan(1/(X - k)))", ["jump"]),
+        ("clamp(0, 1/(X - k), 1)", ["jump", "jump"]),
+        ("tanh(max(0, 1/(X - k)))", ["jump"]),
+        ("max(0, k*X/(c + X) - d)", ["jump"]),
+        ("max(0, k*X/(1 + exp(X)) - d)", ["bend"]),
     ],
 )
 def test_a_kink_may_change_side_where_its_residual_stops_being_a_number(text, kinds):
@@ -681,6 +700,16 @@ def _marks(*functions: str, **kw):
     return table, {(m.switch, m.side, m.op, m.on_surface) for m in table.marks}
 
 
+def test_a_table_s_marks_come_in_a_fixed_order():
+    # The operations under a branch are found as a set, whose order changes
+    # from run to run; the marks are sorted.
+    table = _table(
+        "if(X > c, sqrt(X - c) + log(X - c) + k/(X - c) + log2(X - c), sqrt(c - X) + k/(X - c))"
+    )
+    keys = [(m.switch, m.side, m.op, m.owner, m.text, m.on_surface) for m in table.marks]
+    assert len(keys) > 3 and keys == sorted(keys)
+
+
 def test_sqrt_of_abs_marks_both_sides():
     # BIOMD0000000373's sqrt(abs(x)): either sign of x, held past 0, is a
     # square root of a negative number.
@@ -831,6 +860,30 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > 0, 0*(1/X), 1)", set()),
         ("if(X > c, k + 0/((X - c)/(X - c)), 1)", set()),
         ("if(X > 0, (0*X + Y)/X, 1)", {(0, 0, "/", True)}),
+        # It works out every node that reads no name, keeps only the branch
+        # of an if a number decides, and reads e^0 as 1: each of these is 0
+        # at X = 0 in the engine.
+        ("if(X > 0, sgn(0)/X, 1)", set()),
+        ("if(X > 0, max(0, 0 - 1)/X, 1)", set()),
+        ("if(X > 0, (4 % 2)/X, 1)", set()),
+        ("if(X > 0, mod(4, 2)/X, 1)", set()),
+        ("if(X > 0, (0 > 1)/X, 1)", set()),
+        ("if(X > 0, (0 and 1)/X, 1)", set()),
+        ("if(X > 0, atan2(0, 1)/X, 1)", set()),
+        ("if(X > 0, if(1 > 0, 0, 1)/X, 1)", set()),
+        ("if(X > 0, if(1 > 0, 0, X)/X, 1)", set()),
+        ("if(X > 0, (X^0 - 1)/X, 1)", set()),
+        ("if(X > 0, (pow(X, 0) - 1)/X, 1)", set()),
+        ("if(X > 0, log2(1)/(X/X*erf(0) + erf(0)), 1)", set()),
+        # And these are not a number at X = 0.
+        ("if(X > 0, max(0, 1)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, (1 > 0)*Y/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, if(1 > 0, Y, 0)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, if(X > c, 0, 0)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, (0 and X)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, min(0, Y)/X, 1)", {(0, 0, "/", True)}),
+        # logn(x, b) is infinite at b = 1.
+        ("if(X > 0, logn(2, X + 1), 1)", {(0, 0, "logn", True)}),
     ],
 )
 def test_a_mark_on_the_surface_is_of_the_branch_s_value(text, marks):
