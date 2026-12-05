@@ -807,6 +807,26 @@ def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
         # A power above 0 of what is 0 on the surface is 0 there.
         (["abs(X - c)^1.5"], ["bend"]),
         (["abs(X)^1.5"], ["bend"]),
+        # A power that is a number at or above 0 is finite wherever its base
+        # is; one a parameter sets may be below 0, infinite where its base
+        # is 0, as it is below c here.
+        (["(max(0, X - c)^2)^0.75"], ["bend"]),
+        (["max(0, X - c)^k"], ["jump"]),
+        # A built-in of a number is that number: log(10) is no factor that
+        # may be 0, but sin(0) is 0.
+        (["max(0, X - c)/log(10)"], ["bend"]),
+        (["max(0, X - c)/sin(0)"], ["jump"]),
+        # The node's value is read as itself, not as either side, so a side
+        # that folds a term away keeps it: this is 0 below c, but near 1
+        # just above it, as (X - c)/(exp(X - c) - 1) is.
+        (["max(0, X - c)/(exp(X - c) - 1)"], ["jump"]),
+        # A copy of the node is the same value, and changes side with it.
+        (["max(0, X - c)^2/(k^2 + max(0, X - c)^2)"], ["bend", "bend"]),
+        (["max(0, X - c)/(1 - max(0, X - c))"], ["bend", "bend"]),
+        (["max(0, X - c)/max(0, X - c)"], ["jump", "jump"]),
+        # One that differs only in its residual is another value: where c - d
+        # is 1, the divisor is 0 at X = c.
+        (["max(0, X - c)/(1 - max(0, X - d))"], ["jump", "bend"]),
     ],
 )
 def test_a_bend_is_a_jump_where_what_reads_it_jumps(functions, kinds):

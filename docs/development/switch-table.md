@@ -127,13 +127,21 @@ parameters followed. Anything it cannot show is a jump.
   either side put in its place. Its two values must meet at the residual's
   poles and edges as an `if`'s branches must, and on the surface either their
   difference is shown 0 there, or the expression is shown continuous there as
-  a function of the node's value, which is the same from either side: each
-  part of it that the side changes shown finite, and each division or log
-  whose argument holds the node with that argument shown not 0, as `X/X` is
-  read as 1 but is not a number at X = 0 (a root is finite at 0, and at most
-  stops being a number past it). So `log(max(c, X))`,
-  `Y/max(c, X)` and `1/(1 - max(0, X - c))` are bends, and so are
-  `max(0, X - c)/X` and `max(0, X - c)*Y/(k + X)`, as X is c there.
+  a function of the node's value, which is the same from either side. For
+  that, the node's value is read as a factor of its own, never as either
+  side, so a side that would fold a term away keeps it:
+  `max(0, X - c)/(exp(X - c) - 1)` is 0 below c and near 1 just above it,
+  though its lower side reads as 0. A copy of the node in the expression,
+  the same text, is the same value: `max(0, X - c)^2/(k^2 + max(0, X - c)^2)`
+  reads one value twice. Each term that holds the value must be shown
+  finite on the surface, where the value is finite if a side is, and each
+  division or log whose argument holds it must have that argument shown not
+  0, as `X/X` is read as 1 but is not a number at X = 0 (a root is finite at
+  0, and at most stops being a number past it). A quantity that holds the
+  value is shown not 0 where it is with either side put in, as the sides are
+  equal there. So `log(max(c, X))`, `Y/max(c, X)` and `1/(1 - max(0, X - c))`
+  are bends, and so are `max(0, X - c)/X` and `max(0, X - c)*Y/(k + X)`, as
+  X is c there.
   Another switch in the expression is one factor, read as finite only where
   each of its values (an `if`'s branches, a kink's arguments) is shown
   finite, and each branch of an `if` and argument of a kink is read as an
@@ -144,8 +152,8 @@ parameters followed. Anything it cannot show is a jump.
   One that is infinite there inside the node is the node's own, read as its
   marks (below): `if(X > c, X - c + 1/(X - c), 1/(X - c))` is a bend marked on
   both sides. `tan(max(c, X))` is a jump, as a pole of tan is not shown away.
-  A function of numbers alone, such as `log(10)`, is not read as a number, so
-  `max(0, X - c)/log(10)` is a jump too. A rate that multiplies such an
+  A built-in of a number is that number: `max(0, X - c)/log(10)` is a bend,
+  and `max(0, X - c)/sin(0)` is a jump. A rate that multiplies such an
   expression by what cancels its pole, as a BNGL rate law `kd*abs(A)/A` times
   A does, is still listed as a jump: the pass reads each expression on its
   own.
@@ -160,8 +168,9 @@ parameters followed. Anything it cannot show is a jump.
   of positive terms, such as `1 + exp(-X)`; or a sum that, with the part
   solved, holds only names the part does not read (`X + Y` at X = c is
   `c + Y`). A log, a division the polynomial could not take in, and a power a
-  parameter sets are finite where their arguments are shown finite and, for
-  the first two, not 0; `root(x, n)` where n is not 0 either.
+  parameter sets are finite where their arguments are shown finite and not 0
+  (a power a parameter sets may be below 0); `root(x, n)` where n is not 0
+  either. A power that is a number at or above 0 is finite where its base is.
 - **A built-in's value on a part.** Where a built-in's argument is shown 0 on
   the part, it is put in at its value there: `sin(u)`, `tan(u)`, `sqrt(u)`, a
   power of u above 0 and their kin are 0, `exp(u)`, `cos(u)` and `cosh(u)` are

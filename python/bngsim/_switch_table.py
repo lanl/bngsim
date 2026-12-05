@@ -636,6 +636,11 @@ _READS = (Call, Delay, TableFunction)
 _ENGINE_FUNCS = frozenset(("ln", "rint", "round", "sign", "tgamma", "mratio"))
 
 
+# What a built-in of one argument is worth at a number, for a polynomial: the
+# engine's ``ln`` is ``log``, whatever its compiler folds.
+_NUMBER_FUNCS: dict[str, Callable[[float], float]] = {**_FOLDED_FUNCS, "ln": math.log}
+
+
 def _fold_kids(n: Node) -> tuple[Node, ...]:
     if isinstance(n, _READS) or (isinstance(n, Func) and n.name in _ENGINE_FUNCS):
         return ()
@@ -1189,6 +1194,21 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
     ``exp(X)`` on ``X = c`` is not, as ``exp(X) - exp(c)`` is 0 there)."""
     if not q or not _finite_on(q, comp, model, depth):
         return False
+    deferred = model.deferred
+    if deferred is not None and deferred[0] in model.poly_support(q):
+        # The node's value is the same from either side on the surface, so
+        # a quantity that holds it is not 0 there where it is not with one
+        # side put in.
+        v, sides = deferred
+        for side in sides:
+            put = _put_side(q, v, side, model)
+            if (
+                put is not None
+                and v not in model.poly_support(put)
+                and _nonzero_on(put, comp, model, depth + 1)
+            ):
+                return True
+        return False
     if all(model.is_constant(f) for m in q for f, _ in m):
         return True
     if _shown_positive(q, model):
@@ -1213,6 +1233,34 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
         if _free(total, comp, model):
             return True
     return False
+
+
+def _put_side(q: _Poly, v: tuple, side: dict, model: _Model) -> _Poly | None:
+    """``q`` with the factor ``v``, a switched node's value as itself, put
+    back as the node on one side (``side``, a mapping for :meth:`_Model.poly`):
+    in a power of a sum, and in a subtree kept whole, read again with that
+    side in. ``None`` where a power of the result is no polynomial."""
+    out: _Poly = {}
+    for m, c in q.items():
+        term: _Poly = {(): c}
+        for f, e in m:
+            base: _Poly | None
+            if f == v:
+                base = side[next(iter(side))]
+            elif v not in model.support(f):
+                base = {((f, 1.0),): 1.0}
+            elif f[0] == "p":
+                put = _put_side(_base(f), v, side, model)
+                base = None if put is None else _poly_scale(put, float(f[2]))
+            else:  # a subtree kept whole: what else holds v
+                base = model.poly(model.atom_info(f)[0], side)
+            power = None if base is None else _power(base, e, model.constant)
+            product = None if power is None else _poly_mul(term, power)
+            if product is None:
+                return None
+            term = product
+        out = _poly_add(out, term)
+    return out
 
 
 def _atom_finite_on(f: tuple, comp: _Component, model: _Model, depth: int) -> bool:
@@ -1240,10 +1288,10 @@ def _atom_finite_on(f: tuple, comp: _Component, model: _Model, depth: int) -> bo
         if node.op in ("/", "%"):
             return finite(*kids) and nonzero(kids[1])
         if node.op == "^":
-            return finite(*kids) and nonzero(kids[0])
+            return finite(*kids) and (_known_power(node.right) or nonzero(kids[0]))
         return finite(*kids)
     if isinstance(node, Func):
-        if node.name in _POLE_FREE:
+        if node.name in _POLE_FREE or (node.name == "pow" and _known_power(node.args[-1])):
             return finite(*kids)
         if node.name == "root":  # root(x, n), x to the power 1/n
             return finite(*kids) and all(nonzero(k) for k in kids)
@@ -1257,6 +1305,15 @@ def _atom_finite_on(f: tuple, comp: _Component, model: _Model, depth: int) -> bo
             one_off = _poly_add(kids[1], {(): 1.0}, -1.0)
             return finite(*kids) and nonzero(kids[0]) and nonzero(one_off)
     return False  # tan, tgamma, a model's function called with arguments, ...
+
+
+def _known_power(expo: Node) -> bool:
+    """Whether a power is a number at or above 0, so finite wherever its base
+    is (past a base's 0, a power that is not whole is not a number, which a
+    run names and a switch outside it reads as an edge). A power a parameter
+    sets may be below 0, and is not finite at its base's 0 then."""
+    e = _number(expo)
+    return e is not None and e >= 0
 
 
 def _meets(a: frozenset, b: frozenset) -> bool:
@@ -1372,6 +1429,10 @@ class _Model:
         self._support: dict[tuple, frozenset] = {}
         self._smooth: dict[tuple, bool] = {}
         self.finite_memo: dict[tuple, bool] = {}
+        # While :func:`_continuous_on` reads a switched node's value as a
+        # factor of its own: that factor, and the node's value on either
+        # side as a mapping for :meth:`poly`.
+        self.deferred: tuple[tuple, list[dict]] | None = None
         self.value_memo: dict[tuple, float | None] = {}
         self.components_memo: dict[int, tuple[_Poly, list[_Component]]] = {}
 
@@ -1572,6 +1633,8 @@ class _Model:
             return frozenset((("t",),)), []
         if kind == "k":
             return _ANYTHING, []
+        if kind == "v":
+            return frozenset((f,)), []  # a switched node's value, as itself
         if kind == "p":
             return None, [h for m, _ in f[1] for h, _ in m]
         if kind == "a":
@@ -1653,7 +1716,7 @@ class _Model:
         kind = f[0]
         if kind == "t":
             return True, []
-        if kind == "k":
+        if kind in ("k", "v"):
             return False, []
         if kind == "s":
             return f[1] not in self.tables, []
@@ -1771,6 +1834,14 @@ def _poly_node(model: _Model, n: Node, kids: list[_Poly]) -> _Poly:
     if isinstance(n, Neg):
         return _poly_scale(kids[0], -1.0)
     p: _Poly | None = None
+    if isinstance(n, Func) and len(kids) == 1 and n.name in _NUMBER_FUNCS:
+        x = kids[0]
+        if all(m == () for m in x):
+            # A built-in of a number is that number (``log(10)``), and a
+            # quantity of numbers that is 0 is no factor at all.
+            v = _worked_out(lambda: _NUMBER_FUNCS[n.name](x.get((), 0.0)))
+            if not math.isnan(v):
+                return {(): v} if v != 0 else {}
     if isinstance(n, Func) and n.name == "sqrt":
         p = _power(kids[0], 0.5, model.constant)
     elif isinstance(n, Func) and n.name == "pow" and len(kids) == 2:
@@ -2420,36 +2491,79 @@ def _reader_held(
         return True
     if _vanishes_on(p, g, model, "all") and _switches_finite(p, comps, sites, poly, model):
         return True
-    return meet and _continuous_on(tree, owner, plain, comps, model, reached)
+    return meet and _continuous_on(tree, owner, s, plain, comps, model, reached)
 
 
-def _continuous_on(tree, owner, plain, comps, model: _Model, reached) -> bool:
+def _continuous_on(tree, owner, s, plain, comps, model: _Model, reached) -> bool:
     """Whether ``tree`` is shown continuous on a surface as a function of a
-    switched node's value, the node on either side of it put in (``plain``):
-    each part of it that the node's side changes shown finite there, and
-    each operation not finite where its argument is 0 (a division, a log),
-    that argument holding the node, with it shown not 0 there, as ``X/X``,
-    read as 1, is not where X is 0. One finite at 0, as ``sqrt``, at most
-    stops being a number past it, which a run names and a switch outside
-    it reads as an edge. The two sides are equal on the surface, so
-    ``log(max(c, X))`` is ``log(c)`` there from either side."""
-    rs = [model.poly(tree, m) for m in plain]
-    common = {m: c for m, c in rs[0].items() if rs[1].get(m) == c}
-    for r in rs:
-        part = _poly_add(r, common, -1.0)
+    switched node's value, the node on either side of it put in (``plain``)
+    and the sides shown to meet there. The node's value is read as a factor
+    of its own, ``v``, the same from either side on the surface and finite
+    there where one side is. Each term that holds ``v`` must be shown finite
+    there, and each operation not finite where its argument is 0 (a
+    division, a log) whose argument holds ``v`` must have that argument
+    shown not 0 there: ``X/X`` is read as 1, but is not a number at X = 0.
+    A quantity that holds ``v`` is shown not 0 where it is with one side put
+    in, as the sides are equal there: ``log(max(c, X))`` is ``log(c)`` on
+    ``X = c``. Reading ``v`` as itself, never as either side, keeps what a
+    side would fold away: ``max(0, X - c)/(exp(X - c) - 1)`` is 0 below c
+    and 1 above, though its lower side reads as 0. One finite at 0, as
+    ``sqrt``, at most stops being a number past it, which a run names and a
+    switch outside it reads as an edge. An ``atan2`` that holds the node
+    jumps across its cut."""
+    nid = next(iter(plain[0]))
+    sides = [m[nid] for m in plain]
+    if not all(any(_finite_on(q, c, model, 0) for q in sides) for c in comps):
+        return False
+    v = ("v", id(s))
+    twins = _twins(_switched_node(s), tree, model)
+    as_v = dict.fromkeys(twins, v)
+    side_maps = [dict.fromkeys(twins, q) for q in sides]
+    model.deferred = (v, side_maps)
+    try:
+        r = model.poly(tree, as_v)
+        part = {m: c for m, c in r.items() if any(v in model.support(f) for f, _ in m)}
         if not all(_finite_on(part, c, model, 0) for c in comps):
             return False
-    for op, w, _, on, *_ in _ops_reached(tree, owner, model, reached):
-        if not on and op != "atan2":
+        for op, w, _, on, *_ in _ops_reached(tree, owner, model, reached):
+            if not on and op != "atan2":
+                continue
+            wv = model.poly(w, as_v)
+            if _frozen(wv) == _frozen(model.poly(w)):
+                continue  # it does not hold the node
+            if op == "atan2":
+                return False  # it jumps across its cut
+            if not all(_nonzero_on(wv, c, model, 0) for c in comps):
+                return False
+        return True
+    finally:
+        model.deferred = None
+        model.forget([as_v, *side_maps])
+
+
+def _twins(node: Node, tree: Node, model: _Model) -> list[int]:
+    """The ids of ``node`` and of each copy of it in ``tree`` and in the
+    functions and derived parameters ``tree`` reads: the same expression,
+    so the same value wherever the model is, which changes side where the
+    node does. ``max(0, X - c)^2/(k^2 + max(0, X - c)^2)`` reads one value
+    twice. Every name is the model's, bound the same everywhere: no loader
+    writes a function that takes arguments."""
+    out = {id(node)}
+    key = node._key()
+    names: set[str] = set()
+    stack = [tree]
+    while stack:
+        n = stack.pop()
+        if n is not node and type(n) is type(node) and n._key() == key and n == node:
+            out.add(id(n))
             continue
-        ws = [model.poly(w, m) for m in plain]
-        if _frozen(ws[0]) == _frozen(model.poly(w)):
-            continue  # it does not hold the node
-        if op == "atan2":
-            return False  # it jumps across its cut
-        if not any(all(_nonzero_on(q, c, model, 0) for c in comps) for q in ws):
-            return False
-    return True
+        if _is_name(n) and n.name not in names and model.has_body(n.name):
+            names.add(n.name)
+            body = model.body(n.name)
+            if body is not None:
+                stack.append(body)
+        stack.extend(n.children)
+    return sorted(out)
 
 
 def _infinite_on(
