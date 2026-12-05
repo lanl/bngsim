@@ -823,6 +823,7 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         # written. It does not fold a 0 times a division (0*(1/X) is NaN at
         # X = 0), and that mark is dropped too: a mark missed.
         ("if(X > 0, 0/X, 1)", set()),
+        ("if(X > 0, (1 - 1)/X, 1)", set()),
         ("if(X > 0, k + log(X)*0, 1)", {(0, 0, "log", False)}),
         ("if(X > 0, 0*k*Y/X, 1)", set()),
         ("if(X > 0, -(0*Y)/X, 1)", set()),
