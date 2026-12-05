@@ -220,8 +220,10 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         ("max(0, k*X/(1 + exp(X)) - d)", ["bend"]),
         # Values are read as real numbers, not as doubles: past X = 709.78,
         # exp(X)/(1 + exp(X)) is inf/inf, which max drops, so the engine's
-        # value falls from 1 to c there. The docs say so.
+        # value falls from 1 to c there. Past X = 745, exp(0 - X) is 0, and
+        # the quotient below is 0/0. The docs say so.
         ("max(c, exp(X)/(1 + exp(X)))", ["bend"]),
+        ("max(c, exp(0 - X)/exp(0 - X))", ["bend"]),
     ],
 )
 def test_a_kink_may_change_side_where_its_residual_stops_being_a_number(text, kinds):
@@ -921,10 +923,11 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > c, sgn((X - c)/(X - c)), 0)", set()),
         ("if(X*Y > 0, atan(Y/X), 0)", set()),
         # ExprTk's compiler reads 0*e, e*0 and 0/e as 0 where e is a name, a
-        # function or a larger tree: 0/X is 0 at X = 0. A past mark is read
-        # loosely, and stays. It does not fold a 0 beside an operation on two
-        # names or numbers (0*(1/X) and 0*(c*X) are NaN at X = 0), and the
-        # pass drops that mark too: a mark missed.
+        # function or most larger trees: 0/X is 0 at X = 0. A past mark is
+        # read loosely, and stays. It does not fold a 0 beside an operation on
+        # two names or numbers, nor beside some larger trees (0*(1/X) and
+        # (0*(c*X))/X are NaN at X = 0), and the pass drops that mark too: a
+        # mark missed.
         ("if(X > 0, 0/X, 1)", set()),
         ("if(X > 0, (1 - 1)/X, 1)", set()),
         ("if(X > 0, k + log(X)*0, 1)", {(0, 0, "log", False)}),
@@ -933,6 +936,7 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > 0, log2(1)*Y/X, 1)", set()),
         ("if(X > 0, 0*(1/X), 1)", set()),
         ("if(X > 0, (0*(c*X))/X, 1)", set()),
+        ("if(X > 0, (0*(sin(Y)*2))/X, 1)", set()),
         ("if(X > c, k + 0/((X - c)/(X - c)), 1)", set()),
         ("if(X > 0, (0*X + Y)/X, 1)", {(0, 0, "/", True)}),
         # It works out every node that reads no name, keeps only the branch

@@ -733,8 +733,9 @@ def _folded(n: Node, folds: dict) -> float | None:
     functions the engine adds (``ln(1)``, ``round(0.2)``). It reads ``e^0``
     as 1, and ``0 & e`` and ``1 | e`` as 0 and 1, whatever ``e`` is; ``0*e``,
     ``e*0`` and ``0/e`` as 0 where ``e`` is a name, a function, a negation or
-    a larger tree, but not an operation on two names or numbers (``0*(1/X)``
-    and ``0*(c*X)`` are NaN at X = 0); ``X/0`` as NaN (``0/0`` too, which an
+    most larger trees, but not an operation on two names or numbers, nor some
+    larger trees (``0*(1/X)`` and ``(0*(c*X))/X`` are NaN at X = 0, as is
+    ``(0*(sin(Y)*2))/X``); ``X/0`` as NaN (``0/0`` too, which an
     ``if`` reads as true); and it keeps only the branch of an ``if`` that a
     condition that is a number picks. The pass works out arithmetic,
     comparisons, logic, ``max``, ``min`` and built-ins of one argument, and

@@ -49,6 +49,11 @@ suite checks that list three ways:
      where the residual is not a number, or not finite, is stepped over, and a
      bisection that lands on one tries the next point of the bracket. A bend
      is read at every sign change the walks find, and a jump at the first.
+     At the same points it reads each expression that holds the bend, in it
+     or through the model's functions and derived parameters, and that holds
+     no switch listed as a jump (`abs(Xo - c)/(Xo - c)` holds the `abs`): such
+     an expression must not jump there either. One not finite beside the
+     surface is not read.
 
    And every one of today's unit-rate counters must be a clock of the table.
    These checks share nothing with the pass but its parser and its residuals.
@@ -89,7 +94,9 @@ tracks, and the third over the whole suite.
   surface of two, at a line's second sign change past a first where the `if`
   is continuous, where another part of the condition hides the jump at the
   probe's point, where the residual has a pole at 0 (`1 - c/Xo`), and where
-  it has one at a parameter (`1/(Xo - k)`); an equality is listed as a bend.
+  it has one at a parameter (`1/(Xo - k)`), and where a function that reads
+  it jumps, itself (`if(Xo > c, Xo - c, 0)/(Xo - c)`) or through another
+  function; an equality is listed as a bend.
   A switch on a species is listed as reading parameters only, time or a
   clock, and one on time as reading parameters only. A species whose rate
   reads the state, and one whose rate grows, are listed as clocks; a clock a
@@ -371,8 +378,15 @@ rather than helps. Only three models hold one in a switch the integration
 reads: BNGL's `poly`, one of the scan's two; MODEL1006230121, which writes the
 sign of x as `x/abs(x)`, 0/0 at x = 0, inside an `exp`; and the test network
 `edg_dynamic_rate_zero_obs`, whose rate is `k_consume*Pool/(Pool+0.0)`. The
-other 24 hold it in a function no rate law reads, such as an output. The
-scan's other, MODEL0478740924, holds its pole inside an `exp`: its branch
+other 24 hold it in a function no rate law reads, such as an output. One more
+network holds such a value in a rate with no mark: `d1`, whose `rf()` is
+`kd*abs(Atot)/Atot`, 0/0 at Atot = 0. D8 marks a division whose divisor
+holds a kink, and here the kink is in the numerator: the divisor is 0 on the
+surface whichever side is taken. The kink is listed as a jump, as `sgn` would
+be, since `rf()` is -kd below 0 and kd above. The reaction's rate, `rf()`
+times A, is `kd*abs(A)` and continuous, so here the jump costs speed, not
+safety. The scan's other,
+MODEL0478740924, holds its pole inside an `exp`: its branch
 `1 - exp(S0*y0^2/((a00*y0+a02*y2)*(epsilon-y0)^2))` is 1 on `y0 = epsilon`,
 and tends to 1 from its own side of `a00*y0 + a02*y2 = 0`, though on that
 surface itself the engine gives −inf. The pass does not mark it, as an `exp`

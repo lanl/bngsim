@@ -167,11 +167,13 @@ parameters followed. Anything it cannot show is a jump.
   is a bend, though it jumps where d = c, and a clock made at rate 1 from 0 is
   read apart from `time()`, though it equals it.
 - **Real numbers.** Values are read as real numbers, not as the computer's:
-  a value past what a double holds is not read. `exp` past about 709.78 is
-  infinite, so `exp(X)/(1 + exp(X))` is inf/inf, not a number, past
-  X = 709.78. `max(c, exp(X)/(1 + exp(X)))` drops it there and falls from 1 to
-  c, yet is a bend. Without the kink or the `if` around it, such a value is
-  not a number past that point, and a run that reaches it names it.
+  a value past what a double holds, or too small for one, is not read. `exp`
+  past about 709.78 is infinite, so `exp(X)/(1 + exp(X))` is inf/inf, not a
+  number, past X = 709.78. `max(c, exp(X)/(1 + exp(X)))` drops it there and
+  falls from 1 to c, yet is a bend. Likewise `exp(0 - X)` is 0 past about
+  X = 745, so `exp(0 - X)/exp(0 - X)` is 0/0 there. Without the kink or the
+  `if` around it, such a value is not a number past that point, and a run
+  that reaches it names it.
 
 So `if(X > c, X - c, 0)`, `if(X > c, X, c)`, `if(X > c, (X - c)^1.5, 0)`,
 `if(2*X > c, X - c/2, 0)`, `if(X^0.5 > c, X^0.5*(X^0.5 - c), 0)` and
@@ -275,9 +277,9 @@ surface is marked wherever its NaN reaches: MODEL1006230121's
 ExprTk's compiler reads as a number. It works out every node that reads no name
 (`sgn(0)`, `(0 > 1)`, `max(0, 1)`); folds `e^0` to 1, and its short-circuit
 `0 & e` and `1 | e` to 0 and 1, whatever e is; folds `0*e`, `e*0` and `0/e`
-to 0 where e is a name, a function, a negation or a larger tree, but not
-where it is an operation on two names or numbers (`0*(c*X)` and `0*(Y + 1)`
-are kept); folds `X/0` to NaN (`0/0` too, which an `if` reads as true); and
+to 0 where e is a name, a function, a negation or most larger trees, but
+not where it is an operation on two names or numbers, nor in some larger
+trees (`0*(c*X)`, `0*(Y + 1)` and `0*(sin(Y)*2)` are kept); folds `X/0` to NaN (`0/0` too, which an `if` reads as true); and
 keeps only the branch of an `if` that a number decides. So `0/X`, `k + log(X)*0`, `(X^0 - 1)/X` and `if(1 > 0, 0, X)/X` are
 not marked on X = 0. It never works out a model's function, nor one the engine
 adds (`ln`, `round`, `rint`, `sign`, `tgamma`, `mratio`), each a function with
@@ -354,7 +356,9 @@ slowest table in the corpus takes 0.9 s.
     time moved, is one number, and 0 for a clock no reaction makes;
   - no comparison listed as a bend decides an `if` whose two branches differ
     where the walk finds its surface, through a zero of the residual or a
-    pole, at every crossing the walk finds.
+    pole, at every crossing the walk finds; nor is read, through the model's
+    functions and derived parameters, by an expression whose value jumps
+    there, if that expression holds no switch listed as a jump.
 
   These share nothing with the pass but its parser and its residuals. They are
   one-sided: a part of a surface no walk crosses is not read.
