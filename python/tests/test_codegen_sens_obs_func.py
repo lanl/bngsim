@@ -372,7 +372,7 @@ class TestSensValueLines:
             }
         ]
         _obs, func = cg._sens_value_lines(data)
-        assert func[2] == "    func[1] = (((-1.0)*(p[1]*y[0]))) * 2.0;  /* fA */"
+        assert func[2] == "    func[1] = -1.0*(p[1]*y[0])*2.0;  /* fA */"
 
     @staticmethod
     def _mass_action(data):
@@ -393,7 +393,7 @@ class TestSensValueLines:
         engine's species factor reads it."""
         data = self._mass_action(_data([("fA", f"{cg._RATEOF_PREFIX}A * 2")]))
         _obs, func = cg._sens_value_lines(data)
-        assert func[1] == "    func[0] = (((-1.0)*p[0]*obs[0])) * 2.0;  /* fA */"
+        assert func[1] == "    func[0] = -1.0*p[0]*obs[0]*2.0;  /* fA */"
 
     def test_declines_where_no_observable_holds_the_reactant_alone(self):
         data = self._mass_action(_data([("fA", f"{cg._RATEOF_PREFIX}A * 2")]))
@@ -430,7 +430,7 @@ class TestSensValueLines:
             }
         ]
         _obs, func = cg._sens_value_lines(data)
-        assert func[1] == "    func[0] = ((0.0)) * 2.0;  /* fA */"
+        assert func[1] == "    func[0] = 0.0*2.0;  /* fA */"
 
     def test_writes_the_rate_into_the_guarded_value_text_too(self):
         """The value is printed from ``eval_expression`` (GH #333's zero-base
@@ -451,5 +451,5 @@ class TestSensValueLines:
         _obs, func = cg._sens_value_lines(data)
         assert cg._RATEOF_PREFIX not in func[2]
         assert func[2] == (
-            "    func[1] = ((y[0] == 0.0) ? (0.0) : ((((-1.0)*(p[1]*y[0]))) * 2.0));  /* fA */"
+            "    func[1] = ((y[0]==0.0) ? (0.0) : (-1.0*(p[1]*y[0])*2.0));  /* fA */"
         )

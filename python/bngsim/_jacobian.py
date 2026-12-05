@@ -3271,8 +3271,9 @@ def sympy_to_exprtk(expr, *, rewrites: bool = True) -> str | None:
 #     fails the whole emission (``None``) rather than referencing an undefined C
 #     variable — same fail-safe contract as the rest of the module.
 #   * **C idioms.** ``^``→``pow``/repeated multiply, ``if(c,t,f)``→ternary,
-#     word logicals→``&&``/``||``/``!``, ``abs``→``fabs``, ``min``/``max``→
-#     ``fmin``/``fmax``, integers→double literals (no C integer division).
+#     word logicals→``&&``/``||``/``!``, ``abs``→``bngsim_abs`` (ExprTk's, which
+#     keeps the sign of -0.0), ``Min``/``Max``→ nested ``fmin``/``fmax``,
+#     integers→double literals (no C integer division).
 
 _SYMPY_FUNC_TO_C = {
     "exp": "exp",
@@ -3406,7 +3407,9 @@ def _make_c_printer():
             return f"{mapped}({self.stringify(expr.args, ', ')})"
 
         def _print_Abs(self, expr):
-            return f"fabs({self._print(expr.args[0])})"
+            # ExprTk's abs, which keeps the sign of -0.0 where fabs does not
+            # (the generated source's prelude; lanl/bngsim #1919).
+            return f"bngsim_abs({self._print(expr.args[0])})"
 
         def _print_sign(self, expr):
             # double-valued signum ∈ {-1.0, 0.0, 1.0}; arises from d/dx |f|.
@@ -3679,7 +3682,7 @@ def differentiate_expression_output_partials(
     reference ``y[i]`` / ``obs[j]`` / ``p[k]`` / ``func[l]`` / ``t`` via the
     supplied ``*_cref`` maps, so they stay byte-consistent with the value codegen
     (``_emit_function_lines``). On a name collision across kinds, precedence
-    matches the value path's ``_build_ident_lookup_model``: function > observable
+    matches the value path's ``_codegen._c_names``: function > observable
     > species > parameter.
 
     ``deadline`` (GH #97) is a :func:`_derivation_clock` reading bounding the caller's
@@ -3716,7 +3719,7 @@ def differentiate_expression_output_partials(
         return _alias_keyword_param(n) if n in _PY_KEYWORD_PARAM_NAMES else n
 
     # Lowest precedence first so a higher-precedence kind overwrites on collision
-    # (mirrors _build_ident_lookup_model: param < species < observable < func).
+    # (mirrors _codegen._c_names: param < species < observable < func).
     kinds = (
         ("param", param_cref),
         ("species", species_cref),

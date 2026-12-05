@@ -154,10 +154,12 @@ def test_a_slow_bng2_is_stopped_with_the_command(tmp_path):
         "begin reaction rules\nA() -> 0 k\nend reaction rules\nend model\n"
     )
     env = {"BNGPATH": str(bng), "FAKE_PIDFILE": str(pidfile)}
+    # 15 s, as the compile tests: on a loaded machine the stop can fall while
+    # the model is still loading, before BNG2.pl has started.
     run, elapsed = _bngsim(
-        "run", str(model), "--network", "--t-end", "1", "--deadline", "4", "--json", env=env
+        "run", str(model), "--network", "--t-end", "1", "--deadline", "15", "--json", env=env
     )
-    error = _deadline_error(run, 4.0, elapsed, "generate")
+    error = _deadline_error(run, 15.0, elapsed, "generate")
     assert "generating the network" in error["message"]
     assert _gone(int(pidfile.read_text()))
 
@@ -460,10 +462,12 @@ def test_a_bng2_that_fails_after_writing_part_of_a_network_is_refused(tmp_path):
 @pytest.mark.skipif(shutil.which("perl") is None, reason="no perl to run the stand-in BNG2.pl")
 def test_bng2s_scratch_directory_is_removed_at_the_deadline(tmp_path):
     env, model = _bng2_standin(tmp_path, "sleep 120;\n")
+    # 15 s, as the compile tests: on a loaded machine the stop can fall while
+    # the model is still loading, before BNG2.pl has started.
     run, elapsed = _bngsim(
-        "run", str(model), "--network", "--t-end", "1", "--deadline", "4", "--json", env=env
+        "run", str(model), "--network", "--t-end", "1", "--deadline", "15", "--json", env=env
     )
-    _deadline_error(run, 4.0, elapsed, "generate")
+    _deadline_error(run, 15.0, elapsed, "generate")
     assert [
         p.name for p in (tmp_path / "tmp").iterdir() if p.name.startswith("bngsim-bngl-")
     ] == []
@@ -896,10 +900,12 @@ def test_the_deadline_stops_the_perl_under_a_wrapper(tmp_path):
         tmp_path, f"open(my $f, '>', '{pidfile}'); print $f $$; close $f; sleep 120;\n"
     )
     env["PATH"] = f"{_perl_wrapper(tmp_path)}{os.pathsep}{os.environ['PATH']}"
+    # 15 s, as the compile tests: on a loaded machine the stop can fall while
+    # the model is still loading, before BNG2.pl has started.
     run, elapsed = _bngsim(
-        "run", str(model), "--network", "--t-end", "1", "--deadline", "4", "--json", env=env
+        "run", str(model), "--network", "--t-end", "1", "--deadline", "15", "--json", env=env
     )
-    _deadline_error(run, 4.0, elapsed, "generate")
+    _deadline_error(run, 15.0, elapsed, "generate")
     assert _gone(int(pidfile.read_text()))
 
 

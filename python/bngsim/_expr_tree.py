@@ -92,7 +92,7 @@ from __future__ import annotations
 import math
 import re
 import struct
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -116,6 +116,7 @@ __all__ = [
     "Sym",
     "TableFunction",
     "Time",
+    "fold",
     "parse",
     "same_double",
     "to_exprtk",
@@ -627,9 +628,10 @@ def walk(node: Node) -> Iterator[Node]:
         stack.extend(reversed(n.children))
 
 
-def _fold(node: Node, combine: Callable[[Node, list], object]) -> object:
+def fold(node: Node, combine: Callable[[Node, list], object]) -> object:
     """``combine(n, [results of n's children])`` for every node, children
-    first, without recursion."""
+    first, without recursion: how a printer walks the tree (the ExprTk text
+    here, the C in ``_expr_c``)."""
     results: list = []
     stack: list[tuple[Node, bool]] = [(node, False)]
     while stack:
@@ -664,7 +666,7 @@ def _same_tree(a: Node, b: Node) -> bool:
 
 
 def _tree_hash(node: Node) -> int:
-    return _fold(node, lambda n, kids: hash((type(n).__name__, n._key(), *kids)))  # type: ignore[return-value]
+    return fold(node, lambda n, kids: hash((type(n).__name__, n._key(), *kids)))  # type: ignore[return-value]
 
 
 # ─── Lexer ────────────────────────────────────────────────────────────────────
@@ -873,8 +875,21 @@ def _strips(text: str, toks: list[_Tok], i: int) -> bool:
     )
 
 
+class _Either:
+    """Membership in either of two sets, without copying either."""
+
+    __slots__ = ("a", "b")
+
+    def __init__(self, a: AbstractSet[str], b: AbstractSet[str]) -> None:
+        self.a = a
+        self.b = b
+
+    def __contains__(self, x: object) -> bool:
+        return x in self.a or x in self.b
+
+
 def _insert_products(
-    text: str, toks: list[_Tok], symbols: AbstractSet[str], *, known: bool
+    text: str, toks: list[_Tok], symbols: Container[str], *, known: bool
 ) -> list[_Tok]:
     """ExprTk's implicit products, a ``*`` where its commutative inserter and
     its parser put one: between a number and a name or an opening bracket, a
@@ -1383,7 +1398,11 @@ def parse(text: str, *, symbols: AbstractSet[str] | None = None) -> Node:
     # neither step makes a token the other acts on.
     # The engine's constants are scalars of every model: '_pi(2)' is '_pi*2'.
     known = frozenset(symbols) if symbols is not None else frozenset()
-    scalars = known | _ENGINE_CONSTANTS
+    # Not 'known | _ENGINE_CONSTANTS', a copy: codegen parses every function
+    # body of a model against one set of symbols, which a genome-scale model
+    # holds hundreds of thousands of, and a copy per body was quadratic (the
+    # translator's GH #161). frozenset() of a frozenset is that frozenset.
+    scalars = _Either(known, _ENGINE_CONSTANTS)
     toks = _join(_insert_products(text, toks, scalars, known=symbols is not None))
     return _Parser(text, toks, known).parse()
 
@@ -1511,7 +1530,7 @@ def to_exprtk(node: Node | AlgebraicEquation, *, bracket_all: bool = False) -> s
         node = node.residual
     if not isinstance(node, Node):
         raise TypeError(f"not a node of the expression tree: {node!r}")
-    return _fold(node, _print_bracketed if bracket_all else _print_node)  # type: ignore[return-value]
+    return fold(node, _print_bracketed if bracket_all else _print_node)  # type: ignore[return-value]
 
 
 # ─── Value equality, bit for bit ──────────────────────────────────────────────

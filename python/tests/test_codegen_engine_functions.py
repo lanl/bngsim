@@ -25,7 +25,7 @@ import io
 import bngsim
 import numpy as np
 import pytest
-from bngsim._codegen import _replace_engine_calls
+from bngsim._codegen import CodegenDeclined, _c_names, _rate_law_c
 
 NET = """begin parameters
     1 k       0.1  # Constant
@@ -60,45 +60,64 @@ def _run(tmp_path, body: str, a0: float = 5.0, codegen: bool = False, t_end: flo
         )
 
 
-# ── The rewriter itself ──────────────────────────────────────────────────────
+# ── The C printer ────────────────────────────────────────────────────────────
+
+
+def _c(expr: str, names=("A", "B", "C", "k", "signal", "law")) -> str:
+    """The C for ``expr``, each of the model's ``names`` read as itself."""
+    return _rate_law_c(expr, _c_names({n: n for n in names}, {}, {}, {}))
 
 
 @pytest.mark.parametrize(
     "expr, expect",
     [
         ("k*sign(A)", "k*(((A) > 0.0) ? 1.0 : (((A) < 0.0) ? -1.0 : 0.0))"),
-        ("sgn(A-3)", "(((A-3) > 0.0) ? 1.0 : (((A-3) < 0.0) ? -1.0 : 0.0))"),
-        ("clamp(1,A,4)", "(((A) < (1)) ? (1) : (((A) > (4)) ? (4) : (A)))"),
-        ("sum(A,2,3)", "((A) + (2) + (3))"),
-        ("avg(A,2,3)", "(((A) + (2) + (3)) / 3.0)"),
-        ("mod(A-7,3)", "fmod((A-7), (3))"),
+        ("sgn(A-3)", "(((A-3.0) > 0.0) ? 1.0 : (((A-3.0) < 0.0) ? -1.0 : 0.0))"),
+        ("clamp(1,A,4)", "(((A) < (1.0)) ? (1.0) : (((A) > (4.0)) ? (4.0) : (A)))"),
+        ("sum(A,2,3)", "((A) + (2.0) + (3.0))"),
+        ("avg(A,2,3)", "(((A) + (2.0) + (3.0)) / 3.0)"),
+        ("mod(A-7,3)", "fmod((A-7.0), (3.0))"),
     ],
 )
 def test_each_engine_call_becomes_c(expr, expect):
-    assert _replace_engine_calls(expr) == expect
+    assert _c(expr) == expect
+
+
+@pytest.mark.parametrize(
+    "expr, expect",
+    [
+        ("law()", "law"),  # a .net calls a model function with empty parens
+        ("mod()", "mod"),  # ...one named mod among them, which the engine allows
+        ("k*signal", "k*signal"),  # a bare name, no call at all
+    ],
+)
+def test_a_name_of_the_model_s_is_the_model_s(expr, expect):
+    assert _c(expr, names=("k", "signal", "law", "mod")) == expect
 
 
 @pytest.mark.parametrize(
     "expr",
     [
-        "law()",  # a .net calls a model function with empty parens
-        "sum()",  # …including one that happens to be spelled like a built-in
-        "mysum(A,2)",  # a longer name that merely ends in one
-        "assign(x)",  # …or merely contains one
-        "k*signal",  # a bare identifier, no call at all
+        "mysum(A,2)",  # a call to a function codegen has no C for
+        "assign(B)",
         "sign(A,2)",  # an argument count the engine would have rejected
         "clamp(1,A)",
-        "mod()",  # a model function named mod, called as a .net calls one
         "mod(A)",
     ],
 )
-def test_what_the_rewriter_must_leave_alone(expr):
-    assert _replace_engine_calls(expr) == expr
+def test_a_call_with_no_c_declines(expr):
+    with pytest.raises(CodegenDeclined):
+        _c(expr)
 
 
-def test_nested_calls_are_rewritten_inside_out():
+def test_a_model_s_symbol_called_as_a_function_declines():
+    with pytest.raises(CodegenDeclined, match="called as a function"):
+        _c("mod(A)", names=("A", "mod"))
+
+
+def test_nested_calls_are_written_inside_out():
     """An engine call inside another one, and inside an if(), must be reached."""
-    out = _replace_engine_calls("sum(sgn(A), avg(B,C))")
+    out = _c("sum(sgn(A), avg(B,C))")
     assert "sgn(" not in out
     assert "avg(" not in out
     assert "sum(" not in out

@@ -215,7 +215,7 @@ MAIN_WITH_WEIGHTS = {
     "abs(Itot-beta)*kf": (
         [
             (0, "-p[1]*((double)((0.0 < (obs[0] - p[0])) - ((obs[0] - p[0]) < 0.0)))"),
-            (1, "fabs(obs[0] - p[0])"),
+            (1, "bngsim_abs(obs[0] - p[0])"),
             (
                 0,
                 "(p[1]*((double)((0.0 < (obs[0] - p[0])) - ((obs[0] - p[0]) < 0.0)))) *"
@@ -238,7 +238,7 @@ MAIN_WITH_WEIGHTS = {
     "beta*Itot": ([(0, "obs[0]"), (0, "(p[0]) * (1.0/p[3])")], None),
     "abs(Itot)*kf": (
         [
-            (1, "fabs(obs[0])"),
+            (1, "bngsim_abs(obs[0])"),
             (0, "(p[1]*((double)((0.0 < (obs[0])) - ((obs[0]) < 0.0)))) * (1.0/p[3])"),
         ],
         None,
