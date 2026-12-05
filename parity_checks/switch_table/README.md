@@ -168,11 +168,26 @@ tracks, and the third over the whole suite.
     infinite value or a NaN on, or a division it reads as one still marked;
     and the fold blind to a 0 times anything, a 0 over anything, arithmetic of
     numbers, built-ins, their arguments, or a negation.
+  - The fifth review's fixes, 36 changes: a kink's poles not read; a clamp's
+    bound order not read, read at both its switches, or bounds that are the
+    same read as crossing; a sum shown positive whatever its terms' signs or
+    factors, or with no terms; `logn`'s base read with no edge or no pole; in
+    the fold, an `if` a number decides not taken, its other branch taken, or
+    one whose condition the pass does not work out read as a name; a power of
+    0 not read as 1, or `pow` not read as a power; a number that may be 0 not
+    read as one, or not in a product's second factor, a divisor or an
+    exponent; `e/0` not read as a number; two numbers folded by the rules for
+    a 0 beside a name; the short-circuit `&` and `|` not read, `&` decided by a
+    side not 0, or one that a number may decide read as a name; NaN not passed
+    up; comparisons, logic, `max` and `min` not worked out, or worked out
+    wrong; any other node that reads no name read as reading one; a 0 over a
+    name not read as 0; a model's function, or one the engine adds, read as a
+    number; a complex result kept; and the marks not sorted.
 
-  The tests fail under each but two. One is the rule that a `%`'s divisor be
+  The tests fail under each but three. One is the rule that a `%`'s divisor be
   shown not 0 for the `%` to be finite: dropping it changes only forms such
-  as `(X - c)*fmod(Y, X - c)`, which do tend to 0 across the surface. The
-  other is the last of the 0/0 set: a switched node is never shown 0, so a
+  as `(X - c)*fmod(Y, X - c)`, which do tend to 0 across the surface.
+  Another is the last of the 0/0 set: a switched node is never shown 0, so a
   numerator that holds one is never shown 0 with or without the change. In the
   third and fourth sets, two changes survived at first: a factor that steps
   read as finite where it reads nothing the part reads, and each line read at
@@ -180,7 +195,16 @@ tracks, and the third over the whole suite.
   keeping an infinite value, and branches equal everywhere held at an edge. In
   the seventh, one did, the fold blind to arithmetic of numbers; three more
   would have, but for tests added before the run: `abs`'s edges read, either
-  way, and a folded node passing a NaN on. A test for each was added.
+  way, and a folded node passing a NaN on. A test for each was added. In the
+  eighth, six survived at some point and are now caught: `logn`'s base read
+  with no edge; a number that may be 0 not read in an exponent; a model's
+  function read as a number; a power of 0, or a 0 over a name, read only as a
+  number; and a number that may be 0 read in a divisor, which led to finding
+  that ExprTk folds `X/0` to NaN, so the pass now reads it so. The third
+  change the tests do not catch is in this set, and changes nothing: a sum
+  with no terms read as positive, which no caller asks of, since `_nonzero_on`
+  refuses one first and the clamp rule takes bounds that are the same as in
+  order.
 
 ## Running it
 
@@ -203,12 +227,12 @@ output, is skipped: bng_parity writes a copy of each network it runs there.
 model `Model.from_bngl` has loaded on this machine; the SBML directories are
 materialized locally (`rr_parity/materialize.py`,
 `benchmarks/suites/biomodels/fetch.py`). It runs in no CI leg. A run over all
-of them takes about six and a half minutes on six workers (379 s at
-de9c5004). The slowest table takes 0.9 s, and the slowest engine checks 1.1 s.
+of them takes about six and a half minutes on six workers (381 s at
+804ee592). The slowest table takes 0.9 s, and the slowest engine checks 1.1 s.
 
 ## The last run
 
-At de9c5004, 2026-12-05; the commits after it change docs only.
+At 804ee592, 2026-12-05; the commits after it change docs only.
 3,870 files, each once by content. 3,832 loaded; the engine refused the other
 38, 34 SBML models and four networks, as in the expression tree's run.
 
@@ -218,7 +242,7 @@ At de9c5004, 2026-12-05; the commits after it change docs only.
 | models with switches | 1,009 |
 | switches | 8,685 |
 | surfaces they cross on | 4,325 |
-| ... jumps / bends | 7,766 / 919 |
+| ... jumps / bends | 7,877 / 808 |
 | ... reading parameters only / time / a clock / the state | 1,063 / 2,951 / 3,439 / 1,232 |
 | counter clocks (contract D7) | 18,608, 3,251 of them made by a reaction |
 | switches reading a delayed value | 0 |
@@ -230,6 +254,13 @@ At de9c5004, 2026-12-05; the commits after it change docs only.
 Most counter clocks are species that no reaction changes, or that the engine
 holds fixed, which are clocks at rate 0. No model on hand reads a delayed value
 in a condition: no loader makes one yet (#525, #505).
+
+111 kinks were bends in the run before, at de9c5004, and are jumps here: a
+kink now needs its sides to meet at its residual's poles, as a comparison does.
+Most are an `abs` or a `max` over a sum that holds a log or a Michaelis-Menten
+divisor (the lin-log models BIOMD0000000469 to 473, and the `abs` of a
+difference of two rates in BIOMD0000000383 to 387), where the pass cannot show the divisor or the log's
+argument away from 0. They are the safe reading. No mark changed.
 
 ### What the engine found
 
