@@ -246,9 +246,10 @@ branch or `sgn`. So a division whose numerator is shown 0 on every part of the
 surface is marked wherever its NaN reaches: MODEL1006230121's
 `exp(-x/abs(x)*c*(x/x0)^2)` is marked on x = 0. Nothing reaches through a node
 ExprTk's compiler reads as a number. It works out every node that reads no name
-(`sgn(0)`, `(0 > 1)`, `max(0, 1)`); folds `0*e`, `e*0` and `0/e` to 0 and
-`e^0` to 1 whatever e is; and keeps only the branch of an `if` that a number
-decides. So `0/X`, `k + log(X)*0`, `(X^0 - 1)/X` and `if(1 > 0, 0, X)/X` are
+(`sgn(0)`, `(0 > 1)`, `max(0, 1)`); folds `0*e`, `e*0` and `0/e` to 0, `e^0`
+to 1, and its short-circuit `0 & e` and `1 | e` to 0 and 1, whatever e is, and
+`X/0` to NaN (`0/0` too, which an `if` reads as true); and keeps only the
+branch of an `if` that a number decides. So `0/X`, `k + log(X)*0`, `(X^0 - 1)/X` and `if(1 > 0, 0, X)/X` are
 not marked on X = 0. It never works out a model's function, nor one the engine
 adds (`ln`, `round`, `rint`, `sign`, `tgamma`, `mratio`), each a function with
 side effects to it: `ln(1)/X` is 0/0 at X = 0, and marked. The pass works out

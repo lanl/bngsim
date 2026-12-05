@@ -679,18 +679,31 @@ def _fold_one(n: Node, values: list[float | None]) -> float | None:
     if isinstance(n, Arith) or (isinstance(n, Func) and n.name == "pow" and len(values) == 2):
         op = n.op if isinstance(n, Arith) else "^"
         x, y = values
-        if (op == "*" and 0.0 in (x, y)) or (op == "/" and x == 0.0):
-            return 0.0
         if op == "^" and y == 0.0:
             return 1.0
-        if x is None or y is None:
-            # A number not worked out may be 0, and 0*e, 0/e and e^0 are
-            # numbers.
-            maybe_0 = {"*": (x, y), "/": (x,), "^": (y,)}.get(op, ())
-            if any(v is not None and math.isnan(v) for v in maybe_0):
+        if x is not None and y is not None:
+            # Two numbers: 0/0 and 0 times what is not finite are NaN.
+            if math.isnan(x) or math.isnan(y):
                 return math.nan
-            return None
-        return _worked_out(lambda: _ARITHMETIC[op](x, y))
+            return _worked_out(lambda: _ARITHMETIC[op](x, y))
+        if (op == "*" and 0.0 in (x, y)) or (op == "/" and x == 0.0):
+            return 0.0
+        # A number not worked out may be 0, and 0*e, 0/e and e^0 are numbers;
+        # so may e/0 be, which ExprTk folds to NaN for some forms of e.
+        maybe_0 = {"*": (x, y), "/": (x, y), "^": (y,)}.get(op, ())
+        if any(v is not None and (v == 0.0 or math.isnan(v)) for v in maybe_0):
+            return math.nan
+        return None
+    if isinstance(n, Logic) and n.op in ("&", "|"):
+        # ExprTk's short-circuit & is 0 where a side is 0, and | is 1 where a
+        # side is a number not 0, whatever the other side is.
+        x, y = values
+        for v in (x, y):
+            if v is not None and not math.isnan(v) and (v != 0.0) == (n.op == "|"):
+                return float(n.op == "|")
+        known = [v for v in (x, y) if v is not None]
+        if len(known) < 2:
+            return math.nan if any(math.isnan(v) for v in known) else None
     nums = [v for v in values if v is not None]
     if len(nums) < len(values):
         return None
@@ -713,16 +726,17 @@ def _folded(n: Node, folds: dict) -> float | None:
     """``n``'s value where ExprTk's compiler reads it as a number, or
     ``None``. The compiler works out every node that reads no name (``(0 >
     1)``, ``sgn(0)``), but for a model's functions and tables and the
-    functions the engine adds (``ln(1)``, ``round(0.2)``); reads ``0*e``,
-    ``e*0`` and ``0/e`` as 0 and ``e^0`` as 1 whatever ``e`` is (``0/X`` is 0
-    at X = 0); and keeps only the branch of an ``if`` that a condition that
-    is a number picks. The pass works out arithmetic, comparisons, logic,
-    ``max``, ``min`` and built-ins of one argument, and gives NaN for any
-    other number, which may be 0: a product, a numerator or an exponent that
-    holds one is read as a number too, as is an ``if`` it decides. It does not
-    fold a 0 times a division (``0*(1/X)`` is NaN at X = 0), so this errs
-    toward a number, and so toward a mark missed. Kept in ``folds``, by node
-    id."""
+    functions the engine adds (``ln(1)``, ``round(0.2)``). It reads ``0*e``,
+    ``e*0`` and ``0/e`` as 0, ``e^0`` as 1, and ``0 & e`` and ``1 | e`` as 0
+    and 1, whatever ``e`` is (``0/X`` is 0 at X = 0, but ``0/0`` is NaN, which
+    an ``if`` reads as true), and ``X/0`` as NaN; and it keeps only the
+    branch of an ``if`` that a condition that is a number picks. The pass
+    works out arithmetic, comparisons, logic, ``max``, ``min`` and built-ins
+    of one argument, and gives NaN for any other number, which may be 0: a
+    product, a quotient or a power that holds one where it could decide it is
+    read as a number too, as is an ``if`` it decides. It does not fold a 0
+    times a division (``0*(1/X)`` is NaN at X = 0), so this errs toward a
+    number, and so toward a mark missed. Kept in ``folds``, by node id."""
     hit = folds.get(id(n))
     if hit is not None and hit[0] is n:
         return hit[1]

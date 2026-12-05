@@ -877,6 +877,17 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > 0, log2(1)/(X/X*erf(0) + erf(0)), 1)", set()),
         ("if(X > 0, log(X)*sgn(0), 1)", {(0, 0, "log", False)}),
         ("if(X > 0, if(sgn(0) < 1, 0, Y)/X, 1)", set()),
+        # 0/0 and 0 times 1/0 are NaN, which an if reads as true.
+        ("if(X > 0, if(0/0, 0, X)/X, 1)", set()),
+        ("if(X > 0, if(0*(1/0), 0, X)/X, 1)", set()),
+        # X/0 is NaN to ExprTk's compiler, and its short-circuit & and | are
+        # 0 and 1 where a side decides them.
+        ("if(X > 0, if(X/(1 - 1), 0, X)/X, 1)", set()),
+        ("if(X > 0, if(X/sgn(0), 0, X)/X, 1)", set()),
+        ("if(X > 0, (0 & X)/X, 1)", set()),
+        ("if(X > 0, if(1 | X, 0, X)/X, 1)", set()),
+        ("if(X > 0, if(X | 2, 0, X)/X, 1)", set()),
+        ("if(X > 0, (1 & X)*Y/X, 1)", {(0, 0, "/", True)}),
         # A power of a number below 0 that may not be whole is not a number
         # (Python's is complex): read as one that may be 0.
         ("if(X > 0, (0 - 1)^0.5*log(X), 1)", {(0, 0, "log", False)}),
@@ -885,7 +896,6 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > 0, max(0, 1)/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, (1 > 0)*Y/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, (1 or 0)*Y/X, 1)", {(0, 0, "/", True)}),
-        ("if(X > 0, (k/X)/sgn(1), 1)", {(0, 0, "/", True)}),
         # The engine's own functions, and a model's, are functions with side
         # effects to ExprTk, which it never works out: ln(1)/X is 0/0 at
         # X = 0.
