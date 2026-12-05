@@ -247,6 +247,17 @@ parameters followed. Anything it cannot show is a jump.
   (`1/(1 + exp(-(X - c)/k))` at k = 0) is one the table has no switch to
   mark.
 
+  Such a pole in a switch's own residual moves where the switch changes
+  side. Where k is 0, `(X - c)/k - 1` is infinite, and it changes sign
+  where `X - c` does, at X = c, not at X = c + k. The switch's branches are
+  read there at the pole's infinite value, not where they meet, so a step
+  taken in from it falls on that surface: `exp(min(1, (X - c)/k))` steps
+  from 0 to e at X = c where k is 0, and is a jump, as is
+  `if((X - c)/k > 1, X - c - k, 0) + tanh((X - c)/k)`. With
+  `tanh((Y - d)/k)` in place of the last term it is a bend, and so is
+  `min(1, (X - c)/k)`, which is not finite below c where k is 0. Branches
+  that hold no such pole still meet there, as X = c + k comes to X = c.
+
   A divisor that reads a species makes a value infinite on its own surface
   alone, and where that value is taken in on both sides, the right-hand
   side steps there if the divisor changes sign: `tanh(1/(X - c))` is -1
