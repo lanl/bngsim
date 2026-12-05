@@ -33,7 +33,8 @@ suite checks that list three ways:
      move;
    - each clock's rate, with the other species, the clocks a reaction makes
      and the time moved, must be one number, and 0 for a clock no reaction
-     makes;
+     makes; the rates the table reports (`clock_classes`) are read at the
+     model's own state, as a run starts;
    - no comparison listed as a bend may decide an `if` that jumps: a
      comparison, a value read as a truth value, an `inrange`, or an equality.
      The probe walks lines through state and time (the time, each clock, all
@@ -44,13 +45,20 @@ suite checks that list three ways:
      another part of the condition hides at the probe's point
      (`if(X > c && Y > d, …)` with Y below d). A sign change through a zero of
      the residual or through a pole is read; one where the residual itself
-     jumps, at another switch's surface, is that switch's to read. A bend is
-     read at every sign change the walks find, and a jump at the first.
+     jumps, at another switch's surface, is that switch's to read. A point
+     where the residual is not a number, or not finite, is stepped over, and a
+     bisection that lands on one tries the next point of the bracket. A bend
+     is read at every sign change the walks find, and a jump at the first.
 
    And every one of today's unit-rate counters must be a clock of the table.
    These checks share nothing with the pass but its parser and its residuals.
-   They are one-sided: a surface the walk does not reach (a narrow band the
-   half-decade grid steps over) is unchecked, not passed.
+   They are one-sided. A surface the walk does not reach (a narrow band the
+   half-decade grid steps over), and a jump that shows only at states the
+   walks do not pass through, are unchecked, not passed. A jump less than
+   1e-9 of the branches' size reads as continuous. The walks move species off
+   0 and parameters not at all, so a jump that comes only where a parameter or
+   a start takes one value (the pass reads them as free, and does not claim
+   those either) is not tested.
 3. **Against the discontinuity suite** (`--suite`): for each of
    `parity_checks/discontinuity`'s cases, one entry per surface that a rate law
    or an event trigger reads, its kind, and what it reads (a clock counted as
@@ -75,15 +83,18 @@ tracks, and the third over the whole suite.
   wrong, is caught by each check. A jump is listed as a bend where the
   residual changes sign through a zero, through a pole, on one part of a
   surface of two, at a line's second sign change past a first where the `if`
-  is continuous, and where another part of the condition hides the jump at the
-  probe's point; an equality is listed as a bend. A switch on a species is
-  listed as reading parameters only, time or a clock, and one on time as
-  reading parameters only. A species whose rate reads the state, and one whose
-  rate grows, are listed as clocks; a clock a reaction makes is listed as one
-  at rate 0; and one of today's unit-rate counters is left out of the clocks.
+  is continuous, where another part of the condition hides the jump at the
+  probe's point, where the residual has a pole at 0 (`1 - c/Xo`), and where
+  it has one at a parameter (`1/(Xo - k)`); an equality is listed as a bend.
+  A switch on a species is listed as reading parameters only, time or a
+  clock, and one on time as reading parameters only. A species whose rate
+  reads the state, and one whose rate grows, are listed as clocks; a clock a
+  reaction makes is listed as one at rate 0; and one of today's unit-rate
+  counters is left out of the clocks.
   The table as the pass builds it is caught by none: its bends are continuous
-  through a zero and a pole of the residual, and one is a bend whose residual
-  only jumps, at a `floor`'s surface, which is the `floor`'s
+  through a zero and a pole of the residual (`1 - c/Xo` deciding
+  `Xo*(Xo - c)`, 0 at both), and one is a bend whose residual only jumps, at
+  a `floor`'s surface, which is the `floor`'s
   (`test_the_engine_checks_catch_a_table_doctored_wrong`). Run before the
   first review's fixes, the checks flagged what that review found: the state
   switches read as clocks in BIOMD0000000825, BIOMD0000000675 and
@@ -128,13 +139,35 @@ tracks, and the third over the whole suite.
     first sign change, or each line at its first; a pole set aside, or a jump
     of the residual read; the clocks a reaction makes held still; and the
     equalities not probed.
+  - The third review's fixes, 16 changes. In the pass, 12: a mark on the
+    surface kept whatever the nodes above the operation do, or with a
+    divisor, every built-in, a negative power or a negative power through
+    `pow` read as keeping an infinite value; a kink's expression not read for
+    reach; a mark past the surface dropped where the infinite value is not
+    kept; the residual's edges never read; `atan2` ignored; an argument
+    shown not 0 read as an edge all the same; branches that are equal
+    everywhere still held at an edge; and the branches not required to meet
+    at an edge. In the oracle, 4: a point where the residual is not a number
+    taken as the walk's last; a bisection that lands on a pole given up; a
+    clock's rate read at a moved state; and a runs directory skipped in the
+    path given as well as below it.
+  - The rule for a division's 0/0, 9 changes: `exp` and `atan`, or a divisor,
+    read as passing no NaN on; every node, a comparison and an `if` among
+    them, read as passing one; the numerator not required to be 0, or
+    required on only some part of the surface; a kink's expression, or an
+    `if`'s branch, not read for a 0/0; the 0/0 not carried up an `if`'s
+    branch; and a numerator that holds a switched node read all the same.
 
-  The tests fail under each but one: the rule that a `%`'s divisor be shown
-  not 0 for the `%` to be finite. Dropping it changes only forms such as
-  `(X - c)*fmod(Y, X - c)`, which do tend to 0 across the surface. In the last
-  two sets, two changes survived at first: a factor that steps read as finite
-  where it reads nothing the part reads, and each line read at its first sign
-  change. A test for each was added.
+  The tests fail under each but two. One is the rule that a `%`'s divisor be
+  shown not 0 for the `%` to be finite: dropping it changes only forms such
+  as `(X - c)*fmod(Y, X - c)`, which do tend to 0 across the surface. The
+  other is the last of the 0/0 set: a switched node is never shown 0, so a
+  numerator that holds one is never shown 0 with or without the change. In the
+  third and fourth sets, two changes survived at first: a factor that steps
+  read as finite where it reads nothing the part reads, and each line read at
+  its first sign change. In the fifth, two did: a negative power read as
+  keeping an infinite value, and branches equal everywhere held at an edge. A
+  test for each was added.
 
 ## Running it
 
@@ -151,18 +184,19 @@ tracks, and the third over the whole suite.
 Each model runs in its own process with a time limit (`--timeout`, 300 s), so a
 slow or crashing load costs one row; `--resume` skips the files a run already
 has. Files are taken once each by content: rr_parity's models and the BioModels
-downloads overlap. A suite's `runs` directory, its own output, is skipped:
-bng_parity writes a copy of each network it runs there.
-`~/.cache/bngsim/networks` holds the `.net` files BNG2.pl
-wrote for every BNGL model `Model.from_bngl` has loaded on this machine; the
-SBML directories are materialized locally (`rr_parity/materialize.py`,
+downloads overlap. A `runs` directory below a directory given, a suite's own
+output, is skipped: bng_parity writes a copy of each network it runs there.
+`~/.cache/bngsim/networks` holds the `.net` files BNG2.pl wrote for every BNGL
+model `Model.from_bngl` has loaded on this machine; the SBML directories are
+materialized locally (`rr_parity/materialize.py`,
 `benchmarks/suites/biomodels/fetch.py`). It runs in no CI leg. A run over all
-of them takes about seven minutes on six workers (393 s for the last one). The
-slowest table takes 0.9 s, and the slowest engine checks 1.1 s.
+of them takes about six and a half minutes on six workers (380 s at aada6823;
+the last run, on five workers beside other work, took 455 s). The slowest
+table takes 0.9 s, and the slowest engine checks 1.1 s.
 
 ## The last run
 
-At 218664e4, 2026-12-05; the commits after it change docs only.
+At e66dbe4c, 2026-12-05; the commits after it change docs only.
 3,870 files, each once by content. 3,832 loaded; the engine refused the other
 38, 34 SBML models and four networks, as in the expression tree's run.
 
@@ -172,7 +206,7 @@ At 218664e4, 2026-12-05; the commits after it change docs only.
 | models with switches | 1,009 |
 | switches | 8,685 |
 | surfaces they cross on | 4,325 |
-| ... jumps / bends | 7,757 / 928 |
+| ... jumps / bends | 7,763 / 922 |
 | ... reading parameters only / time / a clock / the state | 1,063 / 2,951 / 3,439 / 1,232 |
 | counter clocks (contract D7) | 18,608, 3,251 of them made by a reaction |
 | switches reading a delayed value | 0 |
@@ -196,9 +230,9 @@ in a condition: no loader makes one yet (#525, #505).
 | clocks checked | 18,608 |
 | ... whose rate was not one number, or not 0 at rate 0 | 0 |
 | today's unit-rate counters that are no clock of the table | 0 |
-| comparisons listed as bends, probed | 481: 479 continuous, 2 unchecked |
+| comparisons listed as bends, probed | 475: 473 continuous, 2 unchecked |
 | ... whose `if` jumps | 0 |
-| comparisons listed as jumps, probed (at most 40 a model) | 2,734: 2,103 jump, 393 continuous, 81 unclear, 157 unchecked |
+| comparisons listed as jumps, probed (at most 40 a model) | 2,740: 2,115 jump, 387 continuous, 81 unclear, 157 unchecked |
 
 That most state switches move shows the probe moves what a run moves. A jump
 found continuous at the model's own parameters is the safe reading: the pass
@@ -275,10 +309,10 @@ unclear.
 A mark is a branch not finite past its own surface (`past`), or on it (`on`),
 which contract D8 has the engine evaluate only on its own side, or refuse. The
 2026-11-29 text scan behind D8 found one model with such a branch,
-BIOMD0000000373. The run holds 287 marks in 117 files. Counted once per model,
-an operation and a switch, they are 220 marks in 112 models: 8 BioModels, 103
+BIOMD0000000373. The run holds 275 marks in 116 files. Counted once per model,
+an operation and a switch, they are 210 marks in 111 models: 7 BioModels, 103
 BNGL networks and one in the repository. Marks that differ only in the model
-share a row below, so the table has 104 rows. The pass finds
+share a row below, so the table has 94 rows. The pass finds
 more than the scan because it follows functions, reads a power that a parameter
 sets (`X^(a-1)`) as one that may not be whole, and marks a log or a division
 that is not finite on the surface too. Most rows are of two kinds, in many
@@ -286,12 +320,14 @@ variants of a few models: a power onset such as `s^(a-1)` past `t >= on`, and a
 guard such as `if(N > 0, D/N, 0)` or `if(B > 0, ln(B), …)`, whose division or
 log is not finite at N = 0.
 
-80 marks in 29 models are not finite on the surface itself, which D8 refuses
-rather than helps. Only four models hold one in a switch the integration reads:
-the scan's two (MODEL0478740924 and BNGL's `poly`), MODEL1006230121, which
-writes the sign of x as `x/abs(x)`, and the test network
+68 marks in 27 models are not finite on the surface itself, which D8 refuses
+rather than helps. Only three models hold one in a switch the integration
+reads: BNGL's `poly`, one of the scan's two; MODEL1006230121, which writes the
+sign of x as `x/abs(x)`, 0/0 at x = 0, inside an `exp`; and the test network
 `edg_dynamic_rate_zero_obs`, whose rate is `k_consume*Pool/(Pool+0.0)`. The
-other 25 hold it in a function no rate law reads, such as an output.
+other 24 hold it in a function no rate law reads, such as an output. The
+scan's other, MODEL0478740924, holds its pole inside an `exp` that takes it to
+a number, so its branches are finite on their surfaces and are not marked.
 
 Side 0 is where the residual is positive.
 
@@ -307,16 +343,6 @@ Side 0 is where the residual is positive.
 | BioModels | BIOMD0000000373 | `rgpdh`: `abs(fbp*1.0/1.0^2.0)^(1.0/2.0)` | abs `fbp*1.0/1.0^2.0` >= | state | 0, 1 | past |
 | BioModels | BIOMD0000000429 | `parameter_62`: `parameter_21^parameter_61` | compare `compartment_3-parameter_15` > | state | 0 | past |
 | BioModels | BIOMD0000000429 | `parameter_63`: `parameter_21^parameter_61` | compare `compartment_3-parameter_15` > | state | 0 | past |
-| BioModels | MODEL0478740924 | `r0`: `S0*y0^2.0/((a00*y0+a02*y2)*(epsilon-y0)^2.0)` | compare `epsilon-y0` > | state | 0 | on |
-| BioModels | MODEL0478740924 | `r0`: `S0*y0^2.0/((a00*y0+a02*y2)*(epsilon-y0)^2.0)` | compare `-(a00*y0+a02*y2)` > | state | 0 | on |
-| BioModels | MODEL0478740924 | `r1`: `S1*y1^2.0/((a10*y0+a11*y1+a12*y2)*(epsilon-y1)^2.0)` | compare `epsilon-y1` > | state | 0 | on |
-| BioModels | MODEL0478740924 | `r1`: `S1*y1^2.0/((a10*y0+a11*y1+a12*y2)*(epsilon-y1)^2.0)` | compare `-(a10*y0+a11*y1+a12*y2)` > | state | 0 | on |
-| BioModels | MODEL0478740924 | `r2`: `S2*y2^2.0/((a20*y0+a21*y1+a22*y2+a23*y3+a24*y4)*(epsilon-y2)^2.0)` | compare `epsilon-y2` > | state | 0 | on |
-| BioModels | MODEL0478740924 | `r2`: `S2*y2^2.0/((a20*y0+a21*y1+a22*y2+a23*y3+a24*y4)*(epsilon-y2)^2.0)` | compare `-(a20*y0+a21*y1+a22*y2+a23*y3+a24*y4)` > | state | 0 | on |
-| BioModels | MODEL0478740924 | `r3`: `S3*y3^2.0/((a32*y2+a33*y3)*(epsilon-y3)^2.0)` | compare `epsilon-y3` > | state | 0 | on |
-| BioModels | MODEL0478740924 | `r3`: `S3*y3^2.0/((a32*y2+a33*y3)*(epsilon-y3)^2.0)` | compare `-(a32*y2+a33*y3)` > | state | 0 | on |
-| BioModels | MODEL0478740924 | `r4`: `S4*y4^2.0/((a42*y2+a44*y4)*(epsilon-y4)^2.0)` | compare `epsilon-y4` > | state | 0 | on |
-| BioModels | MODEL0478740924 | `r4`: `S4*y4^2.0/((a42*y2+a44*y4)*(epsilon-y4)^2.0)` | compare `-(a42*y2+a44*y4)` > | state | 0 | on |
 | BioModels | MODEL1006230121 | `hbmd`: `(xXBpostr-x_0)/abs(xXBpostr-x_0)` | abs `xXBpostr-x_0` >= | state | 0, 1 | on |
 | BioModels | MODEL1006230121 | `hfmd`: `-xXBprer/abs(xXBprer)` | abs `xXBprer` >= | state | 0, 1 | on |
 | BioModels | MODEL1006230121 | `ppforce_t`: `(SL-SLrest)/abs(SL-SLrest)` | abs `SL-SLrest` >= | clock | 0, 1 | on |
@@ -376,8 +402,8 @@ Side 0 is where the residual is positive.
 | BNGL | m18, m18_a1.1, m18_a1.2, m18_a1.3, m18_a1.7, m18_a1.9, m18b, m18b_A1.1, m18b_A1.2, repro_shared_exp_a, sw2_1.2_0, sw_1.2_0_a, sw_1.3_0_a, sw_1.3_0_b, sw_1.5_0_a, sw_1.7_0_a, sw_1.7_0_b, sw_1.9_0_a, sw_1.9_0_b | `prod`: `s1^(a-1)` | compare `t-on` >= | clock | 0 | past |
 | BNGL | m18, m18_a1.1, m18_a1.2, m18_a1.3, m18_a1.7, m18_a1.9, repro_shared_exp_a, sw2_1.2_0, sw_1.2_0_a, sw_1.3_0_a, sw_1.5_0_a, sw_1.7_0_a, sw_1.9_0_a | `prod`: `s2^(a-1)` | compare `t-2*on` >= | clock | 0 | past |
 | BNGL | m18b, m18b_A1.1, m18b_A1.2, sw_1.3_0_b, sw_1.7_0_b, sw_1.9_0_b | `prod`: `s2^(b-1)` | compare `t-2*on` >= | clock | 0 | past |
-| BNGL | m_vs_p_v1 | `lnBmono`: `ln(Bmono)` | compare `Bmono` > | state | 0 | past and on |
-| BNGL | m_vs_p_v1 | `lnBpoly`: `ln(Bpoly)` | compare `Bpoly` > | state | 0 | past and on |
+| BNGL | m_vs_p_v1 | `lnBmono`: `ln(Bmono)` | compare `Bmono` > | state | 0 | past |
+| BNGL | m_vs_p_v1 | `lnBpoly`: `ln(Bpoly)` | compare `Bpoly` > | state | 0 | past |
 | BNGL | model_for_phase2_v12 | `totFDC`: `log10(B)` | compare `B` > | state | 0 | past and on |
 | BNGL | model_for_phase2_v2 | `lnFDCdens`: `ln(V_bnd_R/a)` | compare `V_bnd_R` > | state | 0 | past and on |
 | BNGL | model_for_phase2_v2 | `lnVconc`: `ln(2*freeV/(nu*1000))` | compare `freeV` > | state | 0 | past and on |

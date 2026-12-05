@@ -66,7 +66,8 @@ comparison or kink inside another switch's condition: `floor(X) > 2` is two.
 
 Not listed: the smooth pulses of #1286, which flip no branch, and `atan2`'s cut
 (a jump of 2π where its first argument crosses 0 with its second below 0), which
-is no comparison or kink of the text.
+is no comparison or kink of the text. A comparison that reads `atan2` is listed,
+and read as a jump: its residual jumps at the cut.
 
 ## Jump or bend
 
@@ -84,6 +85,15 @@ parameters followed. Anything it cannot show is a jump.
   jumps by c. So where g holds a factor to a negative power that may be 0, the
   difference must be 0 on that factor's zero set as on a part, and g may hold
   no factor that may be infinite (a log, a `tan`, a power a parameter sets).
+- **Edges.** g can also stop being a number. Past the 0 of a root's argument,
+  a power's base where the power may not be whole, a log's, or the bounds of
+  `acos`, `asin`, `acosh` and `atanh`, g is not a number, a comparison of it
+  is false (`!=` true), and the `if` can switch there as at a surface.
+  `X^0.5 > c` with c < 0 holds at every X ≥ 0 and fails below, so
+  `if(X^0.5 > c, X^0.5 - c, 0)` jumps by −c at X = 0.
+  So where g reads such an operation, the difference must be 0 on its
+  argument's zero set as on a part, unless that argument is shown not 0:
+  `sqrt(1 + exp(X))` has no edge.
 - **0 on a part.** A term holding a positive power of a factor that is 0 on the
   part is 0 there. The other terms must cancel where the part is solved for a
   factor it holds, every power of that factor in them a whole multiple of the
@@ -120,9 +130,10 @@ parameters followed. Anything it cannot show is a jump.
   read apart from `time()`, though it equals it.
 
 So `if(X > c, X - c, 0)`, `if(X > c, X, c)`, `if(X > c, (X - c)^1.5, 0)`,
-`if(2*X > c, X - c/2, 0)`, `if(X^0.5 > c, X^0.5 - c, 0)` and
+`if(2*X > c, X - c/2, 0)`, `if(X^0.5 > c, X^0.5*(X^0.5 - c), 0)` and
 `if(X > c, (X - c)/(X + c), 0)` are bends. `if(X > c, X, d)`,
-`if(X > c, 1/(X - c), 0)`, `if(X^0.5 > c, X - c, 0)`, `if(X > 0, X/(X + X^2), 0)`,
+`if(X > c, 1/(X - c), 0)`, `if(X^0.5 > c, X - c, 0)`,
+`if(X^0.5 > c, X^0.5 - c, 0)`, `if(X > 0, X/(X + X^2), 0)`,
 `if(X*Y > 0, X, 0)` and `if(X/Y > c, X - c*Y, 0)` are jumps.
 
 An equality, a truth value and `inrange` are read the same way: `if(X == c, X, c)`
@@ -197,7 +208,18 @@ must be shown as a bend is: the argument 0 on some part of the surface, its
 other factors finite there. The part must be shown to be one too: the
 residual's other factors finite on it, so that the residual is 0 there, not
 0/0. MODEL0847999575's `ICamax` holds `V/(exp(2*V/RT) - 1)`, whose factor V
-does not make V = 0 a part of its surface: it tends to a number there.
+does not make V = 0 a part of its surface: it tends to a number there. And the
+operation's infinite value must reach the branch's value (for a kink, the
+expression's): each node above it must give no number for an infinite
+argument, as a sum, a product, a numerator, a power to a positive number,
+`sqrt`, a log or `sin` does. A divisor, `exp`, `atan`, a negative power, an `if` and a
+comparison do not, so `k/(1 + c/X)` and `1 - exp(c/X)` are not marked on
+X = 0: the first tends to 0 there, and the second to 1 from one side. A
+division's 0/0 goes further: it is not a number, and a NaN passes on through a
+divisor, `exp` and `atan` too, though not through a comparison, an `if`'s
+branch or `sgn`. So a division whose numerator is shown 0 on every part of the
+surface is marked wherever its NaN reaches: MODEL1006230121's
+`exp(-x/abs(x)*c*(x/x0)^2)` is marked on x = 0.
 
 Either way, an argument is marked only where the pass shows it 0 on the
 surface, a built-in's value there put in as for a bend: `sqrt(sin(X - c))`,
@@ -233,9 +255,9 @@ D8's marks are not linear. They pair each `if` with each restricted operation
 (a root, a log, a division, a power that may not be whole) in its branches and
 in the functions they read, so a nest whose every `if` holds one takes time
 that grows as the square of its depth. A nest of `if(X > i, sqrt(X - i), …)`,
-or a chain of functions written that way, takes 1.1 s at a depth of 500, 4.2 s
-at 1,000 and 16 s at 2,000; one of `if(X > i, (X - i)/(Y + i), …)`, which marks
-nothing, 0.9 s at 1,000 and 8 s at 4,000. No model on hand comes near: the
+or a chain of functions written that way, takes 1.4 s at a depth of 500, 5.6 s
+at 1,000 and 22 s at 2,000; one of `if(X > i, (X - i)/(Y + i), …)`, which marks
+nothing, 0.5 s at 1,000 and 2 s at 4,000. No model on hand comes near: the
 slowest table in the corpus takes 0.9 s.
 
 ## How it is checked
