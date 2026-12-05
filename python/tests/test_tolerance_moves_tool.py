@@ -11,6 +11,7 @@ a hole in it, silently, so these tests hold it to the ratchet's own count of
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -125,3 +126,126 @@ def test_the_plugin_keeps_each_outcome_as_it_comes_a_crash_included(tmp_path):
     _, outcomes = moves.State.load_run(out)
     got = {n.split("::")[1]: o["outcome"] for n, o in outcomes.items()}
     assert got == {"test_passes": "passed", "test_fails": "failed", "test_crashes": "crashed"}
+
+
+def test_a_shared_fixture_s_reads_count_for_each_test_using_it_and_a_hang_is_a_hang(tmp_path):
+    # A module fixture is set up inside its first test, so its reads once
+    # counted for that test alone, and a move ran none of the others; a read
+    # as the module is imported counted for none. And a test past its time
+    # limit ended its worker, which read as a crash.
+    (tmp_path / "conftest.py").write_text(
+        "import ctypes, tunehits\n"
+        "FAKE = (ctypes.c_ulonglong * tunehits.N)()\n"
+        "tunehits._counters = lambda: FAKE\n"
+    )
+    (tmp_path / "test_shared.py").write_text(
+        "import time, pytest, conftest\n"
+        "conftest.FAKE[7] += 1  # read as the module is imported\n"
+        "@pytest.fixture(scope='module')\n"
+        "def shared():\n"
+        "    conftest.FAKE[3] += 1\n"
+        "def test_first(shared): pass\n"
+        "def test_second(shared): pass\n"
+        "def test_own():\n"
+        "    conftest.FAKE[5] += 1\n"
+        "def test_hangs(): time.sleep(60)\n"
+    )
+    out = tmp_path / "out"
+    limits = tmp_path / "limits.json"
+    limits.write_text('{"test_shared.py::test_hangs": 2}')
+    env = dict(
+        os.environ,
+        BNGSIM_TUNE_OUT=str(out),
+        BNGSIM_TUNE_TIMEOUTS=str(limits),
+        PYTHONPATH=os.pathsep.join([str(ROOT / "scripts" / "tolerance_moves"), str(tmp_path)]),
+    )
+    env.pop("BNGSIM_TUNE_ONLY", None)
+    cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tunehits"]
+    cmd += ["-n", "1", "--max-worker-restart=2", "-p", "no:randomly", "test_shared.py"]
+    subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True, timeout=300)
+    hits, outcomes = moves.State.load_run(out)
+    read = {n.split("::")[1]: sorted(int(i) for i in r["hits"]) for n, r in hits.items()}
+    # The hung test's worker died before it could write what the test read.
+    assert read == {"test_first": [3, 7], "test_second": [3, 7], "test_own": [5, 7]}
+    got = {n.split("::")[1]: o["outcome"] for n, o in outcomes.items()}
+    assert got == {
+        "test_first": "passed",
+        "test_second": "passed",
+        "test_own": "passed",
+        "test_hangs": "hung",
+    }
+
+
+@pytest.mark.parametrize(
+    ("base", "now", "msg", "pin", "mend"),
+    [
+        ("passed", "failed", "", True, False),
+        ("passed", "crashed", "", True, False),
+        ("passed", "hung", "", True, False),
+        # A case marked to fail that fails some other way did not pass at the
+        # shipped values, so its failure at a moved one pins nothing.
+        ("xfailed", "failed", "CV_CONV_FAILURE", False, False),
+        ("xfailed", "crashed", "", False, False),
+        ("xfailed", "failed", "[XPASS(strict)] #2091", False, True),
+        ("xfailed", "xpassed", "", False, True),
+        ("passed", "skipped", "", False, False),
+    ],
+)
+def test_only_a_test_that_passes_at_the_shipped_values_fails_at_a_moved_one(
+    base, now, msg, pin, mend
+):
+    d = {"base": base, "now": now, "msg": msg}
+    assert (moves.is_pin(d), moves.is_mend(d)) == (pin, mend)
+
+
+def _doc(files, changed, covers=True, stopped=False):
+    return {
+        "files": files,
+        "tests": ["test_a.py::test_x", "test_b.py::test_y"],
+        "test_files": ["test_a.py", "test_b.py"],
+        "constants": {
+            "kOne": {
+                "shipped": "4",
+                "readers": [[0, 1], [1, 1]],
+                "most_read_by": [0],
+                "moves": [
+                    {"value": 1, "stopped": False, "covers": covers, "changed": []},
+                    {"value": 2, "stopped": False, "covers": covers, "changed": []},
+                    {"value": 0, "stopped": stopped, "covers": not stopped, "changed": changed},
+                ],
+            }
+        },
+    }
+
+
+def test_a_later_results_file_takes_the_place_of_each_file_it_names(tmp_path):
+    first, later = tmp_path / "first.json", tmp_path / "later.json"
+    first.write_text(json.dumps(_doc("python/tests", [[0, "failed"], [1, "failed"]])))
+    # The file list as a shell passes it in one argument, space-joined.
+    later.write_text(json.dumps(_doc(["test_a.py test_b.py"], [[0, "failed"]])))
+    k = cells.merge([first, later])["kOne"]
+    assert sorted(c[0] for c in k["moves"]["0"]["changed"]) == ["test_a.py::test_x"]
+    assert sum(k["readers"].values()) == 2
+
+
+def test_a_side_cut_short_claims_a_pass_only_where_every_reader_ran(tmp_path):
+    # The end at 0 stopped at its 30th failure; at 1 and 2 only some tests ran.
+    f = tmp_path / "r.json"
+    f.write_text(json.dumps(_doc("python/tests", [[0, "failed"]], covers=False, stopped=True)))
+    verdict, text = cells.cell("kOne", cells.merge([f])["kOne"])
+    assert verdict == "pinned"
+    assert "passes down to" not in text
+    f.write_text(json.dumps(_doc("python/tests", [[0, "failed"]], covers=True, stopped=True)))
+    _, text = cells.cell("kOne", cells.merge([f])["kOne"])
+    assert "passes down to 1; at 0, at least 1 fails" in text
+
+
+def test_each_results_file_answers_for_its_own_values_between(tmp_path):
+    # The first file walked its stopped side; the later one, for other test
+    # files, ran its values between on the tests its ends failed, as the
+    # method asks where an end did not stop. Together they know 1 passes.
+    first, later = tmp_path / "first.json", tmp_path / "later.json"
+    first.write_text(json.dumps(_doc("python/tests", [[0, "failed"]], covers=True, stopped=True)))
+    later.write_text(json.dumps(_doc(["test_b.py"], [[1, "failed"]], covers=True, stopped=False)))
+    _, text = cells.cell("kOne", cells.merge([first, later])["kOne"])
+    assert "passes down to 1; at 0, at least 2 fail" in text

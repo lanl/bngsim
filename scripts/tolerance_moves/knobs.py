@@ -364,7 +364,9 @@ def rewrite_py(text: str, ids: dict[str, int]) -> str:
 PRELUDE = r"""
 // ---- tolerance-table measurement build (scripts/tolerance_moves) -----------
 #include <cerrno>
+#include <clocale>
 #include <cstdio>
+#include <locale.h>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -395,6 +397,15 @@ static struct BngsimTuneChild {
         bngsim_tune_counts = reinterpret_cast<unsigned long long *>(static_cast<char *>(base) + 4096);
     }
 } bngsim_tune_child;
+// Read in the C locale whatever LC_NUMERIC a test set: under a decimal comma,
+// strtod would read "0.2" as 0.
+static double bngsim_tune_strtod(const char *s, char **end) {
+    static const locale_t c = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(nullptr));
+    const locale_t was = uselocale(c);
+    const double d = std::strtod(s, end);
+    uselocale(was);
+    return d;
+}
 static const char *bngsim_tune_env(const char *key) {
     std::string n = std::string("BNGSIM_TUNE_") + key;
     const char *v = std::getenv(n.c_str());
@@ -404,7 +415,7 @@ template <class T> static T bngsim_tune_get(const char *key, T dflt) {
     const char *v = bngsim_tune_env(key);
     if (!v) return dflt;
     char *end = nullptr;
-    const double d = std::strtod(v, &end);
+    const double d = bngsim_tune_strtod(v, &end);
     if (end == v) { std::fprintf(stderr, "BNGSIM_TUNE_%s unreadable: %s\n", key, v); std::abort(); }
     if constexpr (std::is_integral_v<T>) {
         const double lo = static_cast<double>(std::numeric_limits<T>::lowest());
@@ -421,7 +432,7 @@ static std::vector<double> bngsim_tune_vec(const char *key, std::initializer_lis
     const char *p = v;
     while (*p) {
         char *end = nullptr;
-        const double d = std::strtod(p, &end);
+        const double d = bngsim_tune_strtod(p, &end);
         if (end == p) break;
         out.push_back(d);
         p = end;

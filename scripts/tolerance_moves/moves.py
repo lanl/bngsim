@@ -16,13 +16,19 @@ holds knobs.py's keys.json and everything this script writes:
         test that read it, to the 30th failure. Phase B moves it to each value
         between, on the tests that failed at either end and those its row of
         the table names (--table, default docs/development/tolerance-table.md
-        of the checkout). Results: <state>/results/<key>/<value>.json.
+        of the checkout). Where an end stopped at its 30th failure, the tests
+        that failed there are not all known, so phase B first walks that side
+        from the shipped value out, on every test that reads the constant,
+        until a value fails again. Results: <state>/results/<key>/<value>.json.
     moves.py confirm    <state> <checkout> [--slots N]
         Run every failure again at its value; then (control) every test that
         failed anywhere once at the shipped values. A failure counts only if it
         fails again and its test passes in the control. A test whose worker
-        dies counts as failed ("crashed"); a run past its wall-clock cap is
-        killed and counts as a hang, keeping the outcomes it had.
+        dies counts as failed ("crashed"), one past its own time limit as
+        "hung"; a run past its wall-clock cap is killed and counts as a hang,
+        keeping the outcomes it had. Only a test that passes at the shipped
+        values can fail at a moved one: a case marked to fail that fails some
+        other way is no failure, and one that passes is a known failure mended.
     moves.py export     <state> OUT.json --commit C --platform P [--files ...]
         The confirmed results, compactly, for cells.py and for the record.
 
@@ -44,6 +50,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+import cells
 
 HERE = Path(__file__).resolve().parent
 EPS = 2.220446049250313e-16
@@ -234,6 +242,7 @@ class State:
             m for m in json.loads((self.dir / "keys.json").read_text()) if m["type"] != "event"
         ]
         self.id = {m["key"]: m["id"] for m in self.keys}
+        self.default = {m["key"]: m["default"] for m in self.keys}
         missing = sorted(set(self.id) - set(VALUES))
         if missing:
             raise SystemExit(f"no VALUES for {missing}: add them to {Path(__file__).name}")
@@ -260,6 +269,12 @@ class State:
                 outcomes[r.pop("id")] = r
         for f in d.glob("outcomes-*.json"):
             outcomes.update(json.loads(f.read_text()))
+        # A test past its time limit: its worker died, which xdist reports as
+        # a crash, but the watchdog wrote "Timeout" under its name first.
+        for f in d.glob("hang-*.txt"):
+            lines = f.read_text(errors="replace").splitlines()
+            if len(lines) > 1 and any(x.startswith("Timeout (") for x in lines[1:]):
+                outcomes[lines[0]] = {"outcome": "hung", "msg": "past its time limit"}
         return hits, outcomes
 
     def baseline(self) -> tuple[dict, set]:
@@ -429,6 +444,7 @@ def run_move(
         "missing": [],
         "maxfail": maxfail,
         "tag": tag,
+        **({"ran": sorted(nodeids)} if key == "_control" else {}),
     }
     for nid in nodeids:
         o = outcomes.get(nid)
@@ -521,10 +537,107 @@ def named_tests(table: Path) -> dict[str, list[str]]:
     return out
 
 
+def is_pin(d: dict) -> bool:
+    """A change that is a failure: a test that passes at the shipped values
+    and fails, crashes or hangs at the moved one."""
+    return d["base"] == "passed" and d["now"] in ("failed", "error", "crashed", "hung")
+
+
+def is_mend(d: dict) -> bool:
+    """A case marked to fail that passes at the moved value."""
+    return d["base"] == "xfailed" and (d["now"] == "xpassed" or "XPASS" in d["msg"])
+
+
+def stopped(r: dict) -> bool:
+    return bool(r["maxfail"] and r["missing"]) or bool(r["killed"])
+
+
+def sides(state: State, key: str) -> list[list]:
+    """The values between the ends, each side ordered from the shipped value
+    out, with the end that closes it last; a list-valued constant is one side."""
+    values = VALUES[key]
+    far = far_values(values)
+    if isinstance(values[0], list):
+        return [[v for v in values if v not in far] + [far[0]]]
+    d = cells.shipped(state.default[key])
+    return [
+        sorted((v for v in values if v < d), reverse=True),
+        sorted(v for v in values if v > d),
+    ]
+
+
+def walks(state: State, only: set[str] | None) -> list:
+    """(key, values) for each side whose end stopped at its 30th failure: its
+    values between, from the shipped value out."""
+    out = []
+    for key in state.id:
+        if only and key not in only:
+            continue
+        for side in sides(state, key):
+            if not side:
+                continue
+            f = state.results / key / f"{fname(side[-1])}.json"
+            if f.exists() and stopped(json.loads(f.read_text())) and side[:-1]:
+                out.append((key, side[:-1]))
+    return out
+
+
+def walk(state: State, checkout: Path, key: str, values: list) -> str:
+    """Run every reader at each value in turn until one fails again."""
+    nodes = state.readers(key)
+    w = state.workers_for(nodes)
+    for v in values:
+        f = state.results / key / f"{fname(v)}.json"
+        if f.exists() and json.loads(f.read_text())["n"] < len(nodes):
+            # A run on fewer tests, from before the walk: set it aside.
+            for tag in ("", ".confirm"):
+                g = state.results / key / f"{fname(v)}{tag}.json"
+                if g.exists():
+                    g.rename(g.with_name(f"{fname(v)}.partial{tag}.json"))
+        r = run_move(state, checkout, key, v, nodes, w, maxfail=MAXFAIL_A)
+        if not any(is_pin(d) for d in r["changed"].values()):
+            continue
+        c = run_move(state, checkout, key, v, sorted(r["changed"]), w, tag=".confirm")
+        if any(n in c["changed"] and is_pin(c["changed"][n]) for n in r["changed"]):
+            return f"fails at {v}"
+    return "passes throughout"
+
+
+def run_walks(state: State, checkout: Path, todo: list, slots: int) -> None:
+    """The walks, side by side within `slots` workers."""
+    print(f"{len(todo)} walks", flush=True)
+    lock = threading.Lock()
+    used = [0]
+
+    def go(key, values, w):
+        try:
+            print(f"walk {key} {values}: {walk(state, checkout, key, values)}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"ERROR walk {key}: {e!r}", flush=True)
+        finally:
+            with lock:
+                used[0] -= w
+
+    threads = []
+    for key, values in todo:
+        w = state.workers_for(state.readers(key))
+        while True:
+            with lock:
+                if used[0] + w <= slots or used[0] == 0:
+                    used[0] += w
+                    break
+            time.sleep(1)
+        (state.results / key).mkdir(parents=True, exist_ok=True)
+        t = threading.Thread(target=go, args=(key, values, w))
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join()
+
+
 def plan(state: State, phase: str, only: set[str] | None, table: Path) -> list:
     out = []
     rows = named_tests(table) if phase == "B" else {}
-    tests, _ = state.baseline()
     for key in state.id:
         if only and key not in only:
             continue
@@ -535,7 +648,10 @@ def plan(state: State, phase: str, only: set[str] | None, table: Path) -> list:
             out += [(key, v, nodes, MAXFAIL_A) for v in far]
             continue
         readers = set(state.readers(key))
-        universe = {n for n in readers if n.split("[")[0] in set(rows.get(key, []))}
+        named = rows.get(key, [])
+        universe = {
+            n for n in readers if any(n == t or n.startswith((t + "::", t + "[")) for t in named)
+        }
         for v in far:
             f = state.results / key / f"{fname(v)}.json"
             if not f.exists():
@@ -614,13 +730,19 @@ def confirm(state: State, checkout: Path, slots: int) -> None:
     jobs = []
     every: set[str] = set()
     for f in sorted(state.results.glob("*/*.json")):
-        if f.name.endswith((".confirm.json", ".control.json")) or f.parent.name == "_control":
+        if f.name.endswith((".confirm.json", ".partial.json", ".old.json")) or (
+            f.parent.name == "_control"
+        ):
             continue
         r = json.loads(f.read_text())
         if r["changed"]:
             jobs.append((r["key"], r["value"], sorted(r["changed"]), 0))
             every |= set(r["changed"])
     run_jobs(state, checkout, jobs, slots, tag=".confirm")
+    ctl = state.results / "_control" / "shipped.json"
+    if ctl.exists() and not every <= set(json.loads(ctl.read_text()).get("ran", [])):
+        # Moves run since the control failed tests it did not run again.
+        ctl.rename(ctl.with_name(f"shipped.{int(time.time())}.old.json"))
     r = run_move(
         state, checkout, "_control", "shipped", sorted(every), state.workers_for(sorted(every))
     )
@@ -640,8 +762,19 @@ def confirmed(state: State, key: str, value) -> dict | None:
         if not c.exists() or not ctl.exists():
             raise SystemExit(f"{key}={value}: not confirmed yet; run confirm")
         again = json.loads(c.read_text())["changed"]
-        flaky = set(json.loads(ctl.read_text())["changed"])
-        r["changed"] = {n: d for n, d in r["changed"].items() if n in again and n not in flaky}
+        control = json.loads(ctl.read_text())
+        if not set(r["changed"]) <= set(control.get("ran", r["changed"])):
+            raise SystemExit(f"{key}={value}: the control is older than this move; run confirm")
+        # A test the control did not finish is not known to pass at the shipped values.
+        flaky = set(control["changed"]) | set(control["missing"])
+        kept = {}
+        for n, d in r["changed"].items():
+            if n not in again or n in flaky or again[n]["now"] == "passed":
+                continue
+            if d["now"] == "crashed" and again[n]["now"] == "hung":
+                d = {**d, "now": "hung"}  # its worker died at the time limit
+            kept[n] = d
+        r["changed"] = kept
     return r
 
 
@@ -660,6 +793,15 @@ def export(state: State, out: Path, commit: str, platform: str, files: list[str]
         key = m["key"]
         readers = state.readers(key)
         top = sorted(readers, key=lambda n: (-tests[n]["hits"].get(m["id"], 0), n))[:8]
+        # A value between the ends covers what the method asks of it unless
+        # the end of its side stopped at its 30th failure and the walk did not
+        # run every reader there.
+        cut: set[str] = set()
+        for side in sides(state, key):
+            ends = far_values(VALUES[key]) if isinstance(VALUES[key][0], list) else side[-1:]
+            res = [state.results / key / f"{fname(e)}.json" for e in ends]
+            if any(f.exists() and stopped(json.loads(f.read_text())) for f in res):
+                cut |= {json.dumps(v) for v in side[:-1]}
         moves = []
         for v in VALUES[key]:
             r = confirmed(state, key, v)
@@ -670,15 +812,16 @@ def export(state: State, out: Path, commit: str, platform: str, files: list[str]
                     "value": v,
                     "ran": r["n"],
                     "to_failure": r["maxfail"] or None,
-                    "stopped": bool(r["maxfail"] and r["missing"]) or bool(r["killed"]),
+                    "stopped": stopped(r),
+                    "covers": json.dumps(v) not in cut
+                    or (r["n"] >= len(readers) and not stopped(r)),
                     **({"hung": True} if r["killed"].startswith("wall clock") else {}),
+                    # A test that did not pass at the shipped values is no
+                    # failure; one marked to fail that passes is a mend.
                     "changed": [
-                        [
-                            ix(n),
-                            d["now"] if "XPASS" not in d["msg"] else "xpassed",
-                            "timeout" if "Timeout" in d["msg"] else "",
-                        ]
+                        [ix(n), "xpassed" if is_mend(d) else d["now"]]
                         for n, d in sorted(r["changed"].items())
+                        if is_pin(d) or is_mend(d)
                     ],
                 }
             )
@@ -695,6 +838,7 @@ def export(state: State, out: Path, commit: str, platform: str, files: list[str]
             "most_read_by": [ix(n) for n in top],
             "moves": moves,
         }
+    files = [g for f in files for g in f.split()]
     doc = {
         "commit": commit,
         "platform": platform,
@@ -731,12 +875,10 @@ def main(argv: list[str]) -> None:
         checkout = Path(argv[2]).resolve()
         only = set(opt("--only").split(",")) if opt("--only") else None
         table = Path(opt("--table", checkout / "docs" / "development" / "tolerance-table.md"))
-        run_jobs(
-            state,
-            checkout,
-            plan(state, opt("--phase", "A"), only, table),
-            int(opt("--slots", "8")),
-        )
+        phase, slots = opt("--phase", "A"), int(opt("--slots", "8"))
+        if phase == "B":
+            run_walks(state, checkout, walks(state, only), slots)
+        run_jobs(state, checkout, plan(state, phase, only, table), slots)
     elif cmd == "confirm":
         confirm(state, Path(argv[2]).resolve(), int(opt("--slots", "8")))
     elif cmd == "export":

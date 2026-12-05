@@ -7,7 +7,15 @@ xdist) records each test's outcome.
 
     BNGSIM_TUNE_OUT       directory for the records (required)
     BNGSIM_TUNE_ONLY      a file of node ids: every other collected test is deselected
-    BNGSIM_TUNE_TIMEOUTS  a JSON file {nodeid: seconds}: each test's timeout
+    BNGSIM_TUNE_TIMEOUTS  a JSON file {nodeid: seconds}: each test's time limit
+
+A test past its limit ends its worker through faulthandler's watchdog, which
+needs no GIL, so a loop in C++ that holds it is stopped too; the worker leaves
+a hang-*.txt record naming the test, and moves.py counts it as a hang, not a
+crash. Reads made while a module-, class-, package- or session-scoped fixture
+is set up count for every test that uses the fixture, not only for the first,
+which set it up; reads made while a test module is imported count for each of
+its tests.
 
 Load it with ``-p tunehits`` and this directory on ``PYTHONPATH``; moves.py
 does both. On a build that knobs.py did not make, it records outcomes only.
@@ -17,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import faulthandler
 import json
 import os
 import time
@@ -32,6 +41,9 @@ _childdir: Path | None = None
 _outcomes: dict[str, dict] = {}
 _is_worker = False
 _config = None
+_limits: dict[str, float] = {}
+_fixture_hits: dict[int, dict[int, int]] = {}  # id(FixtureDef) -> its setup's reads
+_module_hits: dict[str, dict[int, int]] = {}  # a module's node id -> its import's reads
 
 
 def _counters():
@@ -51,10 +63,13 @@ def _xdist_active(config) -> bool:
 
 
 def pytest_configure(config):
-    global _config, _hits, _rec, _childdir, _is_worker
+    global _config, _hits, _rec, _childdir, _is_worker, _limits
     _config = config
     _is_worker = hasattr(config, "workerinput")
     OUT.mkdir(parents=True, exist_ok=True)
+    tfile = os.environ.get("BNGSIM_TUNE_TIMEOUTS")
+    if tfile:
+        _limits = json.loads(Path(tfile).read_text())
     tag = os.environ.get("PYTEST_XDIST_WORKER", "main")
     _hits = _counters()
     if _hits is None:
@@ -74,24 +89,10 @@ def pytest_collection_modifyitems(config, items):
         if dropped:
             config.hook.pytest_deselected(items=dropped)
         items[:] = [i for i in items if i.nodeid in keep]
-    tfile = os.environ.get("BNGSIM_TUNE_TIMEOUTS")
-    if tfile:
-        limits = json.loads(Path(tfile).read_text())
-        for item in items:
-            item.add_marker(pytest.mark.timeout(limits.get(item.nodeid, 600.0), method="thread"))
 
 
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_protocol(item, nextitem):
-    if _rec is None:
-        yield
-        return
-    for i in range(N):
-        if _hits[i]:
-            _hits[i] = 0
-    t0 = time.time()
-    yield
-    hits = {i: int(_hits[i]) for i in range(N) if _hits[i]}
+def _child_hits(hits: dict[int, int]) -> None:
+    """Add the counter files of processes started since the last call."""
     for f in _childdir.glob("child-*.bin"):
         try:
             raw = f.read_bytes()
@@ -103,7 +104,76 @@ def pytest_runtest_protocol(item, nextitem):
                 hits[i] = hits.get(i, 0) + int(counts[i])
         with contextlib.suppress(OSError):
             f.unlink()
-    _rec.write(json.dumps({"id": item.nodeid, "hits": hits, "dur": time.time() - t0}) + "\n")
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    if _rec is None or not isinstance(collector, pytest.Module):
+        yield
+        return
+    before = [int(_hits[i]) for i in range(N)]
+    yield
+    mine = {i: int(_hits[i]) - before[i] for i in range(N) if _hits[i] != before[i]}
+    _child_hits(mine)
+    if mine:
+        _module_hits[collector.nodeid] = mine
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_fixture_setup(fixturedef, request):
+    if _rec is None or fixturedef.scope == "function":
+        yield
+        return
+    before = [int(_hits[i]) for i in range(N)]
+    yield
+    mine = {i: int(_hits[i]) - before[i] for i in range(N) if _hits[i] != before[i]}
+    _child_hits(mine)
+    # Set again at each setup: a conftest's module fixture is one FixtureDef
+    # set up once per module, and a module whose setup reads nothing keeps none.
+    _fixture_hits[id(fixturedef)] = mine
+
+
+def _shared_hits(item) -> dict[int, int]:
+    out: dict[int, int] = dict(_module_hits.get(item.nodeid.split("::")[0], {}))
+    info = getattr(item, "_fixtureinfo", None)
+    for defs in info.name2fixturedefs.values() if info is not None else ():
+        for fd in defs:
+            for i, n in _fixture_hits.get(id(fd), {}).items():
+                out[i] = max(out.get(i, 0), n)
+    return out
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    limit = _limits.get(item.nodeid) if (_is_worker or not _xdist_active(item.config)) else None
+    hang = None
+    if limit:
+        # Named before the test starts; the watchdog writes "Timeout (...)!"
+        # under the name and ends the process if the test outlives its limit.
+        hang = open(OUT / f"hang-{os.getpid()}-{time.monotonic_ns()}.txt", "w")  # noqa: SIM115
+        hang.write(item.nodeid + "\n")
+        hang.flush()
+        faulthandler.dump_traceback_later(float(limit), exit=True, file=hang)
+    try:
+        if _rec is None:
+            yield
+            return
+        for i in range(N):
+            if _hits[i]:
+                _hits[i] = 0
+        t0 = time.time()
+        yield
+        hits = {i: int(_hits[i]) for i in range(N) if _hits[i]}
+        _child_hits(hits)
+        for i, n in _shared_hits(item).items():
+            hits[i] = max(hits.get(i, 0), n)
+        _rec.write(json.dumps({"id": item.nodeid, "hits": hits, "dur": time.time() - t0}) + "\n")
+    finally:
+        if hang is not None:
+            faulthandler.cancel_dump_traceback_later()
+            hang.close()
+            with contextlib.suppress(OSError):
+                Path(hang.name).unlink()
 
 
 def pytest_runtest_logreport(report):

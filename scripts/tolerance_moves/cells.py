@@ -1,22 +1,27 @@
 """Draft each tolerance-table row's 'pinned by' cell from exported results (#2072).
 
     python scripts/tolerance_moves/cells.py RESULTS.json [MORE.json ...] [--key k,k] [--json OUT]
+    python scripts/tolerance_moves/cells.py RESULTS.json [MORE.json ...] --summary
 
 Results files are read in order; a later one replaces an earlier one's results
 for the test files it covers (a run of the newer tests on a later commit).
 Prints each key's verdict and draft cell, or writes {key: cell} to OUT. A cell
 is a draft: a constant that moves with another, or that cannot take a value,
-needs a sentence the data cannot write.
+needs a sentence the data cannot write. --summary prints the counts the page's
+summary gives: pinned, both ways, near (a value within a factor of 10 of the
+shipped one, on its side of 0, fails a test) and far, reached only and none.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
 EPS = 2.220446049250313e-16
+OUTSIDE_THE_COUNT = ("kMinAtolS", "kClampNoiseAtols")
 SUP = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
 
 
@@ -82,14 +87,10 @@ def fmt(v) -> str:
     return f"{m}e{int(e)}"
 
 
-def kind(now: str, timeout: str) -> str:
-    if timeout:
-        return "time out"
-    if now == "crashed":
-        return "crash"
-    if now == "xpassed":
-        return "pass where marked to fail"
-    return "fail"
+def kind(now: str) -> str:
+    return {"crashed": "crash", "hung": "hang", "xpassed": "pass where marked to fail"}.get(
+        now, "fail"
+    )
 
 
 def verb(k: str, n: int) -> str:
@@ -97,7 +98,7 @@ def verb(k: str, n: int) -> str:
         return k
     return {
         "fail": "fails",
-        "time out": "times out",
+        "hang": "hangs",
         "crash": "crashes",
         "pass where marked to fail": "passes where marked to fail",
     }[k]
@@ -129,8 +130,12 @@ def merge(paths: list[Path]) -> dict:
         tests = doc["tests"]
         files = doc["files"]
         covers = (
-            None if files == "python/tests" else {f.removeprefix("python/tests/") for f in files}
+            None
+            if files == "python/tests"
+            else {g.removeprefix("python/tests/") for f in files for g in f.split()}
         )
+        if covers is not None and not all(f.endswith(".py") for f in covers):
+            raise SystemExit(f"{path}: 'files' should list test files: {sorted(covers)[:3]}")
 
         def mine(nid: str, covers=covers) -> bool:
             return covers is None or nid.removeprefix("python/tests/").split("::")[0] in covers
@@ -149,12 +154,61 @@ def merge(paths: list[Path]) -> dict:
             for m in c["moves"]:
                 v = json.dumps(m["value"])
                 prev = k["moves"].setdefault(
-                    v, {"value": m["value"], "stopped": False, "changed": []}
+                    v, {"value": m["value"], "stopped": False, "covers": True, "changed": []}
                 )
                 prev["stopped"] |= m["stopped"]
+                prev["covers"] &= m.get("covers", True)
                 prev["hung"] = prev.get("hung", False) or m.get("hung", False)
-                prev["changed"] += [[tests[i], now, to] for i, now, to in m["changed"]]
+                prev["changed"] += [[tests[c[0]], c[1]] for c in m["changed"]]
     return out
+
+
+def failing(k: dict, v) -> bool:
+    """Some test that passes at the shipped values fails, crashes or hangs at v."""
+    m = k["moves"][json.dumps(v)]
+    return any(c[1] != "xpassed" for c in m["changed"]) or bool(m.get("hung"))
+
+
+def nearest(k: dict) -> float:
+    """The least factor between the shipped value and a value that fails; a
+    list is near when any list tried fails."""
+    d = shipped(k["shipped"])
+    best = math.inf
+    for m in k["moves"].values():
+        v = m["value"]
+        if not failing(k, v):
+            continue
+        if isinstance(d, list):
+            return 1.0
+        if d != 0 and v != 0 and (v > 0) == (d > 0):
+            best = min(best, max(v / d, d / v))
+    return best
+
+
+def summary(merged: dict) -> str:
+    verdicts = {key: cell(key, k)[0] for key, k in merged.items()}
+    pinned = [key for key, v in verdicts.items() if v == "pinned"]
+    both = [key for key in pinned if cell(key, merged[key])[1].startswith("**pinned** both")]
+    near = [key for key in pinned if nearest(merged[key]) <= 10]
+    lists = [key for key in near if isinstance(shipped(merged[key]["shipped"]), list)]
+    # The page counts the file's `constexpr … k…` declarations; these two
+    # are a `const` and a header's, in its section of names outside the count.
+    named = [key for key in merged if key.startswith("k") and key not in OUTSIDE_THE_COUNT]
+    lines = [
+        f"{len(named)} constexpr constants named k... "
+        f"({len(merged) - len(named)} more, outside the count)",
+        f"pinned {sum(1 for key in pinned if key in named)}, "
+        f"both ways {sum(1 for key in both if key in named)}",
+        f"  near {sum(1 for key in near if key in named)} "
+        f"({sum(1 for key in lists if key in named)} lists), "
+        f"far only {sum(1 for key in pinned if key in named and key not in near)}",
+        f"reached only {sum(1 for key in named if verdicts[key] == 'reached only')}: "
+        + ", ".join(key for key in named if verdicts[key] == "reached only"),
+        f"none {sum(1 for key in named if verdicts[key] == 'none')}",
+    ]
+    for key in sorted(set(merged) - set(named)):
+        lines.append(f"{key}: {verdicts[key]}")
+    return "\n".join(lines)
 
 
 def cell(key: str, k: dict) -> tuple[str, str]:
@@ -180,13 +234,18 @@ def cell(key: str, k: dict) -> tuple[str, str]:
         hang = " and the run hangs (stopped at its time cap)" if m.get("hung") else ""
         if not ch:
             return f"at {fmt(v)}, the run hangs (stopped at its time cap)"
-        kd = Counter(kind(now, to) for _, now, to in ch).most_common(1)[0][0]
+        kd = Counter(kind(now) for _, now in ch).most_common(1)[0][0]
         n = f"at least {len(ch)}" if m["stopped"] else str(len(ch))
         return f"at {fmt(v)}, {n} {verb(kd, len(ch))}: {names([c[0] for c in ch])}{hang}"
 
     def bad(v) -> bool:
         m, fails, _ = split(v)
         return bool(fails) or bool(m.get("hung"))
+
+    def known(v) -> bool:
+        """Where a side's end stopped at its 30th failure, a value between ran
+        every reader only if the walk reached it: only there is a pass known."""
+        return moves[json.dumps(v)].get("covers", True)
 
     def mended() -> str:
         at_v = [v for v in vals if split(v)[2]]
@@ -209,7 +268,7 @@ def cell(key: str, k: dict) -> tuple[str, str]:
 
     if isinstance(d, list):
         bads = [v for v in vals if bad(v)]
-        goods = [v for v in vals if not bad(v)]
+        goods = [v for v in vals if not bad(v) and known(v)]
         if not bads:
             return "reached only", (
                 f"**reached only**: {n_readers:,} tests read it, among them {some_readers()}; "
@@ -232,9 +291,13 @@ def cell(key: str, k: dict) -> tuple[str, str]:
             sides.append(f"every test passes at each value tried {word} to {fmt(side[-1])}")
             continue
         pinned.append(word)
-        ok = side[: side.index(first)]
+        ok = []
+        for v in side[: side.index(first)]:
+            if not known(v):
+                break
+            ok.append(v)
         s = (f"passes {word} to {fmt(ok[-1])}; " if ok else "") + at(first)
-        back = [v for v in side[side.index(first) + 1 :] if not bad(v)]
+        back = [v for v in side[side.index(first) + 1 :] if not bad(v) and known(v)]
         if back:
             s += f" (but every test passes again at {', '.join(fmt(v) for v in back)})"
         sides.append(s)
@@ -260,6 +323,9 @@ def main(argv: list[str]) -> None:
     paths = [Path(a) for a in argv if a.endswith(".json") and a != out]
     if not paths:
         raise SystemExit(__doc__)
+    if "--summary" in argv:
+        print(summary(merge(paths)))
+        return
     cells = {}
     for key, k in merge(paths).items():
         if only and key not in only.split(","):
