@@ -25,8 +25,10 @@ ratchet that keeps the table whole. It fails when:
   ``kGolden``'s two declarations can go, its row marked removed, while the other
   keeps its row);
 * a ``constexpr`` constant's row does not say **pinned**, and the constant is not
-  one of ``NOT_YET_PINNED``, those that had no pinning test when this ratchet
-  landed. A new constant needs a test that pins it, and that list only shrinks;
+  one of ``NOT_YET_PINNED``, those no run pins: #2072 moved each constant and
+  ran the tests that read it. A new constant needs a test that pins it. The
+  list shrinks as tests come to pin its constants, and grows only where a run
+  disproves a row's pin, as #2072's runs did;
 * a file under ``src/`` or ``include/`` declares a ``constexpr`` constant named
   ``k…`` and is neither one of the integrator's sources nor listed, with its
   reason, as outside them. Phase 3 builds its engine in new files, and a new
@@ -125,56 +127,28 @@ OUTSIDE_THE_INTEGRATOR: Mapping[str, str] = {
     "src/nfsim_simulator.cpp": "the network-free simulator's message cap and seed range",
 }
 
-#: The ``constexpr`` constants whose row did not say **pinned** when this
-#: ratchet landed. A new constant is not added here: it lands with a test that pins it.
-#: A name leaves once its row says **pinned** or is marked removed.
+#: The ``constexpr`` constants whose rows do not say **pinned**: moving each one
+#: (#2072) failed no test, at any value tried. A new constant is not added here:
+#: it lands with a test that pins it. A name leaves once its rows say **pinned**
+#: or it is removed, and joins only where a run shows that its row's pin is not one.
 NOT_YET_PINNED: frozenset[str] = frozenset(
     {
-        "kAssignedDerivativeRelTol",
-        "kAssignedFlatSlope",
-        "kAssignedSmoothRelTol",
-        "kCrossingRetakesMost",
-        "kEventJumpRelTol",
-        "kEventJumpUlps",
-        "kEventShiftFloor",
-        "kEventShiftRelTol",
-        "kFarStartFloor",
-        "kFiresKept",
+        "kComovingStateSwitchRelTol",
         "kFirstStepGrowth",
         "kFirstStepRoom",
         "kGolden",
         "kHeldProbeDoublings",
-        "kHeldSlideFailShare",
-        "kHeldSlideFlowKept",
-        "kHeldSlideOffset",
-        "kLookFails",
-        "kLookWatchMost",
-        "kLookWindow",
-        "kLooksInsideAt",
-        "kMaxNamed",
-        "kOrdersKept",
-        "kReadsTime",
-        "kRestReadShare",
-        "kScreenSpan",
         "kSensUnresolvableRelease",
         "kSlidesApart",
-        "kStateSwitchApartUlps",
-        "kStateSwitchContinuousRelTol",
-        "kStateSwitchExtendedRoundoff",
         "kStateSwitchHoldAfter",
         "kStateSwitchHoldGradKept",
         "kStateSwitchHoldMaxSpecies",
         "kStateSwitchHoldShare",
         "kStateSwitchHoldStepGap",
-        "kStateSwitchLandingSteps",
-        "kStateSwitchResolveSamples",
-        "kStateSwitchSlideRelTol",
-        "kStateSwitchSlideUlps",
+        "kStateSwitchResolveHalvings",
+        "kStateSwitchResolveRefineShare",
+        "kStateSwitchResolveRefinements",
         "kStateSwitchSumRoundoff",
-        "kStateSwitchTauAgreeTol",
-        "kStateSwitchTreadDoublings",
-        "kStepGrowth",
-        "kWatchSteps",
     }
 )
 
@@ -697,9 +671,9 @@ def test_a_declaration_gone_from_a_constant_declared_five_times_fails():
         ),
         (
             "`test_clamp_far_below_zero.py::test_338_carried_to_its_pole_raises_rather_than"
-            "_returning_it` | stays |\n| `kAtPole`",
+            "_returning_it` (3 cases); every test passes at each value tried up to 5",
             "`test_clamp_far_below_zero_gone.py::test_338_carried_to_its_pole_raises_rather_than"
-            "_returning_it` | stays |\n| `kAtPole`",
+            "_returning_it` (3 cases); every test passes at each value tried up to 5",
         ),
         (
             "`test_event_sensitivity.py::TestStateDependentTrigger::test_unresolvable_crossing"
@@ -729,21 +703,26 @@ def test_a_row_whose_named_test_does_not_exist_fails(old, new):
 def test_a_removed_constant_keeps_its_row_marked_removed():
     integrator, elsewhere = _tree()
     source = integrator["src/cvode_simulator.cpp"]
-    without = "\n".join(ln for ln in source.splitlines() if "kFarStartFloor" not in ln)
+    without = "\n".join(ln for ln in source.splitlines() if "kHeldProbeDoublings" not in ln)
     gone = dict(integrator, **{"src/cvode_simulator.cpp": without})
     md = TABLE.read_text(encoding="utf-8")
-    left = audit(gone, elsewhere, md, not_yet_pinned=NOT_YET_PINNED - {"kFarStartFloor"})
-    assert len(left) == 1 and "`kFarStartFloor` is in none of the integrator's sources" in left[0]
+    left = audit(gone, elsewhere, md, not_yet_pinned=NOT_YET_PINNED - {"kHeldProbeDoublings"})
+    assert (
+        len(left) == 1
+        and "`kHeldProbeDoublings` is in none of the integrator's sources" in left[0]
+    )
 
-    marked = _edited("| `kFarStartFloor` (230) |", "| `kFarStartFloor` (removed in PR #1) |")
-    kept = NOT_YET_PINNED - {"kFarStartFloor"}
+    marked = _edited(
+        "| `kHeldProbeDoublings` (4026) |", "| `kHeldProbeDoublings` (removed in PR #1) |"
+    )
+    kept = NOT_YET_PINNED - {"kHeldProbeDoublings"}
     assert audit(gone, elsewhere, marked, not_yet_pinned=kept) == []
     # Marked removed while it is still declared.
     still = audit(integrator, elsewhere, marked, not_yet_pinned=kept)
-    assert any("`kFarStartFloor` is marked removed but is still there" in p for p in still)
+    assert any("`kHeldProbeDoublings` is marked removed but is still there" in p for p in still)
     # NOT_YET_PINNED lets go of it once it is gone.
     assert any(
-        "`kFarStartFloor` is in NOT_YET_PINNED" in p for p in audit(gone, elsewhere, marked)
+        "`kHeldProbeDoublings` is in NOT_YET_PINNED" in p for p in audit(gone, elsewhere, marked)
     )
 
 
@@ -785,7 +764,7 @@ def test_a_new_constant_needs_a_test_that_pins_it():
     assert len(problems) == 1 and "names no test" in problems[0], problems
 
 
-def test_not_yet_pinned_only_shrinks():
+def test_not_yet_pinned_holds_exactly_the_rows_not_pinned():
     problems = _audit_with(not_yet_pinned=NOT_YET_PINNED | {"kFarStartScales", "kNoSuch"})
     assert problems == [
         "`kFarStartScales`'s row says **pinned**: take it out of NOT_YET_PINNED",
@@ -816,14 +795,16 @@ def test_a_row_that_names_the_wrong_file_fails(file, says):
             "cells, where its table has",
         ),
         (
-            "| **reached only**: the far-start tests,",
-            "| reached only: the far-start tests,",
+            "| **pinned** against a rise: every test passes at each value tried down to 0; "
+            "passes up to 1e25;",
+            "| pinned against a rise: every test passes at each value tried down to 0; "
+            "passes up to 1e25;",
             "does not begin with",
         ),
         ("| `kFarStartFloor` (230) |", "| kFarStartFloor (230) |", "the first cell is not"),
         (
-            "`::test_a_far_start_inside_reach_still_returns`, start past",
-            "`test_a_far_start_inside_reach_still_returns`, start past",
+            "`::test_a_large_species_at_rest_does_not_stretch_the_time_scale`",
+            "`test_a_large_species_at_rest_does_not_stretch_the_time_scale`",
             "reads as a test",
         ),
         (
