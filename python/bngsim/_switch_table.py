@@ -64,14 +64,14 @@ of an expression stops at a size cap and keeps what lies past it as one
 opaque factor, and reads each node once, so the switches, their kinds and
 readings take time linear in a nest's size. D8's marks pair each ``if`` with
 each restricted operation in its branches, so a nest whose every ``if`` holds
-one takes time that grows as the square of its depth: 4 s at a depth of 1,000.
+one takes time that grows as the square of its depth: 5.6 s at a depth of 1,000.
 """
 
 from __future__ import annotations
 
 import math
 import operator
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TypeGuard
@@ -609,6 +609,80 @@ def _number(n: Node) -> float | None:
         else:
             return None
     return values[0]
+
+
+# Built-ins of one argument whose value at a number ExprTk's compiler works
+# out: Python's ``math`` reads the same C library.
+_FOLDED_FUNCS: dict[str, Callable[[float], float]] = {
+    "abs": abs, "acos": math.acos, "acosh": math.acosh, "asin": math.asin,
+    "asinh": math.asinh, "atan": math.atan, "atanh": math.atanh, "ceil": math.ceil,
+    "cos": math.cos, "cosh": math.cosh, "erf": math.erf, "erfc": math.erfc,
+    "exp": math.exp, "expm1": math.expm1, "floor": math.floor, "ln": math.log,
+    "log": math.log, "log10": math.log10, "log1p": math.log1p, "log2": math.log2,
+    "sin": math.sin, "sinh": math.sinh, "sqrt": math.sqrt, "tan": math.tan,
+    "tanh": math.tanh, "trunc": math.trunc,
+}  # fmt: skip
+
+
+def _fold_kids(n: Node) -> tuple[Node, ...]:
+    if isinstance(n, (Neg, Arith)):
+        return n.children
+    if isinstance(n, Func) and n.name in _FOLDED_FUNCS and len(n.args) == 1:
+        return n.children
+    return ()
+
+
+def _fold_one(n: Node, values: list[float | None]) -> float | None:
+    if isinstance(n, (Num, Const)):
+        return n.value
+    x = values[0] if values else None
+    if isinstance(n, Neg):
+        return None if x is None else -x
+    try:
+        if isinstance(n, Arith):
+            y = values[1]
+            if x is None or y is None:
+                if n.op == "*" and 0.0 in (x, y):
+                    return 0.0
+                if n.op == "/" and x == 0.0:
+                    return 0.0
+                return None
+            v = _ARITHMETIC[n.op](x, y)
+        elif isinstance(n, Func) and x is not None:
+            v = _FOLDED_FUNCS[n.name](x)
+        else:
+            return None
+    except (KeyError, ArithmeticError, ValueError):
+        return None
+    if isinstance(v, complex) or not math.isfinite(v):
+        return None
+    return float(v)
+
+
+def _folded(n: Node, folds: dict) -> float | None:
+    """``n``'s value where ExprTk's compiler reads it as a number, or
+    ``None``: numbers, arithmetic and built-ins of one argument, worked out,
+    and ``0*e``, ``e*0`` and ``0/e``, which it reads as 0 whatever ``e`` is
+    (``0/X`` is 0 at X = 0). It does not fold a 0 times a division
+    (``0*(1/X)`` is NaN at X = 0), so this errs toward a number, and so
+    toward a mark missed. Compiled code reads them all as written, and gives
+    NaN where ``e`` is not finite. Kept in ``folds``, by node id."""
+    hit = folds.get(id(n))
+    if hit is not None and hit[0] is n:
+        return hit[1]
+    stack: list[tuple[Node, bool]] = [(n, False)]
+    while stack:
+        m, done = stack.pop()
+        hit = folds.get(id(m))
+        if hit is not None and hit[0] is m:
+            continue
+        kids = _fold_kids(m)
+        if kids and not done:
+            stack.append((m, True))
+            stack.extend((c, False) for c in kids)
+            continue
+        folds[id(m)] = (m, _fold_one(m, [folds[id(c)][1] for c in kids]))
+    return folds[id(n)][1]
 
 
 # ─── Surfaces: where a polynomial is 0, and where it is finite ───────────────
@@ -1762,7 +1836,11 @@ def _switches_at(
 def _builtin_switches(node: Func, add, add_truth_valued) -> None:
     name, args = node.name, node.args
     if name in ("max", "min"):
-        # ExprTk's max(a, b) is a where a >= b, and min(a, b) a where a <= b.
+        # ExprTk's max(a, b) is std::max: b where a < b, else a, so a b that
+        # is not a number is dropped and an a that is not is kept; min(a, b)
+        # is b where b < a. Four or five arguments are taken in pairs,
+        # max(max(a, b), max(c, d)), which differs from this order only where
+        # one is not a number.
         for k in range(len(args) - 1):
             head = args[0] if k == 0 else Func(name, args[: k + 1])
             nxt = args[k + 1]
@@ -1824,10 +1902,11 @@ _RESTRICTED: dict[str, tuple[tuple[str, ...], bool]] = {
 }
 
 
-def _restricted_args(n: Node) -> list[tuple[str, Node, bool, bool]]:
+def _restricted_args(n: Node, folds: dict) -> list[tuple[str, Node, bool, bool]]:
     """``(op, w, past, on)`` for each argument form ``w`` of ``n`` past
     whose 0 (where it is negative) the operation is not finite (``past``), or
-    at whose 0 it is not finite (``on``)."""
+    at whose 0 it is not finite (``on``). A division ExprTk reads as a number
+    (``0/X``, see :func:`_folded`) is finite at its divisor's 0."""
     out = []
     if isinstance(n, Func) and n.name in _RESTRICTED:
         forms, finite_at_0 = _RESTRICTED[n.name]
@@ -1841,7 +1920,8 @@ def _restricted_args(n: Node) -> list[tuple[str, Node, bool, bool]]:
             }[form]
             out.append((n.name, w, True, not finite_at_0))
     elif isinstance(n, Arith) and n.op == "/":
-        out.append(("/", n.right, False, True))
+        if _folded(n, folds) is None:
+            out.append(("/", n.right, False, True))
     elif (isinstance(n, Arith) and n.op == "^") or (isinstance(n, Func) and n.name == "pow"):
         base, expo = (n.left, n.right) if isinstance(n, Arith) else n.args
         e = _number(expo)
@@ -2095,7 +2175,18 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model, reached: dict) -> str:
     """A switch's kind, read from the expression: see the module's
     docstring."""
     if s.construct in _KINKS or (s.construct == "iclamp" and s.part < 2):
-        return "bend"
+        # A kink's sides meet on its surface. A max, min or clamp drops an
+        # argument that is not a number, after the first (``max(c,
+        # sqrt(X - k))`` is c below k), so its sides must meet at the
+        # residual's edges too; an iclamp's bound that is not one gives the
+        # other bound, so it may not have an edge. abs passes a value that
+        # is not a number on.
+        if s.sides is not None:
+            p = _poly_add(poly(s.sides[0]), poly(s.sides[1]), -1.0)
+        else:
+            p = {(): 1.0}
+        held = _edges_held(p, s, poly, model, reached, edges=s.construct != "abs")
+        return "bend" if held else "jump"
     if s.construct == "table":
         if isinstance(s.node, TableFunction):
             step = s.node.method == "step"
@@ -2115,21 +2206,24 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model, reached: dict) -> str:
     return "jump"
 
 
-def _edges_held(p: _Poly, s: _Site, poly, model: _Model, reached: dict) -> bool:
-    """Whether ``p``, the difference of an ``if``'s branches, is shown 0 where
-    its condition's residual stops being a number: below 0 for a root's, a
-    fractional power's or a log's argument (``sqrt(X - k)`` below k), past 1
-    or -1 for ``acos``'s and ``asin``'s. There the comparison is false, so the
-    ``if`` may change branch as across a pole. An argument shown not 0
-    anywhere keeps one sign: a number everywhere, or nowhere. ``atan2``
-    jumps across its cut, which no switch of the table holds, so a residual
-    that reads one gives a jump."""
+def _edges_held(
+    p: _Poly, s: _Site, poly, model: _Model, reached: dict, edges: bool = True
+) -> bool:
+    """Whether ``p``, the difference of an ``if``'s branches (or of a kink's
+    sides), is shown 0 where the residual stops being a number: below 0 for a
+    root's, a fractional power's or a log's argument (``sqrt(X - k)`` below
+    k), past 1 or -1 for ``acos``'s and ``asin``'s. There the comparison is
+    false, so the ``if`` may change branch as across a pole. An argument
+    shown not 0 anywhere keeps one sign: a number everywhere, or nowhere.
+    ``atan2`` jumps across its cut, which no switch of the table holds, so a
+    residual that reads one gives a jump; with ``edges`` false, only that is
+    read."""
     if not p:
         return True
     for op, w, past, _, _, _ in _ops_reached(s.residual, s.owner, model, reached):
         if op == "atan2":
             return False
-        if not past:
+        if not past or not edges:
             continue
         edge = poly(w)
         if not edge or _nonzero_on(edge, _EVERYWHERE, model, 0):
@@ -2283,14 +2377,18 @@ def _marks(
     # node's value on each side in its place (and that of every other node
     # switched on the same surface), and mark the side whose argument is then
     # 0 on the surface.
+    folds = reached.setdefault("folds", {})
     for _, owner, tree in exprs:
         reaching: tuple[set[int], set[int]] | None = None
         for n in _walk(tree):
-            for op, w, past, at_zero in _restricted_args(n):
+            for op, w, past, at_zero in _restricted_args(n, folds):
                 on: bool | str = False
                 if at_zero:
                     if reaching is None:
-                        reaching = (_reaching(tree), _reaching(tree, _passes_nan))
+                        reaching = (
+                            _reaching(tree, _keeps_infinite, folds),
+                            _reaching(tree, _passes_nan, folds),
+                        )
                     if id(n) in reaching[0]:
                         on = True
                     elif op == "/" and id(n) in reaching[1]:
@@ -2342,6 +2440,7 @@ def _ops_reached(root: Node, owner: str, model: _Model, memo: dict) -> frozenset
     jumps across its cut, where no switch is."""
     by_node = memo.setdefault("nodes", {})
     by_name = memo.setdefault("names", {})
+    folds = memo.setdefault("folds", {})
     stack: list[tuple[Node, str, int]] = [(root, owner, _ENTER)]
     while stack:
         n, own, state = stack.pop()
@@ -2364,10 +2463,10 @@ def _ops_reached(root: Node, owner: str, model: _Model, memo: dict) -> frozenset
             by_name[n.name] = by_node[id(model.body(n.name))][1]
         found: set = set()
         for i, c in enumerate(n.children):
-            if _keeps_infinite(n, i):
+            if _keeps_infinite(n, i, folds):
                 found |= by_node[id(c)][1]
                 continue
-            nan = _passes_nan(n, i)
+            nan = _passes_nan(n, i, folds)
             for e in by_node[id(c)][1]:
                 if nan and e[3] and e[0] == "/":
                     found.add(e[:3] + (_ON_AS_NAN,) + e[4:])
@@ -2375,7 +2474,7 @@ def _ops_reached(root: Node, owner: str, model: _Model, memo: dict) -> frozenset
                     found.add(e[:3] + (False,) + e[4:])
         if _is_name(n):
             found |= by_name.get(n.name, frozenset())
-        found |= {(op, w, past, on, own, n) for op, w, past, on in _restricted_args(n)}
+        found |= {(op, w, past, on, own, n) for op, w, past, on in _restricted_args(n, folds)}
         if isinstance(n, Func) and n.name == "atan2":
             found.add(("atan2", n, False, False, own, n))
         by_node[id(n)] = (n, frozenset(found))
@@ -2393,13 +2492,16 @@ _KEEPS_INFINITE = frozenset(
 )  # fmt: skip
 
 
-def _keeps_infinite(n: Node, i: int) -> bool:
+def _keeps_infinite(n: Node, i: int, folds: dict) -> bool:
     """Whether an infinite value of ``n``'s ``i``-th child makes ``n``'s value
     one that is not a number or not finite, for every value of the others: a
     term of a sum, a factor of a product, a numerator, a power's base to a
     positive power, and the arguments of :data:`_KEEPS_INFINITE`. A divisor's
     does not (``k/(1 + c/X)`` is 0 at X = 0), nor does an ``if``'s branch,
-    which its own condition may not take."""
+    which its own condition may not take, nor anything below a node ExprTk
+    reads as a number (``log(X)*0``, see :func:`_folded`)."""
+    if _folded(n, folds) is not None:
+        return False
     if isinstance(n, Neg):
         return True
     if isinstance(n, Arith):
@@ -2432,12 +2534,15 @@ _PASSES_NAN = _KEEPS_INFINITE | frozenset(
 _ON_AS_NAN = "nan"
 
 
-def _passes_nan(n: Node, i: int) -> bool:
+def _passes_nan(n: Node, i: int, folds: dict) -> bool:
     """Whether a NaN as ``n``'s ``i``-th child makes ``n``'s value one that is
-    not a finite number, for every value of the others: where an infinite one keeps it from being a
-    number (:func:`_keeps_infinite`), and a divisor, the base of a power to a
-    number not 0, and the argument of :data:`_PASSES_NAN`."""
-    if _keeps_infinite(n, i):
+    not a finite number, for every value of the others: where an infinite one
+    keeps it from being a number (:func:`_keeps_infinite`), and a divisor,
+    the base of a power to a number not 0, and the argument of
+    :data:`_PASSES_NAN`; never below a node ExprTk reads as a number."""
+    if _folded(n, folds) is not None:
+        return False
+    if _keeps_infinite(n, i, folds):
         return True
     if isinstance(n, Arith):
         if n.op in ("/", "%"):
@@ -2454,7 +2559,7 @@ def _passes_nan(n: Node, i: int) -> bool:
     return False
 
 
-def _reaching(tree: Node, passes=_keeps_infinite) -> set[int]:
+def _reaching(tree: Node, passes, folds: dict) -> set[int]:
     """The ids of the nodes of ``tree`` whose infinite value keeps ``tree``'s
     from being a finite number (see :func:`_keeps_infinite`), or, with
     ``passes`` :func:`_passes_nan`, whose NaN makes ``tree``'s NaN."""
@@ -2463,7 +2568,7 @@ def _reaching(tree: Node, passes=_keeps_infinite) -> set[int]:
     while stack:
         n = stack.pop()
         for i, c in enumerate(n.children):
-            if id(c) not in out and passes(n, i):
+            if id(c) not in out and passes(n, i, folds):
                 out.add(id(c))
                 stack.append(c)
     return out

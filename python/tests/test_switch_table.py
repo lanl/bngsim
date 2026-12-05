@@ -176,6 +176,35 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
 
 
 @pytest.mark.parametrize(
+    ("text", "kinds"),
+    [
+        # ExprTk's max and min drop an argument after the first that is not a
+        # number (max(a, NaN) is a), so where the residual stops being one
+        # the kink may change side: max(-c, sqrt(X - k)) is -c below k and 0
+        # at it. Its sides must meet at that edge.
+        ("max(0, sqrt(X - k))", ["bend"]),
+        ("max(0 - c, sqrt(X - k))", ["jump"]),
+        ("min(c, sqrt(X - k))", ["jump"]),
+        # Four arguments are taken in pairs, max(max(a, b), max(c, d)), which
+        # drops d with c.
+        ("max(0 - c, 0 - c, sqrt(X - k), c)", ["bend", "jump", "jump"]),
+        # clamp drops a bound that is not a number, and iclamp gives the other
+        # bound for it.
+        ("clamp(sqrt(X - k), X, d)", ["jump", "bend"]),
+        ("clamp(c, X, sqrt(Y - k))", ["bend", "jump"]),
+        ("iclamp(sqrt(X - k), X, d)", ["jump", "bend", "jump"]),
+        # abs passes a value that is not a number on.
+        ("abs(sqrt(X - k))", ["bend"]),
+        # Each changes side across atan2's cut, where the value jumps.
+        ("abs(atan2(X - c, -1) - d)", ["jump"]),
+        ("max(atan2(X - c, -1), d)", ["jump"]),
+    ],
+)
+def test_a_kink_may_change_side_where_its_residual_stops_being_a_number(text, kinds):
+    assert [s.kind for s in _table(text)] == kinds
+
+
+@pytest.mark.parametrize(
     ("text", "kind"),
     [
         # Continuous: the branches differ by a multiple of the residual, or by
@@ -788,6 +817,17 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > c, if(Y > d, (X - c)/(X - c), 1), 0)", set()),
         ("if(X > c, sgn((X - c)/(X - c)), 0)", set()),
         ("if(X*Y > 0, atan(Y/X), 0)", set()),
+        # ExprTk's compiler reads 0*e, e*0 and 0/e as 0 whatever e is: 0/X
+        # is 0 at X = 0. A past mark stays, as compiled code reads them as
+        # written. It does not fold a 0 times a division (0*(1/X) is NaN at
+        # X = 0), and that mark is dropped too: a mark missed.
+        ("if(X > 0, 0/X, 1)", set()),
+        ("if(X > 0, k + log(X)*0, 1)", {(0, 0, "log", False)}),
+        ("if(X > 0, 0*k*Y/X, 1)", set()),
+        ("if(X > 0, -(0*Y)/X, 1)", set()),
+        ("if(X > 0, log2(1)*Y/X, 1)", set()),
+        ("if(X > 0, 0*(1/X), 1)", set()),
+        ("if(X > 0, (0*X + Y)/X, 1)", {(0, 0, "/", True)}),
     ],
 )
 def test_a_mark_on_the_surface_is_of_the_branch_s_value(text, marks):
