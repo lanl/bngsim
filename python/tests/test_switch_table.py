@@ -732,3 +732,100 @@ def test_the_table_holds_every_switch_todays_code_handles(model):
     assert not unexplained, unexplained
     for key in ("reads_wrong", "clocks_wrong", "kinds_wrong", "today_clocks_missed"):
         assert not row[key], row[key]
+
+
+# A jump and a bend on a species, a jump at a time, a species made at a rate
+# that reads another (no clock) and one made at rate 1 (a clock, and one of
+# today's unit-rate counters).
+_DOCTORED_NET = """\
+begin parameters
+    1 c  0.5
+    2 k  2.0
+    3 one  1.0
+end parameters
+begin functions
+    1 jump() if(Xo>c,1,0)
+    2 bend() if(Xo>c,Xo-c,0)
+    3 later() if(time()>c,1,0)
+    4 fed() k*Xo
+end functions
+begin species
+    1 X() 1
+    2 Y() 1
+    3 Z() 0
+    4 W() 0
+end species
+begin reactions
+    1 1 2 jump #_R1
+    2 1 2 bend #_R2
+    3 2 1 later #_R3
+    4 0 3 fed #_R4
+    5 0 4 one #_R5
+end reactions
+begin groups
+    1 Xo  1
+end groups
+"""
+
+
+def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
+    """A positive control for the oracle's engine checks: a jump listed as a
+    bend, a switch on a species or on time listed as reading parameters only,
+    a species whose rate reads another listed as a clock, a clock a reaction
+    makes listed as one at rate 0, and a unit-rate counter of today's left out
+    of the clocks are each found; the table as the pass builds it is not."""
+    import dataclasses
+
+    import bngsim
+    from bngsim import _switch_table as st
+    from bngsim._switch_sensitivity import switch_condition_scope
+
+    path = tmp_path / "doctored.net"
+    path.write_text(_DOCTORED_NET)
+    model = bngsim.Model.from_net(str(path))
+    text = st.ModelText.of(model)
+    table = st.read_switches(text)
+    trees = {(w, o): t for w, o, t in st._expressions(st._Model(text))}
+    by_owner = {s.owner: s for s in table}
+    assert {o: (s.kind, s.reads) for o, s in by_owner.items()} == {
+        "jump": ("jump", "state"),
+        "bend": ("bend", "state"),
+        "later": ("jump", "time"),
+    }
+    assert [(c.name, c.made) for c in table.clocks] == [("W()", True)]
+
+    def view(**changes):
+        switches = tuple(
+            dataclasses.replace(s, **changes[s.owner]) if s.owner in changes else s for s in table
+        )
+        clocks = changes.get("clocks", table.clocks)
+        doctored = dataclasses.replace(table, switches=switches, clocks=clocks)
+        return _oracle()._engine_checks(model, text, doctored, trees, b"doctored")
+
+    clean = view()
+    assert not clean["reads_wrong"] and not clean["clocks_wrong"] and not clean["kinds_wrong"]
+    assert clean["kinds"] == {"jump: jump": 2, "bend: continuous": 1}
+
+    wrong = view(jump={"kind": "bend"})["kinds_wrong"]
+    assert [w["switch"] for w in wrong] == [
+        repr(dataclasses.replace(by_owner["jump"], kind="bend"))
+    ]
+
+    wrong = view(jump={"reads": "parameter"}, later={"reads": "parameter"})["reads_wrong"]
+    assert sorted((w["reads"], tuple(w["moved_by"])) for w in wrong) == [
+        ("parameter", ("other species", "species")),
+        ("parameter", ("time",)),
+    ]
+    assert view(jump={"reads": "time"})["reads_wrong"]
+
+    (w,) = table.clocks
+    z = st.Clock(species=2, name="Z()", observables=(), made=True, event_set=False)
+    wrong = view(clocks=(w, z))["clocks_wrong"]
+    assert [x["name"] for x in wrong] == ["Z()"]
+    wrong = view(clocks=(dataclasses.replace(w, made=False),))["clocks_wrong"]
+    assert [(x["name"], x["made"]) for x in wrong] == [("W()", False)]
+
+    missed = _oracle()._today_clocks_missed
+    assert missed(model, table, switch_condition_scope) == []
+    no_clocks = dataclasses.replace(table, clocks=())
+    assert missed(model, no_clocks, switch_condition_scope) == [{"name": "W()", "species": 3}]
