@@ -623,15 +623,14 @@ _FOLDED_FUNCS: dict[str, Callable[[float], float]] = {
     "tanh": math.tanh, "trunc": math.trunc,
 }  # fmt: skip
 
-# Nodes that read a name, the time, a model's function, a delayed value or a
-# table: never a number to ExprTk's compiler.
-_READS = (Sym, Time, Call, Delay, TableFunction)
+# Nodes that read a model's function, a delayed value or a table: never a
+# number to ExprTk's compiler, whatever their arguments. A name, the time and
+# any other node with no arguments are not one either (see _fold_one).
+_READS = (Call, Delay, TableFunction)
 
 
 def _fold_kids(n: Node) -> tuple[Node, ...]:
-    if isinstance(n, _READS) or (isinstance(n, Func) and not n.args):
-        return ()
-    return n.children
+    return () if isinstance(n, _READS) else n.children
 
 
 def _worked_out(f: Callable[[], float]) -> float:

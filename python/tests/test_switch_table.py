@@ -875,9 +875,15 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > 0, (X^0 - 1)/X, 1)", set()),
         ("if(X > 0, (pow(X, 0) - 1)/X, 1)", set()),
         ("if(X > 0, log2(1)/(X/X*erf(0) + erf(0)), 1)", set()),
+        ("if(X > 0, log(X)*sgn(0), 1)", {(0, 0, "log", False)}),
+        ("if(X > 0, if(sgn(0) < 1, 0, Y)/X, 1)", set()),
+        # A power of a number below 0 that may not be whole is not a number
+        # (Python's is complex): read as one that may be 0.
+        ("if(X > 0, (0 - 1)^0.5*log(X), 1)", {(0, 0, "log", False)}),
         # And these are not a number at X = 0.
         ("if(X > 0, max(0, 1)/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, (1 > 0)*Y/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, (1 or 0)*Y/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, if(1 > 0, Y, 0)/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, if(X > c, 0, 0)/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, (0 and X)/X, 1)", {(0, 0, "/", True)}),
