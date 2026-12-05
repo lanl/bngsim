@@ -115,6 +115,14 @@ def _clock_spec(shape: str, literal: tuple[float, float] | None = None) -> Spec:
     )
 
 
+#: Each shape's surfaces, in ``_clock_spec``'s order: what the rate does there.
+_CLOCK_EFFECTS = {
+    "step": ("jump",),
+    "triangle": ("bend", "bend", "bend"),
+    "sawtooth": ("jump", "bend"),
+}
+
+
 def _clock_case(shape, rows, known, slice_, note):
     spec = _clock_spec(shape)
     return Case(
@@ -122,9 +130,12 @@ def _clock_case(shape, rows, known, slice_, note):
         family="clock",
         model=CLOCK_NET.format(law=CLOCK_LAWS[shape]),
         fmt="net",
+        # The step jumps; the triangle bends at all three surfaces; the sawtooth
+        # jumps where it opens and bends where it shuts, its rate 1 - v/w being
+        # 0 there (as the pulse family's sawtooth declares).
         switches=tuple(
-            Switch(s.switch, "state", "jump" if shape != "triangle" else "bend")
-            for s in spec.surfaces
+            Switch(s.switch, "state", _CLOCK_EFFECTS[shape][k])
+            for k, s in enumerate(spec.surfaces)
         ),
         params={"kx": 1.0, "k_clock": 2.0, "a": 3.0, "b": 0.05, "c": 0.0, "w": 0.003},
         derive=lambda p: {"c": 25.0 * (p["a"] - p["b"] * p["k_clock"])},
