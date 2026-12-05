@@ -25,12 +25,16 @@ delay or priority, and an algebraic equation (#2032, #2033). Each entry is a
   has two (a comparison's 1 and 0, ``max(a, b)``'s a and b, ``abs(u)``'s u and
   -u);
 * its ``kind``: a **jump**, where the value the expression reads jumps across
-  the surface, or a **bend**, where only its slope does. A kink is a bend. A
-  comparison is a bend only where every expression it decides is continuous
-  across its surface, read from the expression: an ``if`` whose two branches
-  differ by a polynomial shown 0 on every part of the surface, its other
-  factors shown finite there, for every value of the parameters (see
-  :func:`_vanishes_on`). Otherwise it is a jump, the conservative reading: a
+  the surface, or a **bend**, where only its slope does. A kink is a bend
+  unless it can change side at a pole or an edge of its residual, or is a
+  clamp whose bounds may cross. A comparison is a bend only where every
+  expression it decides is continuous across its surface, read from the
+  expression: an ``if`` whose two branches differ by a polynomial shown 0 on
+  every part of the surface, its other factors shown finite there, for every
+  value of the parameters (see :func:`_vanishes_on`). Either is a jump where
+  an expression that reads it is not shown finite on its surface
+  (``abs(X - c)/(X - c)``, see :func:`_readers_held`). Otherwise it is a
+  jump, the conservative reading: a
   bend read as a jump restarts the run where it need not, while a jump read as
   a bend would carry the sensitivities across it without the jump's correction
   (contract G5);
@@ -1579,8 +1583,11 @@ class _Model:
         return frozenset().union(*(self.support(f) for m in p for f, _ in m))
 
     def is_constant(self, f: tuple) -> bool:
-        """Whether a factor is a quantity of parameters alone."""
-        return not self.support(f)
+        """Whether a factor is a quantity of parameters alone, read as
+        neither 0 nor infinite but on a set of measure zero: one that holds a
+        step, a clamp or a choice is not (``max(0, d)`` is 0 wherever d is
+        below 0), and is read as a name is."""
+        return not self.support(f) and self.smooth(f)
 
     def positive(self, f: tuple) -> bool:
         """Whether a factor is above 0 wherever it is finite: ``exp``,
@@ -2189,6 +2196,7 @@ def read_switches(text: ModelText) -> SwitchTable:
 
     reached: dict = {}
     kinds = [_kind(s, g_of(k), poly, model, reached) for k, s in enumerate(sites)]
+    _readers_held(kinds, sites, exprs, poly, g_of, model)
     reads = [model.reads(s.residual) for s in sites]
     # A switch that reads only parameters has no crossing in a run, and no
     # branch of it is held past its surface.
@@ -2293,6 +2301,92 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model, reached: dict) -> str:
     ):
         return "bend"
     return "jump"
+
+
+def _readers_held(kinds: list[str], sites, exprs, poly, g_of, model: _Model) -> None:
+    """Make a jump of each bend an expression jumps at. A bend's value is
+    continuous across its surface, but what reads it need not be:
+    ``abs(X - c)/(X - c)`` is -1 below c and 1 above, and
+    ``if(X > c, X - c, 0)/(X - c)`` is 0 below and 1 above. So every
+    expression that holds the switched node, in it or in a function or
+    derived parameter it reads, must be shown finite on the bend's surface,
+    the node and every other switched node read as finite (each is one of its
+    sides). A table's knots are not read here."""
+    bends: dict[int, list[int]] = {}
+    for k, s in enumerate(sites):
+        if kinds[k] == "bend" and s.construct != "table":
+            node = s.deciding_if if s.deciding_if is not None else s.node
+            bends.setdefault(id(node), []).append(k)
+    if not bends:
+        return
+    reached = _nodes_reached(exprs, frozenset(bends), model)
+    comps: dict[int, list[_Component]] = {}
+    for (_, _, tree), held in zip(exprs, reached, strict=True):
+        ks = sorted({k for nid in held for k in bends[nid] if kinds[k] == "bend"})
+        if not ks:
+            continue
+        p = poly(tree, True)
+        for k in ks:
+            if k not in comps:
+                g = g_of(k)
+                comps[k] = _components(g, model) if g else []
+            if not all(_finite_on(p, c, model, 0) for c in comps[k]):
+                kinds[k] = "jump"
+
+
+def _nodes_reached(exprs, wanted: frozenset[int], model: _Model) -> list[frozenset[int]]:
+    """For each expression, the ids in ``wanted`` of the nodes it holds, in
+    it or in the functions and derived parameters it reads: each body read
+    once, without recursing. In a cycle of functions, a name reached from
+    inside its own body adds nothing."""
+    direct: dict[str, tuple[frozenset[int], frozenset[str]]] = {}
+
+    def scan(tree: Node) -> tuple[frozenset[int], frozenset[str]]:
+        here, names = set(), set()
+        for n in _walk(tree):
+            if id(n) in wanted:
+                here.add(id(n))
+            if _is_name(n) and model.has_body(n.name):
+                names.add(n.name)
+        return frozenset(here), frozenset(names)
+
+    def body_scan(name: str) -> tuple[frozenset[int], frozenset[str]]:
+        if name not in direct:
+            body = model.body(name)
+            direct[name] = scan(body) if body is not None else (frozenset(), frozenset())
+        return direct[name]
+
+    closure: dict[str, frozenset[int]] = {}
+    opened: set[str] = set()
+
+    def of_name(name: str) -> frozenset[int]:
+        stack = [(name, False)]
+        while stack:
+            nm, done = stack.pop()
+            if nm in closure:
+                continue
+            here, names = body_scan(nm)
+            if done:
+                out = set(here)
+                for m in names:
+                    out |= closure.get(m, frozenset())
+                closure[nm] = frozenset(out)
+                continue
+            if nm in opened:
+                continue  # a cycle
+            opened.add(nm)
+            stack.append((nm, True))
+            stack.extend((m, False) for m in sorted(names) if m not in closure)
+        return closure.get(name, frozenset())
+
+    out = []
+    for _, _, tree in exprs:
+        here, names = scan(tree)
+        held = set(here)
+        for m in names:
+            held |= of_name(m)
+        out.append(frozenset(held))
+    return out
 
 
 def _shown_positive(q: _Poly, model: _Model) -> bool:

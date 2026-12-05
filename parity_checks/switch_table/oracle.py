@@ -549,7 +549,10 @@ class _KindProbe:
     difference shrinks with the bracket where the ``if`` is continuous, and
     stays where it jumps. Reading the branches, not the ``if``, sees a jump
     that another part of the condition hides at the probe's point
-    (``if(X > c && Y > d, ...)`` with Y below d)."""
+    (``if(X > c && Y > d, ...)`` with Y below d). A bend's readers are read
+    there too: each expression that holds the ``if``, in it or through a
+    function it reads, and holds no switch listed as a jump, must not jump
+    either (``if(X > c, X - c, 0)/(X - c)`` is 0 below c and 1 above)."""
 
     _RANK = {None: 0, "continuous": 1, "unclear": 2, "jump": 3}
 
@@ -595,7 +598,7 @@ class _KindProbe:
         x = self.probe.value(text, t)
         return x if x is not None and math.isfinite(x) else None
 
-    def check(self, s, node, every: bool) -> tuple[str, str]:
+    def check(self, s, node, every: bool, readers=()) -> tuple[str, str]:
         """``(verdict, line)``: ``continuous``, ``jump``, ``unclear`` (the
         change shrinks, but slower than a continuous one with a slope), or
         ``unchecked`` (no sign change found that is a zero or a pole). With ``every``,
@@ -603,7 +606,12 @@ class _KindProbe:
         surface of several parts (``X*(Y - d) > 0``) is read on each part a
         line crosses. A part no line crosses is not read."""
         st = self.st
-        texts = (st.to_exprtk(s.residual), st.to_exprtk(node.then), st.to_exprtk(node.otherwise))
+        texts = (
+            st.to_exprtk(s.residual),
+            st.to_exprtk(node.then),
+            st.to_exprtk(node.otherwise),
+            tuple(readers),
+        )
         worst, where = None, ""
         for y, t in self.probe.bases:
             for label, point, walk in self.lines(s, y, t):
@@ -640,7 +648,7 @@ class _KindProbe:
         residual is exactly 0, or not finite, is stepped around, not stopped
         at: a branch may be 0/0 on the surface itself, and a midpoint may land
         on a pole (at 0, or at a parameter's value)."""
-        g, then, otherwise = texts
+        g, then, otherwise, readers = texts
         width = abs(hi[0] - lo[0])
         wide = None
         for _ in range(80):
@@ -683,18 +691,93 @@ class _KindProbe:
         far = [d for d in (apart(wide[0][0]), apart(wide[1][0])) if d is not None]
         if not near or not far:
             return None
-        d_near = max(d for d, _ in near)
-        d_far = max(d for d, _ in far)
-        size = max(v for _, v in near)
-        if d_near == 0.0 or d_near <= _SHRINK * d_far or d_near <= 1e-9 * size:
-            return "continuous"
-        if d_near >= 0.5 * d_far:
-            return "jump"
-        return "unclear"
+        verdict = _shrinks(near, far)
+        # Each reader at the same points, as it is: its value must not jump
+        # where the if's does not. One not finite beside the surface is not
+        # read.
+        for text in readers:
+            if verdict == "jump":
+                break
+            ends = [self.value(point, x, text) for x in (lo[0], hi[0], wide[0][0], wide[1][0])]
+            if any(v is None for v in ends):
+                continue
+            a, b, wa, wb = ends
+            mine = _shrinks([(abs(a - b), max(abs(a), abs(b)))], [(abs(wa - wb), 0.0)])
+            if _VERDICT_RANK[mine] > _VERDICT_RANK[verdict]:
+                verdict = mine
+        return verdict
+
+
+_VERDICT_RANK = {"continuous": 0, "unclear": 1, "jump": 2}
+
+
+def _shrinks(near, far) -> str:
+    """Whether a difference read beside a surface, as ``(difference,
+    size)`` at the bracket's two ends, shrinks with the bracket from
+    ``far``, read at a bracket a million times as wide."""
+    d_near = max(d for d, _ in near)
+    d_far = max(d for d, _ in far)
+    size = max(v for _, v in near)
+    if d_near == 0.0 or d_near <= _SHRINK * d_far or d_near <= 1e-9 * size:
+        return "continuous"
+    if d_near >= 0.5 * d_far:
+        return "jump"
+    return "unclear"
 
 
 # The constructs whose kind is read from the ``if`` they decide.
 _DECIDING = ("compare", "truth", "inrange", "equal", "not_equal")
+
+
+class _Readers:
+    """The expressions that hold a switch, in them or through the functions
+    and derived parameters they read, as the engine's text: each a function,
+    a derived parameter or an algebraic equation that holds no switch the
+    table lists as a jump. Names are followed as written, apart from the
+    pass's reading of them."""
+
+    def __init__(self, table, trees, st):
+        self.st = st
+        self.trees = trees
+        bodies = {o for (w, o) in trees if w in ("function", "parameter")}
+        self.where = {o: w for (w, o) in trees if w in ("function", "parameter")}
+        self.reads = {
+            key: {n.name for n in st._walk(tree) if st._is_name(n) and n.name in bodies}
+            for key, tree in trees.items()
+        }
+        self.reach: dict = {}
+        self.owners = collections.defaultdict(list)
+        for o in table:
+            self.owners[(o.where, o.owner)].append(o)
+
+    def _reach(self, key) -> frozenset[str]:
+        if key not in self.reach:
+            seen: set[str] = set()
+            todo = list(self.reads[key])
+            while todo:
+                name = todo.pop()
+                if name not in seen:
+                    seen.add(name)
+                    todo.extend(self.reads[(self.where[name], name)])
+            self.reach[key] = frozenset(seen)
+        return self.reach[key]
+
+    def of(self, s) -> list[str]:
+        out = []
+        for key, tree in self.trees.items():
+            if key[0] not in ("function", "parameter", "algebraic"):
+                continue
+            names = self._reach(key)
+            if key != (s.where, s.owner) and not (
+                s.where in ("function", "parameter") and s.owner in names
+            ):
+                continue
+            held = [*self.owners[key]]
+            for name in names:
+                held.extend(self.owners[(self.where[name], name)])
+            if all(o.kind == "bend" for o in held):
+                out.append(self.st.to_exprtk(tree))
+        return out
 
 
 def _check_kinds(probe: _Probe, text, table, trees, st) -> dict:
@@ -707,6 +790,7 @@ def _check_kinds(probe: _Probe, text, table, trees, st) -> dict:
     counted (the pass cannot show they are for every value), up to 40 a
     model, each at the first sign change found."""
     kp = _KindProbe(probe, text, st)
+    rd = _Readers(table, trees, st)
     wrong: list[dict] = []
     counts = collections.Counter()
     jumps_probed = 0
@@ -720,7 +804,8 @@ def _check_kinds(probe: _Probe, text, table, trees, st) -> dict:
             if jumps_probed >= 40:
                 continue
             jumps_probed += 1
-        verdict, line = kp.check(s, node, every=s.kind == "bend")
+        readers = rd.of(s) if s.kind == "bend" else ()
+        verdict, line = kp.check(s, node, every=s.kind == "bend", readers=readers)
         counts[f"{s.kind}: {verdict}"] += 1
         if s.kind == "bend" and verdict == "jump":
             wrong.append({"switch": repr(s), "line": line})

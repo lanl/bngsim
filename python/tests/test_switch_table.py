@@ -725,11 +725,62 @@ def test_a_table_s_marks_come_in_a_fixed_order():
 )
 def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
     # Each is not finite on X = c whichever side is taken: the divisor is 0
-    # there without the switch, so evaluating one side cannot help. The
-    # model's, not the switch's; the docs say so. (X - c)/abs(X - c), whose
-    # divisor is the kink's side, is marked on both.
-    assert _marks(text)[1] == set()
+    # there without the switch. Each is a jump, as sgn(X - c) is, and is not
+    # marked. (X - c)/abs(X - c), whose divisor is the kink's side, is marked
+    # on both.
+    table, marks = _marks(text)
+    assert marks == set()
+    assert [s.kind for s in table] == ["jump"]
     assert _marks("(X - c)/abs(X - c)")[1] == {(0, 0, "/", True), (0, 1, "/", True)}
+
+
+@pytest.mark.parametrize(
+    ("functions", "kinds"),
+    [
+        # A switch whose own value is continuous is a jump where what reads
+        # it is not: abs(X - c)/(X - c) is -1 below c and 1 above.
+        (["abs(X - c)/(X - c)"], ["jump"]),
+        (["max(0, X - c)/(X - c)"], ["jump"]),
+        (["if(X > c, X - c, 0)/(X - c)"], ["jump"]),
+        (["(X - c)/abs(X - c)"], ["jump"]),
+        (["min(0, X - c)*exp(1/(X - c))"], ["jump"]),
+        (["clamp(0, X - c, 1)/(X - c)"], ["jump", "bend"]),
+        (["iclamp(0, X - c, 1)/(X - c)"], ["jump", "bend", "jump"]),
+        (["max(0 - d, 0, X - c)/(X - c)"], ["bend", "jump"]),
+        (["max(0, X)/X"], ["jump"]),
+        # In a function it reads, and through a chain of them.
+        (["abs(X - c)", "f0/(X - c)"], ["jump"]),
+        (["max(0, X - c)", "f0 + 1", "f1*k/(X - c)"], ["jump"]),
+        (["if(X > c, X - c, 0)", "log(f0 + X - c)"], ["jump"]),
+        # Finite on the surface: X is c there, and k + X is k + c.
+        (["max(0, X - c)/X"], ["bend"]),
+        (["max(0, X - c)*Y/(k + X)"], ["bend"]),
+        (["abs(X - c)", "f0*Y/(k + X)"], ["bend"]),
+        (["if(X > c, X - c, 0)*exp(Y)/Y"], ["bend"]),
+        # Each switched node in it is read as finite.
+        (["max(0, X - c)*if(Y > d, 1, 2)"], ["bend", "jump"]),
+    ],
+)
+def test_a_bend_is_a_jump_where_what_reads_it_jumps(functions, kinds):
+    assert [s.kind for s in _table(*functions)] == kinds
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        # A quantity of parameters alone is read as neither 0 nor infinite,
+        # but for one that holds a step, a clamp or a choice: max(0, d) is 0
+        # wherever d is below 0, a region, not a set of measure zero.
+        ("if(X > c, (X - c)/max(0, d), 0)", "jump"),
+        ("if(X > c, (X - c)/if(d > 0, d, 0), 0)", "jump"),
+        ("if(X > c, (X - c)/floor(d), 0)", "jump"),
+        # One shown above 0 is not 0 anywhere.
+        ("if(X > c, (X - c)/max(1, d), 0)", "bend"),
+        ("if(X > c, (X - c)/d, 0)", "bend"),
+    ],
+)
+def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
+    assert _table(text)[0].kind == kind
 
 
 def test_sqrt_of_abs_marks_both_sides():
@@ -1102,6 +1153,9 @@ begin functions
     13 atzero() if(1-c/Xo>0,Xo-c,0)
     14 atk() if(1/(Xo-k)>0,1,0)
     15 held() if(1-c/Xo>0,Xo*(Xo-c),0)
+    16 ratio() if(Xo>c,Xo-c,0)/(Xo-c)
+    17 inner() if(Xo>one,Xo-one,0)
+    18 outer() inner()/(Xo-one)
 end functions
 begin species
     1 X() 1
@@ -1193,7 +1247,8 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     surface of two, at a line's
     second crossing past a first where it is continuous, or where another
     part of the condition hides the jump at the probe's point, and an
-    equality's; a switch on a
+    equality's; a bend whose `if` is continuous but an expression that reads
+    it jumps, in it or through a function; a switch on a
     species or on time listed as reading parameters only (or one on a
     species as reading time or a clock); a species whose rate reads state,
     or a clock that grows, listed as a clock; a clock a reaction makes listed
@@ -1234,6 +1289,8 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
         ("atzero", "1-c/Xo"): ("jump", "state"),
         ("atk", "1/(Xo-k)"): ("jump", "state"),
         ("held", "1-c/Xo"): ("bend", "state"),
+        ("ratio", "Xo-c"): ("jump", "state"),
+        ("inner", "Xo-one"): ("jump", "state"),
     }
     assert [(c.name, c.made) for c in table.clocks] == [("W()", True)]
 
@@ -1262,6 +1319,8 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
         "twice:(Xo-one)*(Xo-big)",
         "atzero:1-c/Xo",
         "atk:1/(Xo-k)",
+        "ratio:Xo-c",
+        "inner:Xo-one",
     ):
         wrong = view(**{key: {"kind": "bend"}})["kinds_wrong"]
         owner, residual = key.split(":", 1)

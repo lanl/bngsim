@@ -119,6 +119,16 @@ parameters followed. Anything it cannot show is a jump.
   side of it (`iclamp(sqrt(X - k), X, d)` is d below k, for X below d), so one
   whose residual has an edge is a jump. `abs` passes a value that is not a
   number on, so it changes side at no edge.
+- **What reads it.** A switch whose own value is continuous is still a jump
+  where what reads it is not: `abs(X - c)/(X - c)` is −1 below c and 1 above,
+  and `if(X > c, X - c, 0)/(X - c)` is 0 below and 1 above. So every
+  expression that holds the switched node, in it or in a function or derived
+  parameter it reads, must be shown finite on the surface as a factor is
+  (below), each switched node in it read as finite, being one of its sides.
+  `max(0, X - c)/X` stays a bend, as X is c there, and so does
+  `max(0, X - c)*Y/(k + X)`. A rate that multiplies such an expression by
+  what cancels its pole, as a BNGL rate law `kd*abs(A)/A` times A does, is
+  still listed as a jump: the pass reads each expression on its own.
 - **0 on a part.** A term holding a positive power of a factor that is 0 on the
   part is 0 there. The other terms must cancel where the part is solved for a
   factor it holds, every power of that factor in them a whole multiple of the
@@ -140,7 +150,10 @@ parameters followed. Anything it cannot show is a jump.
   X = c, nor is `abs(X) - abs(c)`.
 - **For every value.** Names are read as free: each can take any value,
   whatever another holds. A quantity of parameters alone is read as neither 0
-  nor infinite. So what is shown holds for every value of the parameters and
+  nor infinite, unless it holds a step, a clamp or a choice, which may hold
+  one value over a region: `max(0, d)` is 0 wherever d is below 0, so
+  `if(X > c, (X - c)/max(0, d), 0)` is a jump, while `max(1, d)` is shown
+  above 0. So what is shown holds for every value of the parameters and
   the start, at every point of the surface, but on a set of measure zero:
   `if(X > c, (X - c)/Y, 0)` is a bend, though at Y = 0 its branch is 0/0.
   Names are free only where they are: the names in a proof must read linearly
@@ -225,12 +238,13 @@ that is 0 on the surface. It looks in two places:
   `if(X > c, sqrt((X - c)/Y), 0)` and `if(X > c, sqrt(X^2 - c^2), 0)` each mark
   their first side.
 
-An operation in neither place is the model's, not the switch's.
-`(X - c)/abs(X - c)` is marked on both sides of the `abs`, whose sides are 0 on
-X = c and are the divisor; `abs(X - c)/(X - c)`, `max(0, X - c)/(X - c)` and
-`abs(X - c) + 1/(X - c)` are not marked, though none is finite on X = c: the
-divisor is 0 there whichever side is taken, so evaluating one side cannot
-help, and a run that lands on the surface names the value.
+An operation in neither place is not marked. `(X - c)/abs(X - c)` is marked
+on both sides of the `abs`, whose sides are 0 on X = c and are the divisor;
+`abs(X - c)/(X - c)`, `max(0, X - c)/(X - c)` and `abs(X - c) + 1/(X - c)`
+are not, though none is finite on X = c: the divisor is 0 there whichever
+side is taken. Each is a jump (see "What reads it" above), as `sgn(X - c)`
+is, so a run stops at the surface and starts again past it, and does not
+evaluate it there.
 
 **Past the surface** (`on_surface` false), the reading is loose, since a wrong
 mark costs only a check. The argument need be 0 on only one part of the
