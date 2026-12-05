@@ -914,7 +914,9 @@ class _RateProbe(_KindProbe):
         (lo, hi), wide = got
         if self.jumps:
             a, b = self.positions(point, lo[0]), self.positions(point, hi[0])
-            if a is None or b is None or a != b:
+            if a is None or b is None:
+                return None  # the right-hand side is not read there
+            if a != b:
                 self.beside_a_jump += 1
                 return None
         np = self.probe.np

@@ -1527,3 +1527,26 @@ def test_the_rate_check_catches_a_bend_whose_right_hand_side_jumps(tmp_path):
     # The kind probe reads the switch's own value at the model's parameters
     # only, so the flat step's doctoring is the rate check's alone to catch.
     assert view("flat")["kinds_wrong"] == []
+
+
+def test_the_rate_check_keeps_a_bend_s_worst_crossing(tmp_path, monkeypatch):
+    """A bend is read at every crossing the walks find, and one jump among
+    them is a jump, whatever the crossings before it read."""
+    import bngsim
+    from bngsim import _switch_table as st
+
+    path = tmp_path / "rates.net"
+    path.write_text(_RATES_NET)
+    model = bngsim.Model.from_net(str(path))
+    text = st.ModelText.of(model)
+    table = st.read_switches(text)
+    trees = {(w, o): t for w, o, t in st._expressions(st._Model(text))}
+    oracle = _oracle()
+    monkeypatch.setattr(
+        oracle._RateProbe, "walk", lambda self, point, walk, texts: iter(["continuous", "jump"])
+    )
+    got = oracle._engine_checks(model, text, table, trees, b"rates")
+    assert sorted({w["switch"].split(",")[1] for w in got["rates_wrong"]}) == [
+        " function 'bend'",
+        " function 'mx'",
+    ]
