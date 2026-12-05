@@ -1243,10 +1243,99 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["if(X > c, X - c, 0) + tanh(1/exp(-(X - c)/k))"], (), ["jump"]),
         (["if(X > c, X - c, 0) + tanh(1/2^((X - c)/k))"], (), ["jump"]),
         (["if(X > c, X - c, 0) + 1/(exp(-(X - c)/k) + 1)"], (), ["jump"]),
+        # A bend whose own residual holds the pole changes side, where k is 0,
+        # where (X - c)/k changes sign, and reads its branches there at the
+        # pole's infinite value: exp(min(1, (X - c)/k)) is 0 below c and e
+        # above. Branches that hold no pole still meet there.
+        (["exp(min(1, (X - c)/k))"], (), ["jump"]),
+        (["tanh(max(1, (X - c)/k))"], (), ["jump"]),
+        (["exp(min(1, X/(k - n)))"], (), ["jump"]),
+        (["1/k", "exp(min(1, X*f0))"], (0,), ["jump"]),
+        (["if(X > c, X - c, 0) + exp(min(1, (X - c)/k))"], (), ["jump", "jump"]),
+        (["if((X - c)/k > 1, X - c - k, 0) + tanh((X - c)/k)"], (), ["jump"]),
+        (["if((X - c)/k > 1, X - c - k, 0) + tanh((Y - d)/k)"], (), ["bend"]),
+        (["min(1, (X - c)/k)"], (), ["bend"]),
+        (["if((X - c)/exp(n) > 1, X - c - exp(n), 0) + tanh((X - c)/k)"], (), ["bend"]),
+        (["if((X - c)*k > 1, (X - c)*k - 1, 0) + tanh((X - c)/k)"], (), ["bend"]),
+        (["if(2/X > 1, X*(X - 2), 0) + tanh(X/k)"], (), ["jump"]),
+        # A switch of parameters alone never changes side in a run.
+        (["max(c - d, 0) + tanh((X - c)/k)"], (), ["bend"]),
+        # A step on one component of the surface X*(Y - d) = 0.
+        (["max(X*(Y - d), 0) + tanh(X/k)"], (), ["jump"]),
+        # atan2(1, +-inf) is 0 or pi, and atan2(X - c, -inf) is pi or -pi.
+        (["if(X > c, X - c, 0) + atan2(1, (X - c)/k)"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + atan2(X - c, -1/k)"], (), ["jump"]),
+        # (Y - d)/k is +-inf, and true, on both sides of X = c.
+        (["if(X > c, X - c, 0) + if((Y - d)/k, 1, 0)"], (), ["bend", "jump"]),
+        # 1 + (X - c)/n is finite where k is 0, and (X - c)/k loud only
+        # beside itself.
+        (["if(X > c, X - c, 0) + tanh((X - c)/k)*(1 + (X - c)/n)"], (), ["jump"]),
+        (["tanh((X - c)/k)", "f0 + 1", "if(X > c, X - c, 0) + f1"], (0, 1), ["jump"]),
+        (["tanh((X - c)/k)*(1 + (X - c)/k)", "if(X > c, X - c, 0) + f0"], (0,), ["bend"]),
+        (["1/k", "if(X > c, X - c, 0) + tanh((X - c)*f0)"], (0,), ["jump"]),
+        # f0 is 0 below d: loud only where its if takes the pole.
+        (
+            ["if(Y > d, (X - c)/k, 0)", "if(X > c, X - c, 0) + tanh((X - c)/k)*(1 + f0)"],
+            (0,),
+            ["jump", "jump"],
+        ),
+        # Infinite with one sign on both sides of X = c, Y = d, or each
+        # surface of X: no step.
+        (["if(X > c, X - c, 0) + tanh(-((X - c)^2)/k)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)^2*2/k)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh(abs(Y - d)/k)"], (), ["bend", "bend"]),
+        (["if(X > c, X - c, 0) + tanh(d/k)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)/k*0)"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)*(1/(1 + exp(1/k))))"], (), ["bend"]),
+        # Finite on one side and infinite on the other, then taken in.
+        (["if(X > c, X - c, 0) + tanh(exp(-(X - c)/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + (1 + exp(-(X - c)/k))^n"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(2^((X - c)/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + exp(1 - exp(-(X - c)/k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + exp(exp(-(X - c)/k)*(-2))"], (), ["jump"]),
+        # Y^(+-inf) is 0 on one side of Y = 1 and +inf on the other.
+        (["if(Y > 1, Y - 1, 0) + tanh(Y^((X - c)/k))"], (), ["jump"]),
+        (["if(Y > 1, Y - 1, 0) + exp(Y^((X - c)/k))"], (), ["bend"]),
+        (["if(Y > 1, Y - 1, 0) + 1/Y^((X - c)/k)"], (), ["bend"]),
+        # The finite side's value, carried: 2 on both sides of X = c.
+        (
+            ["if(X > c, X - c, 0) + if(Y > n, if(Y > d, (X - c)/k, 1) + 1, 2)"],
+            (),
+            ["bend", "jump", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, 3 - (1 + exp(-(X - c)/k)), 2)"],
+            (),
+            ["bend", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, 3 - (1 + exp(-(X - c)/k)), 4)"],
+            (),
+            ["jump", "jump"],
+        ),
+        (
+            ["if(X > c, X - c, 0) + if((X - c)/k > 0, max(2, -(X - c)/k), 2)"],
+            (),
+            ["bend", "jump", "bend"],
+        ),
     ],
 )
 def test_a_bend_is_a_jump_where_a_pole_may_make_a_step_on_it(functions, unread, kinds):
     assert [s.kind for s in _table(*functions, unread=unread)] == kinds
+
+
+@pytest.mark.parametrize(
+    ("rate", "kinds"),
+    [
+        ("if(X > c, X - c, 0) + tfun_t()", ["jump", "jump"]),
+        ("if(Y > d, Y - d, 0) + tfun_t()", ["bend", "jump"]),
+    ],
+)
+def test_a_model_table_whose_index_has_a_pole_steps_where_it_changes_sign(rate, kinds):
+    # Where k is 0 the index (X - c)/k is -inf below c and +inf above, and
+    # the table holds its two end values: a step at X = c.
+    tables = (TableSpec("t", "f0", "linear", (-1.0, 1.0)),)
+    assert [s.kind for s in _table("(X - c)/k", rate, unread=(0,), tables=tables)] == kinds
 
 
 def test_sqrt_of_abs_marks_both_sides():

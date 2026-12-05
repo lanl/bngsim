@@ -2475,19 +2475,43 @@ def _quiet_poles_held(kinds: list[str], sites, g_of, model: _Model, reached: dic
     So does a pole that reads what a run moves, on its own surface:
     ``if(X > c, X - c, 0) + tanh(1/(X - c))`` is a jump. A step on no
     switch's surface (``1/(1 + exp(-X/k))`` at X = 0, where k = 0) is no
-    switch's kind to show."""
+    switch's kind to show.
+
+    A bend whose own residual holds such a pole changes side, where the pole
+    is infinite, through that value, where the residual's terms that hold it
+    change sign (:func:`_pole_terms`): ``(X - c)/k - 1`` at k = 0 changes
+    sign at X = c, not at X = c + k. Its branches are read there at the
+    pole's infinite value, not where they meet, so it is a jump where a step
+    lies on those surfaces too: ``exp(min(1, (X - c)/k))`` steps from 0 to e
+    at X = c where k = 0. Branches that hold no such pole meet there still,
+    as the surface ``X = c + k`` comes to ``X = c``."""
     steps: list = []
     for root in _rate_roots(model):
         steps.extend(_quiet_steps(root, model, reached))
     if not steps:
         return
     for k, s in enumerate(sites):
-        if (
-            kinds[k] == "bend"
-            and model.reads(s.residual).kind() != "parameter"
-            and _steps_on(steps, g_of(k), model)
+        if kinds[k] != "bend" or model.reads(s.residual).kind() == "parameter":
+            continue
+        g = g_of(k)
+        if _steps_on(steps, g, model) or any(
+            _steps_on(steps, a, model) for a in _pole_terms(g, model)
         ):
             kinds[k] = "jump"
+
+
+def _pole_terms(g: _Poly, model: _Model) -> list[_Poly]:
+    """For each pole of parameters alone in ``g`` that may be infinite (a
+    negative power of a quantity of parameters alone not shown not 0), the
+    sum of ``g``'s terms that hold it to that power, the pole taken out:
+    ``X - c`` for ``(X - c)/k - 1``. Where the quantity is 0, ``g`` is
+    infinite with that sum's sign, wherever the sum is not 0."""
+    out: list[_Poly] = []
+    for f, e in sorted({fe for m in g for fe in m if fe[1] < 0 and model.is_constant(fe[0])}):
+        if _params_nonzero(_base(f), model):
+            continue
+        out.append({tuple(fe for fe in m if fe != (f, e)): c for m, c in g.items() if (f, e) in m})
+    return out
 
 
 def _steps_on(steps: list, g: _Poly, model: _Model) -> bool:
@@ -2974,10 +2998,12 @@ def _pole_sides(
                 apply(_SIDES_BASE)
         elif power:
             base = a.children[0]
-            # b^(+-inf) is 0 on one side and not finite on the other, as |b|
-            # is below or above 1.
+            # b^(+-inf) is 0 on one side and +inf on the other, as |b| is
+            # below or above 1, whatever b's sign: so on either side of a
+            # surface of the exponent's, and of b - 1 and b + 1 (b's own has
+            # the same value on both).
             apply(_SIDES_EXPONENT, _taken(None, 0.0))
-            add((base, Arith("-", base, _ONE), Arith("+", base, _ONE)), "some", 0.0)
+            add((base, Arith("-", base, _ONE), Arith("+", base, _ONE)), "plus", 0.0)
         else:
             if grow:
                 return [None], (), False, sure
