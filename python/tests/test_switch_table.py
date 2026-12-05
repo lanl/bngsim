@@ -191,6 +191,11 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         ("if(X > c, 0, c - X)", "bend"),
         ("if(c > X, X - c, 0)", "bend"),
         ("if(X/k > c, X - c*k, 0)", "bend"),
+        # Solved for a power of a name, or of a sum.
+        ("if(X^0.5 > c, X^0.5 - c, 0)", "bend"),
+        ("if(X^(2.0/3.0) > c, k*X^(4.0/3.0) - k*c^2, 0)", "bend"),
+        ("if(1 - k*(c + X)^(2.0/3.0) > d, 1 - k*(c + X)^(2.0/3.0) - d, 0)", "bend"),
+        ("if(X^0.5 > c, X - c, 0)", "jump"),
         # A jump: the branches differ on the surface, or by a negative power of
         # the residual.
         ("if(X > c, X, d)", "jump"),

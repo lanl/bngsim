@@ -595,18 +595,27 @@ def _surface_factors(g: _Poly, constant: frozenset[str]) -> frozenset:
 
 
 def _zero_where_solved(p: _Poly, g: _Poly, v: tuple) -> bool:
-    """Whether ``p`` is 0 where ``g = a*v + b`` is, ``a`` and ``b`` free of
-    ``v``: put ``v = -b/a`` in ``p``, a polynomial in ``v``, and clear the
-    denominators. Every other factor is read as free, so the answer holds
-    whatever they stand for."""
+    """Whether ``p`` is 0 where ``g = a*w + b`` is, ``w`` a power ``v^u`` of
+    the factor ``v`` and ``a`` and ``b`` free of it: put ``w = -b/a`` in
+    ``p``, a polynomial in ``w`` (every power of ``v`` it holds a whole
+    multiple of ``u``), and clear the denominators. Every other factor is
+    read as free, so the answer holds whatever they stand for."""
+    unit = next((e for m in g for f, e in m if f == v), 0.0)
+    if unit == 0:
+        return False
+
+    def times_unit(e: float) -> int | None:
+        k = round(e / unit)
+        return k if k >= 0 and math.isclose(k * unit, e, rel_tol=1e-12, abs_tol=0.0) else None
+
     a: _Poly = {}
     b: _Poly = {}
     for m, c in g.items():
         d = dict(m)
-        e = d.pop(v, 0.0)
-        if e == 1.0:
+        k = times_unit(d.pop(v, 0.0))
+        if k == 1:
             a = _poly_add(a, {tuple(sorted(d.items())): c})
-        elif e == 0.0:
+        elif k == 0:
             b = _poly_add(b, {m: c})
         else:
             return False
@@ -615,10 +624,10 @@ def _zero_where_solved(p: _Poly, g: _Poly, v: tuple) -> bool:
     parts: dict[int, _Poly] = {}
     for m, c in p.items():
         d = dict(m)
-        e = d.pop(v, 0.0)
-        if e < 0 or not float(e).is_integer():
+        k = times_unit(d.pop(v, 0.0))
+        if k is None:
             return False
-        parts[int(e)] = _poly_add(parts.get(int(e), {}), {tuple(sorted(d.items())): c})
+        parts[k] = _poly_add(parts.get(k, {}), {tuple(sorted(d.items())): c})
     degree = max(parts)
     if degree > _MAX_EXPANDED_POWER:
         return False
@@ -639,8 +648,8 @@ def _vanishes_on(p: _Poly, g: _Poly, constant: frozenset[str]) -> bool:
     """Whether ``p`` is 0 wherever ``g`` is, for every value of the
     parameters. A term that holds a positive power of a factor that is 0 on
     the surface vanishes there; a negative power of one is refused; and the
-    other terms must vanish where ``g = 0`` is solved for a factor, not a
-    parameter, that ``g`` holds to the power 1."""
+    other terms must vanish where ``g = 0`` is solved for a power of a factor,
+    not a parameter, that ``g`` holds (see :func:`_zero_where_solved`)."""
     if not p:
         return True
     if not g:
@@ -1265,26 +1274,25 @@ def _recognize_clocks(model: _Model) -> None:
 
 def _set_clocks(model: _Model, made: dict[int, bool]) -> None:
     text = model.text
-    model.clocks = {
-        i: Clock(
-            species=i,
-            name=text.species[i],
-            observables=tuple(
-                name
-                for name, entries in text.observables
-                if entries and all(j == i for j, _ in entries)
-            ),
-            made=made[i],
-            event_set=i in model.event_set,
-        )
-        for i in sorted(made)
-    }
     clocks = frozenset(made)
+    alone: dict[int, list[str]] = {}
     model.clock_names = {}
     for name, entries in text.observables:
         idx = frozenset(j for j, _ in entries)
         if idx and idx <= clocks:
             model.clock_names[name] = idx
+            if len(idx) == 1:
+                alone.setdefault(next(iter(idx)), []).append(name)
+    model.clocks = {
+        i: Clock(
+            species=i,
+            name=text.species[i],
+            observables=tuple(alone.get(i, ())),
+            made=made[i],
+            event_set=i in model.event_set,
+        )
+        for i in sorted(made)
+    }
     for i in clocks:
         model.clock_names.setdefault(text.species[i], frozenset((i,)))
     # What a name reads may have changed.
