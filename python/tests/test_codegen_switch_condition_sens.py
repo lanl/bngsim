@@ -1727,6 +1727,9 @@ class TestAPeriodicClockScheduleIsEnumeratedAndJumped:
 
         monkeypatch.setattr(sw, "_clock_periodic_schedule", wrong_duty)
         monkeypatch.setattr(sw, "_SCHEDULE_CACHE", {})
+        # ...and the verdicts kept from the true recognizer (issue #2158).
+        monkeypatch.setattr(sw, "_COMPENSATED_CACHE", {})
+        monkeypatch.setattr(sw, "_CROSSING_TERMS_CACHE", {})
         core = _model(tmp_path, SCHEDULED)._core
         _terms, reason = cg._functional_dfdp_terms(core, core.codegen_data())
         assert reason is not None

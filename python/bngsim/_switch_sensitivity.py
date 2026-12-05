@@ -9904,6 +9904,51 @@ def _clip_text(text: str, width: int = 120) -> str:
     return text if len(text) <= width else text[: width - 3] + "..."
 
 
+# clock_crossing_compensated's answers, and _threshold_crossing_terms', by what
+# each goes by (:func:`_threshold_goes_by`). A run asked the first once for every
+# rate law that spells an atom, 246 times on Giordano 2020's 13 atoms, and the
+# switch-time detector asks the second of each threshold again. Each answer is
+# several sympy round trips, about 5 ms, and they were 95% of a run with forward
+# sensitivities (issue #2158). An answer stays put while the parameters its text
+# reads do, so a warm run asks sympy nothing, and a fit or a scan asks again only
+# where it moves what a threshold reads. Bounded and cleared whole, as
+# _CROSSING_CACHE is.
+_COMPENSATED_CACHE: dict[tuple, bool] = {}
+_CROSSING_TERMS_CACHE: dict[tuple, tuple[CrossingTerms | None]] = {}
+
+
+def _threshold_goes_by(text: str, scope: SwitchConditionScope) -> tuple:
+    """What an answer about a clock atom or threshold *text* goes by, beside the
+    text: the clocks, and every name the text reaches through the derived
+    parameters, with what it is (a primary, the expression of a derived one, or
+    no parameter at all) and its value. :func:`clock_crossing_compensated` and
+    :func:`_threshold_crossing_terms` read the scope through these alone, so two
+    models that spell an atom alike but define its threshold differently,
+    ``on = a`` in one and ``on = floor(a)`` in the other, do not share an
+    answer."""
+    names: set[str] = set()
+    todo = _IDENTIFIER.findall(text)
+    while todo:
+        name = todo.pop()
+        if name not in names:
+            names.add(name)
+            todo.extend(_IDENTIFIER.findall(scope.derived_exprs.get(name, "")))
+    idx = scope.param_idx
+    return (
+        text,
+        scope.clock_symbols,
+        tuple(
+            (
+                name,
+                name in scope.primary_names,
+                scope.derived_exprs.get(name),
+                float(scope.values[idx[name]]) if name in idx else None,
+            )
+            for name in sorted(names)
+        ),
+    )
+
+
 def clock_crossing_compensated(atom: str, scope: SwitchConditionScope) -> bool:
     """Will :func:`compute_switch_time_sens` account for every one of *atom*'s
     crossings?
@@ -9933,7 +9978,21 @@ def clock_crossing_compensated(atom: str, scope: SwitchConditionScope) -> bool:
     happily claim it; letting both claim it would apply the jump twice. Asked
     first, in both the gate and the run-time detector, so the two cannot split
     the difference.
+
+    The answer is kept, by what it goes by (issue #2158).
     """
+    key = _threshold_goes_by(atom, scope)
+    answer = _COMPENSATED_CACHE.get(key)
+    if answer is None:
+        answer = _clock_crossing_compensated(atom, scope)
+        if len(_COMPENSATED_CACHE) >= _CROSSING_CACHE_MAX:
+            _COMPENSATED_CACHE.clear()
+        _COMPENSATED_CACHE[key] = answer
+    return answer
+
+
+def _clock_crossing_compensated(atom: str, scope: SwitchConditionScope) -> bool:
+    """:func:`clock_crossing_compensated`'s answer, worked out."""
     if _clock_guard_cannot_cross(atom, scope):
         # Not a crossing at all: the atom reads the clock only through `sign()`,
         # so it holds one truth value for the whole run (issue #465). Asked
@@ -10024,7 +10083,27 @@ def _threshold_crossing_terms(
     parameter moves has no chain rule to the primaries even where its derivative
     is a.e. zero. A step over *constants* is a different thing — ``floor(5)`` is
     5, a crossing nothing moves — and is compensated on the first ground above.
+
+    The answer is kept, by what it goes by (issue #2158), and each call gets
+    its own ``partials``.
     """
+    key = (_threshold_goes_by(threshold_expr, scope), frozenset(own_names))
+    kept = _CROSSING_TERMS_CACHE.get(key)
+    if kept is None:
+        kept = (_crossing_terms(threshold_expr, scope, own_names),)
+        if len(_CROSSING_TERMS_CACHE) >= _CROSSING_CACHE_MAX:
+            _CROSSING_TERMS_CACHE.clear()
+        _CROSSING_TERMS_CACHE[key] = kept
+    (held,) = kept
+    return None if held is None else CrossingTerms(dict(held.partials), held.value)
+
+
+def _crossing_terms(
+    threshold_expr: str,
+    scope: SwitchConditionScope,
+    own_names: AbstractSet[str] = frozenset(),
+) -> CrossingTerms | None:
+    """:func:`_threshold_crossing_terms`' answer, worked out."""
     # ``warn_on_failure=False`` for the same reason the detector passes it: an
     # empty result is the supported "not a switch time" answer, which the caller
     # reports (or hands to the state path) rather than warns about.
