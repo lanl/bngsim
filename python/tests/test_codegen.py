@@ -93,7 +93,7 @@ class TestPowerSpacing:
         assert out == _c(tight)
 
     def test_simple_spaced(self):
-        assert _c("x ^ 2") == "pow(x, 2.0)"
+        assert _c("x ^ 2") == "bngsim_ipow(x, 2)"
 
     def test_parenthesized_spaced(self):
         assert _c("(a+b) ^ c") == "pow(a+b, c)"
@@ -117,7 +117,7 @@ class TestPowerChain:
             ("a^b^c", "pow(a, pow(b, c))"),
             ("a ^ b ^ c", "pow(a, pow(b, c))"),
             ("a^b^c^d", "pow(a, pow(b, pow(c, d)))"),
-            ("(a+b)^c^2", "pow(a+b, pow(c, 2.0))"),
+            ("(a+b)^c^2", "pow(a+b, bngsim_ipow(c, 2))"),
             ("a^(b)^c", "pow(a, pow(b, c))"),
             ("(a^b)^c", "pow(pow(a, b), c)"),
             ("2e-3^1e-3^2", "pow(2e-3, pow(1e-3, 2.0))"),
@@ -1086,8 +1086,10 @@ class TestCodegenRationalLiterals:
         # rational constant → float division (the bug)
         assert _c("(1/2)*x") == "1.0/2.0*x"
         assert _c("3/4") == "3.0/4.0"
-        # power exponent (pow() takes doubles)
-        assert _c("x^2 + 1") == "pow(x, 2.0)+1.0"
+        # a constant integer power is ExprTk's repeated multiplication, whose
+        # count is a C int (#1802); any other power is pow(), which takes doubles
+        assert _c("x^2 + 1") == "bngsim_ipow(x, 2)+1.0"
+        assert _c("x^61 + 2^x") == "pow(x, 61.0)+pow(2.0, x)"
         # names and float mantissas are untouched
         assert _c("A_1 + p2 + 1.5", names=("A_1", "p2")) == "A_1+p2+1.5"
         # scientific notation must survive verbatim — float-ifying an exponent

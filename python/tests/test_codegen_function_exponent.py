@@ -11,7 +11,7 @@ from bngsim._codegen import _c_names, _expr_to_c, _rate_law_c
     [
         ("A^sqrt(n)", "pow(A, sqrt(n))"),
         ("A^-sqrt(n)", "pow(A, -sqrt(n))"),
-        ("A^sqrt(n^2)", "pow(A, sqrt(pow(n, 2.0)))"),
+        ("A^sqrt(n^2)", "pow(A, sqrt(bngsim_ipow(n, 2)))"),
         ("A^sqrt(n)^p", "pow(A, pow(sqrt(n), p))"),
         ("A^max(n, sqrt(p))", "pow(A, bngsim_max(n, sqrt(p)))"),
         ("sqrt(A)^sqrt(n)", "pow(sqrt(A), sqrt(n))"),

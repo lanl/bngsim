@@ -36,6 +36,7 @@ import pathlib
 import re
 
 import pytest
+from bngsim._expr_c import ipow
 
 pytest.importorskip("sympy")
 
@@ -159,13 +160,15 @@ def _differing_lines(ordinary: str | None, twin: str | None, name: str):
 def _eval_c_arithmetic(expr: str, p: list[float], obs: list[float]) -> float:
     """Evaluate a generated C scalar expression as Python arithmetic.
 
-    Only ``p[i]``/``obs[i]`` reads and ``+ - * /`` are admitted — anything else
-    fails the guard rather than being silently ``eval``-ed.
+    Only ``p[i]``/``obs[i]`` reads, ``+ - * /`` and ``bngsim_ipow`` (ExprTk's
+    integer power, which the C writes for ``x^n``, #1802) are admitted —
+    anything else fails the guard rather than being silently ``eval``-ed.
     """
     e = re.sub(r"\bp\[(\d+)\]", lambda m: repr(p[int(m.group(1))]), expr)
     e = re.sub(r"\bobs\[(\d+)\]", lambda m: repr(obs[int(m.group(1))]), e)
-    assert re.fullmatch(r"[-+*/(). 0-9eE]+", e), f"not plain arithmetic: {e!r}"
-    return eval(e)  # noqa: S307 - guarded to arithmetic on literals above
+    assert re.fullmatch(r"(?:[-+*/(). ,0-9eE]|bngsim_ipow)+", e), f"not plain arithmetic: {e!r}"
+    # guarded to arithmetic on literals above
+    return eval(e, {"__builtins__": {}, "bngsim_ipow": ipow})  # noqa: S307
 
 
 class TestIssue108TheAliasingRule:

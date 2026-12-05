@@ -50,6 +50,7 @@ from collections.abc import Set as AbstractSet
 # pure-Python (no SymPy at import); the time placeholder must match so the
 # codegen C resolver maps it to the time variable identically for both paths.
 from bngsim._codegen import _PY_KEYWORD_PARAM_NAMES
+from bngsim._expr_c import int_power, int_power_c
 from bngsim._jacobian import _TIME_SYM, _inline_functions
 
 # Unary functions whose derivative is known and emittable. ``ln`` canonicalizes
@@ -875,9 +876,25 @@ def _emit_c(node, resolve_symbol) -> str:
     raise _NativeError(f"cannot emit {tag!r}")
 
 
+def _reads_a_name(node) -> bool:
+    """Whether ``node`` reads a variable or the clock: if not, ExprTk folds it
+    to a constant when it parses it."""
+    tag = node[0]
+    if tag in ("var", "time"):
+        return True
+    if tag == "num":
+        return False
+    if tag == "call":
+        return any(_reads_a_name(a) for a in node[2])
+    return any(_reads_a_name(part) for part in node[1:])
+
+
 def _emit_c_pow(b, e, resolve_symbol) -> str:
-    """Mirror ``bngsim._jacobian._CPrinter._print_Pow``: small integer powers →
-    repeated multiply (cheaper than ``pow``), ``±0.5`` → ``sqrt``, else ``pow``."""
+    """Mirror ``bngsim._jacobian._CPrinter._print_Pow``: ``±0.5`` → ``sqrt``,
+    ``-1`` → a reciprocal, and a constant integer power of at most 60 either way
+    over a base that reads a name → ExprTk's repeated multiplication, in its
+    order (``_emit_exprtk`` writes ``(b)^(e)``, which ExprTk computes so, #1802);
+    else ``pow``, as ExprTk's std::pow."""
     bs = _emit_c(b, resolve_symbol)
     if _is_num(e):
         ev = e[1]
@@ -887,12 +904,9 @@ def _emit_c_pow(b, e, resolve_symbol) -> str:
             return f"(1.0/sqrt({bs}))"
         if ev == -1.0:
             return f"(1.0/({bs}))"
-        if ev == float(int(ev)):
-            ni = int(ev)
-            if 1 <= ni <= 4:
-                return "(" + "*".join(f"({bs})" for _ in range(ni)) + ")"
-            if -4 <= ni <= -1:
-                return "(1.0/(" + "*".join(f"({bs})" for _ in range(-ni)) + "))"
+        n = int_power(ev)
+        if n is not None and _reads_a_name(b):
+            return int_power_c(bs, n)
     return f"pow({bs}, {_emit_c(e, resolve_symbol)})"
 
 

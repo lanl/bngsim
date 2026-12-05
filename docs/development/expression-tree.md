@@ -196,9 +196,9 @@ functions, integer literals, comparisons read as numbers) is gone. The names are
 built once per emitter, and the parse copies none of them per body, which kept
 the GH #161 quadratic away.
 
-The C computes what the old C did, operation for operation, but for one change
-made on purpose: `abs` is ExprTk's (below). The printer carries what C reads
-differently from ExprTk:
+The C computes what the old C did, operation for operation, but for two changes
+made on purpose: `abs` is ExprTk's, and an integer power multiplies as ExprTk's
+does (both below). The printer carries what C reads differently from ExprTk:
 
 - **Integer literals** are written as doubles (`2` is `2.0`), so no division is
   an integer one.
@@ -207,9 +207,25 @@ differently from ExprTk:
   it is. C puts `==` and `!=` below the other comparisons, where ExprTk has one
   level for all six, so a comparison or logical operator under another is
   always bracketed (#734).
-- **`^` is `pow(a, b)`** and `%` is `fmod`. A bracket that changes the order
-  of two operations is kept (`a-(b-c)`, `a*(b/c)`), and the others are
-  dropped.
+- **`^` is `pow(a, b)`**, but where ExprTk multiplies instead (#1802). ExprTk
+  raises a base that is not a constant to a constant integer power of at most
+  60 either way by repeated multiplication, in its `fast_exp` order: `x^4` is
+  `(x*x)*(x*x)`, `x^-2` is `1/(x*x)`, and `x^0` is 1 whatever `x` is. `pow()`
+  parts from that in the last bit at some `x` (for `x^3`, at 20 to 50% of the
+  `x` tried), which once
+  sent a compiled run and the interpreter's residual to opposite sides of the
+  switch `if(Aobs^3 > c, kb, 0)`. So the C writes `bngsim_ipow(x, n)`, the
+  generated source's transcription of `fast_exp`, and `1.0 / bngsim_ipow(x, n)`
+  for a negative `n`, for `x^n` and `pow(x, n)` alike. Whether the exponent is
+  such a constant, and which, is what ExprTk folds it to when it parses:
+  `_expr_c.folded_value` follows its folds (`x^(1+2)` and `x^if(1,3,y)` are
+  `x^3`; `x^rint(3)` is not, since ExprTk never folds a function the engine
+  registers). A constant base, as `2^3` or `_pi^3`, ExprTk folds with
+  `std::pow`, and the C's `pow()` is that. The derivatives' printers (SymPy's
+  and the saturable family's) write their powers the same way, so the compiled
+  and interpreted Jacobians agree too. `%` is `fmod`. A bracket that changes
+  the order of two operations is kept (`a-(b-c)`, `a*(b/c)`), and the others
+  are dropped.
 - **An `if` that is all of another's false branch continues one `?:` chain**
   (#1814), so a table of 340 days nests no deeper than two `if`s and clang's
   limit of 256 brackets is not reached.
@@ -222,14 +238,14 @@ differently from ExprTk:
   does not, so `1/abs(x)` at `x = -0.0` was `+inf` compiled and `-inf`
   interpreted. The derivatives' C reads it too.
 
-ExprTk rewrites some of the arithmetic when it parses, and the C computes the
-text as written, as the C before #1919 did. Three such differences are filed.
-ExprTk raises to a constant integer power by repeated multiplication and the C
-by `pow()`, so `x^3` and `x^-2` can part in the last bit (#1802). It folds a
-literal zero operand (`0*x` is 0 and `x/0` NaN whatever `x` is), where the C
-computes it (#1514). And it regroups: `(a/b)/c` is `a/(b*c)` and `(c0*v)*c1` is
-`(c0*c1)*v`, among about a hundred rules, so `a/3/7` parts in the last bit, and
-`y/b/a` can be finite interpreted and `inf` compiled (#2169).
+ExprTk rewrites some more of the arithmetic when it parses, and there the C
+computes the text as written, as the C before #1919 did. Two such differences
+are filed. ExprTk folds a literal zero operand (`0*x` is 0 and `x/0` NaN
+whatever `x` is), where the C computes it (#1514); an exponent that only such a
+fold makes constant (`x^(0*y+3)`) is still `pow()`. And it regroups: `(a/b)/c`
+is `a/(b*c)` and `(c0*v)*c1` is `(c0*c1)*v`, among about a hundred rules, so
+`a/3/7` parts in the last bit, and `y/b/a` can be finite interpreted and `inf`
+compiled (#2169).
 
 It declines, while the expression is in hand, what the old translator
 declined (and a few texts the old one wrote as C that did not build, such as a
@@ -241,8 +257,12 @@ the printer as the name of its table, which the emitter maps to the call.
 
 **How it is checked.** `python/tests/test_expr_c.py` compiles every text the
 tree is checked against ExprTk with (above) and holds its C to ExprTk, bit for
-bit, letting pass only a difference in the shape of #1802 or #1514. Its
-points seldom reach #2169's rules, for which it has no shape. The codegen tests do the same at the level of a compiled model.
+bit, letting pass only a difference in the shape of #1514. Its points seldom
+reach #2169's rules, for which it has no shape. It also holds every integer
+power ExprTk multiplies out, and #1802's switch, to the engine at points where
+`pow()` parts from it, the derivatives' printers likewise, and
+`folded_value` to the value the engine folds each function and operator on
+constants to. The codegen tests do the same at the level of a compiled model.
 `parity_checks/codegen_c/oracle.py` checks it against the translator it
 replaced, over the corpora: every text either one translated, in every source a
 sensitivity run builds, and every pair of C texts that differ compiled side by

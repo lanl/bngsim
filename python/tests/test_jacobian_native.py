@@ -29,6 +29,7 @@ sympy = pytest.importorskip("sympy")
 import sympy as sp  # noqa: E402
 from bngsim import _jacobian as J  # noqa: E402
 from bngsim import _saturable_jacobian as N  # noqa: E402
+from bngsim._expr_c import ipow  # noqa: E402
 
 _TIME = J._TIME_SYM
 
@@ -50,7 +51,8 @@ def _fd(f, base, var, h_rel=1e-6):
 
 def _eval_c(node, env):
     """Emit ``node`` as C and evaluate it as Python. C ``pow``/``sqrt``/``log``/
-    ``exp`` map to ``math``; ``((x)*(x))`` and ``(1.0/(x))`` are valid Python."""
+    ``exp`` map to ``math``, ``bngsim_ipow`` to its Python twin; ``(1.0/(x))``
+    is valid Python."""
     keys = {name: f"_v{i}" for i, name in enumerate(env)}
 
     def resolve(name):
@@ -64,6 +66,7 @@ def _eval_c(node, env):
     ns.update(
         {
             "pow": math.pow,
+            "bngsim_ipow": ipow,
             "sqrt": math.sqrt,
             "log": math.log,
             "exp": math.exp,

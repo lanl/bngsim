@@ -21,6 +21,7 @@ import pytest
 
 pytest.importorskip("sympy")
 import sympy as sp  # noqa: E402
+from bngsim._codegen import _CODEGEN_PRELUDE_LINES  # noqa: E402
 from bngsim._jacobian import sympy_to_c  # noqa: E402
 
 _CC = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
@@ -42,7 +43,11 @@ def _c_eval(expr, points):
     decl = "".join(f"  double x{i}=atof(argv[{i + 1}]);\n" for i in range(len(names)))
     src = (
         "#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
-        "int main(int argc,char**argv){\n" + decl + f'  printf("%.17g\\n",(double)({c}));\n'
+        # the generated source's own functions, bngsim_ipow (#1802) among them
+        + "\n".join(_CODEGEN_PRELUDE_LINES)
+        + "\nint main(int argc,char**argv){\n"
+        + decl
+        + f'  printf("%.17g\\n",(double)({c}));\n'
         "  return 0;\n}\n"
     )
     d = tempfile.mkdtemp()

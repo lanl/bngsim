@@ -9,19 +9,22 @@ compiled as generated C is (codegen's own compile command, so
 ``-ffp-contract=off``), and evaluated at the points ExprTk evaluates them at.
 The values are read at run time, so the compiler folds nothing.
 
-Three differences are filed, all ExprTk rewriting the arithmetic when it
+Two differences are filed, both ExprTk rewriting the arithmetic when it
 parses, where the C computes the text as written (as the string translator's C
-did too). Two are let pass here, in their shape:
+did too):
 
-- **#1802**: ExprTk raises to a constant integer power by repeated
-  multiplication, and the C by ``pow()``; ``x^3`` and ``x^-2`` part in the last
-  bit at some ``x``.
 - **#1514**: ExprTk folds a literal zero operand away when it parses (``0*x``
-  is 0, ``x/0`` NaN, ``x+0`` is ``x``, -0 kept), where the C computes it.
+  is 0, ``x/0`` NaN, ``x+0`` is ``x``, -0 kept), where the C computes it. It is
+  let pass here, in its shape.
+- **#2169** is ExprTk regrouping (``(a/b)/c`` as ``a/(b*c)``, and about a
+  hundred rules more). The points here seldom reach it, and there is no shape
+  for it: a text that reaches one fails here, and belongs to #2169.
 
-The third, **#2169**, is ExprTk regrouping (``(a/b)/c`` as ``a/(b*c)``, and
-about a hundred rules more). The points here seldom reach it, and there is no
-shape for it: a text that reaches one fails here, and belongs to #2169.
+A third rewrite the C follows since #1802: ExprTk raises to a constant integer
+power by repeated multiplication, and so does the C (``bngsim_ipow``), where it
+called ``pow()``, which parts from it in the last bit at some ``x``. The
+powers, and the switch #1802 was found at, are held to the engine at points
+where ``pow()`` does part from it.
 
 What the printer declines, it declines by name: ExprTk's ``xor``, ``nand``,
 ``nor`` and ``xnor``, and ``true`` and ``false``, which the string translator
@@ -32,6 +35,7 @@ it replaced declined too. The corpus check against that translator is
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import random
 import subprocess
@@ -40,7 +44,8 @@ from pathlib import Path
 
 import pytest
 from bngsim import _codegen as cg
-from bngsim._expr_c import C_FUNCTIONS, NoCForm, to_c
+from bngsim import _expr_c
+from bngsim._expr_c import C_FUNCTIONS, NoCForm, folded_value, int_power, to_c
 from bngsim._expr_tree import (
     BUILTIN_FUNCTIONS,
     CONSTANTS,
@@ -143,43 +148,34 @@ def _constant(node: Node) -> bool:
     return not any(isinstance(n, (Sym, Time, Call, TableFunction, Delay)) for n in walk(node))
 
 
-def _filed_shapes(tree: Node, probe: T.Probe) -> list[tuple[str, Node]]:
-    """The parts of ``tree`` in the shape of a filed difference (the module
-    docstring has both), each with its issue."""
-    found = []
-    for n in walk(tree):
-        if not isinstance(n, Arith):
-            continue
-        if n.op == "^" and _constant(n.right):
-            found.append(("#1802", n))
-        elif n.op in "*/+-" and any(
+def _holds_a_filed_shape(tree: Node, probe: T.Probe) -> bool:
+    """Whether ``tree`` holds the shape of #1514 (the module docstring has it):
+    + - * or / with an operand that is a constant 0."""
+    return any(
+        isinstance(n, Arith)
+        and n.op in "*/+-"
+        and any(
             _constant(side) and any(v == 0.0 for v in probe.values(to_exprtk(side)))
             for side in (n.left, n.right)
-        ):
-            found.append(("#1514", n))
-    return found
+        )
+        for n in walk(tree)
+    )
 
 
 def _same_as_exprtk(
     tmp_path: Path, probe: T.Probe, texts: list[str], names
-) -> tuple[int, list, dict[str, int]]:
+) -> tuple[int, list, int]:
     """(texts compared, those whose printed C differs from ExprTk somewhere,
-    and how many of the differences are filed), after asserting that the
-    printer declined only what it names.
+    and how many of the differences are filed under #1514), after asserting
+    that the printer declined only what it names.
 
-    A difference is filed under #1802 where, at the same point, a power of
-    the text in its shape differs too, printed and compiled on its own: so a
-    power elsewhere in the text excuses nothing. One under #1514 is filed
-    wherever the text holds its shape, since ExprTk's folds go on up the tree
-    from the zero they start at (``x*0*t`` is ``0*t``, which is 0 again, and
-    ``if(x*0>y*0,1,0)/d`` is ``0/d``), so the part where the text differs is
-    not the part in the shape."""
+    A difference under #1514 is filed wherever the text holds its shape, since
+    ExprTk's folds go on up the tree from the zero they start at (``x*0*t`` is
+    ``0*t``, which is 0 again, and ``if(x*0>y*0,1,0)/d`` is ``0/d``), so the
+    part where the text differs is not the part in the shape."""
     refs = {n: f"p[{i}]" for i, n in enumerate(probe.names)}
     printed: list[tuple[str, str]] = []
-    # Each printed text's filed parts: (issue, the part's index in the
-    # compiled library, its values in the engine).
-    shapes: list[list[tuple[str, int, list]]] = []
-    parts: list[str] = []
+    filed_shape: list[bool] = []
     for text in dict.fromkeys(texts):
         if not probe.accepts(text):
             continue
@@ -193,40 +189,23 @@ def _same_as_exprtk(
             assert e.what in _DECLINED, (text, str(e))
             continue
         printed.append((text, c))
-        mine = []
-        for issue, part in _filed_shapes(tree, probe):
-            if issue == "#1514":
-                mine.append((issue, -1, []))
-                continue
-            mine.append((issue, len(parts), probe.values(to_exprtk(part))))
-            parts.append(to_c(part, refs))
-        shapes.append(mine)
-    n = len(printed)
-    lib = _Compiled(tmp_path, [c for _, c in printed] + parts, len(probe.names))
+        filed_shape.append(_holds_a_filed_shape(tree, probe))
+    lib = _Compiled(tmp_path, [c for _, c in printed], len(probe.names))
     compiled_at = []
     for t, draws in T._POINT_VALUES:
         params = [draws[i % len(draws)] * (1 + i // len(draws)) for i in range(len(probe.names))]
         compiled_at.append(lib.values(params, t))
     wrong = []
-    filed: dict[str, int] = {}
+    filed = 0
     for j, (text, c) in enumerate(printed):
         for k, engine in enumerate(probe.values(text)):
             if engine is not None and not same_double(engine, compiled_at[k][j]):
-                issues = {
-                    issue
-                    for issue, at, part_engine in shapes[j]
-                    if at < 0
-                    or (
-                        part_engine[k] is not None
-                        and not same_double(part_engine[k], compiled_at[k][n + at])
-                    )
-                }
-                if not issues:
+                if filed_shape[j]:
+                    filed += 1
+                else:
                     wrong.append((text, c, k, engine, compiled_at[k][j]))
-                for issue in issues:
-                    filed[issue] = filed.get(issue, 0) + 1
                 break
-    return n, wrong, filed
+    return len(printed), wrong, filed
 
 
 # The texts each table gives the C printer (at #1919), less a margin, so that a
@@ -250,6 +229,204 @@ _TABLE_FLOORS = {
 @pytest.fixture(scope="module")
 def probe(tmp_path_factory):
     return T.Probe(tmp_path_factory.mktemp("probe"), set(T.PROBE_NAMES))
+
+
+def _engine_at(probe: T.Probe, text: str, points: list[dict[str, float]]) -> list[float]:
+    """The engine's value of ``text`` at each point, a value for each of the
+    probe's names."""
+    probe.core.set_function_eval_expression("zz_f0", text)
+    out = []
+    for point in points:
+        for name, value in point.items():
+            probe.core.set_param(name, value)
+        out.append(probe.core._eval_functions(0.0, [1.0])["zz_f0"])
+    return out
+
+
+def _compiled_at(lib: _Compiled, names: list[str], points: list[dict[str, float]]) -> list:
+    """Each point's values of every text compiled into ``lib``, whose ``p[i]``
+    is ``names[i]``."""
+    return [lib.values([point[n] for n in names], 0.0) for point in points]
+
+
+def test_int_power_is_exprtks_constant_integer_exponent():
+    """cardinal_pow_optimisable: an integer of at most 60 either way."""
+    assert [int_power(v) for v in (3.0, -2.0, 60.0, -60.0, 1.0, -1.0)] == [3, -2, 60, -60, 1, -1]
+    assert int_power(-0.0) == 0 and int_power(0.0) == 0
+    for v in (61.0, -61.0, 2.5, -0.5, 1e300, math.inf, -math.inf, math.nan):
+        assert int_power(v) is None, v
+
+
+def test_every_function_folds_but_the_engines_own():
+    """ExprTk folds a call of each of its functions with constant arguments;
+    the ones the engine registers itself it never folds (they have side
+    effects), and the fold table holds the rest."""
+    assert set(_expr_c._FOLD) | _expr_c._ENGINE_FUNCTIONS == set(BUILTIN_FUNCTIONS)
+    assert not set(_expr_c._FOLD) & _expr_c._ENGINE_FUNCTIONS
+
+
+# A point on each side of every function's turns, as arguments of one, two and
+# three: the fold of each is held to the engine's value there.
+_FOLD_ARGS = ("2.5", "-1.25", "0", "-0", "3", "0.3", "1e-3", "-7", "1e300", "1", "-1", "-800")
+
+
+def test_the_folded_value_is_the_engines(tmp_path):
+    """:func:`folded_value` is the double ExprTk folds a constant to: for each
+    function on constants, for the operators, and for every constant part of
+    the generated texts. A part it calls no constant (a name, a call of the
+    engine's own functions) is not checked here: whether ExprTk folds it shows
+    only in a power over it, which the tests below hold to the engine."""
+    probe = T.Probe(tmp_path, {"a"})
+    texts = []
+    for name, (least, most) in sorted(BUILTIN_FUNCTIONS.items()):
+        if name in _expr_c._ENGINE_FUNCTIONS:
+            continue
+        for k in range(least, (most or 4) + 1):
+            for i in range(len(_FOLD_ARGS)):
+                args = [_FOLD_ARGS[(i + j) % len(_FOLD_ARGS)] for j in range(k)]
+                texts.append(f"{name}({','.join(args)})")
+    texts += [
+        "2^3", "1.1^3", "_pi^3", "(-8)^(1/3)", "0^-1", "(-0)^-3", "2^0.5", "7%3", "-7%0",
+        "1/0", "-1/0", "0/0", "1<2", "2==2", "0 nand 1", "1 xor 1", "0 xnor 0",
+        "if(0,1,2)", "if(1,3,a)", "a^0", "(a+1)^0", "0 & a", "a & 0", "2 | a", "a | -1",
+        "1 & 2", "0 | 0", "max(2,a)^0",
+    ]  # fmt: skip
+    rng = random.Random(1802)
+    for _ in range(1500):
+        tree = parse(T._random_text(rng, rng.randint(1, 4)), symbols={"a"})
+        texts += [to_exprtk(n) for n in walk(tree) if folded_value(n) is not None]
+    checked = 0
+    for text in dict.fromkeys(texts):
+        if not probe.accepts(text):
+            continue
+        tree = parse(text, symbols={"a"})
+        value = folded_value(tree)
+        assert value is not None, text
+        engine = _engine_at(probe, text, [{"a": 0.37}, {"a": -2.0}])
+        assert same_double(engine[0], engine[1]), (text, engine)
+        assert same_double(value, engine[0]), (text, value, engine[0])
+        checked += 1
+    assert checked > 600, checked
+    for text in ("a", "a+0", "0*a", "time()", "rint(2)", "sign(-3)", "ln(1)", "a^1", "if(a,1,1)"):
+        assert folded_value(parse(text, symbols={"a"})) is None, text
+
+
+# The points the powers are held to the engine at: the 20% to 50% of x where
+# pow() parts from repeated multiplication (#1802), the issue's frozen A, both
+# zeros, the infinities, a NaN, a subnormal, and magnitudes that overflow and
+# underflow at the larger exponents.
+_POWER_X = [
+    0.3, 0.2, 0.35, 0.45, 0.7, 1.1, 1.0000000199999999, 3.7, 7.0, -0.3, -1.7, 1e-3,
+    1e10, 1e-200, 5e-324, 0.0, -0.0, math.inf, -math.inf, math.nan,
+]  # fmt: skip
+_POWER_X += [random.Random(1802).uniform(0.2, 0.5) for _ in range(30)]
+_POWER_X += [-random.Random(1803).uniform(0.2, 2.0) for _ in range(10)]
+
+
+@needs_cc
+def test_integer_powers_compute_in_c_what_exprtk_does(tmp_path):
+    """``x^n``, ``x^-n`` and ``pow(x, n)`` for every n ExprTk multiplies out,
+    over a name and over a part that is not one, bit for bit with the engine,
+    and the powers ExprTk does not multiply out (past 60, not an integer, a
+    constant base, an exponent of the engine's own functions) through pow() as
+    ExprTk's std::pow. The points reach #1802: pow() parts from the engine at
+    some of them, for x^3 and for x^-2."""
+    names = ["x", "y"]
+    texts = [f"x^{n}" for n in range(-62, 63)] + [f"x^({n})" for n in (-2, -3, -60)]
+    texts += [f"pow(x,{n})" for n in (-11, -4, 0, 3, 5, 13, 60, 61)]
+    texts += [f"(x+y)^{n}" for n in (-7, -2, 3, 4, 6, 9, 10, 11, 17, 31, 59)]
+    texts += [
+        "(x*y)^-5", "x^(1+2)", "x^if(1,4,y)", "x^max(2,3)", "x^1E+1", "x^2.5", "x^-0.5",
+        "2^3", "1.1^3", "_pi^3", "x^rint(3)", "x^sign(-3)", "x^(0&y)", "x^(1|y)", "-x^4",
+        "(x>y)^3", "x^(x^0+2)", "y*x^3-x^-2", "x^-0", "exp(x)^3",
+    ]  # fmt: skip
+    points = [{"x": x, "y": 0.75 - x / 3} for x in _POWER_X]
+    probe = T.Probe(tmp_path, set(names))
+    refs = {n: f"p[{i}]" for i, n in enumerate(names)}
+    lib = _Compiled(tmp_path, [to_c(parse(t, symbols=set(names)), refs) for t in texts], 2)
+    compiled = _compiled_at(lib, names, points)
+    for j, text in enumerate(texts):
+        engine = _engine_at(probe, text, points)
+        for k, point in enumerate(points):
+            assert same_double(engine[k], compiled[k][j]), (text, point, engine[k], compiled[k][j])
+    cube = _engine_at(probe, "x^3", points)
+    assert any(not same_double(math.pow(p["x"], 3), e) for p, e in zip(points, cube, strict=True))
+    inverse = _engine_at(probe, "x^-2", points)
+    assert any(
+        not same_double(math.pow(p["x"], -2), e) for p, e in zip(points, inverse, strict=True)
+    )
+
+
+# #1802's switch, as parity_checks/discontinuity's cube_switch holds it: c at
+# each ulp offset of the issue's threshold, read at the A the compiled run froze
+# at and an ulp either side.
+_CUBE_C = [
+    1.0000000599999967, 1.0000000599999974, 1.000000059999998, 1.0000000599999987,
+    1.0000000599999994, 1.00000006, 1.0000000600000007, 1.0000000600000014,
+    1.000000060000002, 1.0000000600000027, 1.0000000600000034, 1.000000060000004,
+    1.0000000600000047,
+]  # fmt: skip
+
+
+@needs_cc
+def test_the_cube_switch_of_1802_takes_the_side_exprtk_takes(tmp_path):
+    """``if(Aobs^3 > c, kb, 0)``, compiled, is what the engine's is at every
+    threshold and every A near the crossing. With pow() it was not: at the A
+    the compiled run froze at and the issue's c, pow(A, 3) > c is false where
+    ExprTk's A*A*A > c is true, and the run never took the switch."""
+    names = ["Aobs", "c", "kb"]
+    text = "if(Aobs^3>c,kb,0)"
+    probe = T.Probe(tmp_path, set(names))
+    refs = {n: f"p[{i}]" for i, n in enumerate(names)}
+    lib = _Compiled(tmp_path, [to_c(parse(text, symbols=set(names)), refs)], 3)
+    frozen = 1.0000000199999999
+    a_values = [frozen]
+    for _ in range(3):
+        a_values = [math.nextafter(a_values[0], 0.0), *a_values, math.nextafter(a_values[-1], 2.0)]
+    points = [{"Aobs": a, "c": c, "kb": 3.0} for c in _CUBE_C for a in a_values]
+    engine = _engine_at(probe, text, points)
+    compiled = _compiled_at(lib, names, points)
+    for k, point in enumerate(points):
+        assert same_double(engine[k], compiled[k][0]), (point, engine[k], compiled[k][0])
+    issue = {"Aobs": frozen, "c": _CUBE_C[6], "kb": 3.0}
+    assert _engine_at(probe, text, [issue]) == [3.0]
+    assert _compiled_at(lib, names, [issue]) == [[3.0]]
+    assert not math.pow(frozen, 3) > _CUBE_C[6]  # the C before #1802 took the other side
+
+
+@needs_cc
+def test_the_derivative_printers_raise_to_integer_powers_as_exprtk_does(tmp_path):
+    """The analytical Jacobian's two printers write each derivative twice, as
+    C and as ExprTk text, for the compiled and the interpreted run; the two
+    raise to a constant integer power alike (#1802). The SymPy printers and the
+    saturable family's native ones, at the power points."""
+    import sympy as sp
+    from bngsim import _jacobian as J
+    from bngsim import _saturable_jacobian as N
+
+    names = ["x", "y", "K"]
+    x, y, K = sp.symbols(names)
+    refs = {n: f"p[{i}]" for i, n in enumerate(names)}
+    pairs = []
+    for expr in (
+        x**3, x**4, x**-2, x**7, x**-11, (x + y) ** 5, x**60, x**61, x ** sp.Rational(1, 3),
+        x ** sp.Float(3.0), sp.pi**3 * x, sp.diff(x**4 / (K**4 + x**4), x),
+    ):  # fmt: skip
+        pairs.append((J.sympy_to_c(expr, refs.get), J.sympy_to_exprtk(expr)))
+    for law in ("x^4/(K^4+x^4)", "y*x^-3", "x^9*y^2", "x^61"):
+        partial = N.differentiate_rate_law_native(law, {}, {"x"}, {"y", "K"})
+        assert partial is not None, law
+        pairs.append((N.emit_c(partial["x"], refs.get), N.emit_exprtk(partial["x"])))
+    assert all(c is not None and text is not None for c, text in pairs), pairs
+    assert any("bngsim_ipow" in c for c, _ in pairs)
+    lib = _Compiled(tmp_path, [c for c, _ in pairs], len(names))
+    points = [{"x": v, "y": 0.75 - v / 3, "K": 0.4} for v in _POWER_X]
+    compiled = _compiled_at(lib, names, points)
+    probe = T.Probe(tmp_path, set(names))
+    for j, (c, text) in enumerate(pairs):
+        engine = _engine_at(probe, text, points)
+        for k, point in enumerate(points):
+            assert same_double(engine[k], compiled[k][j]), (text, c, point, engine[k])
 
 
 @needs_cc
@@ -281,7 +458,7 @@ def test_generated_texts_compute_in_c_what_exprtk_does(tmp_path, probe):
     compared, wrong, filed = _same_as_exprtk(tmp_path, probe, texts, T.S)
     assert not wrong, wrong[:10]
     assert compared > 900  # 987 at #1919: the rest the engine refuses or C lacks
-    print(f"compared {compared}; differing in a filed shape: {filed}")
+    print(f"compared {compared}; differing in the shape of #1514: {filed}")
 
 
 @needs_cc
@@ -302,5 +479,5 @@ def test_the_expression_tables_compute_in_c_what_exprtk_does(tmp_path, filename)
     probe = T.Probe(tmp_path, names)
     compared, wrong, filed = _same_as_exprtk(tmp_path, probe, texts, names)
     assert not wrong, wrong[:10]
-    print(f"{filename}: compared {compared}; differing in a filed shape: {filed}")
+    print(f"{filename}: compared {compared}; differing in the shape of #1514: {filed}")
     assert compared >= _TABLE_FLOORS.get(filename, 1), f"{filename}: {compared} compared"

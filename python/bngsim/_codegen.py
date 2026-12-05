@@ -480,7 +480,15 @@ _compile_counter = itertools.count()
 # -0.0 where fabs did not, in the rate laws and in their derivatives. The source
 # digest already moves (it now covers _expr_tree and _expr_c); the bump is for an
 # install whose digest is empty. Invalidate v45.
-_CODEGEN_VERSION = "46"
+# v47: lanl/bngsim #1802 — a constant integer power of at most 60 either way over
+# a base that is not a constant is written as ExprTk computes it, by repeated
+# multiplication in fast_exp's order (the prelude's new bngsim_ipow, and
+# 1.0 / bngsim_ipow for a negative one), where it was pow(), which parts from it
+# in the last bit. In the rate laws (_expr_c) and in their derivatives (both
+# Jacobian printers, which wrote n of 1 to 4 as a product, x^4 in another order).
+# The source digest already moves; the bump is for an install whose digest is
+# empty. Invalidate v46.
+_CODEGEN_VERSION = "47"
 
 
 # Modules whose *source* determines the emitted C. ``_codegen`` holds the
@@ -1311,10 +1319,40 @@ _MINMAX_C_LINES = (
 # same reason (lanl/bngsim #1919): ExprTk's is (v < 0) ? -v : v, which keeps
 # the sign of -0.0, so 1/abs(x) at x = -0.0 is -inf interpreted, where C's fabs
 # gave +inf compiled.
+#
+# bngsim_ipow is no function of ExprTk's but its integer power (lanl/bngsim
+# #1802): x^n for a constant integer n of at most 60 either way, which ExprTk
+# computes as fast_exp<n>(x), not with std::pow. The two differ in the last bit
+# at some x (for x^3, at 20 to 50% of the x tried). Cases 1 to 10 are fast_exp's
+# specializations, each multiplied in its order; past 10 it is fast_exp's own
+# loop. The C printers write it (bngsim._expr_c.int_power_c).
 _EXPRTK_FUNCTION_C_LINES = (
     "#ifndef BNGSIM_EXPRTK_FUNCTIONS_DEFINED",
     "#define BNGSIM_EXPRTK_FUNCTIONS_DEFINED",
     "static double bngsim_abs(double v) { return (v < 0.0) ? -v : v; }",
+    "static double bngsim_ipow(double v, int n) {",
+    "    double v2, vk, l;",
+    "    switch (n) {",
+    "    case 1: return v;",
+    "    case 2: return v * v;",
+    "    case 3: return v * v * v;",
+    "    case 4: v2 = v * v; return v2 * v2;",
+    "    case 5: v2 = v * v; return (v2 * v2) * v;",
+    "    case 6: vk = v * v * v; return vk * vk;",
+    "    case 7: vk = v * v * v; return (vk * vk) * v;",
+    "    case 8: v2 = v * v; vk = v2 * v2; return vk * vk;",
+    "    case 9: v2 = v * v; vk = v2 * v2; return (vk * vk) * v;",
+    "    case 10: v2 = v * v; vk = (v2 * v2) * v; return vk * vk;",
+    "    default: break;",
+    "    }",
+    "    l = 1.0;",
+    "    while (n) {",
+    "        if (n % 2 == 1) { l *= v; --n; }",
+    "        v *= v;",
+    "        n /= 2;",
+    "    }",
+    "    return l;",
+    "}",
     "static double bngsim_frac(double v) { return v - trunc(v); }",
     "static double bngsim_inrange(double lo, double x, double hi) {",
     "    return (x < lo) ? 0.0 : ((x > hi) ? 0.0 : 1.0);",

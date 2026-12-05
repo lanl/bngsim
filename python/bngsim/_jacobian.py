@@ -61,6 +61,7 @@ from bngsim._codegen import (
     _translate_bngl_if_to_piecewise,
     builtin_constant_bindings,
 )
+from bngsim._expr_c import int_power, int_power_c
 
 logger = logging.getLogger("bngsim")
 
@@ -3335,17 +3336,14 @@ def _make_c_printer():
                 return f"(1.0/sqrt({self._print(b)}))"
             if e == -S.One:
                 return f"(1.0/({self._print(b)}))"
-            if e.is_Integer:
-                n = int(e)
-                # Small integer powers → repeated multiply (cheaper than pow(),
-                # mirrors the RHS codegen's power handling). Larger / fractional
-                # exponents fall through to pow().
-                if 1 <= n <= 4:
-                    bs = self._print(b)
-                    return "(" + "*".join(f"({bs})" for _ in range(n)) + ")"
-                if -4 <= n <= -1:
-                    bs = self._print(b)
-                    return "(1.0/(" + "*".join(f"({bs})" for _ in range(-n)) + "))"
+            if e.is_Number and not b.is_number:
+                # The ExprTk printer writes ``(b)^(e)``, and ExprTk raises b to
+                # a constant integer e of at most 60 either way by repeated
+                # multiplication, so the C multiplies in its order (#1802). A
+                # constant base it folds with std::pow, as the C's pow() does.
+                n = int_power(float(e))
+                if n is not None:
+                    return int_power_c(self._print(b), n)
             return f"pow({self._print(b)}, {self._print(e)})"
 
         def _print_Piecewise(self, expr):

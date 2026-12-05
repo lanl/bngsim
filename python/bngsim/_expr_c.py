@@ -9,12 +9,12 @@ literals, names, ``^``, comparisons read as numbers), each with its own reading
 of ExprTk's grammar.
 
 **What the C computes is what ExprTk computes, operation for operation,** but
-where ExprTk rewrites the arithmetic itself when it parses: it raises to a
-constant integer power by repeated multiplication, where the C calls ``pow()``
-(#1802); it folds a literal zero operand away (``0*x`` is 0 whatever ``x``
-is), where the C computes it (#1514); and it regroups, ``(a/b)/c`` as
-``a/(b*c)`` and about a hundred rules more (#2169). The C computes the text as
-written, as the C before this printer did.
+where ExprTk rewrites the arithmetic itself when it parses: it folds a literal
+zero operand away (``0*x`` is 0 whatever ``x`` is), where the C computes it
+(#1514); and it regroups, ``(a/b)/c`` as ``a/(b*c)`` and about a hundred rules
+more (#2169). The C computes the text as written there, as the C before this
+printer did. One rewrite the C does follow: ExprTk raises to a constant integer
+power by repeated multiplication, and so does the C (#1802).
 The tree is ExprTk's reading of the text, and the C is written so that a C
 compiler reads the same tree:
 
@@ -22,7 +22,12 @@ compiler reads the same tree:
   and a comparison or a logical operator under another is always bracketed,
   since C puts ``==`` and ``!=`` below the other four comparisons where ExprTk
   has one level for all six (#734);
-* a power is ``pow()``, ``%`` is ``fmod()`` (ExprTk's ``e_mod`` is
+* a power is ``pow()``, but where ExprTk multiplies: an exponent that folds
+  to an integer of at most 60 either way, over a base that is not a constant,
+  is ``bngsim_ipow()``, which multiplies in ExprTk's ``fast_exp`` order, and
+  ``1.0 / bngsim_ipow()`` for a negative one, and ``x^0`` is ``1.0``. Which
+  exponents fold, and to what, :func:`folded_value` says, as ExprTk folds them
+  when it parses (#1802). ``%`` is ``fmod()`` (ExprTk's ``e_mod`` is
   ``std::fmod``), and a conditional is C's ``?:``, a chain of them in one
   bracket however long the chain (#1814);
 * every literal is a double: an integer literal gets ``.0``, since C divides
@@ -55,7 +60,8 @@ C for either: this printer compiles the models it compiled.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Callable, Mapping
 
 from ._expr_tree import (
     CONSTANTS,
@@ -77,7 +83,7 @@ from ._expr_tree import (
     fold,
 )
 
-__all__ = ["C_FUNCTIONS", "NoCForm", "to_c"]
+__all__ = ["C_FUNCTIONS", "NoCForm", "folded_value", "int_power", "int_power_c", "ipow", "to_c"]
 
 
 class NoCForm(ValueError):
@@ -217,6 +223,357 @@ def _min_max(c_name: str, args: list[str], nodes: tuple[Node, ...]) -> str:
     return folded
 
 
+# ─── Integer powers (#1802) ───────────────────────────────────────────────────
+
+# ExprTk raises to a power by repeated multiplication where the exponent is a
+# constant integer of at most 60 either way and the base is not a constant
+# (exprtk.hpp's cardinal_pow_optimisable and is_constpow_operation, and
+# synthesize_voc_expression for a variable base): x^n is fast_exp<n>(x), x^-n is
+# 1/fast_exp<n>(x), and x^0 is the literal 1. ``^`` and ``pow(x, n)`` alike,
+# since both are its e_pow. A constant base is folded with std::pow when ExprTk
+# parses, and any other exponent is std::pow too.
+_INT_POWER_MAX = 60
+
+
+def int_power(exponent: float) -> int | None:
+    """The integer ExprTk raises a base that is not a constant to by repeated
+    multiplication, where the exponent folds to ``exponent``, or None where it
+    calls std::pow: an integer of at most 60 either way. -0.0 is 0."""
+    if not math.isfinite(exponent) or math.fmod(exponent, 1.0) != 0.0:
+        return None
+    if abs(exponent) > _INT_POWER_MAX:
+        return None
+    return int(exponent)
+
+
+def ipow(v: float, n: int) -> float:
+    """``bngsim_ipow(v, n)``, in Python: ExprTk's fast_exp<n>(v) for n of 1 to
+    60, the same multiplications in the same order. For a test that reads the
+    C a printer emits as Python."""
+    if n == 1:
+        return v
+    if n == 2:
+        return v * v
+    if n == 3:
+        return v * v * v
+    if n in (4, 5, 8, 9):
+        v2 = v * v
+        vk = v2 * v2
+        if n in (8, 9):
+            vk = vk * vk
+        return vk * v if n in (5, 9) else vk
+    if n in (6, 7):
+        vk = v * v * v
+        return (vk * vk) * v if n == 7 else vk * vk
+    if n == 10:
+        v2 = v * v
+        vk = (v2 * v2) * v
+        return vk * vk
+    out = 1.0
+    while n:
+        if n % 2 == 1:
+            out *= v
+            n -= 1
+        v *= v
+        n //= 2
+    return out
+
+
+def int_power_c(base: str, n: int) -> str:
+    """The C for ``base`` raised to ``n``, an :func:`int_power`, as ExprTk
+    computes it: ``bngsim_ipow`` (the generated source's prelude) multiplies in
+    fast_exp's order, ``1.0 / bngsim_ipow`` is ipowinv's, and 0 is ExprTk's
+    literal 1, whatever the base."""
+    if n == 0:
+        return "1.0"
+    if n > 0:
+        return f"bngsim_ipow({base}, {n})"
+    return f"(1.0 / bngsim_ipow({base}, {-n}))"
+
+
+# ─── The values ExprTk folds ──────────────────────────────────────────────────
+
+# Which power the C writes turns on the value ExprTk folds the exponent to when
+# it parses. A node of constants folds to a literal, as ExprTk's
+# synthesize_expression, conditional and vararg_function fold one, but for a
+# call to a function the engine registers itself (src/expression.cpp: an
+# exprtk::ifunction, which has side effects unless it says otherwise, so ExprTk
+# never folds it). Two of its other folds are kept here, as they reach an
+# exponent: x^0 is 1 whatever x is, and a short-circuit & with a constant 0
+# operand is 0, | with a constant non-zero one 1 (synthesize_shortcircuit_
+# expression). Its folds of a literal zero operand of + - * / are not: the C
+# computes those as written (#1514), and an exponent made constant only by one
+# still prints as pow().
+_ENGINE_FUNCTIONS = frozenset(("ln", "rint", "round", "sign", "tgamma", "mratio"))
+
+
+def _ieee_div(a: float, b: float) -> float:
+    if b == 0.0:
+        if a != a or a == 0.0:
+            return math.nan
+        return math.copysign(math.inf, a) * math.copysign(1.0, b)
+    return a / b
+
+
+def _libm(
+    fn: Callable[..., float], *, pole: float | None = None, odd: bool = False
+) -> Callable[..., float]:
+    """``fn`` from Python's math (which calls the C library's), with C's answer
+    where Python raises: -inf at a logarithm's ``pole``, NaN for a domain
+    error, and an infinity for an overflow, with the argument's sign if ``fn``
+    is ``odd``."""
+
+    def f(*args: float) -> float:
+        if pole is not None and args[0] == pole:
+            return -math.inf
+        try:
+            return float(fn(*args))
+        except ValueError:
+            return math.nan
+        except OverflowError:
+            return math.copysign(math.inf, args[0]) if odd else math.inf
+
+    return f
+
+
+def _atanh(v: float) -> float:
+    return math.copysign(math.inf, v) if abs(v) == 1.0 else _libm(math.atanh)(v)
+
+
+_log = _libm(math.log, pole=0.0)
+
+
+def _whole(fn: Callable[[float], float]) -> Callable[[float], float]:
+    """floor, ceil or trunc as C's: an infinity or a NaN left as it is, and a
+    zero with the argument's sign (Python's give an int)."""
+
+    def f(v: float) -> float:
+        if not math.isfinite(v):
+            return v
+        r = float(fn(v))
+        return math.copysign(r, v) if r == 0.0 else r
+
+    return f
+
+
+def _c_pow(a: float, b: float) -> float:
+    if a == 0.0 and b < 0.0:
+        # C's pole: +-inf, which Python's pow refuses.
+        odd = math.isfinite(b) and math.fmod(b, 2.0) in (1.0, -1.0)
+        return math.copysign(math.inf, a) if odd else math.inf
+    return _libm(math.pow)(a, b)
+
+
+def _roundn(v: float, n: float) -> float:
+    if not math.isfinite(n):
+        return math.nan  # (int)floor(n) is undefined in C
+    p = 10.0 ** max(0, min(16, int(math.floor(n))))
+    if v < 0.0:
+        return _whole(math.ceil)((v * p) - 0.5) / p
+    return _whole(math.floor)((v * p) + 0.5) / p
+
+
+def _root(v: float, n: float) -> float:
+    if v < 0.0:
+        odd = n == _whole(math.trunc)(n) and math.fmod(n, 2.0) != 0.0
+        return -_c_pow(-v, _ieee_div(1.0, n)) if odd else math.nan
+    return _c_pow(v, _ieee_div(1.0, n))
+
+
+def _fmax(a: float, b: float) -> float:
+    return b if a < b else a  # std::max: a unless b compares greater
+
+
+def _fmin(a: float, b: float) -> float:
+    return b if b < a else a
+
+
+def _min_max_value(pair: Callable[[float, float], float], args: list[float]) -> float:
+    """vararg_max_op or vararg_min_op, grouped as :func:`_min_max` writes it."""
+    n = len(args)
+    if n in (4, 5):
+        v = pair(pair(args[0], args[1]), pair(args[2], args[3]))
+        return v if n == 4 else pair(v, args[4])
+    v = args[0]
+    for a in args[1:]:
+        v = pair(v, a)
+    return v
+
+
+def _equal(a: float, b: float, equal: bool) -> float:
+    """bngsim_equal (``equal``) or bngsim_not_equal: each tests its own way, so
+    a NaN makes both 0."""
+    scale = _fmax(1.0, _fmax(abs(a), abs(b)))
+    if equal:
+        return 1.0 if abs(a - b) <= (scale * 1e-10) else 0.0
+    return 1.0 if abs(a - b) > (scale * 1e-10) else 0.0
+
+
+def _true(v: float) -> bool:
+    return v != 0.0  # a NaN is true, as ExprTk's is_true has it
+
+
+def _sum(args: list[float]) -> float:
+    total = args[0]
+    for a in args[1:]:
+        total += a
+    return total
+
+
+def _product(args: list[float]) -> float:
+    total = args[0]
+    for a in args[1:]:
+        total *= a
+    return total
+
+
+# Each ExprTk function's value, as the C this printer writes for it computes it
+# (and so ExprTk, which the tests hold that C to).
+_FOLD: dict[str, Callable[[list[float]], float]] = {
+    **{
+        name: (lambda fn: lambda a: fn(*a))(_libm(getattr(math, name)))
+        for name in (
+            "acos", "acosh", "asin", "asinh", "atan", "atan2", "cos", "cosh", "erf",
+            "erfc", "exp", "expm1", "sin", "sqrt", "tan", "tanh",
+        )
+    },
+    "atanh": lambda a: _atanh(a[0]),
+    "sinh": lambda a: _libm(math.sinh, odd=True)(a[0]),
+    "log": lambda a: _log(a[0]),
+    "log10": lambda a: _libm(math.log10, pole=0.0)(a[0]),
+    "log1p": lambda a: _libm(math.log1p, pole=-1.0)(a[0]),
+    "ceil": lambda a: _whole(math.ceil)(a[0]),
+    "floor": lambda a: _whole(math.floor)(a[0]),
+    "trunc": lambda a: _whole(math.trunc)(a[0]),
+    "pow": lambda a: _c_pow(a[0], a[1]),
+    "abs": lambda a: -a[0] if a[0] < 0.0 else a[0],
+    "max": lambda a: _min_max_value(_fmax, a),
+    "min": lambda a: _min_max_value(_fmin, a),
+    "frac": lambda a: a[0] - _whole(math.trunc)(a[0]),
+    "inrange": lambda a: 0.0 if a[1] < a[0] or a[1] > a[2] else 1.0,
+    "iclamp": lambda a: (
+        a[1] if a[1] <= a[0] or a[1] >= a[2] else (a[0] if 2.0 * a[1] <= a[2] + a[0] else a[2])
+    ),
+    "roundn": lambda a: _roundn(a[0], a[1]),
+    "root": lambda a: _root(a[0], a[1]),
+    "sinc": lambda a: (
+        _ieee_div(_libm(math.sin)(a[0]), a[0]) if abs(a[0]) >= 2.220446049250313e-16 else 1.0
+    ),
+    "equal": lambda a: _equal(a[0], a[1], True),
+    "not_equal": lambda a: _equal(a[0], a[1], False),
+    "hypot": lambda a: _libm(math.sqrt)((a[0] * a[0]) + (a[1] * a[1])),
+    "logn": lambda a: _ieee_div(_log(a[0]), _log(a[1])),
+    "log2": lambda a: _log(a[0]) / float(_LOG2),
+    "cot": lambda a: _ieee_div(1.0, _libm(math.tan)(a[0])),
+    "sec": lambda a: _ieee_div(1.0, _libm(math.cos)(a[0])),
+    "csc": lambda a: _ieee_div(1.0, _libm(math.sin)(a[0])),
+    "ncdf": lambda a: 0.5 * _libm(math.erfc)(-(a[0] / float(_SQRT2))),
+    "deg2rad": lambda a: a[0] * float(_PI_180),
+    "rad2deg": lambda a: a[0] * float(_180_PI),
+    "deg2grad": lambda a: a[0] * (10.0 / 9.0),
+    "grad2deg": lambda a: a[0] * (9.0 / 10.0),
+    "mod": lambda a: _libm(math.fmod)(a[0], a[1]),
+    "not": lambda a: 0.0 if _true(a[0]) else 1.0,
+    "sgn": lambda a: 1.0 if a[0] > 0.0 else (-1.0 if a[0] < 0.0 else 0.0),
+    "mand": lambda a: 1.0 if all(_true(v) for v in a) else 0.0,
+    "mor": lambda a: 1.0 if any(_true(v) for v in a) else 0.0,
+    "clamp": lambda a: a[0] if a[1] < a[0] else (a[2] if a[1] > a[2] else a[1]),
+    "avg": lambda a: _sum(a) / float(len(a)),
+    "sum": _sum,
+    "mul": _product,
+}  # fmt: skip
+
+_ARITH_FOLD: dict[str, Callable[[float, float], float]] = {
+    "+": lambda a, b: a + b,
+    "-": lambda a, b: a - b,
+    "*": lambda a, b: a * b,
+    "/": _ieee_div,
+    "%": lambda a, b: _libm(math.fmod)(a, b),
+    "^": _c_pow,
+}
+
+_COMPARE_FOLD: dict[str, Callable[[float, float], bool]] = {
+    "<": lambda a, b: a < b,
+    "<=": lambda a, b: a <= b,
+    ">": lambda a, b: a > b,
+    ">=": lambda a, b: a >= b,
+    "==": lambda a, b: a == b,
+    "!=": lambda a, b: a != b,
+}
+
+_LOGIC_FOLD: dict[str, Callable[[bool, bool], bool]] = {
+    "and": lambda a, b: a and b,
+    "&": lambda a, b: a and b,
+    "or": lambda a, b: a or b,
+    "|": lambda a, b: a or b,
+    "nand": lambda a, b: not (a and b),
+    "nor": lambda a, b: not (a or b),
+    "xor": lambda a, b: a != b,
+    "xnor": lambda a, b: a == b,
+}
+
+
+def _power_folds(base: float | None, exponent: float | None) -> float | None:
+    if exponent is None:
+        return None
+    if base is None:
+        # x^0 is ExprTk's literal 1; x^n for any other n is not a constant.
+        return 1.0 if int_power(exponent) == 0 else None
+    return _c_pow(base, exponent)
+
+
+def _folds_to(n: Node, values: list[float | None]) -> float | None:
+    """The double ExprTk folds ``n`` to when it parses it, given what each of
+    its children folds to (None for a child that is not a constant), or None
+    where ``n`` is not a constant."""
+    if isinstance(n, (Num, Const)):
+        return n.value
+    if isinstance(n, Neg):
+        return None if values[0] is None else -values[0]
+    if isinstance(n, Arith):
+        left, right = values
+        if n.op == "^":
+            return _power_folds(left, right)
+        if left is None or right is None:
+            return None
+        return _ARITH_FOLD[n.op](left, right)
+    if isinstance(n, Compare):
+        left, right = values
+        if left is None or right is None:
+            return None
+        return 1.0 if _COMPARE_FOLD[n.op](left, right) else 0.0
+    if isinstance(n, Logic):
+        left, right = values
+        if n.op in ("&", "|"):
+            # A constant operand that decides a short-circuit decides it,
+            # whatever the other is.
+            decides = (lambda v: not _true(v)) if n.op == "&" else _true
+            if any(v is not None and decides(v) for v in values):
+                return 0.0 if n.op == "&" else 1.0
+        if left is None or right is None:
+            return None
+        return 1.0 if _LOGIC_FOLD[n.op](_true(left), _true(right)) else 0.0
+    if isinstance(n, If):
+        cond, then, otherwise = values
+        if cond is None:
+            return None
+        return then if _true(cond) else otherwise
+    if isinstance(n, Func):
+        if n.name == "pow":
+            return _power_folds(values[0], values[1])
+        if n.name in _ENGINE_FUNCTIONS or any(v is None for v in values):
+            return None
+        return _FOLD[n.name](values)  # type: ignore[arg-type]
+    return None  # a name, the clock, a call, a table function, a delay
+
+
+def folded_value(node: Node) -> float | None:
+    """The double ExprTk folds ``node`` to when it parses it, or None where it
+    is not a constant to ExprTk (it reads a name, the clock or a call, or a
+    function the engine registers)."""
+    return fold(node, _folds_to)  # type: ignore[return-value]
+
+
 # ─── Operators ────────────────────────────────────────────────────────────────
 
 # The level at which C reads each printed operator, where a node's printed text
@@ -311,7 +668,16 @@ def to_c(node: Node | AlgebraicEquation, refs: Mapping[str, str]) -> str:
             return "t"
         raise NoCForm(repr(name), _NOT_A_NAME)
 
-    def combine(n: Node, kids: list[str]) -> str:
+    def power(base: str, base_value: float | None, exponent: str, value: float | None) -> str:
+        # ExprTk's multiplication where the base is not a constant and the
+        # exponent folds to an integer of at most 60 either way (#1802).
+        if base_value is None and value is not None:
+            n = int_power(value)
+            if n is not None:
+                return int_power_c(base, n)
+        return f"pow({base}, {exponent})"
+
+    def combine(n: Node, kids: list[str], values: list[float | None]) -> str:
         if isinstance(n, Num):
             # A bare integer gets '.0'; any other literal is a double as written.
             return n.text + ".0" if n.text.isdigit() else n.text
@@ -320,7 +686,7 @@ def to_c(node: Node | AlgebraicEquation, refs: Mapping[str, str]) -> str:
         if isinstance(n, Arith):
             left, right = kids
             if n.op == "^":
-                return f"pow({left}, {right})"
+                return power(left, values[0], right, values[1])
             if n.op == "%":
                 return f"fmod(({left}), ({right}))"
             lv = _C_LEVEL[n.op]
@@ -336,6 +702,8 @@ def to_c(node: Node | AlgebraicEquation, refs: Mapping[str, str]) -> str:
         if isinstance(n, If):
             return _if_chain(n, kids)
         if isinstance(n, Func):
+            if n.name == "pow":
+                return power(kids[0], values[0], kids[1], values[1])
             return _function(n.name, kids, n.args)
         if isinstance(n, Compare):
             return _truth(n.left, kids[0]) + n.op + _truth(n.right, kids[1])
@@ -379,4 +747,10 @@ def to_c(node: Node | AlgebraicEquation, refs: Mapping[str, str]) -> str:
             raise NoCForm("delay()", "no engine evaluates a delayed value")
         raise TypeError(f"not a node of the expression tree: {n!r}")
 
-    return fold(node, combine)  # type: ignore[return-value]
+    def both(n: Node, kids: list[tuple[str, float | None]]) -> tuple[str, float | None]:
+        # Each node's C, and the value ExprTk folds it to: a power reads its
+        # operands' to choose its C.
+        values = [v for _, v in kids]
+        return combine(n, [c for c, _ in kids], values), _folds_to(n, values)
+
+    return fold(node, both)[0]  # type: ignore[index]
