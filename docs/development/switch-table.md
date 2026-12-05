@@ -55,6 +55,10 @@ expression's own names, oriented so that its first side holds where g > 0;
 | `inrange(lo, v, hi)` | 2 | v − lo, hi − v | `>=` | g = 0 | jumps |
 | a table function, `tfun(…)` or `tfun_<name>()` | 1 | its index | | each knot | a jump (`step`) or a bend (`linear`) |
 
+`==` and `!=` compare exactly. `equal` and `not_equal` compare within ExprTk's
+tolerance, 10⁻¹⁰ times the larger of 1 and the two values: a thin band about
+g = 0, which the table lists as that surface.
+
 A comparison inside a logical condition is a switch of its own, and so is each
 comparison or kink inside another switch's condition: `floor(X) > 2` is two.
 `sides` holds what the switched node is worth on either side, where it has two
@@ -68,26 +72,42 @@ is no comparison or kink of the text.
 
 A kink is a bend. A comparison is a bend only where every expression it decides
 is continuous across its surface: the `if` it decides has two branches whose
-difference vanishes on g = 0, for every value of the parameters. The pass reads
-that off the expression by writing both as polynomials over the model's names,
-functions and derived parameters followed:
+difference is 0 on all of g = 0. The pass shows that from the expression,
+writing both as polynomials over the model's names, functions and derived
+parameters followed. Anything it cannot show is a jump.
 
-- a term holding a positive power of a factor that is 0 on the surface (the
-  residual itself as the base of a power, or the one name a one-term residual
-  holds) vanishes there; a negative power of one is a jump;
-- the other terms must vanish where g = 0 is solved for a power w = vᵘ of a
-  name v that g holds, every power of v in g and in those terms being a whole
-  multiple of u: `X^0.5 > c` is solved for X^0.5, and `1/p < 100` for 1/p.
+- **The surface's parts.** g is m·g′, m the product every term of g holds. Each
+  factor of m, and g′ where it is a sum, is a part of the surface: `X*Y > 0` has
+  two, X = 0 and Y = 0, and the difference must be 0 on both.
+- **0 on a part.** A term holding a positive power of a factor that is 0 on the
+  part is 0 there. The other terms must cancel where the part is solved for a
+  factor it holds, every power of that factor in them a whole multiple of the
+  one the part holds: `X^0.5 > c` is solved for X^0.5, and `1/p < 100` for 1/p.
+  A part is not solved where that could divide by 0: `Y*X > c*Y` is 0 at Y = 0
+  too.
+- **Finite on a part.** Every other factor must be shown finite there, and a
+  factor to a negative power shown not 0: a quantity of parameters alone; a sum
+  of positive terms, such as `1 + exp(-X)`; or a sum that, with the part
+  solved, holds only names the part does not read (`X + Y` at X = c is
+  `c + Y`). A log, a division the polynomial could not take in, and a power a
+  parameter sets are finite where their arguments are shown finite and, for
+  the first two, not 0.
+- **For every value.** Names are read as free: each can take any value,
+  whatever another holds. A quantity of parameters alone is read as neither 0
+  nor infinite. So what is shown holds for every value of the parameters, at
+  every point of the surface, but on a set of measure zero:
+  `if(X > c, (X - c)/Y, 0)` is a bend, though at Y = 0 its branch is 0/0.
 
 So `if(X > c, X - c, 0)`, `if(X > c, X, c)`, `if(X > c, (X - c)^1.5, 0)`,
-`if(2*X > c, X - c/2, 0)` and `if(X^0.5 > c, X^0.5 - c, 0)` are bends, and
-`if(X > c, X, d)`, `if(X > c, 1/(X - c), 0)` and `if(X^0.5 > c, X - c, 0)` are
-jumps. Anything the reading cannot show continuous
-is a jump, the conservative reading. A bend read as a jump restarts the run where
-it need not; a jump read as a bend would carry the sensitivities across it
-without the jump's correction (contract G5). So a switch whose continuity rests
-on a parameter's value, as `((u - c)/D)^(a - 1)` vanishes at u = c only for
-a > 1, is listed as a jump.
+`if(2*X > c, X - c/2, 0)`, `if(X^0.5 > c, X^0.5 - c, 0)` and
+`if(X > c, (X - c)/(X + c), 0)` are bends. `if(X > c, X, d)`,
+`if(X > c, 1/(X - c), 0)`, `if(X^0.5 > c, X - c, 0)`, `if(X > 0, X/(X + X^2), 0)`
+and `if(X*Y > 0, X, 0)` are jumps.
+
+Reading a bend as a jump restarts the run where it need not; reading a jump as
+a bend would carry the sensitivities across it without the jump's correction
+(contract G5). So a switch whose continuity rests on a parameter's value, as
+`((u - c)/D)^(a - 1)` vanishes at u = c only for a > 1, is listed as a jump.
 
 ## What a switch reads
 
@@ -99,6 +119,9 @@ derived parameters and observables followed:
 - `clock`: a counter clock, alone or with time (contract D7);
 - `state`: any other species, or a name the model does not declare
   (`table.unresolved` lists those).
+
+Time is `time()`. A bare `time` is no name the model declares, so it is read as
+state and listed in `table.unresolved`.
 
 **A counter clock** is a species made at a constant rate and changed otherwise
 only by events: no reaction consumes it, and every reaction that makes it has a
@@ -122,20 +145,36 @@ set of the same residual, up to a factor of a number and parameters, so `x > c`,
 D8 decided that a branch not finite past its own surface is marked, and that the
 engine evaluates it only on its own side. A `Mark` says which switch and side,
 which operation (`sqrt`, `^`, `log`, `/`, …) and where. The pass marks a branch
-in two ways:
+where a restricted operation, in it or in a function it reads, has an argument
+that is 0 on the surface. It looks in two places:
 
-- **a kink inside a restricted operation**: each side of the kink is put in its
-  place, and the side whose argument is then a multiple of the residual is
-  marked. `sqrt(abs(x))` marks both sides of the `abs`; `sqrt(max(X, c) - c)`
-  marks the side `X`.
-- **a branch of an `if`** that holds a restricted operation, in it or in a
-  function it reads, whose argument is a multiple of the residual of the
-  condition deciding it: `if(X > c, sqrt(X - c), 0)` marks its first side.
+- **A kink inside a restricted operation.** Each side of the kink is put in its
+  place, and so is the same side of every other kink on the same surface:
+  `sqrt(abs(X) + abs(X))` is `sqrt(X + X)` on one side. The side whose argument
+  is then 0 on the surface is marked. `sqrt(abs(x))` marks both sides of the
+  `abs`; `sqrt(max(X, c) - c)` and `sqrt(clamp(c, X, d) - c)` mark the side `X`.
+- **A branch of an `if`** that holds a restricted operation whose argument is
+  0 on a surface of the condition deciding it. `if(X > c, sqrt(X - c), 0)`,
+  `if(X > c, sqrt((X - c)/Y), 0)` and `if(X > c, sqrt(X^2 - c^2), 0)` each mark
+  their first side.
 
-`on_surface` marks an operation not finite where its argument is 0 (a log, a
-division), which D8 refuses rather than helps. A power a parameter sets
-(`X^n`) is read as one that is not whole. A switch that reads only parameters
-has no crossing, and none of its branches is marked.
+**Past the surface** (`on_surface` false), the reading is loose, since a wrong
+mark costs only a check. The argument need be 0 on only one part of the
+surface, every factor is read as finite, and a pole is read as a 0. So a branch
+is marked even where its argument may keep its sign past the surface: past
+`X > c`, `sqrt(c - X)` is marked, though it is already not finite on its own
+side.
+
+**On the surface** (`on_surface` true), the operation is one that is not finite
+where its argument is 0 (a log, a division), which D8 refuses rather than
+helps. A wrong mark there refuses a run that would have been fine, so the mark
+must be shown as a bend is: the argument 0 on some part of the surface, its
+other factors finite there.
+
+A power a parameter sets (`X^n`) is read as one that may not be whole. A switch
+that reads only parameters has no crossing, and none of its branches is marked.
+Nor are the branches an equality or a truth value picks: an equality has no side
+past its surface, and `if(X, 1/X, 0)` holds `1/X` only where X is not 0.
 
 ## Depth
 
@@ -143,8 +182,23 @@ As in the expression tree, nothing recurses on a tree or on a chain of
 functions: the walks keep explicit stacks. The polynomial reading stops at a
 size cap (64 terms, a sum expanded to the fourth power) and keeps what lies past
 it as one opaque factor, numbered by the model, so `exp(f)` is one factor
-wherever `f` is written, as a name or as its body. Each node is read once, so a
-nest of 3,000 `if`s is read in a fraction of a second.
+wherever `f` is written, as a name or as its body.
+
+Each node is read once, so finding the switches, their residuals, kinds and
+readings takes time linear in the size of a nest:
+
+| nest | depth | time |
+|---|---|---|
+| `if(X > c, 0, …)` | 3,000 | 0.2 s |
+| `if(if(…) > i, 1, 0)` | 4,000 | 0.3 s |
+| `max(max(…), i)` | 4,000 | 0.1 s |
+
+D8's marks are not linear. They pair each `if` with each restricted operation
+in its branches and in the functions they read, so a nest whose every `if`
+holds one takes time that grows as the square of its depth. A nest of
+`if(X > i, sqrt(X - i), …)`, or a chain of functions written that way, takes
+1.1 s at a depth of 500, 4.4 s at 1,000 and 17 s at 2,000. No model on hand
+comes near: the slowest table in the corpus takes 0.9 s.
 
 ## How it is checked
 
@@ -154,18 +208,34 @@ nest of 3,000 `if`s is read in a fraction of a second.
   switches in events and algebraic equations; nests deeper than Python's
   recursion limit and cycles of functions.
 - **Against today's code.** `parity_checks/switch_table/oracle.py` reads back
-  every condition today's code roots on or stops at (the time and state root
-  lists, the SBML-registered conditions, each event's trigger, and the knots of a
-  table read at time or at a unit-rate counter) and matches each to a switch of
-  the table. Each switch of the table that today has no surface for must have a
-  reason: it reads parameters only, no rate law reads it, it is in an event
-  expression read only when the event fires, it is an equality or a value read as
-  a truth value, or it sits inside another switch's condition, where today
-  writes the outer comparison through it. The tests run it over every model git
-  tracks; its [README](https://github.com/lanl/bngsim/blob/main/parity_checks/switch_table/README.md)
+  every condition today's code roots on or stops at, and matches each to a
+  switch of the table. Those conditions are the time and state root lists, the
+  SBML-registered conditions, and the knots of a table read at time or at a
+  unit-rate counter. Each switch of the table that today has no surface for
+  must have a reason: it reads parameters only, no rate law reads it, it is in
+  an event expression read only when the event fires, it is an equality or a
+  value read as a truth value, or it sits inside another switch's residual,
+  where today writes the outer condition through it. The read-back keys each
+  surface with the pass's own polynomials, so it shows that no surface of
+  today's is missing, not that a residual is right.
+- **Against the engine.** The same oracle asks the engine, which binds each
+  name and refreshes each observable and function at a state as a run does,
+  what the pass decides. It checks three things at random states and times:
+  - no switch's residual moves where its reading says it cannot (time, a
+    species other than the clocks, any species);
+  - each clock's rate, the other species and the time moved, is one number, and
+    0 for a clock no reaction makes;
+  - no comparison listed as a bend has an `if` that jumps where the walk finds
+    its surface.
+
+  These share nothing with the pass but its parser and its residuals.
+- **Over the corpus.** The tests run both checks over every model git tracks.
+  The oracle's
+  [README](https://github.com/lanl/bngsim/blob/main/parity_checks/switch_table/README.md)
   has the last run over the BNGL networks and BioModels on hand, and lists every
   mark.
 - **Against the discontinuity suite's declarations**
   (`parity_checks/discontinuity`): per case, one entry per surface, its kind,
   and what it reads, a clock counted as the suite's `state`. The cases that
   differ are listed in the oracle with why, and the test holds each to that.
+  The engine checks run over the suite too.

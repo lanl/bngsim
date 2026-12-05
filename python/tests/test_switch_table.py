@@ -206,10 +206,47 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         # Continuous only where a parameter is above 1: listed as a jump, the
         # conservative reading.
         ("if(X > c, (X - c)^(n - 1), 0)", "jump"),
+        # A divisor 0 on the surface too: the branch tends to a value other
+        # than 0 there (X/(X*Y + X) is 1/(Y + 1)).
+        ("if(X > 0, X/(X*Y + X), 0)", "jump"),
+        ("if(X > 0, X/(X + X^2), 0)", "jump"),
+        ("if(X > 0, X/sin(X), 0)", "jump"),
+        ("if(X > 0, X/(exp(X) - 1), 0)", "jump"),
+        ("if(X > c, (X - c)/sin(X - c), 0)", "jump"),
+        ("if(X > c, (X - c)/(X^2 - c^2), 0)", "jump"),
+        ("if(time() > c, (time() - c)/sin(time() - c), 0)", "jump"),
+        ("if(time() > c, (time() - c)/(time()^2 - c^2), 0)", "jump"),
+        ("if(X > c, (X - c)^1.5/(X - c)^2, 0)", "jump"),
+        # A factor not finite on the surface.
+        ("if(X > 0, X*exp(1/X), 0)", "jump"),
+        # A divisor shown not 0 on the surface, and a factor shown finite.
+        ("if(X > c, (X - c)/Y, 0)", "bend"),
+        ("if(X > c, (X - c)/(X + c), 0)", "bend"),
+        ("if(X > c, (X - c)/(1 + exp(-X)), 0)", "bend"),
+        ("if(X > c, (X - c)/max(Y, 0.01), 0)", "bend"),
+        ("if(time() < c + d, k*((time() - c)/d)^(n - 1)*(1 - (time() - c)/d), 0)", "bend"),
+        ("if(X/Y > c, X/Y - c, 0)", "bend"),
+        # A residual that is a product is 0 where either factor is: the
+        # branches must differ by 0 on each.
+        ("if(X*Y > 0, X, 0)", "jump"),
+        ("if(X*Y > c*Y, X - c, 0)", "jump"),
+        ("if(X*Y > 0, X*Y, 0)", "bend"),
+        ("if(X*Y > c*Y, (X - c)*Y, 0)", "bend"),
+        # A square root of a square is a magnitude, not the name.
+        ("if(X > c, sqrt(X^2) - c, 0)", "jump"),
+        ("if(X > c, (X^2)^0.5 - c, 0)", "jump"),
+        ("if(X > c, (X^4)^0.5 - c^2, 0)", "bend"),
+        # Where c < 0, |c| on one side and c on the other.
+        ("if(X > c, sqrt(X^2), X)", "jump"),
+        ("if(X > c, (X^2)^0.5, X)", "jump"),
+        # Powers whose sum is 0 up to rounding: X^0 is 1.
+        ("if(X > 0, X^0.1*X^0.2/X^0.3, 0)", "jump"),
+        ("if(X > c, (X - c)^0.1*(X - c)^0.2/(X - c)^0.3, 0)", "jump"),
     ],
 )
 def test_a_comparison_is_a_bend_exactly_where_the_if_it_decides_is_continuous(text, kind):
-    assert _one(text).kind == kind
+    # The comparison is the first switch; a max in a branch is one of its own.
+    assert _table(text)[0].kind == kind
 
 
 def test_a_comparison_that_decides_no_if_is_a_jump():
@@ -303,6 +340,32 @@ def test_a_delayed_value_is_marked_through_functions():
     table = _table("delay(X, k)", "if(f0 > c, 1, 0)")
     assert [s.delayed for s in table] == [True]
     assert not _one("if(X > c, 1, 0)").delayed
+
+
+def test_a_name_an_observable_and_a_species_share_is_the_observables():
+    # The engine binds a name to a parameter, else an observable, else a
+    # species. T the species is a clock (made at k, never consumed); T the
+    # observable counts X, which is state.
+    s = _one(
+        "if(T > c, 1, 0)",
+        species=("X", "Y", "T"),
+        reactions=(
+            _X_TO_Y,
+            Reaction((), (2,), "elementary", ("k",)),
+            Reaction((0,), (1,), "functional", ("f0",)),
+        ),
+        observables=(("T", ((0, 1.0),)),),
+    )
+    assert (s.reads, s.clocks) == ("state", frozenset())
+    # Nor is a species made at a rate that reads T a clock: T is X.
+    clocks = _clocks(
+        species=("X", "Y", "T", "Z"),
+        parameters=(("k", ""),),
+        functions=(("r", "k*T"),),
+        reactions=(_X_TO_Y, Reaction((), (3,), "functional", ("r",), whole_flux=True)),
+        observables=(("T", ((0, 1.0),)),),
+    )
+    assert set(clocks) == {"T"}
 
 
 def test_a_name_no_one_declares_is_read_as_state_and_reported():
@@ -446,7 +509,8 @@ def test_switches_in_events_and_algebraic_equations_are_listed_where_they_are():
         ("algebraic", "algebraic 0"),
         ("algebraic", "algebraic 1"),
     ]
-    assert [s.in_rhs for s in table] == [True] + [False] * 6
+    # An algebraic equation is part of the system the run solves.
+    assert [s.in_rhs for s in table] == [True] + [False] * 4 + [True] * 2
     assert table[5].kind == "bend"
 
 
@@ -524,6 +588,23 @@ def test_sqrt_of_abs_marks_both_sides():
         ("if(X > c, k*sqrt(2*X - 2*c), 0)", {(0, 0, "sqrt", False)}),
         ("sqrt(max(X, c) - c)", {(0, 0, "sqrt", False)}),
         ("acos(min(X, 1))", {(0, 0, "acos", False)}),
+        # An argument 0 on the surface but no multiple of the residual.
+        ("if(X > c, sqrt((X - c)/Y), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X > c, sqrt(X^2 - c^2), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X > c, sqrt((X - c)*(X + c)), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X > c, sqrt((X - c)/(X + c)), 0)", {(0, 0, "sqrt", False)}),
+        ("if(X > c, log(X^2 - c^2), 0)", {(0, 0, "log", False), (0, 0, "log", True)}),
+        ("if(X > 0, 1/(X*Y + X), 0)", {(0, 0, "/", True)}),
+        # A residual that is a product: 0 where either factor is.
+        ("if(X*Y > 0, sqrt(X), 0)", {(0, 0, "sqrt", False)}),
+        # A kink to a power; two kinks on one surface, put on the same side;
+        # a clamp, at its lower bound.
+        ("sqrt(abs(X)^3)", {(0, 0, "sqrt", False), (0, 1, "sqrt", False)}),
+        (
+            "sqrt(abs(X) + abs(X))",
+            {(k, side, "sqrt", False) for k in (0, 1) for side in (0, 1)},
+        ),
+        ("sqrt(clamp(0, X, 5))", {(0, 0, "sqrt", False)}),
         # Nothing to mark: the argument does not vanish on the surface, or
         # the switch reads parameters only.
         ("if(X > c, sqrt(X), 0)", set()),
@@ -531,6 +612,8 @@ def test_sqrt_of_abs_marks_both_sides():
         ("if(c > d, sqrt(c - d), 0)", set()),
         ("sqrt(abs(X - c) + 1)", set()),
         ("if(X > c, 1/(X - d), 0)", set()),
+        ("sqrt(abs(X) - abs(X))", set()),
+        ("sqrt(clamp(1, X, 5))", set()),
     ],
 )
 def test_a_branch_is_marked_where_it_feeds_a_restricted_operation_its_residual(text, marks):
@@ -634,9 +717,12 @@ def test_the_corpus_here_is_large_enough_to_mean_something():
 @pytest.mark.parametrize("model", _MODELS)
 def test_the_table_holds_every_switch_todays_code_handles(model):
     """Each of today's root conditions and stops, read back, is a switch of
-    the table; and each switch of the table that today has no surface for has
-    a reason (it reads parameters only, no rate law reads it, it sits inside
-    another switch's condition, ...)."""
+    the table; each switch of the table that today has no surface for has a
+    reason (it reads parameters only, no rate law reads it, it sits inside
+    another switch's residual, ...); and the engine finds no reading, clock or
+    kind wrong: no residual moves where its reading says it cannot, each clock
+    moves at one rate, no bend's ``if`` jumps, and each of today's unit-rate
+    counters is a clock."""
     row = _oracle().check_one(_REPO / model)
     for key in ("load_error", "table_error", "today_error"):
         assert key not in row, row[key]
@@ -644,3 +730,5 @@ def test_the_table_holds_every_switch_todays_code_handles(model):
     assert not row["today_unread"], row["today_unread"]
     unexplained = [h for h in row["here_only"] if h["why"] == "unexplained"]
     assert not unexplained, unexplained
+    for key in ("reads_wrong", "clocks_wrong", "kinds_wrong", "today_clocks_missed"):
+        assert not row[key], row[key]

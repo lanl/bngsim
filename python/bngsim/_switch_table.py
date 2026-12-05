@@ -28,11 +28,12 @@ delay or priority, and an algebraic equation (#2032, #2033). Each entry is a
   the surface, or a **bend**, where only its slope does. A kink is a bend. A
   comparison is a bend only where every expression it decides is continuous
   across its surface, read from the expression: an ``if`` whose two branches
-  differ by a multiple of the residual, or by terms that each hold a positive
-  power of it (see :func:`_vanishes_on`), for every value of the parameters.
-  Otherwise it is a jump, the conservative reading: a bend read as a jump
-  restarts the run where it need not, while a jump read as a bend would carry
-  the sensitivities across it without the jump's correction (contract G5);
+  differ by a polynomial shown 0 on every part of the surface, its other
+  factors shown finite there, for every value of the parameters (see
+  :func:`_vanishes_on`). Otherwise it is a jump, the conservative reading: a
+  bend read as a jump restarts the run where it need not, while a jump read as
+  a bend would carry the sensitivities across it without the jump's correction
+  (contract G5);
 * what its condition ``reads``, functions followed to what they read: only
   parameters (``parameter``), time and parameters (``time``), a counter clock,
   alone or with time (``clock``, contract D7), or any other state (``state``);
@@ -58,8 +59,10 @@ second below 0) is no comparison or kink of the text, so neither is listed.
 **Depth.** As in :mod:`bngsim._expr_tree`, nothing recurses on a tree or on
 a chain of functions: the walks keep explicit stacks. The polynomial reading
 of an expression stops at a size cap and keeps what lies past it as one
-opaque factor, and reads each node once, so a nest of ``if`` s is read in time
-linear in its size.
+opaque factor, and reads each node once, so the switches, their kinds and
+readings take time linear in a nest's size. D8's marks pair each ``if`` with
+each restricted operation in its branches, so a nest whose every ``if`` holds
+one takes time that grows as the square of its depth: 4 s at a depth of 1,000.
 """
 
 from __future__ import annotations
@@ -341,12 +344,14 @@ class Switch:
 @dataclass(frozen=True)
 class Mark:
     """One branch contract D8 marks: switch ``switch``'s side ``side`` (0, the
-    side that holds where g > 0, or 1), held past its surface, feeds ``op``
-    (``sqrt``, ``^``, ``log``, ``/``, ...) an argument that vanishes on the
-    surface. With ``on_surface`` False, the argument changes sign there and the
-    operation is not finite past it; with ``on_surface`` True, the operation is
-    not finite where its argument is 0, on the surface itself. ``owner`` is the
-    expression the operation is in, and ``text`` the operation."""
+    side that holds where g > 0, or 1) feeds ``op`` (``sqrt``, ``^``, ``log``,
+    ``/``, ...) an argument that is 0 on the surface. With ``on_surface``
+    False, held past its surface the argument may change sign and the operation
+    not be finite: read loosely, since a wrong mark costs only a check. With
+    ``on_surface`` True, the operation is not finite where its argument is 0,
+    on the surface itself, and the argument is shown 0 on some part of it.
+    ``owner`` is the expression the operation is in, and ``text`` the
+    operation."""
 
     switch: int
     side: int
@@ -424,10 +429,20 @@ _Monomial = tuple  # sorted ((factor, exponent), ...)
 _Poly = dict  # {monomial: coefficient}
 
 
+def _snap(e: float) -> float:
+    """An exponent with the rounding of its arithmetic taken off: within 1e-9
+    of a whole number, that number (``0.1 + 0.2 - 0.3`` is 0, three thirds
+    are 1); otherwise kept to 12 digits."""
+    r = round(e)
+    if abs(e - r) <= 1e-9:
+        return float(r)
+    return float(f"{e:.12g}")
+
+
 def _mono_mul(a: _Monomial, b: _Monomial, sign: float = 1.0) -> _Monomial:
     out = dict(a)
     for f, e in b:
-        e2 = out.get(f, 0.0) + sign * e
+        e2 = _snap(out.get(f, 0.0) + sign * e)
         if e2 == 0:
             out.pop(f, None)
         else:
@@ -492,39 +507,50 @@ def _poly_key(p: _Poly, constant: frozenset[str]) -> tuple:
     return tuple(sorted((m, float(f"{c:.12g}")) for m, c in q.items()))
 
 
-def _divide(p: _Poly, g: _Poly, constant: frozenset[str]) -> tuple[float, _Monomial] | None:
-    """``(c, m)`` with ``p == c * m * g``, ``m`` a monomial finite on the
-    surface: it holds no factor to a negative power that is not a parameter.
-    A parameter is no 0 a run reaches: where one that ``g`` holds is 0, ``g``
-    is 0 everywhere and there is no crossing."""
+def _multiple(p: _Poly, g: _Poly) -> _Monomial | None:
+    """The monomial ``m`` with ``p == c * m * g`` for a number ``c``, or
+    ``None``."""
     if not p or not g or len(p) != len(g):
+        return None
+    # A monomial multiple has g's coefficients times one number: a cheap test
+    # that turns most candidates away first, a little looser than the exact
+    # one below.
+    sp = sorted(abs(v) for v in p.values())
+    sg = sorted(abs(v) for v in g.values())
+    r = sp[-1] / sg[-1]
+    if not all(
+        math.isclose(a, r * b, rel_tol=1e-8, abs_tol=0.0) for a, b in zip(sp, sg, strict=False)
+    ):
         return None
     mp, cp = min(p.items())
     for mg, cg in g.items():
         m = _mono_mul(mp, mg, -1.0)
-        if any(e < 0 and not _is_constant(f, constant) for f, e in m):
-            continue
-        c = cp / cg
-        q = _poly_scale(g, c, m)
+        q = _poly_scale(g, cp / cg, m)
         if len(q) == len(p) and all(
             k in q and math.isclose(q[k], v, rel_tol=1e-9, abs_tol=0.0) for k, v in p.items()
         ):
-            return c, m
+            return m
     return None
 
 
 def _power(base: _Poly, e: float, constant: frozenset[str]) -> _Poly | None:
     """``base ** e`` as a polynomial, where it is one: a single term to any
     power (its number positive, or the power whole), a sum to a whole power up
-    to the cap, and otherwise a power of the sum kept as one factor."""
+    to the cap, and otherwise a power of the sum kept as one factor.
+
+    A factor to an even power, raised to a power that is not whole, is no
+    power of the factor where that would drop its sign: ``sqrt(X^2)`` is
+    ``abs(X)``, not ``X``, so it is kept whole (``None``)."""
     whole = float(e).is_integer()
     if not base:
         return {} if e > 0 else None
+    if e == 0:
+        return {(): 1.0}
     if len(base) == 1:
         ((m, c),) = base.items()
-        if c < 0 and not whole:
+        if not whole and (c < 0 or any(_is_even(x) and not _is_even(x * e) for _, x in m)):
             return None
-        return {tuple((f, x * e) for f, x in m): c**e}
+        return {tuple((f, _snap(x * e)) for f, x in m): c**e}
     if whole and 0 <= e <= _MAX_EXPANDED_POWER:
         out: _Poly = {(): 1.0}
         for _ in range(int(e)):
@@ -539,7 +565,11 @@ def _power(base: _Poly, e: float, constant: frozenset[str]) -> _Poly | None:
     sign = 1 if whole or c0 > 0 else -1
     coefficient = c0**e if whole else abs(c0) ** e
     factor = (("p", _poly_key(base, constant), sign), e)
-    return {tuple(sorted([*((f, x * e) for f, x in mc), factor])): coefficient}
+    return {tuple(sorted([*((f, _snap(x * e)) for f, x in mc), factor])): coefficient}
+
+
+def _is_even(x: float) -> bool:
+    return float(x).is_integer() and int(x) % 2 == 0
 
 
 _ARITHMETIC = {
@@ -579,33 +609,127 @@ def _number(n: Node) -> float | None:
     return values[0]
 
 
-def _surface_factors(g: _Poly, constant: frozenset[str]) -> frozenset:
-    """The factors that are 0 on the surface ``g = 0``: the sum ``g`` as the
-    base of a power; and for a ``g`` of one term, its one factor that is not
-    a parameter, where it holds it to a positive power."""
-    key = _poly_key(g, constant)
-    out: set = {("p", key, 1), ("p", key, -1)}
-    if len(g) == 1:
-        ((m, _),) = g.items()
-        free = [(f, e) for f, e in m if not _is_constant(f, constant)]
-        if len(free) == 1 and free[0][1] > 0:
-            out.add(free[0][0])
-    return frozenset(out)
+# ─── Surfaces: where a polynomial is 0, and where it is finite ───────────────
+#
+# A residual g's surface g = 0 is the union of its components. g is m * g', m
+# the monomial every term of g holds: each factor of m to a positive power is
+# a component (the sum a power of a sum stands for is read the same way), and
+# so is g' where it is a sum. ``if(X*Y > 0, ...)`` has two, X = 0 and Y = 0.
+#
+# That a polynomial p is 0 on a component is shown, never assumed. A term that
+# holds a positive power of a factor 0 on the component is 0 there, its other
+# factors finite; the other terms must cancel where the component is solved
+# for a factor it holds (:func:`_solved`). A factor to a negative power must
+# be shown not 0 on the component, and a factor that can be infinite (a log, a
+# division the polynomial could not take in, a power a parameter sets) shown
+# finite there. Names are read as free: each one any value, whatever another
+# name holds. A quantity of parameters alone is read as neither 0 nor
+# infinite: so what is shown holds for every value of the parameters but a set
+# of measure zero (``K + X`` at ``X = c`` is 0 only where ``K = -c``).
+
+# How deep a proof that a factor is finite, or not 0, may go before it is read
+# as not shown.
+_MAX_DEPTH = 32
+# The most ways of putting sides in for the switched nodes on one surface.
+_MAX_SIDE_CHOICES = 16
+
+# Built-ins finite wherever their arguments are (a value outside an
+# operation's range is contract D8's, not a pole).
+_POLE_FREE = frozenset(
+    (
+        "abs", "acos", "acosh", "asin", "asinh", "atan", "atan2", "avg", "ceil",
+        "clamp", "cos", "cosh", "deg2grad", "deg2rad", "equal", "erf", "erfc",
+        "exp", "expm1", "floor", "frac", "grad2deg", "hypot", "iclamp",
+        "inrange", "mand", "max", "min", "mor", "mul", "ncdf", "not",
+        "not_equal", "rad2deg", "rint", "round", "roundn", "sgn", "sign", "sin",
+        "sinc", "sinh", "sqrt", "sum", "tanh", "trunc",
+    )
+)  # fmt: skip
+# Built-ins finite wherever their arguments are and their first argument is
+# not 0.
+_POLE_AT_ZERO = frozenset(("log", "ln", "log10", "log2", "pow", "root"))
 
 
-def _zero_where_solved(p: _Poly, g: _Poly, v: tuple) -> bool:
-    """Whether ``p`` is 0 where ``g = a*w + b`` is, ``w`` a power ``v^u`` of
-    the factor ``v`` and ``a`` and ``b`` free of it: put ``w = -b/a`` in
-    ``p``, a polynomial in ``w`` (every power of ``v`` it holds a whole
-    multiple of ``u``), and clear the denominators. Every other factor is
-    read as free, so the answer holds whatever they stand for."""
+@dataclass(frozen=True, eq=False)
+class _Component:
+    """A component of a surface: the polynomial whose zero set it is, the
+    factors that are 0 on it, and what it depends on."""
+
+    poly: _Poly
+    zeros: frozenset
+    single: bool  # a single factor's zero set, not a sum's
+    key: tuple
+    support: frozenset
+
+
+def _base(f: tuple) -> _Poly:
+    """The polynomial a factor stands for: a power of a sum's sum, up to a
+    number and parameters, or the factor itself."""
+    if f[0] == "p":
+        return {m: c for m, c in f[1]}
+    return {((f, 1.0),): 1.0}
+
+
+def _components(g: _Poly, model: _Model) -> list[_Component]:
+    """The components of the surface ``g = 0`` (see above), each residual's
+    once over a model: a residual is one polynomial, held by the model's
+    memo, for as long as the model."""
+    hit = model.components_memo.get(id(g))
+    if hit is None or hit[0] is not g:
+        hit = (g, _find_components(g, model))
+        model.components_memo[id(g)] = hit
+    return hit[1]
+
+
+def _find_components(g: _Poly, model: _Model) -> list[_Component]:
+    found: dict[tuple, tuple[_Poly, set, bool]] = {}
+    top: frozenset = frozenset()
+    if len(g) > 1:
+        key = _poly_key(g, model.constant)
+        top = frozenset((("p", key, 1), ("p", key, -1)))
+    todo: list[tuple[_Poly, frozenset]] = [(g, top)]
+    while todo:
+        p, zeros = todo.pop()
+        terms = iter(p)
+        common = dict(next(terms))
+        for m in terms:
+            d = dict(m)
+            common = {f: min(e, d[f]) for f, e in common.items() if f in d}
+        for f, e in sorted(common.items()):
+            if e <= 0 or model.is_constant(f):
+                continue
+            if f[0] == "p":
+                todo.append((_base(f), zeros | {f, ("p", f[1], -f[2])}))
+            else:
+                found.setdefault(("f", f), (_base(f), set(), True))[1].update(zeros | {f})
+        if len(p) > 1:
+            rest = {_mono_mul(m, tuple(common.items()), -1.0): c for m, c in p.items()}
+            key = _poly_key(rest, model.constant)
+            entry = found.setdefault(("p", key), (rest, set(), False))
+            entry[1].update(zeros | {("p", key, 1), ("p", key, -1)})
+    return [
+        _Component(p, frozenset(z), single, (k, _frozen(p)), model.poly_support(p))
+        for k, (p, z, single) in found.items()
+    ]
+
+
+def _solved(p: _Poly, g: _Poly, v: tuple, model: _Model) -> _Poly | None:
+    """``p`` on the surface ``g = 0``, ``g = a*w + b`` solved for ``w``, a power
+    ``v^u`` of a factor ``g`` holds, ``a`` and ``b`` free of it: ``p`` as a
+    polynomial in ``w`` (each power of ``v`` it holds a whole multiple of
+    ``u``, not below 0), ``w = -b/a`` put in, and the denominators cleared.
+    ``{}`` where ``p`` is 0 on the surface. ``None`` where ``g`` or ``p`` is
+    not of that form, or where ``a`` could be 0 on the surface, which the
+    solved form would miss (``Y*X - c*Y`` is 0 at ``Y = 0`` too): ``a`` must
+    be of parameters alone, or one term of parameters and negative powers, or
+    ``b`` one term of parameters. Every other factor is read as free."""
     unit = next((e for m in g for f, e in m if f == v), 0.0)
     if unit == 0:
-        return False
+        return None
 
     def times_unit(e: float) -> int | None:
         k = round(e / unit)
-        return k if k >= 0 and math.isclose(k * unit, e, rel_tol=1e-12, abs_tol=0.0) else None
+        return k if k >= 0 and math.isclose(k * unit, e, rel_tol=1e-9, abs_tol=0.0) else None
 
     a: _Poly = {}
     b: _Poly = {}
@@ -617,19 +741,26 @@ def _zero_where_solved(p: _Poly, g: _Poly, v: tuple) -> bool:
         elif k == 0:
             b = _poly_add(b, {m: c})
         else:
-            return False
+            return None
     if not a:
-        return False
+        return None
+    constant = model.is_constant
+    if not (
+        all(constant(f) for m in a for f, _ in m)
+        or (len(a) == 1 and all(constant(f) or e < 0 for m in a for f, e in m))
+        or (len(b) == 1 and all(constant(f) for m in b for f, _ in m))
+    ):
+        return None
     parts: dict[int, _Poly] = {}
     for m, c in p.items():
         d = dict(m)
         k = times_unit(d.pop(v, 0.0))
         if k is None:
-            return False
+            return None
         parts[k] = _poly_add(parts.get(k, {}), {tuple(sorted(d.items())): c})
     degree = max(parts)
     if degree > _MAX_EXPANDED_POWER:
-        return False
+        return None
     minus_b = _poly_scale(b, -1.0)
     total: _Poly = {}
     for k, part in parts.items():
@@ -638,38 +769,194 @@ def _zero_where_solved(p: _Poly, g: _Poly, v: tuple) -> bool:
             for _ in range(times):
                 term = _poly_mul(term, factor) if term is not None else None
         if term is None:
-            return False
+            return None
         total = _poly_add(total, term)
-    return not total
+    return total
 
 
-def _vanishes_on(p: _Poly, g: _Poly, constant: frozenset[str]) -> bool:
-    """Whether ``p`` is 0 wherever ``g`` is, for every value of the
-    parameters. A term that holds a positive power of a factor that is 0 on
-    the surface vanishes there; a negative power of one is refused; and the
-    other terms must vanish where ``g = 0`` is solved for a power of a factor,
-    not a parameter, that ``g`` holds (see :func:`_zero_where_solved`)."""
+def _vanishes_on(p: _Poly, g: _Poly, model: _Model, mode: str = "all") -> bool:
+    """Whether ``p`` is 0 on the surface ``g = 0``. ``mode`` is ``"all"``: on
+    every component, shown (a comparison's kind); ``"any"``: on some
+    component, shown (a branch not finite on its surface); or ``"loose"``: on
+    some component, every factor read as free and finite and a pole of ``p``
+    on it read as a 0 (a branch held past its surface, where a wrong mark
+    costs only a check)."""
     if not p:
         return True
-    if not g:
+    comps = _components(g, model) if g else []
+    if not comps:
         return False
-    zeros = _surface_factors(g, constant)
+    strict = mode != "loose"
+    # A multiple of g by a factor finite on a component is 0 there, whatever
+    # g's own terms hold.
+    m = _multiple(p, g)
+
+    def zero(c: _Component) -> bool:
+        if m is not None and _finite_quotient(m, c, model, strict):
+            return True
+        return _zero_on(p, c, model, strict)
+
+    results = (zero(c) for c in comps)
+    return all(results) if mode == "all" else any(results)
+
+
+def _finite_quotient(m: _Monomial, comp: _Component, model: _Model, strict: bool) -> bool:
+    """Whether the monomial a polynomial is of a residual is finite on a
+    component: it holds no negative power of a factor 0 there (``kb`` is
+    ``kb/X`` times ``X``, and not 0 at ``X = 0``), and, ``strict``, each
+    factor is shown finite."""
+    for f, e in m:
+        if f in comp.zeros:
+            if e < 0:
+                return False
+        elif strict and not _factor_finite_on(f, e, comp, model, 0):
+            return False
+    return True
+
+
+def _zero_on(p: _Poly, comp: _Component, model: _Model, strict: bool) -> bool:
+    """Whether ``p`` is 0 on one component: see :func:`_vanishes_on`."""
     rest: _Poly = {}
     for m, c in p.items():
-        powers = [e for f, e in m if f in zeros]
-        if any(e < 0 for e in powers):
-            return False
-        if not powers:
+        hit = False
+        for f, e in m:
+            if f in comp.zeros:
+                if e < 0:
+                    return not strict
+                hit = True
+            elif strict and not _factor_finite_on(f, e, comp, model, 0):
+                return False
+        if not hit:
             rest[m] = c
     if not rest:
         return True
-    candidates = {f for m in g for f, _ in m if not _is_constant(f, constant)}
-    return any(_zero_where_solved(rest, g, v) for v in sorted(candidates))
+    m = _multiple(rest, comp.poly)
+    if m is not None and _finite_quotient(m, comp, model, strict):
+        return True
+    candidates = sorted({f for m in comp.poly for f, _ in m if not model.is_constant(f)})
+    return any(_solved(rest, comp.poly, v, model) == {} for v in candidates)
 
 
-def _substitute(p: _Poly, f: tuple, by: _Poly) -> _Poly | None:
-    """``p`` with the factor ``f``, to the power 1 wherever it appears, put
-    back as the polynomial ``by``."""
+def _finite_on(p: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
+    return all(_factor_finite_on(f, e, comp, model, depth) for m in p for f, e in m)
+
+
+def _factor_finite_on(f: tuple, e: float, comp: _Component, model: _Model, depth: int) -> bool:
+    """Whether a factor to the power ``e`` is shown finite on a component: to
+    a negative power, shown not 0 there too."""
+    if model.is_constant(f):
+        return True
+    if f in comp.zeros:
+        return e > 0
+    if depth > _MAX_DEPTH:
+        return False
+    key = (f, e < 0, comp.key)
+    memo = model.finite_memo
+    hit = memo.get(key)
+    if hit is not None:
+        return hit
+    memo[key] = False  # while it is open
+    if e < 0:
+        out = _nonzero_on(_base(f), comp, model, depth + 1)
+    elif f[0] == "p":
+        out = _finite_on(_base(f), comp, model, depth + 1)
+    elif f[0] == "a":
+        out = _atom_finite_on(f, comp, model, depth + 1)
+    else:
+        out = True  # a name, time, or a switched node (one of its sides)
+    memo[key] = out
+    return out
+
+
+def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
+    """Whether ``q`` is shown finite and not 0 on a component, but on a set of
+    measure zero: a quantity of parameters alone; a sum of positive terms of
+    positive factors (``1 + exp(-t)``); or, the component solved for a name
+    or time it holds (any factor, for a single factor's), not 0 as a
+    polynomial in factors free of the component (a name read as free; an
+    ``exp(X)`` on ``X = c`` is not, as ``exp(X) - exp(c)`` is 0 there)."""
+    if not q or not _finite_on(q, comp, model, depth):
+        return False
+    if all(model.is_constant(f) for m in q for f, _ in m):
+        return True
+    if all(c > 0 and all(model.positive(f) for f, _ in m) for m, c in q.items()):
+        return True
+    rest = {m: c for m, c in q.items() if not any(f in comp.zeros and e > 0 for f, e in m)}
+    if not rest:
+        return False
+    candidates = sorted(
+        {
+            f
+            for m in comp.poly
+            for f, _ in m
+            if not model.is_constant(f) and (comp.single or f[0] in ("s", "t"))
+        }
+    )
+    for v in candidates:
+        total = _solved(rest, comp.poly, v, model)
+        if total is None:
+            continue
+        if not total:
+            return False
+        if all(
+            model.is_constant(f)
+            or (f[0] in ("s", "t") and not comp.single)
+            or not _meets(model.support(f), comp.support)
+            for m in total
+            for f, _ in m
+        ):
+            return True
+    return False
+
+
+def _atom_finite_on(f: tuple, comp: _Component, model: _Model, depth: int) -> bool:
+    """Whether a subtree kept whole is shown finite on a component: free of
+    it, or a node finite wherever its children are, they shown finite (and an
+    argument a pole is at shown not 0)."""
+    if not _meets(model.support(f), comp.support):
+        return True
+    node, kids = model.atom_info(f)
+
+    def finite(*ps: _Poly) -> bool:
+        return all(_finite_on(p, comp, model, depth) for p in ps)
+
+    def nonzero(p: _Poly) -> bool:
+        return _nonzero_on(p, comp, model, depth)
+
+    if isinstance(node, (Compare, Logic)):
+        return True  # 1 or 0
+    if isinstance(node, If):
+        return finite(kids[1], kids[2])
+    if isinstance(node, (TableFunction, Delay)):
+        return finite(*kids)
+    if isinstance(node, Arith):
+        if node.op in ("/", "%"):
+            return finite(*kids) and nonzero(kids[1])
+        if node.op == "^":
+            return finite(*kids) and nonzero(kids[0])
+        return finite(*kids)
+    if isinstance(node, Func):
+        if node.name in _POLE_FREE:
+            return finite(*kids)
+        if node.name in _POLE_AT_ZERO:
+            return finite(*kids) and nonzero(kids[0])
+        if node.name == "log1p":
+            return finite(*kids) and nonzero(_poly_add({(): 1.0}, kids[0]))
+        if node.name == "mod":
+            return finite(*kids) and nonzero(kids[1])
+        if node.name == "logn":
+            one_off = _poly_add(kids[1], {(): 1.0}, -1.0)
+            return finite(*kids) and nonzero(kids[0]) and nonzero(one_off)
+    return False  # tan, tgamma, a model's function called with arguments, ...
+
+
+def _meets(a: frozenset, b: frozenset) -> bool:
+    return bool(a & b) or a >= _ANYTHING or b >= _ANYTHING
+
+
+def _substitute(p: _Poly, f: tuple, by: _Poly, constant: frozenset[str]) -> _Poly | None:
+    """``p`` with the factor ``f``, to whatever power it appears, put back as
+    the polynomial ``by``."""
     out: _Poly = {}
     for m, c in p.items():
         d = dict(m)
@@ -678,7 +965,8 @@ def _substitute(p: _Poly, f: tuple, by: _Poly) -> _Poly | None:
         if e == 0:
             out = _poly_add(out, {rest: c})
             continue
-        term = _poly_mul({rest: c}, by)
+        power = _power(by, e, constant)
+        term = None if power is None else _poly_mul({rest: c}, power)
         if term is None:
             return None
         out = _poly_add(out, term)
@@ -768,11 +1056,17 @@ class _Model:
         self._trees: dict[str, Node | None] = {}
         self._names: dict[str, frozenset[str]] = {}
         self._reads: dict[str, _Reads] = {}
+        self._reads_by_node: dict[tuple, tuple[Node, _Reads]] = {}
         self._memos: dict[int, tuple[Mapping[int, tuple], dict, dict]] = {}
         self._atoms: dict[tuple, int] = {}
+        self._atom_info: list[tuple[Node, list[_Poly]]] = []
+        self._support: dict[tuple, frozenset] = {}
+        self.finite_memo: dict[tuple, bool] = {}
+        self.components_memo: dict[int, tuple[_Poly, list[_Component]]] = {}
 
     def forget_reads(self) -> None:
         self._reads.clear()
+        self._reads_by_node.clear()
         self.unresolved.clear()
 
     def has_body(self, name: str) -> bool:
@@ -835,13 +1129,21 @@ class _Model:
         if name in self.tables:
             index = self.tables[name].index
             return _Reads(time=True) if index is None else self.reads_name(index)
-        if name in self.observables or name in self.species_index:
+        # As the engine binds a name: a parameter, else an observable, else a
+        # species (which SBML's loader gives an observable of its own name; a
+        # species under an assignment rule keeps a placeholder of that name).
+        if name in self.parameters:
+            return _Reads(names=frozenset((name,)))
+        if name in self.observables:
             clocks = self.clock_names.get(name)
             if clocks:
                 return _Reads(clocks=clocks, names=frozenset((name,)))
             return _Reads(state=True, names=frozenset((name,)))
-        if name in self.parameters:
-            return _Reads(names=frozenset((name,)))
+        if name in self.species_index:
+            i = self.species_index[name]
+            if i in self.clocks:
+                return _Reads(clocks=frozenset((i,)), names=frozenset((name,)))
+            return _Reads(state=True, names=frozenset((name,)))
         if not name.startswith(_RATE_OF_PREFIX):
             self.unresolved.add(name)
         return _Reads(state=True, names=frozenset((name,)))
@@ -850,8 +1152,21 @@ class _Model:
         return self._reads_tree(tree)
 
     def _reads_tree(self, tree: Node, own: str | None = None) -> _Reads:
-        out = _Reads()
-        for n in _walk(tree):
+        """What ``tree`` reads, children first, each node once into a memo by
+        node: a nest's residuals, each holding the next, are read in time
+        linear in the nest."""
+        memo = self._reads_by_node
+        stack: list[tuple[Node, bool]] = [(tree, False)]
+        while stack:
+            n, done = stack.pop()
+            hit = memo.get((id(n), own))
+            if hit is not None and hit[0] is n:
+                continue
+            if not done:
+                stack.append((n, True))
+                stack.extend((c, False) for c in n.children)
+                continue
+            out = _Reads()
             if isinstance(n, Time):
                 out.time = True
             elif isinstance(n, Delay):
@@ -863,13 +1178,16 @@ class _Model:
                 # A model's function called with arguments, which no loader
                 # writes: read as state, the safe reading.
                 out.state = True
-                out.names |= {n.name}
+                out.names = frozenset((n.name,))
             elif isinstance(n, (Sym, Call)):
                 if n.name == own:
                     out.state = True  # a cycle
                 else:
                     out.merge(self.reads_name(n.name))
-        return out
+            for c in n.children:
+                out.merge(memo[(id(c), own)][1])
+            memo[(id(n), own)] = (n, out)
+        return memo[(id(tree), own)][1]
 
     # ── Polynomials, functions followed ──
 
@@ -888,13 +1206,108 @@ class _Model:
             self._memos[id(switched)] = hit
         return hit[1], hit[2]
 
-    def atom(self, key: tuple) -> tuple:
+    def atom(self, key: tuple, node: Node, kids: list[_Poly]) -> tuple:
         """The factor of a subtree that is no polynomial: one number for each
-        key."""
-        return ("a", self._atoms.setdefault(key, len(self._atoms)))
+        key, with the first node of that key and its children's
+        polynomials."""
+        number = self._atoms.get(key)
+        if number is None:
+            number = self._atoms[key] = len(self._atom_info)
+            self._atom_info.append((node, kids))
+        return ("a", number)
+
+    def atom_info(self, f: tuple) -> tuple[Node, list[_Poly]]:
+        return self._atom_info[f[1]]
+
+    # ── What a factor depends on ──
+
+    def support(self, f: tuple) -> frozenset:
+        """What a factor depends on: species (``("x", index)``), time
+        (``("t",)``), and names the model does not define (``("n", name)``);
+        ``*`` for what may be anything (a switched node, a name read as itself
+        in a cycle, a model's function called with arguments, a function of
+        numbers alone). Empty for a quantity of parameters alone. A name is
+        bound as the engine binds it: a parameter, else an observable (its
+        species), else a species."""
+        memo = self._support
+        stack = [f]
+        while stack:
+            g = stack[-1]
+            if g in memo:
+                stack.pop()
+                continue
+            leaf, parts = self._support_parts(g)
+            if leaf is None:
+                todo = [h for h in parts if h not in memo]
+                if todo:
+                    stack.extend(todo)
+                    continue
+                leaf = frozenset().union(*(memo[h] for h in parts))
+            memo[g] = leaf
+            stack.pop()
+        return memo[f]
+
+    def _support_parts(self, f: tuple) -> tuple[frozenset | None, list[tuple]]:
+        kind = f[0]
+        if kind == "t":
+            return frozenset((("t",),)), []
+        if kind == "k":
+            return _ANYTHING, []
+        if kind == "p":
+            return None, [h for m, _ in f[1] for h, _ in m]
+        if kind == "a":
+            node, kids = self._atom_info[f[1]]
+            if isinstance(node, Call):
+                return _ANYTHING, []
+            parts = [h for p in kids for m in p for h, _ in m]
+            if parts:
+                return None, parts
+            if isinstance(node, TableFunction):
+                return frozenset((("t",),)), []  # a table read at time
+            return _ANYTHING, []  # a function of numbers alone
+        return self._name_support(f[1]), []
+
+    def _name_support(self, name: str) -> frozenset:
+        if name in self.constant:
+            return frozenset()
+        if name in self.parameters or self.has_body(name):
+            return _ANYTHING  # read as itself: in a cycle
+        if name in self.tables:
+            index = self.tables[name].index
+            return frozenset((("t",),)) if index is None else self._name_support(index)
+        if name in self.observables:
+            species = frozenset(("x", i) for i, _ in self.observables[name])
+            if species:
+                return species
+        elif name in self.species_index:
+            return frozenset((("x", self.species_index[name]),))
+        return frozenset((("n", name),))
+
+    def poly_support(self, p: _Poly) -> frozenset:
+        return frozenset().union(*(self.support(f) for m in p for f, _ in m))
+
+    def is_constant(self, f: tuple) -> bool:
+        """Whether a factor is a quantity of parameters alone."""
+        return not self.support(f)
+
+    def positive(self, f: tuple) -> bool:
+        """Whether a factor is above 0 wherever it is finite: ``exp``,
+        ``cosh``, and a ``max`` one of whose arguments is a number above 0."""
+        if f[0] != "a":
+            return False
+        node, kids = self._atom_info[f[1]]
+        if not isinstance(node, Func):
+            return False
+        if node.name in ("exp", "cosh"):
+            return True
+        if node.name == "max":
+            return any(len(p) == 1 and p.get((), 0.0) > 0 for p in kids)
+        return False
 
 
 _NO_SWITCHES: Mapping[int, tuple] = MappingProxyType({})
+# What a factor that may be anything depends on.
+_ANYTHING = frozenset(("*",))
 
 # The states of a node on _to_poly's stack.
 _ENTER, _CHILDREN, _BODY = 0, 1, 2
@@ -956,7 +1369,7 @@ def _atom(model: _Model, n: Node, kids: list[_Poly]) -> _Poly:
     """A subtree that is no polynomial, as one factor, keyed by what the node
     is and by its children's polynomials."""
     key = (type(n).__name__, repr(n._key()), tuple(_frozen(k) for k in kids))
-    return {((model.atom(key), 1.0),): 1.0}
+    return {((model.atom(key, n, kids), 1.0),): 1.0}
 
 
 def _poly_node(model: _Model, n: Node, kids: list[_Poly]) -> _Poly:
@@ -1154,10 +1567,11 @@ def _builtin_switches(node: Func, add, add_truth_valued) -> None:
     elif name == "mod":
         add("mod", "", Arith("/", args[0], args[1]), surfaces="integers")
     elif name == "clamp":
-        # v < lo ? lo : (v > hi ? hi : v)
+        # v < lo ? lo : (v > hi ? hi : v): near either bound (lo below hi),
+        # v on the side the bound holds and the bound on the other.
         lo, v, hi = args
-        add("clamp", ">=", _minus(v, lo), part=0)
-        add("clamp", ">=", _minus(hi, v), part=1)
+        add("clamp", ">=", _minus(v, lo), part=0, sides=(v, lo))
+        add("clamp", ">=", _minus(hi, v), part=1, sides=(v, hi))
     elif name == "iclamp":
         # (v <= lo || v >= hi) ? v : (2v <= hi + lo ? lo : hi): continuous at
         # either bound, a jump from lo to hi at their midpoint.
@@ -1231,7 +1645,8 @@ def _restricted_args(n: Node) -> list[tuple[str, Node, bool, bool]]:
 
 def _recognize_clocks(model: _Model) -> None:
     """Contract D7's counter clocks, into ``model.clocks``, and the names
-    that read only clocks, into ``model.clock_names``.
+    that read only clocks, into ``model.clock_names`` (observables; a
+    species is read by its own name only where nothing else has it).
 
     A species is a clock where no reaction consumes it and every reaction
     that makes it does so at a constant rate. One that no reaction changes,
@@ -1285,8 +1700,6 @@ def _set_clocks(model: _Model, made: dict[int, bool]) -> None:
         )
         for i in sorted(made)
     }
-    for i in clocks:
-        model.clock_names.setdefault(text.species[i], frozenset((i,)))
     # What a name reads may have changed.
     model.forget_reads()
 
@@ -1386,7 +1799,7 @@ def read_switches(text: ModelText) -> SwitchTable:
     kink_sites: dict[int, list[int]] = {}
     if_sites: dict[int, list[int]] = {}
     for k, s in enumerate(sites):
-        if s.construct == "abs" or (
+        if s.construct in ("abs", "clamp") or (
             s.construct in ("max", "min") and s.part == len(s.node.children) - 2
         ):
             kink_sites.setdefault(id(s.node), []).append(k)
@@ -1445,7 +1858,8 @@ def read_switches(text: ModelText) -> SwitchTable:
                 names=r.names,
                 clocks=r.clocks,
                 delayed=r.delayed,
-                in_rhs=s.where in ("function", "parameter") and s.owner in rhs,
+                in_rhs=s.where == "algebraic"
+                or (s.where in ("function", "parameter") and s.owner in rhs),
                 surface=surface_of.setdefault(key, k),
                 not_finite_past=frozenset(past.get(k, ())),
                 not_finite_on_surface=k in on,
@@ -1474,27 +1888,58 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model) -> str:
     if s.deciding_if is None:
         return "jump"
     branches = _poly_add(poly(s.deciding_if.then), poly(s.deciding_if.otherwise), -1.0)
-    return "bend" if _vanishes_on(branches, g, model.constant) else "jump"
+    return "bend" if _vanishes_on(branches, g, model, "all") else "jump"
 
 
 def _marks(
     sites, exprs, factor_node, kink_sites, if_sites, poly, g_of, model, crossable
 ) -> list[Mark]:
-    """Contract D8's marks: a branch that, held past its surface, feeds a
-    restricted operation an argument that is a multiple of the surface's
-    residual."""
+    """Contract D8's marks. A branch is marked not finite past its surface
+    where, held past it, it feeds a restricted operation an argument that is 0
+    on the surface, read loosely (see :func:`_vanishes_on`): past it, the
+    argument may be below 0. Where it is not (``sqrt(c - X)`` past ``X > c``),
+    the mark costs only a check. A branch is marked not finite on its surface
+    where the operation is not finite at 0 and the argument is shown 0 on some
+    part of the surface.
+
+    A comparison is read here where it holds on the side g > 0 (``>``,
+    ``>=``, and ``<``, ``<=`` turned round): an equality has no side past its
+    surface, and a value read as a truth value none whose branch it picks."""
     marks: list[Mark] = []
     seen: set[tuple] = set()
     reached: dict = {}
+    surfaces: dict[int, tuple | None] = {}
 
-    def mark(k: int, side: int, op: str, owner: str, text: str, past: bool, on: bool) -> None:
-        if k not in crossable:
+    def mark(k: int, side: int, op: str, owner: str, node: Node, past: bool, on: bool) -> None:
+        if k not in crossable or not (past or on):
             return
+        text = to_exprtk(node)
         for flag, on_surface in ((past, False), (on, True)):
             key = (k, side, op, owner, text, on_surface)
             if flag and key not in seen:
                 seen.add(key)
                 marks.append(Mark(k, side, op, owner, text, on_surface))
+
+    def check(k: int, side: int, op: str, owner: str, node: Node, w: _Poly, past, on) -> None:
+        # An argument 0 everywhere on this side has no surface of its own.
+        if not w:
+            return
+        g = g_of(k)
+        past = past and _vanishes_on(w, g, model, "loose")
+        on = on and _vanishes_on(w, g, model, "any")
+        mark(k, side, op, owner, node, past, on)
+
+    def surface(k: int) -> tuple | None:
+        """A site's surface, and its orientation: the residual's sign and
+        parameters, up to which two residuals of one surface agree."""
+        if k not in surfaces:
+            g = g_of(k)
+            if not g:
+                surfaces[k] = None
+            else:
+                c0, mc, _ = _normal_form(g, model.constant)
+                surfaces[k] = (_poly_key(g, model.constant), c0 > 0, mc)
+        return surfaces[k]
 
     def if_sides(nid: int) -> list[tuple[int, int, Node]]:
         """``(site, side, branch)`` for the comparisons an ``if`` reads: its
@@ -1513,45 +1958,92 @@ def _marks(
                     out.append((k, 0 if taken == (s.polarity > 0) else 1, branch))
         return out
 
-    # (a) A restricted operation whose argument holds a switched node: put
-    # each of the node's sides in its place, and mark the side whose argument
-    # is then a multiple of the residual.
+    def options(nid: int) -> list[tuple[int, int, Node]]:
+        """``(site, side, value)`` for a switched node: what it is worth on
+        either side of each surface it switches on."""
+        out = [
+            (k, side, sites[k].sides[side])
+            for k in kink_sites.get(nid, ())
+            if sites[k].sides is not None
+            for side in (0, 1)
+        ]
+        out.extend(if_sides(nid))
+        return out
+
+    def on_same_side(k: int, side: int, k2: int) -> list[int]:
+        """The sides of ``k2`` that are ``k``'s ``side``, where ``k2`` switches
+        on ``k``'s surface: both where the parameters that scale the two
+        residuals differ, and so may differ in sign."""
+        a, b = surface(k), surface(k2)
+        if a is None or b is None or a[0] != b[0]:
+            return []
+        if a[2] != b[2]:
+            return [0, 1]
+        return [side if a[1] == b[1] else 1 - side]
+
+    def put_sides(wp: _Poly, f: tuple, k: int, side: int, value: Node) -> list[_Poly]:
+        """``wp`` with the switched node ``f`` put back as ``value``, its value
+        on ``k``'s ``side``; and with every other switched node in ``wp`` on
+        the same surface put back as its value on that side."""
+        first = _substitute(wp, f, poly(value, True), model.constant)
+        if first is None:
+            return []
+        out = [first]
+        for f2 in sorted({h for m in wp for h, _ in m if h[0] == "k" and h != f}):
+            values = [
+                v
+                for k2, side2, v in options(factor_node[f2])
+                if side2 in on_same_side(k, side, k2)
+            ]
+            if not values:
+                continue
+            nxt = [
+                q
+                for p in out
+                for v in values
+                if (q := _substitute(p, f2, poly(v, True), model.constant)) is not None
+            ]
+            if len(nxt) > _MAX_SIDE_CHOICES:
+                break
+            out = nxt
+        return out
+
+    # (a) A restricted operation whose argument holds a switched node: put the
+    # node's value on each side in its place (and that of every other node
+    # switched on the same surface), and mark the side whose argument is then
+    # 0 on the surface.
     for _, owner, tree in exprs:
         for n in _walk(tree):
             for op, w, past, on in _restricted_args(n):
                 wp = poly(w, True)
-                factors = {f for m in wp for f, _ in m if f[0] == "k"}
-                for f in factors:
-                    if any(dict(m).get(f, 1.0) != 1.0 for m in wp):
-                        continue
-                    nid = factor_node[f]
-                    options = [
-                        (k, side, sites[k].sides[side])
-                        for k in kink_sites.get(nid, ())
-                        for side in (0, 1)
-                    ]
-                    options.extend(if_sides(nid))
-                    for k, side, branch in options:
-                        sub = _substitute(wp, f, poly(branch, True))
-                        if sub is not None and _divide(sub, g_of(k), model.constant):
-                            mark(k, side, op, owner, to_exprtk(n), past, on)
+                for f in sorted({h for m in wp for h, _ in m if h[0] == "k"}):
+                    for k, side, value in options(factor_node[f]):
+                        if surface(k) is None:
+                            continue
+                        for sub in put_sides(wp, f, k, side, value):
+                            check(k, side, op, owner, n, sub, past, on)
 
     # (b) An `if`'s branch that holds a restricted operation, in it or in a
-    # function it reads, whose argument is a multiple of a residual of the
-    # `if`'s condition.
+    # function it reads, whose argument is 0 on a surface of the `if`'s
+    # condition. An argument free of what the condition reads is not.
     for nid in if_sites:
         for k, side, branch in if_sides(nid):
-            for op, w, past, on, owner, text in _ops_reached(
+            g = g_of(k)
+            if not g:
+                continue
+            support = model.poly_support(g)
+            for op, w, past, on, owner, node in _ops_reached(
                 branch, sites[k].owner, model, reached
             ):
-                if _divide(poly(w), g_of(k), model.constant):
-                    mark(k, side, op, owner, text, past, on)
+                wq = poly(w)
+                if _meets(model.poly_support(wq), support):
+                    check(k, side, op, owner, node, wq, past, on)
     return marks
 
 
 def _ops_reached(root: Node, owner: str, model: _Model, memo: dict) -> frozenset:
     """The restricted operations in ``root`` and in the functions and derived
-    parameters it reads, as ``(op, w, past, on, owner, text)``: each node and
+    parameters it reads, as ``(op, w, past, on, owner, node)``: each node and
     each function read once over a model, into ``memo`` (by node id, with the
     node, and by name), without recursing. In a cycle of functions, a name
     reached from inside its own body adds nothing."""
@@ -1582,6 +2074,6 @@ def _ops_reached(root: Node, owner: str, model: _Model, memo: dict) -> frozenset
             found |= by_node[id(c)][1]
         if _is_name(n):
             found |= by_name.get(n.name, frozenset())
-        found |= {(op, w, past, on, own, to_exprtk(n)) for op, w, past, on in _restricted_args(n)}
+        found |= {(op, w, past, on, own, n) for op, w, past, on in _restricted_args(n)}
         by_node[id(n)] = (n, frozenset(found))
     return by_node[id(root)][1]

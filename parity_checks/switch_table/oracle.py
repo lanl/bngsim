@@ -22,10 +22,33 @@ switch of the table matches today's code where one of its keys is one of
 today's: the key of its own residual, or, where the residual holds a kink, of
 one of its edges.
 
+A switch found only in an event's trigger is counted apart: today roots on the
+trigger as a whole, and the pass's own walk finds the switches in it, so that
+is no match with today's code.
+
+The keys are the pass's own polynomials, so the read-back shows that no
+surface of today's is missing, not that a residual is right. The engine checks
+that. It binds every name and refreshes the observables and functions at a
+state as a run does, and at three random states and times it is asked:
+
+* whether a switch's residual moves where its reading says it cannot: a
+  ``parameter`` switch when the species or the time move, a ``time`` switch
+  when the species move, a ``clock`` switch when the other species move;
+* whether each clock's rate, with the other species and the time moved, is
+  one number, and 0 for a clock no reaction makes;
+* whether a comparison listed as a bend decides an ``if`` that jumps: the walk
+  looks for the surface along time, each clock, all species together and a few
+  species alone, brackets it to rounding, and compares the ``if``'s value
+  across the narrow bracket with its value across a wide one.
+
+And every one of today's unit-rate counters must be one of the table's clocks.
+These share nothing with the pass but its parser and its residuals.
+
 A row says what matched, every switch the table has that today's code does
 not (each with the reason the summary sorts it by), every surface today's code
 has that the table does not, what each matched switch reads beside the list
-today's code puts it on, and every D8 mark.
+today's code puts it on, what the engine found against the pass, and every D8
+mark.
 
 Each model runs in its own process, with a time limit, so a slow or crashing
 load costs one row. ``--summary`` prints the totals, every difference by
@@ -127,7 +150,7 @@ class _Keys:
                 nxt = []
                 for v in variants:
                     for side in sides:
-                        sub = st._substitute(v, ("k", i), self.poly(side, switched))
+                        sub = st._substitute(v, ("k", i), self.poly(side, switched), self.constant)
                         if sub is not None:
                             nxt.append(sub)
                 variants = nxt or variants
@@ -241,18 +264,35 @@ def _load(path: Path):
         return bngsim.Model.from_sbml(str(path))
 
 
+#: The calls whose every argument is part of the residual of a switch of
+#: theirs: a switch in any argument is inside that residual.
+_RESIDUAL_CALLS = frozenset(
+    ("floor", "ceil", "trunc", "frac", "round", "rint", "mod", "abs", "max", "min", "sgn",
+     "sign", "roundn", "clamp", "iclamp", "inrange", "equal", "not_equal")
+)  # fmt: skip
+
+
 def _nested(s, tree, st) -> bool:
-    """Whether a switch sits inside another switch's condition: a proper
-    ancestor on its path is a comparison or a step or kink call."""
+    """Whether a switch sits inside another switch's residual: a proper
+    ancestor on its path is a comparison, a call of
+    :data:`_RESIDUAL_CALLS`, a ``%``, or a value read as a truth value that
+    is a switch of its own. Today's code writes the outer condition with the
+    inner switch in it, and lists no surface of the inner one's."""
     node = tree
-    for i in s.path:
-        if isinstance(node, (st.Compare,)) or (
-            isinstance(node, st.Func)
-            and node.name in ("floor", "ceil", "trunc", "frac", "round", "rint", "mod", "abs",
-                              "max", "min", "sgn", "sign", "roundn", "clamp", "iclamp", "inrange")
-        ) or (isinstance(node, st.Arith) and node.op == "%"):  # fmt: skip
+    parent = None
+    for k, i in enumerate(s.path):
+        if (
+            isinstance(node, st.Compare)
+            or (isinstance(node, st.Func) and node.name in _RESIDUAL_CALLS)
+            or (isinstance(node, st.Arith) and node.op == "%")
+            or (
+                parent is not None
+                and st._read_as_truth(parent, s.path[k - 1])
+                and st._needs_truth_switch(node)
+            )
+        ):
             return True
-        node = node.children[i]
+        parent, node = node, node.children[i]
     return False
 
 
@@ -275,10 +315,398 @@ def _reason(s, trees, st) -> str:
             return "a table read at time whose knots today skips: samples of a smooth signal"
         return "a table read at what is not a unit-rate counter: no stop today (#1657)"
     if _nested(s, trees[(s.where, s.owner)], st):
-        return "inside another switch's condition"
-    if s.where == "parameter":
-        return "in a derived parameter"
+        return "inside another switch's residual"
     return "unexplained"
+
+
+# ─── The engine's view: what a switch reads, its clocks, its kind ─────────────
+#
+# The keys above are the pass's own (its polynomials, its key), so a wrong
+# residual both sides share would match itself. These checks share nothing
+# with the pass but its parser and its residual: the engine binds each name
+# of an expression and refreshes each observable and function at a state, as
+# a run does, and the probe asks what moves.
+
+#: A value is unmoved where it is the same float. An ``if``'s change in value
+#: across a surface shrinks where it falls by this factor from a bracket a
+#: millionth as wide as the first to one at rounding.
+_SHRINK = 1e-4
+
+
+def _same(a: float, b: float) -> bool:
+    return a == b or (math.isnan(a) and math.isnan(b))
+
+
+class _Probe:
+    """Values of expressions as the engine computes them, at states and
+    times the probe picks.
+
+    ``core.compute_derivs(t, y)`` refreshes the observables and functions at
+    ``(t, y)``, as a step of a run does; ``core.evaluate_over_times`` then
+    reads an expression with the engine's own names and those values. Three
+    bases are drawn from the model's state, each species moved by a random
+    factor and offset, so that a value at 0 is not 0."""
+
+    def __init__(self, model, table, seed: int):
+        import numpy as np
+
+        self.np = np
+        self.core = model._core
+        y0 = np.abs(np.asarray(model.get_state(), dtype=float))
+        self.n = len(y0)
+        self.clock_idx = np.array(sorted(c.species for c in table.clocks), dtype=int)
+        self.is_clock = np.zeros(self.n, dtype=bool)
+        self.is_clock[self.clock_idx] = True
+        self.rng = np.random.default_rng(seed)
+        top = float(np.max(y0)) if self.n and np.max(y0) > 0 else 1.0
+        self.scale = top
+        self.bases = [(self.draw(y0), t) for t in (0.0, 0.73, 11.9)]
+        self.evaluations = 0
+
+    def draw(self, y, which=None):
+        """``y`` with the species ``which`` selects (all where ``None``)
+        moved by a random factor and offset."""
+        np = self.np
+        moved = np.abs(y) * np.exp(self.rng.normal(0.0, 0.4, self.n)) + self.scale * (
+            self.rng.uniform(0.05, 0.25, self.n)
+        )
+        return moved if which is None else np.where(which, moved, y)
+
+    def at(self, y, t: float):
+        """Refresh at ``(t, y)``; the derivatives, or ``None`` where the
+        engine refuses the state."""
+        np = self.np
+        try:
+            with np.errstate(all="ignore"):
+                return np.asarray(self.core.compute_derivs(float(t), y), dtype=float)
+        except Exception:  # noqa: BLE001 - a state the engine refuses is no answer
+            return None
+
+    def value(self, text: str, t: float) -> float | None:
+        """``text`` at the last refreshed point, or ``None`` where the engine
+        cannot compile it."""
+        self.evaluations += 1
+        try:
+            return float(self.core.evaluate_over_times(text, [float(t)], 0.0)[0])
+        except Exception:  # noqa: BLE001 - a text the engine cannot read is unchecked
+            return None
+
+
+def _check_reads(probe: _Probe, table, st) -> dict:
+    """Each switch's ``reads`` against what moves its residual.
+
+    At each base, four points: the base; every species moved; every species
+    but the clocks moved; the time moved. A switch that reads parameters only
+    moves at none of them; one that reads time, at none where the species
+    alone move; one that reads clocks, at none where only other species move.
+    A residual that moves where its reading says it cannot reads something
+    the reading misses. A switch that reads state has nothing to check; the
+    share of them that moves says the probe sees what a run reads."""
+    texts = {}
+    for s in table:
+        if s.surfaces == "zero" or s.construct in ("mod", "table"):
+            texts.setdefault(s.id, st.to_exprtk(s.residual))
+    distinct = sorted(set(texts.values()))
+    values: dict[str, list[dict[str, float | None]]] = {x: [] for x in distinct}
+    nonclock = ~probe.is_clock
+    for y, t in probe.bases:
+        points = {
+            "base": (y, t),
+            "species": (probe.draw(y), t),
+            "other species": (probe.draw(y, nonclock), t),
+            "time": (y, t + 1.37 + 0.41 * t),
+        }
+        got: dict[str, dict[str, float | None]] = {x: {} for x in distinct}
+        for label, (yy, tt) in points.items():
+            ok = probe.at(yy, tt) is not None
+            for x in distinct:
+                got[x][label] = probe.value(x, tt) if ok else None
+        for x in distinct:
+            values[x].append(got[x])
+    may_not_move = {
+        "parameter": ("species", "other species", "time"),
+        "time": ("species", "other species"),
+        "clock": ("other species",),
+        "state": (),
+    }
+    wrong, checked, unchecked, state_moved, state_still = [], 0, 0, 0, 0
+    for s in table:
+        x = texts.get(s.id)
+        if x is None:
+            continue
+        seen = [v for v in values[x] if v["base"] is not None and math.isfinite(v["base"])]
+        if not seen:
+            unchecked += 1
+            continue
+        moved = sorted(
+            {
+                label
+                for v in seen
+                for label in ("species", "other species", "time")
+                if v[label] is not None and not _same(v[label], v["base"])
+            }
+        )
+        if s.reads == "state":
+            state_moved += bool(moved)
+            state_still += not moved
+            continue
+        checked += 1
+        bad = [m for m in moved if m in may_not_move[s.reads]]
+        if bad:
+            wrong.append({"switch": repr(s), "reads": s.reads, "moved_by": bad})
+    return {
+        "reads_wrong": wrong,
+        "reads_checked": checked,
+        "reads_unchecked": unchecked,
+        "state_moved": state_moved,
+        "state_still": state_still,
+    }
+
+
+def _check_clocks(probe: _Probe, table) -> dict:
+    """Each clock's rate against the engine's right-hand side: at each base,
+    the clocks held and every other species and the time moved, a clock's
+    derivative is one number, and 0 for one no reaction makes."""
+    wrong, checked = [], 0
+    if not len(table.clocks):
+        return {"clocks_wrong": wrong, "clocks_checked": 0}
+    nonclock = ~probe.is_clock
+    rates: dict[int, list[list[float]]] = {c.species: [] for c in table.clocks}
+    for y, t in probe.bases:
+        per = [probe.at(probe.draw(y, nonclock), t + dt) for dt in (0.0, 2.9, 31.0 + 5 * t)]
+        if any(d is None for d in per):
+            continue
+        for c in table.clocks:
+            rates[c.species].append([float(d[c.species]) for d in per])
+    for c in table.clocks:
+        runs = [r for r in rates[c.species] if all(math.isfinite(v) for v in r)]
+        if not runs:
+            continue
+        checked += 1
+        size = max(abs(v) for r in runs for v in r)
+        varies = any(max(r) - min(r) > 1e-9 * size for r in runs)
+        held_moves = not c.made and size != 0.0
+        if varies or held_moves:
+            wrong.append(
+                {
+                    "species": c.species,
+                    "name": c.name,
+                    "made": c.made,
+                    "rates": [[float(f"{v:.6g}") for v in r] for r in runs],
+                }
+            )
+    return {"clocks_wrong": wrong, "clocks_checked": checked}
+
+
+def _deciding_if(tree, path, st):
+    """The ``if`` whose condition the node at ``path`` decides, through
+    logical operators and ``not``, ``mand`` and ``mor``; ``None`` where there
+    is none."""
+    chain = []
+    node = tree
+    for i in path:
+        chain.append((node, i))
+        node = node.children[i]
+    for parent, i in reversed(chain):
+        if isinstance(parent, st.Logic) or (
+            isinstance(parent, st.Func) and parent.name in ("not", "mand", "mor")
+        ):
+            continue
+        return parent if isinstance(parent, st.If) and i == 0 else None
+    return None
+
+
+def _grid(lo: int, hi: int) -> list[float]:
+    """Half-decades from 10**lo to 10**hi, off the round numbers a model's
+    thresholds sit at, either sign, and 0: a surface may sit where no run
+    goes, and the kind is claimed there too."""
+    up = [1.0137 * 10 ** (k / 2) for k in range(2 * lo, 2 * hi + 1)]
+    return [-v for v in reversed(up)] + [0.0] + up
+
+
+class _KindProbe:
+    """Whether the ``if`` a comparison decides is continuous across the
+    comparison's surface, at the model's parameters.
+
+    It walks a line through state and time (the time; each clock the
+    condition reads; every species but the clocks scaled together; each
+    species of the observables it reads) until the residual changes sign
+    between two points, bisects to rounding, and asks whether the change is
+    a zero (the residual shrinks with the bracket) and not a pole. There it
+    reads the ``if`` on either side: the change in its value shrinks with the
+    bracket where it is continuous, and stays where it jumps."""
+
+    def __init__(self, probe: _Probe, text, st):
+        self.probe = probe
+        self.st = st
+        self.species = {name: i for i, name in enumerate(text.species)}
+        self.observables = dict(text.observables)
+
+    def lines(self, s, y, t):
+        """Each line as ``(label, point, walk)``: ``point(v)`` is the state
+        and time at ``v``, and ``walk`` the values of ``v`` to try."""
+        np = self.probe.np
+
+        def setting(i):
+            def point(v):
+                yy = y.copy()
+                yy[i] = v
+                return yy, t
+
+            return point
+
+        if s.reads in ("time", "clock", "state"):
+            yield "time", (lambda v: (y, v)), _grid(-3, 7)
+        for i in sorted(s.clocks):
+            yield f"clock {i}", setting(i), _grid(-3, 7)
+        if s.reads == "state":
+            nonclock = ~self.probe.is_clock
+            yield "species", (lambda v: (np.where(nonclock, y * v, y), t)), _grid(-4, 4)
+            idx: set[int] = set()
+            for name in sorted(s.names):
+                if name in self.observables:
+                    idx.update(j for j, _ in self.observables[name])
+                elif name in self.species:
+                    idx.add(self.species[name])
+            for i in sorted(idx)[:6]:
+                yield f"species {i}", setting(i), _grid(-8, 8)
+
+    def value(self, point, v, text) -> float | None:
+        y, t = point(v)
+        if self.probe.at(y, t) is None:
+            return None
+        x = self.probe.value(text, t)
+        return x if x is not None and math.isfinite(x) else None
+
+    def check(self, s, node) -> tuple[str, str]:
+        """``(verdict, line)``: ``continuous``, ``jump``, ``unclear`` (the
+        change shrinks, but slower than a continuous one with a slope), or
+        ``unchecked`` (no sign change found that is a zero)."""
+        st = self.st
+        g, v = st.to_exprtk(s.residual), st.to_exprtk(node)
+        for y, t in self.probe.bases:
+            for label, point, walk in self.lines(s, y, t):
+                verdict = self.walk(point, walk, g, v)
+                if verdict is not None:
+                    return verdict, label
+        return "unchecked", ""
+
+    def walk(self, point, walk, g, v) -> str | None:
+        prev = None
+        for x in walk:
+            gx = self.value(point, x, g)
+            if gx is None:
+                prev = None
+                continue
+            if gx == 0.0:
+                continue
+            if prev is not None and (prev[1] > 0) != (gx > 0):
+                verdict = self.bracket(point, prev, (x, gx), g, v)
+                if verdict is not None:
+                    return verdict
+            prev = (x, gx)
+        return None
+
+    def bracket(self, point, lo, hi, g, v) -> str | None:
+        """Bisect a sign change to rounding; the verdict there, or ``None``
+        where it is a pole or the values give out. A point where the
+        residual is exactly 0 is stepped around, not stopped at: a branch
+        may be 0/0 on the surface itself."""
+        width = abs(hi[0] - lo[0])
+        wide = None
+        for _ in range(80):
+            if wide is None and abs(hi[0] - lo[0]) <= 1e-6 * width:
+                wide = (lo, hi)
+            for f in (0.5, 0.382, 0.618, 0.25, 0.75):
+                mid = lo[0] + f * (hi[0] - lo[0])
+                if mid in (lo[0], hi[0]):
+                    mid = None
+                    break
+                gm = self.value(point, mid, g)
+                if gm is None:
+                    return None
+                if gm != 0.0:
+                    break
+            else:
+                mid = None  # 0 all through: lo and hi are the points beside it
+            if mid is None:
+                break
+            if (gm > 0) == (lo[1] > 0):
+                lo = (mid, gm)
+            else:
+                hi = (mid, gm)
+        if wide is None:
+            return None
+        if max(abs(lo[1]), abs(hi[1])) > 1e-3 * max(abs(wide[0][1]), abs(wide[1][1])):
+            return None  # it grows toward the change: a pole, or no zero there
+        near = [self.value(point, x, v) for x in (lo[0], hi[0])]
+        far = [self.value(point, x, v) for x in (wide[0][0], wide[1][0])]
+        if any(x is None for x in near + far):
+            return None
+        d_near = abs(near[1] - near[0])
+        d_far = abs(far[1] - far[0])
+        size = max(abs(near[0]), abs(near[1]))
+        if d_near == 0.0 or d_near <= _SHRINK * d_far or d_near <= 1e-9 * size:
+            return "continuous"
+        if d_near >= 0.5 * d_far:
+            return "jump"
+        return "unclear"
+
+
+def _check_kinds(probe: _Probe, text, table, trees, st) -> dict:
+    """Each comparison's kind against the engine's values across its surface.
+
+    A bend says the ``if`` it decides is continuous across the surface for
+    every value of the parameters, so a jump at the model's own is a bend
+    misread. A jump is the safe reading; how many of those are continuous at
+    the model's parameters is counted (the pass cannot show they are for
+    every value), up to 40 a model."""
+    kp = _KindProbe(probe, text, st)
+    wrong: list[dict] = []
+    counts = collections.Counter()
+    jumps_probed = 0
+    for s in table:
+        if s.construct not in ("compare", "truth") or s.reads == "parameter":
+            continue
+        node = _deciding_if(trees[(s.where, s.owner)], s.path, st)
+        if node is None:
+            continue
+        if s.kind == "jump":
+            if jumps_probed >= 40:
+                continue
+            jumps_probed += 1
+        verdict, line = kp.check(s, node)
+        counts[f"{s.kind}: {verdict}"] += 1
+        if s.kind == "bend" and verdict == "jump":
+            wrong.append({"switch": repr(s), "line": line})
+    return {"kinds_wrong": wrong, "kinds": dict(counts)}
+
+
+def _engine_checks(model, text, table, trees, salt: bytes) -> dict:
+    """What a switch reads, the clocks and the kinds, against the engine,
+    with a seed drawn from ``salt`` (the model's file) so a rerun repeats."""
+    from bngsim import _switch_table as st
+
+    seed = int.from_bytes(hashlib.sha256(salt).digest()[:4], "little")
+    out: dict = {}
+    with _quiet_fd2():
+        probe = _Probe(model, table, seed)
+        out.update(_check_reads(probe, table, st))
+        out.update(_check_clocks(probe, table))
+        out.update(_check_kinds(probe, text, table, trees, st))
+    out["probe_evaluations"] = probe.evaluations
+    return out
+
+
+def _today_clocks_missed(model, table, switch_condition_scope) -> list[dict]:
+    """Today's unit-rate counters that the table has no clock for: D7's
+    clocks hold every one of today's."""
+    try:
+        today = switch_condition_scope(model._core).clocks
+    except Exception as e:  # noqa: BLE001
+        return [{"error": f"{type(e).__name__}: {str(e)[:200]}"}]
+    mine = {c.species for c in table.clocks}
+    return [{"name": n, "species": i} for n, i in sorted(today.items()) if i not in mine]
 
 
 def check_one(path: Path) -> dict:
@@ -345,7 +773,7 @@ def check_one(path: Path) -> dict:
             for site in st._sites(keys.model.parse(e.trigger), "event", e.id, keys.model):
                 event_keys |= keys.residual_keys(site.residual, site.surfaces, site.knots)
 
-    all_today = set().union(event_keys, *(k for _, _, k, _ in today_keys))
+    listed = set().union(*(k for _, _, k, _ in today_keys))
     trees = {(where, owner): tree for where, owner, tree in st._expressions(st._Model(text))}
 
     switch_keys = [keys.switch_keys(s) for s in table]
@@ -354,16 +782,20 @@ def check_one(path: Path) -> dict:
     reasons = collections.Counter()
     here_only: list[dict] = []
     classes = collections.Counter()
-    matched = 0
+    matched = matched_trigger = 0
     for s, k in zip(table, switch_keys, strict=True):
-        hit = k & all_today
-        if hit:
+        if k & listed:
+            # On one of today's lists: what the switch reads beside where
+            # today puts it. The probe below checks the reading.
             matched += 1
-            lists = sorted(
-                {src for src, _, tk, _ in today_keys if tk & k}
-                | ({"event"} if k & event_keys else set())
-            )
+            lists = sorted({src for src, _, tk, _ in today_keys if tk & k})
             classes[f"{s.reads} | {'+'.join(lists)}"] += 1
+            continue
+        if k & event_keys:
+            # In an event's trigger, which today roots on as a whole: the
+            # trigger's switches are found by the pass's own walk, so this is
+            # no match with today's code.
+            matched_trigger += 1
             continue
         why = _reason(s, trees, st)
         reasons[why] += 1
@@ -374,6 +806,10 @@ def check_one(path: Path) -> dict:
         for src, c, k, how in today_keys
         if not (k & all_here)
     ]
+    t1 = time.perf_counter()
+    row.update(_engine_checks(model, text, table, trees, path.read_bytes()))
+    row["today_clocks_missed"] = _today_clocks_missed(model, table, switch_condition_scope)
+    row["seconds_probe"] = round(time.perf_counter() - t1, 3)
     row.update(
         n_switches=len(table),
         n_surfaces=len({s.surface for s in table}),
@@ -386,6 +822,7 @@ def check_one(path: Path) -> dict:
         n_today=len(today),
         n_events=len(text.events),
         matched=matched,
+        matched_trigger=matched_trigger,
         here_only_reasons=dict(reasons),
         here_only=here_only,
         today_only=today_only,
@@ -427,8 +864,9 @@ _SUITE_KNOWN: dict[str, tuple[dict[tuple[str, str], int], str]] = {
     "coupling_triangle": ({("state", "bend"): 2}, "as triangle_time, at a clock"),
     "event_unlisted_value": (
         {("state", "jump"): 2, ("time", "jump"): 2},
-        "y is a clock at rate 0 that an event sets, read as state; the floor inside "
-        "the comparison is a switch of its own; the two triggers are switches too",
+        "y is a clock at rate 0 that an event sets, which the table reads as a clock "
+        "and this check folds to state; the floor inside the comparison is a switch "
+        "of its own; the two triggers are switches too",
     ),
     "event_double_apart": (
         {("time", "jump"): 3},
@@ -451,19 +889,34 @@ _SUITE_KNOWN: dict[str, tuple[dict[tuple[str, str], int], str]] = {
 
 def suite() -> int:
     """The table against each discontinuity-suite case's declared switches:
-    one per surface, its kind, and what it reads (a clock declared ``state``,
-    as the suite declares every clock switch). Prints every case that
-    differs, and returns how many differ other than as :data:`_SUITE_KNOWN`
-    says."""
+    one per surface, its kind, and what it reads. The suite declares every
+    clock switch ``state``, so this check folds the table's ``clock`` into
+    ``state`` and compares the counts of ``(reads, kind)`` per case, not
+    switch by switch; the engine checks below and in each corpus row tell a
+    clock from state, and a bend from a jump, switch by switch.
+
+    Prints every case that differs, and returns how many differ other than
+    as :data:`_SUITE_KNOWN` says, with every case where the engine checks
+    find a reading, a clock or a kind wrong."""
     sys.path.insert(0, str(_REPO / "parity_checks" / "discontinuity"))
     import _cases  # noqa: PLC0415
     import _sweep  # noqa: PLC0415
-    from bngsim._switch_table import switch_table
+    from bngsim import _switch_table as st
 
     differ = known = 0
+    kinds = collections.Counter()
     for case in _cases.CASES:
         with _quiet_fd2():
-            table = switch_table(_sweep.load(case))
+            model = _sweep.load(case)
+            text = st.ModelText.of(model)
+            table = st.read_switches(text)
+        trees = {(w, o): t for w, o, t in st._expressions(st._Model(text))}
+        engine = _engine_checks(model, text, table, trees, case.name.encode())
+        kinds.update(engine["kinds"])
+        wrong = engine["reads_wrong"] + engine["clocks_wrong"] + engine["kinds_wrong"]
+        if wrong:
+            differ += 1
+            print(f"{case.name}: the engine disagrees: {wrong}")
         # One entry per surface the right-hand side or an event trigger has:
         # a jump where any switch on it jumps.
         surfaces: dict[int, tuple[str, str]] = {}
@@ -486,6 +939,7 @@ def suite() -> int:
         print(f"{case.name}: declared {dict(want)}, table {dict(got)}: NOT KNOWN")
         for s in table:
             print(f"    {s!r}{'' if s.in_rhs else '  (no rate law reads it)'}")
+    print(f"engine's kinds: {dict(sorted(kinds.items()))}")
     print(f"{len(_cases.CASES)} cases: {known} differ as known, {differ} otherwise")
     return differ
 
@@ -576,8 +1030,10 @@ def summary(path: str, show: int) -> None:
     print(
         f"models with switches: {len(with_switches)}; switches: "
         f"{sum(r['n_switches'] for r in built)}; surfaces: "
-        f"{sum(r['n_surfaces'] for r in built)}; matched today's: "
-        f"{sum(r['matched'] for r in built)}; clocks: {sum(r['n_clocks'] for r in built)} "
+        f"{sum(r['n_surfaces'] for r in built)}; on today's lists: "
+        f"{sum(r['matched'] for r in built)}; in an event's trigger only: "
+        f"{sum(r.get('matched_trigger', 0) for r in built)}; clocks: "
+        f"{sum(r['n_clocks'] for r in built)} "
         f"({sum(r['n_clocks_made'] for r in built)} made by a reaction); switches reading a "
         f"delayed value: {sum(r['n_delayed'] for r in built)}"
     )
@@ -585,6 +1041,25 @@ def summary(path: str, show: int) -> None:
         f"today's entries: {sum(r['n_today'] for r in built)}; not in the table: "
         f"{sum(len(r['today_only']) for r in built)}; not read back: "
         f"{sum(len(r['today_unread']) for r in built)}"
+    )
+    kinds = collections.Counter()
+    for r in built:
+        kinds.update(r.get("kinds", {}))
+    print(
+        "the engine's view: reads checked "
+        f"{sum(r.get('reads_checked', 0) for r in built)} (unchecked "
+        f"{sum(r.get('reads_unchecked', 0) for r in built)}), wrong "
+        f"{sum(len(r.get('reads_wrong', ())) for r in built)}; state switches that moved "
+        f"{sum(r.get('state_moved', 0) for r in built)} of "
+        f"{sum(r.get('state_moved', 0) + r.get('state_still', 0) for r in built)}; "
+        f"clocks checked {sum(r.get('clocks_checked', 0) for r in built)}, wrong "
+        f"{sum(len(r.get('clocks_wrong', ())) for r in built)}; kinds wrong "
+        f"{sum(len(r.get('kinds_wrong', ())) for r in built)}; today's counters with no "
+        f"clock {sum(len(r.get('today_clocks_missed', ())) for r in built)}"
+    )
+    print(
+        "kind (the table's: the engine's): "
+        + ", ".join(f"{k} {v}" for k, v in sorted(kinds.items()))
     )
     slow = sorted(built, key=lambda r: -r.get("seconds_table", 0))[:5]
     print(
@@ -594,6 +1069,16 @@ def summary(path: str, show: int) -> None:
     names = collections.Counter(n for r in built for n in r.get("unresolved", ()))
     if names:
         print(f"unresolved names: {dict(names.most_common(20))}")
+    probe = sorted(built, key=lambda r: -r.get("seconds_probe", 0))[:5]
+    print(
+        "slowest engine checks: "
+        + ", ".join(f"{Path(r['file']).name} {r.get('seconds_probe')} s" for r in probe)
+    )
+    print("\n## The engine disagrees")
+    for r in built:
+        for key in ("reads_wrong", "clocks_wrong", "kinds_wrong", "today_clocks_missed"):
+            for d in r.get(key, ()):
+                print(json.dumps({"file": r["file"], "check": key, **d})[:600])
     print("\n## Today's, not the table's")
     for r in built:
         for d in r["today_only"] + r["today_unread"]:

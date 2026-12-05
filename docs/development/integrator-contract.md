@@ -1161,7 +1161,7 @@ such as `sqrt(max(X, 0))`); it did not follow a clamp into a user function's
 body, and it left out 38 SBML and 6 BNGL expressions it could not read.
 #1922's pass finds more: it follows functions, reads a power a parameter sets
 (`X^(a-1)`) as one that may not be whole, and marks a log or a division not
-finite on the surface. Its marks, 170 in 107 models, are listed in
+finite on the surface. Its marks, MARKS, are listed in
 [`parity_checks/switch_table`](https://github.com/lanl/bngsim/blob/main/parity_checks/switch_table/README.md#every-d8-mark).
 
 (b) is done so that G1 still holds. #1922 marks a branch that is not finite past
