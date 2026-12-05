@@ -885,6 +885,7 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > 0, if(X/(1 - 1), 0, X)/X, 1)", set()),
         ("if(X > 0, if(X/sgn(0), 0, X)/X, 1)", set()),
         ("if(X > 0, (0 & X)/X, 1)", set()),
+        ("if(X > 0, (sgn(0) & X)/X, 1)", set()),
         ("if(X > 0, if(1 | X, 0, X)/X, 1)", set()),
         ("if(X > 0, if(X | 2, 0, X)/X, 1)", set()),
         ("if(X > 0, (1 & X)*Y/X, 1)", {(0, 0, "/", True)}),
