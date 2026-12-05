@@ -78,7 +78,6 @@ from bngsim._expr_tree import (
     Compare,
     Const,
     Delay,
-    ExpressionSyntaxError,
     Func,
     If,
     Logic,
@@ -495,15 +494,15 @@ def _poly_key(p: _Poly, constant: frozenset[str]) -> tuple:
 
 def _divide(p: _Poly, g: _Poly, constant: frozenset[str]) -> tuple[float, _Monomial] | None:
     """``(c, m)`` with ``p == c * m * g``, ``m`` a monomial finite on the
-    surface: it holds no factor to a negative power that is not a parameter,
-    or that is ``g``'s, where ``g`` is one term."""
+    surface: it holds no factor to a negative power that is not a parameter.
+    A parameter is no 0 a run reaches: where one that ``g`` holds is 0, ``g``
+    is 0 everywhere and there is no crossing."""
     if not p or not g or len(p) != len(g):
         return None
-    own = {f for m in g for f, _ in m} if len(g) == 1 else set()
     mp, cp = min(p.items())
     for mg, cg in g.items():
         m = _mono_mul(mp, mg, -1.0)
-        if any(e < 0 and (f in own or not _is_constant(f, constant)) for f, e in m):
+        if any(e < 0 and not _is_constant(f, constant) for f, e in m):
             continue
         c = cp / cg
         q = _poly_scale(g, c, m)
@@ -781,16 +780,12 @@ class _Model:
 
     def body(self, name: str) -> Node | None:
         """The tree a function or derived parameter stands for, or ``None``
-        (a name that is neither, or a text that does not parse)."""
+        for a name that is neither. A text the tree cannot read raises
+        :class:`~bngsim._expr_tree.ExpressionSyntaxError`: a table that
+        skipped it would miss its switches."""
         if name not in self._trees:
             text = self.function_text.get(name, self.derived_text.get(name))
-            tree = None
-            if text is not None:
-                try:
-                    tree = parse(text, symbols=self.symbols)
-                except ExpressionSyntaxError:
-                    tree = None
-            self._trees[name] = tree
+            self._trees[name] = None if text is None else parse(text, symbols=self.symbols)
         return self._trees[name]
 
     def names_in_body(self, name: str) -> frozenset[str]:
@@ -837,9 +832,6 @@ class _Model:
         return self._reads[name]
 
     def _leaf(self, name: str) -> _Reads:
-        if self.has_body(name):
-            # A body that does not parse: read it as state, the safe reading.
-            return _Reads(state=True, names=frozenset((name,)))
         if name in self.tables:
             index = self.tables[name].index
             return _Reads(time=True) if index is None else self.reads_name(index)

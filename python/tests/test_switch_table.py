@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from bngsim._expr_tree import AlgebraicEquation, parse, to_exprtk
+from bngsim._expr_tree import AlgebraicEquation, ExpressionSyntaxError, parse, to_exprtk
 from bngsim._switch_table import (
     KINDS,
     READS,
@@ -316,6 +316,14 @@ def test_a_cycle_of_functions_is_read_as_state_without_recursing():
     assert [s.reads for s in table] == ["state", "state"]
 
 
+def test_a_function_the_tree_cannot_read_raises_rather_than_hide_its_switches():
+    # ExprTk has no function named xor: it is an operator only.
+    with pytest.raises(ExpressionSyntaxError):
+        _table("if(xor(X > c, Y > d), 1, 0)")
+    with pytest.raises(ExpressionSyntaxError):
+        _table("X", parameters=(*((p, "") for p in _PARAMETERS), ("p", "if(X > , 1, 0)")))
+
+
 # ─── Clocks (contract D7) ─────────────────────────────────────────────────────
 
 
@@ -339,6 +347,21 @@ def test_a_species_nothing_changes_is_a_clock_at_rate_0_and_an_event_may_set_it(
     )
     assert set(clocks) == {"Z"}
     assert (clocks["Z"].made, clocks["Z"].event_set) == (False, True)
+
+
+def test_what_a_name_reads_is_read_again_once_the_clocks_are_known():
+    # Y's rate reads f0 while the clocks are being found, before C is known to
+    # be one; the switch that reads f0 reads the clock all the same.
+    s = _one(
+        "2*C",
+        "if(f0 > c, 1, 0)",
+        species=("X", "Y", "C"),
+        reactions=(
+            Reaction((), (2,), "elementary", ("k",)),
+            Reaction((), (1,), "functional", ("f0",)),
+        ),
+    )
+    assert (s.reads, s.clocks) == ("clock", frozenset({2}))
 
 
 def test_a_rate_reading_a_clock_at_rate_0_is_constant():
@@ -487,6 +510,13 @@ def test_sqrt_of_abs_marks_both_sides():
         ("if(X < c, sqrt(c - X), 0)", {(0, 0, "sqrt", False)}),
         ("if(X > c, 0, sqrt(c - X))", {(0, 1, "sqrt", False)}),
         ("if(not(X > c), 0, sqrt(X - c))", {(0, 0, "sqrt", False)}),
+        # Under xor, either side of X > c may take either branch.
+        (
+            "if((X > c) xor (Y > d), sqrt(X - c), 0)",
+            {(0, 0, "sqrt", False), (0, 1, "sqrt", False)},
+        ),
+        # A parameter in a one-term residual is no 0 a run reaches.
+        ("if(k*X > 0, sqrt(X), 0)", {(0, 0, "sqrt", False)}),
         ("if(X > c, log(X - c), 0)", {(0, 0, "log", False), (0, 0, "log", True)}),
         ("if(X > c, 1/(X - c), 0)", {(0, 0, "/", True)}),
         ("if(X > c, (X - c)^0.5, 0)", {(0, 0, "^", False)}),
