@@ -846,6 +846,7 @@ begin functions
     8 part() if(Xo*(Yo-c)>0,Xo,0)
     9 stair() if(floor(Xo)>c,floor(Xo)-c,0)
     10 grow() k*Wo
+    11 eq() if(equal(Xo,k),1,0)
 end functions
 begin species
     1 X() 1
@@ -866,6 +867,7 @@ begin reactions
     9 1 2 part #_R9
     10 1 2 stair #_R10
     11 0 5 grow #_R11
+    12 1 2 eq #_R12
 end reactions
 begin groups
     1 Xo  1
@@ -879,7 +881,8 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     """A positive control for the oracle's engine checks. Each of these is
     found: a jump listed as a bend, where the residual changes sign through a
     zero, through a pole, on one part of a surface of two, or where another
-    part of the condition hides the jump at the probe's point; a switch on a
+    part of the condition hides the jump at the probe's point, and an
+    equality's; a switch on a
     species or on time listed as reading parameters only (or one on a
     species as reading time or a clock); a species whose rate reads state,
     or a clock that grows, listed as a clock; a clock a reaction makes listed
@@ -900,7 +903,11 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     text = st.ModelText.of(model)
     table = st.read_switches(text)
     trees = {(w, o): t for w, o, t in st._expressions(st._Model(text))}
-    compares = {(s.owner, st.to_exprtk(s.residual)): s for s in table if s.construct == "compare"}
+    compares = {
+        (s.owner, st.to_exprtk(s.residual)): s
+        for s in table
+        if s.construct in ("compare", "equal")
+    }
     assert {k: (s.kind, s.reads) for k, s in compares.items()} == {
         ("jump", "Xo-c"): ("jump", "state"),
         ("bend", "Xo-c"): ("bend", "state"),
@@ -911,6 +918,7 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
         ("both", "Yo-big"): ("jump", "state"),
         ("part", "Xo*(Yo-c)"): ("jump", "state"),
         ("stair", "floor(Xo)-c"): ("bend", "state"),
+        ("eq", "Xo-k"): ("jump", "state"),
     }
     assert [(c.name, c.made) for c in table.clocks] == [("W()", True)]
 
@@ -930,7 +938,7 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     bends = {k: v for k, v in clean["kinds"].items() if k.startswith("bend")}
     assert bends == {"bend: continuous": 2, "bend: unchecked": 1}
 
-    for key in ("jump:Xo-c", "pole:Xo/(Xo*Xo-k)", "both:Xo-c", "part:Xo*(Yo-c)"):
+    for key in ("jump:Xo-c", "pole:Xo/(Xo*Xo-k)", "both:Xo-c", "part:Xo*(Yo-c)", "eq:Xo-k"):
         wrong = view(**{key: {"kind": "bend"}})["kinds_wrong"]
         owner, residual = key.split(":", 1)
         assert [w["switch"] for w in wrong] == [
