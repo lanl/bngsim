@@ -246,6 +246,10 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         ("if(X > c, (X - c)/max(Y - d, 0), 0)", "jump"),
         ("if(X > c, (X - c)/floor(Y), 0)", "jump"),
         ("if(X > c, (X - c)/if(Y > d, 1, 0), 0)", "jump"),
+        # So is a factor that is infinite over a region, though it reads
+        # nothing the surface reads: log(0) for every Y below d.
+        ("if(X > c, (X - c)*log(max(Y - d, 0)), 0)", "jump"),
+        ("if(X > c, (X - c)*log(Y), 0)", "bend"),
         # root(x, n) is x^(1/n): its pole is at n = 0.
         ("if(X > c, (X - c)*root(Y, X - c), 0)", "jump"),
         # A built-in whose value on the surface its argument shows.
@@ -847,6 +851,7 @@ begin functions
     9 stair() if(floor(Xo)>c,floor(Xo)-c,0)
     10 grow() k*Wo
     11 eq() if(equal(Xo,k),1,0)
+    12 twice() if((Xo-one)*(Xo-big)>0,Xo-one,0)
 end functions
 begin species
     1 X() 1
@@ -868,6 +873,7 @@ begin reactions
     10 1 2 stair #_R10
     11 0 5 grow #_R11
     12 1 2 eq #_R12
+    13 1 2 twice #_R13
 end reactions
 begin groups
     1 Xo  1
@@ -880,7 +886,8 @@ end groups
 def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     """A positive control for the oracle's engine checks. Each of these is
     found: a jump listed as a bend, where the residual changes sign through a
-    zero, through a pole, on one part of a surface of two, or where another
+    zero, through a pole, on one part of a surface of two, at a line's
+    second crossing past a first where it is continuous, or where another
     part of the condition hides the jump at the probe's point, and an
     equality's; a switch on a
     species or on time listed as reading parameters only (or one on a
@@ -919,6 +926,7 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
         ("part", "Xo*(Yo-c)"): ("jump", "state"),
         ("stair", "floor(Xo)-c"): ("bend", "state"),
         ("eq", "Xo-k"): ("jump", "state"),
+        ("twice", "(Xo-one)*(Xo-big)"): ("jump", "state"),
     }
     assert [(c.name, c.made) for c in table.clocks] == [("W()", True)]
 
@@ -938,7 +946,14 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     bends = {k: v for k, v in clean["kinds"].items() if k.startswith("bend")}
     assert bends == {"bend: continuous": 2, "bend: unchecked": 1}
 
-    for key in ("jump:Xo-c", "pole:Xo/(Xo*Xo-k)", "both:Xo-c", "part:Xo*(Yo-c)", "eq:Xo-k"):
+    for key in (
+        "jump:Xo-c",
+        "pole:Xo/(Xo*Xo-k)",
+        "both:Xo-c",
+        "part:Xo*(Yo-c)",
+        "eq:Xo-k",
+        "twice:(Xo-one)*(Xo-big)",
+    ):
         wrong = view(**{key: {"kind": "bend"}})["kinds_wrong"]
         owner, residual = key.split(":", 1)
         assert [w["switch"] for w in wrong] == [
