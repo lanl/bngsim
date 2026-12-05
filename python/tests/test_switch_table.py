@@ -880,16 +880,26 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         # A power of a number below 0 that may not be whole is not a number
         # (Python's is complex): read as one that may be 0.
         ("if(X > 0, (0 - 1)^0.5*log(X), 1)", {(0, 0, "log", False)}),
+        ("if(X > 0, (X^sgn(0) - 1)/X, 1)", {(0, 0, "^", False)}),
         # And these are not a number at X = 0.
         ("if(X > 0, max(0, 1)/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, (1 > 0)*Y/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, (1 or 0)*Y/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, (k/X)/sgn(1), 1)", {(0, 0, "/", True)}),
+        # The engine's own functions, and a model's, are functions with side
+        # effects to ExprTk, which it never works out: ln(1)/X is 0/0 at
+        # X = 0.
+        ("if(X > 0, ln(1)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, round(0.2)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, sign(0)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, g(2)/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, if(1 > 0, Y, 0)/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, if(X > c, 0, 0)/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, (0 and X)/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, min(0, Y)/X, 1)", {(0, 0, "/", True)}),
-        # logn(x, b) is infinite at b = 1.
+        # logn(x, b) is infinite at b = 1, and not a number below b = 0.
         ("if(X > 0, logn(2, X + 1), 1)", {(0, 0, "logn", True)}),
+        ("if(X > c, logn(2, X - c), 1)", {(0, 0, "logn", False)}),
     ],
 )
 def test_a_mark_on_the_surface_is_of_the_branch_s_value(text, marks):

@@ -617,20 +617,25 @@ _FOLDED_FUNCS: dict[str, Callable[[float], float]] = {
     "abs": abs, "acos": math.acos, "acosh": math.acosh, "asin": math.asin,
     "asinh": math.asinh, "atan": math.atan, "atanh": math.atanh, "ceil": math.ceil,
     "cos": math.cos, "cosh": math.cosh, "erf": math.erf, "erfc": math.erfc,
-    "exp": math.exp, "expm1": math.expm1, "floor": math.floor, "ln": math.log,
+    "exp": math.exp, "expm1": math.expm1, "floor": math.floor,
     "log": math.log, "log10": math.log10, "log1p": math.log1p, "log2": math.log2,
     "sin": math.sin, "sinh": math.sinh, "sqrt": math.sqrt, "tan": math.tan,
     "tanh": math.tanh, "trunc": math.trunc,
 }  # fmt: skip
 
-# Nodes that read a model's function, a delayed value or a table: never a
-# number to ExprTk's compiler, whatever their arguments. A name, the time and
-# any other node with no arguments are not one either (see _fold_one).
+# Nodes that read a model's function, a delayed value or a table, and the
+# functions the engine adds to ExprTk's: each is a function with side effects
+# to ExprTk, so never a number to its compiler, whatever its arguments. A
+# name, the time and any other node with no arguments are not one either (see
+# _fold_one).
 _READS = (Call, Delay, TableFunction)
+_ENGINE_FUNCS = frozenset(("ln", "rint", "round", "sign", "tgamma", "mratio"))
 
 
 def _fold_kids(n: Node) -> tuple[Node, ...]:
-    return () if isinstance(n, _READS) else n.children
+    if isinstance(n, _READS) or (isinstance(n, Func) and n.name in _ENGINE_FUNCS):
+        return ()
+    return n.children
 
 
 def _worked_out(f: Callable[[], float]) -> float:
@@ -707,15 +712,17 @@ def _fold_one(n: Node, values: list[float | None]) -> float | None:
 def _folded(n: Node, folds: dict) -> float | None:
     """``n``'s value where ExprTk's compiler reads it as a number, or
     ``None``. The compiler works out every node that reads no name (``(0 >
-    1)``, ``sgn(0)``); reads ``0*e``, ``e*0`` and ``0/e`` as 0 and ``e^0`` as 1
-    whatever ``e`` is (``0/X`` is 0 at X = 0); and keeps only the branch of an
-    ``if`` that a condition that is a number picks. The pass works out
-    arithmetic, comparisons, logic, ``max``, ``min`` and built-ins of one
-    argument, and gives NaN for any other number, which may be 0: a product,
-    a numerator or an exponent that holds one is read as a number too, as is
-    an ``if`` it decides. It does not fold a 0 times a division (``0*(1/X)``
-    is NaN at X = 0), so this errs toward a number, and so toward a mark
-    missed. Kept in ``folds``, by node id."""
+    1)``, ``sgn(0)``), but for a model's functions and tables and the
+    functions the engine adds (``ln(1)``, ``round(0.2)``); reads ``0*e``,
+    ``e*0`` and ``0/e`` as 0 and ``e^0`` as 1 whatever ``e`` is (``0/X`` is 0
+    at X = 0); and keeps only the branch of an ``if`` that a condition that
+    is a number picks. The pass works out arithmetic, comparisons, logic,
+    ``max``, ``min`` and built-ins of one argument, and gives NaN for any
+    other number, which may be 0: a product, a numerator or an exponent that
+    holds one is read as a number too, as is an ``if`` it decides. It does not
+    fold a 0 times a division (``0*(1/X)`` is NaN at X = 0), so this errs
+    toward a number, and so toward a mark missed. Kept in ``folds``, by node
+    id."""
     hit = folds.get(id(n))
     if hit is not None and hit[0] is n:
         return hit[1]

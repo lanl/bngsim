@@ -249,11 +249,14 @@ ExprTk's compiler reads as a number. It works out every node that reads no name
 (`sgn(0)`, `(0 > 1)`, `max(0, 1)`); folds `0*e`, `e*0` and `0/e` to 0 and
 `e^0` to 1 whatever e is; and keeps only the branch of an `if` that a number
 decides. So `0/X`, `k + log(X)*0`, `(X^0 - 1)/X` and `if(1 > 0, 0, X)/X` are
-not marked on X = 0. The pass works out arithmetic, comparisons, logic, `max`,
-`min` and built-ins of one argument, and reads any other number as one that
-may be 0, so `round(0.2)/X` is not marked, though it is NaN at X = 0. ExprTk
-does not fold a 0 times a division (`0*(1/X)` is NaN at X = 0), but the pass
-reads that as folded too. Both are marks missed, not wrong ones.
+not marked on X = 0. It never works out a model's function, nor one the engine
+adds (`ln`, `round`, `rint`, `sign`, `tgamma`, `mratio`), each a function with
+side effects to it: `ln(1)/X` is 0/0 at X = 0, and marked. The pass works out
+arithmetic, comparisons, logic, `max`, `min` and built-ins of one argument, and
+reads any other number as one that may be 0, so `hypot(3, 4)/X` is not marked,
+though it is infinite at X = 0. ExprTk does not fold a 0 times a division
+(`0*(1/X)` is NaN at X = 0), but the pass reads that as folded too. Both are
+marks missed, not wrong ones.
 
 Either way, an argument is marked only where the pass shows it 0 on the
 surface, a built-in's value there put in as for a bend: `sqrt(sin(X - c))`,
