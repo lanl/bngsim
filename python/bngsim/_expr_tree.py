@@ -692,6 +692,29 @@ _JOINS = {
 _JOIN_TYPE = {"==": "="}
 
 _ENGINE_CONSTANTS = frozenset(name for name in CONSTANTS if name.startswith("_"))
+
+
+class _WithEngineConstants(AbstractSet[str]):
+    """A model's symbols and the engine's constants, read without copying the
+    symbols: a model can have tens of thousands, and a parse per expression
+    that copied them all cost 0.5 ms on a model with 50,000."""
+
+    __slots__ = ("_symbols",)
+
+    def __init__(self, symbols: AbstractSet[str]) -> None:
+        self._symbols = symbols
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._symbols or name in _ENGINE_CONSTANTS
+
+    def __iter__(self) -> Iterator[str]:
+        yield from self._symbols
+        yield from (c for c in _ENGINE_CONSTANTS if c not in self._symbols)
+
+    def __len__(self) -> int:
+        return len(self._symbols) + sum(c not in self._symbols for c in _ENGINE_CONSTANTS)
+
+
 # What the engine registers them under: '_pi' is renamed 'u_pi'.
 _CONSTANT_KEYS = frozenset("u_" + name[1:] for name in _ENGINE_CONSTANTS)
 
@@ -1382,8 +1405,9 @@ def parse(text: str, *, symbols: AbstractSet[str] | None = None) -> Node:
     # ExprTk inserts its implicit products before it joins operators, and
     # neither step makes a token the other acts on.
     # The engine's constants are scalars of every model: '_pi(2)' is '_pi*2'.
+    # frozenset() of a frozenset is the same object, not a copy.
     known = frozenset(symbols) if symbols is not None else frozenset()
-    scalars = known | _ENGINE_CONSTANTS
+    scalars = _WithEngineConstants(known)
     toks = _join(_insert_products(text, toks, scalars, known=symbols is not None))
     return _Parser(text, toks, known).parse()
 
