@@ -313,7 +313,20 @@ def test_a_kink_may_change_side_where_its_residual_stops_being_a_number(text, ki
         ("if(X > c, (X - c)*cot(X - c), 0)", "jump"),
         # A divisor shown not 0 on the surface, and a factor shown finite.
         ("if(X > c, (X - c)/Y, 0)", "bend"),
-        ("if(X > c, (X - c)/(X + c), 0)", "bend"),
+        ("if(X > c, (X - c)/(X - c + 1), 0)", "bend"),
+        ("if(X > c, (X - c)/(X*Y + 1), 0)", "bend"),
+        # Not for every value of the parameters: where c is 0, (X - c)/(X + c)
+        # is 1 above c and 0 below; so is each of the next where k is 0, c is
+        # d, k is 0, and d is 0. A quantity of parameters alone may be 0.
+        ("if(X > c, (X - c)/(X + c), 0)", "jump"),
+        ("if(X > c, (X - c)/(k + X - c), 0)", "jump"),
+        ("if(X > c, (X - c)/(X - d), 0)", "jump"),
+        ("if(X > c, (X - c)/(k*Y + X - c), 0)", "jump"),
+        ("if(Y > d, 1 - d/Y, 0)", "jump"),
+        # Where c and k are 0, X*Y + k is 0 on the whole surface; Y^2 + k is
+        # 0 on it only where Y is, for any k.
+        ("if(X > c, (X - c)/(X*Y + k), 0)", "jump"),
+        ("if(X > c, (X - c)/(Y^2 + k), 0)", "bend"),
         ("if(X > c, (X - c)/(1 + exp(-X)), 0)", "bend"),
         ("if(X > c, (X - c)/max(Y, 0.01), 0)", "bend"),
         ("if(time() < c + d, k*((time() - c)/d)^(n - 1)*(1 - (time() - c)/d), 0)", "bend"),
@@ -395,6 +408,21 @@ def test_names_for_the_same_species_are_not_read_as_free(text, kind):
         ("T", ((0, 1.0), (1, 1.0))),
     )
     assert _table(text, observables=observables)[0].kind == kind
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        # C is made at the rate k from its start, so C - k*time() is its
+        # start, which may be 0: there the divisor is X - c on the surface.
+        ("if(X > c, (X - c)/(C - k*time() + X - c), 0)", "jump"),
+        ("if(C > c, (C - c)/(time() + C), 0)", "jump"),
+        ("if(X > c, (X - c)/(C + X - c), 0)", "bend"),
+        ("if(C > c, (C - c)/(X + C), 0)", "bend"),
+    ],
+)
+def test_a_clock_is_not_read_as_free_of_time(text, kind):
+    assert _table(text, **_CLOCK)[0].kind == kind
 
 
 def test_a_comparison_that_decides_no_if_is_a_jump():
@@ -754,10 +782,14 @@ def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
         (["abs(X - c)", "f0/(X - c)"], ["jump"]),
         (["max(0, X - c)", "f0 + 1", "f1*k/(X - c)"], ["jump"]),
         (["if(X > c, X - c, 0)", "log(f0 + X - c)"], ["jump"]),
-        # Finite on the surface: X is c there, and k + X is k + c.
-        (["max(0, X - c)/X"], ["bend"]),
-        (["max(0, X - c)*Y/(k + X)"], ["bend"]),
-        (["abs(X - c)", "f0*Y/(k + X)"], ["bend"]),
+        # Finite on the surface only where a parameter is not 0: X is c
+        # there, and k + X is k + c. Where c is 0, max(0, X)/X is 0 below
+        # and 1 above; where k is -c, the next is 0 below and Y above.
+        (["max(0, X - c)/X"], ["jump"]),
+        (["max(0, X - c)*Y/(k + X)"], ["jump"]),
+        (["abs(X - c)", "f0*Y/(k + X)"], ["jump"]),
+        (["max(0, X - c)/(X - c + 1)"], ["bend"]),
+        (["max(0, X - c)*Y/(1 + X - c + Y^2)"], ["bend"]),
         (["if(X > c, X - c, 0)*exp(Y)/Y"], ["bend"]),
         # Another switched node in it is read as finite where each of its
         # values is: where Y > d, the product is 0 below c and 1 above.
@@ -781,22 +813,28 @@ def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
         # A term that does not hold the node is the same on both sides, but
         # one infinite on the surface is the right-hand side's jump there.
         (["max(0, X - c) + k/Y"], ["bend"]),
-        (["log(max(c, X)) + k/Y"], ["bend"]),
+        (["log(max(1, X)) + k/Y"], ["bend"]),
         (["if(X > c, X - c, 0) + 1/(X - c)"], ["jump"]),
         (["max(0, X - c) + atan((X - c)/(X - c))"], ["jump"]),
         # exp(-1/(X - c)^2) is 0 at X = c, not 0/0: its 1/0 is infinite.
         (["max(0, X - c) + exp(0 - 1/(X - c)^2)"], ["bend"]),
         # What is infinite on the surface inside the node is its marks'.
         (["if(X > c, X - c + 1/(X - c), 1/(X - c))"], ["bend"]),
-        # Continuous as a function of the node's value: the node is c on
-        # the surface from either side, and log(c), Y/c, 1/(1 - 0) are
-        # finite there. A pole of tan is not shown away.
-        (["log(max(c, X))"], ["bend"]),
+        # Continuous as a function of the node's value: the node is 2 or c
+        # on the surface from either side, and log(2), Y/2, 1/(1 - 0) are
+        # finite there. log(c) and Y/c are not shown finite, as c may be 0;
+        # there each is not finite below c, and the run says so, but the
+        # pass does not tell that from a jump. A pole of tan is not shown
+        # away.
+        (["log(max(2, X))"], ["bend"]),
         (["log(max(1e-15, X))"], ["bend"]),
-        (["Y/max(c, X)"], ["bend"]),
+        (["Y/max(2, X)"], ["bend"]),
         (["Y/(1 + max(0, X - c))"], ["bend"]),
         (["1/(1 - max(0, X - c))"], ["bend"]),
-        (["log(if(X > c, X, c))"], ["bend"]),
+        (["log(if(X > 2, X, 2))"], ["bend"]),
+        (["log(max(c, X))"], ["jump"]),
+        (["Y/max(c, X)"], ["jump"]),
+        (["log(if(X > c, X, c))"], ["jump"]),
         (["tan(max(c, X))"], ["jump"]),
         # A root is finite where its argument is 0, whatever that argument
         # holds: ml_kmeans reads a clamped exponent through one.
@@ -828,13 +866,15 @@ def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
         (["exp(if(X > c, X - c + 1/(X - c), 1/(X - c)))"], ["jump"]),
         # A term that does not hold the value is the same on both sides, and
         # need not be shown finite: tan(X) is tan(c) on the surface, finite
-        # but where c is a pole of tan, a set of measure zero.
-        (["tan(X) + max(0, X - c)^2/(k^2 + max(0, X - c)^2)"], ["bend", "bend"]),
+        # but where c is a pole of tan, where the run is not finite.
+        (["tan(X) + max(0, X - c)^2/(1 + max(0, X - c)^2)"], ["bend", "bend"]),
         # A quantity that holds the value is not 0 where a side put in shows
         # it so: in a power of a sum, 1/(2 - 0) is 1/2.
         (["log(1/(2 - max(0, X - c)))"], ["bend"]),
         # A copy of the node is the same value, and changes side with it.
-        (["max(0, X - c)^2/(k^2 + max(0, X - c)^2)"], ["bend", "bend"]),
+        # Where k is 0, the first is 0/0 below c.
+        (["max(0, X - c)^2/(1 + max(0, X - c)^2)"], ["bend", "bend"]),
+        (["max(0, X - c)^2/(k^2 + max(0, X - c)^2)"], ["jump", "jump"]),
         (["max(0, X - c)/(1 - max(0, X - c))"], ["bend", "bend"]),
         (["max(0, X - c)/max(0, X - c)"], ["jump", "jump"]),
         # A copy is found through a function the expression reads, and each
@@ -849,6 +889,68 @@ def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
 )
 def test_a_bend_is_a_jump_where_what_reads_it_jumps(functions, kinds):
     assert [s.kind for s in _table(*functions)] == kinds
+
+
+@pytest.mark.parametrize(
+    ("functions", "kinds"),
+    [
+        # A bend is held on its side for a while past its surface, and a
+        # jump's condition that reads it with it: if(max(X - c, 0) > 0, 1,
+        # 0) is 0 below c and 1 above, but stays 0 while the max is held at
+        # 0. The condition is 0 on the surface from either side.
+        (["if(max(X - c, 0) > 0, 1, 0)"], ["jump", "jump"]),
+        (["max(X - c, 0)", "if(f0 > 0, 1, 0)"], ["jump", "jump"]),
+        (["if(max(X - c, 0) > 0 && Y > d, 1, 0)"], ["jump", "jump", "jump"]),
+        (["if(max(X - c, 0), 1, 0)"], ["jump", "jump"]),
+        (["if(equal(max(X - c, 0), 0), 1, 0)"], ["jump", "jump"]),
+        (["inrange(0, max(X - c, 0), 1)"], ["jump", "jump", "jump"]),
+        # -d on the surface, which d may make 0.
+        (["if(abs(X - c) > d, 1, 0)"], ["jump", "jump"]),
+        # Shown not 0 on the surface with either side, so the condition keeps
+        # its side near it.
+        (["if(abs(X - c) + 1 + exp(Y) > 0, 1, 0)"], ["jump", "bend"]),
+        (["if(X > c, 1, 0) + if(max(X - c, 0) + 1 > 0, Y, 0)"], ["jump", "jump", "bend"]),
+        # A condition is read as what holds the bend, too: abs(X - c)/(X - c)
+        # is -1 below c and 1 above, and is not 0 on either side.
+        (["if(abs(X - c)/(X - c) > 0, 1, 0)"], ["jump", "jump"]),
+        # Integers, and a table's knots, are not read: ceil(max(0, X - c)) is
+        # 0 on the surface, an integer, and 0.5 is no knot of the table, but
+        # either may be.
+        (["ceil(max(0, X - c))"], ["jump", "jump"]),
+        (["floor(max(0, X - c) + 0.5)"], ["jump", "jump"]),
+        (["mod(max(0, X - c), 2)"], ["jump", "jump"]),
+        (["max(0, X - c)", 'tfun([0, 1], [0, 2], f0, method=>"step")'], ["jump", "jump"]),
+        # A bend's condition, or a linear table's index, that reads a bend
+        # changes side, or crosses a knot, where its value says, whichever
+        # side is held: its own sides meet there.
+        (["if(max(X - c, 0) > d, max(X - c, 0) - d, 0)"], ["bend", "bend", "bend"]),
+        (["max(0, X - c)", 'tfun([0, 1], [0, 2], f0, method=>"linear")'], ["bend", "bend"]),
+        (["if(Y > d, 1, 0)*max(0, X - c)"], ["jump", "bend"]),
+    ],
+)
+def test_a_bend_a_jump_s_condition_reads_is_a_jump_where_the_condition_may_change_side(
+    functions, kinds
+):
+    assert [s.kind for s in _table(*functions)] == kinds
+
+
+@pytest.mark.parametrize(
+    ("index", "kind"),
+    [
+        ("X - c", "bend"),
+        ("1/(1 + exp(X))", "bend"),
+        # The index jumps through a pole, from one end of the table to the
+        # other: 1/(X - c) at X = c, X/Y at Y = 0, tan(X) at pi/2.
+        ("1/(X - c)", "jump"),
+        ("X/Y", "jump"),
+        ("tan(X)", "jump"),
+        # Not a number below c.
+        ("sqrt(X - c)", "jump"),
+    ],
+)
+def test_a_linear_table_is_a_jump_where_its_index_may_jump(index, kind):
+    (s,) = _table(index, 'tfun([-1, 1], [0, 2], f0, method=>"linear")')
+    assert (s.construct, s.kind) == ("table", kind)
 
 
 @pytest.mark.parametrize(
@@ -1489,7 +1591,8 @@ def test_the_rate_check_catches_a_bend_whose_right_hand_side_jumps(tmp_path):
     rate jumps at the model's values (``abs(X - k)/(X - k)``), and one
     whose branches meet only at the model's values (``a == b``) is caught at
     the draws, as a kind holds for every value of the parameters. The table
-    as the pass builds it is caught by neither."""
+    as the pass builds it is caught by neither. The draws of
+    ``_SPECIAL_DRAWS`` are the next test's."""
     import dataclasses
 
     import bngsim
@@ -1516,17 +1619,67 @@ def test_the_rate_check_catches_a_bend_whose_right_hand_side_jumps(tmp_path):
         return _oracle()._engine_checks(model, text, doctored, trees, b"rates")
 
     clean = view()
-    assert clean["rates_wrong"] == [] and clean["rates_beside_a_jump"] == 0
-    assert clean["rates"] == {"model: continuous": 2, "drawn: continuous": 4}
+    assert clean["rates_wrong"] == []
+    # At the lattice draw, c and d are both 0: each bend's surface is
+    # flat's, a jump there (a is 0, b is 1), beside which no crossing is
+    # read.
+    assert clean["rates"] == {
+        "model: continuous": 2,
+        "drawn: continuous": 6,
+        "drawn: unchecked": 2,
+    }
 
     def caught(owner):
         return sorted({w["parameters"].split()[0] for w in view(owner)["rates_wrong"]})
 
-    assert caught("sgnx") == ["draw", "model"]
+    assert caught("sgnx") == ["draw", "lattice", "model"]
     assert caught("flat") == ["draw"]
     # The kind probe reads the switch's own value at the model's parameters
     # only, so the flat step's doctoring is the rate check's alone to catch.
     assert view("flat")["kinds_wrong"] == []
+
+
+_SPECIAL_NET = """\
+begin parameters
+    1 c  0.5
+end parameters
+begin functions
+    1 ratio() if(Xo>c,(Xo-c)/(Xo+c),0)
+end functions
+begin species
+    1 X() 1
+    2 Y() 1
+end species
+begin reactions
+    1 2 1 ratio #_R1
+end reactions
+begin groups
+    1 Xo  1
+end groups
+"""
+
+
+def test_the_rate_check_draws_parameters_at_special_values(tmp_path):
+    """``if(X > c, (X - c)/(X + c), 0)`` is continuous at X = c but where c
+    is 0: there it is 1 above and 0 below. The pass lists it as a jump; read
+    as a bend, it is caught at both special draws, which set c to 0 at this
+    seed, and at no draw by a random factor, which never does."""
+    import dataclasses
+
+    import bngsim
+    from bngsim import _switch_table as st
+
+    path = tmp_path / "special.net"
+    path.write_text(_SPECIAL_NET)
+    model = bngsim.Model.from_net(str(path))
+    text = st.ModelText.of(model)
+    table = st.read_switches(text)
+    assert [(s.owner, s.kind) for s in table] == [("ratio", "jump")]
+    trees = {(w, o): t for w, o, t in st._expressions(st._Model(text))}
+    switches = tuple(dataclasses.replace(s, kind="bend") for s in table)
+    doctored = dataclasses.replace(table, switches=switches)
+    got = _oracle()._engine_checks(model, text, doctored, trees, b"zeros")
+    assert [w["parameters"] for w in got["rates_wrong"]] == ["zeros", "lattice"]
 
 
 def test_the_rate_check_keeps_a_bend_s_worst_crossing(tmp_path, monkeypatch):

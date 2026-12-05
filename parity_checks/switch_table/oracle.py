@@ -151,7 +151,7 @@ class _Keys:
                 nxt = []
                 for v in variants:
                     for side in sides:
-                        sub = st._substitute(v, ("k", i), self.poly(side, switched), self.constant)
+                        sub = st._substitute(v, ("k", i), self.poly(side, switched))
                         if sub is not None:
                             nxt.append(sub)
                 variants = nxt or variants
@@ -936,8 +936,27 @@ class _RateProbe(_KindProbe):
         return worst
 
 
-#: How many times the rate check draws the parameters anew.
+#: How many times the rate check draws the parameters anew, each moved by a
+#: random factor.
 _PARAMETER_DRAWS = 2
+
+#: The rate check's draws at special values, after those: each parameter 0
+#: or moved, one in two; and each -1, 0 or 1. A bend whose sides part only
+#: where parameters are 0, equal or opposite (``max(0, X - c)/(k + X)`` at k
+#: = -c, ``(X - c)/(X + c)`` at c = 0) is found at these, as a draw at
+#: random never lands on such a value.
+_SPECIAL_DRAWS = ("zeros", "lattice")
+
+
+def _drawn(v: float, k: int, rng) -> float:
+    """A parameter's value at the rate check's draw ``k`` (from 0), its
+    value in the model ``v``."""
+    special = k - _PARAMETER_DRAWS
+    if special >= 0 and _SPECIAL_DRAWS[special] == "lattice":
+        return float(rng.choice((-1.0, 0.0, 1.0)))
+    if special >= 0 and rng.random() < 0.5:
+        return 0.0
+    return v * math.exp(rng.normal(0.0, 0.5)) if v != 0 else rng.uniform(0.05, 0.25)
 
 
 def _check_rates(model, probe: _Probe, text, table, st, seed: int) -> dict:
@@ -945,11 +964,12 @@ def _check_rates(model, probe: _Probe, text, table, st, seed: int) -> dict:
     a run can cross, against the right-hand side across its surface
     (:class:`_RateProbe`): at the model's parameters, and at
     :data:`_PARAMETER_DRAWS` draws of them, each parameter that is not
-    derived moved by a random factor (one at 0 to a small number), in a
-    clone. A bend is continuous for every value of the parameters, so a
-    jump at any of them is a bend misread; one that is a bend only at the
-    model's own values (``if(X > c, X - c + a, b)`` with a = b) is found at
-    the draws. A parameter the engine will not write is left as it is."""
+    derived moved by a random factor (one at 0 to a small number), and at
+    the :data:`_SPECIAL_DRAWS`, in a clone. A bend is continuous for every
+    value of the parameters, so a jump at any of them is a bend misread;
+    one that is a bend only at the model's own values (``if(X > c, X - c +
+    a, b)`` with a = b) is found at the draws. A parameter the engine will
+    not write is left as it is."""
     bends = [
         s
         for s in table
@@ -963,19 +983,18 @@ def _check_rates(model, probe: _Probe, text, table, st, seed: int) -> dict:
     rng = np.random.default_rng(seed + 1)
     names = [n for n, body in text.parameters if body == ""]
     draws: list[tuple[str, _Probe]] = [("model", probe)]
-    for k in range(_PARAMETER_DRAWS):
+    for k in range(_PARAMETER_DRAWS + len(_SPECIAL_DRAWS)):
         try:
             twin = model.clone()
         except Exception:  # noqa: BLE001 - a model the engine cannot copy is read at its own
             break
         for n in names:
             try:
-                v = twin.get_param(n)
-                moved = v * math.exp(rng.normal(0.0, 0.5)) if v != 0 else rng.uniform(0.05, 0.25)
-                twin.set_param(n, float(moved))
+                twin.set_param(n, float(_drawn(twin.get_param(n), k, rng)))
             except Exception:  # noqa: BLE001 - a parameter the engine will not write stays
                 continue
-        draws.append((f"draw {k + 1}", _Probe(twin, table, seed + 2 + k)))
+        label = f"draw {k + 1}" if k < _PARAMETER_DRAWS else _SPECIAL_DRAWS[k - _PARAMETER_DRAWS]
+        draws.append((label, _Probe(twin, table, seed + 2 + k)))
     for label, p in draws:
         rp = _RateProbe(p, text, st, table)
         for s in bends:
