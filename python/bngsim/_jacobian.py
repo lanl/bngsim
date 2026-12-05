@@ -61,7 +61,8 @@ from bngsim._codegen import (
     _translate_bngl_if_to_piecewise,
     builtin_constant_bindings,
 )
-from bngsim._expr_c import int_power, int_power_c
+from bngsim._expr_c import Folded, folded, int_power_c, multiplied_power
+from bngsim._expr_tree import parse
 
 logger = logging.getLogger("bngsim")
 
@@ -3314,6 +3315,24 @@ class _CEmitError(Exception):
     ``sympy_to_c`` and converted to a ``None`` return (FD fallback)."""
 
 
+@functools.lru_cache(maxsize=4096)
+def _twin_folded(expr) -> Folded:
+    """What ExprTk makes of ``expr`` (:func:`bngsim._expr_c.folded`), printed
+    as the ExprTk twin (:func:`sympy_to_exprtk`) prints it: no constant where
+    it reads a symbol. A text the tree does not read is taken as the constant
+    SymPy says it is (NaN), so its power stays pow(), as it was before
+    #1802."""
+    if expr.free_symbols:
+        return Folded("other")
+    if not _printer_cache:
+        _printer_cache.append(_make_printer()())
+    try:
+        tree = parse(_printer_cache[0].doprint(expr))
+    except Exception:
+        return Folded("constant", math.nan)
+    return folded(tree)
+
+
 def _make_c_printer():
     """Build a C ``StrPrinter`` subclass (lazily, so sympy import stays
     optional). Mirrors ``_ExprTkPrinter`` term-for-term in C syntax; every
@@ -3336,12 +3355,16 @@ def _make_c_printer():
                 return f"(1.0/sqrt({self._print(b)}))"
             if e == -S.One:
                 return f"(1.0/({self._print(b)}))"
-            if e.is_Number and not b.is_number:
+            if e.is_number:
                 # The ExprTk printer writes ``(b)^(e)``, and ExprTk raises b to
                 # a constant integer e of at most 60 either way by repeated
                 # multiplication, so the C multiplies in its order (#1802). A
-                # constant base it folds with std::pow, as the C's pow() does.
-                n = int_power(float(e))
+                # base it folds to a constant it raises with std::pow, as the
+                # C's pow() does. Both turn on what ExprTk folds the twin's
+                # text to: ``sqrt(16)`` is 4, and ``mratio(1,2,3)``, a function
+                # the engine registers, is no constant.
+                exponent = Folded("constant", float(e)) if e.is_Integer else _twin_folded(e)
+                n = multiplied_power(_twin_folded(b), exponent)
                 if n is not None:
                     return int_power_c(self._print(b), n)
             return f"pow({self._print(b)}, {self._print(e)})"

@@ -218,12 +218,17 @@ does (both below). The printer carries what C reads differently from ExprTk:
   generated source's transcription of `fast_exp`, and `1.0 / bngsim_ipow(x, n)`
   for a negative `n`, for `x^n` and `pow(x, n)` alike. Whether the exponent is
   such a constant, and which, is what ExprTk folds it to when it parses:
-  `_expr_c.folded_value` follows its folds (`x^(1+2)` and `x^if(1,3,y)` are
+  `_expr_c.folded` follows its folds (`x^(1+2)` and `x^if(1,3,y)` are
   `x^3`; `x^rint(3)` is not, since ExprTk never folds a function the engine
   registers). A constant base, as `2^3` or `_pi^3`, ExprTk folds with
-  `std::pow`, and the C's `pow()` is that. The derivatives' printers (SymPy's
-  and the saturable family's) write their powers the same way, so the compiled
-  and interpreted Jacobians agree too. `%` is `fmod`. A bracket that changes
+  `std::pow`, and the C's `pow()` is that. So is a base or an exponent that a
+  constant zero times or over a name or a call makes constant (#1514's folds):
+  `(0*y+1.1)^7` is `std::pow`'s and `x^(0*y+3)` is `x^3`, though the C still
+  computes the zero as written. The derivatives' printers (SymPy's and the
+  saturable family's) write their powers the same way, deciding from the
+  ExprTk text each hands the engine (`x^sqrt(16)` is `x^4`, and
+  `mratio(1,2,3)^3` multiplies, since the engine's own functions never fold),
+  so the compiled and interpreted Jacobians agree too. `%` is `fmod`. A bracket that changes
   the order of two operations is kept (`a-(b-c)`, `a*(b/c)`), and the others
   are dropped.
 - **An `if` that is all of another's false branch continues one `?:` chain**
@@ -241,8 +246,9 @@ does (both below). The printer carries what C reads differently from ExprTk:
 ExprTk rewrites some more of the arithmetic when it parses, and there the C
 computes the text as written, as the C before #1919 did. Two such differences
 are filed. ExprTk folds a literal zero operand (`0*x` is 0 and `x/0` NaN
-whatever `x` is), where the C computes it (#1514); an exponent that only such a
-fold makes constant (`x^(0*y+3)`) is still `pow()`. And it regroups: `(a/b)/c`
+whatever `x` is), where the C computes it (#1514); a power over such a fold
+follows ExprTk (above), but where only ExprTk's forms of three operands fold
+it (`0*(y+1+z)`) it does not. And it regroups: `(a/b)/c`
 is `a/(b*c)` and `(c0*v)*c1` is `(c0*c1)*v`, among about a hundred rules, so
 `a/3/7` parts in the last bit, and `y/b/a` can be finite interpreted and `inf`
 compiled (#2169).

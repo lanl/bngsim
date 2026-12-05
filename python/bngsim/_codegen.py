@@ -488,7 +488,13 @@ _compile_counter = itertools.count()
 # Jacobian printers, which wrote n of 1 to 4 as a product, x^4 in another order).
 # The source digest already moves; the bump is for an install whose digest is
 # empty. Invalidate v46.
-_CODEGEN_VERSION = "47"
+# v48: the review of #1802 — the power choice reads ExprTk's folds of a zero
+# operand over a name or a call (#1514), an overflowing negative constant with
+# its sign, and the derivative printers' constant exponents and bases from the
+# ExprTk text they hand the engine; a constant-folding error no longer costs a
+# model its C. The source digest already moves; the bump is for an install
+# whose digest is empty. Invalidate v47.
+_CODEGEN_VERSION = "48"
 
 
 # Modules whose *source* determines the emitted C. ``_codegen`` holds the

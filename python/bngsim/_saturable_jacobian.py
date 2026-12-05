@@ -50,7 +50,7 @@ from collections.abc import Set as AbstractSet
 # pure-Python (no SymPy at import); the time placeholder must match so the
 # codegen C resolver maps it to the time variable identically for both paths.
 from bngsim._codegen import _PY_KEYWORD_PARAM_NAMES
-from bngsim._expr_c import int_power, int_power_c
+from bngsim._expr_c import folded_text_value, int_power, int_power_c
 from bngsim._jacobian import _TIME_SYM, _inline_functions
 
 # Unary functions whose derivative is known and emittable. ``ln`` canonicalizes
@@ -894,7 +894,9 @@ def _emit_c_pow(b, e, resolve_symbol) -> str:
     ``-1`` → a reciprocal, and a constant integer power of at most 60 either way
     over a base that reads a name → ExprTk's repeated multiplication, in its
     order (``_emit_exprtk`` writes ``(b)^(e)``, which ExprTk computes so, #1802);
-    else ``pow``, as ExprTk's std::pow."""
+    else ``pow``, as ExprTk's std::pow. An exponent that reads no name but is
+    no number, ``sqrt(16.0)``, is the constant ExprTk folds the twin's text to
+    (#1802)."""
     bs = _emit_c(b, resolve_symbol)
     if _is_num(e):
         ev = e[1]
@@ -904,9 +906,11 @@ def _emit_c_pow(b, e, resolve_symbol) -> str:
             return f"(1.0/sqrt({bs}))"
         if ev == -1.0:
             return f"(1.0/({bs}))"
-        n = int_power(ev)
-        if n is not None and _reads_a_name(b):
-            return int_power_c(bs, n)
+    else:
+        ev = None if _reads_a_name(e) else folded_text_value(_emit_exprtk(e))
+    n = None if ev is None else int_power(ev)
+    if n is not None and _reads_a_name(b):
+        return int_power_c(bs, n)
     return f"pow({bs}, {_emit_c(e, resolve_symbol)})"
 
 
