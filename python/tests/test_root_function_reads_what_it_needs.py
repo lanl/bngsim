@@ -163,8 +163,9 @@ def test_a_group_exprtk_folds_is_no_variable_of_the_residual():
     variable, ExprTk would raise ``A`` to it with std::pow, where the
     condition's ``A^(-3)`` is 1/(A*A*A), and the two part in the last bit. With
     ``x`` between the two, the residual then took the side the condition did
-    not, at a third of the ``A`` tried (lanl/bngsim #1802). A group that reads
-    a variable is still computed once."""
+    not, at a third of the ``A`` tried (lanl/bngsim #1802). So does a group
+    ExprTk folds through a zero it computes first, ``(1-1)*x`` or
+    ``log(1)*x``. A group ExprTk does not fold is still computed once."""
     import random
 
     model = bngsim.Model.from_antimony_string(
@@ -174,8 +175,13 @@ def test_a_group_exprtk_folds_is_no_variable_of_the_residual():
         "A^(-3) > x + z^(-3)",
         "A^(1+2) > x + z^(1+2)",
         "A^sqrt(9) > x + z^sqrt(9)",
-        # A group that reads a variable but that ExprTk folds, by its zero.
+        # A group that reads a variable but that ExprTk folds, by its zero,
+        # written or computed, or by a power of 0.
         "A^(0*x-3) > x + z^(0*x-3)",
+        "A^((1-1)*x-3) > x + z^((1-1)*x-3)",
+        "A^(log(1)*x-3) > x + z^(log(1)*x-3)",
+        "A^((2<1)*x-3) > x + z^((2<1)*x-3)",
+        "A^(x^(1-1)*3) > x + z^(x^(1-1)*3)",
     ):
         source, program = model._core._state_switch_residual_program(cond)
         assert source and program == "", (cond, program)
@@ -183,21 +189,25 @@ def test_a_group_exprtk_folds_is_no_variable_of_the_residual():
     assert ":= (A+x);" in program and "^(-3)" in program, program
     _, program = model._core._state_switch_residual_program("(A+0.5*x)^3 > (A+0.5*x)*z")
     assert ":= (A+0.5*x);" in program, program
-    cond = "A^(-3) > x + z^(-3)"
-    rng = random.Random(1802)
-    apart = 0
-    for _ in range(400):
-        a = rng.uniform(0.85, 0.95)
-        multiplied, powered = 1.0 / (a * a * a), math.pow(a, -3.0)
-        if multiplied == powered:
-            continue
-        apart += 1
-        # x + z^(-3) is the smaller of the two, so the condition holds where
-        # ExprTk's 1/(A*A*A) is the larger.
-        model._core.set_param("x", min(multiplied, powered) - 0.125)
-        residual, _ = model._core._state_switch_residual_values(cond, 0.0, [a])
-        assert (residual > 0) == (multiplied > powered), (a, residual)
-    assert apart > 50
+    for cond in (
+        "A^(-3) > x + z^(-3)",
+        "A^((1-1)*x-3) > x + z^((1-1)*x-3)",
+        "A^(log(1)*x-3) > x + z^(log(1)*x-3)",
+    ):
+        rng = random.Random(1802)
+        apart = 0
+        for _ in range(400):
+            a = rng.uniform(0.85, 0.95)
+            multiplied, powered = 1.0 / (a * a * a), math.pow(a, -3.0)
+            if multiplied == powered:
+                continue
+            apart += 1
+            # x + z^(-3) is the smaller of the two, so the condition holds
+            # where ExprTk's 1/(A*A*A) is the larger.
+            model._core.set_param("x", min(multiplied, powered) - 0.125)
+            residual, _ = model._core._state_switch_residual_values(cond, 0.0, [a])
+            assert (residual > 0) == (multiplied > powered), (cond, a, residual)
+        assert apart > 50
 
 
 def test_a_chain_of_rules_under_a_switch_costs_what_the_chain_does():
