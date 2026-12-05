@@ -468,10 +468,12 @@ def _check_clocks(probe: _Probe, table) -> dict:
     the clocks at rate 0 held and every other species (the clocks a reaction
     makes among them) and the time moved, a clock's derivative is one number,
     and 0 for one no reaction makes. A rate that reads a made clock, which
-    grows, is not one number."""
+    grows, is not one number. ``clock_rates`` holds the rate each clock
+    checked was found at, by species."""
     wrong, checked = [], 0
+    found: dict[int, float] = {}
     if not len(table.clocks):
-        return {"clocks_wrong": wrong, "clocks_checked": 0}
+        return {"clocks_wrong": wrong, "clocks_checked": 0, "clock_rates": found}
     np = probe.np
     moved = np.ones(probe.n, dtype=bool)
     moved[[c.species for c in table.clocks if not c.made]] = False
@@ -487,6 +489,7 @@ def _check_clocks(probe: _Probe, table) -> dict:
         if not runs:
             continue
         checked += 1
+        found[c.species] = runs[0][0]
         size = max(abs(v) for r in runs for v in r)
         varies = any(max(r) - min(r) > 1e-9 * size for r in runs)
         held_moves = not c.made and size != 0.0
@@ -499,7 +502,7 @@ def _check_clocks(probe: _Probe, table) -> dict:
                     "rates": [[float(f"{v:.6g}") for v in r] for r in runs],
                 }
             )
-    return {"clocks_wrong": wrong, "clocks_checked": checked}
+    return {"clocks_wrong": wrong, "clocks_checked": checked, "clock_rates": found}
 
 
 def _deciding_if(tree, path, st):
@@ -736,6 +739,18 @@ def _engine_checks(model, text, table, trees, salt: bytes) -> dict:
     return out
 
 
+def _rate_class(rates: list[float | None]) -> str:
+    """The rate the clocks a switch reads were found at: 0, 1, another, or
+    unchecked where the engine gave none."""
+    if any(r is None for r in rates):
+        return "rate unchecked"
+    if all(r == 0.0 for r in rates):
+        return "rate 0"
+    if all(abs(r - 1.0) <= 1e-12 for r in rates):
+        return "rate 1"
+    return "another rate"
+
+
 def _today_clocks_missed(model, table, switch_condition_scope) -> list[dict]:
     """Today's unit-rate counters that the table has no clock for: D7's
     clocks hold every one of today's."""
@@ -820,6 +835,7 @@ def check_one(path: Path) -> dict:
     reasons = collections.Counter()
     here_only: list[dict] = []
     classes = collections.Counter()
+    clock_matched: list[tuple] = []
     matched = matched_trigger = 0
     for s, k in zip(table, switch_keys, strict=True):
         if k & listed:
@@ -828,6 +844,8 @@ def check_one(path: Path) -> dict:
             matched += 1
             lists = sorted({src for src, _, tk, _ in today_keys if tk & k})
             classes[f"{s.reads} | {'+'.join(lists)}"] += 1
+            if s.reads == "clock":
+                clock_matched.append((s, "+".join(lists)))
             continue
         if k & event_keys:
             # In an event's trigger, which today roots on as a whole: the
@@ -845,7 +863,17 @@ def check_one(path: Path) -> dict:
         if not (k & all_here)
     ]
     t1 = time.perf_counter()
-    row.update(_engine_checks(model, text, table, trees, path.read_bytes()))
+    engine = _engine_checks(model, text, table, trees, path.read_bytes())
+    rates = engine.pop("clock_rates", {})
+    row.update(engine)
+    # Each clock switch on today's lists by the rate its clocks were found at,
+    # and whether an event sets one.
+    event_set = {c.species for c in table.clocks if c.event_set}
+    clock_classes = collections.Counter(
+        f"{lists} | {_rate_class([rates.get(i) for i in sorted(s.clocks)])}"
+        + (", set by an event" if event_set & set(s.clocks) else "")
+        for s, lists in clock_matched
+    )
     row["today_clocks_missed"] = _today_clocks_missed(model, table, switch_condition_scope)
     row["seconds_probe"] = round(time.perf_counter() - t1, 3)
     row.update(
@@ -866,6 +894,7 @@ def check_one(path: Path) -> dict:
         today_only=today_only,
         today_unread=unread,
         classes=dict(classes),
+        clock_classes=dict(clock_classes),
         marks=[
             {
                 "switch": repr(table[m.switch]),
@@ -1059,7 +1088,14 @@ def summary(path: str, show: int) -> None:
     )
     with_switches = [r for r in built if r["n_switches"]]
     total = collections.Counter()
-    for key in ("by_reads", "by_kind", "by_where", "here_only_reasons", "classes"):
+    for key in (
+        "by_reads",
+        "by_kind",
+        "by_where",
+        "here_only_reasons",
+        "classes",
+        "clock_classes",
+    ):
         c = collections.Counter()
         for r in built:
             c.update(r.get(key, {}))
