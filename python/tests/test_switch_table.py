@@ -1636,6 +1636,22 @@ def test_a_loaded_model_is_read_through_its_core():
     assert {m.text.split("^")[1] for m in table.marks} == {"n", "(n-1)"}
 
 
+def test_the_oracle_reads_a_far_change_centered_only_where_the_signs_hold():
+    """The oracle reads a crossing's far change over the wide bracket and
+    over one as wide centered on the near bracket, where the residual has
+    the near ends' signs at its ends, so the centered one holds the same
+    crossing: ``x`` does, and ``x*x``, above 0 at both, does not."""
+    probe = object.__new__(_oracle()._KindProbe)
+    probe.value = lambda point, x, g: g(x)
+    lo, hi = (-1e-9, -1e-9), (1e-9, 1e-9)
+    wide = ((-1e-9, -1e-9), (1.0, 1.0))
+    assert probe.far(None, lo, hi, wide, lambda x: x) == [
+        (-1e-9, 1.0),
+        pytest.approx((-0.5, 0.5)),
+    ]
+    assert probe.far(None, lo, hi, wide, lambda x: x * x) == [(-1e-9, 1.0)]
+
+
 def test_the_discontinuity_suite_declares_every_switch_the_table_holds():
     assert _oracle().suite() == 0
 
