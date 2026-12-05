@@ -714,6 +714,23 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
     assert {(m.text, m.on_surface) for m in table.marks} == {("1/(X-c)", True)}
 
 
+@pytest.mark.parametrize(
+    ("text", "marks"),
+    [
+        # MODEL0847999575's ICamax, a flux through a channel: X/(exp(X) - 1)
+        # holds the factor X, but tends to 1 at X = 0, so X = 0 is no part
+        # of its surface, and the division there is no mark on it.
+        ("if(X/(exp(X) - 1) >= 0, 0, X/(exp(X) - 1))", set()),
+        ("if(X*Y/(exp(X) - 1) > 0, 1/(exp(X) - 1), 0)", set()),
+        # Where the other factor is finite, the part is one.
+        ("if(X*Y/(exp(Y) + 1) > 0, 1/(exp(X) - 1), 0)", {(0, 0, "/", True)}),
+        ("if(X/(exp(Y) - 1) > 0, 1/(exp(X) - 1), 0)", {(0, 0, "/", True)}),
+    ],
+)
+def test_a_mark_on_the_surface_is_on_a_part_shown_to_be_one(text, marks):
+    assert _marks(text)[1] == marks
+
+
 def test_a_mark_follows_a_function_a_branch_reads():
     table = _table("sqrt(X - c)", "if(X > c, f0, 0)")
     (m,) = table.marks

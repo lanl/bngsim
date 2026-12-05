@@ -805,7 +805,8 @@ def _solved(p: _Poly, g: _Poly, v: tuple, model: _Model) -> _Poly | None:
 def _vanishes_on(p: _Poly, g: _Poly, model: _Model, mode: str = "all") -> bool:
     """Whether ``p`` is 0 on the surface ``g = 0``. ``mode`` is ``"all"``: on
     every component, shown (a comparison's kind); ``"any"``: on some
-    component, shown (a branch not finite on its surface); or ``"loose"``: on
+    component shown to be a part of the surface, shown (a branch not finite on
+    its surface); or ``"loose"``: on
     some component, every factor read as free and finite and a pole of ``p``
     on it read as a 0 (a branch held past its surface, where a wrong mark
     costs only a check)."""
@@ -820,6 +821,13 @@ def _vanishes_on(p: _Poly, g: _Poly, model: _Model, mode: str = "all") -> bool:
     m = _multiple(p, g)
 
     def zero(c: _Component) -> bool:
+        # A branch is marked not finite on the surface only on a part shown to
+        # be one: g's other factors finite there, so that g is 0 there and
+        # not 0/0. V/(exp(V) - 1) holds the factor V, but is not 0 at V = 0.
+        if mode == "any" and not all(
+            _factor_finite_on(f, e, c, model, 0) for mono in g for f, e in mono
+        ):
+            return False
         if m is not None and _finite_quotient(m, c, model, strict):
             return True
         return _zero_on(p, c, model, strict)
