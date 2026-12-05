@@ -41,8 +41,8 @@ expression's own names, oriented so that its first side holds where g > 0;
 |---|---|---|---|---|---|
 | `a > b`, `a >= b` | 1 | a − b | `>`, `>=` | g = 0 | a jump, or a bend where the `if` it decides is continuous |
 | `a < b`, `a <= b` | 1 | b − a | `>`, `>=` | g = 0 | as above |
-| `a == b`, `a != b`, `equal`, `not_equal` | 1 | a − b | `==`, `!=` | g = 0 | a jump |
-| a value read as a truth value, as in `if(x, 1, 2)` | 1 | x | `!=` | g = 0 | a jump |
+| `a == b`, `a != b`, `equal`, `not_equal` | 1 | a − b | `==`, `!=` | g = 0 | as above |
+| a value read as a truth value, as in `if(x, 1, 2)` | 1 | x | `!=` | g = 0 | as above |
 | `max(a₁, …, aₙ)`, `min(…)` | n − 1, a left fold | max: the larger of the first k against the next; min: the next against the smaller | `>=` | g = 0 | a bend |
 | `abs(u)` | 1 | u | `>=` | g = 0 | a bend |
 | `sgn(u)`, `sign(u)` | 1 | u | `>` | g = 0 | a jump |
@@ -52,7 +52,7 @@ expression's own names, oriented so that its first side holds where g > 0;
 | `mod(a, b)`, `a % b` | 1 | a/b | | each integer | a jump |
 | `clamp(lo, v, hi)` | 2 | v − lo, hi − v | `>=` | g = 0 | bends |
 | `iclamp(lo, v, hi)` | 3 | v − lo, hi − v, lo + hi − 2v | `>`, `>`, `>=` | g = 0 | a bend at either bound, a jump from lo to hi at their midpoint |
-| `inrange(lo, v, hi)` | 2 | v − lo, hi − v | `>=` | g = 0 | jumps |
+| `inrange(lo, v, hi)` | 2 | v − lo, hi − v | `>=` | g = 0 | as a comparison |
 | a table function, `tfun(…)` or `tfun_<name>()` | 1 | its index | | each knot | a jump (`step`) or a bend (`linear`) |
 
 `==` and `!=` compare exactly. `equal` and `not_equal` compare within ExprTk's
@@ -79,6 +79,11 @@ parameters followed. Anything it cannot show is a jump.
 - **The surface's parts.** g is m·g′, m the product every term of g holds. Each
   factor of m, and g′ where it is a sum, is a part of the surface: `X*Y > 0` has
   two, X = 0 and Y = 0, and the difference must be 0 on both.
+- **Poles.** g can change sign through a pole as well as a zero, and the `if`
+  switches there too: `1 - c/X` at X = 0, where `if(1 - c/X > 0, X - c, 0)`
+  jumps by c. So where g holds a factor to a negative power that may be 0, the
+  difference must be 0 on that factor's zero set as on a part, and g may hold
+  no factor that may be infinite (a log, a `tan`, a power a parameter sets).
 - **0 on a part.** A term holding a positive power of a factor that is 0 on the
   part is 0 there. The other terms must cancel where the part is solved for a
   factor it holds, every power of that factor in them a whole multiple of the
@@ -91,18 +96,37 @@ parameters followed. Anything it cannot show is a jump.
   solved, holds only names the part does not read (`X + Y` at X = c is
   `c + Y`). A log, a division the polynomial could not take in, and a power a
   parameter sets are finite where their arguments are shown finite and, for
-  the first two, not 0.
+  the first two, not 0; `root(x, n)` where n is not 0 either.
+- **A built-in's value on a part.** Where a built-in's argument is shown 0 on
+  the part, it is put in at its value there: `sin(u)`, `tan(u)`, `sqrt(u)` and
+  their kin are 0, `exp(u)`, `cos(u)` and `cosh(u)` are 1, and `log(u)` is 0
+  where u is 1. So `if(X > c, sin(X - c)*Y, 0)` and
+  `if(X > c, exp(X - c) - 1, 0)` are bends. `exp(X) - exp(c)` is not shown 0 at
+  X = c, nor is `abs(X) - abs(c)`.
 - **For every value.** Names are read as free: each can take any value,
   whatever another holds. A quantity of parameters alone is read as neither 0
-  nor infinite. So what is shown holds for every value of the parameters, at
-  every point of the surface, but on a set of measure zero:
+  nor infinite. So what is shown holds for every value of the parameters and
+  the start, at every point of the surface, but on a set of measure zero:
   `if(X > c, (X - c)/Y, 0)` is a bend, though at Y = 0 its branch is 0/0.
+  Names are free only where they are: the names in a proof must read linearly
+  independent sums of species (SBML's loader gives a species under an
+  assignment rule an observable of its own name beside the species it reads),
+  and every other factor must read nothing another does. A factor that holds a
+  step, a clamp or a choice (`floor`, `max`, an `if`) may hold one value over
+  a whole region, so it is not free either: `if(X > c, (X - c)/max(Y - d, 0), 0)`
+  is a jump. A parameter's value and a species' start are free too, so a
+  threshold met only at one of them is not read: `if(X > c, (X - c)/(X - d), 0)`
+  is a bend, though it jumps where d = c, and a clock made at rate 1 from 0 is
+  read apart from `time()`, though it equals it.
 
 So `if(X > c, X - c, 0)`, `if(X > c, X, c)`, `if(X > c, (X - c)^1.5, 0)`,
 `if(2*X > c, X - c/2, 0)`, `if(X^0.5 > c, X^0.5 - c, 0)` and
 `if(X > c, (X - c)/(X + c), 0)` are bends. `if(X > c, X, d)`,
-`if(X > c, 1/(X - c), 0)`, `if(X^0.5 > c, X - c, 0)`, `if(X > 0, X/(X + X^2), 0)`
-and `if(X*Y > 0, X, 0)` are jumps.
+`if(X > c, 1/(X - c), 0)`, `if(X^0.5 > c, X - c, 0)`, `if(X > 0, X/(X + X^2), 0)`,
+`if(X*Y > 0, X, 0)` and `if(X/Y > c, X - c*Y, 0)` are jumps.
+
+An equality, a truth value and `inrange` are read the same way: `if(X == c, X, c)`
+is a bend.
 
 Reading a bend as a jump restarts the run where it need not; reading a jump as
 a bend would carry the sensitivities across it without the jump's correction
@@ -170,7 +194,18 @@ side.
 where its argument is 0 (a log, a division), which D8 refuses rather than
 helps. A wrong mark there refuses a run that would have been fine, so the mark
 must be shown as a bend is: the argument 0 on some part of the surface, its
-other factors finite there.
+other factors finite there. The part must be shown to be one too: the
+residual's other factors finite on it, so that the residual is 0 there, not
+0/0. MODEL0847999575's `ICamax` holds `V/(exp(2*V/RT) - 1)`, whose factor V
+does not make V = 0 a part of its surface: it tends to a number there.
+
+Either way, an argument is marked only where the pass shows it 0 on the
+surface, a built-in's value there put in as for a bend: `sqrt(sin(X - c))`,
+`sqrt(log(X/c))` and `log(exp(X - c) - 1)` are marked past `X > c`. An argument
+0 there only by a function's value at the threshold, as `exp(X) - exp(c)`,
+`sqrt(X) - sqrt(c)` or `abs(X) - abs(c)`, or by a second name for what the
+surface reads, is not. A branch left unmarked fails as a named non-finite value
+where it is not finite, not as a wrong result.
 
 A power a parameter sets (`X^n`) is read as one that may not be whole. A switch
 that reads only parameters has no crossing, and none of its branches is marked.
@@ -195,11 +230,13 @@ readings takes time linear in the size of a nest:
 | `max(max(…), i)` | 4,000 | 0.1 s |
 
 D8's marks are not linear. They pair each `if` with each restricted operation
-in its branches and in the functions they read, so a nest whose every `if`
-holds one takes time that grows as the square of its depth. A nest of
-`if(X > i, sqrt(X - i), …)`, or a chain of functions written that way, takes
-1.1 s at a depth of 500, 4.4 s at 1,000 and 17 s at 2,000. No model on hand
-comes near: the slowest table in the corpus takes 0.9 s.
+(a root, a log, a division, a power that may not be whole) in its branches and
+in the functions they read, so a nest whose every `if` holds one takes time
+that grows as the square of its depth. A nest of `if(X > i, sqrt(X - i), …)`,
+or a chain of functions written that way, takes 1.1 s at a depth of 500, 4.2 s
+at 1,000 and 16 s at 2,000; one of `if(X > i, (X - i)/(Y + i), …)`, which marks
+nothing, 0.9 s at 1,000 and 8 s at 4,000. No model on hand comes near: the
+slowest table in the corpus takes 0.9 s.
 
 ## How it is checked
 
@@ -224,12 +261,14 @@ comes near: the slowest table in the corpus takes 0.9 s.
   what the pass decides. It checks three things at random states and times:
   - no switch's residual moves where its reading says it cannot (time, a
     species other than the clocks, any species);
-  - each clock's rate, the other species and the time moved, is one number, and
-    0 for a clock no reaction makes;
-  - no comparison listed as a bend has an `if` that jumps where the walk finds
-    its surface.
+  - each clock's rate, the other species, the clocks a reaction makes and the
+    time moved, is one number, and 0 for a clock no reaction makes;
+  - no comparison listed as a bend decides an `if` whose two branches differ
+    where the walk finds its surface, through a zero of the residual or a
+    pole, at every crossing the walk finds.
 
-  These share nothing with the pass but its parser and its residuals.
+  These share nothing with the pass but its parser and its residuals. They are
+  one-sided: a part of a surface no walk crosses is not read.
 - **Over the corpus.** The tests run both checks over every model git tracks.
   The oracle's
   [README](https://github.com/lanl/bngsim/blob/main/parity_checks/switch_table/README.md)
