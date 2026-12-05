@@ -229,6 +229,28 @@ class TestTheDocumentedModuleList:
         )
 
 
+# The CI legs that build the generated C another way (the MIR JIT, MSVC), and
+# whose path filters say they list every module of _CODEGEN_SOURCE_MODULES.
+_LEGS_ON_THE_GENERATED_C = ("mir.yml", "windows-tail.yml", "windows-klu.yml")
+
+
+@pytest.mark.parametrize("workflow", _LEGS_ON_THE_GENERATED_C)
+def test_each_leg_on_the_generated_c_fires_on_every_module_that_writes_it(workflow):
+    """A module in ``_CODEGEN_SOURCE_MODULES`` decides the C of every compiled
+    model, so a change to it alone must run the legs that compile that C
+    otherwise. #1919 added ``_expr_tree`` and ``_expr_c`` to the tuple and not to
+    these filters, so a change to the C printer alone ran none of them."""
+    root = _source_root()
+    path = root / ".github" / "workflows" / workflow if root is not None else None
+    if path is None or not path.is_file():
+        pytest.skip(".github/workflows not in this checkout")
+    text = path.read_text(encoding="utf-8")
+    missing = [n for n in cg._CODEGEN_SOURCE_MODULES if f'"python/bngsim/{n}.py"' not in text]
+    assert not missing, f"{workflow}'s path filter lacks " + ", ".join(
+        f"python/bngsim/{n}.py" for n in missing
+    )
+
+
 def _sens_run_key(net: str) -> str:
     """The key a ``sensitivity_params`` + ``codegen=True`` run looks its ``.so`` up
     under: the model prepared the way ``Simulator`` prepares it first."""

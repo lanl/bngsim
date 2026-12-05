@@ -991,7 +991,8 @@ EXPRESSION_TABLES = {
     "test_codegen_exprtk_functions.py": 123,
     "test_codegen_comparison_is_a_double.py": 41,
     "test_codegen_signed_exponent.py": 40,
-    "test_codegen_nary_minmax.py": 37,
+    # 29 since #1919: its expected outputs are C now, which ExprTk does not read
+    "test_codegen_nary_minmax.py": 29,
     "test_jax_unmapped_functions.py": 26,
     "test_boolean_used_as_number.py": 5,
     "test_condition_compared_to_one.py": 7,

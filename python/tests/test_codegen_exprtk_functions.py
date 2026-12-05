@@ -21,9 +21,10 @@ The MIR JIT refused it by name, so under automatic codegen a model the cc path
 ran fell over instead.
 
 Each function is now C transcribed from its ``*_impl`` in exprtk.hpp, the names
-resolve, and anything the translator still has no C for declines while the
-expression is in hand, before any compiler sees it. The oracle throughout is the
-interpreter (``codegen=False``): at the level of one expression, bit for bit.
+resolve, and anything the C printer (``bngsim._expr_c``, since #1919) has no C
+for declines while the expression is in hand, before any compiler sees it. The
+oracle throughout is the interpreter (``codegen=False``): at the level of one
+expression, bit for bit.
 """
 
 from __future__ import annotations
@@ -245,21 +246,18 @@ def test_every_function_is_one_the_engine_accepts(name):
 
 
 def test_the_list_covers_every_exprtk_function_c_does_not_have():
-    """Every name in exprtk.hpp's base_function_list is either here, rewritten
-    by an older rule, or a <math.h> call of the same meaning. A function added
-    upstream without C fails this rather than reaching a compiler."""
+    """Every name in exprtk.hpp's base_function_list is either here or one the
+    C printer writes. A function added upstream without C fails this rather
+    than reaching a compiler."""
     header = Path(__file__).resolve().parents[2] / "third_party" / "exprtk" / "exprtk.hpp"
     if not header.is_file():
         pytest.skip("exprtk.hpp not found beside the tests")
     text = header.read_text(errors="replace")
     start = text.index("static const std::string base_function_list[]")
     names = set(re.findall(r'"(\w+)"', text[start : text.index("};", start)]))
-    handled = (
-        set(FUNCTIONS)
-        | set(cg._ENGINE_CALL_NAMES)
-        | cg._C_CALLS_AS_WRITTEN
-        | {name for name, (rep, _) in cg._BUILTIN_IDENT_MAP.items() if rep != name}
-    )
+    from bngsim._expr_c import C_FUNCTIONS
+
+    handled = set(FUNCTIONS) | C_FUNCTIONS
     # Not numeric: a string match and an assignment, which no rate law holds.
     assert names - handled == {"like", "swap"}
 
@@ -426,9 +424,7 @@ def test_text_with_no_implicit_product_is_left_alone(text):
 
 # What a name is decides what a bracket after it is: a product after a variable
 # (a scalar of the model, or a constant), a call after anything else.
-_LOOKUP = cg._build_ident_lookup_model(
-    {"k": "p[0]"}, {}, {"A": "obs[0]", "B": "obs[1]"}, {"g": "func[0]"}
-)
+_LOOKUP = cg._ScalarNames({"k", "A", "B", "g", "_pi"})
 
 
 @pytest.mark.parametrize(

@@ -15,9 +15,9 @@ and forward sensitivities while the interpreter evaluated it without complaint â
 and ``A^+n`` is a spelling a modeller is entitled to write.
 
 ExprTk folds a run of unary signs the ordinary way (``--n`` is ``n``, ``+-n`` is
-``-n``) and allows spaces between them. The scan now collects that run, reduces
-it to one effective sign, and takes the operand after it â€” a parenthesised group
-or a bare token, the same two forms the unsigned path already handled.
+``-n``) and allows spaces between them. The expression tree reads the run as
+ExprTk does (#1918), and the C is printed from the tree (#1919): a power's
+exponent is an operand like any other, signed or not.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ def test_the_issue_expression():
         ("x^- - 2", "pow(p[0], 2.0)"),
         # a sign in front of a parenthesised exponent, which used to lose both
         ("x^-(y+2)", "pow(p[0], -(p[1]+2.0))"),
-        ("x^+(y+2)", "pow(p[0], (p[1]+2.0))"),
+        ("x^+(y+2)", "pow(p[0], p[1]+2.0)"),
         # and in front of a scientific-notation literal, whose own sign is not
         # part of the run (GH #240)
         ("x^+1e-3", "pow(p[0], 1e-3)"),
@@ -80,7 +80,7 @@ def test_each_sign_form(expr, want):
         # unsigned exponents are untouched
         ("x^2", "pow(p[0], 2.0)"),
         ("x^y", "pow(p[0], p[1])"),
-        ("x^(y+2)", "pow(p[0], (p[1]+2.0))"),
+        ("x^(y+2)", "pow(p[0], p[1]+2.0)"),
         # a binary operator after a complete exponent still belongs outside it
         ("x^y-3", "pow(p[0], p[1])-3.0"),
         ("x^2+3", "pow(p[0], 2.0)+3.0"),

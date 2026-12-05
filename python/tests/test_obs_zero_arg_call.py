@@ -37,8 +37,8 @@ import numpy as np
 import pytest
 from bngsim import Model, Simulator
 from bngsim._codegen import (
-    _build_ident_lookup_model,
-    _translate_expr_to_c,
+    _c_names,
+    _rate_law_c,
     generate_combined_from_model,
 )
 from bngsim._jacobian import (
@@ -101,36 +101,37 @@ class TestObsZeroArgCall:
         assert math.isfinite(result.species[-1, 1])
 
 
-class TestIdentLookupEatsEmptyParens:
-    """Unit: every *model* name in the codegen identifier table eats a trailing
-    `()`, because every one of them denotes a C scalar. Only the built-ins that
-    map to real C functions/operators keep their parens. (There were two tables
-    until #803 retired the ``.net`` emitter's.)"""
+class TestModelNamesEatEmptyParens:
+    """Unit: every *model* name the generated C reads eats a trailing `()`,
+    because every one of them denotes a C scalar, as the engine's
+    strip_empty_parens drops them. The built-ins that map to real C functions
+    keep their arguments. (There were two tables until #803 retired the
+    ``.net`` emitter's; since #1919 the expression tree reads ``k()`` as the
+    symbol.)"""
 
     def test_model_path(self):
-        lookup = _build_ident_lookup_model(
+        lookup = _c_names(
             {"k1": "p[0]"},
             {"A()": "y[0]"},
             {"Atot": "obs[0]"},
             {"plain": "func[0]"},
             {"rate_of__A": "current_derivs[0]"},
         )
-        assert _translate_expr_to_c("k1()*Atot()", lookup) == "p[0]*obs[0]"
-        assert _translate_expr_to_c("plain()", lookup) == "func[0]"
-        assert _translate_expr_to_c("rate_of__A()", lookup) == "current_derivs[0]"
+        assert _rate_law_c("k1()*Atot()", lookup) == "p[0]*obs[0]"
+        assert _rate_law_c("plain()", lookup) == "func[0]"
+        assert _rate_law_c("rate_of__A()", lookup) == "current_derivs[0]"
         # ``_pi``/``_e`` are remapped *constants* on the ExprTk evaluator, so
         # strip_empty_parens() strips them there as well.
-        assert _translate_expr_to_c("_pi()", lookup) == "M_PI"
+        assert _rate_law_c("_pi()", lookup) == "M_PI"
 
     def test_c_function_builtins_keep_their_parens(self):
         """The strip must not touch a name that really is a call: `abs`, `ln`,
-        `rint`, `max`/`min` take arguments, and an unknown identifier (math.h)
-        passes through whole."""
-        lookup = _build_ident_lookup_model({"k1": "p[0]"}, {}, {"Atot": "obs[0]"}, {})
-        assert _translate_expr_to_c("abs(Atot)", lookup) == "fabs(obs[0])"
-        assert _translate_expr_to_c("ln(Atot)", lookup) == "log(obs[0])"
-        assert _translate_expr_to_c("max(Atot,k1)", lookup) == "bngsim_max(obs[0],p[0])"
-        assert _translate_expr_to_c("tanh(Atot)", lookup) == "tanh(obs[0])"
+        `max`/`min` and the <math.h> functions take arguments."""
+        lookup = _c_names({"k1": "p[0]"}, {}, {"Atot": "obs[0]"}, {})
+        assert _rate_law_c("abs(Atot)", lookup) == "bngsim_abs(obs[0])"
+        assert _rate_law_c("ln(Atot)", lookup) == "log(obs[0])"
+        assert _rate_law_c("max(Atot,k1)", lookup) == "bngsim_max(obs[0], p[0])"
+        assert _rate_law_c("tanh(Atot)", lookup) == "tanh(obs[0])"
 
 
 class TestZeroArgCallSymbolicDifferentiation:

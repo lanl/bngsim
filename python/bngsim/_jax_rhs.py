@@ -246,8 +246,8 @@ _JAX_CONSTANTS: dict[str, str] = {
     "_pi": "jnp.pi",
     "_e": "jnp.e",
     # The bare spelling of the clock. `time()` is parked above as _CLOCK_SYM;
-    # the engine accepts `time` without parentheses too, and _BUILTIN_IDENT_MAP
-    # (the C path) maps it the same way. (`t()` is not the clock — issue #659.)
+    # the engine accepts `time` without parentheses too, and the C printer
+    # (_expr_c) reads it the same way. (`t()` is not the clock — issue #659.)
     "time": "t",
 }
 
