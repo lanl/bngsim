@@ -71,6 +71,7 @@ from ._expr_tree import (
     Compare,
     Const,
     Delay,
+    ExpressionSyntaxError,
     Func,
     If,
     Logic,
@@ -81,9 +82,19 @@ from ._expr_tree import (
     TableFunction,
     Time,
     fold,
+    parse,
 )
 
-__all__ = ["C_FUNCTIONS", "NoCForm", "folded_value", "int_power", "int_power_c", "ipow", "to_c"]
+__all__ = [
+    "C_FUNCTIONS",
+    "NoCForm",
+    "folded_text_value",
+    "folded_value",
+    "int_power",
+    "int_power_c",
+    "ipow",
+    "to_c",
+]
 
 
 class NoCForm(ValueError):
@@ -301,9 +312,12 @@ def int_power_c(base: str, n: int) -> str:
 # never folds it). Two of its other folds are kept here, as they reach an
 # exponent: x^0 is 1 whatever x is, and a short-circuit & with a constant 0
 # operand is 0, | with a constant non-zero one 1 (synthesize_shortcircuit_
-# expression). Its folds of a literal zero operand of + - * / are not: the C
-# computes those as written (#1514), and an exponent made constant only by one
-# still prints as pow().
+# expression). So are its folds of a constant zero times or over a name, a call
+# and the other nodes _zero_folds_over names (#1514): 0*y+1.1 is the constant
+# 1.1 to ExprTk, raised with std::pow, and x^(0*y+3) is x^3. The C still
+# computes the zero as written (#1514); only the power follows ExprTk. Past
+# those ExprTk's forms of three and four operands decide, and an exponent or a
+# base that only one of them would fold stays as it was.
 _ENGINE_FUNCTIONS = frozenset(("ln", "rint", "round", "sign", "tgamma", "mratio"))
 
 
@@ -357,16 +371,25 @@ def _whole(fn: Callable[[float], float]) -> Callable[[float], float]:
 
 
 def _c_pow(a: float, b: float) -> float:
+    odd = math.isfinite(b) and math.fmod(b, 2.0) in (1.0, -1.0)
     if a == 0.0 and b < 0.0:
         # C's pole: +-inf, which Python's pow refuses.
-        odd = math.isfinite(b) and math.fmod(b, 2.0) in (1.0, -1.0)
         return math.copysign(math.inf, a) if odd else math.inf
-    return _libm(math.pow)(a, b)
+    try:
+        return math.pow(a, b)
+    except ValueError:
+        return math.nan
+    except OverflowError:
+        # An infinity, negative for a negative base to an odd power:
+        # (-1e200)^3 is -inf, as C's pow and ExprTk's fold have it.
+        return -math.inf if a < 0.0 and odd else math.inf
 
 
-def _roundn(v: float, n: float) -> float:
-    if not math.isfinite(n):
-        return math.nan  # (int)floor(n) is undefined in C
+def _roundn(v: float, n: float) -> float | None:
+    if not math.isfinite(n) or not -(2.0**31) <= math.floor(n) < 2.0**31:
+        # (int)floor(n) is undefined in C, and machines differ: 0 digits on
+        # x86-64, 16 on arm64 for a large n. No value is claimed.
+        return None
     p = 10.0 ** max(0, min(16, int(math.floor(n))))
     if v < 0.0:
         return _whole(math.ceil)((v * p) - 0.5) / p
@@ -375,7 +398,8 @@ def _roundn(v: float, n: float) -> float:
 
 def _root(v: float, n: float) -> float:
     if v < 0.0:
-        odd = n == _whole(math.trunc)(n) and math.fmod(n, 2.0) != 0.0
+        # fmod of an infinite n is NaN, as C's is: root(-8, 1/0) is -1.
+        odd = n == _whole(math.trunc)(n) and _libm(math.fmod)(n, 2.0) != 0.0
         return -_c_pow(-v, _ieee_div(1.0, n)) if odd else math.nan
     return _c_pow(v, _ieee_div(1.0, n))
 
@@ -429,7 +453,7 @@ def _product(args: list[float]) -> float:
 
 # Each ExprTk function's value, as the C this printer writes for it computes it
 # (and so ExprTk, which the tests hold that C to).
-_FOLD: dict[str, Callable[[list[float]], float]] = {
+_FOLD: dict[str, Callable[[list[float]], float | None]] = {
     **{
         name: (lambda fn: lambda a: fn(*a))(_libm(getattr(math, name)))
         for name in (
@@ -522,6 +546,86 @@ def _power_folds(base: float | None, exponent: float | None) -> float | None:
     return _c_pow(base, exponent)
 
 
+def _zero_folds_over(x: Node) -> bool:
+    """Whether ExprTk folds a constant zero times ``x``, ``x`` times it, zero
+    over ``x`` or ``x`` over it, where ``x`` is not a constant: where it reads
+    ``x`` as a variable or as a node of its own, a call, the clock, a negation,
+    a conditional, or a power it multiplies out (synthesize_cov_expression,
+    synthesize_cob_expression and their twins). Not where ``x`` is one of its
+    nodes of a name and a name or a constant, ``y+1`` or ``y<z`` or ``y^2``
+    (which is ``y*y``): those it takes into a form of three operands first, and
+    computes the zero. Past those, ExprTk's forms of three and four operands
+    decide (``0*(y+1+z)`` folds, ``0*(y*2*3)`` does not), and this claims no
+    fold."""
+    x = _as_exprtk_keeps(x)
+    if isinstance(x, (Sym, Time, Call, Neg, If)):
+        return True
+    if isinstance(x, Func) and x.name not in ("pow", "mod"):
+        return True
+    if isinstance(x, Arith) and x.op == "^":
+        base, exponent = x.left, x.right
+    elif isinstance(x, Func) and x.name == "pow":
+        base, exponent = x.args
+    else:
+        return _bare_name(x)
+    value = folded_value(exponent)
+    n = None if value is None else int_power(value)
+    if n is None:
+        return False  # std::pow over a name, or a node ExprTk keeps whole
+    if isinstance(base, Sym):
+        return n != 2  # y^1 is y, y^2 is y*y, y^n else multiplies
+    return folded_value(base) is None
+
+
+# The functions of any number of arguments that ExprTk reduces to their one
+# argument when they have one (vararg_function's single-branch case).
+_ONE_ARGUMENT_IS_THE_ARGUMENT = frozenset(("avg", "max", "min", "mul", "sum"))
+
+
+def _as_exprtk_keeps(x: Node) -> Node:
+    """The node ExprTk keeps for ``x``, which is not a constant: the branch an
+    ``if`` with a constant condition takes, the argument of ``max(x)`` and its
+    kin, ``x`` for ``-(-x)``."""
+    while True:
+        if isinstance(x, If):
+            cond = folded_value(x.cond)
+            if cond is None:
+                return x
+            x = x.then if _true(cond) else x.otherwise
+        elif isinstance(x, Neg) and isinstance(x.operand, Neg):
+            x = x.operand.operand
+        elif isinstance(x, Func) and x.name in _ONE_ARGUMENT_IS_THE_ARGUMENT and len(x.args) == 1:
+            x = x.args[0]
+        else:
+            return x
+
+
+def _bare_name(x: Node) -> bool:
+    """Whether ExprTk leaves ``x`` as the name alone: ``y+0``, ``0+y``,
+    ``1*y``, ``y*1`` and ``y/1`` (synthesize_voc_expression and
+    synthesize_cov_expression)."""
+    if not isinstance(x, Arith) or x.op not in ("+", "*", "/"):
+        return False
+    unit = 0.0 if x.op == "+" else 1.0
+    if isinstance(x.left, Sym) and folded_value(x.right) == unit:
+        return True
+    return x.op != "/" and isinstance(x.right, Sym) and folded_value(x.left) == unit
+
+
+def _zero_fold(n: Arith, left: float | None, right: float | None) -> float | None:
+    """What ExprTk folds ``n``, a product or a quotient with a constant zero on
+    one side and no constant on the other, to when it parses it (#1514): 0 for
+    ``0*x``, ``x*0`` and ``0/x``, NaN for ``x/0``, or None where it computes
+    it (:func:`_zero_folds_over`)."""
+    if n.op not in ("*", "/"):
+        return None
+    if left == 0.0 and right is None and _zero_folds_over(n.right):
+        return 0.0
+    if right == 0.0 and left is None and _zero_folds_over(n.left):
+        return 0.0 if n.op == "*" else math.nan
+    return None
+
+
 def _folds_to(n: Node, values: list[float | None]) -> float | None:
     """The double ExprTk folds ``n`` to when it parses it, given what each of
     its children folds to (None for a child that is not a constant), or None
@@ -535,7 +639,7 @@ def _folds_to(n: Node, values: list[float | None]) -> float | None:
         if n.op == "^":
             return _power_folds(left, right)
         if left is None or right is None:
-            return None
+            return _zero_fold(n, left, right)
         return _ARITH_FOLD[n.op](left, right)
     if isinstance(n, Compare):
         left, right = values
@@ -572,6 +676,17 @@ def folded_value(node: Node) -> float | None:
     is not a constant to ExprTk (it reads a name, the clock or a call, or a
     function the engine registers)."""
     return fold(node, _folds_to)  # type: ignore[return-value]
+
+
+def folded_text_value(text: str) -> float | None:
+    """:func:`folded_value` of ExprTk text: what a derivative printer's ExprTk
+    twin hands the engine as a power's exponent, which the printer's C must
+    raise to as ExprTk does. None where ExprTk folds it to no constant, or
+    where the tree does not read it."""
+    try:
+        return folded_value(parse(text))
+    except (ExpressionSyntaxError, ArithmeticError, ValueError):
+        return None
 
 
 # ─── Operators ────────────────────────────────────────────────────────────────
@@ -751,6 +866,13 @@ def to_c(node: Node | AlgebraicEquation, refs: Mapping[str, str]) -> str:
         # Each node's C, and the value ExprTk folds it to: a power reads its
         # operands' to choose its C.
         values = [v for _, v in kids]
-        return combine(n, [c for c, _ in kids], values), _folds_to(n, values)
+        try:
+            value = _folds_to(n, values)
+        except (ArithmeticError, ValueError):
+            # A fold this module gets wrong costs a power its last bit at
+            # most, never the model its C (test_expr_c holds folded_value,
+            # which does raise, to the engine).
+            value = None
+        return combine(n, [c for c, _ in kids], values), value
 
     return fold(node, both)[0]  # type: ignore[index]

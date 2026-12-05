@@ -267,7 +267,10 @@ def test_every_function_folds_but_the_engines_own():
 
 # A point on each side of every function's turns, as arguments of one, two and
 # three: the fold of each is held to the engine's value there.
-_FOLD_ARGS = ("2.5", "-1.25", "0", "-0", "3", "0.3", "1e-3", "-7", "1e300", "1", "-1", "-800")
+_FOLD_ARGS = (
+    "2.5", "-1.25", "0", "-0", "3", "0.3", "1e-3", "-7", "1e300", "1", "-1", "-800", "1/0",
+    "-1/0", "0/0",
+)  # fmt: skip
 
 
 def test_the_folded_value_is_the_engines(tmp_path):
@@ -289,7 +292,9 @@ def test_the_folded_value_is_the_engines(tmp_path):
         "2^3", "1.1^3", "_pi^3", "(-8)^(1/3)", "0^-1", "(-0)^-3", "2^0.5", "7%3", "-7%0",
         "1/0", "-1/0", "0/0", "1<2", "2==2", "0 nand 1", "1 xor 1", "0 xnor 0",
         "if(0,1,2)", "if(1,3,a)", "a^0", "(a+1)^0", "0 & a", "a & 0", "2 | a", "a | -1",
-        "1 & 2", "0 | 0", "max(2,a)^0",
+        "1 & 2", "0 | 0", "max(2,a)^0", "(-10)^401", "(-1e200)^3", "pow(-1e200,3)",
+        "(-1e-200)^-3", "(1e200)^3", "root(-8,1/0)", "root(-8,-1/0)", "0*a", "a*0", "0/a",
+        "a/0", "(0*a+1.1)", "0*sin(a)",
     ]  # fmt: skip
     rng = random.Random(1802)
     for _ in range(1500):
@@ -301,14 +306,97 @@ def test_the_folded_value_is_the_engines(tmp_path):
             continue
         tree = parse(text, symbols={"a"})
         value = folded_value(tree)
+        digits = text[:-1].split(",")[1] if text.startswith("roundn(") else None
+        if digits in ("1/0", "-1/0", "0/0", "1e300"):
+            # C's (int) of a digit count past an int is undefined: no value is
+            # claimed, and machines differ.
+            assert value is None, text
+            continue
         assert value is not None, text
         engine = _engine_at(probe, text, [{"a": 0.37}, {"a": -2.0}])
         assert same_double(engine[0], engine[1]), (text, engine)
         assert same_double(value, engine[0]), (text, value, engine[0])
         checked += 1
     assert checked > 600, checked
-    for text in ("a", "a+0", "0*a", "time()", "rint(2)", "sign(-3)", "ln(1)", "a^1", "if(a,1,1)"):
+    for text in (
+        "a", "a+0", "0*(a+1)", "time()", "rint(2)", "sign(-3)", "ln(1)", "a^1", "if(a,1,1)",
+    ):  # fmt: skip
         assert folded_value(parse(text, symbols={"a"})) is None, text
+
+
+# What a constant zero multiplies or divides (#1514): ExprTk folds it over a
+# name, a call, the clock, a negation, a conditional and a power it multiplies
+# out, and computes it over its nodes of a name and a name or a constant and
+# its forms of three operands.
+_ZERO_OVER = [
+    "a", "-a", "--a", "sin(a)", "time()", "if(a,1,2)", "a^3", "(a+1)^2", "a^-2", "max(a,2)",
+    "(a+0)", "(0+a)", "(1*a)", "(a*1)", "(a/1)", "a^1", "-(a+1)", "abs(a)", "pow(a,3)",
+    "(a+1)", "(a*2)", "(2-a)", "(a^2)", "pow(a,2)", "(a^2.5)", "(2^a)", "mod(a,2)", "(a%2)",
+    "(a<1)", "(a*2*3)", "(a+1+a)", "(-a+1)", "(sin(a)+1)", "(a-0)", "(1/a)",
+    # What ExprTk reduces to a child first: the child decides.
+    "if(1,a+1,2)", "if(0,2,a+1)", "if(1,a,2)", "if(1,sin(a),2)", "max(a+1)", "min(a+1)",
+    "sum(a+1)", "avg(a*2)", "mul(a+1)", "max(a)", "sum(sin(a))", "-(-(a+1))", "-(-a)",
+    "-(-(-(a+1)))", "mand(a+1)", "mor(a+1)", "abs(a+1)", "max(a+1,2)",
+]  # fmt: skip
+
+
+def test_folded_value_claims_a_zero_fold_only_where_exprtk_makes_it(tmp_path):
+    """Where :func:`folded_value` folds a constant zero operand of * or /, the
+    engine folds it too, to the same value: it is held to the engine where a
+    zero computed and a zero folded part, at an infinite or a NaN ``a``. Where
+    it claims none, ExprTk may still fold one (its forms of three operands,
+    ``0*(a+1+a)``), and a power over it is #1514's."""
+    probe = T.Probe(tmp_path, {"a"})
+    points = [{"a": v} for v in (math.inf, -math.inf, math.nan, 1.5, -0.0)]
+    claimed = []
+    for x in _ZERO_OVER:
+        for zero in ("0", "-0", "(1-1)", "0.0"):
+            for text in (f"{zero}*{x}", f"{x}*{zero}", f"{zero}/{x}", f"{x}/{zero}"):
+                if not probe.accepts(text):
+                    continue
+                value = folded_value(parse(text, symbols={"a"}))
+                if value is None:
+                    continue
+                claimed.append(text)
+                for engine in _engine_at(probe, text, points):
+                    assert same_double(engine, value), (text, value, engine)
+    assert len(claimed) > 400, len(claimed)
+    for text in ("0*a", "a*0", "0/a", "0*sin(a)", "0*-a", "0*a^3", "0*(a+0)"):
+        assert folded_value(parse(text, symbols={"a"})) == 0.0, text
+    assert math.isnan(folded_value(parse("a/0", symbols={"a"})))
+    for text in (
+        "0*(a+1)", "(a*2)*0", "0*a^2", "0*(2^a)", "0*(a<1)", "0*(a*2*3)", "0*if(1,a+1,2)",
+        "0*max(a+1)", "0*-(-(a+1))",
+    ):  # fmt: skip
+        assert folded_value(parse(text, symbols={"a"})) is None, text
+
+
+@needs_cc
+def test_a_power_over_a_folded_zero_raises_as_exprtk_does(tmp_path):
+    """A base or an exponent that ExprTk folds to a constant through a zero
+    operand (#1514) is raised as ExprTk raises it: ``(0*y+1.1)^7`` with
+    std::pow, the constant it is, and ``x^(0*y+3)`` by repeated
+    multiplication. The C printed ``bngsim_ipow`` for the first and ``pow()``
+    for the second, each a last bit off at some x. And an exponent that
+    overflows to an infinity of either sign is read with its sign:
+    ``(-1e200)^3 < 0`` is 1. At finite y, where the C's zero is ExprTk's."""
+    names = ["x", "y"]
+    texts = [
+        "(0*y+1.1)^7", "(y*0+1.1)^7", "(0/y+1.1)^5", "(sin(y)*0+1.1)^7", "pow(0*y+1.1,7)",
+        "x^(0*y+3)", "x^(y*0+3)", "x^(0*y-2)", "pow(x,0*y+5)", "(0*(y+1)+x)^3",
+        "x^((-1e200)^3<0)", "x^(2+((-1e200)^3<0))", "x^(3*((-1e-200)^-3<0))", "x^((-10)^401>0)",
+        "y*root(-8,1/0)",
+    ]  # fmt: skip
+    points = [{"x": x, "y": y} for x in _POWER_X[:12] + _POWER_X[20:40] for y in (0.5, -3.0)]
+    probe = T.Probe(tmp_path, set(names))
+    refs = {n: f"p[{i}]" for i, n in enumerate(names)}
+    lib = _Compiled(tmp_path, [to_c(parse(t, symbols=set(names)), refs) for t in texts], 2)
+    compiled = _compiled_at(lib, names, points)
+    for j, text in enumerate(texts):
+        engine = _engine_at(probe, text, points)
+        for k, point in enumerate(points):
+            assert same_double(engine[k], compiled[k][j]), (text, point, engine[k], compiled[k][j])
+    assert not same_double(math.pow(1.1, 7), _expr_c.ipow(1.1, 7))  # the point reaches it
 
 
 # The points the powers are held to the engine at: the 20% to 50% of x where
@@ -413,10 +501,24 @@ def test_the_derivative_printers_raise_to_integer_powers_as_exprtk_does(tmp_path
         x ** sp.Float(3.0), sp.pi**3 * x, sp.diff(x**4 / (K**4 + x**4), x),
     ):  # fmt: skip
         pairs.append((J.sympy_to_c(expr, refs.get), J.sympy_to_exprtk(expr)))
-    for law in ("x^4/(K^4+x^4)", "y*x^-3", "x^9*y^2", "x^61"):
-        partial = N.differentiate_rate_law_native(law, {}, {"x"}, {"y", "K"})
+    # A base the engine never folds (its own mratio), and exponents that fold
+    # to an integer from a text that is no number.
+    for law, wrt in (
+        ("mratio(1,2,3)^3*x^2", "x"), ("y*x^(log(8)/log(2))", "y"), ("x^2.0*y", "x"),
+        ("y*x^sqrt(16)", "y"),
+    ):  # fmt: skip
+        partial = J.differentiate_rate_law(law, {}, {"x", "y"}, {"K"})
+        assert partial is not None and wrt in partial, law
+        pairs.append((J.sympy_to_c(partial[wrt], refs.get), J.sympy_to_exprtk(partial[wrt])))
+    for law, wrt in (
+        ("x^4/(K^4+x^4)", "x"), ("y*x^-3", "x"), ("x^9*y^2", "x"), ("x^61", "x"),
+        ("y*x^sqrt(16)", "x"), ("y*x^sqrt(16)", "y"), ("y*x^(exp(0)*3)", "y"),
+        ("y*x^log(exp(3))", "x"),
+    ):  # fmt: skip
+        observables = {"x", wrt}
+        partial = N.differentiate_rate_law_native(law, {}, observables, {"y", "K"} - observables)
         assert partial is not None, law
-        pairs.append((N.emit_c(partial["x"], refs.get), N.emit_exprtk(partial["x"])))
+        pairs.append((N.emit_c(partial[wrt], refs.get), N.emit_exprtk(partial[wrt])))
     assert all(c is not None and text is not None for c, text in pairs), pairs
     assert any("bngsim_ipow" in c for c, _ in pairs)
     lib = _Compiled(tmp_path, [c for c, _ in pairs], len(names))

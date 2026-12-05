@@ -157,6 +157,49 @@ def test_the_residual_reads_as_it_is_written(law):
     assert exact >= 0.75 * total
 
 
+def test_a_group_exprtk_folds_is_no_variable_of_the_residual():
+    """A group read twice that ExprTk folds to a constant, ``(-3)`` or
+    ``sqrt(9)``, stays as it is written in the residual's program: as a
+    variable, ExprTk would raise ``A`` to it with std::pow, where the
+    condition's ``A^(-3)`` is 1/(A*A*A), and the two part in the last bit. With
+    ``x`` between the two, the residual then took the side the condition did
+    not, at a third of the ``A`` tried (lanl/bngsim #1802). A group that reads
+    a variable is still computed once."""
+    import random
+
+    model = bngsim.Model.from_antimony_string(
+        "species A = 0.9; x = 1.3; z = 2; k = 1; J1: A -> ; k*A"
+    )
+    for cond in (
+        "A^(-3) > x + z^(-3)",
+        "A^(1+2) > x + z^(1+2)",
+        "A^sqrt(9) > x + z^sqrt(9)",
+        # A group that reads a variable but that ExprTk folds, by its zero.
+        "A^(0*x-3) > x + z^(0*x-3)",
+    ):
+        source, program = model._core._state_switch_residual_program(cond)
+        assert source and program == "", (cond, program)
+    _, program = model._core._state_switch_residual_program("(A+x)^(-3) > x + (A+x)*z^(-3)")
+    assert ":= (A+x);" in program and "^(-3)" in program, program
+    _, program = model._core._state_switch_residual_program("(A+0.5*x)^3 > (A+0.5*x)*z")
+    assert ":= (A+0.5*x);" in program, program
+    cond = "A^(-3) > x + z^(-3)"
+    rng = random.Random(1802)
+    apart = 0
+    for _ in range(400):
+        a = rng.uniform(0.85, 0.95)
+        multiplied, powered = 1.0 / (a * a * a), math.pow(a, -3.0)
+        if multiplied == powered:
+            continue
+        apart += 1
+        # x + z^(-3) is the smaller of the two, so the condition holds where
+        # ExprTk's 1/(A*A*A) is the larger.
+        model._core.set_param("x", min(multiplied, powered) - 0.125)
+        residual, _ = model._core._state_switch_residual_values(cond, 0.0, [a])
+        assert (residual > 0) == (multiplied > powered), (a, residual)
+    assert apart > 50
+
+
 def test_a_chain_of_rules_under_a_switch_costs_what_the_chain_does():
     """BIOMD0000000385's shape, made larger. A re-run of the model with the
     switch costs a few times one without it (the root search reads the
