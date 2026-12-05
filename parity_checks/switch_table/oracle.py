@@ -682,6 +682,28 @@ class _KindProbe:
             return None
         return (lo, hi), wide
 
+    def far(self, point, lo, hi, wide, g) -> list[tuple[float, float]]:
+        """The brackets a far reading is made at: ``wide``, and one as wide
+        centered on the near one ``(lo, hi)``, where the residual ``g`` has
+        the near ends' signs at its ends. A change is read at its largest
+        over the two. The bisection may leave the near bracket at the edge
+        of the wide one, and that end at the base the line starts from, a
+        point no less special than a draw: with every species 0 there, a
+        rate 0 at both ends of ``wide`` by coincidence would read a change
+        that shrinks as a jump. The centered one alone would read ``abs(X -
+        c)`` the same at both its ends."""
+        out = [(wide[0][0], wide[1][0])]
+        half = 0.5 * abs(wide[1][0] - wide[0][0])
+        mid = 0.5 * (lo[0] + hi[0])
+        step = half if hi[0] > lo[0] else -half
+        a, b = mid - step, mid + step
+        ga, gb = self.value(point, a, g), self.value(point, b, g)
+        if ga is None or gb is None or ga == 0.0 or gb == 0.0:
+            return out
+        if (ga > 0) == (lo[1] > 0) and (gb > 0) == (hi[1] > 0):
+            out.append((a, b))
+        return out
+
     def bracket(self, point, lo, hi, texts) -> str | None:
         """The verdict at a sign change, bisected to rounding, or ``None``
         where :meth:`narrow` gives none."""
@@ -690,6 +712,7 @@ class _KindProbe:
         if got is None:
             return None
         (lo, hi), wide = got
+        fars = self.far(point, lo, hi, wide, g)
 
         def apart(x):
             """The branches at ``x``, and how far apart they are; ``None``
@@ -699,7 +722,7 @@ class _KindProbe:
             return None if a is None or b is None else (abs(a - b), max(abs(a), abs(b)))
 
         near = [d for d in (apart(lo[0]), apart(hi[0])) if d is not None]
-        far = [d for d in (apart(wide[0][0]), apart(wide[1][0])) if d is not None]
+        far = [d for d in (apart(x) for pair in fars for x in pair) if d is not None]
         if not near or not far:
             return None
         verdict = _shrinks(near, far)
@@ -709,11 +732,15 @@ class _KindProbe:
         for text in readers:
             if verdict == "jump":
                 break
-            ends = [self.value(point, x, text) for x in (lo[0], hi[0], wide[0][0], wide[1][0])]
-            if any(v is None for v in ends):
+            ends = [self.value(point, x, text) for x in (lo[0], hi[0])]
+            far_ends = [(self.value(point, x, text), self.value(point, y, text)) for x, y in fars]
+            far_ends = [(u, v) for u, v in far_ends if u is not None and v is not None]
+            if any(v is None for v in ends) or not far_ends:
                 continue
-            a, b, wa, wb = ends
-            mine = _shrinks([(abs(a - b), max(abs(a), abs(b)))], [(abs(wa - wb), 0.0)])
+            a, b = ends
+            mine = _shrinks(
+                [(abs(a - b), max(abs(a), abs(b)))], [(abs(u - v), 0.0) for u, v in far_ends]
+            )
             if _VERDICT_RANK[mine] > _VERDICT_RANK[verdict]:
                 verdict = mine
         return verdict
@@ -725,7 +752,8 @@ _VERDICT_RANK = {"continuous": 0, "unclear": 1, "jump": 2}
 def _shrinks(near, far) -> str:
     """Whether a difference read beside a surface, as ``(difference,
     size)`` at the bracket's two ends, shrinks with the bracket from
-    ``far``, read at a bracket a million times as wide."""
+    ``far``, read at brackets a million times as wide
+    (:meth:`_KindProbe.far`), at its largest there."""
     d_near = max(d for d, _ in near)
     d_far = max(d for d, _ in far)
     size = max(v for _, v in near)
@@ -920,17 +948,21 @@ class _RateProbe(_KindProbe):
                 self.beside_a_jump += 1
                 return None
         np = self.probe.np
-        ends = [self.probe.at(*point(x)) for x in (lo[0], hi[0], wide[0][0], wide[1][0])]
-        if any(e is None for e in ends):
+        fars = self.far(point, lo, hi, wide, texts[0])
+        ends = [self.probe.at(*point(x)) for x in (lo[0], hi[0])]
+        far_ends = [(self.probe.at(*point(x)), self.probe.at(*point(y))) for x, y in fars]
+        if any(e is None for e in ends) or any(u is None or v is None for u, v in far_ends):
             return None
-        a, b, wa, wb = ends
-        finite = np.isfinite(a) & np.isfinite(b) & np.isfinite(wa) & np.isfinite(wb)
+        a, b = ends
+        finite = np.isfinite(a) & np.isfinite(b)
+        for u, v in far_ends:
+            finite &= np.isfinite(u) & np.isfinite(v)
         if not finite.any():
             return None
         worst = "continuous"
         for i in np.flatnonzero(finite):
             near = [(abs(a[i] - b[i]), max(abs(a[i]), abs(b[i])))]
-            verdict = _shrinks(near, [(abs(wa[i] - wb[i]), 0.0)])
+            verdict = _shrinks(near, [(abs(u[i] - v[i]), 0.0) for u, v in far_ends])
             if _VERDICT_RANK[verdict] > _VERDICT_RANK[worst]:
                 worst = verdict
         return worst
