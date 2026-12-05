@@ -811,19 +811,37 @@ def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
         # is; one a parameter sets may be below 0, infinite where its base
         # is 0, as it is below c here.
         (["(max(0, X - c)^2)^0.75"], ["bend"]),
+        (["pow(max(0, X - c)^2, 0.75)"], ["bend"]),
+        (["max(0, X - c)*(Y - Y)^0"], ["bend"]),
         (["max(0, X - c)^k"], ["jump"]),
         # A built-in of a number is that number: log(10) is no factor that
         # may be 0, but sin(0) is 0.
         (["max(0, X - c)/log(10)"], ["bend"]),
+        (["max(0, X - c)/ln(10)"], ["bend"]),
         (["max(0, X - c)/sin(0)"], ["jump"]),
         # The node's value is read as itself, not as either side, so a side
         # that folds a term away keeps it: this is 0 below c, but near 1
         # just above it, as (X - c)/(exp(X - c) - 1) is.
         (["max(0, X - c)/(exp(X - c) - 1)"], ["jump"]),
+        # The value is finite on the surface only where a side is: here both
+        # sides are infinite there, 0 below c after the exp, infinite above.
+        (["exp(if(X > c, X - c + 1/(X - c), 1/(X - c)))"], ["jump"]),
+        # A term that does not hold the value is the same on both sides, and
+        # need not be shown finite: tan(X) is tan(c) on the surface, finite
+        # but where c is a pole of tan, a set of measure zero.
+        (["tan(X) + max(0, X - c)^2/(k^2 + max(0, X - c)^2)"], ["bend", "bend"]),
+        # A quantity that holds the value is not 0 where a side put in shows
+        # it so: in a power of a sum, 1/(2 - 0) is 1/2.
+        (["log(1/(2 - max(0, X - c)))"], ["bend"]),
         # A copy of the node is the same value, and changes side with it.
         (["max(0, X - c)^2/(k^2 + max(0, X - c)^2)"], ["bend", "bend"]),
         (["max(0, X - c)/(1 - max(0, X - c))"], ["bend", "bend"]),
         (["max(0, X - c)/max(0, X - c)"], ["jump", "jump"]),
+        # A copy is found through a function the expression reads, and each
+        # copy is put in with the side, inside a subtree kept whole too:
+        # exp(0) - 2 is -1.
+        (["max(0, X - c)", "Y*max(0, X - c)/(1 - f0)"], ["bend", "bend"]),
+        (["max(0, X - c)/(exp(max(0, X - c)) - 2)"], ["bend", "bend"]),
         # One that differs only in its residual is another value: where c - d
         # is 1, the divisor is 0 at X = c.
         (["max(0, X - c)/(1 - max(0, X - d))"], ["jump", "bend"]),
