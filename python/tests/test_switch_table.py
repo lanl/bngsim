@@ -925,6 +925,14 @@ def test_a_bend_is_a_jump_where_what_reads_it_jumps(functions, kinds):
         # the condition is Y, 0; where k is -1, Y + k*Y is 0 on all of it.
         (["if(max((X - c)*Y, 0) + Y > 0, 1, 0)"], ["jump", "jump"]),
         (["if(max(X - c, 0) + Y + k*Y > 0, 1, 0)"], ["jump", "jump"]),
+        # A bend made a jump here is a jump whose own residual is read in
+        # turn: the outer max is one, as the condition may be 0 where it
+        # changes side, and its residual is 0 on all of X = c with the inner
+        # max on either side. It comes first, so only reading again finds it.
+        (
+            ["max(max(X - c, 0), (X - c)*Y)", "if(1 + (X - c)*f0 > 0, 1, 0)"],
+            ["jump", "jump", "jump"],
+        ),
         # A bend that reads parameters alone changes side only between runs.
         (["if(max(c, 0) > X, 1, 0)"], ["jump", "bend"]),
         # Integers, and a table's knots, are not read: ceil(max(0, X - c)) is
