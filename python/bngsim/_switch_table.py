@@ -2247,7 +2247,8 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model, reached: dict) -> str:
             p = {(): 1.0}
         if s.construct == "clamp" and s.part == 0 and isinstance(s.node, Func):
             lo, _, hi = s.node.args
-            if not _shown_positive(_poly_add(poly(hi), poly(lo), -1.0), model):
+            gap = _poly_add(poly(hi), poly(lo), -1.0)
+            if gap and not _shown_positive(gap, model):
                 return "jump"
         held = _poles_held(p, g, model) and _edges_held(
             p, s, poly, model, reached, edges=s.construct != "abs"

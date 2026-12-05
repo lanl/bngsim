@@ -165,7 +165,7 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
     # With d below c, clamp gives c below X = c and d above it; at X = d it
     # gives c on both sides. Its bounds must be shown in order for a bend.
     assert (lo.kind, hi.kind) == ("jump", "bend")
-    for text in ("clamp(0, X, 1)", "clamp(c, X, c + 1)", "clamp(0, X, exp(k))"):
+    for text in ("clamp(0, X, 1)", "clamp(c, X, c + 1)", "clamp(0, X, exp(k))", "clamp(c, X, c)"):
         assert [s.kind for s in _table(text)] == ["bend", "bend"], text
     # iclamp is continuous at either bound, and jumps from lo to hi at their
     # midpoint.

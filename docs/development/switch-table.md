@@ -74,9 +74,9 @@ is listed, and read as a jump: its residual jumps at the cut.
 A kink is a bend, unless it can change side at a pole or an edge (below), or
 is a clamp whose bounds may cross. `clamp(lo, v, hi)` with hi below lo is lo
 for v below lo and hi above it; at v = hi it is lo on both sides. So its first
-switch is a bend only where hi − lo is shown above 0, as a sum is (below):
-`clamp(0, X, 1)` and `clamp(c, X, c + 1)` are bends, `clamp(c, X, d)` is a jump
-then a bend. A comparison is a bend only where every expression it decides is continuous across its surface: the `if` it decides has two branches whose
+switch is a bend only where hi − lo is 0 or is shown above 0, as a sum is
+(below): `clamp(0, X, 1)` and `clamp(c, X, c + 1)` are bends, `clamp(c, X, d)`
+is a jump then a bend. A comparison is a bend only where every expression it decides is continuous across its surface: the `if` it decides has two branches whose
 difference is 0 on all of g = 0. The pass shows that from the expression,
 writing both as polynomials over the model's names, functions and derived
 parameters followed. Anything it cannot show is a jump.
