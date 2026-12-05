@@ -41,7 +41,9 @@ delay or priority, and an algebraic equation (#2032, #2033). Each entry is a
   surface itself (contract D8: ``not_finite_past``, ``not_finite_on_surface``,
   and the table's :class:`Mark` records, which say which operation it is);
 * whether the condition, or anything feeding it, reads a delayed value
-  (``delayed``), and whether a reaction's rate reads the switch (``in_rhs``).
+  (``delayed``), and whether the system reads the switch: a reaction's rate,
+  functions and derived parameters followed, or an algebraic equation
+  (``in_rhs``).
 
 **A counter clock** (contract D7) is a species made at a constant rate and
 changed otherwise only by events: no reaction consumes it, and every reaction

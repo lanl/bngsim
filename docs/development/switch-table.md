@@ -134,7 +134,8 @@ clock reads a clock.
 
 `delayed` marks a condition that reads a delayed value, `delay(x, τ)`, itself or
 through what it reads, for the delay solver's breaking points (#525, #505).
-`in_rhs` says whether a reaction's rate reads the switch.
+`in_rhs` says whether the system reads the switch: a reaction's rate, functions
+and derived parameters followed, or an algebraic equation.
 
 `surface` is the id of the first switch with the same surfaces: the same zero
 set of the same residual, up to a factor of a number and parameters, so `x > c`,
