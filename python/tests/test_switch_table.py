@@ -1383,6 +1383,9 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     assert not clean["reads_wrong"] and not clean["clocks_wrong"] and not clean["kinds_wrong"]
     bends = {k: v for k, v in clean["kinds"].items() if k.startswith("bend")}
     assert bends == {"bend: continuous": 3, "bend: unchecked": 1}
+    # The bend at Xo = c shares its surface with jumps, so the rate check
+    # sets those crossings aside rather than blame the bend for them.
+    assert not clean["rates_wrong"] and clean["rates_beside_a_jump"] > 0
 
     for key in (
         "jump:Xo-c",
