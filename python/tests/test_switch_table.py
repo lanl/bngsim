@@ -212,10 +212,13 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         ("if(acos(X) > -c, acos(X) + c, 0)", "jump"),
         ("if(asin(X) > c, asin(X) - c, 0)", "jump"),
         ("if(sqrt(X)*Y > 0, sqrt(X)*Y, 0)", "bend"),
+        # An argument shown not 0 anywhere has no edge to cross.
+        ("if(sqrt(1 + exp(X)) > c, sqrt(1 + exp(X)) - c, 0)", "bend"),
         ("if((X - c)^1.5 > 0, (X - c)^1.5, 0)", "bend"),
         # atan2 jumps across its cut, which no switch holds: from pi to -pi
         # where its first argument changes sign and its second is negative.
         ("if(atan2(X - c, -1) > d, atan2(X - c, -1) - d, 0)", "jump"),
+        ("if(atan2(X - c, -1) > d, Y, Y)", "bend"),
         # A residual solved only where the solved form's divisor is not 0 on
         # it: (X - c)*(Y + 1), written out, is 0 at Y = -1 too, whatever X is.
         ("if(X*Y + X > c*Y + c, X - c, 0)", "jump"),
@@ -746,6 +749,13 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > c, 1/(1/(X - c)), 0)", set()),
         ("if(X > 0, if(Y > 0, 1/X, 0), 0)", set()),
         ("if(X > 0, 1 - exp(c/X), 1)", set()),
+        # A negative power of an infinite value is 0, and one a parameter
+        # sets may be negative. A past mark still holds: past X = 0, 1/X is
+        # negative, and a power that may not be whole of it is not a number.
+        ("if(X > c, (1/(X - c))^(-1), 0)", set()),
+        ("if(X > c, pow(1/(X - c), -1), 0)", set()),
+        ("if(X > 0, (1/X)^k, 0)", {(0, 0, "^", False)}),
+        ("if(X > 0, exp(log(X)), 0)", {(0, 0, "log", False)}),
         # Through a sum, a product, a numerator, a positive power and the
         # built-ins that keep an infinite value one, it does.
         ("if(X > 0, Y/X, 0)", {(0, 0, "/", True)}),
