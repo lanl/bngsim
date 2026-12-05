@@ -352,16 +352,19 @@ unclear.
 A mark is a branch not finite past its own surface (`past`), or on it (`on`),
 which contract D8 has the engine evaluate only on its own side, or refuse. The
 2026-11-29 text scan behind D8 found one model with such a branch,
-BIOMD0000000373. The run holds 275 marks in 116 files. Counted once per model,
-an operation and a switch, they are 210 marks in 111 models: 7 BioModels, 103
-BNGL networks and one in the repository. Marks that differ only in the model
-share a row below, so the table has 94 rows. The pass finds
-more than the scan because it follows functions, reads a power that a parameter
-sets (`X^(a-1)`) as one that may not be whole, and marks a log or a division
-that is not finite on the surface too. Most rows are of two kinds, in many
-variants of a few models: a power onset such as `s^(a-1)` past `t >= on`, and a
-guard such as `if(N > 0, D/N, 0)` or `if(B > 0, ln(B), …)`, whose division or
-log is not finite at N = 0.
+BIOMD0000000373. The run holds 275 marks in 116 files, 72 of them on the
+surface. Counted once per model, an operation and a switch, they are 210 marks
+in 111 models: 7 BioModels, 103 BNGL networks and one in the repository. A model
+is a file's name less a BioModel's `_url` and a network's hash, so a BioModel's
+two copies, and the networks BNG2.pl wrote for BNGL files of one name, are one
+model; a switch is the switch less its number. Marks that differ only in the
+model share a row below, so the table has 94 rows. The pass finds more than the
+scan because it follows functions, reads a power that a parameter sets
+(`X^(a-1)`) as one that may not be whole, and marks a log or a division that is
+not finite on the surface too. Most rows are of two kinds, in many variants of a
+few models: a power onset such as `s^(a-1)` past `t >= on`, and a guard such as
+`if(N > 0, D/N, 0)` or `if(B > 0, ln(B), …)`, whose division or log is not
+finite at N = 0.
 
 68 marks in 27 models are not finite on the surface itself, which D8 refuses
 rather than helps. Only three models hold one in a switch the integration
