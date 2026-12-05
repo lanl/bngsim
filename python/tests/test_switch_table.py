@@ -191,11 +191,31 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         ("if(X > c, 0, c - X)", "bend"),
         ("if(c > X, X - c, 0)", "bend"),
         ("if(X/k > c, X - c*k, 0)", "bend"),
-        # Solved for a power of a name, or of a sum.
-        ("if(X^0.5 > c, X^0.5 - c, 0)", "bend"),
-        ("if(X^(2.0/3.0) > c, k*X^(4.0/3.0) - k*c^2, 0)", "bend"),
-        ("if(1 - k*(c + X)^(2.0/3.0) > d, 1 - k*(c + X)^(2.0/3.0) - d, 0)", "bend"),
+        # Solved for a power of a name, or of a sum. A fractional power is not
+        # a number below 0, where the comparison is false, so the branches
+        # must meet there too.
+        ("if(X^0.5 > c, X^0.5*(X^0.5 - c), 0)", "bend"),
+        ("if(X^(2.0/3.0) > c, k*X^(4.0/3.0) - k*c*X^(2.0/3.0), 0)", "bend"),
+        (
+            "if(1 - k*(c + X)^(2.0/3.0) > d, (c + X)^(2.0/3.0)*(1 - k*(c + X)^(2.0/3.0) - d), 0)",
+            "bend",
+        ),
         ("if(X^0.5 > c, X - c, 0)", "jump"),
+        # Where they do not, the if jumps at the edge for some value of the
+        # parameters: at X = 0 for c < 0, from 0 to -c.
+        ("if(X^0.5 > c, X^0.5 - c, 0)", "jump"),
+        ("if(X^(2.0/3.0) > c, k*X^(4.0/3.0) - k*c^2, 0)", "jump"),
+        ("if(1 - k*(c + X)^(2.0/3.0) > d, 1 - k*(c + X)^(2.0/3.0) - d, 0)", "jump"),
+        ("if(sqrt(X - k) < c, c - sqrt(X - k), 0)", "jump"),
+        ("if(sqrt(X - k) > -c, sqrt(X - k) + c, 0)", "jump"),
+        ("if((X^3)^(1.0/3.0) > c, (X^3)^(1.0/3.0) - c, 0)", "jump"),
+        ("if(acos(X) > -c, acos(X) + c, 0)", "jump"),
+        ("if(asin(X) > c, asin(X) - c, 0)", "jump"),
+        ("if(sqrt(X)*Y > 0, sqrt(X)*Y, 0)", "bend"),
+        ("if((X - c)^1.5 > 0, (X - c)^1.5, 0)", "bend"),
+        # atan2 jumps across its cut, which no switch holds: from pi to -pi
+        # where its first argument changes sign and its second is negative.
+        ("if(atan2(X - c, -1) > d, atan2(X - c, -1) - d, 0)", "jump"),
         # A residual solved only where the solved form's divisor is not 0 on
         # it: (X - c)*(Y + 1), written out, is 0 at Y = -1 too, whatever X is.
         ("if(X*Y + X > c*Y + c, X - c, 0)", "jump"),
@@ -710,8 +730,44 @@ def test_a_branch_is_marked_where_it_feeds_a_restricted_operation_its_residual(t
 
 def test_a_mark_on_the_surface_is_shown_not_read_loosely():
     # 1/(X - c) is not finite at X = c, and 1/(1/(X - c)) is 0 there.
-    table = _table("if(X > c, 1/(1/(X - c)), 0)")
+    table = _table("if(X > c, 1/(1/(X - c)) + 1/(X - c), 0)")
     assert {(m.text, m.on_surface) for m in table.marks} == {("1/(X-c)", True)}
+
+
+@pytest.mark.parametrize(
+    ("text", "marks"),
+    [
+        # An operation not finite on the surface marks its branch there only
+        # where its value reaches the branch's: in a divisor, or under exp,
+        # atan or an if, it may not.
+        ("if(X > 0, k/(1 + c/X), 0)", set()),
+        ("if(X > 0, exp(-1/X), 0)", set()),
+        ("if(X > c, atan(1/(X - c)), 0)", set()),
+        ("if(X > c, 1/(1/(X - c)), 0)", set()),
+        ("if(X > 0, if(Y > 0, 1/X, 0), 0)", set()),
+        ("if(X > 0, 1 - exp(c/X), 1)", set()),
+        # Through a sum, a product, a numerator, a positive power and the
+        # built-ins that keep an infinite value one, it does.
+        ("if(X > 0, Y/X, 0)", {(0, 0, "/", True)}),
+        ("if(X > 0, 1/X + 1, 0)", {(0, 0, "/", True)}),
+        ("if(X > 0, k*log(X), 0)", {(0, 0, "log", False), (0, 0, "log", True)}),
+        ("if(X > 0, -(1/X)^2, 0)", {(0, 0, "/", True)}),
+        ("if(X > 0, abs(sin(1/X)), 0)", {(0, 0, "/", True)}),
+        ("if(X > 0, sqrt(1/X), 0)", {(0, 0, "/", True), (0, 0, "sqrt", False)}),
+        # A function the branch reads counts as written there.
+        ("if(X > 0, f1 + 1, 0)", {(0, 0, "/", True)}),
+        # An operation on a kink's value marks it where its value reaches the
+        # expression's.
+        ("Y/abs(X)", {(0, 0, "/", True), (0, 1, "/", True)}),
+        ("k/(1 + c/abs(X))", set()),
+        ("exp(-c/abs(X))", set()),
+        ("k*log(max(X, 0))", {(0, 0, "log", False), (0, 0, "log", True)}),
+        ("exp(log(max(X, 0)))", {(0, 0, "log", False)}),
+    ],
+)
+def test_a_mark_on_the_surface_is_of_the_branch_s_value(text, marks):
+    texts = [text] if "f1" not in text else [text, "Y/X"]
+    assert _marks(*texts)[1] == marks
 
 
 @pytest.mark.parametrize(
@@ -869,6 +925,9 @@ begin functions
     10 grow() k*Wo
     11 eq() if(equal(Xo,k),1,0)
     12 twice() if((Xo-one)*(Xo-big)>0,Xo-one,0)
+    13 atzero() if(1-c/Xo>0,Xo-c,0)
+    14 atk() if(1/(Xo-k)>0,1,0)
+    15 held() if(1-c/Xo>0,Xo*(Xo-c),0)
 end functions
 begin species
     1 X() 1
@@ -891,6 +950,9 @@ begin reactions
     11 0 5 grow #_R11
     12 1 2 eq #_R12
     13 1 2 twice #_R13
+    14 1 2 atzero #_R14
+    15 1 2 atk #_R15
+    16 1 2 held #_R16
 end reactions
 begin groups
     1 Xo  1
@@ -900,10 +962,61 @@ end groups
 """
 
 
+# U is a clock made at the rate H holds, and H starts at 1 and no reaction
+# changes it: U runs at rate 1.
+_HELD_RATE_NET = """\
+begin parameters
+    1 c  0.5
+end parameters
+begin functions
+    1 rate() Ho
+    2 late() if(Uo>c,1,0)
+end functions
+begin species
+    1 H() 1
+    2 U() 0
+    3 X() 1
+end species
+begin reactions
+    1 0 2 rate #_R1
+    2 3 0 late #_R2
+end reactions
+begin groups
+    1 Ho  1
+    2 Uo  2
+end groups
+"""
+
+
+def test_a_clock_s_rate_is_read_at_the_model_s_own_state(tmp_path):
+    # The engine checks move every species, H among them, so U's rate at
+    # those states is not the model's.
+    path = tmp_path / "held_rate.net"
+    path.write_text(_HELD_RATE_NET)
+    row = _oracle().check_one(path)
+    assert not row.get("clocks_wrong")
+    assert row["clock_classes"]
+    assert all(k.endswith("| rate 1") for k in row["clock_classes"]), row["clock_classes"]
+
+
+def test_the_corpus_walk_skips_a_runs_directory_only_below_the_one_given(tmp_path):
+    import argparse
+
+    root = tmp_path / "runs" / "corpus"
+    (root / "a").mkdir(parents=True)
+    (root / "runs").mkdir()
+    (root / "a" / "kept.net").write_text("kept")
+    (root / "runs" / "output.net").write_text("output")
+    files = _oracle()._files(argparse.Namespace(net=[str(root)], sbml=None))
+    assert [p.name for p in files] == ["kept.net"]
+
+
 def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     """A positive control for the oracle's engine checks. Each of these is
     found: a jump listed as a bend, where the residual changes sign through a
-    zero, through a pole, on one part of a surface of two, at a line's
+    zero, through a pole (at a value no float holds, at 0, and at a
+    parameter's value, where the probe's points land), on one part of a
+    surface of two, at a line's
     second crossing past a first where it is continuous, or where another
     part of the condition hides the jump at the probe's point, and an
     equality's; a switch on a
@@ -911,8 +1024,8 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     species as reading time or a clock); a species whose rate reads state,
     or a clock that grows, listed as a clock; a clock a reaction makes listed
     as one at rate 0; and a unit-rate counter of today's left out of the
-    clocks. The table as the pass builds it is caught by none: a bend
-    continuous through a zero and a pole of its residual, and one whose
+    clocks. The table as the pass builds it is caught by none: bends
+    continuous through a zero and a pole of their residual, and one whose
     residual only jumps (at the floor's surface, which is the floor's), are
     not."""
     import dataclasses
@@ -944,6 +1057,9 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
         ("stair", "floor(Xo)-c"): ("bend", "state"),
         ("eq", "Xo-k"): ("jump", "state"),
         ("twice", "(Xo-one)*(Xo-big)"): ("jump", "state"),
+        ("atzero", "1-c/Xo"): ("jump", "state"),
+        ("atk", "1/(Xo-k)"): ("jump", "state"),
+        ("held", "1-c/Xo"): ("bend", "state"),
     }
     assert [(c.name, c.made) for c in table.clocks] == [("W()", True)]
 
@@ -961,7 +1077,7 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     clean = view()
     assert not clean["reads_wrong"] and not clean["clocks_wrong"] and not clean["kinds_wrong"]
     bends = {k: v for k, v in clean["kinds"].items() if k.startswith("bend")}
-    assert bends == {"bend: continuous": 2, "bend: unchecked": 1}
+    assert bends == {"bend: continuous": 3, "bend: unchecked": 1}
 
     for key in (
         "jump:Xo-c",
@@ -970,6 +1086,8 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
         "part:Xo*(Yo-c)",
         "eq:Xo-k",
         "twice:(Xo-one)*(Xo-big)",
+        "atzero:1-c/Xo",
+        "atk:1/(Xo-k)",
     ):
         wrong = view(**{key: {"kind": "bend"}})["kinds_wrong"]
         owner, residual = key.split(":", 1)

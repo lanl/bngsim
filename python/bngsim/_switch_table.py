@@ -2030,12 +2030,15 @@ def read_switches(text: ModelText) -> SwitchTable:
     def g_of(k: int) -> _Poly:
         return poly(sites[k].residual)
 
-    kinds = [_kind(s, g_of(k), poly, model) for k, s in enumerate(sites)]
+    reached: dict = {}
+    kinds = [_kind(s, g_of(k), poly, model, reached) for k, s in enumerate(sites)]
     reads = [model.reads(s.residual) for s in sites]
     # A switch that reads only parameters has no crossing in a run, and no
     # branch of it is held past its surface.
     crossable = frozenset(k for k, r in enumerate(reads) if r.kind() != "parameter")
-    marks = _marks(sites, exprs, factor_node, kink_sites, if_sites, poly, g_of, model, crossable)
+    marks = _marks(
+        sites, exprs, factor_node, kink_sites, if_sites, poly, g_of, model, crossable, reached
+    )
 
     past: dict[int, set[int]] = {}
     on: set[int] = set()
@@ -2088,7 +2091,7 @@ def read_switches(text: ModelText) -> SwitchTable:
     )
 
 
-def _kind(s: _Site, g: _Poly, poly, model: _Model) -> str:
+def _kind(s: _Site, g: _Poly, poly, model: _Model, reached: dict) -> str:
     """A switch's kind, read from the expression: see the module's
     docstring."""
     if s.construct in _KINKS or (s.construct == "iclamp" and s.part < 2):
@@ -2103,28 +2106,57 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model) -> str:
     if s.deciding_if is None:
         return "jump"
     branches = _poly_add(poly(s.deciding_if.then), poly(s.deciding_if.otherwise), -1.0)
-    if _vanishes_on(branches, g, model, "all") and _poles_held(branches, g, model):
+    if (
+        _vanishes_on(branches, g, model, "all")
+        and _poles_held(branches, g, model)
+        and _edges_held(branches, s, poly, model, reached)
+    ):
         return "bend"
     return "jump"
 
 
+def _edges_held(p: _Poly, s: _Site, poly, model: _Model, reached: dict) -> bool:
+    """Whether ``p``, the difference of an ``if``'s branches, is shown 0 where
+    its condition's residual stops being a number: below 0 for a root's, a
+    fractional power's or a log's argument (``sqrt(X - k)`` below k), past 1
+    or -1 for ``acos``'s and ``asin``'s. There the comparison is false, so the
+    ``if`` may change branch as across a pole. An argument shown not 0
+    anywhere keeps one sign: a number everywhere, or nowhere. ``atan2``
+    jumps across its cut, which no switch of the table holds, so a residual
+    that reads one gives a jump."""
+    if not p:
+        return True
+    for op, w, past, _, _, _ in _ops_reached(s.residual, s.owner, model, reached):
+        if op == "atan2":
+            return False
+        if not past:
+            continue
+        edge = poly(w)
+        if not edge or _nonzero_on(edge, _EVERYWHERE, model, 0):
+            continue
+        parts = _find_components(edge, model)
+        if not parts or not all(_zero_on(p, c, model, True) for c in parts):
+            return False
+    return True
+
+
 def _marks(
-    sites, exprs, factor_node, kink_sites, if_sites, poly, g_of, model, crossable
+    sites, exprs, factor_node, kink_sites, if_sites, poly, g_of, model, crossable, reached
 ) -> list[Mark]:
     """Contract D8's marks. A branch is marked not finite past its surface
     where, held past it, it feeds a restricted operation an argument that is 0
     on the surface, read loosely (see :func:`_vanishes_on`): past it, the
     argument may be below 0. Where it is not (``sqrt(c - X)`` past ``X > c``),
     the mark costs only a check. A branch is marked not finite on its surface
-    where the operation is not finite at 0 and the argument is shown 0 on some
-    part of the surface.
+    where the operation is not finite at 0, its value reaches the branch's (in
+    a kink's case, the expression's: ``k/(1 + c/X)`` is 0 at X = 0), and the
+    argument is shown 0 on some part of the surface.
 
     A comparison is read here where it holds on the side g > 0 (``>``,
     ``>=``, and ``<``, ``<=`` turned round): an equality has no side past its
     surface, and a value read as a truth value none whose branch it picks."""
     marks: list[Mark] = []
     seen: set[tuple] = set()
-    reached: dict = {}
     surfaces: dict[int, tuple | None] = {}
 
     def mark(k: int, side: int, op: str, owner: str, node: Node, past: bool, on: bool) -> None:
@@ -2230,8 +2262,15 @@ def _marks(
     # switched on the same surface), and mark the side whose argument is then
     # 0 on the surface.
     for _, owner, tree in exprs:
+        reaching: set[int] | None = None
         for n in _walk(tree):
             for op, w, past, on in _restricted_args(n):
+                if on:
+                    if reaching is None:
+                        reaching = _reaching(tree)
+                    on = id(n) in reaching
+                if not (past or on):
+                    continue
                 wp = poly(w, True)
                 for f in sorted({h for m in wp for h, _ in m if h[0] == "k"}):
                     for k, side, value in options(factor_node[f]):
@@ -2252,6 +2291,8 @@ def _marks(
             for op, w, past, on, owner, node in _ops_reached(
                 branch, sites[k].owner, model, reached
             ):
+                if not (past or on):
+                    continue
                 wq = poly(w)
                 if _meets(model.poly_support(wq), support):
                     check(k, side, op, owner, node, wq, past, on)
@@ -2263,7 +2304,12 @@ def _ops_reached(root: Node, owner: str, model: _Model, memo: dict) -> frozenset
     parameters it reads, as ``(op, w, past, on, owner, node)``: each node and
     each function read once over a model, into ``memo`` (by node id, with the
     node, and by name), without recursing. In a cycle of functions, a name
-    reached from inside its own body adds nothing."""
+    reached from inside its own body adds nothing.
+
+    ``on`` holds only where the operation's value, not finite at ``w = 0``,
+    reaches ``root``'s (see :func:`_keeps_infinite`). Each ``atan2`` reached
+    is listed too, as ``("atan2", node, False, False, owner, node)``: its value
+    jumps across its cut, where no switch is."""
     by_node = memo.setdefault("nodes", {})
     by_name = memo.setdefault("names", {})
     stack: list[tuple[Node, str, int]] = [(root, owner, _ENTER)]
@@ -2287,10 +2333,68 @@ def _ops_reached(root: Node, owner: str, model: _Model, memo: dict) -> frozenset
             assert _is_name(n)
             by_name[n.name] = by_node[id(model.body(n.name))][1]
         found: set = set()
-        for c in n.children:
-            found |= by_node[id(c)][1]
+        for i, c in enumerate(n.children):
+            if _keeps_infinite(n, i):
+                found |= by_node[id(c)][1]
+                continue
+            for e in by_node[id(c)][1]:
+                if e[2] or e[0] == "atan2":
+                    found.add(e[:3] + (False,) + e[4:])
         if _is_name(n):
             found |= by_name.get(n.name, frozenset())
         found |= {(op, w, past, on, own, n) for op, w, past, on in _restricted_args(n)}
+        if isinstance(n, Func) and n.name == "atan2":
+            found.add(("atan2", n, False, False, own, n))
         by_node[id(n)] = (n, frozenset(found))
     return by_node[id(root)][1]
+
+
+# Built-ins whose value is not a number where an argument is infinite: an
+# argument's infinite value keeps theirs from being one (``exp(-1/X)`` is 0
+# at X = 0, ``atan(1/X)`` is a number).
+_KEEPS_INFINITE = frozenset(
+    (
+        "abs", "acos", "asin", "asinh", "avg", "cos", "cosh", "hypot", "ln", "log",
+        "log10", "log1p", "log2", "mul", "sin", "sinh", "sqrt", "sum", "tan",
+    )
+)  # fmt: skip
+
+
+def _keeps_infinite(n: Node, i: int) -> bool:
+    """Whether an infinite value of ``n``'s ``i``-th child makes ``n``'s value
+    one that is not a number or not finite, for every value of the others: a
+    term of a sum, a factor of a product, a numerator, a power's base to a
+    positive power, and the arguments of :data:`_KEEPS_INFINITE`. A divisor's
+    does not (``k/(1 + c/X)`` is 0 at X = 0), nor does an ``if``'s branch,
+    which its own condition may not take."""
+    if isinstance(n, Neg):
+        return True
+    if isinstance(n, Arith):
+        if n.op in ("+", "-", "*"):
+            return True
+        if n.op in ("/", "%"):
+            return i == 0
+        if n.op == "^":
+            e = _number(n.right)
+            return i == 0 and e is not None and e > 0
+        return False
+    if isinstance(n, Func):
+        if n.name == "pow" and len(n.args) == 2:
+            e = _number(n.args[1])
+            return i == 0 and e is not None and e > 0
+        return n.name in _KEEPS_INFINITE
+    return False
+
+
+def _reaching(tree: Node) -> set[int]:
+    """The ids of the nodes of ``tree`` whose infinite value keeps ``tree``'s
+    from being a finite number (see :func:`_keeps_infinite`)."""
+    out = {id(tree)}
+    stack = [tree]
+    while stack:
+        n = stack.pop()
+        for i, c in enumerate(n.children):
+            if id(c) not in out and _keeps_infinite(n, i):
+                out.add(id(c))
+                stack.append(c)
+    return out

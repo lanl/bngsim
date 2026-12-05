@@ -352,7 +352,8 @@ class _Probe:
 
         self.np = np
         self.core = model._core
-        y0 = np.abs(np.asarray(model.get_state(), dtype=float))
+        self.y0 = np.asarray(model.get_state(), dtype=float)
+        y0 = np.abs(self.y0)
         self.n = len(y0)
         self.clock_idx = np.array(sorted(c.species for c in table.clocks), dtype=int)
         self.is_clock = np.zeros(self.n, dtype=bool)
@@ -469,12 +470,15 @@ def _check_clocks(probe: _Probe, table) -> dict:
     makes among them) and the time moved, a clock's derivative is one number,
     and 0 for one no reaction makes. A rate that reads a made clock, which
     grows, is not one number. ``clock_rates`` holds the rate each clock
-    checked was found at, by species."""
+    checked runs at at the model's own state and time 0, by species."""
     wrong, checked = [], 0
     found: dict[int, float] = {}
     if not len(table.clocks):
         return {"clocks_wrong": wrong, "clocks_checked": 0, "clock_rates": found}
     np = probe.np
+    # The rate each clock runs at in the model, at its own state: at the
+    # bases below, the clocks at rate 0 are moved too.
+    own = probe.at(probe.y0, 0.0)
     moved = np.ones(probe.n, dtype=bool)
     moved[[c.species for c in table.clocks if not c.made]] = False
     rates: dict[int, list[list[float]]] = {c.species: [] for c in table.clocks}
@@ -489,7 +493,8 @@ def _check_clocks(probe: _Probe, table) -> dict:
         if not runs:
             continue
         checked += 1
-        found[c.species] = runs[0][0]
+        if own is not None and math.isfinite(own[c.species]):
+            found[c.species] = float(own[c.species])
         size = max(abs(v) for r in runs for v in r)
         varies = any(max(r) - min(r) > 1e-9 * size for r in runs)
         held_moves = not c.made and size != 0.0
@@ -612,13 +617,14 @@ class _KindProbe:
         return (worst or "unchecked"), where
 
     def walk(self, point, walk, texts):
-        """The verdict at each sign change of the residual along ``walk``."""
+        """The verdict at each sign change of the residual along ``walk``. A
+        point where the residual is not finite is stepped over: the grid holds
+        0, and a pole at 0 (``1 - c/X``) is a sign change to read."""
         g = texts[0]
         prev = None
         for x in walk:
             gx = self.value(point, x, g)
             if gx is None:
-                prev = None
                 continue
             if gx == 0.0:
                 continue
@@ -631,28 +637,26 @@ class _KindProbe:
     def bracket(self, point, lo, hi, texts) -> str | None:
         """Bisect a sign change to rounding; the verdict there, or ``None``
         where the residual jumps there or the values give out. A point where the
-        residual is exactly 0 is stepped around, not stopped at: a branch
-        may be 0/0 on the surface itself."""
+        residual is exactly 0, or not finite, is stepped around, not stopped
+        at: a branch may be 0/0 on the surface itself, and a midpoint may land
+        on a pole (at 0, or at a parameter's value)."""
         g, then, otherwise = texts
         width = abs(hi[0] - lo[0])
         wide = None
         for _ in range(80):
             if wide is None and abs(hi[0] - lo[0]) <= 1e-6 * width:
                 wide = (lo, hi)
+            mid = gm = None
             for f in (0.5, 0.382, 0.618, 0.25, 0.75):
-                mid = lo[0] + f * (hi[0] - lo[0])
-                if mid in (lo[0], hi[0]):
-                    mid = None
+                x = lo[0] + f * (hi[0] - lo[0])
+                if x in (lo[0], hi[0]):
                     break
-                gm = self.value(point, mid, g)
-                if gm is None:
-                    return None
-                if gm != 0.0:
+                gx = self.value(point, x, g)
+                if gx is not None and gx != 0.0:
+                    mid, gm = x, gx
                     break
-            else:
-                mid = None  # 0 all through: lo and hi are the points beside it
-            if mid is None:
-                break
+            if mid is None or gm is None:
+                break  # lo and hi are the points beside it
             if (gm > 0) == (lo[1] > 0):
                 lo = (mid, gm)
             else:
@@ -1029,16 +1033,19 @@ _SKIP_DIRS = frozenset(("discontinuity", "runs"))
 def _files(args) -> list[Path]:
     """The files under the directories given, once each by content."""
     found: list[Path] = []
+
+    def under(d: str, pattern: str) -> list[Path]:
+        """The files under ``d``, but for those in a skipped directory
+        below it: a directory given is read whatever its own path holds."""
+        root = Path(d).expanduser()
+        return sorted(
+            p for p in root.rglob(pattern) if not _SKIP_DIRS & set(p.relative_to(root).parts[:-1])
+        )
+
     for d in args.net or ():
-        found += sorted(
-            p for p in Path(d).expanduser().rglob("*.net") if not _SKIP_DIRS & set(p.parts)
-        )
+        found += under(d, "*.net")
     for d in args.sbml or ():
-        found += sorted(
-            p
-            for p in Path(d).expanduser().rglob("*.xml")
-            if not _SKIP_DIRS & set(p.parts) and _is_sbml(p)
-        )
+        found += [p for p in under(d, "*.xml") if _is_sbml(p)]
     files: list[Path] = []
     digests: set[str] = set()
     for p in found:
