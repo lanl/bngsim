@@ -337,6 +337,11 @@ _ZERO_OVER = [
     "if(1,a+1,2)", "if(0,2,a+1)", "if(1,a,2)", "if(1,sin(a),2)", "max(a+1)", "min(a+1)",
     "sum(a+1)", "avg(a*2)", "mul(a+1)", "max(a)", "sum(sin(a))", "-(-(a+1))", "-(-a)",
     "-(-(-(a+1)))", "mand(a+1)", "mor(a+1)", "abs(a+1)", "max(a+1,2)",
+    # A base ExprTk leaves a name alone: squared, it is a name times a name.
+    "(a+0)^2", "(1*a)^2", "(a/1)^2", "max(a)^2", "if(1,a,2)^2", "pow(a^1,2)", "(-(-a))^2",
+    "(a+0)^3", "(1*a)^-2", "max(a)^1", "((a+0)*1)^2",
+    # A condition, or an operand, only ExprTk's forms of three operands fold.
+    "if(0*(a+1+a)<1,a+1,a)", "(0*(a+1+a)+a)", "(0*(a+1+a)+a)^2", "if(0*(a+1+a),a+1,a)",
 ]  # fmt: skip
 
 
@@ -366,7 +371,8 @@ def test_folded_value_claims_a_zero_fold_only_where_exprtk_makes_it(tmp_path):
     assert math.isnan(folded_value(parse("a/0", symbols={"a"})))
     for text in (
         "0*(a+1)", "(a*2)*0", "0*a^2", "0*(2^a)", "0*(a<1)", "0*(a*2*3)", "0*if(1,a+1,2)",
-        "0*max(a+1)", "0*-(-(a+1))",
+        "0*max(a+1)", "0*-(-(a+1))", "0*(a+0)^2", "0*max(a)^2", "0*pow(a^1,2)",
+        "0*if(0*(a+1+a)<1,a+1,a)", "0*(0*(a+1+a)+a)", "roundn(2.5,1e300)/0",
     ):  # fmt: skip
         assert folded_value(parse(text, symbols={"a"})) is None, text
 
@@ -397,6 +403,65 @@ def test_a_power_over_a_folded_zero_raises_as_exprtk_does(tmp_path):
         for k, point in enumerate(points):
             assert same_double(engine[k], compiled[k][j]), (text, point, engine[k], compiled[k][j])
     assert not same_double(math.pow(1.1, 7), _expr_c.ipow(1.1, 7))  # the point reaches it
+
+
+@needs_cc
+def test_a_zero_exprtk_computes_leaves_the_exponent_to_pow(tmp_path):
+    """An exponent with a zero over a node ExprTk computes the zero over is
+    raised with pow(), as ExprTk raises it: a base it leaves a name alone,
+    squared (``(y+0)^2`` is ``y*y``, a node of a name and a name), and a
+    conditional whose condition only ExprTk's forms of three operands fold,
+    which this claims nothing through. With the zero folds this does claim,
+    held to the engine at infinite and NaN y too, where a zero computed and a
+    zero folded part: the C reads no exponent it multiplies out."""
+    names = ["x", "y"]
+    texts = [
+        "x^(0*(y+0)^2+3)", "x^(0*(1*y)^2+3)", "x^(0*max(y)^2+3)", "x^(0*if(1,y,2)^2+3)",
+        "x^(0*pow(y^1,2)+3)", "x^(0*(-(-y))^2+3)", "x^(0*if(0*(y+1+y)<1,y+1,y)+3)",
+        # The folds it claims.
+        "x^(0*y+3)", "x^(0*(y+0)^3+3)", "x^(0*(-(-y))+2)", "x^(0*max(y)^1-2)",
+        "x^(0*if(1,sin(y),2)+4)",
+    ]  # fmt: skip
+    points = [
+        {"x": x, "y": y}
+        for x in _POWER_X[:12] + _POWER_X[20:40]
+        for y in (0.5, -3.0, math.inf, -math.inf, math.nan)
+    ]
+    probe = T.Probe(tmp_path, set(names))
+    refs = {n: f"p[{i}]" for i, n in enumerate(names)}
+    lib = _Compiled(tmp_path, [to_c(parse(t, symbols=set(names)), refs) for t in texts], 2)
+    compiled = _compiled_at(lib, names, points)
+    for j, text in enumerate(texts):
+        engine = _engine_at(probe, text, points)
+        for k, point in enumerate(points):
+            assert same_double(engine[k], compiled[k][j]), (text, point, engine[k], compiled[k][j])
+
+
+def test_each_node_is_folded_once(monkeypatch):
+    """The power choice folds each node once, from the leaves up. When a
+    zero's operand was folded again for each zero above it, a zero product
+    nested n deep cost about 2^n folds: seconds at 20 deep, and past the
+    codegen timeout a little deeper, where the model lost its compiled C."""
+    text = "y"
+    for _ in range(40):
+        text = f"(({text})*0+y)"
+    tree = parse(text, symbols={"y"})
+    nodes = sum(1 for _ in walk(tree))
+    real = _expr_c._folded
+    calls = 0
+
+    def counting(n, kids):
+        nonlocal calls
+        calls += 1
+        return real(n, kids)
+
+    monkeypatch.setattr(_expr_c, "_folded", counting)
+    assert _expr_c.folded(tree).kind == "name"  # each 0*... folds, and 0+y is y
+    assert calls == nodes
+    calls = 0
+    power = to_c(parse(f"x^({text})", symbols={"x", "y"}), {"x": "p[0]", "y": "p[1]"})
+    assert "bngsim_ipow" not in power  # the exponent is y, a name
+    assert calls == nodes + 2
 
 
 # The points the powers are held to the engine at: the 20% to 50% of x where
