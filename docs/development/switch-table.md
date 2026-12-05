@@ -75,12 +75,14 @@ functions and derived parameters followed:
 - a term holding a positive power of a factor that is 0 on the surface (the
   residual itself as the base of a power, or the one name a one-term residual
   holds) vanishes there; a negative power of one is a jump;
-- the other terms must vanish where g = 0 is solved for a name g holds to the
-  power 1.
+- the other terms must vanish where g = 0 is solved for a power w = vᵘ of a
+  name v that g holds, every power of v in g and in those terms being a whole
+  multiple of u: `X^0.5 > c` is solved for X^0.5, and `1/p < 100` for 1/p.
 
-So `if(X > c, X - c, 0)`, `if(X > c, X, c)`, `if(X > c, (X - c)^1.5, 0)` and
-`if(2*X > c, X - c/2, 0)` are bends, and `if(X > c, X, d)` and
-`if(X > c, 1/(X - c), 0)` are jumps. Anything the reading cannot show continuous
+So `if(X > c, X - c, 0)`, `if(X > c, X, c)`, `if(X > c, (X - c)^1.5, 0)`,
+`if(2*X > c, X - c/2, 0)` and `if(X^0.5 > c, X^0.5 - c, 0)` are bends, and
+`if(X > c, X, d)`, `if(X > c, 1/(X - c), 0)` and `if(X^0.5 > c, X - c, 0)` are
+jumps. Anything the reading cannot show continuous
 is a jump, the conservative reading. A bend read as a jump restarts the run where
 it need not; a jump read as a bend would carry the sensitivities across it
 without the jump's correction (contract G5). So a switch whose continuity rests
