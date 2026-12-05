@@ -623,11 +623,15 @@ def test_sqrt_of_abs_marks_both_sides():
             {(k, side, "sqrt", False) for k in (0, 1) for side in (0, 1)},
         ),
         ("sqrt(clamp(0, X, 5))", {(0, 0, "sqrt", False)}),
+        # An if inside the operation: each side's branch put in its place.
+        ("sqrt(if(X > c, X - c, 0))", {(0, 0, "sqrt", False)}),
+        ("sqrt(if(X > c, X - c, c - X))", {(0, 0, "sqrt", False), (0, 1, "sqrt", False)}),
         # Nothing to mark: the argument does not vanish on the surface, or
         # the switch reads parameters only.
         ("if(X > c, sqrt(X), 0)", set()),
         ("if(X > c, X^2, 0)", set()),
         ("if(c > d, sqrt(c - d), 0)", set()),
+        ("sqrt(abs(c - d))", set()),
         ("sqrt(abs(X - c) + 1)", set()),
         ("if(X > c, 1/(X - d), 0)", set()),
         ("sqrt(abs(X) - abs(X))", set()),
