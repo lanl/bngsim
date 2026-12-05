@@ -218,6 +218,10 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         ("tanh(max(0, 1/(X - k)))", ["jump"]),
         ("max(0, k*X/(c + X) - d)", ["jump"]),
         ("max(0, k*X/(1 + exp(X)) - d)", ["bend"]),
+        # Values are read as real numbers, not as doubles: past X = 709.78,
+        # exp(X)/(1 + exp(X)) is inf/inf, which max drops, so the engine's
+        # value falls from 1 to c there. The docs say so.
+        ("max(c, exp(X)/(1 + exp(X)))", ["bend"]),
     ],
 )
 def test_a_kink_may_change_side_where_its_residual_stops_being_a_number(text, kinds):
@@ -710,6 +714,24 @@ def test_a_table_s_marks_come_in_a_fixed_order():
     assert len(keys) > 3 and keys == sorted(keys)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "abs(X - c)/(X - c)",
+        "max(0, X - c)/(X - c)",
+        "if(X > c, X - c, 0)/(X - c)",
+        "abs(X - c) + 1/(X - c)",
+    ],
+)
+def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
+    # Each is not finite on X = c whichever side is taken: the divisor is 0
+    # there without the switch, so evaluating one side cannot help. The
+    # model's, not the switch's; the docs say so. (X - c)/abs(X - c), whose
+    # divisor is the kink's side, is marked on both.
+    assert _marks(text)[1] == set()
+    assert _marks("(X - c)/abs(X - c)")[1] == {(0, 0, "/", True), (0, 1, "/", True)}
+
+
 def test_sqrt_of_abs_marks_both_sides():
     # BIOMD0000000373's sqrt(abs(x)): either sign of x, held past 0, is a
     # square root of a negative number.
@@ -847,10 +869,11 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > c, if(Y > d, (X - c)/(X - c), 1), 0)", set()),
         ("if(X > c, sgn((X - c)/(X - c)), 0)", set()),
         ("if(X*Y > 0, atan(Y/X), 0)", set()),
-        # ExprTk's compiler reads 0*e, e*0 and 0/e as 0 whatever e is: 0/X
-        # is 0 at X = 0. A past mark is read loosely, and stays. It does not
-        # fold a 0 times a division (0*(1/X) is NaN at X = 0), and that mark
-        # is dropped too: a mark missed.
+        # ExprTk's compiler reads 0*e, e*0 and 0/e as 0 where e is a name, a
+        # function or a larger tree: 0/X is 0 at X = 0. A past mark is read
+        # loosely, and stays. It does not fold a 0 beside an operation on two
+        # names or numbers (0*(1/X) and 0*(c*X) are NaN at X = 0), and the
+        # pass drops that mark too: a mark missed.
         ("if(X > 0, 0/X, 1)", set()),
         ("if(X > 0, (1 - 1)/X, 1)", set()),
         ("if(X > 0, k + log(X)*0, 1)", {(0, 0, "log", False)}),
@@ -858,6 +881,7 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > 0, -(0*Y)/X, 1)", set()),
         ("if(X > 0, log2(1)*Y/X, 1)", set()),
         ("if(X > 0, 0*(1/X), 1)", set()),
+        ("if(X > 0, (0*(c*X))/X, 1)", set()),
         ("if(X > c, k + 0/((X - c)/(X - c)), 1)", set()),
         ("if(X > 0, (0*X + Y)/X, 1)", {(0, 0, "/", True)}),
         # It works out every node that reads no name, keeps only the branch

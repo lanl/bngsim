@@ -153,6 +153,12 @@ parameters followed. Anything it cannot show is a jump.
   threshold met only at one of them is not read: `if(X > c, (X - c)/(X - d), 0)`
   is a bend, though it jumps where d = c, and a clock made at rate 1 from 0 is
   read apart from `time()`, though it equals it.
+- **Real numbers.** Values are read as real numbers, not as the computer's:
+  a value past what a double holds is not read. `exp` past about 709.78 is
+  infinite, so `exp(X)/(1 + exp(X))` is inf/inf, not a number, past
+  X = 709.78. `max(c, exp(X)/(1 + exp(X)))` drops it there and falls from 1 to
+  c, yet is a bend. Without the kink or the `if` around it, such a value is
+  not a number past that point, and a run that reaches it names it.
 
 So `if(X > c, X - c, 0)`, `if(X > c, X, c)`, `if(X > c, (X - c)^1.5, 0)`,
 `if(2*X > c, X - c/2, 0)`, `if(X^0.5 > c, X^0.5*(X^0.5 - c), 0)` and
@@ -219,6 +225,13 @@ that is 0 on the surface. It looks in two places:
   `if(X > c, sqrt((X - c)/Y), 0)` and `if(X > c, sqrt(X^2 - c^2), 0)` each mark
   their first side.
 
+An operation in neither place is the model's, not the switch's.
+`(X - c)/abs(X - c)` is marked on both sides of the `abs`, whose sides are 0 on
+X = c and are the divisor; `abs(X - c)/(X - c)`, `max(0, X - c)/(X - c)` and
+`abs(X - c) + 1/(X - c)` are not marked, though none is finite on X = c: the
+divisor is 0 there whichever side is taken, so evaluating one side cannot
+help, and a run that lands on the surface names the value.
+
 **Past the surface** (`on_surface` false), the reading is loose, since a wrong
 mark costs only a check. The argument need be 0 on only one part of the
 surface, every factor is read as finite, and a pole is read as a 0. So a branch
@@ -246,18 +259,20 @@ branch or `sgn`. So a division whose numerator is shown 0 on every part of the
 surface is marked wherever its NaN reaches: MODEL1006230121's
 `exp(-x/abs(x)*c*(x/x0)^2)` is marked on x = 0. Nothing reaches through a node
 ExprTk's compiler reads as a number. It works out every node that reads no name
-(`sgn(0)`, `(0 > 1)`, `max(0, 1)`); folds `0*e`, `e*0` and `0/e` to 0, `e^0`
-to 1, and its short-circuit `0 & e` and `1 | e` to 0 and 1, whatever e is, and
-`X/0` to NaN (`0/0` too, which an `if` reads as true); and keeps only the
-branch of an `if` that a number decides. So `0/X`, `k + log(X)*0`, `(X^0 - 1)/X` and `if(1 > 0, 0, X)/X` are
+(`sgn(0)`, `(0 > 1)`, `max(0, 1)`); folds `e^0` to 1, and its short-circuit
+`0 & e` and `1 | e` to 0 and 1, whatever e is; folds `0*e`, `e*0` and `0/e`
+to 0 where e is a name, a function, a negation or a larger tree, but not
+where it is an operation on two names or numbers (`0*(c*X)` and `0*(Y + 1)`
+are kept); folds `X/0` to NaN (`0/0` too, which an `if` reads as true); and
+keeps only the branch of an `if` that a number decides. So `0/X`, `k + log(X)*0`, `(X^0 - 1)/X` and `if(1 > 0, 0, X)/X` are
 not marked on X = 0. It never works out a model's function, nor one the engine
 adds (`ln`, `round`, `rint`, `sign`, `tgamma`, `mratio`), each a function with
 side effects to it: `ln(1)/X` is 0/0 at X = 0, and marked. The pass works out
 arithmetic, comparisons, logic, `max`, `min` and built-ins of one argument, and
 reads any other number as one that may be 0, so `hypot(3, 4)/X` is not marked,
-though it is infinite at X = 0. ExprTk does not fold a 0 times a division
-(`0*(1/X)` is NaN at X = 0), but the pass reads that as folded too. Both are
-marks missed, not wrong ones.
+though it is infinite at X = 0. And it reads every `0*e`, `e*0` and `0/e`
+as 0, so `0*(1/X)` and `(0*(c*X))/X`, NaN at X = 0 in the engine, are not
+marked. Both are marks missed, not wrong ones.
 
 Either way, an argument is marked only where the pass shows it 0 on the
 surface, a built-in's value there put in as for a bend: `sqrt(sin(X - c))`,
