@@ -578,11 +578,6 @@ def _constant(value: float | None) -> Folded:
     return Folded("constant", value)
 
 
-def _known(f: Folded) -> bool:
-    """Whether ``f`` is a constant whose double this knows, or no constant."""
-    return f.kind != "unknown" and not (f.kind == "constant" and f.value is None)
-
-
 def _not_constant(f: Folded) -> bool:
     return f.kind in ("name", "folds", "other")
 
