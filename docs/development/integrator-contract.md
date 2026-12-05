@@ -207,8 +207,9 @@ root on its signed residual (`Model.state_switch_root_conditions`,
 
 `BNGSIM_STATE_SWITCH_HOLD=0` turns the holds and slides off.
 
-**Checked by.** The cases where the live re-read shows: `cube_switch` (#1802: a
-compiled run never takes `Aobs^3 > c`), `abs_state` (#1999: the corner's column
+**Checked by.** The cases where the live re-read shows: `cube_switch` (#1802,
+fixed: a compiled run never took `Aobs^3 > c` while its C's `pow()` and the
+re-read's ExprTk disagreed about the side), `abs_state` (#1999: the corner's column
 off on some step sequences) and `coupling_triangle` (#2027, on one step sequence
 of 45). A branch not finite past its own surface (D8): `guard_sqrt`, `clamp_sqrt`
 and `abs_sqrt` (BIOMD0000000373's form) in plain runs, and `guard_pow`,
@@ -840,8 +841,8 @@ where a case sweeps no columns; each run type now has a model of its own. Since
 code (`Axes.plain_engines`), beside its `ode` point: 5,685 points in 70
 cases at #2046, and 5,745 in 73 since #2071, all but four that
 `_cases/gap3.py` names with its reason:
-`cube_switch`, which runs both already (#1802: the compiled run never takes the
-switch; #1989 on both), a case whose plain run is not swept, and the two copies
+`cube_switch`, which runs both already (#1989 on both; the compiled run never
+took the switch until #1802 was fixed), a case whose plain run is not swept, and the two copies
 of many switches past 256 species. The two agree. At #2046, the 5,315 twins
 whose interpreter point was run 480 times beside them give the same outcomes on
 its runs, and the 5,081 judged on every run the same errors, but for one point that
@@ -1381,7 +1382,7 @@ whose paragraph names it. "Marks today" counts its marks by the issue each names
 | `clock_step` | step | G2, G5, G6, G11 | #1985 (5) |
 | `table_step_switch_time` | step | G2, G5, G6 | #1797 (2) |
 | `table_kink_switch_time` | step | G2, G5, G6 | #1797 (2) |
-| `cube_switch` | step | G1, G3, G12 | #1802 (5), #1989 (21) |
+| `cube_switch` | step | G1, G3, G12 | #1989 (26) |
 | `late_switch` | step | G3, G6, G11 | #1836 (12) |
 | `step_time` | step | G2, G4, G5 | #1995 (5) |
 | `step_clock` | step | G2, G3, G5 | #1998 (1) |

@@ -40,6 +40,15 @@ says what the printer does.
    further difference must be in a pair that holds `abs`, at a state with a
    `-0.0` argument.
 
+   Since #1802 a second change is made on purpose, after the run below: a
+   constant integer power of at most 60 either way over a base that is not a
+   constant is ExprTk's repeated multiplication (`bngsim_ipow`). The old C
+   called `pow()` for it in a rate law, and in a derivative multiplied out up
+   to the 4th power (the 4th in another order) and called `pow()` past that.
+   No macro reads `bngsim_ipow` as both, so a run past #1802 sees such pairs
+   differ in the refactor-alone program too: a difference there is the
+   refactor's only in a pair that holds no `bngsim_ipow`.
+
 A text both print alike needs no compiling. A text whose old C does not compile
 is one the old translator wrote and the build then refused.
 

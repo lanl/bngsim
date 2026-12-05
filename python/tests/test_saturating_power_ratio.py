@@ -47,6 +47,7 @@ import pytest
 pytest.importorskip("sympy")
 import sympy as sp  # noqa: E402
 from bngsim import _saturable_jacobian as _sat  # noqa: E402
+from bngsim._expr_c import ipow  # noqa: E402
 from bngsim._jacobian import (  # noqa: E402
     _rewrite_saturating_ratio,
     sympy_to_c,
@@ -441,7 +442,9 @@ class TestThroughTheEmitters:
 
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             value = eval(  # noqa: S307 - the input is this module's own emitted C
-                src, {"pow": np.float_power, "log": np.log, "exp": np.exp}, dict(self.POINT)
+                src,
+                {"pow": np.float_power, "bngsim_ipow": ipow, "log": np.log, "exp": np.exp},
+                dict(self.POINT),
             )
         assert float(value) == 0.0
 

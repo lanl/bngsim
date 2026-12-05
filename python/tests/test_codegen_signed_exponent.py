@@ -17,7 +17,9 @@ and ``A^+n`` is a spelling a modeller is entitled to write.
 ExprTk folds a run of unary signs the ordinary way (``--n`` is ``n``, ``+-n`` is
 ``-n``) and allows spaces between them. The expression tree reads the run as
 ExprTk does (#1918), and the C is printed from the tree (#1919): a power's
-exponent is an operand like any other, signed or not.
+exponent is an operand like any other, signed or not. One that folds to a
+constant integer, signed or not, is multiplied out as ExprTk multiplies it
+(``bngsim_ipow``, #1802), so the sign shows in whether the C divides.
 """
 
 from __future__ import annotations
@@ -41,25 +43,25 @@ def _c(expr: str) -> str:
 
 
 def test_the_issue_expression():
-    assert _c("x^+2") == "pow(p[0], 2.0)"
+    assert _c("x^+2") == "bngsim_ipow(p[0], 2)"
 
 
 @pytest.mark.parametrize(
     "expr, want",
     [
         # a single sign, either way round
-        ("x^+2", "pow(p[0], 2.0)"),
-        ("x^-2", "pow(p[0], -2.0)"),
+        ("x^+2", "bngsim_ipow(p[0], 2)"),
+        ("x^-2", "(1.0 / bngsim_ipow(p[0], 2))"),
         ("x^+y", "pow(p[0], p[1])"),
         # spaces around and between the signs
-        ("x^ + 2", "pow(p[0], 2.0)"),
-        ("x^ - 2", "pow(p[0], -2.0)"),
+        ("x^ + 2", "bngsim_ipow(p[0], 2)"),
+        ("x^ - 2", "(1.0 / bngsim_ipow(p[0], 2))"),
         # a run of them, folded the way ExprTk folds it
-        ("x^--2", "pow(p[0], 2.0)"),
-        ("x^+-2", "pow(p[0], -2.0)"),
-        ("x^-+2", "pow(p[0], -2.0)"),
-        ("x^---2", "pow(p[0], -2.0)"),
-        ("x^- - 2", "pow(p[0], 2.0)"),
+        ("x^--2", "bngsim_ipow(p[0], 2)"),
+        ("x^+-2", "(1.0 / bngsim_ipow(p[0], 2))"),
+        ("x^-+2", "(1.0 / bngsim_ipow(p[0], 2))"),
+        ("x^---2", "(1.0 / bngsim_ipow(p[0], 2))"),
+        ("x^- - 2", "bngsim_ipow(p[0], 2)"),
         # a sign in front of a parenthesised exponent, which used to lose both
         ("x^-(y+2)", "pow(p[0], -(p[1]+2.0))"),
         ("x^+(y+2)", "pow(p[0], p[1]+2.0)"),
@@ -78,12 +80,12 @@ def test_each_sign_form(expr, want):
     "expr, want",
     [
         # unsigned exponents are untouched
-        ("x^2", "pow(p[0], 2.0)"),
+        ("x^2", "bngsim_ipow(p[0], 2)"),
         ("x^y", "pow(p[0], p[1])"),
         ("x^(y+2)", "pow(p[0], p[1]+2.0)"),
         # a binary operator after a complete exponent still belongs outside it
         ("x^y-3", "pow(p[0], p[1])-3.0"),
-        ("x^2+3", "pow(p[0], 2.0)+3.0"),
+        ("x^2+3", "bngsim_ipow(p[0], 2)+3.0"),
         ("x+3^2", "p[0]+pow(3.0, 2.0)"),
         # the GH #555 chain, with and without a sign on a link
         ("x^y^z", "pow(p[0], pow(p[1], p[2]))"),

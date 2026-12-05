@@ -68,6 +68,7 @@ needs_cc = pytest.mark.skipif(_CC is None, reason="no C compiler on PATH")
 
 pytest.importorskip("sympy")
 import sympy as sp  # noqa: E402
+from bngsim._expr_c import ipow  # noqa: E402
 from bngsim._jacobian import (  # noqa: E402
     _power_denominator_quotient,
     _remove_removable_power_denominators,
@@ -205,7 +206,8 @@ class TestRewriteStillWorks:
         rather than on the sympy tree."""
         c = sympy_to_c((x / K) ** 2 / x, lambda n: {"x": "y[0]", "K": "p[0]"}.get(n))
         assert c is not None
-        assert eval(c.replace("y[0]", "0.0").replace("p[0]", "2.0")) == 0.0
+        point = c.replace("y[0]", "0.0").replace("p[0]", "2.0")
+        assert eval(point, {"bngsim_ipow": ipow}) == 0.0  # noqa: S307 - its own emitted C
 
 
 # ─── issue #351: the base divided by ITSELF ────────────────────────────────

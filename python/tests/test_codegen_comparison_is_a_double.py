@@ -198,7 +198,7 @@ def test_arithmetic_reads_a_double(expr, expect):
         ("(A>thr)==(B>thr)", "(obs[0]>p[0])==(obs[1]>p[0])"),
         # A call's argument is converted by the call.
         ("max(A>thr, B>thr)", "bngsim_max(obs[0]>p[0], obs[1]>p[0])"),
-        ("(A>thr)^2", "pow(obs[0]>p[0], 2.0)"),
+        ("(A>thr)^2", "bngsim_ipow(obs[0]>p[0], 2)"),
         # The engine calls that are doubles already, and that only test their
         # arguments.
         ("mand(A>1,B>1)*k", "((((obs[0]>1.0) != 0.0) && ((obs[1]>1.0) != 0.0)) ? 1.0 : 0.0)*p[1]"),
