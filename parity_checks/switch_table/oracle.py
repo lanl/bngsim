@@ -68,6 +68,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import bisect
 import collections
 import concurrent.futures
 import contextlib
@@ -642,13 +643,13 @@ class _KindProbe:
                     yield verdict
             prev = (x, gx)
 
-    def bracket(self, point, lo, hi, texts) -> str | None:
-        """Bisect a sign change to rounding; the verdict there, or ``None``
-        where the residual jumps there or the values give out. A point where the
-        residual is exactly 0, or not finite, is stepped around, not stopped
-        at: a branch may be 0/0 on the surface itself, and a midpoint may land
-        on a pole (at 0, or at a parameter's value)."""
-        g, then, otherwise, readers = texts
+    def narrow(self, point, lo, hi, g):
+        """Bisect a sign change of ``g`` to rounding: ``(near, wide)``, the
+        bracket there and one a millionth as wide as the first, or ``None``
+        where the residual jumps there or the values give out. A point where
+        the residual is exactly 0, or not finite, is stepped around, not
+        stopped at: a branch may be 0/0 on the surface itself, and a midpoint
+        may land on a pole (at 0, or at a parameter's value)."""
         width = abs(hi[0] - lo[0])
         wide = None
         for _ in range(80):
@@ -679,6 +680,16 @@ class _KindProbe:
         g_far = max(abs(wide[0][1]), abs(wide[1][1]))
         if 1e-3 * g_far < g_near < 1e3 * g_far:
             return None
+        return (lo, hi), wide
+
+    def bracket(self, point, lo, hi, texts) -> str | None:
+        """The verdict at a sign change, bisected to rounding, or ``None``
+        where :meth:`narrow` gives none."""
+        g, then, otherwise, readers = texts
+        got = self.narrow(point, lo, hi, g)
+        if got is None:
+            return None
+        (lo, hi), wide = got
 
         def apart(x):
             """The branches at ``x``, and how far apart they are; ``None``
@@ -850,6 +861,141 @@ def _check_kinds(probe: _Probe, text, table, trees, st) -> dict:
     return {"kinds_wrong": wrong, "kinds": dict(counts)}
 
 
+def _position(x: float, surfaces: str, knots) -> int:
+    """Which side of a switch's surfaces a residual's value is on: its sign,
+    the integer below it, the nearest integer, or the knots below it."""
+    if surfaces == "zero":
+        return (x > 0) - (x < 0)
+    if surfaces == "integers":
+        return math.floor(x)
+    if surfaces == "half-integers":
+        return math.floor(x + 0.5)
+    return bisect.bisect_right(knots, x)
+
+
+class _RateProbe(_KindProbe):
+    """Whether the right-hand side, all of it, is continuous across a
+    switch's surface: the contract's own reading of a bend (a jump is
+    "where the right-hand side jumps"), read with no help from the pass. It
+    walks the kind probe's lines to each sign change of the residual,
+    bisects it to rounding, and reads every species' derivative on either
+    side: each one's change must shrink with the bracket. A crossing where a
+    switch the table lists as a jump changes side too (a surface the two
+    share, or a floor in the residual) is that jump's, and is not read; nor
+    is one where a jump's residual is read on one side only."""
+
+    def __init__(self, probe: _Probe, text, st, table):
+        super().__init__(probe, text, st)
+        self.jumps = list(
+            dict.fromkeys(
+                (st.to_exprtk(s.residual), s.surfaces, tuple(s.knots))
+                for s in table
+                if s.kind == "jump" and s.reads != "parameter"
+            )
+        )
+        self.beside_a_jump = 0
+
+    def positions(self, point, x) -> list | None:
+        y, t = point(x)
+        if self.probe.at(y, t) is None:
+            return None
+        out = []
+        for text, surfaces, knots in self.jumps:
+            v = self.probe.value(text, t)
+            out.append(
+                None if v is None or not math.isfinite(v) else _position(v, surfaces, knots)
+            )
+        return out
+
+    def bracket(self, point, lo, hi, texts) -> str | None:
+        got = self.narrow(point, lo, hi, texts[0])
+        if got is None:
+            return None
+        (lo, hi), wide = got
+        if self.jumps:
+            a, b = self.positions(point, lo[0]), self.positions(point, hi[0])
+            if a is None or b is None or a != b:
+                self.beside_a_jump += 1
+                return None
+        np = self.probe.np
+        ends = [self.probe.at(*point(x)) for x in (lo[0], hi[0], wide[0][0], wide[1][0])]
+        if any(e is None for e in ends):
+            return None
+        a, b, wa, wb = ends
+        finite = np.isfinite(a) & np.isfinite(b) & np.isfinite(wa) & np.isfinite(wb)
+        if not finite.any():
+            return None
+        worst = "continuous"
+        for i in np.flatnonzero(finite):
+            near = [(abs(a[i] - b[i]), max(abs(a[i]), abs(b[i])))]
+            verdict = _shrinks(near, [(abs(wa[i] - wb[i]), 0.0)])
+            if _VERDICT_RANK[verdict] > _VERDICT_RANK[worst]:
+                worst = verdict
+        return worst
+
+
+#: How many times the rate check draws the parameters anew.
+_PARAMETER_DRAWS = 2
+
+
+def _check_rates(model, probe: _Probe, text, table, st, seed: int) -> dict:
+    """Each switch the table lists as a bend, that the system reads and that
+    a run can cross, against the right-hand side across its surface
+    (:class:`_RateProbe`): at the model's parameters, and at
+    :data:`_PARAMETER_DRAWS` draws of them, each parameter that is not
+    derived moved by a random factor (one at 0 to a small number), in a
+    clone. A bend is continuous for every value of the parameters, so a
+    jump at any of them is a bend misread; one that is a bend only at the
+    model's own values (``if(X > c, X - c + a, b)`` with a = b) is found at
+    the draws. A parameter the engine will not write is left as it is."""
+    bends = [
+        s
+        for s in table
+        if s.kind == "bend" and s.reads != "parameter" and s.in_rhs and s.surfaces == "zero"
+    ]
+    out: dict = {"rates_wrong": [], "rates": {}, "rates_beside_a_jump": 0}
+    if not bends:
+        return out
+    counts = collections.Counter()
+    np = probe.np
+    rng = np.random.default_rng(seed + 1)
+    names = [n for n, body in text.parameters if body == ""]
+    draws: list[tuple[str, _Probe]] = [("model", probe)]
+    for k in range(_PARAMETER_DRAWS):
+        try:
+            twin = model.clone()
+        except Exception:  # noqa: BLE001 - a model the engine cannot copy is read at its own
+            break
+        for n in names:
+            try:
+                v = twin.get_param(n)
+                moved = v * math.exp(rng.normal(0.0, 0.5)) if v != 0 else rng.uniform(0.05, 0.25)
+                twin.set_param(n, float(moved))
+            except Exception:  # noqa: BLE001 - a parameter the engine will not write stays
+                continue
+        draws.append((f"draw {k + 1}", _Probe(twin, table, seed + 2 + k)))
+    for label, p in draws:
+        rp = _RateProbe(p, text, st, table)
+        for s in bends:
+            verdict = "unchecked"
+            line = ""
+            for y, t in p.bases:
+                for name, point, walk in rp.lines(s, y, t):
+                    for v in rp.walk(point, walk, (st.to_exprtk(s.residual),)):
+                        if verdict == "unchecked" or _VERDICT_RANK[v] > _VERDICT_RANK[verdict]:
+                            verdict, line = v, name
+                    if verdict == "jump":
+                        break
+                if verdict == "jump":
+                    break
+            counts[f"{'model' if label == 'model' else 'drawn'}: {verdict}"] += 1
+            if verdict == "jump":
+                out["rates_wrong"].append({"switch": repr(s), "line": line, "parameters": label})
+        out["rates_beside_a_jump"] += rp.beside_a_jump
+    out["rates"] = dict(counts)
+    return out
+
+
 def _engine_checks(model, text, table, trees, salt: bytes) -> dict:
     """What a switch reads, the clocks and the kinds, against the engine,
     with a seed drawn from ``salt`` (the model's file) so a rerun repeats."""
@@ -862,6 +1008,7 @@ def _engine_checks(model, text, table, trees, salt: bytes) -> dict:
         out.update(_check_reads(probe, table, st))
         out.update(_check_clocks(probe, table))
         out.update(_check_kinds(probe, text, table, trees, st))
+        out.update(_check_rates(model, probe, text, table, st, seed))
     out["probe_evaluations"] = probe.evaluations
     return out
 
@@ -1107,7 +1254,12 @@ def suite() -> int:
         trees = {(w, o): t for w, o, t in st._expressions(st._Model(text))}
         engine = _engine_checks(model, text, table, trees, case.name.encode())
         kinds.update(engine["kinds"])
-        wrong = engine["reads_wrong"] + engine["clocks_wrong"] + engine["kinds_wrong"]
+        wrong = (
+            engine["reads_wrong"]
+            + engine["clocks_wrong"]
+            + engine["kinds_wrong"]
+            + engine["rates_wrong"]
+        )
         if wrong:
             differ += 1
             print(f"{case.name}: the engine disagrees: {wrong}")
@@ -1253,8 +1405,10 @@ def summary(path: str, show: int) -> None:
         f"{sum(len(r['today_unread']) for r in built)}"
     )
     kinds = collections.Counter()
+    rates = collections.Counter()
     for r in built:
         kinds.update(r.get("kinds", {}))
+        rates.update(r.get("rates", {}))
     print(
         "the engine's view: reads checked "
         f"{sum(r.get('reads_checked', 0) for r in built)} (unchecked "
@@ -1264,12 +1418,19 @@ def summary(path: str, show: int) -> None:
         f"{sum(r.get('state_moved', 0) + r.get('state_still', 0) for r in built)}; "
         f"clocks checked {sum(r.get('clocks_checked', 0) for r in built)}, wrong "
         f"{sum(len(r.get('clocks_wrong', ())) for r in built)}; kinds wrong "
-        f"{sum(len(r.get('kinds_wrong', ())) for r in built)}; today's counters with no "
+        f"{sum(len(r.get('kinds_wrong', ())) for r in built)}; bends whose rates jump "
+        f"{sum(len(r.get('rates_wrong', ())) for r in built)}; today's counters with no "
         f"clock {sum(len(r.get('today_clocks_missed', ())) for r in built)}"
     )
     print(
         "kind (the table's: the engine's): "
         + ", ".join(f"{k} {v}" for k, v in sorted(kinds.items()))
+    )
+    print(
+        "the rates across each bend (parameters: the engine's): "
+        + ", ".join(f"{k} {v}" for k, v in sorted(rates.items()))
+        + f"; crossings beside a jump, not read: "
+        f"{sum(r.get('rates_beside_a_jump', 0) for r in built)}"
     )
     slow = sorted(built, key=lambda r: -r.get("seconds_table", 0))[:5]
     print(
@@ -1286,7 +1447,13 @@ def summary(path: str, show: int) -> None:
     )
     print("\n## The engine disagrees")
     for r in built:
-        for key in ("reads_wrong", "clocks_wrong", "kinds_wrong", "today_clocks_missed"):
+        for key in (
+            "reads_wrong",
+            "clocks_wrong",
+            "kinds_wrong",
+            "rates_wrong",
+            "today_clocks_missed",
+        ):
             for d in r.get(key, ()):
                 print(json.dumps({"file": r["file"], "check": key, **d})[:600])
     print("\n## Today's, not the table's")

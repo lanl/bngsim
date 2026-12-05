@@ -1406,3 +1406,83 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
         {"name": "W()", "species": 3},
         {"name": "Wo", "species": 3},
     ]
+
+
+# Each switch on a surface of its own, so no bend's crossing is beside a
+# listed jump's.
+_RATES_NET = """\
+begin parameters
+    1 c  0.5
+    2 k  2.0
+    3 a  1.0
+    4 b  1.0
+    5 d  3.0
+end parameters
+begin functions
+    1 bend() if(Xo>c,Xo-c,0)
+    2 sgnx() abs(Xo-k)/(Xo-k)
+    3 flat() if(Xo>d,Xo-d+a,b)
+    4 mx() max(0,Xo-c)*Yo
+end functions
+begin species
+    1 X() 1
+    2 Y() 1
+end species
+begin reactions
+    1 1 2 bend #_R1
+    2 1 2 sgnx #_R2
+    3 1 2 flat #_R3
+    4 2 1 mx #_R4
+end reactions
+begin groups
+    1 Xo  1
+    2 Yo  2
+end groups
+"""
+
+
+def test_the_rate_check_catches_a_bend_whose_right_hand_side_jumps(tmp_path):
+    """The oracle's rate check reads the engine's whole right-hand side across
+    each listed bend, at the model's parameters and at drawn ones: the
+    contract's own quantity. A step listed as a bend is caught where its
+    rate jumps at the model's values (``abs(X - k)/(X - k)``), and one
+    whose branches meet only at the model's values (``a == b``) is caught at
+    the draws, as a kind holds for every value of the parameters. The table
+    as the pass builds it is caught by neither."""
+    import dataclasses
+
+    import bngsim
+    from bngsim import _switch_table as st
+
+    path = tmp_path / "rates.net"
+    path.write_text(_RATES_NET)
+    model = bngsim.Model.from_net(str(path))
+    text = st.ModelText.of(model)
+    table = st.read_switches(text)
+    trees = {(w, o): t for w, o, t in st._expressions(st._Model(text))}
+    assert [(s.owner, s.kind) for s in table] == [
+        ("bend", "bend"),
+        ("sgnx", "jump"),
+        ("flat", "jump"),
+        ("mx", "bend"),
+    ]
+
+    def view(owner=None):
+        switches = tuple(
+            dataclasses.replace(s, kind="bend") if s.owner == owner else s for s in table
+        )
+        doctored = dataclasses.replace(table, switches=switches)
+        return _oracle()._engine_checks(model, text, doctored, trees, b"rates")
+
+    clean = view()
+    assert clean["rates_wrong"] == [] and clean["rates_beside_a_jump"] == 0
+    assert clean["rates"] == {"model: continuous": 2, "drawn: continuous": 4}
+
+    def caught(owner):
+        return sorted({w["parameters"].split()[0] for w in view(owner)["rates_wrong"]})
+
+    assert caught("sgnx") == ["draw", "model"]
+    assert caught("flat") == ["draw"]
+    # The kind probe reads the switch's own value at the model's parameters
+    # only, so the flat step's doctoring is the rate check's alone to catch.
+    assert view("flat")["kinds_wrong"] == []
