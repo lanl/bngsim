@@ -233,116 +233,29 @@ def nf_run_settings(sspec: dict, nf_bscb: bool) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# Known reference-side NF divergences (legacy NFsim v1.14.3 is the buggy oracle)
+# Known reference-side NF divergences
 # --------------------------------------------------------------------------- #
 # A network-free (NF) DIFF on one of these models is a known LEGACY-NFsim bug, not a
-# bngsim defect: the legacy run, given ``-cb`` and bngsim's seed counts as every job
-# is (#1549), still disagrees with an INDEPENDENT oracle that bngsim agrees with —
-# BNG2.pl's own reaction network run by an SSA (bngsim's and ``run_network``'s), an
-# ODE network, bngsim's RuleMonkey engine (an independent network-free
+# bngsim defect: the legacy run, given bngsim's binding mode and seed counts as every
+# job is (#1549, #2173), still disagrees with an INDEPENDENT oracle that bngsim agrees
+# with — BNG2.pl's own reaction network run by an SSA (bngsim's and ``run_network``'s),
+# an ODE network, bngsim's RuleMonkey engine (an independent network-free
 # implementation), or the model's documented analytic answer. That is what
 # attributes the divergence to the reference. This track keeps the honest DIFF but
-# tags the row ``subclass="ref_bscb"`` (a historical name: none of these is now a
-# same-complex-binding case) so the matrix renders it KNOWN REF (non-scoring).
-# Folded here from the retired ``parity_diff.py`` correctness suite (GH #69),
-# restricted to the models that still DIFF in the current full sweep. Keyed by the
-# model-id stem.
+# tags the row ``subclass="ref_bscb"`` (a historical name) so the matrix renders it
+# KNOWN REF (non-scoring). Keyed by the model-id stem; an entry gives the ``issue``
+# and the ``reason``, with the oracle's numbers.
 #
-# Two legacy NFsim v1.14.3 faults account for most entries, both fixed upstream after
-# it, in commits bngsim's vendored NFsim carries (third_party/nfsim/VENDOR.json):
-_RING_SPLIT = (
-    "Legacy NFsim v1.14.3 fires a rule written A.B -> A + B on a bond inside a ring, where "
-    "breaking it leaves the two molecules joined, so it breaks bonds BNG2.pl's network keeps "
-    "(product molecularity). Upstream NFsim fixed this in 9ea54b2 (its issue #48), which "
-    "bngsim's vendored NFsim carries. "
-)
-_SHORT_UTL = (
-    "Legacy NFsim v1.14.3 sets its traversal limit to the size of the largest pattern, one "
-    "hop short of a bond made or broken beside a match, so its matches go stale: it misses "
-    "some BNG2.pl's network has and fires others it no longer has. Upstream NFsim set it to that size + 1 in 7d60f41 (its issues #52 and #53), "
-    "which bngsim's vendored NFsim carries. "
-)
-_POSNER1995 = (
-    "Against BNG2.pl's network (max_agg 14, 22 species), run by bngsim's SSA and by "
-    "run_network's, bngsim-NF agrees at 100% of points and legacy NFsim at 27-28% "
-    "(Obs_Cyclic_Dimer about 1,020-1,070 against 1,140-1,180; 30 replicates, #1549). Legacy "
-    "given -utl 5, as the rulehub copy's own action does, agrees with the network at 100%; "
-    "each ring rule alone runs at the network's rate in legacy. Legacy is the outlier."
-)
-NF_KNOWN_REF = {
-    "ode_vs_nf_discrepancy": {
-        "issue": "GH #1549 (internal#54)",
-        "reason": _RING_SPLIT + "Here B(b1!1).C(c1!1) -> B(b1) + C(c1) on the C-B-A ring. "
-        "Against bngsim's SSA on BNG2.pl's network, bngsim-NF agrees at 100% of points and "
-        "legacy NFsim at 4.5% (30 replicates). Legacy is the outlier.",
-    },
-    "debug": {
-        "issue": "GH #1549 (internal#54)",
-        "reason": _RING_SPLIT + "Here RPTOR(RNC!1).RPS6KB1(TOS!1) -> RPTOR(RNC) + "
-        "RPS6KB1(TOS) inside the seeded RPS6KB1-RPTOR-MTOR complex. Against bngsim's SSA on "
-        "BNG2.pl's network, bngsim-NF agrees at 100% of points and legacy NFsim at 0.3% "
-        "(boundPIKK about 1,000 against 200; 30 replicates). Legacy is the outlier.",
-    },
-    "debug_v3": {
-        "issue": "GH #1549 (internal#54)",
-        "reason": _RING_SPLIT + "Here the reverse of RPTOR(RNC) + RPS6KB1(TOS) <-> "
-        "RPTOR(RNC!1).RPS6KB1(TOS!1) inside the seeded MTOR/RPTOR complex. Against bngsim's "
-        "SSA on BNG2.pl's network, bngsim-NF agrees at 100% of points and legacy NFsim at "
-        "50% (30 replicates). Legacy is the outlier.",
-    },
-    "overlap_rules2": {
-        "issue": "GH #1549 (internal#54/#55)",
-        "reason": _RING_SPLIT + "Here L(r!1).R(l!1) -> L(r) + R(l) on the two-member ring "
-        "L2R2: BNG2.pl's network and bngsim-NF keep all 100 rings, and legacy NFsim has 0.07 "
-        "left on average by the end. bngsim-NF agrees with bngsim's SSA on the network at "
-        "100% of points, legacy at 1% (30 replicates). Legacy is the outlier.",
-    },
-    "testrings_wsh": {
-        "issue": "GH #1549 (internal#54)",
-        "reason": _RING_SPLIT + "Here X(a!1).Y(a!1) -> X(a) + Y(a) on an X-Y pair also "
-        "bonded at b. Against bngsim's SSA on BNG2.pl's network, bngsim-NF agrees at 100% of "
-        "points and legacy NFsim at 52% (X_Y_ring about 8,200 against 9,800; 30 "
-        "replicates). Legacy is the outlier.",
-    },
-    "blbr_rings_posner1995": {
-        "issue": "GH #1549",
-        "reason": _SHORT_UTL + "Here 4 molecules, the ring rules' L-R-L-R. " + _POSNER1995,
-    },
-    "bench_blbr_rings_posner1995": {
-        "issue": "GH #1549",
-        "reason": _SHORT_UTL + "Here 4 molecules, the ring rules' L-R-L-R; the model body is "
-        "blbr_rings_posner1995's. " + _POSNER1995,
-    },
-    "ft_clamped_species_strict": {
-        "issue": "legacy NFsim ignores $-clamped species",
-        "reason": "Fixed-species ($A) feature test. Legacy NFsim v1.14.3 silently ignores "
-        "the $ clamp; bngsim enforces it and matches the model's documented analytic answer "
-        "(A_tot=100, B_tot≈500). bngsim is correct; legacy is the wrong oracle.",
-    },
-    "ft_cooperative_binding": {
-        "issue": "GH #1549",
-        "reason": _SHORT_UTL + "Here 2 molecules, L.R, and legacy never re-opens a receptor "
-        "whose second ligand leaves: it ends with all 200 closed, against about 148 closed and "
-        "52 open on BNG2.pl's network. Against bngsim's SSA and run_network's on the network, "
-        "bngsim-NF agrees at 100% of points and legacy NFsim at 28-29% (30 replicates, #1549). "
-        "Legacy given -utl 3, upstream's size + 1, ends with 46-55 open (3 seeds), and given "
-        "-utl 99 agrees at 100%. Legacy is the outlier.",
-    },
-    # A replay night cannot show this DIFF: the archive holds only the 10-replicate
-    # legacy ensemble, which bngsim matched before #1525, so the escalation's
-    # legacy:20:11 rung is archive_unreplayable (REFERENCE_FAILED). A live night
-    # runs it and gets the DIFF this tags.
-    "error": {
-        "issue": "GH #1525",
-        "reason": "Homodimer deleted whole, I(N!1).I(N!1) -> 0 at kd. Legacy NFsim fires "
-        "it once per match, two per dimer, so at 2kd; BNG2.pl's network gives each dimer "
-        "one reaction at kd, and so does bngsim-NF since #1525. At the model's scale 1, "
-        "t = 2400, seeds 1-3: legacy NFsim leaves 13347-13387 dimers, against 13382 at 2kd; "
-        "bngsim-NF 14389-14445 and bngsim-RuleMonkey 14406-14466, against 14420 at kd, "
-        "the model's own initiator_analytical() = I20*exp(-kd*t). Its ODE twin, "
-        "delta() -> 0 at 2*kd, reproduces the legacy rate. Legacy is the outlier.",
-    },
-}
+# None is known against NFsim 2.0.1 (#2173). The ten entries this held against NFsim
+# 1.14.3 were its faults, which NFsim 2 fixed: a bond inside a ring broken by a rule
+# written A.B -> A + B (ode_vs_nf_discrepancy, debug, debug_v3, overlap_rules2,
+# testrings_wsh; upstream #48 and #51), a traversal limit one hop short of a bond made
+# or broken beside a match (blbr_rings_posner1995, bench_blbr_rings_posner1995,
+# ft_cooperative_binding; #52), a $-clamped species left unclamped
+# (ft_clamped_species_strict; #60), and a homodimer deleted whole fired once per match
+# (error; #148). Against NFsim 2.0.1 each passes at 10 replicates, with seeded
+# trajectories equal to bngsim-NF's.
+NF_KNOWN_REF: dict[str, dict] = {}
 
 
 # NF models whose legacy NFsim reference cannot be compared against at all, and

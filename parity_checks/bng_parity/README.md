@@ -351,13 +351,15 @@ python generate_bng_matrix.py runs/report_nf.json    # -> runs/bng_matrix_nf.htm
   unless a Species observable forced `-cb`, which made 14 of 0.17.0's 15 unexplained
   DIFFs.
   NFsim flags an action passes through `param=>` (such as `-utl 5`) are not given
-  to the legacy run, as they are not to bngsim; that is why `blbr_rings_posner1995`,
-  whose action passes `-utl 5`, is KNOWN REF for legacy's traversal limit.
+  to the legacy run, as they are not to bngsim; NFsim 2 sets its own traversal limit
+  one past the largest pattern, which is what NFsim 1.14.3's `blbr_rings_posner1995`
+  needed `-utl 5` for.
   A model where legacy NFsim is still the outlier against an independent oracle
   (BNG2.pl's network, RuleMonkey, an analytic answer) is listed in `NF_KNOWN_REF`
-  with the fault and the evidence, and renders KNOWN REF. `--nf-bscb off` is for
-  timing only: bngsim runs without blocking, and legacy NFsim without `-cb` unless a
-  Species observable needs it.
+  with the fault and the evidence, and renders KNOWN REF. None is listed against
+  NFsim 2.0.1: the ten models listed against 1.14.3 pass, with bngsim-NF's seeded
+  trajectories (#2173). `--nf-bscb off` is for timing only: bngsim runs without
+  blocking, and legacy NFsim with `-no-bscb`.
 - **Replicate count + seed-escalation.** Defaults to the corpus' `n_rep=10`; a
   borderline DIFF on a noisy model usually clears at higher N (small-N Monte-Carlo
   noise inflates the z-gate). The runner escalates a DIFF up `ESCALATION_RUNGS`
