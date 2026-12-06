@@ -4631,6 +4631,7 @@ void NetworkModel::evaluate_functions(double t, bool with_deferred) {
 
     if (!impl_->has_functions)
         return;
+    ++impl_->function_pass_count;
 
     // Function values are also cached by declaration index so the recording
     // path can read them without a redundant ExprTk pass (GH #136). Lazily
@@ -4690,6 +4691,24 @@ void NetworkModel::evaluate_deferred_functions() {
         const double val = impl_->evaluator->evaluate(func.evaluator_id);
         impl_->parameters[param_idx].value = val;
         cache[func_idx] = val;
+    }
+}
+
+void NetworkModel::set_outputs(double t, const double *obs, const double *fvals) {
+    impl_->current_time = t;
+    for (size_t oi = 0; oi < impl_->observables.size(); ++oi)
+        impl_->observables[oi].total = obs[oi];
+    if (!impl_->has_functions)
+        return;
+    auto &cache = impl_->function_value_cache;
+    if (cache.size() != impl_->functions.size())
+        cache.assign(impl_->functions.size(), 0.0);
+    // The slots evaluate_functions(t) writes, and no other.
+    for (const auto &[func_idx, param_idx] : impl_->shared->var_param_bindings) {
+        if (impl_->functions[func_idx].evaluator_id < 0)
+            continue;
+        impl_->parameters[param_idx].value = fvals[func_idx];
+        cache[func_idx] = fvals[func_idx];
     }
 }
 
@@ -4867,6 +4886,7 @@ void NetworkModel::reset_rhs_counters() {
     impl_->rhs_eval_count = 0;
     impl_->rhs_obs_func_eval_count = 0;
 }
+std::uint64_t NetworkModel::function_pass_count() const { return impl_->function_pass_count; }
 
 // Helper to compute species population factor.
 // For ODE (discrete=false): simple product of concentrations.

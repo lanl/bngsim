@@ -448,6 +448,11 @@ class NetworkModel:
         Names of the model's functions, in declaration order. Each also names a parameter slot holding its evaluated value, which ``param_is_internal`` flags and ``primary_param_names`` omits (issue #227).
         """
     @property
+    def function_pass_count(self) -> int:
+        """
+        Number of evaluate_functions passes so far, from the RHS or elsewhere; passes over part of the functions (a read plan, the deferred ones) are not counted. Recording a row's functions is one on the interpreter and none with the compiled output evaluator, on either path (issue #2162); a check the run makes at the row counts its own, as a state switch's rest check does where it reads the flow near the switch's surface. Not reset by reset_rhs_counters.
+        """
+    @property
     def function_species_reads(self) -> dict:
         """
         The species each function reads, by function name: 0-based species indices, sorted, through the observables, functions and table-function indexes it names and the rates it reads, as the Jacobian's pattern reads them (issue #2034).

@@ -2242,6 +2242,15 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "Number of RHS evaluations that ran update_observables + evaluate_functions.")
         .def("reset_rhs_counters", &bngsim::NetworkModel::reset_rhs_counters,
              "Reset the RHS instrumentation counters to zero.")
+        .def_property_readonly(
+            "function_pass_count", &bngsim::NetworkModel::function_pass_count,
+            "Number of evaluate_functions passes so far, from the RHS or elsewhere; "
+            "passes over part of the functions (a read plan, the deferred ones) are not "
+            "counted. Recording a row's functions is one on the interpreter and none "
+            "with the compiled output evaluator, on either path (issue #2162); a check "
+            "the run makes at the row counts its own, as a state switch's rest check "
+            "does where it reads the flow near the switch's surface. Not reset by "
+            "reset_rhs_counters.")
 
         // T7: per-reported-species volume factor (V_c), in reported-species
         // order. Narrow accessor for the trajectory-output layer's
