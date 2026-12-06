@@ -329,8 +329,9 @@ struct NetworkModel::Impl {
     // parameter names, threaded into the next phase's yS(0) seed when
     // carry_sensitivities is set. clone() copies these (a clone is a faithful
     // snapshot of live state, like `species`/`current_time`); reset() sets them
-    // back to the baseline's own (baseline_dirty, baseline_sens_seed below), and
-    // the manual-state mutators clear the seed.
+    // back to the baseline's own (baseline_dirty, baseline_sens_seed below),
+    // set_concentration zeroes its species' row (issue #1950), and the other
+    // manual-state mutators clear the seed.
     bool ic_state_dirty = false;
     std::vector<double> pending_sens_seed;
     std::vector<std::string> pending_sens_seed_param_names;

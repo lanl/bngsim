@@ -2700,7 +2700,10 @@ class Model:
         differentiated parameter, say so with :meth:`declare_ic_sensitivity`.
         On a state a run advanced, the other species are still ``x(θ)``: a
         sensitivity run from it raises, and saving it does not change that
-        (issue #1528).
+        (issue #1528). Run it with ``carry_sensitivities=True`` instead, as
+        BNGL's ``simulate; setConcentration(...); simulate`` needs: the other
+        species start from the ``dx/dθ`` the last run left, and this one from
+        0, or from the row :meth:`declare_ic_sensitivity` gives (issue #1950).
         """
         value = float(value)
         name = self._species_call(name, lambda n: self._core.set_concentration(n, value), value)[0]
@@ -2711,6 +2714,11 @@ class Model:
             self._conc_set[name] = value  # issue #2014
         if self._ic_write_log is not None:
             self._ic_write_log.add(name)
+            # Inside a parameter_scan on_point hook the scan resolves each row of
+            # the point's seed itself, and reads a seed left pending as one the
+            # hook installed (issue #111): there the write drops the seed, where
+            # elsewhere it replaces only this species' row (issue #1950).
+            self._core.set_pending_sensitivity_seed(np.zeros((0, 0), dtype=np.float64), [])
 
     def _start_set(
         self,
@@ -2943,6 +2951,12 @@ class Model:
         additionally clears declarations before each ``on_point`` call, so a hook
         declares afresh per point and points stay independent.
 
+        On a state a sensitivity run advanced, the declared row also replaces
+        the species' row of the ``dx/dθ`` that run left, which the next
+        ``run(carry_sensitivities=True)`` starts from: a species set between two
+        phases of a protocol, ``S := 2*S0`` say, declares ``{"S()": {"S0": 2}}``
+        after the :meth:`set_concentration` (issue #1950).
+
         Nothing needs declaring for the ordinary dose: a literal
         ``set_concentration`` inside an ``on_point`` hook has
         ``∂x_k(0)/∂θ = 0``, which the scan measures on its own.
@@ -2974,6 +2988,17 @@ class Model:
                     )
                 staged[sp][p] = float(d)
         self._declared_ic_sens.update(staged)
+        core = self._core
+        if self._ic_write_log is None and core.has_pending_sensitivity_seed:
+            # A state a run advanced starts the next run(carry_sensitivities=True)
+            # from its carried seed, which the declared rows replace there, as
+            # an on_point hook's do in a scan (issue #1950).
+            seed = np.array(core.pending_sensitivity_seed(), dtype=np.float64)
+            columns = list(core.pending_sensitivity_seed_param_names)
+            index = {n: i for i, n in enumerate(self.species_names)}
+            for sp, row in staged.items():
+                seed[index[sp], :] = [row.get(p, 0.0) for p in columns]
+            core.set_pending_sensitivity_seed(seed, columns)
 
     def effective_ic_sensitivity(
         self, params: Iterable[str] | None = None
