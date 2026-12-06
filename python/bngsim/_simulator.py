@@ -10641,11 +10641,18 @@ class Simulator:
               tolerances, decides where the solve stops
               (up to 512 unknowns), which takes the issue's cubic at a scale
               of 1e-9 on from 0.894 to its root at 1, and the state it stops at
-              is polished by KINSOL; the step decides nothing about
-              ``converged``. ``mask`` says which species are measured, not
-              which move: the step moves every species but a ``$``-fixed one
-              and a masked one that nothing reads or that reads nothing (a
-              counter), which is held; the run moves every species but a
+              is polished by KINSOL, on the conserved totals of the state the
+              solve starts from; the step decides nothing about
+              ``converged``. Where the rounding of ``f`` at the root is above
+              ``tol`` (a stiff model, or one in large units), a state over
+              ``tol`` passes the parity test where every rate is what rounding
+              leaves of its terms, the step is within tolerance and the
+              totals are the start's (issue #2198), so ``ss.residual`` can be
+              above ``tol`` on a converged solve. ``mask`` says which species
+              are measured, not which move: the step moves every species but a
+              ``$``-fixed one and a masked one that nothing reads or that
+              reads nothing (a counter), which is held; the run moves every
+              species but a
               ``$``-fixed one. Where neither ``atol``
               nor :meth:`set_tolerances` gives one, each species is marched at
               the smaller of what ``atol="auto"`` gives it and the scalar
@@ -12359,10 +12366,11 @@ class Simulator:
         # before a burst-free solve drops the $-fixed species, rule targets
         # among them.
         mask_selector = _mask_with_rule_reads(self._model, _resolve_ss_mask(mask, self._model))
-        # Issue #524 — the unmasked Newton system keeps a $-fixed species as an
-        # unknown with a zero row. The two-tier solver answers from integration
-        # when that factorization fails; a burst-free one has nothing to fall
-        # back on, so the species leaves the unknowns.
+        # Issue #524 — a burst-free solve leaves the $-fixed species out of the
+        # residual it is judged by, as it has since the Newton system kept them
+        # as unknowns with a zero row, which a burst-free solve, with no
+        # integration to fall back on, could not factor. The Newton system no
+        # longer has them as unknowns in any solve (issue #2198).
         if not newton_burst and method in ("newton", "kinsol"):
             fixed = np.asarray(self._model._core.species_is_fixed, dtype=bool)
             if fixed.any() and not fixed.all():
@@ -15132,7 +15140,10 @@ class SteadyStateResult:
         ``"undetermined"`` (the certificate declined — more than 512 unknowns, or
         a Jacobian whose spectrum it could not compute), or ``"unstable"``.
         ``""`` when the result came from integration, which needs no certificate:
-        a trajectory cannot come to rest on an unstable equilibrium. ``""`` too
+        a trajectory cannot come to rest on an unstable equilibrium. (A polish
+        can put the state on one, which a run from it then does not leave, so
+        a polish of such a state is kept only where the certificate does not
+        call its root unstable, issue #2198.) ``""`` too
         from a burst-free solve told to skip it
         (``steady_state_batch(newton_burst=False, certify=False)``, issue #1191).
         ``"unstable"`` is returned only when the *initial condition itself* was
@@ -15144,20 +15155,23 @@ class SteadyStateResult:
         catch that, because near a separatrix the trajectory slows down and two
         successively tighter bursts hand Newton the same seed. Explains a
         ``method_used`` of ``"integration"`` from a ``method="newton"`` solve.
+        It counts, too, a polish of an integration result, by either method,
+        that would have put the state on an unstable root (issue #2198).
     eigenvalues : ndarray, complex128
         The spectrum :attr:`root_stability` was read off (issue #523): the
         eigenvalues of the Jacobian restricted to the species the Newton polish
         solved for, sorted by descending real part, a conjugate pair adjacent
         with its ``+imaginary`` member first. One per *unknown* — ``n_species``
-        less one per conservation law less the masked species — so the full
-        system's spectrum is this plus one zero per conservation law. Filled
+        less one per conservation law, the masked species and the ``$``-fixed
+        ones (issue #2198) — so the full system's spectrum is this plus one
+        zero per conservation law and per fixed species. Filled
         whenever the certificate computed a spectrum, whatever it concluded;
         empty (shape ``(0,)``) when it did not: an integration result, or a
         root it declined on before the eigensolver — more than 512 unknowns, a
         solver failure — which is every ``"undetermined"`` except an all-zero
         spectrum, reported as-is. Compare against
         ``numpy.linalg.eigvals(model.jacobian(ss.concentrations))`` to see the
-        conservation-law zeros the restriction removes.
+        zeros the restriction removes.
     sensitivity : ndarray or None
         Species ``dY_ss/dp`` matrix, shape ``(n_species, n_params)``. ``None``
         if no sensitivity was requested.
