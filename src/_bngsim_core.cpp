@@ -2242,6 +2242,11 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "Number of RHS evaluations that ran update_observables + evaluate_functions.")
         .def("reset_rhs_counters", &bngsim::NetworkModel::reset_rhs_counters,
              "Reset the RHS instrumentation counters to zero.")
+        .def_property_readonly(
+            "function_pass_count", &bngsim::NetworkModel::function_pass_count,
+            "Number of evaluate_functions passes so far, from the RHS or elsewhere: an "
+            "output row the interpreter records is one, a row the compiled output "
+            "evaluator records none (issue #2162). Not reset by reset_rhs_counters.")
 
         // T7: per-reported-species volume factor (V_c), in reported-species
         // order. Narrow accessor for the trajectory-output layer's

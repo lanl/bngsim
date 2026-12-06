@@ -4631,6 +4631,7 @@ void NetworkModel::evaluate_functions(double t, bool with_deferred) {
 
     if (!impl_->has_functions)
         return;
+    ++impl_->function_pass_count;
 
     // Function values are also cached by declaration index so the recording
     // path can read them without a redundant ExprTk pass (GH #136). Lazily
@@ -4867,6 +4868,7 @@ void NetworkModel::reset_rhs_counters() {
     impl_->rhs_eval_count = 0;
     impl_->rhs_obs_func_eval_count = 0;
 }
+std::uint64_t NetworkModel::function_pass_count() const { return impl_->function_pass_count; }
 
 // Helper to compute species population factor.
 // For ODE (discrete=false): simple product of concentrations.

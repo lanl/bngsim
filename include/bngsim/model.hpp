@@ -882,6 +882,11 @@ class NetworkModel {
     std::uint64_t rhs_eval_count() const;
     std::uint64_t rhs_observable_eval_count() const;
     void reset_rhs_counters();
+    // Every evaluate_functions() call that evaluated the functions, the RHS's
+    // and everyone else's: a row the interpreter records is one, a row the
+    // compiled output evaluator records none (issue #2162). Not reset by
+    // reset_rhs_counters().
+    std::uint64_t function_pass_count() const;
 
     // ─── System time ────────────────────────────────────────────────────────
     double current_time() const;
