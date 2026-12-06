@@ -308,10 +308,29 @@ def test_a_carry_that_does_not_load_back_leaves_a_usable_session():
         assert not core.has_session()
         assert s.get_parameter("X0") == 500.0
         s.set_param("k", 0.002)
+        # The change was made, and the amounts the carry pinned do not outlive it.
+        s.initialize(seed=1)
+        np.testing.assert_array_equal(_xfree(s.simulate(0.0, 1.0, n_points=3)), 500.0)
         s.clear_param_overrides()
         assert s.get_parameter("X0") == 50.0
-        s.initialize(seed=1)
-        np.testing.assert_array_equal(_xfree(s.simulate(0.0, 1.0, n_points=3)), 50.0)
+        np.testing.assert_array_equal(_xfree(s.simulate(1.0, 2.0, n_points=3)), 500.0)
+
+
+def test_a_save_and_load_after_a_live_change_go_on_as_the_session_would(tmp_path):
+    """A snapshot saved and loaded back on the session keeps the fixed species
+    where a plain continuation keeps it."""
+    runs = []
+    for reload in (False, True):
+        with bngsim.RuleMonkeySession(str(FIXED)) as s:
+            s.initialize(seed=1)
+            s.simulate(0.0, 1.0, n_points=2)
+            s.set_param("X0", 500.0)
+            if reload:
+                s.save_state(tmp_path / "state")
+                s.load_state(tmp_path / "state")
+            runs.append(_counts(s.simulate(1.0, 2.0, n_points=11)))
+    np.testing.assert_array_equal(runs[1], runs[0])
+    np.testing.assert_array_equal(runs[0][:, 1], 50.0)
 
 
 def test_load_state_refuses_a_file_cut_short_and_keeps_the_live_session(tmp_path):
@@ -347,6 +366,34 @@ def test_a_load_state_rulemonkey_refuses_leaves_no_half_built_session(tmp_path):
         assert not s._core.has_session()
         with pytest.raises(bngsim.SimulationError, match="not initialized"):
             s.simulate(1.0, 2.0, n_points=2)
+
+
+def test_a_damaged_state_rulemonkey_reads_with_another_error_leaves_no_session(tmp_path):
+    """A pool size of -1 ends with END, and RuleMonkey's reader raises
+    ValueError on it (std::length_error), not RuntimeError: the session was
+    left half built, and simulate ran from the seed state at t = 0."""
+    with bngsim.RuleMonkeySession(str(BIRTH_DEATH)) as s:
+        s.initialize(seed=1)
+        s.simulate(0.0, 1.0, n_points=2)
+        s.save_state(tmp_path / "state")
+        lines = (tmp_path / "state").read_text().split("\n")
+        lines[5] = "-1"  # the pool's molecule count, after the five header lines
+        (tmp_path / "state").write_text("\n".join(lines))
+        with pytest.raises(bngsim.SimulationError, match="load_state failed"):
+            s.load_state(tmp_path / "state")
+        assert not s.initialized
+        assert not s._core.has_session()
+
+
+def test_a_state_may_end_with_white_space_after_its_end(tmp_path):
+    with bngsim.RuleMonkeySession(str(BIRTH_DEATH)) as s:
+        s.initialize(seed=1)
+        s.simulate(0.0, 1.0, n_points=2)
+        s.save_state(tmp_path / "state")
+        text = (tmp_path / "state").read_bytes()
+        (tmp_path / "state").write_bytes(text.rstrip() + b" \t\r\n\n")
+        s.load_state(tmp_path / "state")
+        assert s.current_time == 1.0
 
 
 @pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")

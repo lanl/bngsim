@@ -57,10 +57,11 @@ def _require_whole_state(path: str | Path) -> None:
     can crash the process (issue #2193)."""
     with open(path, "rb") as f:
         f.seek(0, os.SEEK_END)
-        f.seek(max(0, f.tell() - 8))
+        f.seek(max(0, f.tell() - 64))
         # A bounded read: a device such as /dev/full never ends.
-        tail = f.read(8)
-    if not tail.rstrip(b"\r\n").endswith(b"\nEND"):
+        tail = f.read(64).rstrip()
+    # RuleMonkey reads the marker as a word, so any white space may follow it.
+    if not (tail.endswith(b"END") and tail[-4:-3].isspace()):
         raise RuntimeError(f"the state file {path} is incomplete: it does not end with END")
 
 
@@ -105,7 +106,7 @@ class RuleMonkeySession:
         "_seed",
         "_clock_readers",
         "_start_unset",
-        "_seeds_held",
+        "_held_seeds",
         "_offset",
         "_t0",
         "_eval_symbols",
@@ -170,9 +171,9 @@ class RuleMonkeySession:
         # Whether the session's start is still the first segment's to set (see
         # initialize).
         self._start_unset = False
-        # Whether a change on the live session pinned the seed amounts the
-        # session was seeded with (see _carry_across).
-        self._seeds_held = False
+        # The seed amounts a change on the live session pinned where it moved
+        # them, by <Species id=>, as the session was seeded (see _carry_across).
+        self._held_seeds: dict[str, float] = {}
 
         logger.debug("RuleMonkeySession created: %s", self._xml_path)
 
@@ -203,10 +204,11 @@ class RuleMonkeySession:
         own carry-over scans do. The pool, the clock, the event count and the
         random stream go across unchanged, and :attr:`seed` still reads the
         seed :meth:`initialize` used. So do the seed amounts, until the next
-        :meth:`initialize` or :meth:`load_state` (issue #2193): a fixed
-        (``$``) species stays held at the amount it was seeded with, as on
-        NFsim and in BNG2.pl's network SSA, and a start that :meth:`initialize`
-        left unset moves the seed state it made.
+        :meth:`initialize` (issue #2193): a fixed (``$``) species stays held at
+        the amount it was seeded with, as on NFsim and in BNG2.pl's network
+        SSA, also through a :meth:`save_state` and :meth:`load_state` on this
+        session, and a start that :meth:`initialize` left unset moves the seed
+        state it made.
 
         Raises
         ------
@@ -716,6 +718,12 @@ class RuleMonkeySession:
             RuleMonkey ends one, such as one cut short by a full disk, is
             refused before a live session is touched; any other failure leaves
             the session uninitialized (issue #2193).
+
+        Notes
+        -----
+        RuleMonkey holds a fixed (``$``) species at its seed amount, which it
+        reads again here from the session's parameters, or from the amounts a
+        change after :meth:`initialize` kept (see :meth:`set_param`).
         """
         self._require_alive()
         try:
@@ -723,7 +731,6 @@ class RuleMonkeySession:
         except (RuntimeError, OSError) as e:
             raise SimulationError(f"RuleMonkey load_state failed: {e}") from e
         try:
-            self._seed_afresh()
             if self._offset:
                 from bngsim._rulemonkey_clock import OFFSET_PARAM, state_at_elapsed_zero
 
@@ -735,9 +742,10 @@ class RuleMonkeySession:
                 self._t0 = t0
             else:
                 self._core.load_state(str(path))
-        except RuntimeError as e:
+        except Exception as e:
             # RuleMonkey replaces the live session before it reads the file, and
-            # left the half-built one there.
+            # left the half-built one there. Its reader raises more than
+            # RuntimeError on a damaged file: ValueError, MemoryError.
             self._core.destroy_session()
             self._initialized = False
             raise SimulationError(f"RuleMonkey load_state failed: {e}") from e
@@ -791,13 +799,13 @@ class RuleMonkeySession:
         clock, so an offset session's start stays where it is. A change that
         raises leaves the session as it was.
 
-        The seed amounts go across too, pinned (issue #2193). RuleMonkey holds a
-        fixed (``$``) species at its seed amount, which it reads again at every
-        load: a change to a parameter the amount reads moved the species to the
-        new amount at the next event. And a start that initialize() left unset
-        seeds again at the first segment's start (_place_segment), which must
-        give the seed state initialize() made. :meth:`_seed_afresh` releases
-        them.
+        The seed amounts go across too (issue #2193): those the change moves
+        are pinned where they were. RuleMonkey holds a fixed (``$``) species at
+        its seed amount, which it reads again at every load: a change to a
+        parameter the amount reads moved the species to the new amount at the
+        next event. And a start that initialize() left unset seeds again at the
+        first segment's start (_place_segment), which must give the seed state
+        initialize() made. :meth:`_seed_afresh` releases them.
 
         The file is checked before the session is closed, and a failed load
         leaves no session behind: the session is then uninitialized, with the
@@ -809,20 +817,25 @@ class RuleMonkeySession:
                 _require_whole_state(state)
             except (RuntimeError, OSError) as e:
                 raise SimulationError(f"RuleMonkey could not save the session's state: {e}") from e
-            seeded = {
-                sid: amount
-                for sid, amount in self._core.seed_amounts().items()
-                if math.isfinite(amount) and amount >= 0.0
-            }
+            seeded = self._core.seed_amounts()
             self._core.destroy_session()
             try:
                 change()
             finally:
                 try:
-                    self._core.set_species_amounts(seeded)
-                    self._seeds_held = True
+                    now = self._core.seed_amounts()
+                    moved = {
+                        sid: amount
+                        for sid, amount in seeded.items()
+                        if math.isfinite(amount) and amount >= 0.0 and now.get(sid) != amount
+                    }
+                    if moved:
+                        # Only those: each pin costs every later change a pass
+                        # over the parameters.
+                        self._held_seeds.update(moved)
+                        self._core.set_species_amounts(self._held_seeds)
                     self._core.load_state(state)
-                except RuntimeError as e:
+                except Exception as e:
                     # RuleMonkey builds the new session before it reads the file.
                     self._core.destroy_session()
                     self._initialized = False
@@ -836,10 +849,10 @@ class RuleMonkeySession:
         """Release the seed amounts a change on the live session pinned (see
         _carry_across), so that the next session is seeded from the parameters
         as they are now. Closes the live session if it does."""
-        if self._seeds_held:
+        if self._held_seeds:
             self._core.destroy_session()  # no seed amounts while a session lives
             self._core.set_species_amounts({})
-            self._seeds_held = False
+            self._held_seeds = {}
 
     def _place_segment(self, start: float) -> bool:
         """Check a segment starting at *start* against the session clock, for a

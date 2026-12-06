@@ -236,7 +236,7 @@ Parameters and counts:
   After it, the live pool is kept and the value holds from `current_time` on: the
   session saves its state, takes the value and loads the state back, since
   RuleMonkey takes a parameter only while no session is live (issue #1482). The
-  seed amounts are kept too, until the next `initialize()` or `load_state()`: a
+  seed amounts are kept too, until the next `initialize()`: a
   fixed (`$`) species stays at the amount it was seeded with (issue #2193)
 - **`clear_param_overrides()`** — Clear parameter overrides, before or after
   initialization, in the same way
