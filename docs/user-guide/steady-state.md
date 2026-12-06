@@ -164,7 +164,8 @@ to (within twice its residual), and not the state it ran to. The solve is not
 converged there: the march is a run from that state that left it, and where
 the state passes the residual test, `ss.continued_run_distance` is that run's
 move. A species the model itself takes below zero from where it was, such as
-a quantity that settles at -2 from a start at 1, is not a run-away.
+a quantity that settles at -2 from a start at 1, is not a run-away, and
+neither is a march that comes nearest a root at its start.
 
 Above 512 unknowns there is no step. The state is polished directly if the
 polish converges, lowers the residual and moves no species more than its

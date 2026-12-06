@@ -1670,8 +1670,10 @@ class SteadyStateMarcher {
             if (std::isfinite(start_resid)) {
                 nearest.y.assign(y_data, y_data + ns_);
                 nearest.resid = nearest.peak_before = start_resid;
+                nearest.at_start = !marched_;
             }
         }
+        marched_ = true;
 
         while (t_ < t_stop) {
             // `tout` is NOT the budget (issue #235). In CV_ONE_STEP CVODE returns
@@ -1712,6 +1714,7 @@ class SteadyStateMarcher {
                 if (resid < 0.5 * nearest.resid) {
                     nearest.y.assign(y_data, y_data + ns_);
                     nearest.resid = resid;
+                    nearest.at_start = false;
                     nearest.peak_before = std::max(nearest.peak_before, nearest.peak_after);
                     nearest.peak_after = 0.0;
                 } else {
@@ -2087,6 +2090,9 @@ class SteadyStateMarcher {
         double resid = std::numeric_limits<double>::infinity();
         double peak_before = 0.0;
         double peak_after = 0.0;
+        // Whether it is still the state the solve started from (the first
+        // march's start; a rung of the ladder starts where the last one ended).
+        bool at_start = false;
     };
 
     // How many times its least residual a march's residual has to rise to,
@@ -2098,7 +2104,8 @@ class SteadyStateMarcher {
     static constexpr double kRunAwayGrowth = 1e6;
 
     // Issue #2207: whether a solve's march that ended at y_, unconverged, ran
-    // away from the state nearest a root it came to: to a finite state, its
+    // away from the state nearest a root it came to, a state past the solve's
+    // start (at under half its residual): to a finite state, its
     // residual after that state above every residual before it and
     // kRunAwayGrowth times its own (or tol's, where its own is less), with a
     // measured species that is a concentration (nonneg_clamp_mask_of: not
@@ -2109,9 +2116,11 @@ class SteadyStateMarcher {
     // zero, react at a positive rate and are drained on. A species the model
     // takes below zero from where it was is not: a quantity drained from 1 to
     // its rest at -2 past an unstable root the march starts at, or one a mask
-    // leaves out, drained below zero by a species the kept one reads.
+    // leaves out, drained below zero by a species the kept one reads. Nor does
+    // a march that came nearest a root at its start: a species at 0 there, at
+    // its rest until an unstable start's variable grows, and then taken to -3.
     bool ran_away_from(const Nearest &nearest) const {
-        if (step_budget_ >= 0 || nearest.y.empty() || !state_finite() ||
+        if (step_budget_ >= 0 || nearest.y.empty() || nearest.at_start || !state_finite() ||
             !(nearest.peak_after > nearest.peak_before) ||
             !(nearest.peak_after > kRunAwayGrowth * std::max(nearest.resid, opts_.tol)))
             return false;
@@ -2338,8 +2347,10 @@ class SteadyStateMarcher {
     double dropped_residual_ = 0.0;
     // A march stopped for not settling after its stagnation escapes.
     bool stalled_ = false;
-    // Issue #2207: the move of the last march that ran away (departed()).
+    // Issue #2207: the move of the last march that ran away (departed()), and
+    // whether this marcher has marched yet.
     double departed_ = 0.0;
+    bool marched_ = false;
 };
 
 static SteadyStateResult solve_by_integration(NetworkModel &model, SteadyStateRhs &rhs,

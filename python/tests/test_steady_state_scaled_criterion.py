@@ -1893,6 +1893,7 @@ def test_a_march_the_step_cannot_stop_returns_the_state_the_residual_test_passed
 def test_the_default_route_returns_a_state_at_the_root(data_dir):
     path = str(data_dir / "BIOMD0000000463.xml")
     ss = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode").steady_state()
+    assert not ss.converged
     assert ss.residual < 1e-4
     assert np.min(ss.concentrations) > -1e-6
 

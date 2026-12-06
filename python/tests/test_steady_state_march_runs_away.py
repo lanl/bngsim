@@ -129,25 +129,27 @@ def test_no_route_returns_the_state_the_march_ran_to(data_dir, codegen, dense):
 
 
 # Two species drained at a constant rate, and by each other: X' = Y' = -k0 - k·X·Y.
-# Past zero, X·Y > 0 drains them on, to a pole at t = 2.36. There is no root;
-# the residual is least where X = Y = 0.
+# They come to near zero, where the residual is least (k0, a thousandth of the
+# start's), and past it X·Y > 0 drains them on, to a pole. There is no root.
 DRAINED_PAST_ZERO = """model drained
   X = 1; Y = 1
   J1: X -> ; k0
   J2: Y -> ; k0
   J3: X + Y -> ; k*X*Y
-  k0 = 1; k = 1
+  k0 = 1e-3; k = 1
 end"""
 
 
+@pytest.mark.parametrize("method", ["integration", "newton"])
 @pytest.mark.parametrize("codegen", [False, True], ids=["interpreted", "compiled"])
-def test_a_march_that_runs_away_below_zero_returns_a_state_before_it(codegen):
-    # On main: X = Y = -6.9e17, a residual of 3.4e35, where the integrator
-    # gave up at the pole.
+def test_a_march_that_runs_away_below_zero_returns_a_state_before_it(codegen, method):
+    # On main: X = Y = -7.6e16 (integration) or -7.8e16 (newton), a residual of
+    # 4e33, where the integrator gave up at the pole. Now the state nearest
+    # zero the march came to, at a residual within twice the least (1.4e-3).
     model = bngsim.Model.from_antimony_string(DRAINED_PAST_ZERO)
-    ss = bngsim.Simulator(model, method="ode", codegen=codegen).steady_state()
+    ss = bngsim.Simulator(model, method="ode", codegen=codegen).steady_state(method=method)
     assert not ss.converged
-    assert ss.residual <= np.sqrt(2.0) + 1e-12  # |f| at the start, (2, 2) over 2
+    assert ss.residual < 1.5e-3
     assert np.all(np.asarray(ss.concentrations) > -1.0)
 
 
@@ -174,30 +176,33 @@ def test_a_species_the_mask_leaves_out_below_zero_is_not_a_run_away():
     assert ss.concentrations[1] == pytest.approx(1.0, rel=1e-6)
 
 
-# X grows from beside its unstable root at 0 to 1; D, at its rest of 1 at the
-# start, follows X to its rest at 1 - 3 = -2. The march starts nearest a root.
+# X grows from beside its unstable root at 0 to 1; D, at its rest at the start,
+# 1 or 0, follows X to its rest at 1 - 3 = -2 or -3. The march starts nearest a
+# root.
 LEAVES_AN_UNSTABLE_START = """model lg
-  X = 1e-12; D = 1
+  X = 1e-12; D = {d0}
   J0: -> X; k0
   J1: -> X; k1*X
   J2: X -> ; k2*X*X
   J3: -> D; kp
   J4: D -> ; kd*D + kx*X
-  k0 = 1e-8; k1 = 1; k2 = 1; kp = 1; kd = 1; kx = 3
+  k0 = 1e-8; k1 = 1; k2 = 1; kp = {kp}; kd = 1; kx = 3
 end"""
 
 
+@pytest.mark.parametrize("d0", [1, 0])
 @pytest.mark.parametrize("criterion", ["scaled", "residual"])
-def test_a_species_driven_below_zero_from_its_start_is_not_a_run_away(criterion):
+def test_a_species_driven_below_zero_from_its_start_is_not_a_run_away(criterion, d0):
     # Cut off by max_time short of the steady state: the march returns where it
     # got to, as on main, and not its start.
-    model = bngsim.Model.from_antimony_string(LEAVES_AN_UNSTABLE_START)
+    text = LEAVES_AN_UNSTABLE_START.format(d0=d0, kp=d0)
+    model = bngsim.Model.from_antimony_string(text)
     ss = bngsim.Simulator(model, method="ode", codegen=False).steady_state(
         max_time=30, criterion=criterion
     )
     x, d = ss.concentrations
     assert x == pytest.approx(1.0, rel=1e-3)
-    assert d == pytest.approx(-2.0, rel=1e-3)
+    assert d == pytest.approx(d0 - 3.0, rel=1e-3)
 
 
 def _bounded_drain(pairs):
