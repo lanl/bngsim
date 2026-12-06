@@ -78,13 +78,16 @@ a bend on the cut is a jump.
 **Depth.** As in :mod:`bngsim._expr_tree`, nothing recurses on a tree or on
 a chain of functions: the walks keep explicit stacks. The polynomial reading
 of an expression stops at a size cap and keeps what lies past it as one
-opaque factor, and reads each node once, so the switches, their kinds and
-readings take time linear in a nest's size. A chain of functions each of
-which reads the next twice is read once per function too, a polynomial's key
-made once and shared (:class:`_Key`): 40 deep in a fraction of a second, where
-written out it would hold 2^40 terms. D8's marks pair each ``if`` with
-each restricted operation in its branches, so a nest whose every ``if`` holds
-one takes time that grows as the square of its depth: 5.6 s at a depth of 1,000.
+opaque factor, and reads each node once, so the switches and their residuals
+take time linear in a nest's size. A chain of functions each of which reads
+the next twice is read once per function too, a polynomial's key made once
+and shared (:class:`_Key`): 40 deep in a fraction of a second, where written
+out it would hold 2^40 terms. Where switches nest in one another's
+conditions or in a bend's branches, each is read against every switch it
+holds, and D8's marks pair each ``if`` with each restricted operation in its
+branches, so such a nest takes time that grows as the square of its depth:
+0.4 s at a depth of 1,000 for ``max(max(…), i)``, and 5.2 s for
+``if(X > i, sqrt(X - i), …)``.
 """
 
 from __future__ import annotations
@@ -3152,7 +3155,9 @@ def _written_steps(model: _Model, memo: dict, near: frozenset | None = None) -> 
     One taken in on its way is not (``tanh(1/(X - c))``), nor one whose
     numerator, or a factor beside it, may be 0 with it, as its value may
     then be finite on both sides (``sqrt((X - c)^2)/(X - c)`` and
-    ``(1/(X - c))*sqrt((X - c)^2)`` are -1 below c and 1 above). A body is
+    ``(1/(X - c))*sqrt((X - c)^2)`` are -1 below c and 1 above), nor one a
+    run crosses with finite values beside it (:func:`_crossed_pole`,
+    ``asinh(1/(X - c))``). A body is
     read once where its value reaches the right-hand side so, and once where
     it is taken in. With ``near``, a step whose surface reads nothing in it
     (:func:`_meets`) is not read."""
@@ -3186,8 +3191,10 @@ def _written_steps(model: _Model, memo: dict, near: frozenset | None = None) -> 
                         seen.add(key)
                         todo.append((body, key[1]))
                 continue
-            for z, at in _pole_steps(n, model, folds):
-                if apart(z) or (id(n) in reach and _loud_on(n, z, model, reach[id(n)])):
+            for z, at, top, soft in _pole_steps(n, model, folds):
+                if apart(z) or (
+                    not soft and id(n) in reach and _loud_on(z, top, model, reach[id(n)])
+                ):
                     continue
                 out.setdefault(_poly_key(z, model.constant), (z, []))[1].append(at)
             for z, at in _unwritten_steps(n, model, folds, near):
@@ -3237,7 +3244,9 @@ def _beside(n: Node, i: int, folds: dict) -> tuple | None:
     node and what it must be shown there: a product's other factors not 0
     (``(1/(X - c))*sqrt((X - c)^2)`` is -1 below c and 1 above), a divisor
     finite. ``sin``, ``cos`` and ``tan`` of a value that grows without
-    bound, and a remainder of it, stay finite beside where it is infinite."""
+    bound, and a remainder of it, stay finite beside where it is infinite,
+    and ``asinh`` of it grows as its log, which a run crosses
+    (``asinh(1/(X - c))`` is -21 a billionth below c and 21 above)."""
     if not _keeps_infinite(n, i, folds):
         return None
     if isinstance(n, Arith):
@@ -3250,21 +3259,19 @@ def _beside(n: Node, i: int, folds: dict) -> tuple | None:
     if isinstance(n, Func):
         if n.name == "mul":
             return tuple((k, "nonzero") for j, k in enumerate(n.children) if j != i)
-        if n.name in ("sin", "cos", "tan"):
+        if n.name in ("sin", "cos", "tan", "asinh"):
             return None
     return ()
 
 
-def _loud_on(n: Node, z: _Poly, model: _Model, chain: _Chain) -> bool:
-    """Whether ``n``, a pole on ``z = 0`` whose value reaches the right-hand
-    side through ``chain`` (:func:`_value_paths`), is infinite beside it:
-    its numerator, where it is a division, shown not 0 there, and each node
-    of the chain shown as it must be."""
+def _loud_on(z: _Poly, top: _Poly | None, model: _Model, chain: _Chain) -> bool:
+    """Whether a pole on ``z = 0`` whose value reaches the right-hand side
+    through ``chain`` (:func:`_value_paths`) is infinite beside it: ``top``,
+    what it is infinite only where it is not 0 (a division's numerator),
+    shown not 0 there, and each node of the chain shown as it must be."""
     comps = _components(z, model)
-    if isinstance(n, Arith) and n.op == "/":
-        top = model.poly(n.left)
-        if not comps or not all(_nonzero_on(top, c, model, 0) for c in comps):
-            return False
+    if top is not None and (not comps or not all(_nonzero_on(top, c, model, 0) for c in comps)):
+        return False
     while chain is not None:
         needs, chain = chain
         for node, need in needs:
@@ -3373,44 +3380,140 @@ _ODD_POLES = {"tan": "cos", "sec": "cos", "cot": "sin", "csc": "sin", "tgamma": 
 _NOT_NEGATIVE = frozenset(("abs", "cosh", "exp", "hypot", "sqrt"))
 
 
-def _pole_steps(n: Node, model: _Model, folds: dict) -> list[_SignSurface]:
+#: A pole on a surface (:func:`_pole_steps`): the surface, the node whose
+#: sign changes there, what the pole is infinite only where it is not 0
+#: (``None`` where nothing), and whether a run may cross it with finite values
+#: beside it.
+_PoleStep = tuple[_Poly, Node, _Poly | None, bool]
+
+
+def _pole_steps(n: Node, model: _Model, folds: dict) -> list[_PoleStep]:
     """Where ``n`` is infinite with each sign on either side, at a pole of
     what a run moves: the sign surfaces of ``w`` (:func:`_sign_surfaces`),
-    where ``n`` is a division by ``w`` that ExprTk keeps, or an odd whole
-    power below 0 of it (or root); and where ``n`` is ``tan``, ``sec``,
-    ``cot``, ``csc`` or ``tgamma`` of ``w``, each of its poles
-    (:data:`_ODD_POLES`). ``tanh(1/(X - c))`` is -1 below c and 1 above. A
-    log's argument, an even power below 0 and one that is not whole are
-    infinite with one sign on either side, or not a number on one, which a
-    run reports (but see :func:`_unwritten_steps`). A ``w`` of
-    parameters alone is not 0 for a model whose expressions are finite (see
-    "Surfaces"), and one that is a quantity of parameters alone between its
-    own switches' surfaces (``if(t < t1, a1, a2)``) changes sign only there,
-    where it jumps, or not at all."""
+    where ``n`` is a division by ``w`` that ExprTk keeps, an odd whole power
+    below 0 of it, or a root of it of an odd whole degree below 0; where
+    ``n`` is ``tan``, ``sec``, ``cot``, ``csc`` or ``tgamma`` of ``w``, each
+    of its poles (:data:`_ODD_POLES`); where ``n`` is ``logn(x, b)``, the
+    sign surfaces of ``b - 1``, as it is ``log(x)/log(b)``; and where ``n``
+    is ``root(x, d)``, ``d``'s, as ``x`` to the power ``1/d`` is infinite on
+    one side of where ``d`` is 0 and 0 on the other. ``tanh(1/(X - c))`` is
+    -1 below c and 1 above, and ``tanh(root(k, X - c))`` 0 below and 1
+    above. A power that is no number may be an odd whole one below 0: a run
+    that crosses ``(X - c)^k`` with finite values beside it has a whole k,
+    and ``(X - c)^(-cos(0))`` is ``1/(X - c)``. A log's argument, an even
+    power below 0 and one that is not whole are infinite with one sign on
+    either side, or not a number on one, which a run reports (but see
+    :func:`_unwritten_steps`). A ``w`` of parameters alone is not 0 for a
+    model whose expressions are finite (see "Surfaces"), and one that is a
+    quantity of parameters alone between its own switches' surfaces
+    (``if(t < t1, a1, a2)``) changes sign only there, where it jumps, or not
+    at all.
+
+    A pole a run may cross with finite values beside it, as its order is
+    below 1, is marked so (:func:`_crossed_pole`): ``1/root(X - c, 3)`` is
+    infinite only on X = c."""
     w: Node | None = None
+    top: _Poly | None = None
+    soft = False
     if isinstance(n, Arith) and n.op == "/":
         if _may_keep(n, folds):
             w = n.right
+            top = model.poly(n.left)
     elif (isinstance(n, Arith) and n.op == "^") or (
-        isinstance(n, Func) and n.name in ("pow", "root") and len(n.args) == 2
+        isinstance(n, Func) and n.name == "pow" and len(n.args) == 2
     ):
-        e = _number(n.children[1])
-        if e is not None and float(e).is_integer() and e < 0 and int(e) % 2 == 1:
+        e = _exponent(n.children[1], model)
+        if e is None:
+            if not _shown_positive(model.poly(n.children[1]), model):
+                w = n.children[0]
+        elif float(e).is_integer() and e < 0 and int(e) % 2 == 1:
             w = n.children[0]
+    elif isinstance(n, Func) and n.name == "root" and len(n.args) == 2:
+        out: list[_PoleStep] = []
+        x, d = n.args
+        q = model.poly(d)
+        if q and not _param_like(q, model) and not model.constant_between(d):
+            one_off = _poly_add(model.poly(x), {(): 1.0}, -1.0)
+            out.extend((z, at, one_off, False) for z, at in _sign_surfaces(d, model))
+        e = _exponent(d, model)
+        if e is None:
+            if not _shown_positive(q, model):
+                w, soft = x, True
+        elif float(e).is_integer() and e < 0 and int(e) % 2 == 1:
+            w, soft = x, e != -1
+        if w is not None:
+            out.extend(_poles_of(w, None, soft, model))
+        return out
+    elif isinstance(n, Func) and n.name == "logn" and len(n.args) == 2:
+        w = Arith("-", n.args[1], _ONE)
+        top = model.poly(Func("log", (n.args[0],)))
     elif isinstance(n, Func) and n.name in _ODD_POLES and len(n.args) == 1:
         w = n.args[0]
     if w is None:
         return []
-    q = model.poly(w)
-    if not q or _param_like(q, model) or model.constant_between(w):
-        return []
     if isinstance(n, Func) and n.name in _ODD_POLES:
+        q = model.poly(w)
+        if not q or _param_like(q, model) or model.constant_between(w):
+            return []
         # Each pole, as a zero of the built-in it is a pole of.
         u = Arith("*", Num(repr(math.pi)), w) if n.name == "tgamma" else w
         at = Func(_ODD_POLES[n.name], (u,))
         z = model.poly(at)
-        return [(z, at)] if z else []
-    return _sign_surfaces(w, model)
+        return [(z, at, None, False)] if z else []
+    return _poles_of(w, top, soft, model)
+
+
+def _poles_of(w: Node, top: _Poly | None, soft: bool, model: _Model) -> list[_PoleStep]:
+    """The pole steps of a division by ``w``, or a power of it below 0: its
+    sign surfaces, unless it is a quantity of parameters alone."""
+    q = model.poly(w)
+    if not q or _param_like(q, model) or model.constant_between(w):
+        return []
+    soft = soft or _crossed_pole(w, model)
+    return [(z, at, top, soft) for z, at in _sign_surfaces(w, model)]
+
+
+def _crossed_pole(w: Node, model: _Model) -> bool:
+    """Whether a pole where ``w`` is 0 may be of an order below 1, so that a
+    run crosses it with finite values on either side: ``w`` holds a root, or
+    a power that is not shown a whole number at or above 1, in it or in the
+    functions and derived parameters it reads. ``1/root(X - c, 3)`` is -1000
+    a billionth below c and 1000 a billionth above, and ``1/(X - c)`` stops
+    a run beside c. Read wide: a pole read as crossed is a step, which may
+    make a bend a jump, a restart, never a step missed."""
+    names: set[str] = set()
+    stack = [w]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, Func) and n.name in ("root", "sqrt"):
+            return True
+        if (isinstance(n, Arith) and n.op == "^") or (
+            isinstance(n, Func) and n.name == "pow" and len(n.args) == 2
+        ):
+            e = _exponent(n.children[1], model)
+            if e is None or not float(e).is_integer() or e < 1:
+                return True
+        if _is_name(n) and n.name not in names:
+            names.add(n.name)
+            body = model.body(n.name)
+            if body is not None:
+                stack.append(body)
+        stack.extend(n.children)
+    return False
+
+
+def _exponent(n: Node, model: _Model) -> float | None:
+    """A power's exponent where it is a number, written as one or worked out
+    by the algebra (``-cos(0)`` and ``-(k/k)`` are -1), or ``None``."""
+    e = _number(n)
+    if e is not None:
+        return e
+    q = model.poly(n)
+    if not q:
+        return 0.0
+    if len(q) == 1 and () in q:
+        return q[()]
+    return None
 
 
 def _unwritten_steps(
@@ -3425,7 +3528,10 @@ def _unwritten_steps(
     surfaces where its divisor is not shown not 0 (``(X - c)/sqrt((X - c)^2)``
     is -1 below c and 1 above, and so is ``(X - c)/max(Y - d, 0)`` wherever
     Y is below d); a product's factor's where the others are not shown finite
-    (``(X - c)*((X - c)^2)^-0.5``); and anywhere, a model's function called
+    (``(X - c)*((X - c)^2)^-0.5``); a power's exponent's, where it is no
+    number and its base is not shown finite and not 0 (``max(0, k)^(X - c)``
+    is 1 below c and 0 above wherever k is below 0, and 0 to a power below 0
+    is infinite); and anywhere, a model's function called
     with arguments, which no loader writes: what it holds is not read. The
     table lists no switch for any of these; a bend on such a surface is a
     jump. With ``near``, a surface that reads nothing in it is not read past
@@ -3445,11 +3551,17 @@ def _unwritten_steps(
     # Each side that may change sign, with the rest: a divisor, which must be
     # shown not 0 where the side changes sign, or a product of factors, shown
     # finite there.
-    sides: list[tuple[Node, _Poly | None, bool, Node]] = []
+    sides: list[tuple[Node, _Poly | None, str, Node]] = []
     if isinstance(n, Arith) and n.op == "/":
         if not _may_keep(n, folds):
             return []
-        sides.append((n.left, model.poly(n.right), True, n.right))
+        sides.append((n.left, model.poly(n.right), "nonzero", n.right))
+    elif (isinstance(n, Arith) and n.op == "^") or (
+        isinstance(n, Func) and n.name == "pow" and len(n.args) == 2
+    ):
+        base, expo = n.children
+        if _exponent(expo, model) is None:
+            sides.append((expo, model.poly(base), "base", base))
     elif (isinstance(n, Arith) and n.op == "*") or (isinstance(n, Func) and n.name == "mul"):
         kids = [model.poly(k) for k in n.children]
         for i, k in enumerate(n.children):
@@ -3460,12 +3572,14 @@ def _unwritten_steps(
             if rest is not None and _finite_on(rest, _EVERYWHERE, model, 0):
                 continue
             others = [c for j, c in enumerate(n.children) if j != i]
-            sides.append((k, rest, False, reduce(partial(Arith, "*"), others)))
+            sides.append((k, rest, "finite", reduce(partial(Arith, "*"), others)))
     out = []
-    for side, rest, divisor, rest_tree in sides:
+    for side, rest, need, rest_tree in sides:
 
-        def held(q: _Poly, c: _Component, divisor: bool = divisor) -> bool:
-            return _nonzero_on(q, c, model, 0) if divisor else _finite_on(q, c, model, 0)
+        def held(q: _Poly, c: _Component, need: str = need) -> bool:
+            if need != "finite" and not _nonzero_on(q, c, model, 0):
+                return False
+            return need == "nonzero" or _finite_on(q, c, model, 0)
 
         alternatives: list[_Poly] | None = None
         for z, at in _sign_surfaces(side, model):

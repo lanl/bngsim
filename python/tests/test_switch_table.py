@@ -1360,6 +1360,41 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["if(X > c, X - c, 0) + tanh((X - c)/(((k - 3)^2)^0.5 - k + 3))"], (), ["jump"]),
         (["tanh((X - c)/(hypot(k - 3, 0) - k + 3))", "if(X > c, X - c, 0)"], (), ["jump"]),
         (["if(time() > c, time() - c, 0) + tanh(1/(exp(k*time()) - exp(k*c)))"], (), ["jump"]),
+        # logn(x, b) is log(x)/log(b), infinite with each sign on either side
+        # of b = 1; root(x, d) is x to the power 1/d, infinite on one side of
+        # d = 0 and 0 on the other.
+        (["if(X > c, X - c, 0) + tanh(logn(k, X/c))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(logn(k, X - c + 1))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(root(k, X - c))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + 1/(1 + root(k, X - c))"], (), ["jump"]),
+        # A power below 0 however its exponent is written: -cos(0) and -(k/k)
+        # are -1, and a run that crosses (X - c)^(-k), or (X - c)^k, with
+        # finite values on both sides has a whole k.
+        (["if(X > c, X - c, 0) + tanh((X - c)^(-cos(0)))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)^(-(k/k)))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(pow(X - c, -k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)^k)"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(root(X - c, -k))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)^(-2*cos(0)))"], (), ["bend"]),
+        # A base 0, or infinite, over a region, to a power that changes sign:
+        # 0 to a power below 0 is infinite, and to one above it 0. A base of
+        # parameters is 0 nowhere but at one value.
+        (["if(X > c, X - c, 0) + tanh(max(0, Y - d)^(X - c))"], (), ["jump", "jump"]),
+        (["if(X > c, X - c, 0) + 1/(1 + max(0, k)^(X - c))"], (), ["jump", "bend"]),
+        (["if(X > c, X - c, 0) + 1/(1 + (Y > d)^(X - c))"], (), ["jump", "jump"]),
+        (["if(X > c, X - c, 0) + tanh(0^(X - c))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh((1/max(0, k))^(X - c))"], (), ["jump", "bend"]),
+        (["if(X > c, X - c, 0) + tanh(k^(X - c))"], (), ["bend"]),
+        # A pole a run crosses with finite values on either side, and a
+        # bend's there: asinh of a pole grows as its log, and 1/root(X - c, 3)
+        # as a cube root. A pole the run cannot cross is the model's
+        # singularity, as each of the last three is.
+        (["asinh(1/(X - c))", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["1/root(X - c, 3)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["root(X - c, -3)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["sinh(1/(X - c))", "if(X > c, X - c, 0)"], (), ["bend"]),
+        (["root(k, X - c)", "if(X > c, X - c, 0)"], (), ["bend"]),
+        (["logn(k, X/c)", "if(X > c, X - c, 0)"], (), ["bend"]),
     ],
 )
 def test_a_bend_is_a_jump_where_a_step_lies_on_its_surface(functions, unread, kinds):

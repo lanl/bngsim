@@ -209,9 +209,15 @@ parameters followed. Anything it cannot show is a jump.
   parameters alone, and `tanh(1/(exp(X - c) - 1))` steps on X = c, as
   exp(0) - 1 is 0. A delay reads a run's past, and is not read so. A pole
   steps so where what it divides by reads what a run moves and changes
-  sign: a division, an odd power below 0, `cot` and `csc` where sin is 0,
-  `tan` and `sec` where cos is 0, and `tgamma` at each whole number not
-  above 0. A divisor that holds a choice is read as each of its sides, and
+  sign: a division, an odd power below 0, however its exponent is written
+  (`-cos(0)` is -1), `cot` and `csc` where sin is 0, `tan` and `sec` where
+  cos is 0, `tgamma` at each whole number not above 0, and `logn(x, b)`,
+  which is `log(x)/log(b)`, where b is 1. A power whose exponent is no number
+  may be an odd whole one below 0, as a run that crosses `(X - c)^k` with
+  finite values beside it has a whole k, so it is read as one. So is
+  `root(x, d)`, x to the power 1/d, which is infinite on one side of where
+  d is 0 and 0 on the other: `tanh(root(k, X - c))` is 0 below c and 1
+  above. A divisor that holds a choice is read as each of its sides, and
   a side that holds another choice as each of that one's:
   `Y/(1 + max(0, X - c))` may change sign only where 1 + X - c does, off
   X = c, so its `max` is a bend. A table whose values are given changes sign
@@ -224,7 +230,12 @@ parameters followed. Anything it cannot show is a jump.
   at X = c (in the same expression, it makes it a jump, by what reads it,
   above). One whose numerator, or a factor beside it, may be 0 with it may
   be finite on both sides, and is read as a step:
-  `(1/(X - c))*sqrt((X - c)^2)` is -1 below c and 1 above.
+  `(1/(X - c))*sqrt((X - c)^2)` is -1 below c and 1 above. So is a pole a
+  run crosses with finite values beside it, as it grows more slowly than
+  1/(X - c): one whose divisor holds a root, or a power not shown a whole
+  number at or above 1, and one `asinh` takes in, as it grows as a log.
+  `1/root(X - c, 3)` is -1,000 a billionth below c and 1,000 a billionth
+  above, and `asinh(1/(X - c))` -21 and 21.
 
   A quotient steps where its numerator changes sign and its divisor is not
   shown not 0, as `(X - c)/sqrt((X - c)^2)` does; so does
@@ -234,7 +245,10 @@ parameters followed. Anything it cannot show is a jump.
   `(X - c)*((X - c)^2)^(-0.5)` is the same sign as the quotient. A factor
   changes sign where what it is does: a power whose exponent is no number
   where its base does, so `max(X, Y)^k/(1 - Y)` makes no step on X = Y, and
-  a function or a derived parameter where its body does. The divisor, or the
+  a function or a derived parameter where its body does. A power steps
+  where its exponent changes sign and its base is not shown finite and not
+  0: `max(0, k)^(X - c)` is 1 below c and 0 above wherever k is below 0, as
+  0 to a power below 0 is infinite. The divisor, or the
   other factors, are read with each choice they hold as each of its sides
   before a step is read: with f0 = `if(X > c, (c - X)*Y, 0)`, `d - f0` in
   `k*(0 - f0)/(d - f0)` is d on X = c from either side. A function
@@ -499,23 +513,25 @@ size cap (64 terms, a sum expanded to the fourth power) and keeps what lies past
 it as one opaque factor, numbered by the model, so `exp(f)` is one factor
 wherever `f` is written, as a name or as its body.
 
-Each node is read once, so finding the switches, their residuals, kinds and
-readings takes time linear in the size of a nest:
+Each node is read once in finding the switches and their residuals, so a nest
+whose switches hold no other switch in a condition or in a bend's branches takes
+time linear in its size: `if(X > c, 0, …)` 3,000 deep in 0.2 s, and
+`if(X > i, (X - i)/(Y + i), …)` 1,000 deep in 0.6 s and 4,000 deep in 2.7 s.
 
-| nest | depth | time |
-|---|---|---|
-| `if(X > c, 0, …)` | 3,000 | 0.2 s |
-| `if(if(…) > i, 1, 0)` | 4,000 | 0.3 s |
-| `max(max(…), i)` | 4,000 | 0.1 s |
+Where switches nest in one another's conditions or in a bend's branches, each is
+read against every switch it holds, and D8's marks pair each `if` with each
+restricted operation (a root, a log, a division, a power that may not be whole)
+in its branches and in the functions they read. Such a nest, or a chain of
+functions written that way, takes time that grows as the square of its depth:
 
-D8's marks are not linear. They pair each `if` with each restricted operation
-(a root, a log, a division, a power that may not be whole) in its branches and
-in the functions they read, so a nest whose every `if` holds one takes time
-that grows as the square of its depth. A nest of `if(X > i, sqrt(X - i), …)`,
-or a chain of functions written that way, takes 1.4 s at a depth of 500, 5.6 s
-at 1,000 and 22 s at 2,000; one of `if(X > i, (X - i)/(Y + i), …)`, which marks
-nothing, 0.5 s at 1,000 and 2 s at 4,000. No model on hand comes near: the
-slowest table in the corpus takes 0.9 s.
+| nest | 500 deep | 1,000 deep | 2,000 deep | 4,000 deep |
+|---|---|---|---|---|
+| `if(if(…) > i, 1, 0)` | 0.1 s | 0.4 s | 1.7 s | 6.6 s |
+| `max(max(…), i)` | 0.1 s | 0.4 s | 1.5 s | 5.6 s |
+| `if(X > i, sqrt(X - i), …)` | 1.4 s | 5.2 s | 20 s | |
+
+No model on hand comes near. The slowest table in the corpus takes 1.5 s, for
+MODEL1006230090, most of it in reading the steps beside its bends.
 
 ## How it is checked
 
