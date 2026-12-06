@@ -14,7 +14,6 @@ not, NFsim 2 or later, and the XML with bngsim's seed counts.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -295,10 +294,13 @@ end actions
 
 
 def _nfsim_available() -> bool:
-    root = Path(os.environ.get("BNGPATH", "/nonexistent"))
-    if not ((root / "BNG2.pl").is_file() and (root / "bin" / "NFsim").is_file()):
+    """The NFsim of the BioNetGen the runner resolves ($BNG2_PL before $BNGPATH)."""
+    from _core import resolve_bng
+
+    r = resolve_bng()
+    if not r.ok or not (r.root / "bin" / "NFsim").is_file():
         return False
-    ver = bc.nfsim_version(str(root / "bin" / "NFsim"))
+    ver = bc.nfsim_version(str(r.root / "bin" / "NFsim"))
     return ver is not None and int(ver.split(".")[0]) >= bsr.NFSIM_MIN_MAJOR
 
 

@@ -1151,7 +1151,7 @@ def render_bngsim_stoch_cell(
             "TIMEOUT": "bngsim's ensemble did not finish within the per-model wall (TIMEOUT — a coverage gap, not a failure)",
             "UNSUPPORTED": "bngsim cleanly declined this model (documented limitation)",
             "BAD_TEST": "the model failed to build — neither engine ran",
-            "REFERENCE_FAILED": "bngsim did not run: the reference does not fit the nightly's budget, so the row is unscored"
+            "REFERENCE_FAILED": "bngsim did not run: neither engine fits this model into the nightly's budget, so the row is unscored"
             if refusal == "over_budget"
             else "bngsim did not run: there is no usable reference to compare against, so the row is unscored",
         }.get(outcome, "bngsim recorded no ensemble timing for this run")

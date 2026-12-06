@@ -313,9 +313,12 @@ def _bng_tools() -> bool:
 
 def _bng_is_the_pinned_one() -> bool:
     """A replay asks for the nightly's BioNetGen, so only a recording made with it
-    replays (an older one is archive_stale, as the unit tests above check)."""
-    root = Path(os.environ.get("BNGPATH", "/nonexistent"))
-    return bsr.versions.bng_version(str(root)) == bsr.bc.REFERENCE_BNG_VERSION
+    replays (an older one is archive_stale, as the unit tests above check). The
+    BioNetGen is the one the runner resolves, $BNG2_PL before $BNGPATH."""
+    from _core import resolve_bng
+
+    r = resolve_bng()
+    return r.ok and bsr.versions.bng_version(str(r.bng2_pl)) == bsr.bc.REFERENCE_BNG_VERSION
 
 
 def _run(tmp_path, *args, env=None):

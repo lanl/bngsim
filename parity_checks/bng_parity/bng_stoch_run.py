@@ -290,13 +290,15 @@ NF_INVALID_REF: dict[str, dict] = {}
 
 # NF models whose legacy NFsim reference is valid, but whose replicates take longer
 # in both engines than the nightly's per-replicate cap (``--rep-timeout``, by default
-# ``--timeout`` / 2 n_rep) and per-job cap (``--timeout``) allow, so a run could only
-# time out, after taking a worker for the whole cap on every live night. So neither
-# engine runs: the row is REFERENCE_FAILED with reference_refusal "over_budget",
-# which names the budget, not the reference, as what stops the comparison, and the
-# reason gives each engine's measured time. As for NF_INVALID_REF, a record night
-# writes no archive entry for such a model, which also leaves it out of
-# differential_nf. An entry comes out when the model fits the budget.
+# (``--timeout`` - 30 s) / 2 n_rep, 88.5 s at the nightly's 1,800 s) and per-job cap
+# (``--timeout``) allow, so a run could only time out, after taking a worker for the
+# whole cap on every live night. So neither engine runs: the row is REFERENCE_FAILED
+# with reference_refusal "over_budget", which names the budget, not the reference,
+# as what stops the comparison, and the reason gives each engine's measured time.
+# The entry applies whatever caps a run sets; to run such a model under larger
+# ones, take it out. As for NF_INVALID_REF, a record night writes no archive entry
+# for such a model, which also leaves it out of differential_nf. An entry comes out
+# when the model fits the budget.
 NF_OVER_BUDGET = {
     "AMPK_MTORC1_ULK1_v2": {
         "issue": "#2173",
@@ -1969,7 +1971,9 @@ def main() -> int:
                     "where legacy NFsim is still the outlier against an independent oracle "
                     "are tagged KNOWN REF (NF_KNOWN_REF)."
                     if nf_bscb
-                    else "False, and the legacy NFsim runs with -no-bscb."
+                    else "False, and the legacy NFsim runs with -no-bscb, which also drops the "
+                    "product check bngsim keeps: off mode is for timing only, not a parity "
+                    "check (legacy_nf_flags)."
                 )
                 if track == "nf"
                 else ""
