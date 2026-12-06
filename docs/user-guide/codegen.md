@@ -4,9 +4,10 @@ summary: "Compiling a model's right-hand side and Jacobian to C: when BNGsim doe
 
 # Code-generated ODE RHS
 
-For ODE runs, BNGsim can compile a model's rate laws to native C, which runs
-faster than its interpreter on large models. It compiles the model it built,
-whatever it was loaded from: `.net`, BNGL, SBML, Antimony or `ModelBuilder`.
+For ODE runs, BNGsim compiles a model's rate laws to native C, which runs
+faster than its interpreter at every model size measured. It compiles the model
+it built, whatever it was loaded from: `.net`, BNGL, SBML, Antimony or
+`ModelBuilder`.
 
 ## Turning it on
 
@@ -20,8 +21,21 @@ sim = bngsim.Simulator(model, method="ode", codegen=True)
 result = sim.run(t_span=(0, 100), n_points=101)
 ```
 
-- `codegen=None`, the default, compiles a model with 256 species or more
-  (`BNGSIM_CODEGEN_THRESHOLD`), where native code beats the interpreter.
+- `codegen=None`, the default, compiles every ODE model. On 41 benchmark
+  models of 4 to 149 species a compiled run took 0.64x the interpreted one's
+  time (geometric mean), and it was faster on 40 of them. The
+  compile is paid once per model per machine: the library is cached on disk.
+  Below 256 species it took a median 0.56 s at `-O3` (0.15 to 5.2 s), and 11 to
+  30 s on models of 356 to 870 species. A few models take minutes: over 1,247
+  BioModels the median was 0.6 s, and four took more than 100 s. For one run of
+  such a model, pass `codegen=False`. `BNGSIM_CODEGEN_THRESHOLD=256` compiles
+  only models of 256 species or more, the default through 0.19.
+- Where no C compiler can build, `codegen=None` compiles every model with the
+  MIR JIT (below). MIR builds are not cached yet: MIR compiles the model again
+  for every new `Simulator`, `run_batch` row, `parameter_scan` point and
+  `steady_state()` call, so on a small model a single run, and those calls, take
+  longer than on the interpreter, though each re-run of one `Simulator` is
+  faster. `BNGSIM_CODEGEN_THRESHOLD` applies to MIR too.
 - `codegen=True` compiles, or raises: `bngsim.CodegenDeclinedError` if codegen
   declines the model, and `RuntimeError` or `bngsim.CodegenToolchainError` if
   the build fails.
@@ -46,7 +60,7 @@ What to watch out for:
   does, so that no compiler is an error. A source build without
   `-DBNGSIM_ENABLE_MIR=ON` has no MIR: there `codegen=True` and forward
   sensitivities raise `bngsim.CodegenToolchainError` without a compiler, and
-  large models fall back to the interpreter. On macOS and Linux `CC` is a
+  other ODE runs fall back to the interpreter. On macOS and Linux `CC` is a
   command line, split as the shell splits it, so it can carry arguments
   (`CC="ccache cc"`): quote a path with a space in it, unless `CC` is that path
   and nothing else. On Windows it is one path.
@@ -243,8 +257,8 @@ partial files are removed.
 
 **Strict mode.** A benchmark or a fit that must not run on the interpreter by
 accident sets `BNGSIM_CODEGEN_STRICT=1`. A failed automatic build then raises
-instead of falling back: the ODE RHS at or above the threshold, or the SSA
-propensity library. The SSA library is built for every mass-action model run
+instead of falling back: the ODE RHS (every model, unless
+`BNGSIM_CODEGEN_THRESHOLD` is set), or the SSA propensity library. The SSA library is built for every mass-action model run
 with exact SSA, so strict mode raises on its failure even for a model the SSA
 engine could run without it (one with events, or more than 64 reactions). A
 model codegen declines still runs on the interpreter, since that is not a
@@ -257,7 +271,7 @@ refused before its source is generated, and strict mode raises for those too.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `BNGSIM_CODEGEN_THRESHOLD` | `256` | Species count at which `codegen=None` compiles a model. |
+| `BNGSIM_CODEGEN_THRESHOLD` | `0` | Species count at which `codegen=None` compiles a model, with a C compiler or the MIR JIT. `256` was the default through 0.19. |
 | `BNGSIM_NO_CODEGEN` | unset | Set it, and `codegen=None` never compiles a model. |
 | `BNGSIM_CODEGEN_CACHE_DIR` | `~/.cache/bngsim/codegen` | The cache directory. Python reads it once at import; the `BNGSIM_SSA_PROP_CC=1` ablation reads it at each compile. |
 | `BNGSIM_CODEGEN_STRICT` | off | `1` makes a failed automatic build raise instead of falling back. Empty, `0`, `false`, `no` and `off` are off. A decline still falls back. |

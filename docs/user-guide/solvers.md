@@ -378,7 +378,7 @@ chosen per model, separately from how the Jacobian is computed.
 
 | Route | When (default options) |
 |---|---|
-| KLU (sparse) | at least 50 species, a Jacobian under 10% dense with a structural nonzero to factor, and an LU factor that stays sparse (below) |
+| KLU (sparse) | at least 50 species, a Jacobian under 10% dense with a structural nonzero to factor, and an LU factor that stays sparse (below); or, at any size, an LU factor estimated to fill at most 25% of n² (the small-fill test, below) |
 | BLAS dense factor | a model KLU would take whose LU factor fills in, on a build with BLAS |
 | built-in dense LU | everything else |
 
@@ -396,12 +396,28 @@ least 10% takes the BLAS dense factor instead, when:
 `sim.model._core.jacobian_sparsity["lu_fill_estimate"]` reports the estimate,
 from KLU's own symbolic analysis.
 
+**The small-fill test.** What KLU costs is the fill of its factor, not the size
+of the model or the density of its Jacobian. So a model the size and density
+test sends to the dense LU, for having fewer than 50 species or a Jacobian 10%
+dense or more, takes KLU instead when its estimated LU fill is at most 25% of
+n² and the analytical Jacobian is in use. On the benchmark models
+it moved (14 to 109 species) a compiled run took 0.42x to 0.87x of its dense
+time, and an interpreted one 0.62x to 0.96x. The bound is set by a model of 82
+species with a fill of 0.28, which is 1.37x slower on KLU. On a build with a
+BLAS dense factor, a model of 256 to 5,000 species with a fill of 10% or more
+keeps its route: that is the LU-fill test's range. The fill of n species is at
+least 1/n, so nothing under 4 species moves.
+
 Overrides:
 
 - `force_sparse_linear_solver=True` keeps a model on KLU.
 - `force_dense_linear_solver=True` takes the built-in dense LU, or with
   `BNGSIM_LAPACK_DENSE=1` on a model of 256 species or more, the adaptive BLAS
   solver.
+- `BNGSIM_SPARSE_LU_FILL_MAX`, a number from 0 to 1, replaces the small-fill
+  test's bound for the process, and `0` turns the test off, which is the route
+  through 0.19. Set it before the `Simulator` is built: a compiled model picks
+  the shape of its Jacobian there.
 
 The route changes the cost, not the answer: trajectories agree to the solver
 tolerance. `steady_state()` picks its route by the same rule and reports the

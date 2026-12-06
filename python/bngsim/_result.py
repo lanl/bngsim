@@ -572,8 +572,9 @@ class Result:
                 #   0 = built-in dense LU   (SUNDIALS' GETRF, bngsim's solver)
                 #   1 = KLU sparse          (SUNLinSol_KLU)   ← NOT "Band"
                 #   2 = BLAS dgetrf dense   (GH #84, opt-in)
-                # Auto rule (cvode_simulator.cpp choose_linear_solver_kind):
-                # KLU when N>=50 and Jacobian density<10%, else dense. Set in both
+                # Auto rule (bngsim/sparse_jacobian.hpp route_to_sparse_linear_solver):
+                # KLU when N>=50 and Jacobian density<10%, or when KLU's LU fill
+                # estimate is <= 25% of N^2 (issue #2167), else dense. Set in both
                 # the cold and warm run paths and for both the sparse and dense
                 # branches, so every ODE Result carries the real solver kind.
                 "linear_solver": stats.linear_solver,

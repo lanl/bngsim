@@ -183,12 +183,15 @@ def test_schedule_runs_every_spec_of_a_dependency_cycle():
 # --------------------------------------------------------------------------- #
 # bn_ode timing config (T1.2): built from the engine's accessors, not guessed
 # --------------------------------------------------------------------------- #
-def test_bn_ode_config_is_built_from_engine_accessors():
+def test_bn_ode_config_is_built_from_engine_accessors(monkeypatch):
     """The timing config must report what the engine actually chose (T0.1/T0.2/
     T0.4 accessors), not the old hardcoded guesses. Oracle: the values are the
     accessor token forms, never the retired "Band"/"CMake"/"Analytical" labels,
-    and they match an independently-constructed Simulator on the same model."""
+    and they match an independently-constructed Simulator on the same model.
+    On the interpreter, whose cache signal is None for both: every model
+    compiles by default since #2167, so the threshold is set back to 256."""
     bngsim = pytest.importorskip("bngsim")
+    monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "256")
     xml = _biomd3_xml()
 
     _t, _v, _n, timing = rc.bn_ode(xml, 0.0, 20.0, 21, rc.DEFAULT_RTOL, rc.DEFAULT_ATOL)
@@ -206,7 +209,8 @@ def test_bn_ode_config_is_built_from_engine_accessors():
     assert cfg["codegen"] == sim.codegen_backend
     assert cfg["jacobian"] == sim.jacobian_strategy
     assert cfg["cached"] == sim.codegen_cache_hit
-    # BIOMD0000000003 is tiny → ExprTk interpreter, dense LU, analytical Jacobian.
+    # BIOMD0000000003 is tiny, under the threshold → ExprTk interpreter, dense LU,
+    # analytical Jacobian.
     assert cfg["codegen"] == "exprtk"
     assert cfg["linear_solver"] == "Dense"
     assert cfg["jacobian"] == "analytical"
@@ -215,10 +219,13 @@ def test_bn_ode_config_is_built_from_engine_accessors():
     assert cfg["cached"] is None
 
 
-def test_bn_ode_timing_phases_are_non_overlapping_and_single_run():
+def test_bn_ode_timing_phases_are_non_overlapping_and_single_run(monkeypatch):
     """Per-phase timing is sane: an ExprTk model reports codegen_sec == 0 and
-    parse_interpret_sec is the load time (no codegen subtracted)."""
+    parse_interpret_sec is the load time (no codegen subtracted). The threshold
+    is set back to 256, so the tiny model runs interpreted (every model compiles
+    by default since #2167)."""
     pytest.importorskip("bngsim")
+    monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "256")
     _t, _v, _n, timing = rc.bn_ode(_biomd3_xml(), 0.0, 20.0, 21, rc.DEFAULT_RTOL, rc.DEFAULT_ATOL)
     assert timing["codegen_sec"] == 0.0  # ExprTk → no codegen
     assert timing["parse_interpret_sec"] > 0.0

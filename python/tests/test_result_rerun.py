@@ -242,11 +242,12 @@ _CC = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
 def test_the_code_a_run_was_asked_for_is_asked_for_again(
     net_path: Path, method: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Below the size threshold this model runs interpreted under "auto", and
-    compiled above it. A run that compiled because it was asked to compiles
-    again under the default threshold; one that ran interpreted under "auto"
-    runs interpreted again where "auto" would now compile; and one asked
-    not to compile does not, where "auto" would."""
+    """Under a size threshold set above it this model runs interpreted under
+    "auto", and compiled by default (every model compiles, issue #2167). A run
+    that compiled because it was asked to compiles again under the default
+    threshold; one that ran interpreted under "auto" runs interpreted again
+    where "auto" would now compile; and one asked not to compile does not,
+    where "auto" would."""
     part = "rhs" if method == "ode" else "propensities"
 
     def check(r: Result, expect: str) -> None:
@@ -261,8 +262,9 @@ def test_the_code_a_run_was_asked_for_is_asked_for_again(
         compiled = Simulator(Model.from_net(net_path), codegen=True).run(t_span=(0, 5), n_points=4)
         assert compiled.record["backend"]["rhs"] != "interpreted"
         check(compiled, compiled.record["backend"]["rhs"])
+    monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "256")
     auto = Simulator(Model.from_net(net_path), method=method).run(t_span=(0, 5), n_points=4)
-    monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "1")
+    monkeypatch.delenv("BNGSIM_CODEGEN_THRESHOLD", raising=False)
     if method == "ode":  # SSA compiles its propensities under "auto" at any size
         check(auto, "interpreted")
     off = Simulator(Model.from_net(net_path), method=method, codegen=False).run(

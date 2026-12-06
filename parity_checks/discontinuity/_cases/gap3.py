@@ -39,9 +39,10 @@ from _cases.step import STATE_STEP_NET, STATE_STEP_SPEC
 
 # ── G12: the compiled code's plain runs beside the interpreter's ─────────────
 #
-# ``ode`` leaves codegen to bngsim, which starts it at 256 species: so on the
-# suite's models ``ode``'s plain runs are the interpreter's (ExprTk), and its
-# column runs the compiled code's, since the interpreter takes no columns
+# ``ode``'s plain runs below 256 species are the interpreter's (ExprTk), where
+# bngsim's own choice put them when the suite was built (``_sweep.codegen_of``;
+# since #2167 bngsim compiles every model by default, which is the twin's run),
+# and its column runs the compiled code's, since the interpreter takes no columns
 # (``codegen=False`` with columns is a UsageError). The one pair the ``ode``
 # points lack is the compiled code's plain run, and every case with a state
 # switch gets it as a twin of each plain point (``Axes.plain_engines``).

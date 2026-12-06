@@ -12,8 +12,8 @@ name: nightly-parity
 #   rr-ode       libRoadRunner                    all 1,323 BioModels SBML (pinned,
 #                                                 sha256-checked, cached)
 #   bng-ode      BNG2.pl + run_network            592 committed BNGL ODE jobs, twice:
-#                                                 the ExprTk interpreter a .net runs by
-#                                                 default, and the compiled C path every
+#                                                 the ExprTk interpreter (codegen=False,
+#                                                 pinned), and the compiled C path every
 #                                                 sensitivity run uses (#689/#699 lived
 #                                                 only there)
 #   bng-stoch    run_network SSA / NFsim          110 SSA + 235 NF committed BNGL jobs
@@ -444,10 +444,10 @@ jobs:
         run: uv run --no-sync python parity_checks/rr_parity/rr_run.py --workers 4 --timeout 300 --models "$(cat "$RUNNER_TEMP/light.txt")" --out "$RUNNER_TEMP/rr_ode.json" $ARCHIVE_FLAGS || true
       # The giants on the interpreted RHS: their auto-codegen compile alone runs past
       # the per-job cap on a 4-core runner, so with it they would only ever report
-      # TIMEOUT. These are the only models at or above the 256-species
-      # auto-codegen threshold (the light pass tops out at 194), so rr-ode does not
-      # exercise SBML auto-codegen; compiled RHS code is covered by bng-ode's codegen
-      # arm and by amici-sens, whose bngsim side always runs compiled.
+      # TIMEOUT. The light pass above compiles every model, as codegen=None does
+      # since #2167, so rr-ode exercises SBML auto-codegen there; compiled RHS code
+      # is also covered by bng-ode's codegen arm and by amici-sens, whose bngsim
+      # side always runs compiled.
       - name: Run rr_run.py on the giant models
         env:
           BNGSIM_NO_CODEGEN: "1"

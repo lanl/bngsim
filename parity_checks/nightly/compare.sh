@@ -16,7 +16,9 @@
 #      since then, missing tonight (a suite's left-out points, #2037). So is a row the
 #      reference archive cannot replay, after a night that ran live, which the
 #      committed baseline records as the same verdict (issue #1599; verdicts.py
-#      reads which side each night ran from the two files).
+#      reads which side each night ran from the two files). Wall seconds the
+#      baseline re-recorded past the wall rule, on the same CPU model, scale that
+#      night's on those rows (#2167).
 #
 # Both Markdown reports go to $GITHUB_STEP_SUMMARY. Exit 1 on any alert or on a
 # missing report; a missing baseline is an alert unless ALLOW_MISSING_BASELINE is set

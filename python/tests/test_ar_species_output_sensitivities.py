@@ -258,11 +258,13 @@ class TestComputeAllSensitivitiesRedirect:
     def test_nonlinear_expression_redirect_stitched(self, monkeypatch):
         # The expression block (GH #198) needs codegen WITH the output-sensitivity
         # evaluator. The autouse fixture's threshold=1 would force a plain
-        # construction-time codegen .so that shadows it (the no-op guard), so drop
-        # the threshold: construction stays interpreted and
-        # compute_all_sensitivities owns the codegen — exercising the GH #205
-        # ``_want_output_sens`` fix that makes the SBML path emit output sens.
-        monkeypatch.delenv("BNGSIM_CODEGEN_THRESHOLD", raising=False)
+        # construction-time codegen .so that shadows it (the no-op guard), and so
+        # would the default, which compiles every model (issue #2167; the test
+        # below covers that path), so raise the threshold: construction stays
+        # interpreted and compute_all_sensitivities owns the codegen — exercising
+        # the GH #205 ``_want_output_sens`` fix that makes the SBML path emit
+        # output sens.
+        monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "256")
         m = bngsim.Model.from_sbml_string(NONLINEAR)
         sim = bngsim.Simulator(m, method="ode")
         assert not sim._codegen_so_path  # construction stayed interpreted
