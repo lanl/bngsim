@@ -1619,6 +1619,7 @@ class SteadyStateMarcher {
         bool converged = false;
         march_failed_ = false;
         march_stalled_ = false;
+        departed_ = 0.0;
 
         // Stagnation escape (issue #235). BDF can reach a configuration where the
         // state, the step size, the order and the accumulated history are
@@ -1660,6 +1661,17 @@ class SteadyStateMarcher {
         long inputs_check_at = 1;
         // Whether the inputs were asked at the state the march stops at.
         bool inputs_asked = false;
+        // Issue #2207: the state nearest a root the march came to, its start
+        // included, for a march that runs away (ran_away_from). Kept by a
+        // solve's march alone: a run that is taken on is asked where it goes.
+        Nearest nearest;
+        if (step_budget_ < 0) {
+            const double start_resid = compute_residual(rhs_, y_data, ns_, sub_);
+            if (std::isfinite(start_resid)) {
+                nearest.y.assign(y_data, y_data + ns_);
+                nearest.resid = nearest.peak_before = start_resid;
+            }
+        }
 
         while (t_ < t_stop) {
             // `tout` is NOT the budget (issue #235). In CV_ONE_STEP CVODE returns
@@ -1696,6 +1708,16 @@ class SteadyStateMarcher {
             double resid = waits_for_inputs_ ? ss_residual_and(rhs_, y_data, ns_, sub_, sub_.inputs,
                                                                &inputs_resid)
                                              : compute_residual(rhs_, y_data, ns_, sub_);
+            if (step_budget_ < 0 && std::isfinite(resid)) {
+                if (resid < 0.5 * nearest.resid) {
+                    nearest.y.assign(y_data, y_data + ns_);
+                    nearest.resid = resid;
+                    nearest.peak_before = std::max(nearest.peak_before, nearest.peak_after);
+                    nearest.peak_after = 0.0;
+                } else {
+                    nearest.peak_after = std::max(nearest.peak_after, resid);
+                }
+            }
             bool reached = resid < tol && inputs_resid < tol;
             // Inputs over tol at a state the kept species pass may be at
             // rest all the same, which no step brings under tol
@@ -1838,6 +1860,12 @@ class SteadyStateMarcher {
                 return CVodeReInit(cvode_mem_, t_, y_) == CV_SUCCESS;
             };
             *residual_out = compute_residual(rhs_, y_data, ns_, sub_);
+            // Issue #2207: where the march ran away (ran_away_from), the state
+            // it ran to, which is not returned: the state it passed is, or
+            // else the one nearest a root it came to (below).
+            std::vector<double> ran_to;
+            if (ran_away_from(nearest))
+                ran_to.assign(y_data, y_data + ns_);
             // Marched over a switch the state slides along (past
             // MAX_ROOT_RESTARTS) and ended further from a steady state than
             // where it stopped rooting: BDF with a history across the switch
@@ -1851,6 +1879,7 @@ class SteadyStateMarcher {
                 *residual_out = dropped_residual_;
                 asked = false;
                 inputs_asked = false;
+                ran_to.clear();
                 if (!reinit_here()) {
                     integrator_failed_ = march_failed_ = true;
                 }
@@ -1911,18 +1940,51 @@ class SteadyStateMarcher {
                 const bool ended_unusable = march_failed_ ||
                                             (march_stalled_ && root_restarts_ > 0) ||
                                             !std::isfinite(*residual_out) || !state_finite();
-                if (taken || ended_unusable || passed_inputs_rest(passed.data())) {
+                if (taken || ended_unusable || !ran_to.empty() ||
+                    passed_inputs_rest(passed.data())) {
                     std::copy(passed.begin(), passed.end(), y_data);
                     *residual_out = passed_resid;
                     converged = taken;
+                    if (!ran_to.empty()) {
+                        departed_ = departure(passed.data(), ran_to.data());
+                        ran_to.clear();
+                    }
                     if (!reinit_here()) {
                         integrator_failed_ = march_failed_ = true;
                     }
                 }
             }
+            // Issue #2207: a march that ran away with nothing passed returns
+            // the state nearest a root it came to, and not the one it ran to,
+            // which is no steady state: a concentration is far below zero
+            // there, at a residual far above any the march had read.
+            // BIOMD0000000463's march came to within 4e-9 to 6e-9 of its root
+            // near t = 960 to 1200 and, a species stepped below zero beside
+            // one it reacts with, ran on in four time units to a residual of
+            // 4.6e17 with a species at -8.5e5; compiled with KLU, it passed
+            // once, at 6.7e-10, and ran to -5.4. Whether a march passes the
+            // residual test before it runs away is in the last digits: the
+            // compiled and interpreted right-hand sides differ there by an ulp
+            // of their terms. Either way the move it ran from the state it
+            // returns is kept (departed()): the march is a run from that state
+            // that left it.
+            if (!ran_to.empty() && !converged) {
+                std::copy(nearest.y.begin(), nearest.y.end(), y_data);
+                *residual_out = nearest.resid;
+                departed_ = departure(nearest.y.data(), ran_to.data());
+                if (!reinit_here()) {
+                    integrator_failed_ = march_failed_ = true;
+                }
+            }
         }
         return converged;
     }
+
+    // Issue #2207: the largest move of a measured species from the march's
+    // last ran-away-from state to where it ran, over its tolerance at that
+    // state (the run test's measure, ss_continued_run_once); 0 where the march
+    // did not run away.
+    double departed() const { return departed_; }
 
     // Snapshot the march so far as a solver result. Step / RHS-eval counts are
     // cumulative over every march on this session, which is what a caller that
@@ -2014,6 +2076,67 @@ class SteadyStateMarcher {
 
     // Whether such a run used up its steps.
     bool out_of_steps() const { return step_budget_ >= 0 && steps_taken_ >= step_budget_; }
+
+    // Issue #2207: the state nearest a root a march came to, its residual, and
+    // the largest residuals the march read up to it and after it. Taken again
+    // each time the residual halves, so that it is copied tens of times a
+    // march and not at every step, and its residual is within twice the
+    // least.
+    struct Nearest {
+        std::vector<double> y;
+        double resid = std::numeric_limits<double>::infinity();
+        double peak_before = 0.0;
+        double peak_after = 0.0;
+    };
+
+    // How many times its least residual a march's residual has to rise to,
+    // after it, to have run away (ran_away_from). A run-away grows its
+    // residual by orders of magnitude, in a few units of time: from 4e-9 to
+    // 4.6e17 in BIOMD0000000463. A species drained at a steady rate past zero
+    // keeps it (BIOMD0000000231: 0.0098 to 0.016 over 1e6, NADH to -9.3e4),
+    // which is where the model takes it.
+    static constexpr double kRunAwayGrowth = 1e6;
+
+    // Issue #2207: whether a solve's march that ended at y_, unconverged, ran
+    // away from the state nearest a root it came to: to a finite state, its
+    // residual after that state above every residual before it and
+    // kRunAwayGrowth times its own, with a species that is a concentration
+    // (nonneg_clamp_mask_of: not $-fixed, not set by a rule, not declared
+    // negative by its initial value) further below zero than its tolerance.
+    // That is the march's error, grown: two species that react with each
+    // other, both below zero, react at a positive rate and are drained on.
+    bool ran_away_from(const Nearest &nearest) const {
+        if (step_budget_ >= 0 || nearest.y.empty() || !state_finite() ||
+            !(nearest.peak_after > nearest.peak_before) ||
+            !(nearest.peak_after > kRunAwayGrowth * nearest.resid))
+            return false;
+        const double *y = y_.data();
+        const double largest = ss_largest_species(model_, opts_, nearest.y.data());
+        const std::vector<char> mask = nonneg_clamp_mask_of(model_);
+        for (int i = 0; i < ns_; ++i) {
+            if (mask[static_cast<size_t>(i)] && y[i] < -ss_scaled_tolerance(opts_, i, 0.0, largest))
+                return true;
+        }
+        return false;
+    }
+
+    // The largest move of a measured species from `from` to `to`, over its
+    // tolerance at `from`, as the run test measures one; +inf where a move is
+    // not a number.
+    double departure(const double *from, const double *to) const {
+        const double largest = ss_largest_species(model_, opts_, from);
+        double most = 0.0;
+        for (int i : sub_.included) {
+            if (model_.species()[i].fixed)
+                continue;
+            const double d = std::abs(to[i] - from[i]);
+            if (!std::isfinite(d))
+                return std::numeric_limits<double>::infinity();
+            if (d > 0.0)
+                most = std::max(most, d / ss_scaled_tolerance(opts_, i, from[i], largest));
+        }
+        return most;
+    }
 
     // Whether every species is a number where the march stopped. One that
     // overflowed is not on its way to zero, where restart_at_zero puts it.
@@ -2207,18 +2330,24 @@ class SteadyStateMarcher {
     double dropped_residual_ = 0.0;
     // A march stopped for not settling after its stagnation escapes.
     bool stalled_ = false;
+    // Issue #2207: the move of the last march that ran away (departed()).
+    double departed_ = 0.0;
 };
 
 static SteadyStateResult solve_by_integration(NetworkModel &model, SteadyStateRhs &rhs,
                                               const SteadyStateOptions &opts,
                                               const ResidualSubspace &sub,
-                                              bool *integrator_failed = nullptr) {
+                                              bool *integrator_failed = nullptr,
+                                              double *departed = nullptr) {
     SteadyStateMarcher marcher(model, rhs, opts, sub);
     marcher.accept_by_distance();
     double residual = 0.0;
     const bool converged = marcher.march(opts.tol, &residual);
     if (integrator_failed) {
         *integrator_failed = marcher.integrator_failed();
+    }
+    if (departed) {
+        *departed = marcher.departed();
     }
     return marcher.make_result(converged, residual);
 }
@@ -7329,13 +7458,18 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
 
     SteadyStateResult result;
     bool integrator_failed = false;
+    // Issue #2207: how far the march ran from the state it returned, where it
+    // ran away from it (SteadyStateMarcher::departed), while that state is
+    // the one the solve returns.
+    double march_departed = 0.0;
 
     // One dispatch, so the retry below re-runs exactly what the first attempt ran.
     auto solve = [&](const SteadyStateOptions &o) {
         integrator_failed = false;
+        march_departed = 0.0;
         if (method == "integration") {
             // Default: CVODE marched to the BNG2.pl parity criterion.
-            return solve_by_integration(model, rhs, o, sub, &integrator_failed);
+            return solve_by_integration(model, rhs, o, sub, &integrator_failed, &march_departed);
         }
         // "newton": two-tier integrate-first solver (GH #27). A short CVODE
         // burst carries the state into the physical root's basin, then KINSOL
@@ -7404,6 +7538,10 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     // same reason as above — though a retry cannot change this one, since only
     // jacobian="jax" moves the routing and the retry sets "fd".
     result.linear_solver = ss_linear_solver_name(model, rhs, *effective, ns);
+    // The state the march ran away from (issue #2207), to tell whether the
+    // solve still returns it after the polish below.
+    const std::vector<double> ran_from =
+        march_departed > 1.0 ? result.concentrations : std::vector<double>{};
 
     // ── "scaled": the residual test and the runs (issue #1001) ───────────────
     // `converged` is decided here, at the state returned: the parity test,
@@ -7626,9 +7764,21 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
         if (residual < effective->tol ||
             ss_at_root_to_rounding(model, rhs, *effective, sub, result.concentrations.data(),
                                    residual, &result.newton_distance)) {
-            result.continued_run_distance =
-                ss_continued_run(model, rhs, *effective, sub, result.concentrations);
-            result.converged = result.continued_run_distance <= 1.0;
+            if (!ran_from.empty() && result.concentrations == ran_from) {
+                // Issue #2207: the march went on from this state and ran away
+                // from it, which is a run from it that left it, by the run
+                // test's measure. Another run from it is asked nothing: at an
+                // integrator's steps it stays or leaves by the last digits
+                // (BIOMD0000000463's passed state, compiled with KLU: 30 steps
+                // to t = 1e6, 0.32 tolerances; interpreted, from its own,
+                // 1,275 steps and 1.2e15).
+                result.continued_run_distance = march_departed;
+                result.converged = false;
+            } else {
+                result.continued_run_distance =
+                    ss_continued_run(model, rhs, *effective, sub, result.concentrations);
+                result.converged = result.continued_run_distance <= 1.0;
+            }
         } else {
             result.converged = false;
         }

@@ -15094,7 +15094,9 @@ class SteadyStateResult:
         zero coarser than it would from the state (issue #1895). ``inf`` where the
         run could not be taken to its time; NaN where none was taken (under ``"residual"``,
         where the parity test already refused, and for a burst-free Newton
-        solve).
+        solve). Where the march ran away from the state returned (issue
+        #2207), it is the march's own move from it, and the solve is not
+        converged.
     criterion : str
         The test ``converged`` was decided by, ``"scaled"`` or ``"residual"``.
     method_used : str
