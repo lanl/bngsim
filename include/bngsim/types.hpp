@@ -1320,8 +1320,13 @@ struct SteadyStateOptions {
     // unstable root a run from it does not leave passes. The Newton step
     // from the state to the root within the same tolerances (to 512 unknowns)
     // decides where the solve stops, not `converged`; the state it stops at is
-    // polished. A burst-free Newton solve (newton_burst false), which reports
-    // unstable roots, takes no runs and is decided by the parity test.
+    // polished, on the conserved totals of the state the solve starts at.
+    // Where the step is taken, a state over tol passes the parity test where
+    // every rate is rounding of its terms, the step is within tolerance and
+    // the totals are the start's (issue #2198): on a stiff model the
+    // rounding of f at the root is above tol. A burst-free Newton solve
+    // (newton_burst false), which reports unstable roots, takes no runs and
+    // is decided by the parity test.
     // "residual": BNG2.pl's parity test alone, ||f(y)||_2 / n_species < tol,
     // a number in the model's units of concentration per time, kept for
     // comparisons with run_network.
@@ -1337,6 +1342,13 @@ struct SteadyStateOptions {
     double criterion_start_size = 0.0;
     std::vector<double> criterion_start_scales;
     bool criterion_by_residual = false;
+    // Set by find_steady_state (issue #2198): the state the solve starts at,
+    // whose conserved totals the two-tier solver's Newton tier and the polish
+    // solve on (a march keeps them only to its tolerance); and, for the polish
+    // alone, that a state over `tol` is accepted where it is at a root to
+    // the rounding of its rates.
+    std::vector<double> start_state;
+    bool accept_at_rounding = false;
     double max_time = 1e6; // max integration time for the integration path
     double rtol = 1e-8;    // CVODE relative tolerance
     double atol = 1e-8;    // CVODE absolute tolerance

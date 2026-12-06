@@ -40,6 +40,7 @@ Usage:
     python run.py --quick 50            # first 50 cases (after filters)
     python run.py --case 00001          # single case
     python run.py --tag-prefix Event    # SBML L3 event subset
+    python run.py --sbml-test-suite     # bngsim in the suite's conventions (GH #2177)
 
 Output (git-ignored ``results/``, or ``--results-dir``):
     sbml_test_suite_results.json + sbml_test_suite_results.md
@@ -160,7 +161,7 @@ def find_sbml_file(case_dir, case_id):
     return None
 
 
-def run_case(case_dir, case_id, engines) -> dict:
+def run_case(case_dir, case_id, engines, *, sbml_test_suite=False) -> dict:
     """Run one suite case across the requested engines. Returns a result dict
     with a flat ``tags`` list (for emit) plus, per engine, ``<eng>_status`` /
     ``<eng>_error`` / ``<eng>_max_err`` / ``<eng>_wall_s``. ``bngsim`` is also
@@ -174,6 +175,9 @@ def run_case(case_dir, case_id, engines) -> dict:
     It does not raise. A case it cannot read, or whose grading raises, comes
     back as ``harness_error`` with the traceback under ``traceback`` /
     ``<eng>_traceback``, so one bad case cannot stop a sweep.
+
+    ``sbml_test_suite`` is the conventions bngsim loads the case in (GH #2177):
+    the run's, said in its results, never the environment's case by case.
     """
     try:
         desc = parse_model_desc(case_dir / f"{case_id}-model.m")
@@ -224,7 +228,8 @@ def run_case(case_dir, case_id, engines) -> dict:
         t0 = time.perf_counter()
         tb = None
         try:
-            res = ADAPTERS[eng](case_id, sbml_path, settings, exp_data, ent)
+            extra = {"sbml_test_suite": sbml_test_suite} if eng == "bngsim" else {}
+            res = ADAPTERS[eng](case_id, sbml_path, settings, exp_data, ent, **extra)
         except Exception as e:  # crash isolation: one bad engine must not abort the case
             error, tb = _describe(e)
             res = {"status": HARNESS_ERROR, "error": error, "max_err": 0.0}
@@ -314,6 +319,12 @@ def print_engine_summary(label, s):
     print(f"    Harness errors: {s[HARNESS_ERROR]}")
 
 
+def _conventions(sbml_test_suite: bool) -> str:
+    if sbml_test_suite:
+        return "the SBML Test Suite's (avogadro = 6.02214179e23)"
+    return "BNGsim's own (avogadro = 6.02214076e23)"
+
+
 def generate_markdown(payload: dict, outpath: Path) -> None:
     """Emit the compatibility + timing report as markdown."""
     lines = [
@@ -321,6 +332,11 @@ def generate_markdown(payload: dict, outpath: Path) -> None:
         "",
         f"- mode: `{payload['mode']}`  effort: `{payload['effort']}`",
         f"- engines: {', '.join(payload['engines'])}",
+        *(
+            [f"- bngsim's conventions: {_conventions(payload['sbml_test_suite'])}"]
+            if payload.get("sbml_test_suite") is not None
+            else []
+        ),
         f"- cases run: {payload['n_cases']}  (in-scope TimeCourse denominator, identical per engine)",
         "",
         "## Engine compatibility (correctness gate)",
@@ -405,6 +421,12 @@ def main():
         default=RESULTS_DIR,
         help=f"Where to write the JSON + Markdown report (default: {RESULTS_DIR}).",
     )
+    parser.add_argument(
+        "--sbml-test-suite",
+        action="store_true",
+        help="load every case into bngsim in the SBML Test Suite's conventions (the "
+        "spec's Avogadro constant, GH #2177); also on where BNGSIM_SBML_TEST_SUITE=1",
+    )
     add_effort_arg(parser)
     args = parser.parse_args()
     results_dir = args.results_dir
@@ -420,6 +442,19 @@ def main():
             print(f"  known: {', '.join(ALL_ENGINES)}")
             sys.exit(2)
         engines = [e for e in ALL_ENGINES if e in requested]
+
+    # One mode for every bngsim load, written into the results: the flag, else
+    # the variable, checked here rather than as a load_fail in every case (GH #2196).
+    suite = None  # bngsim does not run
+    if "bngsim" in engines:
+        from bngsim._exceptions import UsageError
+        from bngsim._sbml_loader import _sbml_test_suite_mode
+
+        try:
+            suite = True if args.sbml_test_suite else _sbml_test_suite_mode(None)
+        except UsageError as e:
+            print(f"ERROR: {e}")
+            sys.exit(2)
 
     if not SUITE_DIR.exists():
         print(f"ERROR: SBML Test Suite not found at {SUITE_DIR}")
@@ -452,6 +487,8 @@ def main():
         f"Running {len(case_dirs)} SBML test suite cases (mode={args.mode}, effort={args.effort})"
     )
     print(f"Engines: {', '.join(ENGINE_LABELS.get(e, e) for e in engines)}")
+    if "bngsim" in engines:
+        print(f"bngsim's conventions: {_conventions(suite)}")
 
     results = []
     tag_pass = defaultdict(int)
@@ -463,7 +500,7 @@ def main():
     for i, case_dir in enumerate(case_dirs):
         case_id = case_dir.name
         try:
-            r = run_case(case_dir, case_id, engines)
+            r = run_case(case_dir, case_id, engines, sbml_test_suite=bool(suite))
         except Exception as e:  # run_case records its own failures; this is the last net
             r = harness_error_result(case_id, engines, e)
         results.append(r)
@@ -547,6 +584,7 @@ def main():
         "mode": args.mode,
         "effort": args.effort,
         "engines": engines,
+        "sbml_test_suite": suite,
         "n_cases": len(results),
         "n_in_scope": n_scope,
         "n_out_of_scope": n_skip,

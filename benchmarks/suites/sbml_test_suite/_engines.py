@@ -199,9 +199,13 @@ def _without_path(exc: Exception, sbml_path) -> str:
     return str(exc).replace(str(sbml_path), Path(sbml_path).name)
 
 
-def run_bngsim(case_id, sbml_path, settings, exp_data, ent) -> dict:
+def run_bngsim(case_id, sbml_path, settings, exp_data, ent, *, sbml_test_suite=False) -> dict:
+    """Grade bngsim on one case. ``sbml_test_suite`` is ``Model.from_sbml``'s,
+    and False by default rather than ``None``: the harness's results record the
+    conventions they were graded in (run.py), so they do not follow
+    ``BNGSIM_SBML_TEST_SUITE`` on their own (issue #2196)."""
     try:
-        series, _ = build_bngsim_series(sbml_path, settings)
+        series, _ = build_bngsim_series(sbml_path, settings, sbml_test_suite=sbml_test_suite)
     except BngsimStageError as e:
         return {"status": e.stage, "error": str(e)[:200], "max_err": 0.0}
 

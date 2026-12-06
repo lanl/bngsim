@@ -448,6 +448,11 @@ class NetworkModel:
         Names of the model's functions, in declaration order. Each also names a parameter slot holding its evaluated value, which ``param_is_internal`` flags and ``primary_param_names`` omits (issue #227).
         """
     @property
+    def function_pass_count(self) -> int:
+        """
+        Number of evaluate_functions passes so far, from the RHS or elsewhere; passes over part of the functions (a read plan, the deferred ones) are not counted. Recording a row's functions is one on the interpreter and none with the compiled output evaluator, on either path (issue #2162); a check the run makes at the row counts its own, as a state switch's rest check does where it reads the flow near the switch's surface. Not reset by reset_rhs_counters.
+        """
+    @property
     def function_species_reads(self) -> dict:
         """
         The species each function reads, by function name: 0-based species indices, sorted, through the observables, functions and table-function indexes it names and the rates it reads, as the Jacobian's pattern reads them (issue #2034).
@@ -975,6 +980,10 @@ class RuleMonkeySimulator:
     def save_state(self, path: str) -> None:
         """
         Save the active session state
+        """
+    def seed_amounts(self) -> dict:
+        """
+        The amount each seed species starts the next run() or initialize() at, by <Species id=>, in the XML's order, under the parameters and amounts set so far: a whole count where it was rounded. A fixed ($) species is held at the same amount (issue #2193).
         """
     def set_block_same_complex_binding(self, enabled: bool) -> None:
         """
@@ -1759,6 +1768,10 @@ def _mir_jit_compile(source: str, fail_allocation: typing.SupportsInt | typing.S
 def _refuse_nonfinite_sensitivities(data: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], times: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], col_names: collections.abc.Sequence[str], axis: str = 'parameter column') -> None:
     """
     Raise RuntimeError if any cell of a (n_times, n_species, n_cols) sensitivity tensor is non-finite, naming the first affected output point, every column implicated there, and how those cells split between inf and nan (GH #394); return None otherwise. The guard CvodeSimulator applies to every forward-sensitivity run (GH #384), exposed so it can be tested on a synthesized tensor rather than on a model that happens to blow up (GH #389). Internal.
+    """
+def _route_to_sparse_linear_solver(n: typing.SupportsInt | typing.SupportsIndex, nnz: typing.SupportsInt | typing.SupportsIndex, density: typing.SupportsFloat | typing.SupportsIndex, jacobian: str = 'auto', force_dense: bool = False, force_sparse: bool = False, lu_fill: typing.SupportsFloat | typing.SupportsIndex = -1.0) -> bool:
+    """
+    Whether the ODE solver's automatic rule factors a Jacobian of this size, count, density and LU fill estimate with KLU.
     """
 def _write_cdat(path: str, time: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], species: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], names: collections.abc.Sequence[str]) -> None:
     """

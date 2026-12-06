@@ -2,8 +2,7 @@ name: forced-jit
 
 # Nightly: the whole Python suite with every model compiled through the MIR
 # micro-JIT (issue #1217). BNGSIM_CODEGEN_JIT=mir selects the JIT, and
-# BNGSIM_CODEGEN_THRESHOLD=1 lowers the auto-codegen threshold from 256 species
-# to 1, so a model that would run interpreted is compiled too.
+# codegen=None compiles every model by default (#2167), so no threshold is set.
 #
 # mir.yml runs a hand-picked list of codegen files under the JIT, and a bug
 # outside the list is a bug it cannot see. Run by hand, this run found #1208 (a
@@ -11,9 +10,8 @@ name: forced-jit
 # #1212 (calls the emitter had no C for) and #1357 (a run test the compiled
 # march could not take). It is a signal only while it passes, so the tests that
 # cannot pass under it say why (python/tests/_codegen_backend.py, #1350): a test
-# about cc's .so or its name skips under the JIT, and one that needs a small
-# model to run interpreted skips under a lowered threshold, each with a reason
-# conftest.py declares. BNGSIM_SKIP_AUDIT=strict holds every other skip to its
+# about cc's .so or its name skips under the JIT, with a reason conftest.py
+# declares. BNGSIM_SKIP_AUDIT=strict holds every other skip to its
 # declaration, so a skip nobody decided on fails the run.
 #
 # Nightly, not per pull request: it is the whole suite, compiled, on two
@@ -135,7 +133,6 @@ jobs:
         if: ${{ matrix.shard == 1 || !github.event.inputs.pytest_args }}
         env:
           BNGSIM_CODEGEN_JIT: mir
-          BNGSIM_CODEGEN_THRESHOLD: "1"
           BNGSIM_SKIP_AUDIT: strict
           BNGSIM_TEST_DATA: ${{ github.workspace }}/tests/data
           BNGSIM_TEST_CACHE_DIR: ${{ runner.temp }}/bngsim-test-cache
@@ -214,7 +211,7 @@ jobs:
           {
             echo "Forced-JIT run on \`${GITHUB_SHA::8}\`: $RUN_URL"
             echo
-            echo "- The suite, every model through MIR (\`BNGSIM_CODEGEN_JIT=mir BNGSIM_CODEGEN_THRESHOLD=1\`): **$RESULT**"
+            echo "- The suite, every model through MIR (\`BNGSIM_CODEGEN_JIT=mir\`): **$RESULT**"
             echo
             echo "Each failed job lists its failures at the end of its log, which is also uploaded. A test that cannot pass under a forced JIT for a reason that is not a bug belongs in \`python/tests/_codegen_backend.py\`, with a reason \`conftest.py\` declares (#1217)."
           } > body.md

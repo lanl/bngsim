@@ -32,7 +32,6 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _codegen_backend import threshold_forced  # noqa: E402
 
 # A small genuinely-Functional model (saturating Michaelis–Menten-shaped kinetic
 # law): rate = k*S/(Km+S). Only Functional rate laws hit the SymPy derivation;
@@ -292,8 +291,10 @@ def test_auto_codegen_runs_after_attach(monkeypatch):
         assert seen["complete_at_codegen"] is True
 
 
-@threshold_forced
-def test_below_threshold_does_not_auto_codegen():
-    m = _functional_model()  # 2 species, default threshold 256
+def test_below_threshold_does_not_auto_codegen(monkeypatch):
+    # Every model compiles by default (issue #2167); the threshold still holds
+    # where it is set.
+    monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "256")
+    m = _functional_model()  # 2 species, under the threshold
     bngsim.Simulator(m, method="ode")
     assert not (m._codegen_so_path or m._codegen_c_source)

@@ -870,6 +870,13 @@ class NetworkModel {
     // functions were read at reads `time` as before (issue #1186).
     void evaluate_deferred_functions();
 
+    // The observables and functions at time `t` as a compiled output evaluator
+    // read them (issue #2162), written where update_observables() and
+    // evaluate_functions(t) leave theirs: `obs` holds the observables' totals in
+    // model order, `fvals` the functions' values by declaration index. Nothing is
+    // evaluated, and the species are left as they are.
+    void set_outputs(double t, const double *obs, const double *fvals);
+
     // ─── RHS observable/function-eval gate instrumentation (T1) ──────────────
     // compute_derivs_core() refreshes observable totals + function-bound
     // parameters only when has_functions() — the ExprTk evaluator (the sole RHS
@@ -882,6 +889,14 @@ class NetworkModel {
     std::uint64_t rhs_eval_count() const;
     std::uint64_t rhs_observable_eval_count() const;
     void reset_rhs_counters();
+    // Every evaluate_functions() call that evaluated the functions, the RHS's
+    // and everyone else's; evaluate_read_plan() and evaluate_deferred_functions(),
+    // which evaluate part of them, are not counted. Recording a row's functions
+    // is one on the interpreter and none with the compiled output evaluator, on
+    // either path (issue #2162); a check the run makes at the row counts its
+    // own, as a state switch's rest check does where it reads the flow near the
+    // switch's surface. Not reset by reset_rhs_counters().
+    std::uint64_t function_pass_count() const;
 
     // ─── System time ────────────────────────────────────────────────────────
     double current_time() const;
@@ -999,8 +1014,9 @@ class NetworkModel {
     // captured by the simulator at the end of a parameter-sensitivity run. The
     // accompanying parameter-name vector identifies the columns and must match
     // the next run's sensitivity_params for the seed to be consumed. Empty when
-    // no seed is pending. set_concentration() zeroes the written species' row
-    // (issue #1950); set_state_from() clears it, and so does
+    // no seed is pending. set_concentration() leaves the written species' row
+    // unknown (NaN) (issues #1950, #2194);
+    // set_state_from() clears it, and so does
     // any non-sensitivity run (which advances state without tracking dx/dθ,
     // invalidating the seed); reset() re-seeds it from the IC baseline's own
     // derivative when there is one and clears it otherwise, and

@@ -38,7 +38,8 @@ Methods:
 - **`restore_concentrations(label=None)`** — Restore a snapshot; no label restores the default slot, a `label` restores that named state (BNG `resetConcentrations("name")`)
 - **`has_saved_concentrations(label=None)`** — Whether a named snapshot (or, with no label, any) exists
 - `saved_concentration_labels` — Sorted names of saved named snapshots
-- **`set_concentration(name, value)`** — Set a single species concentration. A fixed species can be named with its `$` or without it (`"$X(a)"` or `"X(a)"`, `"@c::$X()"` or `"@c::X()"`), as BNG2.pl's `setConcentration` takes either: the model's `species_names` drop the `$` the `.net` writes. A name that writes a species another way than `species_names` does finds it, as BNG2.pl's `setConcentration` does: components or molecules in another order (`"B(a!1).A(y,x!1)"` for `A(x!1,y).B(a!1)`), other bond labels, a compartment as `"@c:A()"` or `"A()@c"`, and a bare `"C"` for a molecule with no components (in a model with compartments, with its compartment: `"@c:C"`). It has to be the whole species: with a component or a state left out, or a wildcard, it names none. On a state a sensitivity run advanced, it keeps the `dx/dθ` that run left for `run(carry_sensitivities=True)` and replaces only this species' row, with 0 or the row `declare_ic_sensitivity` gives (issue #1950)
+- **`set_concentration(name, value)`** — Set a single species concentration. A fixed species can be named with its `$` or without it (`"$X(a)"` or `"X(a)"`, `"@c::$X()"` or `"@c::X()"`), as BNG2.pl's `setConcentration` takes either: the model's `species_names` drop the `$` the `.net` writes. A name that writes a species another way than `species_names` does finds it, as BNG2.pl's `setConcentration` does: components or molecules in another order (`"B(a!1).A(y,x!1)"` for `A(x!1,y).B(a!1)`), other bond labels, a compartment as `"@c:A()"` or `"A()@c"`, and a bare `"C"` for a molecule with no components (in a model with compartments, with its compartment: `"@c:C"`). It has to be the whole species: with a component or a state left out, or a wildcard, it names none. On a state a sensitivity run advanced, it keeps the `dx/dθ` that run left for `run(carry_sensitivities=True)` and replaces only this species' row, with the row `declare_ic_sensitivity` gives after it (issue #1950). Where no row is declared, the carried run raises: a number may be a dose, whose row is 0, a value computed from a parameter, or an increment of the carried state, whose row is the carried one (issue #2194)
+- **`add_concentration(name, amount)`** — Add `amount` to a species' concentration (BNG `addConcentration`), named as for `set_concentration`. The species keeps its forward-sensitivity row: its carried `dx/dθ` row on a state a sensitivity run advanced, or the row its initial condition gives on a model no run has moved (issue #2194)
 - **`get_concentration(name)`** — Get a single species concentration, named the same way
 - **`pure_sink_species()`** → `list[str]` — write-only accumulator species: a product of ≥1 reaction, a reactant of none, read by no other species' derivative, and not `$`-fixed. These put a structural floor under `||f(y)||_2/n` (issue #74)
 - **`is_pure_sink()`** → `ndarray (n_species,) of bool` — the array form, so `mask=~model.is_pure_sink()`
@@ -69,8 +70,9 @@ Constructor:
   `"jax"`), `codegen` (bool or `None`), `sensitivity_params` (list[str])
 
   `codegen=True` compiles the model as built, whatever it was loaded from;
-  `None` (the default) compiles at or above `BNGSIM_CODEGEN_THRESHOLD` species
-  (256). `jacobian="jax"` differentiates a JAX RHS built from the model; a
+  `None` (the default) compiles every model, or those of at least
+  `BNGSIM_CODEGEN_THRESHOLD` species where that is set (`256` was the default
+  through 0.19). `jacobian="jax"` differentiates a JAX RHS built from the model; a
   model it does not implement (a compartment size that is a parameter, as in
   every SBML model, amount-valued species, rate rules, `rateOf`, table
   functions) is refused with the construct named. `net_path` is deprecated and
@@ -81,7 +83,7 @@ Constructor:
   NFsim/RuleMonkey: `xml_path` (str, required), `gml` (int).
 
 Simulation:
-- **`run(t_span, n_points, *, seed, rtol, atol, max_steps, timeout, steady_state, steady_state_tol, carry_sensitivities, start, record)`** → `Result` — starts from the model's live state, where the last run ended. `start="initial"` resets the model first; `start="live"` continues with no warning; the default warns (`LiveStartWarning`) where the run starts before the time the last run ended at, from exactly the state it left (issue #1701). `record="species"` (ODE only) keeps the time and the species, with `observables` and `expressions` empty, and skips evaluating them at each row of a run with no events or sensitivities, unless the run reads them itself (an assignment rule's species, a compartment whose size changes, a stop condition); the default, `"all"`, records them (issue #2164)
+- **`run(t_span, n_points, *, seed, rtol, atol, max_steps, timeout, steady_state, steady_state_tol, carry_sensitivities, start, record)`** → `Result` — starts from the model's live state, where the last run ended. `start="initial"` resets the model first; `start="live"` continues with no warning; the default warns (`LiveStartWarning`) where the run starts before the time the last run ended at, from exactly the state it left (issue #1701). `record="species"` (ODE only) keeps the time and the species, with `observables` and `expressions` empty, and skips evaluating them at each row of a run the solver takes through no switch (no events, sensitivities, switch in the functions or rules it stops at, crossing stop or JAX Jacobian), unless the run reads them itself (an assignment rule's species, a compartment whose size changes, a stop condition); the default, `"all"`, records them (issue #2164)
 - **`run_batch(t_span, n_points, *, params, seed, num_processors, squeeze, timeout, steady_state, steady_state_tol)`** → `list[Result]` or `Result` — clones + resets each point to the `.net` seed
 - **`parameter_scan(parameter, par_scan_vals=None, *, par_min, par_max, n_scan_pts, log_scale, t_span, n_points, reset_conc=True, reset_to=None, on_point=None, seed, squeeze, …)`** → `list[Result]` or `Result` — BNG `parameter_scan`. With `reset_conc=True`, each point resets to the state *at scan invocation* (or to the named snapshot `reset_to`), not the seed — so a pre-equilibrate → intervene → scan protocol carries its post-intervention state. `on_point(model, value)` applies coupled `setConcentration` overrides that track the scanned value.
 - **`bifurcate(parameter, par_scan_vals=None, *, …)`** → `list[Result]` or `Result` — continuation scan (`reset_conc=0`): each point continues from the previous point's end-state
@@ -235,7 +237,9 @@ Parameters and counts:
 - **`set_param(name, value)`** — Set a parameter, before or after initialization.
   After it, the live pool is kept and the value holds from `current_time` on: the
   session saves its state, takes the value and loads the state back, since
-  RuleMonkey takes a parameter only while no session is live (issue #1482)
+  RuleMonkey takes a parameter only while no session is live (issue #1482). The
+  seed amounts are kept too, until the next `initialize()`: a
+  fixed (`$`) species stays at the amount it was seeded with (issue #2193)
 - **`clear_param_overrides()`** — Clear parameter overrides, before or after
   initialization, in the same way
 - **`get_parameter(name)`** — Evaluate a parameter from XML plus overrides

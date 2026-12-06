@@ -37,8 +37,6 @@ from bngsim._codegen import (
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _codegen_backend import threshold_forced  # noqa: E402
-
 
 def _build_decay_model() -> Model:
     """Tiny Elementary model: A -> B with rate k1*A."""
@@ -323,10 +321,11 @@ class TestSensAutoTrigger:
         else:
             assert m._codegen_so_path == sim._codegen_so_path
 
-    @threshold_forced
-    def test_no_sens_does_not_trigger_codegen(self):
-        # Tiny model without sensitivity_params — codegen should NOT fire
-        # (ExprTk is faster than codegen below ~150 species).
+    def test_no_sens_does_not_trigger_codegen(self, monkeypatch):
+        # Tiny model without sensitivity_params, under a threshold that is set
+        # (every model compiles by default, issue #2167) — codegen should NOT
+        # fire: the sensitivity trigger is not the plain run's.
+        monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "256")
         m = _build_decay_model()
         sim = bngsim.Simulator(m, method="ode")
         assert sim._codegen_so_path == "", (

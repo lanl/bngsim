@@ -272,7 +272,8 @@ def _source_meta(kind: str, payload: dict) -> dict:
             out["cpu"] = cpu  # wall time is only comparable on the same CPU model
         return out
     if kind == "sbml-suite":
-        return {k: payload[k] for k in ("n_cases", "n_in_scope", "engines") if k in payload}
+        keep = ("n_cases", "n_in_scope", "engines", "sbml_test_suite")
+        return {k: payload[k] for k in keep if k in payload}
     return {
         "summary": {k: v for k, v in (payload.get("summary") or {}).items() if k != "by_test_tag"}
     }
@@ -298,6 +299,16 @@ def extract(kind: str, report_paths, suite: str, provenance: dict | None = None)
     phases_seen: set[str] = set()
     for path in report_paths:
         payload = json.loads(Path(path).read_text())
+        if kind == "sbml-suite" and payload.get("sbml_test_suite"):
+            # The baselines hold bngsim's own conventions, where 00960, 00961
+            # and 01323 miss: the suite's would read as three improvements to
+            # record, and the baseline that recorded them as three regressions
+            # on every run without them (GH #2196).
+            raise ValueError(
+                f"{path} was graded in the SBML Test Suite's conventions "
+                "(run.py --sbml-test-suite or BNGSIM_SBML_TEST_SUITE=1); the verdicts "
+                "and their baselines hold bngsim's own. Run it again without them."
+            )
         part = EXTRACTORS[kind](payload)
         if kind == "core":
             phases_seen |= _core_phases_seen(payload)
@@ -415,6 +426,31 @@ def rebaselined(then: dict, now: dict) -> dict[str, dict]:
     }
 
 
+def rebaselined_wall(then: dict, now: dict, **wall_rule) -> dict:
+    """Where the committed baseline re-recorded its wall seconds past the wall
+    rule between two of its versions, on the same CPU model, as a pull request
+    that makes every row take longer records them (#2167: compiling every
+    model adds each model's compile): ``{"scale": {case: now's seconds over
+    then's, for each row whose seconds moved}, "factor": now's total over
+    then's}``. Empty for a re-record the wall rule (``wall_rule``, the
+    :func:`diff` keywords) would not alert on, as when a file is taken again
+    from another night: its seconds differ on every row, by the runner. Empty
+    too across CPU models, whose ratio would carry the hardware's."""
+    w = diff(then, now, **wall_rule)["wall"]
+    if not (w["alert"] and w["same_cpu"]):
+        return {}
+    old = then["cases"]
+    scale = {
+        cid: rec["bngsim_sec"] / old[cid]["bngsim_sec"]
+        for cid, rec in now["cases"].items()
+        if cid in old
+        and rec.get("bngsim_sec") is not None
+        and (old[cid].get("bngsim_sec") or 0) > 0
+        and old[cid]["bngsim_sec"] != rec["bngsim_sec"]
+    }
+    return {"scale": scale, "factor": w["after"] / w["before"]}
+
+
 def left_out(then: dict, now: dict) -> set[str]:
     """The cases the committed baseline dropped between two of its versions, as
     a pull request that leaves a row out of its suite (a flip table's, #2037)
@@ -467,6 +503,7 @@ def diff(
     timeout_flips_info: bool = False,
     phases_may_differ: bool = False,
     rebaselined: dict[str, dict] | None = None,
+    rebaselined_wall: dict | None = None,
     left_out: set[str] | None = None,
     baseline_now: dict | None = None,
 ) -> dict:
@@ -498,6 +535,14 @@ def diff(
     before anyone re-baselined it is not among them, and still alerts. The same
     goes for solver work: a case whose work was re-recorded, and which tonight
     does not exceed, is left out of the work comparison (``rebaselined_work``).
+
+    ``rebaselined_wall`` is where the committed baseline re-recorded its wall
+    seconds past the wall rule since ``base`` was run (:func:`rebaselined_wall`):
+    a pull request that makes every row take longer, and records the new
+    seconds, would otherwise alert on its own run and on the first night after
+    it merges. Between two nights, ``base``'s seconds on each such row are
+    scaled by that row's re-recorded ratio before the totals are compared, so
+    a slowdown on top of the recorded one still alerts.
 
     ``left_out`` names the cases the committed baseline dropped since ``base``
     was run (:func:`left_out`). Between two nights, such a case missing tonight
@@ -637,7 +682,11 @@ def diff(
         for c in both_good
         if b[c].get("bngsim_sec") is not None and f[c].get("bngsim_sec") is not None
     ]
-    wb = sum(b[c]["bngsim_sec"] for c in wall_cases)
+    # Seconds the committed baseline re-recorded past the wall rule since the
+    # earlier night are that night's, times each row's recorded ratio (#2167).
+    scale = (rebaselined_wall or {}).get("scale") or {}
+    n_scaled = sum(1 for c in wall_cases if c in scale)
+    wb = sum(b[c]["bngsim_sec"] * scale.get(c, 1.0) for c in wall_cases)
     wf = sum(f[c]["bngsim_sec"] for c in wall_cases)
     # Hosted runners come in several CPU models, and compiled code in particular
     # runs ~1.8x slower on the older ones (measured: the codegen arm on an EPYC
@@ -664,6 +713,11 @@ def diff(
         "same_phases": same_phases,
         "phases_alert": phases_alert,
         "alert": same_phases and wb > 0 and wf > wb * limit and wf - wb > wall_min_delta,
+        "rebaselined": (
+            {"n_cases": n_scaled, "factor": round(rebaselined_wall["factor"], 3)}
+            if n_scaled and rebaselined_wall
+            else None
+        ),
     }
 
     # A run meant to exercise a specific backend must have run it: exprtk for the
@@ -933,6 +987,14 @@ def render_md(result: dict, label: str = "", limit: int = 40) -> str:
             )
         lines.append("")
     w = result["wall"]
+    if w.get("rebaselined"):
+        rb = w["rebaselined"]
+        lines += [
+            f"The committed baseline re-recorded the wall seconds of {rb['n_cases']} case(s) "
+            f"since then, x{rb['factor']} in all, past the wall rule: that night's seconds "
+            "for each are scaled by its re-recorded ratio below.",
+            "",
+        ]
     if w["n_cases"] and not w.get("same_phases", True):
         tail = (
             " — **ALERT**: re-extract the baseline, so that the wall check runs again"
@@ -993,6 +1055,14 @@ def _rebaselined_from(then: str, now: str) -> dict[str, dict]:
     return rebaselined(load_verdicts(Path(then)), load_verdicts(Path(now)))
 
 
+def _rebaselined_wall_from(then: str, now: str, **wall_rule) -> dict:
+    """:func:`rebaselined_wall` between two committed baseline files; nothing
+    when either is not given or not there."""
+    if not (then and now and Path(then).exists() and Path(now).exists()):
+        return {}
+    return rebaselined_wall(load_verdicts(Path(then)), load_verdicts(Path(now)), **wall_rule)
+
+
 def _left_out_from(then: str, now: str) -> set[str]:
     """:func:`left_out` between two committed baseline files; nothing when either
     is not given or not there."""
@@ -1043,6 +1113,13 @@ def _cmd_diff(args) -> int:
         timeout_flips_info=args.timeout_flips_info,
         phases_may_differ=args.phases_may_differ,
         rebaselined=_rebaselined_from(args.baseline_then, args.baseline_now),
+        rebaselined_wall=_rebaselined_wall_from(
+            args.baseline_then,
+            args.baseline_now,
+            wall_ratio=args.wall_ratio,
+            wall_ratio_any_cpu=args.wall_ratio_any_cpu,
+            wall_min_delta=args.wall_min_delta,
+        ),
         left_out=_left_out_from(args.baseline_then, args.baseline_now),
         baseline_now=(
             load_verdicts(Path(args.baseline_now))
@@ -1196,7 +1273,8 @@ def main(argv=None) -> int:
         help="the committed baseline as of the --baseline run's commit; with "
         "--baseline-now, a change into a verdict the baseline re-recorded since "
         "then, or a case it left out since then and missing tonight, is reported, "
-        "not alerted",
+        "not alerted; and wall seconds it re-recorded past the wall rule since then, "
+        "on the same CPU model, scale that night's",
     )
     d.add_argument(
         "--baseline-now",

@@ -661,6 +661,63 @@ def normalize_method(requested: str) -> tuple[str, str]:
     return canonical, dispatch
 
 
+# ─── When codegen=None compiles (issue #2167) ────────────────────────────────
+#
+# The species count at and above which Simulator(codegen=None) compiles an ODE
+# model's right-hand side; BNGSIM_CODEGEN_THRESHOLD overrides it. It was 256, on
+# the reading that the interpreter is faster below about that size. Measured on
+# 41 benchmark models of 4 to 149 species, a compiled run takes 0.64x the
+# interpreted one's time (geometric mean) and is faster on 40 of them, so every
+# model compiles now. The library is cached on disk, so its compile is paid once
+# per model per machine. BNGSIM_CODEGEN_THRESHOLD=256 restores the old default.
+#
+# The threshold is the same for every backend: where no C toolchain can build,
+# the MIR JIT (issue #1852) compiles every model too. MIR keeps no compiled code
+# past the CvodeSimulator or steady-state solve that made it, so it compiles the
+# model again for every new Simulator, run_batch row, parameter_scan point and
+# steady_state() call (and the fallback compiles a fresh model's source once more,
+# as a check). On nfkb.net (22 species), 40 batch rows took 12x, 20 scan points
+# 32x and 10 steady states 6x the interpreter's time, and a freshly loaded
+# model's Simulator and first run 85 ms against 8 ms, though re-runs took 0.6x.
+# That cost is accepted until MIR builds are cached (issue #2190).
+_CODEGEN_THRESHOLD_DEFAULT = 0
+
+
+def _auto_codegen_threshold() -> int:
+    """The species count at which ``codegen=None`` compiles an ODE model, with
+    either backend: ``BNGSIM_CODEGEN_THRESHOLD``, else
+    :data:`_CODEGEN_THRESHOLD_DEFAULT` (0, so every model)."""
+    return int(os.environ.get("BNGSIM_CODEGEN_THRESHOLD", str(_CODEGEN_THRESHOLD_DEFAULT)))
+
+
+#: The values of BNGSIM_SPARSE_LU_FILL_MAX already said to be ignored.
+_LU_FILL_SETTINGS_WARNED: set[str] = set()
+
+
+def _check_sparse_lu_fill_setting() -> None:
+    """Say once per value when ``BNGSIM_SPARSE_LU_FILL_MAX`` is set to something
+    the linear-solver rule ignores (``lu_fill_sparse_max`` in
+    bngsim/sparse_jacobian.hpp reads a number from 0 to 1, blanks around it
+    allowed, and keeps 0.25 for anything else)."""
+    raw = os.environ.get("BNGSIM_SPARSE_LU_FILL_MAX")
+    if raw is None or not raw.strip() or raw in _LU_FILL_SETTINGS_WARNED:
+        return
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        value = math.nan
+    if 0.0 <= value <= 1.0:
+        return
+    _LU_FILL_SETTINGS_WARNED.add(raw)
+    _notices.log(
+        logger,
+        "config.ignored_setting",
+        "Ignoring BNGSIM_SPARSE_LU_FILL_MAX=%r: it takes a number from 0 to 1 (0 turns "
+        "the small-fill route to KLU off). The bound stays 0.25.",
+        raw,
+    )
+
+
 # ─── Failed automatic codegen builds (issue #826) ────────────────────────────
 #
 # A failed automatic build fell back to the interpreted RHS and was forgotten,
@@ -979,10 +1036,17 @@ class Simulator:
     codegen : bool, optional
         For ``method="ode"``: when true, use a compiled C RHS, generated from
         the model bngsim built -- whatever it was loaded from (``.net``, BNGL,
-        SBML, Antimony or the builder). ``None`` (default) compiles
-        automatically at or above ``BNGSIM_CODEGEN_THRESHOLD`` species (256),
-        where native code beats the interpreter. ``False`` runs the
-        interpreter: it never compiles, and it ignores an artifact that an
+        SBML, Antimony or the builder). ``None`` (default) compiles every
+        model, with ``cc`` where a C toolchain builds or its library is cached,
+        else with the MIR JIT on an install that has it, else it runs the
+        interpreter (issue #2167). A cc library is cached on disk, so its
+        compile, seconds for most models and minutes for a few, is paid once
+        per model per machine. A MIR build is not cached yet (issue #2190), so
+        MIR compiles again for every new Simulator, batch row, scan point and
+        steady state.
+        ``BNGSIM_CODEGEN_THRESHOLD=N`` compiles only models of at least ``N``
+        species, with either backend; ``256`` was the default before. ``False``
+        runs the interpreter: it never compiles, and it ignores an artifact that an
         earlier Simulator or ``Model.clone()`` left on the model.
 
         For ``method="ssa"``: unless ``False``, a small pure mass-action model
@@ -1092,7 +1156,8 @@ class Simulator:
     force_dense_linear_solver : bool, optional
         Only used for ``method="ode"``. Default ``False``. Force CVODE's
         dense direct linear solver even for large, low-density models that
-        would otherwise auto-select sparse KLU. This is orthogonal to
+        would otherwise auto-select sparse KLU, and for models the small-fill
+        test sends to KLU (below). This is orthogonal to
         ``jacobian`` (which selects how the Jacobian is *computed*) — it
         overrides only the linear-solver *kind*. Intended for benchmarking
         the dense path against KLU on the same model; it has no effect in a
@@ -1109,11 +1174,21 @@ class Simulator:
         Only used for ``method="ode"``. Default ``False``. The mirror image of
         ``force_dense_linear_solver``: force sparse KLU even on a model the auto
         rule would send to the dense solver for being too small (``n_species <
-        50``), too dense (Jacobian density ``>= 10%``), or without a structural
-        nonzero in its Jacobian (issue #1296). Those three gates and the LU-fill
-        test below are bypassed — KLU still needs a sparsity pattern and a
-        non-JAX Jacobian — so it is likewise a no-op in a build without KLU.
-        Passing both force flags raises :class:`ValueError`.
+        50``) or too dense (Jacobian density ``>= 10%``) with an LU factor that
+        fills more than a quarter of ``n²``, or without a structural nonzero in
+        its Jacobian (issue #1296). Those gates and the LU-fill tests below are
+        bypassed — KLU still needs a sparsity pattern and a non-JAX Jacobian —
+        so it is likewise a no-op in a build without KLU. Passing both force
+        flags raises :class:`ValueError`.
+
+        The auto rule's *small-fill* test (issue #2167) sends a model that is
+        too small or too dense for the size/density gates to KLU anyway when
+        KLU's estimate of its LU fill is at most 25% of ``n²`` and the
+        analytical Jacobian is in use: there KLU factors faster than the dense
+        LU. ``BNGSIM_SPARSE_LU_FILL_MAX`` (a number from 0 to 1, read when the
+        Simulator is built and at each run) replaces that bound for the
+        process, and ``0`` turns the test off; ``force_dense_linear_solver=True``
+        keeps one model dense.
 
         It also keeps KLU where the *LU-fill* test would leave it. A model of
         256 to 5,000 species with a sparse Jacobian but an LU factor estimated
@@ -1696,6 +1771,7 @@ class Simulator:
         # dispatch (SSA/PSA/NFsim/RuleMonkey) never reaches this branch, so it
         # never pays the SymPy derivation or the codegen compile.
         if dispatch == "ode":
+            _check_sparse_lu_fill_setting()
             # Derive the analytical Functional Jacobian (GH #76) on first need.
             # prepare_analytical_jacobian() is once-only per model (its sentinel),
             # so repeated solves / repeated Simulators on one model derive at most
@@ -1707,33 +1783,33 @@ class Simulator:
             if jacobian in ("auto", "analytical"):
                 model.prepare_analytical_jacobian()
 
-            # Large-model auto-codegen, relocated from the SBML loader (GH #145
-            # §4). Native C RHS only wins above ~150-300 species (ExprTk is faster
-            # below), so it triggers at/above BNGSIM_CODEGEN_THRESHOLD (256).
-            # Ordered AFTER the Jacobian attach: the codegen analytical-Jacobian
-            # emitter (generate_jacobian_from_model) declines unless
-            # analytical_jacobian_complete is set, so the attach must populate it
-            # first — the load-time "attach before codegen" invariant, preserved.
-            # Every model qualifies, .net and BNGL ones included: since #803 every
-            # codegen build compiles the built model, so a .net model no longer
-            # needs a path of its own (it used to be excluded to keep "issue #15's
-            # derived-parameter chain rules", which the model path has handled
-            # since #99). Skipped when the caller set codegen explicitly (True is
-            # handled below; False opts out), when BNGSIM_NO_CODEGEN is set, when
-            # the model already prepared codegen (a prior Simulator — amortized,
-            # like the load-time path was), below threshold, and on a sensitivity
-            # run: _auto_codegen_for_sensitivity builds the same artifact there, so
-            # building it here too only paid a failed compile twice (#803: 1231 s
-            # to fail instead of 601 s on a 172k-reaction network). Writes onto
-            # the model so the reuse block below inherits it and a warm clone
-            # carries it, exactly as the loader did.
+            # Automatic codegen, relocated from the SBML loader (GH #145 §4). It
+            # triggers at/above BNGSIM_CODEGEN_THRESHOLD species, 0 by default, so every
+            # model compiles: a compiled RHS re-runs faster than the interpreter at
+            # every size measured (issue #2167, _CODEGEN_THRESHOLD_DEFAULT). Ordered
+            # AFTER the Jacobian attach: the codegen analytical-Jacobian emitter
+            # (generate_jacobian_from_model) declines unless
+            # analytical_jacobian_complete is set, so the attach must populate it first
+            # — the load-time "attach before codegen" invariant, preserved. Every model
+            # qualifies, .net and BNGL ones included: since #803 every codegen build
+            # compiles the built model, so a .net model no longer needs a path of its
+            # own (it used to be excluded to keep "issue #15's derived-parameter chain
+            # rules", which the model path has handled since #99). Skipped when the
+            # caller set codegen explicitly (True is handled below; False opts out),
+            # when BNGSIM_NO_CODEGEN is set, when the model already prepared codegen (a
+            # prior Simulator — amortized, like the load-time path was), below
+            # threshold, and on a sensitivity run: _auto_codegen_for_sensitivity builds
+            # the same artifact there, so building it here too only paid a failed
+            # compile twice (#803: 1231 s to fail instead of 601 s on a 172k-reaction
+            # network). Writes onto the model so the reuse block below inherits it and a
+            # warm clone carries it, exactly as the loader did.
             if (
                 codegen is None
                 and not want_sens_run
                 and not getattr(model, "_codegen_so_path", "")
                 and not getattr(model, "_codegen_c_source", "")
                 and not os.environ.get("BNGSIM_NO_CODEGEN")
-                and model.n_species >= int(os.environ.get("BNGSIM_CODEGEN_THRESHOLD", "256"))
+                and model.n_species >= _auto_codegen_threshold()
             ):
                 # Issue #1544: a toolchain already found unable to build anything
                 # is refused inside the build, past the artifact cache, and is not
@@ -4910,6 +4986,42 @@ class Simulator:
         if changed:
             result._species = sp
 
+    def _refuse_unknown_carried_rows(self, seed: Any, what: str) -> None:
+        """Raise where the carried ``dx/dθ`` *seed* holds a species' row the model
+        could not know (issue #2194); *what* names the call that would start
+        from it.
+
+        :meth:`Model.set_concentration` on a state a sensitivity run advanced
+        replaces the written species' row of the carried seed. It is handed a
+        number, which may be a dose, whose row is 0, a value computed from a
+        differentiated parameter, or one computed from the carried state, such
+        as an increment, whose row is the carried one. The core marks the row
+        unknown (NaN) rather than pick one: a 0 there turned
+        ``set_concentration(name, get_concentration(name) + 5)`` into a wrong
+        derivative with no word.
+        """
+        seed = np.asarray(seed, dtype=np.float64)
+        if seed.ndim != 2 or seed.shape[1] == 0:
+            return
+        unknown = np.flatnonzero(np.isnan(seed).all(axis=1))
+        if unknown.size == 0:
+            return
+        names = [self._model.species_names[i] for i in unknown]
+        listed = ", ".join(repr(n) for n in names)
+        first = names[0]
+        raise UsageError(
+            f"{what}, but the carried dx/dθ row of {listed} is not known (NaN), as "
+            "set_concentration() leaves the row of a species it writes after a "
+            "sensitivity run. The value written is a number: a dose has the row 0, "
+            "but a value computed from a parameter or from the carried state, such "
+            "as an increment, has another, and the write cannot tell them apart. "
+            "Use Model.add_concentration() for an increment, which keeps the carried "
+            "row. Otherwise give the row after the write, with "
+            f"Model.declare_ic_sensitivity({{{first!r}: {{}}}}) for a dose, or with "
+            "the value's derivatives for one computed from a differentiated "
+            "parameter."
+        )
+
     def _write_ar_targets_back(
         self, result: Result, amap: dict[str, tuple[str, str, float, str]], model: Model | None
     ) -> None:
@@ -4926,9 +5038,10 @@ class Simulator:
         The value is the report's, in the model's storage convention (it runs
         before the variable-volume passes). The slot is inert, read by no rate
         law and no event, so the write moves no dynamics. It goes through the
-        core's ``set_concentration``, which also drops a pending carry-over
-        sensitivity seed, so the carry-over state is put back around it: a
-        write the model did not ask for must not end a pre-equilibration.
+        core's ``set_concentration``, which also rewrites the slot's row of a
+        pending carry-over sensitivity seed, so the carry-over state is put back
+        around it: a write the model did not ask for must not end or change a
+        pre-equilibration.
         """
         if not amap or result._species.ndim != 2 or result._species.shape[0] == 0:
             return
@@ -6112,8 +6225,9 @@ class Simulator:
         ``opts.jacobian`` is ``"auto"`` or ``"analytical"``, so ``"fd"`` runs the
         same compiled RHS under CVODE's difference quotient. Excluding it once
         cost only ``codegen=True`` users, but since #825 a ``.net`` model at or
-        above ``BNGSIM_CODEGEN_THRESHOLD`` species compiles by default, and the
-        exclusion removed the retry from the default path of every such model.
+        above ``BNGSIM_CODEGEN_THRESHOLD`` species compiles by default (every
+        model since #2167), and the exclusion removed the retry from the default
+        path of every such model.
         An explicit ``codegen=True`` asks for a compiled RHS, not for the
         analytical Jacobian, so it is retried too.
         """
@@ -6496,13 +6610,17 @@ class Simulator:
 
             A row's observables and functions cost more than the
             integration on a model with many functions, and a run that reads
-            only the species need not evaluate them. A run with no events and
-            no sensitivities then skips them at every row, unless it reads
-            them itself: a species an assignment rule sets (from the rule's
-            observable, where the rule is a sum of species, which the
-            interpreter sums as a compiled run does, to rounding), a
+            only the species need not evaluate them. A run the solver takes
+            through no switch then skips them at every row: one with no
+            events, no sensitivities, no switch in the model's functions or
+            rules it must stop at (an ``if()`` or ``piecewise`` on the time, or
+            in an SBML model on the state), no crossing stop and no JAX
+            Jacobian. It still evaluates what it reads itself: a species an
+            assignment rule sets (from the rule's observable, where the rule is
+            a sum of species, summed as a full run sums it, bit for bit), a
             compartment whose size changes, or a stop condition. Every other
-            run evaluates them as before and leaves them out of the result.
+            run evaluates them as before and leaves them out of the result
+            (issue #2197).
 
         Returns
         -------
@@ -6679,6 +6797,11 @@ class Simulator:
                     "pre-equilibration boundary.",
                     code="usage.missing_argument",
                     remedies=[pass_argument("sensitivity_params")],
+                )
+            core = self._model._core
+            if core.has_pending_sensitivity_seed:
+                self._refuse_unknown_carried_rows(
+                    core.pending_sensitivity_seed(), "carry_sensitivities=True"
                 )
 
         # Resolve the run seed. Stochastic methods draw a fresh seed from entropy
@@ -7977,10 +8100,13 @@ class Simulator:
                 "the carried derivative and re-seeding it fresh would be wrong, not "
                 f"approximate. Requested sensitivity_params: {names}; "
                 f"carried columns: {have}. To fix, {fix} — note that a plain "
-                "(non-sensitivity) run, set_concentration(), or set_state() in "
-                "between drops the carried dx/dθ. For a sweep whose points start "
+                "(non-sensitivity) run or set_state() in between drops the carried "
+                "dx/dθ. For a sweep whose points start "
                 "from the model's own seed initial conditions, use run_batch."
             )
+        # Every point starts from it, and the measurement of what an on_point
+        # hook writes reads it too: a row it cannot know is refused here.
+        self._refuse_unknown_carried_rows(seed, "parameter_scan / bifurcate start from a state")
         return np.array(seed, dtype=np.float64), names
 
     def _warn_if_the_scan_drops_a_dose(
@@ -8205,12 +8331,20 @@ class Simulator:
                     "parameters) only."
                 )
 
-        # (1) The hook took over the whole matrix.
+        # (1) The hook took over the whole matrix. The seed the scan installed
+        # before the hook is still pending unless something replaced it, and a
+        # write through model._core marks the written row of it unknown (NaN)
+        # where it cannot know the row (issue #2194): that is still the scan's
+        # seed, whose written rows the value diff below finds and measures.
         if core.has_pending_sensitivity_seed and list(
             core.pending_sensitivity_seed_param_names
         ) == list(names):
-            resolved = np.array(core.pending_sensitivity_seed(), dtype=np.float64)
-            return self._apply_declared_ic_sens(resolved, names, declared)
+            pending = np.array(core.pending_sensitivity_seed(), dtype=np.float64)
+            marked = np.isnan(pending).all(axis=1) if pending.shape[1] else np.zeros(0, bool)
+            if pending.shape != seed.shape or not np.array_equal(
+                pending[~marked], seed[~marked], equal_nan=True
+            ):
+                return self._apply_declared_ic_sens(pending, names, declared)
 
         post_state = np.asarray(model.get_state(), dtype=np.float64)
         rows = self._assigned_ic_rows(written, base_state, post_state)
@@ -8232,10 +8366,12 @@ class Simulator:
         """Species indices whose initial condition an ``on_point`` hook assigned.
 
         The write log is exact for the documented API (``set_concentration`` /
-        ``set_state`` / ``reset`` / ``restore_concentrations`` on the :class:`Model`);
-        the value diff is the belt-and-braces half that also catches a hook writing
-        through ``model._core`` directly. Their union is what gets measured rather
-        than carried.
+        ``add_concentration`` / ``set_state`` / ``reset`` /
+        ``restore_concentrations`` on the :class:`Model`); the value diff is the
+        belt-and-braces half that also catches a hook writing through
+        ``model._core`` directly (rule 1 of :meth:`_run_on_point_with_ic_sens`
+        leaves the scan's seed to it, issue #2194). Their union is what gets
+        measured rather than carried.
         """
         names = self._model.species_names
         if "*" in written:
@@ -10505,11 +10641,18 @@ class Simulator:
               tolerances, decides where the solve stops
               (up to 512 unknowns), which takes the issue's cubic at a scale
               of 1e-9 on from 0.894 to its root at 1, and the state it stops at
-              is polished by KINSOL; the step decides nothing about
-              ``converged``. ``mask`` says which species are measured, not
-              which move: the step moves every species but a ``$``-fixed one
-              and a masked one that nothing reads or that reads nothing (a
-              counter), which is held; the run moves every species but a
+              is polished by KINSOL, on the conserved totals of the state the
+              solve starts from; the step decides nothing about
+              ``converged``. Where the rounding of ``f`` at the root is above
+              ``tol`` (a stiff model, or one in large units), a state over
+              ``tol`` passes the parity test where every rate is what rounding
+              leaves of its terms, the step is within tolerance and the
+              totals are the start's (issue #2198), so ``ss.residual`` can be
+              above ``tol`` on a converged solve. ``mask`` says which species
+              are measured, not which move: the step moves every species but a
+              ``$``-fixed one and a masked one that nothing reads or that
+              reads nothing (a counter), which is held; the run moves every
+              species but a
               ``$``-fixed one. Where neither ``atol``
               nor :meth:`set_tolerances` gives one, each species is marched at
               the smaller of what ``atol="auto"`` gives it and the scalar
@@ -12223,10 +12366,11 @@ class Simulator:
         # before a burst-free solve drops the $-fixed species, rule targets
         # among them.
         mask_selector = _mask_with_rule_reads(self._model, _resolve_ss_mask(mask, self._model))
-        # Issue #524 — the unmasked Newton system keeps a $-fixed species as an
-        # unknown with a zero row. The two-tier solver answers from integration
-        # when that factorization fails; a burst-free one has nothing to fall
-        # back on, so the species leaves the unknowns.
+        # Issue #524 — a burst-free solve leaves the $-fixed species out of the
+        # residual it is judged by, as it has since the Newton system kept them
+        # as unknowns with a zero row, which a burst-free solve, with no
+        # integration to fall back on, could not factor. The Newton system no
+        # longer has them as unknowns in any solve (issue #2198).
         if not newton_burst and method in ("newton", "kinsol"):
             fixed = np.asarray(self._model._core.species_is_fixed, dtype=bool)
             if fixed.any() and not fixed.all():
@@ -13404,7 +13548,7 @@ class Simulator:
         # earlier run may have computed: no start the caller set (issue #2014).
         self._model._conc_set = None
         # ...and no carried dx/dθ: the snapshot holds none, and each write above
-        # put only its own row of the live one to 0 (issue #1950).
+        # changed only its own row of the live one (issues #1950, #2194).
         self._model._core.set_pending_sensitivity_seed(np.zeros((0, 0), dtype=np.float64), [])
 
         # ...and the event state the snapshot's run left (issue #693). A
@@ -13655,14 +13799,16 @@ class Simulator:
         Returns one of:
 
         - ``"mir"`` — in-process MIR micro-JIT (GH #78): the generated C
-          source is JIT-compiled inside C++ (reached only when
-          ``BNGSIM_CODEGEN_JIT=mir`` on a MIR-enabled build prepared codegen
-          for this model).
+          source is JIT-compiled inside C++ (on a MIR-enabled build, when
+          ``BNGSIM_CODEGEN_JIT=mir`` asked for it, or where no C toolchain can
+          build, issue #1852).
         - ``"cc"`` — native C compiled to a ``.so`` by ``cc`` and ``dlopen``'d
-          (auto-selected at/above ``BNGSIM_CODEGEN_THRESHOLD`` species — 256 by
-          default — or when ``codegen=True`` was passed explicitly).
+          (the default where a C toolchain builds: ``codegen=None`` compiles at
+          or above ``BNGSIM_CODEGEN_THRESHOLD`` species, 0 by default, so every
+          model; or when ``codegen=True`` was passed explicitly).
         - ``"exprtk"`` — the ExprTk bytecode interpreter, no native code
-          (the default below the codegen threshold).
+          (``codegen=False``, a model below a ``BNGSIM_CODEGEN_THRESHOLD`` that
+          was set, or a model neither cc nor MIR could build).
 
         This is the backend that *actually* runs, not a request: it reflects
         exactly what :meth:`run` passes the engine — a non-empty JIT source
@@ -14994,7 +15140,10 @@ class SteadyStateResult:
         ``"undetermined"`` (the certificate declined — more than 512 unknowns, or
         a Jacobian whose spectrum it could not compute), or ``"unstable"``.
         ``""`` when the result came from integration, which needs no certificate:
-        a trajectory cannot come to rest on an unstable equilibrium. ``""`` too
+        a trajectory cannot come to rest on an unstable equilibrium. (A polish
+        can put the state on one, which a run from it then does not leave, so
+        a polish of such a state is kept only where the certificate does not
+        call its root unstable, issue #2198.) ``""`` too
         from a burst-free solve told to skip it
         (``steady_state_batch(newton_burst=False, certify=False)``, issue #1191).
         ``"unstable"`` is returned only when the *initial condition itself* was
@@ -15006,20 +15155,23 @@ class SteadyStateResult:
         catch that, because near a separatrix the trajectory slows down and two
         successively tighter bursts hand Newton the same seed. Explains a
         ``method_used`` of ``"integration"`` from a ``method="newton"`` solve.
+        It counts, too, a polish of an integration result, by either method,
+        that would have put the state on an unstable root (issue #2198).
     eigenvalues : ndarray, complex128
         The spectrum :attr:`root_stability` was read off (issue #523): the
         eigenvalues of the Jacobian restricted to the species the Newton polish
         solved for, sorted by descending real part, a conjugate pair adjacent
         with its ``+imaginary`` member first. One per *unknown* — ``n_species``
-        less one per conservation law less the masked species — so the full
-        system's spectrum is this plus one zero per conservation law. Filled
+        less one per conservation law, the masked species and the ``$``-fixed
+        ones (issue #2198) — so the full system's spectrum is this plus one
+        zero per conservation law and per fixed species. Filled
         whenever the certificate computed a spectrum, whatever it concluded;
         empty (shape ``(0,)``) when it did not: an integration result, or a
         root it declined on before the eigensolver — more than 512 unknowns, a
         solver failure — which is every ``"undetermined"`` except an all-zero
         spectrum, reported as-is. Compare against
         ``numpy.linalg.eigvals(model.jacobian(ss.concentrations))`` to see the
-        conservation-law zeros the restriction removes.
+        zeros the restriction removes.
     sensitivity : ndarray or None
         Species ``dY_ss/dp`` matrix, shape ``(n_species, n_params)``. ``None``
         if no sensitivity was requested.

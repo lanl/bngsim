@@ -455,6 +455,14 @@ std::vector<RoundedSeedAmount> RuleMonkeySimulator::rounded_seed_amounts() const
     return impl_->rounded_seeds;
 }
 
+std::vector<std::pair<std::string, double>> RuleMonkeySimulator::seed_amounts() const {
+    std::vector<std::pair<std::string, double>> out;
+    for (const auto &row : impl_->sim->initial_species()) {
+        out.emplace_back(row.id, row.amount);
+    }
+    return out;
+}
+
 void RuleMonkeySimulator::set_species_amounts(
     const std::unordered_map<std::string, double> &amounts) {
     // Restore the pins as they were if the engine refuses one, so a refused

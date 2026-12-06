@@ -325,11 +325,6 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "the test names the cc backend, and the JIT reports 'mir'",
     ),
     (
-        "a lowered BNGSIM_CODEGEN_THRESHOLD compiles it",
-        _ANYWHERE,
-        "the test needs a small model to run interpreted, which a forced threshold undoes",
-    ),
-    (
         "libSBML was built without zlib",
         _ANYWHERE,
         "libSBML reads .gz and .zip SBML files only when built with zlib, as its wheels are",
@@ -451,6 +446,12 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "released with VirtualFree; the bug and the fix are Windows-only, and on "
         "other platforms MirJit releases code through MIR's default allocator as before",
     ),
+    (
+        "/dev/full",
+        _ANYWHERE,
+        "issue #2193's test saves a RuleMonkey state to /dev/full, which fails every "
+        "write as a full disk does; Linux has the device, macOS and Windows do not",
+    ),
     ("tomllib is 3.11+", _ANYWHERE, "stdlib module absent on 3.10, which is still supported"),
     (
         "C locale is UTF-8",
@@ -472,6 +473,13 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "library, and lipo and nm to read it are Apple's. The commands, the Mach-O "
         "reader and the message are tested on the Linux legs too, and the CC split "
         "and the message on windows-tail",
+    ),
+    (
+        "Accelerate keeps the 10% bound",
+        _ANYWHERE,
+        "issue #2195's routing cases pin the LU-fill bound of a BLAS other than "
+        "Accelerate, 27%; a macOS build, whose dense factor is Accelerate's, keeps 10%, "
+        "which the file's other cases test there",
     ),
     (
         "needs Rosetta 2",

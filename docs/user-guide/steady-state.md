@@ -74,7 +74,8 @@ ss = sim.steady_state(
   the root is stable (see [Unstable roots](#unstable-roots-saddles)).
   Otherwise integration goes on. So a Newton solve always meets the same
   convergence test. In a model with conservation laws, Newton solves on the
-  reduced system automatically.
+  reduced system automatically. A `$`-fixed species is never one of its
+  unknowns.
 - **`method="kinsol"`** is an alias for `"newton"`. `ss.method_used` always
   says `"newton"` or `"integration"`.
 
@@ -101,6 +102,17 @@ Use the default. `"newton"` only adds work on top of it. Use `"newton"` when:
 The residual is a rate, in the model's units. A model in molar units, or a
 slow one, can pass `tol` far from its steady state. The run test catches that.
 
+The other way round, a stiff model, or one in large units, can fail `tol` at
+its steady state: the rounding of `f` there, about `eps·||Σ_j |J_ij·y_j|||/n`,
+is above it. Under `criterion="scaled"`, up to 512 unknowns, the state a
+solve returns still passes the residual test when every rate is within 100
+times the rounding of the terms it is summed from, the Newton step to the
+root (below) is within tolerance, and every conserved total is the one the
+starting state holds, to its members' tolerances. `ss.residual` is then above
+`tol` on a converged solve.
+BIOMD0000000019's rounding at its steady state is 6.2e-9, over the default
+`tol=1e-9`.
+
 `criterion="residual"` keeps the residual test alone, for comparisons with
 `run_network`. It takes no run and, with no mask, no Newton step, and
 `ss.continued_run_distance` and `ss.newton_distance` are NaN. It is also the
@@ -122,10 +134,17 @@ ss.newton_distance         # the Newton step to the root, in tolerances
 Up to 512 unknowns, the solve uses the Newton step from the state to the
 root, `δ = −J⁻¹f`, measured in the same tolerances, to decide where to stop.
 The march stops at a state that passes `tol` and whose step is within
-tolerance. KINSOL then polishes that state. The polish is kept if it passes
-the residual test, is nearer the root, and moves no species more than a
-thousand tolerances. The step decides where the solve stops. It does not
-decide `converged`.
+tolerance. KINSOL then polishes that state, on the conserved totals of the
+state the solve started from: a long march keeps a total only to its
+tolerance. The polish is kept if it passes the residual test, moves no
+species more than a thousand tolerances, and is nearer the root. A polish
+within tolerance of its root is kept even if it is not nearer where it passes
+`tol` and the state does not, or where the state is off the starting totals by
+more than their tolerance, which the step cannot see; there, so is one that
+passes only at the rounding of its rates (above). By either method, the
+polish of a march's state is also kept only if its root is not unstable (see
+[Unstable roots](#unstable-roots-saddles)). The step decides where the solve
+stops. It does not decide `converged`.
 
 Sometimes the step cannot be passed: on a continuum of steady states, where
 the Jacobian is singular, or where a species goes to 0 as 1/t. The march then
@@ -407,7 +426,10 @@ ss.eigenvalues                # the spectrum the verdict was read from
 
 - `root_stability` is `"stable"`, `"unstable"` or `"undetermined"` for a root
   Newton returned, and `""` for an integration result. A trajectory cannot
-  come to rest on an unstable root, so integration needs no check.
+  come to rest on an unstable root, so integration needs no check. The polish
+  of where a march stopped can land on one, though, and a run from it may not
+  leave it: by either method that polish is checked the same way, and it is
+  not kept if its root is unstable.
 - `"undetermined"` means no verdict: more than 512 unknowns, a Jacobian
   whose spectrum could not be computed, or a Jacobian that is all zeros
   (whose zero eigenvalues are still reported). The root is kept.
@@ -417,9 +439,10 @@ ss.eigenvalues                # the spectrum the verdict was read from
 - `n_unstable_roots_rejected > 0` with `method_used == "integration"` explains
   why the polish did not answer.
 - `eigenvalues` has one entry per unknown: `n_species` less one per
-  conservation law, less the masked species. It is sorted by descending real
-  part, with each conjugate pair adjacent, `+imag` first. The full system's
-  spectrum adds one zero per conservation law;
+  conservation law, less the masked species and the `$`-fixed ones. It is
+  sorted by descending real part, with each conjugate pair adjacent, `+imag`
+  first. The full system's spectrum adds one zero per conservation law and
+  per fixed species;
   `np.linalg.eigvals(model.jacobian(ss.concentrations))` shows them (see
   [Model evaluators](evaluators.md)). It is empty when no spectrum was
   computed: for every integration result, and above 512 unknowns. A Hopf
@@ -802,9 +825,9 @@ A BNGL protocol can set a species between two phases,
 `simulate; setConcentration("S()", "2*S0"); simulate`. The species set starts
 the next phase at its new value, and every other species is still where the
 last phase left it, with the `dx/dθ` that phase left. `set_concentration()`
-keeps that seed and replaces only the row of the species it writes: with 0,
-since the value is a number, or with the row you declare when the value was
-computed from a differentiated parameter:
+keeps that seed and replaces only the row of the species it writes, with the
+row you declare after the write when the value was computed from a
+differentiated parameter:
 
 ```python
 # Two decays, S at kd and A at kb, from S0 and A0.
@@ -844,6 +867,23 @@ phase after it. A write after
 `restore_concentrations(label)`, the form of BNG2.pl's
 `resetConcentrations("label")` followed by `setConcentration`, works the same
 way on the restored seed.
+
+`set_concentration()` is handed a number, and cannot tell what it was computed
+from. A dose has the row 0, a value computed from a differentiated parameter
+has its derivatives, and a value computed from the carried state has the
+carried row: `get_concentration("A()") + 5`, BNGL's
+`addConcentration("A()", 5)`. So the write leaves the row unknown, and the next
+`run(carry_sensitivities=True)` raises until you say which it is:
+
+```python
+model.add_concentration("A()", 5)              # an increment: keeps A's row
+
+model.set_concentration("A()", 15)             # a dose:
+model.declare_ic_sensitivity({"A()": {}})      # its row is 0
+```
+
+That holds for a write of the value the species already holds too: `L := L0`
+where both are 0 has `dL/dL0 = 1`, whatever row the last run left L.
 
 ### Into a parameter scan
 
@@ -939,7 +979,8 @@ applies:
 
 So a literal dose needs nothing; it measures 0. A dose computed from a fitted
 parameter, or an increment of the carried pool (`x_k + dose`), gets its true
-derivative.
+derivative. That is a scan's: between two `run` calls, an increment is
+written with `add_concentration()` (see above).
 
 ```python
 # NA is Avogadro's number; Vecf is a fitted volume, and L(r) a species of the model.

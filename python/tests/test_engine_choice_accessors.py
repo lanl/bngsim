@@ -15,7 +15,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _codegen_backend import threshold_forced, under_jit_engine_name  # noqa: E402
+from _codegen_backend import under_jit_engine_name  # noqa: E402
 
 # Honor BNGSIM_TEST_DATA so this module works under run_tests.sh, which copies
 # tests to a temp dir (breaking __file__-relative resolution).
@@ -31,10 +31,11 @@ def _net(name: str) -> str:
 class TestCodegenBackend:
     """T0.1 — ``Simulator.codegen_backend`` reports ``exprtk``/``cc``/``mir``."""
 
-    @threshold_forced
-    def test_small_model_uses_exprtk(self):
-        # A 2-species model is far below the 256-species codegen threshold and
-        # was not asked to codegen, so the engine runs the ExprTk interpreter.
+    def test_small_model_below_a_set_threshold_uses_exprtk(self, monkeypatch):
+        # Every model compiles by default (issue #2167); with the threshold set
+        # back to 256, a 2-species model is far below it and was not asked to
+        # codegen, so the engine runs the ExprTk interpreter.
+        monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "256")
         m = bngsim.Model.from_net(_net("simple_decay"))
         sim = bngsim.Simulator(m, method="ode")
         assert sim.codegen_backend == "exprtk"
@@ -50,10 +51,10 @@ class TestCodegenBackend:
 
     @under_jit_engine_name
     def test_threshold_env_forces_cc(self):
-        # The documented threshold override (BNGSIM_CODEGEN_THRESHOLD) is the
-        # production path to "cc": drop it to 0 and even a 2-species model
-        # auto-codegens at ODE-solve setup. A .net model included, since #803:
-        # it used to be excluded from the auto-trigger and needed codegen=True.
+        # The documented threshold override (BNGSIM_CODEGEN_THRESHOLD) at 0,
+        # its default since #2167: even a 2-species model auto-codegens at
+        # ODE-solve setup. A .net model included, since #803: it used to be
+        # excluded from the auto-trigger and needed codegen=True.
         prev = os.environ.get("BNGSIM_CODEGEN_THRESHOLD")
         os.environ["BNGSIM_CODEGEN_THRESHOLD"] = "0"
         try:
@@ -133,12 +134,11 @@ class TestJacobianStrategy:
 class TestCodegenSetupTime:
     """T0.3 — ``Simulator.last_codegen_sec`` reports codegen wall time."""
 
-    @threshold_forced
     def test_exprtk_model_reports_zero_setup(self):
         # An ExprTk model never codegens, so its setup time is exactly 0.0
         # (the recorder is never invoked for it).
         m = bngsim.Model.from_net(_net("simple_decay"))
-        sim = bngsim.Simulator(m, method="ode")
+        sim = bngsim.Simulator(m, method="ode", codegen=False)
         assert sim.codegen_backend == "exprtk"
         assert sim.last_codegen_sec == 0.0
 
@@ -197,10 +197,9 @@ class TestCodegenCacheHit:
     True (reused), False (compiled fresh), None (no .so) — recorded by the
     codegen pipeline at the get_cached_so branch, not inferred from wall time."""
 
-    @threshold_forced
     def test_exprtk_model_has_no_so(self):
         m = bngsim.Model.from_net(_net("simple_decay"))
-        sim = bngsim.Simulator(m, method="ode")
+        sim = bngsim.Simulator(m, method="ode", codegen=False)
         assert sim.codegen_backend == "exprtk"
         assert sim.codegen_cache_hit is None  # no .so involved at all
 

@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace bngsim {
@@ -101,6 +102,11 @@ class RuleMonkeySimulator {
     // because their amounts are not whole numbers (issue #1954), in the XML's
     // order. RuleMonkey on its own truncates such an amount.
     std::vector<RoundedSeedAmount> rounded_seed_amounts() const;
+    // The amount each seed species starts the next run or initialize at,
+    // keyed by `<Species id=>`, in the XML's order, under the parameters and
+    // amounts set so far: a whole count where it was rounded. A `Fixed="1"`
+    // species is held at the same amount (issue #2193).
+    std::vector<std::pair<std::string, double>> seed_amounts() const;
     void set_molecule_limit(int limit);
     void set_block_same_complex_binding(bool enabled);
 

@@ -2045,6 +2045,31 @@ PYBIND11_MODULE(_bngsim_core, m) {
                                                  user_function_indices(r.expression_names()));
         });
 
+    // ─── The linear-solver route, on a pattern of your own (issue #2167) ─────
+    //
+    // route_to_sparse_linear_solver (bngsim/sparse_jacobian.hpp) for a Jacobian
+    // of n species with nnz structural nonzeros at this density, and KLU's fill
+    // estimate lu_fill (-1 for none, as routing_lu_fill gives where no fill test
+    // applies). It reads only those three of the pattern, so a test can put the
+    // rule's thresholds on either side without building a model to match.
+    // BNGSIM_SPARSE_LU_FILL_MAX is read as in a run. Internal, as the leading
+    // underscore says.
+    m.def(
+        "_route_to_sparse_linear_solver",
+        [](int n, int nnz, double density, const std::string &jacobian, bool force_dense,
+           bool force_sparse, double lu_fill) {
+            bngsim::JacobianSparsity sp{};
+            sp.n = n;
+            sp.nnz = nnz;
+            sp.density = density;
+            return bngsim::route_to_sparse_linear_solver(sp, n, jacobian, force_dense, force_sparse,
+                                                         lu_fill);
+        },
+        py::arg("n"), py::arg("nnz"), py::arg("density"), py::arg("jacobian") = "auto",
+        py::arg("force_dense") = false, py::arg("force_sparse") = false, py::arg("lu_fill") = -1.0,
+        "Whether the ODE solver's automatic rule factors a Jacobian of this size, "
+        "count, density and LU fill estimate with KLU.");
+
     // ─── The non-finite forward-sensitivity guard, on a tensor of your own ───
     //
     // Result::to_cdat's writer, over the species a Python Result reports
@@ -2242,6 +2267,15 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "Number of RHS evaluations that ran update_observables + evaluate_functions.")
         .def("reset_rhs_counters", &bngsim::NetworkModel::reset_rhs_counters,
              "Reset the RHS instrumentation counters to zero.")
+        .def_property_readonly(
+            "function_pass_count", &bngsim::NetworkModel::function_pass_count,
+            "Number of evaluate_functions passes so far, from the RHS or elsewhere; "
+            "passes over part of the functions (a read plan, the deferred ones) are not "
+            "counted. Recording a row's functions is one on the interpreter and none "
+            "with the compiled output evaluator, on either path (issue #2162); a check "
+            "the run makes at the row counts its own, as a state switch's rest check "
+            "does where it reads the flow near the switch's surface. Not reset by "
+            "reset_rhs_counters.")
 
         // T7: per-reported-species volume factor (V_c), in reported-species
         // order. Narrow accessor for the trajectory-output layer's
@@ -3948,6 +3982,19 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "The seed species the next run() or initialize() starts at a whole count because "
             "their amounts are not whole numbers, as (species, amount, count, set_by_caller) "
             "in the XML's order, under the parameters and amounts set so far (issue #1954).")
+        .def(
+            "seed_amounts",
+            [](const bngsim::RuleMonkeySimulator &self) {
+                py::dict out;
+                for (const auto &[id, amount] : self.seed_amounts()) {
+                    out[py::str(id)] = amount;
+                }
+                return out;
+            },
+            "The amount each seed species starts the next run() or initialize() at, by "
+            "<Species id=>, in the XML's order, under the parameters and amounts set so far: a "
+            "whole count where it was rounded. A fixed ($) species is held at the same amount "
+            "(issue #2193).")
         .def("set_species_amounts", &bngsim::RuleMonkeySimulator::set_species_amounts,
              py::arg("amounts"),
              "Seed amounts for the next run by <Species id=>, replacing any set before")

@@ -40,6 +40,7 @@ LEFT_OUT = (
     "Model.load(defer_jacobian)",
     "Model.save_concentrations(label)",
     "Model.set_param(force_override)",
+    "Model:add_concentration",
     "Model:add_table_function",
     "Model:analytical_jacobian_decline",
     "Model:analytical_jacobian_status",

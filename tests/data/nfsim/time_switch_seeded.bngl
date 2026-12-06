@@ -1,0 +1,26 @@
+# bngsim issue #2193 fixture: time_switch.xml with its seed amount read from a
+# parameter, A0. A(s~0) -> A(s~1) at if(time()>=6, k, 0): a model whose
+# functions read the clock, so a session started without t_start lets its
+# first segment move the seed state to that segment's start.
+begin model
+begin parameters
+  k 0.5
+  A0 20000
+end parameters
+begin molecule types
+  A(s~0~1)
+end molecule types
+begin seed species
+  A(s~0) A0
+end seed species
+begin observables
+  Molecules A_off A(s~0)
+end observables
+begin functions
+  f() = if(time()>=6, k, 0)
+end functions
+begin reaction rules
+  A(s~0) -> A(s~1) f()
+end reaction rules
+end model
+writeXML()

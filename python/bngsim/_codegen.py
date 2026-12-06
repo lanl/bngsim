@@ -12648,6 +12648,10 @@ def generate_outputs_from_model(model) -> str | None:
         _emit("")
 
     if functions:
+        # The observables alone (issue #2197): a run that records its species
+        # alone and reads only observables sums them here, as a full run does,
+        # without the functions.
+        _emit("    if (func_out == 0) return 0;")
         for ln in out_func_in:
             _emit(ln)
         _emit("    for (int _i = 0; _i < N_FUNC; ++_i) func_out[_i] = func[_i];")

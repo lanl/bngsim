@@ -90,11 +90,16 @@ def test_the_compiled_twin_has_its_own_convergence_rows():
 
 @pytest.mark.parametrize("case", TWINNED, ids=lambda c: c.name)
 def test_odes_plain_runs_are_the_interpreters_on_every_twinned_case(case):
-    """What makes the twin the one pair ``ode`` lacks: codegen starts at 256
-    species, so ``ode``'s plain runs on these models are ExprTk's."""
-    sim = bngsim.Simulator(load(case), method="ode")
+    """What makes the twin the one pair ``ode`` lacks: ``ode``'s plain runs on
+    these models, all under 256 species, are ExprTk's (``_sweep.codegen_of``),
+    while bngsim's default, which compiles every model since #2167, is the
+    twin's."""
+    model = load(case)
+    assert S.codegen_of("ode", model, ()) is False
+    sim = bngsim.Simulator(model, method="ode", codegen=S.codegen_of("ode", model, ()))
     assert sim.codegen_backend == "exprtk", case.name
-    assert len(load(case).species_names) < 256
+    assert len(model.species_names) < 256
+    assert bngsim.Simulator(load(case, "the default"), method="ode").codegen_backend != "exprtk"
 
 
 def test_odes_column_runs_are_the_compiled_codes_and_the_interpreter_takes_none():

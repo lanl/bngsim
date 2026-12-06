@@ -28,7 +28,9 @@
 #include "bngsim/types.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -49,20 +51,42 @@ namespace bngsim {
 // should_use_lapack_dense() in bngsim/lapack_dense_linsol.hpp — except for a
 // model the LU-fill test below moved off KLU, which always takes the BLAS
 // factor (make_fill_routed_dense_linear_solver).
+//
+// The size and density test is not the only way onto KLU: a model it keeps
+// dense whose LU factor is small goes to KLU too (LU_FILL_SPARSE_MAX, below).
 inline constexpr int SPARSE_THRESHOLD = 50;
 inline constexpr double SPARSE_DENSITY_MAX = 0.10; // 10%
+
+// The size and density test on its own: at least SPARSE_THRESHOLD species, a
+// Jacobian under SPARSE_DENSITY_MAX dense, and a structural nonzero.
+inline bool size_and_density_route_sparse(const JacobianSparsity &sp, int ns) {
+    return ns >= SPARSE_THRESHOLD && sp.nnz > 0 && sp.density < SPARSE_DENSITY_MAX;
+}
 
 // ── LU fill: a sparse Jacobian whose factor is not ───────────────────────────
 //
 // SPARSE_DENSITY_MAX tests the Jacobian, but KLU factors I - gamma*J, and what
 // it costs is the density of the *factor*. On the rule-derived networks of
 // benchmarks/_dev/suite_ode.json with 354-3,744 species the Jacobian is 1-7%
-// dense while its LU fills to at least 20-35% of n^2 (hub species — a free
-// enzyme, an adaptor, a ligand — couple to most complexes). KLU is left-looking with no
-// BLAS, so on those models it spends >90% of a run in klu_l_refactor, and the
-// BLAS dense factor (GH #84) is 3.6-10x faster end to end; a genuinely sparse
-// network (metapop_sir_100, fill 2%) keeps KLU 6x ahead. See
+// dense while its LU fills to 20-35% of n^2 (hub species — a free enzyme, an
+// adaptor, a ligand — couple to most complexes). KLU is left-looking with no
+// BLAS. Ordered with COLAMD, as it was before issue #2176, it spent >90% of a
+// run on those models in klu_l_refactor, and the BLAS dense factor (GH #84) was
+// 3.6-10x faster end to end as first measured; a genuinely sparse network
+// (metapop_sir_100, fill 2%) keeps KLU 6x ahead. See
 // benchmarks/_dev/bench_linear_solver_fill.py for the sweep.
+//
+// Ordered with AMD, KLU is faster than the dense factor where the factor fills
+// in less (issue #2195). KLU's CPU cycles over the dense factor's on the seven
+// benchmark networks in the window below, warm runs on one core, OpenBLAS on
+// one thread, Xeon E5-2695 v4, by estimated fill: before_bunching 0.90,
+// multisite_phos 0.99, fceri_fyn 0.92 (0.21-0.22), Barua_2013 0.58 (0.24);
+// fceri_gamma 2.03, egfr_net 1.06, fceri_ji 1.29 (0.30-0.35). So with a BLAS
+// other than Accelerate the test takes the dense factor from a fill of
+// LU_FILL_DENSE_MIN_SYSTEM_LAPACK, between the two groups. With more OpenBLAS
+// threads the dense factor gains at 3,744 species and loses at 593-1,281,
+// which moves no network across that bound. Accelerate's dense factor (macOS)
+// was not measured against KLU with AMD, and keeps LU_FILL_DENSE_MIN.
 //
 // So a model the size/density test sends to KLU goes dense instead when all of:
 //   * a BLAS dense factor is linked (the built-in unblocked LU is not reliably
@@ -73,13 +97,27 @@ inline constexpr double SPARSE_DENSITY_MAX = 0.10; // 10%
 //   * the analytical Jacobian is complete and requested (auto / analytical):
 //     the dense route's only other Jacobian is CVODE's difference quotient, n
 //     RHS evaluations, where the sparse route colors its differences;
-//   * KLU's symbolic analysis estimates fill >= LU_FILL_DENSE_MIN (an AMD
-//     estimate, low on these nets — compute_lu_fill_estimate, model_builder.cpp).
+//   * KLU's symbolic analysis estimates fill >= lu_fill_dense_min() (an AMD
+//     estimate, an upper bound on KLU's own factor and 0.00-0.05 above it on
+//     these nets — compute_lu_fill_estimate, model_builder.cpp).
 // Neither force flag is overridden: force_sparse_linear_solver keeps KLU, and
 // is the escape hatch for a model this rule misjudges.
 inline constexpr double LU_FILL_DENSE_MIN = 0.10;
+inline constexpr double LU_FILL_DENSE_MIN_SYSTEM_LAPACK = 0.27;
 inline constexpr int LU_FILL_DENSE_MIN_N = 256;
 inline constexpr int LU_FILL_DENSE_MAX_N = 5000;
+
+// The fill from which the test sends a model to the dense factor:
+// LU_FILL_DENSE_MIN on macOS, whose dense factor is Accelerate's (measured
+// against KLU on COLAMD), and LU_FILL_DENSE_MIN_SYSTEM_LAPACK with any other
+// BLAS (measured against KLU on AMD, with OpenBLAS; issue #2195).
+inline constexpr double lu_fill_dense_min() {
+#ifdef __APPLE__
+    return LU_FILL_DENSE_MIN;
+#else
+    return LU_FILL_DENSE_MIN_SYSTEM_LAPACK;
+#endif
+}
 
 // Can the fill test change this model's route? True only for a model the size
 // and density test would send to KLU, in the size window above, on a build with
@@ -97,15 +135,93 @@ inline bool lu_fill_matters(const JacobianSparsity &sp, int ns) {
 #endif
 }
 
-// The fill estimate a routing decision needs, or -1 when the fill test does not
-// apply: outside lu_fill_matters, or without a complete analytical Jacobian the
-// requested strategy will use. `Model` is NetworkModel (a template only so this
-// header need not include model.hpp); estimated_lu_fill() is computed once per
-// model and shared across clones.
+// Is this model in the range where the fill test above measured the BLAS dense
+// factor faster than KLU: a build that links one, LU_FILL_DENSE_MIN_N to
+// LU_FILL_DENSE_MAX_N species, an estimated fill of at least LU_FILL_DENSE_MIN?
+// That was measured against KLU on COLAMD. KLU on AMD was measured against it
+// on models the size and density test sends to KLU (issue #2195), not on the
+// ones it keeps dense that the small-fill clause below asks this about, so the
+// range stays as it was for that clause.
+inline bool blas_dense_beats_klu(int ns, double lu_fill) {
+    return lapack_dense_available() && ns >= LU_FILL_DENSE_MIN_N && ns <= LU_FILL_DENSE_MAX_N &&
+           lu_fill >= LU_FILL_DENSE_MIN;
+}
+
+// ── LU fill: a small factor on a model the size and density test keeps dense ──
+//
+// The size and density test sends every model under SPARSE_THRESHOLD species,
+// and every one whose Jacobian is SPARSE_DENSITY_MAX dense or more, to the dense
+// LU. What KLU costs is the fill of its factor, though, and a model whose factor
+// fills at most a quarter of n^2 factors faster on KLU than densely, at any size
+// measured (issue #2167: of 41 benchmark units under 256 species, the 8 this moves
+// took 0.42-0.87x of their dense time with a compiled right-hand side, and
+// 0.62-0.96x interpreted; none was slower). So such a model goes to KLU when:
+//   * KLU's symbolic estimate of its LU fill (estimated_lu_fill(), nnz(L+U)/n^2)
+//     is at most lu_fill_sparse_max(), LU_FILL_SPARSE_MAX by default;
+//   * the analytical Jacobian is complete and requested (auto / analytical), as
+//     for the fill test above. On KLU the only other Jacobian is the colored
+//     difference quotient, which was not measured on these models;
+//   * the model is not in the fill test's range (blas_dense_beats_klu: a build
+//     with a BLAS dense factor, 256 to 5,000 species, a fill of 10% or more),
+//     where KLU was measured slower than a dense factor. Such a model keeps the
+//     route it had (for one the density test keeps dense, the built-in dense
+//     LU); moving it was not measured.
+// The bound is set by two models: Rukhlenko 2022 TrkA (82 species, density
+// 0.153, fill 0.28) is 1.37x slower on KLU, so 0.30 would be too high; Barua 2007
+// SHP2 (149 species, density 0.072, fill 0.26) is on KLU by the density test, and
+// 2.1x slower dense, so this adds a way onto KLU and replaces none. There is no
+// size floor: the fill of n species is at least 1/n, so nothing under 4 species
+// moves, and the corpus models of 4 to 9 species have fills of 0.40 to 0.69.
+//
+// BNGSIM_SPARSE_LU_FILL_MAX, a number from 0 to 1, replaces the bound for the
+// process; 0 turns the clause off, which is the route before #2167. It is read at
+// every decision, as BNGSIM_LAPACK_DENSE is, so set it before the Simulator is
+// built: codegen reads the route there to pick the shape of its Jacobian. Blanks
+// around the number are allowed; any other value keeps the bound (the Simulator
+// says so once).
+inline constexpr double LU_FILL_SPARSE_MAX = 0.25;
+
+inline double lu_fill_sparse_max() {
+    const char *v = std::getenv("BNGSIM_SPARSE_LU_FILL_MAX");
+    if (v == nullptr || *v == '\0')
+        return LU_FILL_SPARSE_MAX;
+    char *end = nullptr;
+    const double x = std::strtod(v, &end); // skips leading blanks
+    if (end == v)
+        return LU_FILL_SPARSE_MAX;
+    while (std::isspace(static_cast<unsigned char>(*end)))
+        ++end;
+    if (*end != '\0' || !(x >= 0.0 && x <= 1.0))
+        return LU_FILL_SPARSE_MAX;
+    return x;
+}
+
+// Can the small-fill clause change this model's route? Only for a model the size
+// and density test keeps dense, with a structural nonzero, on a build with KLU,
+// and with the clause on. The factor holds the Jacobian's pattern, so its fill is
+// never below the density: a Jacobian denser than the bound cannot pass. Callers
+// use it to skip the estimate for every other model.
+inline bool small_fill_matters(const JacobianSparsity &sp, int ns) {
+#ifdef BNGSIM_HAS_KLU
+    const double bound = lu_fill_sparse_max();
+    return bound > 0.0 && !sp.empty() && sp.nnz > 0 && !size_and_density_route_sparse(sp, ns) &&
+           sp.density <= bound;
+#else
+    (void)sp;
+    (void)ns;
+    return false;
+#endif
+}
+
+// The fill estimate a routing decision needs, or -1 when no fill test applies:
+// outside lu_fill_matters and small_fill_matters, or without a complete
+// analytical Jacobian the requested strategy will use. `Model` is NetworkModel (a
+// template only so this header need not include model.hpp); estimated_lu_fill()
+// is computed once per model and shared across clones.
 template <class Model>
 double routing_lu_fill(const Model &model, int ns, const std::string &jacobian_strategy) {
     const auto &sp = model.jacobian_sparsity();
-    if (!lu_fill_matters(sp, ns))
+    if (!lu_fill_matters(sp, ns) && !small_fill_matters(sp, ns))
         return -1.0;
     if (!(jacobian_strategy == "auto" || jacobian_strategy == "analytical") ||
         !model.analytical_jacobian_complete())
@@ -119,7 +235,17 @@ inline bool fill_routes_to_dense(const JacobianSparsity &sp, int ns, double lu_f
                                  const std::string &jacobian_strategy, bool force_dense,
                                  bool force_sparse) {
     return !force_dense && !force_sparse && jacobian_strategy != "jax" &&
-           lu_fill >= LU_FILL_DENSE_MIN && lu_fill_matters(sp, ns);
+           lu_fill >= lu_fill_dense_min() && lu_fill_matters(sp, ns);
+}
+
+// Does the small-fill clause send this model, which the size and density test
+// keeps dense, to KLU? `lu_fill` is routing_lu_fill()'s answer; -1 (not
+// applicable, or no estimate) never does.
+inline bool fill_routes_to_sparse(const JacobianSparsity &sp, int ns, double lu_fill,
+                                  const std::string &jacobian_strategy) {
+    return (jacobian_strategy == "auto" || jacobian_strategy == "analytical") && lu_fill >= 0.0 &&
+           lu_fill <= lu_fill_sparse_max() && small_fill_matters(sp, ns) &&
+           !blas_dense_beats_klu(ns, lu_fill);
 }
 
 // Should this model's Newton matrix be a CSC SUNSparseMatrix factored by KLU?
@@ -129,7 +255,8 @@ inline bool fill_routes_to_dense(const JacobianSparsity &sp, int ns, double lu_f
 // A Jacobian denser than the cutoff is effectively dense and KLU's overhead
 // makes it slower than a dense LU — which also guards models where Functional
 // rate laws make the sparsity pattern nearly dense. JAX Jacobians always fill a
-// dense matrix, so that strategy forces dense mode.
+// dense matrix, so that strategy forces dense mode. A model that fails (2) or
+// (4) still takes KLU when its LU factor is small (fill_routes_to_sparse).
 //
 // The two force flags (GH #102, GH #29) straddle the size/density test but not
 // the hard requirements around it: KLU needs a real sparsity pattern to build
@@ -143,7 +270,8 @@ inline bool fill_routes_to_dense(const JacobianSparsity &sp, int ns, double lu_f
 // returns -1 for it, so the fill test never moves an "fd" model).
 //
 // `lu_fill` is routing_lu_fill(model, ns, jacobian_strategy): a model the size
-// and density test sends to KLU goes dense when fill_routes_to_dense says so.
+// and density test sends to KLU goes dense when fill_routes_to_dense says so,
+// and one it keeps dense goes to KLU when fill_routes_to_sparse says so.
 //
 // A structurally empty Jacobian (nnz == 0: species no reaction moves, an event's
 // targets) has a density of 0, which the density test reads as sparse, but it
@@ -160,8 +288,10 @@ inline bool route_to_sparse_linear_solver(const JacobianSparsity &sp, int ns,
     const bool sparse_ok = (jacobian_strategy != "jax") && !sp.empty();
     return sparse_ok && !force_dense &&
            (force_sparse ||
-            ((ns >= SPARSE_THRESHOLD) && (sp.nnz > 0) && (sp.density < SPARSE_DENSITY_MAX) &&
-             !fill_routes_to_dense(sp, ns, lu_fill, jacobian_strategy, force_dense, force_sparse)));
+            (size_and_density_route_sparse(sp, ns) &&
+             !fill_routes_to_dense(sp, ns, lu_fill, jacobian_strategy, force_dense,
+                                   force_sparse)) ||
+            fill_routes_to_sparse(sp, ns, lu_fill, jacobian_strategy));
 #else
     (void)sp;
     (void)ns;
