@@ -323,6 +323,12 @@ jobs:
       #     the runner out of memory. A sanitizer catches the same bad access on
       #     the hundredth sample as on the ten-thousandth, and the file's other
       #     21 tests run the same variable-volume paths.
+      #   * The four 1,000-seed distribution tests in test_nfsim_pick_rng (each
+      #     selector). Each builds 1,000 NFsim sessions and takes 50 to 290 s
+      #     without the sanitizers; under them they ran past the 5-minute dump
+      #     and the shard's 80 minutes, and took the worker down. The file's
+      #     row tests draw through the same picks under the sanitizers, and the
+      #     plain Python suite runs the distributions in full.
       #
       # The suite is stopped with SIGINT at 80 minutes rather than by the job
       # limit, so pytest still prints which tests failed, and any single test
@@ -360,6 +366,10 @@ jobs:
             test_nfsim_run_system_leak.py::test_a_throwing_run_does_not_retain_the_system
             test_time_inputs_refused.py::test_a_result_too_large_to_allocate_is_a_memory_error
             test_run_tests_sh.py::test_the_script_itself_runs_walk_up_dependent_tests_green
+            test_nfsim_pick_rng.py::test_a_decay_picked_out_of_a_list_is_binomial
+            test_nfsim_pick_rng.py::test_a_decay_picked_out_of_a_population_is_binomial
+            test_nfsim_pick_rng.py::test_a_thinned_homodimer_deletion_is_binomial
+            test_nfsim_pick_rng.py::test_a_bimolecular_pick_treats_alike_molecules_alike
         run: |
           set -euxo pipefail
           deselect=()
