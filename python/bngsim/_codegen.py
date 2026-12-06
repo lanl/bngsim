@@ -5673,10 +5673,21 @@ _FP_CONTRACT_OFF = "-ffp-contract=off"
 #: 8.5 and 11 compile in 9 to 26 s. ``-w`` silences the warning but still runs the
 #: pass, and the frame report (:func:`_frame_limit_flag`) needs warnings on;
 #: turning this one warning off skips it. The generated code frees no memory, so
-#: the warning could not fire. GCC and Clang both know the option, so every
-#: gcc/clang command carries it and the compiler is not asked which it is. It
-#: changes nothing the compiler emits: the library is the one built without it.
-_CODEGEN_WARNING_FLAGS: tuple[str, ...] = ("-Wno-free-nonheap-object",)
+#: the warning could not fire.
+#:
+#: The pass also runs for ``-Wmismatched-dealloc`` and ``-Wmismatched-new-delete``,
+#: which ``-Wall`` turns on, so a ``CC`` that carries ``-Wall`` brought it back:
+#: GCC 15.3 took 7 times as long over BIOMD0000000835's source, and 35 times
+#: over BIOMD0000000457's. In C, ``-Wno-mismatched-new-delete`` is refused as a
+#: C++ option, so it cannot be turned off on its own; ``-Wno-all``, after the
+#: ``CC`` words, turns both off. ``gcc -fdump-passes`` shows the pass
+#: (``tree-waccess``) on or off. A ``CC`` that names ``-Wmismatched-dealloc``
+#: itself still runs it, since an option given by name outlasts ``-Wno-all``, and
+#: Clang does not know ``-Wno-mismatched-dealloc``. GCC and Clang both know the two
+#: options here, so every gcc/clang command carries them and the compiler is not
+#: asked which it is. They change nothing the compiler emits: the library is the
+#: one built without them.
+_CODEGEN_WARNING_FLAGS: tuple[str, ...] = ("-Wno-free-nonheap-object", "-Wno-all")
 
 
 def _frame_limit_flag() -> str:

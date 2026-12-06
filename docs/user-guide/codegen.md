@@ -291,7 +291,9 @@ BNGsim sets its own diagnostic flags for generated code. Besides that frame
 report, every gcc or clang compile turns off `-Wfree-nonheap-object`: the
 generated code frees no memory, so the warning cannot fire, and GCC 12 and later
 spent minutes on its analysis for some sources of 1 to 2 MB that GCC 11 and
-clang compile in well under a minute.
+clang compile in well under a minute. It also adds `-Wno-all`, which undoes a
+`-Wall` in `CC`: `-Wall` turns on two more warnings that run the same analysis.
+So a `CC` with `-Wall` gets no `-Wall` warnings from generated code.
 
 ### Splitting and parallel compiles
 

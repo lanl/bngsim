@@ -5,13 +5,16 @@ GCC 12 and later run an "access analysis" pass for ``-Wfree-nonheap-object``,
 which is on by default. On four BioModels with 1.3-2.2 MB sources (BIOMD0000000457,
 505, 506 and 835) GCC 12 to 15 spent minutes in it, at every ``-O`` level, where
 GCC 8.5 and 11 compile them in seconds. ``-Wno-free-nonheap-object`` skips the
-pass; ``-w`` does not. GCC and Clang both know the option, so the command is the
-same whichever one ``cc`` is.
+pass; ``-w`` does not. The pass also runs for ``-Wmismatched-dealloc`` and
+``-Wmismatched-new-delete``, which ``-Wall`` turns on, so a ``CC`` that carries
+``-Wall`` brought it back; ``-Wno-all`` after it turns them off. GCC and Clang
+both know both options, so the command is the same whichever one ``cc`` is.
 
-A fake compiler that says it is GCC or Clang, as ``cc -dM -E`` says, records
-what bngsim asks of it through ``compile_rhs``: the serial build, the sharded
-build and the toolchain probe. The compiler on the machine, where there is one,
-is asked to take the flags without a word.
+A fake compiler that says it is GCC or Clang, as ``cc -dM -E`` says, and whose
+``CC`` carries ``-Wall``, records what bngsim asks of it through ``compile_rhs``:
+the serial build, the sharded build and the toolchain probe. The compiler on the
+machine, where there is one, is asked to take the flags without a word, and,
+where it is a GCC with the pass, to say the pass is off under them.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from bngsim import Model
 from bngsim import _codegen as cg
 from bngsim import _codegen_toolchain as toolchain
 
-FLAGS = ("-Wno-free-nonheap-object",)
+FLAGS = ("-Wno-free-nonheap-object", "-Wno-all")
 
 _FAKE_CC = """\
 import json, os, sys
@@ -78,10 +81,12 @@ unix_only = pytest.mark.skipif(
 
 def _carries_flags(cmd: list[str]) -> bool:
     """The flags are there, and among the compile options: after the -O level,
-    before ``-shared``/``-c`` and the file names."""
+    before ``-shared``/``-c`` and the file names, and after a ``-Wall`` that
+    ``CC`` carries, which ``-Wno-all`` has to follow to undo."""
     opt = next(i for i, tok in enumerate(cmd) if tok.startswith("-O"))
     end = next(i for i, tok in enumerate(cmd) if tok in ("-shared", "-c", "-fPIC"))
-    return all(flag in cmd[opt:end] for flag in FLAGS)
+    after = cmd.index("-Wall") if "-Wall" in cmd else -1
+    return all(flag in cmd[opt:end] and cmd.index(flag) > after for flag in FLAGS)
 
 
 @pytest.fixture
@@ -93,7 +98,9 @@ def fake_cc(tmp_path, monkeypatch):
         script = tmp_path / "fakecc.py"
         script.write_text(_FAKE_CC, encoding="utf-8")
         log = tmp_path / f"{kind}.log"
-        monkeypatch.setenv("CC", shlex.join([sys.executable, str(script), str(log), kind]))
+        monkeypatch.setenv(
+            "CC", shlex.join([sys.executable, str(script), str(log), kind, "-Wall"])
+        )
         monkeypatch.setattr(cg, "CACHE_DIR", tmp_path / "cache")
         (tmp_path / "cache").mkdir(exist_ok=True)
         monkeypatch.delenv("BNGSIM_CODEGEN_OPT", raising=False)
@@ -102,7 +109,9 @@ def fake_cc(tmp_path, monkeypatch):
         def commands() -> list[list[str]]:
             if not log.exists():
                 return []
-            return [json.loads(line)["args"] for line in log.read_text().splitlines()]
+            cmds = [json.loads(line)["args"] for line in log.read_text().splitlines()]
+            assert all(cmd[0] == "-Wall" for cmd in cmds)  # CC's own word comes first
+            return cmds
 
         return commands
 
@@ -166,8 +175,15 @@ class TestEveryCompileCarriesThem:
         assert any(tok.startswith("-fbracket-depth=") for tok in build) is (kind == "clang")
 
 
-def test_msvc_is_not_given_them(tmp_path):
-    cmd = cg._build_compile_cmd(tmp_path / "a.c", tmp_path / "a.dll", "/O2", ["cl"])
+def test_gcc_and_clang_commands_carry_them_and_msvcs_does_not(tmp_path):
+    """By the command bngsim builds, whatever the compiler is called; ``cl``
+    takes none of them."""
+    c_path, so_path = tmp_path / "a.c", tmp_path / "a.so"
+    for compiler in (["cc"], ["gcc"], ["clang"], ["x86_64-conda-linux-gnu-cc", "-Wall"]):
+        cmd = cg._build_compile_cmd(c_path, so_path, "-O1", compiler)
+        assert cmd[: len(compiler)] == compiler
+        assert _carries_flags(cmd), cmd
+    cmd = cg._build_compile_cmd(c_path, tmp_path / "a.dll", "/O2", ["cl"])
     assert not set(FLAGS) & set(cmd)
 
 
@@ -192,8 +208,50 @@ def test_the_compiler_here_takes_them_without_a_word(tmp_path):
     c_path = tmp_path / "w.c"
     c_path.write_text('#warning "bngsim issue 2191"\ndouble bngsim_w(double x) { return x; }\n')
     cmd = cg._build_compile_cmd(c_path, tmp_path / f"w{cg._shared_lib_suffix()}", "-O1", _CC)
+    assert _carries_flags(cmd)
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert "bngsim issue 2191" in result.stderr
     said = result.stderr.lower()
-    assert "free-nonheap-object" not in said, result.stderr
+    for flag in FLAGS:
+        assert flag.lower() not in said, result.stderr
+
+
+#: What a ``CC`` may carry: nothing, ``-Wall``, ``-Wall -Wextra``, and the
+#: warning set of a strict CFLAGS.
+_CC_WARNINGS = {
+    "bare": [],
+    "Wall": ["-Wall"],
+    "Wall-Wextra": ["-Wall", "-Wextra"],
+    "strict": ["-Wall", "-Wextra", "-Wpedantic", "-Wformat=2", "-Wshadow", "-Wconversion"],
+}
+
+
+def _access_pass(cmd: list[str]) -> set[str]:
+    """``ON``/``OFF`` of each GCC access-analysis pass (``tree-waccess1`` ...) in
+    ``cmd``, as ``-fdump-passes`` lists them; empty where the compiler has none."""
+    result = subprocess.run([*cmd, "-fdump-passes"], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    return {line.split()[-1] for line in result.stderr.splitlines() if "waccess" in line}
+
+
+@pytest.mark.skipif(
+    _CC is None or Path(_CC[0]).stem.lower() == "cl",
+    reason="no C compiler" if _CC is None else "gcc/clang only",
+)
+@pytest.mark.parametrize("words", list(_CC_WARNINGS.values()), ids=list(_CC_WARNINGS))
+def test_the_access_pass_is_off_whatever_cc_carries(tmp_path, words):
+    """GCC runs the pass while ``-Wfree-nonheap-object``, ``-Wmismatched-dealloc``
+    or ``-Wmismatched-new-delete`` is on. ``-Wall`` turns on the last two, in C
+    too, and C has no ``-Wno-mismatched-new-delete``, so only ``-Wno-all`` turns
+    it off. Without the flags the pass is on, so this fails where they are not
+    there."""
+    if toolchain.is_clang(_CC):
+        pytest.skip("has no access-analysis pass: the compiler is clang")
+    c_path = tmp_path / "a.c"
+    c_path.write_text("double bngsim_a(double x) { return x; }\n")
+    so_path = tmp_path / f"a{cg._shared_lib_suffix()}"
+    cmd = cg._build_compile_cmd(c_path, so_path, "-O1", [*_CC, *words])
+    if _access_pass([tok for tok in cmd if tok not in FLAGS]) != {"ON"}:
+        pytest.skip("has no access-analysis pass: GCC before 12")
+    assert _access_pass(cmd) == {"OFF"}

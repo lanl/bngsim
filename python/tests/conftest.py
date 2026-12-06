@@ -467,6 +467,12 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "frame report (issue #1566), which cl gives only under /analyze",
     ),
     (
+        "has no access-analysis pass",
+        _ANYWHERE,
+        "issue #2191's check that GCC 12 and later run no access analysis under "
+        "bngsim's flags: clang and GCC 11 and older have no such pass to turn off",
+    ),
+    (
         "macOS only",
         _ANYWHERE,
         "issue #1759's builds for the other Mac architecture: -arch, a Mach-O "
