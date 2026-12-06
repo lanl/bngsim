@@ -150,9 +150,7 @@ _FALLBACK = (
 #: as the published wheels have (issue #1852).
 _FALLBACK_MIR = (
     "Codegen compiles with the in-process MIR JIT instead, unless "
-    "BNGSIM_CODEGEN_JIT=cc: the same results, from somewhat slower code. Automatic "
-    "codegen takes it for ODE models of 256 species or more (BNGSIM_CODEGEN_THRESHOLD "
-    "sets the size), and smaller ones run on the interpreted RHS. With "
+    "BNGSIM_CODEGEN_JIT=cc: the same results, from somewhat slower code. With "
     "BNGSIM_CODEGEN_JIT=cc, ODE models run on the interpreted RHS, and "
     "codegen=True and forward sensitivities raise CodegenToolchainError."
 )

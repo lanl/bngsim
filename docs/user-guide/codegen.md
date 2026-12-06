@@ -30,11 +30,12 @@ result = sim.run(t_span=(0, 100), n_points=101)
   BioModels the median was 0.6 s, and four took more than 100 s. For one run of
   such a model, pass `codegen=False`. `BNGSIM_CODEGEN_THRESHOLD=256` compiles
   only models of 256 species or more, the default through 0.19.
-- Where no C compiler can build, `codegen=None` compiles models of 256 species
-  or more with the MIR JIT (below), and runs smaller ones on the interpreter.
-  MIR keeps no compiled code past the solver that made it, so it would compile a
-  small model again for every `run_batch` row, `parameter_scan` point and
-  `steady_state()` call. `BNGSIM_CODEGEN_THRESHOLD` sets this size too.
+- Where no C compiler can build, `codegen=None` compiles every model with the
+  MIR JIT (below). MIR builds are not cached yet: MIR compiles the model again
+  for every `run_batch` row, `parameter_scan` point and `steady_state()` call,
+  so on a small model those calls take longer than on the interpreter, though
+  each re-run of one `Simulator` is faster. `BNGSIM_CODEGEN_THRESHOLD` applies
+  to MIR too.
 - `codegen=True` compiles, or raises: `bngsim.CodegenDeclinedError` if codegen
   declines the model, and `RuntimeError` or `bngsim.CodegenToolchainError` if
   the build fails.
@@ -270,7 +271,7 @@ refused before its source is generated, and strict mode raises for those too.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `BNGSIM_CODEGEN_THRESHOLD` | `0` | Species count at which `codegen=None` compiles a model (`256` for the MIR JIT where no C compiler builds). `256` was the default through 0.19. Set, it applies to both. |
+| `BNGSIM_CODEGEN_THRESHOLD` | `0` | Species count at which `codegen=None` compiles a model, with a C compiler or the MIR JIT. `256` was the default through 0.19. |
 | `BNGSIM_NO_CODEGEN` | unset | Set it, and `codegen=None` never compiles a model. |
 | `BNGSIM_CODEGEN_CACHE_DIR` | `~/.cache/bngsim/codegen` | The cache directory. Python reads it once at import; the `BNGSIM_SSA_PROP_CC=1` ablation reads it at each compile. |
 | `BNGSIM_CODEGEN_STRICT` | off | `1` makes a failed automatic build raise instead of falling back. Empty, `0`, `false`, `no` and `off` are off. A decline still falls back. |

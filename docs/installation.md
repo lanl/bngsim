@@ -193,9 +193,8 @@ Sensitivities, along a trajectory or at a steady state, compile generated C.
 A C compiler is optional for a wheel install: BNGsim uses one where there is one
 (`cc` on macOS and Linux, `cl` or `gcc` on Windows, or `$CC`), since it makes
 faster code, and otherwise compiles the same C in-process with the MIR JIT that
-every wheel carries. The results are the same either way. ODE models are
-compiled too (every model with a C compiler, and those of 256 species or more
-with the MIR JIT), as is an exact stochastic run of a mass-action model, and a C
+every wheel carries. The results are the same either way. Every ODE model and
+an exact stochastic run of a mass-action model are compiled too, and a C
 compiler's libraries are cached on disk
 ([compiled RHS](user-guide/codegen.md)).
 

@@ -56,7 +56,6 @@ from bngsim._codegen import (
     last_codegen_error,
     mir_fallback_available,
     output_sens_support_of_artifact,
-    prepare_model_codegen,
     prepare_model_codegen_artifact,
     read_sens_decline_note,
 )
@@ -671,34 +670,22 @@ def normalize_method(requested: str) -> tuple[str, str]:
 # interpreted one's time (geometric mean) and is faster on 40 of them, so every
 # model compiles now. The library is cached on disk, so its compile is paid once
 # per model per machine. BNGSIM_CODEGEN_THRESHOLD=256 restores the old default.
+#
+# The threshold is the same for every backend: where no C toolchain can build,
+# the MIR JIT (issue #1852) compiles every model too. MIR keeps no compiled code
+# past the CvodeSimulator or steady-state solve that made it, so it compiles the
+# model again for every run_batch row, parameter_scan point and steady_state()
+# call; on nfkb.net (22 species), 40 batch rows took 13x, 20 scan points 40x and
+# 10 steady states 7x the interpreter's time, though one Simulator's re-runs took
+# 0.5x. That cost is accepted until MIR builds are cached (issue #2190).
 _CODEGEN_THRESHOLD_DEFAULT = 0
-
-# Where no C toolchain can build, the automatic build falls back to the MIR JIT
-# (issue #1852) only for a model of this many species or more, unless
-# BNGSIM_CODEGEN_THRESHOLD is set. A cc library is built once and cached; MIR
-# keeps no compiled code past the CvodeSimulator or steady-state solve that made
-# it, so it compiles the model again for every run_batch row, parameter_scan
-# point and steady_state() call. On nfkb.net (22 species) that made 40 batch rows
-# 13x, 20 scan points 40x and 10 steady states 7x slower than the interpreter,
-# though one Simulator's re-runs were 2x faster. Above 256 species the fallback is
-# 0.19.0's. An explicit BNGSIM_CODEGEN_JIT=mir is held to the same size, as it
-# was to 0.19.0's threshold: below it the model runs on the interpreter.
-_MIR_FALLBACK_THRESHOLD_DEFAULT = 256
 
 
 def _auto_codegen_threshold() -> int:
-    """The species count at which ``codegen=None`` compiles an ODE model:
-    ``BNGSIM_CODEGEN_THRESHOLD``, else :data:`_CODEGEN_THRESHOLD_DEFAULT` (0, so
-    every model)."""
+    """The species count at which ``codegen=None`` compiles an ODE model, with
+    either backend: ``BNGSIM_CODEGEN_THRESHOLD``, else
+    :data:`_CODEGEN_THRESHOLD_DEFAULT` (0, so every model)."""
     return int(os.environ.get("BNGSIM_CODEGEN_THRESHOLD", str(_CODEGEN_THRESHOLD_DEFAULT)))
-
-
-def _mir_fallback_threshold() -> int:
-    """The species count at which ``codegen=None`` compiles with the MIR JIT, asked
-    for or as the fallback where no C toolchain can build:
-    ``BNGSIM_CODEGEN_THRESHOLD``, else :data:`_MIR_FALLBACK_THRESHOLD_DEFAULT`
-    (256)."""
-    return int(os.environ.get("BNGSIM_CODEGEN_THRESHOLD", str(_MIR_FALLBACK_THRESHOLD_DEFAULT)))
 
 
 #: The values of BNGSIM_SPARSE_LU_FILL_MAX already said to be ignored.
@@ -1044,16 +1031,15 @@ class Simulator:
         For ``method="ode"``: when true, use a compiled C RHS, generated from
         the model bngsim built -- whatever it was loaded from (``.net``, BNGL,
         SBML, Antimony or the builder). ``None`` (default) compiles every
-        model with ``cc`` where a C toolchain builds or its library is cached
-        (issue #2167). The library is cached on disk, so its compile, seconds
-        for most models and minutes for a few, is paid once per model per
-        machine. Without a toolchain, models of 256 species or more compile
-        with the MIR JIT on an install that has it, and smaller ones run on the
-        interpreter: MIR compiles again for every batch row, scan point and
-        steady state. ``BNGSIM_CODEGEN_THRESHOLD=N`` compiles only models of at
-        least ``N`` species, with either backend; ``256`` was the default
-        before. ``False`` runs the
-        interpreter: it never compiles, and it ignores an artifact that an
+        model, with ``cc`` where a C toolchain builds or its library is cached,
+        else with the MIR JIT on an install that has it, else it runs the
+        interpreter (issue #2167). A cc library is cached on disk, so its
+        compile, seconds for most models and minutes for a few, is paid once
+        per model per machine. A MIR build is not cached yet (issue #2190), so
+        MIR compiles again for every batch row, scan point and steady state.
+        ``BNGSIM_CODEGEN_THRESHOLD=N`` compiles only models of at least ``N``
+        species, with either backend; ``256`` was the default before. ``False``
+        runs the interpreter: it never compiles, and it ignores an artifact that an
         earlier Simulator or ``Model.clone()`` left on the model.
 
         For ``method="ssa"``: unless ``False``, a small pure mass-action model
@@ -1817,9 +1803,6 @@ class Simulator:
                 and not getattr(model, "_codegen_c_source", "")
                 and not os.environ.get("BNGSIM_NO_CODEGEN")
                 and model.n_species >= _auto_codegen_threshold()
-                # An explicit MIR JIT below its threshold: the interpreter, as in
-                # 0.19.0 (_MIR_FALLBACK_THRESHOLD_DEFAULT says why).
-                and not (jit_backend and model.n_species < _mir_fallback_threshold())
             ):
                 # Issue #1544: a toolchain already found unable to build anything
                 # is refused inside the build, past the artifact cache, and is not
@@ -1837,21 +1820,13 @@ class Simulator:
                     # Remembered under the backend asked for, the one looked up
                     # above, whichever built (issue #1852).
                     _asked_backend = jit_backend
-                    # Under the MIR fallback's threshold only cc is tried, and a
-                    # toolchain that cannot build leaves the interpreter, as
-                    # before #2167 (_MIR_FALLBACK_THRESHOLD_DEFAULT says why).
-                    _cc_only = not jit_backend and model.n_species < _mir_fallback_threshold()
                     try:
                         # cc, or the MIR JIT where no C toolchain can build
                         # (issue #1852); jit_backend follows it, so the reuse
                         # below takes the artifact this built.
-                        _cg_artifact: Path | str | None
-                        if _cc_only:
-                            _cg_artifact = prepare_model_codegen(model)
-                        else:
-                            jit_backend, _cg_artifact = prepare_model_codegen_artifact(
-                                model, jit_backend, check_fallback=True
-                            )
+                        jit_backend, _cg_artifact = prepare_model_codegen_artifact(
+                            model, jit_backend, check_fallback=True
+                        )
                         if _cg_artifact is not None:
                             if jit_backend:
                                 model._codegen_c_source = str(_cg_artifact)
@@ -1865,15 +1840,6 @@ class Simulator:
                         from bngsim._codegen import last_codegen_error as _last_cg_error
 
                         _failed: BaseException | None = _last_cg_error()
-                        if (
-                            _cc_only
-                            and isinstance(_failed, CodegenToolchainError)
-                            and mir_fallback_available()
-                        ):
-                            # Not a failed build: MIR would build it, and is not
-                            # taken under its threshold. Strict mode lets it
-                            # stand, as it lets a MIR fallback stand.
-                            _failed = None
                     except Exception as e:
                         logger.debug("Auto-codegen skipped: %s", e)
                         _failed = e
@@ -13693,8 +13659,7 @@ class Simulator:
           model; or when ``codegen=True`` was passed explicitly).
         - ``"exprtk"`` — the ExprTk bytecode interpreter, no native code
           (``codegen=False``, a model below a ``BNGSIM_CODEGEN_THRESHOLD`` that
-          was set, a model under 256 species where no C toolchain builds, or a
-          model neither cc nor MIR could build).
+          was set, or a model neither cc nor MIR could build).
 
         This is the backend that *actually* runs, not a request: it reflects
         exactly what :meth:`run` passes the engine — a non-empty JIT source

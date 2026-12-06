@@ -41,9 +41,8 @@ equations outperformed alternative methods in a comparison by Raue et al.
 (2013). Where it can, BNGsim derives the Jacobian and ∂f/∂p symbolically, using
 SymPy (Meurer et al., 2017); where it cannot, it falls back to finite
 differences and reports that it did. By default, BNGsim compiles generated C
-code for every ODE model where it has a C compiler. Without one it compiles the
-same code with a JIT compiler for large models and sensitivity runs, and
-evaluates small models with an interpreter. Other
+code for every ODE model; without a compiler it compiles the same code with a
+JIT compiler, or evaluates the model with an interpreter. Other
 tools take similar approaches: libRoadRunner compiles SBML to machine code using
 LLVM (Somogyi et al., 2015), and AMICI generates C++ code (Fröhlich et al.,
 2021). In this sense, a simulator is a compiler.

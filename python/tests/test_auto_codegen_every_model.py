@@ -4,11 +4,12 @@ It compiled only models of ``BNGSIM_CODEGEN_THRESHOLD`` (256) species or more,
 on the reading that the interpreter is faster below that. On 41 benchmark models
 of 4 to 149 species a compiled run re-runs in 0.64x the interpreted one's time
 (geometric mean), and faster on 40 of them, so the threshold is 0 by default now.
-A model of any size compiles with ``cc`` where a C toolchain builds (or its
-library is cached). Without one, the fallback of #1852 to the MIR JIT stays at
-256 species or more, since MIR compiles again for every solver it makes; smaller
-models run on the interpreter there. ``BNGSIM_CODEGEN_THRESHOLD`` sets both
-sizes, ``BNGSIM_CODEGEN_THRESHOLD=256`` restores the old default, and
+A model of any size takes the backend chain of #1852: ``cc`` where a C toolchain
+builds (or its library is cached), else the MIR JIT on an install that has it,
+else the interpreter. MIR compiles again for every solver it makes until its
+builds are cached (#2190); that cost is accepted rather than keep the
+interpreter. ``BNGSIM_CODEGEN_THRESHOLD`` applies to both backends,
+``BNGSIM_CODEGEN_THRESHOLD=256`` restores the old default, and
 ``codegen=False`` and ``BNGSIM_NO_CODEGEN`` still run the interpreter.
 
 The models here are a few species, far below the old threshold, and nothing here
@@ -135,24 +136,13 @@ def test_codegen_false_and_no_codegen_still_interpret(clean, monkeypatch):
 
 @needs_mir
 @pytest.mark.parametrize("strict", ["", "1"])
-def test_no_compiler_falls_back_to_mir_at_256_species(no_compiler, monkeypatch, strict):
-    """Without a C toolchain the fallback to MIR stays at 256 species or more: MIR
-    keeps no compiled code past the solver that made it, so on a small model every
-    batch row, scan point and steady state would compile again. A smaller model
-    runs on the interpreter, as before. A toolchain that cannot build is not a
-    failed build where MIR could, so strict mode lets either stand."""
+def test_no_compiler_takes_mir_for_a_small_model(no_compiler, monkeypatch, strict):
+    """Without a C toolchain a model of any size compiles with MIR, a small one
+    too: no floor of 256 species, though MIR compiles again for every solver it
+    makes until its builds are cached (#2190). A toolchain that cannot build is
+    not a failed build where MIR builds, so strict mode lets the fallback stand."""
     if strict:
         monkeypatch.setenv("BNGSIM_CODEGEN_STRICT", strict)
-    small = bngsim.Simulator(_chain(2), method="ode")
-    assert small.codegen_backend == "exprtk"
-    np.testing.assert_allclose(_run(small).species[-1, 0], 100.0 * np.exp(-3.0), rtol=1e-7)
-    large = bngsim.Simulator(_chain(256), method="ode")
-    assert large.codegen_backend == "mir"
-
-
-@needs_mir
-def test_the_threshold_set_also_sets_the_mir_fallback(no_compiler, monkeypatch):
-    monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "0")
     sim = bngsim.Simulator(_chain(2), method="ode")
     assert sim.codegen_backend == "mir"
     res = _run(sim)
@@ -160,15 +150,29 @@ def test_the_threshold_set_also_sets_the_mir_fallback(no_compiler, monkeypatch):
 
 
 @needs_mir
-def test_an_explicit_mir_is_held_to_the_same_size(clean, monkeypatch):
-    """``BNGSIM_CODEGEN_JIT=mir`` compiles at 256 species or more, as it did under
-    0.19.0's threshold, since it compiles again for every solver it makes; a
-    threshold that is set lowers it."""
+def test_an_explicit_mir_compiles_a_small_model(clean, monkeypatch):
+    """``BNGSIM_CODEGEN_JIT=mir`` takes the same threshold as cc, 0 by default,
+    where 0.19.0's 256 species applied to it."""
     monkeypatch.setenv("BNGSIM_CODEGEN_JIT", "mir")
+    sim = bngsim.Simulator(_chain(2), method="ode")
+    assert sim.codegen_backend == "mir"
+    np.testing.assert_allclose(_run(sim).species[-1, 0], 100.0 * np.exp(-3.0), rtol=1e-7)
+
+
+@needs_mir
+@pytest.mark.parametrize("asked", ["fallback", "explicit"])
+def test_a_threshold_that_is_set_applies_to_mir(clean, monkeypatch, asked):
+    """``BNGSIM_CODEGEN_THRESHOLD`` counts species at or above for MIR as for cc,
+    whether MIR is the fallback where no compiler builds or was asked for."""
+    if asked == "fallback":
+        empty = clean / "empty_path"
+        empty.mkdir()
+        monkeypatch.setenv("PATH", str(empty))
+    else:
+        monkeypatch.setenv("BNGSIM_CODEGEN_JIT", "mir")
+    monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "3")
     assert bngsim.Simulator(_chain(2), method="ode").codegen_backend == "exprtk"
-    assert bngsim.Simulator(_chain(256), method="ode").codegen_backend == "mir"
-    monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "1")
-    assert bngsim.Simulator(_chain(2), method="ode").codegen_backend == "mir"
+    assert bngsim.Simulator(_chain(3), method="ode").codegen_backend == "mir"
 
 
 @pytest.mark.parametrize(
@@ -184,13 +188,6 @@ def test_an_unreadable_lu_fill_setting_is_said_once(clean, monkeypatch, caplog, 
             bngsim.Simulator(_chain(2), method="ode", codegen=False)
     notes = [r for r in caplog.records if "BNGSIM_SPARSE_LU_FILL_MAX" in r.getMessage()]
     assert len(notes) == (1 if said else 0)
-
-
-def test_the_mir_fallback_threshold_is_256(clean, monkeypatch):
-    assert simmod._MIR_FALLBACK_THRESHOLD_DEFAULT == 256
-    assert simmod._mir_fallback_threshold() == 256
-    monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "10")
-    assert simmod._mir_fallback_threshold() == 10
 
 
 def test_no_compiler_and_no_mir_runs_interpreted_and_says_so_once(

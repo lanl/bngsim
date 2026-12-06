@@ -1,10 +1,9 @@
 """Which codegen backend a forced run selects, for the tests that depend on it
 (issue #1217).
 
-Run with every model forced through the MIR JIT
-(``BNGSIM_CODEGEN_JIT=mir BNGSIM_CODEGEN_THRESHOLD=1``; since #2167 every model
-compiles by default, so the threshold changes nothing but a model of no
-species), the whole suite is the check that found #1208 and #1212. It is only a
+Run with every model forced through the MIR JIT (``BNGSIM_CODEGEN_JIT=mir``;
+since #2167 every model compiles by default, so no threshold is set), the whole
+suite is the check that found #1208 and #1212. It is only a
 signal if it passes, and two kinds of test cannot pass under it. Neither is
 about a wrong number:
 
