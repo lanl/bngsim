@@ -8709,6 +8709,26 @@ double CvodeSimulator::Impl::changes_inside(void *cvode_mem, N_Vector y, int ns,
         }
         return 0.5 * N_VWrmsNorm(scratch.corrected, scratch.weights);
     };
+    // The rate at `at` on the state in scratch.y_at, into scratch.f_at, from
+    // the right-hand side CVODE steps with (issue #1958): the compiled one
+    // where the run is compiled, which reads only the state it is given, and
+    // the interpreter's otherwise, or where the compiled one signals. Read
+    // interpreted in a compiled run, each place cost as much as an interpreted
+    // step's rate.
+    void *look_user_data = nullptr;
+    auto *look_data = CVodeGetUserData(cvode_mem, &look_user_data) == CV_SUCCESS
+                          ? static_cast<CvodeUserData *>(look_user_data)
+                          : nullptr;
+    const auto rate_at = [&](double at) {
+        if (look_data != nullptr && look_data->codegen_fn != nullptr) {
+            scratch.f_at.resize(n);
+            if (look_data->codegen_fn(at, scratch.y_at.data(), scratch.f_at.data(),
+                                      &look_data->codegen_so_data) == 0) {
+                return;
+            }
+        }
+        comoving_rhs(at, scratch.y_at.data(), ns, scratch.f_at);
+    };
     // Whether a step from tn that ends at `at` fails its error test: the rate
     // there, on the state the step's predictor puts there (the history
     // polynomial carried to `at`), against the rate it predicts, over the
@@ -8735,7 +8755,7 @@ double CvodeSimulator::Impl::changes_inside(void *cvode_mem, N_Vector y, int ns,
             }
             term *= dt / static_cast<double>(k);
         }
-        comoving_rhs(at, scratch.y_at.data(), ns, scratch.f_at);
+        rate_at(at);
         double sum = 0.0;
         for (int i = 0; i < ns; ++i) {
             const double moved =
