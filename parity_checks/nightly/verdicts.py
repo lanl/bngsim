@@ -417,25 +417,27 @@ def rebaselined(then: dict, now: dict) -> dict[str, dict]:
 
 def rebaselined_wall(then: dict, now: dict, **wall_rule) -> dict:
     """Where the committed baseline re-recorded its wall seconds past the wall
-    rule between two of its versions, as a pull request that makes every row
-    take longer records them (#2167: compiling every model adds each model's
-    compile): ``{"cases": the rows whose seconds moved, "factor": now's total
-    over then's}``. Empty for a re-record the wall rule (``wall_rule``, the
+    rule between two of its versions, on the same CPU model, as a pull request
+    that makes every row take longer records them (#2167: compiling every
+    model adds each model's compile): ``{"scale": {case: now's seconds over
+    then's, for each row whose seconds moved}, "factor": now's total over
+    then's}``. Empty for a re-record the wall rule (``wall_rule``, the
     :func:`diff` keywords) would not alert on, as when a file is taken again
-    from another night: its seconds differ on every row, by the runner."""
+    from another night: its seconds differ on every row, by the runner. Empty
+    too across CPU models, whose ratio would carry the hardware's."""
     w = diff(then, now, **wall_rule)["wall"]
-    if not w["alert"]:
+    if not (w["alert"] and w["same_cpu"]):
         return {}
     old = then["cases"]
-    cases = {
-        cid
+    scale = {
+        cid: rec["bngsim_sec"] / old[cid]["bngsim_sec"]
         for cid, rec in now["cases"].items()
         if cid in old
         and rec.get("bngsim_sec") is not None
-        and old[cid].get("bngsim_sec") is not None
+        and (old[cid].get("bngsim_sec") or 0) > 0
         and old[cid]["bngsim_sec"] != rec["bngsim_sec"]
     }
-    return {"cases": cases, "factor": w["after"] / w["before"]}
+    return {"scale": scale, "factor": w["after"] / w["before"]}
 
 
 def left_out(then: dict, now: dict) -> set[str]:
@@ -527,9 +529,9 @@ def diff(
     seconds past the wall rule since ``base`` was run (:func:`rebaselined_wall`):
     a pull request that makes every row take longer, and records the new
     seconds, would otherwise alert on its own run and on the first night after
-    it merges. Between two nights, ``base``'s seconds on those rows are scaled
-    by the re-record's factor before the totals are compared, so a slowdown on
-    top of the recorded one still alerts.
+    it merges. Between two nights, ``base``'s seconds on each such row are
+    scaled by that row's re-recorded ratio before the totals are compared, so
+    a slowdown on top of the recorded one still alerts.
 
     ``left_out`` names the cases the committed baseline dropped since ``base``
     was run (:func:`left_out`). Between two nights, such a case missing tonight
@@ -670,11 +672,10 @@ def diff(
         if b[c].get("bngsim_sec") is not None and f[c].get("bngsim_sec") is not None
     ]
     # Seconds the committed baseline re-recorded past the wall rule since the
-    # earlier night are that night's times the recorded factor (#2167).
-    rewalled = (rebaselined_wall or {}).get("cases") or set()
-    factor = (rebaselined_wall or {}).get("factor", 1.0)
-    n_scaled = sum(1 for c in wall_cases if c in rewalled)
-    wb = sum(b[c]["bngsim_sec"] * (factor if c in rewalled else 1.0) for c in wall_cases)
+    # earlier night are that night's, times each row's recorded ratio (#2167).
+    scale = (rebaselined_wall or {}).get("scale") or {}
+    n_scaled = sum(1 for c in wall_cases if c in scale)
+    wb = sum(b[c]["bngsim_sec"] * scale.get(c, 1.0) for c in wall_cases)
     wf = sum(f[c]["bngsim_sec"] for c in wall_cases)
     # Hosted runners come in several CPU models, and compiled code in particular
     # runs ~1.8x slower on the older ones (measured: the codegen arm on an EPYC
@@ -701,7 +702,11 @@ def diff(
         "same_phases": same_phases,
         "phases_alert": phases_alert,
         "alert": same_phases and wb > 0 and wf > wb * limit and wf - wb > wall_min_delta,
-        "rebaselined": {"n_cases": n_scaled, "factor": round(factor, 3)} if n_scaled else None,
+        "rebaselined": (
+            {"n_cases": n_scaled, "factor": round(rebaselined_wall["factor"], 3)}
+            if n_scaled and rebaselined_wall
+            else None
+        ),
     }
 
     # A run meant to exercise a specific backend must have run it: exprtk for the
@@ -975,8 +980,8 @@ def render_md(result: dict, label: str = "", limit: int = 40) -> str:
         rb = w["rebaselined"]
         lines += [
             f"The committed baseline re-recorded the wall seconds of {rb['n_cases']} case(s) "
-            f"since then, x{rb['factor']} past the wall rule: that night's seconds for them "
-            "are scaled by it below.",
+            f"since then, x{rb['factor']} in all, past the wall rule: that night's seconds "
+            "for each are scaled by its re-recorded ratio below.",
             "",
         ]
     if w["n_cases"] and not w.get("same_phases", True):
@@ -1257,8 +1262,8 @@ def main(argv=None) -> int:
         help="the committed baseline as of the --baseline run's commit; with "
         "--baseline-now, a change into a verdict the baseline re-recorded since "
         "then, or a case it left out since then and missing tonight, is reported, "
-        "not alerted; and wall seconds it re-recorded past the wall rule since then "
-        "scale that night's",
+        "not alerted; and wall seconds it re-recorded past the wall rule since then, "
+        "on the same CPU model, scale that night's",
     )
     d.add_argument(
         "--baseline-now",
