@@ -206,3 +206,54 @@ def test_another_record_is_refused(data_dir, record):
     model = bngsim.Model.from_net(str(data_dir / "func_composition.net"))
     with pytest.raises(UsageError, match="record must be 'all' or 'species'"):
         Simulator(model, method="ode").run(t_span=(0, 1), n_points=3, record=record)
+
+
+# ─── Issue #2197 ─────────────────────────────────────────────────────────────
+
+
+def _antimony(text):
+    pytest.importorskip("antimony")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return bngsim.Model.from_antimony_string(text)
+
+
+def test_a_refused_assignment_rule_species_is_refused_on_a_species_only_run_too():
+    """bngsim cannot differentiate S2's piecewise rule. A full run refuses its
+    output sensitivity by name; a species-only run returned the NaN slice: the
+    redirect to the rule's own column found none, and fell through to the
+    species tensor's NaN row."""
+    model = _antimony(
+        "species A = 10, B = 0, S2; S2 := piecewise(A, A > 5, 2*A); "
+        "J1: A -> ; kd*A; J2: -> B; k*S2; k = 0.3; kd = 0.5"
+    )
+    sim = Simulator(model, method="ode", sensitivity_params=["k", "kd"])
+    messages = []
+    for record in ("all", "species"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            r = sim.run(start="initial", record=record, **RUN)
+        with pytest.raises(UsageError, match="if\\(\\) conditional") as caught:
+            r.output_sensitivities("species:S2")
+        messages.append(str(caught.value))
+    assert messages[1] == messages[0]
+
+
+#: S is a sum of species, reported through an observable whose coefficients
+#: carry the compartment's size: the compiled evaluator sums (3*0.3)*A where the
+#: interpreter sums 3*(A*0.3).
+SUM_IN_A_COMPARTMENT = """compartment c = 0.3
+substanceOnly species A in c = 10, B in c = 0, S in c
+S := 3*A + 7*B
+J1: A -> B; kd*A
+kd = 0.37"""
+
+
+def test_a_compiled_species_only_run_is_bit_for_bit_a_full_run():
+    """S differed from the full run's in the last bit in 169 of 401 rows: the
+    species-only run summed its observable with the interpreter, the full run
+    with the compiled outputs evaluator."""
+    model = _antimony(SUM_IN_A_COMPARTMENT)
+    sim = Simulator(model, method="ode", codegen=True)
+    full, alone = _both(model, sim, n_points=401)
+    _assert_species_only(full, alone)

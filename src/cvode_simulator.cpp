@@ -6339,9 +6339,13 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
     };
     // The row's observables alone (issue #2164): an interpreted sum over the
     // species, which the compiled outputs evaluator computes only beside the
-    // functions.
+    // functions. Where that evaluator resolved, it sums them, functions and
+    // all: it rounds (factor*vf)*y where the interpreter rounds
+    // factor*(conc*vf), and a species an assignment rule reports through an
+    // observable differed from a full compiled run's in the last bit (issue
+    // #2197).
     auto row_outputs = [&](double t_row) -> const double * {
-        if (functions) {
+        if (functions || (observables && use_codegen_outputs)) {
             return fill_row(t_row);
         }
         if (observables) {

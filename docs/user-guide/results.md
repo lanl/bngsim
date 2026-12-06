@@ -94,12 +94,14 @@ species_only.observable_names    # []
 species_only.expression_names    # []
 ```
 
-The species are those of a full run, and the run takes the same steps.
-`record="species"` is for ODE runs. A run with no events and no sensitivities
-then evaluates no observable or function at its rows, unless it reads them
-itself: a species an assignment rule sets, one in a compartment whose size
-changes, or a stop condition. Any other run evaluates them as before and leaves
-them out of the result. What is made of the observables, such as `dataframe`
+The species are those of a full run, bit for bit, and the run takes the same
+steps. `record="species"` is for ODE runs. A run the solver takes through no
+switch then evaluates no observable or function at its rows: one with no
+events, no sensitivities, no rate that switches with time or at a
+discontinuity, no crossing stop and no state switch. It still evaluates what
+it reads itself: a species an assignment rule sets, one in a compartment whose
+size changes, or a stop condition. Any other run evaluates them as before and
+leaves them out of the result. What is made of the observables, such as `dataframe`
 and a `.gdat` file, then holds the time alone. The default, `record="all"`,
 keeps them.
 
