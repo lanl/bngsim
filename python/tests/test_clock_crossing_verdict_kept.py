@@ -9,6 +9,8 @@ out once, a warm run none, and a run that moves a parameter no threshold reads
 none either.
 """
 
+import math
+
 import bngsim
 import numpy as np
 import pytest
@@ -141,3 +143,122 @@ def test_a_kept_answer_is_not_shared_with_its_caller(model, monkeypatch):
     first = sw._threshold_crossing_terms("on", scope)
     first.partials["on"] = 99.0
     assert sw._threshold_crossing_terms("on", scope).partials == {"on": 1.0}
+
+
+# A' = -f A, f = 1 until t = 2j and 3 after: A(2) = 4 exp(4j - 6), and
+# dA(2)/dj = 4 A(2) = 16 exp(4j - 6).
+PULSE = """\
+begin parameters
+    1 j 0.5
+end parameters
+begin species
+    1 A() 4
+end species
+begin functions
+    1 f() if(time() > {threshold}, 3, 1)
+end functions
+begin reactions
+    1 1 0 f
+end reactions
+"""
+
+
+def _pulse(tmp_path, threshold, name="pulse.net"):
+    path = tmp_path / name
+    path.write_text(PULSE.format(threshold=threshold), encoding="utf-8")
+    return bngsim.Model.from_net(str(path))
+
+
+def _dA_dj(sim):
+    sim.model.reset()
+    result = sim.run(sample_times=[0.0, 2.0], rtol=1e-10, atol=1e-12)
+    return float(np.asarray(result.sensitivities)[-1, 0, 0])
+
+
+def _empty_caches(monkeypatch):
+    for cache in ("_COMPENSATED_CACHE", "_CROSSING_TERMS_CACHE", "_CROSSING_CACHE"):
+        monkeypatch.setattr(sw, cache, {}, raising=False)
+
+
+# `2j`, `2.j` and `1e0j` read `j` as ExprTk's lexer reads it, and a key built
+# from a scan that finds no name after a digit or a dot held no `j` (issue
+# #2209). `2*j` is the control.
+GLUED = ["2j", "2.j", "1e0j*2", "2*j"]
+
+
+@pytest.mark.parametrize("threshold", GLUED)
+def test_a_threshold_written_as_an_implicit_product_follows_set_param(
+    tmp_path, monkeypatch, threshold
+):
+    """After ``set_param`` the run got the first crossing back, stopped where
+    nothing jumps, and left the real crossing uncompensated: dA/dj was 0."""
+    _empty_caches(monkeypatch)
+    model = _pulse(tmp_path, threshold)
+    sim = bngsim.Simulator(model, method="ode", sensitivity_params=["j"])
+    kept = []
+    for j in (0.5, 0.6, 0.7):
+        model.set_param("j", j)
+        kept.append(_dA_dj(sim))
+        assert kept[-1] == pytest.approx(16.0 * math.exp(4.0 * j - 6.0), rel=1e-6)
+    _empty_caches(monkeypatch)
+    assert _dA_dj(sim) == kept[-1]
+
+
+def test_a_new_model_does_not_get_the_first_models_crossing(tmp_path, monkeypatch):
+    """The caches are the module's: a second model with the same rate law and
+    another ``j`` got the first one's crossing."""
+    _empty_caches(monkeypatch)
+    first = _pulse(tmp_path, "2j", "a.net")
+    sim = bngsim.Simulator(first, method="ode", sensitivity_params=["j"])
+    assert _dA_dj(sim) == pytest.approx(16.0 * math.exp(-4.0), rel=1e-6)
+    second = _pulse(tmp_path, "2j", "b.net")
+    second.set_param("j", 0.7)
+    sim = bngsim.Simulator(second, method="ode", sensitivity_params=["j"])
+    assert _dA_dj(sim) == pytest.approx(16.0 * math.exp(-3.2), rel=1e-6)
+
+
+@pytest.mark.parametrize("threshold", GLUED)
+def test_the_crossing_stop_follows_set_param(tmp_path, monkeypatch, threshold):
+    """The stop a run lands on, kept by the same kind of key since issue #305."""
+    _empty_caches(monkeypatch)
+    model = _pulse(tmp_path, threshold)
+    for j in (0.5, 0.7):
+        model.set_param("j", j)
+        scope = sw.switch_condition_scope(model._core)
+        stop = sw._crossing_time_of_condition(f"time() > {threshold}", scope, 0.0, 2.0)
+        assert stop == pytest.approx(2.0 * j, rel=1e-12)
+
+
+def test_a_derived_threshold_keys_on_what_its_expression_reads(tmp_path, monkeypatch):
+    """``c = 2d`` and ``d = j*k``: a scan of ``2d`` that finds no ``d`` keyed
+    the crossing on ``c`` alone, so a point with the same ``c`` and other
+    partials got the first point's partials."""
+    _empty_caches(monkeypatch)
+    text = PULSE.format(threshold="c").replace(
+        "    1 j 0.5\n", "    1 j 1.0\n    2 k 1.0\n    3 d j*k\n    4 c 2d\n"
+    )
+    path = tmp_path / "derived.net"
+    path.write_text(text, encoding="utf-8")
+    model = bngsim.Model.from_net(str(path))
+    for j, k in ((1.0, 1.0), (2.0, 0.5)):
+        model.set_param("j", j)
+        model.set_param("k", k)
+        terms = sw._threshold_crossing_terms("c", sw.switch_condition_scope(model._core))
+        assert terms.value == pytest.approx(2.0)
+        assert terms.partials == pytest.approx({"j": 2.0 * k, "k": 2.0 * j})
+
+
+def test_the_key_reads_every_name_the_lexer_does():
+    """Every name ExprTk's tokenizer reads, in the texts the threshold tests
+    write and around numbers of every form."""
+    from bngsim._codegen import _EXPRTK_TOKEN_RE
+
+    texts = GLUED + ["time() > 2.5e-3j + .5k", "3E+2x - 1.e1y", "a1e5 + b_2", "x.y"]
+    for text in texts:
+        lexed = {
+            part
+            for m in _EXPRTK_TOKEN_RE.finditer(text)
+            if m.lastgroup == "sym"
+            for part in m.group().split(".")
+        }
+        assert set(sw._names_read(text)) == lexed, text
