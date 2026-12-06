@@ -40,6 +40,8 @@ from typing import TYPE_CHECKING, NamedTuple
 from bngsim import _codegen_toolchain as _toolchain
 from bngsim import _notices, _phases, _term_order
 from bngsim._exceptions import CodegenBuildError, CodegenToolchainError
+from bngsim._expr_c import NoCForm, to_c
+from bngsim._expr_tree import ExpressionSyntaxError, parse
 
 if TYPE_CHECKING:
     # Import-time cycle: _switch_sensitivity imports this module. Only the
@@ -470,7 +472,29 @@ _compile_counter = itertools.count()
 # are both subnormal; and the asymptotic route takes an underflowed second term
 # as a = 0's. The source digest already moves; the bump is for an install whose
 # digest is empty. Invalidate v44.
-_CODEGEN_VERSION = "45"
+# v46: lanl/bngsim #1919 — every function body is read into the expression tree
+# and printed as C from it (_expr_c), in place of the string translator. The C
+# computes what it did, operation for operation, but its text changes: brackets
+# only where C needs them, pow() and fmod() spelled from the tree. One value
+# changes on purpose: abs is ExprTk's (bngsim_abs), which keeps the sign of
+# -0.0 where fabs did not, in the rate laws and in their derivatives. The source
+# digest already moves (it now covers _expr_tree and _expr_c); the bump is for an
+# install whose digest is empty. Invalidate v45.
+# v47: lanl/bngsim #1802 — a constant integer power of at most 60 either way over
+# a base that is not a constant is written as ExprTk computes it, by repeated
+# multiplication in fast_exp's order (the prelude's new bngsim_ipow, and
+# 1.0 / bngsim_ipow for a negative one), where it was pow(), which parts from it
+# in the last bit. In the rate laws (_expr_c) and in their derivatives (both
+# Jacobian printers, which wrote n of 1 to 4 as a product, x^4 in another order).
+# The source digest already moves; the bump is for an install whose digest is
+# empty. Invalidate v46.
+# v48: the review of #1802 — the power choice reads ExprTk's folds of a zero
+# operand over a name or a call (#1514), an overflowing negative constant with
+# its sign, and the derivative printers' constant exponents and bases from the
+# ExprTk text they hand the engine; a constant-folding error no longer costs a
+# model its C. The source digest already moves; the bump is for an install
+# whose digest is empty. Invalidate v47.
+_CODEGEN_VERSION = "48"
 
 
 # Modules whose *source* determines the emitted C. ``_codegen`` holds the
@@ -480,8 +504,9 @@ _CODEGEN_VERSION = "45"
 # decides whether a conditional Functional rate law is emitted at all (issue
 # #68), so an edit there changes which models get a sensitivity RHS — exactly the
 # kind of silent inertness this digest exists to prevent; ``_term_order`` is the
-# order every emitter prints the terms of a sum in (issue #550). A change to any
-# of them can change the generated source.
+# order every emitter prints the terms of a sum in (issue #550); ``_expr_tree``
+# reads every function body, and ``_expr_c`` prints it as C (issue #1919). A
+# change to any of them can change the generated source.
 #
 # This tuple is the ONLY list. CONTRIBUTING.md's "Changing generated code"
 # section — the thing a contributor reads to decide whether they must bump
@@ -494,6 +519,8 @@ _CODEGEN_SOURCE_MODULES = (
     "_saturable_jacobian",
     "_switch_sensitivity",
     "_term_order",
+    "_expr_tree",
+    "_expr_c",
 )
 
 
@@ -790,9 +817,9 @@ _CODEGEN_MACRO_LINES = (
 # ── Special functions the generated C needs its own copy of ──────────────────
 #
 # The engine gives a model more functions than <math.h> has. Most of the extras
-# are one-line expressions and are rewritten in place by _replace_engine_calls
-# (issue #448). One is not: `mratio` is a loop, so the generated source needs
-# the loop.
+# are one-line expressions, and the C printer writes them in place
+# (bngsim/_expr_c.py, issue #448). One is not: `mratio` is a loop, so the
+# generated source needs the loop.
 #
 # To add another special function of that kind, three things are needed and they
 # are the only three:
@@ -804,8 +831,10 @@ _CODEGEN_MACRO_LINES = (
 #      `bngsim_` prefix so it cannot collide with anything the model or the
 #      platform provides. The guard matters: the sensitivity source and the
 #      right-hand side source can end up in one translation unit.
-#   3. Add `"<engine name>": ("bngsim_<name>", False)` to _BUILTIN_IDENT_MAP, so
-#      the call in the model's text is rewritten to the helper.
+#   3. Add the name to the expression tree's BUILTIN_FUNCTIONS (bngsim/
+#      _expr_tree.py), so the text reads as a call of it, and
+#      `"<engine name>": "bngsim_<name>"` to _RENAMED in bngsim/_expr_c.py, so
+#      the C calls the helper.
 #
 # The C is emitted into every generated source rather than only into the ones
 # that use it. It costs a few dozen lines in a file that is routinely megabytes,
@@ -1265,7 +1294,7 @@ _SPECIAL_FUNCTION_C_LINES = (
 # ExprTk's max/min (issue #660). The engine's binary form is std::max/std::min
 # (exprtk.hpp max_op/min_op), and its variadic form is built from the same
 # binary call: a left fold for three arguments and for six or more, and the
-# first four paired for four and five (issue #1507; _c_engine_call nests the
+# first four paired for four and five (issue #1507; bngsim/_expr_c.py nests the
 # calls the same way). Both return the FIRST argument whenever the comparison is
 # false, so a NaN in first position wins and max(-0.0, 0.0) is -0.0. C's
 # fmax/fmin, which these names used to be renamed to, return the non-NaN
@@ -1287,15 +1316,49 @@ _MINMAX_C_LINES = (
 # inrange and iclamp, so a compiled rate law computes what the interpreter does
 # down to the last bit: both sides build with -ffp-contract=off. These are the
 # ones that read an argument more than once, or need a table; the rest are one
-# expression each and are written in place by _c_engine_call.
+# expression each and are written in place by the C printer (bngsim/_expr_c.py).
 #
 # hypot and log2 are here although C has both, because C's are not ExprTk's:
 # ExprTk's hypot is the unscaled sqrt(a*a + b*b), which overflows to inf at
 # hypot(1e200, 1e200) where C's returns 1.4e200, and its log2 is log(v)/ln 2,
-# which differs from C's log2 in the last place for some v.
+# which differs from C's log2 in the last place for some v. abs is here for the
+# same reason (lanl/bngsim #1919): ExprTk's is (v < 0) ? -v : v, which keeps
+# the sign of -0.0, so 1/abs(x) at x = -0.0 is -inf interpreted, where C's fabs
+# gave +inf compiled.
+#
+# bngsim_ipow is no function of ExprTk's but its integer power (lanl/bngsim
+# #1802): x^n for a constant integer n of at most 60 either way, which ExprTk
+# computes as fast_exp<n>(x), not with std::pow. The two differ in the last bit
+# at some x (for x^3, at 20 to 50% of the x tried). Cases 1 to 10 are fast_exp's
+# specializations, each multiplied in its order; past 10 it is fast_exp's own
+# loop. The C printers write it (bngsim._expr_c.int_power_c).
 _EXPRTK_FUNCTION_C_LINES = (
     "#ifndef BNGSIM_EXPRTK_FUNCTIONS_DEFINED",
     "#define BNGSIM_EXPRTK_FUNCTIONS_DEFINED",
+    "static double bngsim_abs(double v) { return (v < 0.0) ? -v : v; }",
+    "static double bngsim_ipow(double v, int n) {",
+    "    double v2, vk, l;",
+    "    switch (n) {",
+    "    case 1: return v;",
+    "    case 2: return v * v;",
+    "    case 3: return v * v * v;",
+    "    case 4: v2 = v * v; return v2 * v2;",
+    "    case 5: v2 = v * v; return (v2 * v2) * v;",
+    "    case 6: vk = v * v * v; return vk * vk;",
+    "    case 7: vk = v * v * v; return (vk * vk) * v;",
+    "    case 8: v2 = v * v; vk = v2 * v2; return vk * vk;",
+    "    case 9: v2 = v * v; vk = v2 * v2; return (vk * vk) * v;",
+    "    case 10: v2 = v * v; vk = (v2 * v2) * v; return vk * vk;",
+    "    default: break;",
+    "    }",
+    "    l = 1.0;",
+    "    while (n) {",
+    "        if (n % 2 == 1) { l *= v; --n; }",
+    "        v *= v;",
+    "        n /= 2;",
+    "    }",
+    "    return l;",
+    "}",
     "static double bngsim_frac(double v) { return v - trunc(v); }",
     "static double bngsim_inrange(double lo, double x, double hi) {",
     "    return (x < lo) ? 0.0 : ((x > hi) ? 0.0 : 1.0);",
@@ -1531,11 +1594,8 @@ def _find_close_paren_strict(expr: str, open_pos: int) -> int:
     """Return the index of the ')' that matches '(' at ``expr[open_pos]``,
     or -1 if the parens are unbalanced.
 
-    Distinct from the legacy ``_find_matching_paren`` helper used by
-    ``_replace_if_calls`` etc. — that one returns ``len(expr) - 1`` on
-    unbalanced input so the caller can keep slicing. The callers here (the
-    derived-expression and switch-condition parsers, the JAX translator) need to
-    fail loudly instead, hence the separate function.
+    The callers (the derived-expression and switch-condition parsers, the JAX
+    translator) need to fail loudly on unbalanced text, hence -1.
 
     It visits the parentheses alone: an inlined min() of two assignment rules
     runs to 11k characters, and a visit per character cost the state-switch
@@ -3202,7 +3262,7 @@ def _products_written_out(expr: str, scalars=None) -> str:
     side spelled with ``*`` (:func:`_insert_implicit_products`), for a reader
     that scans it for names or hands it to sympy: ``2j`` holds no word ``j``,
     and to Python it is an imaginary number. *scalars* are the names that are
-    variables (a set, or the emitter's lookup); with none, only the pairs the
+    variables (a set, or a :class:`_ScalarNames`); with none, only the pairs the
     lexer multiplies are written. A text the pass declines is returned as it
     is, for the reader to decline in its own words."""
     if not expr:
@@ -5546,7 +5606,7 @@ def _bracket_depth_flags(c_source: str, compiler: list[str]) -> list[str]:
     its default limit, and nothing for any other source or compiler (issue
     #1814).
 
-    An ``if()`` chain is written as one ``?:`` chain (:func:`_replace_if_calls`),
+    An ``if()`` chain is written as one ``?:`` chain (``bngsim._expr_c``),
     which keeps the commonest deep nesting shallow, but a model can nest as deep
     any other way: a chain through the true branches, a sum of sums. A plain run
     fell back to the interpreter on such a source, and a forward-sensitivity
@@ -6708,77 +6768,24 @@ def _expr_to_c(
     obs_names: list[str],
     func_names: list[str],
 ) -> str:
-    """Translate an ExprTk expression string to a C expression string.
-
-    Handles:
-    - Parameter references → p[idx]
-    - Species references → y[idx]
-    - Observable references → obs[idx]
-    - Function references → func[idx]
-    - if(cond, t, f) → ((cond) ? (t) : (f))
-    - time() → t
-    - ^ (power) → pow(a, b)
-    - and / or / not → && / || / !
-    - Standard math functions pass through to C math.h
-    - _pi → M_PI, _e → M_E
-
-    Parameters
-    ----------
-    expr : str
-        ExprTk expression string.
-    param_names : list[str]
-        Parameter names (order = index).
-    species_names : list[str]
-        Species names (order = index).
-    obs_names : list[str]
-        Observable names (order = index).
-    func_names : list[str]
-        Function names (order = index).
-
-    Returns
-    -------
-    str
-        C expression string.
-    """
-    # Build name→C-ref maps
-    param_map = {name: f"p[{i}]" for i, name in enumerate(param_names)}
-    species_map = {name: f"y[{i}]" for i, name in enumerate(species_names)}
-    obs_map = {name: f"obs[{i}]" for i, name in enumerate(obs_names)}
-    func_map = {name: f"func[{i}]" for i, name in enumerate(func_names)}
-
-    lookup = _build_ident_lookup_model(param_map, species_map, obs_map, func_map)
-    return _translate_expr_to_c(expr, lookup)
+    """The C for the ExprTk text ``expr`` over a model's names, each read by its
+    index: parameter ``p[i]``, species ``y[i]``, observable ``obs[i]``,
+    function ``func[i]``. The text is read into the expression tree and printed
+    as C (:func:`_rate_law_c`), as the emitters print every function body; this
+    builds the names from lists, for a caller that has no model."""
+    names = _c_names(
+        {name: f"p[{i}]" for i, name in enumerate(param_names)},
+        {name: f"y[{i}]" for i, name in enumerate(species_names)},
+        {name: f"obs[{i}]" for i, name in enumerate(obs_names)},
+        {name: f"func[{i}]" for i, name in enumerate(func_names)},
+    )
+    return _rate_law_c(expr, names)
 
 
 # An ExprTk name, which may hold a dot between two word characters (`k.f` is one
-# name to its lexer, scan_symbol in exprtk.hpp), with the `()` of a zero-argument
-# call if it has one.
+# name to its lexer, scan_symbol in exprtk.hpp).
 _NAME = r"[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_0-9]+)*"
-_IDENT_OR_EMPTY_CALL_RE = re.compile(rf"({_NAME})(\s*\(\s*\))?")
 _NAME_RE = re.compile(_NAME)
-# The same without the dot, for a dotted name the model does not have: its
-# parts are then read the way they were before names could hold one.
-_IDENT_PART_OR_EMPTY_CALL_RE = re.compile(r"([A-Za-z_][A-Za-z_0-9]*)(\s*\(\s*\))?")
-# A number literal, not the digits of a name (`x1`): what an identifier inside
-# one (`e3` in `1.5e3`) is part of.
-_NUMBER_RE = re.compile(r"(?<![\w.])(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
-_CALL_AHEAD_RE = re.compile(r"\s*\(")
-
-# The C functions a translated expression may still call by the name it was
-# written with: the <math.h> functions whose ExprTk function of the same name is
-# the same call (``std::fn`` in exprtk.hpp, or the adapter in src/expression.cpp
-# for round and tgamma), and the C _replace_engine_calls writes itself (fmod for
-# mod, floor for rint). Any other call left in the text is one the translator has
-# no C for, and the compile would refuse it or, under the MIR JIT, link it to an
-# unrelated symbol (issue #1212); the translator declines it instead.
-_C_CALLS_AS_WRITTEN = frozenset(
-    {
-        "pow", "exp", "expm1", "log", "log10", "log1p", "sqrt",
-        "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
-        "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
-        "floor", "ceil", "round", "trunc", "erf", "erfc", "tgamma", "fmod",
-    }
-)  # fmt: skip
 
 # ExprTk's reserved words: never one side of an implicit product (its
 # commutative_inserter ignores them; `reserved_words` in exprtk.hpp). As
@@ -6828,34 +6835,30 @@ _IMPLICIT_PRODUCT_HINT = re.compile(
 _NAME_BEFORE_BRACKET_RE = re.compile("(" + _NAME + r")\s*[(\[{]")
 
 
-def _insert_implicit_products(
-    expr: str, lookup: dict[str, tuple[str, bool]] | _ScalarNames | None = None
-) -> str:
+def _insert_implicit_products(expr: str, lookup: _ScalarNames | None = None) -> str:
     """Write out the ``*`` ExprTk reads between two operands written side by side.
 
     ExprTk's lexer multiplies ``2x``, ``2(x + 1)``, ``(a)b`` and ``x y``, so
     ``2tfun_kf()/2`` is twice the table. Its parser multiplies a variable, and a
     bracketed group, against the bracket after it: ``k(x + 1)``, ``g()(x)`` and
-    ``(a)(b)``. Copied through, ``2.0tfun_kf`` and ``p[0](obs[1])`` are not C
-    (issue #1212). Its reserved words (``and``, ``or``, ``if``...) are not
-    operands and are never multiplied. A variable is a scalar of the model or a
-    constant, as *lookup* holds them; ``time`` and a table are calls. With no
-    lookup, no name is a variable.
+    ``(a)(b)``. Its reserved words (``and``, ``or``, ``if``...) are not operands
+    and are never multiplied. A variable is a scalar of the model or a constant,
+    as *lookup* holds them; ``time`` is a call. With no lookup, no name is a
+    variable.
+
+    For the readers that hand a text to sympy or scan it for names
+    (:func:`_products_written_out`), until they read the expression tree, which
+    has the products already (#2047); the generated C reads the tree
+    (:func:`_rate_law_c`).
 
     ExprTk groups with square and curly brackets as with round ones, and they
     are written as round ones. After a call, a bracket opens a second statement,
     whose value the engine gives for the whole expression (``k*exp(-x)(y)`` is
-    ``y``). There is no C for that here, and the translator declines it.
+    ``y``), and this declines it.
     """
 
     def variable(name: str) -> bool:
-        entry = lookup.get(name) if lookup else None
-        return (
-            entry is not None
-            and entry[1]
-            and name != "time"
-            and not entry[0].startswith("data->tfun_eval(")
-        )
+        return lookup is not None and lookup.get(name) is not None and name != "time"
 
     if not _IMPLICIT_PRODUCT_HINT.search(expr) and not any(
         variable(m.group(1)) for m in _NAME_BEFORE_BRACKET_RE.finditer(expr)
@@ -6922,55 +6925,6 @@ def _insert_implicit_products(
     return "".join(out)
 
 
-# A bare integer literal: a digit run not glued to an identifier, a decimal
-# point, or an exponent. The ``(?<![\w.])`` / ``(?![\w.])`` guards keep us
-# off identifier suffixes (``A_1``, ``p2``), float mantissas/fractions
-# (``1.5`` → neither ``1`` nor ``5`` matches), and bare-``e`` exponents
-# (``1e9`` → ``1`` precedes ``e``∈``\w`` and ``9`` follows it). The extra
-# ``(?<![eE][-+])`` guard rejects the *signed* exponent digits a ``[\w.]``
-# lookbehind can't see past — without it ``2.5E-3`` would become the invalid
-# ``2.5E-3.0``.
-_INT_LITERAL_RE = re.compile(r"(?<![\w.])(?<![eE][-+])\d+(?![\w.])")
-
-
-def _floatify_int_literals(expr: str) -> str:
-    """Append ``.0`` to every bare integer literal in an ExprTk expression.
-
-    ExprTk evaluates all arithmetic in ``double``, so ``1/2`` is ``0.5``.
-    C does integer division on two integer literals, so the *same* string
-    compiled by the codegen path makes ``1/2`` collapse to ``0`` — silently
-    zeroing any rate law that carries a rational constant (e.g. a sigmoid
-    ``(1/2)*(x/sqrt(x^2+1)+1)`` from an SBML ``functionDefinition`` rendered
-    as ``(1/2)``). Promoting each integer literal to a floating literal makes
-    the generated C match ExprTk's double semantics. Array subscripts
-    (``p[0]``, ``y[5]``) are introduced *after* this pass by identifier
-    substitution, so their indices are never touched. ``pow()`` exponents
-    accept doubles, so ``x^2`` → ``x^2.0`` → ``pow(x, 2.0)`` is unaffected.
-
-    Only matters for models routed through codegen (the SBML loader auto-
-    enables it at ≥256 species, and any sensitivity workflow). Surfaced by
-    MODEL1112100000 (1012-species WUSCHEL model): every ``Wus_*`` synthesis
-    used a ``Sigma`` sigmoid whose leading ``(1/2)`` codegen'd to ``0``, so
-    all ``Wus`` species froze at their initial value under the codegen RHS
-    while the ExprTk RHS (and RoadRunner) grew them correctly.
-    """
-    return _INT_LITERAL_RE.sub(lambda m: m.group(0) + ".0", expr)
-
-
-# ExprTk → C builtins for bare-identifier and word-form-operator replacements.
-# Values are (replacement, eats_empty_parens). Func/obs/species/param maps are
-# merged on top, all with eats_empty_parens=True: BNGL accepts a zero-arg call
-# (`name()`) wherever the bareword is valid, and BNG2.pl preserves whichever
-# form the user wrote when emitting the .net (issue #28). Every one of those
-# names denotes a *scalar* in the generated C — `obs[3]`, `p[7]`, `y[2]`,
-# `func[0]` — so the trailing `()` must be dropped, exactly as
-# ``ExprTkEvaluator::compile`` does via ``strip_empty_parens`` (src/expression.cpp)
-# for every name registered as a scalar variable. Leaving it in emits
-# `obs[3]()`, which C rejects with "called object type 'double' is not a
-# function". eats_empty_parens=False survives only for the entries that really
-# are C *functions* (fabs/log/bngsim_max/bngsim_min) or operators (&&/||/!), where
-# `name()` is not valid ExprTk in the first place and the parens must survive
-# for the arguments that follow.
 # The seven physical constants the ExprTk evaluator binds on every expression
 # (``add_remapped_constant`` in src/expression.cpp). A model cannot define a
 # parameter with one of these names, so a rate law or a threshold that spells one
@@ -7013,359 +6967,70 @@ def builtin_constant_bindings(sp) -> dict:
     return out
 
 
-# Zero-argument built-ins whose *call form* keeps its built-in meaning even when
-# the model declares a scalar of the same name (issue #776). BNG2.pl rejects a
-# parameter named `time` but accepts an observable named `time`, and a .net can
-# declare either; `time()` must still read the clock then, as it does in the
-# interpreter (``is_zero_arg_builtin`` in src/expression.cpp). The bare word
-# is the model's scalar and goes through the ordinary lookup.
-_CALL_FORM_BUILTINS: dict[str, str] = {"time": "t"}
+class _CNames(NamedTuple):
+    """The names the generated C reads, for :func:`_rate_law_c`: ``refs`` maps
+    each to its C reference, and ``scalars`` holds those the engine reads as a
+    scalar of the model, which :func:`bngsim._expr_tree.parse` reads a text by
+    (``k(3)`` is ``k*3`` and ``k()`` is ``k``). Built once per emitter and
+    shared by every function body (GH #161)."""
+
+    refs: dict[str, str]
+    scalars: frozenset[str]
 
 
-def _call_form_builtin(name: str, empty_call: str | None) -> str | None:
-    """The C for ``name()`` when it is a zero-argument built-in call, else None."""
-    if empty_call is None:
-        return None
-    return _CALL_FORM_BUILTINS.get(name)
-
-
-_BUILTIN_IDENT_MAP: dict[str, tuple[str, bool]] = {
-    # `time` is the only clock symbol the evaluator binds; `t` is deliberately
-    # left free as an ordinary model identifier (src/expression.cpp), so it is
-    # NOT listed here (issue #659). A model name always overrode this table
-    # anyway, so an observable `t` emitted correctly — but a `t` entry says the
-    # bare word means the clock, and it does not: in a model with no scalar `t`
-    # the expression does not compile at all, and in one that has a scalar `t`
-    # it means that scalar.
-    "time": ("t", True),
-    # Registered as remapped *constants* on the ExprTk evaluator, so
-    # strip_empty_parens() strips `_pi()` → `_pi` there too.
-    "_pi": ("M_PI", True),
-    "_e": ("M_E", True),
-    # The other five have no <math.h> macro, so they are written as their value,
-    # which repr() gives back as the same double (issue #1212: `k*_R` was copied
-    # through as `_R`, and the compile failed).
-    **{
-        name: (repr(value), True)
-        for name, value in _BUILTIN_CONSTANT_VALUES.items()
-        if name not in ("_pi", "_e")
-    },
-    "and": ("&&", False),
-    "or": ("||", False),
-    # `not` is not here: ExprTk parses it as a one-argument call, and C's `!`
-    # is a prefix operator, so `not(k)^n` became `!pow(k, n)` where ExprTk
-    # reads `(not(k))^n` (issue #1506). _replace_engine_calls writes the call
-    # out whole, as ExprTk's notl_impl, before the power pass sees it.
-    "ln": ("log", False),
-    "abs": ("fabs", False),
-    # ExprTk max/min have no C equivalent under those names. Not <math.h>'s
-    # fmax/fmin, which disagree with the engine on a NaN argument (issue #660):
-    # the prelude's bngsim_max/bngsim_min transcribe std::max/std::min. Both
-    # are binary. ExprTk's are variadic, and a .net (or any expression that
-    # skips the loader's sympy round trip) keeps an n-ary call as written, so
-    # _replace_engine_calls first nests it into binary calls, grouped as
-    # ExprTk groups it (GH #556, issue #1507), and this rename then applies to
-    # each binary call. (Both are ExprTk-reserved, so they can never be
-    # user-defined model symbols that would need to win the lookup.)
-    "max": ("bngsim_max", False),
-    "min": ("bngsim_min", False),
-    # A loop, not an expression, so it is a helper the generated source carries
-    # rather than a rewrite — see _SPECIAL_FUNCTION_C_LINES (issue #451).
-    "mratio": ("bngsim_mratio", False),
-}
-
-
-def _build_ident_lookup_model(
+def _c_names(
     param_map: dict[str, str],
     species_map: dict[str, str],
     obs_map: dict[str, str],
     func_map: dict[str, str],
     rateof_map: dict[str, str] | None = None,
-) -> dict[str, tuple[str, bool]]:
-    """Build the identifier → (C-reference, eats-empty-call) table the
-    model-based ``_translate_expr_to_c`` rewrites function/observable bodies
-    against.
+) -> _CNames:
+    """The names the generated C reads, from the emitter's maps of name to C
+    reference.
 
-    Built ONCE per emitter (``_emit_function_lines``) and reused for every body.
-    Building it per call is O(n_bodies × (n_params + n_species + n_obs + n_funcs))
-    — the model-based twin of the GH #161 ``_translate_expr`` quadratic. On a
-    genome-scale model that is ~245k entries (species included) rebuilt for each
-    of ~18k function bodies. Issue #25 already hoisted the source *maps* out of
-    the per-call path; this hoists the combined lookup the maps feed.
+    Built ONCE per emitter (``_emit_function_lines``) and reused for every body:
+    built per body it was quadratic on a genome-scale model, ~245k names (species
+    included) for each of ~18k function bodies (GH #161, issue #25).
 
-    Priority (later overrides earlier, so it wins): parameter < species <
-    observable < function, then rateOf accessors (GH #106) — matching the prior
-    cascade.
-
-    Every model name eats a trailing ``()`` (issue #28 — see
-    ``_BUILTIN_IDENT_MAP``): each resolves to a scalar in the emitted C, so
-    ``divide()`` in a function body must become ``obs[1]``, not ``obs[1]()``.
+    Where a name is in more than one map, the later one wins: parameter <
+    species < observable < function, then the rateOf accessors (GH #106),
+    ``rate_of__<species>`` read as ``current_derivs[idx]``. Every one is a scalar.
+    A table's ``tfun_<name>`` is added by the emitter, and is a call, not a
+    scalar.
     """
-    lookup: dict[str, tuple[str, bool]] = dict(_BUILTIN_IDENT_MAP)
-    for name, rep in param_map.items():
-        lookup[name] = (rep, True)
-    for name, rep in species_map.items():
-        lookup[name] = (rep, True)
-    for name, rep in obs_map.items():
-        lookup[name] = (rep, True)
-    for name, rep in func_map.items():
-        lookup[name] = (rep, True)
-    # rateOf accessors (GH #106): rate_of__<species> → current_derivs[idx], a
-    # plain variable read (not a call). The RHS emitter declares and fills
-    # current_derivs via the RHS's probe passes; non-rateOf models pass nothing.
-    if rateof_map:
-        for name, rep in rateof_map.items():
-            lookup[name] = (rep, True)
-    return lookup
+    refs: dict[str, str] = {}
+    for m in (param_map, species_map, obs_map, func_map, rateof_map or {}):
+        refs.update(m)
+    return _CNames(refs, frozenset(refs))
 
 
-def _translate_expr_to_c(expr: str, lookup: dict[str, tuple[str, bool]]) -> str:
-    """Translate an ExprTk expression to C in a single identifier pass.
+def _rate_law_c(expr: str, names: _CNames) -> str:
+    """The C for the ExprTk text ``expr``: the text read into the expression
+    tree with the model's scalars (:func:`bngsim._expr_tree.parse`) and the tree
+    printed as C (:func:`bngsim._expr_c.to_c`), which says what the C computes
+    and why it is what ExprTk computes.
 
-    Pre-Issue-#25 implementation ran one ``re.sub`` per name in each map,
-    which was O(names × expr_len) per call and dominated large-model
-    codegen — ~600 ms / expression × 1000 functions = ~10 min just for
-    function-body translation on MODEL1009150002-scale models. The current
-    implementation tokenizes once with a single regex and uses dict lookup
-    in the replacement callback, dropping that to a few ms per expression.
-
-    ``lookup`` is the prebuilt identifier table from ``_build_ident_lookup_model``
-    — shared across all bodies so it is built once, not per call (GH #161;
-    rebuilding the ~245k-entry table per body was quadratic at genome scale).
-    Its precedence is function > observable > species > parameter > built-in
-    (time, _pi, _e, and, or, not, ln, abs). ``rint`` is not in it: it is
-    rewritten to ``floor((x) + 0.5)`` by ``_replace_engine_calls`` before this
-    pass runs (issue #771).
+    Raises :class:`CodegenDeclined` for a text the tree refuses (the engine
+    refuses most of them too, and reads the rest in a way no other reader
+    shares: ``x()k`` as the name ``xk``, ``a true`` as its second statement) and
+    for one the printer has no C for (a name it does not hold, a call with
+    arguments to a function of the model's, a delay), so the interpreted engine
+    runs the model instead.
     """
-    # The products ExprTk reads between operands written side by side, first,
-    # while the text is still the model's (issue #1212).
-    result = _insert_implicit_products(expr, lookup)
-    # ExprTk's reading of =, <>, -- and relational chains made explicit before
-    # anything else, since each is copied through as text (issue #734).
-    result = _normalize_exprtk_operators(result)
-    # ``a % b`` on doubles does not compile in C; ``mod()`` becomes ``fmod``
-    # below, which is what ExprTk's operator is (issue #1127).
-    result = _spell_mod(result)
-    # if() must be expanded first so nested ternary structure is correct
-    # before identifier rewriting touches anything.
-    result = _replace_if_calls(result)
-    # sign/sgn/rint/clamp/avg/sum become ordinary C expressions here, before the
-    # identifier pass would otherwise leave the bare name in the source and the
-    # compile would fail on it (issue #448).
-    result = _replace_engine_calls(result)
-    # Promote integer literals to floats BEFORE identifier substitution
-    # introduces array subscripts (``p[0]``/``y[5]``), so ``1/2`` becomes
-    # ``1.0/2.0`` (= 0.5 in C) instead of integer-dividing to 0.
-    result = _floatify_int_literals(result)
-    text = result
-    numbers: list[tuple[int, int]] | None = None
-
-    def _in_a_number(pos: int) -> bool:
-        nonlocal numbers
-        # An exponent follows its digits, or its number's dot, directly.
-        if pos == 0 or text[pos - 1] not in "0123456789.":
-            return False
-        if numbers is None:
-            numbers = [m.span() for m in _NUMBER_RE.finditer(text)]
-        return any(a <= pos < b for a, b in numbers)
-
-    def _repl(m: re.Match, base: int = 0) -> str:
-        name = m.group(1)
-        empty_call = m.group(2)
-        builtin = _call_form_builtin(name, empty_call)
-        if builtin is not None:
-            return builtin  # `time()` is the clock, even beside a scalar `time` (#776)
-        start = base + m.start()
-        if _in_a_number(start):
-            # The exponent of a number: `e3` in `1.5e3`, and `e` in `2e-3` beside a
-            # model name `e`, which the lookup would otherwise write into it.
-            return m.group(0)
-        entry = lookup.get(name)
-        if entry is None:
-            if "." in name:
-                # Not a name of the model: read its parts, as before a name
-                # could hold a dot.
-                return _IDENT_PART_OR_EMPTY_CALL_RE.sub(lambda pm: _repl(pm, start), m.group(0))
-            if (
-                empty_call is None
-                and (name in _C_CALLS_AS_WRITTEN or name in _PRELUDE_HELPERS)
-                and _CALL_AHEAD_RE.match(text, base + m.end())
-            ):
-                return m.group(0)  # a <math.h> call, or a helper the prelude defines
-            shown = expr if len(expr) <= 200 else expr[:200] + "..."
-            raise CodegenDeclined(
-                f"codegen has no C for {name!r} in the expression {shown!r}: it is not a "
-                "name of the model, a function the generated C defines, or a <math.h> "
-                "function that means what the engine's does, so the interpreted engine "
-                "runs this model instead"
-            )
-        rep, eats_call = entry
-        if empty_call is not None:
-            return rep if eats_call else rep + empty_call
-        return rep
-
-    result = _IDENT_OR_EMPTY_CALL_RE.sub(_repl, result)
-
-    # Replace ^ with pow() — handle a^b patterns
-    result = _replace_power_op(result)
-    # Last, so it sees every comparison the passes above wrote (issue #1495).
-    return _double_valued_logic(result)
-
-
-# What a C relational or logical operator can be spelled with.
-_C_LOGIC_CHAR_RE = re.compile(r"[<>=!&|]")
-# ExprTk's `&` and `|` are its `and` and `or` (lexer::scan_operator); C's are
-# bitwise and do not take a double.
-_LONE_AMP_RE = re.compile(r"(?<!&)&(?!&)")
-_LONE_BAR_RE = re.compile(r"(?<!\|)\|(?!\|)")
-_NON_SPACE_RE = re.compile(r"\S")
-
-
-def _double_valued_logic(c: str) -> str:
-    """``c`` with every comparison or logical result that arithmetic reads
-    written as a double, 1.0 or 0.0 (issue #1495).
-
-    ExprTk computes ``A > thr`` as a double, 1 or 0. C computes it as an int, and
-    so do ``==``, ``!=``, ``&&`` and ``||``. Two ints divide as ints, so
-    ``((A>thr)+(B>thr))/((A>0)+(B>0))`` was 1/2 = 0 compiled and 0.5 interpreted,
-    ``(A>thr)/(C>thr)`` divided an int by zero (undefined behaviour, where the
-    interpreter gives inf), and ``-(C>thr)`` was 0 where the engine has -0.0.
-
-    The C text holds a comparison's result only at the top level of a bracketed
-    group, since a relational or logical operator binds looser than arithmetic:
-    a group whose top level has one, and no ``?``, ``:`` or ``,``, has an int
-    value. Each such group is written ``((...) ? 1.0 : 0.0)``, the form
-    ``mand``/``mor`` already take, unless nothing reads it as a number: the
-    condition of a ternary, an operand of ``&&``, ``||`` or a comparison (which
-    reads a 0/1 int as it reads 0.0/1.0), an argument of a call
-    (every function the C calls takes a double, so the int converts there), or
-    the whole expression (it is assigned to a double). Those reads are the same
-    for an int and a double, and leaving them alone keeps the source of a model
-    with no comparison in arithmetic as it was. A group that is all of its
-    enclosing group's content is read where that group is.
-
-    ExprTk's ``&`` and ``|`` are its ``and`` and ``or``, which C spells ``&&``
-    and ``||``; a lone one is rewritten first. It compiled as a bitwise operator
-    on two comparisons, which C cannot apply to the doubles they now are.
-    """
-    if not _C_LOGIC_CHAR_RE.search(c):
-        return c
-    c = _LONE_BAR_RE.sub("||", _LONE_AMP_RE.sub("&&", c))
-    n = len(c)
-    # Per group: [open, close, is_call, has_logic, has_separator, parent, bracket]
-    groups: list[list] = []
-    stack: list[int] = []
-    i = 0
-    while i < n:
-        ch = c[i]
-        if ch in "([":
-            j = i - 1
-            while j >= 0 and c[j].isspace():
-                j -= 1
-            is_call = ch == "(" and j >= 0 and (c[j].isalnum() or c[j] == "_")
-            groups.append([i, -1, is_call, False, False, stack[-1] if stack else None, ch])
-            stack.append(len(groups) - 1)
-        elif ch in ")]":
-            if not stack:
-                return c  # unbalanced: the compiler will say so
-            groups[stack.pop()][1] = i
-        elif ch == "-" and i + 1 < n and c[i + 1] == ">":
-            i += 2  # `data->tfun_eval`, a member access and not a comparison
-            continue
-        elif ch in "<>=!&|":
-            if stack:
-                groups[stack[-1]][3] = True
-        elif ch in "?:," and stack:
-            groups[stack[-1]][4] = True
-        i += 1
-    if stack:
-        return c
-
-    def _prev(pos: int) -> str:
-        j = pos - 1
-        while j >= 0 and c[j].isspace():
-            j -= 1
-        if j < 0:
-            return "start"
-        ch = c[j]
-        if ch == "(":
-            return "open"
-        if ch in "&|":
-            return "logic"
-        if ch == "!":
-            return "not"
-        if ch in "<>=":
-            return "rel"
-        return {",": "comma", "?": "qmark", ":": "colon"}.get(ch, "other")
-
-    def _next(pos: int) -> str:
-        k = pos + 1
-        while k < n and c[k].isspace():
-            k += 1
-        if k >= n:
-            return "end"
-        ch = c[k]
-        if ch == ")":
-            return "close"
-        if ch in "&|":
-            return "logic"
-        if ch in "<>=!":
-            return "rel"  # a `!` after an operand is the start of `!=`
-        return {",": "comma", "?": "qmark", ":": "colon"}.get(ch, "other")
-
-    # Where an operand of a `&&`, `||`, `?` or comparison begins or ends: each
-    # binds looser than arithmetic, so an operand that meets one of these at both
-    # ends is all of that operand.
-    operand_edge_before = {"start", "open", "comma", "qmark", "colon", "logic", "not", "rel"}
-    operand_edge_after = {"end", "close", "comma", "qmark", "colon", "logic", "rel"}
-
-    def _read_as_a_number(gi: int) -> bool:
-        g = groups[gi]
-        # Climb while the group is all of a plain (non-call) group's content.
-        while g[5] is not None:
-            parent = groups[g[5]]
-            if parent[6] != "(" or parent[2]:
-                break
-            if _NON_SPACE_RE.search(c, parent[0] + 1, g[0]) or _NON_SPACE_RE.search(
-                c, g[1] + 1, parent[1]
-            ):
-                break
-            g = parent
-        before, after = _prev(g[0]), _next(g[1])
-        if before == "start" and after == "end":
-            return False  # the whole expression, assigned to a double
-        if before == "not":
-            return False
-        if after in ("qmark", "logic", "rel") and before in operand_edge_before:
-            # A ternary's condition, or the left operand of && / || or of a
-            # comparison, which reads a 0/1 int as it reads 0.0/1.0.
-            return False
-        if before in ("logic", "rel") and after in operand_edge_after:
-            return False  # the right operand of && / || or of a comparison
-        # An argument of a call is converted by the call.
-        return not (
-            g[5] is not None
-            and groups[g[5]][2]
-            and before in ("open", "comma")
-            and after in ("close", "comma")
-        )
-
-    opens: set[int] = set()
-    closes: set[int] = set()
-    for gi, g in enumerate(groups):
-        if g[6] == "(" and not g[2] and g[3] and not g[4] and _read_as_a_number(gi):
-            opens.add(g[0])
-            closes.add(g[1])
-    if not opens:
-        return c
-    out: list[str] = []
-    for i, ch in enumerate(c):
-        if i in opens:
-            out.append("(")
-        out.append(ch)
-        if i in closes:
-            out.append(" ? 1.0 : 0.0)")
-    return "".join(out)
+    try:
+        return to_c(parse(expr, symbols=names.scalars), names.refs)
+    except ExpressionSyntaxError as e:
+        shown = expr if len(expr) <= 200 else expr[:200] + "..."
+        raise CodegenDeclined(
+            f"codegen cannot read the expression {shown!r}: {e.reason} at offset "
+            f"{e.position}, so the interpreted engine runs this model instead"
+        ) from None
+    except NoCForm as e:
+        shown = expr if len(expr) <= 200 else expr[:200] + "..."
+        raise CodegenDeclined(
+            f"codegen has no C for {e.what} in the expression {shown!r}: {e.why}, so the "
+            "interpreted engine runs this model instead"
+        ) from None
 
 
 _IF_HEAD_RE = re.compile(r"if\s*\(")
@@ -7377,9 +7042,10 @@ def _if_call_args(expr: str) -> list[str] | None:
 
     A table of values over time is a chain of such calls, each the false branch
     of the one before, one link a day; the Mallela 2024 ``phoenix`` model's
-    ``v_rate()`` has 340 (issue #1814). :func:`_replace_if_calls` writes such a false branch as
-    the next link of one C ``?:`` chain. Nested, each link cost two levels of
-    brackets, and the C passed clang's limit of 256 at 128 links.
+    ``v_rate()`` has 340 (issue #1814). The C printer (``bngsim._expr_c``)
+    writes such a false branch as the next link of one C ``?:`` chain. Nested,
+    each link cost two levels of brackets, and the C passed clang's limit of 256
+    at 128 links.
 
     :func:`_translate_bngl_if_to_piecewise` follows the chain too, to need no
     Python frame per link, but writes the nested ``Piecewise`` it always has.
@@ -7426,587 +7092,6 @@ def _bracketed_if_call(expr: str) -> tuple[str, list[str], str] | None:
     if args is None:
         return None
     return expr[:start], args, expr[end:]
-
-
-def _replace_if_calls(expr: str) -> str:
-    """Replace ExprTk if(cond, true_val, false_val) with C ternary.
-
-    ExprTk: if(cond, t, f)
-    C:      ((cond) ? (t) : (f))
-
-    Handles nested if() calls correctly by matching parentheses. An if() that is
-    all of another's false branch, in brackets of its own or not, continues its
-    chain (:func:`_if_call_args`, :func:`_bracketed_if_call`):
-
-    ExprTk: if(c1, t1, if(c2, t2, f))
-    C:      ((c1) ? (t1) : (c2) ? (t2) : (f))
-
-    which C reads as it reads the nested form, since ``?:`` groups from the
-    right, at the same bracket depth however long the chain.
-    """
-    result = []
-    i = 0
-    while i < len(expr):
-        # Look for 'if(' pattern
-        m = re.match(r"\bif\s*\(", expr[i:])
-        if m:
-            start = i + m.start()
-            # Copy everything before 'if'
-            result.append(expr[i:start])
-            # Find the matching closing paren
-            paren_start = i + m.end() - 1  # position of '('
-            args = _split_if_args(expr, paren_start)
-            if args and len(args) == 3:
-                # Recursively process each argument, following the chain of
-                # false branches that are if()s of their own.
-                links = []
-                while True:
-                    cond, true_val, false_val = args
-                    cond = _replace_if_calls(cond.strip())
-                    true_val = _replace_if_calls(true_val.strip())
-                    links.append(f"({cond}) ? ({true_val}) : ")
-                    link = _bracketed_if_call(false_val)
-                    if link is None:
-                        break
-                    args = link[1]
-                false_val = _replace_if_calls(false_val.strip())
-                result.append(f"({''.join(links)}({false_val}))")
-                # Find end of the if(...) expression
-                end = _find_matching_paren(expr, paren_start)
-                i = end + 1
-            else:
-                # Malformed if(), pass through
-                result.append(expr[i])
-                i += 1
-        else:
-            result.append(expr[i])
-            i += 1
-    return "".join(result)
-
-
-def _split_if_args(expr: str, paren_pos: int) -> list[str] | None:
-    """Split if(a, b, c) into [a, b, c] respecting nested parens."""
-    depth = 0
-    args = []
-    current = []
-    i = paren_pos + 1  # skip opening '('
-
-    while i < len(expr):
-        ch = expr[i]
-        if ch == "(":
-            depth += 1
-            current.append(ch)
-        elif ch == ")":
-            if depth == 0:
-                args.append("".join(current))
-                return args
-            depth -= 1
-            current.append(ch)
-        elif ch == "," and depth == 0:
-            args.append("".join(current))
-            current = []
-        else:
-            current.append(ch)
-        i += 1
-    return None  # unmatched
-
-
-# ── Engine functions C has no name for (issue #448) ──────────────────────────
-#
-# These are in the engine's reserved function list (``reserved_names()`` in
-# src/expression.cpp), so a model is allowed to call them and the interpreter
-# evaluates them, but <math.h> has none of them. Before this the name went into
-# the generated source unchanged and the compile failed with "call to undeclared
-# function", which took down an explicit ``codegen=True`` run and any forward
-# sensitivity run of the same model.
-#
-# The name cannot belong to the model instead: all five are reserved, so a model
-# symbol that collides is renamed at load. A .net function call is written with
-# empty parens (``sum()``), which is the zero-argument case this leaves alone.
-#
-# ``max``/``min`` join them for their n-ary form only (GH #556): the C helpers
-# take exactly two arguments, so a three-or-more-argument call is folded into
-# nested binary calls here and left for _BUILTIN_IDENT_MAP to rename.
-#
-# ``rint`` joins them because C's name means something else (issue #771). It was
-# renamed to C's ``round``, which rounds a half away from zero; BNG's rint is
-# floor(x + 0.5), so the two disagreed at every negative half. It is reserved
-# like the others (an alias in ``reserved_names()``), so the same rule applies.
-#
-# ``mod`` joins them because C has no function by that name, so a model calling
-# it failed to compile (issue #869). ExprTk's ``mod`` is ``std::fmod``, which C
-# spells ``fmod``. It is not reserved, but a model's own ``mod`` is a function
-# called with empty parens or a scalar, and neither is a two-argument call.
-#
-# ``not`` joins them because C's ``!`` is a prefix operator, not a call, and
-# the power pass read ``not(k)^n`` as ``!(k^n)`` (issue #1506). It is reserved.
-#
-# The rest of ExprTk's functions that C has no function for by their name, or
-# has one with other arithmetic, join them for the same reason (issue #1212):
-# the two tables below, and the variadic ``mul``/``mand``/``mor``. A model's own
-# symbol of one of those names is a scalar, never a call with arguments, so a
-# call is always ExprTk's.
-
-# ExprTk's constants, as exprtk.hpp spells them (numeric::constant), so the C
-# compiler rounds the same decimal to the same double the C++ one did.
-_EXPRTK_LOG2 = "0.69314718055994530941723212145817656807550013436026"
-_EXPRTK_SQRT2 = "1.41421356237309504880168872420969807856967187537695"
-_EXPRTK_PI_180 = "0.01745329251994329576923690768488612713442871888542"
-_EXPRTK_180_PI = "57.29577951308232087679815481410517033240547246656443"
-
-# ExprTk function -> (arity, C), for the ones that are a single expression and
-# read each argument once (issue #1212). ``{0}``/``{1}`` are the arguments.
-_EXPRTK_ONE_LINE_C: dict[str, tuple[int, str]] = {
-    "logn": (2, "(log({0}) / log({1}))"),
-    "log2": (1, f"(log({{0}}) / {_EXPRTK_LOG2})"),
-    "cot": (1, "(1.0 / tan({0}))"),
-    "sec": (1, "(1.0 / cos({0}))"),
-    "csc": (1, "(1.0 / sin({0}))"),
-    "ncdf": (1, f"(0.5 * erfc(-(({{0}}) / {_EXPRTK_SQRT2})))"),
-    "deg2rad": (1, f"(({{0}}) * {_EXPRTK_PI_180})"),
-    "rad2deg": (1, f"(({{0}}) * {_EXPRTK_180_PI})"),
-    "deg2grad": (1, "(({0}) * (10.0 / 9.0))"),
-    "grad2deg": (1, "(({0}) * (9.0 / 10.0))"),
-}
-
-# ExprTk function -> (arity, helper in _EXPRTK_FUNCTION_C_LINES).
-_EXPRTK_HELPER_C: dict[str, tuple[int, str]] = {
-    "frac": (1, "bngsim_frac"),
-    "inrange": (3, "bngsim_inrange"),
-    "iclamp": (3, "bngsim_iclamp"),
-    "roundn": (2, "bngsim_roundn"),
-    "root": (2, "bngsim_root"),
-    "sinc": (1, "bngsim_sinc"),
-    "equal": (2, "bngsim_equal"),
-    "not_equal": (2, "bngsim_not_equal"),
-    "hypot": (2, "bngsim_hypot"),
-}
-
-_ENGINE_CALL_NAMES = (
-    ("sign", "sgn", "rint", "clamp", "avg", "sum", "max", "min", "mod", "mul", "mand", "mor")
-    + ("not",)
-    + tuple(_EXPRTK_ONE_LINE_C)
-    + tuple(_EXPRTK_HELPER_C)
-)
-_ENGINE_CALL_RE = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(_ENGINE_CALL_NAMES) + r")\s*\(")
-
-
-def _c_engine_call(name: str, args: list[str]) -> str | None:
-    """The C expression for one engine call, or ``None`` to leave it alone.
-
-    Each form below transcribes the engine's own implementation rather than the
-    textbook definition of the function, because for ``clamp`` the two differ.
-    The engine (ExprTk ``e_clamp``) returns ``lo`` when ``x < lo`` and ``hi``
-    when ``x > hi``, tested in that order, so with the bounds crossed
-    (``lo > hi``) a low ``x`` gives ``lo`` and a high one gives ``hi``. No
-    ``fmin``/``fmax`` pair reproduces that: ``fmax(lo, fmin(x, hi))`` gets the
-    low ``x`` right and the high one wrong, and ``fmin(hi, fmax(x, lo))`` gets
-    it the other way round. Crossed bounds are a nonsense model, but ``lo`` and
-    ``hi`` can be fitted parameters, and the compiled path is supposed to give
-    what the interpreter gives.
-
-    An argument count these do not know cannot come from a model the engine
-    accepted, since the engine checks arity when it compiles the expression.
-    Returning ``None`` there leaves the call as written, and the identifier pass
-    declines it by name (issue #1212) rather than guessing at a meaning.
-    """
-    n = len(args)
-    if name in _EXPRTK_ONE_LINE_C:
-        arity, form = _EXPRTK_ONE_LINE_C[name]
-        return form.format(*args) if n == arity else None
-    if name in _EXPRTK_HELPER_C:
-        arity, helper = _EXPRTK_HELPER_C[name]
-        return f"{helper}({', '.join(args)})" if n == arity else None
-    if name == "mul":
-        # vararg_mul_op: a left-to-right product, as `sum` is a left-to-right sum.
-        if n == 0:
-            return None
-        return "(" + " * ".join(f"({a})" for a in args) + ")"
-    if name in ("mand", "mor"):
-        # vararg_mand_op / vararg_mor_op: 1 when every (any) argument is
-        # nonzero, tested in order and stopping at the first that decides it, as
-        # && and || do. A NaN is nonzero, in both.
-        if n == 0:
-            return None
-        joined = (" && " if name == "mand" else " || ").join(f"(({a}) != 0.0)" for a in args)
-        return f"(({joined}) ? 1.0 : 0.0)"
-    if name == "not":
-        # ExprTk's notl_impl: 0 for a nonzero argument (a NaN included), else 1.
-        # Written whole and parenthesised, so it is one operand to the power
-        # pass on either side of a `^`: `not(k)^n` is `(not(k))^n` and
-        # `2^not(k)` is `2^(not(k))`, as ExprTk parses them (issue #1506). C's
-        # `!` was a prefix the power pass left outside its pow(), and it is an
-        # int, which a quotient divided as one (issue #1495).
-        if n != 1:
-            return None
-        return f"((({args[0]}) != 0.0) ? 0.0 : 1.0)"
-    if name in ("sign", "sgn"):
-        # SignFunction in src/expression.cpp and ExprTk's sgn_impl, same form.
-        if n != 1:
-            return None
-        x = args[0]
-        return f"((({x}) > 0.0) ? 1.0 : ((({x}) < 0.0) ? -1.0 : 0.0))"
-    if name == "rint":
-        # expr_compat::rint in src/expression.cpp: BNG's floor(x + 0.5), the
-        # same arithmetic in the same order. Not C's round(), which the name
-        # used to be renamed to: that rounds a half away from zero, so every
-        # negative half came out one lower than BNG's (issue #771).
-        if n != 1:
-            return None
-        return f"floor(({args[0]}) + 0.5)"
-    if name == "mod":
-        # ExprTk's e_mod is std::fmod: truncated, so the sign follows the first
-        # argument, unlike Python's %.
-        if n != 2:
-            return None
-        return f"fmod(({args[0]}), ({args[1]}))"
-    if name == "clamp":
-        if n != 3:
-            return None
-        lo, x, hi = args
-        return f"((({x}) < ({lo})) ? ({lo}) : ((({x}) > ({hi})) ? ({hi}) : ({x})))"
-    if name in ("avg", "sum"):
-        # ExprTk sums left to right and divides once at the end, so a plain
-        # C sum in the same order is the same arithmetic down to the last bit.
-        if n == 0:
-            return None
-        total = " + ".join(f"({a})" for a in args)
-        return f"({total})" if name == "sum" else f"(({total}) / {n}.0)"
-    if name in ("max", "min"):
-        # Nested binary calls, grouped as ExprTk groups them (vararg_max_op /
-        # vararg_min_op in exprtk.hpp). Three arguments, and six or more, are a
-        # left fold: max(a,b,c) -> max(max(a,b),c). Four and five are not:
-        # process_4 pairs them, max(max(a,b),max(c,d)), and process_5 is
-        # max(max(max(a,b),max(c,d)),e). The grouping only shows when an
-        # argument is NaN, since std::max keeps its first argument unless the
-        # second compares greater: max(0,0,NaN,1) is 1 as a left fold and 0 as
-        # ExprTk pairs it (issue #1507). The result is still spelled max/min,
-        # and the identifier pass renames each binary call to
-        # bngsim_max/bngsim_min. A binary call (the only form that ever compiled)
-        # is left exactly as written, so its emitted source does not change.
-        #
-        # ExprTk also accepts a single argument and returns it (only the
-        # zero-argument form is rejected), while the binary helpers would refuse one, so
-        # max(a) becomes (a). A zero-argument call is left for the compiler.
-        if n == 1:
-            return f"({args[0]})"
-        if n <= 2:
-            return None
-        if n in (4, 5):
-            folded = f"{name}({name}({args[0]},{args[1]}),{name}({args[2]},{args[3]}))"
-            return folded if n == 4 else f"{name}({folded},{args[4]})"
-        folded = args[0]
-        for a in args[1:]:
-            folded = f"{name}({folded},{a})"
-        return folded
-    return None
-
-
-def _replace_engine_calls(expr: str) -> str:
-    """Rewrite every call in ``_ENGINE_CALL_NAMES`` to C (``sign``, ``rint``,
-    ``clamp``, ``mod``, ExprTk's functions C has no name for...), and fold an
-    n-ary ``max``/``min`` into nested binary calls (GH #556).
-
-    Runs after ``_replace_if_calls`` and before identifier substitution, in both
-    translation pipelines, so the arguments are still the model's own text and
-    every emitter that goes through them gets the same spelling.
-    """
-    out: list[str] = []
-    cursor = 0
-    while True:
-        m = _ENGINE_CALL_RE.search(expr, cursor)
-        if m is None:
-            out.append(expr[cursor:])
-            break
-        out.append(expr[cursor : m.start()])
-        open_paren = m.end() - 1
-        close_paren = _find_close_paren_strict(expr, open_paren)
-        if close_paren < 0:
-            # Unbalanced. Leave the rest as it stands, the way _replace_if_calls
-            # does with a malformed if().
-            out.append(expr[m.start() :])
-            break
-        inner = expr[open_paren + 1 : close_paren]
-        raw = _split_top_level_commas(inner)
-        # Each argument is walked once, unstripped, and stripped afterwards.
-        # Whitespace at the ends of an argument is never part of a call, so
-        # stripping after the pass gives what stripping before it did, and the
-        # unstripped results are kept for the left-as-written case below.
-        # Walking the parts a second time there doubled the cost per level of
-        # engine-call nesting.
-        done = [_replace_engine_calls(part) for part in raw]
-        args = [d.strip() for d in done]
-        if len(args) == 1 and not args[0]:
-            args = []  # `name()`, which is how a .net calls a model function
-        c_form = _c_engine_call(m.group(1), args)
-        if c_form is None:
-            # Left as written, but its arguments still get this pass: a binary
-            # max() can hold an n-ary one (GH #556). Joined from the unstripped
-            # parts, so a call with nothing inside to rewrite comes back
-            # byte-for-byte.
-            c_form = f"{expr[m.start() : open_paren + 1]}{','.join(done)})"
-        out.append(c_form)
-        cursor = close_paren + 1
-    return "".join(out)
-
-
-def _find_matching_paren(expr: str, open_pos: int) -> int:
-    """Find the position of the matching closing paren."""
-    depth = 0
-    i = open_pos
-    while i < len(expr):
-        if expr[i] == "(":
-            depth += 1
-        elif expr[i] == ")":
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    return len(expr) - 1
-
-
-def _replace_power_op(expr: str) -> str:
-    """Replace a^b with pow(a, b) in a C expression.
-
-    Handles:
-    - simple: x^2 → pow(x, 2)
-    - variable: x^y → pow(x, y)
-    - parenthesized: (a+b)^2 → pow((a+b), 2)
-    - array ref: p[0]^2 → pow(p[0], 2)
-    - nested: a^(b^c) and (a^b)^c — both inner powers are translated
-    - chained: a^b^c → pow(a, pow(b, c)) — right-associative, as ExprTk
-      evaluates it (GH #555); a signed link binds like ExprTk's unary minus,
-      so a^-b^c → pow(a, -pow(b, c))
-    """
-    if "^" not in expr:
-        return expr
-
-    result: list[str] = []
-    i = 0
-    chars = expr
-
-    while i < len(chars):
-        if chars[i] == "^":
-            # Find the base (everything to the left that's part of this operand).
-            # The base was emitted left-to-right, so any ^ inside it has
-            # already been rewritten — no recursion needed there.
-            base = _extract_base_left(result)
-            # Find the exponent on the right. The exponent slice is copied
-            # from the source verbatim, so a nested ^ inside (e.g. the
-            # ((10^hn1)+1) appearing inside a^((10^hn1)+1)) would survive
-            # untouched. Recurse to translate any such inner powers.
-            exp_str, end = _extract_exp_right(chars, i + 1)
-            exponents = [_replace_power_op(exp_str)]
-            # GH #555 — an unparenthesised chain a^b^c. `^` is
-            # right-associative, so every further `^` belongs to the
-            # exponent, not to the pow(...) just built. Collect the whole
-            # chain here; leaving it to the next loop iteration would make
-            # _extract_base_left look for a base inside the emitted pow(...)
-            # and come back empty (`pow(a, b)pow(, c)`).
-            while True:
-                j = end
-                while j < len(chars) and chars[j].isspace():
-                    j += 1
-                if j >= len(chars) or chars[j] != "^":
-                    break
-                exp_str, end = _extract_exp_right(chars, j + 1)
-                exponents.append(_replace_power_op(exp_str))
-            # Fold right: a^b^c^d → pow(a, pow(b, pow(c, d))). A link with a
-            # leading unary minus negates the power it heads, as in ExprTk
-            # (a^-b^c is a^(-(b^c))), not the bare operand.
-            exponent = exponents[-1]
-            for link in reversed(exponents[:-1]):
-                if link.startswith("-"):
-                    exponent = f"-pow({link[1:]}, {exponent})"
-                else:
-                    exponent = f"pow({link}, {exponent})"
-            result.append(f"pow({base}, {exponent})")
-            i = end
-        else:
-            result.append(chars[i])
-            i += 1
-
-    return "".join(result)
-
-
-# A numeric mantissa immediately followed by the exponent marker — the shape a
-# scientific-notation literal has once its exponent digits have been consumed
-# separately (``1e``, ``2.0E``, ``.5e``). Anchored, so an identifier that merely
-# ENDS that way (``a1e``, ``k_2e``) is not mistaken for one.
-_SCI_MANTISSA_E_RE = re.compile(r"\A(?:[0-9]+\.?[0-9]*|\.[0-9]+)[eE]\Z")
-
-
-def _sci_exponent_prefix_len(chars: list[str]) -> int:
-    """Length of the ``<mantissa>[eE][+-]`` run ending at ``chars[-1]``, or 0.
-
-    GH #240 — the operand scans below walk a character class (``alnum . _``)
-    that a *signed* exponent breaks: scanning left from the ``^`` in
-    ``2.4279e-09^1.6123`` stops at the ``-`` and takes ``09`` as the base. This
-    reports how much more of the literal sits to the left of those digits, so
-    the scan can take the number as a unit.
-
-    Zero when the run is not one: no ``[eE][+-]``, no mantissa digits, or a
-    mantissa that is really the tail of an identifier (``k_2e-3`` is ``k_2e``
-    minus ``3``, not a literal) or of a dotted name.
-    """
-    n = len(chars)
-    i = n - 1
-    if i < 0 or chars[i] not in "+-":
-        return 0
-    i -= 1
-    if i < 0 or chars[i] not in "eE":
-        return 0
-    i -= 1
-    seen_digit = False
-    seen_dot = False
-    while i >= 0 and (chars[i].isdigit() or (chars[i] == "." and not seen_dot)):
-        if chars[i] == ".":
-            seen_dot = True
-        else:
-            seen_digit = True
-        i -= 1
-    if not seen_digit:
-        return 0
-    # `e` preceded by an identifier character is part of that identifier.
-    if i >= 0 and (chars[i].isalnum() or chars[i] in "_."):
-        return 0
-    return n - 1 - i
-
-
-def _sci_exponent_suffix_len(tok: str, expr: str, i: int) -> int:
-    """How many chars at ``expr[i:]`` complete ``tok`` into one literal, or 0.
-
-    The mirror image of :func:`_sci_exponent_prefix_len` for the exponent
-    operand: scanning right from the ``^`` in ``x^1e-3`` stops at the ``-``
-    with ``tok == "1e"``, and ``-3`` is the rest of the same number.
-    """
-    if not _SCI_MANTISSA_E_RE.match(tok):
-        return 0
-    if i >= len(expr) or expr[i] not in "+-":
-        return 0
-    j = i + 1
-    start = j
-    while j < len(expr) and expr[j].isdigit():
-        j += 1
-    return j - i if j > start else 0
-
-
-def _extract_base_left(result_chars: list[str]) -> str:
-    """Extract the base operand from the left side of ^.
-
-    Pops characters from result_chars and returns the base string.
-    """
-    # Skip (and discard) any whitespace emitted between the base and ^.
-    # Spaced operators like ``x ^ 2`` or ``(a+b) ^ c`` are natural in
-    # hand-authored rate laws; without this the trailing space would be the
-    # last char and neither branch below would match → empty base → pow(, e).
-    while result_chars and result_chars[-1].isspace():
-        result_chars.pop()
-
-    if not result_chars:
-        return "0"
-
-    collected = []
-    # Check if the last char is ')' or ']' — find matching open
-    last = result_chars[-1]
-
-    if last == ")" or last == "]":
-        close_ch = last
-        open_ch = "(" if close_ch == ")" else "["
-        depth = 0
-        while result_chars:
-            ch = result_chars.pop()
-            collected.append(ch)
-            if ch == close_ch:
-                depth += 1
-            elif ch == open_ch:
-                depth -= 1
-                if depth == 0:
-                    break
-        # Also collect the function/array name before the paren
-        while result_chars and (result_chars[-1].isalnum() or result_chars[-1] in "_"):
-            collected.append(result_chars.pop())
-    else:
-        # Collect identifier or number
-        while result_chars and (result_chars[-1].isalnum() or result_chars[-1] in "_."):
-            collected.append(result_chars.pop())
-        # GH #240 — that class excludes the `+`/`-` of a signed exponent, so on
-        # `2.4279e-09^1.6123` the scan just took `09` and left `2.4279e-` behind
-        # as loose text. Take the rest of the literal too. Gated on the run being
-        # all digits: that is what an exponent tail looks like, and it keeps an
-        # ordinary subtraction (`x+3^2`) out of the branch.
-        if collected and all(c.isdigit() for c in collected):
-            for _ in range(_sci_exponent_prefix_len(result_chars)):
-                collected.append(result_chars.pop())
-
-    collected.reverse()
-    return "".join(collected)
-
-
-def _extract_exp_right(expr: str, start: int) -> tuple[str, int]:
-    """Extract the exponent operand from the right side of ^.
-
-    Returns (exponent_string, end_position).
-    """
-    i = start
-    # Skip whitespace
-    while i < len(expr) and expr[i].isspace():
-        i += 1
-
-    if i >= len(expr):
-        return "0", i
-
-    # GH #573 — the leading unary signs, as a run.
-    #
-    # Only a single `-` immediately followed by a bare token was handled, and
-    # every other spelling the engine accepts fell through to the unsigned scan,
-    # which stops on a sign because `+`/`-` are not in its character class. The
-    # sign was then left behind as loose text and the exponent came back empty:
-    # `x^+2` emitted `pow(x, )+2`, `x^--2` emitted `pow(x, -)-2`, and `x^-(y+2)`
-    # emitted `pow(x, -)(y+2)`. None of those is C a compiler will take, and the
-    # interpreter evaluates all of them, so a model that ran interpreted lost
-    # codegen and forward sensitivities on a `+` it was entitled to write.
-    #
-    # ExprTk folds a run of unary signs the ordinary way — `--n` is `n`, `+-n`
-    # is `-n` — and allows spaces between them, so the run is collected here and
-    # reduced to one effective sign. What follows it is the same operand the
-    # unsigned scan below takes: a parenthesised group or a bare token.
-    negate = False
-    saw_sign = False
-    while i < len(expr):
-        ch = expr[i]
-        if ch in "+-":
-            negate = negate != (ch == "-")
-            saw_sign = True
-            i += 1
-        elif ch.isspace() and saw_sign:
-            i += 1
-        else:
-            break
-
-    if i >= len(expr):
-        return "0", i
-
-    sign = "-" if negate else ""
-
-    # Check for '(' — find matching close
-    if expr[i] == "(":
-        end = _find_matching_paren(expr, i)
-        return sign + expr[i : end + 1], end + 1
-    # Collect identifier or number
-    start_tok = i
-    while i < len(expr) and (expr[i].isalnum() or expr[i] in "_.[]"):
-        i += 1
-    # GH #240 — `x^1e-3` would otherwise emit `pow(x, 1e)-3`, which is neither
-    # valid C (`exponent has no digits`) nor the intended number. The same scan
-    # serves a signed exponent, which reaches here with its sign already taken.
-    i += _sci_exponent_suffix_len(expr[start_tok:i], expr, i)
-    # A call is one exponent operand: A^sqrt(n) means A^(sqrt(n)), not
-    # (A^sqrt)(n). Include the entire argument list before the caller recurses
-    # into it to translate nested powers such as A^sqrt(n^2).
-    if expr[start_tok:i].isidentifier() and i < len(expr) and expr[i] == "(":
-        i = _find_matching_paren(expr, i) + 1
-    return sign + expr[start_tok:i], i
 
 
 def _amount_volume_factors(species: list[dict]) -> tuple[dict[int, float], dict[int, int]]:
@@ -8914,18 +7999,16 @@ def _emit_function_lines(
     emitter passes it.
     """
     # Built once and shared across every function body — rebuilding it per body
-    # is the model-based GH #161 quadratic (see _build_ident_lookup_model).
-    lookup = _build_ident_lookup_model(param_map, species_map, obs_map, func_map, rateof_map)
+    # is the model-based GH #161 quadratic (see _c_names).
+    names = _c_names(param_map, species_map, obs_map, func_map, rateof_map)
     # A table is read by `tfun_<table>`: a whole body `tfun_g()`, or a call nested
     # in arithmetic, `(tfun('drive') + 5)/k`, which reaches codegen as a reference
     # to a table of its own (`tfun_f_complex__tfun0()`). ExprTk takes `tfun_g`,
     # `tfun_g ()` and `2tfun_g()` as the same call, so the name goes in the
-    # lookup rather than being matched as `tfun_g()` in the translated text,
-    # which missed the other spellings (issue #1212). A model scalar of the same
-    # name keeps it, as it did.
+    # names the C reads (issue #1212). A model scalar of the same name keeps it.
     for table, (tf_id, idx_c) in tfun_call_by_name.items():
-        lookup.setdefault(
-            f"tfun_{table}", (f"data->tfun_eval({tf_id}, {idx_c}, data->tfun_ctx)", True)
+        names.refs.setdefault(
+            f"tfun_{table}", f"data->tfun_eval({tf_id}, {idx_c}, data->tfun_ctx)"
         )
     lines = [f"    double func[{len(functions)}];"]
     for i in _topological_function_order(functions, tfun_call_by_name):
@@ -8946,7 +8029,7 @@ def _emit_function_lines(
         # emitter that differentiates reads ``expression``, the smooth declared
         # law, because the guarded form's ``S == 0`` branch would otherwise read
         # as a moving state switch and cost the analytic sensitivity RHS.
-        c_expr = _translate_expr_to_c(f.get("eval_expression") or f["expression"], lookup)
+        c_expr = _rate_law_c(f.get("eval_expression") or f["expression"], names)
         lines.append(f"    func[{i}] = {c_expr};  /* {f['name']} */")
     return lines
 

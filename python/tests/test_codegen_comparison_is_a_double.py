@@ -11,10 +11,12 @@ which is undefined behaviour in C where the interpreter gives inf, and
 ``-(C>thr)`` was 0 where the engine has -0.0, so ``1/-(C>thr)`` was +inf
 compiled and -inf interpreted.
 
-Each comparison or logical group that arithmetic reads is now written
-``((...) ? 1.0 : 0.0)``. A condition, an operand of ``&&`` or ``||``, or a
-call's argument reads an int as it reads a double, and is left as it was, so
-a model with no comparison in arithmetic emits the source it did.
+Each comparison or logical result that arithmetic reads is now written
+``((...) ? 1.0 : 0.0)``. A condition, an operand of ``&&``, ``||`` or a
+comparison, or a call's argument reads an int as it reads a double, and is
+written as it is. Since #1919 the C printer of the expression tree decides
+this from the node that reads the result (``bngsim._expr_c``), where the
+string translator decided it from the brackets around it.
 """
 
 from __future__ import annotations
@@ -24,10 +26,9 @@ import io
 import math
 
 import bngsim
-import bngsim._codegen as _cg
 import numpy as np
 import pytest
-from bngsim._codegen import _double_valued_logic, _expr_to_c
+from bngsim._codegen import _c_names, _expr_to_c, _rate_law_c
 
 # A and B are constant (no reaction touches them) and `0 -> X` runs at r(), so
 # X(10) = 10*r() exactly.
@@ -162,17 +163,17 @@ PARAMS, OBSERVABLES = ["thr", "k"], ["A", "B", "C"]
     [
         ("(A>thr)/(B>thr)", "((obs[0]>p[0]) ? 1.0 : 0.0)/((obs[1]>p[0]) ? 1.0 : 0.0)"),
         ("1/-(C>thr)", "1.0/-((obs[2]>p[0]) ? 1.0 : 0.0)"),
-        # All of a group's content is read where the group is.
-        ("((A>thr))/2", "(((obs[0]>p[0]) ? 1.0 : 0.0))/2.0"),
-        ("(A>thr && B>0)*k", "((obs[0]>p[0] && obs[1]>0.0) ? 1.0 : 0.0)*p[1]"),
-        ("((A>thr) & (B>0))*k", "(((obs[0]>p[0]) && (obs[1]>0.0)) ? 1.0 : 0.0)*p[1]"),
+        # Brackets around a comparison do not change how it is read.
+        ("((A>thr))/2", "((obs[0]>p[0]) ? 1.0 : 0.0)/2.0"),
+        ("(A>thr && B>0)*k", "(((obs[0]>p[0])&&(obs[1]>0.0)) ? 1.0 : 0.0)*p[1]"),
+        ("((A>thr) & (B>0))*k", "(((obs[0]>p[0])&&(obs[1]>0.0)) ? 1.0 : 0.0)*p[1]"),
         # A ternary's branches are values.
         (
             "if(k, A>thr, B>thr)/k",
             "((p[1]) ? ((obs[0]>p[0]) ? 1.0 : 0.0) : ((obs[1]>p[0]) ? 1.0 : 0.0))/p[1]",
         ),
         # An operand of + is a value even beside a comparison.
-        ("k + (A>thr) != 0", "p[1] + ((obs[0]>p[0]) ? 1.0 : 0.0) != 0.0"),
+        ("k + (A>thr) != 0", "p[1]+((obs[0]>p[0]) ? 1.0 : 0.0)!=0.0"),
     ],
 )
 def test_arithmetic_reads_a_double(expr, expect):
@@ -180,40 +181,46 @@ def test_arithmetic_reads_a_double(expr, expect):
 
 
 @pytest.mark.parametrize(
-    "expr",
+    "expr, expect",
     [
         # The whole expression: it is assigned to a double.
-        "A>thr",
-        "(A>thr)",
+        ("A>thr", "obs[0]>p[0]"),
+        ("(A>thr)", "obs[0]>p[0]"),
         # Conditions, and the operands of && and ||.
-        "if(A>thr, k, 0)",
-        "if((A>thr)&&(B<thr),1,0)",
-        "if(((A>thr)) && (B<thr), 1, 0)",
-        "if(A>thr || B>thr && C>thr, k, 0)",
+        ("if(A>thr, k, 0)", "((obs[0]>p[0]) ? (p[1]) : (0.0))"),
+        ("if((A>thr)&&(B<thr),1,0)", "(((obs[0]>p[0])&&(obs[1]<p[0])) ? (1.0) : (0.0))"),
+        ("if(((A>thr)) && (B<thr), 1, 0)", "(((obs[0]>p[0])&&(obs[1]<p[0])) ? (1.0) : (0.0))"),
+        (
+            "if(A>thr || B>thr && C>thr, k, 0)",
+            "(((obs[0]>p[0])||((obs[1]>p[0])&&(obs[2]>p[0]))) ? (p[1]) : (0.0))",
+        ),
         # Operands of a comparison read 0/1 as 0.0/1.0.
-        "(A>thr)==(B>thr)",
+        ("(A>thr)==(B>thr)", "(obs[0]>p[0])==(obs[1]>p[0])"),
         # A call's argument is converted by the call.
-        "max(A>thr, B>thr)",
-        "(A>thr)^2",
-        # The engine calls that were already doubles.
-        "mand(A>1,B>1)*k",
-        "mor(A>1,B>1)/k",
-        "sign(A-thr)*k",
-        "clamp(0, A, thr)*k",
+        ("max(A>thr, B>thr)", "bngsim_max(obs[0]>p[0], obs[1]>p[0])"),
+        ("(A>thr)^2", "bngsim_ipow(obs[0]>p[0], 2)"),
+        # The engine calls that are doubles already, and that only test their
+        # arguments.
+        ("mand(A>1,B>1)*k", "((((obs[0]>1.0) != 0.0) && ((obs[1]>1.0) != 0.0)) ? 1.0 : 0.0)*p[1]"),
+        ("mor(A>1,B>1)/k", "((((obs[0]>1.0) != 0.0) || ((obs[1]>1.0) != 0.0)) ? 1.0 : 0.0)/p[1]"),
+        (
+            "sign(A-thr)*k",
+            "(((obs[0]-p[0]) > 0.0) ? 1.0 : (((obs[0]-p[0]) < 0.0) ? -1.0 : 0.0))*p[1]",
+        ),
     ],
 )
-def test_a_read_as_a_truth_value_is_left_as_it_was(expr, monkeypatch):
-    """What emitted the same before is emitted the same now: the pass is the
-    identity on it."""
-    emitted = _expr_to_c(expr, PARAMS, [], OBSERVABLES, [])
-    monkeypatch.setattr(_cg, "_double_valued_logic", lambda c: c)
-    assert _expr_to_c(expr, PARAMS, [], OBSERVABLES, []) == emitted
+def test_a_truth_value_read_as_one_is_written_as_it_is(expr, expect):
+    """No ``? 1.0 : 0.0`` where nothing reads the result as a number."""
+    assert _expr_to_c(expr, PARAMS, [], OBSERVABLES, []) == expect
 
 
 def test_a_member_access_is_not_a_comparison():
-    """`data->tfun_eval` holds a `>`; it is not a comparison."""
-    text = "(data->tfun_eval(0, t, data->tfun_ctx) + 1.0)/2.0"
-    assert _double_valued_logic(text) == text
+    """A table's ``data->tfun_eval`` holds a ``>``; it is not a comparison."""
+    names = _c_names({}, {}, {}, {})
+    names.refs["tfun_g"] = "data->tfun_eval(0, t, data->tfun_ctx)"
+    assert _rate_law_c("(tfun_g() + 1)/2", names) == (
+        "(data->tfun_eval(0, t, data->tfun_ctx)+1.0)/2.0"
+    )
 
 
 def test_not_emits_no_c_int_operator():

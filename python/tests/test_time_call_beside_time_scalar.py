@@ -30,10 +30,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from bngsim import Model, Simulator
-from bngsim._codegen import (
-    _build_ident_lookup_model,
-    _translate_expr_to_c,
-)
+from bngsim._codegen import _c_names, _rate_law_c
 
 T_OUT = np.array([0.0, 1.0, 2.0])
 CLOCK_B = T_OUT**2 / 2  # k = 1
@@ -162,13 +159,13 @@ def test_sensitivity_agrees_with_its_trajectory(tmp_path, scalar):
 def test_model_codegen_translation_keeps_the_clock():
     """The C, independent of a compiler: with an observable `time` in the table,
     `time()` is the clock `t` and bare `time` is the observable's slot. The
-    translator (``_translate_expr_to_c``, every model's since #803) needed the fix
-    as much as the retired ``.net`` one; before it, it compiled all three `time`
-    tokens below to the observable's slot."""
-    lookup = _build_ident_lookup_model({"k": "p[0]"}, {}, {"time": "obs[0]"}, {})
-    assert _translate_expr_to_c("k*time()", lookup) == "p[0]*t"
-    assert _translate_expr_to_c("k*time", lookup) == "p[0]*obs[0]"
-    assert _translate_expr_to_c("k*time( )*time", lookup) == "p[0]*t*obs[0]"
+    string translator (every model's since #803, until the expression tree in
+    #1919) needed the fix as much as the retired ``.net`` one; before it, it
+    compiled all three `time` tokens below to the observable's slot."""
+    lookup = _c_names({"k": "p[0]"}, {}, {"time": "obs[0]"}, {})
+    assert _rate_law_c("k*time()", lookup) == "p[0]*t"
+    assert _rate_law_c("k*time", lookup) == "p[0]*obs[0]"
+    assert _rate_law_c("k*time( )*time", lookup) == "p[0]*t*obs[0]"
 
 
 def test_no_scalar_named_time_is_unchanged(tmp_path):

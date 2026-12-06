@@ -912,10 +912,21 @@ void NetworkModel::set_concentration(const std::string &name, double value) {
     // GH #210 — setting a species to a literal value is a fresh initial-condition
     // assignment (its θ-derivative is 0), NOT a carried-over dynamics state, so
     // it does NOT mark the state dirty: a reset()+set_concentration() IC setup
-    // must still get fresh forward-sensitivity seeding. It does invalidate any
-    // pending carry-over seed, since that seed assumed this species' prior value
-    // (carry-over perturbations are set_param, not set_concentration — ADR-0052).
-    clear_pending_sens_seed();
+    // must still get fresh forward-sensitivity seeding. On a state that carries
+    // a pending seed, the write replaces only this species' row of it, with the
+    // literal's 0: every other species is still the prior phase's x(θ), with
+    // the derivative that phase left (issue #1950), as a parameter_scan
+    // on_point hook's literal dose measures. Model.declare_ic_sensitivity
+    // writes a declared row over the 0.
+    auto &seed = impl_->pending_sens_seed;
+    const std::size_t np = impl_->pending_sens_seed_param_names.size();
+    const auto row = static_cast<std::size_t>(it->second);
+    if (np > 0 && seed.size() == impl_->species.size() * np) {
+        std::fill(seed.begin() + static_cast<std::ptrdiff_t>(row * np),
+                  seed.begin() + static_cast<std::ptrdiff_t>((row + 1) * np), 0.0);
+    } else {
+        clear_pending_sens_seed();
+    }
 }
 
 void NetworkModel::set_species_continuous(int species_idx0) {

@@ -228,7 +228,11 @@ TABLE_KINK_SPEC = Spec(
 # #1802: an integer-power state switch, compiled. A = 1 + eps*t crosses
 # c^(1/3) at t* = 2. The thresholds c are the issue's thr**3 (the platform's
 # pow) for thr 6 ulp either side of 1 + 2e-8 - ulp, written as literals so every
-# platform has the same rows; offset 0 is the issue's own c.
+# platform has the same rows; offset 0 is the issue's own c. Until #1802 was
+# fixed the compiled run computed Aobs^3 with pow(), and ExprTk by repeated
+# multiplication, and at 5 of the offsets the two took opposite sides at the A
+# the run froze at, so it never took the switch. Since then it computes what
+# ExprTk does, and both engines run alike.
 CUBE_NET = """\
 begin parameters
     1 eps 1e-8
@@ -259,9 +263,9 @@ CUBE_SPEC = Spec(
     x0=lambda p: {"A()": 1, "Y()": 0},
 )
 
-#: c by ulp offset of thr. On macOS arm64 and Linux x86_64 alike the compiled
-#: run never takes the switch at -5, -3, 0, +3 and +6 (#1802); at every offset
-#: both engines take it about 7e-13 of A late (#1989).
+#: c by ulp offset of thr. At every offset both engines take the switch about
+#: 7e-13 of A late (#1989). Before #1802's fix the compiled run never took it
+#: at -5, -3, 0, +3 and +6, on macOS arm64 and Linux x86_64 alike.
 CUBE_C = {
     -6: 1.0000000599999967,
     -5: 1.0000000599999974,
@@ -277,7 +281,6 @@ CUBE_C = {
     5: 1.000000060000004,
     6: 1.0000000600000047,
 }
-CUBE_NEVER = (-5, -3, 0, 3, 6)
 #: The control: at eps = 1e-2 an ulp of A moves t* by 2e-14, and both engines
 #: take the switch on time.
 CUBE_CONTROL = {"eps": 1e-2, "c": 1.0612079999999993}
@@ -288,20 +291,11 @@ def _cube_row(c: float) -> str:
 
 
 CUBE_KNOWN = {
-    **{
-        f"{_cube_row(c)}|rtol=1e-10,grid=u2,sens=none,engine=ode-interpreted": Known(
-            1989, AssertionError, "a slowly crossed state switch is taken 7e-13 of A late"
-        )
-        for c in CUBE_C.values()
-    },
-    **{
-        f"{_cube_row(c)}|rtol=1e-10,grid=u2,sens=none,engine=ode-compiled": (
-            Known(1802, AssertionError, "pow() and ExprTk disagree on the side: never switched")
-            if k in CUBE_NEVER
-            else Known(1989, AssertionError, "a slowly crossed state switch is taken late")
-        )
-        for k, c in CUBE_C.items()
-    },
+    f"{_cube_row(c)}|rtol=1e-10,grid=u2,sens=none,engine={engine}": Known(
+        1989, AssertionError, "a slowly crossed state switch is taken 7e-13 of A late"
+    )
+    for engine in ("ode-interpreted", "ode-compiled")
+    for c in CUBE_C.values()
 }
 
 # #1836: a switch late in a long run, where the doubles are coarse.
@@ -460,8 +454,9 @@ CASES = (
         spec_rows=(CUBE_CONTROL,),
         note=(
             "#1802: Y is made at kb once Aobs^3 > c, with A = 1 + eps*t crossing at t* = 2. "
-            "Compiled, pow() and ExprTk's residual disagree about the side at the stalled A, "
-            "and the switch is never taken (Y = 0 for 0.15). Both engines also take it 7e-13 "
+            "Compiled, pow() and ExprTk's residual disagreed about the side at the stalled A, "
+            "and the switch was never taken (Y = 0 for 0.15), until the C raised to an integer "
+            "power as ExprTk does. Both engines take it 7e-13 "
             "of A late at eps = 1e-8 (#1989). k_state is 1e5: one ulp of A moves t* by "
             "2.2e-8 there, Y by 6.6e-8, 4e3 times the tolerance at rtol 1e-10, so 1e5 allows "
             "about 20 ulp. For the same reason the case runs at rtol 1e-10 only."

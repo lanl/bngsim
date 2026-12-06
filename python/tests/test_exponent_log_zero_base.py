@@ -463,7 +463,7 @@ class TestBothEmitters:
         assert c is not None
         assert (
             "((y[0] == 0.0) && (p[0] > 0.0))) ? (0.0) : "
-            "(pow(y[0], p[0])*((log(y[0]))*(log(y[0]))))" in c
+            "(pow(y[0], p[0])*bngsim_ipow(log(y[0]), 2))" in c
         )
         assert "Eq(" not in c
 

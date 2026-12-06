@@ -26,7 +26,7 @@ import re
 import bngsim
 import numpy as np
 import pytest
-from bngsim._codegen import _BUILTIN_IDENT_MAP, _CODEGEN_PRELUDE_LINES
+from bngsim._codegen import _CODEGEN_PRELUDE_LINES, _expr_to_c
 
 NET = """begin parameters
     1 a  {a!r}  # Constant
@@ -86,7 +86,9 @@ def test_the_helper_is_in_every_generated_source():
 
 
 def test_the_engine_name_maps_to_the_helper():
-    assert _BUILTIN_IDENT_MAP["mratio"] == ("bngsim_mratio", False)
+    assert _expr_to_c("mratio(a, b, z)", ["a", "b", "z"], [], [], []) == (
+        "bngsim_mratio(p[0], p[1], p[2])"
+    )
 
 
 # ── The port computes what the C++ computes ──────────────────────────────────

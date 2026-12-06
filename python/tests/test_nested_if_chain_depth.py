@@ -2,10 +2,11 @@
 
 A table of values over time is a chain of nested ``if()``s, one link a day:
 ``if(time()<=1, v1, if(time()<=2, v2, ... 0))``. The Mallela 2024 ``phoenix``
-model's ``v_rate()`` is 340 of them. The C of the rate law (``_replace_if_calls``)
-and of its derivative (the C printer's ``Piecewise``) wrote each link inside the
-one before it, two brackets deeper, and passed clang's limit of 256 brackets at
-128 links. A forward-sensitivity run, which needs the compiled right-hand side,
+model's ``v_rate()`` is 340 of them. The C of the rate law
+(``_replace_if_calls``, now the expression tree's C printer, ``_expr_c``) and of
+its derivative (the C printer's ``Piecewise``) wrote each link inside the one
+before it, two brackets deeper, and passed clang's limit of 256 brackets at 128
+links. A forward-sensitivity run, which needs the compiled right-hand side,
 failed to build with "bracket nesting level exceeded maximum of 256"; a plain
 run fell back to the interpreter. GCC has no such limit, so the C is measured
 here as well as compiled.
@@ -132,6 +133,12 @@ S5 = -0.015 * A5
 
 # ── The C of an if() ──────────────────────────────────────────────────────────
 
+_NAMES = cg._c_names({n: n for n in "abcdefpqrxyz"}, {}, {}, {})
+
+
+def _if_c(expr: str) -> str:
+    return cg._rate_law_c(expr, _NAMES)
+
 
 @pytest.mark.parametrize(
     "expr, expect",
@@ -139,14 +146,14 @@ S5 = -0.015 * A5
         ("if(a,b,c)", "((a) ? (b) : (c))"),
         ("if(a,b,if(c,d,e))", "((a) ? (b) : (c) ? (d) : (e))"),
         ("if(a, b, if (c, d, if(x, y, z)) )", "((a) ? (b) : (c) ? (d) : (x) ? (y) : (z))"),
-        ("1+if(a,b,if(c,d,e))*if(p,q,r)", "1+((a) ? (b) : (c) ? (d) : (e))*((p) ? (q) : (r))"),
+        ("1+if(a,b,if(c,d,e))*if(p,q,r)", "1.0+((a) ? (b) : (c) ? (d) : (e))*((p) ? (q) : (r))"),
         # In brackets that hold nothing else.
         ("if(a,b,(if(c,d,e)))", "((a) ? (b) : (c) ? (d) : (e))"),
         ("if(a,b, ( (if(c,d,(if(x,y,z)))) ) )", "((a) ? (b) : (c) ? (d) : (x) ? (y) : (z))"),
     ],
 )
 def test_an_if_that_is_all_of_the_false_branch_continues_the_chain(expr, expect):
-    assert cg._replace_if_calls(expr) == expect
+    assert _if_c(expr) == expect
 
 
 @pytest.mark.parametrize(
@@ -155,15 +162,16 @@ def test_an_if_that_is_all_of_the_false_branch_continues_the_chain(expr, expect)
         # In the true branch, or in the condition.
         ("if(a,if(c,d,e),f)", "((a) ? (((c) ? (d) : (e))) : (f))"),
         ("if(if(a,b,c),d,e)", "((((a) ? (b) : (c))) ? (d) : (e))"),
-        # Part of the false branch, not all of it.
-        ("if(a,b,if(c,d,e)*2)", "((a) ? (b) : (((c) ? (d) : (e))*2))"),
+        # Part of the false branch, not all of it. The tree keeps no bracket
+        # that changes nothing, so the written ones go.
+        ("if(a,b,if(c,d,e)*2)", "((a) ? (b) : (((c) ? (d) : (e))*2.0))"),
         ("if(a,b,if(c,d,e)+if(p,q,r))", "((a) ? (b) : (((c) ? (d) : (e))+((p) ? (q) : (r))))"),
-        ("if(a,b,(if(c,d,e))*2)", "((a) ? (b) : ((((c) ? (d) : (e)))*2))"),
-        ("if(a,b,(if(c,d,e))+(x))", "((a) ? (b) : ((((c) ? (d) : (e)))+(x)))"),
+        ("if(a,b,(if(c,d,e))*2)", "((a) ? (b) : (((c) ? (d) : (e))*2.0))"),
+        ("if(a,b,(if(c,d,e))+(x))", "((a) ? (b) : (((c) ? (d) : (e))+x))"),
     ],
 )
 def test_any_other_if_in_an_if_is_nested_as_before(expr, expect):
-    assert cg._replace_if_calls(expr) == expect
+    assert _if_c(expr) == expect
 
 
 def test_a_chain_reads_its_comparisons_as_the_nested_form_did():
@@ -542,13 +550,14 @@ def test_a_source_nested_past_clangs_limit_builds_under_clang(
 @needs_clang
 def test_a_failed_build_is_called_the_compiled_right_hand_side(tmp_path, clang, monkeypatch):
     # erf() has no analytic derivative here, so the build is of the right-hand
-    # side alone. A limit of 24 is below the 40 brackets of its rate law, and
+    # side alone. A limit of 24 is below the 40 brackets of its rate law (a
+    # right-nested sum, whose brackets change the rounding and so stay), and
     # above what the system headers nest (20 with _FORTIFY_SOURCE in glibc's
     # <stdlib.h>), which the toolchain probe built after a failure includes: a
     # probe that failed too would make the failure the toolchain's.
     monkeypatch.setattr(cg._toolchain, "_verdicts", {})
     monkeypatch.setenv("CC", f"{shlex.quote(_CLANG)} -fbracket-depth=24")
-    law = "k*erf(Atot)*" + "(" * 40 + "Atot" + ")" * 40
+    law = "k*erf(Atot)*" + "(Atot+" * 40 + "Atot" + ")" * 40
     model = _load(tmp_path, _deep_net("1").replace("k*v_rate()", law))
     with pytest.raises(bngsim.CodegenBuildError) as err:
         _sensitivity(model)

@@ -1873,8 +1873,13 @@ class GroupSharer {
     explicit GroupSharer(const std::string &text) : text_(text) {}
 
     // The program, or "" where the text compiles as it is. `taken` says
-    // whether a name is the model's.
-    template <class Taken> std::string program(const Taken &taken) {
+    // whether a name is the model's. `literal(text, value)` says whether
+    // ExprTk folds `text` to a constant when it compiles it, and to what,
+    // where `text` reads each repeated group in it as a name that `hold(name,
+    // constant, value)` has declared first: a constant of that value, or a
+    // variable.
+    template <class Taken, class Hold, class Literal>
+    std::string program(const Taken &taken, const Hold &hold, const Literal &literal) {
         if (!plain()) {
             return {};
         }
@@ -1883,19 +1888,39 @@ class GroupSharer {
         if (!parse(i, root, /*depth=*/0) || i != text_.size()) {
             return {};
         }
+        prefix_ = "bngsim_cse";
+        while (prefix_taken(taken)) {
+            prefix_ += "x";
+        }
+        // A group ExprTk folds to a constant, `(-3)`, `sqrt(9)` or `(1-1)*y`,
+        // stays as it is written: as a variable it would be no constant to
+        // ExprTk, which then computes what reads it another way. `A^(-3)` is
+        // 1/(A*A*A) to ExprTk, and A^c for a variable c is std::pow, which
+        // parts from that in the last bit, so the residual and the condition
+        // it stands for could take opposite sides of the switch (lanl/bngsim
+        // #1802). ExprTk is asked of each repeated group, inner ones first
+        // (a group's id is given as it closes), with each repeated group in it
+        // read as it will be: a variable if it is shared, the constant it
+        // folds to if not. So each group is compiled once, at the length of
+        // its own text. That its readers fold otherwise around a group that is
+        // shared is lanl/bngsim #2174.
+        folds_.assign(bodies_.size(), 0);
         bool any = false;
         for (size_t id = 0; id < bodies_.size(); ++id) {
-            if (shared(id)) {
+            if (!repeated(id)) {
+                continue;
+            }
+            double value = 0.0;
+            if (literal(held(bodies_[id]), value)) {
+                folds_[id] = 1;
+                hold(prefix_ + std::to_string(id), true, value);
+            } else {
                 any = true;
-                break;
+                hold(prefix_ + std::to_string(id), false, 0.0);
             }
         }
         if (!any) {
             return {};
-        }
-        prefix_ = "bngsim_cse";
-        while (prefix_taken(taken)) {
-            prefix_ += "x";
         }
         defined_.assign(bodies_.size(), 0);
         std::string out;
@@ -1910,6 +1935,7 @@ class GroupSharer {
     std::vector<int> count_;          // occurrences, by id
     std::unordered_map<std::string, size_t> ids_;
     std::vector<std::string> names_; // identifiers in the text
+    std::vector<char> folds_;        // ExprTk folds the group to a constant, by id
     std::vector<char> defined_;
     std::string prefix_;
 
@@ -1998,9 +2024,12 @@ class GroupSharer {
         return false;
     }
 
-    // Computed once: read more than once, and more than a name or a number in
-    // brackets.
-    bool shared(size_t id) const {
+    // Computed once: read more than once, more than a name or a number in
+    // brackets, and no constant to ExprTk.
+    bool shared(size_t id) const { return repeated(id) && folds_[id] == 0; }
+
+    // Read more than once, and more than a name or a number in brackets.
+    bool repeated(size_t id) const {
         if (count_[id] < 2) {
             return false;
         }
@@ -2104,6 +2133,31 @@ class GroupSharer {
         return depth == 0;
     }
 
+    // `body` as ExprTk will read it in the program: each repeated group in it
+    // as its name, each other one written out.
+    std::string held(const std::string &body) const {
+        std::string out;
+        out.reserve(body.size());
+        for (size_t i = 0; i < body.size(); ++i) {
+            if (body[i] != kOpen) {
+                out += body[i];
+                continue;
+            }
+            const size_t end = body.find(kClose, i);
+            const size_t id = std::stoul(body.substr(i + 1, end - i - 1));
+            i = end;
+            if (repeated(id)) {
+                out += '(';
+                out += prefix_;
+                out += std::to_string(id);
+                out += ')';
+            } else {
+                out += held(bodies_[id]);
+            }
+        }
+        return out;
+    }
+
     // `body` with each group and call written back: a shared one as its
     // variable (defined into `defs` first, after the ones it reads), the others
     // as they were.
@@ -2140,8 +2194,29 @@ class GroupSharer {
 
 int ExprTkEvaluator::compile_preprocessed_shared(const std::string &preprocessed_expr) {
     GroupSharer sharer(preprocessed_expr);
+    // The repeated groups, each a constant or a variable as the program reads
+    // it, for the sharer's questions to ExprTk.
+    Impl::SymbolTable held;
     const std::string program = sharer.program(
-        [this](const std::string &name) { return impl_->symbol_table.symbol_exists(name); });
+        [this](const std::string &name) { return impl_->symbol_table.symbol_exists(name); },
+        [&held](const std::string &name, bool constant, double value) {
+            if (constant) {
+                held.add_constant(name, value);
+            } else {
+                held.create_variable(name, 0.0);
+            }
+        },
+        [this, &held](const std::string &text, double &value) {
+            Impl::Expression group;
+            group.register_symbol_table(impl_->symbol_table);
+            group.register_symbol_table(held);
+            if (!impl_->acquire_parser().compile(text, group) ||
+                !exprtk::expression_helper<double>::is_literal(group)) {
+                return false;
+            }
+            value = group.value();
+            return true;
+        });
     if (program.empty()) {
         return compile_preprocessed(preprocessed_expr);
     }

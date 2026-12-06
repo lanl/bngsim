@@ -244,11 +244,18 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="store_true", help="print the version and exit")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
+    parser.add_argument("--sbml-test-suite", action="store_true", help=_SBML_TEST_SUITE_HELP)
     # A --json after the command is the same flag. SUPPRESS, so a subcommand's
     # default cannot overwrite one given before the command.
     common = _Parser(add_help=False)
     common.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="print one JSON object"
+    )
+    common.add_argument(
+        "--sbml-test-suite",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=_SBML_TEST_SUITE_HELP,
     )
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", parser_class=_Parser)
 
@@ -365,6 +372,51 @@ def _build_parser() -> argparse.ArgumentParser:
     _SUBPARSERS.clear()
     _SUBPARSERS.update(sub.choices)
     return parser
+
+
+#: ``--sbml-test-suite``'s help, wherever the option is taken (issue #2177).
+_SBML_TEST_SUITE_HELP = (
+    "load an SBML or Antimony MODEL in the SBML Test Suite's conventions, as "
+    "BNGSIM_SBML_TEST_SUITE=1 does: the avogadro csymbol is the SBML spec's "
+    "6.02214179e23, not the SI 6.02214076e23. The record says sbml_test_suite: true"
+)
+
+#: The commands that load a MODEL, and so take ``--sbml-test-suite``.
+_MODEL_COMMANDS = frozenset(
+    {
+        "inspect",
+        "run",
+        "check",
+        "run-until",
+        "run-batch",
+        "parameter-scan",
+        "steady-state",
+        "steady-state-batch",
+        "steady-states",
+    }
+)
+
+
+@contextlib.contextmanager
+def _sbml_test_suite_env(on: bool) -> Iterator[None]:
+    """``BNGSIM_SBML_TEST_SUITE=1`` for the command, where ``--sbml-test-suite``
+    asks for it, and the variable as it was afterwards. The variable, not a
+    keyword, so every SBML load the command makes follows it: a BioModels
+    entry's and a check's reruns too."""
+    if not on:
+        yield
+        return
+    from bngsim._sbml_loader import SBML_TEST_SUITE_ENV
+
+    before = os.environ.get(SBML_TEST_SUITE_ENV)
+    os.environ[SBML_TEST_SUITE_ENV] = "1"
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop(SBML_TEST_SUITE_ENV, None)
+        else:
+            os.environ[SBML_TEST_SUITE_ENV] = before
 
 
 def _checks_help() -> str:
@@ -1251,6 +1303,16 @@ def _load_model(args: argparse.Namespace) -> Any:
         ):
             if given:
                 _refuse(f"{flag} is for a BioModels id, and {args.model!r} is not one", flag)
+        if getattr(args, "sbml_test_suite", False):
+            from bngsim._model import _LOAD_DISPATCH
+
+            suffix = pathlib.Path(args.model).suffix.lower()
+            if _LOAD_DISPATCH.get(suffix) in ("from_net", "from_bngl"):
+                _refuse(
+                    f"--sbml-test-suite is for an SBML or Antimony model, and "
+                    f"{args.model!r} is a {suffix} file",
+                    "--sbml-test-suite",
+                )
         return Model.load(args.model)
     try:
         experiment = getattr(args, "experiment", None)
@@ -3460,6 +3522,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         as_json = bool(getattr(args, "json", False))
         _AS_JSON[0] = as_json
+        suite = bool(getattr(args, "sbml_test_suite", False))
         if args.version:
             import bngsim
 
@@ -3473,13 +3536,20 @@ def main(argv: list[str] | None = None) -> int:
                 f"a command is required: one of {', '.join(_ALL_COMMANDS)}",
                 parser.format_usage().rstrip(),
             )
+        if suite and args.command not in _MODEL_COMMANDS:
+            raise _CommandLineError(
+                f"--sbml-test-suite is for a command that loads an SBML model, and "
+                f"`bngsim {args.command}` loads none",
+                _SUBPARSERS[args.command].format_usage().rstrip(),
+                "--sbml-test-suite",
+            )
         failed: BaseException | None = None
         code = EXIT_OK
         with _stderr_captured(as_json) as log:
             try:
                 with _stdout_to_stderr() as emit:
                     try:
-                        with _command_deadline(args):
+                        with _command_deadline(args), _sbml_test_suite_env(suite):
                             payload, text = _COMMANDS[args.command](args)
                     except _NotOk as not_ok:
                         # A finished check that is not ok, or a steady state

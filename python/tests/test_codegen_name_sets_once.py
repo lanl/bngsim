@@ -111,7 +111,8 @@ def test_the_names_found_are_the_ones_named():
 # _tables(dict) builds with bends_analytic=True: the terms, or the refusal. The
 # zero-base laws (0^...) reach _prepare_zero_bases with a power whose base is exactly zero, so
 # its narrowed `constants` decides them; zeta, and a bare pi, are no symbol of the
-# model (ExprTk's constant is _pi).
+# model (ExprTk's constant is _pi). A constant integer power is written as ExprTk
+# multiplies it out since #1802 (bngsim_ipow), where main wrote a product.
 MAIN = {
     "beta*Itot": ([(0, "obs[0]")], None),
     "kd*Itot*Atot": (
@@ -174,7 +175,7 @@ MAIN = {
                 "((((obs[0] - p[0] <= 0.0)) ? (1.0) : (0.0))/2.0 + (((obs[0] - p[0] < 0.0)) ?"
                 " (1.0) : (0.0))/2.0)/p[1]",
             ),
-            (1, "-fmax(obs[0], p[0])/((p[1])*(p[1]))"),
+            (1, "-fmax(obs[0], p[0])/bngsim_ipow(p[1], 2)"),
         ],
         None,
     ),
@@ -215,7 +216,7 @@ MAIN_WITH_WEIGHTS = {
     "abs(Itot-beta)*kf": (
         [
             (0, "-p[1]*((double)((0.0 < (obs[0] - p[0])) - ((obs[0] - p[0]) < 0.0)))"),
-            (1, "fabs(obs[0] - p[0])"),
+            (1, "bngsim_abs(obs[0] - p[0])"),
             (
                 0,
                 "(p[1]*((double)((0.0 < (obs[0] - p[0])) - ((obs[0] - p[0]) < 0.0)))) *"
@@ -226,7 +227,7 @@ MAIN_WITH_WEIGHTS = {
     ),
     "max(Itot, 0)^2*kf": (
         [
-            (1, "((fmax(0.0, obs[0]))*(fmax(0.0, obs[0])))"),
+            (1, "bngsim_ipow(fmax(0.0, obs[0]), 2)"),
             (
                 0,
                 "(2.0*p[1]*((((obs[0] >= 0.0)) ? (1.0) : (0.0))/2.0 + (((obs[0] > 0.0)) ?"
@@ -238,7 +239,7 @@ MAIN_WITH_WEIGHTS = {
     "beta*Itot": ([(0, "obs[0]"), (0, "(p[0]) * (1.0/p[3])")], None),
     "abs(Itot)*kf": (
         [
-            (1, "fabs(obs[0])"),
+            (1, "bngsim_abs(obs[0])"),
             (0, "(p[1]*((double)((0.0 < (obs[0])) - ((obs[0]) < 0.0)))) * (1.0/p[3])"),
         ],
         None,

@@ -113,13 +113,14 @@ def _emitted_under(seed: int, net: str) -> str:
 def test_the_combined_source_is_the_same_under_every_hash_seed(tmp_path):
     """Six processes, six seeds, one source. On main there were two, with
     ``2.0*pow(obs[0], 1.0)*p[0] + 2.0*obs[0]*p[1]`` in one and the two terms
-    the other way round in the other."""
+    the other way round in the other. (The power is ``bngsim_ipow(obs[0], 1)``
+    since #1802, ExprTk's multiplication.)"""
     net = tmp_path / "tie.net"
     net.write_text(NET)
     emitted = {seed: _emitted_under(seed, str(net)) for seed in _SEEDS}
     assert len(set(emitted.values())) == 1, emitted
     line = emitted[_SEEDS[0]].split("|", 1)[1]
-    assert "pow(obs[0], 1.0)" in line and "obs[0]*p[1]" in line
+    assert "bngsim_ipow(obs[0], 1)" in line and "obs[0]*p[1]" in line
 
 
 # A parameter that is an expression of others, kdd = pp·aa^2.0 + qq·aa^2. Its
@@ -297,7 +298,7 @@ def test_two_generators_with_one_key_are_told_apart_by_what_they_are(monkeypatch
 
 @pytest.mark.parametrize(
     "emitter, text",
-    [("exprtk", "2.0*((A)^(1.0))*p + 2*A*q"), ("c", "2.0*pow(A, 1.0)*p + 2.0*A*q")],
+    [("exprtk", "2.0*((A)^(1.0))*p + 2*A*q"), ("c", "2.0*bngsim_ipow(A, 1)*p + 2.0*A*q")],
 )
 def test_both_printers_of_the_jacobian_print_the_tied_sum_one_way(monkeypatch, emitter, text):
     """``sympy_to_exprtk`` writes the Jacobian the interpreter evaluates and
@@ -613,7 +614,7 @@ def test_the_key_of_a_set_like_operation_is_one_whichever_way_its_arguments_are_
     [
         ("1 - 4*p", "1.0 - 4.0*p", "1 - 4*p"),
         ("-x*y/2", "-x*y/2.0", "-x*y/2"),
-        ("-2*x/p**2", "-2.0*x/((p)*(p))", "-2*x/((p)^(2))"),
+        ("-2*x/p**2", "-2.0*x/bngsim_ipow(p, 2)", "-2*x/((p)^(2))"),
         (
             "x/2 - (y - z)/(2*(1 - 4*p))",
             "x/2.0 - (y - z)/(2.0 - 8.0*p)",
@@ -625,7 +626,8 @@ def test_the_key_of_a_set_like_operation_is_one_whichever_way_its_arguments_are_
 )
 def test_a_product_with_a_sign_is_printed_as_it_was(text, c, exprtk):
     """Control. The text the two printers of the Jacobian give a product with
-    a negative coefficient, which is main's. sympy hands such a coefficient
+    a negative coefficient, which is main's (but for a power, which is ExprTk's
+    multiplication since #1802). sympy hands such a coefficient
     over as -1 and its size, and a product given back to its printer that way
     is printed ``-1.0*4.0*p``: a first version of the factor order did, and
     changed the sensitivity source of 117 corpus models of 203."""

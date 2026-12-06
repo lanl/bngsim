@@ -193,7 +193,7 @@ class TestBothRhsEmitters:
         c = generate_rhs_from_model(bngsim.Model.from_net(log_net))
         body = [ln for ln in c.splitlines() if "logterm" in ln and "func[" in ln]
         assert body, "no function body emitted for logterm"
-        assert "== 0.0" in body[0] and "?" in body[0]
+        assert "==0.0" in body[0].replace(" ", "") and "?" in body[0]
 
     def test_the_two_engines_integrate_to_the_same_trajectory(self, log_net):
         """The fix is only worth having if it lands identically on both paths:

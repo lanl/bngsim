@@ -156,19 +156,22 @@ class BngsimStageError(Exception):
         self.stage = stage
 
 
-def build_bngsim_series(sbml_path, settings):
+def build_bngsim_series(sbml_path, settings, *, sbml_test_suite=None):
     """Load an SBML model and integrate it at the shared tolerances.
 
     Returns ``(_BngsimSeries, n_points)`` — the ``EngineSeries`` the shared
     grader / CSV writer reads. Raises :class:`BngsimStageError` on a load or
     simulation failure (``stage`` records which), leaving the fail-closed policy
     to the caller. This is the single load+integrate path shared by the grading
-    adapter and the test-runner wrapper, so both run bngsim identically."""
+    adapter and the test-runner wrapper, so both run bngsim identically.
+
+    ``sbml_test_suite`` is ``Model.from_sbml``'s (GH #2177): ``True`` loads in the
+    suite's conventions, ``None`` follows ``BNGSIM_SBML_TEST_SUITE``."""
     import bngsim
 
     n_points = settings["steps"] + 1
     try:
-        model = bngsim.Model.from_sbml(str(sbml_path))
+        model = bngsim.Model.from_sbml(str(sbml_path), sbml_test_suite=sbml_test_suite)
     except Exception as e:
         raise BngsimStageError("load_fail", _without_path(e, sbml_path)) from e
 

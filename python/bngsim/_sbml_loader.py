@@ -1990,7 +1990,49 @@ import math as _math  # noqa: E402  (kept near its only consumer below)
 # the older 6.02214179e23 into their references, so the cases that probe the
 # avogadro magnitude to full precision (00960/00961/01323) sit 1.7e-7 off our
 # value and stay failing — a deliberate physical-correctness choice, not a bug.
+# A load in the SBML Test Suite conventions (``sbml_test_suite=True``, issue
+# #2177) folds the csymbol to the spec's value instead. ``_NA`` never changes:
+# no SBML document reads it.
 _AVOGADRO = 6.02214076e23
+_AVOGADRO_SBML_SPEC = 6.02214179e23
+
+# The value the csymbol folds to in the build in progress: set by the build,
+# which runs in a context of its own, so a load never sees another load's value.
+_AVOGADRO_IN_EFFECT: contextvars.ContextVar[float] = contextvars.ContextVar(
+    "_AVOGADRO_IN_EFFECT", default=_AVOGADRO
+)
+
+#: The environment variable that turns the SBML Test Suite conventions on for
+#: every SBML load that does not pass ``sbml_test_suite=`` (issue #2177).
+SBML_TEST_SUITE_ENV = "BNGSIM_SBML_TEST_SUITE"
+
+
+def _sbml_test_suite_mode(requested: bool | None) -> bool:
+    """Whether a load follows the SBML Test Suite's conventions: *requested*
+    where the caller passed it, else ``BNGSIM_SBML_TEST_SUITE`` (``1`` on, unset,
+    empty or ``0`` off). Any other value is refused, so a typo does not load
+    the model in conventions the caller did not mean."""
+    if requested is not None:
+        if not isinstance(requested, bool):
+            from bngsim._exceptions import ArgumentTypeError
+
+            raise ArgumentTypeError(
+                f"sbml_test_suite= takes True, False or None, not {requested!r}",
+                details={"argument": "sbml_test_suite", "value": repr(requested)},
+            )
+        return requested
+    import os
+
+    value = os.environ.get(SBML_TEST_SUITE_ENV, "").strip()
+    if value in ("", "0"):
+        return False
+    if value == "1":
+        return True
+    raise UsageError(
+        f"{SBML_TEST_SUITE_ENV}={value!r}: set it to 1 for the SBML Test Suite's "
+        "conventions, or to 0 or nothing for BNGsim's own",
+        details={"variable": SBML_TEST_SUITE_ENV, "value": value},
+    )
 
 
 def _flatten_assoc_chain(node: libsbml.ASTNode, op_type: int) -> list:
@@ -2026,7 +2068,7 @@ def _eval_ast_numeric(
     func_defs: dict | None = None,
     *,
     time_value: float | None = 0.0,
-    avogadro_value: float | None = _AVOGADRO,
+    avogadro_value: float | None | contextvars.ContextVar[float] = _AVOGADRO_IN_EFFECT,
     rateof_resolver: Callable[[str, dict], float | None] | None = None,
 ) -> float | None:
     """Evaluate a MathML AST node numerically.
@@ -2048,7 +2090,8 @@ def _eval_ast_numeric(
     path instead of treating ``time`` as the literal 0.
 
     ``avogadro_value`` is what an ``AST_NAME_AVOGADRO`` csymbol folds to.
-    It defaults to Avogadro's number so an initialAssignment / assignment rule
+    It defaults to Avogadro's number, the value of the load in progress
+    (``_AVOGADRO_IN_EFFECT``), so an initialAssignment / assignment rule
     that reads ``avogadro`` resolves at load instead of staying at its default.
     Pass ``avogadro_value=None`` from the event delay/priority fold so the
     constant stays on the dynamic-expression path — folding it to a static
@@ -2081,6 +2124,8 @@ def _eval_ast_numeric(
     if t == libsbml.AST_NAME_TIME:
         return time_value
     if t == libsbml.AST_NAME_AVOGADRO:
+        if isinstance(avogadro_value, contextvars.ContextVar):
+            return avogadro_value.get()
         return avogadro_value
 
     # Constants
@@ -3999,7 +4044,12 @@ def _apply_compartment_size_overrides(doc, compartment_sizes: dict, source: str)
             raise UsageError(f"compartment_sizes['{cid}']: libsbml rejected size {size!r}")
 
 
-def load_sbml(path: str | Path, compartment_sizes: dict | None = None):
+def load_sbml(
+    path: str | Path,
+    compartment_sizes: dict | None = None,
+    *,
+    sbml_test_suite: bool | None = None,
+):
     """Load an SBML .xml file into a BNGsim NetworkModel.
 
     Uses libsbml directly to parse the SBML document.  Previous versions
@@ -4008,7 +4058,11 @@ def load_sbml(path: str | Path, compartment_sizes: dict | None = None):
     (segfault in getSBMLString after ~200 loads in a single process).
     The direct libsbml path handles all SBML semantics correctly and
     is both faster and safer.
+
+    ``sbml_test_suite`` loads in the SBML Test Suite's conventions (issue
+    #2177); ``None`` reads ``BNGSIM_SBML_TEST_SUITE``.
     """
+    conventions = _sbml_test_suite_mode(sbml_test_suite)
     path = Path(path)
     if not path.exists():
         raise MissingFileError(f"SBML file not found: {path}", path)
@@ -4026,14 +4080,27 @@ def load_sbml(path: str | Path, compartment_sizes: dict | None = None):
     if compartment_sizes:
         _apply_compartment_size_overrides(doc, compartment_sizes, str(path))
     parse_sec = time.perf_counter() - t0
-    model = _build_model_from_sbml_doc(doc)
+    model = _build_model_from_sbml_doc(doc, sbml_test_suite=conventions)
     model._libsbml_parse_sec = parse_sec
-    _record_source(model, "sbml", path=path, compartment_sizes=_sizes_set(compartment_sizes))
+    _record_source(
+        model,
+        "sbml",
+        path=path,
+        compartment_sizes=_sizes_set(compartment_sizes),
+        sbml_test_suite=conventions or None,
+    )
     return model
 
 
-def load_sbml_string(text: str, compartment_sizes: dict | None = None):
-    """Load an SBML model from an XML string."""
+def load_sbml_string(
+    text: str,
+    compartment_sizes: dict | None = None,
+    *,
+    sbml_test_suite: bool | None = None,
+):
+    """Load an SBML model from an XML string (``sbml_test_suite``: as for
+    :func:`load_sbml`)."""
+    conventions = _sbml_test_suite_mode(sbml_test_suite)
     # libSBML parse phase (shared C++ core) — readSBML* + doc-level error check.
     # Timed here and stamped on the model; the doc → _core interpretation and the
     # analytical-Jacobian derivation are timed separately inside _build (T-instr).
@@ -4056,9 +4123,15 @@ def load_sbml_string(text: str, compartment_sizes: dict | None = None):
     if compartment_sizes:
         _apply_compartment_size_overrides(doc, compartment_sizes, "<string>")
     parse_sec = time.perf_counter() - t0
-    model = _build_model_from_sbml_doc(doc)
+    model = _build_model_from_sbml_doc(doc, sbml_test_suite=conventions)
     model._libsbml_parse_sec = parse_sec
-    _record_source(model, "sbml", text=text, compartment_sizes=_sizes_set(compartment_sizes))
+    _record_source(
+        model,
+        "sbml",
+        text=text,
+        compartment_sizes=_sizes_set(compartment_sizes),
+        sbml_test_suite=conventions or None,
+    )
     return model
 
 
@@ -4240,19 +4313,35 @@ def antimony_file_sbml(path: str | Path, *, warn: bool = True) -> str:
     return str(sbml_str)
 
 
-def load_antimony_via_sbml(path: str | Path, compartment_sizes: dict | None = None):
+def load_antimony_via_sbml(
+    path: str | Path,
+    compartment_sizes: dict | None = None,
+    *,
+    sbml_test_suite: bool | None = None,
+):
     """Load an Antimony .ant file by converting to SBML first."""
     path = Path(path)
     if not path.exists():
         _import_antimony()
         raise MissingFileError(f"Antimony file not found: {path}", path)
     sbml_str = antimony_file_sbml(path)
-    model = load_sbml_string(sbml_str, compartment_sizes)
-    _record_source(model, "antimony", path=path, compartment_sizes=_sizes_set(compartment_sizes))
+    model = load_sbml_string(sbml_str, compartment_sizes, sbml_test_suite=sbml_test_suite)
+    _record_source(
+        model,
+        "antimony",
+        path=path,
+        compartment_sizes=_sizes_set(compartment_sizes),
+        sbml_test_suite=model._source.get("sbml_test_suite"),
+    )
     return model
 
 
-def load_antimony_string_via_sbml(text: str, compartment_sizes: dict | None = None):
+def load_antimony_string_via_sbml(
+    text: str,
+    compartment_sizes: dict | None = None,
+    *,
+    sbml_test_suite: bool | None = None,
+):
     """Load an Antimony model string by converting to SBML first."""
     ant = _import_antimony()
 
@@ -4273,8 +4362,14 @@ def load_antimony_string_via_sbml(text: str, compartment_sizes: dict | None = No
 
         raise ModelError("Antimony produced empty SBML", code="model.unreadable_file")
 
-    model = load_sbml_string(sbml_str, compartment_sizes)
-    _record_source(model, "antimony", text=text, compartment_sizes=_sizes_set(compartment_sizes))
+    model = load_sbml_string(sbml_str, compartment_sizes, sbml_test_suite=sbml_test_suite)
+    _record_source(
+        model,
+        "antimony",
+        text=text,
+        compartment_sizes=_sizes_set(compartment_sizes),
+        sbml_test_suite=model._source.get("sbml_test_suite"),
+    )
     return model
 
 
@@ -6622,14 +6717,17 @@ def sbml_rates_in_model_names(reactions: list[dict], renamed: dict[str, str]) ->
     return out
 
 
-def _build_model_from_sbml_doc(doc):
-    """Build a BNGsim Model from a parsed libsbml Document."""
+def _build_model_from_sbml_doc(doc, *, sbml_test_suite: bool = False):
+    """Build a BNGsim Model from a parsed libsbml Document, in the SBML Test
+    Suite's conventions where ``sbml_test_suite`` (issue #2177)."""
     # In a context of its own: what the build sets for the emitter
-    # (_RATEOF_CONSTANT_SYMBOLS) ends with it, however it ends.
-    return contextvars.copy_context().run(_build_model_from_sbml_doc_in_context, doc)
+    # (_RATEOF_CONSTANT_SYMBOLS, _AVOGADRO_IN_EFFECT) ends with it, however it ends.
+    return contextvars.copy_context().run(
+        _build_model_from_sbml_doc_in_context, doc, sbml_test_suite
+    )
 
 
-def _build_model_from_sbml_doc_in_context(doc):
+def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
     from bngsim._bngsim_core import ModelBuilder
     from bngsim._model import Model
     from bngsim._ssa_validation import SsaIssue
@@ -6639,6 +6737,8 @@ def _build_model_from_sbml_doc_in_context(doc):
     # covers steps 0–11-build (incl. builder.build()) and excludes jac + codegen,
     # which carry their own timers. libSBML parse is timed by the caller (T-instr).
     _interpret_t0 = time.perf_counter()
+    # The value every avogadro csymbol of this build folds to (issue #2177).
+    _AVOGADRO_IN_EFFECT.set(_AVOGADRO_SBML_SPEC if sbml_test_suite else _AVOGADRO)
 
     sbml_model = doc.getModel()
     if sbml_model is None:
@@ -13750,10 +13850,11 @@ def _ast_to_exprtk_recursive(node, func_defs, local_params):
     if t == libsbml.AST_CONSTANT_FALSE:
         return "0"
 
-    # Avogadro's number (AST type 307 in libsbml). SI-exact value — see the
-    # _AVOGADRO module constant and the C++ ``_NA`` registration.
+    # Avogadro's number (AST type 307 in libsbml). SI-exact value, or the
+    # spec's in the SBML Test Suite conventions — see the _AVOGADRO module
+    # constant and the C++ ``_NA`` registration.
     if t == libsbml.AST_NAME_AVOGADRO:
-        return _real_literal(_AVOGADRO)
+        return _real_literal(_AVOGADRO_IN_EFFECT.get())
 
     nc = node.getNumChildren()
 

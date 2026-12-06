@@ -61,6 +61,8 @@ from bngsim._codegen import (
     _translate_bngl_if_to_piecewise,
     builtin_constant_bindings,
 )
+from bngsim._expr_c import Folded, folded, int_power_c, multiplied_power
+from bngsim._expr_tree import parse
 
 logger = logging.getLogger("bngsim")
 
@@ -3271,8 +3273,9 @@ def sympy_to_exprtk(expr, *, rewrites: bool = True) -> str | None:
 #     fails the whole emission (``None``) rather than referencing an undefined C
 #     variable — same fail-safe contract as the rest of the module.
 #   * **C idioms.** ``^``→``pow``/repeated multiply, ``if(c,t,f)``→ternary,
-#     word logicals→``&&``/``||``/``!``, ``abs``→``fabs``, ``min``/``max``→
-#     ``fmin``/``fmax``, integers→double literals (no C integer division).
+#     word logicals→``&&``/``||``/``!``, ``abs``→``bngsim_abs`` (ExprTk's, which
+#     keeps the sign of -0.0), ``Min``/``Max``→ nested ``fmin``/``fmax``,
+#     integers→double literals (no C integer division).
 
 _SYMPY_FUNC_TO_C = {
     "exp": "exp",
@@ -3312,6 +3315,24 @@ class _CEmitError(Exception):
     ``sympy_to_c`` and converted to a ``None`` return (FD fallback)."""
 
 
+@functools.lru_cache(maxsize=4096)
+def _twin_folded(expr) -> Folded:
+    """What ExprTk makes of ``expr`` (:func:`bngsim._expr_c.folded`), printed
+    as the ExprTk twin (:func:`sympy_to_exprtk`) prints it: no constant where
+    it reads a symbol. A text the tree does not read is taken as the constant
+    SymPy says it is (NaN), so its power stays pow(), as it was before
+    #1802."""
+    if expr.free_symbols:
+        return Folded("other")
+    if not _printer_cache:
+        _printer_cache.append(_make_printer()())
+    try:
+        tree = parse(_printer_cache[0].doprint(expr))
+    except Exception:
+        return Folded("constant", math.nan)
+    return folded(tree)
+
+
 def _make_c_printer():
     """Build a C ``StrPrinter`` subclass (lazily, so sympy import stays
     optional). Mirrors ``_ExprTkPrinter`` term-for-term in C syntax; every
@@ -3334,17 +3355,18 @@ def _make_c_printer():
                 return f"(1.0/sqrt({self._print(b)}))"
             if e == -S.One:
                 return f"(1.0/({self._print(b)}))"
-            if e.is_Integer:
-                n = int(e)
-                # Small integer powers → repeated multiply (cheaper than pow(),
-                # mirrors the RHS codegen's power handling). Larger / fractional
-                # exponents fall through to pow().
-                if 1 <= n <= 4:
-                    bs = self._print(b)
-                    return "(" + "*".join(f"({bs})" for _ in range(n)) + ")"
-                if -4 <= n <= -1:
-                    bs = self._print(b)
-                    return "(1.0/(" + "*".join(f"({bs})" for _ in range(-n)) + "))"
+            if e.is_number:
+                # The ExprTk printer writes ``(b)^(e)``, and ExprTk raises b to
+                # a constant integer e of at most 60 either way by repeated
+                # multiplication, so the C multiplies in its order (#1802). A
+                # base it folds to a constant it raises with std::pow, as the
+                # C's pow() does. Both turn on what ExprTk folds the twin's
+                # text to: ``sqrt(16)`` is 4, and ``mratio(1,2,3)``, a function
+                # the engine registers, is no constant.
+                exponent = Folded("constant", float(e)) if e.is_Integer else _twin_folded(e)
+                n = multiplied_power(_twin_folded(b), exponent)
+                if n is not None:
+                    return int_power_c(self._print(b), n)
             return f"pow({self._print(b)}, {self._print(e)})"
 
         def _print_Piecewise(self, expr):
@@ -3406,7 +3428,9 @@ def _make_c_printer():
             return f"{mapped}({self.stringify(expr.args, ', ')})"
 
         def _print_Abs(self, expr):
-            return f"fabs({self._print(expr.args[0])})"
+            # ExprTk's abs, which keeps the sign of -0.0 where fabs does not
+            # (the generated source's prelude; lanl/bngsim #1919).
+            return f"bngsim_abs({self._print(expr.args[0])})"
 
         def _print_sign(self, expr):
             # double-valued signum ∈ {-1.0, 0.0, 1.0}; arises from d/dx |f|.
@@ -3679,7 +3703,7 @@ def differentiate_expression_output_partials(
     reference ``y[i]`` / ``obs[j]`` / ``p[k]`` / ``func[l]`` / ``t`` via the
     supplied ``*_cref`` maps, so they stay byte-consistent with the value codegen
     (``_emit_function_lines``). On a name collision across kinds, precedence
-    matches the value path's ``_build_ident_lookup_model``: function > observable
+    matches the value path's ``_codegen._c_names``: function > observable
     > species > parameter.
 
     ``deadline`` (GH #97) is a :func:`_derivation_clock` reading bounding the caller's
@@ -3716,7 +3740,7 @@ def differentiate_expression_output_partials(
         return _alias_keyword_param(n) if n in _PY_KEYWORD_PARAM_NAMES else n
 
     # Lowest precedence first so a higher-precedence kind overwrites on collision
-    # (mirrors _build_ident_lookup_model: param < species < observable < func).
+    # (mirrors _codegen._c_names: param < species < observable < func).
     kinds = (
         ("param", param_cref),
         ("species", species_cref),

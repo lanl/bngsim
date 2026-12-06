@@ -18,7 +18,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from bngsim._codegen import (
-    _replace_power_op,
+    _c_names,
+    _rate_law_c,
     compute_model_codegen_hash,
     generate_rhs_from_model,
     prepare_codegen,
@@ -59,8 +60,14 @@ def _so(path) -> str:
     return str(so)
 
 
-class TestReplacePowerOp:
-    """`^` → pow() translation must be whitespace-robust (GH #152).
+def _c(expr: str, names=("a", "b", "c", "d", "e", "h", "k", "x", "y")) -> str:
+    """The generated C for ``expr``, each name in ``names`` read as itself, so
+    the expected text reads as the expression does."""
+    return _rate_law_c(expr, _c_names({n: n for n in names}, {}, {}, {}))
+
+
+class TestPowerSpacing:
+    """`^` → pow() must not depend on white space (GH #152).
 
     Spaced operators (``x ^ 2``) are natural in hand-authored functional rate
     laws. The ExprTk interpreter tolerates the spacing, but codegen used to drop
@@ -74,28 +81,28 @@ class TestReplacePowerOp:
             ("x^2", "x ^ 2"),
             ("(a+b)^c", "(a+b) ^ c"),
             ("(a/b)^h", "(a/b) ^ h"),
-            ("p[0]^h", "p[0] ^ h"),
+            ("k^h", "k ^ h"),
             ("a^(b^c)", "a ^ (b ^ c)"),
         ],
     )
     def test_spaced_matches_tight(self, tight, spaced):
-        out = _replace_power_op(spaced)
+        out = _c(spaced)
         # The base must survive — no `pow(,` artifact.
         assert "pow(," not in out
         # Spacing around `^` must not change the translation.
-        assert out == _replace_power_op(tight)
+        assert out == _c(tight)
 
     def test_simple_spaced(self):
-        assert _replace_power_op("x ^ 2") == "pow(x, 2)"
+        assert _c("x ^ 2") == "bngsim_ipow(x, 2)"
 
     def test_parenthesized_spaced(self):
-        assert _replace_power_op("(a+b) ^ c") == "pow((a+b), c)"
+        assert _c("(a+b) ^ c") == "pow(a+b, c)"
 
-    def test_no_caret_is_passthrough(self):
-        assert _replace_power_op("k0 * A_obs / 10") == "k0 * A_obs / 10"
+    def test_no_caret_no_pow(self):
+        assert _c("k * x / 10") == "k*x/10.0"
 
 
-class TestReplacePowerOpChained:
+class TestPowerChain:
     """An unparenthesised chain ``a^b^c`` is right-associative (GH #555).
 
     The rewrite used to treat the second ``^`` as applying to the ``pow(...)``
@@ -110,10 +117,10 @@ class TestReplacePowerOpChained:
             ("a^b^c", "pow(a, pow(b, c))"),
             ("a ^ b ^ c", "pow(a, pow(b, c))"),
             ("a^b^c^d", "pow(a, pow(b, pow(c, d)))"),
-            ("p[0]^p[1]^p[2]", "pow(p[0], pow(p[1], p[2]))"),
-            ("(a+b)^c^2", "pow((a+b), pow(c, 2))"),
-            ("a^(b)^c", "pow(a, pow((b), c))"),
-            ("2e-3^1e-3^2", "pow(2e-3, pow(1e-3, 2))"),
+            ("(a+b)^c^2", "pow(a+b, bngsim_ipow(c, 2))"),
+            ("a^(b)^c", "pow(a, pow(b, c))"),
+            ("(a^b)^c", "pow(pow(a, b), c)"),
+            ("2e-3^1e-3^2", "pow(2e-3, pow(1e-3, 2.0))"),
             ("exp(a^b^c)", "exp(pow(a, pow(b, c)))"),
             ("a^b^c+d^e", "pow(a, pow(b, c))+pow(d, e)"),
             # ExprTk's unary minus heads the power, a^-b^c == a^(-(b^c)) ...
@@ -123,7 +130,7 @@ class TestReplacePowerOpChained:
         ],
     )
     def test_chain_is_right_associative(self, expr, want):
-        assert _replace_power_op(expr) == want
+        assert _c(expr) == want
 
     def test_expr_to_c_chain(self):
         from bngsim._codegen import _expr_to_c
@@ -132,18 +139,16 @@ class TestReplacePowerOpChained:
         assert out == "pow(p[0], pow(p[1], p[2]))"
 
 
-class TestReplacePowerOpScientificNotation:
+class TestPowerScientificNotation:
     """A signed exponent must not split the literal (GH #240).
 
-    Both operand scans walk the character class ``alnum . _``, which the ``+``
-    or ``-`` of a scientific-notation exponent is not in — so the scan stopped
-    inside the number and took only the digits after the sign:
-    ``2.4279e-09^1.6123`` became ``2.4279e-pow(09, 1.6123)``. That is not valid
-    C (``exponent has no digits``, and ``09`` is an invalid octal constant), so
-    the model lost codegen entirely and the failure surfaced downstream as
-    "could not generate an analytical sensitivity RHS" — a rate-law
-    differentiability message for what is a printer bug. An *unsigned* exponent
-    (``1.5e3^2``) always worked, which is why it took a signed one to notice.
+    The string translator's operand scans walked the character class ``alnum .
+    _``, which the ``+`` or ``-`` of a scientific-notation exponent is not in —
+    so the scan stopped inside the number and took only the digits after the
+    sign: ``2.4279e-09^1.6123`` became ``2.4279e-pow(09, 1.6123)``. That is not
+    valid C (``exponent has no digits``, and ``09`` is an invalid octal
+    constant), so the model lost codegen entirely. The expression tree reads the
+    literal as one token, as ExprTk's lexer does.
     """
 
     @pytest.mark.parametrize(
@@ -151,46 +156,44 @@ class TestReplacePowerOpScientificNotation:
         [
             # base side — the MODEL1108260014 literal that surfaced this
             ("2.4279e-09^1.6123", "pow(2.4279e-09, 1.6123)"),
-            ("2.0e-3^2", "pow(2.0e-3, 2)"),
-            ("2.0E+3^2", "pow(2.0E+3, 2)"),
-            ("2e+3^2", "pow(2e+3, 2)"),
-            (".5e-3^2", "pow(.5e-3, 2)"),
+            ("2.0e-3^2", "pow(2.0e-3, 2.0)"),
+            ("2.0E+3^2", "pow(2.0E+3, 2.0)"),
+            ("2e+3^2", "pow(2e+3, 2.0)"),
+            (".5e-3^2", "pow(.5e-3, 2.0)"),
             # exponent side — the mirror-image scan
             ("x^1e-3", "pow(x, 1e-3)"),
             ("x^1E+3", "pow(x, 1E+3)"),
             ("x^-1e-3", "pow(x, -1e-3)"),
-            # both operands at once, and after identifier substitution
+            # both operands at once
             ("1e-2^1e-3", "pow(1e-2, 1e-3)"),
-            ("obs[82]^1.6123", "pow(obs[82], 1.6123)"),
+            ("x^1.6123", "pow(x, 1.6123)"),
         ],
     )
     def test_signed_exponent_stays_one_literal(self, expr, want):
-        assert _replace_power_op(expr) == want
+        assert _c(expr) == want
 
     @pytest.mark.parametrize(
         "expr,want",
         [
             # An identifier that merely ends in `e` is not a mantissa: these are
             # a subtraction whose right operand is the base.
-            ("k_2e-3^2", "k_2e-pow(3, 2)"),
-            ("a2e-3^2", "a2e-pow(3, 2)"),
-            ("e-3^2", "e-pow(3, 2)"),
+            ("k_2e-3^2", "k_2e-pow(3.0, 2.0)"),
+            ("a2e-3^2", "a2e-pow(3.0, 2.0)"),
+            ("e-3^2", "e-pow(3.0, 2.0)"),
             # Ordinary arithmetic must not be swallowed either.
-            ("x+3^2", "x+pow(3, 2)"),
-            ("p[3]-2^2", "p[3]-pow(2, 2)"),
-            ("x^y-3", "pow(x, y)-3"),
+            ("x+3^2", "x+pow(3.0, 2.0)"),
+            ("k-2^2", "k-pow(2.0, 2.0)"),
+            ("x^y-3", "pow(x, y)-3.0"),
             # Unsigned exponents were always right; keep them that way.
-            ("1.5e3^2", "pow(1.5e3, 2)"),
+            ("1.5e3^2", "pow(1.5e3, 2.0)"),
         ],
     )
     def test_does_not_over_reach(self, expr, want):
-        assert _replace_power_op(expr) == want
+        assert _c(expr, names=("e", "k", "x", "y", "k_2e", "a2e")) == want
 
     def test_no_split_literal_artifact_in_output(self):
         """The signature of the bug, as a property of the emitted text."""
-        rendered = _replace_power_op(
-            "((obs[0]^1.6123)/((obs[0]^1.6123)+(2.4279000000000003e-09^1.6123)))"
-        )
+        rendered = _c("((x^1.6123)/((x^1.6123)+(2.4279000000000003e-09^1.6123)))")
         # `...e-pow(` on the base side, `1e)` / `1e,` on the exponent side.
         assert "e-pow(" not in rendered and "e+pow(" not in rendered
         assert not re.search(r"[0-9][eE][,)]", rendered)
@@ -202,7 +205,7 @@ class TestReplacePowerOpScientificNotation:
         cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
         if cc is None:
             pytest.skip("no C compiler on PATH")
-        expr = _replace_power_op("2.4279e-09^1.6123 + x^1e-3 + x^-1e-3")
+        expr = _c("2.4279e-09^1.6123 + x^1e-3 + x^-1e-3")
         src = tmp_path / "p.c"
         src.write_text(f"#include <math.h>\ndouble f(double x) {{ return {expr}; }}\n")
         proc = subprocess.run(
@@ -729,8 +732,8 @@ class TestExprTkConstructs:
             ("caret_chain_neg", "k0 * A_obs * (2^-1^2) * 2.0"),
             # if(cond, a, b) — must become C ternary, not the C ``if`` keyword.
             ("if_branch", "k0 * if(A_obs>0, 1.0, 0.0)"),
-            # abs(x) — must become fabs() so doubles aren't silently
-            # truncated by the int-typed C abs().
+            # abs(x) — must not become the int-typed C abs(), which truncates
+            # a double; it is ExprTk's abs, bngsim_abs (fabs until #1919).
             ("abs_double", "k0 * abs(A_obs - 5.5) / 4.5"),
             # Word-form logical operators must become && / ||.
             ("and_or", "if(A_obs>0 and (k0>0 or K>0), k0, 0)"),
@@ -1079,28 +1082,25 @@ class TestCodegenRationalLiterals:
     bit large models.
     """
 
-    def test_floatify_unit(self):
-        from bngsim._codegen import _floatify_int_literals
-
+    def test_integer_literals_are_doubles(self):
         # rational constant → float division (the bug)
-        assert _floatify_int_literals("(1/2)*x") == "(1.0/2.0)*x"
-        assert _floatify_int_literals("3/4") == "3.0/4.0"
-        # power exponent (pow() takes doubles)
-        assert _floatify_int_literals("x^2 + 1") == "x^2.0 + 1.0"
-        # identifiers and float mantissas are untouched
-        assert _floatify_int_literals("A_1 + p2 + 1.5") == "A_1 + p2 + 1.5"
+        assert _c("(1/2)*x") == "1.0/2.0*x"
+        assert _c("3/4") == "3.0/4.0"
+        # a constant integer power is ExprTk's repeated multiplication, whose
+        # count is a C int (#1802); any other power is pow(), which takes doubles
+        assert _c("x^2 + 1") == "bngsim_ipow(x, 2)+1.0"
+        assert _c("x^61 + 2^x") == "pow(x, 61.0)+pow(2.0, x)"
+        # names and float mantissas are untouched
+        assert _c("A_1 + p2 + 1.5", names=("A_1", "p2")) == "A_1+p2+1.5"
         # scientific notation must survive verbatim — float-ifying an exponent
         # digit would produce invalid C like ``2.5E-3.0``
-        assert _floatify_int_literals("1e9 + 2.5E-3 + 6.022e23") == "1e9 + 2.5E-3 + 6.022e23"
-        assert _floatify_int_literals("a*1E+5 - 7") == "a*1E+5 - 7.0"
+        assert _c("1e9 + 2.5E-3 + 6.022e23") == "1e9+2.5E-3+6.022e23"
+        assert _c("a*1E+5 - 7") == "a*1E+5-7.0"
 
     def test_translate_to_c_rational(self):
-        from bngsim._codegen import _build_ident_lookup_model, _translate_expr_to_c
-
         # ((S^2+1)^(1/2)) sigmoid fragment: the (1/2) must become 1.0/2.0,
-        # array subscripts introduced by substitution stay integer.
-        lookup = _build_ident_lookup_model({}, {"S": "y[5]"}, {}, {})
-        c = _translate_expr_to_c("(1/2)*(S^2+1)^(1/2)", lookup)
+        # and the species' subscript stays an integer.
+        c = _rate_law_c("(1/2)*(S^2+1)^(1/2)", _c_names({}, {"S": "y[5]"}, {}, {}))
         assert "1.0/2.0" in c
         assert "y[5]" in c  # subscript untouched
         assert "(1/2)" not in c

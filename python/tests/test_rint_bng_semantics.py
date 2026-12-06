@@ -29,7 +29,7 @@ from pathlib import Path
 
 import bngsim
 import pytest
-from bngsim._codegen import _replace_engine_calls
+from bngsim._codegen import _c_names, _rate_law_c
 
 #: Arguments, with BNG's floor(x + 0.5) for each. The negative halves are the
 #: cases that discriminate; the others must not move. The last is the edge where
@@ -107,13 +107,17 @@ def test_ssa_takes_the_bng_branch(tmp_path):
 def test_codegen_emits_floor_not_round():
     """The C spelling, independent of any compiler: BNG's arithmetic, in the
     same order as expr_compat::rint, and never C's round()."""
-    out = _replace_engine_calls("k*rint(A-2)")
-    assert out == "k*floor((A-2) + 0.5)"
+    out = _c("k*rint(A-2)")
+    assert out == "k*floor((A-2.0) + 0.5)"
     assert "round" not in out
 
 
 def test_codegen_rewrites_nested_rint():
-    assert _replace_engine_calls("rint(rint(x)/2)") == "floor((floor((x) + 0.5)/2) + 0.5)"
+    assert _c("rint(rint(x)/2)") == "floor((floor((x) + 0.5)/2.0) + 0.5)"
+
+
+def _c(expr: str) -> str:
+    return _rate_law_c(expr, _c_names({n: n for n in ("k", "A", "x")}, {}, {}, {}))
 
 
 def test_rint_differs_from_round_at_negative_halves(tmp_path):

@@ -37,6 +37,7 @@ Usage::
     python score.py --quick 100           # first 100 cases
     python score.py --effort low          # cheap strided subset
     python score.py --reconcile results/sbml_test_suite_results.json
+    python score.py --sbml-test-suite     # in the suite's conventions (GH #2177)
 """
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ from _grading import (  # noqa: E402
     resolve_columns,
 )
 from bngsim import _sbml_unsupported  # noqa: E402
+from bngsim._sbml_loader import _sbml_test_suite_mode  # noqa: E402
 
 DEFAULT_SUITE_DIR = Path(
     os.environ.get(
@@ -117,6 +119,13 @@ def find_sbml_file(case_dir: Path, case_id: str):
         if path.exists():
             return path
     return None
+
+
+def _conventions(suite: bool) -> str:
+    """The conventions a run follows, as its output names them (GH #2177)."""
+    if suite:
+        return "SBML Test Suite (avogadro = 6.02214179e23)"
+    return "BNGsim's own (avogadro = 6.02214076e23, SI)"
 
 
 # ── Faithful ports of the runner's tag-match and compare ──────────────────────
@@ -181,8 +190,12 @@ def compare_official(exp_data: dict, delivered: dict, n_rows: int, abs_err: floa
 # ── Per-case scoring ──────────────────────────────────────────────────────────
 
 
-def score_case(case_dir: Path, case_id: str, unsupported_tags) -> dict:
-    """Run + classify one case into a :class:`ResultType`-equivalent outcome."""
+def score_case(
+    case_dir: Path, case_id: str, unsupported_tags, *, sbml_test_suite: bool | None = None
+) -> dict:
+    """Run + classify one case into a :class:`ResultType`-equivalent outcome.
+
+    ``sbml_test_suite`` is ``Model.from_sbml``'s (GH #2177)."""
     desc = parse_model_desc(case_dir / f"{case_id}-model.m")
     tags = desc["tags"]
     out = {
@@ -223,7 +236,7 @@ def score_case(case_dir: Path, case_id: str, unsupported_tags) -> dict:
     # Deliver bngsim's result through the SAME shared path as the wrapper.
     delivered = None
     try:
-        series, _ = build_bngsim_series(sbml_path, settings)
+        series, _ = build_bngsim_series(sbml_path, settings, sbml_test_suite=sbml_test_suite)
         ent = read_sbml_entities(sbml_path)
         delivered = resolve_columns(settings, series, ent)
     except BngsimStageError as e:
@@ -321,8 +334,16 @@ def main() -> int:
     ap.add_argument(
         "--json", type=Path, default=Path(__file__).resolve().parent / "score_results.json"
     )
+    ap.add_argument(
+        "--sbml-test-suite",
+        action="store_true",
+        help="load every case in the SBML Test Suite's conventions (the spec's Avogadro "
+        "constant, GH #2177); also on where BNGSIM_SBML_TEST_SUITE=1",
+    )
     add_effort_arg(ap)
     args = ap.parse_args()
+    # One mode for every case, said in the output: the flag, else the variable.
+    suite = True if args.sbml_test_suite else _sbml_test_suite_mode(None)
 
     if not args.suite_dir.exists():
         print(f"ERROR: SBML Test Suite not found at {args.suite_dir}")
@@ -334,6 +355,7 @@ def main() -> int:
 
     unsupported_tags = _sbml_unsupported.parse_manifest(args.manifest.read_text())
     print(f"Unsupported tags (from manifest): {', '.join(unsupported_tags)}")
+    print(f"Conventions: {_conventions(suite)}")
 
     if args.case:
         case_dirs = [args.suite_dir / args.case]
@@ -347,7 +369,9 @@ def main() -> int:
     results = []
     t0 = time.time()
     for i, case_dir in enumerate(case_dirs):
-        results.append(score_case(case_dir, case_dir.name, unsupported_tags))
+        results.append(
+            score_case(case_dir, case_dir.name, unsupported_tags, sbml_test_suite=suite)
+        )
         if (i + 1) % 100 == 0:
             n_match = sum(1 for r in results if r["outcome"] == MATCH)
             print(f"  {i + 1}/{len(case_dirs)}  ({time.time() - t0:.0f}s, Match={n_match})")
@@ -363,6 +387,7 @@ def main() -> int:
     print(f"\n{'=' * 64}")
     print("bngsim — SBML Test Suite score (local official-equivalent; GH #241)")
     print(f"{'=' * 64}")
+    print(f"Conventions:     {_conventions(suite)}")
     print(f"Cases scored:    {len(results)}")
     for label in (MATCH, NOMATCH, CANNOTSOLVE, UNSUPPORTED, ERROR, UNAVAILABLE, SKIPPED):
         print(f"  {label:12s} {counts.get(label, 0)}")
@@ -392,6 +417,7 @@ def main() -> int:
         "manifest": str(args.manifest),
         "unsupported_tags": unsupported_tags,
         "effort": args.effort,
+        "sbml_test_suite": suite,
         "counts": dict(counts),
         "attempted": attempted,
         "match": counts[MATCH],

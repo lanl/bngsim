@@ -201,6 +201,9 @@ def build_model(result: Result, source: dict[str, Any]) -> Model:
     path = source.get("path")
     sha = source.get("sha256")
     sizes = source.get("compartment_sizes")
+    # The conventions the run's load followed, whatever BNGSIM_SBML_TEST_SUITE
+    # says now (issue #2177).
+    suite = bool(source.get("sbml_test_suite"))
     if path is not None:
         try:
             data = Path(path).read_bytes()
@@ -226,9 +229,9 @@ def build_model(result: Result, source: dict[str, Any]) -> Model:
         if fmt == "bngl":
             return Model.from_bngl(path)
         if fmt == "sbml":
-            return Model.from_sbml(path, compartment_sizes=sizes)
+            return Model.from_sbml(path, compartment_sizes=sizes, sbml_test_suite=suite)
         if fmt == "antimony":
-            return Model.from_antimony(path, compartment_sizes=sizes)
+            return Model.from_antimony(path, compartment_sizes=sizes, sbml_test_suite=suite)
         raise _missing(f"model loader for format {fmt!r}")  # pragma: no cover
     text = source_text(result)
     if text is None:
@@ -243,7 +246,11 @@ def build_model(result: Result, source: dict[str, Any]) -> Model:
         return replay(text)
     if fmt == "antimony":
         # libantimony takes the bytes as given, as the load did.
-        return Model.from_antimony_string(text, compartment_sizes=sizes)  # type: ignore[arg-type]
+        return Model.from_antimony_string(
+            text,  # type: ignore[arg-type]
+            compartment_sizes=sizes,
+            sbml_test_suite=suite,
+        )
     if fmt == "sbml":
         if isinstance(text, bytes):
             # A BioModels file, read as the load read it: in the encoding XML
@@ -257,7 +264,7 @@ def build_model(result: Result, source: dict[str, Any]) -> Model:
                 # A model that cannot be read, as a model load says one is. Not
                 # the fetch's code: the record, not BioModels, is what is read.
                 raise ModelError(str(exc)) from None
-        return Model.from_sbml_string(text, compartment_sizes=sizes)
+        return Model.from_sbml_string(text, compartment_sizes=sizes, sbml_test_suite=suite)
     raise _missing(f"model loader for text of format {fmt!r}")  # pragma: no cover
 
 

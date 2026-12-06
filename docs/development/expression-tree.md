@@ -1,5 +1,5 @@
 ---
-summary: "For contributors: the one representation of a rate law, a tree with one parser and a printer back to ExprTk text, that every backend of #1781's phase 2 moves onto; why it is in Python, what it reads and refuses, and how it is checked against ExprTk (#1918)."
+summary: "For contributors: the one representation of a rate law, a tree with one parser and a printer back to ExprTk text, that every backend of #1781's phase 2 moves onto; why it is in Python, what it reads and refuses, and how it is checked against ExprTk (#1918); and the generated C, printed from it since #1919."
 ---
 
 # The expression tree
@@ -9,8 +9,8 @@ ExprTk text (#1918, phase 2.1 of
 [#1781](https://github.com/lanl/bngsim/issues/1781)). It is the one reading of
 rate-law text that the rest of phase 2 moves every backend onto: the generated C
 (#1919), JAX (#1920), the interpreter (#1921) and SymPy (#2047). #1922's
-[switch table](switch-table.md) is a pass over it. **Nothing a run does reads
-either yet.**
+[switch table](switch-table.md) is a pass over it. **The generated C reads it**
+(#1919, [below](#the-generated-c)); the other backends do not yet.
 
 ## Why one tree
 
@@ -40,7 +40,9 @@ same tree.
   code or ExprTk text, never the tree itself.
 - **The interpreter stays ExprTk, reading text the tree printed** (#1921's first
   option). The interpreted and compiled right-hand sides agree to the bit today
-  because both read one text: ExprTk and a C compiler given `-ffp-contract=off`.
+  because both read one text: ExprTk and a C compiler given `-ffp-contract=off`
+  (but where ExprTk rewrites the arithmetic as it parses, filed
+  [below](#the-generated-c)).
   ExprTk also carries bngsim's instrumented `ln` (a non-finite warning) and its
   dual-number twin for derivatives. A C++ evaluator of the tree would be a
   second interpreter, to be kept bit-identical with both.
@@ -184,17 +186,108 @@ such a model can be given no printed conditional.
   [README](https://github.com/lanl/bngsim/blob/main/parity_checks/expr_tree/README.md)
   has the last run.
 
+## The generated C
+
+Since #1919 the C of every rate law and function body is printed from the tree
+by `bngsim._expr_c.to_c`; codegen's `_rate_law_c` parses the text with the
+model's names and hands the tree to it. The string translator it replaced
+(`_translate_expr_to_c` and its passes over the text: `^`, `if`, the engine's
+functions, integer literals, comparisons read as numbers) is gone. The names are
+built once per emitter, and the parse copies none of them per body, which kept
+the GH #161 quadratic away.
+
+The C computes what the old C did, operation for operation, but for two changes
+made on purpose: `abs` is ExprTk's, and an integer power multiplies as ExprTk's
+does (both below). The printer carries what C reads differently from ExprTk:
+
+- **Integer literals** are written as doubles (`2` is `2.0`), so no division is
+  an integer one.
+- **A comparison or `and`/`or` is an `int` in C.** Where arithmetic reads one,
+  it is written `((...) ? 1.0 : 0.0)` (#1495); where a condition reads one, as
+  it is. C puts `==` and `!=` below the other comparisons, where ExprTk has one
+  level for all six, so a comparison or logical operator under another is
+  always bracketed (#734).
+- **`^` is `pow(a, b)`**, but where ExprTk multiplies instead (#1802). ExprTk
+  raises a base that is not a constant to a constant integer power of at most
+  60 either way by repeated multiplication, in its `fast_exp` order: `x^4` is
+  `(x*x)*(x*x)`, `x^-2` is `1/(x*x)`, and `x^0` is 1 whatever `x` is. `pow()`
+  parts from that in the last bit at some `x` (for `x^3`, at 20 to 50% of the
+  `x` tried), which once
+  sent a compiled run and the interpreter's residual to opposite sides of the
+  switch `if(Aobs^3 > c, kb, 0)`. So the C writes `bngsim_ipow(x, n)`, the
+  generated source's transcription of `fast_exp`, and `1.0 / bngsim_ipow(x, n)`
+  for a negative `n`, for `x^n` and `pow(x, n)` alike. Whether the exponent is
+  such a constant, and which, is what ExprTk folds it to when it parses:
+  `_expr_c.folded` follows its folds (`x^(1+2)` and `x^if(1,3,y)` are
+  `x^3`; `x^rint(3)` is not, since ExprTk never folds a function the engine
+  registers). A constant base, as `2^3` or `_pi^3`, ExprTk folds with
+  `std::pow`, and the C's `pow()` is that. So is a base or an exponent that a
+  constant zero times or over a name or a call makes constant (#1514's folds):
+  `(0*y+1.1)^7` is `std::pow`'s and `x^(0*y+3)` is `x^3`, though the C still
+  computes the zero as written. The derivatives' printers (SymPy's and the
+  saturable family's) write their powers the same way, deciding from the
+  ExprTk text each hands the engine (`x^sqrt(16)` is `x^4`, and
+  `mratio(1,2,3)^3` multiplies, since the engine's own functions never fold),
+  so the compiled and interpreted Jacobians agree too. `%` is `fmod`. A bracket that changes
+  the order of two operations is kept (`a-(b-c)`, `a*(b/c)`), and the others
+  are dropped.
+- **An `if` that is all of another's false branch continues one `?:` chain**
+  (#1814), so a table of 340 days nests no deeper than two `if`s and clang's
+  limit of 256 brackets is not reached.
+- **`max` and `min` of three or more** are grouped as ExprTk groups them (four
+  and five in pairs, #1507), each pair `bngsim_max(a, b)`.
+- **The engine's functions** are `<math.h>`'s where they mean the same thing,
+  one line of C where they are that short, and the generated source's own
+  `bngsim_*` functions otherwise, each transcribed from exprtk.hpp (#1212).
+  `abs` is one since #1919: ExprTk's keeps the sign of `-0.0`, where `fabs`
+  does not, so `1/abs(x)` at `x = -0.0` was `+inf` compiled and `-inf`
+  interpreted. The derivatives' C reads it too.
+
+ExprTk rewrites some more of the arithmetic when it parses, and there the C
+computes the text as written, as the C before #1919 did. Two such differences
+are filed. ExprTk folds a literal zero operand (`0*x` is 0 and `x/0` NaN
+whatever `x` is), where the C computes it (#1514); a power over such a fold
+follows ExprTk (above), but where only ExprTk's forms of three operands fold
+it (`0*(y+1+z)`) it does not. And it regroups: `(a/b)/c`
+is `a/(b*c)` and `(c0*v)*c1` is `(c0*c1)*v`, among about a hundred rules, so
+`a/3/7` parts in the last bit, and `y/b/a` can be finite interpreted and `inf`
+compiled (#2169).
+
+It declines, while the expression is in hand, what the old translator
+declined (and a few texts the old one wrote as C that did not build, such as a
+comment or a second statement): a name that is neither the model's nor a function the C has; the
+engine's `xor`, `nand`, `nor` and `xnor`, and `true` and `false`; a call with
+arguments, for which the C defines no function; a delay; and an algebraic
+equation. The interpreted engine then runs the model. A table function reaches
+the printer as the name of its table, which the emitter maps to the call.
+
+**How it is checked.** `python/tests/test_expr_c.py` compiles every text the
+tree is checked against ExprTk with (above) and holds its C to ExprTk, bit for
+bit, letting pass only a difference in the shape of #1514. Its points seldom
+reach #2169's rules, for which it has no shape. It also holds every integer
+power ExprTk multiplies out, and #1802's switch, to the engine at points where
+`pow()` parts from it, the derivatives' printers likewise, and
+`folded_value` to the value the engine folds each function and operator on
+constants to. The codegen tests do the same at the level of a compiled model.
+`parity_checks/codegen_c/oracle.py` checks it against the translator it
+replaced, over the corpora: every text either one translated, in every source a
+sensitivity run builds, and every pair of C texts that differ compiled side by
+side and compared at sampled states; its
+[README](https://github.com/lanl/bngsim/blob/main/parity_checks/codegen_c/README.md)
+has the last run.
+
 ## The readers today
 
 What reads rate-law text now, and the child of #1781 that moves it onto the
-tree. Names are functions; the census was taken at ba9ae3c4.
+tree. Names are functions; the census was taken at ba9ae3c4, and the first row
+has moved since.
 
 | reader | what it reads | moves in |
 |---|---|---|
-| `_codegen`: `_expr_to_c`, `_translate_expr_to_c`, `_replace_power_op`, `_normalize_exprtk_operators`, `_insert_implicit_products`, `_floatify_int_literals`, `_replace_if_calls`, `_replace_engine_calls`, `_double_valued_logic`, `_spell_mod`, their bracket matchers | ExprTk to C | #1919 |
+| `_codegen`: `_translate_expr_to_c`, `_replace_power_op`, `_floatify_int_literals`, `_replace_if_calls`, `_replace_engine_calls`, `_double_valued_logic`, their bracket matchers | ExprTk to C | moved in #1919: `_expr_c` prints the C from the tree, and these are deleted |
 | `_jax_rhs`: `_translate_expr_jax`, `_fold_minmax`, `_split_top_level_ops`, `_regroup_for_python`, `_flatten_if_chains`, `_booleans_as_doubles` | ExprTk to JAX | #1920 |
 | `src/expression.cpp`: `strip_empty_parens`, `remap_expression`, `replace_logical_operators`, `exact_literals`, `call_before_bracket`, the residuals' `GroupSharer`; `net_file_loader.cpp`'s `tfun(...)` reader | the interpreter's text | #1921 |
-| `_jacobian`: `_preprocess_exprtk`, `_exprtk_to_sympy`, `sympy_to_exprtk`, `sympy_to_c`, `_inline_functions`; `_codegen`: `_rewrite_logicals`, `_translate_bngl_if_to_piecewise`, `_preprocess_derived_expr`, `_prepare_derived_expr`; `_saturable_jacobian`'s parser and `emit_exprtk` | ExprTk to and from SymPy | #2047 |
+| `_jacobian`: `_preprocess_exprtk`, `_exprtk_to_sympy`, `sympy_to_exprtk`, `sympy_to_c`, `_inline_functions`; `_codegen`: `_rewrite_logicals`, `_translate_bngl_if_to_piecewise`, `_preprocess_derived_expr`, `_prepare_derived_expr`, and the passes they share with the JAX side and the SBML writer (`_normalize_exprtk_operators`, `_insert_implicit_products`, `_spell_mod`); `_saturable_jacobian`'s parser and `emit_exprtk` | ExprTk to and from SymPy | #2047 |
 | `_switch_sensitivity`'s condition scanners (about 30), `_clock_scan`, `_parameter_kinks`, `_smooth_pulses` | conditions, clocks, kinks | #1922's [switch table](switch-table.md) lists the switches off the tree; phase 3 reads it in their place, and phase 5 deletes the crossing solvers |
 | `_sbml_loader`: `_ast_to_exprtk_recursive` and its helpers | MathML to ExprTk | no child yet; #1921 leaves it to a later one |
 | `convert/`: the SBML, BNGL, `.net` and SED-ML writers' readers | ExprTk to other formats | no child |

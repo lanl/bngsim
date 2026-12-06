@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from bngsim import Model, Simulator
-from bngsim._codegen import _expr_to_c, _extract_exp_right, _replace_power_op
+from bngsim._codegen import _c_names, _expr_to_c, _rate_law_c
 
 
 @pytest.mark.parametrize(
@@ -11,19 +11,17 @@ from bngsim._codegen import _expr_to_c, _extract_exp_right, _replace_power_op
     [
         ("A^sqrt(n)", "pow(A, sqrt(n))"),
         ("A^-sqrt(n)", "pow(A, -sqrt(n))"),
-        ("A^sqrt(n^2)", "pow(A, sqrt(pow(n, 2)))"),
+        ("A^sqrt(n^2)", "pow(A, sqrt(bngsim_ipow(n, 2)))"),
         ("A^sqrt(n)^p", "pow(A, pow(sqrt(n), p))"),
-        ("A^max(n, sqrt(p))", "pow(A, max(n, sqrt(p)))"),
+        ("A^max(n, sqrt(p))", "pow(A, bngsim_max(n, sqrt(p)))"),
         ("sqrt(A)^sqrt(n)", "pow(sqrt(A), sqrt(n))"),
         ("A^n+sqrt(p)", "pow(A, n)+sqrt(p)"),
+        ("A^sqrt(max(n, p)) + 1", "pow(A, sqrt(bngsim_max(n, p)))+1.0"),
     ],
 )
 def test_function_call_is_complete_exponent(expr, expected):
-    assert _replace_power_op(expr) == expected
-
-
-def test_exponent_scanner_consumes_balanced_call():
-    assert _extract_exp_right("A^sqrt(max(n, p)) + 1", 2) == ("sqrt(max(n, p))", 17)
+    names = _c_names({name: name for name in ("A", "n", "p")}, {}, {}, {})
+    assert _rate_law_c(expr, names) == expected
 
 
 def test_identifier_mapping_keeps_call_inside_power():

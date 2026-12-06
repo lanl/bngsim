@@ -61,9 +61,11 @@ refuses the same DDE/DAE/fast models.
 
 - `CSymbolAvogadro` — bngsim uses the SI-exact constant `6.02214076e23`; three
   cases (`00960`, `00961`, `01323`) encode the older rounded value and are an
-  honest numeric mismatch (GH #231).
+  honest numeric mismatch (GH #231). In the suite's conventions (§F) the
+  csymbol is the spec's `6.02214179e23` and the three match.
 - `RandomEventExecution` — supported reproducibly-per-seed (GH #242); against a
-  single stochastic reference it may `NoMatch`, again an honest outcome.
+  single stochastic reference it may `NoMatch`, again an honest outcome. The
+  suite's references assume a random choice, so §F's conventions keep it.
 
 Regenerate after changing the SSOT, and verify in CI/pre-commit:
 
@@ -88,7 +90,8 @@ In the runner (GUI *Preferences → wrappers*, or a headless wrapper config):
 - **output directory**: any writable dir
 
 The shim runs `bngsim_wrapper.py` with `bngsim/.venv/bin/python`; override with
-`BNGSIM_PYTHON=/path/to/python`. The wrapper is **fail-closed**: on any load
+`BNGSIM_PYTHON=/path/to/python`. For results to submit, start the runner with
+`BNGSIM_SBML_TEST_SUITE=1` in its environment (§F); the shim passes it on. The wrapper is **fail-closed**: on any load
 refusal, simulation failure, or internal error it writes no CSV (→ `Unsupported`
 if the case matches a declared tag, else `Error`), and it never fabricates a
 column (a variable it cannot report is omitted → `NoMatch` via
@@ -108,6 +111,7 @@ python score.py --reconcile ../results/sbml_test_suite_results.json
 python score.py --case 00042          # one case
 python score.py --quick 100           # first 100
 python score.py --effort low          # cheap strided subset
+python score.py --sbml-test-suite     # in the suite's conventions (§F)
 ```
 
 It prints per-category counts, the correct-among-attempted rate, the in-scope
@@ -150,3 +154,41 @@ refusals into `Error`).
 
 The authoritative bngsim number is therefore **1577 Match**; the fair harness's
 1578 differs only by `01244`, fully accounted for above.
+
+---
+
+## §F — The suite's conventions, for results to submit (GH #2177)
+
+bngsim departs from the suite's conventions in one place on purpose: the
+`avogadro` csymbol is the SI-exact `6.02214076e23`, where the SBML Level 3 spec
+(§3.4.6) and the suite's references use `6.02214179e23`. Results for the
+database should follow the suite's conventions and say so:
+
+```sh
+python score.py --sbml-test-suite
+python export_results.py --out-dir OUT --sbml-test-suite
+BNGSIM_SBML_TEST_SUITE=1 <official runner>   # the wrapper's template takes no flag
+```
+
+Each loads every case with `Model.from_sbml(..., sbml_test_suite=True)`. Both
+scripts print the conventions they used and record them
+(`"sbml_test_suite": true` in `score_results.json` and `_export_summary.json`),
+and the export's printed description names them. Nothing else changes:
+simultaneous events of equal priority keep bngsim's seeded random draw, which is
+what the suite's `RandomEventExecution` models check for (each tests its own
+record of the draws, and an order fixed in advance fails them). All 13 such
+cases bngsim attempts match at the default seed, either way.
+
+| outcome | bngsim's conventions | the suite's |
+|---------|------:|------:|
+| Match | 1577 | **1580** |
+| NoMatch | 3 | 0 |
+| CannotSolve | 1 | 1 |
+| Unsupported | 242 | 242 |
+| Error | 0 | 0 |
+
+In the suite's conventions the Avogadro trio (`00960`, `00961`, `01323`) match,
+and **every attempted case matches (1580 / 1580)**. No other outcome changes;
+eleven more cases that read `avogadro` (`01316`, `01641`, `01664`, `01665`,
+`01722`, `01723`, `01762`, `01763`, `01775`, `01776`, `01777`) match more
+closely. Measured on the pinned suite (`SUITE_PIN.json`).

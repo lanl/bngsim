@@ -16,8 +16,11 @@ generation ~11 min on a 113k-reaction genome-scale model, dwarfing the
 
 The fixes drop the dead classifier argument and build the identifier lookup
 once; both leave the emitted source byte-identical. The model-based generator
-had the second quadratic too (``_translate_expr_to_c``), fixed the same way, and
-since #803 it is the generator every ``.net`` model goes through.
+had the second quadratic too (its string translator, ``_translate_expr_to_c``),
+fixed the same way, and since #803 it is the generator every ``.net`` model goes
+through. Since #1919 every body is read into the expression tree and printed as
+C (``_rate_law_c``), against names built once per emitter (``_c_names``); the
+tree's parser takes the model's symbols without copying them per body.
 
 These tests pin the properties, not a wall-clock number on one machine:
   * The translator does not take the input that invited its per-item rebuild —
@@ -144,16 +147,31 @@ def _growth(write, generate, tmp_path, n: int, *, small_repeats: int, large_repe
     return large / small, small, large, result
 
 
-def test_translate_expr_to_c_takes_a_prebuilt_lookup():
-    """Root-cause guard for the translator. ``_translate_expr_to_c`` must
-    take a prebuilt lookup, not the per-name maps — rebuilding the combined
+def test_the_printer_takes_names_built_once():
+    """Root-cause guard for the translation. ``_rate_law_c`` must take the
+    names prebuilt, not the per-name maps — rebuilding the combined
     (~245k-entry, species included) table per body was the model-based GH #161
     quadratic that left ``generate_rhs_from_model`` unfinished after >5 min on
-    the genome-scale model."""
-    params = list(inspect.signature(cg._translate_expr_to_c).parameters)
-    assert params == ["expr", "lookup"], (
-        f"_translate_expr_to_c signature is {params!r}; it must take a prebuilt "
-        "lookup (GH #161 — rebuilding it per body is quadratic)."
+    the genome-scale model. Nor may the parser copy the symbols it is given per
+    body, which is the same quadratic one step further in."""
+    params = list(inspect.signature(cg._rate_law_c).parameters)
+    assert params == ["expr", "names"], (
+        f"_rate_law_c signature is {params!r}; it must take prebuilt names "
+        "(GH #161 — rebuilding them per body is quadratic)."
+    )
+    # The parse of one short body costs the same against a million names as
+    # against ten: a copy of the set per body costs ~40 ms at a million.
+    from bngsim._expr_tree import parse
+
+    few = frozenset({"k", "A"} | {f"q{i}" for i in range(8)})
+    many = frozenset({"k", "A"} | {f"q{i}" for i in range(1_000_000)})
+    seconds = [
+        _fastest_seconds(lambda s=symbols: [parse("k*A + 2k", symbols=s) for _ in range(50)], 3)
+        for symbols in (few, many)
+    ]
+    assert seconds[1] < 20 * seconds[0] + 0.05, (
+        f"parse() took {seconds[1]:.3f} s for 50 bodies against a million symbols and "
+        f"{seconds[0]:.3f} s against ten: it copies the symbols per body (GH #161)"
     )
 
 

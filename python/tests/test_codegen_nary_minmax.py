@@ -10,16 +10,15 @@ written, so an explicit ``codegen=True`` run and every forward sensitivity run o
 such a model failed to build while the interpreted run was fine.
 
 The fix nests the call into binary calls, grouped as ExprTk groups it:
-``max(a,b,c)`` becomes ``max(max(a,b),c)``, and the rename then applies to each
-binary call. Four and five arguments are not a left fold in ExprTk: it pairs the
-first four, ``max(max(a,b),max(c,d))``, which differs from the fold when an
-argument is NaN (issue #1507; test_codegen_minmax_nan.py). A binary call is the
-only form that ever compiled, and it is left byte-for-byte as written, so no
-existing model's generated source changes.
+``max(a,b,c)`` becomes ``bngsim_max(bngsim_max(a, b), c)``. Four and five
+arguments are not a left fold in ExprTk: it pairs the first four,
+``max(max(a,b),max(c,d))``, which differs from the fold when an argument is NaN
+(issue #1507; test_codegen_minmax_nan.py). The C printer of the expression tree
+does the nesting since #1919 (``bngsim._expr_c``).
 
 ExprTk also accepts a one-argument call and returns the argument; ``fmax(a)``
-does not compile, so ``max(a)`` becomes ``(a)``. Only the zero-argument form,
-which ExprTk rejects, is left for the compiler.
+does not compile, so ``max(a)`` becomes ``(a)``. The zero-argument form, which
+ExprTk rejects, the tree refuses too, and codegen declines.
 """
 
 from __future__ import annotations
@@ -28,10 +27,9 @@ import contextlib
 import io
 
 import bngsim
-import bngsim._codegen as _cg
 import numpy as np
 import pytest
-from bngsim._codegen import _expr_to_c, _replace_engine_calls
+from bngsim._codegen import CodegenDeclined, _c_names, _expr_to_c, _rate_law_c
 
 NET = """begin parameters
     1 k       0.1  # Constant
@@ -67,57 +65,65 @@ def _run(tmp_path, body: str, a0: float = 5.0, codegen: bool = False, t_end: flo
         )
 
 
-# ── The rewriter itself ──────────────────────────────────────────────────────
+# ── The printer ──────────────────────────────────────────────────────────────
+
+
+def _c(expr: str) -> str:
+    """The C for ``expr``, each name read as itself."""
+    names = ("a", "b", "c", "d", "e", "f", "k", "maxval")
+    return _rate_law_c(expr, _c_names({n: n for n in names}, {}, {}, {}))
 
 
 @pytest.mark.parametrize(
     "expr, expect",
     [
-        ("max(a,b,c)", "max(max(a,b),c)"),
-        ("min(a,b,c)", "min(min(a,b),c)"),
+        ("max(a,b,c)", "bngsim_max(bngsim_max(a, b), c)"),
+        ("min(a,b,c)", "bngsim_min(bngsim_min(a, b), c)"),
         # ExprTk's process_4 and process_5 pair the first four (issue #1507);
         # six or more are a left fold again.
-        ("max(a,b,c,d)", "max(max(a,b),max(c,d))"),
-        ("min(a,b,c,d,e)", "min(min(min(a,b),min(c,d)),e)"),
-        ("max(a,b,c,d,e,f)", "max(max(max(max(max(a,b),c),d),e),f)"),
-        ("max(a, b, c)", "max(max(a,b),c)"),
+        ("max(a,b,c,d)", "bngsim_max(bngsim_max(a, b), bngsim_max(c, d))"),
+        ("min(a,b,c,d,e)", "bngsim_min(bngsim_min(bngsim_min(a, b), bngsim_min(c, d)), e)"),
+        (
+            "max(a,b,c,d,e,f)",
+            "bngsim_max(bngsim_max(bngsim_max(bngsim_max(bngsim_max(a, b), c), d), e), f)",
+        ),
+        ("max(a, b, c)", "bngsim_max(bngsim_max(a, b), c)"),
         # an n-ary call inside another n-ary one
-        ("max(a,min(b,c,d),e)", "max(max(a,min(min(b,c),d)),e)"),
-        # ...and inside a binary one, which is itself left as written
-        ("max(a,min(b,c,d))", "max(a,min(min(b,c),d))"),
+        ("max(a,min(b,c,d),e)", "bngsim_max(bngsim_max(a, bngsim_min(bngsim_min(b, c), d)), e)"),
+        # ...and inside a binary one
+        ("max(a,min(b,c,d))", "bngsim_max(a, bngsim_min(bngsim_min(b, c), d))"),
         # ...and inside the other engine calls
-        ("sum(max(a,b,c))", "((max(max(a,b),c)))"),
+        ("sum(max(a,b,c))", "((bngsim_max(bngsim_max(a, b), c)))"),
         # arguments that are expressions, with commas of their own
-        ("max(a+b, pow(b,c), 2)", "max(max(a+b,pow(b,c)),2)"),
+        ("max(a+b, pow(b,c), 2)", "bngsim_max(bngsim_max(a+b, pow(b, c)), 2.0)"),
     ],
 )
 def test_an_n_ary_call_nests_as_exprtk_groups_it(expr, expect):
-    assert _replace_engine_calls(expr) == expect
+    assert _c(expr) == expect
 
 
 @pytest.mark.parametrize(
-    "expr",
+    "expr, expect",
     [
-        "max(a,b)",
-        "min(a,b)",
-        # spacing inside a binary call survives exactly
-        "max (a, b)",
-        "min( a ,b )",
-        "max(a,min(b,c))",
-        # a longer name that merely ends in one
-        "vmax(a,b,c)",
-        "k*maxval",
+        ("max(a,b)", "bngsim_max(a, b)"),
+        ("min(a,b)", "bngsim_min(a, b)"),
+        # spacing inside a binary call does not matter
+        ("max (a, b)", "bngsim_max(a, b)"),
+        ("min( a ,b )", "bngsim_min(a, b)"),
+        ("max(a,min(b,c))", "bngsim_max(a, bngsim_min(b, c))"),
+        # a name that merely ends in one
+        ("k*maxval", "k*maxval"),
     ],
 )
-def test_a_binary_call_is_left_byte_for_byte(expr):
-    assert _replace_engine_calls(expr) == expr
+def test_a_binary_call_is_one_call(expr, expect):
+    assert _c(expr) == expect
 
 
 def test_the_issue_expression_translates_to_binary_c():
     out = _expr_to_c("max(a,b,c)", ["a", "b", "c"], [], [], [])
-    assert out == "bngsim_max(bngsim_max(p[0],p[1]),p[2])"
+    assert out == "bngsim_max(bngsim_max(p[0], p[1]), p[2])"
     out = _expr_to_c("min(a,b,c)", ["a", "b", "c"], [], [], [])
-    assert out == "bngsim_min(bngsim_min(p[0],p[1]),p[2])"
+    assert out == "bngsim_min(bngsim_min(p[0], p[1]), p[2])"
 
 
 @pytest.mark.parametrize(
@@ -127,44 +133,41 @@ def test_the_issue_expression_translates_to_binary_c():
         ("min(a)", "(a)"),
         ("max( a+b )", "(a+b)"),
         # inside an n-ary call, and holding one
-        ("max(min(a),b,c)", "max(max((a),b),c)"),
-        ("min(max(a,b,c))", "(max(max(a,b),c))"),
+        ("max(min(a),b,c)", "bngsim_max(bngsim_max((a), b), c)"),
+        ("min(max(a,b,c))", "(bngsim_max(bngsim_max(a, b), c))"),
+        # a comparison is a double where nothing converts it (#1495)
+        ("max(a>b)/max(c>d)", "(((a>b) ? 1.0 : 0.0))/(((c>d) ? 1.0 : 0.0))"),
     ],
 )
 def test_a_one_argument_call_returns_its_argument(expr, expect):
     """ExprTk's max(a)/min(a) is a; fmax/fmin would refuse a single argument."""
-    assert _replace_engine_calls(expr) == expect
+    assert _c(expr) == expect
 
 
-def test_a_zero_argument_call_is_left_for_the_compiler():
-    """ExprTk rejects max(), so no accepted model carries one; nothing to guess."""
-    assert _replace_engine_calls("max()") == "max()"
+def test_a_zero_argument_call_declines():
+    """ExprTk rejects max(), so no accepted model carries one."""
+    with pytest.raises(CodegenDeclined, match="max"):
+        _c("max()")
+
+
+def test_a_name_that_merely_ends_in_max_is_not_max():
+    """``vmax`` is no engine function and no name of the model's."""
+    with pytest.raises(CodegenDeclined, match="vmax"):
+        _c("vmax(a,b,c)")
 
 
 def test_a_one_argument_call_translates_to_c():
     assert _expr_to_c("max(a)", ["a"], [], [], []) == "(p[0])"
 
 
-@pytest.mark.parametrize("depth", [5, 10, 20])
-def test_each_argument_is_walked_once(monkeypatch, depth):
-    """The pass visits each nested call's arguments once, so its work grows
-    linearly with engine-call nesting. Walking them a second time for a call left
-    as written doubled the work per level: 628 ms at depth 18."""
+def test_a_deep_nest_prints_without_recursion():
+    """The tree is printed by a fold, not a recursion, so a nest deeper than
+    Python's stack prints, and its cost grows with its size."""
     expr = "a"
-    for _ in range(depth):
+    for _ in range(5000):
         expr = f"max(a,{expr})"
-    calls = 0
-    real = _cg._replace_engine_calls
-
-    def counting(e):
-        nonlocal calls
-        calls += 1
-        return real(e)
-
-    monkeypatch.setattr(_cg, "_replace_engine_calls", counting)
-    assert counting(expr) == expr
-    # one call at the top, then two arguments per level
-    assert calls == 1 + 2 * depth
+    out = _c(expr)
+    assert out.count("bngsim_max(") == 5000
 
 
 # ── The models build, and compute what the interpreter computes ──────────────
