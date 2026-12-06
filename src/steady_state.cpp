@@ -2828,12 +2828,16 @@ static SteadyStateResult solve_by_newton(NetworkModel &model, SteadyStateRhs &rh
         }
         std::vector<int> unknowns = ss_unknown_species(model, cl_copy, sub);
         if (unknowns.empty()) {
-            // Every included species is pinned by a conservation law, so there is
-            // no Newton system to build. Not an error — report it unconverged so
-            // the two-tier ladder answers from integration instead.
-            result.converged = false;
+            // Every included species is fixed or pinned by a conservation law,
+            // so there is no Newton system to build, and nothing to move: the
+            // state is the solve's, converged where it passes as any root does
+            // (issue #2198; a model of $-fixed species alone took the full
+            // system before, whose zero rows KINSOL read as a root at once).
             model.get_state_into(result.concentrations.data());
             result.residual = compute_residual(rhs, result.concentrations.data(), ns, sub);
+            result.converged =
+                ss_accepts(model, rhs, opts, sub, result.concentrations.data(), result.residual) &&
+                ss_state_is_physical(result.concentrations, ss_negative_slack(opts));
             return result;
         }
         cl_copy.independent = std::move(unknowns);
@@ -7469,31 +7473,37 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                     }
                     return most;
                 };
-                // Issue #2198: where the "newton" ladder fell back on its
-                // march, a polished root is taken as the ladder takes one,
-                // where the stability certificate does not call it unstable
-                // (issue #78). BIOMD0000000457's ladder turned down a saddle,
-                // an eigenvalue of 2.1e5; its last march stopped 0.74 of a
-                // step from it, and the polish, which ran once the fixed
-                // species were out of its unknowns, took the state there, to
-                // a residual of 5e-22 that a run from it does not leave: the
-                // solve came back converged at the saddle, where the
-                // dynamics come to rest elsewhere.
-                const bool certify_polish = method == "newton" && result.method_used != "newton";
+                // Issue #2198: a polish of a state the ladder did not take
+                // as a root (a march's, by either method) is kept where the
+                // stability certificate does not call its root unstable
+                // (issue #78), as the ladder's roots are. A trajectory does
+                // not come to rest on a saddle, but the polish can put the
+                // state on one, which a run from it then does not leave.
+                // Once the fixed species were out of its unknowns, the polish
+                // took BIOMD0000000457's march, 0.21 of a step from a saddle
+                // (an eigenvalue of 2.1e5), onto it, to a residual of 9e-22,
+                // and the solve came back converged there, 1,800 tolerances
+                // from where the dynamics come to rest; and under "newton",
+                // the same from 0.74 of a step, at the saddle the ladder had
+                // turned down. A start that is such a root is still taken
+                // where the run test takes it (the cubic's 0.3).
+                // Asked only of a polish about to be kept: the certificate is a
+                // dense eigendecomposition (kStabilitySpectrumMaxN).
+                const bool certify_polish = result.method_used != "newton";
                 const auto polished = [&](const std::vector<double> &from) {
                     SteadyStateResult q =
                         ss_newton_from(model, rhs, polish, sub, from, nullptr, kPolishIters, true);
                     if (!q.converged || static_cast<int>(q.concentrations.size()) != ns)
                         q.converged = false;
-                    if (q.converged && certify_polish &&
-                        certify_root_stability(model, rhs, *effective, sub, q.concentrations)
-                                .verdict == RootStability::Unstable) {
-                        q.converged = false;
-                        ++result.n_unstable_roots_rejected;
-                    }
                     return q;
                 };
                 const auto adopt = [&](const SteadyStateResult &q, double after) {
+                    if (certify_polish &&
+                        certify_root_stability(model, rhs, *effective, sub, q.concentrations)
+                                .verdict == RootStability::Unstable) {
+                        ++result.n_unstable_roots_rejected;
+                        return;
+                    }
                     result.concentrations = q.concentrations;
                     result.n_steps += q.n_steps;
                     result.n_rhs_evals += q.n_rhs_evals;

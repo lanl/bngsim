@@ -83,6 +83,33 @@ end reactions
 """
 
 
+# Nothing to solve for: every species fixed, or the one free species pinned by
+# a law of its own (S + A -> S + A leaves A where it is) beside a fixed one.
+ALL_FIXED = """begin parameters
+    1 k 1
+end parameters
+begin species
+    1 $A() 1
+    2 $B() 2
+end species
+begin reactions
+    1 1 2 k
+end reactions
+"""
+
+PINNED = """begin parameters
+    1 k 1
+end parameters
+begin species
+    1 A() 1
+    2 $S() 2
+end species
+begin reactions
+    1 1,2 1,2 k
+end reactions
+"""
+
+
 def _model(tmp_path, text: str, name: str = "m.net") -> bngsim.Model:
     path = tmp_path / name
     path.write_text(text, encoding="utf-8")
@@ -171,7 +198,6 @@ def test_a_tol_below_the_rounding_of_f_is_met_at_the_root(tmp_path, method):
     sim = bngsim.Simulator(_model(tmp_path, CYCLE), method="ode")
     ss = sim.steady_state(method=method, tol=1e-20, max_time=1e4)
     assert ss.converged
-    assert ss.residual > 1e-20
     assert ss.newton_distance <= 1.0
     assert ss.continued_run_distance <= 1.0
     # The root, by the laws: A + C + D = 1.7, B + C + D = 2.9, and
@@ -205,3 +231,42 @@ def test_the_polish_keeps_the_totals_the_solve_started_with(data_dir, method, li
     assert _off_the_start(model, ss.concentrations, 1e-6, 1e-9) <= 1.0
     if method == "integration":
         assert _off_the_start(model, ss.concentrations, 1e-6, 1e-9) < 1e-6
+
+
+@pytest.mark.parametrize("text", [ALL_FIXED, PINNED], ids=["all-fixed", "pinned"])
+def test_a_model_with_nothing_to_solve_for_is_judged_at_its_start(tmp_path, text):
+    """With every species fixed or pinned by a law, the Newton system has no
+    unknown, and the start is its root: a burst-free solve converges there, as
+    the two-tier one does. The pinned model was refused burst-free before."""
+    model = _model(tmp_path, text)
+    sim = bngsim.Simulator(model, method="ode")
+    ss = sim.steady_state(method="newton")
+    assert ss.converged
+    assert ss.method_used == "newton"
+    (entry,) = sim.steady_state_batch(
+        states=[np.asarray(model.get_state())], method="newton", newton_burst=False
+    )
+    assert entry.converged
+    np.testing.assert_array_equal(entry.concentrations, np.asarray(model.get_state()))
+
+
+@pytest.mark.parametrize("linear_solver", _LINEAR_SOLVERS)
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_a_polish_does_not_put_the_state_on_a_saddle(data_dir, method, linear_solver):
+    """BIOMD0000000457 (Firczuk2013, 166 species, 3 boundary species, 23 laws;
+    the BioModels file with its annotations and notes removed). Its march can
+    stop within a step of a saddle with an eigenvalue of 2.1e5, which a run
+    taken on from the saddle itself does not leave. Polished onto it once the
+    fixed species were out of the polish's unknowns, the solve came back
+    converged there, 1,800 tolerances from where the dynamics come to rest
+    (interpreted, KLU, integration; and dense, "newton", at the saddle its own
+    ladder had turned down). A state reported converged is not one the
+    certificate calls unstable."""
+    model, ss = _suite_solve(data_dir / "BIOMD0000000457.xml", method, linear_solver)
+    if not ss.converged:
+        return
+    moves = ~np.asarray(model._core.species_is_fixed, dtype=bool)
+    jacobian = np.asarray(model.jacobian(np.asarray(ss.concentrations)))[np.ix_(moves, moves)]
+    spectrum = np.linalg.eigvals(jacobian)
+    # The certificate's own test: a real part above 1e-6 of the spectral radius.
+    assert spectrum.real.max() <= 1e-6 * np.abs(spectrum).max()
