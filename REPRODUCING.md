@@ -55,8 +55,8 @@ bngsim is validated *against* these; none is needed to run bngsim itself.
 
 | Tool | Version / pin | Used by | Where pinned |
 |---|---|---|---|
-| libRoadRunner | 2.11.0 (reference-data-v8's references) | `rr_parity`, `biomodels` | `pip install bngsim[roadrunner]` |
-| BioNetGen (BNG2.pl / run_network / NFsim) | 2.9.5, with NFsim 2.0.1 | `bng_parity`, benchmarks | `$BNGPATH`; the nightly's `BNG_URL` / `BNG_SHA256` |
+| libRoadRunner | 2.11.0 (reference-data-v9's references) | `rr_parity`, `biomodels` | `pip install bngsim[roadrunner]` |
+| BioNetGen (BNG2.pl / run_network / NFsim) | 2.9.5, with NFsim 2.0.1 (reference-data-v9's references) | `bng_parity`, benchmarks | `$BNGPATH`; the nightly's `BNG_URL` / `BNG_SHA256` |
 | AMICI | `v1.2.0-22-g7fb8c571a` (`7fb8c571`, BSD-3) | `amici_parity`, `biomodels` | `parity_checks/amici_parity/AMICI_PIN.json` |
 | SBML Test Suite | `473e119d` (`3.4.0-36`, LGPL-2.1) | `harness/sbml_test_suite` | `harness/sbml_test_suite/SUITE_PIN.json` |
 | RuleMonkey | vendored `third_party/rulemonkey` | `bng_parity` (network-free) | in-tree |
