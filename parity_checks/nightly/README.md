@@ -91,7 +91,13 @@ records the baseline without them (#2037's flip table): it is listed apart, and 
 coverage floor does not count it. A left-out row that still runs and regresses
 alerts as ever. So is solver work the baseline
 re-recorded, where tonight does not exceed it: such a case is left out of that
-night's work comparison, per case and in the totals. In that night-to-night
+night's work comparison, per case and in the totals. Wall seconds the baseline
+re-recorded past the wall rule on the same CPU model, as a pull request that makes
+every row take longer records them (compiling every model, #2167), scale that
+night's seconds, each row by its re-recorded ratio, before the totals are compared,
+so a slowdown on top of the recorded one still alerts. A re-record within the
+rule, as when a file is taken again from another night, or across CPU models,
+scales nothing. In that night-to-night
 comparison a flip into or out of TIMEOUT is reported, not alerted: two single nights
 can land on runner CPUs of different speed, and a timeout verdict depends on the wall
 clock. Against the committed baseline PASS -> TIMEOUT still alerts. And a row the

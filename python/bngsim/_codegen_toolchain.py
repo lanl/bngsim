@@ -139,8 +139,8 @@ _verdicts: dict[tuple, tuple[str | None, float]] = {}
 _warned: set[tuple] = set()
 
 _FALLBACK = (
-    "Models at or above BNGSIM_CODEGEN_THRESHOLD species run on the interpreted "
-    "RHS, and codegen=True and forward sensitivities raise CodegenToolchainError. "
+    "ODE models run on the interpreted RHS, and codegen=True and forward "
+    "sensitivities raise CodegenToolchainError. "
     "Set BNGSIM_CODEGEN_STRICT=1 to make that fallback an error too, or "
     "BNGSIM_NO_CODEGEN=1 to skip codegen."
 )
@@ -151,9 +151,8 @@ _FALLBACK = (
 _FALLBACK_MIR = (
     "Codegen compiles with the in-process MIR JIT instead, unless "
     "BNGSIM_CODEGEN_JIT=cc: the same results, from somewhat slower code. With "
-    "BNGSIM_CODEGEN_JIT=cc, models at or above BNGSIM_CODEGEN_THRESHOLD species run "
-    "on the interpreted RHS, and codegen=True and forward sensitivities raise "
-    "CodegenToolchainError."
+    "BNGSIM_CODEGEN_JIT=cc, ODE models run on the interpreted RHS, and "
+    "codegen=True and forward sensitivities raise CodegenToolchainError."
 )
 
 

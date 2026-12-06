@@ -244,7 +244,7 @@ S10_BNG_CODEGEN_MIN_PARAMS = int(os.environ.get("S10_BNG_CODEGEN_MIN_PARAMS", "3
 # size n_species*(n_params+1) — mirrors bngsim's own Simulator sensitivity
 # auto-codegen so the benchmark's auto decision matches the library's. (The
 # legacy S10_BNG_CODEGEN_MIN_PARAMS gate is the fallback when the species count
-# is unavailable.) Default 256 == the library's BNGSIM_CODEGEN_THRESHOLD.
+# is unavailable.) Default 256, the library's BNGSIM_CODEGEN_THRESHOLD through 0.19.
 S10_BNG_CODEGEN_MIN_EFFDIM = int(os.environ.get("S10_BNG_CODEGEN_MIN_EFFDIM", "256"))
 
 # Target models (medium/large from suite_ode.json)

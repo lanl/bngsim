@@ -1873,7 +1873,10 @@ const JacobianSparsity &ensure_jacobian_coloring(const SharedModelData &sd) {
 // route's solver orders with COLAMD (SUNDIALS' default) and pivots, and on the
 // rule-derived nets that fills in more, not less: SuperLU with COLAMD measures
 // 0.23-0.64 where this says 0.21-0.35 (metapop_sir_100 agrees at 0.02). So the
-// estimate errs toward keeping KLU, which is the safe side of a threshold. The
+// estimate errs toward keeping KLU, which is the safe side of the LU-fill test's
+// threshold. For the small-fill route to KLU (LU_FILL_SPARSE_MAX, issue #2167) a
+// low estimate is the other side, but that bound was set on this same estimate,
+// so a model it moves was measured faster on KLU at its estimated fill. The
 // analysis costs well under a millisecond on hundreds of species.
 static double compute_lu_fill_estimate(const JacobianSparsity &sp) {
 #ifdef BNGSIM_HAS_KLU

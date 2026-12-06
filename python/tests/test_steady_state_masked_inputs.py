@@ -1412,14 +1412,20 @@ def test_a_start_at_rest_to_rounding_turned_down_for_its_inputs_is_handed_to_the
     # 2,735 steps. Where the criterion is the step's, such a start goes to
     # the march method="integration" runs whatever its kept residual: 1 step
     # as run. 100 steps is far from both. The reference is the solve with no
-    # mask.
+    # mask. Both are on the interpreter and the dense LU, the route this was
+    # written on: on the compiled right-hand side (cc or MIR, with either linear
+    # solver) the reference march on this model stops unconverged at a residual
+    # of 2e-12, and so it does on the interpreter on KLU on arm64 macOS, which
+    # this model's LU fill of 0.248 takes by default since #2167. Either way it
+    # would not be a reference.
     path = str(_DATA / "MODEL1712050008.xml")
     names = list(bngsim.Model.from_sbml(path).species_names)
     k = names.index("S4_c")
-    full = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode").steady_state(
+    kw = {"codegen": False, "force_dense_linear_solver": True}
+    full = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode", **kw).steady_state(
         method="integration"
     )
-    ss = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode").steady_state(
+    ss = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode", **kw).steady_state(
         mask=[name == "S4_c" for name in names], method="newton"
     )
     assert full.converged and ss.converged

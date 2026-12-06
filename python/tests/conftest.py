@@ -325,11 +325,6 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "the test names the cc backend, and the JIT reports 'mir'",
     ),
     (
-        "a lowered BNGSIM_CODEGEN_THRESHOLD compiles it",
-        _ANYWHERE,
-        "the test needs a small model to run interpreted, which a forced threshold undoes",
-    ),
-    (
         "libSBML was built without zlib",
         _ANYWHERE,
         "libSBML reads .gz and .zip SBML files only when built with zlib, as its wheels are",

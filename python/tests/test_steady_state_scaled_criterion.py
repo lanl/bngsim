@@ -40,7 +40,6 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _codegen_backend import threshold_forced  # noqa: E402
 
 # X' = -k·x·(x - a)·(x - u), x = X/s: roots 0 and u = 1 stable, a = 0.3 not.
 CUBIC_NET = """begin parameters
@@ -1866,10 +1865,36 @@ def test_a_march_the_step_cannot_stop_returns_the_state_the_residual_test_passed
     # last digits. On x86-64 Linux, interpreted with the closed form it passes
     # (3.9e-10), and so does compiled with jacobian="fd" (1.8e-10). Interpreted
     # with jacobian="fd" it runs away (2.6e8), and so does compiled with the
-    # compiled closed form (4.6e17), never passing, so a forced codegen run had
-    # no passed state to return.
+    # compiled closed form (4.6e17, issue #2207), never passing, so a forced
+    # codegen run had no passed state to return. So is the linear solver: the
+    # model's LU fill of 0.15 takes KLU by default since #2167, and on GitHub's
+    # runners (x86-64 Linux and arm64 macOS) the interpreted march on KLU ran
+    # away (4.1e17), so the dense LU this was measured on is pinned too.
     path = str(data_dir / "BIOMD0000000463.xml")
-    ss = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode", codegen=False).steady_state()
+    ss = bngsim.Simulator(
+        bngsim.Model.from_sbml(path), method="ode", codegen=False, force_dense_linear_solver=True
+    ).steady_state()
+    assert not ss.converged
+    assert ss.residual < 1e-9
+    assert np.min(ss.concentrations) > -1e-6
+    assert ss.continued_run_distance > 1.0
+
+
+# The same model on the default route, which compiles it since #2167. On the
+# compiled right-hand side the march runs away, on the dense LU (residual 4.6e17,
+# a species at -8.5e5) and on KLU, the default (5.2e17, -9.0e5), where the
+# interpreter's stays at the state the residual test passed (8.3e-10). Kept here
+# so that the default route has a test of this; not strict, since it passes
+# where the march does not run away, but only a failed assertion is expected.
+@pytest.mark.xfail(
+    strict=False,
+    raises=AssertionError,
+    reason="issue #2207: on the compiled right-hand side the march runs away from "
+    "the state the residual test passed",
+)
+def test_the_default_route_returns_the_state_the_residual_test_passed(data_dir):
+    path = str(data_dir / "BIOMD0000000463.xml")
+    ss = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode").steady_state()
     assert not ss.converged
     assert ss.residual < 1e-9
     assert np.min(ss.concentrations) > -1e-6
@@ -1987,7 +2012,6 @@ def test_a_singular_jacobian_is_singular_on_every_platform(tmp_path, jacobian):
 # Compiled, the march comes to the same root without its integrator failing
 # (residual 1.05e-15, within 1.6e-6 of the interpreter's state), so it is not
 # retried; the assertion below holds on either route.
-@threshold_forced
 def test_a_march_whose_integrator_fails_is_still_retried_on_difference_quotients(data_dir):
     # Issue #1001: a march that passes the residual test, goes on, and whose
     # integrator then fails must still report the failure, so the solve is

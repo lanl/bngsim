@@ -200,6 +200,109 @@ def test_work_re_baselined_since_that_night_is_not_compared():
     assert r["alerts"]["efficiency_cases"] == 3 and r["rebaselined_work"] == []  # 3 counters
 
 
+def test_wall_re_recorded_past_the_rule_scales_that_night():
+    # #2167: compiling every model re-records A's and B's seconds at 20x, and H's
+    # not at all. Against the night before, those are the reviewed seconds, on the
+    # pull request's own run and on the first night after it merges.
+    def night(a, h):
+        return _on(
+            core(
+                {
+                    "A|ode": rec("PASS", sec=a),
+                    "B|ode": rec("PASS", sec=a),
+                    "H|ode": rec("PASS", sec=h),
+                }
+            ),
+            "EPYC 7763",
+        )
+
+    then, now = night(1.0, 10.0), night(20.0, 10.0)
+    rw = V.rebaselined_wall(then, now, wall_min_delta=0)
+    assert rw == {"scale": {"A|ode": 20.0, "B|ode": 20.0}, "factor": 50.0 / 12.0}
+    last_night, tonight = night(1.0, 5.0), night(20.0, 5.0)
+    assert V.diff(last_night, tonight, wall_min_delta=0)["alerts"]["wall"] == 1
+    r = V.diff(last_night, tonight, wall_min_delta=0, rebaselined_wall=rw)
+    # Each row by its own ratio: 1 x 20 twice, and H's 5 as it was.
+    assert r["n_alerts"] == 0 and r["wall"]["before"] == 45.0 and r["wall"]["ratio"] == 1.0
+    assert r["wall"]["rebaselined"] == {"n_cases": 2, "factor": 4.167}
+    assert "re-recorded the wall seconds of 2 case(s) since then, x4.167" in V.render_md(r, "x")
+    # A slowdown on top of the recorded one still alerts.
+    r = V.diff(last_night, night(50.0, 5.0), wall_min_delta=0, rebaselined_wall=rw)
+    assert r["alerts"]["wall"] == 1 and r["wall"]["ratio"] == 2.333
+
+
+def test_a_re_record_across_cpu_models_scales_nothing():
+    # The two baseline files' ratio would carry the hardware's too: #2202's rr_ode
+    # record on an EPYC 9V74 against this branch's on a 7763 is x6.3, where the
+    # code's own is x4.56.
+    then = _on(BASE, "EPYC 9V74")
+    now = _on(
+        fresh_with(A_ode=rec("PASS", work=W, sec=6.3), B_ode=rec("PASS", work=W, sec=6.3)),
+        "EPYC 7763",
+    )
+    assert V.diff(then, now, wall_min_delta=0)["alerts"]["wall"] == 1
+    assert V.rebaselined_wall(then, now, wall_min_delta=0) == {}
+
+
+def test_a_re_record_within_the_wall_rule_scales_nothing():
+    # A file taken again from another night moves every row's seconds, by the
+    # runner: #2202's rr_ode record went from an EPYC 7763 to a 9V74, x0.72. It
+    # excuses nothing, so a slowdown in the same window still alerts night to night.
+    then = _on(BASE, "EPYC 7763")
+    now = _on(
+        fresh_with(A_ode=rec("PASS", work=W, sec=0.72), B_ode=rec("PASS", work=W, sec=0.72)),
+        "EPYC 9V74",
+    )
+    assert V.rebaselined_wall(then, now, wall_min_delta=0) == {}
+    slower = fresh_with(A_ode=rec("PASS", work=W, sec=2.5), B_ode=rec("PASS", work=W, sec=2.5))
+    r = V.diff(
+        then,
+        _on(slower, "EPYC 7763"),
+        wall_min_delta=0,
+        rebaselined_wall=V.rebaselined_wall(then, now, wall_min_delta=0),
+    )
+    assert r["alerts"]["wall"] == 1 and r["wall"]["rebaselined"] is None
+
+
+def test_rebaselined_wall_names_the_rows_whose_seconds_moved():
+    then = core(
+        {
+            "A|ode": rec("PASS", sec=1.0),
+            "B|ode": rec("PASS", sec=1.0),
+            "G|ode": rec("PASS", sec=1.0),
+            "H|ode": rec("PASS"),
+        }
+    )
+    now = core(
+        {
+            "A|ode": rec("PASS", sec=10.0),
+            "B|ode": rec("PASS", sec=1.0),  # not moved
+            "G|ode": rec("PASS"),  # no seconds now: neither comparison times it
+            "H|ode": rec("PASS", sec=3.0),  # no seconds then
+            "F|ode": rec("PASS", sec=5.0),  # new
+        }
+    )
+    then, now = _on(then, "EPYC 7763"), _on(now, "EPYC 7763")
+    assert V.rebaselined_wall(then, now, wall_min_delta=0) == {
+        "scale": {"A|ode": 10.0},
+        "factor": 5.5,
+    }
+    assert V.rebaselined_wall(then, then, wall_min_delta=0) == {}
+
+
+def test_cli_reads_the_re_recorded_wall(tmp_path):
+    last_night = _write(tmp_path, "prev.json", _on(BASE, "EPYC 7763"))
+    slower = fresh_with(A_ode=rec("PASS", work=W, sec=40.0), B_ode=rec("PASS", work=W, sec=40.0))
+    tonight = _write(tmp_path, "tonight.json", _on(slower, "EPYC 7763"))
+    then = _write(tmp_path, "then.json", _on(BASE, "EPYC 7763"))
+    args = ["diff", "--baseline", last_night, "--fresh", tonight]
+    assert V.main(args) == 1
+    assert V.main([*args, "--baseline-then", then, "--baseline-now", tonight]) == 0
+    # Without a baseline of that night's commit, the seconds are compared as they are.
+    missing = str(tmp_path / "absent.json")
+    assert V.main([*args, "--baseline-then", missing, "--baseline-now", tonight]) == 1
+
+
 def test_cli_reads_the_baseline_then_and_now(tmp_path):
     last_night = _write(tmp_path, "prev.json", BASE)
     tonight = _write(tmp_path, "tonight.json", fresh_with(A_ode=rec("DIFF")))
