@@ -1068,6 +1068,53 @@ int test_gdat_function_columns() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Test: set_outputs leaves the model as update_observables + evaluate_functions
+// leave it (issue #2162). A compiled row hands its outputs to a state switch's
+// rest check this way where the check's read plan is the whole model, so every
+// slot the two write has to hold what they write, and no other slot may move.
+// ═══════════════════════════════════════════════════════════════════════════════
+int test_set_outputs_leaves_the_model_as_evaluated() {
+    auto model = bngsim::NetworkModel::from_net(data_path("func_composition.net"));
+    const int ns = model.n_species();
+    CHECK(ns == 3 && model.n_functions() == 4 && model.observables().size() == 3,
+          "func_composition.net: 3 species, 4 functions, 3 observables");
+    auto &sp = const_cast<std::vector<bngsim::Species> &>(model.species());
+    auto sync = [&](double t, const std::vector<double> &x) {
+        for (int i = 0; i < ns; ++i)
+            sp[static_cast<size_t>(i)].concentration = x[static_cast<size_t>(i)];
+        model.update_observables(x.data());
+        model.evaluate_functions(t);
+    };
+    // fRate_cond reads k2*C_tot where 0 <= A_tot <= 200, and 0 past it.
+    const std::vector<double> x1 = {150.0, 20.0, 30.0};
+    const std::vector<double> x2 = {250.0, 5.0, 60.0};
+    sync(3.0, x1);
+    std::vector<double> obs1;
+    for (const auto &o : model.observables())
+        obs1.push_back(o.total);
+    const std::vector<double> fvals1 = model.function_value_cache();
+    std::vector<double> params1;
+    for (const auto &p : model.parameters())
+        params1.push_back(p.value);
+    sync(7.0, x2);
+    CHECK(model.function_value_cache() != fvals1 && model.current_time() == 7.0,
+          "the model moved to another state and time");
+
+    model.set_outputs(3.0, obs1.data(), fvals1.data());
+    CHECK(model.current_time() == 3.0, "the clock is the outputs' time");
+    for (size_t j = 0; j < obs1.size(); ++j)
+        CHECK(model.observables()[j].total == obs1[j], "observable " << j << "'s total");
+    CHECK(model.function_value_cache() == fvals1, "the function value cache");
+    for (size_t k = 0; k < params1.size(); ++k)
+        CHECK(model.parameters()[k].value == params1[k],
+              "parameter " << model.parameters()[k].name << " (function-bound or not)");
+    for (int i = 0; i < ns; ++i)
+        CHECK(model.species()[static_cast<size_t>(i)].concentration == x2[static_cast<size_t>(i)],
+              "species " << i << " is left where it was");
+    return 0;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // Regression: Fix #1 — time() in functional rate laws tracks simulation time
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -3231,6 +3278,7 @@ int main() {
     RUN_TEST(test_result_sizes_in_size_t);
     RUN_TEST(test_unwalkable_schedules_are_refused);
     RUN_TEST(test_gdat_function_columns);
+    RUN_TEST(test_set_outputs_leaves_the_model_as_evaluated);
 
     // Regression tests for code review fixes
     RUN_TEST(test_fix1_time_in_functions);

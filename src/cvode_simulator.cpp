@@ -23680,22 +23680,31 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                 if (std::none_of(info.begin(), info.begin() + n_roots, found) &&
                     std::any_of(info.begin() + n_roots, info.end(), found)) {
                     // Asked of the row's values as the row below records them,
-                    // so the condition is asked of what the run would return.
+                    // so the condition is asked of what the run would return:
+                    // a compiled row's from the compiled evaluator (issue
+                    // #2162), as run_warm's ask reads them.
                     const auto ask = [&](double t_ask) {
-                        if (model.uses_rateof()) {
-                            model.refresh_rateof_derivs(static_cast<sunrealtype>(t_ask), y_data);
-                        }
-                        model.update_observables(y_data);
-                        model.evaluate_functions(t_ask);
-                        std::copy(y_data, y_data + ns, stop_state.begin());
-                        if (!ar_copyback.empty()) {
-                            const auto &fvals = model.function_value_cache();
-                            for (const auto &[fi, si] : ar_copyback) {
-                                stop_state[static_cast<size_t>(si)] = fvals[fi];
+                        const double *fvals = nullptr;
+                        if (rows_compiled) {
+                            user_data.codegen_outputs_fn(t_ask, y_data, stop_obs.data(),
+                                                         func_row.data(),
+                                                         &user_data.codegen_so_data);
+                            fvals = func_row.data();
+                        } else {
+                            if (model.uses_rateof()) {
+                                model.refresh_rateof_derivs(static_cast<sunrealtype>(t_ask),
+                                                            y_data);
                             }
+                            model.update_observables(y_data);
+                            model.evaluate_functions(t_ask);
+                            for (int j = 0; j < n_obs; ++j) {
+                                stop_obs[static_cast<size_t>(j)] = model.observables()[j].total;
+                            }
+                            fvals = model.function_value_cache().data();
                         }
-                        for (int j = 0; j < n_obs; ++j) {
-                            stop_obs[static_cast<size_t>(j)] = model.observables()[j].total;
+                        std::copy(y_data, y_data + ns, stop_state.begin());
+                        for (const auto &[fi, si] : ar_copyback) {
+                            stop_state[static_cast<size_t>(si)] = fvals[fi];
                         }
                         return opts.stop_check(i, t_ask, stop_state.data(), ns, stop_obs.data(),
                                                n_obs, /*at_root=*/true);

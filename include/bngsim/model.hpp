@@ -890,11 +890,12 @@ class NetworkModel {
     std::uint64_t rhs_observable_eval_count() const;
     void reset_rhs_counters();
     // Every evaluate_functions() call that evaluated the functions, the RHS's
-    // and everyone else's. Recording an output row is one on the interpreter
-    // and none with the compiled output evaluator, on either path (issue
-    // #2162); a check the run makes at the row counts its own, as a state
-    // switch's rest check does where it reads the flow near the switch's
-    // surface. Not reset by reset_rhs_counters().
+    // and everyone else's; evaluate_read_plan() and evaluate_deferred_functions(),
+    // which evaluate part of them, are not counted. Recording a row's functions
+    // is one on the interpreter and none with the compiled output evaluator, on
+    // either path (issue #2162); a check the run makes at the row counts its
+    // own, as a state switch's rest check does where it reads the flow near the
+    // switch's surface. Not reset by reset_rhs_counters().
     std::uint64_t function_pass_count() const;
 
     // ─── System time ────────────────────────────────────────────────────────
