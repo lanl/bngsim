@@ -28,8 +28,10 @@ requires_klu = pytest.mark.skipif(not HAS_KLU, reason="build has no SuiteSparse/
 def _chain(n: int):
     """A → B → C → ... first-order chain: N=n, density ≈ 2/n.
 
-    n=10 is below SPARSE_THRESHOLD (auto → dense); n=60 clears both auto gates
-    (density ≈ 0.033 < 0.10, auto → KLU) and serves as the control.
+    n=5 is below SPARSE_THRESHOLD, and KLU estimates its LU fill at 9/25, over
+    the small-fill bound of 0.25 (auto → dense; a chain of 8 or more is under
+    it, issue #2167); n=60 clears both auto gates (density ≈ 0.033 < 0.10, auto
+    → KLU) and serves as the control.
     """
     b = ModelBuilder()
     sp = []
@@ -79,8 +81,11 @@ class TestFixturesStraddleTheAutoGates:
     """
 
     def test_small_chain_is_below_the_size_threshold(self):
-        core = _chain(10)
+        core = _chain(5)
         assert core.n_species < 50
+
+    def test_small_chain_fills_past_the_small_fill_bound(self):
+        assert bngsim.Model(_core=_chain(5))._core.jacobian_sparsity["lu_fill_estimate"] > 0.25
 
     def test_mesh_is_large_but_over_the_density_ceiling(self):
         core = _mesh(60, 4)
@@ -97,15 +102,15 @@ class TestFixturesStraddleTheAutoGates:
 class TestForcedSparseReachesKLU:
     def test_small_model_auto_is_dense(self):
         """Baseline: without the flag, a sub-threshold model is dense-only."""
-        assert _run(_chain(10)).solver_stats["linear_solver"] != LS_KLU
+        assert _run(_chain(5)).solver_stats["linear_solver"] != LS_KLU
 
     def test_small_model_forced_is_klu(self):
-        r = _run(_chain(10), force_sparse_linear_solver=True)
+        r = _run(_chain(5), force_sparse_linear_solver=True)
         assert r.solver_stats["linear_solver"] == LS_KLU
 
     def test_small_model_forced_matches_dense_trajectory(self):
-        sparse = _run(_chain(10), force_sparse_linear_solver=True)
-        dense = _run(_chain(10), force_dense_linear_solver=True)
+        sparse = _run(_chain(5), force_sparse_linear_solver=True)
+        dense = _run(_chain(5), force_dense_linear_solver=True)
         assert sparse.solver_stats["linear_solver"] == LS_KLU
         assert dense.solver_stats["linear_solver"] != LS_KLU
         np.testing.assert_allclose(sparse.species, dense.species, rtol=1e-8, atol=1e-10)
@@ -172,7 +177,7 @@ class TestHardRequirementsStillHold:
     def test_both_force_flags_raise(self):
         with pytest.raises(ValueError, match="mutually exclusive"):
             bngsim.Simulator(
-                bngsim.Model(_core=_chain(10)),
+                bngsim.Model(_core=_chain(5)),
                 method="ode",
                 force_dense_linear_solver=True,
                 force_sparse_linear_solver=True,
@@ -193,12 +198,12 @@ class TestHardRequirementsStillHold:
         times = TimeSpec()
         times.t_start, times.t_end, times.n_points = 0.0, 20.0, 21
         with pytest.raises(ValueError, match="mutually exclusive"):
-            CvodeSimulator(_chain(10)).run(times, opts)
+            CvodeSimulator(_chain(5)).run(times, opts)
 
     @pytest.mark.skipif(HAS_KLU, reason="requires a build without SuiteSparse/KLU")
     def test_no_op_without_klu(self):
         """Documented as a no-op in a KLU-less build, exactly like force_dense."""
-        r = _run(_chain(10), force_sparse_linear_solver=True)
+        r = _run(_chain(5), force_sparse_linear_solver=True)
         assert r.solver_stats["linear_solver"] in (LS_DENSE, LS_LAPACK)
 
 
@@ -224,7 +229,7 @@ class TestSteadyStateTakesTheSameRoute:
         return sim.steady_state(tol=1e-9, max_time=1e6, rtol=1e-10, atol=1e-12)
 
     def test_below_the_size_threshold_the_march_is_dense(self):
-        assert self._ss(_chain(10)).linear_solver != "klu"
+        assert self._ss(_chain(5)).linear_solver != "klu"
 
     @requires_klu
     def test_over_both_gates_the_march_routes_to_klu(self):
@@ -236,7 +241,7 @@ class TestSteadyStateTakesTheSameRoute:
     @requires_klu
     def test_force_sparse_reaches_the_march(self):
         """The issue's reproducer: this used to factor densely, silently."""
-        ss = self._ss(_chain(10), force_sparse_linear_solver=True)
+        ss = self._ss(_chain(5), force_sparse_linear_solver=True)
         assert ss.converged
         assert ss.linear_solver == "klu"
 
@@ -278,14 +283,14 @@ class TestSteadyStateTakesTheSameRoute:
         opts.force_dense_linear_solver = True
         opts.force_sparse_linear_solver = True
         with pytest.raises(ValueError, match="mutually exclusive"):
-            find_steady_state(_chain(10), opts)
+            find_steady_state(_chain(5), opts)
 
     @pytest.mark.skipif(HAS_KLU, reason="requires a build without SuiteSparse/KLU")
     def test_no_op_without_klu(self):
         """A KLU-less build must compile to — and produce — the pre-#128 dense
         behavior, flag or no flag."""
         assert self._ss(_chain(60)).linear_solver != "klu"
-        assert self._ss(_chain(10), force_sparse_linear_solver=True).linear_solver != "klu"
+        assert self._ss(_chain(5), force_sparse_linear_solver=True).linear_solver != "klu"
 
 
 @requires_klu
@@ -296,7 +301,7 @@ class TestWarmCacheHonorsTheFlip:
 
     def test_flipping_the_flag_rebuilds_the_linear_solver(self, monkeypatch):
         monkeypatch.delenv("BNGSIM_NO_WARM_CVODE", raising=False)
-        sim = bngsim.Simulator(bngsim.Model(_core=_chain(10)), method="ode")
+        sim = bngsim.Simulator(bngsim.Model(_core=_chain(5)), method="ode")
         ic = sim.get_state()
 
         first = sim.run(t_span=(0, 20), n_points=21, rtol=1e-10, atol=1e-12)

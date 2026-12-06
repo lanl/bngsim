@@ -69,8 +69,9 @@ Constructor:
   `"jax"`), `codegen` (bool or `None`), `sensitivity_params` (list[str])
 
   `codegen=True` compiles the model as built, whatever it was loaded from;
-  `None` (the default) compiles at or above `BNGSIM_CODEGEN_THRESHOLD` species
-  (256). `jacobian="jax"` differentiates a JAX RHS built from the model; a
+  `None` (the default) compiles every model, or those of at least
+  `BNGSIM_CODEGEN_THRESHOLD` species where that is set (`256` was the default
+  through 0.19). `jacobian="jax"` differentiates a JAX RHS built from the model; a
   model it does not implement (a compartment size that is a parameter, as in
   every SBML model, amount-valued species, rate rules, `rateOf`, table
   functions) is refused with the construct named. `net_path` is deprecated and

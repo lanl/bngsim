@@ -26,7 +26,6 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _codegen_backend import threshold_forced  # noqa: E402
 
 _NETS_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "models" / "net" / "ode"
 _SHP2 = "SHP2_base_model.net"  # 149 species, 2 conservation laws -> 147 unknowns
@@ -67,7 +66,7 @@ def _seeded_polish(jacobian: str):
     Jacobian column.
     """
     model = bngsim.Model.from_net(_net(_SHP2))
-    sim = bngsim.Simulator(model, method="ode", jacobian=jacobian)
+    sim = bngsim.Simulator(model, method="ode", jacobian=jacobian, codegen=False)
 
     settled = np.asarray(sim.steady_state(method="integration").concentrations, dtype=float)
     laws = model._core.conservation_laws
@@ -86,7 +85,6 @@ def _seeded_polish(jacobian: str):
     return ss, model._core.rhs_eval_count - ss.n_rhs_evals, n_unknowns
 
 
-@threshold_forced
 def test_polish_installs_the_closed_form_jacobian():
     """No difference-quotient columns: KINSOL is handed the matrix instead."""
     ss, dq_evals, n_unknowns = _seeded_polish("auto")
@@ -98,7 +96,6 @@ def test_polish_installs_the_closed_form_jacobian():
     )
 
 
-@threshold_forced
 def test_jacobian_fd_still_differences_the_polish():
     """``jacobian="fd"`` is the escape hatch, and it still reaches KINSOL:
     no closed form is installed (``solver_jacobian_source``).
@@ -116,7 +113,6 @@ def test_jacobian_fd_still_differences_the_polish():
     )
 
 
-@threshold_forced
 def test_jacobian_fd_with_no_dual_evaluation_differences_the_certificate(monkeypatch):
     """With no dual evaluation the certificate's matrix at the root is a
     difference quotient: one RHS evaluation per unknown."""
@@ -134,7 +130,6 @@ def test_jacobian_fd_with_no_dual_evaluation_differences_the_certificate(monkeyp
     )
 
 
-@threshold_forced
 def test_march_installs_the_closed_form_jacobian():
     """The CVODE march too — its setups are the other half of issue #127.
 
@@ -145,7 +140,7 @@ def test_march_installs_the_closed_form_jacobian():
     evals = {}
     for strategy in ("auto", "fd"):
         model = bngsim.Model.from_net(_net(_SHP2))
-        sim = bngsim.Simulator(model, method="ode", jacobian=strategy)
+        sim = bngsim.Simulator(model, method="ode", jacobian=strategy, codegen=False)
         model._core.reset_rhs_counters()
         ss = sim.steady_state(method="integration")
         assert ss.converged

@@ -78,7 +78,6 @@ from bngsim import SimulationError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _codegen_backend import threshold_forced  # noqa: E402
 
 FIXTURE = "ltype_calcium_discontinuous_jacobian.net"
 T_SPAN = (0.0, 150.0)
@@ -480,12 +479,12 @@ def test_steady_state_fallback_matches_explicit_fd(data_dir: Path) -> None:
     assert np.array_equal(np.asarray(auto.concentrations), np.asarray(fd.concentrations))
 
 
-@threshold_forced
 def test_steady_state_explicit_analytical_is_not_second_guessed(data_dir: Path) -> None:
     """``jacobian="analytical"`` surfaces the failure: the march does not retry,
-    and reports the unconverged answer the closed form gave it."""
+    and reports the unconverged answer the closed form gave it. On the
+    interpreter, whose closed form fails here."""
     m = bngsim.Model.from_net(_net(data_dir))
-    sim = bngsim.Simulator(m, method="ode", jacobian="analytical")
+    sim = bngsim.Simulator(m, method="ode", jacobian="analytical", codegen=False)
     ss = sim.steady_state(method="integration", rtol=TOL, atol=TOL)
     assert not ss.converged
     assert not ss.solver_jacobian_retried

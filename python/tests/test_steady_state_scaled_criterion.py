@@ -40,7 +40,6 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _codegen_backend import threshold_forced  # noqa: E402
 
 # X' = -k·x·(x - a)·(x - u), x = X/s: roots 0 and u = 1 stable, a = 0.3 not.
 CUBIC_NET = """begin parameters
@@ -1987,7 +1986,6 @@ def test_a_singular_jacobian_is_singular_on_every_platform(tmp_path, jacobian):
 # Compiled, the march comes to the same root without its integrator failing
 # (residual 1.05e-15, within 1.6e-6 of the interpreter's state), so it is not
 # retried; the assertion below holds on either route.
-@threshold_forced
 def test_a_march_whose_integrator_fails_is_still_retried_on_difference_quotients(data_dir):
     # Issue #1001: a march that passes the residual test, goes on, and whose
     # integrator then fails must still report the failure, so the solve is

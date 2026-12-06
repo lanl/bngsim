@@ -1412,14 +1412,16 @@ def test_a_start_at_rest_to_rounding_turned_down_for_its_inputs_is_handed_to_the
     # 2,735 steps. Where the criterion is the step's, such a start goes to
     # the march method="integration" runs whatever its kept residual: 1 step
     # as run. 100 steps is far from both. The reference is the solve with no
-    # mask.
+    # mask. Both are on the interpreter: on the compiled right-hand side (cc or
+    # MIR, with either linear solver) the reference march on this model stops
+    # unconverged at a residual of 2e-12, so it would not be a reference.
     path = str(_DATA / "MODEL1712050008.xml")
     names = list(bngsim.Model.from_sbml(path).species_names)
     k = names.index("S4_c")
-    full = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode").steady_state(
-        method="integration"
-    )
-    ss = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode").steady_state(
+    full = bngsim.Simulator(
+        bngsim.Model.from_sbml(path), method="ode", codegen=False
+    ).steady_state(method="integration")
+    ss = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode", codegen=False).steady_state(
         mask=[name == "S4_c" for name in names], method="newton"
     )
     assert full.converged and ss.converged

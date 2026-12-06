@@ -661,6 +661,25 @@ def normalize_method(requested: str) -> tuple[str, str]:
     return canonical, dispatch
 
 
+# ─── When codegen=None compiles (issue #2167) ────────────────────────────────
+#
+# The species count at and above which Simulator(codegen=None) compiles an ODE
+# model's right-hand side; BNGSIM_CODEGEN_THRESHOLD overrides it. It was 256, on
+# the reading that the interpreter is faster below about that size. Measured on
+# 41 benchmark models of 4 to 149 species, a compiled run takes 0.64x the
+# interpreted one's time (geometric mean) and is faster on 40 of them, so every
+# model compiles now. The library is cached on disk, so its compile is paid once
+# per model per machine. BNGSIM_CODEGEN_THRESHOLD=256 restores the old default.
+_CODEGEN_THRESHOLD_DEFAULT = 0
+
+
+def _auto_codegen_threshold() -> int:
+    """The species count at which ``codegen=None`` compiles an ODE model:
+    ``BNGSIM_CODEGEN_THRESHOLD``, else :data:`_CODEGEN_THRESHOLD_DEFAULT` (0, so
+    every model)."""
+    return int(os.environ.get("BNGSIM_CODEGEN_THRESHOLD", str(_CODEGEN_THRESHOLD_DEFAULT)))
+
+
 # ─── Failed automatic codegen builds (issue #826) ────────────────────────────
 #
 # A failed automatic build fell back to the interpreted RHS and was forgotten,
@@ -975,9 +994,12 @@ class Simulator:
     codegen : bool, optional
         For ``method="ode"``: when true, use a compiled C RHS, generated from
         the model bngsim built -- whatever it was loaded from (``.net``, BNGL,
-        SBML, Antimony or the builder). ``None`` (default) compiles
-        automatically at or above ``BNGSIM_CODEGEN_THRESHOLD`` species (256),
-        where native code beats the interpreter. ``False`` runs the
+        SBML, Antimony or the builder). ``None`` (default) compiles every
+        model, with ``cc`` where a C toolchain builds, else with the MIR JIT on
+        an install that has it, else it runs the interpreter (issue #2167; the
+        library is cached on disk, so the compile is paid once per model per
+        machine). ``BNGSIM_CODEGEN_THRESHOLD=N`` compiles only models of at
+        least ``N`` species; ``256`` was the default before. ``False`` runs the
         interpreter: it never compiles, and it ignores an artifact that an
         earlier Simulator or ``Model.clone()`` left on the model.
 
@@ -1088,7 +1110,8 @@ class Simulator:
     force_dense_linear_solver : bool, optional
         Only used for ``method="ode"``. Default ``False``. Force CVODE's
         dense direct linear solver even for large, low-density models that
-        would otherwise auto-select sparse KLU. This is orthogonal to
+        would otherwise auto-select sparse KLU, and for models the small-fill
+        test sends to KLU (below). This is orthogonal to
         ``jacobian`` (which selects how the Jacobian is *computed*) — it
         overrides only the linear-solver *kind*. Intended for benchmarking
         the dense path against KLU on the same model; it has no effect in a
@@ -1105,11 +1128,21 @@ class Simulator:
         Only used for ``method="ode"``. Default ``False``. The mirror image of
         ``force_dense_linear_solver``: force sparse KLU even on a model the auto
         rule would send to the dense solver for being too small (``n_species <
-        50``), too dense (Jacobian density ``>= 10%``), or without a structural
-        nonzero in its Jacobian (issue #1296). Those three gates and the LU-fill
-        test below are bypassed — KLU still needs a sparsity pattern and a
-        non-JAX Jacobian — so it is likewise a no-op in a build without KLU.
-        Passing both force flags raises :class:`ValueError`.
+        50``) or too dense (Jacobian density ``>= 10%``) with an LU factor that
+        fills more than a quarter of ``n²``, or without a structural nonzero in
+        its Jacobian (issue #1296). Those gates and the LU-fill tests below are
+        bypassed — KLU still needs a sparsity pattern and a non-JAX Jacobian —
+        so it is likewise a no-op in a build without KLU. Passing both force
+        flags raises :class:`ValueError`.
+
+        The auto rule's *small-fill* test (issue #2167) sends a model that is
+        too small or too dense for the size/density gates to KLU anyway when
+        KLU's estimate of its LU fill is at most 25% of ``n²`` and the
+        analytical Jacobian is in use: there KLU factors faster than the dense
+        LU. ``BNGSIM_SPARSE_LU_FILL_MAX`` (a number from 0 to 1, read when the
+        Simulator is built and at each run) replaces that bound for the
+        process, and ``0`` turns the test off; ``force_dense_linear_solver=True``
+        keeps one model dense.
 
         It also keeps KLU where the *LU-fill* test would leave it. A model of
         256 to 5,000 species with a sparse Jacobian but an LU factor estimated
@@ -1703,33 +1736,33 @@ class Simulator:
             if jacobian in ("auto", "analytical"):
                 model.prepare_analytical_jacobian()
 
-            # Large-model auto-codegen, relocated from the SBML loader (GH #145
-            # §4). Native C RHS only wins above ~150-300 species (ExprTk is faster
-            # below), so it triggers at/above BNGSIM_CODEGEN_THRESHOLD (256).
-            # Ordered AFTER the Jacobian attach: the codegen analytical-Jacobian
-            # emitter (generate_jacobian_from_model) declines unless
-            # analytical_jacobian_complete is set, so the attach must populate it
-            # first — the load-time "attach before codegen" invariant, preserved.
-            # Every model qualifies, .net and BNGL ones included: since #803 every
-            # codegen build compiles the built model, so a .net model no longer
-            # needs a path of its own (it used to be excluded to keep "issue #15's
-            # derived-parameter chain rules", which the model path has handled
-            # since #99). Skipped when the caller set codegen explicitly (True is
-            # handled below; False opts out), when BNGSIM_NO_CODEGEN is set, when
-            # the model already prepared codegen (a prior Simulator — amortized,
-            # like the load-time path was), below threshold, and on a sensitivity
-            # run: _auto_codegen_for_sensitivity builds the same artifact there, so
-            # building it here too only paid a failed compile twice (#803: 1231 s
-            # to fail instead of 601 s on a 172k-reaction network). Writes onto
-            # the model so the reuse block below inherits it and a warm clone
-            # carries it, exactly as the loader did.
+            # Automatic codegen, relocated from the SBML loader (GH #145 §4). It
+            # triggers at/above BNGSIM_CODEGEN_THRESHOLD species, 0 by default, so every
+            # model compiles: a compiled RHS re-runs faster than the interpreter at
+            # every size measured (issue #2167, _CODEGEN_THRESHOLD_DEFAULT). Ordered
+            # AFTER the Jacobian attach: the codegen analytical-Jacobian emitter
+            # (generate_jacobian_from_model) declines unless
+            # analytical_jacobian_complete is set, so the attach must populate it first
+            # — the load-time "attach before codegen" invariant, preserved. Every model
+            # qualifies, .net and BNGL ones included: since #803 every codegen build
+            # compiles the built model, so a .net model no longer needs a path of its
+            # own (it used to be excluded to keep "issue #15's derived-parameter chain
+            # rules", which the model path has handled since #99). Skipped when the
+            # caller set codegen explicitly (True is handled below; False opts out),
+            # when BNGSIM_NO_CODEGEN is set, when the model already prepared codegen (a
+            # prior Simulator — amortized, like the load-time path was), below
+            # threshold, and on a sensitivity run: _auto_codegen_for_sensitivity builds
+            # the same artifact there, so building it here too only paid a failed
+            # compile twice (#803: 1231 s to fail instead of 601 s on a 172k-reaction
+            # network). Writes onto the model so the reuse block below inherits it and a
+            # warm clone carries it, exactly as the loader did.
             if (
                 codegen is None
                 and not want_sens_run
                 and not getattr(model, "_codegen_so_path", "")
                 and not getattr(model, "_codegen_c_source", "")
                 and not os.environ.get("BNGSIM_NO_CODEGEN")
-                and model.n_species >= int(os.environ.get("BNGSIM_CODEGEN_THRESHOLD", "256"))
+                and model.n_species >= _auto_codegen_threshold()
             ):
                 # Issue #1544: a toolchain already found unable to build anything
                 # is refused inside the build, past the artifact cache, and is not
@@ -6081,8 +6114,9 @@ class Simulator:
         ``opts.jacobian`` is ``"auto"`` or ``"analytical"``, so ``"fd"`` runs the
         same compiled RHS under CVODE's difference quotient. Excluding it once
         cost only ``codegen=True`` users, but since #825 a ``.net`` model at or
-        above ``BNGSIM_CODEGEN_THRESHOLD`` species compiles by default, and the
-        exclusion removed the retry from the default path of every such model.
+        above ``BNGSIM_CODEGEN_THRESHOLD`` species compiles by default (every
+        model since #2167), and the exclusion removed the retry from the default
+        path of every such model.
         An explicit ``codegen=True`` asks for a compiled RHS, not for the
         analytical Jacobian, so it is retried too.
         """
@@ -13576,14 +13610,16 @@ class Simulator:
         Returns one of:
 
         - ``"mir"`` — in-process MIR micro-JIT (GH #78): the generated C
-          source is JIT-compiled inside C++ (reached only when
-          ``BNGSIM_CODEGEN_JIT=mir`` on a MIR-enabled build prepared codegen
-          for this model).
+          source is JIT-compiled inside C++ (on a MIR-enabled build, when
+          ``BNGSIM_CODEGEN_JIT=mir`` asked for it, or where no C toolchain can
+          build, issue #1852).
         - ``"cc"`` — native C compiled to a ``.so`` by ``cc`` and ``dlopen``'d
-          (auto-selected at/above ``BNGSIM_CODEGEN_THRESHOLD`` species — 256 by
-          default — or when ``codegen=True`` was passed explicitly).
+          (the default where a C toolchain builds: ``codegen=None`` compiles at
+          or above ``BNGSIM_CODEGEN_THRESHOLD`` species, 0 by default, so every
+          model; or when ``codegen=True`` was passed explicitly).
         - ``"exprtk"`` — the ExprTk bytecode interpreter, no native code
-          (the default below the codegen threshold).
+          (``codegen=False``, a model below a ``BNGSIM_CODEGEN_THRESHOLD`` that
+          was set, or a model neither cc nor MIR could build).
 
         This is the backend that *actually* runs, not a request: it reflects
         exactly what :meth:`run` passes the engine — a non-empty JIT source

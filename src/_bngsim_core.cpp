@@ -2045,6 +2045,31 @@ PYBIND11_MODULE(_bngsim_core, m) {
                                                  user_function_indices(r.expression_names()));
         });
 
+    // ─── The linear-solver route, on a pattern of your own (issue #2167) ─────
+    //
+    // route_to_sparse_linear_solver (bngsim/sparse_jacobian.hpp) for a Jacobian
+    // of n species with nnz structural nonzeros at this density, and KLU's fill
+    // estimate lu_fill (-1 for none, as routing_lu_fill gives where no fill test
+    // applies). It reads only those three of the pattern, so a test can put the
+    // rule's thresholds on either side without building a model to match.
+    // BNGSIM_SPARSE_LU_FILL_MAX is read as in a run. Internal, as the leading
+    // underscore says.
+    m.def(
+        "_route_to_sparse_linear_solver",
+        [](int n, int nnz, double density, const std::string &jacobian, bool force_dense,
+           bool force_sparse, double lu_fill) {
+            bngsim::JacobianSparsity sp{};
+            sp.n = n;
+            sp.nnz = nnz;
+            sp.density = density;
+            return bngsim::route_to_sparse_linear_solver(sp, n, jacobian, force_dense, force_sparse,
+                                                         lu_fill);
+        },
+        py::arg("n"), py::arg("nnz"), py::arg("density"), py::arg("jacobian") = "auto",
+        py::arg("force_dense") = false, py::arg("force_sparse") = false, py::arg("lu_fill") = -1.0,
+        "Whether the ODE solver's automatic rule factors a Jacobian of this size, "
+        "count, density and LU fill estimate with KLU.");
+
     // ─── The non-finite forward-sensitivity guard, on a tensor of your own ───
     //
     // Result::to_cdat's writer, over the species a Python Result reports
