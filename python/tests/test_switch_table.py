@@ -1982,6 +1982,10 @@ def test_keys_are_equal_where_their_terms_are_and_put_in_one_order():
     for k in range(len(keys)):
         assert sorted(keys[k:] + keys[:k]) == order
         assert sorted(reversed(keys[k:] + keys[:k])) == order
+    # A NaN is not equal to itself unless it is one object, so keys that hold
+    # two NaNs are no more equal than the tuples are, though their digests are.
+    a, b = key((((x, 1.0),), float("nan"))), key((((x, 1.0),), float("nan")))
+    assert operator.ne(a, b) and operator.ne(tuple(a), tuple(b))
     # Against a plain tuple, a key is a tuple: () sorts first.
     assert operator.lt((), keys[0]) and operator.gt(keys[0], ()) and operator.ne(keys[0], ())
 
