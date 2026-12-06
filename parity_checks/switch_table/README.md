@@ -400,6 +400,16 @@ tracks, and the third over the whole suite.
     a power that is no number not read, read as finite or as not 0 only, or
     read where the exponent is a number too; and a divisor's or a base's
     proof read for finite only.
+  - The thirteenth review's fixes (296b5867), 18 changes: a factor free of
+    a surface read as finite as before, a constant one always, a name to a
+    negative power always, one to a negative power or each argument a pole
+    is at not drawn, or the arguments of one not read for finite; a power
+    of a sum always finite; cot and its kin never or always finite, or
+    tgamma read where tan is infinite; atanh never or always finite; a pole
+    of cot and its kin never read as one a run crosses; a table's index not
+    followed for one; a sum's other term not read, or read as not 0 where
+    it need only be finite, or `sum`'s other terms not read; and a residual
+    of 0 read for its components.
 
   In the first eight sets, the tests fail under each but three. One is the
   rule that a `%`'s divisor be shown not 0 for the `%` to be finite:
@@ -543,6 +553,20 @@ tracks, and the third over the whole suite.
   even power under it, beside a factor or a divisor that is 0 there, and
   the reader of steps with no comparison already sees that.
 
+  In the seventeenth, five survived at first. Tests added since catch two:
+  a power of a sum read as finite without its sum read
+  (`sqrt(1 + 1/(abs(k) - k))` is infinite for each k above 0), and `atanh`
+  read as finite wherever its argument is (`atanh(1 - abs(k) + k)` is too).
+  Three survive. A name to a negative power read as finite changes nothing,
+  as a name that stands for no function or derived parameter is 0 at single
+  values only. The arguments of a factor not read for finite change nothing
+  either: each built-in whose pole is read asks its arguments finite again,
+  and the reciprocal of a sum that is infinite is 0. And `tgamma` read where
+  tan is infinite: the two readings differ only where the argument is the
+  same whole number over a region of values. The draws refuse such an
+  argument where it holds `abs` or the like, and one written as a number
+  below 0 makes no number, not a step.
+
 ## Running it
 
 ```bash
@@ -570,7 +594,7 @@ slowest engine checks 1.1 s.
 
 ## The last run
 
-At 0404f6fc, 2026-12-06.
+At 296b5867, 2026-12-06.
 3,870 files, each once by content. 3,832 loaded; the engine refused the other
 38, 34 SBML models and four networks, as in the expression tree's run.
 
@@ -609,8 +633,8 @@ rule that a root of a product of factors of either sign is not drawn
 (bbb8db19), which costs 9 Hill-type ratios in m_39ec0edc, BIOMD0000000429,
 BIOMD0000000613 and BIOMD0000000636, counting both copies of each BioModel.
 For each, the pass cannot show the right-hand side continuous in general,
-and lists the safe reading. The twelfth review's fixes (332a32d2, 0404f6fc)
-change no table.
+and lists the safe reading. The twelfth and thirteenth reviews' fixes
+(332a32d2, 0404f6fc, 296b5867) change no table.
 
 ### What the engine found
 

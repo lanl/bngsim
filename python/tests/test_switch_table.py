@@ -1414,6 +1414,8 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["if(X > c, X - c, 0) + tanh((X - c)*log(abs(Y) - Y))"], (), ["jump", "jump"]),
         (["if(X > c, X - c, 0) + tanh((X - c)*cot(abs(k) - k))"], (), ["jump", "bend"]),
         (["if(X > c, X - c, 0) + tanh((X - c)*tgamma(abs(k) - k))"], (), ["jump", "bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)*atanh(1 - abs(k) + k))"], (), ["jump", "bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)*sqrt(1 + 1/(abs(k) - k)))"], (), ["jump", "bend"]),
         # ... and ones infinite only at single values, as cot(k) is.
         (["if(X > c, X - c, 0) + tanh((X - c)*log(Y))"], (), ["bend"]),
         (["if(X > c, X - c, 0) + tanh((X - c)*tgamma(k))"], (), ["bend"]),

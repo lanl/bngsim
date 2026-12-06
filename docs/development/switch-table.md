@@ -533,6 +533,13 @@ functions written that way, takes time that grows as the square of its depth:
 | `max(max(…), i)` | 0.1 s | 0.4 s | 1.5 s | 5.6 s |
 | `if(X > i, sqrt(X - i), …)` | 1.4 s | 5.2 s | 20 s | |
 
+A chain of functions that each divide by a bend, `f_i = f_(i-1)/max(1, Y + i)`
+read by a rate, takes time that grows as the cube of its length: each bend is
+read against every function that reads it, through the functions between them.
+A chain 60 long takes 1.5 s, 120 long 14 s, and 240 long 146 s. A nest of powers
+whose base is a bend, `max(0, k)^(max(0, k)^(…))`, takes 0.5 s at 120 deep and
+3.3 s at 240.
+
 No model on hand comes near. The slowest table in the corpus takes 1.5 s, for
 MODEL1006230090, most of it in reading the steps beside its bends.
 
