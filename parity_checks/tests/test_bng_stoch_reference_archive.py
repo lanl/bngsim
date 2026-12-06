@@ -179,10 +179,28 @@ def test_an_entry_another_bionetgen_recorded_is_stale(tmp_path, track):
     or kept across a move of the pin, is no reference for this one."""
     arch = _record(tmp_path, _spec(tmp_path, track=track, archive_bng_version="2.9.3"))
     replay = bsr.Legacy(_spec(tmp_path, track=track), "the model", replay=arch)
-    assert replay.stale == "the job's reference_version changed"
+    assert replay.stale == (
+        "the job's reference_version changed (recorded with BioNetGen 2.9.3; the reference "
+        f"is {bsr.bc.REFERENCE_BNG_VERSION})"
+    )
     assert replay.refusal == "archive_stale"
     with pytest.raises(bsr.ArchiveMiss):
         replay.build(lambda: pytest.fail("built on a replay"), tmp_path, ".net")
+    # The row does not claim the pinned BioNetGen for an entry it could not use.
+    assert replay.reference_version is None
+
+
+def test_a_replay_with_no_usable_entry_names_no_bionetgen(tmp_path):
+    """A replay asks for the pinned BioNetGen, but only an entry it reads says which
+    BioNetGen made the reference: with none, the row's version is None."""
+    spec = _spec(tmp_path)
+    assert bsr.Legacy(spec, "the model", replay=tmp_path / "empty").reference_version is None
+    path = bsr._archive_file(tmp_path / "arch", spec["key"])
+    path.parent.mkdir()
+    path.write_bytes(b"not an npz")
+    unreadable = bsr.Legacy(spec, "the model", replay=tmp_path / "arch")
+    assert unreadable.refusal == "archive_unreadable"
+    assert unreadable.reference_version is None
 
 
 def test_a_replay_asks_for_the_pinned_bionetgen_and_a_recording_names_its_own(tmp_path):
@@ -194,6 +212,21 @@ def test_a_replay_asks_for_the_pinned_bionetgen_and_a_recording_names_its_own(tm
     assert bsr.bc.archive_reference_version(bng2_pl, replay=False) == "2.9.3"
     assert bsr.bc.archive_reference_version(None, replay=True) == bsr.bc.REFERENCE_BNG_VERSION
     assert bsr.bc.archive_reference_version(bng2_pl, replay=True) == bsr.bc.REFERENCE_BNG_VERSION
+
+
+def test_the_committed_bng_archives_are_the_pinned_bionetgen_s():
+    """A move of the pin without a new archive would leave every bng replay row
+    archive_stale, and an archive recorded with another BioNetGen, or with none
+    named, would too: the committed manifest must name the pinned one alone."""
+    manifest = json.loads((HERE.parent / "nightly" / "reference_archive.json").read_text())
+    bng = {
+        r["id"]: r["reference_versions"]
+        for r in manifest["records"]
+        if r.get("reference_engine") == "bng"
+    }
+    assert set(bng) == {"bng_ode", "bng_ssa", "bng_nf"}
+    for suite, recorded in bng.items():
+        assert recorded == [bsr.bc.REFERENCE_BNG_VERSION], (suite, recorded)
 
 
 def test_the_pinned_bionetgen_is_the_one_the_nightly_fetches():

@@ -788,6 +788,11 @@ class Legacy:
         self.spec, self.replay, self.record_to = spec, replay, record_to
         self.identity = archive_identity(spec, bngl_text)
         self.meta = {**self.identity, "calls": {}}
+        if replay:
+            # The identity holds the BioNetGen a replay asks for. The row reports the
+            # one the entry recorded, which _load brings with the entry, and none
+            # where there is no usable entry.
+            self.meta["reference_version"] = None
         if record_to:
             self.meta["harness_git_rev"] = git_rev(str(HERE))
         self.arrays: dict[str, tuple] = {}
@@ -945,7 +950,11 @@ class Legacy:
                 got = json.loads(bytes(z["meta"]).decode())
                 changed = [k for k in self.identity if got.get(k) != self.identity[k]]
                 if changed:
-                    self._refuse("archive_stale", f"the job's {', '.join(changed)} changed")
+                    self._refuse(
+                        "archive_stale",
+                        f"the job's {', '.join(changed)} changed"
+                        + bc.reference_version_change(got, self.identity),
+                    )
                     return
                 arrays = {}
                 for i, key in enumerate(got["calls"]):

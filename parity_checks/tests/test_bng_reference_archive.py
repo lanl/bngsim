@@ -337,6 +337,12 @@ def test_an_entry_another_bionetgen_recorded_is_never_compared(tmp_path, monkeyp
     row = _worker_row(_spec(tmp_path, reference_archive=str(arch)))
     assert row["status"] == "reference_failed"
     assert "archive_stale: the job's reference_version changed" in row["exception"]
+    assert (
+        f"(recorded with BioNetGen 2.9.3; the reference is {B.bc.REFERENCE_BNG_VERSION})"
+        in row["exception"]
+    )
+    # The row does not claim the pinned BioNetGen for an entry it could not use.
+    assert row.get("reference_version") is None
 
 
 def test_an_unreadable_entry_is_the_archive_s_fault(tmp_path, monkeypatch):

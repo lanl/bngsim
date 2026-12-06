@@ -112,6 +112,15 @@ def archive_reference_version(bng2_pl: str | None, *, replay: bool) -> str | Non
     return REFERENCE_BNG_VERSION if replay else versions.bng_version(bng2_pl)
 
 
+def reference_version_change(recorded: dict | None, want: dict) -> str:
+    """What an archive_stale note adds when the entry's BioNetGen is not the one
+    asked for: both versions, so a move of the pin reads as one. Empty otherwise."""
+    got, asked = (recorded or {}).get("reference_version"), want.get("reference_version")
+    if got == asked:
+        return ""
+    return f" (recorded with BioNetGen {got or 'of unknown version'}; the reference is {asked})"
+
+
 # --------------------------------------------------------------------------- #
 # Horizon extraction: the integration spec lives in the BNGL simulate action,
 # not in the _core manifest params (which carry only tier/source/sha256). We

@@ -755,6 +755,7 @@ def _worker(spec: dict, q) -> None:
                 "no entry for this job"
                 if archived is None
                 else f"the job's {', '.join(stale)} changed"
+                + bc.reference_version_change(archived, want)
             )
             res["status"] = "reference_failed"
             res["exception"] = f"run_network (archive): archive_stale: {what}"
