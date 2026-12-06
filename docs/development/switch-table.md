@@ -12,13 +12,46 @@ for. **Nothing reads it yet.** Phase 3 does: #2050 schedules the time and clock
 switches, and #2051 makes every evaluation read a branch vector.
 
 ```python
+from pathlib import Path
+
+import bngsim
 from bngsim._switch_table import switch_table
+
+# X is made at rate k once it is above c (a step), and at a rate that rises
+# from 0 there (a bend).
+Path("model.net").write_text(
+    """\
+begin parameters
+    1 c  1.0
+    2 k  0.5
+end parameters
+begin species
+    1 X()  0
+end species
+begin functions
+    1 on()     if(Xo > c, k, 0)
+    2 above()  max(0, Xo - c)
+end functions
+begin reactions
+    1 0 1 on
+    2 0 1 above
+end reactions
+begin groups
+    1 Xo 1
+end groups
+""",
+    encoding="utf-8",
+)
+model = bngsim.Model.from_net("model.net")
 
 table = switch_table(model)      # a bngsim.Model, or its core
 for s in table:                  # one Switch per comparison or kink
-    print(s)                     # Switch(0, function 'f', compare 'X-c' >, jump, reads state)
-table.clocks                     # contract D7's counter clocks
-table.marks                      # contract D8's marks
+    print(s)
+# Switch(0, function 'on', compare 'Xo-c' >, jump, reads state)
+# Switch(1, function 'above', max '-(Xo-c)' >=, bend, reads state)
+[s.kind for s in table]          # ['jump', 'bend']
+table.clocks                     # (): contract D7's counter clocks, none here
+table.marks                      # (): contract D8's marks, none here
 table.unresolved                 # names read that the model does not declare
 ```
 

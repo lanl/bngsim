@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import operator
 import sys
 import time
 from pathlib import Path
@@ -1926,13 +1927,68 @@ def test_a_long_chain_of_functions_is_read_without_recursing():
 )
 def test_a_chain_of_functions_each_read_twice_is_read_in_time(top, link, leaf):
     # Each function reads the next twice, so the expression, written out,
-    # doubles with each: 2^40 terms. Read once per function, it takes well
-    # under a second; read as written out, it would never end.
+    # doubles with each: 2^40 terms. Read once per function, it takes under a
+    # second on a laptop and a few on CI's Macs; read as written out, it would
+    # never end. The bound is for that, not for a runner's speed.
     n = 40
     chain = [top, *(link.format(i + 2, i + 2) for i in range(n - 1)), leaf]
     start = time.perf_counter()
     assert _table(*chain)
     assert time.perf_counter() - start < 30.0
+
+
+def test_keys_are_equal_where_their_terms_are_and_put_in_one_order():
+    # Keys are told apart and ordered by a digest of their terms (_Key): keys
+    # equal as tuples must stay equal, with one hash, however their numbers
+    # are written, and the order must be one order, whatever order the keys
+    # come in. A chain of keys deeper than Python's recursion limit gets its
+    # digest too.
+    from bngsim._switch_table import _Key
+
+    x, y = ("s", "X"), ("s", "Y")
+
+    def key(*terms):
+        return _Key(terms)
+
+    def nested(inner):
+        return key((((("p", inner, 1), -1.0), (x, 1.0)), 2.0))
+
+    pairs = [
+        (key((((x, 1.0),), 2.0)), key((((x, 1),), 2))),
+        (key((((x, 1.0),), 0.0)), key((((x, 1.0),), -0.0))),
+        (nested(key((((y, 2.0),), 1.0))), nested(key((((y, 2),), 1)))),
+    ]
+    for a, b in pairs:
+        # Written with operator, so that the linter turns no comparison into another.
+        assert a is not b and operator.eq(a, b) and not operator.ne(a, b)
+        assert hash(a) == hash(b)
+        assert not a < b and not b < a and a <= b and b >= a
+
+    keys = [
+        key((((x, 1.0),), 2.0)),
+        key((((x, 1.0),), 3.0)),
+        key((((x, 2.0),), 2.0)),
+        key((((y, 1.0),), 2.0)),
+        nested(key((((y, 2.0),), 1.0))),
+        nested(key((((y, 2.0),), 0.5))),
+    ]
+    assert len(set(keys)) == len(keys)
+    assert all(a != b for i, a in enumerate(keys) for b in keys[i + 1 :])
+    for a in keys:
+        for b in keys:
+            assert (a < b) == (b > a) and (a <= b) == (not b < a)
+            assert (a < b) + (b < a) == (a is not b)
+    order = sorted(keys)
+    for k in range(len(keys)):
+        assert sorted(keys[k:] + keys[:k]) == order
+        assert sorted(reversed(keys[k:] + keys[:k])) == order
+    # Against a plain tuple, a key is a tuple: () sorts first.
+    assert operator.lt((), keys[0]) and operator.gt(keys[0], ()) and operator.ne(keys[0], ())
+
+    deep = key((((x, 1.0),), 1.0))
+    for _ in range(3 * sys.getrecursionlimit()):
+        deep = nested(deep)
+    assert deep != nested(key((((x, 1.0),), 1.0)))
 
 
 # ─── The models here ──────────────────────────────────────────────────────────

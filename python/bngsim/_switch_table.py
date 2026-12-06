@@ -546,13 +546,119 @@ class _Key(tuple):
     of such functions) holds a tree that doubles with each. A hash taken
     anew, or two equal keys compared term by term, would walk all of it; a
     hash kept, and each key made once while a model is read
-    (:data:`_keys`), so that equal keys are one object, walk each key once."""
+    (:data:`_keys`), so that equal keys are one object, walk each key once.
+
+    Two keys that are not one object are told apart, and put in order, by a
+    digest of their terms, kept once taken, each key they hold standing in it
+    by its own digest. Compared term by term, as tuples are, two keys a chain
+    deep would walk the chain to find where they part, and again to order
+    them, at each level of it: 40 deep, the whole read took 9 s that way, and
+    takes 0.7 s with the digest. Equal keys have one digest, so keys whose
+    digests differ are not equal; keys whose digests agree are compared term
+    by term, as before. The order is no longer the tuples' order, but it is
+    one order, the same in every run, which is all that sorting a monomial's
+    factors asks of it."""
 
     def __hash__(self) -> int:
         h = self.__dict__.get("hash")
         if h is None:
             h = self.__dict__["hash"] = tuple.__hash__(self)
         return h
+
+    def _digest(self) -> bytes:
+        d = self.__dict__.get("digest")
+        if d is None:
+            # The keys within first, innermost first, so that none recurses.
+            todo = [self]
+            while todo:
+                if "digest" in todo[-1].__dict__:
+                    todo.pop()
+                    continue
+                missing: list[_Key] = []
+                d = _key_digest(todo[-1], missing)
+                if missing:
+                    todo.extend(missing)
+                else:
+                    todo.pop().__dict__["digest"] = d
+            d = self.__dict__["digest"]
+        return d
+
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if isinstance(other, _Key) and self._digest() != other._digest():
+            return False
+        return tuple.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        same = self.__eq__(other)
+        return same if same is NotImplemented else not same
+
+    def __lt__(self, other: tuple) -> bool:
+        if isinstance(other, _Key):
+            return self is not other and self._digest() < other._digest()
+        return tuple.__lt__(self, other)
+
+    def __le__(self, other: tuple) -> bool:
+        if isinstance(other, _Key):
+            return self is other or self._digest() <= other._digest()
+        return tuple.__le__(self, other)
+
+    def __gt__(self, other: tuple) -> bool:
+        if isinstance(other, _Key):
+            return self is not other and self._digest() > other._digest()
+        return tuple.__gt__(self, other)
+
+    def __ge__(self, other: tuple) -> bool:
+        if isinstance(other, _Key):
+            return self is other or self._digest() >= other._digest()
+        return tuple.__ge__(self, other)
+
+
+def _number_text(x: float) -> bytes:
+    """One text for numbers that are equal: ``1`` and ``1.0``, ``0.0`` and
+    ``-0.0``. A whole number is written in full, any other exactly."""
+    if isinstance(x, float):
+        if not math.isfinite(x):
+            return repr(x).encode()
+        if not x.is_integer():
+            return x.hex().encode()
+    return str(int(x)).encode()
+
+
+def _key_digest(key: _Key, missing: list[_Key]) -> bytes:
+    """The digest of a key's terms: a key within stands in it by its own
+    digest, so each is taken once. A key within whose digest is not yet taken
+    is put in ``missing``, and what is returned is then no digest.
+    Polynomials hold tuples, names, numbers and keys only."""
+    h = hashlib.blake2b(digest_size=16)
+    h.update(b"(")
+    stack = [iter(key)]
+    while stack:
+        for x in stack[-1]:
+            if isinstance(x, _Key):
+                d = x.__dict__.get("digest")
+                if d is None:
+                    missing.append(x)
+                else:
+                    h.update(b"K" + d)
+            elif isinstance(x, tuple):
+                h.update(b"(")
+                stack.append(iter(x))
+                break
+            elif isinstance(x, str):
+                b = x.encode()
+                h.update(b"s%d:" % len(b) + b)
+            elif isinstance(x, (int, float)):
+                h.update(b"n" + _number_text(x) + b";")
+            elif x is None:
+                h.update(b"N")
+            else:
+                raise TypeError(f"a polynomial's key holds {type(x).__name__}")
+        else:
+            stack.pop()
+            h.update(b")")
+    return h.digest()
 
 
 #: Each :class:`_Key` made while :func:`read_switches` reads a model, by
