@@ -2085,13 +2085,15 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
     # gives another start, and the check skipped saying the run had not started
     # from the file's.
     fmt = model.get("format")
-    loaders = {"sbml": bngsim.Model.from_sbml, "antimony": bngsim.Model.from_antimony}
+    suite = bool(model.get("sbml_test_suite"))
     try:
         with warnings.catch_warnings():
             # The run's own load warned of what the file's reading leaves out.
             warnings.simplefilter("ignore", ConversionWarning)
-            if fmt in loaders:
-                fresh = loaders[fmt](path, sbml_test_suite=bool(model.get("sbml_test_suite")))
+            if fmt == "sbml":
+                fresh = bngsim.Model.from_sbml(path, sbml_test_suite=suite)
+            elif fmt == "antimony":
+                fresh = bngsim.Model.from_antimony(path, sbml_test_suite=suite)
             else:
                 fresh = bngsim.Model.load(path)
     except Exception as e:  # noqa: BLE001
