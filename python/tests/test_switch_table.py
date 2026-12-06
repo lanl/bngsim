@@ -1063,6 +1063,25 @@ def test_a_model_table_is_read_at_its_knots_by_the_values_given():
         # which no draw is: what no draw reads is not shown not 0.
         ("if(X > c, (X - c)/(exp(k)*exp(0 - k) - 1), 0)", "jump"),
         ("if(X > c, (X - c)/(exp(log(0.1 - k^2)) - 0.1 + k^2), 0)", "jump"),
+        # A built-in with a branch point drops a sign where its argument
+        # touches the point without crossing it, which the algebra does not
+        # see: each divisor is 0 wherever k is above 3 (for acos, from -10 to
+        # -10 + pi), where no draw falls.
+        ("if(X > c, (X - c)/(exp(0.5*log((k - 3)^2)) - k + 3), 0)", "jump"),
+        (
+            "if(X > c, (X - c)/(sqrt(exp(2*k) - 2*exp(3)*exp(k) + exp(6)) - exp(k) + exp(3)), 0)",
+            "jump",
+        ),
+        ("if(X > c, (X - c)/(acosh(cosh(k - 3)) - k + 3), 0)", "jump"),
+        ("if(X > c, (X - c)/(acos(cos(k + 10)) - k - 10), 0)", "jump"),
+        ("if(X > c, (X - c)/(sqrt(2 - 2*cos(k - 3)) - 2*sin((k - 3)/2)), 0)", "jump"),
+        ("if(X > c, (X - c)/(sqrt(cosh(2*k - 6) - 1) - sqrt(2)*sinh(k - 3)), 0)", "jump"),
+        ("if(X > c, (X - c)/(atan(1/(k - 3)) + atan(k - 3) - 1.5707963267948966), 0)", "jump"),
+        ("if(X > c, (X - c)/(atan2(k - 3, -1) + atan(k - 3) - 3.141592653589793), 0)", "jump"),
+        # And a square the algebra does not see is held over a region where
+        # its root is: 1/(k - 1) + k - 3 is (k - 2)^2/(k - 1), so this
+        # divisor is 0 wherever k is above 2.
+        ("if(X > c, (X - c)/(sqrt(1/(k - 1) + k - 3) - (k - 2)/sqrt(k - 1)), 0)", "jump"),
         # A product is 0 where any of its factors is.
         ("if(X > c, (X - c)/(abs(k)*abs(abs(k - 3) - k + 3)), 0)", "jump"),
         ("if(X > c, (X - c)/(abs(k)*sin(exp(k)*exp(0 - k) - 1)), 0)", "jump"),
@@ -1073,6 +1092,13 @@ def test_a_model_table_is_read_at_its_knots_by_the_values_given():
         ("if(X > c, (X - c)/hypot(k, d), 0)", "bend"),
         ("if(X > c, (X - c)/(1 + abs(k - 3)), 0)", "bend"),
         ("if(X > c, (X - c)/sqrt(1 + k^2), 0)", "bend"),
+        # Each built-in is analytic where it is a number: its argument
+        # crosses its branch point, or is shown not to reach it.
+        ("if(X > c, (X - c)/(sqrt(k) - d), 0)", "bend"),
+        ("if(X > c, (X - c)/(log(k) - d), 0)", "bend"),
+        ("if(X > c, (X - c)/(log(1 + exp(k)) - d), 0)", "bend"),
+        ("if(X > c, (X - c)/(sqrt(k*exp(d)) - n), 0)", "bend"),
+        ("if(X > c, (X - c)/(atan(k) - d), 0)", "bend"),
         # One shown above 0 is not 0 anywhere.
         ("if(X > c, (X - c)/max(1, d), 0)", "bend"),
         ("if(X > c, (X - c)/d, 0)", "bend"),

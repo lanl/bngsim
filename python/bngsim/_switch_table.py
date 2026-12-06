@@ -1324,11 +1324,12 @@ def _drawn_nonzero(p: _Poly, model: _Model) -> bool:
 
     A draw speaks for every value only where what it works out is analytic,
     so that it is 0 over no region where it is not 0 everywhere. A built-in
-    that is not (:data:`_UNDRAWN`), and a root of what may be a square
-    (:func:`_square_under`), is not worked out: ``abs(k - 3) - k + 3`` is 0
-    for each k above 3, which no draw reaches. A product is 0 only where a
-    factor is, so ``abs(u)`` there is read as ``u`` is (``hypot(u, v)``, as
-    either is, and a root, as its base is)."""
+    that is not (:data:`_UNDRAWN`), and one whose argument may touch its
+    branch point (:func:`_undrawn`), is not worked out: ``abs(k - 3) - k + 3``
+    is 0 for each k above 3, which no draw reaches, and so is
+    ``acosh(cosh(k - 3)) - k + 3``. A product is 0 only where a factor is, so
+    ``abs(u)`` there is read as ``u`` is (``hypot(u, v)``, as either is, and a
+    root, as its base is)."""
     if not p:
         return False
     if _exact(p, model) or _shown_positive(p, model):
@@ -1360,9 +1361,25 @@ def _drawn_nonzero(p: _Poly, model: _Model) -> bool:
 
 # Built-ins a draw does not work out: each is not analytic where its argument
 # passes a point (abs at 0, floor at each whole number, hypot where both its
-# arguments are 0), so a sum that holds one may be 0 over a region of what it
-# reads that no draw reaches.
-_UNDRAWN = frozenset(("abs", "ceil", "floor", "hypot", "trunc"))
+# arguments are 0, atan2 across its cut), so a sum that holds one may be 0
+# over a region of what it reads that no draw reaches.
+_UNDRAWN = frozenset(("abs", "atan2", "ceil", "floor", "hypot", "trunc"))
+
+# Built-ins analytic but at a branch point, by the numbers that, added to the
+# argument, make it 0 there: the logs at 0 (log1p at -1), acos, asin and atanh
+# at 1 and -1, acosh at 1. Where the argument touches that point without
+# crossing it, as cosh(k - 3) touches 1, the built-in drops a sign there:
+# acosh(cosh(k - 3)) is abs(k - 3), and exp(0.5*log((k - 3)^2)) is too.
+_BRANCH_AT: dict[str, tuple[float, ...]] = {
+    "log": (0.0,), "ln": (0.0,), "log10": (0.0,), "log2": (0.0,), "logn": (0.0,),
+    "log1p": (1.0,), "acos": (1.0, -1.0), "asin": (1.0, -1.0),
+    "atanh": (1.0, -1.0), "acosh": (-1.0,),
+}  # fmt: skip
+
+# Built-ins with a branch point at infinity: where the argument passes it,
+# from one sign to the other, the built-in steps (atan by pi), so that
+# atan(1/(k - 3)) + atan(k - 3) is pi/2 for each k above 3 and -pi/2 below.
+_BRANCH_AT_INFINITY = frozenset(("asinh", "atan"))
 
 
 def _zero_where(f: tuple, model: _Model) -> list[_Poly]:
@@ -1374,49 +1391,99 @@ def _zero_where(f: tuple, model: _Model) -> list[_Poly]:
         return []
     if isinstance(node, Func) and node.name in ("abs", "hypot"):
         return kids
-    if isinstance(node, Func) and node.name in _UNDRAWN:
-        return []
-    return kids[:1]
+    if _root_exponent(node)[0]:
+        return kids[:1]
+    return []
 
 
 def _square_under(base: _Poly, model: _Model) -> bool:
     """Whether a base raised to a power that is not whole may hold a square,
     whose root drops a sign (``sqrt((k - 3)^2)`` is ``abs(k - 3)``, and
-    ``sqrt(k^-2)`` is ``1/abs(k)``), where it is not shown above 0: one term
-    with a factor to an even power; or terms with a factor to a power that
-    is not whole, or 2 or more in size, or to 1 in one and -1 in another
-    (``k - 2 + 1/k`` is ``(k - 1)^2/k``). A square of a sum holds the square
-    of one of its factors."""
+    ``sqrt(k^-2)`` is ``1/abs(k)``), where it is not shown above 0. What each
+    term holds to one power is a factor of it (:func:`_factor_square`), and
+    the rest, of one term, holds a square where a factor of it does; of more,
+    where a factor is to a power that is not whole, or 2 or more in size, or
+    to 1 in one term and -1 in another (``k - 2 + 1/k`` is ``(k - 1)^2/k``),
+    or is a subtree kept whole or a power of a sum: the algebra does not see
+    that ``exp(2*k)`` is ``exp(k)^2``, that ``1 - cos(u)`` is
+    ``2*sin(u/2)^2``, or that ``1/(k - 1) + k - 3`` is ``(k - 2)^2/(k - 1)``.
+    A square of a sum holds the square of one of its factors."""
     if not base or _shown_positive(base, model):
         return False
-    if len(base) == 1:
-        ((m, _),) = base.items()
-        return any(e != 0 and _is_even(e) for _, e in m)
+    terms = iter(base)
+    common = set(next(terms))
+    for m in terms:
+        common &= set(m)
+    if any(_factor_square(f, e, model) for f, e in common):
+        return True
+    rest = [tuple(fe for fe in m if fe not in common) for m in base]
+    if len(rest) == 1:
+        return False
     signs: dict[tuple, set[float]] = {}
-    for m in base:
+    for m in rest:
         for f, e in m:
-            if not float(e).is_integer() or abs(e) >= 2:
+            if not float(e).is_integer() or abs(e) >= 2 or f[0] in ("a", "p"):
                 return True
             signs.setdefault(f, set()).add(e)
     return any(len(s) > 1 for s in signs.values())
 
 
-def _undrawn(node: Node, kids: list[_Poly], model: _Model) -> bool:
-    """Whether a subtree kept whole is not worked out at draws: a built-in of
-    :data:`_UNDRAWN`, or a power not whole, or no number, of what may hold a
-    square (:func:`_square_under`)."""
-    if isinstance(node, Func) and node.name in _UNDRAWN:
+def _factor_square(f: tuple, e: float, model: _Model) -> bool:
+    """Whether a factor of a product, to the power ``e``, may be a square:
+    to an even power; a power of a sum that may hold one
+    (:func:`_square_under`); or a subtree kept whole not shown above 0, as
+    ``log(cosh(u))`` touches 0 as ``u^2/2`` does."""
+    if e != 0 and _is_even(e):
         return True
+    if f[0] == "p":
+        return _square_under(_base(f), model)
+    return f[0] == "a" and not _shown_positive({((f, 1.0),): 1.0}, model)
+
+
+def _may_pass_infinity(arg: _Poly, model: _Model) -> bool:
+    """Whether ``arg`` may pass infinity from one sign to the other where it
+    is not shown above 0: a factor to a power below 0, or a subtree kept
+    whole or a power of a sum, which may have a pole (``tan(k)``)."""
+    if not arg or _shown_positive(arg, model):
+        return False
+    return any(e < 0 or f[0] in ("a", "p") for m in arg for f, e in m)
+
+
+def _root_exponent(node: Node) -> tuple[bool, float | None]:
+    """Whether a node is a root or a power, and if so its exponent, or
+    ``None`` where that is no number."""
     if isinstance(node, Func) and node.name == "sqrt":
-        e: float | None = 0.5
-    elif (isinstance(node, Arith) and node.op == "^") or (
+        return True, 0.5
+    if (isinstance(node, Arith) and node.op == "^") or (
         isinstance(node, Func) and node.name == "pow" and len(node.args) == 2
     ):
-        e = _number(node.children[1])
-    elif isinstance(node, Func) and node.name == "root" and len(node.args) == 2:
+        return True, _number(node.children[1])
+    if isinstance(node, Func) and node.name == "root" and len(node.args) == 2:
         degree = _number(node.args[1])
-        e = None if not degree else 1.0 / degree
-    else:
+        return True, None if not degree else 1.0 / degree
+    return False, None
+
+
+def _undrawn(node: Node, kids: list[_Poly], model: _Model) -> bool:
+    """Whether a subtree kept whole is not worked out at draws: a built-in of
+    :data:`_UNDRAWN`; a power not whole, or no number, of what may hold a
+    square (:func:`_square_under`); a built-in of :data:`_BRANCH_AT` whose
+    argument, moved by one of its numbers, may hold one (``1 - cos(u)`` for
+    ``acos(cos(u))``); or one of :data:`_BRANCH_AT_INFINITY` whose argument
+    may pass infinity (:func:`_may_pass_infinity`)."""
+    if isinstance(node, Func) and node.name in _UNDRAWN:
+        return True
+    if isinstance(node, Func) and node.name in _BRANCH_AT:
+        args = kids if node.name == "logn" else kids[:1]
+        return any(
+            _square_under(_poly_add(a, {(): shift}) if shift else a, model)
+            for a in args
+            for shift in _BRANCH_AT[node.name]
+        )
+    if isinstance(node, Func) and node.name in _BRANCH_AT_INFINITY:
+        return bool(kids) and _may_pass_infinity(kids[0], model)
+    root, e = _root_exponent(node)
+    if not root:
         return False
     whole = e is not None and math.isfinite(e) and float(e).is_integer()
     return not whole and bool(kids) and _square_under(kids[0], model)
@@ -1510,7 +1577,11 @@ def _drawn_sum(p: _Poly, memo: dict, model: _Model) -> float | None:
             x = memo[f]
             if x is None:
                 return None
-            if f[0] == "p" and not float(e).is_integer() and _square_under(_base(f), model):
+            # A root of a sum or of a subtree kept whole that may hold a
+            # square drops its sign, as a root of the subtree does
+            # (:func:`_undrawn`): sqrt(log(cosh(k - 3))) is abs(k - 3) times
+            # what is analytic.
+            if not float(e).is_integer() and _square_under(_base(f), model):
                 return None
             power = _worked_out(partial(operator.pow, x, e))
             if math.isnan(power):

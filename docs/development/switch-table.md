@@ -318,10 +318,21 @@ parameters followed. Anything it cannot show is a jump.
   shows a quantity not 0 over a region only where it is analytic, and a kink
   of parameters is not: `abs(k - 3) - k + 3` is 0 wherever k is above 3, as
   are `sqrt((k - 3)^2) - k + 3` and `hypot(k - 3, 0) - k + 3`, though not at
-  the values drawn. So `abs`, `hypot`, `floor`, `ceil` and `trunc` are not
-  drawn, nor is a root, or a power that is not whole, of what may hold a
-  square; a factor of them alone is not 0 where what it is 0 with is shown
-  not 0 (`abs(k)`, `sqrt(k^2)` and `hypot(k, d)` where k is not). The proofs
+  the values drawn. So `abs`, `hypot`, `floor`, `ceil`, `trunc` and `atan2`
+  (across its cut) are not drawn. Nor is a built-in at a branch point where
+  its argument may touch the point without crossing it, for there it drops a
+  sign: a root or a power that is not whole, and a log, at 0; `acos`, `asin`
+  and `atanh` at 1 and -1; `acosh` at 1. So `acosh(cosh(k - 3))` is
+  `abs(k - 3)`. An argument may touch 0 where its algebra holds a factor to an
+  even power; or, in a sum, a factor to a power not whole or 2 or more in
+  size, or to 1 in one term and -1 in another (`1/(k - 1) + k - 3` is
+  `(k - 2)^2/(k - 1)`); or a subtree kept whole not shown above 0, and in a
+  sum any subtree kept whole, as the algebra cannot see that `exp(2*k)` is
+  `exp(k)^2` or that `2 - 2*cos(u)` is `4*sin(u/2)^2`. Nor are `atan` and
+  `asinh` drawn where their argument may pass infinity from one sign to the
+  other: `atan(1/(k - 3)) + atan(k - 3)` is -π/2 below 3 and π/2 above. A
+  factor of these alone is not 0 where what it is 0 with is shown not 0
+  (`abs(k)`, `sqrt(k^2)` and `hypot(k, d)` where k is not). The proofs
   that need no draw are of a polynomial in parameters, time and names whose
   sums of species are independent, whose algebra is exact, and of a sum of
   positive terms, each of factors above 0, even powers and the likes of
