@@ -917,20 +917,20 @@ void NetworkModel::set_concentration(const std::string &name, double value) {
     // a pending seed, the write replaces only this species' row of it: every
     // other species is still the prior phase's x(θ), with the derivative that
     // phase left (issue #1950). The value is a number, which may be a dose,
-    // whose row is 0, or a value computed from the carried state, such as an
-    // increment, whose row is the carried one (issue #2194). Where the carried
-    // row is 0 the two agree, and a write of the value the species holds
-    // changes nothing; otherwise the row is left unknown, NaN, which a carried
-    // run refuses until Model.declare_ic_sensitivity writes a row over it (or
-    // Model.add_concentration puts the carried one back).
+    // whose row is 0, a value computed from a differentiated parameter, or one
+    // computed from the carried state, such as an increment, whose row is the
+    // carried one (issue #2194). So the row is left unknown, NaN, which a
+    // carried run refuses until Model.declare_ic_sensitivity writes a row over
+    // it (or Model.add_concentration puts the carried one back). Neither a 0
+    // row nor the value the species holds is an exception: L := L0 on a
+    // species the last run left at L0 = 0 has dL/dL0 = 1, where its row is 0.
     auto &seed = impl_->pending_sens_seed;
     const std::size_t np = impl_->pending_sens_seed_param_names.size();
     const auto row = static_cast<std::size_t>(it->second);
     if (np > 0 && seed.size() == impl_->species.size() * np) {
         const auto first = seed.begin() + static_cast<std::ptrdiff_t>(row * np);
         const auto last = first + static_cast<std::ptrdiff_t>(np);
-        if (changed && std::any_of(first, last, [](double d) { return d != 0.0; }))
-            std::fill(first, last, std::numeric_limits<double>::quiet_NaN());
+        std::fill(first, last, std::numeric_limits<double>::quiet_NaN());
     } else {
         clear_pending_sens_seed();
     }

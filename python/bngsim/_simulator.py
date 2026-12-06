@@ -4917,10 +4917,10 @@ class Simulator:
 
         :meth:`Model.set_concentration` on a state a sensitivity run advanced
         replaces the written species' row of the carried seed. It is handed a
-        number, which may be a dose, whose row is 0, or a value computed from
-        the carried state, such as an increment, whose row is the carried one.
-        Where the carried row was not 0 the two differ, and the core marks the
-        row unknown (NaN) rather than pick one: a 0 there turned
+        number, which may be a dose, whose row is 0, a value computed from a
+        differentiated parameter, or one computed from the carried state, such
+        as an increment, whose row is the carried one. The core marks the row
+        unknown (NaN) rather than pick one: a 0 there turned
         ``set_concentration(name, get_concentration(name) + 5)`` into a wrong
         derivative with no word.
         """
@@ -4934,11 +4934,11 @@ class Simulator:
         listed = ", ".join(repr(n) for n in names)
         first = names[0]
         raise UsageError(
-            f"{what}, but the carried dx/dθ row of {listed} is not known. "
-            "set_concentration() wrote it after a sensitivity run, and its "
-            "carried row was not 0. The value written is a number: a dose has the "
-            "row 0, but a value computed from the carried state, such as an "
-            "increment, has the carried row, and the write cannot tell them apart. "
+            f"{what}, but the carried dx/dθ row of {listed} is not known (NaN), as "
+            "set_concentration() leaves the row of a species it writes after a "
+            "sensitivity run. The value written is a number: a dose has the row 0, "
+            "but a value computed from a parameter or from the carried state, such "
+            "as an increment, has another, and the write cannot tell them apart. "
             "Use Model.add_concentration() for an increment, which keeps the carried "
             "row. Otherwise give the row after the write, with "
             f"Model.declare_ic_sensitivity({{{first!r}: {{}}}}) for a dose, or with "
@@ -13459,7 +13459,7 @@ class Simulator:
         # earlier run may have computed: no start the caller set (issue #2014).
         self._model._conc_set = None
         # ...and no carried dx/dθ: the snapshot holds none, and each write above
-        # put only its own row of the live one to 0 (issue #1950).
+        # changed only its own row of the live one (issues #1950, #2194).
         self._model._core.set_pending_sensitivity_seed(np.zeros((0, 0), dtype=np.float64), [])
 
         # ...and the event state the snapshot's run left (issue #693). A

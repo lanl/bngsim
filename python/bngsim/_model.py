@@ -2745,16 +2745,16 @@ class Model:
         BNGL's ``simulate; setConcentration(...); simulate`` needs: the other
         species start from the ``dx/dθ`` the last run left, and this one from
         the row :meth:`declare_ic_sensitivity` gives after the write (issue
-        #1950). The write alone cannot know this one's row where the last run
-        left it one that is not 0: a number may be a dose, whose row is 0, or a
-        value computed from the carried state, such as
+        #1950). The write alone cannot know this one's row: a number may be a
+        dose, whose row is 0, a value computed from a differentiated parameter,
+        or one computed from the carried state, such as
         ``get_concentration(name) + 5``, whose row is the carried one. So the
         next ``run(carry_sensitivities=True)`` raises until you say:
         ``declare_ic_sensitivity({name: {}})`` for a dose, its derivatives for
         a value computed from a differentiated parameter, or
         :meth:`add_concentration` for an increment, which keeps the row (issue
-        #2194). A write of the value the species holds, or over a row that is
-        0, keeps the row.
+        #2194). Even a write of the value the species holds does: ``L := L0``
+        where both are 0 has ``∂L/∂L0 = 1``, whatever row the last run left.
         """
         value = float(value)
         name = self._species_call(name, lambda n: self._core.set_concentration(n, value), value)[0]
@@ -2819,8 +2819,9 @@ class Model:
             if row is None:
                 row = self.effective_ic_sensitivity().get(name)
             self.set_concentration(name, value)
-            if row:
-                self._declared_ic_sens[name] = dict(row)
+            # Declared even where it is empty: a sum that lands back on the
+            # species' initial value would otherwise put that IC's row back.
+            self._declared_ic_sens[name] = dict(row or {})
             return
         if declared is not None:
             self._declared_ic_sens[name] = declared

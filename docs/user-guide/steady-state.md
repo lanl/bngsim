@@ -846,11 +846,11 @@ phase after it. A write after
 way on the restored seed.
 
 `set_concentration()` is handed a number, and cannot tell what it was computed
-from. A dose has the row 0, but a value computed from the carried state has
-the carried row: `get_concentration("A()") + 5`, BNGL's
-`addConcentration("A()", 5)`. So where the species' carried row is not 0, the
-write leaves the row unknown, and the next `run(carry_sensitivities=True)`
-raises until you say which it is:
+from. A dose has the row 0, a value computed from a differentiated parameter
+has its derivatives, and a value computed from the carried state has the
+carried row: `get_concentration("A()") + 5`, BNGL's
+`addConcentration("A()", 5)`. So the write leaves the row unknown, and the next
+`run(carry_sensitivities=True)` raises until you say which it is:
 
 ```python
 model.add_concentration("A()", 5)              # an increment: keeps A's row
@@ -859,8 +859,8 @@ model.set_concentration("A()", 15)             # a dose:
 model.declare_ic_sensitivity({"A()": {}})      # its row is 0
 ```
 
-A write of the value the species holds, or of a species whose carried row is
-0, keeps the row and needs nothing.
+That holds for a write of the value the species already holds too: `L := L0`
+where both are 0 has `dL/dL0 = 1`, whatever row the last run left L.
 
 ### Into a parameter scan
 

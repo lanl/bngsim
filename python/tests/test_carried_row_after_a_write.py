@@ -37,8 +37,27 @@ begin reactions
 end reactions
 """
 
-# A second species no differentiated parameter reaches: its carried row is 0.
-DECAY_AND_B_NET = DECAY_NET.replace("    1 A() A0\n", "    1 A() A0\n    2 B() 3\n")
+# A ligand L() from none, which decays at kl, so the first run leaves its row
+# at 0; L0 is the dose a protocol gives it, and Lz a parameter that is 0.
+DECAY_AND_L_NET = """\
+begin parameters
+    1 kb 0.1
+    2 A0 10
+    3 kl 0.2
+    4 L0 3
+    5 Lz 0
+end parameters
+begin species
+    1 A() A0
+    2 L() 0
+end species
+begin reactions
+    1 1 0 kb
+    2 2 0 kl
+end reactions
+"""
+KL = 0.2
+PL = ["kb", "A0", "L0", "Lz"]
 
 KB, A0, DOSE = 0.1, 10.0, 5.0
 P = ["kb", "A0"]
@@ -125,27 +144,51 @@ def test_a_value_declared_from_the_carried_row(decay):
     np.testing.assert_allclose(_phase2(sim), _increment_rows(), rtol=1e-7)
 
 
-def test_a_write_of_the_value_held_keeps_the_row(decay):
+def test_adding_nothing_keeps_the_row_bit_for_bit(decay):
     runs = []
-    for write in (False, True):
+    for add in (False, True):
         m, sim = _phase1(decay)
-        if write:
-            m.set_concentration("A()", m.get_concentration("A()"))
+        if add:
+            m.add_concentration("A()", 0.0)
         runs.append(_phase2(sim))
     np.testing.assert_array_equal(runs[1], runs[0])
 
 
-def test_a_write_over_a_row_that_is_zero_needs_no_declaration(tmp_path):
-    """No differentiated parameter reaches B(): its carried row is 0, which a
-    dose and an increment share."""
-    path = tmp_path / "decay_b.net"
-    path.write_text(DECAY_AND_B_NET, encoding="utf-8")
-    m, sim = _phase1(str(path))
-    m.set_concentration("B()", 7.0)
+@pytest.mark.parametrize(
+    ("value", "row_at_5"),
+    [
+        # L := L0, a dose computed from a differentiated parameter: dL/dL0 = 1.
+        (lambda m: m.get_param("L0"), [0.0, 0.0, 1.0, 0.0]),
+        # L := A, a value read from another species' carried state.
+        (lambda m: m.get_concentration("A()"), None),
+        # L := Lz = 0, the value L holds, computed from a parameter: dL/dLz = 1.
+        (lambda m: m.get_param("Lz"), [0.0, 0.0, 0.0, 1.0]),
+        # A number: its row is 0.
+        (lambda m: 7.0, [0.0, 0.0, 0.0, 0.0]),
+    ],
+    ids=["parameter", "carried-state", "the-value-it-holds", "dose"],
+)
+def test_a_write_over_a_row_that_is_zero_is_not_taken_for_a_dose(tmp_path, value, row_at_5):
+    """Nothing makes L(), so the first run leaves its row at 0. A dose and an
+    increment agree there, but a value computed from a parameter or from the
+    carried state does not, even one equal to the value L holds: its row came
+    back 0 with no warning. Each now raises until the row is declared."""
+    path = tmp_path / "decay_l.net"
+    path.write_text(DECAY_AND_L_NET, encoding="utf-8")
+    m = bngsim.Model.from_net(str(path))
+    sim = bngsim.Simulator(m, method="ode", sensitivity_params=PL)
+    sim.run(t_span=(0.0, 5.0), n_points=2, **TOL)
+    carried = np.array(m._core.pending_sensitivity_seed())
+    assert not carried[1].any()
+    m.set_concentration("L()", value(m))
+    with pytest.raises(bngsim.UsageError, match=r"row of 'L\(\)' is not known"):
+        sim.run(t_span=(5.0, 9.0), n_points=2, carry_sensitivities=True, **TOL)
+    row = carried[0] if row_at_5 is None else np.array(row_at_5)
+    m.declare_ic_sensitivity({"L()": dict(zip(PL, row, strict=True))})
     r = sim.run(t_span=(5.0, 9.0), n_points=2, carry_sensitivities=True, **TOL)
     s = np.asarray(r.sensitivities)
-    np.testing.assert_array_equal(s[:, 1, :], 0.0)
-    np.testing.assert_allclose(s[1, 0, :], [-9 * A0 * np.exp(-9 * KB), np.exp(-9 * KB)], rtol=1e-7)
+    np.testing.assert_allclose(s[0, 1], row, atol=1e-12)
+    np.testing.assert_allclose(s[1, 1], row * np.exp(-4 * KL), rtol=1e-7, atol=1e-12)
 
 
 def test_add_concentration_on_a_fresh_model_keeps_the_initial_condition_row(decay):
@@ -159,6 +202,22 @@ def test_add_concentration_on_a_fresh_model_keeps_the_initial_condition_row(deca
     )
     expected = np.stack([-t * (A0 + DOSE) * np.exp(-KB * t), np.exp(-KB * t)], axis=1)
     np.testing.assert_allclose(np.asarray(r.sensitivities)[:, 0, :], expected, rtol=1e-7)
+
+
+def test_add_concentration_on_a_fresh_model_after_a_write_keeps_its_literal(decay):
+    """A() := 15, a literal with dA(0)/dA0 = 0, then -5 back to A0 = 10: the
+    initial condition's row of 1 came back, declared {} or not."""
+    for declare in (False, True):
+        m = bngsim.Model.from_net(decay)
+        m.set_concentration("A()", 15.0)
+        if declare:
+            m.declare_ic_sensitivity({"A()": {}})
+        m.add_concentration("A()", -5.0)
+        assert m.get_concentration("A()") == A0
+        r = bngsim.Simulator(m, method="ode", sensitivity_params=P).run(
+            t_span=(0.0, 1.0), n_points=2, **TOL
+        )
+        np.testing.assert_array_equal(np.asarray(r.sensitivities)[0, 0, :], 0.0)
 
 
 def test_a_scan_from_a_state_with_an_unknown_row_raises(decay):
