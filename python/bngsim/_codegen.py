@@ -5557,6 +5557,20 @@ def _resolve_opt_flag(compiler_name: str, source_size: int, chunked: bool = Fals
 #: no fused library is reused.
 _FP_CONTRACT_OFF = "-ffp-contract=off"
 
+#: Warnings every GCC/Clang compile of generated C turns off (issue #2191).
+#: Nothing reads a warning from generated code, and these cost compile time
+#: without ever firing on it. GCC 12 and later run an "access analysis" pass for
+#: ``-Wfree-nonheap-object``, which is on by default, and on a large flat function
+#: it took most of the compile: GCC 15.3 spent 33 of 42 s on BIOMD0000000835's
+#: 1.3 MB source in it, and minutes on BIOMD0000000457, 505 and 506, which GCC
+#: 8.5 and 11 compile in 9 to 26 s. ``-w`` silences the warning but still runs the
+#: pass, and the frame report (:func:`_frame_limit_flag`) needs warnings on;
+#: turning this one warning off skips it. The generated code frees no memory, so
+#: the warning could not fire. GCC and Clang both know the option, so every
+#: gcc/clang command carries it and the compiler is not asked which it is. It
+#: changes nothing the compiler emits: the library is the one built without it.
+_CODEGEN_WARNING_FLAGS: tuple[str, ...] = ("-Wno-free-nonheap-object",)
+
 
 def _frame_limit_flag() -> str:
     """The GCC/Clang flag that reports every function whose stack frame is past
@@ -5783,6 +5797,7 @@ def _build_compile_cmd(
             opt_flag,
             _FP_CONTRACT_OFF,
             _frame_limit_flag(),
+            *_CODEGEN_WARNING_FLAGS,
             *extra_flags,
             "-shared",
             "-fPIC",
@@ -6446,6 +6461,7 @@ def _compile_one_object(
         opt_flag,
         _FP_CONTRACT_OFF,
         _frame_limit_flag(),
+        *_CODEGEN_WARNING_FLAGS,
         *extra_flags,
         "-fPIC",
         "-c",

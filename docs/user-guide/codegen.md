@@ -273,6 +273,12 @@ frame grows with it. A gcc or clang library with a function whose frame is over
 4 MiB (512 KiB on Windows, where a thread's stack is 1 MiB) is refused as a
 failed build, since calling it could overflow the stack and crash the process.
 
+BNGsim sets its own diagnostic flags for generated code. Besides that frame
+report, every gcc or clang compile turns off `-Wfree-nonheap-object`: the
+generated code frees no memory, so the warning cannot fire, and GCC 12 and later
+spent minutes on its analysis for some sources of 1 to 2 MB that GCC 11 and
+clang compile in well under a minute.
+
 ### Splitting and parallel compiles
 
 A C compiler slows down sharply on one huge function. So from
