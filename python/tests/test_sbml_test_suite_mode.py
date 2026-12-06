@@ -1,0 +1,245 @@
+"""The SBML Test Suite's conventions, off by default (issue #2177).
+
+BNGsim reads SBML's ``avogadro`` csymbol as the SI value, 6.02214076e23. The
+SBML Level 3 specification (§3.4.6) and the SBML Test Suite's references use
+6.02214179e23, so cases 00960, 00961 and 01323 cannot match by default.
+``sbml_test_suite=True`` on an SBML or Antimony load (or
+``BNGSIM_SBML_TEST_SUITE=1``, or ``bngsim --sbml-test-suite``) reads it as the
+spec's value, and says so in the model's source record, each run's record and
+every file a result saves. These tests pin both values, BNGL's ``_NA`` (the SI
+value either way: no SBML document reads it), the record, and that the mode
+leaves the seeded random order of simultaneous events alone: the suite's
+``RandomEventExecution`` cases assume a random choice, which is BNGsim's
+default.
+"""
+
+from __future__ import annotations
+
+import json
+
+import bngsim
+import numpy as np
+import pytest
+from bngsim import _sbml_loader
+
+SI = 6.02214076e23
+SPEC = 6.02214179e23
+ENV = "BNGSIM_SBML_TEST_SUITE"
+
+_HDR = '<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">'
+_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+_AVO = (
+    '<csymbol encoding="text" '
+    'definitionURL="http://www.sbml.org/sbml/symbols/avogadro">avogadro</csymbol>'
+)
+_TIME = (
+    '<csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">time</csymbol>'
+)
+
+#: ``p = avogadro`` at load (the numeric fold) and ``dx/dt = avogadro * 1e-24``
+#: (the expression the integrator reads): x(1) is 0.602214076 or 0.602214179.
+AVOGADRO_SBML = (
+    f'{_HDR}<model id="m"><listOfParameters>'
+    '<parameter id="p" constant="true"/>'
+    '<parameter id="x" value="0" constant="false"/>'
+    "</listOfParameters><listOfInitialAssignments>"
+    f'<initialAssignment symbol="p">{_MATH}{_AVO}</math></initialAssignment>'
+    "</listOfInitialAssignments><listOfRules>"
+    f'<rateRule variable="x">{_MATH}<apply><times/>{_AVO}<cn>1e-24</cn></apply>'
+    "</math></rateRule>"
+    "</listOfRules></model></sbml>"
+)
+
+
+def _tie_event(eid: str, var: str) -> str:
+    """One of two events that fire together every 0.01 at priority 1, each
+    disabling the other (suite case 00952's pair): which one fires is the draw."""
+    return (
+        f'<event id="{eid}" useValuesFromTriggerTime="true">'
+        f'<trigger initialValue="true" persistent="false">{_MATH}'
+        f"<apply><geq/><apply><minus/>{_TIME}<ci>reset</ci></apply><cn>0.01</cn></apply>"
+        "</math></trigger>"
+        f'<priority>{_MATH}<cn type="integer">1</cn></math></priority>'
+        "<listOfEventAssignments>"
+        f'<eventAssignment variable="reset">{_MATH}{_TIME}</math></eventAssignment>'
+        f'<eventAssignment variable="{var}">{_MATH}'
+        f"<apply><plus/><ci>{var}</ci><cn>1</cn></apply></math></eventAssignment>"
+        "</listOfEventAssignments></event>"
+    )
+
+
+TIE_SBML = (
+    f'{_HDR}<model id="tie"><listOfParameters>'
+    '<parameter id="Q" value="0" constant="false"/>'
+    '<parameter id="R" value="0" constant="false"/>'
+    '<parameter id="reset" value="0" constant="false"/>'
+    "</listOfParameters><listOfEvents>"
+    f"{_tie_event('Qinc', 'Q')}{_tie_event('Rinc', 'R')}"
+    "</listOfEvents></model></sbml>"
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_mode_in_the_environment(monkeypatch):
+    monkeypatch.delenv(ENV, raising=False)
+
+
+def _x_at_1(model: bngsim.Model) -> float:
+    r = bngsim.Simulator(model, method="ode").run(
+        t_span=(0, 1), n_points=2, rtol=1e-12, atol=1e-14
+    )
+    return float(r.species["x"][-1])
+
+
+# ─── The two values ──────────────────────────────────────────────────────────
+
+
+def test_the_two_values_of_the_constant():
+    assert _sbml_loader._AVOGADRO == SI
+    assert _sbml_loader._AVOGADRO_SBML_SPEC == SPEC
+
+
+def test_by_default_avogadro_is_the_si_value():
+    m = bngsim.Model.from_sbml_string(AVOGADRO_SBML)
+    assert m.get_param("p") == SI
+    assert _x_at_1(m) == pytest.approx(SI * 1e-24, rel=1e-10)
+    assert "sbml_test_suite" not in m.describe()["source"]
+
+
+def test_in_the_suites_conventions_avogadro_is_the_specs_value():
+    m = bngsim.Model.from_sbml_string(AVOGADRO_SBML, sbml_test_suite=True)
+    assert m.get_param("p") == SPEC
+    assert _x_at_1(m) == pytest.approx(SPEC * 1e-24, rel=1e-10)
+    # The two differ by 1.7e-7 of the value, far more than the run's error.
+    assert abs(SPEC - SI) / SI == pytest.approx(1.71e-7, rel=1e-2)
+
+
+def test_a_file_load_takes_the_option_too(tmp_path):
+    path = tmp_path / "avogadro.xml"
+    path.write_text(AVOGADRO_SBML)
+    assert bngsim.Model.from_sbml(path).get_param("p") == SI
+    assert bngsim.Model.from_sbml(path, sbml_test_suite=True).get_param("p") == SPEC
+    # Model.load reads the variable, as every SBML load does.
+    assert bngsim.Model.load(path).get_param("p") == SI
+
+
+def test_the_bngl_constant_stays_the_si_value(tmp_path, monkeypatch):
+    # No SBML document reads _NA, so the suite's conventions leave it alone; and
+    # _R = _NA * _kB holds for the SI values only.
+    net = tmp_path / "na.net"
+    net.write_text(
+        "begin parameters\n    1 NA _NA\n    2 R _NA*_kB\nend parameters\n"
+        "begin species\n    1 A() 1\nend species\nbegin reactions\nend reactions\n"
+    )
+    for value in ("0", "1"):
+        monkeypatch.setenv(ENV, value)
+        m = bngsim.Model.from_net(net)
+        assert m.get_param("NA") == SI
+        assert m.get_param("R") == pytest.approx(8.314462618153241, rel=1e-15)
+        assert "sbml_test_suite" not in m.describe()["source"]
+
+
+# ─── The environment variable ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("value", "expected"), [("1", SPEC), ("0", SI), ("", SI)])
+def test_the_variable_sets_the_mode_where_the_call_does_not(monkeypatch, value, expected):
+    monkeypatch.setenv(ENV, value)
+    m = bngsim.Model.from_sbml_string(AVOGADRO_SBML)
+    assert m.get_param("p") == expected
+    assert m.describe()["source"].get("sbml_test_suite") is (True if expected == SPEC else None)
+
+
+def test_the_keyword_wins_over_the_variable(monkeypatch):
+    monkeypatch.setenv(ENV, "1")
+    assert bngsim.Model.from_sbml_string(AVOGADRO_SBML, sbml_test_suite=False).get_param("p") == SI
+    monkeypatch.setenv(ENV, "0")
+    assert (
+        bngsim.Model.from_sbml_string(AVOGADRO_SBML, sbml_test_suite=True).get_param("p") == SPEC
+    )
+
+
+@pytest.mark.parametrize("value", ["yes", "true", "2", "on"])
+def test_another_value_of_the_variable_is_refused(monkeypatch, value):
+    monkeypatch.setenv(ENV, value)
+    with pytest.raises(bngsim.UsageError, match=ENV) as info:
+        bngsim.Model.from_sbml_string(AVOGADRO_SBML)
+    assert info.value.details == {"variable": ENV, "value": value}
+
+
+def test_a_keyword_that_is_not_a_bool_is_refused():
+    with pytest.raises(TypeError, match="sbml_test_suite"):
+        bngsim.Model.from_sbml_string(AVOGADRO_SBML, sbml_test_suite=1)
+
+
+# ─── What records the mode ───────────────────────────────────────────────────
+
+
+def test_the_model_its_runs_and_their_files_say_so(tmp_path):
+    m = bngsim.Model.from_sbml_string(AVOGADRO_SBML, sbml_test_suite=True)
+    assert m.describe()["source"]["sbml_test_suite"] is True
+    assert "SBML Test Suite's conventions" in str(m.describe())
+    r = bngsim.Simulator(m, method="ode").run(t_span=(0, 1), n_points=3)
+    assert r.record["model"]["sbml_test_suite"] is True
+    out = tmp_path / "run.npz"
+    r.save(out)
+    with np.load(out) as saved:
+        assert json.loads(str(saved["record"]))["model"]["sbml_test_suite"] is True
+
+
+def test_a_default_run_records_nothing_new():
+    m = bngsim.Model.from_sbml_string(AVOGADRO_SBML)
+    r = bngsim.Simulator(m, method="ode").run(t_span=(0, 1), n_points=3)
+    assert "sbml_test_suite" not in r.record["model"]
+    assert "SBML Test Suite" not in str(m.describe())
+
+
+@pytest.mark.parametrize("mode", [False, True])
+def test_a_rerun_loads_in_the_conventions_its_run_did(monkeypatch, mode):
+    m = bngsim.Model.from_sbml_string(AVOGADRO_SBML, sbml_test_suite=mode)
+    r = bngsim.Simulator(m, method="ode").run(t_span=(0, 1), n_points=3)
+    # Whatever the variable says when the run is made again.
+    monkeypatch.setenv(ENV, "0" if mode else "1")
+    again = r.rerun()
+    assert np.array_equal(again.species["x"], r.species["x"])
+    assert again.record["model"].get("sbml_test_suite") == r.record["model"].get("sbml_test_suite")
+
+
+def test_an_antimony_load_keeps_the_mark():
+    pytest.importorskip("antimony")
+    text = "x' = 1\nx = 0\n"
+    assert "sbml_test_suite" not in bngsim.Model.from_antimony_string(text).describe()["source"]
+    src = bngsim.Model.from_antimony_string(text, sbml_test_suite=True).describe()["source"]
+    assert src["format"] == "antimony"
+    assert src["sbml_test_suite"] is True
+
+
+# ─── Simultaneous events ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("seed", [None, 7])
+def test_the_mode_leaves_the_event_order_alone(seed):
+    kw = {} if seed is None else {"seed": seed}
+    runs = []
+    for mode in (False, True):
+        m = bngsim.Model.from_sbml_string(TIE_SBML, sbml_test_suite=mode)
+        r = bngsim.Simulator(m, method="ode").run(t_span=(0, 1), n_points=11, **kw)
+        runs.append((r.seed, np.asarray(r.observables["Q"]), np.asarray(r.observables["R"])))
+    (seed0, q0, r0), (seed1, q1, r1) = runs
+    assert seed0 == seed1
+    assert np.array_equal(q0, q1) and np.array_equal(r0, r1)
+    # It is a draw: neither event won every tie.
+    assert 0 < q0[-1] < q0[-1] + r0[-1]
+
+
+def test_the_event_order_is_a_draw_the_seed_moves():
+    m = bngsim.Model.from_sbml_string(TIE_SBML, sbml_test_suite=True)
+    q = {
+        seed: np.asarray(
+            bngsim.Simulator(m.clone(), method="ode")
+            .run(t_span=(0, 1), n_points=11, seed=seed)
+            .observables["Q"]
+        )
+        for seed in (1, 2)
+    }
+    assert not np.array_equal(q[1], q[2])

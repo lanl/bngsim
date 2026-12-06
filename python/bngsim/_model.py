@@ -669,7 +669,11 @@ class Model:
 
     @classmethod
     def from_antimony(
-        cls, path: str | Path, *, compartment_sizes: dict[str, float] | None = None
+        cls,
+        path: str | Path,
+        *,
+        compartment_sizes: dict[str, float] | None = None,
+        sbml_test_suite: bool | None = None,
     ) -> Model:
         """Load a model from an Antimony ``.ant`` file.
 
@@ -688,6 +692,10 @@ class Model:
         compartment_sizes : dict[str, float], optional
             Compartment id → volume, applied to the converted SBML before
             interpretation (issue #164). See :meth:`from_sbml`.
+        sbml_test_suite : bool, optional
+            Load the converted SBML in the SBML Test Suite's conventions (issue
+            #2177). See :meth:`from_sbml`; ``None`` reads
+            ``BNGSIM_SBML_TEST_SUITE``.
 
         Returns
         -------
@@ -703,10 +711,11 @@ class Model:
         ModelError
             If the file cannot be parsed.
         """
-        from bngsim._sbml_loader import load_antimony_via_sbml
+        from bngsim._sbml_loader import _sbml_test_suite_mode, load_antimony_via_sbml
 
+        conventions = _sbml_test_suite_mode(sbml_test_suite)
         try:
-            return load_antimony_via_sbml(path, compartment_sizes)
+            return load_antimony_via_sbml(path, compartment_sizes, sbml_test_suite=conventions)
         except (ImportError, FileNotFoundError):
             raise
         except UnderSpecifiedModelError:
@@ -716,7 +725,11 @@ class Model:
 
     @classmethod
     def from_antimony_string(
-        cls, text: str, *, compartment_sizes: dict[str, float] | None = None
+        cls,
+        text: str,
+        *,
+        compartment_sizes: dict[str, float] | None = None,
+        sbml_test_suite: bool | None = None,
     ) -> Model:
         """Load a model from an Antimony string.
 
@@ -730,16 +743,21 @@ class Model:
         compartment_sizes : dict[str, float], optional
             Compartment id → volume, applied to the converted SBML before
             interpretation (issue #164). See :meth:`from_sbml`.
+        sbml_test_suite : bool, optional
+            As for :meth:`from_antimony`.
 
         Returns
         -------
         Model
             The loaded model.
         """
-        from bngsim._sbml_loader import load_antimony_string_via_sbml
+        from bngsim._sbml_loader import _sbml_test_suite_mode, load_antimony_string_via_sbml
 
+        conventions = _sbml_test_suite_mode(sbml_test_suite)
         try:
-            return load_antimony_string_via_sbml(text, compartment_sizes)
+            return load_antimony_string_via_sbml(
+                text, compartment_sizes, sbml_test_suite=conventions
+            )
         except ImportError:
             raise
         except UnderSpecifiedModelError:
@@ -956,6 +974,7 @@ class Model:
         *,
         defer_jacobian: bool | None = None,
         compartment_sizes: dict[str, float] | None = None,
+        sbml_test_suite: bool | None = None,
     ) -> Model:
         """Load a model from an SBML ``.xml`` file.
 
@@ -990,6 +1009,19 @@ class Model:
             it would otherwise take precedence. A compartment whose size an
             *assignment rule* computes is refused — the rule, not the attribute,
             is its volume.
+        sbml_test_suite : bool, optional
+            Load in the SBML Test Suite's conventions, for results to compare
+            with the suite's or to submit to its database (issue #2177): the
+            ``avogadro`` csymbol is the SBML Level 3 specification's
+            6.02214179e23, which the suite's references use, instead of the SI
+            value 6.02214076e23. Nothing else changes. Simultaneous events of
+            equal priority are ordered by a seeded random draw either way,
+            which is what the suite's ``RandomEventExecution`` cases assume.
+            The model's ``describe()["source"]`` has ``sbml_test_suite: True``,
+            and so do the :attr:`~bngsim.Result.record` of each of its runs
+            and every file a result saves. ``None`` (the default) reads the
+            environment variable ``BNGSIM_SBML_TEST_SUITE``: ``1`` is on, and
+            unset, empty or ``0`` is off.
 
         Returns
         -------
@@ -1006,11 +1038,15 @@ class Model:
             If the file cannot be parsed, or ``compartment_sizes`` names an
             unknown compartment, a non-positive size, or an assignment-rule
             compartment.
+        UsageError
+            If ``BNGSIM_SBML_TEST_SUITE`` is set to anything but ``1``, ``0``
+            or nothing, and ``sbml_test_suite`` is ``None``.
         """
-        from bngsim._sbml_loader import load_sbml
+        from bngsim._sbml_loader import _sbml_test_suite_mode, load_sbml
 
+        conventions = _sbml_test_suite_mode(sbml_test_suite)
         try:
-            model = load_sbml(path, compartment_sizes)
+            model = load_sbml(path, compartment_sizes, sbml_test_suite=conventions)
         except (ImportError, FileNotFoundError):
             raise
         except UnderSpecifiedModelError:
@@ -1036,6 +1072,7 @@ class Model:
         *,
         defer_jacobian: bool | None = None,
         compartment_sizes: dict[str, float] | None = None,
+        sbml_test_suite: bool | None = None,
     ) -> Model:
         """Load a model from an SBML XML string.
 
@@ -1051,16 +1088,20 @@ class Model:
             Compartment id → volume, applied before interpretation — the
             supported way to change a volume, since :meth:`set_param` refuses a
             compartment-size write (issue #164). See :meth:`from_sbml`.
+        sbml_test_suite : bool, optional
+            Load in the SBML Test Suite's conventions (issue #2177). See
+            :meth:`from_sbml`; ``None`` reads ``BNGSIM_SBML_TEST_SUITE``.
 
         Returns
         -------
         Model
             The loaded model.
         """
-        from bngsim._sbml_loader import load_sbml_string
+        from bngsim._sbml_loader import _sbml_test_suite_mode, load_sbml_string
 
+        conventions = _sbml_test_suite_mode(sbml_test_suite)
         try:
-            model = load_sbml_string(text, compartment_sizes)
+            model = load_sbml_string(text, compartment_sizes, sbml_test_suite=conventions)
         except ImportError:
             raise
         except UnderSpecifiedModelError:
