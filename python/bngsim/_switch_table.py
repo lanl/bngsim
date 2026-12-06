@@ -3238,9 +3238,12 @@ def _quiet_steps(root: Node, model: _Model, memo: dict) -> list:
             )
             taken.append((steps, frozenset(cover), _need(key)))
             if rest or away:
-                # A value the same on both sides is finite, and not loud.
-                loud_rest = away or any(side != "same" for _, side, _ in rest)
-                exits.append((key, rest, away, sure and held and loud_rest))
+                # Loud where the pole's infinite value reaches the body's own
+                # for every value of the rest. One it may take in is not:
+                # ``exp(-(1/k)^2)`` is 0 where k is 0, so a step that
+                # ``tanh((X - c)/k)`` beside it makes is no less a step.
+                reaches = held and id(tree) in carried[id(n)]
+                exits.append((key, rest, away, sure and reaches))
         loud = {id(tree)}
         stack = [tree]
         loud_names: set[str] = set()

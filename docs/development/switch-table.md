@@ -242,7 +242,12 @@ parameters followed. Anything it cannot show is a jump.
   ratio is fixed where their amounts are held, and a species made with a
   clock is tied to time. So a quantity that reads a species tied to one the
   surface reads is read as one that reads what the surface reads. A species
-  the engine holds fixed is tied to none. Ties are read from the reactions
+  the engine holds fixed is tied to none. Where the surface reads a species
+  tied to a clock, a run crosses it at one instant, which its start may make
+  any instant, so time there is read as a value, as a held species is: with
+  a reaction that makes Y with a clock, `if(Y > c, Y - c, 0) +
+  tanh((time() - d)/k)` is a jump, as where k is 0 the run may cross Y = c
+  at t = d. Ties are read from the reactions
   alone: two species whose rates of change are equal for another reason, as
   two SBML rate rules with one rate may be, are read as free.
 
@@ -277,7 +282,11 @@ parameters followed. Anything it cannot show is a jump.
   value of the same quantity that reaches the right-hand side fails with it
   (`tanh((X - c)/k)*(1 + (X - c)/k)`), as a value carried with such a one is
   not finite on both sides: `if(X > c, (X - c)/(1 + ((X - c)/k)*(1 - exp(-(X
-  - c)/k))), X - c)` is 0 above c where k is 0. A step on no switch's surface
+  - c)/k))), X - c)` is 0 above c where k is 0. A function the rate reads is
+  read as its body would be there: `f1` with `1/k` for its body reaches the
+  right-hand side, and with `exp(-(1/k)^2)` it does not, as `exp(-inf)` is 0,
+  so `if(X > c, X - c, 0) + tanh((X - c)/k) + f1` is a bend with the first
+  and a jump with the second. A step on no switch's surface
   (`1/(1 + exp(-(X - c)/k))` at k = 0) is one the table has no switch to
   mark.
 
@@ -319,7 +328,8 @@ parameters followed. Anything it cannot show is a jump.
   independent sums of species (SBML's loader gives a species under an
   assignment rule an observable of its own name beside the species it reads),
   a clock is read as time (it is its start plus its rate times time, so `C -
-  k*time()` is its start, which may be 0), and every other factor must read
+  k*time()` is its start, which may be 0), a clock at rate 0 as a species of
+  its own, and every other factor must read
   nothing another does. A factor that holds a step, a clamp or a choice
   (`floor`, `max`, an `if`) may hold one value over a whole region, so it is
   not free either: `if(X > c, (X - c)/max(Y - d, 0), 0)` is a jump.
@@ -366,7 +376,12 @@ only by events: no reaction consumes it, and every reaction that makes it has a
 rate that reads no state, no time and no table. Any constant rate counts. A
 species that no reaction changes, or that the engine holds fixed, is a clock at
 rate 0 (`made` false): it keeps its value between events, so a rate that reads
-it is constant too, as an SBML parameter an event sets is. A species in a
+it is constant too, as an SBML parameter an event sets is. Its kind is read as
+for a species a run holds, at its start, any value, and ties to nothing else:
+a surface that reads it is read across by the form it writes, though a run
+crosses it only at an event, so `min(Z*c, Z*d)/Z` is a jump, as it steps where
+Z is 0. A quantity that reads it beside another surface may be held at any
+value there. A species in a
 compartment whose size moves is no clock. An observable whose every entry is a
 clock reads a clock.
 

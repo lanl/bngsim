@@ -1552,6 +1552,8 @@ def test_a_bend_is_a_jump_where_some_value_of_the_parameters_or_starts_makes_a_s
         "if(X > c, (X - c)^2/((1 + Y)^n), 0)",
         # Time moves: it is d on X = c only where a run crosses X = c at d.
         "if(X > c, (X - c)/(X - c + time() - d), 0)",
+        # Where k is 0 the tanh is 1 on both sides, and 0 times it is 0.
+        "if(X > c, tanh((X - c)^2/k)*(0*Y), 0)",
     ],
 )
 def test_a_bend_stays_a_bend_where_no_value_makes_a_step(rate):
@@ -1624,6 +1626,20 @@ def test_a_species_made_with_a_clock_is_tied_to_time(rate, products, kind):
     assert s.kind == kind
 
 
+@pytest.mark.parametrize(
+    "rate",
+    [
+        "if(W > c, (W - c)/(time() - d), 0)",
+        "if(W > c, W - c, 0) + tanh((time() - d)/k)",
+        "if(W > c, W - c, 0)*tanh(1/(time() - d))",
+    ],
+)
+def test_a_name_no_one_declares_may_be_tied_to_time(rate):
+    # W may be anything, time among them, so its surface may fall at t = d.
+    (s,) = _table(rate)
+    assert (s.reads, s.kind) == ("state", "jump")
+
+
 def test_a_time_bend_beside_a_divisor_a_run_may_hold_at_0_is_a_bend():
     # Where k + Y is 0 for a whole run, the rate is not finite, and the run
     # names it; where Y moves, it meets t = d only by chance.
@@ -1638,6 +1654,60 @@ def test_a_pole_covered_by_a_loud_one_of_its_quantity_makes_no_step_in_either_or
     # holds two poles; which is found last must not matter.
     (s,) = _table("if(X > c, X - c, 0) + tanh((X - c)/k) + f1", body, unread=(1,))
     assert s.kind == "bend"
+
+
+def _on_x_minus_c(table):
+    return [s for s in table if _residual(s) == "X-c"]
+
+
+@pytest.mark.parametrize(
+    "bodies",
+    [
+        ("(Y - d)/k",),
+        ("f2", "1/k"),
+        ("2*f2", "(Y - d)/k"),
+    ],
+)
+def test_a_function_whose_pole_reaches_its_value_is_loud_where_it_is_read(bodies):
+    # Where k is 0, f1 is not finite wherever Y is not d, and a run fails and
+    # names it.
+    (s,) = _on_x_minus_c(
+        _table(
+            "if(X > c, X - c, 0) + tanh((X - c)/k) + f1",
+            *bodies,
+            unread=tuple(range(1, 1 + len(bodies))),
+        )
+    )
+    assert s.kind == "bend"
+
+
+@pytest.mark.parametrize(
+    "bodies",
+    [
+        ("exp(-(1/k)^2)",),
+        ("exp(-((Y - d)/k)^2)",),
+        ("exp(-(Y - d)^2/k)",),
+        ("exp(-abs((Y - d)/k))",),
+        ("max(0, -((Y - d)/k)^2)",),
+        ("1/(1 + (Y - d)/k)",),
+        ("exp(f2)", "-(1/k)^2"),
+    ],
+)
+def test_a_function_that_takes_its_pole_in_is_not_loud_where_it_is_read(bodies):
+    # Where k is 0, f1 is finite wherever Y is not d (exp(-inf) is 0), so the
+    # step tanh((X - c)/k) makes on X = c is one a run meets, as it is where
+    # f1's body is written in the rate.
+    (s,) = _on_x_minus_c(
+        _table(
+            "if(X > c, X - c, 0) + tanh((X - c)/k) + f1",
+            *bodies,
+            unread=tuple(range(1, 1 + len(bodies))),
+        )
+    )
+    assert s.kind == "jump"
+    inline = bodies[0].replace("f2", f"({bodies[1]})") if len(bodies) > 1 else bodies[0]
+    (s,) = _on_x_minus_c(_table(f"if(X > c, X - c, 0) + tanh((X - c)/k) + {inline}"))
+    assert s.kind == "jump"
 
 
 @pytest.mark.parametrize(
