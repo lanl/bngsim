@@ -335,3 +335,89 @@ def test_the_flag_leaves_the_variable_as_it_found_it(sbml_file, monkeypatch):
     monkeypatch.setenv(ENV, "0")
     assert _cli.main(["--sbml-test-suite", "inspect", sbml_file, "--json"]) == 0
     assert os.environ[ENV] == "0"
+
+
+# ─── The test runner's scripts ───────────────────────────────────────────────
+
+
+def _testrunner() -> Path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _source_root import bngsim_source_root
+
+    root = bngsim_source_root()
+    runner = None if root is None else root / "benchmarks/suites/sbml_test_suite/testrunner"
+    if runner is None or not (runner / "score.py").is_file():
+        pytest.skip("benchmarks/suites/sbml_test_suite is not in this checkout")
+    return runner
+
+
+@pytest.fixture
+def one_case_suite(tmp_path: Path) -> Path:
+    """A suite of one case in the suite's layout, graded as 01323 is: its
+    reference reads avogadro as the spec does, to a tolerance the SI value
+    misses by far."""
+    case = tmp_path / "suite" / "00001"
+    case.mkdir(parents=True)
+    (case / "00001-sbml-l3v2.xml").write_text(AVOGADRO_SBML)
+    (case / "00001-model.m").write_text(
+        "componentTags: CSymbolAvogadro, InitialAssignment, Parameter, RateRule\n"
+        "testTags: NonConstantParameter\ntestType: TimeCourse\n"
+    )
+    (case / "00001-settings.txt").write_text(
+        "start: 0\nduration: 1\nsteps: 2\nvariables: x\n"
+        "absolute: 1e-15\nrelative: 1e-9\namount:\nconcentration:\n"
+    )
+    rows = "".join(f"{t},{SPEC * 1e-24 * t!r}\n" for t in (0.0, 0.5, 1.0))
+    (case / "00001-results.csv").write_text("time,x\n" + rows)
+    return case.parent
+
+
+def _script(runner: Path, name: str, *args: str) -> subprocess.CompletedProcess:
+    import os
+
+    env = {k: v for k, v in os.environ.items() if k != ENV}
+    return subprocess.run(
+        [sys.executable, str(runner / name), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        env=env,
+    )
+
+
+@pytest.mark.parametrize(("flag", "outcome"), [((), "NoMatch"), (("--sbml-test-suite",), "Match")])
+def test_score_grades_in_the_conventions_it_names(one_case_suite, tmp_path, flag, outcome):
+    runner = _testrunner()
+    out = tmp_path / "score.json"
+    run = _script(
+        runner, "score.py", "--suite-dir", str(one_case_suite), "--json", str(out), *flag
+    )
+    assert run.returncode == 0, run.stderr
+    d = json.loads(out.read_text())
+    assert d["sbml_test_suite"] is bool(flag)
+    assert d["counts"] == {outcome: 1}
+    assert ("SBML Test Suite (avogadro = 6.02214179e23)" in run.stdout) is bool(flag)
+
+
+@pytest.mark.parametrize("flag", [(), ("--sbml-test-suite",)])
+def test_export_writes_the_conventions_it_used(one_case_suite, tmp_path, flag):
+    runner = _testrunner()
+    out = tmp_path / "export"
+    run = _script(
+        runner,
+        "export_results.py",
+        "--suite-dir",
+        str(one_case_suite),
+        "--out-dir",
+        str(out),
+        "--no-zip",
+        *flag,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads((out / "_export_summary.json").read_text())
+    assert summary["sbml_test_suite"] is bool(flag)
+    assert summary["written"] == ["00001"]
+    assert ("SBML Test Suite conventions" in run.stdout) is bool(flag)
+    last = (out / "00001.csv").read_text().splitlines()[-1].split(",")
+    assert float(last[1]) == pytest.approx((SPEC if flag else SI) * 1e-24, rel=1e-10)
