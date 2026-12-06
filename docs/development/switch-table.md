@@ -274,6 +274,23 @@ parameters followed. Anything it cannot show is a jump.
   quantity of parameters alone is read as not 0 (see "In general" below), so
   `tanh((X - c)/k)` makes no step, nor does one between its own switches'
   surfaces (`if(time() > d, k, n)`), which changes sign only where they jump.
+
+  These readers see the spellings above, not every spelling. A step hidden
+  by an identity the algebra does not see is not read, and a bend on its
+  surface stays a bend. `(X/c)^(1/sqrt((X - c)^2))` is e^(-1/c) below c and
+  e^(1/c) above, as its base passes 1 where its exponent is infinite.
+  `logn(X/c, 1 + max(0, k))` divides by log(1) for each k below 0.
+  `min(Y, (-2)^max(0, X - c))` drops the power where it is no number.
+  `tanh(X/(X - c)^2 - c/(X - c)^2)` is `tanh(1/(X - c))`, and
+  `exp(log(2*sqrt((X - c)^2) + X - c))/exp(0.5*log((X - c)^2))` is 1 below
+  c and 3 above. Each holds a function that is infinite, or no number, on
+  its surface or over a region of values, which a well-formed model's
+  functions are not. No
+  set of rules reads every spelling: whether an expression built from
+  `exp`, `log` and `abs` is 0 everywhere cannot be decided in general. A
+  step the pass misses is no worse off than one on no switch's surface:
+  the table lists neither, and a run crosses it as today's engine does. A
+  bend is continuous as far as the pass can show, not more.
 - **0 on a part.** A term holding a positive power of a factor that is 0 on the
   part is 0 there. The other terms must cancel where the part is solved for a
   factor it holds, every power of that factor in them a whole multiple of the
@@ -510,8 +527,10 @@ surface, a built-in's value there put in as for a bend: `sqrt(sin(X - c))`,
 `sqrt(log(X/c))` and `log(exp(X - c) - 1)` are marked past `X > c`. An argument
 0 there only by a function's value at the threshold, as `exp(X) - exp(c)`,
 `sqrt(X) - sqrt(c)` or `abs(X) - abs(c)`, or by a second name for what the
-surface reads, is not. A branch left unmarked fails as a named non-finite value
-where it is not finite, not as a wrong result.
+surface reads, is not. Nor is a guard written with `abs`:
+`if(abs(X) < c, sqrt(c^2 - X^2), 0)` is not marked, though
+`if(X^2 < c^2, sqrt(c^2 - X^2), 0)` is. A branch left unmarked fails as a named
+non-finite value where it is not finite, not as a wrong result.
 
 A power a parameter sets (`X^n`) is read as one that may not be whole. A switch
 that reads only parameters has no crossing, and none of its branches is marked.
@@ -546,7 +565,9 @@ functions written that way, takes time that grows as the square of its depth:
 A chain of functions that each divide by a bend, `f_i = f_(i-1)/max(1, Y + i)`
 read by a rate, takes time that grows as the cube of its length: each bend is
 read against every function that reads it, through the functions between them.
-A chain 60 long takes 1.5 s, 120 long 14 s, and 240 long 146 s. A nest of powers
+A chain 60 long takes 1.5 s, 120 long 14 s, and 240 long 146 s. So does a chain
+in which each function adds a bend, `f_i = f_(i-1) + max(0, X - i)`: 1.9 s at
+100 long and 19 s at 200. A nest of powers
 whose base is a bend, `max(0, k)^(max(0, k)^(…))`, takes 0.5 s at 120 deep and
 3.3 s at 240.
 
