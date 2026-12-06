@@ -407,6 +407,10 @@ struct NetworkModel::Impl {
     // numeric depends on them — exempt from the clone contract below.
     std::uint64_t rhs_eval_count = 0;
     std::uint64_t rhs_obs_func_eval_count = 0;
+    // Every evaluate_functions() call that evaluated the functions, from
+    // wherever it came (issue #2162). Diagnostics only, and exempt from the
+    // clone contract as the two above are.
+    std::uint64_t function_pass_count = 0;
 
     // ── SBML rateOf csymbol support (GH #106) ────────────────────────────
     // True iff the model references rateOf(species) anywhere (event triggers,
