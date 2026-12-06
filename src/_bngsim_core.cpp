@@ -1263,6 +1263,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("force_sparse_linear_solver",
                        &bngsim::SolverOptions::force_sparse_linear_solver)
         .def_readwrite("continues_trajectory", &bngsim::SolverOptions::continues_trajectory)
+        .def_readwrite("record_observables", &bngsim::SolverOptions::record_observables)
+        .def_readwrite("record_functions", &bngsim::SolverOptions::record_functions)
         .def_readwrite("codegen_so_path", &bngsim::SolverOptions::codegen_so_path)
         .def_readwrite("codegen_c_source", &bngsim::SolverOptions::codegen_c_source)
         .def_readwrite("timeout_seconds", &bngsim::SolverOptions::timeout_seconds)
@@ -1914,6 +1916,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
              "Keep only rows [begin, end) of every recorded block, in place (issue #2012): "
              "the rows a run walked to integrate its whole interval and was not asked to "
              "report.")
+        .def("drop_outputs", &bngsim::Result::drop_outputs,
+             "Drop the observables and the functions, with their names and output "
+             "sensitivities, in place (issue #2164): a run asked for its species alone, "
+             "run(record='species'), keeps the time, the species and their sensitivities.")
         // Sensitivity data (CVODES forward sensitivities)
         .def_property_readonly("n_sens_params", &bngsim::Result::n_sens_params)
         .def_property_readonly("sens_param_names", &bngsim::Result::sens_param_names)

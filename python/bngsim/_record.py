@@ -159,6 +159,8 @@ class RunCapture(NamedTuple):
     #: Which parameters were attached to an expression when the run started
     #: (:func:`attachment`); empty where none was at load.
     attachment: tuple[bool, ...] = ()
+    #: The run's ``record=``: ``"all"``, or ``"species"`` (issue #2164).
+    record: str = "all"
 
 
 def _num(x: Any, kind: type = float) -> Any:
@@ -208,6 +210,7 @@ def run_and_backend(info: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         ),
         "strict_ssa": bool(c.strict_ssa),
         "reaction_stats": bool(c.reaction_stats),
+        "record": c.record,
         "declared_ic_sensitivity": bool(c.declared_ic_sensitivity),
         "rerun_of": copy.deepcopy(c.rerun_of),
         "experiment": copy.deepcopy(c.experiment),

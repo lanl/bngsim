@@ -303,6 +303,19 @@ const std::vector<double> &Result::expression_sensitivity_ic_data() const {
     return expression_sensitivities_ic_;
 }
 
+void Result::drop_outputs() {
+    n_observables_ = 0;
+    n_expressions_ = 0;
+    for (auto *block :
+         {&observables_, &expressions_, &observable_sensitivities_, &expression_sensitivities_,
+          &observable_sensitivities_ic_, &expression_sensitivities_ic_}) {
+        block->clear();
+        block->shrink_to_fit();
+    }
+    observable_names_.clear();
+    expression_names_.clear();
+}
+
 // ─── Truncate (steady-state early-stop) ──────────────────────────────────────
 
 void Result::truncate(int new_n_times) {

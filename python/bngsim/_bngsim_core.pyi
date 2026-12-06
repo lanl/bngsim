@@ -775,6 +775,10 @@ class NfsimSimulator:
 class ResultCore:
     def __init__(self) -> None:
         ...
+    def drop_outputs(self) -> None:
+        """
+        Drop the observables and the functions, with their names and output sensitivities, in place (issue #2164): a run asked for its species alone, run(record='species'), keeps the time, the species and their sensitivities.
+        """
     def keep_rows(self, begin: typing.SupportsInt | typing.SupportsIndex, end: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
         Keep only rows [begin, end) of every recorded block, in place (issue #2012): the rows a run walked to integrate its whole interval and was not asked to report.
@@ -1021,6 +1025,8 @@ class SolverOptions:
     force_dense_linear_solver: bool
     force_sparse_linear_solver: bool
     jacobian: str
+    record_functions: bool
+    record_observables: bool
     steady_state: bool
     def __init__(self) -> None:
         ...

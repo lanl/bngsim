@@ -2062,6 +2062,15 @@ struct SolverOptions {
     // short run is not pushed onto the BLAS factor by a long one before it.
     bool continues_trajectory = false;
 
+    // Whether each output row evaluates and records the observables, and the
+    // functions (issue #2164). Simulator.run(record="species") clears each where
+    // nothing after the run reads it. The warm path then evaluates only what is
+    // asked, and still evaluates a row's functions where the run itself reads
+    // them: an assignment rule's species, or a stop condition. The cold path
+    // records every row as before, and the Python layer drops the two blocks.
+    bool record_observables = true;
+    bool record_functions = true;
+
     // JAX AD Jacobian callback.
     // If set, CVODE calls this function to fill the dense Jacobian matrix.
     // Signature: fn(t, y_ptr, jac_col_major_ptr, n_species)

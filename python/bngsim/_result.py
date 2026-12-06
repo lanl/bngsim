@@ -1286,6 +1286,22 @@ class Result:
             )
         return self._core
 
+    def _drop_outputs(self) -> None:
+        """Keep the time and the species alone, as ``run(record="species")``
+        asks (issue #2164): no observable or function column, name or output
+        sensitivity, here or on the core the result was built from."""
+        n_times = self._time.shape[0] if self._time.ndim else 0
+        self._observables = np.empty((n_times, 0))
+        self._observable_names = []
+        self._expressions = np.empty((n_times, 0))
+        self._expression_names = []
+        self._observable_sensitivities = np.empty((0, 0, 0))
+        self._expression_sensitivities = np.empty((0, 0, 0))
+        self._observable_sensitivities_ic = np.empty((0, 0, 0))
+        self._expression_sensitivities_ic = np.empty((0, 0, 0))
+        if self._core is not None:
+            self._core.drop_outputs()
+
     @property
     def observables(self) -> _ObservableAccessor:
         """Observable values with named access.

@@ -181,6 +181,7 @@ LEFT_OUT = (
     "Simulator.run(carry_sensitivities)",
     "Simulator.run(max_step)",
     "Simulator.run(max_steps)",
+    "Simulator.run(record)",
     "Simulator.run(steady_state)",
     "Simulator.run(steady_state_tol)",
     "Simulator.run(timeout)",
