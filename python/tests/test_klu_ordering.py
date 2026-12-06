@@ -126,7 +126,10 @@ class TestSteadyState:
         default = _steady(monkeypatch, None, method)
         assert np.array_equal(default, _steady(monkeypatch, "amd", method))
         colamd = _steady(monkeypatch, "colamd", method)
-        assert not np.array_equal(default, colamd)
+        if method == "integration":
+            # The march alone: its many steps leave the ordering's roundoff in
+            # the root. Newton's polish can take both to the same bits.
+            assert not np.array_equal(default, colamd)
         _assert_same_answer(default, colamd)
 
     def test_an_unknown_ordering_is_an_error(self, monkeypatch):
