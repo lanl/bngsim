@@ -84,6 +84,7 @@ class TestFixturesStraddleTheAutoGates:
         core = _chain(5)
         assert core.n_species < 50
 
+    @requires_klu  # the estimate is KLU's symbolic analysis: -1 without it
     def test_small_chain_fills_past_the_small_fill_bound(self):
         assert bngsim.Model(_core=_chain(5))._core.jacobian_sparsity["lu_fill_estimate"] > 0.25
 
