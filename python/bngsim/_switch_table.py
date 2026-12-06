@@ -990,7 +990,10 @@ def _base(f: tuple) -> _Poly:
 def _components(g: _Poly, model: _Model) -> list[_Component]:
     """The components of the surface ``g = 0`` (see above), each residual's
     once over a model: a residual is one polynomial, held by the model's
-    memo, for as long as the model."""
+    memo, for as long as the model. A residual that is 0 everywhere, as
+    ``max(X, X)``'s, has none: its switch never changes side."""
+    if not g:
+        return []
     hit = model.components_memo.get(id(g))
     if hit is None or hit[0] is not g:
         hit = (g, _find_components(g, model))
@@ -1661,7 +1664,7 @@ def _factor_finite_on(f: tuple, e: float, comp: _Component, model: _Model, depth
     """Whether a factor to the power ``e`` is shown finite on a component: to
     a negative power, shown not 0 there too."""
     if model.is_constant(f):
-        return True
+        return _free_finite(f, e, model, depth)
     if f in comp.zeros:
         return e > 0
     if depth > _MAX_DEPTH:
@@ -1862,19 +1865,80 @@ def _put_side(q: _Poly, v: tuple, side: dict, model: _Model) -> _Poly | None:
 
 def _atom_finite_on(f: tuple, comp: _Component, model: _Model, depth: int) -> bool:
     """Whether a subtree kept whole is shown finite on a component: free of
-    it, or a node finite wherever its children are, they shown finite (and an
-    argument a pole is at shown not 0). Free of it means reading nothing it
-    reads, and smooth: ``1/max(Y - d, 0)`` is infinite over a region."""
+    it and finite where it is read (:func:`_free_finite`), or a node finite
+    wherever its children are, they shown finite (and an argument a pole is
+    at shown not 0). Free of it means reading nothing it reads, and smooth:
+    ``1/max(Y - d, 0)`` is infinite over a region."""
     if not _meets(model.support(f), comp.support) and model.smooth(f):
-        return True
+        return _free_finite(f, 1.0, model, depth)
     node, kids = model.atom_info(f)
+    return _node_finite(
+        node,
+        kids,
+        lambda *ps: all(_finite_on(p, comp, model, depth) for p in ps),
+        lambda p: _nonzero_on(p, comp, model, depth),
+    )
+
+
+def _free_finite(f: tuple, e: float, model: _Model, depth: int) -> bool:
+    """Whether a smooth factor that reads nothing a component reads, to the
+    power ``e``, is finite on it: finite wherever it is read, but on a set of
+    measure zero. Each argument a pole is at, and the factor itself to a
+    negative power, must be worked out not 0 at drawn values
+    (:func:`_drawn_nonzero`), which no quantity 0 over a region is: ``1/(abs(k)
+    - k)`` is infinite for each k above 0, and ``log(abs(Y) - Y)`` for each Y
+    above 0, so ``(X - c)*log(abs(Y) - Y)`` steps on X = c, as ``(X -
+    c)/(abs(Y) - Y)`` does."""
+    if f[0] not in ("a", "p") and e >= 0:
+        return True  # a name, time, or a switched node (one of its sides)
+    if depth > _MAX_DEPTH:
+        return False
+    key = (f, e < 0, "free")
+    memo = model.finite_memo
+    hit = memo.get(key)
+    if hit is not None:
+        return hit
+    memo[key] = False  # while it is open
 
     def finite(*ps: _Poly) -> bool:
-        return all(_finite_on(p, comp, model, depth) for p in ps)
+        return all(_free_finite(g, ge, model, depth + 1) for p in ps for m in p for g, ge in m)
 
     def nonzero(p: _Poly) -> bool:
-        return _nonzero_on(p, comp, model, depth)
+        return finite(p) and _drawn_nonzero(p, model)
 
+    if e < 0:
+        out = nonzero(_base(f))
+    elif f[0] == "p":
+        out = finite(_base(f))
+    else:
+        node, kids = model.atom_info(f)
+        if isinstance(node, Func) and len(node.args) == 1 and node.name in _ODD_POLES:
+            # Infinite only where a built-in of the argument is 0: cot(k)
+            # where sin(k) is.
+            w = node.args[0]
+            u = Arith("*", Num(repr(math.pi)), w) if node.name == "tgamma" else w
+            out = finite(*kids) and nonzero(model.poly(Func(_ODD_POLES[node.name], (u,))))
+        elif isinstance(node, Func) and len(node.args) == 1 and node.name == "atanh":
+            square = _poly_mul(kids[0], kids[0])
+            out = (
+                square is not None
+                and finite(*kids)
+                and nonzero(_poly_add({(): 1.0}, square, -1.0))
+            )
+        else:
+            out = _node_finite(node, kids, finite, nonzero)
+    memo[key] = out
+    return out
+
+
+def _node_finite(
+    node: Node,
+    kids: list[_Poly],
+    finite: Callable[..., bool],
+    nonzero: Callable[[_Poly], bool],
+) -> bool:
+    """Whether a node is finite where ``finite`` shows its children finite
+    and ``nonzero`` shows an argument a pole is at not 0."""
     if isinstance(node, (Compare, Logic)):
         return True  # 1 or 0
     if isinstance(node, If):
@@ -3243,10 +3307,12 @@ def _beside(n: Node, i: int, folds: dict) -> tuple | None:
     where it need not be for any (:func:`_keeps_infinite`); else pairs of a
     node and what it must be shown there: a product's other factors not 0
     (``(1/(X - c))*sqrt((X - c)^2)`` is -1 below c and 1 above), a divisor
-    finite. ``sin``, ``cos`` and ``tan`` of a value that grows without
-    bound, and a remainder of it, stay finite beside where it is infinite,
-    and ``asinh`` of it grows as its log, which a run crosses
-    (``asinh(1/(X - c))`` is -21 a billionth below c and 21 above)."""
+    finite, a sum's other terms finite (``(1 + hypot(X - c, 0))/(X - c) -
+    1/(X - c)`` is -1 below c and 1 above). ``sin``, ``cos`` and ``tan`` of
+    a value that grows without bound, and a remainder of it, stay finite
+    beside where it is infinite, and ``asinh`` of it grows as its log, which
+    a run crosses (``asinh(1/(X - c))`` is -21 a billionth below c and 21
+    above)."""
     if not _keeps_infinite(n, i, folds):
         return None
     if isinstance(n, Arith):
@@ -3256,9 +3322,13 @@ def _beside(n: Node, i: int, folds: dict) -> tuple | None:
             return ((n.children[1], "finite"),)
         if n.op == "%":
             return None
+        if n.op in ("+", "-"):
+            return ((n.children[1 - i], "finite"),)
     if isinstance(n, Func):
         if n.name == "mul":
             return tuple((k, "nonzero") for j, k in enumerate(n.children) if j != i)
+        if n.name in ("sum", "avg"):
+            return tuple((k, "finite") for j, k in enumerate(n.children) if j != i)
         if n.name in ("sin", "cos", "tan", "asinh"):
             return None
     return ()
@@ -3459,7 +3529,7 @@ def _pole_steps(n: Node, model: _Model, folds: dict) -> list[_PoleStep]:
         u = Arith("*", Num(repr(math.pi)), w) if n.name == "tgamma" else w
         at = Func(_ODD_POLES[n.name], (u,))
         z = model.poly(at)
-        return [(z, at, None, False)] if z else []
+        return [(z, at, None, _crossed_pole(w, model))] if z else []
     return _poles_of(w, top, soft, model)
 
 
@@ -3477,7 +3547,8 @@ def _crossed_pole(w: Node, model: _Model) -> bool:
     """Whether a pole where ``w`` is 0 may be of an order below 1, so that a
     run crosses it with finite values on either side: ``w`` holds a root, or
     a power that is not shown a whole number at or above 1, in it or in the
-    functions and derived parameters it reads. ``1/root(X - c, 3)`` is -1000
+    functions, derived parameters and tables' indices it reads.
+    ``1/root(X - c, 3)`` is -1000
     a billionth below c and 1000 a billionth above, and ``1/(X - c)`` stops
     a run beside c. Read wide: a pole read as crossed is a step, which may
     make a bend a jump, a restart, never a step missed."""
@@ -3498,6 +3569,11 @@ def _crossed_pole(w: Node, model: _Model) -> bool:
             body = model.body(n.name)
             if body is not None:
                 stack.append(body)
+            elif n.name in model.tables:
+                # A table is as near its index's value as its slope allows.
+                index = model.tables[n.name].index
+                if index is not None:
+                    stack.append(Sym(index))
         stack.extend(n.children)
     return False
 

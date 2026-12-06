@@ -1406,6 +1406,35 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["sinh(1/(X - c))", "if(X > c, X - c, 0)"], (), ["bend"]),
         (["root(k, X - c)", "if(X > c, X - c, 0)"], (), ["bend"]),
         (["logn(k, X/c)", "if(X > c, X - c, 0)"], (), ["bend"]),
+        # A factor free of the surface that is infinite over a region: abs(k)
+        # - k is 0 for each k above 0, and abs(Y) - Y for each Y above 0, so
+        # each product is -inf below c and inf above, as the quotient is.
+        (["if(X > c, X - c, 0) + tanh((X - c)*(1/(abs(k) - k)))"], (), ["jump", "bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)*(1/(sqrt(k^2) - k)))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)*log(abs(Y) - Y))"], (), ["jump", "jump"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)*cot(abs(k) - k))"], (), ["jump", "bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)*tgamma(abs(k) - k))"], (), ["jump", "bend"]),
+        # ... and ones infinite only at single values, as cot(k) is.
+        (["if(X > c, X - c, 0) + tanh((X - c)*log(Y))"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)*tgamma(k))"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)*atanh(k))"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)*(1/abs(k)))"], (), ["bend", "bend"]),
+        # A pole of cot and its kin that a run crosses: cot(root(X - c, 3)) is
+        # -1000 a billionth below c and 1000 above.
+        (["cot(root(X - c, 3))", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["tgamma(root(X - c, 3))", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["tan(root(X - c, 3) + 1.5707963267948966)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        # Poles a sum's other term cancels: each sum is -1 below c and 1 above,
+        # and the log is asinh(1/(X - c)) written out.
+        (["(1 + hypot(X - c, 0))/(X - c) - 1/(X - c)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["log(1/(X - c) + hypot(1, 1/(X - c)))", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (
+            ["sum(1/(X - c), 0 - exp(hypot(X - c, 0))/(X - c))", "if(X > c, X - c, 0)"],
+            (),
+            ["jump"],
+        ),
+        (["1/(X - c) + log(Y)", "if(X > c, X - c, 0)"], (), ["bend"]),
+        (["1/(X - c) - 1/(Y - d)", "if(X > c, X - c, 0)"], (), ["bend"]),
     ],
 )
 def test_a_bend_is_a_jump_where_a_step_lies_on_its_surface(functions, unread, kinds):
@@ -1424,6 +1453,31 @@ def test_a_model_table_whose_index_has_a_pole_steps_where_it_changes_sign(rate, 
     # its two end values: a step at X = c.
     tables = (TableSpec("t", "f0", "linear", (-1.0, 1.0)),)
     assert [s.kind for s in _table("1/(X - c)", rate, unread=(0,), tables=tables)] == kinds
+
+
+def test_a_pole_a_run_crosses_behind_a_table_s_index_makes_a_bend_a_jump():
+    # Between its knots the table is its index, so 1/t is 1/root(X - c, 3):
+    # -1000 a billionth below c and 1000 above. With X - c as the index, the
+    # pole stops a run.
+    tables = (TableSpec("t", "f2", "linear", (-1.0, 1.0), (-1.0, 1.0)),)
+    for index, kind in (("root(X - c, 3)", "jump"), ("X - c", "bend")):
+        table = _table("if(X > c, X - c, 0)", "1/tfun_t()", index, unread=(2,), tables=tables)
+        assert [s.kind for s in table if s.owner == "f0"] == [kind]
+
+
+@pytest.mark.parametrize(
+    ("text", "kinds"),
+    [
+        ("max(X, X)", ["bend"]),
+        ("abs(X - X)", ["bend"]),
+        ("min(Y, Y)", ["bend"]),
+        ("clamp(X, X, X)", ["bend", "bend"]),
+        ("if((X - c) > (X - c), X - c, X - c)", ["bend"]),
+    ],
+)
+def test_a_switch_whose_residual_is_0_everywhere_is_read(text, kinds):
+    # It never changes side, and once raised from an empty polynomial.
+    assert [s.kind for s in _table(text)] == kinds
 
 
 # Continuous across X = c: a step or a pole on a surface that X = c meets only
