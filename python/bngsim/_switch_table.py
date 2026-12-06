@@ -3548,9 +3548,10 @@ def _unwritten_steps(
         return out
     if isinstance(n, Call) and n.args:
         return [(model.poly(n), n)]
-    # Each side that may change sign, with the rest: a divisor, which must be
-    # shown not 0 where the side changes sign, or a product of factors, shown
-    # finite there.
+    # Each side that may change sign, with the rest: a divisor or a power's
+    # base, which must be shown finite and not 0 where the side changes sign
+    # (:func:`_nonzero_on` shows both), or a product of factors, shown finite
+    # there.
     sides: list[tuple[Node, _Poly | None, str, Node]] = []
     if isinstance(n, Arith) and n.op == "/":
         if not _may_keep(n, folds):
@@ -3561,7 +3562,7 @@ def _unwritten_steps(
     ):
         base, expo = n.children
         if _exponent(expo, model) is None:
-            sides.append((expo, model.poly(base), "base", base))
+            sides.append((expo, model.poly(base), "nonzero", base))
     elif (isinstance(n, Arith) and n.op == "*") or (isinstance(n, Func) and n.name == "mul"):
         kids = [model.poly(k) for k in n.children]
         for i, k in enumerate(n.children):
@@ -3577,9 +3578,9 @@ def _unwritten_steps(
     for side, rest, need, rest_tree in sides:
 
         def held(q: _Poly, c: _Component, need: str = need) -> bool:
-            if need != "finite" and not _nonzero_on(q, c, model, 0):
-                return False
-            return need == "nonzero" or _finite_on(q, c, model, 0)
+            if need == "nonzero":
+                return _nonzero_on(q, c, model, 0)
+            return _finite_on(q, c, model, 0)
 
         alternatives: list[_Poly] | None = None
         for z, at in _sign_surfaces(side, model):

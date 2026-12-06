@@ -1367,6 +1367,11 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["if(X > c, X - c, 0) + tanh(logn(k, X - c + 1))"], (), ["jump"]),
         (["if(X > c, X - c, 0) + tanh(root(k, X - c))"], (), ["jump"]),
         (["if(X > c, X - c, 0) + 1/(1 + root(k, X - c))"], (), ["jump"]),
+        # Where x is 1 on d's surface the step is finite, and still a step:
+        # root(1 + abs(X - c), X - c) is 1/e below c and e above, and
+        # logn(1 + abs(X - c), X/c) is -c below c and c above.
+        (["root(1 + abs(X - c), X - c)", "if(X > c, X - c, 0)"], (), ["jump", "jump"]),
+        (["logn(1 + abs(X - c), X/c)", "if(X > c, X - c, 0)"], (), ["jump", "jump"]),
         # A power below 0 however its exponent is written: -cos(0) and -(k/k)
         # are -1, and a run that crosses (X - c)^(-k), or (X - c)^k, with
         # finite values on both sides has a whole k.
@@ -1376,6 +1381,9 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["if(X > c, X - c, 0) + tanh((X - c)^k)"], (), ["jump"]),
         (["if(X > c, X - c, 0) + tanh(root(X - c, -k))"], (), ["jump"]),
         (["if(X > c, X - c, 0) + tanh((X - c)^(-2*cos(0)))"], (), ["bend"]),
+        # An exponent shown above 0, or worked out as 0, makes no pole.
+        (["if(X > c, X - c, 0) + tanh((X - c)^exp(k))"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)^(k - k))"], (), ["bend"]),
         # A base 0, or infinite, over a region, to a power that changes sign:
         # 0 to a power below 0 is infinite, and to one above it 0. A base of
         # parameters is 0 nowhere but at one value.
@@ -1392,6 +1400,9 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["asinh(1/(X - c))", "if(X > c, X - c, 0)"], (), ["jump"]),
         (["1/root(X - c, 3)", "if(X > c, X - c, 0)"], (), ["jump"]),
         (["root(X - c, -3)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        # A degree that is no number may be -3; a root in a function is read.
+        (["root(X - c, -k)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["root(X - c, 3)", "1/f0", "if(X > c, X - c, 0)"], (), ["jump"]),
         (["sinh(1/(X - c))", "if(X > c, X - c, 0)"], (), ["bend"]),
         (["root(k, X - c)", "if(X > c, X - c, 0)"], (), ["bend"]),
         (["logn(k, X/c)", "if(X > c, X - c, 0)"], (), ["bend"]),
