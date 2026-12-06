@@ -1289,8 +1289,10 @@ def _factor_finite_on(f: tuple, e: float, comp: _Component, model: _Model, depth
 def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
     """Whether ``q`` is shown finite and not 0 on a component, but on a set of
     measure zero: a quantity of parameters alone; a sum of positive terms of
-    positive factors (``1 + exp(-t)``); or, the component solved for a name
-    or time it holds (any factor, for a single factor's), not 0 as a
+    positive factors (``1 + exp(-t)``); that, with the value of parameters
+    alone a factor holds on the component put in (:func:`_put_value`:
+    ``X^k + d`` is ``c^k + d`` on ``X = c``); or, the component solved for a
+    name or time it holds (any factor, for a single factor's), not 0 as a
     polynomial in factors free of the component (a name read as free; an
     ``exp(X)`` on ``X = c`` is not, as ``exp(X) - exp(c)`` is 0 there)."""
     if not q or not _finite_on(q, comp, model, depth):
@@ -1317,16 +1319,24 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
     rest = {m: c for m, c in q.items() if not any(f in comp.zeros and e > 0 for f, e in m)}
     if not rest:
         return False
-    candidates = sorted(
-        {
-            f
-            for m in comp.poly
-            for f, _ in m
-            if not model.is_constant(f) and (comp.single or f[0] in ("s", "t"))
-        }
-    )
+    factors = sorted({f for m in comp.poly for f, _ in m if not model.is_constant(f)})
+    puts: dict[tuple, _Poly] = {}
+    for v in factors:
+        # Where the component holds a factor at a value of parameters alone,
+        # ``q`` is read with that value in, and so is each smooth subtree
+        # that reads it.
+        value = _value_of(comp.poly, v, model)
+        put = None if value is None else _put_value(rest, v, value, model, {})
+        if put is None:
+            continue
+        if not put:
+            return False
+        if all(model.is_constant(f) for m in put for f, _ in m):
+            return True
+        puts[v] = put
+    candidates = [f for f in factors if comp.single or f[0] in ("s", "t")]
     for v in candidates:
-        total = _solved(rest, comp.poly, v, model)
+        total = _solved(puts.get(v, rest), comp.poly, v, model)
         if total is None:
             continue
         if not total:
@@ -1334,6 +1344,74 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
         if _free(total, comp, model):
             return True
     return False
+
+
+def _value_of(g: _Poly, v: tuple, model: _Model) -> _Poly | None:
+    """The value ``v`` holds on the surface ``g = 0``, where ``g`` is
+    ``a*v + b`` with ``a`` and ``b`` of parameters alone: ``-b/a``. Else
+    ``None``."""
+    a: _Poly = {}
+    b: _Poly = {}
+    for m, c in g.items():
+        d = dict(m)
+        e = d.pop(v, 0.0)
+        if not all(model.is_constant(f) for f in d):
+            return None
+        if e == 1.0:
+            a = _poly_add(a, {tuple(sorted(d.items())): c})
+        elif e == 0.0:
+            b = _poly_add(b, {m: c})
+        else:
+            return None
+    inverse = _power(a, -1.0, model.constant) if a else None
+    return None if inverse is None else _poly_mul(_poly_scale(b, -1.0), inverse)
+
+
+def _put_value(q: _Poly, v: tuple, value: _Poly, model: _Model, memo: dict) -> _Poly | None:
+    """``q`` with the factor ``v`` put in as ``value``, a quantity of
+    parameters alone, and each smooth subtree kept whole that may read it
+    read again with that value in (``memo`` holds those, by factor): on
+    ``X = c``, ``exp(X - c)`` is 1, and ``X^k`` is ``c^k``, the same factor
+    as a ``c^k`` the model writes. A step, clamp or choice is kept as it is.
+    ``None`` where a power of the result is no polynomial."""
+    reads = model.support(v)
+    out: _Poly = {}
+    for m, c in q.items():
+        term: _Poly = {(): c}
+        for f, e in m:
+            base = _put_factor(f, v, value, reads, model, memo)
+            power = None if base is None else _power(base, e, model.constant)
+            product = None if power is None else _poly_mul(term, power)
+            if product is None:
+                return None
+            term = product
+        out = _poly_add(out, term)
+    return out
+
+
+def _put_factor(
+    f: tuple, v: tuple, value: _Poly, reads: frozenset, model: _Model, memo: dict
+) -> _Poly | None:
+    if f == v:
+        return value
+    if f in memo:
+        return memo[f]
+    out: _Poly | None = {((f, 1.0),): 1.0}
+    if f[0] not in ("p", "a") or not _meets(model.support(f), reads) or not model.smooth(f):
+        return out
+    memo[f] = None  # while it is open
+    if f[0] == "p":
+        put = _put_value(_base(f), v, value, model, memo)
+        out = None if put is None else _poly_scale(put, float(f[2]))
+    else:
+        node, kids = model.atom_info(f)
+        # A function of its arguments' values now; a delay reads them before.
+        if isinstance(node, (Arith, Func)):
+            new = [_put_value(k, v, value, model, memo) for k in kids]
+            put_kids = [k for k in new if k is not None]
+            out = _poly_node(model, node, put_kids) if len(put_kids) == len(new) else None
+    memo[f] = out
+    return out
 
 
 def _put_side(q: _Poly, v: tuple, side: dict, model: _Model) -> _Poly | None:
@@ -2679,18 +2757,39 @@ def _loud_on(n: Node, z: _Poly, model: _Model) -> bool:
 def _steps_on(steps: list[_Step], s: _Site, g: _Poly, model: _Model) -> bool:
     """Whether one of ``steps``, each a surface on which the right-hand side
     may step, may lie on a part of the bend ``s``'s surface ``g = 0``: where
-    it is not shown not 0 there. A node whose sign changes on the step that
-    holds the bend's own switched node is read with the node's value as
-    itself, the same from either side on ``g = 0`` (:func:`_nonzero_on`):
-    ``1 + max(0, X - c)`` is 1 on X = c, as is ``exp(max(0, X - c))``."""
+    it reads what that part reads (:func:`_apart`) and is not shown not 0
+    there. A node whose sign changes on the step that holds the bend's own
+    switched node is read with the node's value as itself, the same from
+    either side on ``g = 0`` (:func:`_nonzero_on`): ``1 + max(0, X - c)`` is
+    1 on X = c, as is ``exp(max(0, X - c))``."""
     comps = _components(g, model) if g else []
     if not comps:
         return False  # the bend changes side only between runs
     for z, nodes in steps:
-        left = [c for c in comps if not _nonzero_on(z, c, model, 0)]
+        left = [c for c in comps if not _apart(z, c, model) and not _nonzero_on(z, c, model, 0)]
         if left and not any(_nonzero_with_value(at, s, left, model) for at in nodes):
             return True
     return False
+
+
+def _apart(z: _Poly, comp: _Component, model: _Model) -> bool:
+    """Whether a step's surface ``z = 0`` meets the component only on a set
+    of measure zero, as ``z`` reads no species, and not time, that the
+    component reads, and holds no step, clamp or choice that may hold it at
+    0 over a region (:meth:`_Model.smooth`). ``tanh(1/(Y - d))`` steps where
+    Y is d, and a run crosses X = c, or t = c, where Y is d only by chance,
+    however Y is written. A ``z`` 0 over a region of what it reads divides
+    by 0 there: the model's singularity (see "Surfaces")."""
+    reads: set = set()
+    for m in comp.poly:
+        for f, _ in m:
+            if not model.is_constant(f):
+                reads |= model.support(f)
+    return all(
+        model.is_constant(f) or (model.smooth(f) and not model.support(f) & reads)
+        for m in z
+        for f, _ in m
+    )
 
 
 def _nonzero_with_value(tree: Node, s: _Site, comps, model: _Model) -> bool:
@@ -2870,9 +2969,11 @@ def _side_polys(n: Node, model: _Model) -> list[_Poly]:
     holds (in it, and in the functions and derived parameters it reads) put
     as each of its sides, up to :data:`_MAX_SIDE_CHOICES` ways. ``1 + max(0, X
     - c)`` is 1 or 1 + X - c, never 0 on X = c; read as a polynomial in the
-    ``max``, it is not shown so. A side's surface where the choice does not
-    take that side is read too, which may make a bend there a jump: a
-    restart, never a step missed."""
+    ``max``, it is not shown so. A side that holds another choice is read as
+    each of its sides in turn (``if(t < a, 0, if(t < b, t, 1))`` is 0, t or
+    1). A side's surface where the choice does not take that side is read
+    too, which may make a bend there a jump: a restart, never a step
+    missed."""
     q = model.poly(n)
     if not q or _shown_positive(q, model) or _shown_positive(_poly_scale(q, -1.0), model):
         return []
@@ -2900,8 +3001,18 @@ def _side_polys(n: Node, model: _Model) -> list[_Poly]:
     maps: list[dict] = []
     try:
         for pick in itertools.product(*(sides for _, sides in choices)):
-            mapping = {id(c): model.poly(side) for (c, _), side in zip(choices, pick, strict=True)}
-            maps.append(mapping)
+            # A side may hold another choice (``if(t < a, 0, if(t < b, t, 1))``),
+            # read as its own pick: each pass reads the sides one choice deeper.
+            mapping: dict = {}
+            for _ in choices:
+                nxt = {
+                    id(c): model.poly(side, mapping or None)
+                    for (c, _), side in zip(choices, pick, strict=True)
+                }
+                maps.append(nxt)
+                if nxt == mapping:
+                    break
+                mapping = nxt
             out.append(model.poly(n, mapping))
     finally:
         model.forget(maps)

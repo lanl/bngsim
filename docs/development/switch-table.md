@@ -196,11 +196,21 @@ parameters followed. Anything it cannot show is a jump.
   `if(X > c, X - c, 0) + tanh(1/(X - c))` is one, whichever rate holds the
   `tanh`, as the right-hand side, all of it, steps there. A step on no
   switch's surface (`tanh(1/(time() - d))` beside `if(X > c, X - c, 0)`) is
-  no switch's kind to show. A pole steps so where what it divides by reads
-  what a run moves and changes sign: a division, an odd power below 0, and
-  `cot`, `csc` and `tgamma`. A divisor that holds a choice is read as each
-  of its sides: `Y/(1 + max(0, X - c))` may change sign only where
-  1 + X - c does, off X = c, so its `max` is a bend. A pole whose value
+  no switch's kind to show. Nor is one whose surface reads no species, and
+  not time, that the bend's surface reads, however it is written
+  (`tanh(1/(Y + sqrt(Y^2 + d)))` beside `if(X > c, X - c, 0)`): a run
+  crosses X = c where Y is at the step only by chance. Where the bend's
+  surface holds a species, or time, at a value of parameters alone, each
+  smooth function of it is read at that value: on X = c,
+  `tanh(1/(X^k + d))` steps only where c^k + d is 0, a quantity of
+  parameters alone, and `tanh(1/(exp(X - c) - 1))` steps on X = c, as
+  exp(0) - 1 is 0. A delay reads a run's past, and is not read so. A pole
+  steps so where what it divides by reads what a run moves and changes
+  sign: a division, an odd power below 0, and `cot`, `csc` and `tgamma`. A
+  divisor that holds a choice is read as each of its sides, and a side that
+  holds another choice as each of that one's: `Y/(1 + max(0, X - c))` may
+  change sign only where 1 + X - c does, off X = c, so its `max` is a bend.
+  A pole whose value
   reaches the right-hand side, its numerator shown not 0, is not finite
   beside its surface, and the run fails there: a rate `1/(X - c)` leaves
   `if(X > c, X - c, 0)` in another rate a bend, a bend or a singularity, as

@@ -1117,6 +1117,14 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         # A step read only as a condition moves the side of the comparison
         # that reads it; the if it decides is read by its branches.
         (["if(X > c, X - c, 0) + if(tanh(1/(X - c)) > 0, Y, Y)"], (), ["bend", "bend"]),
+        # On X = c each function of X is read at c: exp(X - c) - 1 is 0 there,
+        # X^k - c^k is too, and exp(X) is exp(c/2) where 2*X is c. A delay
+        # reads X before, not at c.
+        (["if(X > c, X - c, 0) + tanh(1/(exp(X - c) - 1))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(1/(X^k - c^k))"], (), ["jump"]),
+        (["if(2*X > c, 2*X - c, 0) + tanh(1/(exp(X) - exp(c/2)))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(1/(delay(X, d) - c))"], (), ["jump"]),
+        (["if(time() > c, time() - c, 0) + tanh(1/(exp(k*time()) - exp(k*c)))"], (), ["jump"]),
     ],
 )
 def test_a_bend_is_a_jump_where_a_step_lies_on_its_surface(functions, unread, kinds):
@@ -1167,12 +1175,40 @@ def test_a_model_table_whose_index_has_a_pole_steps_where_it_changes_sign(rate, 
         "if(X > c, (X - c)/(X - c + time() - d), 0)",
         # 0 times the tanh is 0.
         "if(X > c, tanh((X - c)^2/k)*(0*Y), 0)",
+        # A step on a surface that reads nothing X = c reads, however it is
+        # written: Y + sqrt(Y^2 + d) is 0 only where d is 0 or Y meets it, and
+        # k plus a ramp in time held between two choices only at one time.
+        "if(X > c, X - c, 0) + tanh(1/(Y + sqrt(Y^2 + d)))",
+        "if(X > c, X - c, 0) + tanh(1/(k + if(time() < d, 0, if(time() < n, time() - d, 1))))",
+        # On X = c, X^k + d is c^k + d, a quantity of parameters alone, and
+        # exp(X - c) - d is 1 - d; X^k + Y^k - d is 0 there only where Y^k
+        # is d - c^k.
+        "if(X > c, X - c, 0) + tanh(1/(X^k + d))",
+        "if(X > c, X - c, 0) + tanh(1/(exp(X - c) - d))",
+        "if(X > c, X - c, 0) + tanh(1/(X^k + Y^k - d))",
     ],
 )
 def test_a_bend_stays_a_bend_where_nothing_steps_on_its_surface(rate):
     on_x = [s for s in _table(rate) if s.reads == "state" and "Y" not in _residual(s)]
     assert on_x
     assert all(s.kind == "bend" for s in on_x), [(_residual(s), s.kind) for s in on_x]
+
+
+@pytest.mark.parametrize(
+    "rate",
+    [
+        # tanh(1/(X - k)) steps where X is k, which a run reaches at c + d or
+        # c - d only by chance.
+        "if((time() - c)^2 > d, (time() - c)^2 - d, 0) + tanh(1/(X - k))",
+        # On time() = c, exp(-k*time()) - d is exp(-k*c) - d.
+        "if(time() > c, time() - c, 0) + tanh(1/(exp(-k*time()) - d))",
+    ],
+)
+def test_a_bend_in_time_stays_a_bend_where_nothing_steps_on_its_surface(rate):
+    table = _table(rate)
+    on_time = [s for s in table if s.reads == "time"]
+    assert on_time
+    assert all(s.kind == "bend" for s in on_time), [(_residual(s), s.kind) for s in table]
 
 
 @pytest.mark.parametrize(
