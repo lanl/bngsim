@@ -28,6 +28,7 @@ from .test_result_state import SBML_PROMOTED_PARAMETER  # an event promotes k to
 MATRICES = ("species_data", "observable_data", "expression_data")
 SENS_BLOCKS = (
     "sensitivity_data",
+    "sensitivity_ic_data",
     "observable_sensitivity_data",
     "expression_sensitivity_data",
     "observable_sensitivity_ic_data",

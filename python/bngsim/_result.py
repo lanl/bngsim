@@ -506,11 +506,10 @@ class Result:
                 self._sensitivities_ic = np.empty((0, 0, 0))
                 self._sensitivity_ic_species = []
 
-            # GH #196 — observable/expression output sensitivities. Storage only
-            # (no computation path yet), so these are empty (0, 0, 0) on every
-            # current run; the accessors return that shape until a later stage
-            # populates the C++ blocks. The param/IC axes are shared with the
-            # species blocks above (no separate name lists).
+            # GH #196 — observable/expression output sensitivities, filled on an
+            # ODE run with sensitivities and empty (0, 0, 0) otherwise. The
+            # param/IC axes are shared with the species blocks above (no separate
+            # name lists).
             self._observable_sensitivities: NDArray[np.float64] = _core_sens_block(
                 core, "observable_sensitivity_data"
             )

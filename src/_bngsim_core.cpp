@@ -141,8 +141,12 @@ static py::array_t<double> sens_block_to_ndarray_3d_rows(const std::vector<doubl
                              static_cast<py::ssize_t>(depth)});
     double *dst = out.mutable_data();
     bool every_row = keep.size() == n_rows_raw;
-    for (size_t i = 0; every_row && i < keep.size(); ++i) {
-        every_row = keep[i] == i;
+    for (size_t i = 0; i < keep.size(); ++i) {
+        if (keep[i] >= n_rows_raw) {
+            throw std::out_of_range("sensitivity block: row " + std::to_string(keep[i]) +
+                                    " kept of " + std::to_string(n_rows_raw));
+        }
+        every_row = every_row && keep[i] == i;
     }
     if (every_row) {
         std::memcpy(dst, data.data(),
