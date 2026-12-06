@@ -384,7 +384,7 @@ chosen per model, separately from how the Jacobian is computed.
 
 **The LU-fill test.** A sparse Jacobian can still have a dense LU factor. In
 rule-derived networks, a few hub species (a free enzyme, an adaptor) couple to
-most complexes, and the factor fills in. KLU then spends most of the run
+most complexes, and the factor fills in. KLU then spends much of the run
 refactoring. So a model of 256 to 5,000 species whose estimated fill is at
 least 10% takes the BLAS dense factor instead, when:
 
@@ -395,6 +395,13 @@ least 10% takes the BLAS dense factor instead, when:
 
 `sim.model._core.jacobian_sparsity["lu_fill_estimate"]` reports the estimate,
 from KLU's own symbolic analysis.
+
+Since KLU orders its matrix with AMD, the two factors are close on these
+networks. On a single-threaded OpenBLAS build, KLU took from 10% fewer
+CPU cycles than the dense factor (on three networks of 593 to 1,281 species,
+fill about 0.22) to 2 times as many (3,744 species, fill 0.30), so the test
+keeps them on the dense factor. `force_sparse_linear_solver=True` picks KLU
+for a model where it measures faster.
 
 **The small-fill test.** What KLU costs is the fill of its factor, not the size
 of the model or the density of its Jacobian. So a model the size and density

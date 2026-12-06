@@ -70,10 +70,21 @@ inline bool size_and_density_route_sparse(const JacobianSparsity &sp, int ns) {
 // benchmarks/_dev/suite_ode.json with 354-3,744 species the Jacobian is 1-7%
 // dense while its LU fills to at least 20-35% of n^2 (hub species — a free
 // enzyme, an adaptor, a ligand — couple to most complexes). KLU is left-looking with no
-// BLAS, so on those models it spends >90% of a run in klu_l_refactor, and the
-// BLAS dense factor (GH #84) is 3.6-10x faster end to end; a genuinely sparse
-// network (metapop_sir_100, fill 2%) keeps KLU 6x ahead. See
-// benchmarks/_dev/bench_linear_solver_fill.py for the sweep.
+// BLAS. Ordered with COLAMD, as it was before issue #2176, it spent >90% of a
+// run on those models in klu_l_refactor, and the BLAS dense factor (GH #84) was
+// 3.6-10x faster end to end; a genuinely sparse network (metapop_sir_100, fill
+// 2%) keeps KLU 6x ahead. See benchmarks/_dev/bench_linear_solver_fill.py for
+// the sweep.
+//
+// Ordered with AMD, KLU comes close (issue #2195). KLU's CPU cycles over the
+// dense factor's on those networks, warm runs on one core, OpenBLAS on one
+// thread, Xeon E5-2695 v4: fceri_ji 1.29 and egfr_net 1.06 (about 355 species,
+// fill 0.30-0.35), before_bunching 0.90, multisite_phos 0.99 and fceri_fyn 0.92
+// (593-1,281 species, fill 0.21-0.22), fceri_gamma 2.03 (3,744 species, fill
+// 0.30). The dense factor still wins by up to 2x where it wins, and KLU by at
+// most 10%, so the rule below is unchanged on such a build. Accelerate's dense
+// factor (macOS) was not measured against KLU with AMD, and its rule is
+// unchanged too.
 //
 // So a model the size/density test sends to KLU goes dense instead when all of:
 //   * a BLAS dense factor is linked (the built-in unblocked LU is not reliably
