@@ -379,6 +379,22 @@ refused, because reading only the core species and reactions would build a
 different model. Packages marked `required="false"`, such as `layout`,
 `render` and `fbc`, load as if they weren't there.
 
+**The SBML Test Suite's conventions.** BNGsim reads the `avogadro` csymbol
+as the SI value, 6.02214076e23. The SBML Level 3 specification, and the SBML
+Test Suite's expected results, use 6.02214179e23. To compare results with the
+suite's, or to submit them to its database, load with
+`sbml_test_suite=True` (on `from_sbml`, `from_sbml_string`, `from_antimony`
+and `from_antimony_string`), or set `BNGSIM_SBML_TEST_SUITE=1` for every SBML
+and Antimony load that does not pass the keyword (`Model.load` and
+`Model.from_biomodels` included), or give the `bngsim` command
+`--sbml-test-suite`. The csymbol is then the spec's value. Nothing else
+changes: BNGL's `_NA` stays the SI value, and simultaneous events of equal
+priority are ordered by the seeded random draw BNGsim always makes, which is
+what the suite's `RandomEventExecution` cases assume. The model's
+`describe()["source"]`, the record of each of its runs, and every file a
+result saves say `sbml_test_suite: true`. The variable takes `1` (on), or `0`
+or nothing (off); any other value is refused.
+
 ### Display names
 
 An SBML element's `id` is what the model calls it. Its `name` is its display

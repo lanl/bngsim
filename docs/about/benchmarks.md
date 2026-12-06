@@ -82,7 +82,12 @@ BNGsim runs the model but does not match the suite's reference on purpose:
   Avogadro number `Nₐ = 6.02214076e23` (fixed by the 2019 redefinition of the SI
   mole) everywhere the `avogadro` csymbol appears. The suite's analytic reference
   predates that redefinition and uses the older measured value, so BNGsim differs in
-  the last few digits. We match the current SI definition on purpose.
+  the last few digits. We match the current SI definition on purpose. Results for the
+  SBML Test Suite's database are made in the suite's conventions instead
+  (`sbml_test_suite=True`, `BNGSIM_SBML_TEST_SUITE=1`, or `--sbml-test-suite` on the
+  `bngsim` command and on the test runner's `score.py` and `export_results.py`), which
+  read `avogadro` as 6.02214179e23. There all three cases match, and every attempted
+  case does; the records and the export's summary say which conventions were used.
 
 **Reproducible random event ordering.** When several events fire at the same instant
 with equal (or unset) priority, SBML L3v2 §4.11.6 chooses their order at random. BNGsim
@@ -95,5 +100,16 @@ parameter-fitting workloads BNGsim is built for (PyBNF). The RNG is consumed **o
 a genuine equal-priority tie, so any model without such simultaneity is byte-identical
 regardless of the seed, and an event-free ODE run stays seed-less (`Result.seed is
 None`). Pass an explicit `seed` for an independent event-ordering realization.
+
+The suite's references assume this random choice: its tag documentation says that
+correct simulation of a `RandomEventExecution` model "depends on randomly choosing
+which event to execute first", and each such model checks its own record of the
+draws (one side never winning far more often, no long runs, a chi-square over runs of
+16). An order fixed in advance, such as the first event declared, fails them, so the
+suite's conventions keep the seeded draw. Over 200 seeds each, the 13 such cases
+BNGsim attempts matched in 2,599 of 2,600 runs. The one that did not, 00966 at seed
+192, has a chi-square of 53.6 against the model's threshold of 50, from two counts in
+a bin where 0.095 are expected. Its 200 runs average 15.5 against the 16 a fair coin
+gives, and their pooled bins are the binomial's.
 
 All other suite gaps are tracked as ordinary compliance work.
