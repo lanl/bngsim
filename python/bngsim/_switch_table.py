@@ -30,20 +30,26 @@ delay or priority, and an algebraic equation (#2032, #2033). Each entry is a
   clamp whose bounds may cross. A comparison is a bend only where every
   expression it decides is continuous across its surface, read from the
   expression: an ``if`` whose two branches differ by a polynomial shown 0 on
-  every part of the surface, its other factors shown finite there, for every
-  value of the parameters and of the species a run may hold or tie to what
-  the surface reads (see :func:`_vanishes_on` and :func:`_held_factor`): a
-  rate constant of 0 holds a species at its start, which may be any value,
-  and a reaction that changes two species alone keeps a sum of them fixed.
-  Either is a jump where
-  an expression that holds it, read as the ``if`` it stands for, is not shown
-  continuous across its surface (``abs(X - c)/(X - c)`` is -1 below c and 1
-  above it, see :func:`_readers_held`). A linear table is a bend where its
-  index cannot jump and each expression that holds it is shown continuous at
-  each knot; a step table is a jump. Otherwise it is a jump, the conservative
-  reading: a bend read as a jump restarts the run where it need not, while a
-  jump read as a bend would carry the sensitivities across it without the
-  jump's correction (contract G5);
+  every part of the surface, its other factors shown finite there, whatever
+  the values of the parameters and the start (see :func:`_vanishes_on`).
+  Either is a jump where an expression that holds it, read as the ``if`` it
+  stands for, is not shown continuous across its surface (``abs(X - c)/(X -
+  c)`` is -1 below c and 1 above it, see :func:`_readers_held`), or where the
+  right-hand side steps on its surface with no comparison written
+  (``tanh(1/(X - c))``, ``atan2``'s cut, see :func:`_steps_held`). A linear
+  table is a bend where its index cannot jump and each expression that holds
+  it is shown continuous at each knot; a step table is a jump. Otherwise it
+  is a jump, the conservative reading: a bend read as a jump restarts the run
+  where it need not, while a jump read as a bend would carry the
+  sensitivities across it without the jump's correction (contract G5).
+  A kind is the form's in general, at every value of the parameters and the
+  start but a set of measure zero: a jump steps across its surface, though a
+  value of them may hide the step (``if(X > c, a, b)`` where a = b), and a
+  bend is continuous across it wherever the model's expressions are finite,
+  a bend or a singularity. At a value where one divides by 0, or takes the
+  log of 0, near the surface, a step may come that no form of the expression
+  shows (``tanh((X - c)/k)`` at k = 0), and the table does not read it: that
+  is the model's singularity, not a switch (see "Surfaces", below);
 * what its condition ``reads``, functions followed to what they read: only
   parameters (``parameter``), time and parameters (``time``), a counter clock,
   alone or with time (``clock``, contract D7), or any other state (``state``);
@@ -66,19 +72,24 @@ parameter's value (``((u-c)/D)^(a-1)`` vanishes at u = c only for a > 1); such
 a switch is listed as a jump. Whether a time condition can be solved in closed
 form is #2050's question. The smooth pulses of #1286 flip no branch, and
 ``atan2``'s cut (a jump of 2 pi where its first argument crosses 0 with its
-second below 0) is no comparison or kink of the text, so neither is listed.
+second below 0) is no comparison or kink of the text, so neither is listed;
+a bend on the cut is a jump.
 
 **Depth.** As in :mod:`bngsim._expr_tree`, nothing recurses on a tree or on
 a chain of functions: the walks keep explicit stacks. The polynomial reading
 of an expression stops at a size cap and keeps what lies past it as one
 opaque factor, and reads each node once, so the switches, their kinds and
-readings take time linear in a nest's size. D8's marks pair each ``if`` with
+readings take time linear in a nest's size. A chain of functions each of
+which reads the next twice is read once per function too, a polynomial's key
+made once and shared (:class:`_Key`): 40 deep in a fraction of a second, where
+written out it would hold 2^40 terms. D8's marks pair each ``if`` with
 each restricted operation in its branches, so a nest whose every ``if`` holds
 one takes time that grows as the square of its depth: 5.6 s at a depth of 1,000.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
 import operator
 from collections.abc import Callable, Iterator, Mapping
@@ -445,12 +456,18 @@ def switch_table(model) -> SwitchTable:
 
 _Monomial = tuple  # sorted ((factor, exponent), ...)
 _Poly = dict  # {monomial: coefficient}
+#: What :meth:`_Model.poly` reads a switched node as, by its id: a factor
+#: that stands for its value, or a polynomial read in its place.
+_Switched = Mapping[int, tuple | _Poly]
 
 
 def _snap(e: float) -> float:
     """An exponent with the rounding of its arithmetic taken off: within 1e-9
     of a whole number, that number (``0.1 + 0.2 - 0.3`` is 0, three thirds
-    are 1); otherwise kept to 12 digits."""
+    are 1); otherwise kept to 12 digits. One past a double's range is kept as
+    it is."""
+    if not math.isfinite(e):
+        return e
     r = round(e)
     if abs(e - r) <= 1e-9:
         return float(r)
@@ -492,7 +509,9 @@ def _poly_mul(a: _Poly, b: _Poly) -> _Poly | None:
 
 
 def _poly_scale(a: _Poly, c: float, m: _Monomial = ()) -> _Poly:
-    return {_mono_mul(k, m): v * c for k, v in a.items()} if c != 0 else {}
+    # A product past a double's range at the small end is 0, and no term.
+    out = {_mono_mul(k, m): v * c for k, v in a.items()} if c != 0 else {}
+    return {k: v for k, v in out.items() if v != 0}
 
 
 def _is_constant(f: tuple, constant: frozenset[str]) -> bool:
@@ -515,6 +534,32 @@ def _normal_form(p: _Poly, constant: frozenset[str]) -> tuple[float, _Monomial, 
     return c0, mc, {_mono_mul(m, mc, -1.0): c / c0 for m, c in p.items()}
 
 
+class _Key(tuple):
+    """A polynomial's key, its hash kept once taken. A power of a sum holds
+    its sum's key in its factor, so keys nest as deep as functions read one
+    another, and one read twice at each step (``f1/(1 + f1)`` down a chain
+    of such functions) holds a tree that doubles with each. A hash taken
+    anew, or two equal keys compared term by term, would walk all of it; a
+    hash kept, and each key made once while a model is read
+    (:data:`_keys`), so that equal keys are one object, walk each key once."""
+
+    def __hash__(self) -> int:
+        h = self.__dict__.get("hash")
+        if h is None:
+            h = self.__dict__["hash"] = tuple.__hash__(self)
+        return h
+
+
+#: Each :class:`_Key` made while :func:`read_switches` reads a model, by
+#: itself: ``None`` outside it.
+_keys: dict[_Key, _Key] | None = None
+
+
+def _made(terms) -> _Key:
+    k = _Key(terms)
+    return k if _keys is None else _keys.setdefault(k, k)
+
+
 def _poly_key(p: _Poly, constant: frozenset[str]) -> tuple:
     """A key for ``p`` up to a factor of a number and parameters: the same
     for ``x - c`` and ``2*c - 2*x``, or ``w*x - c`` and ``x - c/w``.
@@ -522,20 +567,7 @@ def _poly_key(p: _Poly, constant: frozenset[str]) -> tuple:
     if not p:
         return ()
     _, _, q = _normal_form(p, constant)
-    return tuple(sorted((m, float(f"{c:.12g}")) for m, c in q.items()))
-
-
-def _sum_key(p: _Poly) -> tuple:
-    """A key for a sum ``p`` up to a number: the same for ``x - c`` and
-    ``2*c - 2*x``. No parameter is taken out, as :func:`_poly_key` takes
-    one: ``(K + x - c)/K`` is no quantity where K is 0, though
-    ``K + x - c`` is, and a power of the sum stands for the sum itself.
-    Coefficients are kept to 12 digits."""
-    if not p:
-        return ()
-    m0 = min(p)
-    c0 = p[m0]
-    return tuple(sorted((m, float(f"{c / c0:.12g}")) for m, c in p.items()))
+    return _made(sorted((m, float(f"{c:.12g}")) for m, c in q.items()))
 
 
 def _multiple(p: _Poly, g: _Poly) -> _Monomial | None:
@@ -564,14 +596,17 @@ def _multiple(p: _Poly, g: _Poly) -> _Monomial | None:
     return None
 
 
-def _power(base: _Poly, e: float) -> _Poly | None:
+def _power(base: _Poly, e: float, constant: frozenset[str]) -> _Poly | None:
     """``base ** e`` as a polynomial, where it is one: a single term to any
     power (its number positive, or the power whole), a sum to a whole power up
     to the cap, and otherwise a power of the sum kept as one factor.
 
     A factor to an even power, raised to a power that is not whole, is no
     power of the factor where that would drop its sign: ``sqrt(X^2)`` is
-    ``abs(X)``, not ``X``, so it is kept whole (``None``)."""
+    ``abs(X)``, not ``X``, so it is kept whole (``None``). So is a power past
+    a double's range (``X^1e400``)."""
+    if not math.isfinite(e):
+        return None
     whole = float(e).is_integer()
     if not base:
         return {} if e > 0 else None
@@ -582,7 +617,7 @@ def _power(base: _Poly, e: float) -> _Poly | None:
         if not whole and (c < 0 or any(_is_even(x) and not _is_even(x * e) for _, x in m)):
             return None
         coefficient = _real_power(c, e)
-        if coefficient is None:
+        if coefficient is None or not all(math.isfinite(x * e) for _, x in m):
             return None
         return {tuple((f, _snap(x * e)) for f, x in m): coefficient}
     if whole and 0 <= e <= _MAX_EXPANDED_POWER:
@@ -593,24 +628,27 @@ def _power(base: _Poly, e: float) -> _Poly | None:
                 return None
             out = nxt
         return out
-    # base = c0 * q, c0 a number: the power of q is one factor, keyed by q,
-    # with q's sign where the power is not whole.
-    c0 = base[min(base)]
+    # base = c0 * mc * q, mc a product of parameters: the power of q is one
+    # factor, keyed by q, with q's sign where the power is not whole.
+    c0, mc, _ = _normal_form(base, constant)
     sign = 1 if whole or c0 > 0 else -1
     coefficient = _real_power(c0 if whole else abs(c0), e)
-    if coefficient is None:
+    if coefficient is None or not all(math.isfinite(x * e) for _, x in mc):
         return None
-    return {((("p", _sum_key(base), sign), e),): coefficient}
+    factor = (("p", _poly_key(base, constant), sign), e)
+    return {tuple(sorted([*((f, _snap(x * e)) for f, x in mc), factor])): coefficient}
 
 
 def _real_power(c: float, e: float) -> float | None:
-    """``c ** e`` where it is a finite number: ``None`` past a double's range
-    (``2^2000``, ``1/1e-320``), which is then no polynomial."""
+    """``c ** e`` where it is a finite number not 0: ``None`` past a double's
+    range at either end (``2^2000``, ``1/1e-320``, ``2^-2000``), which is
+    then no polynomial."""
     try:
         out = c**e
     except (OverflowError, ZeroDivisionError):
         return None
-    return out if isinstance(out, float | int) and math.isfinite(out) else None
+    ok = isinstance(out, float | int) and math.isfinite(out) and out != 0
+    return out if ok else None
 
 
 def _is_even(x: float) -> bool:
@@ -811,7 +849,7 @@ def _may_keep(n: Node, folds: dict) -> bool:
     it as a number, or reads it as one only it may be (NaN, see
     :func:`_folded`). ``X/0`` is NaN in a run, but ``(X - c)/0`` is
     infinite, with X - c's sign: so is ``(X - c)/(1 - 1)``. Where a pole may
-    be, it is read as one (:func:`_pole_args`)."""
+    be, it is read as one (:func:`_pole_steps`)."""
     v = _folded(n, folds)
     return v is None or math.isnan(v)
 
@@ -831,15 +869,26 @@ def _may_keep(n: Node, folds: dict) -> bool:
 # division the polynomial could not take in, a power a parameter sets) shown
 # finite there. Names are read as free: each one any value, whatever another
 # name holds, where the species they read are linearly independent (two names
-# for one species are not, nor a clock and time) and no factor holds a step,
-# a clamp or a choice, which may hold one value over a region. A quantity of
-# parameters alone is read as finite, but it may be 0, and two may be equal:
-# it is shown not 0 only as a number not 0, or a sum of positive terms
-# (``exp(k)``). ``K + X`` at ``X = c`` is ``K + c``, not shown. So what is
-# shown holds for every value of the parameters and of the start, and at
-# every point of the surface but a set of measure zero (``Y^2 + K`` is 0 on
-# ``X = c`` only where ``Y^2`` is ``-K``). Where a parameter of 0 makes such a
-# quantity infinite (``1/K``), the run divides by 0 wherever it reads it.
+# for one species are not) and no factor holds a step, a clamp or a choice,
+# which may hold one value over a region. A quantity of parameters alone is
+# read as neither 0 nor infinite: so what is shown holds for every value of
+# the parameters and the start but a set of measure zero (``K + X`` at
+# ``X = c`` is 0 only where ``K = -c``; a clock made at rate 1 from 0 is
+# ``time()``, and so 0 where ``time()`` is, only at that start).
+#
+# That set holds the model's singularities and coincidences, which the table
+# does not read: it reads the form in general. At a value of the parameters or
+# the start where a quantity the model divides by, or takes the log of, is 0
+# near a surface, the model's expressions are not finite there, and the run
+# either reports a value that is not finite or takes it in where it is not
+# shown: ``tanh((X - c)/k)`` steps from -1 to 1 at X = c where k is 0, and
+# ``if(X > c, (X - c)/(K + X - c), 0)`` from 0 to 1 where K is 0. A model
+# that means a step writes one. Nor is a coincidence read: the abs in
+# ``if(abs(X - c) > d, 1, 0)`` is a jump only where d is 0. What holds for
+# every value but such a set is what the table lists, both ways: a bend is
+# continuous across its surface wherever the model's expressions are finite,
+# and ``if(X > c, a, b)`` is a jump even where a = b, as it steps for every
+# other value of them.
 #
 # A residual can change sign through a pole too (``1 - c/X`` at ``X = 0``),
 # which is a surface of its own: see :func:`_poles_held`.
@@ -921,7 +970,7 @@ def _find_components(g: _Poly, model: _Model) -> list[_Component]:
     found: dict[tuple, tuple[_Poly, set, bool]] = {}
     top: frozenset = frozenset()
     if len(g) > 1:
-        key = _sum_key(g)
+        key = _poly_key(g, model.constant)
         top = frozenset((("p", key, 1), ("p", key, -1)))
     todo: list[tuple[_Poly, frozenset]] = [(g, top)]
     while todo:
@@ -940,7 +989,7 @@ def _find_components(g: _Poly, model: _Model) -> list[_Component]:
                 found.setdefault(("f", f), (_base(f), set(), True))[1].update(zeros | {f})
         if len(p) > 1:
             rest = {_mono_mul(m, tuple(common.items()), -1.0): c for m, c in p.items()}
-            key = _sum_key(rest)
+            key = _poly_key(rest, model.constant)
             entry = found.setdefault(("p", key), (rest, set(), False))
             entry[1].update(zeros | {("p", key, 1), ("p", key, -1)})
     return [
@@ -1239,23 +1288,11 @@ def _factor_finite_on(f: tuple, e: float, comp: _Component, model: _Model, depth
 
 def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
     """Whether ``q`` is shown finite and not 0 on a component, but on a set of
-    measure zero: a quantity of parameters alone shown not 0 for every value
-    of them (:func:`_params_nonzero`); a sum of positive terms of positive
-    factors (``1 + exp(-t)``); or, the component solved for a name or time it
-    holds (any factor, for a single factor's), not 0 as a polynomial in
-    factors free of the component (a name read as free; an ``exp(X)`` on ``X
-    = c`` is not, as ``exp(X) - exp(c)`` is 0 there), with a coefficient
-    shown not 0 for every value of the parameters and, where ``q`` reads
-    something the component reads or a species a run may tie to it
-    (:func:`_shares_moving`), of the species a run may hold
-    (:func:`_held_factor`). On ``X = c``, ``Y + k`` has, as it reads nothing
-    ``X = c`` reads and meets it only by chance where Y moves; ``k*Y + c``
-    has not, as both are 0 where k and c are; and ``Y + X - c`` has not, as
-    it is Y on the surface, and a run may hold Y at 0. Nor has ``Y`` where a
-    reaction turns X into Y, as Y is then X + Y less c, any value; nor has
-    ``time() - d`` on ``Y = c`` where a reaction makes Y with a clock, as Y
-    is then its start plus a rate times time, and crosses c at one instant,
-    any instant."""
+    measure zero: a quantity of parameters alone; a sum of positive terms of
+    positive factors (``1 + exp(-t)``); or, the component solved for a name
+    or time it holds (any factor, for a single factor's), not 0 as a
+    polynomial in factors free of the component (a name read as free; an
+    ``exp(X)`` on ``X = c`` is not, as ``exp(X) - exp(c)`` is 0 there)."""
     if not q or not _finite_on(q, comp, model, depth):
         return False
     deferred = model.deferred
@@ -1274,17 +1311,12 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
                 return True
         return False
     if all(model.is_constant(f) for m in q for f, _ in m):
-        return _params_nonzero(q, model)
+        return True
     if _shown_positive(q, model):
         return True
     rest = {m: c for m, c in q.items() if not any(f in comp.zeros and e > 0 for f, e in m)}
     if not rest:
         return False
-    # A quantity that reads what the surface reads is read for every value
-    # at which a run may hold its other species (:func:`_held_factor`).
-    held = _shares_moving(q, comp.poly, model)
-    reads = _what_moves(comp.support, model)
-    at_one_time = held and (reads is None or ("t",) in _tied_moves(reads, model))
     candidates = sorted(
         {
             f
@@ -1299,50 +1331,9 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
             continue
         if not total:
             return False
-        if _free(total, comp, model) and _some_coefficient_nonzero(
-            total, model, held, at_one_time
-        ):
+        if _free(total, comp, model):
             return True
     return False
-
-
-def _params_nonzero(q: _Poly, model: _Model) -> bool:
-    """Whether a quantity of parameters alone is shown not 0 for every value
-    of them: a number not 0, or a sum of positive numbers times factors
-    above 0 (``exp(k)``), or such a sum negated. A parameter may be 0, and
-    two may be equal: ``k`` and ``c - d`` are not shown."""
-    return (
-        (set(q) == {()} and q[()] != 0)
-        or _shown_positive(q, model)
-        or _shown_positive(_poly_scale(q, -1.0), model)
-    )
-
-
-def _some_coefficient_nonzero(
-    total: _Poly, model: _Model, held: bool = False, at_one_time: bool = False
-) -> bool:
-    """Whether ``total``, read as a polynomial in what is not a quantity of
-    parameters alone, has a coefficient shown not 0 for every value of the
-    parameters (:func:`_params_nonzero`): ``X*Y + k`` has (the 1 of
-    ``X*Y``), ``k*Y`` and ``c - d`` have not. With ``held``, a factor a run
-    may hold (:func:`_held_factor`) is read into the coefficients, so ``Y``
-    and ``X*Y`` have none shown not 0, and ``X + Y`` has (the 1 of ``X``).
-    With ``at_one_time``, so is time: on a surface a run crosses at one
-    instant, any instant, time is a value as a held species is."""
-
-    def coefficient(f: tuple) -> bool:
-        return (
-            model.is_constant(f)
-            or (held and _held_factor(f, model))
-            or (at_one_time and f == ("t",))
-        )
-
-    groups: dict[_Monomial, _Poly] = {}
-    for m, c in total.items():
-        rest = tuple(fe for fe in m if not coefficient(fe[0]))
-        params = tuple(fe for fe in m if coefficient(fe[0]))
-        groups[rest] = _poly_add(groups.get(rest, {}), {params: c})
-    return any(g and _params_nonzero(g, model) for g in groups.values())
 
 
 def _put_side(q: _Poly, v: tuple, side: dict, model: _Model) -> _Poly | None:
@@ -1364,7 +1355,7 @@ def _put_side(q: _Poly, v: tuple, side: dict, model: _Model) -> _Poly | None:
                 base = None if put is None else _poly_scale(put, float(f[2]))
             else:  # a subtree kept whole: what else holds v
                 base = model.poly(model.atom_info(f)[0], side)
-            power = None if base is None else _power(base, e)
+            power = None if base is None else _power(base, e, model.constant)
             product = None if power is None else _poly_mul(term, power)
             if product is None:
                 return None
@@ -1430,7 +1421,7 @@ def _meets(a: frozenset, b: frozenset) -> bool:
     return bool(a & b) or a >= _ANYTHING or b >= _ANYTHING
 
 
-def _substitute(p: _Poly, f: tuple, by: _Poly) -> _Poly | None:
+def _substitute(p: _Poly, f: tuple, by: _Poly, constant: frozenset[str]) -> _Poly | None:
     """``p`` with the factor ``f``, to whatever power it appears, put back as
     the polynomial ``by``."""
     out: _Poly = {}
@@ -1441,7 +1432,7 @@ def _substitute(p: _Poly, f: tuple, by: _Poly) -> _Poly | None:
         if e == 0:
             out = _poly_add(out, {rest: c})
             continue
-        power = _power(by, e)
+        power = _power(by, e, constant)
         term = None if power is None else _poly_mul({rest: c}, power)
         if term is None:
             return None
@@ -1529,14 +1520,11 @@ class _Model:
         self.unresolved: set[str] = set()
         self.clocks: dict[int, Clock] = {}
         self.clock_names: dict[str, frozenset[int]] = {}
-        # For each species, the species a run may tie to it (see
-        # :func:`_recognize_clocks`).
-        self.ties: dict[int, frozenset[int]] = {}
         self._trees: dict[str, Node | None] = {}
         self._names: dict[str, frozenset[str]] = {}
         self._reads: dict[str, _Reads] = {}
         self._reads_by_node: dict[tuple, tuple[Node, _Reads]] = {}
-        self._memos: dict[int, tuple[Mapping[int, tuple], dict, dict]] = {}
+        self._memos: dict[int, tuple[_Switched, dict, dict]] = {}
         self._atoms: dict[tuple, int] = {}
         self._atom_info: list[tuple[Node, list[_Poly]]] = []
         self._support: dict[tuple, frozenset] = {}
@@ -1597,17 +1585,6 @@ class _Model:
             stack.append((n, True))
             stack.extend((p, False) for p in parts if id(p) not in memo)
         return memo.get(id(w), False)
-
-    def held(self, i: int) -> bool:
-        """Whether species ``i`` is a clock at rate 0: no reaction changes it,
-        so it holds its start, any value, between events. It is read as a
-        species of its own, which no run ties to another or to time: a
-        quantity that reads it may be held at any value where a surface that
-        does not read it is crossed (:func:`_held_factor`), and a surface that
-        reads it is read across, as the form it writes, though a run crosses
-        it only at an event (``min(Z*c, Z*d)/Z`` steps at Z = 0)."""
-        clock = self.clocks.get(i)
-        return clock is not None and not clock.made
 
     def has_body(self, name: str) -> bool:
         return name in self.function_text or name in self.derived_text
@@ -1731,14 +1708,14 @@ class _Model:
 
     # ── Polynomials, functions followed ──
 
-    def poly(self, tree: Node, switched: Mapping[int, tuple] | None = None) -> _Poly:
+    def poly(self, tree: Node, switched: _Switched | None = None) -> _Poly:
         """``tree`` as a polynomial. ``switched`` maps a switched node's id
         to its factor, or to a polynomial to read in its place; each
         mapping, and no mapping, has its own memo, kept for as long as the
         model or until :meth:`forget`."""
         return _to_poly(self, tree, switched or _NO_SWITCHES)
 
-    def memo(self, switched: Mapping[int, tuple]) -> tuple[dict, dict]:
+    def memo(self, switched: _Switched) -> tuple[dict, dict]:
         """The polynomials read with ``switched`` so far: by node id (with the
         node, which holds the id), and by function or derived parameter."""
         hit = self._memos.get(id(switched))
@@ -1837,8 +1814,8 @@ class _Model:
         return frozenset().union(*(self.support(f) for m in p for f, _ in m))
 
     def is_constant(self, f: tuple) -> bool:
-        """Whether a factor is a quantity of parameters alone, read as finite
-        (see :func:`_params_nonzero` for where it is not 0): one that holds a
+        """Whether a factor is a quantity of parameters alone, read as
+        neither 0 nor infinite but on a set of measure zero: one that holds a
         step, a clamp or a choice is not (``max(0, d)`` is 0 wherever d is
         below 0), and is read as a name is."""
         return not self.support(f) and self.smooth(f)
@@ -1903,10 +1880,7 @@ class _Model:
         """A name, or time, as the sum of species (and time) it reads, with
         its weights; ``None`` for any other factor. Two names that read the
         same species are tied: SBML's loader gives an assignment rule's
-        species an observable of its own name beside the species it reads. A
-        clock is read as time: it is its start plus its rate times time, so
-        a clock and time, or two clocks, are tied too (``C - k*time()`` is
-        C's start, which may be 0)."""
+        species an observable of its own name beside the species it reads."""
         if f[0] == "t":
             return {("t",): 1.0}
         if f[0] != "s":
@@ -1917,18 +1891,14 @@ class _Model:
         if name in self.observables:
             form: dict = {}
             for i, w in self.observables[name]:
-                key = self._read_as(i)
-                form[key] = form.get(key, 0.0) + float(w)
+                form[("x", i)] = form.get(("x", i), 0.0) + float(w)
             return form or {("n", name): 1.0}
         if name in self.species_index:
-            return {self._read_as(self.species_index[name]): 1.0}
+            return {("x", self.species_index[name]): 1.0}
         return {("n", name): 1.0}
 
-    def _read_as(self, i: int) -> tuple:
-        return ("t",) if i in self.clocks and not self.held(i) else ("x", i)
 
-
-_NO_SWITCHES: Mapping[int, tuple] = MappingProxyType({})
+_NO_SWITCHES: _Switched = MappingProxyType({})
 # What a factor that may be anything depends on.
 _ANYTHING = frozenset(("*",))
 # Every state and time, as a component no factor is 0 on: a factor finite or
@@ -1939,7 +1909,7 @@ _EVERYWHERE = _Component({}, frozenset(), False, ("everywhere",), _ANYTHING)
 _ENTER, _CHILDREN, _BODY = 0, 1, 2
 
 
-def _to_poly(model: _Model, tree: Node, switched: Mapping[int, tuple]) -> _Poly:
+def _to_poly(model: _Model, tree: Node, switched: _Switched) -> _Poly:
     """``tree`` as a polynomial, children first, a function's or derived
     parameter's name read as its body, each node once: without recursing on
     the tree or on a chain of functions. In a cycle of functions, a name
@@ -1989,7 +1959,7 @@ def _to_poly(model: _Model, tree: Node, switched: Mapping[int, tuple]) -> _Poly:
 
 
 def _frozen(p: _Poly) -> tuple:
-    return tuple(sorted((m, float(f"{c:.12g}")) for m, c in p.items()))
+    return _made(sorted((m, float(f"{c:.12g}")) for m, c in p.items()))
 
 
 def _atom(model: _Model, n: Node, kids: list[_Poly]) -> _Poly:
@@ -2018,10 +1988,10 @@ def _poly_node(model: _Model, n: Node, kids: list[_Poly]) -> _Poly:
             if not math.isnan(v):
                 return {(): v} if v != 0 else {}
     if isinstance(n, Func) and n.name == "sqrt":
-        p = _power(kids[0], 0.5)
+        p = _power(kids[0], 0.5, model.constant)
     elif isinstance(n, Func) and n.name == "pow" and len(kids) == 2:
         e = _number(n.args[1])
-        p = None if e is None else _power(kids[0], e)
+        p = None if e is None else _power(kids[0], e, model.constant)
     elif isinstance(n, Arith):
         a, b = kids
         if n.op == "+":
@@ -2031,11 +2001,11 @@ def _poly_node(model: _Model, n: Node, kids: list[_Poly]) -> _Poly:
         elif n.op == "*":
             p = _poly_mul(a, b)
         elif n.op == "/":
-            inv = _power(b, -1.0)
+            inv = _power(b, -1.0, model.constant)
             p = None if inv is None else _poly_mul(a, inv)
         elif n.op == "^":
             e = _number(n.right)
-            p = None if e is None else _power(a, e)
+            p = None if e is None else _power(a, e, model.constant)
     if p is None or len(p) > _MAX_TERMS:
         return _atom(model, n, kids)
     return p
@@ -2302,17 +2272,10 @@ def _recognize_clocks(model: _Model) -> None:
     or that the engine holds fixed, is a clock at rate 0: it keeps its value
     between events. It is found first, so that a rate reading it (a parameter
     an event sets, as SBML loaders hold one) is constant between events too.
-    A species in a compartment whose size moves is no clock.
-
-    Also the species a run may tie to each (``model.ties``): two that one
-    reaction changes, as ``X -> Y`` does, keep a sum fixed where that
-    reaction alone runs, so on ``X = c`` Y is that sum less c, which may be
-    any value; and two in a compartment whose size moves keep their ratio
-    where their amounts are held."""
+    A species in a compartment whose size moves is no clock."""
     text = model.text
     n = len(text.species)
     changes: list[list[tuple[Reaction, int]]] = [[] for _ in range(n)]
-    ties: dict[int, set[int]] = {}
     for r in text.reactions:
         delta: dict[int, int] = {}
         for i in r.reactants:
@@ -2322,13 +2285,6 @@ def _recognize_clocks(model: _Model) -> None:
         for i, d in delta.items():
             if 0 <= i < n and d != 0:
                 changes[i].append((r, d))
-        moved = {i for i, d in delta.items() if 0 <= i < n and d != 0 and i not in text.fixed}
-        for i in moved:
-            ties.setdefault(i, set()).update(moved)
-    live = {i for i in text.live_volume if 0 <= i < n}
-    for i in live:
-        ties.setdefault(i, set()).update(live)
-    model.ties = {i: frozenset(t - {i}) for i, t in ties.items() if t - {i}}
     movable = [i not in text.live_volume for i in range(n)]
     held = {i: False for i in range(n) if movable[i] and (i in text.fixed or not changes[i])}
     _set_clocks(model, held)
@@ -2445,6 +2401,17 @@ def _expressions(model: _Model) -> list[tuple[str, str, Node]]:
 
 def read_switches(text: ModelText) -> SwitchTable:
     """The switch table of a model given as :class:`ModelText`."""
+    global _keys
+    outer = _keys
+    if outer is None:
+        _keys = {}
+    try:
+        return _read_switches(text)
+    finally:
+        _keys = outer
+
+
+def _read_switches(text: ModelText) -> SwitchTable:
     model = _Model(text)
     _recognize_clocks(model)
     rhs = _rhs_names(model)
@@ -2480,7 +2447,7 @@ def read_switches(text: ModelText) -> SwitchTable:
 
     reached: dict = {}
     kinds = [_kind(s, g_of(k), poly, model, reached) for k, s in enumerate(sites)]
-    _quiet_poles_held(kinds, sites, g_of, model, reached)
+    _steps_held(kinds, sites, g_of, model, reached)
     _readers_held(kinds, sites, exprs, poly, g_of, model, switched, reached)
     _conditions_held(kinds, sites, poly, g_of, model, switched)
     reads = [model.reads(s.residual) for s in sites]
@@ -2596,63 +2563,157 @@ def _kind(s: _Site, g: _Poly, poly, model: _Model, reached: dict) -> str:
     return "jump"
 
 
-def _quiet_poles_held(kinds: list[str], sites, g_of, model: _Model, reached: dict) -> None:
-    """Make a jump of each bend on whose surface a quiet pole may step.
+def _steps_held(kinds: list[str], sites, g_of, model: _Model, reached: dict) -> None:
+    """Make a jump of each bend on whose surface the right-hand side steps
+    with no comparison or kink written there (:func:`_written_steps`):
+    ``if(X > c, X - c, 0) + tanh(1/(X - c))`` is a jump, as the ``tanh`` is
+    -1 below c and 1 above, and so is the bend beside ``(X - c)/sqrt((X -
+    c)^2)`` or ``atan2(X - c, -1)``. The table lists no switch for such a
+    step, so the bend on its surface stands for it. The rate that steps need
+    not be the one that holds the bend: the right-hand side, all of it,
+    steps there. A step on no switch's surface is no switch's kind to show.
 
-    A pole of parameters alone (a divisor, a log's argument, the base of a
-    negative power) is read as finite elsewhere in the pass, where a
-    quantity of parameters alone is not shown not 0 (:func:`_params_nonzero`).
-    Where its infinite value reaches the right-hand side, on either side of
-    a surface, a run that sets it to 0 fails there, and is not silently
-    wrong. A quiet one is taken in on its way on both sides (``tanh(+-inf)``
-    is +-1; ``exp(-inf)`` is 0, and ``1/(1 + exp(+inf))`` is 0), and makes
-    a step where its infinite value changes sign:
-    ``if(X > c, 1 - exp(-(X - c)/k), 0)`` is a bend for each k but 0, and a
-    step from 0 to 1 at k = 0. Where a reaction's rate or an algebraic
-    residual holds such a pole, each bend is a jump on whose surface one of
-    the pole's steps (:func:`_quiet_steps`) is not shown not 0: the
-    right-hand side, all of it, steps there, whichever rate holds the bend.
-    So does a pole that reads what a run moves, on its own surface:
-    ``if(X > c, X - c, 0) + tanh(1/(X - c))`` is a jump. A step on no
-    switch's surface (``1/(1 + exp(-X/k))`` at X = 0, where k = 0) is no
-    switch's kind to show.
-
-    A bend whose own residual holds such a pole changes side, where the pole
-    is infinite, through that value, where the residual's terms that hold it
-    change sign (:func:`_pole_terms`): ``(X - c)/k - 1`` at k = 0 changes
-    sign at X = c, not at X = c + k. Its branches are read there at the
-    pole's infinite value, not where they meet, so it is a jump where a step
-    lies on those surfaces too: ``exp(min(1, (X - c)/k))`` steps from 0 to e
-    at X = c where k = 0. Branches that hold no such pole meet there still,
-    as the surface ``X = c + k`` comes to ``X = c``."""
-    steps: list = []
-    for root in _rate_roots(model):
-        steps.extend(_quiet_steps(root, model, reached))
+    A pole of the parameters alone, as ``tanh((X - c)/k)`` holds where k is
+    0, is the model's singularity, not a step (see "Surfaces")."""
+    steps = _written_steps(model, reached)
     if not steps:
         return
     for k, s in enumerate(sites):
         if kinds[k] != "bend" or model.reads(s.residual).kind() == "parameter":
             continue
-        g = g_of(k)
-        if _steps_on(steps, g, model) or any(
-            _steps_on(steps, a, model) for a in _pole_terms(g, model)
-        ):
+        if _steps_on(steps, s, g_of(k), model):
             kinds[k] = "jump"
 
 
-def _pole_terms(g: _Poly, model: _Model) -> list[_Poly]:
-    """For each factor of ``g`` that may be infinite on a region for some
-    value of the parameters (:func:`_pole_factor`), the sum of ``g``'s terms
-    that hold it to that power, the factor taken out: ``X - c`` for
-    ``(X - c)/k - 1`` and for ``(X - c)*cot(k) - 1``. Where the factor is
-    infinite, ``g`` is infinite with that sum's sign, wherever the sum is not
-    0."""
-    out: list[_Poly] = []
-    for f, e in sorted({fe for m in g for fe in m}):
-        if not _pole_factor(f, e, model):
-            continue
-        out.append({tuple(fe for fe in m if fe != (f, e)): c for m, c in g.items() if (f, e) in m})
-    return out
+#: A surface on which the right-hand side may step, with the nodes whose
+#: sign changes there (:func:`_sign_surfaces`).
+_Step = tuple[_Poly, list[Node]]
+
+
+def _written_steps(model: _Model, memo: dict) -> list[_Step]:
+    """The surfaces on which the right-hand side may step with no comparison
+    or kink written: in each reaction's rate and algebraic residual
+    (:func:`_rate_roots`), and in the functions, derived parameters and table
+    indexes they read, followed by name. At each node, a pole of what a run
+    moves that changes sign (:func:`_pole_steps`), and a step written with
+    neither (:func:`_unwritten_steps`).
+
+    What is read only as a condition is set aside: it moves the side of the
+    comparison that reads it, and the ``if`` it decides is read by its
+    branches (``if(atan2(X - c, -1) > d, Y, Y)`` is Y). So is a pole whose
+    infinite value reaches the right-hand side, where its numerator is not
+    0: the run is not finite beside it, and fails there (``1/(1 +
+    tfun(...))``). One taken in on its way is not (``tanh(1/(X - c))``),
+    nor one whose numerator may be 0 with it, as its value may then be
+    finite on both sides (``sqrt((X - c)^2)/(X - c)`` is -1 below c and 1
+    above). A body is read once where its value reaches the right-hand side
+    so, and once where it is taken in."""
+    folds = memo.setdefault("folds", {})
+    out: dict[tuple, _Step] = {}
+    seen: set[tuple[str, bool]] = set()
+    todo: list[tuple[Node, bool]] = [(t, True) for t in _rate_roots(model)]
+    while todo:
+        tree, loud = todo.pop()
+        reach, condition = _value_paths(tree, loud, folds)
+        for n in _walk(tree):
+            if id(n) in condition:
+                continue
+            if _is_name(n):
+                read: list[tuple[str, bool]] = []
+                if model.has_body(n.name):
+                    read.append((n.name, id(n) in reach))
+                elif n.name in model.tables:
+                    index = model.tables[n.name].index
+                    if index is not None and model.has_body(index):
+                        read.append((index, False))  # a table holds its ends
+                for key in read:
+                    body = model.body(key[0])
+                    if key not in seen and body is not None:
+                        seen.add(key)
+                        todo.append((body, key[1]))
+                continue
+            for z, at in _pole_steps(n, model, folds):
+                if id(n) in reach and _loud_on(n, z, model):
+                    continue
+                out.setdefault(_poly_key(z, model.constant), (z, []))[1].append(at)
+            for z, at in _unwritten_steps(n, model, folds):
+                out.setdefault(_poly_key(z, model.constant), (z, []))[1].append(at)
+    return list(out.values())
+
+
+def _value_paths(tree: Node, loud: bool, folds: dict) -> tuple[set[int], set[int]]:
+    """The nodes of ``tree`` whose infinite value reaches its root's, where
+    ``loud``, for every value of the rest (:func:`_keeps_infinite`, and an
+    ``if``'s branch on the side its condition takes it), and the nodes read
+    only as a condition: below a comparison, a logical operation, a
+    function of truth values, or an ``if``'s condition."""
+    reach: set[int] = set()
+    condition: set[int] = set()
+    stack: list[tuple[Node, bool, bool]] = [(tree, loud, False)]
+    while stack:
+        n, r, c = stack.pop()
+        if r:
+            reach.add(id(n))
+        if c:
+            condition.add(id(n))
+        truth = isinstance(n, (Compare, Logic)) or (
+            isinstance(n, Func) and n.name in _TRUTH_VALUED
+        )
+        for i, child in enumerate(n.children):
+            passes = _keeps_infinite(n, i, folds) or (isinstance(n, If) and i > 0)
+            under = c or truth or (isinstance(n, If) and i == 0)
+            stack.append((child, r and passes, under))
+    return reach, condition
+
+
+def _loud_on(n: Node, z: _Poly, model: _Model) -> bool:
+    """Whether ``n``, a pole on ``z = 0``, is infinite beside it: its
+    numerator, where it is a division, shown not 0 there."""
+    if not (isinstance(n, Arith) and n.op == "/"):
+        return True
+    top = model.poly(n.left)
+    comps = _components(z, model)
+    return bool(comps) and all(_nonzero_on(top, c, model, 0) for c in comps)
+
+
+def _steps_on(steps: list[_Step], s: _Site, g: _Poly, model: _Model) -> bool:
+    """Whether one of ``steps``, each a surface on which the right-hand side
+    may step, may lie on a part of the bend ``s``'s surface ``g = 0``: where
+    it is not shown not 0 there. A node whose sign changes on the step that
+    holds the bend's own switched node is read with the node's value as
+    itself, the same from either side on ``g = 0`` (:func:`_nonzero_on`):
+    ``1 + max(0, X - c)`` is 1 on X = c, as is ``exp(max(0, X - c))``."""
+    comps = _components(g, model) if g else []
+    if not comps:
+        return False  # the bend changes side only between runs
+    for z, nodes in steps:
+        left = [c for c in comps if not _nonzero_on(z, c, model, 0)]
+        if left and not any(_nonzero_with_value(at, s, left, model) for at in nodes):
+            return True
+    return False
+
+
+def _nonzero_with_value(tree: Node, s: _Site, comps, model: _Model) -> bool:
+    """Whether ``tree``, read with the bend ``s``'s switched node (and each
+    copy of it) as the node's value, is shown not 0 on each of ``comps``, a
+    side of the node put in (:func:`_nonzero_on`). False where it holds no
+    copy of the node."""
+    values = _side_values(s)
+    if values is None:
+        return False
+    v = ("v", id(s))
+    twins = _twins(_switched_node(s), tree, model)
+    as_v = dict.fromkeys(twins, v)
+    side_maps = [dict.fromkeys(twins, model.poly(side)) for side in values]
+    model.deferred = (v, side_maps)
+    try:
+        wv = model.poly(tree, as_v)
+        if not any(v in model.support(f) for m in wv for f, _ in m):
+            return False
+        return all(_nonzero_on(wv, c, model, 0) for c in comps)
+    finally:
+        model.deferred = None
+        model.forget([as_v, *side_maps])
 
 
 def _param_factor(f: tuple, model: _Model) -> bool:
@@ -2669,161 +2730,8 @@ def _param_factor(f: tuple, model: _Model) -> bool:
     return not isinstance(node, Call) and not any(m for q in kids for m in q)
 
 
-def _held_factor(f: tuple, model: _Model, moving: frozenset = frozenset()) -> bool:
-    """Whether a run may hold a factor at one value, any value, for the whole
-    run: a quantity of parameters alone (:func:`_param_factor`), or a smooth
-    one of species alone, none of them in ``moving`` (read as
-    :func:`_what_moves` reads them). A rate constant of 0 holds a species at
-    its start, and a start may be any value, 0 among them, so a species is
-    read as a parameter may be: ``Y`` and ``Y + k`` may be 0 on a region, as
-    ``k`` may."""
-    if _param_factor(f, model):
-        return True
-    support = model.support(f)
-    if not support or not all(e[0] == "x" for e in support) or not model.smooth(f):
-        return False
-    reads = _what_moves(support, model) or frozenset()  # species alone: never None
-    return not (moving and reads & moving)
-
-
 def _param_like(q: _Poly, model: _Model) -> bool:
     return all(_param_factor(f, model) for m in q for f, _ in m)
-
-
-def _pole_factor(f: tuple, e: float, model: _Model) -> bool:
-    """Whether a factor, to the power ``e``, may be infinite on a region for
-    some value of the parameters: one of parameters alone not shown finite
-    for every value of them (:func:`_constant_finite`), or a negative power of
-    one that may be 0 on a region (:func:`_may_vanish`: ``k*Y`` where k is
-    0)."""
-    if _param_factor(f, model):
-        return not _constant_finite(f, e, model)
-    return e < 0 and _may_vanish(_base(f), model)
-
-
-def _constant_finite(f: tuple, e: float, model: _Model, depth: int = 0) -> bool:
-    """Whether a factor of parameters alone (:func:`_param_factor`), to the
-    power ``e``, is finite for every value of them: to a negative power it is
-    shown not 0 (:func:`_params_nonzero`), and a built-in of them is finite
-    wherever its arguments are, as :func:`_atom_finite_on` reads one, with an
-    argument a pole is at shown not 0 for every value of them. ``cot(k)``,
-    ``tgamma(k)``, ``k^n`` and ``root(k, -1)`` are not, each infinite where k
-    is 0. A parameter's value is finite."""
-    if depth > _MAX_DEPTH:
-        return False
-    if e < 0 and not _params_nonzero(_base(f), model):
-        return False
-    if f[0] == "p":
-        return all(_constant_finite(h, x, model, depth + 1) for m in _base(f) for h, x in m)
-    if f[0] != "a":
-        return True
-    node, kids = model.atom_info(f)
-
-    def finite(*ps: _Poly) -> bool:
-        return all(_constant_finite(h, x, model, depth + 1) for q in ps for m in q for h, x in m)
-
-    def nonzero(q: _Poly) -> bool:
-        return _params_nonzero(q, model)
-
-    if isinstance(node, (Compare, Logic)):
-        return True
-    if isinstance(node, If):
-        return finite(kids[1], kids[2])
-    if isinstance(node, (TableFunction, Delay)):
-        return finite(*kids)
-    if isinstance(node, Arith):
-        if node.op in ("/", "%"):
-            return finite(*kids) and nonzero(kids[1])
-        if node.op == "^":
-            return finite(*kids) and (_known_power(node.right) or nonzero(kids[0]))
-        return finite(*kids)
-    if isinstance(node, Func):
-        if node.name in _POLE_FREE or (node.name == "pow" and _known_power(node.args[-1])):
-            return finite(*kids)
-        if node.name == "root":
-            return finite(*kids) and all(nonzero(k) for k in kids)
-        if node.name in _POLE_AT_ZERO:
-            return finite(*kids) and nonzero(kids[0])
-        if node.name == "log1p":
-            return finite(*kids) and nonzero(_poly_add({(): 1.0}, kids[0]))
-        if node.name == "mod":
-            return finite(*kids) and nonzero(kids[1])
-        if node.name == "logn":
-            one_off = _poly_add(kids[1], {(): 1.0}, -1.0)
-            return finite(*kids) and nonzero(kids[0]) and nonzero(one_off)
-    return False  # cot, csc, tgamma, tan, a built-in not read here
-
-
-def _may_vanish(q: _Poly, model: _Model, depth: int = 0, moving: frozenset = frozenset()) -> bool:
-    """Whether ``q`` may be 0 on a region, not on a surface alone, for some
-    value of the parameters and of what a run may hold: read as a polynomial
-    in what moves, with coefficients of what a run may hold
-    (:func:`_held_factor`), no coefficient is shown not 0 for every value of
-    them (:func:`_params_nonzero`) beside a part that cannot be 0 on a region
-    itself. So is 0 itself. ``k``, ``max(k, 0)``, ``k*Y``, ``(k - n)*Y``,
-    ``k + k*Y^2``, ``k^Y``, ``Y`` and ``k + Y`` may be (where k is 0, k = n,
-    or a run holds Y at 0 or at -k); ``1 + Y^2`` and ``exp(Y)`` may not.
-    What ``moving`` holds a run is taken to move, not to hold: with Y in it,
-    ``Y`` and ``k + Y`` may not be 0 on a region, and ``k*Y`` still may."""
-    if not q or depth > _MAX_DEPTH:
-        return True
-    groups: dict[_Monomial, _Poly] = {}
-    for m, c in q.items():
-        rest = tuple(fe for fe in m if not _held_factor(fe[0], model, moving))
-        params = tuple(fe for fe in m if _held_factor(fe[0], model, moving))
-        groups[rest] = _poly_add(groups.get(rest, {}), {params: c})
-    return not any(
-        _never_zero(coefficient, model)
-        and not any(e > 0 and _factor_may_vanish(f, model, depth + 1, moving) for f, e in rest)
-        for rest, coefficient in groups.items()
-    )
-
-
-def _never_zero(q: _Poly, model: _Model) -> bool:
-    """Whether a quantity of parameters alone is 0 for no value of them,
-    though it may be infinite: one shown not 0 (:func:`_params_nonzero`), or a
-    number not 0 times negative powers of them alone (``1/k`` is infinite where
-    k is 0, and never 0)."""
-    if not q:
-        return False
-    if _params_nonzero(q, model):
-        return True
-    if len(q) != 1:
-        return False
-    ((m, c),) = q.items()
-    return c != 0 and all(e < 0 for _, e in m)
-
-
-def _factor_may_vanish(
-    f: tuple, model: _Model, depth: int, moving: frozenset = frozenset()
-) -> bool:
-    """Whether a factor that reads what a run moves may be 0 on a region for
-    some value of the parameters: a sum that may (:func:`_may_vanish`), a
-    power whose base may (``k^Y`` where k is 0), a built-in 0 where its
-    argument is 0 or 1 whose argument may be that on a region (``sin(k*Y)``,
-    ``log(1 + k*Y)``), and anything not read here; a name, time, ``exp`` and
-    ``cos`` may not."""
-    if f[0] in ("s", "t"):
-        return False
-    if f[0] == "p":
-        return _may_vanish(_base(f), model, depth, moving)
-    if f[0] != "a":
-        return True  # a switched node's value, a name read as itself in a cycle
-    if model.positive(f):
-        return False
-    node, kids = model.atom_info(f)
-    if (isinstance(node, Arith) and node.op == "^") or (
-        isinstance(node, Func) and node.name == "pow" and len(kids) == 2
-    ):
-        return _may_vanish(kids[0], model, depth, moving)
-    if isinstance(node, Func) and len(kids) == 1:
-        if node.name in _ZERO_AT_ZERO:
-            return _may_vanish(kids[0], model, depth, moving)
-        if node.name in _ZERO_AT_ONE:
-            return _may_vanish(_poly_add(kids[0], {(): 1.0}, -1.0), model, depth, moving)
-        if node.name in _ONE_AT_ZERO:
-            return False
-    return True
 
 
 # Built-ins infinite where their argument is 0, with opposite signs on its
@@ -2832,77 +2740,63 @@ def _factor_may_vanish(
 # meets: ``cot(pi)`` is finite, and ``tgamma(-1)`` is not a number.
 _ODD_POLE_AT_ZERO = frozenset(("cot", "csc", "tgamma"))
 
+# A value that is never below 0: it changes sign nowhere.
+_NOT_NEGATIVE = frozenset(("abs", "cosh", "exp", "hypot", "sqrt"))
 
-def _pole_args(n: Node, folds: dict) -> list[tuple[Node, Node | None]]:
-    """``(w, top)`` for each argument form ``w`` of ``n`` at whose 0 ``n`` may
-    be infinite, with ``top`` a division's numerator: a division's divisor
-    (one ExprTk reads as a number aside, see :func:`_folded`), a power's base
-    where the power may be below 0 (a number below 0, or one a parameter
-    sets), a log's argument and its kin's (:func:`_restricted_args`),
-    ``cot``'s, ``csc``'s and ``tgamma``'s, and a ``root``'s whose degree may
-    be below 0."""
+
+def _pole_steps(n: Node, model: _Model, folds: dict) -> list[_SignSurface]:
+    """Where ``n`` is infinite with each sign on either side, at a pole of
+    what a run moves: the sign surfaces of ``w`` (:func:`_sign_surfaces`),
+    where ``n`` is a division by ``w`` that ExprTk keeps, an odd whole
+    power below 0 of it (or root), or ``cot``, ``csc`` or ``tgamma`` of it.
+    ``tanh(1/(X - c))`` is -1 below c and 1 above. A log's argument, an even
+    power below 0 and one that is not whole are infinite with one sign on
+    either side, or not a number on one, which a run reports. A ``w`` of
+    parameters alone is not 0 for a model whose expressions are finite (see
+    "Surfaces"), and one that is a quantity of parameters alone between its
+    own switches' surfaces (``if(t < t1, a1, a2)``) changes sign only there,
+    where it jumps, or not at all."""
+    w: Node | None = None
     if isinstance(n, Arith) and n.op == "/":
-        return [(n.right, n.left)] if _may_keep(n, folds) else []
-    if (isinstance(n, Arith) and n.op == "^") or (
-        isinstance(n, Func) and n.name == "pow" and len(n.args) == 2
+        if _may_keep(n, folds):
+            w = n.right
+    elif (isinstance(n, Arith) and n.op == "^") or (
+        isinstance(n, Func) and n.name in ("pow", "root") and len(n.args) == 2
     ):
-        base, expo = n.children
-        e = _number(expo)
-        return [(base, None)] if e is None or e < 0 else []
-    if isinstance(n, Func) and n.name in _ODD_POLE_AT_ZERO and len(n.args) == 1:
-        return [(n.args[0], None)]
-    if isinstance(n, Func) and n.name == "root" and len(n.args) == 2:
-        e = _number(n.args[1])
-        return [(n.args[0], None)] if e is None or e < 0 else []
-    return [(w, None) for _, w, _, on in _restricted_args(n, folds) if on]
+        e = _number(n.children[1])
+        if e is not None and float(e).is_integer() and e < 0 and int(e) % 2 == 1:
+            w = n.children[0]
+    elif isinstance(n, Func) and n.name in _ODD_POLE_AT_ZERO and len(n.args) == 1:
+        w = n.args[0]
+    if w is None:
+        return []
+    q = model.poly(w)
+    if not q or _param_like(q, model) or model.constant_between(w):
+        return []
+    return _sign_surfaces(w, model)
 
 
-def _zero_surfaces(w: Node, model: _Model) -> list[_Poly]:
-    """The polynomials where ``w`` may be 0, whether or not its sign changes
-    there: a product's factors', a quotient's numerator's, a negation's
-    argument's, the base's of a power a number above 0 sets, and the
-    arguments' of ``abs``, ``sqrt`` and ``hypot``; ``exp`` and ``cosh`` are
-    never 0, and each other's is its own polynomial, where it reads what a
-    run moves."""
-    out: list[_Poly] = []
-    stack = [w]
-    while stack:
-        n = stack.pop()
-        if isinstance(n, Neg):
-            stack.append(n.children[0])
-        elif (isinstance(n, Arith) and n.op == "*") or (isinstance(n, Func) and n.name == "mul"):
-            stack.extend(n.children)
-        elif isinstance(n, Arith) and n.op == "/":
-            stack.append(n.left)
-        elif isinstance(n, Func) and n.name in ("exp", "cosh"):
-            continue
-        elif isinstance(n, Func) and n.name in ("abs", "sqrt", "hypot"):
-            stack.extend(n.args)
-        elif (
-            (isinstance(n, Arith) and n.op == "^")
-            or (isinstance(n, Func) and n.name == "pow" and len(n.args) == 2)
-        ) and (_number(n.children[1]) or 0.0) > 0:
-            stack.append(n.children[0])
-        else:
-            q = model.poly(n)
-            if q and not _param_like(q, model) and not model.constant_between(n):
-                out.append(q)
-    return out
-
-
-def _unwritten_steps(n: Node, model: _Model, folds: dict) -> list[_Poly]:
+def _unwritten_steps(n: Node, model: _Model, folds: dict) -> list[_SignSurface]:
     """Surfaces on which ``n`` may step with no comparison written in it, and
-    no pole taken in: ``atan2(y, x)`` across its cut, ``y``'s sign surfaces
-    where x may be below 0 (``atan2(X - c, -1)`` is -pi below c and pi
-    above); and a quotient by what is never below 0 and may be 0 where its
-    numerator changes sign (``(X - c)/sqrt((X - c)^2)`` is -1 below c and 1
-    above). The table lists no switch for either; a bend on such a surface
-    is a jump. A quotient whose divisor changes sign too is a pole's
-    (:func:`_state_pole_steps`)."""
+    no pole that changes sign: ``atan2(y, x)`` across its cut, ``y``'s sign
+    surfaces where x may be below 0 (``atan2(X - c, -1)`` is -pi below c and
+    pi above), and at its origin, ``x``'s sign surfaces where y is not shown
+    not 0 there (``atan2(0, X - c)`` is pi below c and 0 above, and so is
+    ``atan2((X - c)^2, X - c)`` next to c); and a quotient by what is never
+    below 0 and may be 0 where its numerator changes sign (``(X -
+    c)/sqrt((X - c)^2)`` is -1 below c and 1 above). The table lists no
+    switch for either; a bend on such a surface is a jump. A quotient whose
+    divisor changes sign too is a pole's (:func:`_pole_steps`)."""
     if isinstance(n, Func) and n.name == "atan2" and len(n.args) == 2:
-        if _shown_positive(model.poly(n.args[1]), model):
-            return []
-        return _sign_surfaces(n.args[0], model)
+        y, x = n.args
+        out: list[_SignSurface] = []
+        if not _shown_positive(model.poly(x), model):
+            out.extend(_sign_surfaces(y, model))
+        qy = model.poly(y)
+        for z, at in _sign_surfaces(x, model):
+            if not qy or any(not _nonzero_on(qy, c, model, 0) for c in _components(z, model)):
+                out.append((z, at))
+        return out
     if not (isinstance(n, Arith) and n.op == "/") or not _may_keep(n, folds):
         return []
     q = model.poly(n.right)
@@ -2913,105 +2807,105 @@ def _unwritten_steps(n: Node, model: _Model, folds: dict) -> list[_Poly]:
     if _sign_surfaces(n.right, model):
         return []
     out = []
-    for z in _sign_surfaces(n.left, model):
+    for z, at in _sign_surfaces(n.left, model):
         comps = _components(z, model)
         if any(not _nonzero_on(q, c, model, 0) for c in comps):
-            out.append(z)
+            out.append((z, at))
     return out
 
 
-def _numerator_rows(top: Node, model: _Model) -> tuple:
-    """The rows (see :func:`_pole_sides`) of a pole whose numerator is
-    ``top``, where its divisor is 0 on a region: on either side of each of
-    the numerator's sign surfaces, the value is infinite with opposite signs
-    ("both"); on either side of a surface where it is 0 and keeps its sign,
-    with the same sign ("flat"), and on the surface it is 0/0."""
-    signs = _sign_surfaces(top, model)
-    keys = {_sum_key(z) for z in signs}
-    flat = [z for z in _zero_surfaces(top, model) if _sum_key(z) not in keys]
-    return tuple((z, "both", None) for z in signs) + tuple((z, "flat", None) for z in flat)
+#: A surface on which a node may change sign, with that node.
+_SignSurface = tuple[_Poly, Node]
 
 
-def _steps_on(steps: list, g: _Poly, model: _Model) -> bool:
-    """Whether a quiet pole whose sign surfaces are ``steps`` may step on the
-    surface ``g = 0``: where a sign surface is not shown not 0 on a part of
-    it. Each step is ``None`` for a pole not read, or ``(z, need)``: its
-    surface, and the quantity a run must hold at 0 for the pole to be there
-    at all, or ``None`` where it is there whatever a run holds."""
-    comps = _components(g, model) if g else []
-    if not comps:
-        return False  # the bend changes side only between runs
-    reads = _what_moves(model.poly_support(g), model)
-    for step in steps:
-        if step is None:
-            return True
-        z, need = step
-        # A surface that reads nothing the bend's does, or that a run may tie
-        # to it, meets it only where what it reads happens to be on it, or,
-        # held there for a whole run, is 0 on both sides of the bend's
-        # surface and makes no step.
-        moves = _what_moves(model.poly_support(z), model)
-        if not _linked(moves, reads, model):
+def _sign_surfaces(w: Node, model: _Model) -> list[_SignSurface]:
+    """The polynomials where ``w``'s sign may change: a product's or a
+    quotient's are its factors', a negation's its argument's, an odd power's
+    its base's, and each other's is its own polynomial, where it reads what
+    a run moves and may be below 0 or above it (:func:`_side_polys`).
+    ``-abs(X - c)``, ``-(X - c)^2``, ``((X - c)^2)^0.5`` and ``root((X -
+    c)^2, 2)`` have none: a power that is even, or not whole, is never below
+    0 where it is a number."""
+    out: list[_SignSurface] = []
+    stack = [w]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, Neg):
+            stack.append(n.children[0])
             continue
-        # A pole there only where a run holds what the bend reads is there
-        # only where the bend's surface is never crossed: ``(X - c)^(-2)``
-        # is infinite on a region only where X is held at c. One thing the
-        # bend reads moving is enough to cross it.
-        if (
-            need is not None
-            and reads
-            and not any(_may_vanish(need, model, moving=frozenset((r,))) for r in reads)
+        if (isinstance(n, Arith) and n.op in ("*", "/")) or (
+            isinstance(n, Func) and n.name == "mul"
         ):
+            stack.extend(reversed(n.children))
             continue
-        if not all(_nonzero_on(z, c, model, 0) for c in comps):
-            return True
-    return False
+        if isinstance(n, Func) and n.name in _NOT_NEGATIVE:
+            continue
+        e: float | None = None
+        if (isinstance(n, Arith) and n.op == "^") or (
+            isinstance(n, Func) and n.name == "pow" and len(n.args) == 2
+        ):
+            e = _number(n.children[1])
+        elif isinstance(n, Func) and n.name == "root" and len(n.args) == 2:
+            # root(w, d) is w to the power 1/d; an odd whole d keeps w's sign.
+            degree = _number(n.args[1])
+            if degree is not None and degree != 0:
+                odd = float(degree).is_integer() and int(degree) % 2 == 1
+                e = 1.0 if odd else 1.0 / degree
+        if e is not None and (not float(e).is_integer() or int(e) % 2 == 0):
+            continue
+        if e is not None and int(e) % 2 == 1:
+            stack.append(n.children[0])
+            continue
+        if model.constant_between(n):
+            continue
+        for q in _side_polys(n, model):
+            if q and not all(model.is_constant(f) for m in q for f, _ in m):
+                out.append((q, n))
+    return out
 
 
-def _shares_moving(a: _Poly, b: _Poly, model: _Model) -> bool:
-    """Whether ``a`` reads something that moves that ``b`` reads too, or that
-    a run may tie to it (:func:`_linked`)."""
-    ra = _what_moves(model.poly_support(a), model)
-    rb = _what_moves(model.poly_support(b), model)
-    return _linked(ra, rb, model)
-
-
-def _linked(a: frozenset | None, b: frozenset | None, model: _Model) -> bool:
-    """Whether two supports read as :func:`_what_moves` reads them share
-    something that moves, or hold two species a run may tie (``model.ties``,
-    a clock's ties read as time's)."""
-    if a is None or b is None or a & b:
-        return True
-    return bool(_tied_moves(a, model) & b)
-
-
-def _tied_moves(a: frozenset, model: _Model) -> frozenset:
-    """What a run may tie to what ``a`` reads, as :func:`_what_moves` reads
-    it."""
-    out: set = set()
-    for e in a:
-        if e == ("t",):
-            species = [j for i in model.clocks for j in model.ties.get(i, ())]
-        else:
-            species = list(model.ties.get(e[1], ()))
-        out |= _what_moves(frozenset(("x", j) for j in species), model) or frozenset()
-    return frozenset(out)
-
-
-def _what_moves(support: frozenset, model: _Model) -> frozenset | None:
-    """A support as what moves apart: each species not a clock by itself,
-    and time and the clocks as one, as a clock is its start plus its rate
-    times time. A clock at rate 0 is a species by itself (:meth:`_Model.held`).
-    ``None`` where it may be anything."""
-    out = set()
-    for e in support:
-        if e == ("t",) or (e[0] == "x" and e[1] in model.clocks and not model.held(e[1])):
-            out.add(("t",))
-        elif e[0] == "x":
-            out.add(e)
-        else:
-            return None
-    return frozenset(out)
+def _side_polys(n: Node, model: _Model) -> list[_Poly]:
+    """Where ``n`` may change sign, as polynomials: none where it is shown
+    above 0 or below it; else its polynomial, with each kink and ``if`` it
+    holds (in it, and in the functions and derived parameters it reads) put
+    as each of its sides, up to :data:`_MAX_SIDE_CHOICES` ways. ``1 + max(0, X
+    - c)`` is 1 or 1 + X - c, never 0 on X = c; read as a polynomial in the
+    ``max``, it is not shown so. A side's surface where the choice does not
+    take that side is read too, which may make a bend there a jump: a
+    restart, never a step missed."""
+    q = model.poly(n)
+    if not q or _shown_positive(q, model) or _shown_positive(_poly_scale(q, -1.0), model):
+        return []
+    choices: list[tuple[Node, tuple[Node, ...]]] = []
+    names: set[str] = set()
+    stack = [n]
+    while stack:
+        m = stack.pop()
+        if isinstance(m, If):
+            choices.append((m, (m.then, m.otherwise)))
+        elif isinstance(m, Func) and m.name == "abs" and len(m.args) == 1:
+            choices.append((m, (m.args[0], Neg(m.args[0]))))
+        elif isinstance(m, Func) and m.name in ("max", "min", "clamp") and m.args:
+            choices.append((m, tuple(m.args)))
+        elif _is_name(m) and m.name not in names and model.has_body(m.name):
+            names.add(m.name)
+            body = model.body(m.name)
+            if body is not None:
+                stack.append(body)
+            continue
+        stack.extend(m.children)
+    if not choices or math.prod(len(sides) for _, sides in choices) > _MAX_SIDE_CHOICES:
+        return [q]
+    out: list[_Poly] = []
+    maps: list[dict] = []
+    try:
+        for pick in itertools.product(*(sides for _, sides in choices)):
+            mapping = {id(c): model.poly(side) for (c, _), side in zip(choices, pick, strict=True)}
+            maps.append(mapping)
+            out.append(model.poly(n, mapping))
+    finally:
+        model.forget(maps)
+    return out
 
 
 def _rate_roots(model: _Model) -> list[Node]:
@@ -3039,616 +2933,6 @@ def _rate_roots(model: _Model) -> list[Node]:
         else:
             out.append(model.parse(eq))
     return out
-
-
-def _passes_infinite(n: Node, i: int, folds: dict) -> bool:
-    """Whether an infinite value of ``n``'s ``i``-th child reaches ``n``'s,
-    near a surface, as a value not finite: where :func:`_keeps_infinite`
-    says, and an ``if``'s branch on the side its condition takes it
-    (``if(X > c, (X - c)/k, 0)`` is not finite past c where k = 0). A ``max``
-    or ``min`` passes one sign and drops the other, and is read as passing
-    neither: ``min(1, max(0, (X - c)/k))`` is a step at k = 0."""
-    return _keeps_infinite(n, i, folds) or (isinstance(n, If) and i > 0)
-
-
-# How a value infinite on a surface's two sides fares on its way up an
-# expression, as each side's value: "both" (infinite on each side, with
-# opposite signs), "plus" and "minus" (finite on one side, and infinite with
-# that sign on the other), "some" (finite on one side, and on the other
-# infinite with either sign, or not a number), "step" (finite on both: the
-# right-hand side may step there) and "none" (no step: not finite on either
-# side). Two more hold a value the same on both sides: "flat" (infinite with
-# one sign on both, as ``(X - c)^2/k`` is where k is 0, and 0/0 on the
-# surface) and "same" (finite and the same on both, as ``1/cosh((X - c)/k)``
-# is 0 there). Neither makes a step on its own, but an ``if`` whose branch
-# holds "same" takes that value next to the surface where the branch's own
-# value on it is another (``tanh(0)`` is 0, ``tanh(+inf)`` is 1), so it is a
-# step there: ``if(X > c, tanh((X - c)^2/k), 0)`` steps from 0 to 1 at X = c
-# where k is 0. A side not finite reaches the right-hand side
-# as a value the run reports, not as a step. An ``if`` whose branch holds the
-# value may take its other branch on either side: ``("masked", v)`` is "both"
-# with one side, or each, possibly the other branch's value v (a number, or
-# ``None`` where it is not one), and an ``if`` that takes it on the other
-# side makes a step only where its own other branch is not v. A side that is
-# finite carries its value where it is a number: ``exp(-inf)`` is 0, so
-# ``1 - exp(...)`` is 1 on its finite side, and an ``if`` whose other branch
-# is 1 makes no step from it.
-_FINAL = frozenset(("step", "none"))
-# A value the same on both sides stays so; one infinite with one sign on both
-# that an operation may take in is read as taken in ("same").
-_SAME = {"flat": "flat", "same": "same"}
-_TAKEN_IN = {"flat": "same", "same": "same"}
-_SIDES_KEPT = {"both": "both", "plus": "plus", "minus": "minus", "some": "some", **_SAME}
-_SIDES_FLIPPED = {"both": "both", "plus": "minus", "minus": "plus", "some": "some", **_SAME}
-_SIDES_SIGN_LOST = {"both": "both", "plus": "some", "minus": "some", "some": "some", **_SAME}
-# exp(-inf) is 0 and exp(+inf) is not finite; max(c, -inf) is c.
-_SIDES_PLUS_KEPT = {"both": "plus", "plus": "plus", "minus": "step", "some": "step", **_TAKEN_IN}
-_SIDES_MINUS_KEPT = {
-    "both": "minus", "plus": "step", "minus": "minus", "some": "step", **_TAKEN_IN
-}  # fmt: skip
-# tanh(+-inf) is +-1: finite on both sides.
-_SIDES_FINITE = {"both": "step", "plus": "step", "minus": "step", "some": "step", **_TAKEN_IN}
-# c/(+-inf) is 0 on both sides: a step only where one side was finite.
-_SIDES_ZERO = {"both": "same", "plus": "step", "minus": "step", "some": "step", **_TAKEN_IN}
-# A power's base to a power a parameter sets: past it (above 0) or 0 (below).
-_SIDES_BASE = {"both": "both", "plus": "step", "minus": "step", "some": "step", **_TAKEN_IN}
-# b^(+-inf) is 0 on one side and not finite on the other, as |b| is below or above 1.
-_SIDES_EXPONENT = {"both": "plus", "plus": "step", "minus": "step", "some": "step", **_TAKEN_IN}
-_SIDES_GONE = {"both": "none", "plus": "none", "minus": "none", "some": "none"}
-_SIDES_GONE.update(flat="none", same="none")
-
-# A numerator that is never below 0: its pole's infinite value has one sign.
-_NOT_NEGATIVE = frozenset(("abs", "cosh", "exp", "hypot", "sqrt"))
-
-# The mark a pole's key carries where its quantity reads what a run moves.
-_STATE = "state"
-
-
-def _state_pole_steps(n: Node, w: Node, model: _Model) -> list[_Poly]:
-    """Where ``n``, infinite where its divisor or negative power's base ``w``
-    is 0 and ``w`` reads what a run moves, is infinite with each sign on
-    either side: ``w``'s sign surfaces, for a division, an odd negative power
-    (or one a parameter sets, which may be odd), ``cot``, ``csc`` and
-    ``tgamma``. A log's argument, an even power and one not whole are
-    infinite with one sign, or not a number on the other side, which a run
-    reports.
-    One that is a quantity of parameters alone between its own switches'
-    surfaces (``if(t < t1, a1, a2)``) changes sign only there, where it
-    jumps, or not at all: on both sides of any other surface it is the same,
-    and makes none."""
-    if model.constant_between(w):
-        return []
-    if isinstance(n, Arith) and n.op == "/":
-        return _sign_surfaces(w, model)
-    if isinstance(n, Func) and n.name in _ODD_POLE_AT_ZERO:
-        return _sign_surfaces(w, model)
-    if (isinstance(n, Arith) and n.op == "^") or (
-        isinstance(n, Func) and n.name in ("pow", "root") and len(n.args) == 2
-    ):
-        # A power or a degree a parameter sets may be an odd number below 0.
-        e = _number(n.children[1])
-        if e is None or (float(e).is_integer() and int(e) < 0 and int(e) % 2 == 1):
-            return _sign_surfaces(w, model)
-    return []
-
-
-# A name's quiet poles: those taken in inside its body or below (each the
-# surfaces it steps on and the nodes that, loud, hold it), the nodes whose
-# infinite value reaches its value, and the poles whose infinite value does
-# (each its quantity, its surfaces and their sides, whether it is infinite
-# away from them, and whether it is not finite for every value of the rest).
-_NO_POLES: tuple = ((), frozenset(), ())
-
-
-def _quiet_steps(root: Node, model: _Model, memo: dict) -> list:
-    """The surfaces on which the quiet poles ``root`` holds, in it or in the
-    functions, derived parameters and table indexes it reads, may step: each
-    a polynomial on whose two sides a pole's infinite value has opposite
-    signs and is taken in, finite on both, before it reaches ``root``'s
-    value, with the quantity a run must hold at 0 for that pole to be there
-    (:func:`_need`), or ``None`` for a pole not read so.
-
-    A pole is quiet where its infinite value is taken in before it reaches
-    ``root``'s (:func:`_passes_infinite`), in ``root`` or in a body it
-    reads: a body's value that may be infinite is a pole of its own where
-    it is read. One whose value goes into a comparison (``X/k > c``) moves
-    the comparison's surface, and makes no step of its own: where k is 0 the
-    comparison reads X's sign, and an ``if`` whose branches meet on its
-    surface for each k meets on it there too. One held beside a pole of the
-    same quantity whose infinite value reaches ``root`` where it does
-    (``tanh((X - c)/k)*(1 + (X - c)/k)``) is loud with it. Each other pole
-    is followed up, each side of each surface on which its infinite value
-    changes sign (its numerator's, a factor's beside it, a divisor's below
-    it), to where both sides are finite or one reaches ``root``'s value not
-    finite (:func:`_pole_sides`).
-
-    A pole that reads what a run moves (``1/(X - c)``) is infinite on its
-    own surface alone, and steps there where it changes sign
-    (:func:`_state_pole_steps`): ``tanh(1/(X - c))`` is -1 below c and 1
-    above. It is read so wherever it is taken in, beside a loud one or
-    not: a run that meets a value not finite at one point need not fail."""
-    folds = memo.setdefault("folds", {})
-    by_name = memo.setdefault("quiet_steps", {})
-
-    def local(tree: Node):
-        parent: dict[int, tuple[Node, int]] = {}
-        for n in _walk(tree):
-            for i, c in enumerate(n.children):
-                parent.setdefault(id(c), (n, i))
-        # (node, quantity, surfaces and sides, infinite away from them, not
-        # finite for every value of the rest)
-        found: list[tuple[Node, tuple, tuple, bool, bool]] = []
-        taken: list[tuple[list, frozenset[int], _Poly | None]] = []
-        for n in _walk(tree):
-            if _is_name(n):
-                if model.has_body(n.name):
-                    for key, rows, away, sure in by_name.get(n.name, _NO_POLES)[2]:
-                        found.append((n, key, rows, away, sure))
-                elif n.name in model.tables and model.tables[n.name].index is not None:
-                    # A table holds its end values past its knots: finite on
-                    # each side of a surface its index's infinite value has,
-                    # and the same on both where the index is the same.
-                    index = model.tables[n.name].index
-                    for key, rows, _, _ in by_name.get(index, _NO_POLES)[2]:
-                        flat = ("flat", "same")
-                        steps = [z for z, side, _ in rows if side not in flat]
-                        if steps:
-                            taken.append((steps, frozenset(), _need(key)))
-                        same = tuple((z, "same", None) for z, side, _ in rows if side in flat)
-                        if same:
-                            found.append((n, key, same, False, False))
-                continue
-            for w, top in _pole_args(n, folds):
-                q = model.poly(w)
-                if _may_vanish(q, model):
-                    # 0 on a region for some value of the parameters, and the
-                    # node infinite there, with its numerator's sign and,
-                    # where the 0 is a product with what moves, its factors'.
-                    rows = () if top is None else _numerator_rows(top, model)
-                    if not _param_like(q, model):
-                        rows += tuple((z, "both", None) for z in _sign_surfaces(w, model))
-                    found.append((n, _sum_key(q), rows, True, True))
-                if q and not _param_like(q, model):
-                    first = _state_pole_steps(n, w, model)
-                    if first:
-                        rows = tuple((z, "both", None) for z in first)
-                        found.append((n, (_STATE, _sum_key(q)), rows, False, False))
-            cut = _unwritten_steps(n, model, folds)
-            if cut and not any(
-                (isinstance(a, If) and i == 0) or isinstance(a, Compare)
-                for a, i in _ancestors(n, parent)
-            ):
-                taken.append((cut, frozenset(), None))
-        # What each node's infinite value makes not finite, where one of the
-        # poles it holds is not finite for every value of the rest. A node
-        # may hold several, so this is by node, not by the last pole found.
-        carried = {id(n): _carried(n, parent, folds) for n, _, _, _, sure in found if sure}
-        exits: list[tuple[tuple, tuple, bool, bool]] = []
-        for k, (n, key, rows, away, held) in enumerate(found):
-            above = _ancestors(n, parent)
-            if any((isinstance(a, If) and i == 0) or isinstance(a, Compare) for a, i in above):
-                continue  # read into a comparison: the switch's own surface moves
-            ids = {id(a) for a, _ in above}
-            cover: set[int] = set()
-            for j, (m, other, _, _, sure) in enumerate(found):
-                if j != k and m is not n and other == key and sure:
-                    cover |= ids & carried[id(m)]
-            steps, rest, away, sure = _pole_sides(
-                n, rows, away, key, frozenset(cover), parent, model, folds
-            )
-            taken.append((steps, frozenset(cover), _need(key)))
-            if rest or away:
-                # Loud where the pole's infinite value reaches the body's own
-                # for every value of the rest. One it may take in is not:
-                # ``exp(-(1/k)^2)`` is 0 where k is 0, so a step that
-                # ``tanh((X - c)/k)`` beside it makes is no less a step.
-                reaches = held and id(tree) in carried[id(n)]
-                exits.append((key, rest, away, sure and reaches))
-        loud = {id(tree)}
-        stack = [tree]
-        loud_names: set[str] = set()
-        while stack:
-            n = stack.pop()
-            if _is_name(n) and model.has_body(n.name):
-                loud_names.add(n.name)
-            for i, c in enumerate(n.children):
-                if id(c) not in loud and _passes_infinite(n, i, folds):
-                    loud.add(id(c))
-                    stack.append(c)
-        return taken, loud, set(_names_held(tree, model)), loud_names, exits
-
-    # Each body once, after the bodies it reads, without recursing.
-    stack = [(n, False) for n in _names_held(root, model)]
-    opened: set[str] = set()
-    while stack:
-        name, done = stack.pop()
-        if name in by_name:
-            continue
-        body = model.body(name) if model.has_body(name) else None
-        if body is None:
-            by_name[name] = _NO_POLES
-            continue
-        if done:
-            taken, loud, names, loud_names, exits = local(body)
-            for m in names:
-                taken.extend(by_name.get(m, _NO_POLES)[0])
-            for m in loud_names:
-                loud |= by_name.get(m, _NO_POLES)[1]
-            by_name[name] = (tuple(taken), frozenset(loud), tuple(exits))
-            continue
-        if name in opened:
-            continue  # a cycle: a name reached from inside its own body adds nothing
-        opened.add(name)
-        stack.append((name, True))
-        stack.extend((m, False) for m in _names_held(body, model) if m not in by_name)
-    taken, loud, names, loud_names, _ = local(root)
-    for m in names:
-        taken.extend(by_name.get(m, _NO_POLES)[0])
-    for m in loud_names:
-        loud |= by_name.get(m, _NO_POLES)[1]
-    out: list = []
-    for steps, cover, need in taken:
-        if cover & loud:
-            continue
-        if None in steps:
-            return [None]
-        out.extend((z, need) for z in steps)
-    return out
-
-
-def _need(key: tuple) -> _Poly | None:
-    """The quantity a run must hold at 0 for the pole of ``key`` to be there,
-    up to a number (see :func:`_sum_key`): the pole's own, where it is 0 on a
-    region, or ``None`` for one that reads what a run moves and is there on
-    its own surface whatever a run holds."""
-    return None if key and key[0] == _STATE else dict(key)
-
-
-def _ancestors(n: Node, parent: dict) -> list[tuple[Node, int]]:
-    """``n``'s ancestors in its tree, nearest first, each with the index of
-    the child it is reached by."""
-    out = []
-    while id(n) in parent:
-        a, i = parent[id(n)]
-        out.append((a, i))
-        n = a
-    return out
-
-
-def _carried(n: Node, parent: dict, folds: dict) -> set[int]:
-    """The nodes an infinite value of ``n`` makes not finite, for every value
-    of the rest (:func:`_keeps_infinite`): ``n`` and its ancestors up to the
-    first that may take it in."""
-    out = {id(n)}
-    while id(n) in parent:
-        a, i = parent[id(n)]
-        if not _keeps_infinite(a, i, folds):
-            break
-        out.add(id(a))
-        n = a
-    return out
-
-
-def _sign_surfaces(w: Node, model: _Model) -> list[_Poly]:
-    """The polynomials where ``w``'s sign may change: a product's or a
-    quotient's are its factors', a negation's its argument's, and each
-    other's is its own polynomial, where it reads what a run moves and may
-    be below 0 (``-abs(X - c)`` and ``-(X - c)^2`` have none)."""
-    out: list[_Poly] = []
-    stack = [w]
-    while stack:
-        n = stack.pop()
-        if isinstance(n, Neg):
-            stack.append(n.children[0])
-            continue
-        if (isinstance(n, Arith) and n.op in ("*", "/")) or (
-            isinstance(n, Func) and n.name == "mul"
-        ):
-            stack.extend(reversed(n.children))
-            continue
-        if isinstance(n, Func) and n.name in _NOT_NEGATIVE:
-            continue
-        e = _number(n.right) if isinstance(n, Arith) and n.op == "^" else None
-        if e is not None and float(e).is_integer() and int(e) % 2 == 0:
-            continue
-        q = model.poly(n)
-        constant = all(model.is_constant(f) for m in q for f, _ in m)
-        if q and not constant and not model.constant_between(n):
-            out.append(q)
-    return out
-
-
-def _pole_sides(
-    n: Node,
-    rows: tuple,
-    away: bool,
-    key: tuple,
-    joined: frozenset[int],
-    parent: dict,
-    model: _Model,
-    folds: dict,
-) -> tuple[list, tuple, bool, bool]:
-    """``(steps, rest, away, sure)`` for a pole at ``n`` whose value is
-    infinite on the surfaces ``rows`` (each a polynomial, or ``None`` for one
-    not read, with its sides and its finite side's value: see
-    :data:`_FINAL`) and, where ``away``, off them too, carried up ``n``'s
-    tree to its own value. ``steps`` are the
-    surfaces on which the value comes out finite on both sides, or ``[None]``
-    where it is taken in other than by its sign; ``rest`` and ``away`` are
-    what reaches the tree's value not finite; ``sure`` is whether that is so
-    for every value of the rest, not by an ``if``'s branch.
-
-    Where its quantity ``key`` is of parameters alone, the value is infinite
-    on a region (where it is 0), and a factor carried with it, a divisor it
-    is carried past, and an exponent's base add their own surfaces, on whose
-    sides the value has opposite signs; an ``if``'s other branch that is a
-    multiple of the quantity is 0 there. Where it reads what a run moves,
-    the value is infinite on its own surface alone, and those add none. At
-    each node of ``joined``, a pole of the same quantity is not finite for
-    every value of the rest, and so is the value, on both sides."""
-    grow = key[:1] != (_STATE,)
-    live = [[z, side, fin] for z, side, fin in rows]
-    steps: list = []
-    sure = True
-
-    def apply(sides: dict, fin: _Fin | None = None) -> None:
-        # ``fin(side, value)``: the finite side's value after the node, from
-        # the side before it and its value there (``None`` where not known).
-        for row in live:
-            side, value = row[1], row[2]
-            if isinstance(side, tuple):
-                side, value = "some", side[1]
-            row[1] = sides[side]
-            row[2] = _finite_or_none(fin(side, value)) if fin is not None else None
-        settle()
-
-    def branch(other: float | None, meets: Callable[[float], bool]) -> None:
-        for row in live:
-            side, value = row[1], row[2]
-            if side == "flat":
-                row[1] = "none"  # infinite on both sides where the if takes it
-            elif side == "same":
-                # A step on the if's own surface, where the other branch is
-                # not this value there (see _FINAL).
-                row[1] = "none" if value is not None and meets(value) else "step"
-            elif side == "both":
-                row[1] = ("masked", other)
-            elif isinstance(side, tuple):
-                if other is None or side[1] != other:
-                    row[1] = "step"
-            elif other is not None and value is not None and value == other:
-                row[1] = ("masked", other)  # its finite side is the other branch's value
-            else:
-                row[1] = "step"
-            row[2] = None
-        settle()
-
-    def settle() -> None:
-        for z, side, _ in live:
-            if side == "step":
-                steps.append(z)
-        live[:] = [row for row in live if row[1] not in _FINAL]
-
-    def add(nodes, side: str, value: float | None) -> None:
-        # Only a value still infinite somewhere: one taken in to the same
-        # number on both sides ("same") is finite, as a factor beside it is.
-        if grow and (away or any(row[1] != "same" for row in live)):
-            for c in nodes:
-                if side == "both":
-                    live.extend([z, s, None] for z, s, _ in _numerator_rows(c, model))
-                else:
-                    live.extend([z, side, value] for z in _sign_surfaces(c, model))
-
-    while id(n) in parent and (live or away):
-        a, i = parent[id(n)]
-        n = a
-        power = (isinstance(a, Arith) and a.op == "^") or (
-            isinstance(a, Func) and a.name == "pow" and len(a.args) == 2
-        )
-        others = [c for j, c in enumerate(a.children) if j != i]
-        numbers = [_number(c) for c in others]
-        known = all(v is not None for v in numbers)
-        if _passes_infinite(a, i, folds):
-            if isinstance(a, If):
-                sure = False
-                other = a.children[3 - i]
-                value = _number(other)
-                if value is None and grow:
-                    q = model.poly(other)
-                    if (
-                        q
-                        and all(model.is_constant(f) for m in q for f, _ in m)
-                        and _sum_key(q) == key
-                    ):
-                        value = 0.0  # where the pole's quantity is 0
-                branch(value, _meets_value(a, other, model))
-            elif isinstance(a, Neg):
-                apply(_SIDES_FLIPPED, _affine(-1.0, 0.0))
-            elif isinstance(a, Arith) and a.op == "-" and i == 1:
-                apply(_SIDES_FLIPPED, _affine(-1.0, numbers[0]))
-            elif isinstance(a, Arith) and a.op in ("+", "-"):
-                b = numbers[0]
-                apply(_SIDES_KEPT, _affine(1.0, -b if b is not None and a.op == "-" else b))
-            elif (isinstance(a, Arith) and a.op in ("*", "/")) or (
-                isinstance(a, Func) and a.name == "mul"
-            ):
-                if known and all(v != 0 for v in numbers):
-                    negative = sum(1 for v in numbers if v is not None and v < 0) % 2
-                    scale = math.prod(v for v in numbers if v is not None)
-                    if isinstance(a, Arith) and a.op == "/":
-                        scale = 1.0 / scale
-                    apply(_SIDES_FLIPPED if negative else _SIDES_KEPT, _affine(scale, 0.0))
-                else:
-                    apply(_SIDES_SIGN_LOST)
-                    add(others, "both", None)
-            else:
-                apply(_SIDES_SIGN_LOST)
-        elif not _may_keep(a, folds):
-            apply(_SIDES_GONE)
-            away = False
-        elif isinstance(a, Arith) and a.op in ("/", "%") and i == 1:
-            if a.op == "/":
-                # c/(+-inf) is 0 and c/0 is not finite: a side finite at 0
-                # and one not finite swap.
-                for row in live:
-                    side, value = row[1], row[2]
-                    if isinstance(side, tuple):
-                        side, value = "some", side[1]
-                    if side in ("both", "flat"):
-                        row[1], row[2] = "same", 0.0
-                    elif side == "same":
-                        # c/(+-0) is infinite with the zero's sign, which may
-                        # differ on the two sides (c/(+-inf) is +-0).
-                        zero = value is None or value == 0
-                        row[1], row[2] = ("both", None) if zero else ("same", None)
-                    elif value == 0:
-                        row[1], row[2] = "some", 0.0
-                    else:
-                        row[1], row[2] = _SIDES_ZERO[side], None
-                settle()
-            else:
-                apply(_SIDES_ZERO)
-            away = False
-        elif isinstance(a, Func) and a.name == "exp":
-            apply(_SIDES_PLUS_KEPT, _taken(math.exp, 0.0))  # exp(-inf) is 0
-        elif isinstance(a, Func) and a.name == "expm1":
-            apply(_SIDES_PLUS_KEPT, _taken(math.expm1, -1.0))
-        elif isinstance(a, Func) and a.name == "max":
-            apply(_SIDES_PLUS_KEPT, _picked(max, numbers if known else None))
-        elif isinstance(a, Func) and a.name == "min":
-            apply(_SIDES_MINUS_KEPT, _picked(min, numbers if known else None))
-        elif (isinstance(a, Func) and a.name in ("atan", "erf", "erfc", "tanh")) or isinstance(
-            a, TableFunction
-        ):
-            apply(_SIDES_FINITE)  # a table holds its end values past its knots
-            away = False
-        elif power and i == 0:
-            e = _number(a.children[1])
-            if e is not None and e <= 0:
-                apply(_SIDES_ZERO)  # (+-inf)^-e is 0, and ^0 is 1
-                away = False
-            else:
-                apply(_SIDES_BASE)
-        elif power:
-            base = a.children[0]
-            # b^(+-inf) is 0 on one side and +inf on the other, as |b| is
-            # below or above 1, whatever b's sign: so on either side of a
-            # surface of the exponent's, and of b - 1 and b + 1 (b's own has
-            # the same value on both).
-            apply(_SIDES_EXPONENT, _taken(None, 0.0))
-            add((base, Arith("-", base, _ONE), Arith("+", base, _ONE)), "plus", 0.0)
-        else:
-            if grow:
-                return [None], (), False, sure
-            apply(_SIDES_FINITE)
-            away = False
-        if id(a) in joined:
-            for row in live:
-                row[1], row[2] = "both", None
-            away = True
-    return steps, tuple((z, side, fin) for z, side, fin in live), away, sure
-
-
-def _meets_value(a: If, other: Node, model: _Model) -> Callable[[float], bool]:
-    """Whether the ``if`` ``a``'s branch ``other`` is shown to be ``v`` on
-    ``a``'s own surface, where its condition is a comparison: there ``a``
-    takes ``other`` on one side, and a branch that is ``v`` on both sides of
-    that surface, taken in, on the other. An ``if`` in ``other`` is ``v``
-    there where each of its branches is, whichever it takes."""
-    cond = a.children[0]
-    if not isinstance(cond, Compare):
-        return lambda v: False
-    g = _poly_add(model.poly(cond.left), model.poly(cond.right), -1.0)
-    leaves: list[_Poly] = []
-    stack = [other]
-    seen: set[str] = set()
-    while stack:
-        n = stack.pop()
-        if isinstance(n, If):
-            stack.extend((n.then, n.otherwise))
-        elif _is_name(n) and model.has_body(n.name) and isinstance(body := model.body(n.name), If):
-            if n.name not in seen:
-                seen.add(n.name)
-                stack.append(body)
-        else:
-            leaves.append(model.poly(n))
-        if len(leaves) > _MAX_LEAVES:
-            return lambda v: False
-
-    def meets(v: float) -> bool:
-        return bool(g) and all(_vanishes_on(_poly_add(q, {(): v}, -1.0), g, model) for q in leaves)
-
-    return meets
-
-
-# The most branches of a nest :func:`_meets_value` reads.
-_MAX_LEAVES = 64
-
-
-def _finite_or_none(v: float | None) -> float | None:
-    return v if v is not None and math.isfinite(v) else None
-
-
-# How an operation carries a pole's finite side's value (``None`` where it is
-# not a number): ``fin(side, value)``, from the side before it.
-_Fin = Callable[[str, float | None], float | None]
-
-
-def _affine(scale: float | None, shift: float | None) -> _Fin:
-    """``value*scale + shift``, where each is a number."""
-
-    def fin(side: str, v: float | None) -> float | None:
-        if v is None or scale is None or shift is None:
-            return None
-        return v * scale + shift
-
-    return fin
-
-
-def _taken(f: Callable[[float], float] | None, limit: float) -> _Fin:
-    """An operation whose value at -inf is ``limit``, the finite side of
-    a value infinite on both sides, and ``f`` of a finite side's value."""
-
-    def fin(side: str, v: float | None) -> float | None:
-        if side == "both":
-            return limit
-        if v is None or f is None:
-            return None
-        try:
-            return f(v)
-        except OverflowError:
-            return None
-
-    return fin
-
-
-def _picked(pick: Callable, numbers: list | None) -> _Fin:
-    """``max`` or ``min`` of the pole and ``numbers``, the other arguments
-    where each is a number: ``max(c, -inf)`` is c."""
-
-    def fin(side: str, v: float | None) -> float | None:
-        if numbers is None:
-            return None
-        if side == "both":
-            return pick(numbers)
-        return None if v is None else pick([v, *numbers])
-
-    return fin
-
-
-def _names_held(tree: Node, model: _Model) -> list[str]:
-    """The functions, derived parameters and table indexes ``tree`` reads by
-    name, directly."""
-    out: list[str] = []
-    for n in _walk(tree):
-        if _is_name(n):
-            if model.has_body(n.name):
-                out.append(n.name)
-            elif n.name in model.tables:
-                index = model.tables[n.name].index
-                if index is not None:
-                    out.append(index)
-    return sorted(set(out))
 
 
 def _readers_held(
@@ -4242,7 +3526,7 @@ def _marks(
         """``wp`` with the switched node ``f`` put back as ``value``, its value
         on ``k``'s ``side``; and with every other switched node in ``wp`` on
         the same surface put back as its value on that side."""
-        first = _substitute(wp, f, poly(value, True))
+        first = _substitute(wp, f, poly(value, True), model.constant)
         if first is None:
             return []
         out = [first]
@@ -4258,7 +3542,7 @@ def _marks(
                 q
                 for p in out
                 for v in values
-                if (q := _substitute(p, f2, poly(v, True))) is not None
+                if (q := _substitute(p, f2, poly(v, True), model.constant)) is not None
             ]
             if len(nxt) > _MAX_SIDE_CHOICES:
                 break

@@ -71,7 +71,9 @@ is listed, and read as a jump: its residual jumps at the cut.
 
 ## Jump or bend
 
-A kink is a bend, unless it can change side at a pole or an edge (below), or
+A jump steps across its surface. A bend is continuous across it wherever the
+model's expressions are finite: a bend or a singularity, read for the form in
+general (see "In general" below). A kink is a bend, unless it can change side at a pole or an edge (below), or
 is a clamp whose bounds may cross. `clamp(lo, v, hi)` with hi below lo is lo
 for v below lo and hi above it; at v = hi it is lo on both sides. So its first
 switch is a bend only where hi − lo is 0 or is shown above 0, as a sum is
@@ -133,17 +135,16 @@ parameters followed. Anything it cannot show is a jump.
   side, so a side that would fold a term away keeps it:
   `max(0, X - c)/(exp(X - c) - 1)` is 0 below c and near 1 just above it,
   though its lower side reads as 0. A copy of the node in the expression,
-  the same text, is the same value: `max(0, X - c)^2/(1 + max(0, X - c)^2)`
+  the same text, is the same value: `max(0, X - c)^2/(k^2 + max(0, X - c)^2)`
   reads one value twice. Each term that holds the value must be shown
   finite on the surface, where the value is finite if a side is, and each
   division or log whose argument holds it must have that argument shown not
   0, as `X/X` is read as 1 but is not a number at X = 0 (a root is finite at
   0, and at most stops being a number past it). A quantity that holds the
   value is shown not 0 where it is with either side put in, as the sides are
-  equal there. So `log(max(2, X))`, `Y/max(2, X)` and `1/(1 - max(0, X -
-  c))` are bends. `log(max(c, X))`, `max(0, X - c)/X` and `max(0, X - c)*Y/(k
-  + X)` are jumps, as X is c there, and c, or k + c, may be 0 (see "For
-  every value" below).
+  equal there. So `log(max(c, X))`, `Y/max(c, X)` and `1/(1 - max(0, X - c))`
+  are bends, and so are `max(0, X - c)/X` and `max(0, X - c)*Y/(k + X)`, as
+  X is c there, and c and k + c are read as not 0 (see "In general" below).
   Another switch in the expression is one factor, read as finite only where
   each of its values (an `if`'s branches, a kink's arguments) is shown
   finite, and each branch of an `if` and argument of a kink is read as an
@@ -167,7 +168,8 @@ parameters followed. Anything it cannot show is a jump.
   residual of a jump holds is a jump, unless that residual is shown not 0 on
   the bend's surface with either side put in: then it keeps its sign near the
   surface, whichever side is held. `if(abs(X - c) + 1 + exp(Y) > 0, 1, 0)`
-  keeps its `abs` a bend; `if(abs(X - c) > d, 1, 0)` does not, as d may be 0.
+  and `if(abs(X - c) > d, 1, 0)` keep their `abs` a bend, as d is read as not
+  0 (see "In general" below); `if(abs(X - c) > 0, 1, 0)` does not.
   A jump at each integer or knot is not read so: `ceil(max(0, X - c))` is 0,
   an integer, on the surface, so its `max` is a jump. A bend made a jump here
   is read so in turn. A bend's own condition is not: its branches meet where
@@ -185,6 +187,33 @@ parameters followed. Anything it cannot show is a jump.
   reads a linear table is read at each knot too, as one that reads a bend
   is: `if(tfun([-1, 0, 1], [0, 0, 2], X) > 0, 1, 0)` makes the table a
   jump.
+- **A step no switch writes.** The right-hand side may step where no
+  comparison or kink is written. `tanh(1/(X - c))` is -1 below c and 1
+  above, as is `(X - c)/sqrt((X - c)^2)`, and `atan2(X - c, -1)` is -π below
+  c and π above, across its cut; at its origin, `atan2(0, X - c)` is π below
+  c and 0 above. The table lists no switch for such a step, so a bend on
+  whose surface one may lie stands for it, and is a jump:
+  `if(X > c, X - c, 0) + tanh(1/(X - c))` is one, whichever rate holds the
+  `tanh`, as the right-hand side, all of it, steps there. A step on no
+  switch's surface (`tanh(1/(time() - d))` beside `if(X > c, X - c, 0)`) is
+  no switch's kind to show. A pole steps so where what it divides by reads
+  what a run moves and changes sign: a division, an odd power below 0, and
+  `cot`, `csc` and `tgamma`. A divisor that holds a choice is read as each
+  of its sides: `Y/(1 + max(0, X - c))` may change sign only where
+  1 + X - c does, off X = c, so its `max` is a bend. A pole whose value
+  reaches the right-hand side, its numerator shown not 0, is not finite
+  beside its surface, and the run fails there: a rate `1/(X - c)` leaves
+  `if(X > c, X - c, 0)` in another rate a bend, a bend or a singularity, as
+  the right-hand side is not finite at X = c (in the same expression, it
+  makes it a jump, by what reads it, above). One whose numerator may be 0
+  with it may be finite on both sides, and is read as a step. A log's
+  argument and an even power below 0 are infinite with one sign on both
+  sides, or not a number on one, so `if(X > c, X - c, 0) + exp(-1/(X -
+  c)^2)` is a bend. What is read only as a condition makes no step of its
+  own: it moves only where the comparison that reads it changes side. A
+  quantity of parameters alone is read as not 0 (see "In general" below), so
+  `tanh((X - c)/k)` makes no step, nor does one between its own switches'
+  surfaces (`if(time() > d, k, n)`), which changes sign only where they jump.
 - **0 on a part.** A term holding a positive power of a factor that is 0 on the
   part is 0 there. The other terms must cancel where the part is solved for a
   factor it holds, every power of that factor in them a whole multiple of the
@@ -192,11 +221,11 @@ parameters followed. Anything it cannot show is a jump.
   A part is not solved where that could divide by 0: `Y*X > c*Y` is 0 at Y = 0
   too.
 - **Finite on a part.** Every other factor must be shown finite there, and a
-  factor to a negative power shown not 0: a number not 0; a sum of positive
-  terms, such as `1 + exp(-X)` or `exp(k)`; or a sum that, with the part
-  solved, holds names the part does not read, one of their coefficients shown
-  not 0 (`X + Y` at X = c is `c + Y`; `k*Y + X` is `k*Y + c`, 0 where k and c
-  are). A log, a division the polynomial could not take in, and a power a
+  factor to a negative power shown not 0: a quantity of parameters alone (see
+  "In general" below); a sum of positive terms, such as `1 + exp(-X)`; or a
+  sum that, with the part solved, is not 0 as a polynomial in names free of
+  the part (`X + Y` at X = c is `c + Y`, and `X*Y + 1` is `c*Y + 1`). A log,
+  a division the polynomial could not take in, and a power a
   parameter sets are finite where their arguments are shown finite and not 0
   (a power a parameter sets may be below 0); `root(x, n)` where n is not 0
   either. A power that is a number at or above 0 is finite where its base is.
@@ -206,133 +235,39 @@ parameters followed. Anything it cannot show is a jump.
   1, and `log(u)` is 0 where u is 1. So `if(X > c, sin(X - c)*Y, 0)` and
   `if(X > c, exp(X - c) - 1, 0)` are bends. `exp(X) - exp(c)` is not shown 0 at
   X = c, nor is `abs(X) - abs(c)`.
-- **For every value.** A kind holds for every value of the parameters and
-  of the start, as the contract's kinds are read from the expression: a form
-  that jumps at one value of its parameters is a jump, though the model's own
-  values make it a bend. A quantity of parameters alone may be 0, and two
-  parameters may be equal: `if(X > c, (X - c)/(X + c), 0)` is a jump, as where
-  c is 0 it is 1 above c and 0 below, and so are `(X - c)/(X - d)` (c = d)
-  and `max(0, X - c)*Y/(k + X)` (k = -c). The same reading makes `log(max(c,
-  X))`, `Y/max(c, X)` and `max(0, X - c)^2/(k^2 + max(0, X - c)^2)` jumps:
-  where c (or k) is 0, each is not finite below c, which the run reports,
-  but the pass does not tell a value that is not finite from one that jumps.
-  A quantity of parameters alone holding a step, a clamp or a choice is read
-  as a name is: `max(0, d)` is 0 wherever d is below 0, while `max(1, d)` is
-  shown above 0.
+- **In general.** A kind is the form's in general: it holds at every value of
+  the parameters and the start but a set of measure zero, and at every point
+  of the surface but such a set. A jump steps across its surface, though a
+  value of them may hide the step: `if(X > c, d, k)` is a jump even where
+  d = k, as it steps for every other value of them. A bend is a bend or a
+  singularity: it is continuous across its surface wherever the model's
+  expressions are finite. At a value where the model divides by 0, or takes
+  the log of 0, near a surface, a step may come that no form of the
+  expression shows: `if(X > c, X - c, 0) + tanh((X - c)/k)` steps from -1 to
+  1 at X = c where k is 0, and `if(X > c, (X - c)/(X + c), 0)` is 0 below c
+  and 1 above where c is 0. Such a value is the model's singularity, not a
+  switch, and the table does not read it: a model that means a step writes
+  one. Nor does it read a coincidence, a value at which a form that is
+  continuous for every other value meets its own surface: the `abs` in
+  `if(abs(X - c) > d, 1, 0)` is a jump only where d is 0, and
+  `if(X > c, (X - c)/(X - d), 0)` only where d is c.
 
-  A run may hold a species too. A rate constant of 0 holds a species at its
-  start, and a start may be any value, 0 among them, so for a whole run a
-  species may be what a parameter is. `if(X > c, (X - c)/(Y + X - c), 0)` is
-  a jump, as where a run holds Y at 0 it is 1 above c and 0 below, and so
-  are `if(X > c, X - c, 0) + tanh((X - c)/Y)`, which steps from -1 to 1
-  there, and `if(X > c, (X - c)/(X*Y + 1), 0)`, which is 1/Y above c where Y
-  is held at -1/c. A quantity that reads something the surface reads is
-  read so, for every value at which a run may hold its other species. One
-  that reads nothing the surface reads is read as before (see "Names are
-  read as free" below): where it moves, it meets the surface only by
-  chance, and where a run holds it at 0, a value it divides is not finite
-  for the whole run, which the run reports. `1 + Y^2` is shown above 0, and
-  `if(X > c, X - c, 0)*Y/(k + Y)` is a bend.
-
-  A run may also tie a species to another. Where a reaction that changes
-  both X and Y alone runs (`X -> Y`), X + Y is fixed, so on X = c, Y is that
-  sum less c, which may be any value: with such a reaction,
-  `if(X > c, (X - c)/Y, 0)` steps from 0 to -1 where the sum is c, and is a
-  jump. A compartment whose size moves ties the species in it, as their
-  ratio is fixed where their amounts are held, and a species made with a
-  clock is tied to time. So a quantity that reads a species tied to one the
-  surface reads is read as one that reads what the surface reads. A species
-  the engine holds fixed is tied to none. Where the surface reads a species
-  tied to a clock, a run crosses it at one instant, which its start may make
-  any instant, so time there is read as a value, as a held species is: with
-  a reaction that makes Y with a clock, `if(Y > c, Y - c, 0) +
-  tanh((time() - d)/k)` is a jump, as where k is 0 the run may cross Y = c
-  at t = d. Ties are read from the reactions
-  alone: two species whose rates of change are equal for another reason, as
-  two SBML rate rules with one rate may be, are read as free.
-
-  A quantity of parameters alone that may be 0 makes a value infinite where
-  it divides (`1/k`), or is a log's argument or a negative power's base.
-  Where that value reaches the right-hand side on either side of a surface,
-  the run fails there. Where it is taken in on both sides before it does,
-  the right-hand side stays finite and steps where the infinite value
-  changes sign: `if(X > c, 1 - exp(-(X - c)/k), 0)` is a bend for each k but
-  0, and at k = 0 it is 0 below c and 1 above, so it is a jump. The pass
-  follows each side up the expression: `tanh`, `atan` and `erf` make both
-  finite, a divisor makes both 0, `exp` and `max` make the minus side finite
-  and keep the plus side infinite, `min` the reverse, and an `if` may take
-  its other branch on either side. A side that is finite keeps its value
-  where it is a number (`exp(-inf)` is 0, so `1 - exp(-(X - c)/k)` is 1
-  there), and an `if` whose other branch has that value makes no step from
-  it: `if(X > c, X - c, 0) + if(Y > d, 1 - exp(-(X - c)/k), 1)` is a bend.
-  A divisor 0 on its finite side is not finite there and makes the other
-  side 0, so `if(X > c, X - c, 0) + 1/exp(-(X - c)/k)` is a bend too. An
-  `if`'s other branch that is a multiple of the pole's quantity is 0 where
-  the pole is infinite. So `if(X > c, X - c, 0) + tanh((X - c)/k)`
-  and `if(X > c, X - c, 0) + 1/(1 + exp((X - c)/k))` are jumps, while
-  `if(X > c, X - c, 0) + exp(-(X - c)/k)` is a bend: where k is 0 it is not
-  finite below c, which the run reports. The sign changes where the
-  quantity divided does, or a factor carried with it, or a divisor it is
-  carried past; an exponent reads its base's size against 1 too. Each bend
-  on whose surface such a step may fall is a jump, whichever rate holds it:
-  `if(X > c, X - c, 0) + tanh((Y - d)/k)` and
-  `if(X > c, X - c, 0) + tanh(exp(-(X - c)^2/k))` are bends. An infinite
-  value read into a comparison moves the comparison's surface and makes no
-  step of its own (`if(X/k > c, X - c*k, 0)` is a bend), and one beside a
-  value of the same quantity that reaches the right-hand side fails with it
-  (`tanh((X - c)/k)*(1 + (X - c)/k)`), as a value carried with such a one is
-  not finite on both sides: `if(X > c, (X - c)/(1 + ((X - c)/k)*(1 - exp(-(X
-  - c)/k))), X - c)` is 0 above c where k is 0. A function the rate reads is
-  read as its body would be there: `f1` with `1/k` for its body reaches the
-  right-hand side, and with `exp(-(1/k)^2)` it does not, as `exp(-inf)` is 0,
-  so `if(X > c, X - c, 0) + tanh((X - c)/k) + f1` is a bend with the first
-  and a jump with the second. A step on no switch's surface
-  (`1/(1 + exp(-(X - c)/k))` at k = 0) is one the table has no switch to
-  mark.
-
-  Such a pole in a switch's own residual moves where the switch changes
-  side. Where k is 0, `(X - c)/k - 1` is infinite, and it changes sign
-  where `X - c` does, at X = c, not at X = c + k. The switch's branches are
-  read there at the pole's infinite value, not where they meet, so a step
-  taken in from it falls on that surface: `exp(min(1, (X - c)/k))` steps
-  from 0 to e at X = c where k is 0, and is a jump, as is
-  `if((X - c)/k > 1, X - c - k, 0) + tanh((X - c)/k)`. With
-  `tanh((Y - d)/k)` in place of the last term it is a bend, and so is
-  `min(1, (X - c)/k)`, which is not finite below c where k is 0. Branches
-  that hold no such pole still meet there, as X = c + k comes to X = c.
-
-  A divisor that reads a species makes a value infinite on its own surface
-  alone, and where that value is taken in on both sides, the right-hand
-  side steps there if the divisor changes sign: `tanh(1/(X - c))` is -1
-  below c and 1 above, so `if(X > c, X - c, 0) + tanh(1/(X - c))` is a jump.
-  An even power (`exp(-1/(X - c)^2)`) and a log's argument are infinite with
-  one sign, or not a number on the other side, which the run reports, so
-  they make no step. Nor does a divisor of parameters alone between its own
-  switches (`if(time() > d, k, n)`): it changes sign only where they jump.
-
-  Where a run holds what such a divisor reads, the value is infinite for the
-  whole run, as for a parameter of 0: `if(Y > d, Y - d, 0) + tanh((Y -
-  d)/(X - c))` steps at Y = d where a run holds X at c, so it is a jump. A
-  pole that is there only where a run holds what a bend's surface reads is
-  there only where that surface is never crossed, so
-  `if(X > c, X - c, 0) + tanh((X - c)^(-2))` stays a bend. One thing the
-  surface reads moving is enough to cross it: where a run holds X at d,
-  `if(X + Y > c, X + Y - c, 0) + tanh((X + Y - c)*exp(1/(X - d)^2))` steps
-  at X + Y = c as Y moves, and is a jump.
-
-  Names are read as free: each can take any value, whatever another holds, so
-  what is shown holds at every point of the surface but a set of measure zero:
-  `if(X > c, (X - c)/Y, 0)` is a bend where no reaction ties X and Y, though
-  at Y = 0 its branch is 0/0.
+  So names are read as free: each can take any value, whatever another
+  holds. A quantity of parameters alone is read as neither 0 nor infinite,
+  unless it holds a step, a clamp or a choice, which may hold one value over
+  a region: `max(0, d)` is 0 wherever d is below 0, so
+  `if(X > c, (X - c)/max(0, d), 0)` is a jump, while `max(1, d)` is shown
+  above 0. What is shown holds at every point of the surface but a set of
+  measure zero: `if(X > c, (X - c)/Y, 0)` is a bend, though at Y = 0 its
+  branch is 0/0.
   Names are free only where they are: the names in a proof must read linearly
   independent sums of species (SBML's loader gives a species under an
   assignment rule an observable of its own name beside the species it reads),
-  a clock is read as time (it is its start plus its rate times time, so `C -
-  k*time()` is its start, which may be 0), a clock at rate 0 as a species of
-  its own, and every other factor must read
-  nothing another does. A factor that holds a step, a clamp or a choice
-  (`floor`, `max`, an `if`) may hold one value over a whole region, so it is
-  not free either: `if(X > c, (X - c)/max(Y - d, 0), 0)` is a jump.
+  and every other factor must read nothing another does. A factor that holds a
+  step, a clamp or a choice (`floor`, `max`, an `if`) may hold one value over
+  a whole region, so it is not free either: `if(X > c, (X - c)/max(Y - d, 0), 0)`
+  is a jump. A species' start is free too, so a clock made at rate 1 from 0
+  is read apart from `time()`, though it equals it.
 - **Real numbers.** Values are read as real numbers, not as the computer's:
   a value past what a double holds, or too small for one, is not read. `exp`
   past about 709.78 is infinite, so `exp(X)/(1 + exp(X))` is inf/inf, not a
@@ -344,8 +279,8 @@ parameters followed. Anything it cannot show is a jump.
 
 So `if(X > c, X - c, 0)`, `if(X > c, X, c)`, `if(X > c, (X - c)^1.5, 0)`,
 `if(2*X > c, X - c/2, 0)`, `if(X^0.5 > c, X^0.5*(X^0.5 - c), 0)` and
-`if(X > c, (X - c)/(1 + exp(-X)), 0)` are bends. `if(X > c, X, d)`,
-`if(X > c, 1/(X - c), 0)`, `if(X > c, (X - c)/(X + c), 0)`, `if(X^0.5 > c, X - c, 0)`,
+`if(X > c, (X - c)/(X + c), 0)` and `if(X > c, (X - c)/(1 + exp(-X)), 0)`
+are bends. `if(X > c, X, d)`, `if(X > c, 1/(X - c), 0)`, `if(X^0.5 > c, X - c, 0)`,
 `if(X^0.5 > c, X^0.5 - c, 0)`, `if(X > 0, X/(X + X^2), 0)`,
 `if(X*Y > 0, X, 0)` and `if(X/Y > c, X - c*Y, 0)` are jumps.
 
@@ -354,8 +289,9 @@ is a bend.
 
 Reading a bend as a jump restarts the run where it need not; reading a jump as
 a bend would carry the sensitivities across it without the jump's correction
-(contract G5). So a switch whose continuity rests on a parameter's value, as
-`((u - c)/D)^(a - 1)` vanishes at u = c only for a > 1, is listed as a jump.
+(contract G5). So a switch whose continuity rests on where a parameter lies,
+as `((u - c)/D)^(a - 1)` vanishes at u = c only for a > 1, is listed as a
+jump: a > 1 is no set of measure zero, nor is a ≤ 1.
 
 ## What a switch reads
 
@@ -377,11 +313,9 @@ rate that reads no state, no time and no table. Any constant rate counts. A
 species that no reaction changes, or that the engine holds fixed, is a clock at
 rate 0 (`made` false): it keeps its value between events, so a rate that reads
 it is constant too, as an SBML parameter an event sets is. Its kind is read as
-for a species a run holds, at its start, any value, and ties to nothing else:
-a surface that reads it is read across by the form it writes, though a run
-crosses it only at an event, so `min(Z*c, Z*d)/Z` is a jump, as it steps where
-Z is 0. A quantity that reads it beside another surface may be held at any
-value there. A species in a
+a species' is: a surface that reads it is read across by the form it writes,
+though a run crosses it only at an event, so `min(Z*c, Z*d)/Z` is a jump, as
+it steps where Z is 0. A species in a
 compartment whose size moves is no clock. An observable whose every entry is a
 clock reads a clock.
 
@@ -392,8 +326,7 @@ and derived parameters followed, or an algebraic equation.
 
 `surface` is the id of the first switch with the same surfaces: the same zero
 set of the same residual, up to a factor of a number and parameters, so `x > c`,
-`c >= x` and `k*x > k*c` cross together. Where k is 0 the last never changes
-side, and reading it at x = c finds it where it was.
+`c >= x` and `k*x > k*c` cross together.
 
 ## Contract D8's marks
 
