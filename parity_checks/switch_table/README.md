@@ -62,15 +62,14 @@ suite checks that list three ways:
      bisect it to rounding, and read every species' derivative
      (`compute_derivs`) on either side: each one's change must shrink with
      the bracket. It is read at the model's parameters and, in a clone, at
-     four draws of them: two with each parameter that is not derived moved
-     by a random factor (`exp(N(0, 0.5))`; one at 0 is set between 0.05 and
-     0.25), one with each either 0 or so moved, one in two, and one with
-     each -1, 0 or 1. A kind must hold for every value of the parameters,
-     and the draws see what the model's own values hide:
-     `if(Xo > d, Xo - d + a, b)` with a = b is continuous at the model's
-     values and jumps at the draws. The last two see what a random factor
-     never lands on: `if(Xo > c, (Xo - c)/(Xo + c), 0)` jumps only where c
-     is 0, and `if(Xo > c, 1 - exp(-(Xo - c)/k), 0)` only where k is. A crossing
+     two draws of them, each parameter that is not derived moved by a random
+     factor (`exp(N(0, 0.5))`; one at 0 is set between 0.05 and 0.25). A
+     kind is the form's in general, and the draws see what the model's own
+     values hide: `if(Xo > d, Xo - d + a, b)` with a = b is continuous at
+     the model's values and jumps at the draws. A step that comes only where
+     a parameter takes one value, as `if(Xo > c, (Xo - c)/(Xo + c), 0)`
+     steps only where c is 0, is the model's singularity, which the table
+     does not read, and no draw looks for one. A crossing
      where a switch listed as a jump changes side too (a surface the two
      share, or a `floor` in the residual), or where a jump's residual is read
      on one side only, is that jump's, and is not read; the run counts them.
@@ -82,9 +81,9 @@ suite checks that list three ways:
    walks do not pass through, are unchecked, not passed. A jump less than
    1e-9 of the branches' size reads as continuous. The kind probe's walks
    move species off 0 and parameters not at all. The rate check draws the
-   parameters, but a jump that comes only where they take values no draw
-   lands on (c = 2d), or where a start takes one value, is not tested,
-   though the pass lists such a form as a jump. The walk reads a change of
+   parameters; a jump that comes only where they take one value (c = 2d),
+   or where a start takes one value, is a singularity or a coincidence,
+   which the table does not read. The walk reads a change of
    branch only where the residual changes sign: not at a domain edge, where
    it stops being a
    number (`sqrt(X - k)` below k), nor across `atan2`'s cut, where it jumps.
@@ -92,7 +91,7 @@ suite checks that list three ways:
    kind probe to read; the rate check alone reads one listed as a bend. The
    rate check reads only what the right-hand side reads, so a bend that only
    an observable or an event trigger reads, one on parameters only, and one
-   whose surfaces are integers or a table's knots are not read by it. Four
+   whose surfaces are integers or a table's knots are not read by it. Two
    draws of the parameters are a sample, not every value. Only the tests
    stand behind the pass's rules where the walks do not reach.
 3. **Against the discontinuity suite** (`--suite`): for each of
@@ -149,23 +148,20 @@ tracks, and the third over the whole suite.
   engine checks' network, as the pass builds its table, crossings a bend
   shares with a listed jump are set aside, and none is blamed
   (`test_the_rate_check_catches_a_bend_whose_right_hand_side_jumps`,
-  `test_the_rate_check_keeps_a_bend_s_worst_crossing`). Listed as a bend,
-  `if(Xo > c, (Xo - c)/(Xo + c), 0)` is caught at both special draws and at
-  no draw by a random factor
-  (`test_the_rate_check_draws_parameters_at_special_values`). Run before
-  the seventh review's fixes, the check found no bend in the corpus whose
+  `test_the_rate_check_keeps_a_bend_s_worst_crossing`). Run before the
+  seventh review's fixes, the check found no bend in the corpus whose
   rates jump; the bends that review found (`abs(Xo - k)/(Xo - k)` and its
-  kin) are in no model on hand. Run at d0aa3e5a, before the pole rule, it
-  found three. One is real: the q-learning model's `max_q`, on whose
-  surface its choice of action, a logistic in `(Q1 - Q2)/temp`, steps
-  where temp is 0, at the draw of 0s. The pass now lists it as a jump. The
-  other two, BIOMD0000000474's `R16f` and `R17f` at the draw of -1, 0 and
-  1, are read wrong: each is `V*k*A*V*max(P*V - b, 0)/V`, continuous for
+  kin) are in no model on hand. Run at d0aa3e5a, with two more draws, one
+  of 0s and one of -1, 0 and 1, that the check has since dropped, it found
+  three. The q-learning model's `max_q` steps on its surface where temp is
+  0, as its choice of action is a logistic in `(Q1 - Q2)/temp`: the model's
+  singularity, which the table now reads as a bend (e56d786d). The other
+  two, BIOMD0000000474's `R16f` and `R17f` at the draw of -1, 0 and 1,
+  were read wrong: each is `V*k*A*V*max(P*V - b, 0)/V`, continuous for
   every value of V, k and b. The surface lay a hair from the walk's base,
   and the wide bracket ended there, where many species are 0 and a rate
   that is 1.7e27 at the bracket's other end is 0. The oracle now reads the
-  far change at a centered bracket too (c6cdae87), and at that draw both
-  now read as unchecked.
+  far change at a centered bracket too (c6cdae87).
 - **Mutants.** Each change is made in a copy and run against the tests.
   - The first version of the pass, 23 changes: a bend never or always found, a
     surface solved only for a name to the power 1, either kind of clock left
@@ -330,6 +326,66 @@ tracks, and the third over the whole suite.
     knot not read; the readers' continuity not read, or read at the first
     knot only; and a jump's condition that reads a table not read, always
     held, or never held.
+  - The ninth review's fixes and the three commits after them, 68 changes:
+    a power past a double's range raising, or one not finite kept; a node
+    ExprTk folds to NaN read as folded away; a built-in of numbers alone not
+    read as a parameter; a factor of parameters, or a negative power of
+    what may be 0, never a pole; a negative power, a division, a power a
+    parameter sets, `root`'s degree, or `cot` and its kin read as finite for
+    every value of the parameters, or a comparison read as not; only
+    parameters read as held where a quantity may be 0, a quantity never 0
+    read as shown not 0, or no factor read as one that may be; an inverse
+    power not read as never 0; a power's base, a built-in 0 at 0 or at 1, a
+    switched value, or a power of a sum never 0; a pole's argument not read
+    for a power a parameter sets, for `cot` and its kin, or for `root`'s
+    degree; a numerator's flat surfaces not read; a branch that takes a
+    pole in to one value always stepping, a flat one stepping, the other
+    branch matched at any of its leaves, or an `if` in it read as a leaf; a
+    value taken in still growing the walk; a body read as loud wherever its
+    pole is held, or never; a finite operation keeping a flat side, a value
+    made 0 on both sides read as a step, or a value the same on both sides
+    stepping where an ancestor folds it away; a quantity never or always
+    read as held, a held factor or time at one time not read as a
+    coefficient, or time read at one time never, wherever held, always, or
+    not where what a surface reads is unknown; a species never held, held
+    though it moves, or held though it steps; a step's need not read, read
+    with all that moves at once, or dropped; no step exempt for reading
+    nothing the bend reads, or one exempt though a run may tie what it
+    reads to what the bend reads; ties not read, a clock's not read, a
+    species the engine holds fixed tied, a live volume not read, or none; a
+    clock at rate 0 read as a constant, as time where read, or as moving
+    with time; an even power not read as not below 0, or a sum read as
+    positive with no term above 0; a negated quantity not read as not 0;
+    `atan2` never or always a step with no comparison, a quotient never
+    one, or a comparison not excused from one; and poles not sure carried.
+  - The reading in general (e56d786d) and the fixes of the tenth and
+    eleventh reviews, 59 changes. In the pass, 58, over the rules for a step
+    that lies on a bend's surface and one read apart from every bend; a
+    value put in on a part of a surface; a choice's sides; the signs of
+    constants; powers past a double's range; keys; functions read as loud;
+    what passes an infinite value on; drawn values and exact forms; calls to
+    a function the model does not define; the poles of `tan`, `sec` and
+    `tgamma`; kinks; folds; a table's knots; and the bound on step readings.
+    In the oracle, 1: no drawn parameters.
+  - The rules for what drawn values cannot speak for (fe72ec8f, 23a721a8,
+    bbb8db19), 46 changes, with the 16 of the fourteenth set that survived
+    it: `abs`, `hypot`, `floor` or `atan2` drawn; a factor to an even power,
+    a power of a sum, or a subtree kept whole not read as one that may be a
+    square; a log, `logn`'s base, `log1p`, `acos`, `asin`, `acosh` or
+    `atanh` drawn at its branch point, read at one of two, or with no shift
+    to the point; `atan` or `asinh` drawn where its argument may pass
+    infinity, a negative power or a subtree kept whole not read as one that
+    may, or a sum shown above 0 not excused; no root read for its zeros, or
+    a leaf that is not drawn read as drawn; any kink drawn, or the rest of a
+    product not read; no more draws; a call's side held, or its first other
+    factor only read; a step read beside the first bend only, beside none,
+    or beside every one; no bend read; a root's base never left undrawn, a
+    sum drawn, factors of either sign not counted, counted from three, or
+    counted with those above 0, or its factors not read; a root of a subtree
+    kept whole drawn, or no root read; a power spread over a product of
+    factors of either sign, kept whole only for three, or spread over a sum
+    beside a factor to an odd power or to an even one, or kept whole beside
+    an even one always; and a negative odd power read as not odd.
 
   In the first eight sets, the tests fail under each but three. One is the
   rule that a `%`'s divisor be shown not 0 for the `%` to be finite:
@@ -418,6 +474,43 @@ tracks, and the third over the whole suite.
   condition. The other changes nothing: a 0 at a knot kept as the number 0
   rather than as no term, which every rule reads as 0.
 
+  In the thirteenth, the ninth review's, fourteen survived at first. A test
+  added since catches a branch's value the same on both sides dropped where
+  the branch is flat, and the mutant that read every exit as loud led to
+  the fix for a function that takes its pole in (c1dddd14); the two that
+  replace it are caught. Twelve survive, and none changes a kind on the
+  1,692 forms built from the tests, each read with its species free and
+  held, or over the corpus. One changes nothing, as in the eleventh: what a
+  pole carries worked out for poles that are not sure, which is never read.
+  One matters only where a model writes a number that is not finite: a power
+  of numbers is past a double's range only where one of them is. For the
+  other ten, no form on hand reads differently, and the code is kept as the
+  reading the contract asks for.
+
+  In the fourteenth, nineteen survived at first. Tests added since catch
+  six: a multiplication passing an infinite value on, a constant or a draw
+  that is no number passing, every draw above 0, and a table's crossing not
+  read or its knots read at 0 only. Thirteen survive. Three only make the
+  pass more cautious: two read a constant's sign as one that may change,
+  which adds sides to read, and one draws an exact quantity too, which can
+  only take a proof away. Two matter only where a model writes a number
+  that is not finite, as in the thirteenth. One reads a value put into a
+  `delay`, and one a call to a function the model does not define, neither
+  of which a loader writes yet. For the other six, no form on hand reads differently, and the
+  code is kept as the reading the contract asks for.
+
+  In the fifteenth, of the 46 new changes, eight survived at first. Tests
+  added since catch two: a factor to an even power not read as one that
+  may be a square (`sqrt(c^2*d) + c*sqrt(d)` is 0 wherever c is below 0
+  and d above, which none of the first four draws reaches), and a negative
+  odd power read as not odd. Two only make the pass more cautious: steps
+  kept where no bend is near, and a root of a sum kept whole beside every
+  factor to an even power. One changes nothing: a quantity that holds a
+  `floor` holds a step, so it is never shown not 0 and never drawn. For
+  three, no form tried reads differently: `acos` read at one of its branch
+  points only, and `atanh` and `asinh` drawn. The ten of the fourteenth
+  that the set carries survive as they did there.
+
 ## Running it
 
 ```bash
@@ -440,12 +533,12 @@ model `Model.from_bngl` has loaded on this machine; the SBML directories are
 materialized locally (`rr_parity/materialize.py`,
 `benchmarks/suites/biomodels/fetch.py`). It runs in no CI leg. A run over all
 of them takes four to seven minutes on six workers (245 s at 362f7268, on
-a machine with little else running). The slowest table takes 0.9 s, and the
+a machine with little else running). The slowest table takes 1.5 s, and the
 slowest engine checks 1.1 s.
 
 ## The last run
 
-At 362f7268, 2026-12-05; the commits after it change docs only.
+At bbb8db19, 2026-12-06.
 3,870 files, each once by content. 3,832 loaded; the engine refused the other
 38, 34 SBML models and four networks, as in the expression tree's run.
 
@@ -455,7 +548,7 @@ At 362f7268, 2026-12-05; the commits after it change docs only.
 | models with switches | 1,009 |
 | switches | 8,685 |
 | surfaces they cross on | 4,325 |
-| ... jumps / bends | 8,040 / 645 |
+| ... jumps / bends | 8,001 / 684 |
 | ... reading parameters only / time / a clock / the state | 1,063 / 2,951 / 3,439 / 1,232 |
 | counter clocks (contract D7) | 18,608, 3,251 of them made by a reaction |
 | switches reading a delayed value | 0 |
@@ -468,22 +561,23 @@ Most counter clocks are species that no reaction changes, or that the engine
 holds fixed, which are clocks at rate 0. No model on hand reads a delayed value
 in a condition: no loader makes one yet (#525, #505).
 
-99 switches were bends in the run before, at c5d9ebb2, and are jumps here;
-none went the other way. 53 come from holding a kind to every value of the
-parameters (d0aa3e5a). In 33, an expression that holds the bend may jump, or
-not be finite, where a parameter is 0, as BIOMD0000000603 to 610's `Turgor`
-is read. In 16, a jump's condition holds the bend: the `floor` of
-BIOMD0000000408's `phase` reads `abs(time() - time_Jhyd_step)`, and so do
-the clock switches of the SIR networks. And 4 are BIOMD0000000429's two
-equalities of parameters, in each of its two copies. The other 46 come from
-the pole rule (b10b6dc5, db0114d7), where a step that a parameter of 0 makes
-falls on the bend: the q-learning network's, 9 in each of its two copies,
-whose choice of action is a logistic in `(Q1 - Q2)/temp`; 16 in
-cs_hash_function; 4 in each of BIOMD0000000075 and BIOMD0000000161, counting
-both copies; 2 in BIOMD0000000429; and 1 in MODEL0911047946. The q-learning
-network's is a step the rate check caught at the draw of 0s. For the others,
-the pass cannot show the right-hand side continuous for every value of the
-parameters, and lists the safe reading. No mark changed.
+Against the run at 362f7268, counted per file, 67 switches in 31 files are
+bends here that were jumps there, and 28 in 18 files the other way; no mark
+changed. Most of the first come from reading each kind for the form in
+general (e56d786d): a step that comes only where a parameter takes one value
+is the model's singularity, not a switch. So the q-learning network's 9 in
+each of its two copies, whose choice of action steps only where temp is 0,
+are bends, as are 16 in cs_hash_function and 2 in each copy of
+BIOMD0000000075 and BIOMD0000000161. Most of the second come from the
+ninth review's fixes (cc37328e), as MODEL0478740924's 5 and
+MODEL1006230121's 3; from showing a quantity not 0 only where drawn values
+agree (6116b23b), as the SIR networks' clock switches; from branch points
+that drawn values cannot speak for (23a721a8), as Tessi's; and from the
+rule that a root of a product of factors of either sign is not drawn
+(bbb8db19), which costs 9 Hill-type ratios in m_39ec0edc, BIOMD0000000429,
+BIOMD0000000613 and BIOMD0000000636, counting both copies of each BioModel.
+For each, the pass cannot show the right-hand side continuous in general,
+and lists the safe reading.
 
 ### What the engine found
 
@@ -496,23 +590,21 @@ parameters, and lists the safe reading. No mark changed.
 | clocks checked | 18,608 |
 | ... whose rate was not one number, or not 0 at rate 0 | 0 |
 | today's unit-rate counters that are no clock of the table | 0 |
-| comparisons listed as bends, probed | 398: 396 continuous, 2 unchecked |
+| comparisons listed as bends, probed | 427: 427 continuous |
 | ... whose `if` jumps | 0 |
-| comparisons listed as jumps, probed (at most 40 a model) | 2,817: 2,114 jump, 464 continuous, 82 unclear, 157 unchecked |
-| bends the rate check reads, at the model's parameters | 474: 433 continuous, 41 unchecked |
-| ... at four draws of the parameters | 1,896: 1,483 continuous, 413 unchecked |
+| comparisons listed as jumps, probed (at most 40 a model) | 2,788: 2,114 jump, 433 continuous, 82 unclear, 159 unchecked |
+| bends the rate check reads, at the model's parameters | 510: 481 continuous, 29 unchecked |
+| ... at two draws of the parameters | 1,020: 954 continuous, 66 unchecked |
 | ... whose right-hand side jumps | 0 |
-| crossings beside a listed jump, not read | 1,062 |
+| crossings beside a listed jump, not read | 438 |
 
 That most state switches move shows the probe moves what a run moves. A jump
 found continuous at the model's own parameters is the safe reading: the pass
-lists a jump wherever it cannot show the `if` continuous for every value. An
+lists a jump wherever it cannot show the `if` continuous in general. An
 `unclear` change shrinks with the bracket, but slower than a continuous one
 with a slope does; `unchecked` means the walk found no sign change that is a
 zero or a pole of the residual, or, for the rate check, none where the
-rates are finite. More are unchecked at the draws than at the model's
-parameters: where parameters are 0 or -1, a rate that divides by one is not
-finite.
+rates are finite.
 
 ### What each switch reads, by the list of today's that holds it
 
