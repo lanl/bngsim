@@ -293,10 +293,10 @@ The archive is one `.npz` per job. It holds:
 - **the network:** the `.net` BNG2.pl generated, or its failure;
 - **the reference's side:** run_network's trajectory, or for a carry-over model the native BNG2.pl protocol's, or the exception it raised;
 - **a `meta` record of what the entry is valid for.** That is checked in two places:
-  - the inputs, before the network is read: the BNGL file's and any injected action block's sha256, and the tolerances forced on both engines;
+  - the inputs, before the network is read: the BNGL file's and any injected action block's sha256, the tolerances forced on both engines, and the BioNetGen version that made the entry, which must be the one the nightly compares against (`REFERENCE_BNG_VERSION` in `_bng_common.py`, the release the workflow's `BNG_URL` fetches);
   - the spec derived from them: interval, steps, tolerances, and single- or multi-segment mode.
 
-An entry matching neither is never compared. The row is REFERENCE_FAILED, `archive_stale`; an entry that cannot be read is `archive_unreadable`, the same row. Beside the identity an entry records the reference engine's version and the harness's git revision at recording; a replayed row reports the archived version in `versions.bng`. `ARCHIVE_FORMAT` must be bumped when the harness's own network rules change (the state prefix, the netgen caps, an injected `generate_network`), because the archived `.net` was made under the recording run's rules. On six fast models, one of them carry-over, a replay with no BNG2.pl or run_network reachable gave the live run's outcome, value and comment on every job.
+An entry matching neither is never compared. The row is REFERENCE_FAILED, `archive_stale`; an entry that cannot be read is `archive_unreadable`, the same row. So an archive recorded with another BioNetGen, or kept across a move of the pin, replays as `archive_stale`, and a move of the pin needs no `ARCHIVE_FORMAT` bump. Beside the identity an entry records the harness's git revision at recording; a replayed row reports the archived BioNetGen version in `versions.bng`. `ARCHIVE_FORMAT` must be bumped when the harness's own network rules change (the state prefix, the netgen caps, an injected `generate_network`), because the archived `.net` was made under the recording run's rules. On six fast models, one of them carry-over, a replay with no BNG2.pl or run_network reachable gave the live run's outcome, value and comment on every job.
 
 In CI the nightly replays this archive Monday to Saturday (both the interpreter and the compiled arm read it) and runs BNG2.pl live on Sundays; recording and publishing it, and what may go in it, are in [`nightly/README.md`](../nightly/README.md#the-reference-archive-issue-805).
 
@@ -418,8 +418,10 @@ given longer, the legacy run might have finished.
 
 An entry is used only while it still describes the job: the BNGL's and any
 injected action block's sha256, `--n-rep`, `--seed-base` and (NF) `--nf-bscb`
-and how the harness calls NFsim (`NF_REFERENCE_CALL`, raised by #1549) must match, and so must the run derived from the artifact (interval, steps,
-molecule limit, segment mode). Otherwise, or with no entry, the row is
+and how the harness calls NFsim (`NF_REFERENCE_CALL`, raised by #1549 and #2173)
+must match, the BioNetGen that recorded it must be the one the nightly compares
+against (`REFERENCE_BNG_VERSION` in `_bng_common.py`), and the run derived from the
+artifact (interval, steps, molecule limit, segment mode) must match too. Otherwise, or with no entry, the row is
 `archive_stale` and names what changed; an entry that cannot be read at all is
 `archive_unreadable`. All three kinds of row are `REFERENCE_FAILED`, carry the
 kind in `reference_refusal`, and are never compared; re-record to clear them.

@@ -593,15 +593,20 @@ def _compare_ode_multiseg(bn, rn, *, atol=None) -> tuple[str, float, str, str, f
 # entry that matches neither the job nor its spec is stale and never compared:
 # the row is REFERENCE_FAILED, ``archive_stale``; one that cannot be read at all
 # is ``archive_unreadable``, the same row, rather than a worker death blamed on
-# bngsim. Beside the identity, an entry records the reference engine's version
-# (``reference_version``, #805's item 1) and the harness's git revision when it
-# was recorded; a replayed row reports the archived version as the reference's.
+# bngsim. The input identity's ``reference_version`` is BioNetGen's (#805's item
+# 1): a recording writes the version it ran, and a replay asks for
+# ``_bng_common.REFERENCE_BNG_VERSION``, the nightly's pin, so a move of the pin
+# makes the archive stale by itself (#2173). Beside the identity, an entry records
+# the harness's git revision when it was recorded; a replayed row reports the
+# archived version as the reference's.
 # ARCHIVE_FORMAT is bumped where the harness's own network rules change (the
 # state prefix, the netgen caps, an injected generate_network), since the
 # archived ``.net`` was made under the rules of the recording run.
 # 2: the file name carries a hash of the key, so two keys that sanitize alike
 # no longer share a file. 3 (#2173): BioNetGen 2.9.5 replaced 2.9.3 as the
 # reference, so an older entry's .net and trajectory are another BioNetGen's.
+# Since then the identity names the BioNetGen too, so a later move of the pin
+# needs no new format.
 ARCHIVE_FORMAT = 3
 
 
@@ -616,7 +621,9 @@ def _sha256(text: str | None) -> str | None:
 
 
 def archive_input_identity(spec: dict, bngl_text: str) -> dict:
-    """The job's inputs an archived reference is valid for."""
+    """The job's inputs an archived reference is valid for, with the BioNetGen it
+    comes from: the one that runs, or on a replay the nightly's
+    (:func:`_bng_common.archive_reference_version`)."""
     return {
         "format": ARCHIVE_FORMAT,
         "model_id": spec["model_id"],
@@ -625,6 +632,7 @@ def archive_input_identity(spec: dict, bngl_text: str) -> dict:
         "inject_sha256": _sha256(spec.get("inject")),
         "rtol": float(spec["rtol"]),
         "atol": float(spec["atol"]),
+        "reference_version": spec.get("archive_bng_version"),
     }
 
 
@@ -757,7 +765,6 @@ def _worker(spec: dict, q) -> None:
             return
     elif record_to:
         record = archive_input_identity(spec, bngl_text)
-        record["reference_version"] = versions.bng_version(spec.get("bng2_pl"))
         record["harness_git_rev"] = git_rev(str(HERE))
 
     # GH #177/#179: the pre-representative setParameter/setConcentration state. A
@@ -1220,6 +1227,11 @@ def main() -> int:
         bng2_pl, run_network_bin = None, None
     else:
         bng2_pl, run_network_bin = _resolve_bng_tools()
+    # The BioNetGen an archive entry names: the one that runs, or on a replay the
+    # nightly's pin, so an entry another BioNetGen recorded is stale.
+    archive_bng_version = bc.archive_reference_version(
+        bng2_pl, replay=bool(args.reference_archive)
+    )
 
     jobs_path = Path(args.jobs).resolve()
     if not jobs_path.exists():
@@ -1298,6 +1310,7 @@ def main() -> int:
                 "codegen": bool(args.codegen),
                 "reference_archive": args.reference_archive or None,
                 "write_reference_archive": args.write_reference_archive or None,
+                "archive_bng_version": archive_bng_version,
             }
         )
 

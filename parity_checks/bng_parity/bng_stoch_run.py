@@ -697,21 +697,26 @@ def _run_escalation(
 # fallback oracle — each keyed by what it was asked for. A later run replays from
 # that record with neither BNG2.pl nor the legacy binary installed. An entry whose
 # inputs no longer match the job (the BNGL's and any injected action block's
-# sha256, replicates, seed base, NF binding mode, how NFsim is called) or whose derived run (interval,
-# steps, molecule limit, segment mode) differs is stale (``archive_stale``); one
+# sha256, replicates, seed base, NF binding mode, how NFsim is called, the
+# BioNetGen that made it) or whose derived run (interval, steps, molecule limit,
+# segment mode) differs is stale (``archive_stale``); one
 # that cannot be read at all is ``archive_unreadable``. A replay that asks for an
 # ensemble the recorded run never ran, or for a failure recorded under a shorter
 # timeout than the replay allows (given longer, the legacy run might have
 # finished), is ``archive_unreplayable``. None is compared: all are
-# REFERENCE_FAILED. Beside the identity, an entry records BioNetGen's version
-# (``reference_version``) and the harness's git revision; a replayed row reports
-# the archived version as the reference's. Recording never changes a live
+# REFERENCE_FAILED. The identity's ``reference_version`` is BioNetGen's: a
+# recording writes the version it ran, and a replay asks for
+# ``_bng_common.REFERENCE_BNG_VERSION``, the nightly's pin, so a move of the pin
+# makes the archive stale by itself. Beside the identity, an entry records the
+# harness's git revision; a replayed row reports the archived version as the
+# reference's. Recording never changes a live
 # verdict: an entry that cannot be written is reported on stderr, and the row is
 # what the live run made it.
 # 2: the file name carries a hash of the key, so two keys that sanitize alike
 # no longer share a file. 3 (#2173): BioNetGen 2.9.5 (NFsim 2.0.1) replaced 2.9.3
 # (NFsim 1.14.3) as the reference, so an older entry's .net or BNG-XML and its
-# ensembles are another BioNetGen's.
+# ensembles are another BioNetGen's. Since then the identity names the BioNetGen
+# too, so a later move of the pin needs no new format.
 ARCHIVE_FORMAT = 3
 # How this runner calls the legacy NFsim, part of an NF entry's identity. An entry
 # without it (absent, 1) was recorded with ``-cb`` only for a model with a Species
@@ -742,7 +747,9 @@ def _json_bytes(obj) -> np.ndarray:
 
 
 def archive_identity(spec: dict, bngl_text: str) -> dict:
-    """The job's inputs an archived reference is valid for."""
+    """The job's inputs an archived reference is valid for, with the BioNetGen it
+    comes from: the one that runs, or on a replay the nightly's
+    (:func:`_bng_common.archive_reference_version`)."""
     return {
         "format": ARCHIVE_FORMAT,
         "model_id": spec["model_id"],
@@ -753,6 +760,7 @@ def archive_identity(spec: dict, bngl_text: str) -> dict:
         "seed_base": int(spec["seed_base"]),
         "nf_bscb": bool(spec["nf_bscb"]) if spec["track"] == "nf" else None,
         "nf_reference_call": NF_REFERENCE_CALL if spec["track"] == "nf" else None,
+        "reference_version": spec.get("archive_bng_version"),
     }
 
 
@@ -781,7 +789,6 @@ class Legacy:
         self.identity = archive_identity(spec, bngl_text)
         self.meta = {**self.identity, "calls": {}}
         if record_to:
-            self.meta["reference_version"] = versions.bng_version(spec.get("bng2_pl"))
             self.meta["harness_git_rev"] = git_rev(str(HERE))
         self.arrays: dict[str, tuple] = {}
         self.stale = ""
@@ -1699,6 +1706,11 @@ def main() -> int:
 
     track = args.track
     bng2_pl, legacy_bin = (None, None) if args.reference_archive else _resolve_bng_tools(track)
+    # The BioNetGen an archive entry names: the one that runs, or on a replay the
+    # nightly's pin, so an entry another BioNetGen recorded is stale.
+    archive_bng_version = bc.archive_reference_version(
+        bng2_pl, replay=bool(args.reference_archive)
+    )
     legacy_label = TRACKS[track]["legacy_label"]
 
     jobs_path = Path(args.jobs).resolve()
@@ -1781,6 +1793,7 @@ def main() -> int:
                 "inject": bc.injected_action_block(j.overrides),
                 "reference_archive": args.reference_archive or None,
                 "write_reference_archive": args.write_reference_archive or None,
+                "archive_bng_version": archive_bng_version,
             }
         )
 

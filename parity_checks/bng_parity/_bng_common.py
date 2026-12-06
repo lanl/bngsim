@@ -70,6 +70,7 @@ _PARITY_CHECKS = Path(__file__).resolve().parent.parent
 if str(_PARITY_CHECKS) not in sys.path:
     sys.path.insert(0, str(_PARITY_CHECKS))
 
+from _core import versions  # noqa: E402
 from _core.work import work_counters  # noqa: E402
 from rr_parity import _rr_common as _rc  # noqa: E402
 
@@ -94,6 +95,21 @@ DEFAULT_RTOL = 1e-8
 # requires a step count; BNG defaults a bare simulate to 1, which is a degenerate
 # 2-point trajectory — useless for a parity check, so we sample a real curve).
 DEFAULT_N_STEPS = 50
+
+# The BioNetGen the nightly compares against: the release its BNG_URL fetches
+# (nightly-parity.yml; a test holds the two together). A bng track's archive entry
+# names in its identity the BioNetGen that recorded it, and a replay asks for this
+# one, so an entry recorded with another BioNetGen, or kept across a move of the
+# pin, is archive_stale rather than this release's reference (#2173).
+REFERENCE_BNG_VERSION = "2.9.5"
+
+
+def archive_reference_version(bng2_pl: str | None, *, replay: bool) -> str | None:
+    """The BioNetGen version a bng runner gives its jobs' archive identity
+    (``spec["archive_bng_version"]``): on a replay the one the nightly compares
+    against (:data:`REFERENCE_BNG_VERSION`), otherwise the one ``bng2_pl``
+    belongs to, which a recording writes into its entries."""
+    return REFERENCE_BNG_VERSION if replay else versions.bng_version(bng2_pl)
 
 
 # --------------------------------------------------------------------------- #

@@ -89,6 +89,10 @@ def test_the_inputs_and_the_spec_are_both_checked():
     assert B._stale_fields(
         recorded, B.archive_input_identity({**SPEC, "inject": "simulate(...)"}, "model text")
     ) == ["inject_sha256"]
+    # The BioNetGen that made the entry is part of it (#2173).
+    assert B._stale_fields(
+        recorded, B.archive_input_identity({**SPEC, "archive_bng_version": "2.9.5"}, "model text")
+    ) == ["reference_version"]
     spec_id = B.archive_spec_identity(ODE, False)
     assert B._stale_fields(spec_id, B.archive_spec_identity({**ODE, "n_steps": 20}, False)) == [
         "n_steps"
@@ -102,6 +106,18 @@ def _bng_available() -> bool:
         from _core import resolve_bng
 
         return resolve_bng().ok
+    except Exception:
+        return False
+
+
+def _bng_is_the_pinned_one() -> bool:
+    """A replay asks for the nightly's BioNetGen, so only a recording made with it
+    replays (an older one is archive_stale, as the faked tests below check)."""
+    try:
+        from _core import resolve_bng
+
+        r = resolve_bng()
+        return B.versions.bng_version(str(r.bng2_pl)) == B.bc.REFERENCE_BNG_VERSION
     except Exception:
         return False
 
@@ -141,6 +157,10 @@ def _run(tmp_path, models, *args, env=None):
 
 
 @pytest.mark.skipif(not _bng_available(), reason="recording needs BNG2.pl and run_network")
+@pytest.mark.skipif(
+    not _bng_is_the_pinned_one(),
+    reason=f"a replayable recording needs BioNetGen {B.bc.REFERENCE_BNG_VERSION}",
+)
 def test_a_replay_without_bng_reproduces_the_live_verdicts(tmp_path):
     """akt-signaling runs one segment; sonic-hedgehog-gradient carries state
     across its protocol's segments, so its reference is BNG2.pl's own protocol."""
@@ -214,6 +234,7 @@ def _spec(tmp_path, **changes):
         "run_network_bin": None,
         "inject": None,
         "codegen": False,
+        "archive_bng_version": B.bc.REFERENCE_BNG_VERSION,
         **changes,
     }
 
@@ -224,7 +245,7 @@ def _worker_row(spec):
     return q.rows[0]
 
 
-def _record(tmp_path, monkeypatch, scale=1.0, failure=None):
+def _record(tmp_path, monkeypatch, scale=1.0, failure=None, **changes):
     """A live run with the tools faked; returns the archive directory."""
     arch = tmp_path / "arch"
 
@@ -243,8 +264,7 @@ def _record(tmp_path, monkeypatch, scale=1.0, failure=None):
 
     monkeypatch.setattr(B.bc, "generate_network", generate_network)
     monkeypatch.setattr(B.bc, "run_network_ode", run_network_ode)
-    monkeypatch.setattr(B.versions, "bng_version", lambda bng2_pl=None: "2.9.3-test")
-    live = _worker_row(_spec(tmp_path, write_reference_archive=str(arch)))
+    live = _worker_row(_spec(tmp_path, write_reference_archive=str(arch), **changes))
     return arch, live
 
 
@@ -269,8 +289,8 @@ def test_a_replay_reproduces_the_live_verdict_without_the_tools(tmp_path, monkey
     )
     rn = row["timing"]["run_network"]
     assert rn["replayed_from_archive"] is True
-    assert rn["reference_version"] == "2.9.3-test"
-    assert row["reference_version"] == "2.9.3-test"
+    assert rn["reference_version"] == B.bc.REFERENCE_BNG_VERSION
+    assert row["reference_version"] == B.bc.REFERENCE_BNG_VERSION
     assert row["timing"]["spec"]["mode"] == "single_segment"
 
 
@@ -305,6 +325,18 @@ def test_a_stale_or_missing_entry_is_never_compared(tmp_path, monkeypatch):
         _spec(tmp_path, reference_archive=str(arch), key="other:ode", model_id="other")
     )
     assert "archive_stale: no entry for this job" in row["exception"]
+
+
+def test_an_entry_another_bionetgen_recorded_is_never_compared(tmp_path, monkeypatch):
+    """The identity names the BioNetGen that recorded the entry, and a replay asks
+    for the nightly's (#2173). An archive recorded with the parity group's 2.9.3,
+    or kept across a move of the pin, is no reference for this one."""
+    arch, live = _record(tmp_path, monkeypatch, archive_bng_version="2.9.3")
+    assert live["status"] == "pass"
+    _block_tools(monkeypatch)
+    row = _worker_row(_spec(tmp_path, reference_archive=str(arch)))
+    assert row["status"] == "reference_failed"
+    assert "archive_stale: the job's reference_version changed" in row["exception"]
 
 
 def test_an_unreadable_entry_is_the_archive_s_fault(tmp_path, monkeypatch):
