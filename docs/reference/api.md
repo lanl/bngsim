@@ -69,8 +69,9 @@ Constructor:
   `"jax"`), `codegen` (bool or `None`), `sensitivity_params` (list[str])
 
   `codegen=True` compiles the model as built, whatever it was loaded from;
-  `None` (the default) compiles every model, or those of at least
-  `BNGSIM_CODEGEN_THRESHOLD` species where that is set (`256` was the default
+  `None` (the default) compiles every model where a C compiler builds, and
+  otherwise those of at least 256 species with the MIR JIT;
+  `BNGSIM_CODEGEN_THRESHOLD` sets the size for both (`256` was the default
   through 0.19). `jacobian="jax"` differentiates a JAX RHS built from the model; a
   model it does not implement (a compartment size that is a parameter, as in
   every SBML model, amount-valued species, rate rules, `rateOf`, table

@@ -403,9 +403,10 @@ dense or more, takes KLU instead when its estimated LU fill is at most 25% of
 n² and the analytical Jacobian is in use. On the benchmark models
 it moved (14 to 109 species) a compiled run took 0.42x to 0.87x of its dense
 time, and an interpreted one 0.62x to 0.96x. The bound is set by a model of 82
-species with a fill of 0.28, which is 1.37x slower on KLU. A model the LU-fill
-test above sends to the BLAS dense factor stays there. The fill of n species is
-at least 1/n, so nothing under 4 species moves.
+species with a fill of 0.28, which is 1.37x slower on KLU. On a build with a
+BLAS dense factor, a model of 256 to 5,000 species with a fill of 10% or more
+keeps its route: that is the LU-fill test's range. The fill of n species is at
+least 1/n, so nothing under 4 species moves.
 
 Overrides:
 

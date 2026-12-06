@@ -26,8 +26,15 @@ result = sim.run(t_span=(0, 100), n_points=101)
   time (geometric mean), and it was faster on 40 of them. The
   compile is paid once per model per machine: the library is cached on disk.
   Below 256 species it took a median 0.56 s at `-O3` (0.15 to 5.2 s), and 11 to
-  30 s on models of 356 to 870 species. `BNGSIM_CODEGEN_THRESHOLD=256` compiles
+  30 s on models of 356 to 870 species. A few models take minutes: over 1,247
+  BioModels the median was 0.6 s, and four took more than 100 s. For one run of
+  such a model, pass `codegen=False`. `BNGSIM_CODEGEN_THRESHOLD=256` compiles
   only models of 256 species or more, the default through 0.19.
+- Where no C compiler can build, `codegen=None` compiles models of 256 species
+  or more with the MIR JIT (below), and runs smaller ones on the interpreter.
+  MIR keeps no compiled code past the solver that made it, so it would compile a
+  small model again for every `run_batch` row, `parameter_scan` point and
+  `steady_state()` call. `BNGSIM_CODEGEN_THRESHOLD` sets this size too.
 - `codegen=True` compiles, or raises: `bngsim.CodegenDeclinedError` if codegen
   declines the model, and `RuntimeError` or `bngsim.CodegenToolchainError` if
   the build fails.
@@ -263,7 +270,7 @@ refused before its source is generated, and strict mode raises for those too.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `BNGSIM_CODEGEN_THRESHOLD` | `0` | Species count at which `codegen=None` compiles a model. `256` was the default through 0.19. |
+| `BNGSIM_CODEGEN_THRESHOLD` | `0` | Species count at which `codegen=None` compiles a model (`256` for the MIR JIT where no C compiler builds). `256` was the default through 0.19. Set, it applies to both. |
 | `BNGSIM_NO_CODEGEN` | unset | Set it, and `codegen=None` never compiles a model. |
 | `BNGSIM_CODEGEN_CACHE_DIR` | `~/.cache/bngsim/codegen` | The cache directory. Python reads it once at import; the `BNGSIM_SSA_PROP_CC=1` ablation reads it at each compile. |
 | `BNGSIM_CODEGEN_STRICT` | off | `1` makes a failed automatic build raise instead of falling back. Empty, `0`, `false`, `no` and `off` are off. A decline still falls back. |

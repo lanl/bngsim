@@ -107,9 +107,9 @@ inline bool lu_fill_matters(const JacobianSparsity &sp, int ns) {
 #endif
 }
 
-// Is this a model on which the BLAS dense factor beats KLU by the fill test: a
-// build that links one, LU_FILL_DENSE_MIN_N to LU_FILL_DENSE_MAX_N species, an
-// estimated fill of at least LU_FILL_DENSE_MIN?
+// Is this model in the range where the fill test above measured the BLAS dense
+// factor faster than KLU: a build that links one, LU_FILL_DENSE_MIN_N to
+// LU_FILL_DENSE_MAX_N species, an estimated fill of at least LU_FILL_DENSE_MIN?
 inline bool blas_dense_beats_klu(int ns, double lu_fill) {
     return lapack_dense_available() && ns >= LU_FILL_DENSE_MIN_N && ns <= LU_FILL_DENSE_MAX_N &&
            lu_fill >= LU_FILL_DENSE_MIN;
@@ -129,9 +129,11 @@ inline bool blas_dense_beats_klu(int ns, double lu_fill) {
 //   * the analytical Jacobian is complete and requested (auto / analytical), as
 //     for the fill test above. On KLU the only other Jacobian is the colored
 //     difference quotient, which was not measured on these models;
-//   * the fill test above would not prefer the BLAS dense factor
-//     (blas_dense_beats_klu): on a build with one, from 256 to 5,000 species,
-//     a fill of 10% or more stays dense.
+//   * the model is not in the fill test's range (blas_dense_beats_klu: a build
+//     with a BLAS dense factor, 256 to 5,000 species, a fill of 10% or more),
+//     where KLU was measured slower than a dense factor. Such a model keeps the
+//     route it had (for one the density test keeps dense, the built-in dense
+//     LU); moving it was not measured.
 // The bound is set by two models: Rukhlenko 2022 TrkA (82 species, density
 // 0.153, fill 0.28) is 1.37x slower on KLU, so 0.30 would be too high; Barua 2007
 // SHP2 (149 species, density 0.072, fill 0.26) is on KLU by the density test, and
