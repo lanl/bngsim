@@ -20,20 +20,18 @@ braced blocks of their own. One model cannot hold both: an MM reaction's
 sensitivity terms need the analytical Jacobian plan, which a Functional rate law
 leaves unavailable.
 
-The mir.yml leg runs this file with ``BNGSIM_CODEGEN_JIT=mir``: there the run
-through a Simulator compiles the blocks with MIR, and the rest with cc.
+These tests build with cc whatever the backend; test_chunked_dfdp_run.py runs the
+blocks end to end through a Simulator, so on mir.yml's leg MIR compiles them.
 """
 
 from __future__ import annotations
 
 import ctypes
 import hashlib
-import os
 import random
 import re
 
 import bngsim
-import numpy as np
 import pytest
 from bngsim import _codegen as cg
 
@@ -181,10 +179,11 @@ class TestTheShape:
             )
             assert len(blocks) > 1
             got: dict[int, list[str]] = {}
+            # No derivative here reads func[]: the functions are inlined before
+            # they are differentiated. test_codegen_sens_obs_func.py's chunked
+            # case gives the blocks a func[] term of its own.
             for signature, body in blocks:
-                for array in ("obs", "func"):
-                    wanted = f"const double* {array}" in header
-                    assert (f"const double* {array}" in signature) is wanted
+                assert ("const double* obs" in signature) is ("const double* obs" in header)
                 for pidx, lines in _cases(body).items():
                     got.setdefault(pidx, []).extend(lines)
             want = _cases(function.split("/* Zero fixed species */", 1)[0])
@@ -279,46 +278,3 @@ def test_the_chunked_switch_gives_the_flat_ones_numbers(model, tmp_path, monkeyp
             assert chunked.term_scale(y, p, iP) == flat.term_scale(y, p, iP)
             seen += any(column)
     assert seen  # the comparison is of columns that are not all zero
-
-
-def _has_backend() -> bool:
-    return _has_cc() or bool(getattr(bngsim, "HAS_MIR", False))
-
-
-@pytest.mark.skipif(not _has_backend(), reason="no codegen backend available")
-def test_a_sensitivity_run_gives_the_flat_ones_numbers(net, tmp_path, monkeypatch):
-    """End to end, through a Simulator, on the backend it picks: MIR on the
-    mir.yml leg (``BNGSIM_CODEGEN_JIT=mir``), cc elsewhere. The source each run
-    built is caught on its way to the backend."""
-    built: list[str] = []
-    generate = cg.generate_combined_from_model
-
-    def spy(*args, **kwargs):
-        out = generate(*args, **kwargs)
-        built.append(out[0])
-        return out
-
-    monkeypatch.setattr(cg, "generate_combined_from_model", spy)
-    monkeypatch.setenv("BNGSIM_CODEGEN_CHUNK_SIZE", "4")
-
-    def run(chunked: bool):
-        monkeypatch.setenv("BNGSIM_CODEGEN_CHUNK", "on" if chunked else "off")
-        cache = tmp_path / ("chunked" if chunked else "flat")
-        cache.mkdir()
-        monkeypatch.setattr(cg, "CACHE_DIR", cache)
-        built.clear()
-        model = bngsim.Model.load(str(net))
-        sim = bngsim.Simulator(model, method="ode", sensitivity_params=model.primary_param_names)
-        result = sim.run(t_span=(0.0, 5.0), n_points=11)
-        (src,) = built
-        assert "bngsim_codegen_sens_rhs" in src
-        assert ("dfdp_blk_000(" in src) is chunked and ("dfdp_ts_blk_000(" in src) is chunked
-        return sim.codegen_backend, np.asarray(result.sensitivities), np.asarray(result.species)
-
-    flat, chunked = run(False), run(True)
-    assert chunked[0] == flat[0] != "exprtk"
-    if os.environ.get("BNGSIM_CODEGEN_JIT") == "mir":
-        assert chunked[0] == "mir"
-    assert np.any(flat[1])
-    assert np.array_equal(chunked[1], flat[1])
-    assert np.array_equal(chunked[2], flat[2])
