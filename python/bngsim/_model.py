@@ -2744,7 +2744,17 @@ class Model:
         (issue #1528). Run it with ``carry_sensitivities=True`` instead, as
         BNGL's ``simulate; setConcentration(...); simulate`` needs: the other
         species start from the ``dx/dθ`` the last run left, and this one from
-        0, or from the row :meth:`declare_ic_sensitivity` gives (issue #1950).
+        the row :meth:`declare_ic_sensitivity` gives after the write (issue
+        #1950). The write alone cannot know this one's row: a number may be a
+        dose, whose row is 0, a value computed from a differentiated parameter,
+        or one computed from the carried state, such as
+        ``get_concentration(name) + 5``, whose row is the carried one. So the
+        next ``run(carry_sensitivities=True)`` raises until you say:
+        ``declare_ic_sensitivity({name: {}})`` for a dose, its derivatives for
+        a value computed from a differentiated parameter, or
+        :meth:`add_concentration` for an increment, which keeps the row (issue
+        #2194). Even a write of the value the species holds does: ``L := L0``
+        where both are 0 has ``∂L/∂L0 = 1``, whatever row the last run left.
         """
         value = float(value)
         name = self._species_call(name, lambda n: self._core.set_concentration(n, value), value)[0]
@@ -2760,6 +2770,61 @@ class Model:
             # hook installed (issue #111): there the write drops the seed, where
             # elsewhere it replaces only this species' row (issue #1950).
             self._core.set_pending_sensitivity_seed(np.zeros((0, 0), dtype=np.float64), [])
+
+    def add_concentration(self, name: str, amount: float) -> None:
+        """Add *amount* to a species' concentration.
+
+        Parameters
+        ----------
+        name : str
+            Species name, as for :meth:`set_concentration`.
+        amount : float
+            Amount to add, in the species' units; negative to take some away.
+
+        Raises
+        ------
+        ModelError
+            If the species name is not found.
+
+        Notes
+        -----
+        Implements BNG ``addConcentration("name", amount)``. The species is set
+        to ``get_concentration(name) + amount`` as :meth:`set_concentration`
+        sets it, but keeps its forward-sensitivity row, since
+        ``∂(x + c)/∂θ = ∂x/∂θ`` (issue #2194). On a state a sensitivity run
+        advanced, that is its row of the ``dx/dθ`` the run left, which the next
+        ``run(carry_sensitivities=True)`` starts from: BNGL's ``simulate;
+        addConcentration("A()", 5); simulate``. On a model no run has moved, it
+        is the row its initial condition gives, or the one
+        :meth:`declare_ic_sensitivity` gave. Inside a
+        :meth:`Simulator.parameter_scan` ``on_point`` hook the scan measures the
+        row, as it does for any write there.
+        """
+        amount = float(amount)
+        name, value = self._species_call(name, self._core.get_concentration)
+        value = float(value) + amount
+        core = self._core
+        if self._ic_write_log is not None:
+            self.set_concentration(name, value)
+            return
+        declared = self._declared_ic_sens.get(name)
+        if core.has_pending_sensitivity_seed:
+            seed = np.array(core.pending_sensitivity_seed(), dtype=np.float64)
+            columns = list(core.pending_sensitivity_seed_param_names)
+            self.set_concentration(name, value)
+            # The write left this species' row unknown; it is the one it had.
+            core.set_pending_sensitivity_seed(seed, columns)
+        else:
+            row = declared
+            if row is None:
+                row = self.effective_ic_sensitivity().get(name)
+            self.set_concentration(name, value)
+            # Declared even where it is empty: a sum that lands back on the
+            # species' initial value would otherwise put that IC's row back.
+            self._declared_ic_sens[name] = dict(row or {})
+            return
+        if declared is not None:
+            self._declared_ic_sens[name] = declared
 
     def _start_set(
         self,

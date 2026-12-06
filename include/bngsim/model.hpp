@@ -999,8 +999,9 @@ class NetworkModel {
     // captured by the simulator at the end of a parameter-sensitivity run. The
     // accompanying parameter-name vector identifies the columns and must match
     // the next run's sensitivity_params for the seed to be consumed. Empty when
-    // no seed is pending. set_concentration() zeroes the written species' row
-    // (issue #1950); set_state_from() clears it, and so does
+    // no seed is pending. set_concentration() leaves the written species' row
+    // unknown (NaN) (issues #1950, #2194);
+    // set_state_from() clears it, and so does
     // any non-sensitivity run (which advances state without tracking dx/dθ,
     // invalidating the seed); reset() re-seeds it from the IC baseline's own
     // derivative when there is one and clears it otherwise, and
