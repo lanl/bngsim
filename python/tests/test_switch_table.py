@@ -1318,6 +1318,19 @@ def test_a_bend_in_time_stays_a_bend_where_nothing_steps_on_its_surface(rate):
     assert all(s.kind == "bend" for s in on_time), [(_residual(s), s.kind) for s in table]
 
 
+def test_a_bend_is_a_jump_once_the_step_readings_run_out(monkeypatch):
+    # Two steps that read X, at X = d and at X = n, each read against X = c:
+    # with a reading for each, the bend stays a bend; with one, the second
+    # step is not read, and the bend is a jump, a restart, never a step missed.
+    import bngsim._switch_table as st
+
+    rate = "if(X > c, X - c, 0) + tanh(1/(X - d)) + tanh(1/(X - n))"
+    monkeypatch.setattr(st, "_MAX_STEP_PROOFS", 2)
+    assert [s.kind for s in _table(rate)] == ["bend"]
+    monkeypatch.setattr(st, "_MAX_STEP_PROOFS", 1)
+    assert [s.kind for s in _table(rate)] == ["jump"]
+
+
 @pytest.mark.parametrize(
     "rate",
     [
