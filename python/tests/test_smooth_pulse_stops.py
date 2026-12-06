@@ -351,3 +351,86 @@ def test_a_counter_an_event_resets_is_stopped_on_once_and_says_so():
         )
     y = list(m._core.species_names).index("Y")
     assert float(np.asarray(r.species)[-1, y]) == pytest.approx(EXACT, rel=1e-6)
+
+
+class _CountingScan:
+    """The bump-call pattern, counting the texts it is asked to search."""
+
+    def __init__(self, pattern):
+        self.pattern = pattern
+        self.searched = 0
+
+    def search(self, text):
+        self.searched += 1
+        return self.pattern.search(text)
+
+    def finditer(self, text):
+        return self.pattern.finditer(text)
+
+
+@pytest.fixture
+def scan(monkeypatch):
+    import bngsim._smooth_pulses as spm
+
+    counting = _CountingScan(spm._BUMP_CALL)
+    monkeypatch.setattr(spm, "_BUMP_CALL", counting)
+    return counting
+
+
+def test_a_model_with_no_bump_call_is_scanned_once(tmp_path, scan):
+    """Issue #2165: every run copied every function's text out of the core and
+    searched it again, to find no pulse: 0.13 ms a run on BIOMD0000000575's 124
+    functions and 0.73 ms on BIOMD0000001065's 966."""
+    m = _functions(tmp_path, "g() kx*Xo", "f() g()/(1+Xo)")
+    assert smooth_pulse_stops(m._core, 0.0, 30.0) == []
+    assert scan.searched == 2
+    assert smooth_pulse_stops(m._core, 0.0, 30.0) == []
+    assert smooth_pulse_stops(m._core, 5.0, 60.0) == []
+    assert scan.searched == 2
+
+
+def test_runs_of_a_model_with_no_bump_call_scan_it_once(tmp_path, scan):
+    m = _functions(tmp_path, "g() kx*Xo", "f() g()/(1+Xo)")
+    sim = bngsim.Simulator(m, method="ode")
+    first = sim.run(t_span=(0, 30), n_points=4)
+    m.reset()
+    second = sim.run(t_span=(0, 30), n_points=4)
+    assert scan.searched == 2
+    np.testing.assert_array_equal(first.species, second.species)
+
+
+def test_a_model_with_a_bump_is_scanned_once_and_keeps_its_stop(model, scan):
+    m = model(GAUSS, 0.5)
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 30.0)] == [25.0]
+    first = scan.searched
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 30.0)] == [25.0]
+    assert scan.searched == first
+    # Another span is resolved again, from the texts read the first time.
+    assert smooth_pulse_stops(m._core, 0.0, 20.0) == []
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 40.0)] == [25.0]
+
+
+def test_a_core_that_takes_no_weak_reference_is_scanned_each_time(scan):
+    class Core:
+        __slots__ = ("function_expressions",)
+
+    core = Core()
+    core.function_expressions = ["kx*Xo"]
+    assert smooth_pulse_stops(core, 0.0, 30.0) == []
+    assert smooth_pulse_stops(core, 0.0, 30.0) == []
+    assert scan.searched == 2
+
+
+def test_the_scan_keeps_no_model_alive(tmp_path):
+    import gc
+    import weakref
+
+    import bngsim._smooth_pulses as spm
+
+    m = _functions(tmp_path, "f() kx*Xo")
+    smooth_pulse_stops(m._core, 0.0, 30.0)
+    assert m._core in spm._TEXTS
+    core = weakref.ref(m._core)
+    del m
+    gc.collect()
+    assert core() is None
