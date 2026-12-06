@@ -4,8 +4,8 @@ numbers to the bit.
 
 Flat, the switch over parameters was one function holding every reaction's
 term for every parameter, compiled serially in the driver at -O2 while the
-shards waited: fceri_gamma's was 12.7 MB of C, which clang 21 took 8 minutes
-over and GCC more than 30. A block holds ``_chunk_block_size()`` reactions' terms
+shards waited: fceri_gamma's was 12.7 MB of C, which clang 21 took 5 minutes
+over and GCC 15.3 23. A block holds ``_chunk_block_size()`` reactions' terms
 in the flat switch's order, under their own cases of a switch on ``iP``, and the
 function calls, for each case, the blocks that hold its terms, in that order.
 So a case bigger than a block spans blocks, and a block holds many small cases.
