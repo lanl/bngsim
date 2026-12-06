@@ -190,7 +190,9 @@ def test_a_live_mir_model_holds_far_less_than_upstreams_reservation():
     if sys.platform == "win32":
         pytest.skip("POSIX-specific: MIR reserves no address space for its code on Windows")
     net = os.path.join(DATA, "simple_decay.net")
-    env = {**os.environ, "BNGSIM_CODEGEN_JIT": "mir"}
+    # The cache of MIR builds off (issue #2190), so that each Simulator compiles
+    # a context of its own, as this measures, rather than sharing the first's.
+    env = {**os.environ, "BNGSIM_CODEGEN_JIT": "mir", "BNGSIM_MIR_CACHE_MB": "0"}
     done = subprocess.run(
         [sys.executable, "-c", _RESERVE_PROBE, str(net), "100"],
         capture_output=True,

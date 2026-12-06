@@ -856,6 +856,7 @@ set(BNGSIM_SOURCES
     src/steady_state.cpp
     src/dense_eigenvalues.cpp
     src/lapack_dense_linsol.cpp
+    src/mir_jit_cache.cpp
 )
 
 # CVODES' count of the steps too small to move its clock (issue #1837), read

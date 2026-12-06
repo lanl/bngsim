@@ -27,11 +27,12 @@ stay in the fitting tool.
 ### Evaluations are independent
 
 Every evaluation runs on its own model clone, with no shared mutable state. The
-C++ engine has no globals, no file I/O and no stdout. A model and its clones
-share one cache of the analysis of their functions, on the Python side; an entry
-is read-only once made, and the cache is changed under a lock. `run_batch`
-clones the model for each row, so many threads or processes can run at once
-against the one read-only compiled `.so`.
+C++ engine has no file I/O and no stdout. A model and its clones share one cache
+of the analysis of their functions, on the Python side, and the process shares
+one cache of MIR builds in the C++ engine; in both an entry is read-only once
+made, and the cache is changed under a lock. `run_batch` clones the model for
+each row, so many threads or processes can run at once against the one
+read-only compiled `.so` or MIR build.
 
 For a fixed model, θ, sensitivity set and solver options, plus a `seed` for a
 stochastic method, the result is deterministic. Batch rows come back in input
