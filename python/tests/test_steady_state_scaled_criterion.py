@@ -1886,17 +1886,15 @@ def test_a_march_the_step_cannot_stop_returns_the_state_the_residual_test_passed
 # The same model on the default route, which compiles it since #2167 and takes
 # KLU. Compiled, the march runs away, and the solve returned the state it ran to
 # (issue #2207): on the dense LU, a residual of 4.6e17 with a species at -8.5e5,
-# and on KLU, at #2167, 5.2e17 and -9.0e5. On KLU, since #2198, it passes the
-# residual test once (6.7e-10) before it runs away, and a run from that state
-# took 30 steps to t = 1e6 and stayed, so the solve was converged there. The
-# march's own run from it left it, by 5.4e8 tolerances, and that now decides.
-def test_the_default_route_returns_the_state_the_residual_test_passed(data_dir):
+# and on KLU, at #2167, 5.2e17 and -9.0e5. It now returns the state it passed,
+# or the one nearest the root it came to, and which of the two is in the last
+# digits: on x86-64 Linux it passes once (6.7e-10) before it runs away, and with
+# a rate constant moved by a few ulps, most often it does not.
+def test_the_default_route_returns_a_state_at_the_root(data_dir):
     path = str(data_dir / "BIOMD0000000463.xml")
     ss = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode").steady_state()
-    assert not ss.converged
-    assert ss.residual < 1e-9
+    assert ss.residual < 1e-4
     assert np.min(ss.concentrations) > -1e-6
-    assert ss.continued_run_distance > 1.0
 
 
 BASIN_BESIDE_A_LOPSIDED_LAW_ANT = """model bs

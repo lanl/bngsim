@@ -2100,21 +2100,29 @@ class SteadyStateMarcher {
     // Issue #2207: whether a solve's march that ended at y_, unconverged, ran
     // away from the state nearest a root it came to: to a finite state, its
     // residual after that state above every residual before it and
-    // kRunAwayGrowth times its own, with a species that is a concentration
-    // (nonneg_clamp_mask_of: not $-fixed, not set by a rule, not declared
-    // negative by its initial value) further below zero than its tolerance.
-    // That is the march's error, grown: two species that react with each
-    // other, both below zero, react at a positive rate and are drained on.
+    // kRunAwayGrowth times its own (or tol's, where its own is less), with a
+    // measured species that is a concentration (nonneg_clamp_mask_of: not
+    // $-fixed, not set by a rule, not declared negative by its initial
+    // value) further below zero than its tolerance and kRunAwayGrowth times
+    // further than it was from zero at that state. That is the march's error,
+    // grown from zero: two species that react with each other, both below
+    // zero, react at a positive rate and are drained on. A species the model
+    // takes below zero from where it was is not: a quantity drained from 1 to
+    // its rest at -2 past an unstable root the march starts at, or one a mask
+    // leaves out, drained below zero by a species the kept one reads.
     bool ran_away_from(const Nearest &nearest) const {
         if (step_budget_ >= 0 || nearest.y.empty() || !state_finite() ||
             !(nearest.peak_after > nearest.peak_before) ||
-            !(nearest.peak_after > kRunAwayGrowth * nearest.resid))
+            !(nearest.peak_after > kRunAwayGrowth * std::max(nearest.resid, opts_.tol)))
             return false;
         const double *y = y_.data();
         const double largest = ss_largest_species(model_, opts_, nearest.y.data());
         const std::vector<char> mask = nonneg_clamp_mask_of(model_);
-        for (int i = 0; i < ns_; ++i) {
-            if (mask[static_cast<size_t>(i)] && y[i] < -ss_scaled_tolerance(opts_, i, 0.0, largest))
+        for (int i : sub_.included) {
+            const auto ui = static_cast<size_t>(i);
+            const double below = -y[i];
+            if (mask[ui] && below > ss_scaled_tolerance(opts_, i, 0.0, largest) &&
+                below >= kRunAwayGrowth * std::abs(nearest.y[ui]))
                 return true;
         }
         return false;
@@ -3335,7 +3343,8 @@ static SteadyStateResult solve_by_newton_from_state(NetworkModel &model, SteadyS
 static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadyStateRhs &rhs,
                                                   const SteadyStateOptions &opts,
                                                   const ResidualSubspace &sub,
-                                                  bool *integrator_failed = nullptr) {
+                                                  bool *integrator_failed = nullptr,
+                                                  double *departed = nullptr) {
     const int ns = model.n_species();
 
     // Snapshot the initial condition so the model is restored on return (the
@@ -3454,6 +3463,13 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
     restore();
     SteadyStateMarcher marcher(model, rhs, opts, sub);
     ladder = &marcher;
+    // A state the ladder's march returns, with how far that march ran from
+    // it where it ran away (issue #2207, SteadyStateMarcher::departed).
+    auto finish_march = [&](SteadyStateResult r) {
+        if (departed)
+            *departed = marcher.departed();
+        return finish(std::move(r));
+    };
 
     // Issue #1526: a burst target of 0 is one no march reaches. It is what a
     // start turned down for its inputs alone leaves where the criterion is
@@ -3488,14 +3504,14 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
                 burst.converged = true;
             }
             restore();
-            return finish(std::move(burst));
+            return finish_march(std::move(burst));
         }
         if (!burst.converged) {
             // Could not reach even this (looser) burst tolerance within max_time
             // (a slow/oscillatory system, or a residual floor above tol like
             // Barua 2013). Integration is the best available answer.
             restore();
-            return finish(std::move(burst));
+            return finish_march(std::move(burst));
         }
 
         // Tier 2: Newton polish from the burst state. Accept only when a second
@@ -3562,7 +3578,7 @@ static SteadyStateResult solve_by_newton_two_tier(NetworkModel &model, SteadySta
     const bool fin_converged = marcher.march(opts.tol, &fin_residual);
     SteadyStateResult fin = marcher.make_result(fin_converged, fin_residual);
     restore();
-    return finish(std::move(fin));
+    return finish_march(std::move(fin));
 }
 
 // ---------------------------------------------------------------------------
@@ -7489,7 +7505,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
             by_residual.criterion_by_residual = o.criterion == "scaled";
             return solve_by_newton_from_state(model, rhs, by_residual, sub);
         }
-        return solve_by_newton_two_tier(model, rhs, o, sub, &integrator_failed);
+        return solve_by_newton_two_tier(model, rhs, o, sub, &integrator_failed, &march_departed);
     };
 
     result = solve(opts);
@@ -7713,7 +7729,11 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                            ss_inputs_let_a_root(model, rhs, *effective, sub,
                                                 result.concentrations.data(), effective->tol)) {
                     adopt(p, step_at(p));
-                } else {
+                } else if (ran_from.empty()) {
+                    // (Not from a state the march ran away from, issue #2207:
+                    // a run taken on from it runs away as the march did, and
+                    // the state it ran to would come back after all.)
+                    //
                     // No step says how far the root is, and the polish would
                     // move a species more than its tolerance, or failed, or
                     // did not lower the residual: which root it goes to is
