@@ -1043,6 +1043,20 @@ def test_a_model_table_is_read_at_its_knots_by_the_values_given():
         ("if(X > c, (X - c)/max(0, d), 0)", "jump"),
         ("if(X > c, (X - c)/if(d > 0, d, 0), 0)", "jump"),
         ("if(X > c, (X - c)/floor(d), 0)", "jump"),
+        # abs, a root of a square and hypot are kinks, not analytic, so no
+        # drawn value shows them not 0: abs(k - 3) - k + 3 is 0 wherever k is
+        # above 3, however it is written.
+        ("if(X > c, (X - c)/(abs(k - 3) - k + 3), 0)", "jump"),
+        ("if(X > c, (X - c)/(sqrt((k - 3)^2) - k + 3), 0)", "jump"),
+        ("if(X > c, (X - c)/(((k - 3)^2)^0.5 - k + 3), 0)", "jump"),
+        ("if(X > c, (X - c)/(hypot(k - 3, 0) - k + 3), 0)", "jump"),
+        # Each is 0 only where its argument is: k is 0 only at a value.
+        ("if(X > c, (X - c)/abs(k), 0)", "bend"),
+        ("if(X > c, (X - c)/(abs(k)*d), 0)", "bend"),
+        ("if(X > c, (X - c)/sqrt(k^2), 0)", "bend"),
+        ("if(X > c, (X - c)/hypot(k, d), 0)", "bend"),
+        ("if(X > c, (X - c)/(1 + abs(k - 3)), 0)", "bend"),
+        ("if(X > c, (X - c)/sqrt(1 + k^2), 0)", "bend"),
         # One shown above 0 is not 0 anywhere.
         ("if(X > c, (X - c)/max(1, d), 0)", "bend"),
         ("if(X > c, (X - c)/d, 0)", "bend"),
@@ -1222,6 +1236,10 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["tanh((X - c)/floor(k))", "if(X > c, X - c, 0)"], (), ["jump", "jump"]),
         (["tanh((X - c)/(k > n))", "if(X > c, X - c, 0)"], (), ["jump", "jump"]),
         (["tanh((X - c)/if(k > n, k, 0))", "if(X > c, X - c, 0)"], (), ["jump", "jump"]),
+        (["tanh((X - c)/(abs(k - 3) - k + 3))", "if(X > c, X - c, 0)"], (), ["bend", "jump"]),
+        (["tanh((X - c)/(sqrt((k - 3)^2) - k + 3))", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)/(((k - 3)^2)^0.5 - k + 3))"], (), ["jump"]),
+        (["tanh((X - c)/(hypot(k - 3, 0) - k + 3))", "if(X > c, X - c, 0)"], (), ["jump"]),
         (["if(time() > c, time() - c, 0) + tanh(1/(exp(k*time()) - exp(k*c)))"], (), ["jump"]),
     ],
 )
@@ -1316,6 +1334,54 @@ def test_a_bend_in_time_stays_a_bend_where_nothing_steps_on_its_surface(rate):
     on_time = [s for s in table if s.reads == "time"]
     assert on_time
     assert all(s.kind == "bend" for s in on_time), [(_residual(s), s.kind) for s in table]
+
+
+@pytest.mark.parametrize(
+    ("functions", "kinds"),
+    [
+        # A power whose exponent is no number changes sign only where its
+        # base does: max(X, Y)^k does not on X = Y, where max(X, Y) is X.
+        (["max(X, Y)^k/(1 - Y)"], ["bend"]),
+        # A function's sign is its body's: (X - c)^2*Y changes sign only
+        # where Y does, and 1 - Y is 1 there.
+        (["if(X > c, X - c, 0) + f1/(1 - Y)", "(X - c)^2*Y*exp(X)^k"], ["bend"]),
+        # A divisor that reads a choice is read with each of its sides: on
+        # X = c, d - f0 is d from either side.
+        (["if(X > c, (c - X)*Y, 0)", "k*(0 - f0)/(d - f0)"], ["bend"]),
+        (
+            ["if(X > c, X - c, 0) + k*(0 - f1)/(d - f1)", "if(X > c, X - c, 0)"],
+            ["bend", "bend"],
+        ),
+    ],
+)
+def test_a_bend_stays_a_bend_where_what_may_step_is_shown_not_to(functions, kinds):
+    assert [s.kind for s in _table(*functions)] == kinds
+
+
+def test_a_quantity_four_draws_cannot_read_is_drawn_again():
+    # (Y - X)/(c - d) is below 0 in each of the first four draws, so its
+    # power n is no number there; a later draw reads it, and 1 + k*... is
+    # not 0 there, as it is not in general.
+    import bngsim._switch_table as st
+
+    model = st._Model(_text("X"))
+    symbols = frozenset({"X", "Y", *_PARAMETERS})
+    assert st._drawn_nonzero(
+        model.poly(parse("1 + k*((Y - X)/(c - d))^n", symbols=symbols)), model
+    )
+    # Drawn again only until one reads it: 0 where it is a number is 0.
+    assert not st._drawn_nonzero(
+        model.poly(parse("exp(log(c - d)) - c + d", symbols=symbols)), model
+    )
+
+
+def test_the_sign_of_a_function_is_read_through_its_body():
+    import bngsim._expr_tree as et
+    import bngsim._switch_table as st
+
+    model = st._Model(_text("(X - c)^2*Y"))
+    surfaces = [z for z, _ in st._sign_surfaces(et.Sym("f0"), model)]
+    assert surfaces == [model.poly(parse("Y", symbols=frozenset({"Y"})))]
 
 
 def test_a_bend_is_a_jump_once_the_step_readings_run_out(monkeypatch):

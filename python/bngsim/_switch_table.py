@@ -95,7 +95,7 @@ import math
 import operator
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from functools import partial
+from functools import partial, reduce
 from types import MappingProxyType
 from typing import TypeGuard
 
@@ -1283,8 +1283,10 @@ def _independent(forms: list[dict]) -> bool:
 # of what it reads (:func:`_drawn_nonzero`). A draw only ever takes a proof
 # away: it shows nothing to be 0.
 
-#: How many draws a quantity is worked out at.
+#: How many draws a quantity is worked out at, and how many more at most
+#: while it is a number at none of them (a power of what is below 0 at each).
 _DRAWS = 4
+_MORE_DRAWS = 12
 #: A sum within this share of the sum of its terms' sizes is 0 at a draw: its
 #: terms cancel up to their rounding.
 _DRAWN_ZERO = 1e-9
@@ -1315,25 +1317,109 @@ def _drawn_nonzero(p: _Poly, model: _Model) -> bool:
     the species it reads; a subtree kept whole, and a power of a sum, worked
     out from those. It must be a number at one draw at least, and not 0 at
     each draw where it is one: ``1 - 1^k`` is 0 at each, ``log(c)`` no number
-    at the second. A polynomial whose algebra is exact (:func:`_exact`) needs
-    no draw."""
+    at the second. Where it is a number at none, more are drawn, up to
+    :data:`_MORE_DRAWS`: ``(X/(c - d))^k`` is one only where X and c - d
+    share a sign. A polynomial whose algebra is exact (:func:`_exact`) needs
+    no draw, nor one shown above 0 (:func:`_shown_positive`).
+
+    A draw speaks for every value only where what it works out is analytic,
+    so that it is 0 over no region where it is not 0 everywhere. A built-in
+    that is not (:data:`_UNDRAWN`), and a root of what may be a square
+    (:func:`_square_under`), is not worked out: ``abs(k - 3) - k + 3`` is 0
+    for each k above 3, which no draw reaches. A product is 0 only where a
+    factor is, so ``abs(u)`` there is read as ``u`` is (``hypot(u, v)``, as
+    either is, and a root, as its base is)."""
     if not p:
         return False
-    if _exact(p, model):
+    if _exact(p, model) or _shown_positive(p, model):
         return True
+    if len(p) == 1:
+        ((m, c),) = p.items()
+        kinks = [f for f, _ in m if f[0] == "a" and _zero_where(f, model)]
+        if kinks:
+            rest = {tuple(fe for fe in m if fe[0] not in kinks): c}
+            return all(
+                any(_drawn_nonzero(k, model) for k in _zero_where(f, model)) for f in kinks
+            ) and (next(iter(rest)) == () or _drawn_nonzero(rest, model))
     worked = False
-    for draw in range(_DRAWS):
+    for draw in range(_DRAWS + _MORE_DRAWS):
+        if worked and draw >= _DRAWS:
+            break
         memo = model.drawn_memo[draw]
         for m in p:
             for f, _ in m:
                 _drawn_factor(f, model, draw, memo)
-        value = _drawn_sum(p, memo)
+        value = _drawn_sum(p, memo, model)
         if value is None:
             continue
         if value == 0.0:
             return False
         worked = True
     return worked
+
+
+# Built-ins a draw does not work out: each is not analytic where its argument
+# passes a point (abs at 0, floor at each whole number, hypot where both its
+# arguments are 0), so a sum that holds one may be 0 over a region of what it
+# reads that no draw reaches.
+_UNDRAWN = frozenset(("abs", "ceil", "floor", "hypot", "trunc"))
+
+
+def _zero_where(f: tuple, model: _Model) -> list[_Poly]:
+    """For a factor a draw does not work out (:func:`_undrawn`) and that is 0
+    only where all of some polynomials are, those: ``abs(u)``'s ``u``,
+    ``hypot(u, v)``'s ``u`` and ``v``, a root's base. Else none."""
+    node, kids = model.atom_info(f)
+    if not _undrawn(node, kids, model):
+        return []
+    if isinstance(node, Func) and node.name in ("abs", "hypot"):
+        return kids
+    if isinstance(node, Func) and node.name in _UNDRAWN:
+        return []
+    return kids[:1]
+
+
+def _square_under(base: _Poly, model: _Model) -> bool:
+    """Whether a base raised to a power that is not whole may hold a square,
+    whose root drops a sign (``sqrt((k - 3)^2)`` is ``abs(k - 3)``, and
+    ``sqrt(k^-2)`` is ``1/abs(k)``), where it is not shown above 0: one term
+    with a factor to an even power; or terms with a factor to a power that
+    is not whole, or 2 or more in size, or to 1 in one and -1 in another
+    (``k - 2 + 1/k`` is ``(k - 1)^2/k``). A square of a sum holds the square
+    of one of its factors."""
+    if not base or _shown_positive(base, model):
+        return False
+    if len(base) == 1:
+        ((m, _),) = base.items()
+        return any(e != 0 and _is_even(e) for _, e in m)
+    signs: dict[tuple, set[float]] = {}
+    for m in base:
+        for f, e in m:
+            if not float(e).is_integer() or abs(e) >= 2:
+                return True
+            signs.setdefault(f, set()).add(e)
+    return any(len(s) > 1 for s in signs.values())
+
+
+def _undrawn(node: Node, kids: list[_Poly], model: _Model) -> bool:
+    """Whether a subtree kept whole is not worked out at draws: a built-in of
+    :data:`_UNDRAWN`, or a power not whole, or no number, of what may hold a
+    square (:func:`_square_under`)."""
+    if isinstance(node, Func) and node.name in _UNDRAWN:
+        return True
+    if isinstance(node, Func) and node.name == "sqrt":
+        e: float | None = 0.5
+    elif (isinstance(node, Arith) and node.op == "^") or (
+        isinstance(node, Func) and node.name == "pow" and len(node.args) == 2
+    ):
+        e = _number(node.children[1])
+    elif isinstance(node, Func) and node.name == "root" and len(node.args) == 2:
+        degree = _number(node.args[1])
+        e = None if not degree else 1.0 / degree
+    else:
+        return False
+    whole = e is not None and math.isfinite(e) and float(e).is_integer()
+    return not whole and bool(kids) and _square_under(kids[0], model)
 
 
 def _exact(p: _Poly, model: _Model) -> bool:
@@ -1400,18 +1486,20 @@ def _drawn_leaf(f: tuple, model: _Model, draw: int, memo: dict) -> float | None:
             return None
         return math.fsum(w * _drawn_base(x, draw) for x, w in form.items())
     if kind == "p":
-        value = _drawn_sum(_base(f), memo)
+        value = _drawn_sum(_base(f), memo, model)
         return None if value is None else f[2] * value
     if kind == "a":
         node, kids = model.atom_info(f)
-        values = [_drawn_sum(k, memo) for k in kids]
+        if _undrawn(node, kids, model):
+            return None
+        values = [_drawn_sum(k, memo, model) for k in kids]
         if any(v is None for v in values):
             return None
         return _drawn_node(node, [v for v in values if v is not None])
     return None  # a switched node's value
 
 
-def _drawn_sum(p: _Poly, memo: dict) -> float | None:
+def _drawn_sum(p: _Poly, memo: dict, model: _Model) -> float | None:
     """``p`` worked out at its factors' values in ``memo``: 0 where its terms
     cancel to within :data:`_DRAWN_ZERO` of their sizes, ``None`` where a term
     is no finite number."""
@@ -1421,6 +1509,8 @@ def _drawn_sum(p: _Poly, memo: dict) -> float | None:
         for f, e in m:
             x = memo[f]
             if x is None:
+                return None
+            if f[0] == "p" and not float(e).is_integer() and _square_under(_base(f), model):
                 return None
             power = _worked_out(partial(operator.pow, x, e))
             if math.isnan(power):
@@ -1861,7 +1951,9 @@ class _Model:
         self.value_of_memo: dict[tuple, tuple[_Poly, _Poly | None]] = {}
         self.between_memo: dict[int, bool] = {}
         # Each factor's value in each draw (:func:`_drawn_nonzero`).
-        self.drawn_memo: list[dict[tuple, float | None]] = [{} for _ in range(_DRAWS)]
+        self.drawn_memo: list[dict[tuple, float | None]] = [
+            {} for _ in range(_DRAWS + _MORE_DRAWS)
+        ]
 
     def forget_reads(self) -> None:
         self._reads.clear()
@@ -3249,11 +3341,11 @@ def _unwritten_steps(n: Node, model: _Model, folds: dict) -> list[_SignSurface]:
     # Each side that may change sign, with the rest: a divisor, which must be
     # shown not 0 where the side changes sign, or a product of factors, shown
     # finite there.
-    sides: list[tuple[Node, _Poly | None, bool]] = []
+    sides: list[tuple[Node, _Poly | None, bool, Node]] = []
     if isinstance(n, Arith) and n.op == "/":
         if not _may_keep(n, folds):
             return []
-        sides.append((n.left, model.poly(n.right), True))
+        sides.append((n.left, model.poly(n.right), True, n.right))
     elif (isinstance(n, Arith) and n.op == "*") or (isinstance(n, Func) and n.name == "mul"):
         kids = [model.poly(k) for k in n.children]
         for i, k in enumerate(n.children):
@@ -3263,15 +3355,25 @@ def _unwritten_steps(n: Node, model: _Model, folds: dict) -> list[_SignSurface]:
                     rest = _poly_mul(rest, q)
             if rest is not None and _finite_on(rest, _EVERYWHERE, model, 0):
                 continue
-            sides.append((k, rest, False))
+            others = [c for j, c in enumerate(n.children) if j != i]
+            sides.append((k, rest, False, reduce(partial(Arith, "*"), others)))
     out = []
-    for side, rest, divisor in sides:
+    for side, rest, divisor, rest_tree in sides:
+
+        def held(q: _Poly, c: _Component, divisor: bool = divisor) -> bool:
+            return _nonzero_on(q, c, model, 0) if divisor else _finite_on(q, c, model, 0)
+
+        alternatives: list[_Poly] | None = None
         for z, at in _sign_surfaces(side, model):
             comps = _components(z, model)
-            if rest is None or not all(
-                _nonzero_on(rest, c, model, 0) if divisor else _finite_on(rest, c, model, 0)
-                for c in comps
-            ):
+            if rest is not None and all(held(rest, c) for c in comps):
+                continue
+            # Each choice the rest holds, as each of its sides: one of them
+            # is the rest near the surface (``kv/(k - T)`` with T an ``if``
+            # that is 0 on either side of where T's numerator changes sign).
+            if alternatives is None:
+                alternatives = _choice_sides(rest_tree, model) or []
+            if not alternatives or not all(held(q, c) for q in alternatives for c in comps):
                 out.append((z, at))
     return out
 
@@ -3283,12 +3385,15 @@ _SignSurface = tuple[_Poly, Node]
 def _sign_surfaces(w: Node, model: _Model) -> list[_SignSurface]:
     """The polynomials where ``w``'s sign may change: a product's or a
     quotient's are its factors', a negation's its argument's, an odd power's
-    its base's, and each other's is its own polynomial, where it reads what
-    a run moves and may be below 0 or above it (:func:`_side_polys`).
+    its base's, a function's or derived parameter's its body's, and each
+    other's is its own polynomial, where it reads what a run moves and may be
+    below 0 or above it (:func:`_side_polys`).
     ``-abs(X - c)``, ``-(X - c)^2``, ``((X - c)^2)^0.5`` and ``root((X -
     c)^2, 2)`` have none: a power that is even, or not whole, is never below
-    0 where it is a number."""
+    0 where it is a number. A power that is no number (``X^k``) has its
+    base's."""
     out: list[_SignSurface] = []
+    names: set[str] = set()
     stack = [w]
     while stack:
         n = stack.pop()
@@ -3318,12 +3423,36 @@ def _sign_surfaces(w: Node, model: _Model) -> list[_SignSurface]:
         if e is not None and int(e) % 2 == 1:
             stack.append(n.children[0])
             continue
+        if e is None and _power_not_a_number(n):
+            # Above 0 it is above 0; below 0 it is no number unless the
+            # power is whole, and then keeps the base's sign or drops it,
+            # which changes only where the power jumps (a switch of its own).
+            stack.append(n.children[0])
+            continue
         if model.constant_between(n):
             continue
+        if _is_name(n) and n.name not in names:
+            # A function or derived parameter, as its body: ``T()`` that is
+            # ``X*Y/(k + X)`` changes sign where X or Y does, or k + X.
+            body = model.body(n.name)
+            if body is not None:
+                names.add(n.name)
+                stack.append(body)
+                continue
         for q in _side_polys(n, model):
             if q and not all(model.is_constant(f) for m in q for f, _ in m):
                 out.append((q, n))
     return out
+
+
+def _power_not_a_number(n: Node) -> bool:
+    """Whether ``n`` is a power whose exponent is no number (``X^k``,
+    ``pow(X, a())``, ``root(X, n)``)."""
+    if (isinstance(n, Arith) and n.op == "^") or (
+        isinstance(n, Func) and n.name in ("pow", "root") and len(n.args) == 2
+    ):
+        return _number(n.children[1]) is None
+    return False
 
 
 def _side_polys(n: Node, model: _Model) -> list[_Poly]:
@@ -3344,6 +3473,15 @@ def _side_polys(n: Node, model: _Model) -> list[_Poly]:
     knots = _table_sign_knots(n, model)
     if knots is not None:
         return knots
+    sides = _choice_sides(n, model)
+    return [q] if sides is None else sides
+
+
+def _choice_sides(n: Node, model: _Model) -> list[_Poly] | None:
+    """``n``'s polynomial with each kink and ``if`` it holds (in it, and in
+    the functions and derived parameters it reads) put as each of its sides:
+    near any surface, ``n`` is one of them. ``None`` where it holds none, or
+    more than :data:`_MAX_SIDE_CHOICES` ways."""
     choices: list[tuple[Node, tuple[Node, ...]]] = []
     names: set[str] = set()
     stack = [n]
@@ -3363,7 +3501,7 @@ def _side_polys(n: Node, model: _Model) -> list[_Poly]:
             continue
         stack.extend(m.children)
     if not choices or math.prod(len(sides) for _, sides in choices) > _MAX_SIDE_CHOICES:
-        return [q]
+        return None
     out: list[_Poly] = []
     maps: list[dict] = []
     try:
@@ -3871,8 +4009,9 @@ def _nodes_reached(exprs, wanted: frozenset[int], model: _Model) -> list[frozens
 
 def _shown_positive(q: _Poly, model: _Model) -> bool:
     """Whether ``q`` is shown above 0: a sum of positive numbers times
-    factors above 0 (see :meth:`_Model.positive`) or even powers, one term
-    at least of factors above 0 alone (``1 + Y^2``; ``Y^2`` may be 0)."""
+    factors above 0 (see :meth:`_Model.positive`), even powers, or factors
+    never below 0 (:data:`_NOT_NEGATIVE`), one term at least of factors above
+    0 alone (``1 + Y^2`` and ``1 + abs(Y)``; ``Y^2`` may be 0)."""
 
     def even(e: float) -> bool:
         return float(e).is_integer() and int(e) % 2 == 0
@@ -3880,9 +4019,18 @@ def _shown_positive(q: _Poly, model: _Model) -> bool:
     def above(m) -> bool:
         return all(model.positive(f) for f, _ in m)
 
+    def not_negative(f: tuple) -> bool:
+        if f[0] != "a":
+            return False
+        node, _ = model.atom_info(f)
+        return isinstance(node, Func) and node.name in _NOT_NEGATIVE
+
     return (
         bool(q)
-        and all(c > 0 and all(model.positive(f) or even(e) for f, e in m) for m, c in q.items())
+        and all(
+            c > 0 and all(model.positive(f) or even(e) or not_negative(f) for f, e in m)
+            for m, c in q.items()
+        )
         and any(above(m) for m in q)
     )
 

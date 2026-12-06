@@ -231,7 +231,13 @@ parameters followed. Anything it cannot show is a jump.
   `tanh((X - c)/max(Y - d, 0))`, wherever Y is below d, as the divisor is
   0 there and (X - c)/0 takes X - c's sign. A product steps where a factor
   changes sign and the other factors are not shown finite:
-  `(X - c)*((X - c)^2)^(-0.5)` is the same sign as the quotient. A function
+  `(X - c)*((X - c)^2)^(-0.5)` is the same sign as the quotient. A factor
+  changes sign where what it is does: a power whose exponent is no number
+  where its base does, so `max(X, Y)^k/(1 - Y)` makes no step on X = Y, and
+  a function or a derived parameter where its body does. The divisor, or the
+  other factors, are read with each choice they hold as each of its sides
+  before a step is read: with f0 = `if(X > c, (c - X)*Y, 0)`, `d - f0` in
+  `k*(0 - f0)/(d - f0)` is d on X = c from either side. A function
   the model calls with arguments but does not define is read as a step
   anywhere. The steps are read against the bends' surfaces in turn, a
   reading for each step and part of a surface that read the same; past
@@ -306,9 +312,20 @@ parameters followed. Anything it cannot show is a jump.
   quantity the algebra shows not 0 must also be worked out not 0 at drawn
   values of what it reads: each parameter, species, time and undefined name
   0.5 to 2 in size, above 0 in one draw, below in another, either in two more.
-  A draw only takes a proof away. The one proof that needs no draw is of a
-  polynomial in parameters, time and names whose sums of species are
-  independent, whose algebra is exact. So `if(X > c, (X - c)/((X/c)^k - 1),
+  Where none of the four is a number, as `((Y - X)/(c - d))^n` may not be, up
+  to 12 more are drawn until one is. A draw only takes a proof away: a
+  quantity that is 0 in a draw that is a number is not shown not 0. A draw
+  shows a quantity not 0 over a region only where it is analytic, and a kink
+  of parameters is not: `abs(k - 3) - k + 3` is 0 wherever k is above 3, as
+  are `sqrt((k - 3)^2) - k + 3` and `hypot(k - 3, 0) - k + 3`, though not at
+  the values drawn. So `abs`, `hypot`, `floor`, `ceil` and `trunc` are not
+  drawn, nor is a root, or a power that is not whole, of what may hold a
+  square; a factor of them alone is not 0 where what it is 0 with is shown
+  not 0 (`abs(k)`, `sqrt(k^2)` and `hypot(k, d)` where k is not). The proofs
+  that need no draw are of a polynomial in parameters, time and names whose
+  sums of species are independent, whose algebra is exact, and of a sum of
+  positive terms, each of factors above 0, even powers and the likes of
+  `abs` and `exp`, one of factors above 0 alone (`1 + abs(k - 3)`). So `if(X > c, (X - c)/((X/c)^k - 1),
   0)` is a jump, as its branch is c/k just above c, and `if(X > c, (X -
   c)/((X/c)^k + 1), 0)` is a bend. A function of a number within its rounding
   of 0 is read as a number that may be 0: the double nearest π/2 is not π/2,
