@@ -1878,6 +1878,11 @@ class Model:
             An independent deep copy.
         """
         m = Model(_core=self._core.clone(), _guarded=self._guarded_functions)
+        # What the smooth-pulse scan knows of the function texts, which are the
+        # clone's too: a run_batch row read and scanned them all again (#2211).
+        from bngsim._smooth_pulses import hand_on
+
+        hand_on(self._core, m._core)
         m._loaded_params = dict(self._loaded_params)
         m._loaded_state = self._loaded_state
         m._loaded_attachment = self._loaded_attachment

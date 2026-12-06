@@ -180,11 +180,21 @@ _STOPS_MOST = 64
 # Each model's function texts, or None where none spells a bump call, read once
 # per model for the same reason (issue #2165). Read on every run, they were
 # copied out of the core and scanned again, to find no pulse in most models.
+# None as well, once it is known, where no bump call's argument can be a bump of
+# a clock at any values (issue #2211).
 _TEXTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+# Each model's stops, where it may have some, keyed on what they read: the names
+# of the parameters the rate laws that spell a bump call read, or None where a
+# counter clock may be among what they read, which keys them on every parameter
+# and species (issue #2211). Of the model's structure, so kept for its life too.
+_KEYED_ON: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+# What _what_the_stops_read says of a model with no bump.
+_NO_BUMP = object()
 
 
 def _bump_texts(core) -> tuple[str, ...] | None:
-    """The function texts of *core*, or None if none spells a bump call."""
+    """The function texts of *core*, or None if none spells a bump call (or,
+    once that is known, if none can be a bump of a clock)."""
     try:
         return _TEXTS[core]
     except (KeyError, TypeError):  # TypeError: a core that takes no weak reference
@@ -205,23 +215,147 @@ def smooth_pulse_stops(core, t_start: float, t_end: float) -> list[Any]:
     raw = _bump_texts(core)
     if raw is None:
         return []
-    key = (
-        raw,
-        tuple(float(core.get_param(n)) for n in core.param_names),
-        tuple(float(x) for x in core.get_state()),
-        float(t_start),
-        float(t_end),
-    )
+    read = _keyed_on(core, raw)
+    if read is _NO_BUMP:
+        return []
+    if read is None:
+        key: tuple = (
+            tuple(float(core.get_param(n)) for n in core.param_names),
+            tuple(float(x) for x in core.get_state()),
+            float(t_start),
+            float(t_end),
+        )
+    else:
+        # Literal time is the only clock: the state is not read, and only the
+        # parameters those rate laws read are (issue #2211). A scan or a fit
+        # over another parameter, or a carried run, asks again for nothing.
+        key = (tuple(float(core.get_param(n)) for n in read), float(t_start), float(t_end))
     asked: dict[tuple, list[Any]] = {}
     with contextlib.suppress(TypeError):  # a core that takes no weak reference
         asked = _STOPS.setdefault(core, asked)
     stops = asked.get(key)
     if stops is None:
-        stops = _resolve(core, float(t_start), float(t_end))
+        stops = _resolve(core, float(t_start), float(t_end), raw)
         if len(asked) >= _STOPS_MOST:
             asked.clear()
         asked[key] = stops
     return list(stops)
+
+
+def hand_on(parent, child) -> None:
+    """Give *child*, a clone of *parent*'s core, what is known of *parent*'s
+    function texts: the clone's are the same (issue #2211). A ``run_batch`` row
+    and a sensitivity chunk each run on a new clone, and read and scanned every
+    text again."""
+    for kept in (_TEXTS, _KEYED_ON):
+        with contextlib.suppress(KeyError, TypeError):
+            kept[child] = kept[parent]
+
+
+def _keyed_on(core, raw: tuple[str, ...]):
+    """:func:`_what_the_stops_read` of *core*, worked out once per model. A
+    model with no bump is answered from :data:`_TEXTS` after that."""
+    try:
+        return _KEYED_ON[core]
+    except (KeyError, TypeError):
+        pass
+    read = _what_the_stops_read(core, raw)
+    with contextlib.suppress(TypeError):
+        _KEYED_ON[core] = read
+        if read is _NO_BUMP:
+            _TEXTS[core] = None
+    return read
+
+
+def _names_in(text: str) -> set[str]:
+    """Every name in *text* as ExprTk's lexer splits it from a number before
+    it: `2kd` reads `kd`."""
+    from bngsim._codegen import _EXPRTK_TOKEN_RE
+
+    return {
+        part
+        for m in _EXPRTK_TOKEN_RE.finditer(text)
+        if m.lastgroup == "sym"
+        for part in m.group().split(".")
+    }
+
+
+def _what_the_stops_read(core, raw: tuple[str, ...]):
+    """What *core*'s stops can depend on, from its structure alone (issue
+    #2211): :data:`_NO_BUMP` where no parameter values make any bump call's
+    argument a bump of a clock, a tuple of parameter names where the rate laws
+    that spell one read literal time and parameters only, and None otherwise.
+
+    Each step answers for every value the parameters and the state can take,
+    so that the answer holds for the model's life:
+
+    - A derived parameter is a number of the others. Where one is defined over
+      anything else, nothing is read from the structure.
+    - :func:`_a_clock_in_a_bump` reads the state only through which observables
+      are counters, and more counters can only make it true. False with every
+      observable a counter, it is false whatever the state; the same answer
+      with none is the answer for every state.
+    - Putting numbers in for parameters can lower the degree of a polynomial
+      but not raise it, nor make one of what is not. ``exp(q)`` with ``q`` of
+      degree below 2 in every symbol that is no parameter, and ``cosh(u)`` or
+      ``tanh(u)`` with ``u`` of degree 0, is no bump at any values: a decay,
+      ``exp(-kd*time())``, never is.
+    """
+    names = list(core.param_names)
+    params = set(names)
+    exprs = {n: e for n, e in zip(names, core.param_expressions, strict=True) if e}
+    observables = set(core.observable_names)
+    state = observables | set(core.species_names)
+    beyond = state | set(core.function_names) | {"time"}
+    if any(_names_in(e) & beyond for e in exprs.values()):
+        return None
+    if not _clock_in_a_bump_given(core, raw, observables):
+        return _NO_BUMP
+    if not _clock_in_a_bump_given(core, raw, set()):
+        return None  # read through a counter, which the state decides
+    texts = _bump_flats(core)
+    if not texts:
+        return _NO_BUMP
+    try:
+        import sympy as sp
+    except ImportError:  # pragma: no cover
+        return None
+    parse, spelled = _bump_parser(core)
+    spelled_params = {spelled(n) for n in names}
+    parsed = [parse(text) for text in texts]
+    if None in parsed:
+        # A law not parsed now may be once a derived parameter it reads is
+        # written over, which leaves its name in place of its expression.
+        return None
+    if not any(_may_be_a_bump(expr, spelled_params, sp) for expr in parsed):
+        return _NO_BUMP
+    read = set().union(*(_names_in(text) for text in texts))
+    if read & state:
+        return None
+    todo, found = list(read & params), set()
+    while todo:
+        name = todo.pop()
+        if name not in found:
+            found.add(name)
+            todo.extend(_names_in(exprs.get(name, "")) & params)
+    return tuple(sorted(found))
+
+
+def _may_be_a_bump(expr, params: set[str], sp) -> bool:
+    """Whether some values of *params* make a call of *expr* a bump: the
+    structural half of :func:`_bumps`."""
+    for node in _value_calls(expr, sp):
+        arg = node.args[0]
+        least = 2 if isinstance(node, sp.exp) else 1
+        for sym in arg.free_symbols:
+            if sym.name in params:
+                continue
+            try:
+                if sp.Poly(sp.expand(arg), sym).degree() >= least:
+                    return True
+            except Exception:  # noqa: BLE001 - not a polynomial in it: values may make it one
+                return True
+    return False
 
 
 def _call_arguments(text: str):
@@ -251,6 +385,11 @@ def _a_clock_in_a_bump(core, t_start: float, raw: tuple[str, ...]) -> bool:
     voltage), and inlining and parsing every rate law that holds one took over
     7 minutes a run on MODEL1006230090, whose 22 are all of them."""
     clocks = set(_counter_clocks(core, t_start, lambda name: name))
+    return _clock_in_a_bump_given(core, raw, clocks)
+
+
+def _clock_in_a_bump_given(core, raw: tuple[str, ...], clocks: set[str]) -> bool:
+    """:func:`_a_clock_in_a_bump` with the observables *clocks* the counters."""
     state = (set(core.observable_names) | set(core.species_names)) - clocks
     defs = dict(zip(core.function_names, raw, strict=True))
     for name, is_expr, expr in zip(
@@ -283,27 +422,24 @@ def _a_clock_in_a_bump(core, t_start: float, raw: tuple[str, ...]) -> bool:
     return False
 
 
-def _resolve(core, t_start: float, t_end: float) -> list[Any]:
+def _bump_flats(core) -> list[str]:
+    """The rate laws, their functions written out, that spell a bump call."""
     from bngsim._switch_sensitivity import _rate_law_flat_parts, _write_flats
 
-    if not _a_clock_in_a_bump(core, t_start, tuple(core.function_expressions)):
-        return []
     made = _rate_law_flat_parts(core)
-    texts = [t for t in _write_flats(core, made)[: made[1]] if _BUMP_CALL.search(t)]
-    if not texts:
-        return []
-    try:
-        import sympy as sp
-    except ImportError:  # pragma: no cover
-        return []
+    return [t for t in _write_flats(core, made)[: made[1]] if _BUMP_CALL.search(t)]
+
+
+def _bump_parser(core):
+    """``(parse, spelled)``: the parse of a rate law's text, with the derived
+    parameters and the products ExprTk reads written out, and a parameter's
+    name as that parse spells it."""
     from bngsim._codegen import (
         _PY_KEYWORD_PARAM_NAMES,
         _alias_keyword_param,
         _inline_derived_param_refs,
         _products_written_out,
     )
-    from bngsim._jacobian import _TIME_SYM
-    from bngsim._switch_sensitivity import CrossingStop
 
     def spelled(name: str) -> str:
         """*name* as the parse spells it: a Python keyword is aliased (GH #108),
@@ -321,11 +457,32 @@ def _resolve(core, t_start: float, t_end: float) -> list[Any]:
         )
         if is_expr and e
     }
-    values = {spelled(n): float(core.get_param(n)) for n in names}
+
+    def parse(text: str):
+        # The law's own products too, with the names: `time() - j(2)`.
+        return _parsed(_inline_derived_param_refs(_products_written_out(text, scalars), derived))
+
+    return parse, spelled
+
+
+def _resolve(core, t_start: float, t_end: float, raw: tuple[str, ...]) -> list[Any]:
+    if not _a_clock_in_a_bump(core, t_start, raw):
+        return []
+    texts = _bump_flats(core)
+    if not texts:
+        return []
+    try:
+        import sympy as sp
+    except ImportError:  # pragma: no cover
+        return []
+    from bngsim._jacobian import _TIME_SYM
+    from bngsim._switch_sensitivity import CrossingStop
+
+    parse, spelled = _bump_parser(core)
+    values = {spelled(n): float(core.get_param(n)) for n in core.param_names}
     bumps: list[tuple[str, float, float, float]] = []
     for text in texts:
-        # The law's own products too, with the names: `time() - j(2)`.
-        expr = _parsed(_inline_derived_param_refs(_products_written_out(text, scalars), derived))
+        expr = parse(text)
         if expr is None:
             continue
         subs = {s: values[s.name] for s in expr.free_symbols if s.name in values}
