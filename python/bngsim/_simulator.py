@@ -10505,11 +10505,18 @@ class Simulator:
               tolerances, decides where the solve stops
               (up to 512 unknowns), which takes the issue's cubic at a scale
               of 1e-9 on from 0.894 to its root at 1, and the state it stops at
-              is polished by KINSOL; the step decides nothing about
-              ``converged``. ``mask`` says which species are measured, not
-              which move: the step moves every species but a ``$``-fixed one
-              and a masked one that nothing reads or that reads nothing (a
-              counter), which is held; the run moves every species but a
+              is polished by KINSOL, on the conserved totals of the state the
+              solve starts from; the step decides nothing about
+              ``converged``. Where the rounding of ``f`` at the root is above
+              ``tol`` (a stiff model, or one in large units), a state over
+              ``tol`` passes the parity test where every rate is what rounding
+              leaves of its terms, the step is within tolerance and the
+              totals are the start's (issue #2198), so ``ss.residual`` can be
+              above ``tol`` on a converged solve. ``mask`` says which species
+              are measured, not which move: the step moves every species but a
+              ``$``-fixed one and a masked one that nothing reads or that
+              reads nothing (a counter), which is held; the run moves every
+              species but a
               ``$``-fixed one. Where neither ``atol``
               nor :meth:`set_tolerances` gives one, each species is marched at
               the smaller of what ``atol="auto"`` gives it and the scalar

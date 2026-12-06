@@ -12,6 +12,12 @@ balancing skipped S's isolated row without moving it, and the zero's condition
 number is k. It now isolates such rows and columns as LAPACK's ``dgebal`` does,
 and reads their eigenvalues exactly. The label depended on the roundoff's sign;
 the spectrum is what these tests pin.
+
+Since issue #2198 S, which has no equation, is no unknown of the certificate,
+as it is none of the polish: the spectrum is -1 and (-3 +- sqrt 5)/2, of X, Y
+and Z. The eigensolver's reading of S's zero row, isolated beside k, is pinned
+on the full matrix in tests/test_dense_eigenvalues.cpp, and here by the
+sibling, where S is free and decays at 1e-9.
 """
 
 from __future__ import annotations
@@ -43,7 +49,7 @@ begin reactions
 end reactions
 """
 GOLDEN = ((-3 - math.sqrt(5)) / 2, (-3 + math.sqrt(5)) / 2)
-EXACT = np.array(sorted([0.0, -1.0, *GOLDEN]))
+EXACT = np.array(sorted([-1.0, *GOLDEN]))
 TOL = 1e-12 * abs(GOLDEN[0])  # the spectral radius is 2.618
 
 
@@ -76,10 +82,13 @@ def test_the_issue_s_root_is_stable_with_its_exact_spectrum(tmp_path):
 
 
 def test_numpy_agrees_with_the_certificate(tmp_path):
-    """The cross-check the ``eigenvalues`` docstring names."""
+    """The cross-check the ``eigenvalues`` docstring names, on the Jacobian
+    of the species that move."""
     model = _model(tmp_path)
     y = np.asarray(model.get_state())
-    reference = np.sort(np.linalg.eigvals(model.jacobian(y)).real)
+    moves = ~np.asarray(model._core.species_is_fixed, dtype=bool)
+    jacobian = np.asarray(model.jacobian(y))[np.ix_(moves, moves)]
+    reference = np.sort(np.linalg.eigvals(jacobian).real)
     result = bngsim.Simulator(model, method="ode").steady_state(method="newton")
     np.testing.assert_allclose(_spectrum(result), reference, rtol=0, atol=TOL)
 
