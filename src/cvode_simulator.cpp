@@ -21367,6 +21367,31 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
         }
     }
 
+    // ─── Rows from the compiled output evaluator (issue #2162) ───────────────
+    // Where the codegen library has bngsim_codegen_outputs, each row's
+    // observables and functions are read from it, as run_warm reads them,
+    // and not from update_observables() + evaluate_functions(), which were
+    // most of what a row of a compiled run cost here. The model's own
+    // observables and functions are then not refreshed at a row. Nothing
+    // after a row reads them before it syncs the model itself (a root, a
+    // stop, the read-ahead, an event batch), but for the rest check of issue
+    // #1548, which took the row's refresh for its own: it is given what its
+    // residuals read (rest_plan). Not in a run with sensitivity columns, nor
+    // in a model that reads rateOf, whose row refresh also refreshes the
+    // rateOf buffer.
+    const bool rows_compiled =
+        user_data.codegen_outputs_fn != nullptr && sens.n_total == 0 && !model.uses_rateof();
+    std::vector<double> func_row(rows_compiled ? static_cast<size_t>(n_func) : 0);
+    NetworkModel::ReadPlan rest_plan;
+    if (rows_compiled && !rest_switches.empty()) {
+        std::vector<int> residuals;
+        residuals.reserve(rest_switches.size());
+        for (const auto *sw : rest_switches) {
+            residuals.push_back(sw->residual_expr_idx);
+        }
+        rest_plan = model.kept_read_plan(residuals); // a copy, as trigger_plan is
+    }
+
     // ─── Record initial state ────────────────────────────────────────────────
 
     // GH #106/#231/#567: a rate_of__<species> accessor reads
@@ -21380,19 +21405,25 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // The cold path is what a forward-sensitivity run, jacobian="jax", a
     // crossing stop or BNGSIM_NO_WARM_CVODE all take, so it is not a rare
     // corner. No-op on a model without rateOf.
-    if (model.uses_rateof()) {
-        model.refresh_rateof_derivs(times.t_start, y_data);
-    }
-    model.update_observables(y_data);
-    model.evaluate_functions(times.t_start);
-    for (int j = 0; j < n_obs; ++j) {
-        obs_buf[j] = model.observables()[j].total;
+    if (rows_compiled) {
+        user_data.codegen_outputs_fn(times.t_start, y_data, obs_buf.data(), func_row.data(),
+                                     &user_data.codegen_so_data);
+    } else {
+        if (model.uses_rateof()) {
+            model.refresh_rateof_derivs(times.t_start, y_data);
+        }
+        model.update_observables(y_data);
+        model.evaluate_functions(times.t_start);
+        for (int j = 0; j < n_obs; ++j) {
+            obs_buf[j] = model.observables()[j].total;
+        }
     }
     result.record(0, times.t_start, y_data, obs_buf.data());
 
     // Record function values at t=0
     if (n_func > 0) {
-        result.record_expressions(0, model.function_value_cache().data());
+        result.record_expressions(0, rows_compiled ? func_row.data()
+                                                   : model.function_value_cache().data());
     }
 
     // Issue #1548: where each switch's residual starts, off its surface or on it.
@@ -25043,11 +25074,24 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
         // returned from the stop on tau) would hold the value of the other
         // side, in a row whose events have not executed.
         const double t_row = sens.n_total > 0 ? static_cast<double>(t_ret) : t_out[i];
-        if (model.uses_rateof()) {
-            model.refresh_rateof_derivs(static_cast<sunrealtype>(t_row), y_data);
+        // The row's function values: the compiled evaluator's (issue #2162),
+        // or the model's after the interpreted refresh.
+        const double *row_fvals = nullptr;
+        if (rows_compiled) {
+            user_data.codegen_outputs_fn(t_row, y_data, obs_buf.data(), func_row.data(),
+                                         &user_data.codegen_so_data);
+            row_fvals = func_row.data();
+        } else {
+            if (model.uses_rateof()) {
+                model.refresh_rateof_derivs(static_cast<sunrealtype>(t_row), y_data);
+            }
+            model.update_observables(y_data);
+            model.evaluate_functions(t_row);
+            for (int j = 0; j < n_obs; ++j) {
+                obs_buf[j] = model.observables()[j].total;
+            }
+            row_fvals = model.function_value_cache().data();
         }
-        model.update_observables(y_data);
-        model.evaluate_functions(t_row);
 
         // Copy function values back to species array for assignment-rule
         // species. When an SBML assignment rule targets a species, the
@@ -25056,17 +25100,10 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
         // but the species slot in y_data still has the ODE-integrated
         // (stale) value. Copy function → y_data so the species output
         // reflects the assignment rule's computed value. The (func, species)
-        // pairs were resolved once into ar_copyback (GH #136); the cached
-        // function values come from the evaluate_functions() call just above.
-        if (!ar_copyback.empty()) {
-            const auto &fvals = model.function_value_cache();
-            for (const auto &[fi, si] : ar_copyback) {
-                y_data[si] = fvals[fi];
-            }
-        }
-
-        for (int j = 0; j < n_obs; ++j) {
-            obs_buf[j] = model.observables()[j].total;
+        // pairs were resolved once into ar_copyback (GH #136); the function
+        // values are the row's, read just above.
+        for (const auto &[fi, si] : ar_copyback) {
+            y_data[si] = row_fvals[fi];
         }
 
         // The row carries the time that was asked for. The run stands within
@@ -25083,16 +25120,34 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
 
         // Record function values
         if (n_func > 0) {
-            result.record_expressions(i, model.function_value_cache().data());
+            result.record_expressions(i, row_fvals);
         }
 
         // Issue #1548: a state come to rest on a switch's surface, its branch
         // set by rounding.
         if (!rest_switches.empty()) {
+            // Whether the model stands evaluated at the row. A compiled row
+            // left it as it was (issue #2162), so what the residuals read is
+            // evaluated here as the interpreted refresh above left it, or, where
+            // an assignment rule moved y_data, as the check's own sync would.
+            bool rest_evaluated = ar_copyback.empty() && !model.uses_rateof();
+            if (rows_compiled) {
+                if (!ar_copyback.empty()) {
+                    for (int si = 0; si < ns; ++si) {
+                        sp_vec_outer[si].concentration = y_data[si];
+                    }
+                }
+                if (rest_plan.full) {
+                    model.update_observables(y_data);
+                    model.evaluate_functions(t_row);
+                } else {
+                    model.evaluate_read_plan(t_row, y_data, rest_plan);
+                }
+                rest_evaluated = true;
+            }
             impl_->refuse_rest_on_state_switch(
-                t_row, t_out[i - 1], t_out.back(), ar_copyback.empty() && !model.uses_rateof(),
-                y_data, ns, rest_switches, rtol, atol, atol_v, user_data.atol_tracking,
-                state_switch_rest, slid_residuals());
+                t_row, t_out[i - 1], t_out.back(), rest_evaluated, y_data, ns, rest_switches, rtol,
+                atol, atol_v, user_data.atol_tracking, state_switch_rest, slid_residuals());
             rest_output_t = t_out[i];
             CVodeGetNumSteps(cvode_mem, &rest_steps_asked);
         }
@@ -25254,6 +25309,12 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
         // Issue #545: the carry-over seed is S.
         impl_->comoving_finish(sens, ns, final_t, y_data);
         impl_->write_final_state_back(opts, ns, y_data, final_t, sens);
+        // The functions, and the parameters assignment rules set, at the state
+        // the run ends on (issue #1358): the compiled rows left the model where
+        // the run last read it, so it is synced there, as run_warm syncs it.
+        if (rows_compiled) {
+            impl_->sync_model_at(final_t, y_data, ns);
+        }
         // Issue #1298: with the seed, which of its slots an assignment had put
         // below 0, for a carry_sensitivities run that continues from this
         // state; none from a run that did not keep them (note_off_y off), so
