@@ -510,15 +510,16 @@ def test_clone_carries_baseline_sensitivity_seed():
     fresh-start seed. Covers: `baseline_sens_seed` (+ names), issue #81.
     """
     model = _seeded_model()
-    model.set_concentration("S", 42.0)  # a literal write zeroes S's row of the seed...
+    model.set_concentration("S", 42.0)  # a write leaves S's row of the seed unknown...
     model.set_pending_sensitivity_seed(np.array([[2.5]]), ["k"])  # ...re-arm it
     model.save_concentrations()  # baseline := 42.0, inheriting dx/dθ = 2.5
     assert model.has_baseline_sensitivity_seed is True
 
     clone = model.clone()
     assert clone.has_baseline_sensitivity_seed is True
-    clone.set_concentration("S", 7.0)  # move off the baseline: S's row is the literal's 0
-    np.testing.assert_array_equal(clone.pending_sensitivity_seed(), np.array([[0.0]]))
+    # Move off the baseline: S's row of 2.5 is now unknown (issue #2194).
+    clone.set_concentration("S", 7.0)
+    assert np.isnan(clone.pending_sensitivity_seed()).all()
     clone.reset()
     assert clone.get_concentration("S") == 42.0
     assert clone.ic_state_dirty is True

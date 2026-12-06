@@ -2,8 +2,9 @@
 
 BNGL's ``simulate; setConcentration("S", "2*S0"); simulate`` writes one species
 between two phases of a protocol whose state carries over. The species written
-starts the next phase at the value given, with the derivative of that value: 0 for a
-literal, or the row ``declare_ic_sensitivity`` gives. Every other species is still
+starts the next phase at the value given, with the derivative of that value: the
+row ``declare_ic_sensitivity`` gives, ``{}`` for a literal (a write the next run
+cannot know the row of raises, issue #2194). Every other species is still
 the earlier phase's ``x(θ)``, with the derivative that phase left. A
 ``set_concentration`` used to drop the whole carried seed, so a run with
 ``carry_sensitivities=True`` after it raised, and no public call gave the answer,
@@ -103,6 +104,7 @@ class TestTheIssuesProtocol:
     def test_a_literal_reset_carries_every_other_species(self, decays):
         m, sim = _phase1(decays)
         m.set_concentration("S()", 4.0)
+        m.declare_ic_sensitivity({"S()": {}})
         s = _phase2(sim)
         np.testing.assert_allclose(s[0, iS], [0.0, 0.0, 0.0, 0.0], atol=1e-12)
         np.testing.assert_allclose(s[1, iS], _s_row_after(9.0, 4.0, 0.0), rtol=1e-7)
@@ -159,6 +161,7 @@ class TestTheIssuesProtocol:
         sim.run(t_span=(5.0, 7.0), n_points=2, carry_sensitivities=True, **TOL)
         m.restore_concentrations("eq")
         m.set_concentration("S()", 4.0)
+        m.declare_ic_sensitivity({"S()": {}})
         s = _phase2(sim)
         np.testing.assert_allclose(s[0, iS], [0.0, 0.0, 0.0, 0.0], atol=1e-12)
         np.testing.assert_allclose(s[1, iS], _s_row_after(9.0, 4.0, 0.0), rtol=1e-7)
@@ -167,13 +170,15 @@ class TestTheIssuesProtocol:
 
 class TestTheSeedTheWriteLeaves:
     def test_only_the_written_row_changes(self, decays):
+        """The written row is left unknown (NaN), for the next run to refuse
+        until it is declared (issue #2194)."""
         m, _ = _phase1(decays)
         core = m._core
         before = np.array(core.pending_sensitivity_seed())
         m.set_concentration("S()", 4.0)
         after = np.array(core.pending_sensitivity_seed())
         assert list(core.pending_sensitivity_seed_param_names) == P
-        np.testing.assert_array_equal(after[iS], np.zeros(len(P)))
+        assert np.isnan(after[iS]).all()
         np.testing.assert_array_equal(after[iA], before[iA])
         # Still a carried state: a run must opt in.
         assert core.ic_state_dirty is True
@@ -200,9 +205,7 @@ class TestTheSeedTheWriteLeaves:
         m, _ = _phase1(decays)
         m.declare_ic_sensitivity({"S()": {"S0": 2.0}})
         m.set_concentration("S()", 4.0)
-        np.testing.assert_array_equal(
-            np.array(m._core.pending_sensitivity_seed())[iS], np.zeros(len(P))
-        )
+        assert np.isnan(np.array(m._core.pending_sensitivity_seed())[iS]).all()
         assert "S()" not in m._declared_ic_sens
 
     def test_a_fresh_model_has_no_seed_to_keep(self, decays):

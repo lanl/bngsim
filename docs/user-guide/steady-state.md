@@ -802,9 +802,9 @@ A BNGL protocol can set a species between two phases,
 `simulate; setConcentration("S()", "2*S0"); simulate`. The species set starts
 the next phase at its new value, and every other species is still where the
 last phase left it, with the `dx/dθ` that phase left. `set_concentration()`
-keeps that seed and replaces only the row of the species it writes: with 0,
-since the value is a number, or with the row you declare when the value was
-computed from a differentiated parameter:
+keeps that seed and replaces only the row of the species it writes, with the
+row you declare after the write when the value was computed from a
+differentiated parameter:
 
 ```python
 # Two decays, S at kd and A at kb, from S0 and A0.
@@ -844,6 +844,23 @@ phase after it. A write after
 `restore_concentrations(label)`, the form of BNG2.pl's
 `resetConcentrations("label")` followed by `setConcentration`, works the same
 way on the restored seed.
+
+`set_concentration()` is handed a number, and cannot tell what it was computed
+from. A dose has the row 0, but a value computed from the carried state has
+the carried row: `get_concentration("A()") + 5`, BNGL's
+`addConcentration("A()", 5)`. So where the species' carried row is not 0, the
+write leaves the row unknown, and the next `run(carry_sensitivities=True)`
+raises until you say which it is:
+
+```python
+model.add_concentration("A()", 5)              # an increment: keeps A's row
+
+model.set_concentration("A()", 15)             # a dose:
+model.declare_ic_sensitivity({"A()": {}})      # its row is 0
+```
+
+A write of the value the species holds, or of a species whose carried row is
+0, keeps the row and needs nothing.
 
 ### Into a parameter scan
 
@@ -939,7 +956,8 @@ applies:
 
 So a literal dose needs nothing; it measures 0. A dose computed from a fitted
 parameter, or an increment of the carried pool (`x_k + dose`), gets its true
-derivative.
+derivative. That is a scan's: between two `run` calls, an increment is
+written with `add_concentration()` (see above).
 
 ```python
 # NA is Avogadro's number; Vecf is a fitted volume, and L(r) a species of the model.
