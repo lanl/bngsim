@@ -691,10 +691,19 @@ static double ss_newton_distance(NetworkModel &model, SteadyStateRhs &rhs,
 // returned there (x = 0.89 for 1 at a scale of 1e-9; BIOMD0000000407 one step
 // from where it starts). Under "scaled" this is not `converged`, which the
 // runs taken on from the returned state decide (find_steady_state).
+//
+// Issue #2198: the polish (accept_at_rounding) also takes a state over tol
+// that is at a root to rounding (ss_at_root_to_rounding).
+static bool ss_at_root_to_rounding(NetworkModel &model, SteadyStateRhs &rhs,
+                                   const SteadyStateOptions &opts, const ResidualSubspace &sub,
+                                   const double *y, double residual,
+                                   const double *distance = nullptr);
+
 static bool ss_accepts(NetworkModel &model, SteadyStateRhs &rhs, const SteadyStateOptions &opts,
                        const ResidualSubspace &sub, const double *y, double residual) {
     if (!(residual < opts.tol)) {
-        return false;
+        return opts.accept_at_rounding &&
+               ss_at_root_to_rounding(model, rhs, opts, sub, y, residual);
     }
     if (!opts.criterion_by_distance || opts.criterion_by_residual) {
         return true;
@@ -881,6 +890,83 @@ static double ss_largest_species(const NetworkModel &model, const SteadyStateOpt
             largest = std::max(largest, std::abs(y[ui] + delta[ui]));
     }
     return largest;
+}
+
+// Whether each conserved total at `y` is the one the solve started with
+// (SteadyStateOptions::start_state), to within the tolerances of its members
+// that move, rtol·|y_i| + atol_i as ss_scaled_tolerance has them (issue
+// #2198). The march keeps a total only to its own tolerance, and a march of
+// 1e6 drifted off one of BIOMD0000000211's by 2.9 times that. True with no
+// law; false where the start was not recorded.
+static bool ss_keeps_start_totals(const NetworkModel &model, const SteadyStateOptions &opts,
+                                  const double *y) {
+    const auto &cl = model.conservation_laws();
+    if (cl.empty())
+        return true;
+    const int ns = model.n_species();
+    if (static_cast<int>(opts.start_state.size()) != ns)
+        return false;
+    const double largest = ss_largest_species(model, opts, y);
+    for (int k = 0; k < cl.n_laws; ++k) {
+        const auto &row = cl.coefficients[static_cast<size_t>(k)];
+        double moved = 0.0;
+        double allowed = 0.0;
+        for (int i = 0; i < ns; ++i) {
+            const double c = row[static_cast<size_t>(i)];
+            if (c == 0.0 || model.species()[i].fixed)
+                continue;
+            moved += c * (y[i] - opts.start_state[static_cast<size_t>(i)]);
+            allowed += std::abs(c) * ss_scaled_tolerance(opts, i, y[i], largest);
+        }
+        if (!(std::abs(moved) <= allowed))
+            return false;
+    }
+    return true;
+}
+
+// Whether a state the parity test refuses is at a root all the same, to the
+// precision its rates can be had in (issue #2198). The parity test is a number
+// in the model's units, and on a stiff model it is below what double
+// precision leaves of f at the root itself: eps·||Σ_j |J_ij·y_j|||_2/n, the
+// rounding of the terms each rate is summed from, is 6.2e-9 at
+// BIOMD0000000019's steady state and 2.6e-9 at MODEL1510230005's, over tol =
+// 1e-9. Whether such a model converged was then a matter of how the last step
+// of a march rounded: compiled or interpreted, factored by KLU or by the dense
+// LU, the same model came back converged on one and not on another, at the
+// same state to within 0.003 tolerances, and a polish that took the state to
+// the root to rounding was thrown away. Asked of the polish
+// (accept_at_rounding) and of the state a solve returns (find_steady_state),
+// under "scaled" and where the Newton step is had:
+//
+//   - each conserved total is the one the solve started with
+//     (ss_keeps_start_totals). The step keeps a state's own totals, and a
+//     march that drifted off them is at the root of others;
+//   - every kept rate is what rounding left of its terms
+//     (ss_rates_are_rounding: within kFdNoiseFactor of its floor);
+//   - the Newton step to the root moves no species by more than its
+//     tolerance (`distance` where the caller has it, else
+//     ss_newton_distance), a finite step: where the reduced matrix is
+//     singular the step says nothing, and rates at rounding do not place a
+//     root. MODEL1102210001's floor is 5.1e-4 (species reach 5e19), and its
+//     "newton" states, 6.5 to 13 tolerances from the steady state at a
+//     residual of 1.8e-4, have a step of +inf.
+//
+// Not asked under "residual", which is BNG2.pl's test and nothing else, nor
+// above kNewtonDistanceMost unknowns, where no step is taken.
+static bool ss_at_root_to_rounding(NetworkModel &model, SteadyStateRhs &rhs,
+                                   const SteadyStateOptions &opts, const ResidualSubspace &sub,
+                                   const double *y, double residual, const double *distance) {
+    if (!opts.criterion_by_distance || !std::isfinite(residual))
+        return false;
+    if (distance != nullptr && !(std::isfinite(*distance) && *distance <= 1.0))
+        return false;
+    if (!ss_keeps_start_totals(model, opts, y))
+        return false;
+    if (!ss_rates_are_rounding(model, rhs, opts, sub, y, sub.included))
+        return false;
+    const double step =
+        distance != nullptr ? *distance : ss_newton_distance(model, rhs, opts, sub, y);
+    return std::isfinite(step) && step <= 1.0;
 }
 
 // Do two candidate steady states agree to AGREE_RTOL? Used by the two-tier
@@ -2298,8 +2384,9 @@ static int kinsol_rhs(N_Vector y, N_Vector fval, void *ud) {
 // it, because both sides of the closed form already do: a fixed species'
 // derivative is zero by definition, so fill_dense_analytical_jacobian zeroes its
 // ROW as its last step and the emitted C does the same. That row is structurally
-// zero in the difference quotient this replaces too — a full-space system with a
-// fixed species is singular either way, and falls back to integration.
+// zero in the difference quotient this replaces too, so a full-space system with
+// a fixed species is singular either way; since issue #2198 a model with one
+// takes the restricted system (ss_restricts) and does not come here.
 static int kinsol_jac_body(N_Vector y, N_Vector /*fval*/, SUNMatrix J, void *ud, N_Vector /*tmp1*/,
                            N_Vector /*tmp2*/) {
     auto *data = static_cast<SteadyStateUserData *>(ud);
@@ -2322,22 +2409,22 @@ static int kinsol_jac(N_Vector y, N_Vector fval, SUNMatrix J, void *ud, N_Vector
 //   * conservation laws present — the reduction's independent species; a
 //     dependent one is not an unknown but a linear function of the others.
 //   * mask present (issue #74) — narrowed to the species the mask kept.
-//   * `fixed` species — dropped from either restricted form: their derivative is
-//     zeroed by definition, so keeping one as an unknown adds a structurally
-//     zero ROW and makes the system singular for a reason that has nothing to do
-//     with the model.
+//   * `fixed` species — dropped: their derivative is zeroed by definition, so
+//     keeping one as an unknown adds a structurally zero ROW and makes the
+//     system singular for a reason that has nothing to do with the model.
 //
-// Unmasked WITH laws returns cl.independent verbatim (fixed species included),
-// exactly as before #74, and the polish and the certificate take it so. The
-// dY_ss/dp solve drops the fixed species from it, and comes here with neither
-// laws nor a mask where the model has one (issue #961): solved for, its zero row
-// made the columns singular. The polish and the certificate build no restricted
-// system without laws or a mask, and do not come here then.
+// All three callers build the restricted system wherever the model has a law,
+// a mask or a fixed species (ss_restricts), and come here with neither laws nor
+// a mask where it has only a fixed species (issues #961, #2198). Until #2198
+// the unmasked form with laws was cl.independent verbatim, fixed species
+// included, and the polish and the certificate took it so, as they took the
+// full system of a model with a fixed species and no law: KINSOL failed its
+// first linear setup (KIN_LSETUP_FAIL) on every such model, the "newton"
+// method fell back to integration, and the polish never ran. A + $S -> B + $S,
+// B -> A came back from method="newton" by integration, with no stability
+// verdict, where the same model with S free came back by Newton, 'stable'.
 static std::vector<int> ss_unknown_species(const NetworkModel &model, const ConservationLaws &cl,
                                            const ResidualSubspace &sub) {
-    if (!cl.empty() && !sub.masked) {
-        return cl.independent;
-    }
     std::vector<int> unknowns;
     if (cl.empty()) {
         unknowns.reserve(sub.included.size());
@@ -2353,6 +2440,16 @@ static std::vector<int> ss_unknown_species(const NetworkModel &model, const Cons
         }
     }
     return unknowns;
+}
+
+// Whether a solve's Newton system is the restricted one ss_unknown_species
+// gives, rather than every species: where the model has a law, the mask
+// leaves a species out, or a species is fixed.
+static bool ss_restricts(const NetworkModel &model, const ConservationLaws &cl,
+                         const ResidualSubspace &sub) {
+    return !cl.empty() || sub.masked ||
+           std::any_of(model.species().begin(), model.species().end(),
+                       [](const Species &s) { return s.fixed; });
 }
 
 // The system the "scaled" criterion's Newton step is taken on (issue #1001):
@@ -2674,20 +2771,32 @@ static SteadyStateResult solve_by_newton(NetworkModel &model, SteadyStateRhs &rh
     ConservationLaws cl_copy = cl;
     // Issue #1190: the burst-free solve has no integration to fall back on
     // when the rebuilt species' round-off fails `tol`, so it rebuilds the
-    // largest member of each law. The two-tier solver keeps the model's
-    // pivots, as do dY_ss/dp and the certificate.
-    const bool repivot = !cl_copy.empty() && !opts.newton_burst;
+    // largest member of each law. dY_ss/dp and the certificate keep the
+    // model's pivots.
+    //
+    // Issue #2198: so does a solve from where a march ended, the two-tier
+    // solver's Newton tier and the polish, on the totals of the state the
+    // solve started at (SteadyStateOptions::start_state). A march keeps a
+    // total only to its tolerance: MODEL1510230003's, interpreted at rtol
+    // 1e-6, ended 3.3 times its members' tolerances off one, and polished on
+    // the totals where it ended came back converged there, 3.3 tolerances
+    // from the steady state. On the model's pivots, a dependent at 1e-6 of
+    // its total keeps only the digits the total leaves it, and
+    // MODEL1510230005's polish, compiled with KLU, was refused by either
+    // method.
+    const bool repivot = !cl_copy.empty();
     if (repivot) {
         std::vector<double> y_now(static_cast<size_t>(ns));
         model.get_state_into(y_now.data());
         pivot_on_largest_members(cl_copy, model, sub, y_now.data()); // and the totals
-    } else if (!cl_copy.empty()) {
-        for (int k = 0; k < cl_copy.n_laws; ++k) {
-            double c = 0.0;
-            for (int i = 0; i < ns; ++i) {
-                c += cl_copy.coefficients[k][i] * model.species()[i].concentration;
+        if (opts.newton_burst && static_cast<int>(opts.start_state.size()) == ns) {
+            for (int k = 0; k < cl_copy.n_laws; ++k) {
+                double c = 0.0;
+                for (int i = 0; i < ns; ++i) {
+                    c += cl_copy.coefficients[k][i] * opts.start_state[static_cast<size_t>(i)];
+                }
+                cl_copy.constants[k] = c;
             }
-            cl_copy.constants[k] = c;
         }
     }
 
@@ -2706,26 +2815,29 @@ static SteadyStateResult solve_by_newton(NetworkModel &model, SteadyStateRhs &rh
     // zero-law reduction, so there is one code path for "some species are not
     // unknowns" rather than a second restricted full-space RHS.
     //
-    // Both restricted forms also drop `fixed` ($-prefixed) species — see
-    // ss_unknown_species, which is where that rule now lives, shared with the
-    // dY_ss/dp solve and the stability certificate. The unmasked paths do NOT do
-    // this (kinsol_rhs zeroes those rows while leaving the unknowns in place, and
-    // cl.independent is taken verbatim) and are left exactly as they were — an
-    // all-true mask is not masked at all (see make_subspace), so no pre-#74 solve
-    // changes path.
-    const bool use_reduced = !cl_copy.empty() || sub.masked;
+    // The restricted form also drops `fixed` ($-prefixed) species, and is taken
+    // for a model that has one, law or no law (issue #2198) — see
+    // ss_unknown_species, which is where that rule lives, shared with the
+    // dY_ss/dp solve and the stability certificate. The full system is that of
+    // a model with no law, no mask and no fixed species; an all-true mask is
+    // not masked at all (see make_subspace).
+    const bool use_reduced = ss_restricts(model, cl_copy, sub);
     if (use_reduced) {
         if (cl_copy.empty()) {
             cl_copy.n_species = ns;
         }
         std::vector<int> unknowns = ss_unknown_species(model, cl_copy, sub);
         if (unknowns.empty()) {
-            // Every included species is pinned by a conservation law, so there is
-            // no Newton system to build. Not an error — report it unconverged so
-            // the two-tier ladder answers from integration instead.
-            result.converged = false;
+            // Every included species is fixed or pinned by a conservation law,
+            // so there is no Newton system to build, and nothing to move: the
+            // state is the solve's, converged where it passes as any root does
+            // (issue #2198; a model of $-fixed species alone took the full
+            // system before, whose zero rows KINSOL read as a root at once).
             model.get_state_into(result.concentrations.data());
             result.residual = compute_residual(rhs, result.concentrations.data(), ns, sub);
+            result.converged =
+                ss_accepts(model, rhs, opts, sub, result.concentrations.data(), result.residual) &&
+                ss_state_is_physical(result.concentrations, ss_negative_slack(opts));
             return result;
         }
         cl_copy.independent = std::move(unknowns);
@@ -3658,7 +3770,7 @@ static RootCertificate certify_root_stability(NetworkModel &model, SteadyStateRh
     // zero per law), but the reduced form says so exactly instead of relying on
     // the threshold to ignore those zeros.
     const auto &cl = model.conservation_laws();
-    const bool use_reduced = !cl.empty() || sub.masked;
+    const bool use_reduced = ss_restricts(model, cl, sub);
     std::vector<int> idx;
     if (use_reduced) {
         idx = ss_unknown_species(model, cl, sub);
@@ -6097,11 +6209,9 @@ compute_ss_sensitivity(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResu
     // A `$`-fixed species is no unknown of the columns (issue #961): its row of J
     // is 0, and solved for as one it made the solve singular, in a model with no
     // law and no mask (the full solve below) as beside a law, among whose
-    // independents ss_unknown_species keeps it. The columns were refused as
-    // "dY_ss/dp does not exist".
-    const bool any_fixed = std::any_of(model.species().begin(), model.species().end(),
-                                       [](const Species &s) { return s.fixed; });
-    if (!all_laws.empty() || sub.masked || any_fixed) {
+    // independents ss_unknown_species kept it until #2198. The columns were
+    // refused as "dY_ss/dp does not exist".
+    if (ss_restricts(model, all_laws, sub)) {
         // Reduced-space sensitivity solve.
         //
         // `solve_idx` is the unknown set: ss_unknown_species' (the
@@ -6123,9 +6233,6 @@ compute_ss_sensitivity(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResu
         ConservationLaws cl;
         std::vector<int> solve_idx;
         std::vector<int> unknowns = ss_unknown_species(model, all_laws, sub);
-        unknowns.erase(std::remove_if(unknowns.begin(), unknowns.end(),
-                                      [&](int i) { return model.species()[i].fixed; }),
-                       unknowns.end());
         ss_kept_species_system(model, all_laws, sub, unknowns, cl, solve_idx);
         // Issue #995: a species the mask left out, that no law gives, is held
         // where the solve left it. That is its part in the derivative only
@@ -7210,6 +7317,10 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                 std::max(opts.criterion_start_size, std::abs(model.species()[i].concentration));
     }
     opts.criterion_start_scales = ss_start_scales(model, std::max(opts.rtol, kCriterionRtolLeast));
+    // Issue #2198: the totals the laws hold, which a polish of where a march
+    // ended solves on (solve_by_newton).
+    opts.start_state.assign(static_cast<size_t>(ns), 0.0);
+    model.get_state_into(opts.start_state.data());
 
     // Resolve the RHS backend once for the whole solve: the codegen artifact is
     // loaded (or JIT-compiled) a single time and shared by the march, the KINSOL
@@ -7339,6 +7450,8 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                 // reports success only where its steps stop.
                 SteadyStateOptions polish = *effective;
                 polish.criterion_by_residual = true;
+                // Issue #2198: or at a root to rounding, where the step is had.
+                polish.accept_at_rounding = true;
                 // Above kNewtonDistanceMost unknowns KINSOL stops by the
                 // residual test, which the state passes already: asked for a
                 // thousandth of tol, it takes multisite_phos (1026 species)
@@ -7360,6 +7473,23 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                     }
                     return most;
                 };
+                // Issue #2198: a polish of a state the ladder did not take
+                // as a root (a march's, by either method) is kept where the
+                // stability certificate does not call its root unstable
+                // (issue #78), as the ladder's roots are. A trajectory does
+                // not come to rest on a saddle, but the polish can put the
+                // state on one, which a run from it then does not leave.
+                // Once the fixed species were out of its unknowns, the polish
+                // took BIOMD0000000457's march, 0.21 of a step from a saddle
+                // (an eigenvalue of 2.1e5), onto it, to a residual of 9e-22,
+                // and the solve came back converged there, 1,800 tolerances
+                // from where the dynamics come to rest; and under "newton",
+                // the same from 0.74 of a step, at the saddle the ladder had
+                // turned down. A start that is such a root is still taken
+                // where the run test takes it (the cubic's 0.3).
+                // Asked only of a polish about to be kept: the certificate is a
+                // dense eigendecomposition (kStabilitySpectrumMaxN).
+                const bool certify_polish = result.method_used != "newton";
                 const auto polished = [&](const std::vector<double> &from) {
                     SteadyStateResult q =
                         ss_newton_from(model, rhs, polish, sub, from, nullptr, kPolishIters, true);
@@ -7368,6 +7498,12 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                     return q;
                 };
                 const auto adopt = [&](const SteadyStateResult &q, double after) {
+                    if (certify_polish &&
+                        certify_root_stability(model, rhs, *effective, sub, q.concentrations)
+                                .verdict == RootStability::Unstable) {
+                        ++result.n_unstable_roots_rejected;
+                        return;
+                    }
                     result.concentrations = q.concentrations;
                     result.n_steps += q.n_steps;
                     result.n_rhs_evals += q.n_rhs_evals;
@@ -7400,10 +7536,38 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
                     // half the way to a root a species reaches as 1/t (A + B
                     // -> C at equal totals), so a march stopped at max_time
                     // more than about 500 tolerances from one is refused.
+                    //
+                    // Issue #2198: kept too where its step is within tolerance,
+                    // nearer or not, where it is the better state by what the
+                    // step does not see. The step keeps a state's own totals,
+                    // and a march that drifted off the start's
+                    // (ss_keeps_start_totals), which the polish is on, is at
+                    // the root of others: in 0.19.0, compiled with KLU,
+                    // BIOMD0000000211's march came back converged 7.4
+                    // tolerances from the steady state along a law, 1.5e-6 of
+                    // a step from the root of its drifted totals, which no
+                    // polish back onto the start's is nearer than by the
+                    // step. And within a tolerance, the step's size is
+                    // rounding: BIOMD0000000019's march, compiled with the
+                    // dense LU, stopped at a residual of 3.5e-9, 8.0e-7 of a
+                    // step from its root, and its polish, at 3.9e-10, 1.0e-6.
+                    // A polish over tol, at a root to rounding, takes the
+                    // place of a state under it only off the start's totals.
+                    // Elsewhere the rule is as it was: polished where the
+                    // march kept its totals and passed tol, MODEL2502210001
+                    // went from 0.114 of a step to 0.139, onto a state with
+                    // its kept species at 0 or near it, and the run test's
+                    // run took two of them 327 tolerances below zero.
+                    const bool off_totals =
+                        !ss_keeps_start_totals(model, *effective, result.concentrations.data());
+                    const bool passes_where_not =
+                        p.residual < effective->tol && !(before_residual < effective->tol);
                     if (p.converged &&
+                        (p.residual < effective->tol || !(before_residual < effective->tol) ||
+                         off_totals) &&
                         went(result.concentrations, p.concentrations) <= kPolishFurthest) {
                         const double after = step_at(p);
-                        if (after < before)
+                        if (after < before || (after <= 1.0 && (off_totals || passes_where_not)))
                             adopt(p, after);
                     }
                 } else if (p.converged && p.residual < before_residual &&
@@ -7458,7 +7622,10 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
         }
         const double residual = compute_residual(rhs, result.concentrations.data(), ns, sub);
         result.residual = residual;
-        if (residual < effective->tol) {
+        // Issue #2198: or at a root to rounding, by the step had above.
+        if (residual < effective->tol ||
+            ss_at_root_to_rounding(model, rhs, *effective, sub, result.concentrations.data(),
+                                   residual, &result.newton_distance)) {
             result.continued_run_distance =
                 ss_continued_run(model, rhs, *effective, sub, result.concentrations);
             result.converged = result.continued_run_distance <= 1.0;

@@ -74,7 +74,8 @@ ss = sim.steady_state(
   the root is stable (see [Unstable roots](#unstable-roots-saddles)).
   Otherwise integration goes on. So a Newton solve always meets the same
   convergence test. In a model with conservation laws, Newton solves on the
-  reduced system automatically.
+  reduced system automatically. A `$`-fixed species is never one of its
+  unknowns.
 - **`method="kinsol"`** is an alias for `"newton"`. `ss.method_used` always
   says `"newton"` or `"integration"`.
 
@@ -101,6 +102,17 @@ Use the default. `"newton"` only adds work on top of it. Use `"newton"` when:
 The residual is a rate, in the model's units. A model in molar units, or a
 slow one, can pass `tol` far from its steady state. The run test catches that.
 
+The other way round, a stiff model, or one in large units, can fail `tol` at
+its steady state: the rounding of `f` there, about `eps·||Σ_j |J_ij·y_j|||/n`,
+is above it. Under `criterion="scaled"`, up to 512 unknowns, the state a
+solve returns still passes the residual test when every rate is within 100
+times the rounding of the terms it is summed from, the Newton step to the
+root (below) is within tolerance, and every conserved total is the one the
+starting state holds, to its members' tolerances. `ss.residual` is then above
+`tol` on a converged solve.
+BIOMD0000000019's rounding at its steady state is 6.2e-9, over the default
+`tol=1e-9`.
+
 `criterion="residual"` keeps the residual test alone, for comparisons with
 `run_network`. It takes no run and, with no mask, no Newton step, and
 `ss.continued_run_distance` and `ss.newton_distance` are NaN. It is also the
@@ -122,10 +134,17 @@ ss.newton_distance         # the Newton step to the root, in tolerances
 Up to 512 unknowns, the solve uses the Newton step from the state to the
 root, `δ = −J⁻¹f`, measured in the same tolerances, to decide where to stop.
 The march stops at a state that passes `tol` and whose step is within
-tolerance. KINSOL then polishes that state. The polish is kept if it passes
-the residual test, is nearer the root, and moves no species more than a
-thousand tolerances. The step decides where the solve stops. It does not
-decide `converged`.
+tolerance. KINSOL then polishes that state, on the conserved totals of the
+state the solve started from: a long march keeps a total only to its
+tolerance. The polish is kept if it passes the residual test, moves no
+species more than a thousand tolerances, and is nearer the root. A polish
+within tolerance of its root is kept even if it is not nearer where it passes
+`tol` and the state does not, or where the state is off the starting totals by
+more than their tolerance, which the step cannot see; there, so is one that
+passes only at the rounding of its rates (above). By either method, the
+polish of a march's state is also kept only if its root is not unstable (see
+[Unstable roots](#unstable-roots-saddles)). The step decides where the solve
+stops. It does not decide `converged`.
 
 Sometimes the step cannot be passed: on a continuum of steady states, where
 the Jacobian is singular, or where a species goes to 0 as 1/t. The march then
@@ -407,7 +426,10 @@ ss.eigenvalues                # the spectrum the verdict was read from
 
 - `root_stability` is `"stable"`, `"unstable"` or `"undetermined"` for a root
   Newton returned, and `""` for an integration result. A trajectory cannot
-  come to rest on an unstable root, so integration needs no check.
+  come to rest on an unstable root, so integration needs no check. The polish
+  of where a march stopped can land on one, though, and a run from it may not
+  leave it: by either method that polish is checked the same way, and it is
+  not kept if its root is unstable.
 - `"undetermined"` means no verdict: more than 512 unknowns, a Jacobian
   whose spectrum could not be computed, or a Jacobian that is all zeros
   (whose zero eigenvalues are still reported). The root is kept.
@@ -417,9 +439,10 @@ ss.eigenvalues                # the spectrum the verdict was read from
 - `n_unstable_roots_rejected > 0` with `method_used == "integration"` explains
   why the polish did not answer.
 - `eigenvalues` has one entry per unknown: `n_species` less one per
-  conservation law, less the masked species. It is sorted by descending real
-  part, with each conjugate pair adjacent, `+imag` first. The full system's
-  spectrum adds one zero per conservation law;
+  conservation law, less the masked species and the `$`-fixed ones. It is
+  sorted by descending real part, with each conjugate pair adjacent, `+imag`
+  first. The full system's spectrum adds one zero per conservation law and
+  per fixed species;
   `np.linalg.eigvals(model.jacobian(ss.concentrations))` shows them (see
   [Model evaluators](evaluators.md)). It is empty when no spectrum was
   computed: for every integration result, and above 512 unknowns. A Hopf
