@@ -160,9 +160,30 @@ def test_the_threshold_set_also_sets_the_mir_fallback(no_compiler, monkeypatch):
 
 
 @needs_mir
-def test_an_explicit_mir_compiles_every_model(clean, monkeypatch):
+def test_an_explicit_mir_is_held_to_the_same_size(clean, monkeypatch):
+    """``BNGSIM_CODEGEN_JIT=mir`` compiles at 256 species or more, as it did under
+    0.19.0's threshold, since it compiles again for every solver it makes; a
+    threshold that is set lowers it."""
     monkeypatch.setenv("BNGSIM_CODEGEN_JIT", "mir")
+    assert bngsim.Simulator(_chain(2), method="ode").codegen_backend == "exprtk"
+    assert bngsim.Simulator(_chain(256), method="ode").codegen_backend == "mir"
+    monkeypatch.setenv("BNGSIM_CODEGEN_THRESHOLD", "1")
     assert bngsim.Simulator(_chain(2), method="ode").codegen_backend == "mir"
+
+
+@pytest.mark.parametrize(
+    ("value", "said"), [("0.1", False), (" 0 ", False), ("off", True), ("2", True)]
+)
+def test_an_unreadable_lu_fill_setting_is_said_once(clean, monkeypatch, caplog, value, said):
+    import bngsim._simulator as sm
+
+    monkeypatch.setattr(sm, "_LU_FILL_SETTINGS_WARNED", set())
+    monkeypatch.setenv("BNGSIM_SPARSE_LU_FILL_MAX", value)
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        for _ in range(2):
+            bngsim.Simulator(_chain(2), method="ode", codegen=False)
+    notes = [r for r in caplog.records if "BNGSIM_SPARSE_LU_FILL_MAX" in r.getMessage()]
+    assert len(notes) == (1 if said else 0)
 
 
 def test_the_mir_fallback_threshold_is_256(clean, monkeypatch):

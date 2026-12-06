@@ -28,6 +28,7 @@
 #include "bngsim/types.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -144,7 +145,9 @@ inline bool blas_dense_beats_klu(int ns, double lu_fill) {
 // BNGSIM_SPARSE_LU_FILL_MAX, a number from 0 to 1, replaces the bound for the
 // process; 0 turns the clause off, which is the route before #2167. It is read at
 // every decision, as BNGSIM_LAPACK_DENSE is, so set it before the Simulator is
-// built: codegen reads the route there to pick the shape of its Jacobian.
+// built: codegen reads the route there to pick the shape of its Jacobian. Blanks
+// around the number are allowed; any other value keeps the bound (the Simulator
+// says so once).
 inline constexpr double LU_FILL_SPARSE_MAX = 0.25;
 
 inline double lu_fill_sparse_max() {
@@ -152,8 +155,12 @@ inline double lu_fill_sparse_max() {
     if (v == nullptr || *v == '\0')
         return LU_FILL_SPARSE_MAX;
     char *end = nullptr;
-    const double x = std::strtod(v, &end);
-    if (end == v || *end != '\0' || !(x >= 0.0 && x <= 1.0))
+    const double x = std::strtod(v, &end); // skips leading blanks
+    if (end == v)
+        return LU_FILL_SPARSE_MAX;
+    while (std::isspace(static_cast<unsigned char>(*end)))
+        ++end;
+    if (*end != '\0' || !(x >= 0.0 && x <= 1.0))
         return LU_FILL_SPARSE_MAX;
     return x;
 }

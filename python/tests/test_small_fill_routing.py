@@ -126,6 +126,7 @@ class TestTheRule:
             ("0.3", True, True),
             ("0.1", False, False),
             ("1", True, True),
+            (" 0 ", False, False),  # blanks around the number are allowed
             ("abc", True, False),  # not a number: the default
             ("2", True, False),  # out of range: the default
             ("", True, False),

@@ -681,8 +681,8 @@ _CODEGEN_THRESHOLD_DEFAULT = 0
 # point and steady_state() call. On nfkb.net (22 species) that made 40 batch rows
 # 13x, 20 scan points 40x and 10 steady states 7x slower than the interpreter,
 # though one Simulator's re-runs were 2x faster. Above 256 species the fallback is
-# 0.19.0's. An explicit BNGSIM_CODEGEN_JIT=mir is not a fallback and is not held
-# to this.
+# 0.19.0's. An explicit BNGSIM_CODEGEN_JIT=mir is held to the same size, as it
+# was to 0.19.0's threshold: below it the model runs on the interpreter.
 _MIR_FALLBACK_THRESHOLD_DEFAULT = 256
 
 
@@ -694,10 +694,39 @@ def _auto_codegen_threshold() -> int:
 
 
 def _mir_fallback_threshold() -> int:
-    """The species count at which ``codegen=None`` falls back to the MIR JIT where
-    no C toolchain can build: ``BNGSIM_CODEGEN_THRESHOLD``, else
-    :data:`_MIR_FALLBACK_THRESHOLD_DEFAULT` (256)."""
+    """The species count at which ``codegen=None`` compiles with the MIR JIT, asked
+    for or as the fallback where no C toolchain can build:
+    ``BNGSIM_CODEGEN_THRESHOLD``, else :data:`_MIR_FALLBACK_THRESHOLD_DEFAULT`
+    (256)."""
     return int(os.environ.get("BNGSIM_CODEGEN_THRESHOLD", str(_MIR_FALLBACK_THRESHOLD_DEFAULT)))
+
+
+#: The values of BNGSIM_SPARSE_LU_FILL_MAX already said to be ignored.
+_LU_FILL_SETTINGS_WARNED: set[str] = set()
+
+
+def _check_sparse_lu_fill_setting() -> None:
+    """Say once per value when ``BNGSIM_SPARSE_LU_FILL_MAX`` is set to something
+    the linear-solver rule ignores (``lu_fill_sparse_max`` in
+    bngsim/sparse_jacobian.hpp reads a number from 0 to 1, blanks around it
+    allowed, and keeps 0.25 for anything else)."""
+    raw = os.environ.get("BNGSIM_SPARSE_LU_FILL_MAX")
+    if raw is None or not raw.strip() or raw in _LU_FILL_SETTINGS_WARNED:
+        return
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        value = math.nan
+    if 0.0 <= value <= 1.0:
+        return
+    _LU_FILL_SETTINGS_WARNED.add(raw)
+    _notices.log(
+        logger,
+        "config.ignored_setting",
+        "Ignoring BNGSIM_SPARSE_LU_FILL_MAX=%r: it takes a number from 0 to 1 (0 turns "
+        "the small-fill route to KLU off). The bound stays 0.25.",
+        raw,
+    )
 
 
 # ─── Failed automatic codegen builds (issue #826) ────────────────────────────
@@ -1749,6 +1778,7 @@ class Simulator:
         # dispatch (SSA/PSA/NFsim/RuleMonkey) never reaches this branch, so it
         # never pays the SymPy derivation or the codegen compile.
         if dispatch == "ode":
+            _check_sparse_lu_fill_setting()
             # Derive the analytical Functional Jacobian (GH #76) on first need.
             # prepare_analytical_jacobian() is once-only per model (its sentinel),
             # so repeated solves / repeated Simulators on one model derive at most
@@ -1787,6 +1817,9 @@ class Simulator:
                 and not getattr(model, "_codegen_c_source", "")
                 and not os.environ.get("BNGSIM_NO_CODEGEN")
                 and model.n_species >= _auto_codegen_threshold()
+                # An explicit MIR JIT below its threshold: the interpreter, as in
+                # 0.19.0 (_MIR_FALLBACK_THRESHOLD_DEFAULT says why).
+                and not (jit_backend and model.n_species < _mir_fallback_threshold())
             ):
                 # Issue #1544: a toolchain already found unable to build anything
                 # is refused inside the build, past the artifact cache, and is not
