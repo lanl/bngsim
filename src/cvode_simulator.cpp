@@ -21375,22 +21375,18 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // observables and functions are then not refreshed at a row. Nothing
     // after a row reads them before it syncs the model itself (a root, a
     // stop, the read-ahead, an event batch), but for the rest check of issue
-    // #1548, which took the row's refresh for its own: it is given what its
-    // residuals read (rest_plan). Not in a run with sensitivity columns, nor
-    // in a model that reads rateOf, whose row refresh also refreshes the
-    // rateOf buffer.
+    // #1548, which took the row's refresh for its own: the row's values are
+    // written into the model for it (set_outputs), with no evaluation. Where
+    // an assignment rule moved y_data, the check reads the model at the state
+    // the rule left, which the compiled evaluator reads again (rest_obs,
+    // rest_func). Not in a run with sensitivity columns, nor in a model that
+    // reads rateOf, whose row refresh also refreshes the rateOf buffer.
     const bool rows_compiled =
         user_data.codegen_outputs_fn != nullptr && sens.n_total == 0 && !model.uses_rateof();
     std::vector<double> func_row(rows_compiled ? static_cast<size_t>(n_func) : 0);
-    NetworkModel::ReadPlan rest_plan;
-    if (rows_compiled && !rest_switches.empty()) {
-        std::vector<int> residuals;
-        residuals.reserve(rest_switches.size());
-        for (const auto *sw : rest_switches) {
-            residuals.push_back(sw->residual_expr_idx);
-        }
-        rest_plan = model.kept_read_plan(residuals); // a copy, as trigger_plan is
-    }
+    const bool rest_reread = rows_compiled && !rest_switches.empty() && !ar_copyback.empty();
+    std::vector<double> rest_obs(rest_reread ? static_cast<size_t>(n_obs) : 0);
+    std::vector<double> rest_func(rest_reread ? static_cast<size_t>(n_func) : 0);
 
     // ─── Record initial state ────────────────────────────────────────────────
 
@@ -25127,21 +25123,21 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
         // set by rounding.
         if (!rest_switches.empty()) {
             // Whether the model stands evaluated at the row. A compiled row
-            // left it as it was (issue #2162), so what the residuals read is
-            // evaluated here as the interpreted refresh above left it, or, where
-            // an assignment rule moved y_data, as the check's own sync would.
+            // left it as it was (issue #2162), so the row's values are written
+            // into it, where the interpreted refresh above leaves its own, or,
+            // where an assignment rule moved y_data, the compiled evaluator's
+            // at the state the rule left, where the check's own sync would
+            // read it. O(observables + functions): evaluated here, a model
+            // with a table function, whose read plan is the whole model, paid
+            // an interpreted pass per row.
             bool rest_evaluated = ar_copyback.empty() && !model.uses_rateof();
             if (rows_compiled) {
-                if (!ar_copyback.empty()) {
-                    for (int si = 0; si < ns; ++si) {
-                        sp_vec_outer[si].concentration = y_data[si];
-                    }
-                }
-                if (rest_plan.full) {
-                    model.update_observables(y_data);
-                    model.evaluate_functions(t_row);
+                if (rest_reread) {
+                    user_data.codegen_outputs_fn(t_row, y_data, rest_obs.data(), rest_func.data(),
+                                                 &user_data.codegen_so_data);
+                    model.set_outputs(t_row, rest_obs.data(), rest_func.data());
                 } else {
-                    model.evaluate_read_plan(t_row, y_data, rest_plan);
+                    model.set_outputs(t_row, obs_buf.data(), func_row.data());
                 }
                 rest_evaluated = true;
             }

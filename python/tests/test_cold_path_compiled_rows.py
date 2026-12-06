@@ -13,18 +13,29 @@ row the interpreter records is one, a row the compiled evaluator records
 none, so a compiled cold run's count no longer grows with its rows. The rows
 are the compiled evaluator's: an event-free model records the same rows on
 either path, and an event model's compiled rows are the interpreter's to the
-tolerance the two right-hand sides agree to.
+tolerance the two right-hand sides agree to. ``fp := 0.1*A*3`` tells the two
+evaluators apart at a row: ExprTk folds the constants and computes
+``(0.1*3)*A``, the compiled evaluator ``(0.1*A)*3``, and the two differ in the
+last bit at about half of the rows.
+
+The rest check of issue #1548 reads the model at each row. A compiled row
+leaves the model as it was, so the row's values are written into it for the
+check; where an assignment rule moved the row's state, the compiled evaluator
+reads it again there. Evaluated instead, a model with a table function, whose
+read plan is the whole model, paid an interpreted pass per row.
 """
 
 from __future__ import annotations
+
+import re
 
 import bngsim
 import numpy as np
 import pytest
 
-# A chain whose rates read assignment rules (h reads the clock), two output
+# A chain whose rates read assignment rules (h reads the clock), three output
 # functions, an assignment-rule species Q, and an event at t = 40: every run
-# takes the cold path.
+# takes the cold path. fp is the evaluators' fingerprint (see above).
 _EVENT = """
 compartment C = 1;
 species A in C = 10, B in C = 0, P in C = 0, Q in C;
@@ -35,6 +46,7 @@ h := 1 + 0.5*sin(time);
 total := A + B + P;
 ratio := B/(A + 0.001);
 Q := 2*A + B;
+fp := 0.1*A*3;
 E1: at (time > 40): A = A + 5;
 """
 # No event, and a rate law that switches on the state: a discontinuity
@@ -119,3 +131,153 @@ def test_the_event_is_in_the_compiled_rows(monkeypatch):
     total = np.asarray(r.expressions)[:, list(r.expression_names).index("total")]
     np.testing.assert_allclose(total[t <= 40.0], 10.0, rtol=1e-6)
     np.testing.assert_allclose(total[t > 40.0], 15.0, rtol=1e-6)
+
+
+def _column(result, what, name):
+    names = list(result.species_names if what == "species" else result.expression_names)
+    return np.asarray(getattr(result, what))[:, names.index(name)]
+
+
+@pytest.mark.parametrize("codegen", [True, False], ids=["compiled", "interpreted"])
+@pytest.mark.parametrize("name", sorted(_MODELS))
+def test_each_row_is_read_by_the_runs_own_evaluator(name, codegen, monkeypatch):
+    """fp at each cold row is (0.1*A)*3 in a compiled run and (0.1*3)*A in an
+    interpreted one. Before, a compiled cold run's rows held ExprTk's."""
+    r, _ = _run(name, 1001, codegen=codegen, monkeypatch=monkeypatch)
+    a = _column(r, "species", "A")
+    compiled, folded = (0.1 * a) * 3.0, (0.1 * 3.0) * a
+    assert np.count_nonzero(compiled != folded) > 100  # the fingerprint reads
+    np.testing.assert_array_equal(_column(r, "expressions", "fp"), compiled if codegen else folded)
+
+
+# A table function makes a model's read plan the whole model (NetworkModel::
+# read_plan), and the state switch on Aobs makes the run take the cold path
+# and ask its rest check at every row. A falls from 8 to rest = 2 and crosses
+# thr = 3 once, at t = ln 6.
+_TFUN_NET = """begin parameters
+    1 A0 8
+    2 k 1
+    3 rest 2
+    4 thr 3
+    5 kb 3
+end parameters
+begin functions
+    1 src() k*rest
+    2 tf() tfun([0,10,20,30,40,50,60,70,80,90,100],[1,2,1,2,1,2,1,2,1,2,1], time, method=>"linear")
+    3 fW() if(Aobs<thr,kb,0.25*kb)*tf()
+    4 rep() Aobs*tf() + Wobs
+end functions
+begin species
+    1 A() A0
+    2 W() 0
+end species
+begin reactions
+    1 0 1 src
+    2 1 0 k
+    3 0 2 fW
+end reactions
+begin groups
+    1 Aobs 1
+    2 Wobs 2
+end groups
+"""
+
+
+def test_the_rest_check_of_a_compiled_row_makes_no_pass(tmp_path):
+    """990 rows more add the root function's reading at each output time
+    (CVODE reads the roots there, and with a table function that is the
+    whole model), and nothing for the rows or their rest check. Evaluated
+    for the rest check, each row added a second pass: 1,996 in all."""
+    path = tmp_path / "tfun.net"
+    path.write_text(_TFUN_NET)
+    model = bngsim.Model.from_net(str(path))
+    sim = bngsim.Simulator(model, method="ode", codegen=True)
+    if sim.codegen_backend == "none":
+        pytest.skip("no codegen backend available in this environment")
+    passes = {}
+    for n_points in (11, 1001):
+        model.reset()
+        before = model._core.function_pass_count
+        sim.run(t_span=(0.0, 100.0), n_points=n_points)
+        passes[n_points] = model._core.function_pass_count - before
+    assert passes[1001] - passes[11] < 1.25 * 990, passes
+
+
+# Issue #1548's refusal: A relaxes onto thr = rest from above or below, and
+# W's rate law jumps across it. Its residual reads an observable (Aobs), a
+# table function's value besides (a whole-model read plan), or, in the
+# Antimony model, A beside an assignment-rule species Q, which each row
+# copies from its rule (the rest check reads the model at the state that
+# copy leaves).
+_RELAX_NET = """begin parameters
+    1 A0 {a0!r}
+    2 k 1
+    3 rest 2
+    4 thr 2
+    5 kb 3
+end parameters
+begin functions
+    1 src() k*rest
+{functions}
+end functions
+begin species
+    1 A() A0
+    2 W() 0
+end species
+begin reactions
+    1 0 1 src
+    2 1 0 k
+    3 0 2 fW
+end reactions
+begin groups
+    1 Aobs 1
+    2 Wobs 2
+end groups
+"""
+_RELAX_FUNCTIONS = {
+    "observable": "    2 fW() if(Aobs<thr,kb,0.25*kb)",
+    "table function": (
+        '    2 tf() tfun([0,10,20,30,40,50,60],[1,2,1,2,1,2,1], time, method=>"linear")\n'
+        "    3 fW() if(Aobs<thr,kb,0.25*kb)*tf()"
+    ),
+}
+_RELAX_AR = """species A = {a0!r}, W = 0, Q = 0;
+k = 1; rest = 2; thr = 2; kb = 3;
+R1: -> A; k*rest;
+R2: A -> ; k*A;
+R3: -> W; piecewise(kb, A < thr, 0.25*kb);
+Q := A*A;
+"""
+REFUSED = r"At t=(\S+) the state has come to rest .*?= (\S+), within the (\S+) "
+
+
+def _relax(tmp_path, kind, a0):
+    if kind == "assignment rule":
+        return bngsim.Model.from_antimony_string(_RELAX_AR.format(a0=a0))
+    path = tmp_path / "relax.net"
+    path.write_text(_RELAX_NET.format(a0=a0, functions=_RELAX_FUNCTIONS[kind]))
+    return bngsim.Model.from_net(str(path))
+
+
+@pytest.mark.parametrize("n_points", [301, 1001])
+@pytest.mark.parametrize("a0", [10.0, 0.0], ids=["from-above", "from-below"])
+@pytest.mark.parametrize("kind", ["observable", "table function", "assignment rule"])
+def test_a_compiled_row_is_refused_where_an_interpreted_row_is(tmp_path, kind, a0, n_points):
+    """The rest is refused at the row where A's residual has come within the
+    band, and the refusal reads that row's own residual: the compiled run is
+    refused at the same row, with the same residual, as the interpreted run."""
+    seen = {}
+    for codegen in (True, False):
+        sim = bngsim.Simulator(_relax(tmp_path, kind, a0), method="ode", codegen=codegen)
+        if codegen and sim.codegen_backend == "none":
+            pytest.skip("no codegen backend available in this environment")
+        with pytest.raises(bngsim.SimulationError, match="come to rest") as info:
+            sim.run(t_span=(0.0, 60.0), n_points=n_points, rtol=1e-8, atol=1e-8)
+        found = re.search(REFUSED, str(info.value))
+        assert found is not None, str(info.value)
+        seen[codegen] = found.groups()
+    assert seen[True] == seen[False]
+    t_refused = float(seen[True][0])
+    step = 60.0 / (n_points - 1)
+    assert 10.0 < t_refused < 30.0
+    assert abs(t_refused / step - round(t_refused / step)) < 1e-6  # on a row

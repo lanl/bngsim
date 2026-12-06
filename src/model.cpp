@@ -4694,6 +4694,24 @@ void NetworkModel::evaluate_deferred_functions() {
     }
 }
 
+void NetworkModel::set_outputs(double t, const double *obs, const double *fvals) {
+    impl_->current_time = t;
+    for (size_t oi = 0; oi < impl_->observables.size(); ++oi)
+        impl_->observables[oi].total = obs[oi];
+    if (!impl_->has_functions)
+        return;
+    auto &cache = impl_->function_value_cache;
+    if (cache.size() != impl_->functions.size())
+        cache.assign(impl_->functions.size(), 0.0);
+    // The slots evaluate_functions(t) writes, and no other.
+    for (const auto &[func_idx, param_idx] : impl_->shared->var_param_bindings) {
+        if (impl_->functions[func_idx].evaluator_id < 0)
+            continue;
+        impl_->parameters[param_idx].value = fvals[func_idx];
+        cache[func_idx] = fvals[func_idx];
+    }
+}
+
 // Gaussian elimination with partial pivoting, in place: solves A x = b for the
 // small dense systems solve_function_cycle() builds (k is a function-cycle size
 // — four on the one corpus model that has one). Returns false when the pivot

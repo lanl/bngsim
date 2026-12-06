@@ -870,6 +870,13 @@ class NetworkModel {
     // functions were read at reads `time` as before (issue #1186).
     void evaluate_deferred_functions();
 
+    // The observables and functions at time `t` as a compiled output evaluator
+    // read them (issue #2162), written where update_observables() and
+    // evaluate_functions(t) leave theirs: `obs` holds the observables' totals in
+    // model order, `fvals` the functions' values by declaration index. Nothing is
+    // evaluated, and the species are left as they are.
+    void set_outputs(double t, const double *obs, const double *fvals);
+
     // ─── RHS observable/function-eval gate instrumentation (T1) ──────────────
     // compute_derivs_core() refreshes observable totals + function-bound
     // parameters only when has_functions() — the ExprTk evaluator (the sole RHS
@@ -883,9 +890,11 @@ class NetworkModel {
     std::uint64_t rhs_observable_eval_count() const;
     void reset_rhs_counters();
     // Every evaluate_functions() call that evaluated the functions, the RHS's
-    // and everyone else's: a row the interpreter records is one, a row the
-    // compiled output evaluator records none (issue #2162). Not reset by
-    // reset_rhs_counters().
+    // and everyone else's. Recording an output row is one on the interpreter
+    // and none with the compiled output evaluator, on either path (issue
+    // #2162); a check the run makes at the row counts its own, as a state
+    // switch's rest check does where it reads the flow near the switch's
+    // surface. Not reset by reset_rhs_counters().
     std::uint64_t function_pass_count() const;
 
     // ─── System time ────────────────────────────────────────────────────────
