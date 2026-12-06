@@ -59,6 +59,37 @@ static py::array_t<double> vec_to_ndarray_2d(const std::vector<double> &data, in
     );
 }
 
+// ─── Helper: the kept columns of a flat row-major matrix as a 2D NumPy array ──
+//
+// Issue #2163: each value is copied once, straight into the array's own buffer,
+// and all of them in one memcpy when every column is kept. Gathering the kept
+// columns into a std::vector first, one push_back at a time, and handing that to
+// vec_to_ndarray_2d copied each value twice: observable_data took five times as
+// long as species_data for an array of the same shape. ``keep`` ascends, as
+// public_observable_indices and user_function_indices return it.
+static py::array_t<double> kept_columns_to_ndarray_2d(const std::vector<double> &data, int n_rows,
+                                                      int n_cols_raw,
+                                                      const std::vector<size_t> &keep) {
+    const auto n_cols = static_cast<py::ssize_t>(keep.size());
+    py::array_t<double> out({static_cast<py::ssize_t>(n_rows), n_cols});
+    if (n_rows == 0 || n_cols == 0) {
+        return out;
+    }
+    double *dst = out.mutable_data();
+    if (keep.size() == static_cast<size_t>(n_cols_raw) &&
+        keep.back() == static_cast<size_t>(n_cols_raw) - 1) {
+        std::memcpy(dst, data.data(), static_cast<size_t>(n_rows) * keep.size() * sizeof(double));
+        return out;
+    }
+    for (int t = 0; t < n_rows; ++t) {
+        const double *row = data.data() + static_cast<size_t>(t) * n_cols_raw;
+        for (size_t c : keep) {
+            *dst++ = row[c];
+        }
+    }
+    return out;
+}
+
 // .gdat/.scan function-column convention: see bngsim/function_columns.hpp.
 // bngsim's function enumerator collects all functions (including the internal
 // _rateLawN entries), so the default Result expression columns are filtered at
@@ -1762,38 +1793,15 @@ PYBIND11_MODULE(_bngsim_core, m) {
                                    if (keep.empty()) {
                                        return vec_to_ndarray_2d(r.species_data(), n_t, n_raw);
                                    }
-                                   const auto &raw = r.species_data();
-                                   std::vector<double> filtered;
-                                   filtered.reserve(static_cast<size_t>(n_t) * keep.size());
-                                   for (int t = 0; t < n_t; ++t) {
-                                       const size_t row = static_cast<size_t>(t) * n_raw;
-                                       for (size_t c : keep) {
-                                           filtered.push_back(raw[row + c]);
-                                       }
-                                   }
-                                   return vec_to_ndarray_2d(filtered, n_t,
-                                                            static_cast<int>(keep.size()));
+                                   return kept_columns_to_ndarray_2d(r.species_data(), n_t, n_raw,
+                                                                     keep);
                                })
-        .def_property_readonly(
-            "observable_data",
-            [](const bngsim::Result &r) {
-                const auto keep = bngsim::public_observable_indices(r.observable_names());
-                const int n_t = r.n_times();
-                const int n_raw = r.n_observables();
-                if (keep.empty() || n_t == 0) {
-                    return vec_to_ndarray_2d({}, n_t, static_cast<int>(keep.size()));
-                }
-                const auto &raw = r.observable_data();
-                std::vector<double> filtered;
-                filtered.reserve(static_cast<size_t>(n_t) * keep.size());
-                for (int t = 0; t < n_t; ++t) {
-                    const size_t row = static_cast<size_t>(t) * n_raw;
-                    for (size_t c : keep) {
-                        filtered.push_back(raw[row + c]);
-                    }
-                }
-                return vec_to_ndarray_2d(filtered, n_t, static_cast<int>(keep.size()));
-            })
+        .def_property_readonly("observable_data",
+                               [](const bngsim::Result &r) {
+                                   return kept_columns_to_ndarray_2d(
+                                       r.observable_data(), r.n_times(), r.n_observables(),
+                                       bngsim::public_observable_indices(r.observable_names()));
+                               })
         .def_property_readonly("species_names",
                                [](const bngsim::Result &r) -> std::vector<std::string> {
                                    const auto &keep = r.reported_species_indices();
@@ -1838,26 +1846,12 @@ PYBIND11_MODULE(_bngsim_core, m) {
         // matching how a BNG2.pl .gdat is read back with the "()" stripped).
         // The BNG2.pl "()" header convention is a file-write concern applied
         // at serialization, not here. Unfiltered values: raw_expression_*.
-        .def_property_readonly(
-            "expression_data",
-            [](const bngsim::Result &r) {
-                const auto keep = user_function_indices(r.expression_names());
-                const int n_t = r.n_times();
-                const int n_raw = r.n_expressions();
-                if (keep.empty() || n_t == 0) {
-                    return vec_to_ndarray_2d({}, n_t, static_cast<int>(keep.size()));
-                }
-                const auto &raw = r.expression_data();
-                std::vector<double> filtered;
-                filtered.reserve(static_cast<size_t>(n_t) * keep.size());
-                for (int t = 0; t < n_t; ++t) {
-                    const size_t row = static_cast<size_t>(t) * n_raw;
-                    for (size_t c : keep) {
-                        filtered.push_back(raw[row + c]);
-                    }
-                }
-                return vec_to_ndarray_2d(filtered, n_t, static_cast<int>(keep.size()));
-            })
+        .def_property_readonly("expression_data",
+                               [](const bngsim::Result &r) {
+                                   return kept_columns_to_ndarray_2d(
+                                       r.expression_data(), r.n_times(), r.n_expressions(),
+                                       user_function_indices(r.expression_names()));
+                               })
         .def_property_readonly("expression_names",
                                [](const bngsim::Result &r) {
                                    const auto &raw = r.expression_names();

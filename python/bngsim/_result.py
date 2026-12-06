@@ -478,8 +478,10 @@ class Result:
             self._species_names: list[str] = list(core.species_names)
             self._observable_names: list[str] = list(core.observable_names)
 
-            # Expression data
-            if hasattr(core, "expression_data") and core.n_expressions > 0:
+            # Expression data. Asked of the count alone: `hasattr` on the
+            # matrix builds the whole matrix, and the next line built it again
+            # (issue #2163).
+            if core.n_expressions > 0:
                 self._expressions: NDArray[np.float64] = core.expression_data
                 self._expression_names: list[str] = list(core.expression_names)
             else:
