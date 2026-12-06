@@ -341,9 +341,11 @@ KNOWN_DETERMINISTIC_REF = {
 KNOWN_BNGSIM_REFUSALS = {
     "l-type-calcium-channel-dynamics": {
         "issue": "GH #1548",
-        # Within the 400 characters of bngsim's error the row keeps.
+        # Within the 400 characters of bngsim's error the row keeps. The residual is
+        # the .net's text: BioNetGen 2.9.5 writes a negative literal in parentheses,
+        # ((-70)+Voltage_Level) and (-20), where 2.9.3 wrote -70 and -20 (#2173).
         "match": r"come to rest on the surface of a state-dependent rate-law switch "
-        r"\(residual '\(\(-70\+Voltage_Level\)\)-\(-20\)'",
+        r"\(residual '\(\((?:\(-70\)|-70)\+Voltage_Level\)\)-\((?:\(-20\)|-20)\)'",
         "reason": "Voltage() relaxes onto the threshold of v_rec() itself (50 - 49e^(-t) "
         "against 50), so once it is within the run's tolerance of 50 the branch the rate law "
         "reads is set by rounding: bngsim returned the exact branch on 301 outputs and "
