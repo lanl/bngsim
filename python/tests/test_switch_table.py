@@ -384,6 +384,24 @@ def test_a_kink_may_change_side_where_its_residual_stops_being_a_number(text, ki
         # Powers whose sum is 0 up to rounding: X^0 is 1.
         ("if(X > 0, X^0.1*X^0.2/X^0.3, 0)", "jump"),
         ("if(X > c, (X - c)^0.1*(X - c)^0.2/(X - c)^0.3, 0)", "jump"),
+        # A divisor that is 0 on the surface however it is written: on X = c,
+        # (X/c)^k is 1^k, which is 1, so this branch is c/k beside the surface
+        # and 0 on the other side. The algebra reads (X/c)^k as a factor of its
+        # own; the value worked out at drawn values of c, k and X shows it is
+        # 0 there, and so do the others.
+        ("if(X > c, (X - c)/((X/c)^k - 1), 0)", "jump"),
+        ("if(X > c, (X - c)/(k^(X - c) - 1), 0)", "jump"),
+        ("if(X > c, (X - c)/(sqrt(X^2) - c), 0)", "jump"),
+        ("if(X > c, (X - c)/(X/(k + X) - c/(k + c)), 0)", "jump"),
+        ("if(X > c, log(X/c)/((X/c)^k - 1), 0)", "jump"),
+        ("if(X > c, (X - c)/(1 - (c/X)^k), 0)", "jump"),
+        ("if(X > c, (X - c)/(1/(k + X) - 1/(k + c)), 0)", "jump"),
+        ("if(X > c, (X - c)/(1/(1 + (c/X)^k) - 0.5), 0)", "jump"),
+        ("if(X > c, (X - c)/(X^2/(k^2 + X^2) - c^2/(k^2 + c^2)), 0)", "jump"),
+        ("if(time() > c, (time() - c)/((time()/c)^k - 1), 0)", "jump"),
+        # Where it is not 0: (X/c)^k + 1 is 2 on X = c.
+        ("if(X > c, (X - c)/((X/c)^k + 1), 0)", "bend"),
+        ("if(X > c, (X - c)/(X/(k + X) + c/(k + c)), 0)", "bend"),
     ],
 )
 def test_a_comparison_is_a_bend_exactly_where_the_if_it_decides_is_continuous(text, kind):
@@ -869,6 +887,13 @@ def test_a_division_the_switch_does_not_reach_is_not_its_mark(text):
         # One that differs only in its residual is another value: where c - d
         # is 1, the divisor is 0 at X = c.
         (["max(0, X - c)/(1 - max(0, X - d))"], ["jump", "bend"]),
+        # A divisor that is 0 on the surface however it is written, as in an
+        # if's branch: (X/c)^k - 1 is 1^k - 1 on X = c.
+        (["max(0, X - c)/((X/c)^k - 1)"], ["jump"]),
+        (["if(X > c, X - c, 0)*Y/((X/c)^k - 1)"], ["jump"]),
+        # A divisor that holds the node is read with the node's value on the
+        # surface put in, as a max is continuous: 1 - 0 is 1.
+        (["max(0, X - c)*Y/(k + max(0, X - c))"], ["bend", "bend"]),
     ],
 )
 def test_a_bend_is_a_jump_where_what_reads_it_jumps(functions, kinds):
@@ -981,6 +1006,10 @@ _KNOTS = 'tfun([-1, 0, 1], [0, 0, 2], X, method=>"linear")'
         ([f"k*{_KNOTS}"], {"table": "bend"}),
         ([f"1/(1 + {_KNOTS})"], {"table": "bend"}),
         ([f"{_KNOTS}/(X - 5)"], {"table": "bend"}),
+        # A table changes sign only where it is 0 at a knot, takes a sign its
+        # neighbour does not, or crosses 0 between two: this one at 0, 1/3
+        # and 1, where d + X is not 0.
+        (['tfun([0, 1, 2], [-1, 2, 3], X, method=>"linear")/(d + X)'], {"table": "bend"}),
         # A log of a table that is 0 at a knot is not finite there.
         (['log(tfun([-1, 0, 1], [1, 0, 2], X, method=>"linear"))'], {"table": "jump"}),
         (['log(tfun([-1, 0, 1], [1, 1, 2], X, method=>"linear"))'], {"table": "bend"}),
@@ -1141,6 +1170,58 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         # sign(X - d)/X: infinite at 0, where its numerator is d, but -1/d
         # below d and 1/d above, where its numerator is 0 with its divisor.
         (["sqrt((X - d)^2)/(X^2 - d*X)", "if(X > d, X - d, 0)"], (), ["jump"]),
+        # On X = c the divisor is k, k + (X - c) or k + 1, through both
+        # choices, and none is 0 there; each choice is a jump of its own.
+        (
+            ["if(X > c, X - c, 0) + tanh(1/(k + if(X < c, 0, if(X < d, X - c, 1))))"],
+            (),
+            ["bend", "jump", "jump"],
+        ),
+        # A pole on X = c however it is written: 1^k - 1, exp(c)*exp(-c) - 1
+        # and log(c) + log(1/c) are 0 there, which the drawn values show.
+        (["if(X > c, X - c, 0) + tanh(1/(k^(X - c) - 1))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(1/((X/c)^k - 1))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(1/(sqrt(X^2) - c))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(1/(exp(X)*exp(-c) - 1))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(1/(log(X) + log(1/c)))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + tanh(1/(exp(-X) - 1/exp(c)))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + atan2((X/c)^k - 1, -1)"], (), ["jump"]),
+        # A function of a number within its rounding of 0 may be 0: the
+        # double nearest pi is not pi, so sin of it is 1e-16, but sin of what
+        # a run moves through pi is 0 there.
+        (["if(X > 0.5, X - 0.5, 0) + tanh(1/cos(3.141592653589793*X))"], (), ["jump"]),
+        (["if(X > 3.141592653589793, X - 3.141592653589793, 0) + tanh(1/sin(X))"], (), ["jump"]),
+        # tan's poles are where cos is 0, and tgamma's at each whole number
+        # not above 0: here at X = c + 2, c + 1, c and below, but not at c
+        # when shifted by a half.
+        (["if(X > c, X - c, 0) + tanh(tan(X - c + 1.5707963267948966))"], (), ["jump"]),
+        (["tanh(sec(X - c + 1.5707963267948966))", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["tanh(tgamma(X - c - 2))", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["tanh(tgamma(X - c + 0.5))", "if(X > c, X - c, 0)"], (), ["bend"]),
+        # A sign written as a product, a factor's sign surfaces where the rest
+        # is not finite: (X - c)*((X - c)^2)^(-0.5) is -1 below c and 1 above.
+        (["if(X > c, X - c, 0) + (X - c)*((X - c)^2)^(-0.5)"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + (X - c)*sqrt((X - c)^2)^(-1)"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + (X - c)/exp(0.5*log((X - c)^2))"], (), ["jump"]),
+        (["tanh((X - c)*(X - c)^(-2))", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["(X - c)*pow((X - c)^2, -0.5)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["max(X, Y)", "(X - Y)*((X - Y)^2)^(-0.5)"], (), ["jump"]),
+        # A pole times a factor that is 0 on its surface is finite beside it,
+        # no singularity of the model, and steps there.
+        (["(1/(X - c))*sqrt((X - c)^2)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["(X - c)^(-1)*sqrt((X - c)^2)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["(1/(X - c))*sqrt(1 - cos(X - c))", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["(Y/(X - c))*hypot(X - c, 0)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["csc(X - c)*sqrt((X - c)^2)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["1/(X - c)", "if(X > c, X - c, 0) + f0*sqrt((X - c)^2)"], (0,), ["jump"]),
+        # A divisor 0 over a region of what a run moves, or of the
+        # parameters: (X - c)/0 is infinite with X - c's sign there.
+        (["if(X > c, X - c, 0) + tanh((X - c)/max(Y - d, 0))"], (), ["jump", "jump"]),
+        (["if(X > c, X - c, 0) + tanh((X - c)/if(Y > d, Y - d, 0))"], (), ["jump", "jump"]),
+        (["tanh((X - c)/max(k, 0))", "if(X > c, X - c, 0)"], (), ["bend", "jump"]),
+        (["tanh((X - c)/floor(k))", "if(X > c, X - c, 0)"], (), ["jump", "jump"]),
+        (["tanh((X - c)/(k > n))", "if(X > c, X - c, 0)"], (), ["jump", "jump"]),
+        (["tanh((X - c)/if(k > n, k, 0))", "if(X > c, X - c, 0)"], (), ["jump", "jump"]),
         (["if(time() > c, time() - c, 0) + tanh(1/(exp(k*time()) - exp(k*c)))"], (), ["jump"]),
     ],
 )
@@ -1203,6 +1284,15 @@ def test_a_model_table_whose_index_has_a_pole_steps_where_it_changes_sign(rate, 
         "if(X > c, X - c, 0) + tanh(1/(X^k + d))",
         "if(X > c, X - c, 0) + tanh(1/(exp(X - c) - d))",
         "if(X > c, X - c, 0) + tanh(1/(X^k + Y^k - d))",
+        # A product of factors finite everywhere adds no step, nor does a
+        # quotient whose divisor is not 0 where its numerator changes sign:
+        # d + X is d on X = 0, and X + Y is Y there.
+        "if(X > c, X - c, 0) + k*X*Y",
+        "if(X > c, X - c, 0) + k*X/(d + X)",
+        "if(X > c, X - c, 0) + X*Y/(X + Y)",
+        "if(X > c, X - c, 0) + (X - d)*(Y - n)/(k + X*Y)",
+        # On X = c, (X/c)^k + 1 is 2.
+        "if(X > c, X - c, 0) + tanh(1/((X/c)^k + 1))",
     ],
 )
 def test_a_bend_stays_a_bend_where_nothing_steps_on_its_surface(rate):

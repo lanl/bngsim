@@ -209,17 +209,34 @@ parameters followed. Anything it cannot show is a jump.
   parameters alone, and `tanh(1/(exp(X - c) - 1))` steps on X = c, as
   exp(0) - 1 is 0. A delay reads a run's past, and is not read so. A pole
   steps so where what it divides by reads what a run moves and changes
-  sign: a division, an odd power below 0, and `cot`, `csc` and `tgamma`. A
-  divisor that holds a choice is read as each of its sides, and a side that
-  holds another choice as each of that one's: `Y/(1 + max(0, X - c))` may
-  change sign only where 1 + X - c does, off X = c, so its `max` is a bend.
-  A pole whose value
-  reaches the right-hand side, its numerator shown not 0, is not finite
-  beside its surface, and the run fails there: a rate `1/(X - c)` leaves
-  `if(X > c, X - c, 0)` in another rate a bend, a bend or a singularity, as
-  the right-hand side is not finite at X = c (in the same expression, it
-  makes it a jump, by what reads it, above). One whose numerator may be 0
-  with it may be finite on both sides, and is read as a step. A log's
+  sign: a division, an odd power below 0, `cot` and `csc` where sin is 0,
+  `tan` and `sec` where cos is 0, and `tgamma` at each whole number not
+  above 0. A divisor that holds a choice is read as each of its sides, and
+  a side that holds another choice as each of that one's:
+  `Y/(1 + max(0, X - c))` may change sign only where 1 + X - c does, off
+  X = c, so its `max` is a bend. A table whose values are given changes sign
+  only at a knot where it is 0 or takes a sign its neighbour does not, and
+  where it crosses 0 between two. A pole whose value reaches the right-hand
+  side, its numerator shown not 0, and each factor it is multiplied by on
+  the way shown not 0 too, is not finite beside its surface, and the run
+  fails there: a rate `1/(X - c)` leaves `if(X > c, X - c, 0)` in another
+  rate a bend, a bend or a singularity, as the right-hand side is not finite
+  at X = c (in the same expression, it makes it a jump, by what reads it,
+  above). One whose numerator, or a factor beside it, may be 0 with it may
+  be finite on both sides, and is read as a step:
+  `(1/(X - c))*sqrt((X - c)^2)` is -1 below c and 1 above.
+
+  A quotient steps where its numerator changes sign and its divisor is not
+  shown not 0, as `(X - c)/sqrt((X - c)^2)` does; so does
+  `tanh((X - c)/max(Y - d, 0))`, wherever Y is below d, as the divisor is
+  0 there and (X - c)/0 takes X - c's sign. A product steps where a factor
+  changes sign and the other factors are not shown finite:
+  `(X - c)*((X - c)^2)^(-0.5)` is the same sign as the quotient. A function
+  the model calls with arguments but does not define is read as a step
+  anywhere. The steps are read against the bends' surfaces in turn, a
+  reading for each step and part of a surface that read the same; past
+  50,000 readings in a model, a bend such a step may lie on is a jump,
+  unread, so that a model's table is made in a time its size bounds. A log's
   argument and an even power below 0 are infinite with one sign on both
   sides, or not a number on one, so `if(X > c, X - c, 0) + exp(-1/(X -
   c)^2)` is a bend. What is read only as a condition makes no step of its
@@ -281,6 +298,22 @@ parameters followed. Anything it cannot show is a jump.
   a whole region, so it is not free either: `if(X > c, (X - c)/max(Y - d, 0), 0)`
   is a jump. A species' start is free too, so a clock made at rate 1 from 0
   is read apart from `time()`, though it equals it.
+
+  The algebra reads each subtree it does not expand as a factor of its own,
+  free of the others, and so cannot see an identity among them: on X = c,
+  `(X/c)^k - 1` is 1^k - 1 and `exp(X)*exp(-c) - 1` is exp(c)*exp(-c) - 1,
+  both 0, and `sqrt(X^2) - c` is |c| - c, 0 wherever c is above 0. So a
+  quantity the algebra shows not 0 must also be worked out not 0 at drawn
+  values of what it reads: each parameter, species, time and undefined name
+  0.5 to 2 in size, above 0 in one draw, below in another, either in two more.
+  A draw only takes a proof away. The one proof that needs no draw is of a
+  polynomial in parameters, time and names whose sums of species are
+  independent, whose algebra is exact. So `if(X > c, (X - c)/((X/c)^k - 1),
+  0)` is a jump, as its branch is c/k just above c, and `if(X > c, (X -
+  c)/((X/c)^k + 1), 0)` is a bend. A function of a number within its rounding
+  of 0 is read as a number that may be 0: the double nearest π/2 is not π/2,
+  so its cosine is 6e-17, where the cosine of what a run moves through π/2 is
+  0.
 - **Real numbers.** Values are read as real numbers, not as the computer's:
   a value past what a double holds, or too small for one, is not read. `exp`
   past about 709.78 is infinite, so `exp(X)/(1 + exp(X))` is inf/inf, not a
