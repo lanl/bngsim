@@ -144,7 +144,9 @@ python generate_bng_matrix.py runs/report_ode.json   # -> runs/bng_matrix_ode.ht
   The matrix is the single adjudication home.
 - **Reference engine** = legacy BNG from `$BNGPATH`/`$BNG2_PL` (no hardcoded
   paths). The nightly runs BioNetGen 2.9.5, with NFsim 2.0.1 (2.9.3, with NFsim
-  1.14.3, until #2173).
+  1.14.3, until #2173). The `parity` dependency group's PyBioNetGen still bundles
+  BioNetGen 2.9.3, whose NFsim 1.14.3 the NF track refuses: set `BNGPATH` to
+  BioNetGen 2.9.4 or later to run it (#2135 tracks the group's move).
 
 > **Retired (GH #69).** The earlier `_core` sweep — `parity_core_run.py` /
 > `parity_run.py` driving `parity_diff.py`'s *own* copy of the cross-engine
