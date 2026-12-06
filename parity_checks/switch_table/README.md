@@ -641,7 +641,9 @@ rule that a root of a product of factors of either sign is not drawn
 BIOMD0000000613 and BIOMD0000000636, counting both copies of each BioModel.
 For each, the pass cannot show the right-hand side continuous in general,
 and lists the safe reading. The twelfth to fourteenth reviews' fixes
-(332a32d2, 0404f6fc, 296b5867, fd7adeaf) change no table.
+(332a32d2, 0404f6fc, 296b5867, fd7adeaf) change no table, and neither does
+ordering polynomials' keys by a digest (9bd7263e): a run at that commit lists
+the same table for every file.
 
 ### What the engine found
 
