@@ -62,6 +62,13 @@ def _compiles() -> int:
     return core._mir_jit_cache_info()["compiles"]
 
 
+def _held() -> int:
+    """Modules some live object holds. Another test's (a session fixture's) may
+    be among them, so the tests below count theirs from where they start."""
+    info = core._mir_jit_cache_info()
+    return info["modules"] - info["unused"]
+
+
 def _points(n: int) -> list[dict[str, float]]:
     return [{"kf": 0.3 * (1.0 + 0.05 * i)} for i in range(n)]
 
@@ -176,6 +183,7 @@ def test_the_cache_keeps_the_most_recently_used_unused_modules(mir, monkeypatch)
     """Unused modules are kept, newest first, while their heap fits the budget."""
     sources = [prepare_model_codegen_source(_chain(n)) for n in (32, 32, 33, 34)]
     sources[1] += "\n/* the same code as the first, another source */\n"
+    held = _held()
     core._mir_jit_cached(sources[0])
     one = _unused_mb()
     assert one > 0.0
@@ -184,7 +192,7 @@ def test_the_cache_keeps_the_most_recently_used_unused_modules(mir, monkeypatch)
     for src in sources[1:]:
         core._mir_jit_cached(src)
     info = core._mir_jit_cache_info()
-    assert (info["modules"], info["unused"]) == (2, 2)
+    assert info["unused"] == 2 and _held() == held
     assert info["unused_bytes"] <= info["budget_bytes"]
     assert _compiles() - before == 3
     hits = info["hits"]
@@ -194,7 +202,7 @@ def test_the_cache_keeps_the_most_recently_used_unused_modules(mir, monkeypatch)
     assert core._mir_jit_cache_info()["hits"] - hits == 2
     core._mir_jit_cached(sources[0])  # freed when the third came
     assert _compiles() - before == 4
-    assert core._mir_jit_cache_info()["modules"] == 2
+    assert core._mir_jit_cache_info()["unused"] == 2
 
 
 def test_the_newest_unused_module_is_kept_whatever_its_size(mir, monkeypatch):
@@ -213,11 +221,12 @@ def test_a_module_in_use_stays_and_stays_shared(mir, monkeypatch):
     """Only modules no simulator holds count against the budget, or are freed."""
     monkeypatch.setenv("BNGSIM_MIR_CACHE_MB", "0.000001")
     model = _chain(36)
+    held = _held()
     holder = bngsim.Simulator(model, method="ode", codegen=True)
     first = holder.run(T_SPAN, N_POINTS, start="initial")
     for n in (37, 38):
         core._mir_jit_cached(prepare_model_codegen_source(_chain(n)))
-    assert core._mir_jit_cache_info()["modules"] == 2  # the held one and the newest
+    assert (_held() - held, core._mir_jit_cache_info()["unused"]) == (1, 1)  # it, the newest
     assert core._mir_jit_cache_clear() == 1
     before = _compiles()
     again = bngsim.Simulator(model, method="ode", codegen=True).run(
@@ -230,16 +239,15 @@ def test_a_module_in_use_stays_and_stays_shared(mir, monkeypatch):
     )
     del holder
     gc.collect()
-    info = core._mir_jit_cache_info()
-    assert (info["modules"], info["unused"]) == (1, 1)
+    assert (_held(), core._mir_jit_cache_info()["unused"]) == (held, 1)
 
 
 def test_a_budget_of_zero_turns_the_cache_off(mir, monkeypatch):
     monkeypatch.setenv("BNGSIM_MIR_CACHE_MB", "0")
     model = _chain(39)
-    held = [bngsim.Simulator(model, method="ode", codegen=True) for _ in range(3)]
+    sims = [bngsim.Simulator(model, method="ode", codegen=True) for _ in range(3)]
     before, modules = _compiles(), core._mir_jit_cache_info()["modules"]
-    for sim in held:
+    for sim in sims:
         sim.run(T_SPAN, N_POINTS, start="initial")
     assert _compiles() - before == 3
     assert core._mir_jit_cache_info()["modules"] == modules
@@ -266,7 +274,7 @@ def test_a_compile_that_runs_out_frees_the_unused_modules_and_tries_again(mir):
     before = _compiles()
     core._mir_jit_cached(wanted, fail_allocation=50)
     assert _compiles() - before == 2
-    assert core._mir_jit_cache_info()["modules"] == 1
+    assert core._mir_jit_cache_info()["unused"] == 1
     core._mir_jit_cached(wanted)
     core._mir_jit_cached(unused)
     assert _compiles() - before == 3  # the unused one was freed
@@ -278,7 +286,7 @@ def test_a_compile_that_runs_out_with_nothing_to_free_raises(mir):
     with pytest.raises(RuntimeError, match=r"ran out of memory or address space"):
         core._mir_jit_cached(source, fail_allocation=50)
     assert _compiles() - before == 1
-    assert core._mir_jit_cache_info()["modules"] == 0
+    assert core._mir_jit_cache_info()["unused"] == 0
     core._mir_jit_cached(source)  # a failure is not kept
     assert _compiles() - before == 2
 
@@ -286,8 +294,9 @@ def test_a_compile_that_runs_out_with_nothing_to_free_raises(mir):
 def test_many_threads_on_a_few_sources(mir, monkeypatch):
     """Lookups, compiles, waits, releases and evictions racing: each call
     releases what it found at once, and the cache keeps one unused module."""
-    monkeypatch.setenv("BNGSIM_MIR_CACHE_MB", "1")
+    monkeypatch.setenv("BNGSIM_MIR_CACHE_MB", "0.000001")
     sources = [prepare_model_codegen_source(_chain(n)) for n in (44, 45, 46)]
+    held = _held()
     errors: list[BaseException] = []
 
     def work(k: int) -> None:
@@ -305,8 +314,7 @@ def test_many_threads_on_a_few_sources(mir, monkeypatch):
     for t in threads:
         t.join()
     assert errors == []
-    info = core._mir_jit_cache_info()
-    assert info["unused"] <= 1 and info["modules"] == info["unused"]
+    assert core._mir_jit_cache_info()["unused"] <= 1 and _held() == held
 
 
 _FORK_PROBE = textwrap.dedent(
