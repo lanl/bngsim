@@ -1078,6 +1078,27 @@ def test_a_model_table_is_read_at_its_knots_by_the_values_given():
         ("if(X > c, (X - c)/(sqrt(cosh(2*k - 6) - 1) - sqrt(2)*sinh(k - 3)), 0)", "jump"),
         ("if(X > c, (X - c)/(atan(1/(k - 3)) + atan(k - 3) - 1.5707963267948966), 0)", "jump"),
         ("if(X > c, (X - c)/(atan2(k - 3, -1) + atan(k - 3) - 3.141592653589793), 0)", "jump"),
+        # The same through each built-in's own branch point: logn's base is
+        # (k - 3)^2, log1p's argument touches -1, asin's touches 1 (0 from 2.1
+        # to 3.5), tan's pole passes infinity (0 from 3*pi/2 to 5*pi/2), and
+        # 1/(d*n) passes it wherever d*n is below 0.
+        ("if(X > c, (X - c)/(exp(1/logn(7.38905609893065, (k - 3)^2)) - k + 3), 0)", "jump"),
+        (
+            "if(X > c, (X - c)/(exp(0.5*log1p(-1/cosh(k - 3)))"
+            " - 1.4142135623730951*sinh((k - 3)/2)/sqrt(cosh(k - 3))), 0)",
+            "jump",
+        ),
+        (
+            "if(X > c, (X - c)/(asin(1 - (k - 2.1)^2)"
+            " + 2*asin((k - 2.1)/sqrt(2)) - 1.5707963267948966), 0)",
+            "jump",
+        ),
+        ("if(X > c, (X - c)/(atan(tan(k)) - k + 6.283185307179586), 0)", "jump"),
+        ("if(X > c, (X - c)/(atan(1/(d*n)) + atan(d*n) + 1.5707963267948966), 0)", "jump"),
+        # A root of an even power of a sum, or of a sum that is a square,
+        # drops its sign as abs does: 0 wherever k is above 3.
+        ("if(X > c, (X - c)/(sqrt((k - 3)^-2) - 1/(k - 3)), 0)", "jump"),
+        ("if(X > c, (X - c)/(sqrt(1/(k^2 - 6*k + 9)) - 1/(k - 3)), 0)", "jump"),
         # And a square the algebra does not see is held over a region where
         # its root is: 1/(k - 1) + k - 3 is (k - 2)^2/(k - 1), so this
         # divisor is 0 wherever k is above 2.
