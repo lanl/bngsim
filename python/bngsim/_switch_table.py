@@ -1950,6 +1950,8 @@ class _Model:
         self.solved_memo: dict[tuple, tuple[_Poly, tuple | None]] = {}
         self.value_of_memo: dict[tuple, tuple[_Poly, _Poly | None]] = {}
         self.between_memo: dict[int, bool] = {}
+        #: :func:`_choice_sides` by node id, with the node, which holds the id.
+        self.sides_memo: dict[int, tuple[Node, list[_Poly] | None]] = {}
         # Each factor's value in each draw (:func:`_drawn_nonzero`).
         self.drawn_memo: list[dict[tuple, float | None]] = [
             {} for _ in range(_DRAWS + _MORE_DRAWS)
@@ -1970,6 +1972,7 @@ class _Model:
         self.solved_memo.clear()
         self.value_of_memo.clear()
         self.between_memo.clear()
+        self.sides_memo.clear()
 
     def constant_between(self, w: Node) -> bool:
         """Whether ``w`` reads parameters and numbers alone, an ``if``'s
@@ -3024,14 +3027,23 @@ def _steps_held(kinds: list[str], sites, g_of, model: _Model, reached: dict) -> 
 
     Past :data:`_MAX_STEP_PROOFS` readings, a bend a step reads the same as
     is a jump: a restart, never a step missed."""
-    steps = _written_steps(model, reached)
+    bends = [
+        k
+        for k, s in enumerate(sites)
+        if kinds[k] == "bend" and model.reads(s.residual).kind() != "parameter"
+    ]
+    # A step only makes a bend a jump: with no bend to read, none is read,
+    # nor a step whose surface reads nothing a bend's surface reads, which
+    # is apart from each (:func:`_apart`).
+    near = frozenset().union(
+        *(model.poly_support(c.poly) for k in bends for c in _components(g_of(k), model))
+    )
+    steps = _written_steps(model, reached, near) if bends else None
     if not steps:
         return
     budget = [_MAX_STEP_PROOFS]
-    for k, s in enumerate(sites):
-        if kinds[k] != "bend" or model.reads(s.residual).kind() == "parameter":
-            continue
-        if _steps_on(steps, s, g_of(k), model, budget):
+    for k in bends:
+        if _steps_on(steps, sites[k], g_of(k), model, budget):
             kinds[k] = "jump"
 
 
@@ -3040,7 +3052,7 @@ def _steps_held(kinds: list[str], sites, g_of, model: _Model, reached: dict) -> 
 _Step = tuple[_Poly, list[Node]]
 
 
-def _written_steps(model: _Model, memo: dict) -> list[_Step]:
+def _written_steps(model: _Model, memo: dict, near: frozenset | None = None) -> list[_Step]:
     """The surfaces on which the right-hand side may step with no comparison
     or kink written: in each reaction's rate and algebraic residual
     (:func:`_rate_roots`), and in the functions, derived parameters and table
@@ -3059,8 +3071,13 @@ def _written_steps(model: _Model, memo: dict) -> list[_Step]:
     then be finite on both sides (``sqrt((X - c)^2)/(X - c)`` and
     ``(1/(X - c))*sqrt((X - c)^2)`` are -1 below c and 1 above). A body is
     read once where its value reaches the right-hand side so, and once where
-    it is taken in."""
+    it is taken in. With ``near``, a step whose surface reads nothing in it
+    (:func:`_meets`) is not read."""
     folds = memo.setdefault("folds", {})
+
+    def apart(z: _Poly) -> bool:
+        return near is not None and not _meets(model.poly_support(z), near)
+
     out: dict[tuple, _Step] = {}
     seen: set[tuple[str, bool]] = set()
     todo: list[tuple[Node, bool]] = [(t, True) for t in _rate_roots(model)]
@@ -3087,11 +3104,12 @@ def _written_steps(model: _Model, memo: dict) -> list[_Step]:
                         todo.append((body, key[1]))
                 continue
             for z, at in _pole_steps(n, model, folds):
-                if id(n) in reach and _loud_on(n, z, model, reach[id(n)]):
+                if apart(z) or (id(n) in reach and _loud_on(n, z, model, reach[id(n)])):
                     continue
                 out.setdefault(_poly_key(z, model.constant), (z, []))[1].append(at)
-            for z, at in _unwritten_steps(n, model, folds):
-                out.setdefault(_poly_key(z, model.constant), (z, []))[1].append(at)
+            for z, at in _unwritten_steps(n, model, folds, near):
+                if not apart(z):
+                    out.setdefault(_poly_key(z, model.constant), (z, []))[1].append(at)
     return list(out.values())
 
 
@@ -3312,7 +3330,9 @@ def _pole_steps(n: Node, model: _Model, folds: dict) -> list[_SignSurface]:
     return _sign_surfaces(w, model)
 
 
-def _unwritten_steps(n: Node, model: _Model, folds: dict) -> list[_SignSurface]:
+def _unwritten_steps(
+    n: Node, model: _Model, folds: dict, near: frozenset | None = None
+) -> list[_SignSurface]:
     """Surfaces on which ``n`` may step with no comparison written in it, and
     no pole that changes sign: ``atan2(y, x)`` across its cut, ``y``'s sign
     surfaces where x may be below 0 (``atan2(X - c, -1)`` is -pi below c and
@@ -3325,7 +3345,8 @@ def _unwritten_steps(n: Node, model: _Model, folds: dict) -> list[_SignSurface]:
     (``(X - c)*((X - c)^2)^-0.5``); and anywhere, a model's function called
     with arguments, which no loader writes: what it holds is not read. The
     table lists no switch for any of these; a bend on such a surface is a
-    jump."""
+    jump. With ``near``, a surface that reads nothing in it is not read past
+    its finding (:func:`_written_steps`)."""
     if isinstance(n, Func) and n.name == "atan2" and len(n.args) == 2:
         y, x = n.args
         out: list[_SignSurface] = []
@@ -3365,6 +3386,8 @@ def _unwritten_steps(n: Node, model: _Model, folds: dict) -> list[_SignSurface]:
 
         alternatives: list[_Poly] | None = None
         for z, at in _sign_surfaces(side, model):
+            if near is not None and not _meets(model.poly_support(z), near):
+                continue
             comps = _components(z, model)
             if rest is not None and all(held(rest, c) for c in comps):
                 continue
@@ -3482,6 +3505,15 @@ def _choice_sides(n: Node, model: _Model) -> list[_Poly] | None:
     the functions and derived parameters it reads) put as each of its sides:
     near any surface, ``n`` is one of them. ``None`` where it holds none, or
     more than :data:`_MAX_SIDE_CHOICES` ways."""
+    hit = model.sides_memo.get(id(n))
+    if hit is not None and hit[0] is n:
+        return hit[1]
+    out = _choice_sides_of(n, model)
+    model.sides_memo[id(n)] = (n, out)
+    return out
+
+
+def _choice_sides_of(n: Node, model: _Model) -> list[_Poly] | None:
     choices: list[tuple[Node, tuple[Node, ...]]] = []
     names: set[str] = set()
     stack = [n]

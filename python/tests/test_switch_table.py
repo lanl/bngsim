@@ -1050,6 +1050,22 @@ def test_a_model_table_is_read_at_its_knots_by_the_values_given():
         ("if(X > c, (X - c)/(sqrt((k - 3)^2) - k + 3), 0)", "jump"),
         ("if(X > c, (X - c)/(((k - 3)^2)^0.5 - k + 3), 0)", "jump"),
         ("if(X > c, (X - c)/(hypot(k - 3, 0) - k + 3), 0)", "jump"),
+        # Kinks the algebra cannot see: exp(0.5*log(k^2)) is abs(k), so this
+        # divisor is 0 wherever k is below 0, which a draw below 0 shows;
+        # 100*k - 2 + 0.01/k is (sqrt(100*k) - sqrt(0.01/k))^2, so the next
+        # is 0 wherever k is between 0 and 0.01, where no draw falls.
+        ("if(X > c, (X - c)/(exp(0.5*log(k^2)) + k), 0)", "jump"),
+        (
+            "if(X > c, (X - c)/(sqrt(100*k - 2 + 0.01/k) + sqrt(100*k) - sqrt(0.01/k)), 0)",
+            "jump",
+        ),
+        # 0 for every k, read as two factors; and 0 wherever it is a number,
+        # which no draw is: what no draw reads is not shown not 0.
+        ("if(X > c, (X - c)/(exp(k)*exp(0 - k) - 1), 0)", "jump"),
+        ("if(X > c, (X - c)/(exp(log(0.1 - k^2)) - 0.1 + k^2), 0)", "jump"),
+        # A product is 0 where any of its factors is.
+        ("if(X > c, (X - c)/(abs(k)*abs(abs(k - 3) - k + 3)), 0)", "jump"),
+        ("if(X > c, (X - c)/(abs(k)*sin(exp(k)*exp(0 - k) - 1)), 0)", "jump"),
         # Each is 0 only where its argument is: k is 0 only at a value.
         ("if(X > c, (X - c)/abs(k), 0)", "bend"),
         ("if(X > c, (X - c)/(abs(k)*d), 0)", "bend"),
@@ -1223,6 +1239,7 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         # A pole times a factor that is 0 on its surface is finite beside it,
         # no singularity of the model, and steps there.
         (["(1/(X - c))*sqrt((X - c)^2)", "if(X > c, X - c, 0)"], (), ["jump"]),
+        (["mul(1/(X - c), sqrt((X - c)^2))", "if(X > c, X - c, 0)"], (), ["jump"]),
         (["(X - c)^(-1)*sqrt((X - c)^2)", "if(X > c, X - c, 0)"], (), ["jump"]),
         (["(1/(X - c))*sqrt(1 - cos(X - c))", "if(X > c, X - c, 0)"], (), ["jump"]),
         (["(Y/(X - c))*hypot(X - c, 0)", "if(X > c, X - c, 0)"], (), ["jump"]),
@@ -1236,6 +1253,27 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["tanh((X - c)/floor(k))", "if(X > c, X - c, 0)"], (), ["jump", "jump"]),
         (["tanh((X - c)/(k > n))", "if(X > c, X - c, 0)"], (), ["jump", "jump"]),
         (["tanh((X - c)/if(k > n, k, 0))", "if(X > c, X - c, 0)"], (), ["jump", "jump"]),
+        # The rest of a product is all its other factors: where Y is above
+        # n, the last is not finite on X = c.
+        (
+            ["if(X > c, X - c, 0) + mul(X - c, if(Y > d, 1, 2), if(Y > n, 1/sqrt((X - c)^2), 1))"],
+            (),
+            ["jump", "jump", "jump"],
+        ),
+        # Each bend is read against the steps: here the second.
+        (["if(X > c, X - c, 0) + if(Y > d, Y - d, 0) + tanh(1/(Y - d))"], (), ["bend", "jump"]),
+        # A table changes sign between two knots of opposite signs, at 0.5
+        # here, and at a knot where it takes a sign its neighbour does not.
+        (
+            ['if(X > 0.5, X - 0.5, 0) + tanh(1/tfun([0, 1], [-1, 1], X, method=>"linear"))'],
+            (),
+            ["jump", "jump"],
+        ),
+        (
+            ['if(X > 1, X - 1, 0) + tanh(1/tfun([0, 1, 2], [-1, 1, 2], X, method=>"step"))'],
+            (),
+            ["jump", "jump"],
+        ),
         (["tanh((X - c)/(abs(k - 3) - k + 3))", "if(X > c, X - c, 0)"], (), ["bend", "jump"]),
         (["tanh((X - c)/(sqrt((k - 3)^2) - k + 3))", "if(X > c, X - c, 0)"], (), ["jump"]),
         (["if(X > c, X - c, 0) + tanh((X - c)/(((k - 3)^2)^0.5 - k + 3))"], (), ["jump"]),
