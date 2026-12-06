@@ -36,6 +36,8 @@ as BNG2.pl's network does. The legacy NFsim is NFsim 2 (BioNetGen 2.9.4 and late
 bundle 2.0.1), which makes those checks by default: ``-cb`` and ``-bscb`` change
 nothing there, and ``-no-bscb`` turns both off. So the legacy run gets no flag when
 bngsim blocks and ``-no-bscb`` when it does not (:func:`legacy_nf_flags`, #2173).
+That second call is no match: bngsim's ``False`` keeps the product check, and NFsim 2
+has no flag that does, so ``--nf-bscb off`` is for timing, not parity.
 NFsim 1.14.3 (BioNetGen 2.9.3) blocked only under ``-cb``, so an NFsim before 2 is
 refused (:func:`_bng_common.nfsim_version`). The legacy run also reads the seed
 counts bngsim does: NFsim truncates a fractional count and bngsim rounds it half-up
@@ -213,8 +215,16 @@ def legacy_nf_flags(nf_bscb: bool) -> list[str]:
     patterns joined by ``+`` match two complexes, and a rule that breaks a bond
     leaves its products apart (``+``) or joined (``.``) as written. ``-cb`` and
     ``-bscb`` only restate that default, and a Species observable turns on NFsim 2's
-    complex tracking by itself, so a blocking run gets no flag. ``-no-bscb`` turns
-    both checks off, as bngsim's ``block_same_complex_binding=False`` does.
+    complex tracking by itself, so a blocking run gets no flag.
+
+    Off mode has no matching call. Under ``block_same_complex_binding=False`` bngsim
+    lets a bimolecular rule bind two molecules of one complex and still checks the
+    products: a rule written ``A.B -> A + B`` does not fire where A and B would stay
+    in one complex. NFsim 2's ``-no-bscb`` turns off both checks, so there such a
+    rule breaks a bond inside a ring, and NFsim 2 has no flag that unblocks binding
+    but keeps the product check. ``-no-bscb`` is the nearest call, so an off-mode row
+    on a model with such a rule (overlap_rules2, for one) compares two engines
+    running different dynamics: off mode is for timing, not parity.
     """
     return [] if nf_bscb else ["-no-bscb"]
 
@@ -1618,9 +1628,12 @@ def main() -> int:
         default="on",
         help="NF only: bngsim block_same_complex_binding (default on, bngsim's default and "
         "BNG2.pl's network semantics; the legacy NFsim 2 then gets no flag, since it blocks "
-        "the same way by default). 'off' is for timing only: bngsim runs without blocking "
-        "or enforcing product molecularity, and the legacy NFsim gets -no-bscb, which "
-        "turns off both of its checks.",
+        "the same way by default). 'off' is for timing only, not a parity check: bngsim "
+        "then lets a bimolecular rule bind within one complex but still refuses a firing "
+        "of A.B -> A + B that leaves A and B in one complex, while the legacy NFsim gets "
+        "-no-bscb, which turns off both of its checks. NFsim 2 has no call that matches "
+        "bngsim's off mode, so on a model where such a rule can break a bond inside a "
+        "ring (overlap_rules2, for one) the two engines run different dynamics.",
     )
     ap.add_argument("--limit", type=int, default=0, help="Max jobs after filtering (0=all).")
     ap.add_argument("--models", default="", help="Comma-separated model_id filter.")

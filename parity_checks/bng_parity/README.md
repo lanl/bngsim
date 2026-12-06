@@ -330,8 +330,8 @@ python generate_bng_matrix.py runs/report_nf.json    # -> runs/bng_matrix_nf.htm
   ensemble (replicate median, **cold → warm**, ensemble total, per-replicate setup).
 - **The legacy binary** runs the SAME artifact as a fresh process per seed (per-call
   cost, no warm reuse): SSA → `run_network -p ssa` with its own init/propagation CPU
-  split; NF → `NFsim` with its own total CPU + reactions/sec, given `-cb` and the
-  XML with bngsim's seed counts (next item).
+  split; NF → `NFsim` with its own total CPU + reactions/sec, given bngsim's
+  binding mode and the XML with bngsim's seed counts (next item).
 - **Judgment** is the shared `_core.differ.ensemble_verdict` over the `.gdat`
   observables (aligned by name): each ensemble is reduced to per-cell (mean, sem)
   and compared with a per-cell K=3σ frac-pass test; **PASS** iff ≥ 99% of cells
@@ -360,8 +360,15 @@ python generate_bng_matrix.py runs/report_nf.json    # -> runs/bng_matrix_nf.htm
   (BNG2.pl's network, RuleMonkey, an analytic answer) is listed in `NF_KNOWN_REF`
   with the fault and the evidence, and renders KNOWN REF. None is listed against
   NFsim 2.0.1: the ten models listed against 1.14.3 pass, with bngsim-NF's seeded
-  trajectories (#2173). `--nf-bscb off` is for timing only: bngsim runs without
-  blocking, and legacy NFsim with `-no-bscb`.
+  trajectories (#2173).
+  `--nf-bscb off` is for timing only, not a parity check. bngsim's
+  `block_same_complex_binding=False` lets a bimolecular rule bind two molecules of
+  one complex and keeps the product check: a rule written `A.B -> A + B` still does
+  not fire where A and B would stay in one complex. The legacy run gets NFsim 2's
+  `-no-bscb`, which turns off both checks, and NFsim 2 has no flag that matches
+  bngsim's off mode. So on a model where such a rule can break a bond inside a ring,
+  the two engines run different dynamics: on overlap_rules2, NFsim 2.0.1 with
+  `-no-bscb` breaks the rings that bngsim keeps, and the row is a DIFF.
 - **Replicate count + seed-escalation.** Defaults to the corpus' `n_rep=10`; a
   borderline DIFF on a noisy model usually clears at higher N (small-N Monte-Carlo
   noise inflates the z-gate). The runner escalates a DIFF up `ESCALATION_RUNGS`
