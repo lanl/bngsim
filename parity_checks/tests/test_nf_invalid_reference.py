@@ -1,8 +1,10 @@
-"""#1818: an NF model whose legacy NFsim reference cannot be compared against.
+"""#1818: an NF model with no usable legacy NFsim reference.
 
-Legacy NFsim v1.14.3 stops firing partway through every run of
+Legacy NFsim v1.14.3 stopped firing partway through every run of
 AMPK_MTORC1_ULK1_v2, and bngsim-NF did too until #1821. The nightly's PASS on
-that row compared two frozen ensembles. ``NF_INVALID_REF`` records such a model:
+that row compared two frozen ensembles. NFsim 2.0.1 runs it to the end, as bngsim-NF
+does, but neither finishes 10 replicates within the nightly's caps (#2173).
+``NF_INVALID_REF`` records such a model:
 its row is REFERENCE_FAILED with ``reference_refusal="known_invalid"`` and the
 reason, and neither engine runs. These tests pin the catalogue, the row and the
 worker's early return without running any engine.
@@ -37,8 +39,9 @@ def test_ampk_is_catalogued_with_the_freeze_and_its_evidence():
     art = bsr.NF_INVALID_REF.get(AMPK)
     assert art is not None
     assert art["issue"] == "#1818"
-    # The entry says what is wrong with the reference and what changed in bngsim.
-    for fact in ("Legacy NFsim", "#1821", "two frozen ensembles"):
+    # The entry says what was wrong with the reference, what changed in bngsim, and
+    # why NFsim 2.0.1, which runs the model right, still gives no row (#2173).
+    for fact in ("Legacy NFsim", "#1821", "two frozen ensembles", "NFsim 2.0.1", "cap"):
         assert fact in art["reason"], fact
 
 
