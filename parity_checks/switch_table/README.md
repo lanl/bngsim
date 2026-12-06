@@ -410,6 +410,9 @@ tracks, and the third over the whole suite.
     followed for one; a sum's other term not read, or read as not 0 where
     it need only be finite, or `sum`'s other terms not read; and a residual
     of 0 read for its components.
+  - The fourteenth review's fix (fd7adeaf), 4 changes: `atan2`'s first
+    argument read across the cut only, at the origin only, or everywhere;
+    and the second argument read for finite only, not for not 0.
 
   In the first eight sets, the tests fail under each but three. One is the
   rule that a `%`'s divisor be shown not 0 for the `%` to be finite:
@@ -567,6 +570,10 @@ tracks, and the third over the whole suite.
   argument where it holds `abs` or the like, and one written as a number
   below 0 makes no number, not a step.
 
+  In the eighteenth, the tests fail under each change but one: `atan2`'s
+  second argument read for finite only. It changes nothing, as a quantity
+  shown above 0 wherever it is finite is not 0 where it is shown finite.
+
 ## Running it
 
 ```bash
@@ -594,7 +601,7 @@ slowest engine checks 1.1 s.
 
 ## The last run
 
-At 296b5867, 2026-12-06.
+At fd7adeaf, 2026-12-06.
 3,870 files, each once by content. 3,832 loaded; the engine refused the other
 38, 34 SBML models and four networks, as in the expression tree's run.
 
@@ -633,8 +640,8 @@ rule that a root of a product of factors of either sign is not drawn
 (bbb8db19), which costs 9 Hill-type ratios in m_39ec0edc, BIOMD0000000429,
 BIOMD0000000613 and BIOMD0000000636, counting both copies of each BioModel.
 For each, the pass cannot show the right-hand side continuous in general,
-and lists the safe reading. The twelfth and thirteenth reviews' fixes
-(332a32d2, 0404f6fc, 296b5867) change no table.
+and lists the safe reading. The twelfth to fourteenth reviews' fixes
+(332a32d2, 0404f6fc, 296b5867, fd7adeaf) change no table.
 
 ### What the engine found
 
