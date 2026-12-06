@@ -13,17 +13,27 @@ So a case bigger than a block spans blocks, and a block holds many small cases.
 The network here gives one parameter most of the reactions (a case of many
 blocks), gives the rest one or two each (cases that share a block), derives one
 rate constant from two others (chain-rule terms in the cases of both), and fixes
-a species (a row the function zeroes after the switch).
+a species (a row the function zeroes after the switch). It comes in two forms,
+one with a Functional rate law whose derivatives read an observable, so every
+block takes ``obs``, and one with a Michaelis-Menten rate law, whose terms are
+braced blocks of their own. One model cannot hold both: an MM reaction's
+sensitivity terms need the analytical Jacobian plan, which a Functional rate law
+leaves unavailable.
+
+The mir.yml leg runs this file with ``BNGSIM_CODEGEN_JIT=mir``: there the run
+through a Simulator compiles the blocks with MIR, and the rest with cc.
 """
 
 from __future__ import annotations
 
 import ctypes
 import hashlib
+import os
 import random
 import re
 
 import bngsim
+import numpy as np
 import pytest
 from bngsim import _codegen as cg
 
@@ -31,10 +41,30 @@ N_SP = 12
 N_RXN = 60
 
 
-def _net() -> str:
+#: What each form adds to the mass-action network: two parameters, and one
+#: reaction whose rate law reads them.
+_FORMS = {
+    "functional": {
+        "params": ["14 kf 0.8", "15 Km 1.5"],
+        "functions": ["1 fsat() kf*Atot/(Km + Atot)"],
+        "groups": ["1 Atot 1,2"],
+        "reaction": "3 4 fsat",
+    },
+    "michaelis-menten": {
+        "params": ["14 kcat 0.6", "15 Km 1.5"],
+        "functions": [],
+        "groups": [],
+        "reaction": "5,6 7,6 MM kcat Km",
+    },
+}
+
+
+def _net(form: str) -> str:
+    extra = _FORMS[form]
     rng = random.Random(2191)
     params = ["1 k0 0.7"] + [f"{i + 1} k{i} {0.1 + 0.05 * i:.2f}" for i in range(1, 12)]
     params.append("13 kd 2*k1*k2")
+    params += extra["params"]
     species = [f"{i + 1} S{i}() {1.0 + 0.25 * i:.2f}" for i in range(N_SP - 1)]
     species.append(f"{N_SP} $S{N_SP - 1}() 3.0")
     rxns = []
@@ -45,19 +75,27 @@ def _net() -> str:
         a, b, c = rng.randrange(N_SP), rng.randrange(N_SP), rng.randrange(N_SP - 1)
         reactants = f"{a + 1},{b + 1}" if r % 2 else f"{a + 1}"
         rxns.append(f"{r + 1} {reactants} {c + 1} {k} #_R{r + 1}")
+    rxns.append(f"{N_RXN + 1} {extra['reaction']} #_R{N_RXN + 1}")
+    functions = ["begin functions", *extra["functions"], "end functions"]
     return "\n".join(
         ["begin parameters", *params, "end parameters"]
+        + (functions if extra["functions"] else [])
         + ["begin species", *species, "end species"]
         + ["begin reactions", *rxns, "end reactions"]
-        + ["begin groups", "end groups", ""]
+        + ["begin groups", *extra["groups"], "end groups", ""]
     )
 
 
+@pytest.fixture(params=list(_FORMS))
+def net(request, tmp_path):
+    path = tmp_path / f"{request.param}.net"
+    path.write_text(_net(request.param))
+    return path
+
+
 @pytest.fixture
-def model(tmp_path):
-    path = tmp_path / "m.net"
-    path.write_text(_net())
-    return bngsim.Model.load(str(path))
+def model(net):
+    return bngsim.Model.load(str(net))
 
 
 def _sens_source(model, monkeypatch, chunked: bool) -> str:
@@ -74,6 +112,16 @@ def _sens_source(model, monkeypatch, chunked: bool) -> str:
 def _function(src: str, name: str) -> str:
     start = src.index(f"static void {name}(int iP")
     return src[start : src.index("\n}\n", start)]
+
+
+def _cases(switch: str) -> dict[int, list[str]]:
+    """The lines of each case of the ``switch (iP)`` in ``switch``, the
+    ``break`` that ends a case left out."""
+    parts = re.split(r"\n    case (\d+):\n", switch.split("switch (iP) {", 1)[1])[1:]
+    return {
+        int(k): v.split("\n        break;", 1)[0].splitlines()
+        for k, v in zip(parts[::2], parts[1::2], strict=True)
+    }
 
 
 class TestTheShape:
@@ -114,9 +162,40 @@ class TestTheShape:
             assert f"BNGSIM_NOINLINE void {prefix}_" not in driver
             assert f"void {prefix}_000(" in driver  # its prototype, beside the call
 
-    def test_below_the_threshold_nothing_changes(self, model, monkeypatch):
-        src = _sens_source(model, monkeypatch, chunked=False)
-        assert "dfdp_blk" not in src and "dfdp_ts_blk" not in src
+    def test_the_blocks_hold_the_flat_cases_lines_and_take_what_they_read(
+        self, net, model, monkeypatch
+    ):
+        """Each case's lines, taken across the blocks in order, are the flat
+        case's: the Functional derivative reads ``obs``, which each block then
+        takes, and an MM term's braced lines come over whole."""
+        flat = _sens_source(model, monkeypatch, chunked=False)
+        chunked = _sens_source(model, monkeypatch, chunked=True)
+        for name, prefix in (
+            ("bngsim_dfdp", "dfdp_blk"),
+            ("bngsim_dfdp_term_scale", "dfdp_ts_blk"),
+        ):
+            function = _function(flat, name)
+            header = function.split("{", 1)[0]
+            blocks = re.findall(
+                rf"BNGSIM_NOINLINE void {prefix}_\d+\((.*?)\) {{\n(.*?)\n}}\n", chunked, re.S
+            )
+            assert len(blocks) > 1
+            got: dict[int, list[str]] = {}
+            for signature, body in blocks:
+                for array in ("obs", "func"):
+                    wanted = f"const double* {array}" in header
+                    assert (f"const double* {array}" in signature) is wanted
+                for pidx, lines in _cases(body).items():
+                    got.setdefault(pidx, []).extend(lines)
+            want = _cases(function.split("/* Zero fixed species */", 1)[0])
+            assert got == want
+            # The extra rate law's two parameters are the last two indices.
+            extra = want[max(want) - 1] + want[max(want)]
+            if net.stem == "functional":
+                assert "const double* obs" in header
+                assert any("obs[" in line for line in extra)
+            else:
+                assert "        {" in extra and "        }" in extra
 
 
 class _SensUserData(ctypes.Structure):
@@ -200,3 +279,46 @@ def test_the_chunked_switch_gives_the_flat_ones_numbers(model, tmp_path, monkeyp
             assert chunked.term_scale(y, p, iP) == flat.term_scale(y, p, iP)
             seen += any(column)
     assert seen  # the comparison is of columns that are not all zero
+
+
+def _has_backend() -> bool:
+    return _has_cc() or bool(getattr(bngsim, "HAS_MIR", False))
+
+
+@pytest.mark.skipif(not _has_backend(), reason="no codegen backend available")
+def test_a_sensitivity_run_gives_the_flat_ones_numbers(net, tmp_path, monkeypatch):
+    """End to end, through a Simulator, on the backend it picks: MIR on the
+    mir.yml leg (``BNGSIM_CODEGEN_JIT=mir``), cc elsewhere. The source each run
+    built is caught on its way to the backend."""
+    built: list[str] = []
+    generate = cg.generate_combined_from_model
+
+    def spy(*args, **kwargs):
+        out = generate(*args, **kwargs)
+        built.append(out[0])
+        return out
+
+    monkeypatch.setattr(cg, "generate_combined_from_model", spy)
+    monkeypatch.setenv("BNGSIM_CODEGEN_CHUNK_SIZE", "4")
+
+    def run(chunked: bool):
+        monkeypatch.setenv("BNGSIM_CODEGEN_CHUNK", "on" if chunked else "off")
+        cache = tmp_path / ("chunked" if chunked else "flat")
+        cache.mkdir()
+        monkeypatch.setattr(cg, "CACHE_DIR", cache)
+        built.clear()
+        model = bngsim.Model.load(str(net))
+        sim = bngsim.Simulator(model, method="ode", sensitivity_params=model.primary_param_names)
+        result = sim.run(t_span=(0.0, 5.0), n_points=11)
+        (src,) = built
+        assert "bngsim_codegen_sens_rhs" in src
+        assert ("dfdp_blk_000(" in src) is chunked and ("dfdp_ts_blk_000(" in src) is chunked
+        return sim.codegen_backend, np.asarray(result.sensitivities), np.asarray(result.species)
+
+    flat, chunked = run(False), run(True)
+    assert chunked[0] == flat[0] != "exprtk"
+    if os.environ.get("BNGSIM_CODEGEN_JIT") == "mir":
+        assert chunked[0] == "mir"
+    assert np.any(flat[1])
+    assert np.array_equal(chunked[1], flat[1])
+    assert np.array_equal(chunked[2], flat[2])

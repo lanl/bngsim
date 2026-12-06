@@ -146,6 +146,9 @@ on:
       # On the pytest list below too, so that a change to either alone runs it.
       - "python/tests/test_model_codegen_sensitivity.py"
       - "python/tests/test_periodic_step_stops.py"
+      # Issue #2191 — a chunked model's df/dp shard blocks, which its run through
+      # a Simulator has MIR compile here. On the pytest list below too.
+      - "python/tests/test_chunked_dfdp.py"
       # Issue #1257 — cc against MIR on each shape, and codegen=False still the
       # interpreter on a MIR build (#1213's check); the only leg where both run.
       - "python/tests/test_differential_shapes.py"
@@ -325,6 +328,7 @@ jobs:
             python/tests/test_codegen_name_scan.py \
             python/tests/test_codegen_name_sets_once.py \
             python/tests/test_codegen_mm_sens.py \
+            python/tests/test_chunked_dfdp.py \
             python/tests/test_codegen_sens_rhs_gate.py \
             python/tests/test_codegen_sens_fd_oracle.py \
             python/tests/test_codegen_sens_budget.py \
