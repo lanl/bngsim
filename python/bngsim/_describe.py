@@ -936,6 +936,10 @@ def _text(d: dict[str, Any]) -> str:
         if src.get("compartment_sizes"):
             sizes = ", ".join(f"{k}={_num(v)}" for k, v in src["compartment_sizes"].items())
             lines.append(f"  compartment sizes set at load: {sizes}")
+        if src.get("sbml_test_suite"):
+            lines.append(
+                "  loaded in the SBML Test Suite's conventions (avogadro = 6.02214179e23)"
+            )
     c = d["counts"]
     order = (
         "species",

@@ -58,10 +58,14 @@ the construct, rather than simulate a different system. The main cases:
 - **Avogadro's number.** BNGsim uses the SI value, exactly 6.02214076e23 per
   mole, for SBML's `avogadro` and for BNGL's `_NA`. The SBML Test Suite grades
   three cases (00960, 00961 and 01323) against the older 6.02214179e23, so
-  BNGsim differs from them by 1.7e-7 of the value.
+  BNGsim differs from them by 1.7e-7 of the value. Loaded in the suite's
+  conventions (`sbml_test_suite=True`, `BNGSIM_SBML_TEST_SUITE=1` or
+  `bngsim --sbml-test-suite`), SBML's `avogadro` is 6.02214179e23 and the three
+  cases match; `_NA` does not change.
 - **SBML events at the same instant with the same priority** are ordered by a
   random draw, as SBML Level 3 says, from a fixed default seed, so every run is
-  reproducible. Pass `seed=` for another ordering.
+  reproducible. Pass `seed=` for another ordering. This is what the SBML Test
+  Suite's references assume, so the suite's conventions leave it as it is.
 
 [Benchmarks & validation](benchmarks.md) has the details of both.
 
