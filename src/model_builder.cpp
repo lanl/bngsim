@@ -1869,14 +1869,15 @@ const JacobianSparsity &ensure_jacobian_coloring(const SharedModelData &sd) {
 // factor holds lnz + unz - n + nzoff values.
 //
 // The analysis runs with klu_defaults' AMD ordering, the only one for which KLU
-// reports lnz/unz — an estimate from the symmetric pattern A + A^T. The sparse
-// route's solver orders with COLAMD (SUNDIALS' default) and pivots, and on the
-// rule-derived nets that fills in more, not less: SuperLU with COLAMD measures
-// 0.23-0.64 where this says 0.21-0.35 (metapop_sir_100 agrees at 0.02). So the
-// estimate errs toward keeping KLU, which is the safe side of the LU-fill test's
-// threshold. For the small-fill route to KLU (LU_FILL_SPARSE_MAX, issue #2167) a
-// low estimate is the other side, but that bound was set on this same estimate,
-// so a model it moves was measured faster on KLU at its estimated fill. The
+// reports lnz/unz — the Cholesky count of the symmetric pattern A + A^T, an
+// upper bound on the factor that ordering gives without pivoting. The sparse
+// route's solver orders with AMD too since issue #2176, and pivots little on
+// these matrices: its own factor measures 0.00-0.05 below this estimate on the
+// rule-derived nets (issue #2195; 0.19-0.33 where this says 0.21-0.35). So the
+// estimate errs toward the dense factor in the LU-fill test, and toward keeping
+// a model dense in the small-fill route to KLU (LU_FILL_SPARSE_MAX, issue
+// #2167), whose bound was set on this same estimate. (With COLAMD, the solver's
+// ordering before #2176, the same nets fill in 0.40-0.64.) The
 // analysis costs well under a millisecond on hundreds of species.
 static double compute_lu_fill_estimate(const JacobianSparsity &sp) {
 #ifdef BNGSIM_HAS_KLU

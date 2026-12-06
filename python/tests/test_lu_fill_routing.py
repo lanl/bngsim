@@ -7,7 +7,8 @@ symbolic analysis puts its LU at 30% of ``n²``. KLU has no BLAS, so such a mode
 spent most of every run refactoring, and the BLAS dense factor is several times
 faster end to end. A model of 256 to 5,000 species whose estimated fill is 10% or
 more now goes to that dense factor, when the build links one and the analytical
-Jacobian is in use.
+Jacobian is in use. Since KLU orders with AMD, the bound is 27% with any BLAS but
+Accelerate (issue #2195): below it, KLU is faster.
 
 These tests pin both sides of the rule on the vendored networks — a fill-heavy
 one that moves, a genuinely sparse one and an under-size one that stay — each
@@ -38,16 +39,22 @@ _NETS_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "models" / "net
 # LinearSolverKind codes — mirror include/bngsim/result.hpp.
 LS_DENSE, LS_KLU, LS_LAPACK = 0, 1, 2
 
-# The constants the rule uses (bngsim/sparse_jacobian.hpp).
-LU_FILL_DENSE_MIN = 0.10
+# The constants the rule uses (bngsim/sparse_jacobian.hpp): the fill bound is
+# lu_fill_dense_min(), LU_FILL_DENSE_MIN with Accelerate (macOS) and
+# LU_FILL_DENSE_MIN_SYSTEM_LAPACK with any other BLAS.
+LU_FILL_DENSE_MIN_ACCELERATE = 0.10
+LU_FILL_DENSE_MIN_SYSTEM_LAPACK = 0.27
+LU_FILL_DENSE_MIN = (
+    LU_FILL_DENSE_MIN_ACCELERATE if sys.platform == "darwin" else LU_FILL_DENSE_MIN_SYSTEM_LAPACK
+)
 LU_FILL_DENSE_MIN_N = 256
 
 # 356 species, Jacobian 6.7% dense, estimated LU fill 0.30: moves to dense.
 _FILL_MODEL = "egfr_net.net"
 # 300 species, 1% dense, fill 0.02: a genuinely sparse factor, stays on KLU.
 _SPARSE_MODEL = "metapop_sir_100.net"
-# 149 species, fill 0.26 but under LU_FILL_DENSE_MIN_N, where KLU and the dense
-# factor tie: stays on KLU.
+# 149 species, fill 0.26 (over the Accelerate bound) but under LU_FILL_DENSE_MIN_N,
+# where KLU and the dense factor tie: stays on KLU.
 _SMALL_MODEL = "SHP2_base_model.net"
 
 _CC = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
@@ -117,7 +124,7 @@ class TestFixturesStraddleTheRule:
     def test_small_model_fills_but_is_under_the_size_window(self):
         sp = bngsim.Model.from_net(_net(_SMALL_MODEL))._core.jacobian_sparsity
         assert sp["n"] < LU_FILL_DENSE_MIN_N
-        assert sp["lu_fill_estimate"] >= LU_FILL_DENSE_MIN
+        assert sp["lu_fill_estimate"] >= LU_FILL_DENSE_MIN_ACCELERATE
 
     def test_estimate_is_a_fraction_of_n_squared(self):
         """nnz(L+U) counts the diagonal once, so a fill estimate can be no
@@ -224,3 +231,37 @@ class TestSteadyStateRouting:
         assert auto.linear_solver == "lapack-dense"
         assert klu.linear_solver == "klu"
         _assert_same_trajectory(auto.concentrations, klu.concentrations)
+
+
+# ── The bound with a BLAS other than Accelerate (issue #2195) ────────────────
+#
+# The benchmark networks in the window, with KLU's CPU cycles over the dense
+# factor's, measured with KLU on AMD and OpenBLAS on one thread: KLU is faster
+# below an estimated fill of 0.27, the dense factor above it.
+_WINDOW = [
+    ("before_bunching.net", 0.21, True),  # 0.90
+    ("Barua_2013.net", 0.24, True),  # 0.58
+    ("egfr_net.net", 0.30, False),  # 1.06
+    ("fceri_ji.net", 0.35, False),  # 1.29
+]
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="Accelerate keeps the 10% bound")
+@pytest.mark.parametrize(("name", "fill", "klu"), _WINDOW, ids=[w[0] for w in _WINDOW])
+def test_another_blas_takes_klu_below_the_measured_bound(name, fill, klu):
+    """before_bunching and Barua_2013 went to the dense factor at the 10% bound,
+    where KLU with AMD is 10% and 1.7x faster."""
+    core = bngsim.Model.from_net(_net(name))._core
+    sp = core.jacobian_sparsity
+    assert sp["n"] >= LU_FILL_DENSE_MIN_N and sp["density"] < 0.10
+    assert sp["lu_fill_estimate"] == pytest.approx(fill, abs=0.01)
+    assert (sp["lu_fill_estimate"] < LU_FILL_DENSE_MIN) is klu
+    assert core.codegen_jacobian_plan()["routes_sparse"] is klu
+
+
+def test_the_bound_is_lu_fill_dense_min():
+    """Just below and above the bound, on a pattern the rest of the rule sends
+    to KLU (400 species, 3% dense)."""
+    route = bngsim._bngsim_core._route_to_sparse_linear_solver
+    assert route(400, 4800, 0.03, lu_fill=LU_FILL_DENSE_MIN - 0.005) is True
+    assert route(400, 4800, 0.03, lu_fill=LU_FILL_DENSE_MIN + 0.005) is False

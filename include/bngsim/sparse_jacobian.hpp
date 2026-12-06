@@ -68,12 +68,25 @@ inline bool size_and_density_route_sparse(const JacobianSparsity &sp, int ns) {
 // SPARSE_DENSITY_MAX tests the Jacobian, but KLU factors I - gamma*J, and what
 // it costs is the density of the *factor*. On the rule-derived networks of
 // benchmarks/_dev/suite_ode.json with 354-3,744 species the Jacobian is 1-7%
-// dense while its LU fills to at least 20-35% of n^2 (hub species — a free
-// enzyme, an adaptor, a ligand — couple to most complexes). KLU is left-looking with no
-// BLAS, so on those models it spends >90% of a run in klu_l_refactor, and the
-// BLAS dense factor (GH #84) is 3.6-10x faster end to end; a genuinely sparse
-// network (metapop_sir_100, fill 2%) keeps KLU 6x ahead. See
+// dense while its LU fills to 20-35% of n^2 (hub species — a free enzyme, an
+// adaptor, a ligand — couple to most complexes). KLU is left-looking with no
+// BLAS. Ordered with COLAMD, as it was before issue #2176, it spent >90% of a
+// run on those models in klu_l_refactor, and the BLAS dense factor (GH #84) was
+// 3.6-10x faster end to end as first measured; a genuinely sparse network
+// (metapop_sir_100, fill 2%) keeps KLU 6x ahead. See
 // benchmarks/_dev/bench_linear_solver_fill.py for the sweep.
+//
+// Ordered with AMD, KLU is faster than the dense factor where the factor fills
+// in less (issue #2195). KLU's CPU cycles over the dense factor's on the seven
+// benchmark networks in the window below, warm runs on one core, OpenBLAS on
+// one thread, Xeon E5-2695 v4, by estimated fill: before_bunching 0.90,
+// multisite_phos 0.99, fceri_fyn 0.92 (0.21-0.22), Barua_2013 0.58 (0.24);
+// fceri_gamma 2.03, egfr_net 1.06, fceri_ji 1.29 (0.30-0.35). So with a BLAS
+// other than Accelerate the test takes the dense factor from a fill of
+// LU_FILL_DENSE_MIN_SYSTEM_LAPACK, between the two groups. With more OpenBLAS
+// threads the dense factor gains at 3,744 species and loses at 593-1,281,
+// which moves no network across that bound. Accelerate's dense factor (macOS)
+// was not measured against KLU with AMD, and keeps LU_FILL_DENSE_MIN.
 //
 // So a model the size/density test sends to KLU goes dense instead when all of:
 //   * a BLAS dense factor is linked (the built-in unblocked LU is not reliably
@@ -84,13 +97,27 @@ inline bool size_and_density_route_sparse(const JacobianSparsity &sp, int ns) {
 //   * the analytical Jacobian is complete and requested (auto / analytical):
 //     the dense route's only other Jacobian is CVODE's difference quotient, n
 //     RHS evaluations, where the sparse route colors its differences;
-//   * KLU's symbolic analysis estimates fill >= LU_FILL_DENSE_MIN (an AMD
-//     estimate, low on these nets — compute_lu_fill_estimate, model_builder.cpp).
+//   * KLU's symbolic analysis estimates fill >= lu_fill_dense_min() (an AMD
+//     estimate, an upper bound on KLU's own factor and 0.00-0.05 above it on
+//     these nets — compute_lu_fill_estimate, model_builder.cpp).
 // Neither force flag is overridden: force_sparse_linear_solver keeps KLU, and
 // is the escape hatch for a model this rule misjudges.
 inline constexpr double LU_FILL_DENSE_MIN = 0.10;
+inline constexpr double LU_FILL_DENSE_MIN_SYSTEM_LAPACK = 0.27;
 inline constexpr int LU_FILL_DENSE_MIN_N = 256;
 inline constexpr int LU_FILL_DENSE_MAX_N = 5000;
+
+// The fill from which the test sends a model to the dense factor:
+// LU_FILL_DENSE_MIN on macOS, whose dense factor is Accelerate's (measured
+// against KLU on COLAMD), and LU_FILL_DENSE_MIN_SYSTEM_LAPACK with any other
+// BLAS (measured against KLU on AMD, with OpenBLAS; issue #2195).
+inline constexpr double lu_fill_dense_min() {
+#ifdef __APPLE__
+    return LU_FILL_DENSE_MIN;
+#else
+    return LU_FILL_DENSE_MIN_SYSTEM_LAPACK;
+#endif
+}
 
 // Can the fill test change this model's route? True only for a model the size
 // and density test would send to KLU, in the size window above, on a build with
@@ -111,6 +138,10 @@ inline bool lu_fill_matters(const JacobianSparsity &sp, int ns) {
 // Is this model in the range where the fill test above measured the BLAS dense
 // factor faster than KLU: a build that links one, LU_FILL_DENSE_MIN_N to
 // LU_FILL_DENSE_MAX_N species, an estimated fill of at least LU_FILL_DENSE_MIN?
+// That was measured against KLU on COLAMD. KLU on AMD was measured against it
+// on models the size and density test sends to KLU (issue #2195), not on the
+// ones it keeps dense that the small-fill clause below asks this about, so the
+// range stays as it was for that clause.
 inline bool blas_dense_beats_klu(int ns, double lu_fill) {
     return lapack_dense_available() && ns >= LU_FILL_DENSE_MIN_N && ns <= LU_FILL_DENSE_MAX_N &&
            lu_fill >= LU_FILL_DENSE_MIN;
@@ -204,7 +235,7 @@ inline bool fill_routes_to_dense(const JacobianSparsity &sp, int ns, double lu_f
                                  const std::string &jacobian_strategy, bool force_dense,
                                  bool force_sparse) {
     return !force_dense && !force_sparse && jacobian_strategy != "jax" &&
-           lu_fill >= LU_FILL_DENSE_MIN && lu_fill_matters(sp, ns);
+           lu_fill >= lu_fill_dense_min() && lu_fill_matters(sp, ns);
 }
 
 // Does the small-fill clause send this model, which the size and density test
