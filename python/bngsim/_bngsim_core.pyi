@@ -981,6 +981,10 @@ class RuleMonkeySimulator:
         """
         Save the active session state
         """
+    def seed_amounts(self) -> dict:
+        """
+        The amount each seed species starts the next run() or initialize() at, by <Species id=>, in the XML's order, under the parameters and amounts set so far: a whole count where it was rounded. A fixed ($) species is held at the same amount (issue #2193).
+        """
     def set_block_same_complex_binding(self, enabled: bool) -> None:
         """
         Block same-complex binding. Default: true.
