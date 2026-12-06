@@ -2080,11 +2080,22 @@ def file_run(ctx: _Context, name: str, engine: str) -> FileRun | dict[str, Any]:
     import bngsim
     from bngsim._exceptions import ConversionWarning
 
+    # In the conventions the run's load followed, whatever BNGSIM_SBML_TEST_SUITE
+    # says now, as a rerun loads (issue #2196): avogadro read the other way
+    # gives another start, and the check skipped saying the run had not started
+    # from the file's.
+    fmt = model.get("format")
+    suite = bool(model.get("sbml_test_suite"))
     try:
         with warnings.catch_warnings():
             # The run's own load warned of what the file's reading leaves out.
             warnings.simplefilter("ignore", ConversionWarning)
-            fresh = bngsim.Model.load(path)
+            if fmt == "sbml":
+                fresh = bngsim.Model.from_sbml(path, sbml_test_suite=suite)
+            elif fmt == "antimony":
+                fresh = bngsim.Model.from_antimony(path, sbml_test_suite=suite)
+            else:
+                fresh = bngsim.Model.load(path)
     except Exception as e:  # noqa: BLE001
         return _verdict(
             name, "skip", note=f"the model file could not be read again: {_first_line(e)}"
