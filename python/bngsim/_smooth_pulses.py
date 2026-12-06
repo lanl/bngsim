@@ -246,7 +246,15 @@ def hand_on(parent, child) -> None:
     """Give *child*, a clone of *parent*'s core, what is known of *parent*'s
     function texts: the clone's are the same (issue #2211). A ``run_batch`` row
     and a sensitivity chunk each run on a new clone, and read and scanned every
-    text again."""
+    text again. Worked out on *parent* first where it never ran, so that every
+    clone of it after this one is handed it too: from the structure alone, with
+    no probe of the right-hand side."""
+    try:
+        raw = _bump_texts(parent)
+        if raw is not None:
+            _keyed_on(parent, raw)
+    except Exception:  # noqa: BLE001 - a clone is made whatever this can read
+        return
     for kept in (_TEXTS, _KEYED_ON):
         with contextlib.suppress(KeyError, TypeError):
             kept[child] = kept[parent]
@@ -259,7 +267,10 @@ def _keyed_on(core, raw: tuple[str, ...]):
         return _KEYED_ON[core]
     except (KeyError, TypeError):
         pass
-    read = _what_the_stops_read(core, raw)
+    try:
+        read = _what_the_stops_read(core, raw)
+    except Exception:  # noqa: BLE001 - nothing read from the structure: key on everything
+        read = None
     with contextlib.suppress(TypeError):
         _KEYED_ON[core] = read
         if read is _NO_BUMP:
@@ -300,6 +311,11 @@ def _what_the_stops_read(core, raw: tuple[str, ...]):
       degree below 2 in every symbol that is no parameter, and ``cosh(u)`` or
       ``tanh(u)`` with ``u`` of degree 0, is no bump at any values: a decay,
       ``exp(-kd*time())``, never is.
+    - The state is never put in, so a species outside a call's argument
+      (``k*S*exp(-((time()-c)/s)^2)``) moves no stop. A call whose argument
+      reads anything but the parameters and literal time may be a bump of a
+      counter, whose rate any parameter can move: such a model is keyed on
+      everything.
     """
     names = list(core.param_names)
     params = set(names)
@@ -329,9 +345,16 @@ def _what_the_stops_read(core, raw: tuple[str, ...]):
         return None
     if not any(_may_be_a_bump(expr, spelled_params, sp) for expr in parsed):
         return _NO_BUMP
-    read = set().union(*(_names_in(text) for text in texts))
-    if read & state:
+    from bngsim._jacobian import _TIME_SYM
+
+    if any(
+        sym.name not in spelled_params and sym.name != _TIME_SYM
+        for expr in parsed
+        for node in _value_calls(expr, sp)
+        for sym in node.args[0].free_symbols
+    ):
         return None
+    read = set().union(*(_names_in(text) for text in texts))
     todo, found = list(read & params), set()
     while todo:
         name = todo.pop()
