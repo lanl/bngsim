@@ -175,3 +175,189 @@ def test_a_session_on_elapsed_time_keeps_its_start_across_a_change():
         assert s.current_time == s.evaluate("time()") == 8.0
         again = _counts(s.simulate(8.0, 9.0, n_points=2))[:, 0]
     assert again[0] == off[-1] and again[-1] < again[0]
+
+
+# ── Issue #2193: what the carry keeps besides the pool ─────────────────────
+#
+# A fixed ($) species is held at its seed amount, which RuleMonkey reads again
+# when it loads a state, and a start initialize() left unset seeds again at the
+# first segment's start. Both must keep the amounts initialize() seeded, as an
+# NfsimSession and BNG2.pl's network SSA do. And a carry whose file does not
+# load back must not leave the session stuck.
+
+# A(x) + X(a) -> A(x!1).X(a!1) at k = 0.001 from A0 = 100 A(x) and a fixed
+# $X(a) at X0 = 50: Xfree reads 50 at every row (issue #1373's fixture).
+FIXED = DATA / "fixed_seed.xml"
+# time_switch.xml with its 20000 A(s~0) read from a parameter, A0.
+SWITCH_SEEDED = DATA / "time_switch_seeded.xml"
+
+
+def _xfree(result: bngsim.Result) -> np.ndarray:
+    return np.asarray(result.observables["Xfree"], dtype=float).copy()
+
+
+@pytest.mark.parametrize("session", [bngsim.RuleMonkeySession, bngsim.NfsimSession])
+def test_a_fixed_species_stays_at_its_seed_amount_across_a_live_change(session):
+    """BNG2.pl's network SSA, setParameter("X0",500) between two simulate
+    calls, keeps Xfree at 50. RuleMonkey's load re-read the target, 500, and
+    the pool followed it at the first event of the next segment."""
+    with session(str(FIXED)) as s:
+        s.initialize(seed=1)
+        s.simulate(0.0, 1.0, n_points=2)
+        s.set_param("X0", 500.0)
+        assert s.get_parameter("X0") == 500.0
+        np.testing.assert_array_equal(_xfree(s.simulate(1.0, 2.0, n_points=11)), 50.0)
+        # The next initialize() seeds from the value set.
+        s.initialize(seed=2)
+        np.testing.assert_array_equal(_xfree(s.simulate(0.0, 1.0, n_points=11)), 500.0)
+
+
+@pytest.mark.parametrize("session", [bngsim.RuleMonkeySession, bngsim.NfsimSession])
+def test_clearing_an_override_on_a_live_session_keeps_a_fixed_species(session):
+    """X0 = 500 seeds the fixed X(a) at 500: clearing it live keeps 500."""
+    with session(str(FIXED)) as s:
+        s.set_param("X0", 500.0)
+        s.initialize(seed=1)
+        s.simulate(0.0, 1.0, n_points=2)
+        s.clear_param_overrides()
+        assert s.get_parameter("X0") == 50.0
+        np.testing.assert_array_equal(_xfree(s.simulate(1.0, 2.0, n_points=11)), 500.0)
+
+
+@pytest.mark.parametrize("t_span", [(0.0, 2.0), (5.0, 7.0)])
+def test_an_unset_start_moves_the_seed_state_initialize_made(t_span):
+    """initialize() without t_start, then a live set_param of the parameter the
+    seed amount reads: the first segment keeps the pool of 20000 wherever it
+    starts, bit for bit the run with no change. A first segment from t = 5 used
+    to seed again from A0 = 100."""
+    t0, t1 = t_span
+    runs = []
+    for change in (False, True):
+        with bngsim.RuleMonkeySession(str(SWITCH_SEEDED)) as s:
+            s.initialize(seed=1)
+            if change:
+                s.set_param("A0", 100.0)
+                assert s.get_species_count("A(s~0)") == 20000
+            result = s.simulate(t0, t1, n_points=5)
+            runs.append((_counts(result), result.solver_stats["n_steps"]))
+            if change:
+                s.initialize(seed=1)
+                assert s.get_species_count("A(s~0)") == 100
+    np.testing.assert_array_equal(runs[1][0], runs[0][0])
+    assert runs[1][1] == runs[0][1]
+    assert runs[0][0][0, 0] == 20000
+
+
+class _ProxyCore:
+    """Forwards to a session's RuleMonkey core, but for the method it overrides."""
+
+    def __init__(self, core):
+        self.core = core
+
+    def __getattr__(self, name):
+        return getattr(self.core, name)
+
+
+def test_a_state_file_cut_short_is_refused_before_the_live_session_is_closed():
+    """RuleMonkey's save_state reports no error for a file a full disk cut
+    short. The carry checks the file before it closes the session: the change
+    is refused, and the session goes on as it was."""
+
+    class CuttingCore(_ProxyCore):
+        def save_state(self, path):
+            self.core.save_state(path)
+            text = Path(path).read_bytes()
+            Path(path).write_bytes(text[: len(text) // 2])
+
+    runs = []
+    for cut in (False, True):
+        with bngsim.RuleMonkeySession(str(FIXED)) as s:
+            s.initialize(seed=1)
+            s.simulate(0.0, 1.0, n_points=2)
+            if cut:
+                core, s._core = s._core, CuttingCore(s._core)
+                with pytest.raises(bngsim.SimulationError, match="could not save.*incomplete"):
+                    s.set_param("k", 0.01)
+                s._core = core
+                assert s.initialized and core.has_session()
+                assert s.get_parameter("k") == 0.001
+                assert s.current_time == 1.0
+            runs.append(_counts(s.simulate(1.0, 2.0, n_points=11)))
+    np.testing.assert_array_equal(runs[1], runs[0])
+
+
+def test_a_carry_that_does_not_load_back_leaves_a_usable_session():
+    """A state the core cannot load back used to leave its half-built session
+    in the core: initialized read False, but the next set_param raised "Cannot
+    set_param during active session" and clear_param_overrides a bare
+    RuntimeError. The session is now uninitialized and nothing more."""
+
+    class OldFormatCore(_ProxyCore):
+        def load_state(self, path):
+            Path(path).write_text("RM_STATE_V1\n")
+            return self.core.load_state(path)
+
+    with bngsim.RuleMonkeySession(str(FIXED)) as s:
+        s.initialize(seed=1)
+        s.simulate(0.0, 1.0, n_points=2)
+        core, s._core = s._core, OldFormatCore(s._core)
+        with pytest.raises(bngsim.SimulationError, match="could not load.*initialize"):
+            s.set_param("X0", 500.0)
+        s._core = core
+        assert not s.initialized
+        assert not core.has_session()
+        assert s.get_parameter("X0") == 500.0
+        s.set_param("k", 0.002)
+        s.clear_param_overrides()
+        assert s.get_parameter("X0") == 50.0
+        s.initialize(seed=1)
+        np.testing.assert_array_equal(_xfree(s.simulate(0.0, 1.0, n_points=3)), 50.0)
+
+
+def test_load_state_refuses_a_file_cut_short_and_keeps_the_live_session(tmp_path):
+    """Half of a state file used to reach RuleMonkey's reader, which can crash
+    the process on one."""
+    with bngsim.RuleMonkeySession(str(BIRTH_DEATH)) as s:
+        s.initialize(seed=1)
+        s.simulate(0.0, 1.0, n_points=2)
+        s.save_state(tmp_path / "state")
+        text = (tmp_path / "state").read_bytes()
+        (tmp_path / "state").write_bytes(text[: len(text) // 2])
+        before = s.get_observable_values()
+        with pytest.raises(bngsim.SimulationError, match="incomplete"):
+            s.load_state(tmp_path / "state")
+        assert s.initialized and s.current_time == 1.0
+        np.testing.assert_array_equal(s.get_observable_values(), before)
+
+
+def test_a_load_state_rulemonkey_refuses_leaves_no_half_built_session(tmp_path):
+    """RuleMonkey replaces the live session before it reads the file. A state
+    of another model, refused for its schema, left a session at t = 1 that
+    still read initialized, and whose next simulate ran from the seed state at
+    t = 0."""
+    with bngsim.RuleMonkeySession(str(BIRTH_DEATH)) as other:
+        other.initialize(seed=1)
+        other.save_state(tmp_path / "other")
+    with bngsim.RuleMonkeySession(str(FIXED)) as s:
+        s.initialize(seed=1)
+        s.simulate(0.0, 1.0, n_points=2)
+        with pytest.raises(bngsim.SimulationError, match="fingerprint"):
+            s.load_state(tmp_path / "other")
+        assert not s.initialized
+        assert not s._core.has_session()
+        with pytest.raises(bngsim.SimulationError, match="not initialized"):
+            s.simulate(1.0, 2.0, n_points=2)
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
+def test_save_state_reports_a_file_a_full_disk_cut_short(tmp_path):
+    """/dev/full fails every write with ENOSPC. RuleMonkey checks its stream
+    before the last buffer is flushed, so a state that fits in one buffer (one
+    A(s~0) and the random stream's state, about 6 kB) went unreported."""
+    full = tmp_path / "state"
+    full.symlink_to("/dev/full")
+    with bngsim.RuleMonkeySession(str(DATA / "drifting_flip.xml")) as s:
+        s.initialize(seed=1)
+        with pytest.raises(bngsim.SimulationError, match="save_state failed"):
+            s.save_state(full)
+        assert s.initialized
