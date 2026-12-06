@@ -54,7 +54,8 @@ EFFECTS = ("jump", "bend")
 #: ``Model.from_antimony_string``, through SBML, so its events are SBML's.
 FORMATS = ("net", "sbml", "antimony")
 #: How a point is run. ``ode`` is ``Simulator(method="ode")`` with codegen left
-#: to its own choice, as every seed case runs; ``ode-compiled`` and
+#: to its own choice, as every seed case runs, but for its plain runs below 256
+#: species, which keep the interpreter (``_sweep.codegen_of``); ``ode-compiled`` and
 #: ``ode-interpreted`` force codegen on and off; ``diffrax`` is the experimental
 #: JAX integrator ``run_diffrax`` (plain runs on ``Uniform`` grids only, as it
 #: takes ``n_points`` and integrates no columns). Keys name a point's engine

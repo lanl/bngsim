@@ -42,8 +42,25 @@ from _reference import NoReference, ReferenceUnavailable, window_peak
 #: answer.
 REFUSALS = (bngsim.SensitivityUnsupportedError, bngsim.CodegenDeclinedError)
 #: What each ODE engine passes as ``Simulator(codegen=...)``: ``None`` leaves the
-#: choice to bngsim, as every seed case runs.
+#: choice to bngsim, as every seed case runs (but see ``codegen_of``).
 CODEGEN = {"ode": None, "ode-compiled": True, "ode-interpreted": False}
+#: The species count at which ``ode``'s plain runs compile: bngsim's automatic
+#: threshold when the suite was built. Since #2167 bngsim compiles every model by
+#: default; the suite keeps ``ode``'s plain runs where they were, on the
+#: interpreter below this, so its keys, marks, flips and baseline keep their
+#: meaning, and the compiled twin (``gap3.TWIN``) is the default's plain run.
+ODE_PLAIN_COMPILES_FROM = 256
+
+
+def codegen_of(engine: str, model: bngsim.Model, sens) -> bool | None:
+    """What a run on ``engine`` passes as ``Simulator(codegen=...)``: the
+    engine's ``CODEGEN``, but for ``ode``'s plain runs below
+    ``ODE_PLAIN_COMPILES_FROM`` species, which take the interpreter."""
+    if engine == "ode" and not sens and model.n_species < ODE_PLAIN_COMPILES_FROM:
+        return False
+    return CODEGEN[engine]
+
+
 #: The reason a diffrax point skips where JAX is absent: one ``python/tests``'
 #: conftest already declares.
 NO_JAX = "JAX not installed"
@@ -279,7 +296,9 @@ def execute(
 
         return _amici.execute(case, p, request, atol)
     if isinstance(p.grid, SteadyState):
-        sim = bngsim.Simulator(model, method="ode", codegen=CODEGEN[p.engine], **opts.sim)
+        sim = bngsim.Simulator(
+            model, method="ode", codegen=codegen_of(p.engine, model, ()), **opts.sim
+        )
         ss = sim.steady_state(
             method=p.grid.method, rtol=p.rtol, atol=atol, mask=list(case.steady_mask) or None
         )
@@ -322,7 +341,7 @@ def execute(
         model,
         method="ode",
         sensitivity_params=list(p.sens) or None,
-        codegen=CODEGEN[p.engine],
+        codegen=codegen_of(p.engine, model, p.sens),
         **opts.sim,
     )
     res = sim.run(
@@ -602,7 +621,7 @@ def warm(case: Case, row: tuple = (), options: Options | None = None) -> None:
                     model,
                     method="ode",
                     sensitivity_params=list(sens) or None,
-                    codegen=CODEGEN[engine],
+                    codegen=codegen_of(engine, model, sens),
                     **sim_opts,
                 )
                 sim.run(t_span=short, n_points=2, rtol=1e-6, timeout=case.timeout)

@@ -60,9 +60,12 @@ A case is a `Case` in `_cases/<family>.py` (`_case.py` documents each field):
   The engines are `ode` (the default), `ode-compiled` and `ode-interpreted`
   (codegen forced on or off), and `diffrax` (`run_diffrax`: plain runs on
   `Uniform` grids). A key names its engine only when it is not `ode`.
-  `ode` leaves codegen to bngsim, which starts it at 256 species, so on the
-  suite's models its plain runs are the interpreter's and its column runs the
-  compiled code's (the interpreter takes no columns). bngsim keeps the code a
+  `ode` leaves codegen to bngsim, but for its plain runs below 256 species,
+  which take the interpreter, where bngsim's own choice put them when the suite
+  was built (`_sweep.codegen_of`; since #2167 bngsim compiles every model by
+  default, which is the `ode-compiled` twin's run). So on the suite's models its
+  plain runs are the interpreter's and its column runs the compiled code's (the
+  interpreter takes no columns). bngsim keeps the code a
   column run compiles on the model, and runs it in a later plain run on that
   model, so each run type (an engine, plain or with columns) has a model of
   its own in each process (`_sweep.slot`): until #2046 one model per case put
