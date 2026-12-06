@@ -3948,6 +3948,19 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "The seed species the next run() or initialize() starts at a whole count because "
             "their amounts are not whole numbers, as (species, amount, count, set_by_caller) "
             "in the XML's order, under the parameters and amounts set so far (issue #1954).")
+        .def(
+            "seed_amounts",
+            [](const bngsim::RuleMonkeySimulator &self) {
+                py::dict out;
+                for (const auto &[id, amount] : self.seed_amounts()) {
+                    out[py::str(id)] = amount;
+                }
+                return out;
+            },
+            "The amount each seed species starts the next run() or initialize() at, by "
+            "<Species id=>, in the XML's order, under the parameters and amounts set so far: a "
+            "whole count where it was rounded. A fixed ($) species is held at the same amount "
+            "(issue #2193).")
         .def("set_species_amounts", &bngsim::RuleMonkeySimulator::set_species_amounts,
              py::arg("amounts"),
              "Seed amounts for the next run by <Species id=>, replacing any set before")
