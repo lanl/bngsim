@@ -42,9 +42,14 @@ from bngsim._switch_table import (
 )
 
 # X (0) is consumed by a reaction, so it is state; Y (1) is made at a rate that
-# reads X, so it is state too.
+# reads X, so it is state too. No reaction changes both, so a run does not tie
+# them: each may be held at any value while the other moves.
 _SPECIES = ("X", "Y")
 _PARAMETERS = ("c", "d", "k", "n")
+_X_OUT = Reaction((0,), (), "elementary", ("k",))
+_Y_FROM_X = Reaction((0,), (0, 1), "elementary", ("k",))
+_BASE = (_X_OUT, _Y_FROM_X)
+# A reaction that changes both: where it alone runs, X + Y is fixed.
 _X_TO_Y = Reaction((0,), (1,), "elementary", ("k",))
 
 
@@ -53,9 +58,9 @@ def _text(*functions: str, unread: tuple[int, ...] = (), **kw) -> ModelText:
     read by a reaction's rate unless its index is in ``unread``."""
     fns = tuple((f"f{i}", t) for i, t in enumerate(functions))
     reactions = (
-        _X_TO_Y,
+        *_BASE,
         *(
-            Reaction((0,), (1,), "functional", (name,))
+            Reaction((0,), (0, 1), "functional", (name,))
             for i, (name, _) in enumerate(fns)
             if i not in unread
         ),
@@ -314,7 +319,10 @@ def test_a_kink_may_change_side_where_its_residual_stops_being_a_number(text, ki
         # A divisor shown not 0 on the surface, and a factor shown finite.
         ("if(X > c, (X - c)/Y, 0)", "bend"),
         ("if(X > c, (X - c)/(X - c + 1), 0)", "bend"),
-        ("if(X > c, (X - c)/(X*Y + 1), 0)", "bend"),
+        # Where a run holds Y at -1/c, X*Y + 1 is Y*(X - c), and the branch
+        # is 1/Y next to the surface.
+        ("if(X > c, (X - c)/(X*Y + 1), 0)", "jump"),
+        ("if(X > c, (X - c)/(X^2 + 1), 0)", "bend"),
         # Not for every value of the parameters: where c is 0, (X - c)/(X + c)
         # is 1 above c and 0 below; so is each of the next where k is 0, c is
         # d, k is 0, and d is 0. A quantity of parameters alone may be 0.
@@ -401,7 +409,8 @@ def test_a_comparison_is_a_bend_exactly_where_the_if_it_decides_is_continuous(te
         # T is X + Y: tied to the sum of two names, not to either.
         ("if(T > c, (T - c)/(Xo + Yo - c), 0)", "jump"),
         ("if(Xo + Yo > c, (Xo + Yo - c)/(T - c), 0)", "jump"),
-        ("if(Xo > c, (Xo - c)/(T - c), 0)", "bend"),
+        # On the surface, T - c is Y, which a run may hold at 0.
+        ("if(Xo > c, (Xo - c)/(T - c), 0)", "jump"),
         ("if(Xo > c, (Xo - c)/(Yo - c), 0)", "bend"),
         # Two names other than the surface's, tied to each other.
         ("if(Yo > c, (Yo - c)/(A - B + X - c), 0)", "jump"),
@@ -425,8 +434,11 @@ def test_names_for_the_same_species_are_not_read_as_free(text, kind):
         # start, which may be 0: there the divisor is X - c on the surface.
         ("if(X > c, (X - c)/(C - k*time() + X - c), 0)", "jump"),
         ("if(C > c, (C - c)/(time() + C), 0)", "jump"),
-        ("if(X > c, (X - c)/(C + X - c), 0)", "bend"),
-        ("if(C > c, (C - c)/(X + C), 0)", "bend"),
+        # Where k is 0, C holds its start, which may be 0; and a run may hold
+        # X at -c.
+        ("if(X > c, (X - c)/(C + X - c), 0)", "jump"),
+        ("if(C > c, (C - c)/(X + C), 0)", "jump"),
+        ("if(C > c, (C - c)/(X^2 + 1), 0)", "bend"),
     ],
 )
 def test_a_clock_is_not_read_as_free_of_time(text, kind):
@@ -476,9 +488,9 @@ def test_switches_that_cross_together_share_a_surface():
 _CLOCK = dict(
     species=("X", "Y", "C"),
     reactions=(
-        _X_TO_Y,
+        *_BASE,
         Reaction((), (2,), "elementary", ("k",)),
-        Reaction((0,), (1,), "functional", ("f0",)),
+        Reaction((0,), (0, 1), "functional", ("f0",)),
     ),
     observables=(("C_obs", ((2, 1.0),)), ("XC", ((0, 1.0), (2, 1.0)))),
 )
@@ -534,9 +546,9 @@ def test_a_name_an_observable_and_a_species_share_is_the_observables():
         "if(T > c, 1, 0)",
         species=("X", "Y", "T"),
         reactions=(
-            _X_TO_Y,
+            *_BASE,
             Reaction((), (2,), "elementary", ("k",)),
-            Reaction((0,), (1,), "functional", ("f0",)),
+            Reaction((0,), (0, 1), "functional", ("f0",)),
         ),
         observables=(("T", ((0, 1.0),)),),
     )
@@ -546,7 +558,7 @@ def test_a_name_an_observable_and_a_species_share_is_the_observables():
         species=("X", "Y", "T", "Z"),
         parameters=(("k", ""),),
         functions=(("r", "k*T"),),
-        reactions=(_X_TO_Y, Reaction((), (3,), "functional", ("r",), whole_flux=True)),
+        reactions=(*_BASE, Reaction((), (3,), "functional", ("r",), whole_flux=True)),
         observables=(("T", ((0, 1.0),)),),
     )
     assert set(clocks) == {"T"}
@@ -589,7 +601,7 @@ def test_a_species_nothing_changes_is_a_clock_at_rate_0_and_an_event_may_set_it(
     clocks = _clocks(
         species=("X", "Y", "Z"),
         parameters=(("k", ""),),
-        reactions=(_X_TO_Y,),
+        reactions=_BASE,
         events=(Event("e", "time() > 1", assignments=((2, "5"),)),),
     )
     assert set(clocks) == {"Z"}
@@ -617,7 +629,7 @@ def test_a_rate_reading_a_clock_at_rate_0_is_constant():
         species=("X", "Y", "Z", "C"),
         parameters=(("k", ""),),
         functions=(("r", "k*Z"),),
-        reactions=(_X_TO_Y, Reaction((), (3,), "functional", ("r",), whole_flux=True)),
+        reactions=(*_BASE, Reaction((), (3,), "functional", ("r",), whole_flux=True)),
     )
     assert set(clocks) == {"Z", "C"}
     assert clocks["C"].made and not clocks["Z"].made
@@ -648,7 +660,7 @@ def test_what_is_no_clock(functions, reactions, extra):
         species=("X", "Y", "C"),
         parameters=(("k", ""),),
         functions=functions,
-        reactions=(_X_TO_Y, *reactions),
+        reactions=(*_BASE, *reactions),
         **extra,
     )
     assert "C" not in clocks
@@ -658,7 +670,7 @@ def test_a_fixed_species_is_a_clock_at_rate_0():
     clocks = _clocks(
         species=("X", "Y"),
         parameters=(("k", ""),),
-        reactions=(_X_TO_Y,),
+        reactions=_BASE,
         fixed=frozenset({0}),
     )
     assert "X" in clocks and not clocks["X"].made
@@ -975,6 +987,57 @@ def test_a_linear_table_is_a_jump_where_its_index_may_jump(index, kind):
     assert (s.construct, s.kind) == ("table", kind)
 
 
+_KNOTS = 'tfun([-1, 0, 1], [0, 0, 2], X, method=>"linear")'
+
+
+@pytest.mark.parametrize(
+    ("functions", "kinds"),
+    [
+        # A linear table is continuous at a knot, but what takes its slope
+        # there is not: this is 0 below 0 and 2 above, as abs(X)/X is -1
+        # and 1. Read through a function as well.
+        ([f"{_KNOTS}/X"], {"table": "jump"}),
+        ([_KNOTS, "f0/X"], {"table": "jump"}),
+        ([_KNOTS, "(f0 - 0)/(X - 0)"], {"table": "jump"}),
+        (['tfun([1, 2, 3], [0, 0, 2], X, method=>"linear")/(X - 2)'], {"table": "jump"}),
+        # As beside a bend, a term without the table that is infinite on a
+        # knot makes the rate jump there.
+        ([f"{_KNOTS} + 1/X"], {"table": "jump"}),
+        # A table read at a parameter changes segment only between runs.
+        (['X*tfun([-1, 0, 1], [0, 0, 2], k, method=>"linear")'], {"table": "bend"}),
+        (
+            ['if(tfun([-1, 0, 1], [0, 0, 2], k, method=>"linear") > -1, 1, 0)'],
+            {"table": "bend", "compare": "jump"},
+        ),
+        # What is continuous in the table's value is no jump: the value is
+        # 0 at the knot, so 1 + it is not 0 there.
+        ([f"k*{_KNOTS}"], {"table": "bend"}),
+        ([f"1/(1 + {_KNOTS})"], {"table": "bend"}),
+        ([f"{_KNOTS}/(X - 5)"], {"table": "bend"}),
+        # A log of a table that is 0 at a knot is not finite there.
+        (['log(tfun([-1, 0, 1], [1, 0, 2], X, method=>"linear"))'], {"table": "jump"}),
+        (['log(tfun([-1, 0, 1], [1, 1, 2], X, method=>"linear"))'], {"table": "bend"}),
+        # A jump's condition that reads the table is read at its knots, as
+        # one that reads a bend is: held on its segment at 0 past the knot
+        # at 0, the table keeps this condition false.
+        ([f"if({_KNOTS} > 0, 1, 0)"], {"table": "jump", "compare": "jump"}),
+        ([f"if({_KNOTS} > -1, 1, 0)"], {"table": "bend", "compare": "jump"}),
+    ],
+)
+def test_what_reads_a_linear_table_is_read_at_its_knots(functions, kinds):
+    assert {s.construct: s.kind for s in _table(*functions)} == kinds
+
+
+def test_a_model_table_is_read_at_its_knots_by_the_values_given():
+    given = (TableSpec("t", "X", "linear", (-1.0, 0.0, 1.0), (0.0, 0.0, 2.0)),)
+    bare = (TableSpec("t", "X", "linear", (-1.0, 0.0, 1.0)),)
+    assert [s.kind for s in _table("tfun_t()/X", tables=given)] == ["jump"]
+    assert [s.kind for s in _table("1/(1 + tfun_t())", tables=given)] == ["bend"]
+    # Without values, the table's own value is not shown not to be -1.
+    assert [s.kind for s in _table("1/(1 + tfun_t())", tables=bare)] == ["jump"]
+    assert [s.kind for s in _table("k*tfun_t()", tables=bare)] == ["bend"]
+
+
 @pytest.mark.parametrize(
     ("text", "kind"),
     [
@@ -1085,8 +1148,11 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["if(X > c, X - c, 0) + exp(Y*exp((X - c)/k))"], (), ["jump"]),
         (["if(X > c, X - c, 0) + exp(if(X < c, (X - c)/k, 0))"], (), ["jump", "jump"]),
         # A pole that reads a species adds no surfaces of its factors, and
-        # covers no other.
-        (["if(Y > d, Y - d, 0) + tanh((Y - d)*(1/(X - c)))"], (), ["bend"]),
+        # covers no other, but where a run holds X at c it is infinite for
+        # the whole run, and tanh steps from -1 to 1 at Y = d.
+        (["if(Y > d, Y - d, 0) + tanh((Y - d)*(1/(X - c)))"], (), ["jump"]),
+        # A run that holds X at d still crosses X + Y = c where Y moves.
+        (["if(X + Y > c, X + Y - c, 0) + tanh((X + Y - c)*exp(1/(X - d)^2))"], (), ["jump"]),
         (["1/(X - c)", "if(X > c, X - c, 0) + tanh(1/(X - c)) + f0"], (0,), ["jump"]),
         (["if(X > Y, X, Y)", "1/(1 + exp(-(X - Y)/k))", "f0*f1"], (0, 1), ["jump"]),
         (["if(X > c, X - c, 0)", "tanh((X - c)/k)"], (), ["jump"]),
@@ -1102,6 +1168,8 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["1/(X - c)", "if(X > c, X - c, 0) + tanh(f0)"], (0,), ["jump"]),
         (["if(X > c, X - c, 0) + tanh(1/(Y - d))"], (), ["bend"]),
         # Infinite with one sign: an even power, a log (not a number below).
+        # Each is infinite for a whole run only where the run holds X at c,
+        # and there X never crosses c.
         (["if(X > c, X - c, 0) + exp(-1/(X - c)^2)"], (), ["bend"]),
         (["if(X > c, X - c, 0) + tanh((X - c)^(-2))"], (), ["bend"]),
         (["if(X > c, X - c, 0) + tanh(log(X - c))"], (), ["bend"]),
@@ -1344,6 +1412,180 @@ def test_a_model_table_whose_index_has_a_pole_steps_where_it_changes_sign(rate, 
     # the table holds its two end values: a step at X = c.
     tables = (TableSpec("t", "f0", "linear", (-1.0, 1.0)),)
     assert [s.kind for s in _table("(X - c)/k", rate, unread=(0,), tables=tables)] == kinds
+
+
+# Each steps on X = c at some value of the parameters, or of a species held
+# at its start for a whole run, so the switch on X - c is a jump: where k is
+# 0 (and n is -1, for a power a parameter sets), where a step, clamp or
+# choice of parameters is 0, at a divisor of numbers alone that is 0, and
+# where Y, a species a run may hold at 0, is 0.
+@pytest.mark.parametrize(
+    "rate",
+    [
+        # A power a parameter sets, below 0 where n is.
+        "if(X > c, X - c, 0) + tanh((X - c)*k^n)",
+        "if(X > c, X - c, 0) + tanh((X - c)*pow(k, n))",
+        "if(X > c, X - c, 0) + tanh((X - c)*k^(-n))",
+        "if(X > c, tanh((X - c)*k^n), 0)",
+        "if(X > c, 1 - exp(-(X - c)*k^n), 0)",
+        # A divisor that is a parameter times what moves.
+        "if(X > c, X - c, 0) + tanh((X - c)/(k*Y))",
+        "if(X > c, tanh((X - c)/(k*Y)), 0)",
+        "if(X > c, tanh((X - c)/(k*time())), 0)",
+        "if(X > c, tanh((X - c)/(k*(1 + Y^2))), 0)",
+        "if(X > c, tanh((X - c)/(k*exp(Y))), 0)",
+        "if(X > c, tanh((X - c)/((k - n)*Y)), 0)",
+        "if(X > c, tanh((X - c)/(k*Y^2)), 0)",
+        "if(X > c, tanh((X - c)/(k^Y)), 0)",
+        # A built-in infinite where a parameter is 0.
+        "if(X > c, X - c, 0) + tanh((X - c)*cot(k))",
+        "if(X > c, X - c, 0) + tanh((X - c)*csc(k))",
+        "if(X > c, X - c, 0) + tanh((X - c)*tgamma(k))",
+        "if(X > c, X - c, 0) + tanh((X - c)*root(k, -1))",
+        # A divisor of parameters that holds a step, a clamp or a choice.
+        "if(X > c, X - c, 0) + tanh((X - c)/max(k, 0))",
+        "if(X > c, X - c, 0) + tanh((X - c)/min(k, n))",
+        "if(X > c, X - c, 0) + tanh((X - c)/if(k > n, k, 0))",
+        "if(X > c, X - c, 0) + tanh((X - c)/floor(k))",
+        "if(X > c, X - c, 0) + tanh((X - c)/(k % 2))",
+        "if(X > c, X - c, 0) + tanh((X - c)/sgn(k))",
+        "if(X > c, X - c, 0) + tanh((X - c)/(k > n))",
+        # A divisor of numbers alone that is 0, which ExprTk keeps.
+        "if(X > c, X - c, 0) + tanh((X - c)/(1 - 1))",
+        "if(X > c, X - c, 0) + tanh((X - c)/sin(0))",
+        # A pole in the switch's own residual.
+        "exp(min(1, (X - c)*k^n))",
+        "exp(min(1, (X - c)*cot(k)))",
+        "tanh(max(0, (X - c)*k^n))",
+        # A branch that takes a pole in to one value on both sides: where k
+        # is 0, the branch is that value next to X = c, not its value there.
+        "if(X >= c, 1/cosh((X - c)/k) - 1, 0)",
+        "if(X > c, 1/cosh((X - c)/k), 1)",
+        "if(X >= c, exp(-(X - c)^2/k) - 1, 0)",
+        "if(X >= c, sqrt(exp(-(X - c)^2/k)) - 1, 0)",
+        "if(X > c, tanh((X - c)^2/k), 0)",
+        "if(X > c, 1 - 1/cosh((X - c)/k), 0)",
+        # A step with no comparison written, on the bend's surface.
+        "max(0, X - c) + (X - c)/sqrt((X - c)^2)",
+        "if(X > c, X - c, 0) + atan2(X - c, -1)",
+        # Y held at 0 for a whole run: (X - c)/(X - c) is 1 next to X = c,
+        # tanh((X - c)/0) steps from -1 to 1, and the max is 0 = Y below c.
+        "if(X > c, (X - c)/(Y + X - c), 0)",
+        "if(X > c, X - c, 0) + tanh((X - c)/Y)",
+        "if(max(X - c, 0) > Y, 1, 0)",
+    ],
+)
+def test_a_bend_is_a_jump_where_some_value_of_the_parameters_or_starts_makes_a_step(rate):
+    on_x = [s for s in _table(rate) if s.reads == "state" and "Y" not in _residual(s)]
+    assert on_x
+    assert all(s.kind == "jump" for s in on_x), [(_residual(s), s.kind) for s in on_x]
+
+
+# Continuous across X = c for every value of the parameters and of what a
+# run holds: where a value is not finite, a run that meets it fails and
+# names it, and a step on a surface that reads nothing X = c reads meets it
+# only by chance.
+@pytest.mark.parametrize(
+    "rate",
+    [
+        "max(0, X - c)/k",
+        "if(X > c, (X - c)/k, 0)",
+        "if(X > c, tanh(1/k)*(X - c), 0)",
+        "if(X > c, X - c, 0) + tanh((Y - d)/k)",
+        "if(X > c, (X - c)*Y/(k + Y), 0)",
+        "max(0, X - c)*exp(-Y/k)",
+        "if(X > c, (X - c)/(1 + ((X - c)/k)*(1 - exp(-(X - c)/k))), X - c)",
+        "if(X > c, X - c, 0) + exp(k)",
+        "max(0, X - c)*k",
+        "if(X > c, X - c, 0)*(1 + Y)",
+        "max(0, X - c)/(1 + Y^2)",
+        "if(X > c, (X - c)^2, 0)/(k^2 + 1)",
+        "if(X > c, X - c, 0)*Y/(k + Y)",
+    ],
+)
+def test_a_bend_stays_a_bend_where_no_value_makes_a_step(rate):
+    on_x = [s for s in _table(rate) if s.reads == "state" and "Y" not in _residual(s)]
+    assert on_x
+    assert all(s.kind == "bend" for s in on_x), [(_residual(s), s.kind) for s in on_x]
+
+
+# A reaction that changes both X and Y keeps X + Y fixed where it alone runs,
+# so on X = c, Y is that sum less c, any value, as a held species is. Each is a
+# bend where nothing ties them (above), and a step where Y is 0 there, or d,
+# or -k. So is a compartment whose size moves, which keeps X/Y fixed where
+# their amounts are held. A species the engine holds fixed is tied to none.
+_TIED = {"reactions": (_X_TO_Y, Reaction((0,), (0, 1), "functional", ("f0",)))}
+
+
+@pytest.mark.parametrize(
+    "rate",
+    [
+        "if(X > c, (X - c)/Y, 0)",
+        "if(X > c, X - c, 0) + tanh((Y - d)/k)",
+        "if(X > c, X - c, 0)*Y/(k + Y)",
+    ],
+)
+@pytest.mark.parametrize(
+    ("kw", "kind"),
+    [
+        (_TIED, "jump"),
+        ({"live_volume": frozenset({0, 1})}, "jump"),
+        ({**_TIED, "fixed": frozenset({1})}, "bend"),
+        ({}, "bend"),
+    ],
+)
+def test_a_species_a_run_may_tie_to_the_surface_s_is_read_as_held(rate, kw, kind):
+    (s,) = _table(rate, **kw)
+    assert s.kind == kind
+
+
+@pytest.mark.parametrize(
+    "rate", ["max(0, X - c)/(1 + Y^2)", "if(time() > d, sin(time() - d), 0)*Y/(k + Y)"]
+)
+def test_a_tie_makes_no_step_where_no_value_of_what_is_tied_does(rate):
+    (s,) = _table(rate, **_TIED)
+    assert s.kind == "bend"
+
+
+@pytest.mark.parametrize(
+    "rate",
+    ["if(time() > d, time() - d, 0) + tanh((Y - c)/k)", "if(C > d, C - d, 0) + tanh((Y - c)/k)"],
+)
+@pytest.mark.parametrize(("products", "kind"), [((2,), "bend"), ((2, 1), "jump")])
+def test_a_species_made_with_a_clock_is_tied_to_time(rate, products, kind):
+    # Made with C, Y is its start plus k*time() where that reaction alone
+    # runs, so where k is 0 in the tanh, its step at Y = c may fall at t = d.
+    reactions = (
+        *_BASE,
+        Reaction((), products, "elementary", ("k",)),
+        Reaction((0,), (0, 1), "functional", ("f0",)),
+    )
+    (s,) = _table(rate, species=("X", "Y", "C"), reactions=reactions)
+    assert s.kind == kind
+
+
+def test_a_time_bend_beside_a_divisor_a_run_may_hold_at_0_is_a_bend():
+    # Where k + Y is 0 for a whole run, the rate is not finite, and the run
+    # names it; where Y moves, it meets t = d only by chance.
+    (s,) = _table("if(time() > d, sin(time() - d), 0)*Y/(k + Y)")
+    assert (s.reads, s.kind) == ("time", "bend")
+
+
+@pytest.mark.parametrize("body", ["1/(time() - d) + 1/k", "1/k + 1/(time() - d)"])
+def test_a_pole_covered_by_a_loud_one_of_its_quantity_makes_no_step_in_either_order(body):
+    # Where k is 0, 1/k makes the rate infinite everywhere, and a run fails
+    # and names it, so tanh((X - c)/k) makes no step a run meets. The name
+    # holds two poles; which is found last must not matter.
+    (s,) = _table("if(X > c, X - c, 0) + tanh((X - c)/k) + f1", body, unread=(1,))
+    assert s.kind == "bend"
+
+
+@pytest.mark.parametrize(
+    "rate",
+    ["max(X, c)*2^2000", "if(X > c, X - c, 0) + tanh((X - c)/1e-320)", "max(X, c)*10^400"],
+)
+def test_a_number_past_a_double_s_range_is_read_without_raising(rate):
+    assert _table(rate)
 
 
 def test_sqrt_of_abs_marks_both_sides():
@@ -1642,6 +1884,10 @@ def test_a_loaded_model_is_read_through_its_core():
     marked = {(m.switch, m.side, m.op, m.on_surface) for m in table.marks}
     assert marked == {(0, 0, "^", False)}
     assert {m.text.split("^")[1] for m in table.marks} == {"n", "(n-1)"}
+    # A table's values at its knots come with it.
+    wrapped = bngsim.Model.load(str(_REPO / "tests" / "data" / "wrap_single.net"))
+    tables = ModelText.of(wrapped).tables
+    assert [(t.xs, t.ys) for t in tables] == [((0.0, 1.0, 2.0), (1.0, 2.0, 4.0))]
 
 
 def test_the_oracle_reads_a_far_change_centered_only_where_the_signs_hold():

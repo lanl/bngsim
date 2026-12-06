@@ -104,9 +104,10 @@ parameters followed. Anything it cannot show is a jump.
   So where g reads such an operation, the difference must be 0 on its
   argument's zero set as on a part, unless that argument is shown not 0:
   `sqrt(1 + exp(X))` has no edge. A sum is shown not 0 where each term is a
-  positive number times `exp`, `cosh` or a `max` above a positive number. A
-  name is not taken to be positive, nor a square to be at least 0, so
-  `sqrt(X^2 + 25)` and `sqrt((X - d)^2 + 25)` have an edge all the same.
+  positive number times `exp`, `cosh`, a `max` above a positive number or an
+  even power, and one term at least holds no even power. A name is not taken
+  to be positive, so `sqrt(X^2 + 25)` has no edge, but a power of a sum is
+  not read as a square, and `sqrt((X - d)^2 + 25)` has an edge all the same.
   A kink can change side there too. ExprTk's `max(a, b)` is `std::max`, which
   drops a b that is not a number, so `max(-c, sqrt(X - k))` is −c below k and
   0 at it; `min` and `clamp` drop one the same way. Their sides must meet at
@@ -175,8 +176,15 @@ parameters followed. Anything it cannot show is a jump.
   not jump: its index may hold no pole, edge or factor that may be infinite,
   as a residual (above). `tfun([-1, 1], [0, 2], f0)` with f0 = `1/(X - c)`
   jumps from 2 to 0 as X passes c, and is a jump. What reads a linear table
-  is not read, as what reads a kink is: a quotient that takes the table's
-  slope at a knot jumps there, and is not found.
+  is read at each knot as what reads a bend is (above): the table's value is
+  continuous there, but a quotient that takes its slope at a knot jumps.
+  `tfun([-1, 0, 1], [0, 0, 2], X)/X` is 0 below 0 and 2 above, and is a
+  jump. The table's value at the knot is put in where a quantity that holds
+  it must be shown not 0, so `1/(1 + tfun([-1, 0, 1], [0, 0, 2], X))` is a
+  bend; where the values are not given, it is not. A jump's condition that
+  reads a linear table is read at each knot too, as one that reads a bend
+  is: `if(tfun([-1, 0, 1], [0, 0, 2], X) > 0, 1, 0)` makes the table a
+  jump.
 - **0 on a part.** A term holding a positive power of a factor that is 0 on the
   part is 0 there. The other terms must cancel where the part is solved for a
   factor it holds, every power of that factor in them a whole multiple of the
@@ -211,6 +219,32 @@ parameters followed. Anything it cannot show is a jump.
   A quantity of parameters alone holding a step, a clamp or a choice is read
   as a name is: `max(0, d)` is 0 wherever d is below 0, while `max(1, d)` is
   shown above 0.
+
+  A run may hold a species too. A rate constant of 0 holds a species at its
+  start, and a start may be any value, 0 among them, so for a whole run a
+  species may be what a parameter is. `if(X > c, (X - c)/(Y + X - c), 0)` is
+  a jump, as where a run holds Y at 0 it is 1 above c and 0 below, and so
+  are `if(X > c, X - c, 0) + tanh((X - c)/Y)`, which steps from -1 to 1
+  there, and `if(X > c, (X - c)/(X*Y + 1), 0)`, which is 1/Y above c where Y
+  is held at -1/c. A quantity that reads something the surface reads is
+  read so, for every value at which a run may hold its other species. One
+  that reads nothing the surface reads is read as before (see "Names are
+  read as free" below): where it moves, it meets the surface only by
+  chance, and where a run holds it at 0, a value it divides is not finite
+  for the whole run, which the run reports. `1 + Y^2` is shown above 0, and
+  `if(X > c, X - c, 0)*Y/(k + Y)` is a bend.
+
+  A run may also tie a species to another. Where a reaction that changes
+  both X and Y alone runs (`X -> Y`), X + Y is fixed, so on X = c, Y is that
+  sum less c, which may be any value: with such a reaction,
+  `if(X > c, (X - c)/Y, 0)` steps from 0 to -1 where the sum is c, and is a
+  jump. A compartment whose size moves ties the species in it, as their
+  ratio is fixed where their amounts are held, and a species made with a
+  clock is tied to time. So a quantity that reads a species tied to one the
+  surface reads is read as one that reads what the surface reads. A species
+  the engine holds fixed is tied to none. Ties are read from the reactions
+  alone: two species whose rates of change are equal for another reason, as
+  two SBML rate rules with one rate may be, are read as free.
 
   A quantity of parameters alone that may be 0 makes a value infinite where
   it divides (`1/k`), or is a log's argument or a negative power's base.
@@ -267,9 +301,20 @@ parameters followed. Anything it cannot show is a jump.
   they make no step. Nor does a divisor of parameters alone between its own
   switches (`if(time() > d, k, n)`): it changes sign only where they jump.
 
+  Where a run holds what such a divisor reads, the value is infinite for the
+  whole run, as for a parameter of 0: `if(Y > d, Y - d, 0) + tanh((Y -
+  d)/(X - c))` steps at Y = d where a run holds X at c, so it is a jump. A
+  pole that is there only where a run holds what a bend's surface reads is
+  there only where that surface is never crossed, so
+  `if(X > c, X - c, 0) + tanh((X - c)^(-2))` stays a bend. One thing the
+  surface reads moving is enough to cross it: where a run holds X at d,
+  `if(X + Y > c, X + Y - c, 0) + tanh((X + Y - c)*exp(1/(X - d)^2))` steps
+  at X + Y = c as Y moves, and is a jump.
+
   Names are read as free: each can take any value, whatever another holds, so
   what is shown holds at every point of the surface but a set of measure zero:
-  `if(X > c, (X - c)/Y, 0)` is a bend, though at Y = 0 its branch is 0/0.
+  `if(X > c, (X - c)/Y, 0)` is a bend where no reaction ties X and Y, though
+  at Y = 0 its branch is 0/0.
   Names are free only where they are: the names in a proof must read linearly
   independent sums of species (SBML's loader gives a species under an
   assignment rule an observable of its own name beside the species it reads),

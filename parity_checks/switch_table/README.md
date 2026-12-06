@@ -322,6 +322,14 @@ tracks, and the third over the whole suite.
     not read; and a value of any kind read as finite. In the oracle, 3: the
     far change read at the wide bracket only, at the centered one only, or
     at the centered one whatever the residual's signs there.
+  - What reads a linear table, 15 changes: a table's readers never read,
+    or a table always made a jump; the values at its knots not read, or
+    not given by a loaded model; a 0 at a knot kept as a term; a knot's
+    surface read at 0, or with its sign flipped; a knot of parameters alone
+    read as a jump by the readers, or by a condition; a term infinite on a
+    knot not read; the readers' continuity not read, or read at the first
+    knot only; and a jump's condition that reads a table not read, always
+    held, or never held.
 
   In the first eight sets, the tests fail under each but three. One is the
   rule that a `%`'s divisor be shown not 0 for the `%` to be finite:
@@ -404,6 +412,11 @@ tracks, and the third over the whole suite.
   code is kept: a masked side matching where it has no value, an `if`'s
   other branch read as 0 for any quantity, and a 0 factor read as making
   the product 0, where 0 times an infinite value is NaN.
+
+  In the twelfth, a linear table's readers', two survived at first. A test
+  added since catches a knot of parameters alone read as a jump by a
+  condition. The other changes nothing: a 0 at a knot kept as the number 0
+  rather than as no term, which every rule reads as 0.
 
 ## Running it
 
