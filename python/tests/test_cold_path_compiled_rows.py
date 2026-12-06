@@ -19,10 +19,11 @@ evaluators apart at a row: ExprTk folds the constants and computes
 last bit at about half of the rows.
 
 The rest check of issue #1548 reads the model at each row. A compiled row
-leaves the model as it was, so the row's values are written into it for the
-check; where an assignment rule moved the row's state, the compiled evaluator
-reads it again there. Evaluated instead, a model with a table function, whose
-read plan is the whole model, paid an interpreted pass per row.
+leaves the model as it was, so what the check's residuals read is evaluated
+for it. Where that is the whole model, as a table function makes it, that
+was an interpreted pass per row: there the row's values are written into the
+model instead, or, where an assignment rule moved the row's state, the
+compiled evaluator's at that state.
 """
 
 from __future__ import annotations
@@ -183,14 +184,35 @@ end groups
 """
 
 
-def test_the_rest_check_of_a_compiled_row_makes_no_pass(tmp_path):
+# The same, in Antimony, with an assignment-rule species Q and a table added
+# after load, which nothing reads but which makes the read plans whole.
+_TFUN_AR = """species A = 8, W = 0, Q = 0;
+k = 1; rest = 2; thr = 3; kb = 3;
+R1: -> A; k*rest;
+R2: A -> ; k*A;
+R3: -> W; piecewise(kb, A < thr, 0.25*kb);
+Q := A*A;
+"""
+
+
+def _tfun_model(tmp_path, kind):
+    if kind == "net":
+        path = tmp_path / "tfun.net"
+        path.write_text(_TFUN_NET)
+        return bngsim.Model.from_net(str(path))
+    model = bngsim.Model.from_antimony_string(_TFUN_AR)
+    with pytest.warns(UserWarning):
+        model.add_table_function("unread", times=[0.0, 100.0], values=[1.0, 1.0])
+    return model
+
+
+@pytest.mark.parametrize("kind", ["net", "assignment rule"])
+def test_the_rest_check_of_a_compiled_row_makes_no_pass(tmp_path, kind):
     """990 rows more add the root function's reading at each output time
-    (CVODE reads the roots there, and with a table function that is the
-    whole model), and nothing for the rows or their rest check. Evaluated
-    for the rest check, each row added a second pass: 1,996 in all."""
-    path = tmp_path / "tfun.net"
-    path.write_text(_TFUN_NET)
-    model = bngsim.Model.from_net(str(path))
+    (CVODE reads the roots there, and with a table that is the whole model),
+    and nothing for the rows or their rest check. Evaluated for the rest
+    check, each row added a second pass: 1,996 in all on the .net model."""
+    model = _tfun_model(tmp_path, kind)
     sim = bngsim.Simulator(model, method="ode", codegen=True)
     if sim.codegen_backend == "none":
         pytest.skip("no codegen backend available in this environment")
@@ -208,7 +230,8 @@ def test_the_rest_check_of_a_compiled_row_makes_no_pass(tmp_path):
 # table function's value besides (a whole-model read plan), or, in the
 # Antimony model, A beside an assignment-rule species Q, which each row
 # copies from its rule (the rest check reads the model at the state that
-# copy leaves).
+# copy leaves), with a table added to it or not. A table added to a loaded
+# model is read by nothing, but its model's read plans are the whole model.
 _RELAX_NET = """begin parameters
     1 A0 {a0!r}
     2 k 1
@@ -252,8 +275,12 @@ REFUSED = r"At t=(\S+) the state has come to rest .*?= (\S+), within the (\S+) "
 
 
 def _relax(tmp_path, kind, a0):
-    if kind == "assignment rule":
-        return bngsim.Model.from_antimony_string(_RELAX_AR.format(a0=a0))
+    if kind.startswith("assignment rule"):
+        model = bngsim.Model.from_antimony_string(_RELAX_AR.format(a0=a0))
+        if kind.endswith("table"):
+            with pytest.warns(UserWarning):
+                model.add_table_function("unread", times=[0.0, 60.0], values=[1.0, 1.0])
+        return model
     path = tmp_path / "relax.net"
     path.write_text(_RELAX_NET.format(a0=a0, functions=_RELAX_FUNCTIONS[kind]))
     return bngsim.Model.from_net(str(path))
@@ -261,7 +288,9 @@ def _relax(tmp_path, kind, a0):
 
 @pytest.mark.parametrize("n_points", [301, 1001])
 @pytest.mark.parametrize("a0", [10.0, 0.0], ids=["from-above", "from-below"])
-@pytest.mark.parametrize("kind", ["observable", "table function", "assignment rule"])
+@pytest.mark.parametrize(
+    "kind", ["observable", "table function", "assignment rule", "assignment rule and table"]
+)
 def test_a_compiled_row_is_refused_where_an_interpreted_row_is(tmp_path, kind, a0, n_points):
     """The rest is refused at the row where A's residual has come within the
     band, and the refusal reads that row's own residual: the compiled run is
