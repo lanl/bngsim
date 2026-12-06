@@ -44,7 +44,7 @@ suite, GH #69.)
 
 Usage
 -----
-    export BNGPATH=/path/to/BioNetGen-2.9.3      # BNG2.pl + bin/run_network
+    export BNGPATH=/path/to/BioNetGen-2.9.5      # BNG2.pl + bin/run_network
     python bng_ode_run.py --workers 4 --limit 40
     python generate_bng_matrix.py
     open runs/bng_matrix_ode.html
@@ -598,8 +598,9 @@ def _compare_ode_multiseg(bn, rn, *, atol=None) -> tuple[str, float, str, str, f
 # state prefix, the netgen caps, an injected generate_network), since the
 # archived ``.net`` was made under the rules of the recording run.
 # 2: the file name carries a hash of the key, so two keys that sanitize alike
-# no longer share a file.
-ARCHIVE_FORMAT = 2
+# no longer share a file. 3 (#2173): BioNetGen 2.9.5 replaced 2.9.3 as the
+# reference, so an older entry's .net and trajectory are another BioNetGen's.
+ARCHIVE_FORMAT = 3
 
 
 def _archive_file(directory: str | Path, key: str) -> Path:

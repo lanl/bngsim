@@ -55,6 +55,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -2712,22 +2713,22 @@ def run_network_ssa(
     return times, np.stack(out, axis=0), names, timing
 
 
-# A ``Species``-type observable forces NFsim to track full complex identity, which
-# it refuses to do unless the ``-cb`` (complex book-keeping) flag is set ("you have
-# a Species observable … rerun with -cb"). bngsim enables this automatically. ``-cb``
-# also blocks same-complex binding, so the stochastic runner gives it whenever bngsim
-# blocks (``bng_stoch_run.legacy_cb``, #1549); this detects the other case.
-_NF_SPECIES_OBS_RE = re.compile(r"^\s*(?:\d+\s+)?Species\b", re.IGNORECASE)
+# NFsim names its version on the first line it prints, ``starting NFsim v2.0.1...``.
+_NF_VERSION_RE = re.compile(r"NFsim v(\d+(?:\.\d+)*)")
 
 
-def nf_needs_complex_bookkeeping(bngl_text: str) -> bool:
-    """True if the BNGL declares any ``Species``-type observable (needs NFsim ``-cb``)."""
-    m = re.search(
-        r"begin\s+observables(.*?)end\s+observables", bngl_text, re.DOTALL | re.IGNORECASE
-    )
-    if not m:
-        return False
-    return any(_NF_SPECIES_OBS_RE.match(ln) for ln in _strip_comments(m.group(1)).splitlines())
+def nfsim_version(nfsim_bin: str) -> str | None:
+    """The version an NFsim binary reports (``"2.0.1"``), or None if it names none.
+
+    The stochastic runner's legacy NF call is written for NFsim 2's defaults
+    (``bng_stoch_run.legacy_nf_flags``, #2173), so it reads the version first.
+    """
+    try:
+        proc = subprocess.run([nfsim_bin, "-version"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = _NF_VERSION_RE.search(proc.stdout + proc.stderr)
+    return m.group(1) if m else None
 
 
 # NFsim self-reports its CPU cost + throughput on stdout, the network-free analogue
@@ -2827,17 +2828,16 @@ def nfsim_run(
     out_prefix: str,
     timeout: float,
     gml: int | None = None,
-    complex_bookkeeping: bool = False,
+    flags: Sequence[str] = (),
     round_seeds: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, list[str], dict]:
     """``n_rep`` legacy ``NFsim`` replicates on the SAME BNG-XML.
 
     Builds the NF command (``-xml <xml> -sim <t_end> -oSteps <n_steps> -seed <seed>
-    [-gml <limit>] [-cb] -o <out>``) and runs it once per seed — a fresh process each
-    (per-call cost; no warm reuse). ``complex_bookkeeping`` adds ``-cb``, which a
-    model with a ``Species``-type observable needs (see
-    :func:`nf_needs_complex_bookkeeping`) and which also blocks same-complex binding
-    (``bng_stoch_run.legacy_cb``). ``round_seeds`` runs NFsim on a copy of the XML
+    [-gml <limit>] [flags] -o <out>``) and runs it once per seed — a fresh process each
+    (per-call cost; no warm reuse). ``flags`` are the binding mode's
+    (``bng_stoch_run.legacy_nf_flags``: none when bngsim blocks same-complex binding,
+    ``-no-bscb`` when it does not). ``round_seeds`` runs NFsim on a copy of the XML
     whose fractional seed counts are rounded half-up, as bngsim's engines read them
     (:func:`seed_rounded_xml`; issue #1549). NFsim has no t_start offset (it simulates
     ``[0, t_end]``), and
@@ -2871,8 +2871,7 @@ def nfsim_run(
         ]
         if gml:
             cmd += ["-gml", str(int(gml))]
-        if complex_bookkeeping:
-            cmd += ["-cb"]
+        cmd += list(flags)
         cmd += ["-o", outg]
         t0 = time.perf_counter()
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)

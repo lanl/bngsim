@@ -30,17 +30,20 @@ ensemble means). Failure is attributed per-engine, exactly as in the ODE track:
   * scheduler per-job wall-cap overrun             -> TIMEOUT
 
 NF: both engines run the same model semantics (issue #1549). bngsim blocks a
-bimolecular rule from binding two sites of one complex
-(``block_same_complex_binding=True``, its default), as BNG2.pl's network does. The
-legacy NFsim does the same under ``-cb``, which BNG2.pl's ``simulate_nf`` passes by
-default (``complex=>1``): NFsim's ``-cb`` and ``-bscb`` set one flag
-(``cb = cb || bscb`` in NFsim.cpp), and their output is byte-identical. So the
-legacy run gets ``-cb`` whenever bngsim blocks (:func:`legacy_cb`). It also reads
-the seed counts bngsim does: NFsim truncates a fractional count and bngsim rounds
-it half-up (GH #51), so the legacy run reads an XML with those counts already
-rounded (:func:`_bng_common.seed_rounded_xml`). A multi-segment run's native
-BNG2.pl protocol gets ``-cb`` from BNG2.pl but reads its XML unrounded. Before #1549 the legacy run got
-neither unless a Species observable forced ``-cb``, and 14 of the 15 unexplained
+bimolecular rule from binding two sites of one complex, and checks a rule's ``+``
+and ``.`` against its products (``block_same_complex_binding=True``, its default),
+as BNG2.pl's network does. The legacy NFsim is NFsim 2 (BioNetGen 2.9.4 and later
+bundle 2.0.1), which makes those checks by default: ``-cb`` and ``-bscb`` change
+nothing there, and ``-no-bscb`` turns both off. So the legacy run gets no flag when
+bngsim blocks and ``-no-bscb`` when it does not (:func:`legacy_nf_flags`, #2173).
+NFsim 1.14.3 (BioNetGen 2.9.3) blocked only under ``-cb``, so an NFsim before 2 is
+refused (:func:`_bng_common.nfsim_version`). The legacy run also reads the seed
+counts bngsim does: NFsim truncates a fractional count and bngsim rounds it half-up
+(GH #51), so the legacy run reads an XML with those counts already rounded
+(:func:`_bng_common.seed_rounded_xml`). A multi-segment run's native BNG2.pl
+protocol gets ``-cb`` from BNG2.pl, which restates NFsim 2's default, but reads its
+XML unrounded. Before #1549 the legacy run neither blocked (unless a Species
+observable forced ``-cb``) nor read rounded counts, and 14 of the 15 unexplained
 DIFFs in 0.17.0's sweep were these two differences, not bngsim's.
 
 A model the legacy NFsim still gets wrong is tagged from ``NF_KNOWN_REF`` (and an
@@ -55,7 +58,7 @@ is in ``NF_INVALID_REF``: neither engine runs, and the row is REFERENCE_FAILED w
 
 Usage
 -----
-    export BNGPATH=/path/to/BioNetGen-2.9.3   # BNG2.pl + bin/run_network + bin/NFsim
+    export BNGPATH=/path/to/BioNetGen-2.9.5   # BNG2.pl + bin/run_network + bin/NFsim
     python bng_stoch_run.py --track ssa --workers 4 --limit 20
     python bng_stoch_run.py --track nf  --workers 4 --limit 20
     python generate_bng_matrix.py runs/report_ssa.json
@@ -164,6 +167,11 @@ TRACKS = {
 # --------------------------------------------------------------------------- #
 # Tool resolution
 # --------------------------------------------------------------------------- #
+# The legacy NF call is written for NFsim 2's defaults (legacy_nf_flags), so the NF
+# track refuses an older NFsim.
+NFSIM_MIN_MAJOR = 2
+
+
 def _resolve_bng_tools(track: str) -> tuple[str, str]:
     """(BNG2.pl, legacy_bin) via the shared resolver; never hardcoded.
 
@@ -184,32 +192,43 @@ def _resolve_bng_tools(track: str) -> tuple[str, str]:
             f"ABORT: {TRACKS[track]['legacy_label']} not found at {legacy} "
             "(expected under <BNGPATH>/bin/)"
         )
+    if track == "nf":
+        ver = bc.nfsim_version(legacy)
+        if ver is None or int(ver.split(".")[0]) < NFSIM_MIN_MAJOR:
+            sys.exit(
+                f"ABORT: {legacy} is NFsim {ver or 'of unknown version'}; this track calls "
+                f"NFsim {NFSIM_MIN_MAJOR} or later (BioNetGen 2.9.4 or later), which checks "
+                "a rule's + and . by default. NFsim 1 blocks same-complex binding only "
+                "under -cb, so it would not run the model bngsim runs (#2173)."
+            )
     return bng2_pl, legacy
 
 
-def legacy_cb(bngl_text: str, nf_bscb: bool) -> bool:
-    """Whether the legacy NFsim run gets ``-cb`` (issue #1549).
+def legacy_nf_flags(nf_bscb: bool) -> list[str]:
+    """The flags the legacy NFsim run gets for bngsim's binding mode (#1549, #2173).
 
-    A Species observable needs it, and NFsim's ``-cb`` is also what blocks a
-    bimolecular rule from binding within one complex (NFsim.cpp passes
-    ``cb || bscb`` as the one blocking flag), so it is given whenever bngsim blocks.
-    BNG2.pl's ``simulate_nf`` gives it by default (``complex=>1``). Without it, the
-    legacy run bound within complexes that bngsim and BNG2.pl's network keep apart.
+    NFsim 2 checks a rule's ``+`` and ``.`` by default, as bngsim does under
+    ``block_same_complex_binding=True`` and BNG2.pl's network does: two reactant
+    patterns joined by ``+`` match two complexes, and a rule that breaks a bond
+    leaves its products apart (``+``) or joined (``.``) as written. ``-cb`` and
+    ``-bscb`` only restate that default, and a Species observable turns on NFsim 2's
+    complex tracking by itself, so a blocking run gets no flag. ``-no-bscb`` turns
+    both checks off, as bngsim's ``block_same_complex_binding=False`` does.
     """
-    return bool(nf_bscb) or bc.nf_needs_complex_bookkeeping(bngl_text)
+    return [] if nf_bscb else ["-no-bscb"]
 
 
-def nf_run_settings(sspec: dict, nf_bscb: bool, bngl_text: str) -> dict:
+def nf_run_settings(sspec: dict, nf_bscb: bool) -> dict:
     """Set an NF job's run spec in place, for both engines, and return it.
 
     NFsim has no t_start offset (it always simulates [0, t_end]), so the bngsim side
     starts at 0 too and the two grids coincide; the corpus has no t_start>0 NF
     action, so this only guards a future one. bngsim blocks same-complex binding
-    per ``nf_bscb``, and the legacy run gets ``-cb`` per :func:`legacy_cb`.
+    per ``nf_bscb``, and the legacy run gets :func:`legacy_nf_flags`.
     """
     sspec["t_start"] = 0.0
     sspec["nf_bscb"] = bool(nf_bscb)
-    sspec["nf_complex_bookkeeping"] = legacy_cb(bngl_text, nf_bscb)
+    sspec["nf_flags"] = legacy_nf_flags(nf_bscb)
     return sspec
 
 
@@ -728,14 +747,18 @@ def _run_escalation(
 # verdict: an entry that cannot be written is reported on stderr, and the row is
 # what the live run made it.
 # 2: the file name carries a hash of the key, so two keys that sanitize alike
-# no longer share a file.
-ARCHIVE_FORMAT = 2
+# no longer share a file. 3 (#2173): BioNetGen 2.9.5 (NFsim 2.0.1) replaced 2.9.3
+# (NFsim 1.14.3) as the reference, so an older entry's .net or BNG-XML and its
+# ensembles are another BioNetGen's.
+ARCHIVE_FORMAT = 3
 # How this runner calls the legacy NFsim, part of an NF entry's identity. An entry
 # without it (absent, 1) was recorded with ``-cb`` only for a model with a Species
 # observable, on the raw XML. 2 (#1549): ``-cb`` whenever bngsim blocks same-complex
-# binding, on an XML whose fractional seed counts are rounded half-up. A replay of an
-# older entry is ``archive_stale`` until the archive is re-recorded.
-NF_REFERENCE_CALL = 2
+# binding, on an XML whose fractional seed counts are rounded half-up. 3 (#2173):
+# NFsim 2's call, no flag when bngsim blocks and ``-no-bscb`` when it does not
+# (legacy_nf_flags), on the rounded XML. A replay of an older entry is
+# ``archive_stale`` until the archive is re-recorded.
+NF_REFERENCE_CALL = 3
 
 
 class ArchiveMiss(Exception):
@@ -1038,7 +1061,7 @@ def _legacy_stoch_ensemble(
         out_prefix=out_prefix,
         timeout=timeout,
         gml=spec.get("gml"),
-        complex_bookkeeping=spec.get("nf_complex_bookkeeping", False),
+        flags=spec.get("nf_flags", ()),
         round_seeds=True,
     )
 
@@ -1199,7 +1222,7 @@ def _worker(spec: dict, q) -> None:
         if sspec.get("steps") is None:
             multiseg = False
         if track == "nf":
-            nf_run_settings(sspec, spec["nf_bscb"], bngl_text)
+            nf_run_settings(sspec, spec["nf_bscb"])
         rep_timeout = spec["rep_timeout"]
         legacy.check_run(sspec, multiseg)
 
@@ -1677,11 +1700,10 @@ def main() -> int:
         choices=["on", "off"],
         default="on",
         help="NF only: bngsim block_same_complex_binding (default on, bngsim's default and "
-        "BNG2.pl's network semantics; the legacy NFsim then gets -cb, which blocks the same "
-        "way). 'off' is for timing only: bngsim runs without blocking, and legacy NFsim "
-        "without -cb unless a Species observable needs it, which then blocks there. "
-        "bngsim's vendored NFsim then also stops enforcing product molecularity, as "
-        "legacy NFsim does.",
+        "BNG2.pl's network semantics; the legacy NFsim 2 then gets no flag, since it blocks "
+        "the same way by default). 'off' is for timing only: bngsim runs without blocking "
+        "or enforcing product molecularity, and the legacy NFsim gets -no-bscb, which "
+        "turns off both of its checks.",
     )
     ap.add_argument("--limit", type=int, default=0, help="Max jobs after filtering (0=all).")
     ap.add_argument("--models", default="", help="Comma-separated model_id filter.")
@@ -1953,14 +1975,13 @@ def main() -> int:
                 "NF: bngsim runs at block_same_complex_binding="
                 + (
                     "True (its default, BNG2.pl's network semantics), and the legacy "
-                    "NFsim v1.14.3 gets -cb, which blocks same-complex binding the same "
-                    "way (#1549). The legacy run reads the XML with fractional seed counts "
-                    "rounded half-up, as bngsim's engines read it (GH #51). Models where "
-                    "legacy NFsim is still the outlier against an independent oracle are "
-                    "tagged KNOWN REF (NF_KNOWN_REF)."
+                    "NFsim 2 blocks same-complex binding the same way by default "
+                    "(#1549, #2173). The legacy run reads the XML with fractional seed "
+                    "counts rounded half-up, as bngsim's engines read it (GH #51). Models "
+                    "where legacy NFsim is still the outlier against an independent oracle "
+                    "are tagged KNOWN REF (NF_KNOWN_REF)."
                     if nf_bscb
-                    else "False, and the legacy NFsim runs without -cb unless a Species "
-                    "observable needs it."
+                    else "False, and the legacy NFsim runs with -no-bscb."
                 )
                 if track == "nf"
                 else ""

@@ -147,10 +147,11 @@ env:
   PYTHONUNBUFFERED: "1"
   NIGHTLY_OUT: nightly-out
   ALLOW_MISSING_BASELINE: ${{ github.event_name == 'pull_request' && '1' || '' }}
-  # BioNetGen 2.9.3 (BNG2.pl + run_network + NFsim), pinned by sha256 — the same
-  # release tarball and hash bngsim-paper's fetch_bionetgen.py records.
-  BNG_URL: https://github.com/RuleWorld/bionetgen/releases/download/BioNetGen-2.9.3/BioNetGen-2.9.3-linux.tar.gz
-  BNG_SHA256: b85743d422aa3fd112aceb3725dd1b1f2ff1ad829d20d71682680426582bcb5d
+  # BioNetGen 2.9.5 (BNG2.pl + run_network + NFsim 2.0.1), the latest release, pinned
+  # by sha256 (GitHub's digest of the asset agrees). 2.9.3, with NFsim 1.14.3, was the
+  # reference until #2173: b85743d422aa3fd112aceb3725dd1b1f2ff1ad829d20d71682680426582bcb5d.
+  BNG_URL: https://github.com/RuleWorld/bionetgen/releases/download/BioNetGen-2.9.5/BioNetGen-2.9.5-linux.tar.gz
+  BNG_SHA256: 857aae078d30e02c47a54db02f1d94c565abb96c0c0b9dc2a582eba91ee2deca
 
 jobs:
   # ------------------------------------------------------------------------- #
@@ -528,14 +529,14 @@ jobs:
       - name: Build identity
         run: uv run --no-sync python -c "import bngsim, bngsim._build_provenance as bp; from bngsim import _codegen; print('bngsim', bngsim.__version__, 'cc', _codegen._find_c_compiler()); bp.print_identity()"
       # A replay needs neither BNG2.pl nor run_network: the archive holds the .net.
-      - name: Fetch BioNetGen 2.9.3
+      - name: Fetch BioNetGen 2.9.5
         if: env.MODE != 'replay'
         uses: ./.github/actions/cached-download
         with:
           url: ${{ env.BNG_URL }}
           sha256: ${{ env.BNG_SHA256 }}
           path: ${{ runner.temp }}/bng.tgz
-      - name: Unpack BioNetGen 2.9.3
+      - name: Unpack BioNetGen 2.9.5
         if: env.MODE != 'replay'
         run: |
           set -euxo pipefail
@@ -952,14 +953,14 @@ jobs:
         run: uv run --no-sync python -c "import bngsim, bngsim._build_provenance as bp; print('bngsim', bngsim.__version__, 'HAS_NFSIM', bngsim.HAS_NFSIM); bp.print_identity()"
       # A replay needs neither BNG2.pl nor the legacy binaries: the archive holds the
       # .net / BNG-XML and every legacy ensemble.
-      - name: Fetch BioNetGen 2.9.3
+      - name: Fetch BioNetGen 2.9.5
         if: env.MODE != 'replay'
         uses: ./.github/actions/cached-download
         with:
           url: ${{ env.BNG_URL }}
           sha256: ${{ env.BNG_SHA256 }}
           path: ${{ runner.temp }}/bng.tgz
-      - name: Unpack BioNetGen 2.9.3
+      - name: Unpack BioNetGen 2.9.5
         if: env.MODE != 'replay'
         run: |
           set -euxo pipefail

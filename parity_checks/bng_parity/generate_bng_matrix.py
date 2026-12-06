@@ -1407,18 +1407,18 @@ def _stoch_legend(regime: str, legacy_label: str) -> str:
             "network-free trajectories"
         )
         leg_path = (
-            "<code>NFsim</code> spawns a fresh process per seed (with <code>-cb</code>, as "
-            "BNG2.pl's <code>simulate_nf</code> gives it by default, but not an action's own "
-            "<code>param</code> flags, on the XML with fractional seed counts rounded as "
-            "bngsim reads them), reporting its own total CPU + reactions/sec"
+            "<code>NFsim</code> spawns a fresh process per seed (at NFsim 2's default "
+            "molecularity checks, which BNG2.pl's <code>simulate_nf</code> keeps, but not an "
+            "action's own <code>param</code> flags, on the XML with fractional seed counts "
+            "rounded as bngsim reads them), reporting its own total CPU + reactions/sec"
         )
         eng_self = "<code>NFsim</code>'s self-reported <b>total CPU</b> + reactions/s"
         eng_through = "reaction firings/sec (the <code>globalEventCounter</code>)"
         bscb_note = (
             "<p><b>NF block_same_complex_binding.</b> BNGsim runs at its default "
-            "(<code>bscb=True</code>), BNG2.pl's network semantics, and the legacy NFsim "
-            "v1.14.3 gets <code>-cb</code>, which blocks same-complex binding the same way "
-            "(#1549). A DIFF where the legacy NFsim is the outlier against an independent "
+            "(<code>bscb=True</code>), BNG2.pl's network semantics, and the legacy NFsim 2 "
+            "blocks same-complex binding the same way by default (#1549, #2173). A DIFF "
+            "where the legacy NFsim is the outlier against an independent "
             "oracle (BNG2.pl's network, RuleMonkey, an analytic answer) renders "
             "<b>KNOWN REF</b>.</p>"
         )
