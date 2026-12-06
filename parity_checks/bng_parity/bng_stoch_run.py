@@ -53,11 +53,13 @@ SSA one from ``SSA_KNOWN_DISPOSITION``): the row keeps its honest DIFF, with
 ``subclass="ref_bscb"`` / ``"known_artifact"``, so the matrix renders it KNOWN REF /
 KNOWN ARTIFACT — non-scoring, not a bngsim bug. Each entry names the independent
 oracle that shows the reference is the outlier (BNG2.pl's network, RuleMonkey,
-COPASI, an analytic answer). See GH #183 / #118 / #69 / #1549. A model with no
-usable legacy reference (none that can be compared against, or none that finishes
-within the nightly's budget) and no oracle that fits the budget is in
-``NF_INVALID_REF``: neither engine runs, and the row is REFERENCE_FAILED with
-``reference_refusal="known_invalid"`` (#1818).
+COPASI, an analytic answer). See GH #183 / #118 / #69 / #1549. A model whose legacy
+reference cannot be compared against at all, with no oracle that fits the budget,
+is in ``NF_INVALID_REF``: neither engine runs, and the row is REFERENCE_FAILED with
+``reference_refusal="known_invalid"`` (#1818). A model whose legacy reference is
+valid but does not finish within the nightly's budget is in ``NF_OVER_BUDGET``:
+neither engine runs either, and the row's ``reference_refusal`` is ``"over_budget"``
+(#2173).
 
 Usage
 -----
@@ -269,62 +271,95 @@ def nf_run_settings(sspec: dict, nf_bscb: bool) -> dict:
 NF_KNOWN_REF: dict[str, dict] = {}
 
 
-# NF models the nightly has no usable legacy NFsim reference for: one that cannot be
-# compared against at all, or one that cannot finish within the nightly's budget,
-# with no independent oracle that fits it either. NF_KNOWN_REF keeps an honest DIFF
-# that a run of both engines produces. Here bngsim would need a raised time limit to
-# finish, and every DIFF escalates to 30 replicates. So neither engine runs: the row
-# is REFERENCE_FAILED with reference_refusal "known_invalid" and the reason.
+# NF models whose legacy NFsim reference cannot be compared against at all, and
+# that no independent oracle runs within the nightly's budget. NF_KNOWN_REF keeps
+# an honest DIFF that a run of both engines produces. Here bngsim would need a
+# raised time limit to finish, only to give a DIFF against a wrong reference,
+# and every DIFF escalates to 30 replicates. So neither engine runs: the row is
+# REFERENCE_FAILED with reference_refusal "known_invalid" and the reason.
+#
+# None is known against NFsim 2.0.1 (#2173). The one entry this held against NFsim
+# 1.14.3, AMPK_MTORC1_ULK1_v2, runs right in NFsim 2.0.1 and is in NF_OVER_BUDGET.
 #
 # A record night writes no archive entry for such a model, so the next archive
 # also leaves it out of differential_nf, which builds its NFsim-RuleMonkey jobs
 # from the bng_nf archive (differential_run.nf_jobs). An entry comes out when a
-# reference for the model fits the budget.
-NF_INVALID_REF = {
+# valid reference for the model exists.
+NF_INVALID_REF: dict[str, dict] = {}
+
+
+# NF models whose legacy NFsim reference is valid, but whose replicates take longer
+# in both engines than the nightly's per-replicate cap (``--rep-timeout``, by default
+# ``--timeout`` / 2 n_rep) and per-job cap (``--timeout``) allow, so a run could only
+# time out, after taking a worker for the whole cap on every live night. So neither
+# engine runs: the row is REFERENCE_FAILED with reference_refusal "over_budget",
+# which names the budget, not the reference, as what stops the comparison, and the
+# reason gives each engine's measured time. As for NF_INVALID_REF, a record night
+# writes no archive entry for such a model, which also leaves it out of
+# differential_nf. An entry comes out when the model fits the budget.
+NF_OVER_BUDGET = {
     "AMPK_MTORC1_ULK1_v2": {
-        "issue": "#1818",
-        "reason": "Legacy NFsim v1.14.3 stopped firing partway through every run of this "
-        "model and repeated that state to t = 10,800: at seeds 1-3 it fired about 500,000 "
-        "times, and nothing changed after t = 504-540. That is the freeze #1818 describes, "
+        "issue": "#2173",
+        "reason": "NFsim 2.0.1 no longer freezes on this model: at seeds 1-3 it runs to "
+        "t = 10,800 at about 11 million firings per replicate, and its trajectories equal "
+        "bngsim-NF's at every point. A replicate takes about 190 s in bngsim-NF and 180 s "
+        "in NFsim on a Xeon E5-2695 v3, so the 10 replicates fit neither the nightly's "
+        "88.5 s per-replicate cap nor its 1,800 s per-job cap. The NFsim-RuleMonkey "
+        "comparison (differential_nf) timed out on this model at its 3,000 s cap every "
+        "night. Until #2173 the model was in NF_INVALID_REF (#1818): legacy NFsim v1.14.3 "
+        "stopped firing partway through every run and repeated that state to t = 10,800, "
         "from a rate law read while a firing has its molecules out of the observables "
-        "(RuleWorld/nfsim#115); AMPK_boost_factor() = 1+9*TSC2_S1387_P/TSC2tot is such a "
-        "rate. bngsim-NF froze the same way until #1821 carried the upstream change, and its "
-        "old PASS compared two frozen ensembles. NFsim 2.0.1 has the change too: at seeds "
-        "1-3 it runs to t = 10,800 at about 11 million firings per replicate, and its "
-        "trajectories equal bngsim-NF's (#2173). A replicate then takes about 190 s in "
-        "bngsim-NF and 180 s in NFsim on a Xeon E5-2695 v3, so the 10 replicates fit "
-        "neither the nightly's 88.5 s per-replicate cap nor its 1,800 s per-job cap. The "
-        "NFsim-RuleMonkey comparison (differential_nf) timed out on this model at its "
-        "3,000 s cap every night.",
+        "(RuleWorld/nfsim#115; AMPK_boost_factor() = 1+9*TSC2_S1387_P/TSC2tot is such a "
+        "rate). bngsim-NF froze the same way until #1821 carried the upstream change, so "
+        "the row's old PASS compared two frozen ensembles.",
     },
 }
 
+# Each table whose models run neither engine: (table, its name, the row's
+# reference_refusal, what the row's note says, what its comment says).
+_NOT_RUN = (
+    (
+        NF_INVALID_REF,
+        "NF_INVALID_REF",
+        "known_invalid",
+        "the nightly has no usable legacy NFsim reference for this model",
+        "The legacy NFsim reference is not usable for this model",
+    ),
+    (
+        NF_OVER_BUDGET,
+        "NF_OVER_BUDGET",
+        "over_budget",
+        "the legacy NFsim reference for this model is valid but does not fit the nightly's budget",
+        "The legacy NFsim reference for this model does not fit the nightly's budget",
+    ),
+)
 
-def known_invalid_reference(track: str, stem: str) -> dict | None:
-    """The row of a model with no usable legacy reference catalogued, or None.
 
-    A model in ``NF_INVALID_REF`` on the nf track gets ``status="reference_failed"``
-    and ``reference_refusal="known_invalid"``; the caller runs neither engine. The
-    exception text, which a verdict file keeps as the row's note, says so first.
+def not_run_reference(track: str, stem: str) -> dict | None:
+    """The row of a model catalogued to run neither engine, or None.
+
+    On the nf track a model in ``NF_INVALID_REF`` gets ``status="reference_failed"``
+    and ``reference_refusal="known_invalid"`` (no usable legacy reference), and one in
+    ``NF_OVER_BUDGET`` gets ``reference_refusal="over_budget"`` (a valid reference
+    the nightly's budget does not fit). The caller runs neither engine. The exception
+    text, which a verdict file keeps as the row's note, says so first.
     """
     if track != "nf":
         return None
-    art = NF_INVALID_REF.get(stem)
-    if art is None:
-        return None
-    return {
-        "status": "reference_failed",
-        "reference_refusal": "known_invalid",
-        "value": None,
-        "exception": (
-            f"NFsim (legacy): known_invalid: the nightly has no usable legacy NFsim "
-            f"reference for this model ({art['issue']}); see NF_INVALID_REF. Neither engine ran."
-        ),
-        "comment": (
-            f"The legacy NFsim reference is not usable for this model: {art['reason']} "
-            "Neither engine ran; unscored."
-        ),
-    }
+    for table, name, refusal, what, why in _NOT_RUN:
+        art = table.get(stem)
+        if art is not None:
+            return {
+                "status": "reference_failed",
+                "reference_refusal": refusal,
+                "value": None,
+                "exception": (
+                    f"NFsim (legacy): {refusal}: {what} ({art['issue']}); see {name}. "
+                    "Neither engine ran."
+                ),
+                "comment": f"{why}: {art['reason']} Neither engine ran; unscored.",
+            }
+    return None
 
 
 # SSA dispositions folded from parity_diff.py's KNOWN_STOCHASTIC_ARTIFACTS (GH #69),
@@ -1035,12 +1070,13 @@ def _worker(spec: dict, q) -> None:
         q.put(res)
         return
 
-    # A catalogued unusable reference (NF_INVALID_REF): nothing to compare, so
-    # neither engine runs and no archive entry is read or written (which also
-    # leaves the model out of the next archive's differential_nf jobs).
-    invalid = known_invalid_reference(track, bngl_path.stem)
-    if invalid is not None:
-        res.update(invalid)
+    # A catalogued unusable reference (NF_INVALID_REF), or one the budget does not
+    # fit (NF_OVER_BUDGET): nothing to compare, so neither engine runs and no
+    # archive entry is read or written (which also leaves the model out of the
+    # next archive's differential_nf jobs).
+    not_run = not_run_reference(track, bngl_path.stem)
+    if not_run is not None:
+        res.update(not_run)
         res["timing"] = _with_settings({"warmup": warmup})
         q.put(res)
         return

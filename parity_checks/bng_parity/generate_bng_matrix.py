@@ -1113,7 +1113,11 @@ def _stoch_workflow_badge(t: dict, legacy_label: str) -> str:
 
 
 def render_bngsim_stoch_cell(
-    outcome: str, timing: dict, regime: str, subclass: str | None = None
+    outcome: str,
+    timing: dict,
+    regime: str,
+    subclass: str | None = None,
+    refusal: str | None = None,
 ) -> str:
     """Config + verdict + BNGsim stochastic timing tiers (load · ensemble)."""
     rg = _REGIME[regime]
@@ -1123,7 +1127,8 @@ def render_bngsim_stoch_cell(
     has = bool(bn) and bn.get("rep_median_sec") is not None
     if outcome == "REFERENCE_FAILED" and not has:
         # No ensemble: bngsim did not run (a catalogued unusable reference,
-        # NF_INVALID_REF), so the row must not read as a bngsim PASS.
+        # NF_INVALID_REF, or one over the budget, NF_OVER_BUDGET), so the row must
+        # not read as a bngsim PASS.
         badge_text, badge_css = "NOT RUN", "verdict-refused"
 
     parts = [
@@ -1146,7 +1151,9 @@ def render_bngsim_stoch_cell(
             "TIMEOUT": "bngsim's ensemble did not finish within the per-model wall (TIMEOUT — a coverage gap, not a failure)",
             "UNSUPPORTED": "bngsim cleanly declined this model (documented limitation)",
             "BAD_TEST": "the model failed to build — neither engine ran",
-            "REFERENCE_FAILED": "bngsim did not run: there is no usable reference to compare against, so the row is unscored",
+            "REFERENCE_FAILED": "bngsim did not run: the reference does not fit the nightly's budget, so the row is unscored"
+            if refusal == "over_budget"
+            else "bngsim did not run: there is no usable reference to compare against, so the row is unscored",
         }.get(outcome, "bngsim recorded no ensemble timing for this run")
         parts.append(f'<div class="error-msg">{_esc(_msg)}</div>')
         parts.append("</div>")
@@ -1197,7 +1204,12 @@ def render_bngsim_stoch_cell(
 
 
 def render_legacy_stoch_cell(
-    outcome: str, timing: dict, regime: str, legacy_label: str, subclass: str | None = None
+    outcome: str,
+    timing: dict,
+    regime: str,
+    legacy_label: str,
+    subclass: str | None = None,
+    refusal: str | None = None,
 ) -> str:
     """Config + verdict + the legacy timing tiers (per-call only — a fresh process
     each replicate, no warm reuse) for run_network (SSA) / NFsim (NF)."""
@@ -1219,6 +1231,8 @@ def render_legacy_stoch_cell(
         _msg = {
             "REFERENCE_FAILED": f"{legacy_label} errored — no reference ensemble to compare (a reference-side failure; bngsim ran fine, so the row is unscored)"
             if bn_ran
+            else f"the {legacy_label} reference for this model does not fit the nightly's budget — neither engine ran, so the row is unscored"
+            if refusal == "over_budget"
             else f"no usable {legacy_label} reference for this model — neither engine ran, so the row is unscored",
             "TIMEOUT": f"{legacy_label} did not finish the ensemble within the wall (TIMEOUT)",
             "BAD_TEST": "the model failed to build — neither engine ran",
@@ -1597,9 +1611,10 @@ def generate_stoch_html(report_path: Path, output_path: Path) -> None:
             f"{comment_html}"
         )
 
-        bn_cell = render_bngsim_stoch_cell(outcome, timing, regime, r.get("subclass"))
+        refusal = r.get("reference_refusal")
+        bn_cell = render_bngsim_stoch_cell(outcome, timing, regime, r.get("subclass"), refusal)
         leg_cell = render_legacy_stoch_cell(
-            outcome, timing, regime, legacy_label, r.get("subclass")
+            outcome, timing, regime, legacy_label, r.get("subclass"), refusal
         )
         bn_wf = _bn_workflow(timing) or 0
         leg_wf = _leg_workflow(timing) or 0

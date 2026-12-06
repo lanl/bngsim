@@ -71,7 +71,7 @@
     "original/bngl_models/my_models/nf/xlink_v4_1.bngl|stochastic": {"bngsim_sec": 58.377719, "outcome": "PASS", "subclass": null},
     "original/bngl_models/my_models/nf/zeroOrderRxn.bngl|stochastic": {"bngsim_sec": 0.060715, "outcome": "PASS", "subclass": null},
     "original/bngl_models/my_models/ode/AD 3 State FREE Expanding nfs.bngl|stochastic": {"bngsim_sec": 122.576168, "outcome": "PASS", "subclass": null},
-    "original/bngl_models/my_models/ode/AMPK_MTORC1_ULK1_v2.bngl|stochastic": {"note": "NFsim (legacy): known_invalid: the nightly has no usable legacy NFsim reference for this model (#1818); see NF_INVALID_REF. Neither engine ran.", "outcome": "REFERENCE_FAILED", "subclass": null},
+    "original/bngl_models/my_models/ode/AMPK_MTORC1_ULK1_v2.bngl|stochastic": {"note": "NFsim (legacy): over_budget: the legacy NFsim reference for this model is valid but does not fit the nightly's budget (#2173); see NF_OVER_BUDGET. Neither engine ran.", "outcome": "REFERENCE_FAILED", "subclass": null},
     "original/bngl_models/my_models/ode/AZD8055.bngl|stochastic": {"bngsim_sec": 0.292592, "outcome": "PASS", "subclass": null},
     "original/bngl_models/my_models/ode/BSA_v4.bngl|stochastic": {"bngsim_sec": 9.239721, "outcome": "PASS", "subclass": null},
     "original/bngl_models/my_models/ode/BSA_v6.bngl|stochastic": {"bngsim_sec": 31.362855, "outcome": "PASS", "subclass": null},
