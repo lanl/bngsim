@@ -468,6 +468,13 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "and the message on windows-tail",
     ),
     (
+        "Accelerate keeps the 10% bound",
+        _ANYWHERE,
+        "issue #2195's routing cases pin the LU-fill bound of a BLAS other than "
+        "Accelerate, 27%; a macOS build, whose dense factor is Accelerate's, keeps 10%, "
+        "which the file's other cases test there",
+    ),
+    (
         "needs Rosetta 2",
         _ANYWHERE,
         "issue #1759's end-to-end case loads the library into an x86_64 Python under "

@@ -109,8 +109,8 @@ struct SharedModelData {
 
     // Estimated fill of an LU factorization of the Newton matrix I - gamma*J:
     // nnz(L+U) / n^2 from KLU's symbolic analysis (BTF + AMD) of `jac_sparsity`
-    // plus the diagonal — an underestimate of what the COLAMD-ordered solver
-    // fills on the nets it matters for (compute_lu_fill_estimate has the
+    // plus the diagonal — an upper bound on what the AMD-ordered solver fills,
+    // close to it on the nets it matters for (compute_lu_fill_estimate has the
     // numbers). The linear-solver routing reads it
     // (bngsim/sparse_jacobian.hpp: a Jacobian that is sparse but whose LU fills
     // in is factored densely), and only for models in the size range where that
