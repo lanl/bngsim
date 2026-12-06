@@ -122,32 +122,41 @@ static py::array_t<double> vec_to_ndarray_1d(const std::vector<double> &data) {
 // those rows so the returned block aligns with the filtered ``expression_names``
 // a selector indexes into — exactly mirroring how ``expression_data`` filters
 // the value columns.
+//
+// Issue #2210: each kept row is copied once, straight into the array's own
+// buffer, and the whole block in one memcpy when every row is kept, as
+// kept_columns_to_ndarray_2d does for the 2-D blocks (issue #2163). Gathered
+// into a std::vector one push_back at a time, observable_sensitivity_data took
+// twice as long as sensitivity_data for a block of the same shape.
 static py::array_t<double> sens_block_to_ndarray_3d_rows(const std::vector<double> &data,
                                                          int n_times, int depth,
                                                          const std::vector<size_t> &keep) {
     if (data.empty() || n_times == 0 || depth == 0 || keep.empty()) {
         return py::array_t<double>({0, 0, 0});
     }
-    const int n_rows_raw = static_cast<int>(data.size() / (static_cast<size_t>(n_times) * depth));
-    const int n_rows = static_cast<int>(keep.size());
-    auto *vec = new std::vector<double>();
-    vec->reserve(static_cast<size_t>(n_times) * n_rows * depth);
+    const size_t row = static_cast<size_t>(depth);
+    const size_t n_rows_raw = data.size() / (static_cast<size_t>(n_times) * row);
+    py::array_t<double> out({static_cast<py::ssize_t>(n_times),
+                             static_cast<py::ssize_t>(keep.size()),
+                             static_cast<py::ssize_t>(depth)});
+    double *dst = out.mutable_data();
+    bool every_row = keep.size() == n_rows_raw;
+    for (size_t i = 0; every_row && i < keep.size(); ++i) {
+        every_row = keep[i] == i;
+    }
+    if (every_row) {
+        std::memcpy(dst, data.data(),
+                    static_cast<size_t>(n_times) * n_rows_raw * row * sizeof(double));
+        return out;
+    }
     for (int t = 0; t < n_times; ++t) {
-        const size_t tbase = static_cast<size_t>(t) * n_rows_raw * depth;
+        const double *block = data.data() + static_cast<size_t>(t) * n_rows_raw * row;
         for (size_t r : keep) {
-            const size_t rbase = tbase + r * static_cast<size_t>(depth);
-            for (int d = 0; d < depth; ++d) {
-                vec->push_back(data[rbase + static_cast<size_t>(d)]);
-            }
+            std::memcpy(dst, block + r * row, row * sizeof(double));
+            dst += row;
         }
     }
-    auto capsule = py::capsule(vec, [](void *p) { delete static_cast<std::vector<double> *>(p); });
-    return py::array_t<double>(
-        {n_times, n_rows, depth},
-        {static_cast<py::ssize_t>(static_cast<size_t>(n_rows) * depth * sizeof(double)),
-         static_cast<py::ssize_t>(static_cast<size_t>(depth) * sizeof(double)),
-         static_cast<py::ssize_t>(sizeof(double))},
-        vec->data(), capsule);
+    return out;
 }
 
 // ─── Helper: a (n_rows × depth) row-major matrix as a 2-D NumPy array ─────────

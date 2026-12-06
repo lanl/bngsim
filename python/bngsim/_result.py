@@ -5833,12 +5833,12 @@ def _core_sens_block(core: Any, attr: str) -> NDArray[np.float64]:
 
     The pybind accessors (GH #196) always return a 3-D array — empty
     ``(0, 0, 0)`` when the block was never populated — so this is a thin
-    ``getattr`` with a ``hasattr`` guard for forward/backward compatibility
-    with a core built before the block existed.
+    ``getattr``, with the empty block for a core built before the block existed.
+    Read once: ``hasattr`` runs the property, which builds the whole block, and
+    a guard written with it built each block twice (issue #2210).
     """
-    if hasattr(core, attr):
-        return getattr(core, attr)
-    return np.empty((0, 0, 0))
+    block = getattr(core, attr, None)
+    return np.empty((0, 0, 0)) if block is None else block
 
 
 def _is_auto_rate_law(name: str) -> bool:
