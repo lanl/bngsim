@@ -307,7 +307,7 @@ def _nfsim_available() -> bool:
 def test_ring_former_and_fractional_seed_pass_against_legacy_nfsim(tmp_path):
     pytest.importorskip("bngsim")
     if not _nfsim_available() or shutil.which("perl") is None:
-        pytest.skip("BioNetGen 2.9.4 or later not available (set BNGPATH)")
+        pytest.skip("BioNetGen 2.9.4 or later not available (set BNGPATH or BNG2_PL)")
     models = tmp_path / "models" / "t"
     models.mkdir(parents=True)
     jobs = []

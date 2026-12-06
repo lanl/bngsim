@@ -307,8 +307,11 @@ _E2E = ",".join(
 
 
 def _bng_tools() -> bool:
-    root = Path(os.environ.get("BNGPATH", "/nonexistent"))
-    return (root / "BNG2.pl").is_file() and (root / "bin" / "run_network").is_file()
+    """BNG2.pl and run_network of the BioNetGen the runner resolves."""
+    from _core import resolve_bng
+
+    r = resolve_bng()
+    return r.ok and (r.root / "bin" / "run_network").is_file()
 
 
 def _bng_is_the_pinned_one() -> bool:
@@ -352,7 +355,7 @@ def _run(tmp_path, *args, env=None):
 def test_a_replay_without_bng_reproduces_the_live_verdicts(tmp_path):
     pytest.importorskip("bngsim")
     if not _bng_tools() or shutil.which("perl") is None:
-        pytest.skip("BioNetGen not available (set BNGPATH)")
+        pytest.skip("BioNetGen not available (set BNGPATH or BNG2_PL)")
     if not _bng_is_the_pinned_one():
         pytest.skip(f"a replayable recording needs BioNetGen {bsr.bc.REFERENCE_BNG_VERSION}")
     if not all((_BNG / "models" / m).is_file() for m in _E2E.split(",")):
@@ -362,7 +365,10 @@ def test_a_replay_without_bng_reproduces_the_live_verdicts(tmp_path):
     assert len(list(arch.glob("*.npz"))) == len(live) == 4
     # Neither BNG2.pl nor run_network can be found by the replay or its workers.
     replay = _run(
-        tmp_path, "--reference-archive", str(arch), env={**os.environ, "BNGPATH": "/nonexistent"}
+        tmp_path,
+        "--reference-archive",
+        str(arch),
+        env={**{k: v for k, v in os.environ.items() if k != "BNG2_PL"}, "BNGPATH": "/nonexistent"},
     )
     assert set(replay) == set(live)
     for model_id, row in live.items():

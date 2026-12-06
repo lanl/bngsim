@@ -186,6 +186,13 @@ after such a change is the reminder.
 gh workflow run nightly-parity.yml -f mode=record
 ```
 
+A move of the BioNetGen pin cannot wait for that. The bng suites' entries name the
+BioNetGen that recorded them, a replay asks for `_bng_common.REFERENCE_BNG_VERSION`,
+and tests hold that constant to the workflow's `BNG_URL` and to the committed
+manifest's `reference_versions`. So the pull request that moves the pin records from
+its own branch (`gh workflow run nightly-parity.yml --ref <branch> -f mode=record`)
+and commits the manifest that run publishes.
+
 That run is a live night that also records every suite. Each suite packs its
 record (`reference_archive.py pack`) before comparing, and refuses if any PASS row
 has no recorded reference, since that row would then alert every night. A TIMEOUT
