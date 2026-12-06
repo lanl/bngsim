@@ -177,6 +177,23 @@ def _bumps(expr, sp) -> list[tuple[str, float, float, float]]:
 # at 2, at half its bump's time, and stepped over the bump.
 _STOPS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _STOPS_MOST = 64
+# Each model's function texts, or None where none spells a bump call, read once
+# per model for the same reason (issue #2165). Read on every run, they were
+# copied out of the core and scanned again, to find no pulse in most models.
+_TEXTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _bump_texts(core) -> tuple[str, ...] | None:
+    """The function texts of *core*, or None if none spells a bump call."""
+    try:
+        return _TEXTS[core]
+    except (KeyError, TypeError):  # TypeError: a core that takes no weak reference
+        pass
+    raw = tuple(core.function_expressions)
+    texts = raw if any(_BUMP_CALL.search(t) for t in raw) else None
+    with contextlib.suppress(TypeError):
+        _TEXTS[core] = texts
+    return texts
 
 
 def smooth_pulse_stops(core, t_start: float, t_end: float) -> list[Any]:
@@ -185,8 +202,8 @@ def smooth_pulse_stops(core, t_start: float, t_end: float) -> list[Any]:
     # The raw texts first: a model none of whose functions spells one of these
     # calls has no bump, and is answered without the inlined context, which
     # runs to tens of thousands of entries on a large model.
-    raw = tuple(core.function_expressions)
-    if not any(_BUMP_CALL.search(t) for t in raw):
+    raw = _bump_texts(core)
+    if raw is None:
         return []
     key = (
         raw,
