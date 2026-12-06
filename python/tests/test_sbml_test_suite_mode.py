@@ -609,3 +609,61 @@ def test_a_converted_event_writes_the_value_the_model_ran(tmp_path, monkeypatch,
     text = sbml_to_bngl(path, strict=False, t_span=(0, 10), n_points=11).output_text
     assert f'setConcentration("@comp1:S()",{dose!r})' in text
     assert f"atol=>{dose * 1e-8!r}" in text
+
+
+def test_the_harness_says_nothing_of_bngsims_conventions_where_bngsim_did_not_run(
+    one_case_suite, tmp_path
+):
+    import os
+
+    runner = _testrunner()
+    env = {k: v for k, v in os.environ.items() if k != ENV}
+    env["SBML_TEST_SUITE_DIR"] = str(one_case_suite)
+    run = subprocess.run(
+        [sys.executable, str(runner.parent / "run.py"), "--mode", "correctness"]
+        + ["--engines", "rr", "--sbml-test-suite", "--results-dir", str(tmp_path / "out")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        env=env,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    d = json.loads((tmp_path / "out" / "sbml_test_suite_results.json").read_text())
+    assert d["sbml_test_suite"] is None
+    assert "conventions" not in (tmp_path / "out" / "sbml_test_suite_results.md").read_text()
+
+
+@pytest.mark.parametrize(("value", "status"), [(None, "value_mismatch"), ("1", "pass")])
+def test_the_older_harness_follows_the_variable_and_says_so(
+    one_case_suite, tmp_path, value, status
+):
+    """harness/sbml_test_suite/run_sbml_test_suite.py grades through run.py's
+    run_case, whose mode is now passed to it rather than read from the
+    variable case by case."""
+    import os
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _source_root import bngsim_source_root
+
+    root = bngsim_source_root()
+    script = None if root is None else root / "harness/sbml_test_suite/run_sbml_test_suite.py"
+    if script is None or not script.is_file():
+        pytest.skip("harness/sbml_test_suite is not in this checkout")
+    env = {k: v for k, v in os.environ.items() if k != ENV}
+    env["SBML_TEST_SUITE_DIR"] = str(one_case_suite)
+    if value is not None:
+        env[ENV] = value
+    out = tmp_path / "results.json"
+    run = subprocess.run(
+        [sys.executable, str(script), "--output", str(out)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        env=env,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    d = json.loads(out.read_text())
+    assert d["sbml_test_suite"] is (value == "1")
+    assert d["cases"][0]["status"] == status

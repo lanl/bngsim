@@ -332,7 +332,11 @@ def generate_markdown(payload: dict, outpath: Path) -> None:
         "",
         f"- mode: `{payload['mode']}`  effort: `{payload['effort']}`",
         f"- engines: {', '.join(payload['engines'])}",
-        f"- bngsim's conventions: {_conventions(payload.get('sbml_test_suite', False))}",
+        *(
+            [f"- bngsim's conventions: {_conventions(payload['sbml_test_suite'])}"]
+            if payload.get("sbml_test_suite") is not None
+            else []
+        ),
         f"- cases run: {payload['n_cases']}  (in-scope TimeCourse denominator, identical per engine)",
         "",
         "## Engine compatibility (correctness gate)",
@@ -441,7 +445,7 @@ def main():
 
     # One mode for every bngsim load, written into the results: the flag, else
     # the variable, checked here rather than as a load_fail in every case (GH #2196).
-    suite = False
+    suite = None  # bngsim does not run
     if "bngsim" in engines:
         from bngsim._exceptions import UsageError
         from bngsim._sbml_loader import _sbml_test_suite_mode
@@ -496,7 +500,7 @@ def main():
     for i, case_dir in enumerate(case_dirs):
         case_id = case_dir.name
         try:
-            r = run_case(case_dir, case_id, engines, sbml_test_suite=suite)
+            r = run_case(case_dir, case_id, engines, sbml_test_suite=bool(suite))
         except Exception as e:  # run_case records its own failures; this is the last net
             r = harness_error_result(case_id, engines, e)
         results.append(r)

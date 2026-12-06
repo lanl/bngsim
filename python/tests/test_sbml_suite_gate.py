@@ -14,6 +14,7 @@ itself on every leg of python-tests.yml.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -341,3 +342,21 @@ def test_a_recorded_refusal_reads_the_same_wherever_the_suite_is(tmp_path):
         errors.append(r["error"])
     assert errors[0] == errors[1]
     assert "AlgebraicRule" in errors[0] and str(tmp_path) not in errors[0]
+
+
+def test_a_report_graded_in_the_suites_conventions_makes_no_verdicts(tmp_path):
+    """The nightly extracts run.py's report into the verdicts its baseline holds,
+    in bngsim's own conventions; a report graded in the suite's read 00960,
+    00961 and 01323 as three improvements to record (GH #2196)."""
+    report = {"engines": ["bngsim"], "n_cases": 1, "cases": [{"case": "1", "status": "pass"}]}
+    path = tmp_path / "report.json"
+    for mode in (False, True):
+        path.write_text(json.dumps({**report, "sbml_test_suite": mode}))
+        if mode:
+            with pytest.raises(ValueError, match="SBML Test Suite's conventions"):
+                V.extract("sbml-suite", [path], "sbml_semantic")
+        else:
+            assert (
+                V.extract("sbml-suite", [path], "sbml_semantic")["source"]["sbml_test_suite"]
+                is False
+            )
