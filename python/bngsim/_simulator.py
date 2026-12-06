@@ -4986,6 +4986,42 @@ class Simulator:
         if changed:
             result._species = sp
 
+    def _refuse_unknown_carried_rows(self, seed: Any, what: str) -> None:
+        """Raise where the carried ``dx/dθ`` *seed* holds a species' row the model
+        could not know (issue #2194); *what* names the call that would start
+        from it.
+
+        :meth:`Model.set_concentration` on a state a sensitivity run advanced
+        replaces the written species' row of the carried seed. It is handed a
+        number, which may be a dose, whose row is 0, a value computed from a
+        differentiated parameter, or one computed from the carried state, such
+        as an increment, whose row is the carried one. The core marks the row
+        unknown (NaN) rather than pick one: a 0 there turned
+        ``set_concentration(name, get_concentration(name) + 5)`` into a wrong
+        derivative with no word.
+        """
+        seed = np.asarray(seed, dtype=np.float64)
+        if seed.ndim != 2 or seed.shape[1] == 0:
+            return
+        unknown = np.flatnonzero(np.isnan(seed).all(axis=1))
+        if unknown.size == 0:
+            return
+        names = [self._model.species_names[i] for i in unknown]
+        listed = ", ".join(repr(n) for n in names)
+        first = names[0]
+        raise UsageError(
+            f"{what}, but the carried dx/dθ row of {listed} is not known (NaN), as "
+            "set_concentration() leaves the row of a species it writes after a "
+            "sensitivity run. The value written is a number: a dose has the row 0, "
+            "but a value computed from a parameter or from the carried state, such "
+            "as an increment, has another, and the write cannot tell them apart. "
+            "Use Model.add_concentration() for an increment, which keeps the carried "
+            "row. Otherwise give the row after the write, with "
+            f"Model.declare_ic_sensitivity({{{first!r}: {{}}}}) for a dose, or with "
+            "the value's derivatives for one computed from a differentiated "
+            "parameter."
+        )
+
     def _write_ar_targets_back(
         self, result: Result, amap: dict[str, tuple[str, str, float, str]], model: Model | None
     ) -> None:
@@ -5002,9 +5038,10 @@ class Simulator:
         The value is the report's, in the model's storage convention (it runs
         before the variable-volume passes). The slot is inert, read by no rate
         law and no event, so the write moves no dynamics. It goes through the
-        core's ``set_concentration``, which also drops a pending carry-over
-        sensitivity seed, so the carry-over state is put back around it: a
-        write the model did not ask for must not end a pre-equilibration.
+        core's ``set_concentration``, which also rewrites the slot's row of a
+        pending carry-over sensitivity seed, so the carry-over state is put back
+        around it: a write the model did not ask for must not end or change a
+        pre-equilibration.
         """
         if not amap or result._species.ndim != 2 or result._species.shape[0] == 0:
             return
@@ -6757,6 +6794,11 @@ class Simulator:
                     code="usage.missing_argument",
                     remedies=[pass_argument("sensitivity_params")],
                 )
+            core = self._model._core
+            if core.has_pending_sensitivity_seed:
+                self._refuse_unknown_carried_rows(
+                    core.pending_sensitivity_seed(), "carry_sensitivities=True"
+                )
 
         # Resolve the run seed. Stochastic methods draw a fresh seed from entropy
         # when the caller omits one; the ODE path is deterministic except for
@@ -8054,10 +8096,13 @@ class Simulator:
                 "the carried derivative and re-seeding it fresh would be wrong, not "
                 f"approximate. Requested sensitivity_params: {names}; "
                 f"carried columns: {have}. To fix, {fix} — note that a plain "
-                "(non-sensitivity) run, set_concentration(), or set_state() in "
-                "between drops the carried dx/dθ. For a sweep whose points start "
+                "(non-sensitivity) run or set_state() in between drops the carried "
+                "dx/dθ. For a sweep whose points start "
                 "from the model's own seed initial conditions, use run_batch."
             )
+        # Every point starts from it, and the measurement of what an on_point
+        # hook writes reads it too: a row it cannot know is refused here.
+        self._refuse_unknown_carried_rows(seed, "parameter_scan / bifurcate start from a state")
         return np.array(seed, dtype=np.float64), names
 
     def _warn_if_the_scan_drops_a_dose(
@@ -8282,12 +8327,20 @@ class Simulator:
                     "parameters) only."
                 )
 
-        # (1) The hook took over the whole matrix.
+        # (1) The hook took over the whole matrix. The seed the scan installed
+        # before the hook is still pending unless something replaced it, and a
+        # write through model._core marks the written row of it unknown (NaN)
+        # where it cannot know the row (issue #2194): that is still the scan's
+        # seed, whose written rows the value diff below finds and measures.
         if core.has_pending_sensitivity_seed and list(
             core.pending_sensitivity_seed_param_names
         ) == list(names):
-            resolved = np.array(core.pending_sensitivity_seed(), dtype=np.float64)
-            return self._apply_declared_ic_sens(resolved, names, declared)
+            pending = np.array(core.pending_sensitivity_seed(), dtype=np.float64)
+            marked = np.isnan(pending).all(axis=1) if pending.shape[1] else np.zeros(0, bool)
+            if pending.shape != seed.shape or not np.array_equal(
+                pending[~marked], seed[~marked], equal_nan=True
+            ):
+                return self._apply_declared_ic_sens(pending, names, declared)
 
         post_state = np.asarray(model.get_state(), dtype=np.float64)
         rows = self._assigned_ic_rows(written, base_state, post_state)
@@ -8309,10 +8362,12 @@ class Simulator:
         """Species indices whose initial condition an ``on_point`` hook assigned.
 
         The write log is exact for the documented API (``set_concentration`` /
-        ``set_state`` / ``reset`` / ``restore_concentrations`` on the :class:`Model`);
-        the value diff is the belt-and-braces half that also catches a hook writing
-        through ``model._core`` directly. Their union is what gets measured rather
-        than carried.
+        ``add_concentration`` / ``set_state`` / ``reset`` /
+        ``restore_concentrations`` on the :class:`Model`); the value diff is the
+        belt-and-braces half that also catches a hook writing through
+        ``model._core`` directly (rule 1 of :meth:`_run_on_point_with_ic_sens`
+        leaves the scan's seed to it, issue #2194). Their union is what gets
+        measured rather than carried.
         """
         names = self._model.species_names
         if "*" in written:
@@ -13481,7 +13536,7 @@ class Simulator:
         # earlier run may have computed: no start the caller set (issue #2014).
         self._model._conc_set = None
         # ...and no carried dx/dθ: the snapshot holds none, and each write above
-        # put only its own row of the live one to 0 (issue #1950).
+        # changed only its own row of the live one (issues #1950, #2194).
         self._model._core.set_pending_sensitivity_seed(np.zeros((0, 0), dtype=np.float64), [])
 
         # ...and the event state the snapshot's run left (issue #693). A
