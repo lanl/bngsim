@@ -17,7 +17,7 @@ They use SI units (matching BNG conventions).
 |----------|-------|-------------|
 | `_pi` | 3.14159265358979 | Pi (π) |
 | `_e` | 2.71828182845905 | Euler's number |
-| `_NA` | 6.02214076 × 10²³ | Avogadro's number (mol⁻¹) |
+| `_NA` | 6.02214076 × 10²³ | Avogadro's number (mol⁻¹); the same in the SBML Test Suite's conventions |
 | `_kB` | 1.380649 × 10⁻²³ | Boltzmann constant (J/K) |
 | `_R` | 8.314462618 | Gas constant (J/(mol·K)) |
 | `_h` | 6.62607015 × 10⁻³⁴ | Planck constant (J·s) |

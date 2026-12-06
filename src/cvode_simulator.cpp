@@ -4188,6 +4188,20 @@ struct LookScratch {
     SUNMatrixGuard step_matrix;
     SUNLinSolGuard step_solver;
     NVectorGuard moved, corrected;
+    // The look the run last asked for, and what it found (issue #1958): see
+    // changes_inside.
+    struct Asked {
+        bool valid = false;
+        double tn = 0.0, end = 0.0;
+        int order = 0;
+        bool reads_rate = false;
+        std::vector<int> residuals;
+        std::vector<char> held;
+        // dky[0] to dky[order], then the error weights.
+        std::vector<double> history;
+        double found = 0.0;
+        bool end_fails = false;
+    } asked;
 };
 
 // ─── Looking inside a stretch before it is taken in one step (issue #998) ────
@@ -8595,6 +8609,51 @@ double CvodeSimulator::Impl::changes_inside(void *cvode_mem, N_Vector y, int ns,
         }
     }
     const double *weights = scratch.weights.data();
+    // The model's own copy of the state is what the last evaluation left in
+    // it: put back what the run holds.
+    const auto put_back = [&]() {
+        auto &sp_vec = const_cast<std::vector<Species> &>(model.species());
+        const double *y_now = N_VGetArrayPointer(y);
+        for (int i = 0; i < ns; ++i) {
+            sp_vec[i].concentration = y_now[i];
+        }
+    };
+    // Issue #1958: the run asks for a look before each CVode call, so at an
+    // output row CVODE reaches without a step, by interpolating, it asks again
+    // for the look it asked for at the row before: the same history and
+    // weights at the same tn, to the same end, with the same switches held.
+    // What the look finds is a function of those, and of CVODE's last
+    // Jacobian, which only a step changes, so asked again it answers as it
+    // did. Looked at afresh at every row, the look, which reads the rate at up
+    // to four places and can factor I - dt*J at each, was over half of a run of
+    // 1,001 rows.
+    static const std::vector<char> none_held;
+    const std::vector<char> &held = hold != nullptr ? hold->held : none_held;
+    const std::size_t n = static_cast<std::size_t>(ns);
+    const std::size_t n_history = (static_cast<std::size_t>(order) + 2) * n;
+    const auto history_at = [&](int k) {
+        return k <= order ? scratch.dky[static_cast<size_t>(k)].data() : weights;
+    };
+    const auto asked_before = [&]() {
+        const LookScratch::Asked &a = scratch.asked;
+        if (!a.valid || a.tn != tn || a.end != end || a.order != order ||
+            a.reads_rate != reads_rate || a.residuals != residuals || a.held != held ||
+            a.history.size() != n_history) {
+            return false;
+        }
+        for (int k = 0; k <= order + 1; ++k) {
+            if (std::memcmp(history_at(k), a.history.data() + static_cast<size_t>(k) * n,
+                            n * sizeof(double)) != 0) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (asked_before()) {
+        end_fails = scratch.asked.end_fails;
+        put_back();
+        return scratch.asked.found;
+    }
     scratch.y_at.resize(static_cast<size_t>(ns));
     scratch.f_pred.resize(static_cast<size_t>(ns));
     // Issue #1192: the estimate on the state CVODE's corrector reaches, where
@@ -8655,6 +8714,26 @@ double CvodeSimulator::Impl::changes_inside(void *cvode_mem, N_Vector y, int ns,
         }
         return 0.5 * N_VWrmsNorm(scratch.corrected, scratch.weights);
     };
+    // The rate at `at` on the state in scratch.y_at, into scratch.f_at, from
+    // the right-hand side CVODE steps with (issue #1958): the compiled one
+    // where the run is compiled, which reads only the state it is given, and
+    // the interpreter's otherwise, or where the compiled one signals. Read
+    // interpreted in a compiled run, each place cost as much as an interpreted
+    // step's rate.
+    void *look_user_data = nullptr;
+    auto *look_data = CVodeGetUserData(cvode_mem, &look_user_data) == CV_SUCCESS
+                          ? static_cast<CvodeUserData *>(look_user_data)
+                          : nullptr;
+    const auto rate_at = [&](double at) {
+        if (look_data != nullptr && look_data->codegen_fn != nullptr) {
+            scratch.f_at.resize(n);
+            if (look_data->codegen_fn(at, scratch.y_at.data(), scratch.f_at.data(),
+                                      &look_data->codegen_so_data) == 0) {
+                return;
+            }
+        }
+        comoving_rhs(at, scratch.y_at.data(), ns, scratch.f_at);
+    };
     // Whether a step from tn that ends at `at` fails its error test: the rate
     // there, on the state the step's predictor puts there (the history
     // polynomial carried to `at`), against the rate it predicts, over the
@@ -8681,7 +8760,7 @@ double CvodeSimulator::Impl::changes_inside(void *cvode_mem, N_Vector y, int ns,
             }
             term *= dt / static_cast<double>(k);
         }
-        comoving_rhs(at, scratch.y_at.data(), ns, scratch.f_at);
+        rate_at(at);
         double sum = 0.0;
         for (int i = 0; i < ns; ++i) {
             const double moved =
@@ -8770,13 +8849,22 @@ double CvodeSimulator::Impl::changes_inside(void *cvode_mem, N_Vector y, int ns,
             }
         }
     }
-    // The model's own copy of the state is what the last evaluation left in
-    // it: put back what the run holds.
-    auto &sp_vec = const_cast<std::vector<Species> &>(model.species());
-    const double *y_now = N_VGetArrayPointer(y);
-    for (int i = 0; i < ns; ++i) {
-        sp_vec[i].concentration = y_now[i];
+    put_back();
+    LookScratch::Asked &a = scratch.asked;
+    a.tn = tn;
+    a.end = end;
+    a.order = order;
+    a.reads_rate = reads_rate;
+    a.residuals = residuals;
+    a.held = held;
+    a.history.resize(n_history);
+    for (int k = 0; k <= order + 1; ++k) {
+        std::memcpy(a.history.data() + static_cast<size_t>(k) * n, history_at(k),
+                    n * sizeof(double));
     }
+    a.found = found;
+    a.end_fails = end_fails;
+    a.valid = true;
     return found;
 }
 

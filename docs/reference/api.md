@@ -38,7 +38,7 @@ Methods:
 - **`restore_concentrations(label=None)`** — Restore a snapshot; no label restores the default slot, a `label` restores that named state (BNG `resetConcentrations("name")`)
 - **`has_saved_concentrations(label=None)`** — Whether a named snapshot (or, with no label, any) exists
 - `saved_concentration_labels` — Sorted names of saved named snapshots
-- **`set_concentration(name, value)`** — Set a single species concentration. A fixed species can be named with its `$` or without it (`"$X(a)"` or `"X(a)"`, `"@c::$X()"` or `"@c::X()"`), as BNG2.pl's `setConcentration` takes either: the model's `species_names` drop the `$` the `.net` writes. A name that writes a species another way than `species_names` does finds it, as BNG2.pl's `setConcentration` does: components or molecules in another order (`"B(a!1).A(y,x!1)"` for `A(x!1,y).B(a!1)`), other bond labels, a compartment as `"@c:A()"` or `"A()@c"`, and a bare `"C"` for a molecule with no components (in a model with compartments, with its compartment: `"@c:C"`). It has to be the whole species: with a component or a state left out, or a wildcard, it names none
+- **`set_concentration(name, value)`** — Set a single species concentration. A fixed species can be named with its `$` or without it (`"$X(a)"` or `"X(a)"`, `"@c::$X()"` or `"@c::X()"`), as BNG2.pl's `setConcentration` takes either: the model's `species_names` drop the `$` the `.net` writes. A name that writes a species another way than `species_names` does finds it, as BNG2.pl's `setConcentration` does: components or molecules in another order (`"B(a!1).A(y,x!1)"` for `A(x!1,y).B(a!1)`), other bond labels, a compartment as `"@c:A()"` or `"A()@c"`, and a bare `"C"` for a molecule with no components (in a model with compartments, with its compartment: `"@c:C"`). It has to be the whole species: with a component or a state left out, or a wildcard, it names none. On a state a sensitivity run advanced, it keeps the `dx/dθ` that run left for `run(carry_sensitivities=True)` and replaces only this species' row, with 0 or the row `declare_ic_sensitivity` gives (issue #1950)
 - **`get_concentration(name)`** — Get a single species concentration, named the same way
 - **`pure_sink_species()`** → `list[str]` — write-only accumulator species: a product of ≥1 reaction, a reactant of none, read by no other species' derivative, and not `$`-fixed. These put a structural floor under `||f(y)||_2/n` (issue #74)
 - **`is_pure_sink()`** → `ndarray (n_species,) of bool` — the array form, so `mask=~model.is_pure_sink()`
@@ -199,8 +199,7 @@ Saved states (in-process):
 ## `bngsim.RuleMonkeySession`
 
 Stateful RuleMonkey session API for exact network-free workflows where
-parameters are configured before initialization and live particle counts can be
-changed between simulation segments.
+parameters or live particle counts are changed between simulation segments.
 
 Constructor:
 - **`RuleMonkeySession(xml_path, *, molecule_limit, block_same_complex_binding)`** —
@@ -233,8 +232,12 @@ clock in its functions has its events placed on time elapsed since the
 session's start, which keeps a late start's waiting times (issue #1063).
 
 Parameters and counts:
-- **`set_param(name, value)`** — Set a parameter before initialization
-- **`clear_param_overrides()`** — Clear parameter overrides before initialization
+- **`set_param(name, value)`** — Set a parameter, before or after initialization.
+  After it, the live pool is kept and the value holds from `current_time` on: the
+  session saves its state, takes the value and loads the state back, since
+  RuleMonkey takes a parameter only while no session is live (issue #1482)
+- **`clear_param_overrides()`** — Clear parameter overrides, before or after
+  initialization, in the same way
 - **`get_parameter(name)`** — Evaluate a parameter from XML plus overrides
 - **`get_molecule_count(mol_type)`** — Count all live molecules of a type
 - **`add_molecules(mol_type, count)`** — Add default unbound molecules

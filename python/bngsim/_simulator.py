@@ -6417,7 +6417,10 @@ class Simulator:
             ``x_ss(θ)``, so ``∂x(0)/∂θ`` is the equilibration
             sensitivity, not zero. Requires the equilibration phase to
             have been run on the same ``Simulator`` with the same
-            ``sensitivity_params`` (and no reset). Requesting
+            ``sensitivity_params`` (and no reset). A species set between
+            the phases with :meth:`Model.set_concentration` starts from 0,
+            or from the row :meth:`Model.declare_ic_sensitivity` gives, and
+            the others from the carried derivative (issue #1950). Requesting
             sensitivities on a carried-over state **without** this flag
             raises (no silent wrong derivatives); a fresh single run is
             unaffected. Default ``False``.
@@ -13321,6 +13324,9 @@ class Simulator:
         # Written through set_concentration, but a snapshot's state, which an
         # earlier run may have computed: no start the caller set (issue #2014).
         self._model._conc_set = None
+        # ...and no carried dx/dθ: the snapshot holds none, and each write above
+        # put only its own row of the live one to 0 (issue #1950).
+        self._model._core.set_pending_sensitivity_seed(np.zeros((0, 0), dtype=np.float64), [])
 
         # ...and the event state the snapshot's run left (issue #693). A
         # snapshot from before that existed has none: a fresh start.

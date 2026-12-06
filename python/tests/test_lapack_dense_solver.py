@@ -29,18 +29,26 @@ requires_lapack = pytest.mark.skipif(
 )
 
 
-def _run(net, env_value, monkeypatch):
+def _run(net, env_value, monkeypatch, min_n="0"):
     """Run an ODE sim with BNGSIM_LAPACK_DENSE set to env_value (None = unset).
 
     A fresh Simulator per call gives a fresh warm cache, so the env override is
     re-read at solver setup rather than reusing a previously-built solver.
     force_dense_linear_solver keeps the dense path even for tiny models (no KLU
     detour), so the backend choice is built-in-dense vs BLAS-dense.
+
+    *min_n* is BNGSIM_LAPACK_DENSE_MIN_N (None = unset, the 256-row default). It
+    is 0 unless given, so the opted-in solver is the adaptive one even on these
+    tiny models: below the floor a run keeps the built-in solver (issue #2166).
     """
     if env_value is None:
         monkeypatch.delenv("BNGSIM_LAPACK_DENSE", raising=False)
     else:
         monkeypatch.setenv("BNGSIM_LAPACK_DENSE", env_value)
+    if min_n is None:
+        monkeypatch.delenv("BNGSIM_LAPACK_DENSE_MIN_N", raising=False)
+    else:
+        monkeypatch.setenv("BNGSIM_LAPACK_DENSE_MIN_N", min_n)
     model = Model.from_net(str(net))
     sim = Simulator(model, method="ode", force_dense_linear_solver=True)
     return sim.run(t_span=(0, 50), n_points=51, rtol=1e-9, atol=1e-12)
@@ -68,6 +76,7 @@ def test_reversible_trajectory_parity(reversible_net, monkeypatch):
 def test_warm_cache_rebuilds_when_env_gate_changes(simple_decay_net, monkeypatch):
     """Changing the env gate on a reused Simulator must rebuild the dense solver."""
     monkeypatch.delenv("BNGSIM_NO_WARM_CVODE", raising=False)
+    monkeypatch.setenv("BNGSIM_LAPACK_DENSE_MIN_N", "0")  # a model this small (issue #2166)
     monkeypatch.setenv("BNGSIM_LAPACK_DENSE", "off")
     model = Model.from_net(str(simple_decay_net))
     sim = Simulator(model, method="ode", force_dense_linear_solver=True)
@@ -112,6 +121,58 @@ def test_adaptive_gate_K_does_not_change_trajectory(reversible_net, monkeypatch)
     monkeypatch.setenv("BNGSIM_LAPACK_DENSE_K", "100000")
     all_builtin = _run(reversible_net, "force", monkeypatch)
     np.testing.assert_allclose(all_blas.species, all_builtin.species, rtol=1e-12, atol=0.0)
+
+
+@requires_lapack
+def test_below_the_floor_an_opted_in_run_keeps_and_reports_the_builtin_lu(
+    simple_decay_net, monkeypatch
+):
+    """The adaptive solver never takes the BLAS factor on fewer rows than
+    BNGSIM_LAPACK_DENSE_MIN_N, 256 by default, so a smaller model opted in keeps
+    the built-in LU, and its run says so (issue #2166). It reported the BLAS
+    solver (2) with no BLAS factorization, whatever K said."""
+    monkeypatch.setenv("BNGSIM_LAPACK_DENSE_K", "0")  # the BLAS factor from the first call
+    assert Model.from_net(str(simple_decay_net)).n_species < 256
+    on = _run(simple_decay_net, "1", monkeypatch, min_n=None)
+    off = _run(simple_decay_net, "off", monkeypatch, min_n=None)
+    assert on.solver_stats["linear_solver"] == LS_DENSE
+    assert on.solver_stats["n_dense_blas_factorizations"] == 0
+    np.testing.assert_array_equal(on.species, off.species)
+
+
+@requires_lapack
+@pytest.mark.parametrize("above", [0, 1])
+def test_the_route_reads_the_solvers_own_floor(reversible_net, monkeypatch, above):
+    """At a floor of exactly the model's size the BLAS solver is chosen and
+    factors with BLAS (K = 0); one row past it, the built-in LU is, and factors
+    with nothing else."""
+    n = Model.from_net(str(reversible_net)).n_species
+    monkeypatch.setenv("BNGSIM_LAPACK_DENSE_K", "0")
+    st = _run(reversible_net, "1", monkeypatch, min_n=str(n + above)).solver_stats
+    assert st["n_jac_evals"] > 0  # premise: the run factors
+    if above:
+        assert st["linear_solver"] == LS_DENSE
+        assert st["n_dense_blas_factorizations"] == 0
+    else:
+        assert st["linear_solver"] == LS_LAPACK
+        assert st["n_dense_blas_factorizations"] > 0
+
+
+@requires_lapack
+def test_steady_state_reports_the_builtin_lu_below_the_floor(reversible_net, monkeypatch):
+    """steady_state() routes by the same rule, and names the route it took."""
+    monkeypatch.setenv("BNGSIM_LAPACK_DENSE", "1")
+
+    def route(min_n):
+        if min_n is None:
+            monkeypatch.delenv("BNGSIM_LAPACK_DENSE_MIN_N", raising=False)
+        else:
+            monkeypatch.setenv("BNGSIM_LAPACK_DENSE_MIN_N", min_n)
+        model = Model.from_net(str(reversible_net))
+        return Simulator(model, method="ode", force_dense_linear_solver=True).steady_state()
+
+    assert route(None).linear_solver == "dense"
+    assert route("0").linear_solver == "lapack-dense"
 
 
 def test_small_model_default_stays_builtin(simple_decay_net, monkeypatch):

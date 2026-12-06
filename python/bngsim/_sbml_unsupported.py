@@ -34,10 +34,14 @@ Deliberate NON-declarations (documented, not gamed — see the boundary notes in
 * ``CSymbolAvogadro`` is NOT declared. bngsim uses the SI-exact Avogadro
   constant (``6.02214076e23``); three suite cases (00960/00961/01323) encode the
   older rounded value and are therefore an honest ``NoMatch``, not a construct
-  bngsim cannot solve.
+  bngsim cannot solve. Loaded in the suite's conventions
+  (``sbml_test_suite=True``, GH #2177) the csymbol is the spec's
+  ``6.02214179e23`` and the three match.
 * ``RandomEventExecution`` is NOT declared. bngsim supports it
   reproducibly-per-seed (GH #242); against a single stochastic reference it may
   ``NoMatch``, which is again an honest numeric outcome, not a capability gap.
+  The suite's references assume this random choice, and every attempted case
+  matches at the default seed.
 """
 
 from __future__ import annotations

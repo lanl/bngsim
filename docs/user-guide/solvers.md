@@ -400,7 +400,8 @@ Overrides:
 
 - `force_sparse_linear_solver=True` keeps a model on KLU.
 - `force_dense_linear_solver=True` takes the built-in dense LU, or with
-  `BNGSIM_LAPACK_DENSE=1`, the adaptive BLAS solver.
+  `BNGSIM_LAPACK_DENSE=1` on a model of 256 species or more, the adaptive BLAS
+  solver.
 
 The route changes the cost, not the answer: trajectories agree to the solver
 tolerance. `steady_state()` picks its route by the same rule and reports the
@@ -416,12 +417,14 @@ in about as many steps. `BNGSIM_KLU_ORDERING` picks another ordering: `colamd`,
 making the `Simulator`. It applies to `run()` and `steady_state()` alike, and it
 changes the cost, not the answer.
 
-**`BNGSIM_LAPACK_DENSE=1`** turns on the BLAS solver for other dense models. It
-starts on the built-in factor and switches to BLAS after five factorizations,
-so a short run pays nothing extra. The count runs per integration: the steps of
-`run_until` and `ReactionKernel.advance` continue it, and a new `run()` starts
-it over. `solver_stats["n_dense_blas_factorizations"]` counts the BLAS
-factorizations.
+**`BNGSIM_LAPACK_DENSE=1`** turns on the BLAS solver for other dense models of
+256 species or more. It starts on the built-in factor and switches to BLAS after
+five factorizations, so a short run pays nothing extra. The count runs per
+integration: the steps of `run_until` and `ReactionKernel.advance` continue it,
+and a new `run()` starts it over. `solver_stats["n_dense_blas_factorizations"]`
+counts the BLAS factorizations. A smaller model keeps the built-in LU, and
+`solver_stats["linear_solver"]` reports it (0). `BNGSIM_LAPACK_DENSE_MIN_N` sets
+the 256 and `BNGSIM_LAPACK_DENSE_K` the five.
 
 ## Rate laws that switch on time
 

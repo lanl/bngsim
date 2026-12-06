@@ -356,7 +356,9 @@ static int test_blas_factor_count() {
 }
 
 // The gate predicate is OPT-IN (GH #84): default keeps the built-in dense LU
-// regardless of size/density; only BNGSIM_LAPACK_DENSE=1 engages the BLAS factor.
+// regardless of size/density; only BNGSIM_LAPACK_DENSE=1 engages the BLAS factor,
+// and only on a system of at least BNGSIM_LAPACK_DENSE_MIN_N rows (256 by
+// default), the fewest the adaptive solver takes it on (issue #2166).
 //
 // Deliberately NOT a SKIP on a no-BLAS host (unlike the four above): the
 // no-backend branch asserts something real and host-specific — that opting in
@@ -375,9 +377,17 @@ static int test_gate_predicate() {
     ::unsetenv("BNGSIM_LAPACK_DENSE");
     CHECK(!should_use_lapack_dense(1000, 1.0, true), "default → built-in (no auto-engage)");
     CHECK(!should_use_lapack_dense(300, 0.9, false), "default large+dense → built-in");
-    // Explicit opt-in engages it regardless of size / density.
+    // Explicit opt-in engages it regardless of density, from 256 rows up.
     ::setenv("BNGSIM_LAPACK_DENSE", "1", 1);
-    CHECK(should_use_lapack_dense(8, 0.01, false), "opt-in → lapack (any size)");
+    ::unsetenv("BNGSIM_LAPACK_DENSE_MIN_N");
+    CHECK(should_use_lapack_dense(256, 0.01, false), "opt-in → lapack at 256 rows");
+    CHECK(!should_use_lapack_dense(255, 1.0, true), "opt-in → built-in below 256 rows");
+    // The floor is the solver's own, and moves with it.
+    ::setenv("BNGSIM_LAPACK_DENSE_MIN_N", "0", 1);
+    CHECK(should_use_lapack_dense(8, 0.01, false), "opt-in, MIN_N=0 → lapack (any size)");
+    ::setenv("BNGSIM_LAPACK_DENSE_MIN_N", "9", 1);
+    CHECK(!should_use_lapack_dense(8, 1.0, true), "opt-in, MIN_N=9 → built-in at 8 rows");
+    ::unsetenv("BNGSIM_LAPACK_DENSE_MIN_N");
     // Explicit opt-out.
     ::setenv("BNGSIM_LAPACK_DENSE", "0", 1);
     CHECK(!should_use_lapack_dense(1000, 1.0, true), "opt-out → built-in");

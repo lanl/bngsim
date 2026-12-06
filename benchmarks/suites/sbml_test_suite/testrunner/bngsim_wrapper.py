@@ -28,7 +28,12 @@ with bngsim at the shared suite tolerances, and writes ``%o/%n.csv`` with header
 
 So on any load refusal (delay / AlgebraicRule), simulation failure, or internal
 error, the wrapper writes **no CSV** and exits 0 — never a fabricated or partial
-guess. A variable bngsim cannot report is simply omitted from the CSV; the
+guess.
+
+The runner's argument template has no room for an option, so the SBML Test
+Suite's conventions (GH #2177: the spec's Avogadro constant) are turned on for
+results to submit by ``BNGSIM_SBML_TEST_SUITE=1`` in the runner's environment,
+which every load here follows. A variable bngsim cannot report is simply omitted from the CSV; the
 official grader's ``requireAllColumns`` then turns the gap into a ``NoMatch``,
 which is the correct honest outcome (bngsim ran but could not report the value).
 
@@ -94,8 +99,19 @@ def _write_csv(out_path: Path, settings: dict, columns: dict) -> None:
             w.writerow(row)
 
 
-def run_case(suite_dir: str, case_id: str, out_dir: str, level: str, version: str) -> int:
-    """Produce ``out_dir/case_id.csv`` for one case, or nothing (fail closed)."""
+def run_case(
+    suite_dir: str,
+    case_id: str,
+    out_dir: str,
+    level: str,
+    version: str,
+    *,
+    sbml_test_suite: bool | None = None,
+) -> int:
+    """Produce ``out_dir/case_id.csv`` for one case, or nothing (fail closed).
+
+    ``sbml_test_suite`` is ``Model.from_sbml``'s: ``None`` follows
+    ``BNGSIM_SBML_TEST_SUITE``."""
     case_dir = Path(suite_dir) / case_id
     settings_path = case_dir / f"{case_id}-settings.txt"
     sbml_path = case_dir / f"{case_id}-sbml-l{level}v{version}.xml"
@@ -104,7 +120,7 @@ def run_case(suite_dir: str, case_id: str, out_dir: str, level: str, version: st
 
     settings = parse_settings(settings_path)
     try:
-        series, _ = build_bngsim_series(sbml_path, settings)
+        series, _ = build_bngsim_series(sbml_path, settings, sbml_test_suite=sbml_test_suite)
         ent = read_sbml_entities(sbml_path)
         columns = resolve_columns(settings, series, ent)
     except BngsimStageError:

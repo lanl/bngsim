@@ -796,6 +796,55 @@ across the boundary raises, unless `save_concentrations()` made the carried
 state the initial condition and no run has moved it since. A model with
 events warns.
 
+### A species set between phases
+
+A BNGL protocol can set a species between two phases,
+`simulate; setConcentration("S()", "2*S0"); simulate`. The species set starts
+the next phase at its new value, and every other species is still where the
+last phase left it, with the `dx/dθ` that phase left. `set_concentration()`
+keeps that seed and replaces only the row of the species it writes: with 0,
+since the value is a number, or with the row you declare when the value was
+computed from a differentiated parameter:
+
+```python
+# Two decays, S at kd and A at kb, from S0 and A0.
+Path("decays.net").write_text(
+    """\
+begin parameters
+    1 kd  0.3
+    2 S0  2.0
+    3 kb  0.1
+    4 A0  10
+end parameters
+begin species
+    1 S() S0
+    2 A() A0
+end species
+begin reactions
+    1 1 0 kd
+    2 2 0 kb
+end reactions
+""",
+    encoding="utf-8",
+)
+model = bngsim.Model.from_net("decays.net")
+sim = bngsim.Simulator(model, method="ode", sensitivity_params=["kd", "S0", "kb", "A0"])
+sim.run(t_span=(0, 5), n_points=2)
+
+# S := 2*S0, a value computed from a differentiated parameter: declare its row.
+model.set_concentration("S()", 2 * model.get_param("S0"))
+model.declare_ic_sensitivity({"S()": {"S0": 2.0}})
+r = sim.run(t_span=(5, 9), n_points=5, carry_sensitivities=True)
+dS_dS0 = r.sensitivities[:, 0, 1]
+```
+
+`dS_dS0` starts at 2 and falls as `2 exp(-kd (t - 5))`, and A's columns go on
+from phase 1 as if nothing had happened. The run leaves its own `dx/dθ` for the
+phase after it. A write after
+`restore_concentrations(label)`, the form of BNG2.pl's
+`resetConcentrations("label")` followed by `setConcentration`, works the same
+way on the restored seed.
+
 ### Into a parameter scan
 
 A dose-response experiment equilibrates once, then scans, and every point
@@ -866,7 +915,7 @@ A sensitivity scan raises when:
 
 | Situation | Why |
 | --- | --- |
-| the reset target carries no matching `dx/dθ` | nothing to seed from: phase 1 was not run on this Simulator with these `sensitivity_params`, or a plain run, `set_concentration()` or `set_state()` dropped it |
+| the reset target carries no matching `dx/dθ` | nothing to seed from: phase 1 was not run on this Simulator with these `sensitivity_params`, or a plain run or `set_state()` dropped it |
 | the scanned parameter is in `sensitivity_params` | each point overwrites it |
 | `sensitivity_ic` is asked for | the point starts from a snapshot, not the initial conditions |
 | an `on_point` hook changes a differentiated parameter | the same problem as scanning one |

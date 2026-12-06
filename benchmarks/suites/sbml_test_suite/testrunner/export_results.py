@@ -28,6 +28,12 @@ Usage::
     python export_results.py --out-dir ~/bngsim-sbml-results
     python export_results.py --out-dir OUT --quick 100
     python export_results.py --out-dir OUT --case 00042
+    python export_results.py --out-dir OUT --sbml-test-suite   # for submission
+
+Results for the database are made in the suite's conventions
+(``--sbml-test-suite``, or ``BNGSIM_SBML_TEST_SUITE=1``; GH #2177): the spec's
+Avogadro constant, 6.02214179e23, in place of the SI value. The summary JSON and
+the printed description say which conventions the CSVs were made in.
 
 Dev-only (the wheel packages only ``python/bngsim``). Run ``score.py`` for the
 Match/NoMatch/Unsupported breakdown before submitting.
@@ -56,9 +62,11 @@ for _p in (str(_THIS_DIR), str(_SUITE_DIR), str(_BENCH_ROOT)):
 import bngsim  # noqa: E402  — for the version string in the submission guidance
 from _effort import add_effort_arg, effort_allows  # noqa: E402
 from bngsim import _sbml_unsupported  # noqa: E402  — canonical unsupported-tag parser
+from bngsim._sbml_loader import _sbml_test_suite_mode  # noqa: E402
 from bngsim_wrapper import run_case  # noqa: E402  — the vetted per-case export path
 from score import (  # noqa: E402  — reuse the vetted suite-walk helpers
     SBML_PREF,
+    _conventions,
     effort_tier,
     find_sbml_file,
     parse_model_desc,
@@ -112,8 +120,16 @@ def main() -> int:
     ap.add_argument(
         "--no-zip", action="store_true", help="Write the CSVs but skip building the upload ZIP"
     )
+    ap.add_argument(
+        "--sbml-test-suite",
+        action="store_true",
+        help="load every case in the SBML Test Suite's conventions (the spec's Avogadro "
+        "constant, GH #2177), as results for the database should be; also on where "
+        "BNGSIM_SBML_TEST_SUITE=1",
+    )
     add_effort_arg(ap)
     args = ap.parse_args()
+    suite = True if args.sbml_test_suite else _sbml_test_suite_mode(None)
 
     if bool(args.level) != bool(args.version):
         print("ERROR: --level and --version must be given together.")
@@ -138,6 +154,7 @@ def main() -> int:
 
     pinned = f"l{args.level}v{args.version}" if args.level else "highest-per-case"
     print(f"Exporting {len(case_dirs)} case(s) at {pinned} → {args.out_dir}")
+    print(f"Conventions: {_conventions(suite)}")
 
     written, no_file, not_timecourse, unsolved = [], [], [], []
     t0 = time.time()
@@ -157,7 +174,9 @@ def main() -> int:
 
         # The vetted per-case export path: writes out_dir/<case_id>.csv, or
         # nothing (fail-closed) on any refusal/error. Never raises.
-        run_case(str(args.suite_dir), case_id, str(args.out_dir), lv[0], lv[1])
+        run_case(
+            str(args.suite_dir), case_id, str(args.out_dir), lv[0], lv[1], sbml_test_suite=suite
+        )
         (written if (args.out_dir / f"{case_id}.csv").exists() else unsolved).append(case_id)
 
         if (i + 1) % 200 == 0:
@@ -177,6 +196,7 @@ def main() -> int:
                 "bngsim_version": bngsim.__version__,
                 "suite_dir": str(args.suite_dir),
                 "level_version": pinned,
+                "sbml_test_suite": suite,
                 "counts": {
                     "considered": len(case_dirs),
                     "written": len(written),
@@ -218,7 +238,11 @@ def main() -> int:
     )
     if not args.no_zip:
         print(f"    • ZIP archive:        {zip_path}   ← upload this ({len(written)} CSVs)")
-    print(f"    • Description:        bngsim {bngsim.__version__} — ODE, highest SBML level")
+    conventions = "SBML Test Suite conventions" if suite else "SI Avogadro constant"
+    print(
+        f"    • Description:        bngsim {bngsim.__version__} — ODE, highest SBML level, "
+        f"{conventions}"
+    )
     print(f"    • UnsupportedTags:    {tags_line}")
     print("    • SBML Level/Version: Highest")
     print(

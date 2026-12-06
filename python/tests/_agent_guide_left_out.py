@@ -13,7 +13,9 @@ budget, and most of these are for help(), not a first read.
 #: The keys, in Python's sorted() order, once each.
 LEFT_OUT = (
     "Model.from_antimony(compartment_sizes)",
+    "Model.from_antimony(sbml_test_suite)",
     "Model.from_antimony_string(compartment_sizes)",
+    "Model.from_antimony_string(sbml_test_suite)",
     "Model.from_biomodels(cache)",
     "Model.from_biomodels(compartment_sizes)",
     "Model.from_biomodels(defer_jacobian)",
@@ -30,8 +32,10 @@ LEFT_OUT = (
     "Model.from_net(table_dir)",
     "Model.from_sbml(compartment_sizes)",
     "Model.from_sbml(defer_jacobian)",
+    "Model.from_sbml(sbml_test_suite)",
     "Model.from_sbml_string(compartment_sizes)",
     "Model.from_sbml_string(defer_jacobian)",
+    "Model.from_sbml_string(sbml_test_suite)",
     "Model.load(compartment_sizes)",
     "Model.load(defer_jacobian)",
     "Model.save_concentrations(label)",
