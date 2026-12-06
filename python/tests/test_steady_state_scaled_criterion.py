@@ -1866,9 +1866,14 @@ def test_a_march_the_step_cannot_stop_returns_the_state_the_residual_test_passed
     # (3.9e-10), and so does compiled with jacobian="fd" (1.8e-10). Interpreted
     # with jacobian="fd" it runs away (2.6e8), and so does compiled with the
     # compiled closed form (4.6e17), never passing, so a forced codegen run had
-    # no passed state to return.
+    # no passed state to return. So is the linear solver: the model's LU fill of
+    # 0.15 takes KLU by default since #2167, and on GitHub's runners (x86-64
+    # Linux and arm64 macOS) the interpreted march on KLU ran away (4.1e17), so
+    # the dense LU this was measured on is pinned too.
     path = str(data_dir / "BIOMD0000000463.xml")
-    ss = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode", codegen=False).steady_state()
+    ss = bngsim.Simulator(
+        bngsim.Model.from_sbml(path), method="ode", codegen=False, force_dense_linear_solver=True
+    ).steady_state()
     assert not ss.converged
     assert ss.residual < 1e-9
     assert np.min(ss.concentrations) > -1e-6
