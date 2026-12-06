@@ -1812,6 +1812,7 @@ class Simulator:
                         # cc, or the MIR JIT where no C toolchain can build
                         # (issue #1852); jit_backend follows it, so the reuse
                         # below takes the artifact this built.
+                        _cg_artifact: Path | str | None
                         if _cc_only:
                             _cg_artifact = prepare_model_codegen(model)
                         else:
