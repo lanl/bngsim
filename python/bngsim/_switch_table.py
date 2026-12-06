@@ -605,8 +605,11 @@ def _power(base: _Poly, e: float, constant: frozenset[str]) -> _Poly | None:
 
     A factor to an even power, raised to a power that is not whole, is no
     power of the factor where that would drop its sign: ``sqrt(X^2)`` is
-    ``abs(X)``, not ``X``, so it is kept whole (``None``). So is a power past
-    a double's range (``X^1e400``)."""
+    ``abs(X)``, not ``X``, so it is kept whole (``None``). So is a product of
+    two or more factors to odd powers, a sum among them: ``sqrt(k*d)`` is a
+    number where both are below 0, and ``sqrt(k)*sqrt(d)`` is not, so that
+    the algebra would hold the one where the other is no number. So is a
+    power past a double's range (``X^1e400``)."""
     if not math.isfinite(e):
         return None
     whole = float(e).is_integer()
@@ -616,7 +619,11 @@ def _power(base: _Poly, e: float, constant: frozenset[str]) -> _Poly | None:
         return {(): 1.0}
     if len(base) == 1:
         ((m, c),) = base.items()
-        if not whole and (c < 0 or any(_is_even(x) and not _is_even(x * e) for _, x in m)):
+        if not whole and (
+            c < 0
+            or any(_is_even(x) and not _is_even(x * e) for _, x in m)
+            or sum(1 for _, x in m if _is_odd(x)) > 1
+        ):
             return None
         coefficient = _real_power(c, e)
         if coefficient is None or not all(math.isfinite(x * e) for _, x in m):
@@ -631,8 +638,13 @@ def _power(base: _Poly, e: float, constant: frozenset[str]) -> _Poly | None:
             out = nxt
         return out
     # base = c0 * mc * q, mc a product of parameters: the power of q is one
-    # factor, keyed by q, with q's sign where the power is not whole.
+    # factor, keyed by q, with q's sign where the power is not whole. Not
+    # where mc holds a factor to an odd power, beside q, or to an even power
+    # that the power leaves not even: sqrt(k^2 + k^2*n^2) is
+    # abs(k)*sqrt(1 + n^2), not k*sqrt(1 + n^2).
     c0, mc, _ = _normal_form(base, constant)
+    if not whole and any(_is_odd(x) or (_is_even(x) and not _is_even(x * e)) for _, x in mc):
+        return None
     sign = 1 if whole or c0 > 0 else -1
     coefficient = _real_power(c0 if whole else abs(c0), e)
     if coefficient is None or not all(math.isfinite(x * e) for _, x in mc):
@@ -655,6 +667,10 @@ def _real_power(c: float, e: float) -> float | None:
 
 def _is_even(x: float) -> bool:
     return float(x).is_integer() and int(x) % 2 == 0
+
+
+def _is_odd(x: float) -> bool:
+    return float(x).is_integer() and int(x) % 2 == 1
 
 
 _ARITHMETIC = {
@@ -1325,7 +1341,8 @@ def _drawn_nonzero(p: _Poly, model: _Model) -> bool:
     A draw speaks for every value only where what it works out is analytic,
     so that it is 0 over no region where it is not 0 everywhere. A built-in
     that is not (:data:`_UNDRAWN`), and one whose argument may touch its
-    branch point (:func:`_undrawn`), is not worked out: ``abs(k - 3) - k + 3``
+    branch point, or pass it on pieces that meet only there
+    (:func:`_undrawn`), is not worked out: ``abs(k - 3) - k + 3``
     is 0 for each k above 3, which no draw reaches, and so is
     ``acosh(cosh(k - 3)) - k + 3``. A product is 0 only where a factor is, so
     ``abs(u)`` there is read as ``u`` is (``hypot(u, v)``, as either is, and a
@@ -1396,47 +1413,41 @@ def _zero_where(f: tuple, model: _Model) -> list[_Poly]:
     return []
 
 
-def _square_under(base: _Poly, model: _Model) -> bool:
-    """Whether a base raised to a power that is not whole may hold a square,
-    whose root drops a sign (``sqrt((k - 3)^2)`` is ``abs(k - 3)``, and
-    ``sqrt(k^-2)`` is ``1/abs(k)``), where it is not shown above 0. What each
-    term holds to one power is a factor of it (:func:`_factor_square`), and
-    the rest, of one term, holds a square where a factor of it does; of more,
-    where a factor is to a power that is not whole, or 2 or more in size, or
-    to 1 in one term and -1 in another (``k - 2 + 1/k`` is ``(k - 1)^2/k``),
-    or is a subtree kept whole or a power of a sum: the algebra does not see
-    that ``exp(2*k)`` is ``exp(k)^2``, that ``1 - cos(u)`` is
-    ``2*sin(u/2)^2``, or that ``1/(k - 1) + k - 3`` is ``(k - 2)^2/(k - 1)``.
-    A square of a sum holds the square of one of its factors."""
+def _base_undrawn(base: _Poly, model: _Model) -> bool:
+    """Whether a root, a power that is not whole, or a log, of ``base`` is
+    not worked out at draws, where ``base`` is not shown above 0. Where
+    ``base`` may be 0 without changing sign, the root drops a sign there
+    (``sqrt((k - 3)^2)`` is ``abs(k - 3)``, and ``sqrt(k^-2)`` is
+    ``1/abs(k)``); and where it may be above 0 on pieces that meet only
+    where it is 0, a draw on one piece speaks for none of the others:
+    ``sqrt((k - 3)*(n - 3))`` is ``(k - 3)*sqrt((n - 3)/(k - 3))`` where both
+    are above 3, and its opposite where both are below. A sum may do either,
+    as the algebra does not see that ``1/(k - 1) + k - 3`` is
+    ``(k - 2)^2/(k - 1)``. Of one term, a factor may do the first
+    (:func:`_factor_square`); and two or more factors of either sign, to odd
+    powers, the second: ``k*d`` is above 0 where both are and where neither
+    is, pieces the first draw (each value above 0) and the second (each
+    below) reach, but ``-k*d`` is where one of them is, and ``k*d`` and
+    ``n*c`` share four pieces, which neither draw reaches. One such factor
+    is above 0 on one side of 0."""
     if not base or _shown_positive(base, model):
         return False
-    terms = iter(base)
-    common = set(next(terms))
-    for m in terms:
-        common &= set(m)
-    if any(_factor_square(f, e, model) for f, e in common):
+    if len(base) > 1:
         return True
-    rest = [tuple(fe for fe in m if fe not in common) for m in base]
-    if len(rest) == 1:
-        return False
-    signs: dict[tuple, set[float]] = {}
-    for m in rest:
-        for f, e in m:
-            if not float(e).is_integer() or abs(e) >= 2 or f[0] in ("a", "p"):
-                return True
-            signs.setdefault(f, set()).add(e)
-    return any(len(s) > 1 for s in signs.values())
+    ((m, _),) = base.items()
+    signed = sum(1 for f, e in m if _is_odd(e) and not _shown_positive(_base(f), model))
+    return signed > 1 or any(_factor_square(f, e, model) for f, e in m)
 
 
 def _factor_square(f: tuple, e: float, model: _Model) -> bool:
     """Whether a factor of a product, to the power ``e``, may be a square:
-    to an even power; a power of a sum that may hold one
-    (:func:`_square_under`); or a subtree kept whole not shown above 0, as
+    to an even power; a power of a sum not shown above 0
+    (:func:`_base_undrawn`); or a subtree kept whole not shown above 0, as
     ``log(cosh(u))`` touches 0 as ``u^2/2`` does."""
     if e != 0 and _is_even(e):
         return True
     if f[0] == "p":
-        return _square_under(_base(f), model)
+        return _base_undrawn(_base(f), model)
     return f[0] == "a" and not _shown_positive({((f, 1.0),): 1.0}, model)
 
 
@@ -1466,17 +1477,18 @@ def _root_exponent(node: Node) -> tuple[bool, float | None]:
 
 def _undrawn(node: Node, kids: list[_Poly], model: _Model) -> bool:
     """Whether a subtree kept whole is not worked out at draws: a built-in of
-    :data:`_UNDRAWN`; a power not whole, or no number, of what may hold a
-    square (:func:`_square_under`); a built-in of :data:`_BRANCH_AT` whose
-    argument, moved by one of its numbers, may hold one (``1 - cos(u)`` for
-    ``acos(cos(u))``); or one of :data:`_BRANCH_AT_INFINITY` whose argument
-    may pass infinity (:func:`_may_pass_infinity`)."""
+    :data:`_UNDRAWN`; a power not whole, or no number, of a base the draws do
+    not speak for (:func:`_base_undrawn`); a built-in of :data:`_BRANCH_AT`
+    whose argument, moved by one of its numbers, is such a base
+    (``1 - cos(u)`` for ``acos(cos(u))``); or one of
+    :data:`_BRANCH_AT_INFINITY` whose argument may pass infinity
+    (:func:`_may_pass_infinity`)."""
     if isinstance(node, Func) and node.name in _UNDRAWN:
         return True
     if isinstance(node, Func) and node.name in _BRANCH_AT:
         args = kids if node.name == "logn" else kids[:1]
         return any(
-            _square_under(_poly_add(a, {(): shift}) if shift else a, model)
+            _base_undrawn(_poly_add(a, {(): shift}) if shift else a, model)
             for a in args
             for shift in _BRANCH_AT[node.name]
         )
@@ -1486,7 +1498,7 @@ def _undrawn(node: Node, kids: list[_Poly], model: _Model) -> bool:
     if not root:
         return False
     whole = e is not None and math.isfinite(e) and float(e).is_integer()
-    return not whole and bool(kids) and _square_under(kids[0], model)
+    return not whole and bool(kids) and _base_undrawn(kids[0], model)
 
 
 def _exact(p: _Poly, model: _Model) -> bool:
@@ -1577,11 +1589,11 @@ def _drawn_sum(p: _Poly, memo: dict, model: _Model) -> float | None:
             x = memo[f]
             if x is None:
                 return None
-            # A root of a sum or of a subtree kept whole that may hold a
-            # square drops its sign, as a root of the subtree does
-            # (:func:`_undrawn`): sqrt(log(cosh(k - 3))) is abs(k - 3) times
-            # what is analytic.
-            if not float(e).is_integer() and _square_under(_base(f), model):
+            # A root of a sum, or of a subtree kept whole, that the draws do
+            # not speak for (:func:`_base_undrawn`) is not worked out, as a
+            # root of the subtree is not (:func:`_undrawn`):
+            # sqrt(log(cosh(k - 3))) is abs(k - 3) times what is analytic.
+            if not float(e).is_integer() and _base_undrawn(_base(f), model):
                 return None
             power = _worked_out(partial(operator.pow, x, e))
             if math.isnan(power):

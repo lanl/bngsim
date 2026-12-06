@@ -321,14 +321,22 @@ parameters followed. Anything it cannot show is a jump.
   the values drawn. So `abs`, `hypot`, `floor`, `ceil`, `trunc` and `atan2`
   (across its cut) are not drawn. Nor is a built-in at a branch point where
   its argument may touch the point without crossing it, for there it drops a
-  sign: a root or a power that is not whole, and a log, at 0; `acos`, `asin`
-  and `atanh` at 1 and -1; `acosh` at 1. So `acosh(cosh(k - 3))` is
-  `abs(k - 3)`. An argument may touch 0 where its algebra holds a factor to an
-  even power; or, in a sum, a factor to a power not whole or 2 or more in
-  size, or to 1 in one term and -1 in another (`1/(k - 1) + k - 3` is
-  `(k - 2)^2/(k - 1)`); or a subtree kept whole not shown above 0, and in a
-  sum any subtree kept whole, as the algebra cannot see that `exp(2*k)` is
-  `exp(k)^2` or that `2 - 2*cos(u)` is `4*sin(u/2)^2`. Nor are `atan` and
+  sign, or may pass it on pieces that meet only there, for a draw on one
+  piece speaks for none of the others: a root or a power that is not whole,
+  and a log, at 0; `acos`, `asin` and `atanh` at 1 and -1; `acosh` at 1. So
+  `acosh(cosh(k - 3))` is `abs(k - 3)`, and `sqrt((k - 3)*(n - 3))` is
+  `(k - 3)*sqrt((n - 3)/(k - 3))` where both are above 3 and its opposite
+  where both are below. An argument, moved to put the point at 0, may do
+  either where it is a sum not shown above 0, as the algebra cannot see that
+  `1/(k - 1) + k - 3` is `(k - 2)^2/(k - 1)` or that `2 - 2*cos(u)` is
+  `4*sin(u/2)^2`; where it holds a factor to an even power, or a subtree kept
+  whole or a power of a sum not shown above 0; and where it holds two or
+  more factors of either sign to odd powers: the first draw and the second
+  reach both pieces of `k*d`, but neither reaches those of `-k*d`, nor all
+  four that `k*d` and `n*c` share. The algebra keeps such a root whole, as
+  `sqrt(k*d)` is a number where both are below 0 and `sqrt(k)*sqrt(d)` is
+  not, and so it keeps `sqrt(k^2 + k^2*n^2)`, which is
+  `abs(k)*sqrt(1 + n^2)`. Nor are `atan` and
   `asinh` drawn where their argument may pass infinity from one sign to the
   other: `atan(1/(k - 3)) + atan(k - 3)` is -π/2 below 3 and π/2 above. A
   factor of these alone is not 0 where what it is 0 with is shown not 0

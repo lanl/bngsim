@@ -197,7 +197,9 @@ def test_clamp_iclamp_and_inrange_have_a_switch_per_bound():
         # clamp drops a bound that is not a number, and iclamp gives the other
         # bound for it.
         ("clamp(sqrt(X - k), X, d)", ["jump", "bend"]),
-        ("clamp(0, X, sqrt(Y - k) + 1)", ["jump", "jump"]),
+        # The bound above is 1 or more, or no number, so the one below meets X
+        # at 0 either way.
+        ("clamp(0, X, sqrt(Y - k) + 1)", ["bend", "jump"]),
         ("iclamp(sqrt(X - k), X, d)", ["jump", "bend", "jump"]),
         # logn(x, b) is log(x)/log(b): not a number below b = 0, and 0 just
         # above it.
@@ -1103,6 +1105,37 @@ def test_a_model_table_is_read_at_its_knots_by_the_values_given():
         # its root is: 1/(k - 1) + k - 3 is (k - 2)^2/(k - 1), so this
         # divisor is 0 wherever k is above 2.
         ("if(X > c, (X - c)/(sqrt(1/(k - 1) + k - 3) - (k - 2)/sqrt(k - 1)), 0)", "jump"),
+        # So is a square in a subtree kept whole, or in a power of a sum:
+        # log(exp(u)) is u, so each is 0 wherever k is above 3.
+        ("if(X > c, (X - c)/(sqrt(log(exp((k - 3)^2))) - k + 3), 0)", "jump"),
+        ("if(X > c, (X - c)/(exp(-0.5*log(1/(k^2 - 6*k + 9))) - k + 3), 0)", "jump"),
+        # And a root of a sum times a factor to an even power is the factor's
+        # abs times the root of the rest: 0 wherever k is below 0.
+        ("if(X > c, (X - c)/(sqrt(k^2 + k^2*n^2) + k*sqrt(1 + n^2)), 0)", "jump"),
+        # A root of a sum, or of a product of factors of either sign, is a
+        # number on pieces that meet only where it is 0, and a draw on one
+        # speaks for none of the others. Each is 0 on one piece: where k and
+        # n are above 3; where k and d are below 0; where k is above 0 and d
+        # below; where c is below 0 and d*n is too; where k and d are above 0
+        # and n and c below.
+        (
+            "if(X > c, (X - c)/(sqrt((k - 3)*(n - 3)) - (k - 3)*sqrt((n - 3)/(k - 3))), 0)",
+            "jump",
+        ),
+        ("if(X > c, (X - c)/(sqrt(k*d) + k*sqrt(d/k)), 0)", "jump"),
+        ("if(X > c, (X - c)/(sqrt(-k*d) - k*sqrt(-d/k)), 0)", "jump"),
+        ("if(X > c, (X - c)/(sqrt(c*d*n) + c*sqrt(d*n/c)), 0)", "jump"),
+        (
+            "if(X > c, (X - c)/(sqrt(k*d) + sqrt(n*c) - k*sqrt(d/k) + n*sqrt(c/n)), 0)",
+            "jump",
+        ),
+        # A factor to an odd power below 0 takes its sign as one above 0 does:
+        # 0 where k and d are below 0.
+        ("if(X > c, (X - c)/(sqrt(1/(k*d)) + k*sqrt(1/(k^3*d))), 0)", "jump"),
+        # A root of a factor to an even power drops its sign, as abs does, so
+        # it is not drawn: this is 0 wherever c is below 0 and d above, which
+        # none of the first four draws reaches.
+        ("if(X > c, (X - c)/(sqrt(c^2*d) + c*sqrt(d)), 0)", "jump"),
         # A product is 0 where any of its factors is.
         ("if(X > c, (X - c)/(abs(k)*abs(abs(k - 3) - k + 3)), 0)", "jump"),
         ("if(X > c, (X - c)/(abs(k)*sin(exp(k)*exp(0 - k) - 1)), 0)", "jump"),
@@ -1120,6 +1153,7 @@ def test_a_model_table_is_read_at_its_knots_by_the_values_given():
         ("if(X > c, (X - c)/(log(1 + exp(k)) - d), 0)", "bend"),
         ("if(X > c, (X - c)/(sqrt(k*exp(d)) - n), 0)", "bend"),
         ("if(X > c, (X - c)/(atan(k) - d), 0)", "bend"),
+        ("if(X > c, (X - c)/(atan(exp(-k)) - d), 0)", "bend"),
         # One shown above 0 is not 0 anywhere.
         ("if(X > c, (X - c)/max(1, d), 0)", "bend"),
         ("if(X > c, (X - c)/d, 0)", "bend"),
@@ -1444,19 +1478,17 @@ def test_a_bend_stays_a_bend_where_what_may_step_is_shown_not_to(functions, kind
 
 
 def test_a_quantity_four_draws_cannot_read_is_drawn_again():
-    # (Y - X)/(c - d) is below 0 in each of the first four draws, so its
-    # power n is no number there; a later draw reads it, and 1 + k*... is
-    # not 0 there, as it is not in general.
+    # (-c)^n is a number only where c is below 0, and log(d) only where d is
+    # above 0, which no one of the first four draws has; a later draw does,
+    # and 1 + k*... is not 0 there, as it is not in general.
     import bngsim._switch_table as st
 
     model = st._Model(_text("X"))
     symbols = frozenset({"X", "Y", *_PARAMETERS})
-    assert st._drawn_nonzero(
-        model.poly(parse("1 + k*((Y - X)/(c - d))^n", symbols=symbols)), model
-    )
+    assert st._drawn_nonzero(model.poly(parse("1 + k*(-c)^n*log(d)", symbols=symbols)), model)
     # Drawn again only until one reads it: 0 where it is a number is 0.
     assert not st._drawn_nonzero(
-        model.poly(parse("exp(log(c - d)) - c + d", symbols=symbols)), model
+        model.poly(parse("exp(log(-c) + log(d)) + c*d", symbols=symbols)), model
     )
 
 
