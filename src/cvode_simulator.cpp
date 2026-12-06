@@ -23,6 +23,7 @@
 #include "bngsim/codegen_abi.hpp"
 #include "bngsim/dq_jacobian.hpp"
 #include "bngsim/functional_jac_scatter.hpp"
+#include "bngsim/klu_ordering.hpp"
 #include "bngsim/lapack_dense_linsol.hpp"
 #include "bngsim/mm_jacobian.hpp"
 #include "bngsim/model.hpp"
@@ -5855,6 +5856,7 @@ void CvodeSimulator::Impl::setup_linsol_and_jac(void *cvode_mem, SUNContext ctx,
         if (!LS_guard) {
             throw std::runtime_error("SUNLinSol_KLU failed");
         }
+        set_klu_ordering(LS_guard); // AMD, not SUNDIALS' COLAMD (issue #2176)
         keep_klu_symbolic_across_reinit(LS_guard);
         linear_solver_used = linear_solver_kind;
     } else
@@ -8703,6 +8705,9 @@ double CvodeSimulator::Impl::changes_inside(void *cvode_mem, N_Vector y, int ns,
             if (kind == SUNMATRIX_SPARSE) {
                 scratch.step_solver =
                     SUNLinSolGuard(SUNLinSol_KLU(y, scratch.step_matrix, y->sunctx));
+                if (scratch.step_solver) {
+                    set_klu_ordering(scratch.step_solver); // as the run's (issue #2176)
+                }
             }
 #endif
             if (kind == SUNMATRIX_DENSE) {

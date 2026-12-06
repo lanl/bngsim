@@ -566,6 +566,11 @@ This table covers one file. On the ODE path, others read more:
 - `BNGSIM_LAPACK_DENSE`: read in `src/lapack_dense_linsol.cpp`, beside its own
   tuning variables and constants, and set by the parity runners' `lapack`
   combination. It is also a CMake option.
+- `BNGSIM_KLU_ORDERING`: read in `include/bngsim/klu_ordering.hpp` whenever a
+  KLU solver is made, in the run, the look inside a step and the steady-state
+  march. Unset, AMD; `colamd` takes SUNDIALS' default, the one bngsim used before
+  #2176. `test_klu_ordering.py` sets it. A user picks an ordering with it, so by
+  the rule above it becomes a typed option, public.
 - `src/model.cpp` and `src/model_dual.cpp` read `BNGSIM_JAC_DEBUG`,
   `BNGSIM_JAC_NO_SELFCHECK` and `BNGSIM_NO_DUAL_NUMBERS`, and `python/bngsim/`
   reads about twenty more, the code generator's among them. Step 4's typed
