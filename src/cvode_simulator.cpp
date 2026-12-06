@@ -6337,14 +6337,20 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
         }
         return model.function_value_cache().data();
     };
-    // The row's observables alone (issue #2164): an interpreted sum over the
-    // species, which the compiled outputs evaluator computes only beside the
-    // functions.
+    // The row's observables alone (issue #2164). Where the compiled outputs
+    // evaluator resolved, it sums them, as a full run's rows do, and skips the
+    // functions on a null func_out: it rounds (factor*vf)*y where the
+    // interpreter rounds factor*(conc*vf), and a species an assignment rule
+    // reports through an observable differed from a full compiled run's in the
+    // last bit (issue #2197). Otherwise an interpreted sum over the species.
     auto row_outputs = [&](double t_row) -> const double * {
         if (functions) {
             return fill_row(t_row);
         }
-        if (observables) {
+        if (observables && use_codegen_outputs) {
+            w.user_data.codegen_outputs_fn(t_row, y_data, obs_buf.data(), nullptr,
+                                           &w.user_data.codegen_so_data);
+        } else if (observables) {
             model.update_observables(y_data);
             for (int j = 0; j < n_obs; ++j) {
                 obs_buf[j] = model.observables()[j].total;
