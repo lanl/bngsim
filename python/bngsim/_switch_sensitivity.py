@@ -3377,7 +3377,9 @@ def _stop_memo_key(atom: str, scope: SwitchConditionScope, t_start: float, t_end
     each (``onset = t0 + 1`` in one, ``t0 * 5`` in the other), which read the
     same leaf values and still have different edges."""
     flat = _inline_derived_param_refs(atom, scope.derived_exprs) or atom
-    read = sorted({m.group(0) for m in _IDENTIFIER.finditer(flat)} & scope.param_idx.keys())
+    # As the lexer reads them: the engine's scan reads `mod(time(), 2j)` with
+    # its `j`, and its stops were kept after `j` moved (issue #2209).
+    read = sorted(set(_names_read(flat)) & scope.param_idx.keys())
     return (
         flat,
         t_start,
@@ -8280,7 +8282,7 @@ def _reason_goes_by(flat: str, scope: SwitchConditionScope) -> tuple:
     *flat*, beside its text: the law with its derived parameters written
     out, what each parameter in that is, and which species are clocks."""
     written = _inline_derived_param_refs(flat, scope.derived_exprs)
-    names = set(_IDENTIFIER.findall(written)) & scope.param_idx.keys()
+    names = set(_names_read(written)) & scope.param_idx.keys()  # `2j` reads `j` (#2209)
     return (
         written,
         tuple((name, float(scope.values[scope.param_idx[name]])) for name in sorted(names)),

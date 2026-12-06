@@ -176,8 +176,15 @@ def _dA_dj(sim):
 
 
 def _empty_caches(monkeypatch):
-    for cache in ("_COMPENSATED_CACHE", "_CROSSING_TERMS_CACHE", "_CROSSING_CACHE"):
-        monkeypatch.setattr(sw, cache, {}, raising=False)
+    for cache in (
+        "_COMPENSATED_CACHE",
+        "_CROSSING_TERMS_CACHE",
+        "_CROSSING_CACHE",
+        "_SCHEDULE_CACHE",
+        "_PERIODIC_SHAPES",
+        "_GUARDED_CACHE",
+    ):
+        monkeypatch.setattr(sw, cache, {})
 
 
 # `2j`, `2.j` and `1e0j` read `j` as ExprTk's lexer reads it, and a key built
@@ -227,6 +234,57 @@ def test_the_crossing_stop_follows_set_param(tmp_path, monkeypatch, threshold):
         scope = sw.switch_condition_scope(model._core)
         stop = sw._crossing_time_of_condition(f"time() > {threshold}", scope, 0.0, 2.0)
         assert stop == pytest.approx(2.0 * j, rel=1e-12)
+
+
+# X' = 20 for 0.05 at the start of every period of 2j: one unit a pulse, and
+# 50 pulses in (0, 50] at j = 0.5, 36 at j = 0.7.
+PULSE_TRAIN = """\
+begin parameters
+    1 j 0.5
+end parameters
+begin species
+    1 X() 0
+end species
+begin functions
+    1 f() if(mod(time(), {period}) < 0.05, 20, 0)
+end functions
+begin reactions
+    1 0 1 f
+end reactions
+"""
+
+
+@pytest.mark.parametrize("period", ["2j", "2*j"])
+def test_a_pulse_train_follows_set_param(tmp_path, monkeypatch, period):
+    """The engine's scan (issue #904) placed the pulses' stops under a key
+    that read no ``j`` in ``2j``. After ``set_param`` the run stopped on the
+    old pulses and stepped over 17 of the 36."""
+    _empty_caches(monkeypatch)
+    path = tmp_path / "train.net"
+    path.write_text(PULSE_TRAIN.format(period=period), encoding="utf-8")
+    model = bngsim.Model.from_net(str(path))
+    sim = bngsim.Simulator(model, method="ode")
+
+    def pulses():
+        model.reset()
+        result = sim.run(t_span=(0.0, 50.0), n_points=2, rtol=1e-6, atol=1e-8)
+        return float(np.asarray(result.species)[-1, 0])
+
+    assert pulses() == pytest.approx(50.0, abs=1e-3)
+    model.set_param("j", 0.7)
+    assert pulses() == pytest.approx(36.0, abs=1e-3)
+
+
+def test_the_stop_and_refusal_keys_read_a_glued_name(model):
+    """The keys of the stop resolvers' memo and of the refusal gate's
+    (``_stop_memo_key``, ``_reason_goes_by``) hold ``k`` and ``on`` read in
+    ``2k`` and ``1.5on``."""
+    scope = sw.switch_condition_scope(model._core)
+    values = {"k": 0.5, "on": 2.0}
+    stop_key = sw._stop_memo_key("mod(time(), 2k) < 1.5on", scope, 0.0, 5.0)
+    assert {(n, v) for n, v, _const in stop_key[-1]} == set(values.items())
+    reason_key = sw._reason_goes_by("if(time() >= 1.5on, 2k, 0)", scope)
+    assert set(reason_key[1]) == set(values.items())
 
 
 def test_a_derived_threshold_keys_on_what_its_expression_reads(tmp_path, monkeypatch):
