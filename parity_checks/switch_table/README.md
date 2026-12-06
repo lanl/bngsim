@@ -413,6 +413,12 @@ tracks, and the third over the whole suite.
   - The fourteenth review's fix (fd7adeaf), 4 changes: `atan2`'s first
     argument read across the cut only, at the origin only, or everywhere;
     and the second argument read for finite only, not for not 0.
+  - Keys ordered by a digest (9bd7263e), 7 changes: numbers written as
+    they are, so that `1` and `1.0` part; every number that is not a whole
+    one written in hexadecimal, so that whole ones part too; `<` true for
+    keys with one digest; a key's digest blind to the keys it holds; the
+    digests of keys within taken by recursing; keys with one digest taken
+    as equal; and `!=` left to the tuples.
 
   In the first eight sets, the tests fail under each but three. One is the
   rule that a `%`'s divisor be shown not 0 for the `%` to be finite:
@@ -573,6 +579,13 @@ tracks, and the third over the whole suite.
   In the eighteenth, the tests fail under each change but one: `atan2`'s
   second argument read for finite only. It changes nothing, as a quantity
   shown above 0 wherever it is finite is not 0 where it is shown finite.
+
+  In the nineteenth, two survived at first. A test added since catches keys
+  with one digest taken as equal: two NaNs give one digest but are not equal
+  unless they are one object, and keys holding them are now held to the
+  tuples' answer. `!=` left to the tuples survives and changes nothing: a
+  tuple's `!=` asks its items `==`, and a key within answers with its own,
+  so it gives the same answer, walking only the key's own terms.
 
 ## Running it
 
