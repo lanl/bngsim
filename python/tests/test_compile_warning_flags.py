@@ -81,7 +81,7 @@ end groups
 
 unix_only = pytest.mark.skipif(
     platform.system() == "Windows",
-    reason="POSIX-specific: CC is one path on Windows, not a command line a fake compiler rides",
+    reason="POSIX-specific: CC is one path on Windows, not a command line with words of its own",
 )
 
 
@@ -227,6 +227,7 @@ def test_the_compiler_here_takes_them_without_a_word(tmp_path):
         assert flag.lower() not in said, result.stderr
 
 
+@unix_only
 @pytest.mark.skipif(
     _CC is None or Path(_CC[0]).stem.lower() == "cl",
     reason="no C compiler" if _CC is None else "gcc/clang only",

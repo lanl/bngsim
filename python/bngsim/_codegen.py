@@ -5696,7 +5696,7 @@ _FP_CONTRACT_OFF = "-ffp-contract=off"
 #:
 #: GCC and Clang both know all three options, so every gcc/clang command carries
 #: them and the compiler is not asked which it is. For a source that builds
-#: without them they change nothing the compiler emits: the library is the same
+#: with them they change nothing the compiler emits: the library is the same
 #: bytes.
 _CODEGEN_WARNING_FLAGS: tuple[str, ...] = (
     "-Wno-free-nonheap-object",

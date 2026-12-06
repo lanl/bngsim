@@ -427,8 +427,9 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "the empty PATH the no-compiler error test runs under (#1702), and the "
         "bngsim command's tests that write through C's stdio with ctypes.CDLL(None) "
         "and close standard output with a shell (#1708), and the /bin/sh stand-in "
-        "BNG2.pl and compiler --deadline stops (#2016), and the fake compiler a "
-        "CC command line runs that the codegen warning-flag tests record (#2191)",
+        "BNG2.pl and compiler --deadline stops (#2016), and the CC command lines "
+        "(a fake compiler, a real one with -Wall) the codegen warning-flag tests "
+        "run (#2191)",
     ),
     (
         "RLIMIT_AS",
