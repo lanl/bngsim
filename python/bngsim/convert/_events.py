@@ -868,12 +868,25 @@ def sbml_events_to_protocol(
     The horizon for the trailing ``simulate`` phase comes from ``t_span``; if an
     event fires past it the horizon is extended so no scheduled change is dropped.
     """
-    from bngsim._sbml_loader import _loaded_names
+    from bngsim._sbml_loader import (
+        _AVOGADRO,
+        _AVOGADRO_IN_EFFECT,
+        _AVOGADRO_SBML_SPEC,
+        _loaded_names,
+    )
 
     # Every name spelled below is spelled as the model's load spelled it: a
-    # name the loader makes up is not always the one its ids alone give.
-    with _loaded_names(model):
-        return _sbml_events_to_protocol(sbml_path, model, t_span=t_span, n_points=n_points)
+    # name the loader makes up is not always the one its ids alone give. And
+    # every value is read in the conventions the load followed: avogadro in an
+    # event's value came out as the SI value from a model loaded in the SBML
+    # Test Suite's (issue #2196).
+    suite = bool((model._source or {}).get("sbml_test_suite"))
+    token = _AVOGADRO_IN_EFFECT.set(_AVOGADRO_SBML_SPEC if suite else _AVOGADRO)
+    try:
+        with _loaded_names(model):
+            return _sbml_events_to_protocol(sbml_path, model, t_span=t_span, n_points=n_points)
+    finally:
+        _AVOGADRO_IN_EFFECT.reset(token)
 
 
 def _sbml_events_to_protocol(

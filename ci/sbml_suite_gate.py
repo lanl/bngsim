@@ -126,9 +126,27 @@ def check_pin(semantic: Path, expected: str) -> str:
     return head
 
 
+#: Loads every SBML model in the SBML Test Suite's conventions where it is 1
+#: (GH #2177). The baseline holds bngsim's own conventions, as CI and the
+#: nightly run them, so the gate leaves it out of the run (GH #2196).
+SUITE_CONVENTIONS_ENV = "BNGSIM_SBML_TEST_SUITE"
+
+
 def run_suite(semantic: Path, results_dir: Path) -> dict:
-    """Run every semantic case through the suite runner; returns its report."""
-    env = {**os.environ, "SBML_TEST_SUITE_DIR": str(semantic)}
+    """Run every semantic case through the suite runner; returns its report.
+
+    In bngsim's own conventions whatever ``BNGSIM_SBML_TEST_SUITE`` says: with
+    it at 1, cases 00960, 00961 and 01323 match, the gate called them
+    improvements to record, and the baseline it then wrote read as three
+    regressions on every run without it."""
+    if os.environ.get(SUITE_CONVENTIONS_ENV, "").strip() not in ("", "0"):
+        print(
+            f"note: {SUITE_CONVENTIONS_ENV} is set; the gate runs in bngsim's own "
+            "conventions, the baseline's, and leaves it out of the suite run",
+            file=sys.stderr,
+        )
+    env = {k: v for k, v in os.environ.items() if k != SUITE_CONVENTIONS_ENV}
+    env["SBML_TEST_SUITE_DIR"] = str(semantic)
     cmd = [
         sys.executable,
         str(RUNNER),

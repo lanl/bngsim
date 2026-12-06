@@ -421,3 +421,191 @@ def test_export_writes_the_conventions_it_used(one_case_suite, tmp_path, flag):
     assert ("SBML Test Suite conventions" in run.stdout) is bool(flag)
     last = (out / "00001.csv").read_text().splitlines()[-1].split(",")
     assert float(last[1]) == pytest.approx((SPEC if flag else SI) * 1e-24, rel=1e-10)
+
+
+# ─── What follows the run's conventions, and what says so (issue #2196) ──────
+
+#: S = avogadro*1e-23 at the start, decaying at k = 0.5: it starts at 6.02214076
+#: or 6.02214179.
+START_SBML = (
+    f'{_HDR}<model id="m"><listOfCompartments>'
+    '<compartment id="C" size="1" constant="true"/></listOfCompartments><listOfSpecies>'
+    '<species id="S" compartment="C" initialAmount="0" hasOnlySubstanceUnits="false" '
+    'boundaryCondition="false" constant="false"/></listOfSpecies><listOfParameters>'
+    '<parameter id="k" value="0.5" constant="true"/></listOfParameters>'
+    '<listOfInitialAssignments><initialAssignment symbol="S">'
+    f"{_MATH}<apply><times/>{_AVO}<cn>1e-23</cn></apply></math></initialAssignment>"
+    "</listOfInitialAssignments><listOfReactions>"
+    '<reaction id="R" reversible="false"><listOfReactants>'
+    '<speciesReference species="S" stoichiometry="1" constant="true"/></listOfReactants>'
+    f"<kineticLaw>{_MATH}<apply><times/><ci>k</ci><ci>S</ci><ci>C</ci></apply></math>"
+    "</kineticLaw></reaction></listOfReactions></model></sbml>"
+)
+
+
+@pytest.mark.parametrize(
+    ("xml", "load_env", "keyword", "check_env"),
+    [
+        (START_SBML, None, True, None),  # the keyword, checked with no variable
+        (START_SBML, None, None, "1"),  # a default load, checked with it at 1
+        (START_SBML, "1", None, None),  # loaded under the variable, checked without
+        (AVOGADRO_SBML, None, True, None),  # a parameter folded from avogadro
+    ],
+    ids=["keyword", "default-checked-at-1", "variable-checked-without", "parameter"],
+)
+def test_another_engine_reloads_the_file_in_the_runs_conventions(
+    tmp_path, monkeypatch, xml, load_env, keyword, check_env
+):
+    """Result.check's second_engine and AMICI checks load the file again to
+    see that the run started from it. That load followed the variable as it
+    stood at the check, and the run's start or a parameter folded from avogadro
+    then differed from the file's, so the check skipped, saying the run had not
+    started from the file's initial state."""
+    from bngsim import _check
+
+    path = tmp_path / "m.xml"
+    path.write_text(xml)
+    if load_env is not None:
+        monkeypatch.setenv(ENV, load_env)
+    model = bngsim.Model.from_sbml(str(path), sbml_test_suite=keyword)
+    r = bngsim.Simulator(model, method="ode").run(t_span=(0, 1), n_points=3)
+    monkeypatch.delenv(ENV, raising=False)
+    if check_env is not None:
+        monkeypatch.setenv(ENV, check_env)
+    run = _check.file_run(_check._Context(r, r.record, None), "second_engine", "libRoadRunner")
+    assert isinstance(run, _check.FileRun), run
+
+
+def test_the_second_engine_check_passes_in_the_suites_conventions(tmp_path):
+    pytest.importorskip("roadrunner")
+    path = tmp_path / "m.xml"
+    path.write_text(START_SBML)
+    model = bngsim.Model.from_sbml(str(path), sbml_test_suite=True)
+    r = bngsim.Simulator(model, method="ode").run(t_span=(0, 1), n_points=11)
+    v = r.check(["second_engine"])["checks"][0]
+    assert v["status"] == "pass", v
+
+
+def _suite_runner(runner: Path, suite: Path, results: Path, *args: str, env_value=None):
+    import os
+
+    env = {k: v for k, v in os.environ.items() if k != ENV}
+    env["SBML_TEST_SUITE_DIR"] = str(suite)
+    if env_value is not None:
+        env[ENV] = env_value
+    return subprocess.run(
+        [
+            sys.executable,
+            str(runner.parent / "run.py"),
+            "--mode",
+            "correctness",
+            "--engines",
+            "bngsim",
+            "--results-dir",
+            str(results),
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        env=env,
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "env_value", "suite_mode", "status"),
+    [
+        ((), None, False, "value_mismatch"),
+        (("--sbml-test-suite",), None, True, "pass"),
+        ((), "1", True, "pass"),
+    ],
+    ids=["own", "flag", "variable"],
+)
+def test_the_harness_says_which_conventions_it_graded_in(
+    one_case_suite, tmp_path, args, env_value, suite_mode, status
+):
+    """run.py followed the variable case by case and its results did not say
+    so: the same case was value_mismatch with it unset and pass with it at 1."""
+    runner = _testrunner()
+    run = _suite_runner(runner, one_case_suite, tmp_path / "out", *args, env_value=env_value)
+    assert run.returncode == 0, run.stdout + run.stderr
+    d = json.loads((tmp_path / "out" / "sbml_test_suite_results.json").read_text())
+    assert d["sbml_test_suite"] is suite_mode
+    assert d["cases"][0]["bngsim_status"] == status
+    assert ("6.02214179e23" in run.stdout) is suite_mode
+
+
+def test_the_harness_refuses_a_value_of_the_variable_bngsim_does_not_take(
+    one_case_suite, tmp_path
+):
+    runner = _testrunner()
+    run = _suite_runner(runner, one_case_suite, tmp_path / "out", env_value="true")
+    assert run.returncode == 2
+    assert f"{ENV}='true'" in run.stdout
+
+
+def test_the_wrapper_refuses_a_value_of_the_variable_bngsim_does_not_take(
+    one_case_suite, tmp_path
+):
+    """The official runner's wrapper failed every case closed instead: no CSV,
+    exit 0 and nothing said, so the runner showed the whole suite failed with
+    no hint why."""
+    import os
+
+    runner = _testrunner()
+    out = tmp_path / "out"
+    out.mkdir()
+    for value, code in (("true", 2), ("1", 0)):
+        run = subprocess.run(
+            [sys.executable, str(runner / "bngsim_wrapper.py"), str(one_case_suite)]
+            + ["00001", str(out), "3", "2"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=300,
+            env={**os.environ, ENV: value},
+        )
+        assert run.returncode == code, run.stderr
+        assert (f"{ENV}='true'" in run.stderr) is (code == 2)
+        assert (out / "00001.csv").is_file() is (code == 0)
+
+
+#: S decays at k from 1; at t = 5 an event sets it to avogadro*1e-24.
+EVENT_SBML = (
+    f'{_HDR}<model id="m"><listOfCompartments><compartment id="C" size="1" '
+    'spatialDimensions="3" constant="true"/></listOfCompartments><listOfSpecies>'
+    '<species id="S" compartment="C" initialConcentration="1" hasOnlySubstanceUnits="false" '
+    'boundaryCondition="false" constant="false"/></listOfSpecies><listOfParameters>'
+    '<parameter id="k" value="0.1" constant="true"/></listOfParameters><listOfReactions>'
+    '<reaction id="R1" reversible="false"><listOfReactants>'
+    '<speciesReference species="S" stoichiometry="1" constant="true"/></listOfReactants>'
+    f"<kineticLaw>{_MATH}<apply><times/><ci>k</ci><ci>S</ci><ci>C</ci></apply></math>"
+    '</kineticLaw></reaction></listOfReactions><listOfEvents><event id="E" '
+    'useValuesFromTriggerTime="true"><trigger initialValue="false" persistent="true">'
+    f"{_MATH}<apply><geq/>{_TIME}<cn>5</cn></apply></math></trigger>"
+    '<listOfEventAssignments><eventAssignment variable="S">'
+    f"{_MATH}<apply><times/>{_AVO}<cn>1e-24</cn></apply></math></eventAssignment>"
+    "</listOfEventAssignments></event></listOfEvents></model></sbml>"
+)
+
+
+@pytest.mark.parametrize("value", [None, "1"])
+def test_a_converted_event_writes_the_value_the_model_ran(tmp_path, monkeypatch, value):
+    """Under the variable the converter wrote the SI value for avogadro in an
+    event's value, setConcentration 0.602214076, while the model it converted
+    set S to 0.602214179."""
+    from bngsim.convert import sbml_to_bngl
+
+    if value is not None:
+        monkeypatch.setenv(ENV, value)
+    path = tmp_path / "ev.xml"
+    path.write_text(EVENT_SBML)
+    ran = bngsim.Simulator(bngsim.Model.from_sbml(str(path)), method="ode").run(
+        t_span=(0, 10), n_points=11
+    )
+    dose = float(ran.species["S"][5])
+    assert dose == pytest.approx((SPEC if value else SI) * 1e-24, rel=1e-12)
+    text = sbml_to_bngl(path, strict=False, t_span=(0, 10), n_points=11).output_text
+    assert f'setConcentration("@comp1:S()",{dose!r})' in text
+    assert f"atol=>{dose * 1e-8!r}" in text

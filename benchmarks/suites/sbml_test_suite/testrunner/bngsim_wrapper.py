@@ -144,7 +144,19 @@ def main(argv) -> int:
             "usage: bngsim_wrapper.py <suite_dir> <case_id> <out_dir> <level> <version>\n"
         )
         return 2
-    return run_case(argv[1], argv[2], argv[3], argv[4], argv[5])
+    # A value of BNGSIM_SBML_TEST_SUITE bngsim refuses failed every case's load,
+    # which run_case fails closed on: every case came out with no CSV, exit 0
+    # and nothing said (GH #2196). score.py and export_results.py refuse it at
+    # startup; so does this, with the message.
+    from bngsim._exceptions import UsageError
+    from bngsim._sbml_loader import _sbml_test_suite_mode
+
+    try:
+        suite = _sbml_test_suite_mode(None)
+    except UsageError as e:
+        sys.stderr.write(f"bngsim_wrapper.py: {e}\n")
+        return 2
+    return run_case(argv[1], argv[2], argv[3], argv[4], argv[5], sbml_test_suite=suite)
 
 
 if __name__ == "__main__":
