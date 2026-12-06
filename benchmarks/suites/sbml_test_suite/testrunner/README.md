@@ -91,7 +91,9 @@ In the runner (GUI *Preferences → wrappers*, or a headless wrapper config):
 
 The shim runs `bngsim_wrapper.py` with `bngsim/.venv/bin/python`; override with
 `BNGSIM_PYTHON=/path/to/python`. For results to submit, start the runner with
-`BNGSIM_SBML_TEST_SUITE=1` in its environment (§F); the shim passes it on. The wrapper is **fail-closed**: on any load
+`BNGSIM_SBML_TEST_SUITE=1` in its environment (§F); the shim passes it on. Any
+other value but `0` or nothing stops the wrapper with the message and exit 2,
+before it runs the case. The wrapper is **fail-closed**: on any load
 refusal, simulation failure, or internal error it writes no CSV (→ `Unsupported`
 if the case matches a declared tag, else `Error`), and it never fabricates a
 column (a variable it cannot report is omitted → `NoMatch` via
@@ -173,7 +175,8 @@ BNGSIM_SBML_TEST_SUITE=1 <official runner>   # the wrapper's template takes no f
 Each loads every case with `Model.from_sbml(..., sbml_test_suite=True)`. Both
 scripts print the conventions they used and record them
 (`"sbml_test_suite": true` in `score_results.json` and `_export_summary.json`),
-and the export's printed description names them. Nothing else changes:
+and the export's printed description names them. So does the fair harness,
+`../run.py --sbml-test-suite`, in `sbml_test_suite_results.json`. Nothing else changes:
 simultaneous events of equal priority keep bngsim's seeded random draw, which is
 what the suite's `RandomEventExecution` models check for (each tests its own
 record of the draws, and an order fixed in advance fails them). All 13 such

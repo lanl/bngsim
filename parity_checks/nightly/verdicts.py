@@ -272,7 +272,8 @@ def _source_meta(kind: str, payload: dict) -> dict:
             out["cpu"] = cpu  # wall time is only comparable on the same CPU model
         return out
     if kind == "sbml-suite":
-        return {k: payload[k] for k in ("n_cases", "n_in_scope", "engines") if k in payload}
+        keep = ("n_cases", "n_in_scope", "engines", "sbml_test_suite")
+        return {k: payload[k] for k in keep if k in payload}
     return {
         "summary": {k: v for k, v in (payload.get("summary") or {}).items() if k != "by_test_tag"}
     }
@@ -298,6 +299,16 @@ def extract(kind: str, report_paths, suite: str, provenance: dict | None = None)
     phases_seen: set[str] = set()
     for path in report_paths:
         payload = json.loads(Path(path).read_text())
+        if kind == "sbml-suite" and payload.get("sbml_test_suite"):
+            # The baselines hold bngsim's own conventions, where 00960, 00961
+            # and 01323 miss: the suite's would read as three improvements to
+            # record, and the baseline that recorded them as three regressions
+            # on every run without them (GH #2196).
+            raise ValueError(
+                f"{path} was graded in the SBML Test Suite's conventions "
+                "(run.py --sbml-test-suite or BNGSIM_SBML_TEST_SUITE=1); the verdicts "
+                "and their baselines hold bngsim's own. Run it again without them."
+            )
         part = EXTRACTORS[kind](payload)
         if kind == "core":
             phases_seen |= _core_phases_seen(payload)

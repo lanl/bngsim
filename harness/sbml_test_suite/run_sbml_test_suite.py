@@ -106,10 +106,26 @@ def _kernel():
     return _kernel_module
 
 
+_suite_mode: bool | None = None
+
+
+def _sbml_test_suite() -> bool:
+    """The conventions every bngsim load here follows: BNGSIM_SBML_TEST_SUITE's,
+    read once (GH #2177, #2196); a value bngsim refuses stops the run."""
+    global _suite_mode
+    if _suite_mode is None:
+        from bngsim._sbml_loader import _sbml_test_suite_mode
+
+        _suite_mode = _sbml_test_suite_mode(None)
+    return _suite_mode
+
+
 def _graded(case_dir, case_id, engines):
     """Score one case for BNGsim and *engines* through the kernel, in this
     script's result shape (``tags`` as a dict, per-engine ``<eng>_*`` keys)."""
-    r = _kernel().run_case(case_dir, case_id, ["bngsim", *engines])
+    r = _kernel().run_case(
+        case_dir, case_id, ["bngsim", *engines], sbml_test_suite=_sbml_test_suite()
+    )
     out = {
         "case": case_id,
         "status": r["status"],
@@ -498,6 +514,7 @@ def main():
     # Save JSON
     output = {
         "engines": sorted(engines),
+        "sbml_test_suite": _sbml_test_suite(),
         "summary": engine_summaries,
         "candidates": candidates_results if candidates_results else None,
         "tags": {

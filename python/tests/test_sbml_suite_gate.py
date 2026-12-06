@@ -14,6 +14,7 @@ itself on every leg of python-tests.yml.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -179,6 +180,51 @@ def test_it_records_a_baseline_then_holds_the_run_to_it(suite, tmp_path, capsys)
     assert V.load_verdicts(fresh)["cases"]["90002"]["outcome"] == "value_mismatch"
 
 
+_AVO = (
+    '<csymbol encoding="text" '
+    'definitionURL="http://www.sbml.org/sbml/symbols/avogadro">avogadro</csymbol>'
+)
+_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+
+
+def test_the_gate_runs_in_bngsims_own_conventions_whatever_the_variable_says(
+    suite, tmp_path, monkeypatch, capsys
+):
+    """A case graded against the spec's avogadro, as 00960, 00961 and 01323 are:
+    x' = avogadro*1e-24 misses its reference in bngsim's conventions and meets it
+    in the SBML Test Suite's. With BNGSIM_SBML_TEST_SUITE=1 exported the gate
+    passed it on to run.py, called the case an improvement to record, and the
+    baseline that recorded it read as a regression on every run without it
+    (GH #2196)."""
+    d = suite / "90003"
+    d.mkdir()
+    (d / "90003-sbml-l3v2.xml").write_text(
+        '<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">'
+        '<model id="m"><listOfParameters><parameter id="x" value="0" constant="false"/>'
+        f'</listOfParameters><listOfRules><rateRule variable="x">{_MATH}<apply><times/>'
+        f"{_AVO}<cn>1e-24</cn></apply></math></rateRule></listOfRules></model></sbml>"
+    )
+    (d / "90003-model.m").write_text(
+        "componentTags: CSymbolAvogadro, Parameter, RateRule\n"
+        "testTags: NonConstantParameter\ntestType: TimeCourse\n"
+    )
+    (d / "90003-settings.txt").write_text(
+        "start: 0\nduration: 1\nsteps: 2\nvariables: x\n"
+        "absolute: 1e-15\nrelative: 1e-9\namount:\nconcentration:\n"
+    )
+    rows = "".join(f"{t},{6.02214179e23 * 1e-24 * t!r}\n" for t in (0.0, 0.5, 1.0))
+    (d / "90003-results.csv").write_text("time,x\n" + rows)
+
+    monkeypatch.delenv("BNGSIM_SBML_TEST_SUITE", raising=False)
+    baseline = tmp_path / "baseline.json"
+    assert _gate(suite, baseline, "--update-baseline") == 0
+    assert V.load_verdicts(baseline)["cases"]["90003"]["outcome"] == "value_mismatch"
+    monkeypatch.setenv("BNGSIM_SBML_TEST_SUITE", "1")
+    capsys.readouterr()
+    assert _gate(suite, baseline) == 0
+    assert "BNGSIM_SBML_TEST_SUITE is set" in capsys.readouterr().err
+
+
 def test_an_unrecorded_improvement_fails_with_the_command_that_records_it(suite, tmp_path, capsys):
     baseline = tmp_path / "baseline.json"
     assert _gate(suite, baseline, "--update-baseline") == 0
@@ -296,3 +342,21 @@ def test_a_recorded_refusal_reads_the_same_wherever_the_suite_is(tmp_path):
         errors.append(r["error"])
     assert errors[0] == errors[1]
     assert "AlgebraicRule" in errors[0] and str(tmp_path) not in errors[0]
+
+
+def test_a_report_graded_in_the_suites_conventions_makes_no_verdicts(tmp_path):
+    """The nightly extracts run.py's report into the verdicts its baseline holds,
+    in bngsim's own conventions; a report graded in the suite's read 00960,
+    00961 and 01323 as three improvements to record (GH #2196)."""
+    report = {"engines": ["bngsim"], "n_cases": 1, "cases": [{"case": "1", "status": "pass"}]}
+    path = tmp_path / "report.json"
+    for mode in (False, True):
+        path.write_text(json.dumps({**report, "sbml_test_suite": mode}))
+        if mode:
+            with pytest.raises(ValueError, match="SBML Test Suite's conventions"):
+                V.extract("sbml-suite", [path], "sbml_semantic")
+        else:
+            assert (
+                V.extract("sbml-suite", [path], "sbml_semantic")["source"]["sbml_test_suite"]
+                is False
+            )
