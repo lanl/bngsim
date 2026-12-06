@@ -7,20 +7,25 @@ which is on by default. On four BioModels with 1.3-2.2 MB sources (BIOMD00000004
 GCC 8.5 and 11 compile them in seconds. ``-Wno-free-nonheap-object`` skips the
 pass; ``-w`` does not. The pass also runs for ``-Wmismatched-dealloc`` and
 ``-Wmismatched-new-delete``, which ``-Wall`` turns on, so a ``CC`` that carries
-``-Wall`` brought it back; ``-Wno-all`` after it turns them off. GCC and Clang
-both know both options, so the command is the same whichever one ``cc`` is.
+``-Wall`` brought it back; ``-Wno-all`` after it turns them off. That also turns
+off the error GCC 14 and Clang 16 give for a call to an undeclared function, so
+``-Werror=implicit`` follows. GCC and Clang know all three options, so the
+command is the same whichever one ``cc`` is.
 
 A fake compiler that says it is GCC or Clang, as ``cc -dM -E`` says, and whose
 ``CC`` carries ``-Wall``, records what bngsim asks of it through ``compile_rhs``:
 the serial build, the sharded build and the toolchain probe. The compiler on the
-machine, where there is one, is asked to take the flags without a word, and,
-where it is a GCC with the pass, to say the pass is off under them.
+machine, where there is one, is asked to take the flags without a word, to refuse
+a call to an undeclared function, and, where it is GCC 12 or later, to say the
+pass is off under them.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import platform
+import re
 import shlex
 import subprocess
 import sys
@@ -30,8 +35,9 @@ import pytest
 from bngsim import Model
 from bngsim import _codegen as cg
 from bngsim import _codegen_toolchain as toolchain
+from bngsim._exceptions import CodegenBuildError
 
-FLAGS = ("-Wno-free-nonheap-object", "-Wno-all")
+FLAGS = ("-Wno-free-nonheap-object", "-Wno-all", "-Werror=implicit")
 
 _FAKE_CC = """\
 import json, os, sys
@@ -81,12 +87,16 @@ unix_only = pytest.mark.skipif(
 
 def _carries_flags(cmd: list[str]) -> bool:
     """The flags are there, and among the compile options: after the -O level,
-    before ``-shared``/``-c`` and the file names, and after a ``-Wall`` that
-    ``CC`` carries, which ``-Wno-all`` has to follow to undo."""
+    before ``-shared``/``-c`` and the file names, after a ``-Wall`` that ``CC``
+    carries, which ``-Wno-all`` has to follow to undo, and in their order, since
+    ``-Werror=implicit`` has to follow ``-Wno-all`` for Clang."""
     opt = next(i for i, tok in enumerate(cmd) if tok.startswith("-O"))
     end = next(i for i, tok in enumerate(cmd) if tok in ("-shared", "-c", "-fPIC"))
+    if not all(flag in cmd[opt:end] for flag in FLAGS):
+        return False
+    at = [cmd.index(flag) for flag in FLAGS]
     after = cmd.index("-Wall") if "-Wall" in cmd else -1
-    return all(flag in cmd[opt:end] and cmd.index(flag) > after for flag in FLAGS)
+    return at == sorted(at) and at[0] > after
 
 
 @pytest.fixture
@@ -217,6 +227,24 @@ def test_the_compiler_here_takes_them_without_a_word(tmp_path):
         assert flag.lower() not in said, result.stderr
 
 
+@pytest.mark.skipif(
+    _CC is None or Path(_CC[0]).stem.lower() == "cl",
+    reason="no C compiler" if _CC is None else "gcc/clang only",
+)
+def test_a_call_to_an_undeclared_function_does_not_build(tmp_path, monkeypatch):
+    """``-Wno-all`` would let it build on GCC 14 and Clang 16, which refuse it by
+    default, and older compilers only warn; the library would then fail to load.
+    ``-Werror=implicit`` makes it a failed build on every compiler, also with
+    ``-Wall`` in ``CC``."""
+    monkeypatch.setattr(cg, "CACHE_DIR", tmp_path)
+    monkeypatch.setenv("BNGSIM_CODEGEN_JOBS", "1")
+    monkeypatch.setenv("CC", shlex.join([*_CC, "-Wall"]))
+    src = "double bngsim_u(double x) { return bngsim_never_declared(x); }\n"
+    with pytest.raises(CodegenBuildError, match="bngsim_never_declared"):
+        cg.compile_rhs(src, "undeclared")
+    assert not list(tmp_path.glob(f"*{cg._shared_lib_suffix()}"))
+
+
 #: What a ``CC`` may carry: nothing, ``-Wall``, ``-Wall -Wextra``, and the
 #: warning set of a strict CFLAGS.
 _CC_WARNINGS = {
@@ -225,6 +253,16 @@ _CC_WARNINGS = {
     "Wall-Wextra": ["-Wall", "-Wextra"],
     "strict": ["-Wall", "-Wextra", "-Wpedantic", "-Wformat=2", "-Wshadow", "-Wconversion"],
 }
+
+
+def _gcc_major(compiler: list[str]) -> int:
+    """``__GNUC__`` as ``compiler`` defines it (Clang says 4)."""
+    result = subprocess.run(
+        [*compiler, "-dM", "-E", "-x", "c", os.devnull], capture_output=True, text=True, timeout=60
+    )
+    match = re.search(r"^#define __GNUC__ (\d+)$", result.stdout, re.M)
+    assert match, result.stdout + result.stderr
+    return int(match.group(1))
 
 
 def _access_pass(cmd: list[str]) -> set[str]:
@@ -245,13 +283,15 @@ def test_the_access_pass_is_off_whatever_cc_carries(tmp_path, words):
     or ``-Wmismatched-new-delete`` is on. ``-Wall`` turns on the last two, in C
     too, and C has no ``-Wno-mismatched-new-delete``, so only ``-Wno-all`` turns
     it off. Without the flags the pass is on, so this fails where they are not
-    there."""
+    there, and on a GCC that no longer lists the pass, where the test needs a
+    look."""
     if toolchain.is_clang(_CC):
         pytest.skip("has no access-analysis pass: the compiler is clang")
+    if _gcc_major(_CC) < 12:
+        pytest.skip("has no access-analysis pass: GCC before 12")
     c_path = tmp_path / "a.c"
     c_path.write_text("double bngsim_a(double x) { return x; }\n")
     so_path = tmp_path / f"a{cg._shared_lib_suffix()}"
     cmd = cg._build_compile_cmd(c_path, so_path, "-O1", [*_CC, *words])
-    if _access_pass([tok for tok in cmd if tok not in FLAGS]) != {"ON"}:
-        pytest.skip("has no access-analysis pass: GCC before 12")
+    assert _access_pass([tok for tok in cmd if tok not in FLAGS]) == {"ON"}
     assert _access_pass(cmd) == {"OFF"}

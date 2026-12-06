@@ -5683,11 +5683,26 @@ _FP_CONTRACT_OFF = "-ffp-contract=off"
 #: ``CC`` words, turns both off. ``gcc -fdump-passes`` shows the pass
 #: (``tree-waccess``) on or off. A ``CC`` that names ``-Wmismatched-dealloc``
 #: itself still runs it, since an option given by name outlasts ``-Wno-all``, and
-#: Clang does not know ``-Wno-mismatched-dealloc``. GCC and Clang both know the two
-#: options here, so every gcc/clang command carries them and the compiler is not
-#: asked which it is. They change nothing the compiler emits: the library is the
-#: one built without them.
-_CODEGEN_WARNING_FLAGS: tuple[str, ...] = ("-Wno-free-nonheap-object", "-Wno-all")
+#: Clang does not know ``-Wno-mismatched-dealloc``.
+#:
+#: ``-Wno-all`` also turns off ``-Wimplicit``, and with it the error GCC 14 and
+#: Clang 16 and later give for a call to a function nothing declared: a codegen
+#: mistake that wrote one would build, be cached, and fail to load ("undefined
+#: symbol") instead of failing the build, which falls back to the interpreter.
+#: ``-Werror=implicit`` comes after it, so that every compiler refuses such a
+#: source, older ones too. (Clang's error for a bare ``return;`` in a non-void
+#: function, in ``-Wreturn-type``, stays off: ``-Werror=return-type`` would also
+#: refuse a function that only might fall off its end.)
+#:
+#: GCC and Clang both know all three options, so every gcc/clang command carries
+#: them and the compiler is not asked which it is. For a source that builds
+#: without them they change nothing the compiler emits: the library is the same
+#: bytes.
+_CODEGEN_WARNING_FLAGS: tuple[str, ...] = (
+    "-Wno-free-nonheap-object",
+    "-Wno-all",
+    "-Werror=implicit",
+)
 
 
 def _frame_limit_flag() -> str:

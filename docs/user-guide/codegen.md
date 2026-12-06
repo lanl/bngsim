@@ -293,7 +293,9 @@ generated code frees no memory, so the warning cannot fire, and GCC 12 and later
 spent minutes on its analysis for some sources of 1 to 2 MB that GCC 11 and
 clang compile in well under a minute. It also adds `-Wno-all`, which undoes a
 `-Wall` in `CC`: `-Wall` turns on two more warnings that run the same analysis.
-So a `CC` with `-Wall` gets no `-Wall` warnings from generated code.
+So a `CC` with `-Wall` gets no `-Wall` warnings from generated code. And it adds
+`-Werror=implicit`, so that a call to a function nothing declared fails the
+build on every compiler, as it does by default on GCC 14 and clang 16 and later.
 
 ### Splitting and parallel compiles
 
