@@ -386,6 +386,20 @@ tracks, and the third over the whole suite.
     factors of either sign, kept whole only for three, or spread over a sum
     beside a factor to an odd power or to an even one, or kept whole beside
     an even one always; and a negative odd power read as not odd.
+  - The twelfth review's fixes (332a32d2), 24 changes, with two more for
+    the check that replaced two of them (0404f6fc): a pole a run crosses
+    never read as one, a root, a power that is not whole or one below 1, or
+    a function's body not read for one, or the mark not used where a pole
+    is set aside; `asinh` keeping a pole's value; a power whose exponent is
+    no number never or always a pole; an exponent read only where written
+    as a number, or one worked out as 0 read as no number; `root`'s step
+    where its degree changes sign dropped, read with no numerator, or read
+    as one a run crosses; a degree that is no number never a pole, or not
+    read as crossed; an odd degree not read as crossed; `logn`'s pole
+    dropped, read with no numerator, or read where its base is 0; a base to
+    a power that is no number not read, read as finite or as not 0 only, or
+    read where the exponent is a number too; and a divisor's or a base's
+    proof read for finite only.
 
   In the first eight sets, the tests fail under each but three. One is the
   rule that a `%`'s divisor be shown not 0 for the `%` to be finite:
@@ -511,6 +525,24 @@ tracks, and the third over the whole suite.
   points only, and `atanh` and `asinh` drawn. The ten of the fourteenth
   that the set carries survive as they did there.
 
+  In the sixteenth, ten survived at first. Tests added since catch six: a
+  root in a function's body not read, an exponent shown above 0 read as a
+  pole all the same, one worked out as 0 read as no number, `root`'s and
+  `logn`'s steps read with no numerator, and a degree that is no number
+  not read as one a run may cross. Each new case was worked out by hand:
+  `root(1 + abs(X - c), X - c)` is 1/e below c and e above, and
+  `logn(1 + abs(X - c), X/c)` is -c below c and c above. One more was a
+  base's second check for finite, which never decided anything, as being
+  shown not 0 already needs it shown finite. It is gone (0404f6fc), and
+  the two changes made to what replaced it are caught. Three survive. A
+  base read with a number exponent too changes nothing, as a number has no
+  sign surfaces. And a power that is not whole, or one below 1, not read as
+  a pole a run may cross: these read wide on purpose, and no form found
+  reads differently. ExprTk gives no number for such a power of a value
+  below 0, so a pole of order below 1 written with one needs `abs` or an
+  even power under it, beside a factor or a divisor that is 0 there, and
+  the reader of steps with no comparison already sees that.
+
 ## Running it
 
 ```bash
@@ -538,7 +570,7 @@ slowest engine checks 1.1 s.
 
 ## The last run
 
-At bbb8db19, 2026-12-06.
+At 0404f6fc, 2026-12-06.
 3,870 files, each once by content. 3,832 loaded; the engine refused the other
 38, 34 SBML models and four networks, as in the expression tree's run.
 
@@ -577,7 +609,8 @@ rule that a root of a product of factors of either sign is not drawn
 (bbb8db19), which costs 9 Hill-type ratios in m_39ec0edc, BIOMD0000000429,
 BIOMD0000000613 and BIOMD0000000636, counting both copies of each BioModel.
 For each, the pass cannot show the right-hand side continuous in general,
-and lists the safe reading.
+and lists the safe reading. The twelfth review's fixes (332a32d2, 0404f6fc)
+change no table.
 
 ### What the engine found
 

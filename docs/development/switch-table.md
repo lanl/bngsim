@@ -371,7 +371,10 @@ parameters followed. Anything it cannot show is a jump.
   falls from 1 to c, yet is a bend. Likewise `exp(0 - X)` is 0 past about
   X = 745, so `exp(0 - X)/exp(0 - X)` is 0/0 there. Without the kink or the
   `if` around it, such a value is not a number past that point, and a run
-  that reaches it names it.
+  that reaches it names it. Rounding is not read either: `erf(k)` is exactly
+  1 in a double for every k above about 5.9, so `tanh(1/(X - (c + 1 -
+  erf(k))))` then steps on X = c, yet a bend on X = c beside it stays a bend,
+  as for real numbers `1 - erf(k)` is never 0.
 
 So `if(X > c, X - c, 0)`, `if(X > c, X, c)`, `if(X > c, (X - c)^1.5, 0)`,
 `if(2*X > c, X - c/2, 0)`, `if(X^0.5 > c, X^0.5*(X^0.5 - c), 0)` and
