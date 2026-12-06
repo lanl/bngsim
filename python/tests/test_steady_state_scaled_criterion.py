@@ -1865,11 +1865,11 @@ def test_a_march_the_step_cannot_stop_returns_the_state_the_residual_test_passed
     # last digits. On x86-64 Linux, interpreted with the closed form it passes
     # (3.9e-10), and so does compiled with jacobian="fd" (1.8e-10). Interpreted
     # with jacobian="fd" it runs away (2.6e8), and so does compiled with the
-    # compiled closed form (4.6e17), never passing, so a forced codegen run had
-    # no passed state to return. So is the linear solver: the model's LU fill of
-    # 0.15 takes KLU by default since #2167, and on GitHub's runners (x86-64
-    # Linux and arm64 macOS) the interpreted march on KLU ran away (4.1e17), so
-    # the dense LU this was measured on is pinned too.
+    # compiled closed form (4.6e17, issue #2207), never passing, so a forced
+    # codegen run had no passed state to return. So is the linear solver: the
+    # model's LU fill of 0.15 takes KLU by default since #2167, and on GitHub's
+    # runners (x86-64 Linux and arm64 macOS) the interpreted march on KLU ran
+    # away (4.1e17), so the dense LU this was measured on is pinned too.
     path = str(data_dir / "BIOMD0000000463.xml")
     ss = bngsim.Simulator(
         bngsim.Model.from_sbml(path), method="ode", codegen=False, force_dense_linear_solver=True
@@ -1878,6 +1878,25 @@ def test_a_march_the_step_cannot_stop_returns_the_state_the_residual_test_passed
     assert ss.residual < 1e-9
     assert np.min(ss.concentrations) > -1e-6
     assert ss.continued_run_distance > 1.0
+
+
+# The same model on the default route, which compiles it since #2167. On the
+# compiled right-hand side the march runs away (residual 4.6e17, a species at
+# -8.5e5) on the dense LU and on KLU alike, where the interpreter's stays at the
+# state the residual test passed (8.3e-10). Kept here so that the default route
+# has a test of this; not strict, since it passes where the march does not run
+# away.
+@pytest.mark.xfail(
+    strict=False,
+    reason="issue #2207: on the compiled right-hand side the march runs away from "
+    "the state the residual test passed",
+)
+def test_the_default_route_returns_the_state_the_residual_test_passed(data_dir):
+    path = str(data_dir / "BIOMD0000000463.xml")
+    ss = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode").steady_state()
+    assert not ss.converged
+    assert ss.residual < 1e-9
+    assert np.min(ss.concentrations) > -1e-6
 
 
 BASIN_BESIDE_A_LOPSIDED_LAW_ANT = """model bs
