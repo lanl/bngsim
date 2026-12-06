@@ -16,6 +16,9 @@ default.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import bngsim
 import numpy as np
@@ -243,3 +246,92 @@ def test_the_event_order_is_a_draw_the_seed_moves():
         for seed in (1, 2)
     }
     assert not np.array_equal(q[1], q[2])
+
+
+# ─── The command ─────────────────────────────────────────────────────────────
+
+
+def _bngsim(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    import os
+
+    full = {k: v for k, v in os.environ.items() if k != ENV}
+    full.update(env or {})
+    return subprocess.run(
+        [sys.executable, "-m", "bngsim", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        env=full,
+    )
+
+
+@pytest.fixture
+def sbml_file(tmp_path: Path) -> str:
+    path = tmp_path / "avogadro.xml"
+    path.write_text(AVOGADRO_SBML)
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--sbml-test-suite", "run"),
+        ("run", "--sbml-test-suite"),
+    ],
+)
+def test_the_command_takes_the_flag_before_or_after_the_command(sbml_file, args):
+    run = _bngsim(*args, sbml_file, "--t-end", "1", "--n-points", "2", "--json")
+    assert run.returncode == 0, run.stderr
+    d = json.loads(run.stdout)
+    assert d["record"]["model"]["sbml_test_suite"] is True
+    assert d["record"]["run"]["parameters"]["p"] == SPEC
+
+
+def test_the_command_runs_in_bngsims_conventions_without_it(sbml_file):
+    run = _bngsim("run", sbml_file, "--t-end", "1", "--n-points", "2", "--json")
+    assert run.returncode == 0, run.stderr
+    d = json.loads(run.stdout)
+    assert "sbml_test_suite" not in d["record"]["model"]
+    assert d["record"]["run"]["parameters"]["p"] == SI
+
+
+def test_inspect_says_so(sbml_file):
+    run = _bngsim("--sbml-test-suite", "inspect", sbml_file)
+    assert run.returncode == 0, run.stderr
+    assert "SBML Test Suite's conventions" in run.stdout
+
+
+@pytest.mark.parametrize("command", [("doctor",), ("examples",), ("guide",)])
+def test_a_command_that_loads_no_model_refuses_the_flag(command):
+    run = _bngsim("--sbml-test-suite", *command, "--json")
+    assert run.returncode == 2, run.stderr
+    assert run.stdout == ""
+    error = json.loads(run.stderr)
+    assert "--sbml-test-suite" in error["message"]
+
+
+def test_a_network_refuses_the_flag(tmp_path):
+    net = tmp_path / "a.net"
+    net.write_text(
+        "begin parameters\n    1 k 1\nend parameters\n"
+        "begin species\n    1 A() 1\nend species\n"
+        "begin reactions\n    1 1 0 k\nend reactions\n"
+    )
+    run = _bngsim("--sbml-test-suite", "run", str(net), "--t-end", "1", "--json")
+    assert run.returncode == 2, run.stderr
+    error = json.loads(run.stderr)
+    assert error["code"] == "usage.invalid_argument"
+    assert error["details"]["argument"] == "--sbml-test-suite"
+
+
+def test_the_flag_leaves_the_variable_as_it_found_it(sbml_file, monkeypatch):
+    import os
+
+    from bngsim import _cli
+
+    assert _cli.main(["--sbml-test-suite", "inspect", sbml_file, "--json"]) == 0
+    assert ENV not in os.environ
+    monkeypatch.setenv(ENV, "0")
+    assert _cli.main(["--sbml-test-suite", "inspect", sbml_file, "--json"]) == 0
+    assert os.environ[ENV] == "0"
