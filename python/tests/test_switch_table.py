@@ -1095,12 +1095,20 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         # c, and 1/max(X - c, 1) has none.
         (["if(X > c, X - c, 0) + tanh(1/max(X - c, -1))"], (), ["jump", "bend"]),
         (["if(X > c, X - c, 0) + tanh(1/max(X - c, 1))"], (), ["bend", "bend"]),
+        # 1 - abs(X - c) is 1 - (X - c) or 1 + (X - c): 0 where X is c + 1
+        # or c - 1.
+        (["if(X > c - 1, X - c + 1, 0) + tanh(1/(1 - abs(X - c)))"], (), ["jump", "bend"]),
+        (["if(X > c + 1, X - c - 1, 0) + tanh(1/(1 - abs(X - c)))"], (), ["jump", "bend"]),
+        # Below 0 wherever it is finite, as 1 + exp(X) is above it.
+        (["max(0, X - Y) + tanh(1/(-1 - exp(X)))"], (), ["bend"]),
         # A divisor that holds the bend's own node is read with the node's
         # value, the same from either side on the surface: 1 + max(0, X - c)
         # is 1 on X = c, and exp(max(0, X - c)) - 2 is -1.
         (["max(0, X - c) + tanh(1/(1 + max(0, X - c)))"], (), ["bend", "bend"]),
         (["max(0, X - c) + tanh(1/(exp(max(0, X - c)) - 2))"], (), ["bend", "bend"]),
         (["max(0, X - c) + Y/(1 + max(0, Y - d))"], (), ["bend", "bend"]),
+        # On X = Y, where X is no value of parameters alone: exp(0) - 2.
+        (["max(0, X - Y) + tanh(1/(exp(max(0, X - Y)) - 2))"], (), ["bend", "bend"]),
         # Steps written with no comparison and no pole that changes sign: a
         # quotient by what is never below 0 (x/sqrt(x^2) is -1 below 0 and 1
         # above), in any spelling of the root; atan2 across its cut, and at
@@ -1124,6 +1132,15 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["if(X > c, X - c, 0) + tanh(1/(X^k - c^k))"], (), ["jump"]),
         (["if(2*X > c, 2*X - c, 0) + tanh(1/(exp(X) - exp(c/2)))"], (), ["jump"]),
         (["if(X > c, X - c, 0) + tanh(1/(delay(X, d) - c))"], (), ["jump"]),
+        # A function the model does not define may read X as it likes.
+        (["if(X > c, X - c, 0) + tanh(1/g(X))"], (), ["jump"]),
+        # A pole that reaches the right-hand side is a singularity of the
+        # model, whatever writes it: the run is not finite beside X = c.
+        (["(X - c)^(-1)", "if(X > c, X - c, 0)"], (), ["bend"]),
+        (["cot(X - c)", "if(X > c, X - c, 0)"], (), ["bend"]),
+        # sign(X - d)/X: infinite at 0, where its numerator is d, but -1/d
+        # below d and 1/d above, where its numerator is 0 with its divisor.
+        (["sqrt((X - d)^2)/(X^2 - d*X)", "if(X > d, X - d, 0)"], (), ["jump"]),
         (["if(time() > c, time() - c, 0) + tanh(1/(exp(k*time()) - exp(k*c)))"], (), ["jump"]),
     ],
 )

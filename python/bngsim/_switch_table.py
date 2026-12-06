@@ -2775,20 +2775,15 @@ def _steps_on(steps: list[_Step], s: _Site, g: _Poly, model: _Model) -> bool:
 def _apart(z: _Poly, comp: _Component, model: _Model) -> bool:
     """Whether a step's surface ``z = 0`` meets the component only on a set
     of measure zero, as ``z`` reads no species, and not time, that the
-    component reads, and holds no step, clamp or choice that may hold it at
-    0 over a region (:meth:`_Model.smooth`). ``tanh(1/(Y - d))`` steps where
-    Y is d, and a run crosses X = c, or t = c, where Y is d only by chance,
-    however Y is written. A ``z`` 0 over a region of what it reads divides
-    by 0 there: the model's singularity (see "Surfaces")."""
-    reads: set = set()
-    for m in comp.poly:
-        for f, _ in m:
-            if not model.is_constant(f):
-                reads |= model.support(f)
+    component reads, and neither may read what is not known (a function the
+    model does not define, called with an argument: ``g(X)``).
+    ``tanh(1/(Y - d))`` steps where Y is d, and a run crosses X = c, or
+    t = c, where Y is d only by chance, however Y is written. A ``z`` 0 over
+    a region of what it reads (``floor(Y) - k``) divides by 0 there, or 0 by
+    0: the model's singularity (see "Surfaces")."""
+    reads = model.poly_support(comp.poly)
     return all(
-        model.is_constant(f) or (model.smooth(f) and not model.support(f) & reads)
-        for m in z
-        for f, _ in m
+        not model.support(f) or not _meets(model.support(f), reads) for m in z for f, _ in m
     )
 
 

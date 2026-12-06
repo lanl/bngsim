@@ -199,7 +199,10 @@ parameters followed. Anything it cannot show is a jump.
   no switch's kind to show. Nor is one whose surface reads no species, and
   not time, that the bend's surface reads, however it is written
   (`tanh(1/(Y + sqrt(Y^2 + d)))` beside `if(X > c, X - c, 0)`): a run
-  crosses X = c where Y is at the step only by chance. Where the bend's
+  crosses X = c where Y is at the step only by chance. That needs what
+  each reads to be known: a function the model calls but does not define,
+  called with an argument, may read anything, so `tanh(1/g(X))` beside
+  `if(X > c, X - c, 0)` is a jump. Where the bend's
   surface holds a species, or time, at a value of parameters alone, each
   smooth function of it is read at that value: on X = c,
   `tanh(1/(X^k + d))` steps only where c^k + d is 0, a quantity of
