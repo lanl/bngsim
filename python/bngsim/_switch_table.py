@@ -1252,7 +1252,10 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
     ``X = c`` reads and meets it only by chance where Y moves; ``k*Y + c``
     has not, as both are 0 where k and c are; and ``Y + X - c`` has not, as
     it is Y on the surface, and a run may hold Y at 0. Nor has ``Y`` where a
-    reaction turns X into Y, as Y is then X + Y less c, any value."""
+    reaction turns X into Y, as Y is then X + Y less c, any value; nor has
+    ``time() - d`` on ``Y = c`` where a reaction makes Y with a clock, as Y
+    is then its start plus a rate times time, and crosses c at one instant,
+    any instant."""
     if not q or not _finite_on(q, comp, model, depth):
         return False
     deferred = model.deferred
@@ -1280,6 +1283,8 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
     # A quantity that reads what the surface reads is read for every value
     # at which a run may hold its other species (:func:`_held_factor`).
     held = _shares_moving(q, comp.poly, model)
+    reads = _what_moves(comp.support, model)
+    at_one_time = held and (reads is None or ("t",) in _tied_moves(reads, model))
     candidates = sorted(
         {
             f
@@ -1294,7 +1299,9 @@ def _nonzero_on(q: _Poly, comp: _Component, model: _Model, depth: int) -> bool:
             continue
         if not total:
             return False
-        if _free(total, comp, model) and _some_coefficient_nonzero(total, model, held):
+        if _free(total, comp, model) and _some_coefficient_nonzero(
+            total, model, held, at_one_time
+        ):
             return True
     return False
 
@@ -1311,16 +1318,24 @@ def _params_nonzero(q: _Poly, model: _Model) -> bool:
     )
 
 
-def _some_coefficient_nonzero(total: _Poly, model: _Model, held: bool = False) -> bool:
+def _some_coefficient_nonzero(
+    total: _Poly, model: _Model, held: bool = False, at_one_time: bool = False
+) -> bool:
     """Whether ``total``, read as a polynomial in what is not a quantity of
     parameters alone, has a coefficient shown not 0 for every value of the
     parameters (:func:`_params_nonzero`): ``X*Y + k`` has (the 1 of
     ``X*Y``), ``k*Y`` and ``c - d`` have not. With ``held``, a factor a run
     may hold (:func:`_held_factor`) is read into the coefficients, so ``Y``
-    and ``X*Y`` have none shown not 0, and ``X + Y`` has (the 1 of ``X``)."""
+    and ``X*Y`` have none shown not 0, and ``X + Y`` has (the 1 of ``X``).
+    With ``at_one_time``, so is time: on a surface a run crosses at one
+    instant, any instant, time is a value as a held species is."""
 
     def coefficient(f: tuple) -> bool:
-        return model.is_constant(f) or (held and _held_factor(f, model))
+        return (
+            model.is_constant(f)
+            or (held and _held_factor(f, model))
+            or (at_one_time and f == ("t",))
+        )
 
     groups: dict[_Monomial, _Poly] = {}
     for m, c in total.items():
@@ -1585,8 +1600,12 @@ class _Model:
 
     def held(self, i: int) -> bool:
         """Whether species ``i`` is a clock at rate 0: no reaction changes it,
-        so it holds its start, any value, between events, as a parameter
-        does."""
+        so it holds its start, any value, between events. It is read as a
+        species of its own, which no run ties to another or to time: a
+        quantity that reads it may be held at any value where a surface that
+        does not read it is crossed (:func:`_held_factor`), and a surface that
+        reads it is read across, as the form it writes, though a run crosses
+        it only at an event (``min(Z*c, Z*d)/Z`` steps at Z = 0)."""
         clock = self.clocks.get(i)
         return clock is not None and not clock.made
 
@@ -1807,15 +1826,11 @@ class _Model:
             index = self.tables[name].index
             return frozenset((("t",),)) if index is None else self._name_support(index)
         if name in self.observables:
-            entries = self.observables[name]
-            species = frozenset(("x", i) for i, _ in entries if not self.held(i))
+            species = frozenset(("x", i) for i, _ in self.observables[name])
             if species:
                 return species
-            if entries:
-                return frozenset()  # a sum of clocks at rate 0
         elif name in self.species_index:
-            i = self.species_index[name]
-            return frozenset() if self.held(i) else frozenset((("x", i),))
+            return frozenset((("x", self.species_index[name]),))
         return frozenset((("n", name),))
 
     def poly_support(self, p: _Poly) -> frozenset:
@@ -1902,8 +1917,6 @@ class _Model:
         if name in self.observables:
             form: dict = {}
             for i, w in self.observables[name]:
-                if self.held(i):
-                    continue  # its start, a constant: no part of what moves
                 key = self._read_as(i)
                 form[key] = form.get(key, 0.0) + float(w)
             return form or {("n", name): 1.0}
@@ -1912,7 +1925,7 @@ class _Model:
         return {("n", name): 1.0}
 
     def _read_as(self, i: int) -> tuple:
-        return ("t",) if i in self.clocks else ("x", i)
+        return ("t",) if i in self.clocks and not self.held(i) else ("x", i)
 
 
 _NO_SWITCHES: Mapping[int, tuple] = MappingProxyType({})
@@ -2644,9 +2657,9 @@ def _pole_terms(g: _Poly, model: _Model) -> list[_Poly]:
 
 def _param_factor(f: tuple, model: _Model) -> bool:
     """Whether a factor is a quantity of parameters alone, which a run holds
-    at one value: it depends on nothing that moves (a parameter, a clock at
-    rate 0, a step, clamp or choice of them), or it is a built-in of numbers
-    alone (``sin(0)``)."""
+    at one value: it depends on nothing that moves (a parameter, a step,
+    clamp or choice of them), or it is a built-in of numbers alone
+    (``sin(0)``)."""
     support = model.support(f)
     if not support:
         return True
@@ -2695,7 +2708,7 @@ def _constant_finite(f: tuple, e: float, model: _Model, depth: int = 0) -> bool:
     wherever its arguments are, as :func:`_atom_finite_on` reads one, with an
     argument a pole is at shown not 0 for every value of them. ``cot(k)``,
     ``tgamma(k)``, ``k^n`` and ``root(k, -1)`` are not, each infinite where k
-    is 0. A parameter's value, and a clock's at rate 0, is finite."""
+    is 0. A parameter's value is finite."""
     if depth > _MAX_DEPTH:
         return False
     if e < 0 and not _params_nonzero(_base(f), model):
@@ -2988,10 +3001,11 @@ def _tied_moves(a: frozenset, model: _Model) -> frozenset:
 def _what_moves(support: frozenset, model: _Model) -> frozenset | None:
     """A support as what moves apart: each species not a clock by itself,
     and time and the clocks as one, as a clock is its start plus its rate
-    times time. ``None`` where it may be anything."""
+    times time. A clock at rate 0 is a species by itself (:meth:`_Model.held`).
+    ``None`` where it may be anything."""
     out = set()
     for e in support:
-        if e == ("t",) or (e[0] == "x" and e[1] in model.clocks):
+        if e == ("t",) or (e[0] == "x" and e[1] in model.clocks and not model.held(e[1])):
             out.add(("t",))
         elif e[0] == "x":
             out.add(e)

@@ -445,6 +445,35 @@ def test_a_clock_is_not_read_as_free_of_time(text, kind):
     assert _table(text, **_CLOCK)[0].kind == kind
 
 
+@pytest.mark.parametrize(
+    ("rate", "reads", "kind"),
+    [
+        # A surface on Z is read across, as the form it writes: no run crosses
+        # it between events, so a jump there costs a run nothing. Each of these
+        # steps on it, at Z = 0, or at Z = c where k is 0.
+        ("min(Z*c, Z*d)/Z", "clock", "jump"),
+        ("min(c*Z/(k + Z), d*Z/(n + Z))*k/Z", "clock", "jump"),
+        ("if(Z > c, Z - c, 0) + tanh((Z - c)/k)", "clock", "jump"),
+        ("if(Z > c, 1 - exp(-(Z - c)/k), 0)", "clock", "jump"),
+        ("max(0, Z - c)", "clock", "bend"),
+        # Read where X or time is crossed, Z may be held at any value, 0 among
+        # them; it does not move with time.
+        ("if(X > c, X - c, 0) + tanh((X - c)/Z)", "state", "jump"),
+        ("if(time() > d, time() - d, 0) + tanh((time() - d)/Z)", "time", "jump"),
+        ("if(time() > d, (time() - d)/(Z + time() - d), 0)", "time", "jump"),
+        ("max(0, time() - d)*Z/(k + Z)", "time", "bend"),
+        ("if(X > c, X - c, 0)*Z/(k + Z)", "state", "bend"),
+    ],
+)
+def test_a_clock_at_rate_0_is_held_where_it_is_read_and_read_across_where_it_is_crossed(
+    rate, reads, kind
+):
+    # Z is a species no reaction changes: a clock at rate 0, which holds its
+    # start, any value, between events.
+    (s,) = _table(rate, species=("X", "Y", "Z"))
+    assert (s.reads, s.kind) == (reads, kind)
+
+
 def test_a_comparison_that_decides_no_if_is_a_jump():
     # Its value, 1 or 0, is what the expression reads.
     assert _one("k*(X > c)").kind == "jump"
@@ -1473,6 +1502,16 @@ def test_a_model_table_whose_index_has_a_pole_steps_where_it_changes_sign(rate, 
         "if(X > c, (X - c)/(Y + X - c), 0)",
         "if(X > c, X - c, 0) + tanh((X - c)/Y)",
         "if(max(X - c, 0) > Y, 1, 0)",
+        # 0 where Y is held at or below d.
+        "if(X > c, X - c, 0) + tanh((X - c)/if(Y > d, Y - d, 0))",
+        # root(k, n) is 1/k where n is -1.
+        "exp(min(1, (X - c)*root(k, n)))",
+        "if(X > c, X - c, 0) + tanh((X - c)*root(Y, n))",
+        # 0 for every t where k is 0, or where a run holds Y at 0.
+        "if(X > c, 1 - exp(-(X - c)/atan(k*time())), 0)",
+        "if(X > c, 1 - exp(-(X - c)/sin(Y*time())), 0)",
+        "if(X > c, 1 - exp(-(X - c)/k^time()), 0)",
+        "if(X > c, X - c, 0) + tanh((X - c)/log(1 + k*time()))",
     ],
 )
 def test_a_bend_is_a_jump_where_some_value_of_the_parameters_or_starts_makes_a_step(rate):
@@ -1501,6 +1540,18 @@ def test_a_bend_is_a_jump_where_some_value_of_the_parameters_or_starts_makes_a_s
         "max(0, X - c)/(1 + Y^2)",
         "if(X > c, (X - c)^2, 0)/(k^2 + 1)",
         "if(X > c, X - c, 0)*Y/(k + Y)",
+        # Where Y + k is 0, (Y + k)^(-1) is infinite, and (X - c) over it is 0.
+        "if(X > c, 1 - exp(-(X - c)/((Y + k)^(-1))), 0)",
+        # tanh steps where k*Y + n changes sign, a surface X = c meets only by
+        # chance; where k and n are 0 it is 1 everywhere.
+        "if(X > c, X - c, 0)*tanh(1/(k*Y + n))",
+        # Its second argument is above 0, so it is atan's: no cut.
+        "if(X > c, X - c, 0) + atan2(X - c, exp(X))",
+        # Where a run holds Y at -1 and n is above 0, the then branch is not
+        # finite next to X = c.
+        "if(X > c, (X - c)^2/((1 + Y)^n), 0)",
+        # Time moves: it is d on X = c only where a run crosses X = c at d.
+        "if(X > c, (X - c)/(X - c + time() - d), 0)",
     ],
 )
 def test_a_bend_stays_a_bend_where_no_value_makes_a_step(rate):
@@ -1549,7 +1600,16 @@ def test_a_tie_makes_no_step_where_no_value_of_what_is_tied_does(rate):
 
 @pytest.mark.parametrize(
     "rate",
-    ["if(time() > d, time() - d, 0) + tanh((Y - c)/k)", "if(C > d, C - d, 0) + tanh((Y - c)/k)"],
+    [
+        "if(time() > d, time() - d, 0) + tanh((Y - c)/k)",
+        "if(C > d, C - d, 0) + tanh((Y - c)/k)",
+        # And the other way: Y crosses c at one instant, any instant, so a
+        # step at t = d may fall on it.
+        "if(Y > c, Y - c, 0) + tanh((time() - d)/k)",
+        "if(Y > c, Y - c, 0) + tanh((C - d)/k)",
+        "if(Y > c, (Y - c)/(time() - d), 0)",
+        "if(Y > c, Y - c, 0)*tanh(1/(time() - d))",
+    ],
 )
 @pytest.mark.parametrize(("products", "kind"), [((2,), "bend"), ((2, 1), "jump")])
 def test_a_species_made_with_a_clock_is_tied_to_time(rate, products, kind):
