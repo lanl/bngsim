@@ -1773,8 +1773,21 @@ class Result:
                             if column == vdiv_param:
                                 sl[..., c] -= value / vdiv
                     return sl
-                # Rule source not reported (shouldn't happen for a loaded AR
-                # model) — fall through to the raw species block below.
+                # The rule's own column is gone where the run recorded its
+                # species alone (issue #2164), and the species row of the tensor
+                # is the rule's (GH #221). But a rule bngsim cannot differentiate
+                # has a NaN row there, which the full run refuses by name
+                # through the rule's selector: refuse it the same way (issue
+                # #2197) rather than return the NaN slice.
+                if src_kind == "expression":
+                    reason = self._expression_sens_support.get(src_name)
+                    if reason:
+                        raise UsageError(
+                            f"output_sensitivities: expression {src_name!r} has no output "
+                            f"sensitivity — {reason}."
+                        )
+                # Otherwise (and for a loaded AR model whose rule is not
+                # reported) — fall through to the raw species block below.
         # An unsupported expression has a NaN row (or none) — report WHY (the
         # specific construct / table function) rather than return NaN or a bare
         # empty-block error (GH #198 fails loudly).
