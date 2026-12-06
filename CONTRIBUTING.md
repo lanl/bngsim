@@ -168,7 +168,7 @@ those skip. Two ways to supply it — pick either:
 ```bash
 uv sync --extra dev --group parity   # installs the pinned PyBioNetGen, which
                                      # bundles BNG2.pl + bin/run_network + bin/NFsim
-export BNGPATH=/path/to/BioNetGen-2.9.3   # ...or point at an install you already have
+export BNGPATH=/path/to/BioNetGen-2.9.5   # ...or point at an install you already have
 ```
 
 Resolution order is `$BNG2_PL` → `$BNGPATH` → `BNG2.pl` on `$PATH` →

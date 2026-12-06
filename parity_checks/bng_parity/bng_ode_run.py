@@ -44,7 +44,7 @@ suite, GH #69.)
 
 Usage
 -----
-    export BNGPATH=/path/to/BioNetGen-2.9.3      # BNG2.pl + bin/run_network
+    export BNGPATH=/path/to/BioNetGen-2.9.5      # BNG2.pl + bin/run_network
     python bng_ode_run.py --workers 4 --limit 40
     python generate_bng_matrix.py
     open runs/bng_matrix_ode.html
@@ -341,9 +341,11 @@ KNOWN_DETERMINISTIC_REF = {
 KNOWN_BNGSIM_REFUSALS = {
     "l-type-calcium-channel-dynamics": {
         "issue": "GH #1548",
-        # Within the 400 characters of bngsim's error the row keeps.
+        # Within the 400 characters of bngsim's error the row keeps. The residual is
+        # the .net's text: BioNetGen 2.9.5 writes a negative literal in parentheses,
+        # ((-70)+Voltage_Level) and (-20), where 2.9.3 wrote -70 and -20 (#2173).
         "match": r"come to rest on the surface of a state-dependent rate-law switch "
-        r"\(residual '\(\(-70\+Voltage_Level\)\)-\(-20\)'",
+        r"\(residual '\(\((?:\(-70\)|-70)\+Voltage_Level\)\)-\((?:\(-20\)|-20)\)'",
         "reason": "Voltage() relaxes onto the threshold of v_rec() itself (50 - 49e^(-t) "
         "against 50), so once it is within the run's tolerance of 50 the branch the rate law "
         "reads is set by rounding: bngsim returned the exact branch on 301 outputs and "
@@ -598,8 +600,9 @@ def _compare_ode_multiseg(bn, rn, *, atol=None) -> tuple[str, float, str, str, f
 # state prefix, the netgen caps, an injected generate_network), since the
 # archived ``.net`` was made under the rules of the recording run.
 # 2: the file name carries a hash of the key, so two keys that sanitize alike
-# no longer share a file.
-ARCHIVE_FORMAT = 2
+# no longer share a file. 3 (#2173): BioNetGen 2.9.5 replaced 2.9.3 as the
+# reference, so an older entry's .net and trajectory are another BioNetGen's.
+ARCHIVE_FORMAT = 3
 
 
 def _archive_file(directory: str | Path, key: str) -> Path:

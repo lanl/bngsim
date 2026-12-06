@@ -447,9 +447,15 @@ REFUSAL = (
 )
 
 
-def test_the_refusal_is_known_within_the_400_characters_the_row_keeps():
+# BioNetGen 2.9.5 writes a negative literal in parentheses (#2173), so the .net's
+# switch, and the residual bngsim names, read ((-70)+Voltage_Level) and (-20).
+REFUSAL_295 = REFUSAL.replace("'((-70+Voltage_Level))-(-20)'", "'(((-70)+Voltage_Level))-((-20))'")
+
+
+@pytest.mark.parametrize("refusal", [REFUSAL, REFUSAL_295], ids=["bng-2.9.3", "bng-2.9.5"])
+def test_the_refusal_is_known_within_the_400_characters_the_row_keeps(refusal):
     # The worker keeps f"bngsim: {type}: {message}"[:400]; the issue number is past it.
-    kept = f"bngsim: SimulationError: {REFUSAL}"[:400]
+    kept = f"bngsim: SimulationError: {refusal}"[:400]
     assert "#1548" not in kept
     assert bor.expected_refusal(STEM, kept) is bor.KNOWN_BNGSIM_REFUSALS[STEM]
 
@@ -460,18 +466,22 @@ def test_the_refusal_is_known_within_the_400_characters_the_row_keeps():
         ("some_other_model", REFUSAL),
         (STEM, "Simulation failed: CVODE integration failed at t=25 (CV_ERR_FAILURE)."),
         (STEM, REFUSAL.replace("Voltage_Level", "Calcium_Level")),
+        (STEM, REFUSAL_295.replace("Voltage_Level", "Calcium_Level")),
         (STEM, ""),
     ],
-    ids=["another-model", "another-error", "another-switch", "no-error"],
+    ids=["another-model", "another-error", "another-switch", "another-switch-2.9.5", "no-error"],
 )
 def test_nothing_else_is_known(stem, message):
     assert bor.expected_refusal(stem, message) is None
 
 
+@pytest.mark.parametrize("refusal", [REFUSAL, REFUSAL_295], ids=["bng-2.9.3", "bng-2.9.5"])
 @pytest.mark.parametrize("rn_raises", [None, "run_network failed: Error in CVODE integration"])
-def test_the_ode_worker_scores_the_known_refusal_unsupported(tmp_path, monkeypatch, rn_raises):
+def test_the_ode_worker_scores_the_known_refusal_unsupported(
+    tmp_path, monkeypatch, rn_raises, refusal
+):
     """Whatever run_network did: the nightly's archived x86 reference fails here."""
-    row = _worker_row(tmp_path, monkeypatch, bn_raises=REFUSAL, rn_raises=rn_raises)
+    row = _worker_row(tmp_path, monkeypatch, bn_raises=refusal, rn_raises=rn_raises)
     assert row["status"] == "unsupported"
     assert bor._OUTCOME[row["status"]] is bor.Outcome.UNSUPPORTED
     assert row["comment"].startswith("bngsim refuses this model by name, as it should (GH #1548)")
