@@ -199,8 +199,7 @@ Saved states (in-process):
 ## `bngsim.RuleMonkeySession`
 
 Stateful RuleMonkey session API for exact network-free workflows where
-parameters are configured before initialization and live particle counts can be
-changed between simulation segments.
+parameters or live particle counts are changed between simulation segments.
 
 Constructor:
 - **`RuleMonkeySession(xml_path, *, molecule_limit, block_same_complex_binding)`** —
@@ -233,8 +232,12 @@ clock in its functions has its events placed on time elapsed since the
 session's start, which keeps a late start's waiting times (issue #1063).
 
 Parameters and counts:
-- **`set_param(name, value)`** — Set a parameter before initialization
-- **`clear_param_overrides()`** — Clear parameter overrides before initialization
+- **`set_param(name, value)`** — Set a parameter, before or after initialization.
+  After it, the live pool is kept and the value holds from `current_time` on: the
+  session saves its state, takes the value and loads the state back, since
+  RuleMonkey takes a parameter only while no session is live (issue #1482)
+- **`clear_param_overrides()`** — Clear parameter overrides, before or after
+  initialization, in the same way
 - **`get_parameter(name)`** — Evaluate a parameter from XML plus overrides
 - **`get_molecule_count(mol_type)`** — Count all live molecules of a type
 - **`add_molecules(mol_type, count)`** — Add default unbound molecules

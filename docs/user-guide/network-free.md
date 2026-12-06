@@ -283,6 +283,12 @@ with RuleMonkeySession(xml_path) as rm:
   `current_time` runs on the clock. One that starts elsewhere continues from
   `current_time` and is labeled with the times you asked for. A model that reads
   the clock refuses that, since its rows would not match the times it read.
+- **On both, a `set_param` after `initialize()` keeps the live pool** and holds
+  from `current_time` on. A protocol that equilibrates, then switches a stimulus
+  on with a parameter, runs on either. RuleMonkey takes a parameter only while no
+  session is live, so a `RuleMonkeySession` saves its state, takes the value and
+  loads the state back; the pool, the clock, the event count and the random
+  stream go across unchanged. `clear_param_overrides()` works the same way.
 - On both, `solver_stats["n_steps"]` counts the events since `initialize`, not
   the segment's alone.
 
