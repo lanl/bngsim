@@ -6498,15 +6498,15 @@ class Simulator:
             integration on a model with many functions, and a run that reads
             only the species need not evaluate them. A run the solver takes
             through no switch then skips them at every row: one with no
-            events, no sensitivities, no rate that switches with time or at a
-            discontinuity, no crossing stop and no state switch. It still
-            evaluates what it reads itself: a species an assignment rule sets
-            (from the rule's observable, where the rule is a sum of species,
-            summed as a full run sums it, bit for bit, by the compiled
-            evaluator in a compiled run, which evaluates the functions with
-            it), a compartment whose size changes, or a stop condition. Every
-            other run evaluates them as before and leaves them out of the
-            result (issue #2197).
+            events, no sensitivities, no switch in the model's functions or
+            rules it must stop at (an ``if()`` or ``piecewise`` on the time, or
+            in an SBML model on the state), no crossing stop and no JAX
+            Jacobian. It still evaluates what it reads itself: a species an
+            assignment rule sets (from the rule's observable, where the rule is
+            a sum of species, summed as a full run sums it, bit for bit), a
+            compartment whose size changes, or a stop condition. Every other
+            run evaluates them as before and leaves them out of the result
+            (issue #2197).
 
         Returns
         -------

@@ -257,3 +257,33 @@ def test_a_compiled_species_only_run_is_bit_for_bit_a_full_run():
     sim = Simulator(model, method="ode", codegen=True)
     full, alone = _both(model, sim, n_points=401)
     _assert_species_only(full, alone)
+
+
+def test_a_compiled_species_only_run_reads_a_sum_rule_without_the_functions():
+    """S := X + T is reported through an observable, which a compiled run sums
+    with its outputs evaluator. That evaluator computes every function beside
+    the observables unless told not to; asked for the observables alone it
+    skips them, as the interpreter does, and the species stay bit for bit."""
+    model = _antimony(
+        "compartment c = 1\nspecies X in c = 100, T in c = 0, S in c\nS := X + T\n"
+        "J1: X -> ; k*X\nJ2: -> T; kt\nk = 0.1; kt = 1\n"
+        + "".join(f"f{i} := exp(-X/(1+{i}))*cos(T*{i}/7)+X^2/(T+{i})\n" for i in range(1, 401))
+    )
+    sim = Simulator(model, method="ode", codegen=True)
+    assert sim._outputs_stamp_reads() == (True, False)
+    run = dict(t_span=(0.0, 50.0), n_points=4001, rtol=1e-6, atol=1e-8)
+
+    def best(record):
+        times = []
+        for _ in range(3):
+            began = time.perf_counter()
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                result = sim.run(start="initial", record=record, **run)
+            times.append(time.perf_counter() - began)
+        return min(times), result
+
+    best("species")  # load and warm up
+    (full, everything), (alone, species) = best("all"), best("species")
+    _assert_species_only(everything, species)
+    assert alone < 0.5 * full, f"species alone {alone:.4f} s, everything {full:.4f} s"
