@@ -3598,9 +3598,11 @@ def _unwritten_steps(
     """Surfaces on which ``n`` may step with no comparison written in it, and
     no pole that changes sign: ``atan2(y, x)`` across its cut, ``y``'s sign
     surfaces where x may be below 0 (``atan2(X - c, -1)`` is -pi below c and
-    pi above), and at its origin, ``x``'s sign surfaces where y is not shown
-    not 0 there (``atan2(0, X - c)`` is pi below c and 0 above, and so is
-    ``atan2((X - c)^2, X - c)`` next to c); a quotient's numerator's sign
+    pi above), and at its origin, ``y``'s where x is not shown finite and not
+    0 there (``atan2(X - c, exp(-1/(X - c)^2))`` is -pi/2 below c and pi/2
+    above) and ``x``'s where y is not shown not 0 there (``atan2(0, X - c)``
+    is pi below c and 0 above, and so is ``atan2((X - c)^2, X - c)`` next to
+    c); a quotient's numerator's sign
     surfaces where its divisor is not shown not 0 (``(X - c)/sqrt((X - c)^2)``
     is -1 below c and 1 above, and so is ``(X - c)/max(Y - d, 0)`` wherever
     Y is below d); a product's factor's where the others are not shown finite
@@ -3615,8 +3617,13 @@ def _unwritten_steps(
     if isinstance(n, Func) and n.name == "atan2" and len(n.args) == 2:
         y, x = n.args
         out: list[_SignSurface] = []
-        if not _shown_positive(model.poly(x), model):
-            out.extend(_sign_surfaces(y, model))
+        qx = model.poly(x)
+        cut = not _shown_positive(qx, model)
+        for z, at in _sign_surfaces(y, model):
+            # Off the cut, at the origin: an x above 0 wherever it is finite
+            # may still tend to 0 there, as exp(-1/(X - c)^2) does.
+            if cut or any(not _nonzero_on(qx, c, model, 0) for c in _components(z, model)):
+                out.append((z, at))
         qy = model.poly(y)
         for z, at in _sign_surfaces(x, model):
             if not qy or any(not _nonzero_on(qy, c, model, 0) for c in _components(z, model)):

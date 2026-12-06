@@ -191,7 +191,9 @@ parameters followed. Anything it cannot show is a jump.
   comparison or kink is written. `tanh(1/(X - c))` is -1 below c and 1
   above, as is `(X - c)/sqrt((X - c)^2)`, and `atan2(X - c, -1)` is -π below
   c and π above, across its cut; at its origin, `atan2(0, X - c)` is π below
-  c and 0 above. The table lists no switch for such a step, so a bend on
+  c and 0 above, and `atan2(X - c, exp(-1/(X - c)^2))` is -π/2 below c and
+  π/2 above, as its second argument, above 0 wherever it is finite, tends to
+  0 there. The table lists no switch for such a step, so a bend on
   whose surface one may lie stands for it, and is a jump:
   `if(X > c, X - c, 0) + tanh(1/(X - c))` is one, whichever rate holds the
   `tanh`, as the right-hand side, all of it, steps there. A step on no
@@ -236,6 +238,14 @@ parameters followed. Anything it cannot show is a jump.
   number at or above 1, and one `asinh` takes in, as it grows as a log.
   `1/root(X - c, 3)` is -1,000 a billionth below c and 1,000 a billionth
   above, and `asinh(1/(X - c))` -21 and 21.
+
+  The pass reads a rate law as written, though a run multiplies a
+  network's functional rate by its reactants. A rate law `k/sqrt(X^2)` on a reaction
+  that consumes X gives a flux of k·X/abs(X), which steps on X = 0, and a
+  run that consumes X at that rate takes X through 0. The pass reads the
+  rate law, infinite on X = 0, so a bend on X = 0 beside it stays a bend.
+  Such a rate law is the model's own singularity. Written with its kink,
+  as `k/abs(X)`, it lists a jump on X = 0 of its own.
 
   A quotient steps where its numerator changes sign and its divisor is not
   shown not 0, as `(X - c)/sqrt((X - c)^2)` does; so does

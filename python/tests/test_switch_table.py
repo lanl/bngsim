@@ -1262,6 +1262,22 @@ def test_a_quantity_of_parameters_that_steps_may_be_0_over_a_region(text, kind):
         (["if(X > c, X - c, 0) + atan2(1, X - c)"], (), ["bend"]),
         (["if(X > c, X - c, 0) + atan2(Y, X - c)"], (), ["bend"]),
         (["if(X > c, X - c, 0) + atan2(X - c, exp(X))"], (), ["bend"]),
+        # ... and at its origin where its second argument, above 0 wherever it
+        # is finite, tends to 0: atan2(X - c, exp(-1/(X - c)^2)) is -pi/2
+        # below c and pi/2 above, and exp(-1/(abs(k) - k)) is 0 for each k
+        # above 0.
+        (["if(X > c, X - c, 0) + atan2(X - c, exp(-1/(X - c)^2))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + atan2(X - c, sqrt(exp(-1/(X - c)^2)))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + atan2(X - c, exp(log((X - c)^2)))"], (), ["jump"]),
+        (["if(X > c, X - c, 0) + atan2(X - c, exp(-1/(abs(k) - k)))"], (), ["jump", "bend"]),
+        (["if(X > c, X - c, 0) + atan2(X - c, exp(log(max(0, Y - d))))"], (), ["jump", "jump"]),
+        (
+            ["if(time() > c, time() - c, 0) + atan2(time() - c, exp(-1/(time() - c)^2))"],
+            (),
+            ["jump"],
+        ),
+        (["if(X > c, X - c, 0) + atan2(X - c, cosh(Y))"], (), ["bend"]),
+        (["if(X > c, X - c, 0) + atan2(X - c, exp(k))"], (), ["bend"]),
         # A step read only as a condition moves the side of the comparison
         # that reads it; the if it decides is read by its branches.
         (["if(X > c, X - c, 0) + if(tanh(1/(X - c)) > 0, Y, Y)"], (), ["bend", "bend"]),
