@@ -69,7 +69,9 @@ namespace bngsim {
 //
 // The env switch BNGSIM_LAPACK_DENSE=1 still gates whether the adaptive solver
 // is used at all (default off → the built-in dense GETRF, as SUNLinSol_Dense
-// factors); BNGSIM_LAPACK_DENSE_K / _MIN_N tune the adaptive gate.
+// factors); BNGSIM_LAPACK_DENSE_K / _MIN_N tune the adaptive gate. A system of
+// fewer than _MIN_N rows never takes the BLAS factor, so it is not routed to the
+// adaptive solver at all (issue #2166).
 
 // True iff this build links a BLAS GETRF backend (set by CMake via the
 // BNGSIM_HAS_LAPACK_DENSE compile definition).
@@ -77,11 +79,14 @@ bool lapack_dense_available();
 
 // Gate predicate: true iff the adaptive custom solver should be used for an
 // n×n dense system. Opt-in only — returns true ONLY when the build links a BLAS
-// backend AND BNGSIM_LAPACK_DENSE=1 is set; false otherwise (the default,
-// keeping the built-in dense LU). The adaptive count gate inside the solver
-// (GH #132) then decides per-factorization whether to use built-in or dgetrf,
-// so this predicate need not — and cannot — read the runtime factorization
-// count. n/density/force_dense are accepted for the call sites but not consulted.
+// backend AND BNGSIM_LAPACK_DENSE=1 is set AND n is at least the gate's minimum
+// (BNGSIM_LAPACK_DENSE_MIN_N, 256 by default), below which the solver would
+// never take the BLAS factor; false otherwise (the default, keeping the built-in
+// dense LU, which a run then reports: issue #2166). The adaptive count gate
+// inside the solver (GH #132) then decides per-factorization whether to use
+// built-in or dgetrf, so this predicate need not — and cannot — read the runtime
+// factorization count. density/force_dense are accepted for the call sites but
+// not consulted.
 bool should_use_lapack_dense(int n, double density, bool force_dense);
 
 // Construct a dense linear solver for the n×n SUNDenseMatrix A.

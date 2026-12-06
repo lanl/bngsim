@@ -975,9 +975,9 @@ static double lu_diag_rcond(const double *lu, int n) {
 //
 // `force_dense` is the caller's force_dense_linear_solver, passed on for parity
 // with CvodeSimulator::Impl::choose_linear_solver_kind. The gate is opt-in and
-// does not currently consult it (nor n, nor density) — it is threaded through so
-// the two solvers cannot answer this question from different inputs if it ever
-// does.
+// does not currently consult it (nor density; n only against the gate's minimum
+// size) — it is threaded through so the two solvers cannot answer this question
+// from different inputs if it ever does.
 //
 // `fill_routed` is ss_fill_routed_dense() for the march's full system: a model the
 // LU-fill test moved off KLU factors with the BLAS solver from its first call,

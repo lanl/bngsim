@@ -46,6 +46,12 @@ bool env_opt_in() {
     return !(s == "0" || s == "off" || s == "OFF" || s == "false" || s == "FALSE");
 }
 
+#ifdef BNGSIM_HAS_LAPACK_DENSE
+// The fewest rows the adaptive solver takes the BLAS factor on (defined with
+// the gate's other settings below).
+long blas_min_rows();
+#endif
+
 } // namespace
 
 bool lapack_dense_available() {
@@ -59,12 +65,21 @@ bool lapack_dense_available() {
 bool should_use_lapack_dense(int n, double density, bool force_dense) {
     // Opt-in only (see lapack_dense_linsol.hpp): end-to-end benchmarking showed
     // no reliable win and some regressions, so the auto path keeps the built-in
-    // dense LU. n/density/force_dense are unused under this policy but kept in
+    // dense LU. density/force_dense are unused under this policy but kept in
     // the signature for the call sites and any future re-tuning.
-    (void)n;
     (void)density;
     (void)force_dense;
-    return lapack_dense_available() && env_opt_in();
+    if (!lapack_dense_available() || !env_opt_in())
+        return false;
+#ifdef BNGSIM_HAS_LAPACK_DENSE
+    // The adaptive solver never takes the BLAS factor on fewer rows than its
+    // gate's minimum, so a smaller system keeps the built-in solver, and its run
+    // reports the factor it used (issue #2166).
+    return static_cast<long>(n) >= blas_min_rows();
+#else
+    (void)n;
+    return false;
+#endif
 }
 
 #ifdef BNGSIM_HAS_LAPACK_DENSE
@@ -113,6 +128,8 @@ long env_long(const char *name, long fallback) {
         return fallback;
     return parsed;
 }
+
+long blas_min_rows() { return env_long("BNGSIM_LAPACK_DENSE_MIN_N", kDefaultMinN); }
 #endif // BNGSIM_HAS_LAPACK_DENSE
 
 // A row with at most kMaxReads nonzeros off its diagonal is a candidate to be
@@ -571,7 +588,7 @@ SUNLinearSolver make_lapack_dense(SUNMatrix A, SUNContext ctx, bool adaptive) {
 #ifdef BNGSIM_HAS_LAPACK_DENSE
     c->adaptive = adaptive;
     c->switch_after = env_long("BNGSIM_LAPACK_DENSE_K", kDefaultSwitchAfter);
-    c->min_n = env_long("BNGSIM_LAPACK_DENSE_MIN_N", kDefaultMinN);
+    c->min_n = blas_min_rows();
     c->ipiv = static_cast<lapack_int *>(std::malloc(count * sizeof(lapack_int)));
 #else
     (void)adaptive;
