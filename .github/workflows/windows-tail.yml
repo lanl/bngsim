@@ -131,6 +131,10 @@ on:
       # this is the leg where its test runs on the platform it is about.
       # src/net_file_loader.cpp, the loader half, is a trigger above.
       - "python/tests/test_net_not_utf8.py"
+      # Issue #2191 — a chunked model's df/dp shard blocks, which MSVC compiles
+      # here and nowhere else.
+      - "python/tests/test_chunked_dfdp.py"
+      - "python/tests/test_chunked_dfdp_run.py"
       - ".github/workflows/windows-tail.yml"
       - ".github/actions/sundials-archive/**"
       - ".github/actions/cached-download/**"
@@ -292,6 +296,8 @@ jobs:
             python/tests/test_codegen_shard_compile.py \
             python/tests/test_codegen_sens_obs_func.py \
             python/tests/test_codegen_sens_term_scale.py \
+            python/tests/test_chunked_dfdp.py \
+            python/tests/test_chunked_dfdp_run.py \
             python/tests/test_codegen_gen_scaling.py \
             python/tests/test_codegen_determinism.py \
             python/tests/test_codegen_sensitivity.py \

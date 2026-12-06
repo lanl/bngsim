@@ -494,7 +494,13 @@ _compile_counter = itertools.count()
 # ExprTk text they hand the engine; a constant-folding error no longer costs a
 # model its C. The source digest already moves; the bump is for an install
 # whose digest is empty. Invalidate v47.
-_CODEGEN_VERSION = "48"
+# v49: lanl/bngsim #2191 — a chunked model's bngsim_dfdp and its term scale are
+# split into NOINLINE shard blocks, as bngsim_jac_vec is, where they were one
+# function in the driver. The terms are summed in the same order, so the numbers
+# are the same to the bit; an unchunked source is byte-identical. The source
+# digest already moves; the bump is for an install whose digest is empty.
+# Invalidate v48.
+_CODEGEN_VERSION = "49"
 
 
 # Modules whose *source* determines the emitted C. ``_codegen`` holds the
@@ -4474,9 +4480,9 @@ def _emit_sens_rhs_body(
     _emit = lines.append
 
     # Tier-1: bngsim_jac_vec is the giant straight-line function here (one block
-    # per reaction); chunk it for large models. bngsim_dfdp is a switch (each
-    # case is its own small basic block) which compiles fine flat, so it is left
-    # alone. Same threshold as the RHS ⇒ a model that chunks one chunks both.
+    # per reaction); chunk it for large models. bngsim_dfdp and its term scale are
+    # chunked too (issue #2191), and comoving cases are not emitted for a chunked
+    # model. Same threshold as the RHS ⇒ a model that chunks one chunks all.
     chunk = _should_chunk(len(rxn_data))
     block_size = _chunk_block_size()
     # Issue #545: a model large enough to chunk is not one this has been measured
@@ -4632,7 +4638,7 @@ def _emit_sens_rhs_body(
                 terms.append(f"y[{sp_idx}]")
         return terms
 
-    def _scatter_v(rxn, *, skip_zero: bool, out: str, abs_terms: bool) -> None:
+    def _scatter_v(rxn, *, skip_zero: bool, out: str, abs_terms: bool, emit=None) -> None:
         """Accumulate the ∂rate/∂p held in ``v`` into every affected row.
 
         The one place ``dfdp_out`` is written, so the GH #160 cross-compartment
@@ -4651,7 +4657,12 @@ def _emit_sens_rhs_body(
         row's term scale cannot describe a different sum than the row's value.
         ``+=`` and ``-=`` collapse to one ``+= fabs(v)`` form, because the whole
         point is the sum that does *not* cancel.
+
+        ``emit`` takes the lines instead of the source being written, for a
+        chunked switch's shard blocks (issue #2191).
         """
+        if emit is None:
+            emit = _emit
         rowdiv = rxn.get("row_divisor") or {}
         for sp_idx, coeff in sorted(rxn["stoich"].items()):
             if skip_zero and coeff == 0:
@@ -4666,50 +4677,101 @@ def _emit_sens_rhs_body(
                 if div is not None:
                     live_idx, sdiv, sdiv_param = div
                     if live_idx >= 0:
-                        _emit(
+                        emit(
                             f"        {out}[{sp_idx}] += {_jac_c_float(abs(coeff))} * fabs(v) / "
                             f"(y[{live_idx}] > 0.0 ? y[{live_idx}] : {sdiv!r});"
                         )
                     elif sdiv_param >= 0:
                         # A volume is positive, so |coeff|/V == |coeff/V| and this
                         # stays the magnitude mirror of the value branch below.
-                        _emit(
+                        emit(
                             f"        {out}[{sp_idx}] += {_jac_c_float(abs(coeff))} "
                             f"/ p[{sdiv_param}] * fabs(v);"
                         )
                     else:
-                        _emit(
+                        emit(
                             f"        {out}[{sp_idx}] += "
                             f"{_jac_c_float(abs(coeff / sdiv))} * fabs(v);"
                         )
                 elif coeff in (1, -1):
-                    _emit(f"        {out}[{sp_idx}] += fabs(v);")
+                    emit(f"        {out}[{sp_idx}] += fabs(v);")
                 else:
-                    _emit(f"        {out}[{sp_idx}] += {abs(coeff)} * fabs(v);")
+                    emit(f"        {out}[{sp_idx}] += {abs(coeff)} * fabs(v);")
                 continue
             if div is not None:
                 live_idx, sdiv, sdiv_param = div
                 if live_idx >= 0:
-                    _emit(
+                    emit(
                         f"        {out}[{sp_idx}] += {_jac_c_float(coeff)} * v / "
                         f"(y[{live_idx}] > 0.0 ? y[{live_idx}] : {sdiv!r});"
                     )
                 elif sdiv_param >= 0:
                     # (#170 stage 2) One correctly-rounded divide of the same two
                     # doubles the Python fold performed, then the same multiply.
-                    _emit(
+                    emit(
                         f"        {out}[{sp_idx}] += {_jac_c_float(coeff)} / p[{sdiv_param}] * v;"
                     )
                 else:
-                    _emit(f"        {out}[{sp_idx}] += {_jac_c_float(coeff / sdiv)} * v;")
+                    emit(f"        {out}[{sp_idx}] += {_jac_c_float(coeff / sdiv)} * v;")
             elif coeff == 1:
-                _emit(f"        {out}[{sp_idx}] += v;")
+                emit(f"        {out}[{sp_idx}] += v;")
             elif coeff == -1:
-                _emit(f"        {out}[{sp_idx}] -= v;")
+                emit(f"        {out}[{sp_idx}] -= v;")
             elif coeff > 0:
-                _emit(f"        {out}[{sp_idx}] += {coeff} * v;")
+                emit(f"        {out}[{sp_idx}] += {coeff} * v;")
             else:
-                _emit(f"        {out}[{sp_idx}] += ({coeff}) * v;")
+                emit(f"        {out}[{sp_idx}] += ({coeff}) * v;")
+
+    def _emit_dfdp_entry(entry: tuple, out: str, abs_terms: bool, emit) -> None:
+        """One reaction's contribution to a case of the df/dp switch: ``v`` and
+        its scatter into ``out``, written through ``emit``."""
+        kind = entry[0]
+        rxn = entry[1]
+        if kind == "raw":
+            _, _, value_lines, scale_lines, shift_c = entry
+            for _ln in scale_lines if abs_terms else value_lines:
+                emit(_ln.replace("@OUT@", out).replace("@SHIFT@", f"({shift_c})"))
+            return
+        if kind == "mm":
+            for _ln in entry[2]:
+                emit(_ln)
+            # A Michaelis–Menten enzyme sits on both sides, so its net
+            # stoichiometry is always 0. The Elementary branch below emits
+            # `+= (0) * v` for such a spectator; skipping it here keeps
+            # every MM reaction from carrying one dead line per column,
+            # and Elementary emission is left exactly as it was.
+            _scatter_v(rxn, skip_zero=True, out=out, abs_terms=abs_terms, emit=emit)
+            return
+        geom = _build_geom_terms(rxn)
+        if kind == "direct":
+            parts = list(geom) if geom else ["1.0"]
+        elif kind == "clock":
+            # Issue #749: c·∂rate/∂clock for a clock species the rate is
+            # multiplied by. The geometry with one factor of that species
+            # taken out, times its multiplicity.
+            _, _, shift_c, clock_sp = entry
+            mult = rxn["reactant_mult"][clock_sp]
+            rest = list(geom)
+            rest.remove(f"y[{clock_sp}]")
+            parts = [f"({shift_c})", f"({rxn['comoving_clock_base']})"]
+            if mult != 1:
+                parts.append(f"{mult}.0")
+            parts.extend(rest)
+        else:
+            # chain rule: rate uses derived param p_d = f(primaries).
+            # ∂rate/∂p_iP = (∂p_d/∂p_iP) * sf * ∏y^m
+            #
+            # GH #65: this is also the shape a Functional ∂f/∂p takes —
+            # ∂f_i/∂p = Σ_r stat_r·netstoich_ir·(∂func_r/∂p)·∏R_r is the same
+            # "(derivative expression) × geometry" product with ∂func_r/∂p in
+            # place of ∂p_d/∂primary. That expression is the one that may be
+            # written in obs[]/func[] symbols, which is why the signature
+            # above is decided from these terms.
+            _, _, dpd_dprimary_c = entry
+            parts = [f"({dpd_dprimary_c})", *geom]
+
+        emit(f"        v = {' * '.join(parts)};")
+        _scatter_v(rxn, skip_zero=False, out=out, abs_terms=abs_terms, emit=emit)
 
     def _emit_dfdp_switch(out: str, abs_terms: bool, by_param: dict | None = None) -> None:
         """The ``switch (iP)`` shared by ``bngsim_dfdp`` and its term scale.
@@ -4727,55 +4789,90 @@ def _emit_sens_rhs_body(
                 continue
             _emit(f"    case {pidx}:")
             for entry in table[pidx]:
-                kind = entry[0]
-                rxn = entry[1]
-                if kind == "raw":
-                    _, _, value_lines, scale_lines, shift_c = entry
-                    for _ln in scale_lines if abs_terms else value_lines:
-                        _emit(_ln.replace("@OUT@", out).replace("@SHIFT@", f"({shift_c})"))
-                    continue
-                if kind == "mm":
-                    for _ln in entry[2]:
-                        _emit(_ln)
-                    # A Michaelis–Menten enzyme sits on both sides, so its net
-                    # stoichiometry is always 0. The Elementary branch below emits
-                    # `+= (0) * v` for such a spectator; skipping it here keeps
-                    # every MM reaction from carrying one dead line per column,
-                    # and Elementary emission is left exactly as it was.
-                    _scatter_v(rxn, skip_zero=True, out=out, abs_terms=abs_terms)
-                    continue
-                geom = _build_geom_terms(rxn)
-                if kind == "direct":
-                    parts = list(geom) if geom else ["1.0"]
-                elif kind == "clock":
-                    # Issue #749: c·∂rate/∂clock for a clock species the rate is
-                    # multiplied by. The geometry with one factor of that species
-                    # taken out, times its multiplicity.
-                    _, _, shift_c, clock_sp = entry
-                    mult = rxn["reactant_mult"][clock_sp]
-                    rest = list(geom)
-                    rest.remove(f"y[{clock_sp}]")
-                    parts = [f"({shift_c})", f"({rxn['comoving_clock_base']})"]
-                    if mult != 1:
-                        parts.append(f"{mult}.0")
-                    parts.extend(rest)
-                else:
-                    # chain rule: rate uses derived param p_d = f(primaries).
-                    # ∂rate/∂p_iP = (∂p_d/∂p_iP) * sf * ∏y^m
-                    #
-                    # GH #65: this is also the shape a Functional ∂f/∂p takes —
-                    # ∂f_i/∂p = Σ_r stat_r·netstoich_ir·(∂func_r/∂p)·∏R_r is the same
-                    # "(derivative expression) × geometry" product with ∂func_r/∂p in
-                    # place of ∂p_d/∂primary. That expression is the one that may be
-                    # written in obs[]/func[] symbols, which is why the signature
-                    # above is decided from these terms.
-                    _, _, dpd_dprimary_c = entry
-                    parts = [f"({dpd_dprimary_c})", *geom]
-
-                _emit(f"        v = {' * '.join(parts)};")
-                _scatter_v(rxn, skip_zero=False, out=out, abs_terms=abs_terms)
+                _emit_dfdp_entry(entry, out, abs_terms, _emit)
             _emit("        break;")
 
+        _emit("    default:")
+        _emit("        break;  /* parameter not a rate constant - dfdp = 0 */")
+        _emit("    }")
+        _emit("")
+
+    # Issue #2191: on a chunked model the switch is split into NOINLINE shard
+    # blocks, as bngsim_jac_vec is. Flat, it was one function of every reaction's
+    # term for every parameter: fceri_gamma's bngsim_dfdp and its term scale were
+    # 12.7 MB of driver.c, compiled serially at -O2 while the shards waited. Its
+    # cases are not small either (one of them 12,126 reactions), and a model can
+    # have thousands of one-reaction cases, so a block holds _chunk_block_size()
+    # reactions' terms taken in the flat switch's order, under their own cases of
+    # a switch on iP, and bngsim_dfdp calls, for each case, the blocks that hold
+    # its terms, in that order. Each row then sums the same terms in the same
+    # order as the flat switch, so the result is the same to the bit.
+    _dfdp_blk_sig = ["int iP", "double t", "const double* y", "const double* p"]
+    _dfdp_blk_args = ["iP", "t", "y", "p"]
+    if dfdp_need_obs:
+        _dfdp_blk_sig.append("const double* obs")
+        _dfdp_blk_args.append("obs")
+    if dfdp_need_func:
+        _dfdp_blk_sig.append("const double* func")
+        _dfdp_blk_args.append("func")
+
+    def _emit_dfdp_blocks(fn_prefix: str, out: str, abs_terms: bool) -> dict[int, list[str]]:
+        """Emit the shard blocks of a chunked model's df/dp switch (or its term
+        scale), prototypes first, and return, per case, the calls to them that
+        :func:`_emit_dfdp_dispatch` writes in its place."""
+        items: list[tuple[int, list[str]]] = []
+        for pidx in sorted(rxns_by_param.keys()):
+            if pidx < 0:
+                continue
+            for entry in rxns_by_param[pidx]:
+                buf: list[str] = []
+                _emit_dfdp_entry(entry, out, abs_terms, buf.append)
+                items.append((pidx, buf))
+        sig = ", ".join([*_dfdp_blk_sig, f"double* {out}"])
+        args = ", ".join([*_dfdp_blk_args, out])
+        n_blocks = (len(items) + block_size - 1) // block_size
+        width = max(3, len(str(max(n_blocks - 1, 0))))
+        protos: list[str] = []
+        defs: list[str] = []
+        calls: dict[int, list[str]] = {}
+        for bi, first in enumerate(range(0, len(items), block_size)):
+            name = f"{fn_prefix}_{bi:0{width}d}"
+            protos.append(f"void {name}({sig});")
+            defs.append(_SHARD_BLOCK_OPEN)
+            defs.append(f"BNGSIM_NOINLINE void {name}({sig}) {{")
+            defs.append("    double v;")
+            defs.append("    switch (iP) {")
+            case = None
+            for pidx, entry_lines in items[first : first + block_size]:
+                if pidx != case:
+                    if case is not None:
+                        defs.append("        break;")
+                    defs.append(f"    case {pidx}:")
+                    calls.setdefault(pidx, []).append(f"        {name}({args});")
+                    case = pidx
+                defs.extend(entry_lines)
+            defs.append("        break;")
+            defs.append("    default:")
+            defs.append("        break;")
+            defs.append("    }")
+            defs.append("}")
+            defs.append(_SHARD_BLOCK_CLOSE)
+        for ln in protos:
+            _emit(ln)
+        _emit("")
+        for ln in defs:
+            _emit(ln)
+        _emit("")
+        return calls
+
+    def _emit_dfdp_dispatch(calls: dict[int, list[str]]) -> None:
+        """The chunked switch: each case calls the blocks that hold its terms."""
+        _emit("    switch (iP) {")
+        for pidx in sorted(calls):
+            _emit(f"    case {pidx}:")
+            for ln in calls[pidx]:
+                _emit(ln)
+            _emit("        break;")
         _emit("    default:")
         _emit("        break;  /* parameter not a rate constant - dfdp = 0 */")
         _emit("    }")
@@ -4804,13 +4901,17 @@ def _emit_sens_rhs_body(
         _emit(f"    memset({out}, 0, N_SPECIES * sizeof(double));")
         _emit("")
 
+    dfdp_calls = _emit_dfdp_blocks("dfdp_blk", "dfdp_out", abs_terms=False) if chunk else None
     _emit("/* Compute df/dp_{iP} - partial derivative of RHS w.r.t. parameter iP.")
     _emit("   dfdp_out[i] = sum over reactions r where p_{iP} is the rate constant:")
     _emit("     S[i][r] * sf * product_of_reactant_concs (rate without k_r)")
     _emit("   For derived rate constants (e.g., _rateLaw{N} = chi_X*kon_Y or 5/MEK),")
     _emit("   the chain-rule contributions to each primary parameter are also emitted */")
     _emit_dfdp_signature("bngsim_dfdp", "dfdp_out")
-    _emit_dfdp_switch("dfdp_out", abs_terms=False)
+    if dfdp_calls is not None:
+        _emit_dfdp_dispatch(dfdp_calls)
+    else:
+        _emit_dfdp_switch("dfdp_out", abs_terms=False)
 
     # Zero fixed species
     if fixed_sp:
@@ -4829,6 +4930,9 @@ def _emit_sens_rhs_body(
     # reasoning, and the same `_want_output_sens` signal, as the GH #198
     # output-sensitivity block one level up.
     if emit_term_scale:
+        scale_calls = (
+            _emit_dfdp_blocks("dfdp_ts_blk", "scale_out", abs_terms=True) if chunk else None
+        )
         _emit("/* Term scale of df/dp_{iP} (issue #177): scale_out[i] is the sum of the")
         _emit("   MAGNITUDES of the very terms bngsim_dfdp sums into dfdp_out[i].")
         _emit("")
@@ -4846,7 +4950,10 @@ def _emit_sens_rhs_body(
         _emit("   single reaction's own dv expression. That is where the cancellation")
         _emit("   this addresses lives: between reactions writing the same row. */")
         _emit_dfdp_signature("bngsim_dfdp_term_scale", "scale_out")
-        _emit_dfdp_switch("scale_out", abs_terms=True)
+        if scale_calls is not None:
+            _emit_dfdp_dispatch(scale_calls)
+        else:
+            _emit_dfdp_switch("scale_out", abs_terms=True)
 
         # A fixed species has no ODE row at all, so no terms and no roundoff.
         if fixed_sp:
@@ -5557,6 +5664,46 @@ def _resolve_opt_flag(compiler_name: str, source_size: int, chunked: bool = Fals
 #: no fused library is reused.
 _FP_CONTRACT_OFF = "-ffp-contract=off"
 
+#: Warnings every GCC/Clang compile of generated C turns off (issue #2191).
+#: Nothing reads a warning from generated code, and these cost compile time
+#: without ever firing on it. GCC 12 and later run an "access analysis" pass for
+#: ``-Wfree-nonheap-object``, which is on by default, and on a large flat function
+#: it took most of the compile: GCC 15.3 spent 33 of 42 s on BIOMD0000000835's
+#: 1.3 MB source in it, and minutes on BIOMD0000000457, 505 and 506, which GCC
+#: 8.5 and 11 compile in 9 to 26 s. ``-w`` silences the warning but still runs the
+#: pass, and the frame report (:func:`_frame_limit_flag`) needs warnings on;
+#: turning this one warning off skips it. The generated code frees no memory, so
+#: the warning could not fire.
+#:
+#: The pass also runs for ``-Wmismatched-dealloc`` and ``-Wmismatched-new-delete``,
+#: which ``-Wall`` turns on, so a ``CC`` that carries ``-Wall`` brought it back:
+#: GCC 15.3 took 7 times as long over BIOMD0000000835's source, and 35 times
+#: over BIOMD0000000457's. In C, ``-Wno-mismatched-new-delete`` is refused as a
+#: C++ option, so it cannot be turned off on its own; ``-Wno-all``, after the
+#: ``CC`` words, turns both off. ``gcc -fdump-passes`` shows the pass
+#: (``tree-waccess``) on or off. A ``CC`` that names ``-Wmismatched-dealloc``
+#: itself still runs it, since an option given by name outlasts ``-Wno-all``, and
+#: Clang does not know ``-Wno-mismatched-dealloc``.
+#:
+#: ``-Wno-all`` also turns off ``-Wimplicit``, and with it the error GCC 14 and
+#: Clang 16 and later give for a call to a function nothing declared: a codegen
+#: mistake that wrote one would build, be cached, and fail to load ("undefined
+#: symbol") instead of failing the build, which falls back to the interpreter.
+#: ``-Werror=implicit`` comes after it, so that every compiler refuses such a
+#: source, older ones too. (Clang's error for a bare ``return;`` in a non-void
+#: function, in ``-Wreturn-type``, stays off: ``-Werror=return-type`` would also
+#: refuse a function that only might fall off its end.)
+#:
+#: GCC and Clang both know all three options, so every gcc/clang command carries
+#: them and the compiler is not asked which it is. For a source that builds
+#: with them they change nothing the compiler emits: the library is the same
+#: bytes.
+_CODEGEN_WARNING_FLAGS: tuple[str, ...] = (
+    "-Wno-free-nonheap-object",
+    "-Wno-all",
+    "-Werror=implicit",
+)
+
 
 def _frame_limit_flag() -> str:
     """The GCC/Clang flag that reports every function whose stack frame is past
@@ -5783,6 +5930,7 @@ def _build_compile_cmd(
             opt_flag,
             _FP_CONTRACT_OFF,
             _frame_limit_flag(),
+            *_CODEGEN_WARNING_FLAGS,
             *extra_flags,
             "-shared",
             "-fPIC",
@@ -6446,6 +6594,7 @@ def _compile_one_object(
         opt_flag,
         _FP_CONTRACT_OFF,
         _frame_limit_flag(),
+        *_CODEGEN_WARNING_FLAGS,
         *extra_flags,
         "-fPIC",
         "-c",
