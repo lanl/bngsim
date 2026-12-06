@@ -329,6 +329,12 @@ class Result {
     // is a no-op.
     void truncate(int new_n_times);
 
+    // Drop the observables and the functions, with their names and their
+    // output sensitivities, keeping the time, the species and the species
+    // sensitivities (issue #2164): what a run asked for its species alone
+    // returns where it had to evaluate them anyway.
+    void drop_outputs();
+
     // Keep only rows ``[begin, end)`` of every recorded buffer, as ``truncate``
     // keeps ``[0, end)``. A run that reports at sample times over a longer
     // interval (issue #2012) walks a grid with the interval's start before the

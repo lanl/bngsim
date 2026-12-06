@@ -76,6 +76,33 @@ Notes:
   `sensitivity_params=` or `sensitivity_ic=`. Asking for them otherwise raises
   `AttributeError`.
 
+## Record the species alone
+
+Each output row of an ODE run evaluates every observable and every function of
+the model, and the result keeps them. In an SBML model every species is also an
+observable and every rate law a function, so on a model with many functions the
+rows can cost more than the integration. A run that reads only the species can
+leave them out:
+
+```python
+plain = bngsim.Simulator(model, method="ode")
+species_only = plain.run(t_span=(0, 20), n_points=21, start="initial", record="species")
+
+species_only.species.shape       # (21, 1), as a full run's
+species_only.observables.shape   # (21, 0): no observable column
+species_only.observable_names    # []
+species_only.expression_names    # []
+```
+
+The species are those of a full run, and the run takes the same steps.
+`record="species"` is for ODE runs. A run with no events and no sensitivities
+then evaluates no observable or function at its rows, unless it reads them
+itself: a species an assignment rule sets, one in a compartment whose size
+changes, or a stop condition. Any other run evaluates them as before and leaves
+them out of the result. What is made of the observables, such as `dataframe`
+and a `.gdat` file, then holds the time alone. The default, `record="all"`,
+keeps them.
+
 ## Save and load results (HDF5)
 
 HDF5 keeps everything in a result.

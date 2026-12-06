@@ -6275,8 +6275,17 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
     std::vector<double> t_out = times.output_times();
     const int n_out = static_cast<int>(t_out.size());
 
+    const auto ar_copyback = build_assignment_rule_copyback(model);
+    // Issue #2164: a run asked for its species alone evaluates and records at
+    // its rows only the observables or functions it is asked for, and those
+    // the run reads itself: an assignment rule's species is a function's
+    // value, and a stop condition is asked at the row.
+    const bool functions = opts.record_functions || !ar_copyback.empty() ||
+                           static_cast<bool>(opts.stop_check) || !opts.stop_roots.empty();
+    const bool observables = functions || opts.record_observables;
+
     Result result;
-    result.allocate(n_out, ns, n_obs);
+    result.allocate(n_out, ns, observables ? n_obs : 0);
     result.set_species_names(model.species_names());
     {
         auto reported = model.reported_species_indices();
@@ -6284,13 +6293,14 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
             result.set_reported_species_indices(std::move(reported));
         }
     }
-    result.set_observable_names(model.observable_names());
-    if (n_func > 0) {
+    if (observables) {
+        result.set_observable_names(model.observable_names());
+    }
+    if (n_func > 0 && functions) {
         result.set_expression_names(model.function_names());
     }
 
     std::vector<double> obs_buf(n_obs);
-    const auto ar_copyback = build_assignment_rule_copyback(model);
 
     // Per-output-row observable + function evaluation (GH #136). When a codegen
     // output evaluator resolved (large models on this event-free warm path), call
@@ -6325,10 +6335,25 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
         }
         return model.function_value_cache().data();
     };
+    // The row's observables alone (issue #2164): an interpreted sum over the
+    // species, which the compiled outputs evaluator computes only beside the
+    // functions.
+    auto row_outputs = [&](double t_row) -> const double * {
+        if (functions) {
+            return fill_row(t_row);
+        }
+        if (observables) {
+            model.update_observables(y_data);
+            for (int j = 0; j < n_obs; ++j) {
+                obs_buf[j] = model.observables()[j].total;
+            }
+        }
+        return nullptr;
+    };
 
     // Record initial state (no AR copy-back at t=0, matching run()).
     {
-        const double *fvals0 = fill_row(times.t_start);
+        const double *fvals0 = row_outputs(times.t_start);
         result.record(0, times.t_start, y_data, obs_buf.data());
         if (n_func > 0) {
             result.record_expressions(0, fvals0);
@@ -6470,7 +6495,7 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
             }
         }
 
-        const double *fvals = fill_row(t_ret);
+        const double *fvals = row_outputs(t_ret);
 
         // Copy assignment-rule function values into their fixed-species slots so
         // the recorded species column reflects the rule, not the stale ODE

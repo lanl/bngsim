@@ -426,6 +426,9 @@ def _run_options(run: dict[str, Any], method: str, changes: dict[str, Any]) -> d
         opts["steady_state"] = bool(run.get("steady_state"))
         if run.get("steady_state_tol") is not None:
             opts["steady_state_tol"] = run["steady_state_tol"]
+        # Issue #2164: a record from before run(record=) has none, and was "all".
+        if run.get("record", "all") != "all":
+            opts["record"] = run["record"]
     for key in SETTINGS:
         if key in changes and key not in _SIMULATOR:
             opts[key] = changes[key]

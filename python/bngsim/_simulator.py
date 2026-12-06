@@ -776,6 +776,10 @@ def _warn_if_rows_start_off_the_current_state(model, what, remedy):
 # the warning below armed.
 _RUN_STARTS = ("live", "initial")
 
+# Issue #2164: what run(record=...) takes. "all", the default, records the
+# observables and the functions at every row; "species" the time and species.
+_RUN_RECORDS = ("all", "species")
+
 # Issue #1701: a start this close to the time the last run ended at continues
 # that run. 0.1 + 0.2 for 0.3 is float arithmetic on a time grid, not a clock
 # started over.
@@ -4604,6 +4608,31 @@ class Simulator:
         result._ar_sens_blocked = ar_blocked
         return result
 
+    # The maps besides _ar_report_map that the passes of _stamp read observable
+    # or function columns through, to report a species (issue #2164). A pass
+    # added there that reads them is named here too.
+    _STAMP_VARVOL_MAPS = (
+        "_varvol_conc_map",
+        "_varvol_amount_map",
+        "_varvol_ar_conc_map",
+        "_varvol_ar_amount_map",
+        "_varvol_target_amount_map",
+        "_varvol_event_resize_map",
+    )
+
+    def _outputs_stamp_reads(self, model: Model | None = None) -> tuple[bool, bool]:
+        """Whether :meth:`_stamp` reports a species of *model* from the run's
+        observables, and whether from its functions: an assignment rule's
+        species, from the rule's observable where the rule is linear in the
+        species and its function otherwise, or one in a compartment whose size
+        changes. A run asked for its species alone (``record="species"``)
+        still evaluates those (issue #2164)."""
+        model = self._model if model is None else model
+        if any(getattr(model, name, None) for name in self._STAMP_VARVOL_MAPS):
+            return True, True
+        kinds = {entry[0] for entry in (getattr(model, "_ar_report_map", None) or {}).values()}
+        return bool(kinds), bool(kinds - {"observable"})
+
     def _atol_asked(self, atol: AtolLike | None) -> Any:
         """The absolute tolerance a call was asked for, for its record (issue
         #1703): the call's ``atol=``, else the Simulator's
@@ -4685,6 +4714,7 @@ class Simulator:
         carry: Any = None,
         model: Model | None = None,
         concentrations_set: dict[str, float] | None = None,
+        record: str = "all",
     ) -> None:
         """Leave on *result* what its record says of its run (issue #1703):
         what the call was asked and what it did, the parameter values it
@@ -4773,6 +4803,7 @@ class Simulator:
             strict_ssa=self._strict_ssa,
             reaction_stats=self._reaction_stats,
             attachment=_record.attachment(self._model if model is None else model),
+            record=record,
         )
         result._run_params = (info.param_names, values)
         result._model_info = info
@@ -6245,6 +6276,7 @@ class Simulator:
         steady_state_tol: float | None = None,
         carry_sensitivities: bool = False,
         start: Literal["live", "initial"] | None = None,
+        record: Literal["all", "species"] = "all",
         **_foreign: NoReturn,
     ) -> Result:
         """Run a simulation.
@@ -6454,6 +6486,23 @@ class Simulator:
             :attr:`Result.start_state_sha256` holds its digest. A run that
             ``carry_sensitivities=True`` continues is not warned of, nor a
             sensitivity run the engine refuses for its carried start.
+        record : {"all", "species"}, optional
+            What the run records at each row (issue #2164). ``"all"`` (the
+            default): the time, the species, the observables and the
+            functions. ``"species"``: the time and the species, with
+            ``observables`` and ``expressions`` empty (no columns, no names)
+            and their output sensitivities with them. The species are those
+            of an ``"all"`` run, and the run takes the same steps. ODE only.
+
+            A row's observables and functions cost more than the
+            integration on a model with many functions, and a run that reads
+            only the species need not evaluate them. A run with no events and
+            no sensitivities then skips them at every row, unless it reads
+            them itself: a species an assignment rule sets (from the rule's
+            observable, where the rule is a sum of species, which the
+            interpreter sums as a compiled run does, to rounding), a
+            compartment whose size changes, or a stop condition. Every other
+            run evaluates them as before and leaves them out of the result.
 
         Returns
         -------
@@ -6475,7 +6524,8 @@ class Simulator:
             for an ODE run, a grid of three or more points
             whose length is past the largest double, or a run whose step or
             clock CVODE takes past it before the run ends, which it cannot
-            step through), if ``start`` is
+            step through), if ``record`` is not ``"all"`` or ``"species"``,
+            or ``"species"`` with a method other than ``"ode"``, if ``start`` is
             not ``None``, ``"live"`` or ``"initial"``, or ``"initial"`` with
             ``carry_sensitivities=True``, or if output sensitivities
             were requested (``sensitivity_params`` / ``sensitivity_ic``,
@@ -6577,6 +6627,21 @@ class Simulator:
                 "pre-equilibrated state and its dx/dθ that carry_sensitivities "
                 "continues. Drop one of them.",
                 code="usage.conflicting_arguments",
+            )
+        # Issue #2164 — what each row records, checked before anything changes.
+        if record not in _RUN_RECORDS:
+            raise UsageError(
+                f"record must be 'all' or 'species', got {record!r}: 'all' records the "
+                "species, the observables and the functions at every row, 'species' the "
+                "species alone."
+            )
+        if record == "species" and self._method != "ode":
+            raise UsageError(
+                "record='species' is only supported for method='ode' "
+                f"(got method='{self._method}'): it skips the ODE recorder's "
+                "observables and functions at each row.",
+                code="usage.method_unsupported",
+                remedies=[use_method("ode")],
             )
 
         # GH #205 — event-time output-sensitivity correctness. Events
@@ -6740,6 +6805,11 @@ class Simulator:
                 opts.force_dense_linear_solver = self._force_dense_linear_solver
                 opts.force_sparse_linear_solver = self._force_sparse_linear_solver
                 opts.continues_trajectory = self._continues_trajectory
+                # Issue #2164: the rows' observables and functions, where the
+                # result keeps them or what is done with it after the run
+                # reads them.
+                if record == "species" and not self._stop_conditions:
+                    opts.record_observables, opts.record_functions = self._outputs_stamp_reads()
                 opts.timeout_seconds = timeout_seconds
                 opts.steady_state = bool(steady_state)
                 opts.steady_state_tol = ss_tol_value
@@ -6935,6 +7005,7 @@ class Simulator:
             jacobian=run_jacobian,
             carry=start_carry,
             concentrations_set=start_set,
+            record=record,
         )
 
         # Issue #553 — the interactive clock moves with the state, here, rather
@@ -6989,7 +7060,15 @@ class Simulator:
 
         # Check stop conditions on the result
         if self._stop_conditions:
-            self._check_stop_conditions(result, ended=ended)
+            try:
+                self._check_stop_conditions(result, ended=ended)
+            except StopConditionMet as met:
+                if record == "species" and isinstance(met.result, Result):
+                    met.result._drop_outputs()
+                raise
+        # Issue #2164 — after the passes above, which may read them.
+        if record == "species":
+            result._drop_outputs()
 
         logger.info(
             "Simulation complete: %d steps, %d RHS evals",
