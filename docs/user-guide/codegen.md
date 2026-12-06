@@ -32,10 +32,10 @@ result = sim.run(t_span=(0, 100), n_points=101)
   only models of 256 species or more, the default through 0.19.
 - Where no C compiler can build, `codegen=None` compiles every model with the
   MIR JIT (below). MIR builds are not cached yet: MIR compiles the model again
-  for every `run_batch` row, `parameter_scan` point and `steady_state()` call,
-  so on a small model those calls take longer than on the interpreter, though
-  each re-run of one `Simulator` is faster. `BNGSIM_CODEGEN_THRESHOLD` applies
-  to MIR too.
+  for every new `Simulator`, `run_batch` row, `parameter_scan` point and
+  `steady_state()` call, so on a small model a single run, and those calls, take
+  longer than on the interpreter, though each re-run of one `Simulator` is
+  faster. `BNGSIM_CODEGEN_THRESHOLD` applies to MIR too.
 - `codegen=True` compiles, or raises: `bngsim.CodegenDeclinedError` if codegen
   declines the model, and `RuntimeError` or `bngsim.CodegenToolchainError` if
   the build fails.

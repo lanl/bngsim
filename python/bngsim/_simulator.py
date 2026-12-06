@@ -674,10 +674,12 @@ def normalize_method(requested: str) -> tuple[str, str]:
 # The threshold is the same for every backend: where no C toolchain can build,
 # the MIR JIT (issue #1852) compiles every model too. MIR keeps no compiled code
 # past the CvodeSimulator or steady-state solve that made it, so it compiles the
-# model again for every run_batch row, parameter_scan point and steady_state()
-# call; on nfkb.net (22 species), 40 batch rows took 13x, 20 scan points 40x and
-# 10 steady states 7x the interpreter's time, though one Simulator's re-runs took
-# 0.5x. That cost is accepted until MIR builds are cached (issue #2190).
+# model again for every new Simulator, run_batch row, parameter_scan point and
+# steady_state() call (and the fallback compiles a fresh model's source once more,
+# as a check). On nfkb.net (22 species), 40 batch rows took 12x, 20 scan points
+# 32x and 10 steady states 6x the interpreter's time, and a freshly loaded
+# model's Simulator and first run 85 ms against 8 ms, though re-runs took 0.6x.
+# That cost is accepted until MIR builds are cached (issue #2190).
 _CODEGEN_THRESHOLD_DEFAULT = 0
 
 
@@ -1036,7 +1038,8 @@ class Simulator:
         interpreter (issue #2167). A cc library is cached on disk, so its
         compile, seconds for most models and minutes for a few, is paid once
         per model per machine. A MIR build is not cached yet (issue #2190), so
-        MIR compiles again for every batch row, scan point and steady state.
+        MIR compiles again for every new Simulator, batch row, scan point and
+        steady state.
         ``BNGSIM_CODEGEN_THRESHOLD=N`` compiles only models of at least ``N``
         species, with either backend; ``256`` was the default before. ``False``
         runs the interpreter: it never compiles, and it ignores an artifact that an

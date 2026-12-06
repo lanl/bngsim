@@ -1881,13 +1881,14 @@ def test_a_march_the_step_cannot_stop_returns_the_state_the_residual_test_passed
 
 
 # The same model on the default route, which compiles it since #2167. On the
-# compiled right-hand side the march runs away (residual 4.6e17, a species at
-# -8.5e5) on the dense LU and on KLU alike, where the interpreter's stays at the
-# state the residual test passed (8.3e-10). Kept here so that the default route
-# has a test of this; not strict, since it passes where the march does not run
-# away.
+# compiled right-hand side the march runs away, on the dense LU (residual 4.6e17,
+# a species at -8.5e5) and on KLU, the default (5.2e17, -9.0e5), where the
+# interpreter's stays at the state the residual test passed (8.3e-10). Kept here
+# so that the default route has a test of this; not strict, since it passes
+# where the march does not run away, but only a failed assertion is expected.
 @pytest.mark.xfail(
     strict=False,
+    raises=AssertionError,
     reason="issue #2207: on the compiled right-hand side the march runs away from "
     "the state the residual test passed",
 )
@@ -1897,6 +1898,7 @@ def test_the_default_route_returns_the_state_the_residual_test_passed(data_dir):
     assert not ss.converged
     assert ss.residual < 1e-9
     assert np.min(ss.concentrations) > -1e-6
+    assert ss.continued_run_distance > 1.0
 
 
 BASIN_BESIDE_A_LOPSIDED_LAW_ANT = """model bs

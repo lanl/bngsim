@@ -12,8 +12,8 @@ name: nightly-parity
 #   rr-ode       libRoadRunner                    all 1,323 BioModels SBML (pinned,
 #                                                 sha256-checked, cached)
 #   bng-ode      BNG2.pl + run_network            592 committed BNGL ODE jobs, twice:
-#                                                 the ExprTk interpreter a .net runs by
-#                                                 default, and the compiled C path every
+#                                                 the ExprTk interpreter (codegen=False,
+#                                                 pinned), and the compiled C path every
 #                                                 sensitivity run uses (#689/#699 lived
 #                                                 only there)
 #   bng-stoch    run_network SSA / NFsim          110 SSA + 235 NF committed BNGL jobs
