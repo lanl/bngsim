@@ -4248,8 +4248,9 @@ PYBIND11_MODULE(_bngsim_core, m) {
         },
         "The process-wide cache of MIR builds (issue #2190): hits (lookups answered without a "
         "compile), compiles (MIR compiles this process has started, through the cache or not), "
-        "modules (compiled modules kept), unused (those no simulator holds), unused_bytes (the "
-        "heap those keep) and budget_bytes (BNGSIM_MIR_CACHE_MB in bytes, 0 when the cache is "
+        "modules (compiled modules kept), unused (those no simulator holds), unused_bytes (what "
+        "those hold: MIR's heap, their code's address space and the source) and budget_bytes "
+        "(BNGSIM_MIR_CACHE_MB in bytes, 0 when the cache is "
         "off). Internal.");
     m.def(
         "_mir_jit_cache_clear",

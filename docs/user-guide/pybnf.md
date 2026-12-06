@@ -31,8 +31,9 @@ C++ engine has no file I/O and no stdout. A model and its clones share one cache
 of the analysis of their functions, on the Python side, and the process shares
 one cache of MIR builds in the C++ engine; in both an entry is read-only once
 made, and the cache is changed under a lock. `run_batch` clones the model for
-each row, so many threads or processes can run at once against the one
-read-only compiled `.so` or MIR build.
+each row, so many threads can run at once against the one read-only compiled
+`.so` or MIR build, and many processes against the one `.so` (a MIR build is
+the process's own; a forked process gets a copy).
 
 For a fixed model, θ, sensitivity set and solver options, plus a `seed` for a
 stochastic method, the result is deterministic. Batch rows come back in input

@@ -44,7 +44,8 @@ struct Entry {
     int opt_level = MirJit::kAuto;
     std::string source;
     std::shared_ptr<const MirJit> module; // null while it compiles
-    std::size_t bytes = 0;                // the module's heap and the source
+    std::exception_ptr failure;           // why the compile failed, unless it ran out
+    std::size_t bytes = 0;                // the module's heap and code, and the source
     std::weak_ptr<const MirJit> lease;    // what callers hold
     std::uint64_t last_used = 0;
     bool in_map = true; // false once the cache has let go of it
@@ -250,7 +251,8 @@ std::size_t MirJitCache::budget_bytes() {
 }
 
 std::shared_ptr<const MirJit> MirJitCache::get(const std::string &c_source, int opt_level) {
-    if (budget_bytes() == 0) {
+    const std::size_t budget = budget_bytes();
+    if (budget == 0) {
         clear(); // what the cache kept before it was turned off
         return std::make_shared<const MirJit>(c_source, opt_level);
     }
@@ -258,6 +260,7 @@ std::shared_ptr<const MirJit> MirJitCache::get(const std::string &c_source, int 
     Registry &r = registry();
     const std::size_t hash = std::hash<std::string>{}(c_source);
     EntryPtr mine;
+    std::vector<EntryPtr> freed;
     {
         Locked locked(r);
         for (;;) {
@@ -271,44 +274,62 @@ std::shared_ptr<const MirJit> MirJitCache::get(const std::string &c_source, int 
             }
             if (found == nullptr)
                 break;
+            // Another thread may be compiling it: wait for that compile.
+            while (found->module == nullptr && found->failure == nullptr && found->in_map)
+                r.compiled->wait(locked.lock);
             if (found->module != nullptr) {
                 ++r.hits;
                 found->last_used = ++r.tick;
                 return lease_of(found);
             }
-            // Another thread is compiling it. Its entry goes if that compile
-            // fails, and then this thread compiles it.
-            r.compiled->wait(locked.lock);
+            // A source MIR refuses is refused for each waiter at once, not
+            // compiled again by each in turn.
+            if (found->failure != nullptr)
+                std::rethrow_exception(found->failure);
+            // That compile ran out of memory: this thread tries it.
         }
         mine = std::make_shared<Entry>();
         mine->hash = hash;
         mine->opt_level = opt_level;
         mine->source = c_source;
         r.entries.emplace(hash, mine);
+        // Room for the compile: the builds no caller holds go down to the
+        // budget, the newest too. It stays past the budget for the next user of
+        // its own source (the next row of a batch), not through another's compile.
+        evict_unused(r, budget, false, freed);
     }
+    freed.clear(); // finishes their contexts, with the lock released
 
     std::shared_ptr<const MirJit> module;
     try {
         module = compile_with_room(r, c_source, opt_level);
     } catch (...) {
+        std::exception_ptr failure;
+        try {
+            throw;
+        } catch (const MirOutOfMemory &) {
+        } catch (const std::bad_alloc &) {
+        } catch (...) {
+            failure = std::current_exception();
+        }
         Locked locked(r);
+        mine->failure = failure;
         erase_entry(r, mine);
         r.compiled->notify_all();
         throw;
     }
 
-    const std::size_t budget = budget_bytes();
-    std::vector<EntryPtr> freed;
     std::shared_ptr<const MirJit> held;
     {
         Locked locked(r);
-        // What the entry keeps: the context's heap and the source it is keyed by.
-        mine->bytes = module->heap_bytes() + mine->source.size();
+        // What the entry keeps: the context's heap, its code's address space
+        // and the source it is keyed by.
+        mine->bytes = module->heap_bytes() + module->mapped_bytes() + mine->source.size();
         mine->module = std::move(module);
         mine->last_used = ++r.tick;
         r.compiled->notify_all();
         held = lease_of(mine);
-        evict_unused(r, budget, budget > 0, freed);
+        evict_unused(r, budget, true, freed);
     }
     return held;
 }

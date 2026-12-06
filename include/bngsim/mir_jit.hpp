@@ -444,6 +444,15 @@ struct MirCodeMaps {
             mir_release_code(maps[i].addr, maps[i].len);
         n = 0;
     }
+
+    // The address space the mappings hold, the reservation included (issue
+    // #2190: what a kept build holds under a cap on the address space).
+    size_t mapped() const {
+        size_t total = 0;
+        for (size_t i = 0; i < n; ++i)
+            total += maps[i].len;
+        return total;
+    }
 };
 
 // What MIR's default code allocator returns for a refused mapping: mmap's
@@ -576,11 +585,23 @@ class MirJit {
     }
 
     /// The C heap this module's MIR context keeps, in bytes, as counted while it
-    /// compiled (detail::mir_heap_counting): what the shared cache counts against
-    /// its budget (issue #2190).
+    /// compiled (detail::mir_heap_counting). With mapped_bytes(), what the shared
+    /// cache counts against its budget (issue #2190).
     std::size_t heap_bytes() const noexcept {
 #if defined(BNGSIM_HAS_MIR)
         return heap_bytes_;
+#else
+        return 0;
+#endif
+    }
+
+    /// The address space this module's code mappings hold, in bytes: MIR's
+    /// reservation for the code (MIR_CODE_RESERVE_SIZE) and any page it mapped
+    /// besides, as they stood when it compiled. MIR unmaps code only in
+    /// MIR_finish.
+    std::size_t mapped_bytes() const noexcept {
+#if defined(BNGSIM_HAS_MIR)
+        return mapped_bytes_;
 #else
         return 0;
 #endif
@@ -599,9 +620,11 @@ class MirJit {
         code_maps_ = std::move(other.code_maps_);
         gen_inited_ = other.gen_inited_;
         heap_bytes_ = other.heap_bytes_;
+        mapped_bytes_ = other.mapped_bytes_;
         other.ctx_ = nullptr;
         other.gen_inited_ = false;
         other.heap_bytes_ = 0;
+        other.mapped_bytes_ = 0;
 #else
         (void)other;
 #endif
@@ -614,9 +637,11 @@ class MirJit {
             code_maps_ = std::move(other.code_maps_);
             gen_inited_ = other.gen_inited_;
             heap_bytes_ = other.heap_bytes_;
+            mapped_bytes_ = other.mapped_bytes_;
             other.ctx_ = nullptr;
             other.gen_inited_ = false;
             other.heap_bytes_ = 0;
+            other.mapped_bytes_ = 0;
 #endif
         }
         return *this;
@@ -660,8 +685,9 @@ class MirJit {
     // close() only finishes the generator when it was actually started.
     bool gen_inited_ = false;
 
-    // See heap_bytes().
+    // See heap_bytes() and mapped_bytes().
     std::size_t heap_bytes_ = 0;
+    std::size_t mapped_bytes_ = 0;
 
     // c2mir cannot parse the platform SDK <math.h>/<stdlib.h>/<string.h> (they
     // use compiler-specific extensions; on macOS c2mir reports "Unsupported
@@ -845,7 +871,8 @@ class MirJit {
                             "generated source (") +
                 failure.message +
                 "). Under a cap on the address space (ulimit -v), every live MIR-compiled "
-                "model counts against it; free some or raise the cap.");
+                "model counts against it, and so do the builds kept for reuse up to "
+                "BNGSIM_MIR_CACHE_MB; free some, lower that, or raise the cap.");
         }
         throw std::runtime_error(
             std::string("MirJit: MIR failed compiling the generated source: ") + failure.message);
@@ -945,6 +972,7 @@ class MirJit {
             throw_mir_failure(failure);
         heap_bytes_ =
             detail::mir_heap_bytes > 0 ? static_cast<std::size_t>(detail::mir_heap_bytes) : 0;
+        mapped_bytes_ = code_maps_->mapped();
     }
 
     // The first import across the loaded modules that the import resolver has no

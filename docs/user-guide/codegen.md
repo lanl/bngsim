@@ -109,14 +109,17 @@ A MIR build is not written to disk. It is kept in memory and shared by every
 generated code in the process, threads included, so the model compiles once.
 A build in use stays until the last of them is done with it. Of those no longer
 in use, the most recently used are kept, up to `BNGSIM_MIR_CACHE_MB` megabytes
-(256 by default) of MIR's memory, and always the most recent one whatever its
-size, so that a batch of a large model compiles once too. A build holds about
-100 times its generated source: 2 MB for a 22-species model, 140 MB for one of
-356 species and 3,749 reactions, 480 MB for one of 1,281 species.
-`BNGSIM_MIR_CACHE_MB=0` turns this off, and each solver compiles its own build,
-as each did through 0.19. A MIR compile that runs out of memory or address space
-frees the builds no solver is using and tries once more. A forked process keeps
-the builds of its parent.
+(256 by default) of what they hold: MIR's heap, about 100 times the generated
+source (2 MB for a 22-species model, 140 MB for one of 356 species and 3,749
+reactions, 480 MB for one of 1,281 species), and the address space MIR reserves
+for each build's code (32 MB), which a cap on the address space (`ulimit -v`)
+counts. The most recent one is kept whatever its size until another model
+compiles, so that a batch of a large model compiles once too. The others are
+freed when they no longer fit, and the memory of a kept build stays with the
+process until then. `BNGSIM_MIR_CACHE_MB=0` turns this off, and each solver
+compiles its own build, as each did through 0.19. A MIR compile that runs out
+of memory or address space frees the builds no solver is using and tries once
+more. A forked process keeps the builds of its parent.
 
 ### Managing the artifact cache
 
@@ -288,7 +291,7 @@ refused before its source is generated, and strict mode raises for those too.
 | `BNGSIM_CODEGEN_THRESHOLD` | `0` | Species count at which `codegen=None` compiles a model, with a C compiler or the MIR JIT. `256` was the default through 0.19. |
 | `BNGSIM_NO_CODEGEN` | unset | Set it, and `codegen=None` never compiles a model. |
 | `BNGSIM_CODEGEN_CACHE_DIR` | `~/.cache/bngsim/codegen` | The cache directory. Python reads it once at import; the `BNGSIM_SSA_PROP_CC=1` ablation reads it at each compile. |
-| `BNGSIM_MIR_CACHE_MB` | `256` | Megabytes of MIR builds no solver is using that are kept in memory for the next one (see [The cache](#the-cache)). The most recent is kept whatever its size. `0` keeps none and shares none. Read each time a solver takes or lets go of a MIR build. |
+| `BNGSIM_MIR_CACHE_MB` | `256` | Megabytes of memory and address space that MIR builds no solver is using may hold while they are kept for the next one (see [The cache](#the-cache)). The most recent is kept whatever its size until another model compiles. `0` keeps none and shares none. Read each time a solver takes or lets go of a MIR build. |
 | `BNGSIM_CODEGEN_STRICT` | off | `1` makes a failed automatic build raise instead of falling back. Empty, `0`, `false`, `no` and `off` are off. A decline still falls back. |
 | `BNGSIM_CODEGEN_TIMEOUT` | `600` | Seconds before the compiler is killed. A timeout raises a `RuntimeError` naming this variable. `0` means no limit. |
 | `BNGSIM_CODEGEN_OPT` | by size | Optimization level: `0` to `3`, or `high`, `low`, `none`. Sources over about 1 MB default to `low` (`-O1`), and unchunked sources over about 8 MB to `none` (`-O0`). Overrides the chunking level below. |

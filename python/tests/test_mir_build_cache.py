@@ -291,6 +291,74 @@ def test_a_compile_that_runs_out_with_nothing_to_free_raises(mir):
     assert _compiles() - before == 2
 
 
+def test_a_compile_that_fails_fails_every_waiter_at_once(mir):
+    """A source MIR refuses is refused for the threads waiting on its compile
+    with that compile's error, not compiled again by each in turn. Here 8
+    threads start on one source with a syntax error at its end; on the first
+    version of the cache they compiled it one after another, 8 times."""
+    bad = prepare_model_codegen_source(_chain(400)) + "\nint bngsim_broken = ;\n"
+    start = threading.Barrier(8)
+    errors: list[str] = []
+
+    def one() -> None:
+        start.wait()
+        try:
+            core._mir_jit_cached(bad)
+        except RuntimeError as e:
+            errors.append(str(e))
+
+    before = _compiles()
+    threads = [threading.Thread(target=one) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(errors) == 8 and len(set(errors)) == 1, errors[:2]
+    assert "c2mir failed" in errors[0]
+    # The 8 start together and the compile takes a while, so all of them wait
+    # on the first; one that a loaded machine starts after it failed compiles
+    # again.
+    assert _compiles() - before <= 2
+    assert core._mir_jit_cache_info()["unused"] == 0
+
+
+def test_the_newest_unused_build_goes_before_another_compiles(mir, monkeypatch):
+    """The newest build no solver holds is kept past the budget for the next
+    user of its own source, not through another source's compile, which would
+    have both in memory at once."""
+    monkeypatch.setenv("BNGSIM_MIR_CACHE_MB", "0.000001")
+    core._mir_jit_cached(prepare_model_codegen_source(_chain(49)))
+    assert core._mir_jit_cache_info()["unused"] == 1
+    sim = bngsim.Simulator(_chain(50), method="ode", codegen=True)
+    sim.run(T_SPAN, N_POINTS, start="initial")
+    assert core._mir_jit_cache_info()["unused"] == 0
+    del sim
+    gc.collect()
+    assert core._mir_jit_cache_info()["unused"] == 1
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="POSIX-specific: reads Linux's /proc/self/status"
+)
+def test_a_kept_build_counts_the_address_space_of_its_code(mir):
+    """A build holds MIR's reservation for its code (32 MB by default) besides
+    its heap, and a cap on the address space counts both, so the budget does."""
+
+    def vsize() -> int:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmSize:"):
+                    return int(line.split()[1]) * 1024
+        raise AssertionError("no VmSize")
+
+    source = prepare_model_codegen_source(_chain(51))
+    counted, size = core._mir_jit_cache_info()["unused_bytes"], vsize()
+    core._mir_jit_cached(source)
+    grew = vsize() - size
+    counted = core._mir_jit_cache_info()["unused_bytes"] - counted
+    assert counted >= 0.8 * grew, (counted, grew)
+
+
 def test_many_threads_on_a_few_sources(mir, monkeypatch):
     """Lookups, compiles, waits, releases and evictions racing: each call
     releases what it found at once, and the cache keeps one unused module."""
@@ -421,6 +489,7 @@ def no_compiler(monkeypatch, tmp_path, mir):
     monkeypatch.setenv("PATH", str(empty))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-specific: an empty PATH as no compiler")
 def test_without_a_compiler_the_check_compile_is_the_only_one(no_compiler):
     """The fallback compiles a fresh model's source once as a check, so that a
     build that fails runs interpreted. That compile now goes into the cache,

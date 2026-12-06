@@ -1767,7 +1767,7 @@ def _mir_jit_cache_clear() -> int:
     """
 def _mir_jit_cache_info() -> dict:
     """
-    The process-wide cache of MIR builds (issue #2190): hits (lookups answered without a compile), compiles (MIR compiles this process has started, through the cache or not), modules (compiled modules kept), unused (those no simulator holds), unused_bytes (the heap those keep) and budget_bytes (BNGSIM_MIR_CACHE_MB in bytes, 0 when the cache is off). Internal.
+    The process-wide cache of MIR builds (issue #2190): hits (lookups answered without a compile), compiles (MIR compiles this process has started, through the cache or not), modules (compiled modules kept), unused (those no simulator holds), unused_bytes (what those hold: MIR's heap, their code's address space and the source) and budget_bytes (BNGSIM_MIR_CACHE_MB in bytes, 0 when the cache is off). Internal.
     """
 def _mir_jit_cached(source: str, fail_allocation: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
     """

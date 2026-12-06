@@ -15,16 +15,20 @@
 //   it is compiled, and the generated functions keep no state of their own, so
 //   any number of threads may call it at once.
 // - Bounded: besides the modules callers hold, the cache keeps the modules no
-//   caller holds, most recently used first, while their MIR contexts' heap
-//   (MirJit::heap_bytes) comes to no more than BNGSIM_MIR_CACHE_MB megabytes
-//   (kDefaultBudgetMB unless set), and always the most recently used one, so a
-//   batch that makes a simulator per row compiles once even for a model bigger
-//   than the budget. The rest are freed when another becomes unused or is
-//   compiled. 0 turns the cache off: each caller compiles a module of its own
-//   and frees it with the caller, as before #2190.
+//   caller holds, most recently used first, while what they hold comes to no
+//   more than BNGSIM_MIR_CACHE_MB megabytes (kDefaultBudgetMB unless set): the
+//   MIR context's heap (MirJit::heap_bytes) and its code's address space
+//   (MirJit::mapped_bytes, MIR's reservation included), which a cap on the
+//   address space counts. The most recently used one stays whatever its size
+//   until another source compiles, so a batch that makes a simulator per row
+//   compiles once even for a model bigger than the budget. The rest are freed
+//   when another becomes unused, and before another compiles. 0 turns the cache
+//   off: each caller compiles a module of its own and frees it with the caller,
+//   as before #2190.
 // - Thread-safe: callers of one source wait for the one compile (run_batch with
 //   num_processors > 1); callers of different sources compile in parallel. A
-//   compile that fails is not kept; each waiter then tries it itself.
+//   compile that fails is not kept: its waiters get its exception, or try it
+//   themselves where it ran out of memory.
 // - A compile that runs out of memory or address space (MirOutOfMemory,
 //   issue #1215) frees every module no caller holds and is tried once more.
 // - fork: the child keeps the compiled modules (its own copy of their code) and
@@ -60,7 +64,7 @@ class MirJitCache {
         long long compiles = 0;       // MIR compiles the process has started (any MirJit)
         std::size_t modules = 0;      // compiled modules in the cache
         std::size_t unused = 0;       // ... of which no caller holds
-        std::size_t unused_bytes = 0; // ... and the heap those keep
+        std::size_t unused_bytes = 0; // ... and what those hold (heap, code, source)
         std::size_t budget_bytes = 0;
     };
     static Info info();
