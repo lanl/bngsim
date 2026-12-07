@@ -179,10 +179,9 @@ def differentiable_solve(
         call's, and the gradient is that of the same function. Below ``rtol``
         1e-8 on such a model, finer than the difference quotient resolves, the
         gradient's run integrates at rtol 1e-8, so its value is the plain
-        call's at rtol 1e-8 and can differ from the plain call's by that
-        much. A tighter ``rtol`` gives no better gradient there. An ``atol``
-        that is a vector, ``"tracking"`` or an :class:`~bngsim.ExactAtol` is
-        taken as given, with ``rtol``.
+        call's at rtol 1e-8, not at the ``rtol`` given. An ``atol`` that is a
+        vector, ``"tracking"`` or an :class:`~bngsim.ExactAtol` is taken as
+        given, with ``rtol``.
     max_steps : int
         Maximum internal solver steps per output point. Default ``10000``.
     chunk_size : int
