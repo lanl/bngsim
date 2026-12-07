@@ -2528,6 +2528,13 @@ NetworkModel ModelBuilder::build() {
     compile_order.insert(compile_order.end(), function_bound_expr.begin(),
                          function_bound_expr.end());
 
+    {
+        std::vector<const std::string *> texts;
+        texts.reserve(compile_order.size());
+        for (int pi : compile_order)
+            texts.push_back(&impl.parameters[pi].expression);
+        eval.print_ahead(texts);
+    }
     for (int pi : compile_order) {
         auto &p = impl.parameters[pi];
         try {
@@ -2665,6 +2672,13 @@ NetworkModel ModelBuilder::build() {
     }
 
     // Compile functions
+    {
+        std::vector<const std::string *> texts;
+        texts.reserve(impl.functions.size());
+        for (const auto &func : impl.functions)
+            texts.push_back(&func.expression);
+        eval.print_ahead(texts);
+    }
     for (auto &func : impl.functions) {
         try {
             func.evaluator_id = eval.compile(func.expression);

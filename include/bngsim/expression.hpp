@@ -264,6 +264,14 @@ class ExprTkEvaluator : public ExpressionEvaluator {
     // Number of compiled expressions.
     int n_expressions() const;
 
+    // Print `texts` now, as compile() would, so that compiling them after
+    // reads kept prints (ModelBuilder::build, before its loops). What the
+    // printer keeps is allocated here rather than among the nodes ExprTk
+    // allocates as each text compiles, which a run then reads together: printed
+    // one at a time between compiles, they spread a model's nodes, and a warm
+    // run of BIOMD0000000574 took 22% more cycles for the same instructions.
+    void print_ahead(const std::vector<const std::string *> &texts);
+
     // Identity of this evaluator's exprtk::parser, or nullptr if it has not
     // compiled anything yet (the parser is constructed lazily on first
     // compile). Two distinct evaluators must never report the same non-null

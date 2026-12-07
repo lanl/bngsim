@@ -44,6 +44,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -1902,57 +1903,72 @@ void set_expression_printer(ExpressionPrinter printer) { installed_printer() = s
 
 bool has_expression_printer() { return static_cast<bool>(installed_printer()); }
 
+// The printer's text for `expr` in `names`: a kept print whose answers
+// `names` gives, else the printer's, kept. Nothing where the printer cannot
+// print now. A refusal propagates.
+static std::optional<std::string> print_text(const ExpressionPrinter &printer,
+                                             const std::string &expr,
+                                             const ExpressionNames &names) {
+    PrintCache &cache = print_cache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.prints.find(expr);
+        if (it != cache.prints.end()) {
+            for (const auto &p : it->second) {
+                if (answers_alike(names, p)) {
+                    return p.text;
+                }
+            }
+        }
+    }
+    // No lock is held while the printer runs: it takes Python's.
+    ExpressionPrint print;
+    try {
+        print = printer(expr, names);
+    } catch (const ExpressionPrinterUnavailable &) {
+        return std::nullopt;
+    }
+    std::string printed = print.text;
+    const std::size_t size = print_bytes(expr, print);
+    if (size <= kPrintCacheBytes / 64) {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.bytes + size > kPrintCacheBytes) {
+            cache.prints.clear();
+            cache.bytes = 0;
+        }
+        auto &kept = cache.prints[expr];
+        if (kept.size() >= kPrintsPerText) {
+            cache.bytes -= print_bytes(expr, kept.front());
+            kept.erase(kept.begin());
+        }
+        kept.push_back(std::move(print));
+        cache.bytes += size;
+    }
+    return printed;
+}
+
+void ExprTkEvaluator::print_ahead(const std::vector<const std::string *> &texts) {
+    const ExpressionPrinter &printer = installed_printer();
+    if (!printer) {
+        return;
+    }
+    const Impl::Names names{*impl_};
+    for (const std::string *text : texts) {
+        try {
+            print_text(printer, *text, names);
+        } catch (const std::exception &) {
+            // compile() meets the refusal again, and reports it.
+        }
+    }
+}
+
 int ExprTkEvaluator::compile(const std::string &expr) {
     // The printer's text, compiled as it is: the tree has read the names, the
     // brackets of a scalar written as a call, `&&` and `||`, and the literals,
     // and printed them as ExprTk reads them.
     if (const ExpressionPrinter &printer = installed_printer()) {
-        PrintCache &cache = print_cache();
-        const Impl::Names names{*impl_};
-        std::string printed;
-        bool kept = false;
-        {
-            std::lock_guard<std::mutex> lock(cache.mutex);
-            auto it = cache.prints.find(expr);
-            if (it != cache.prints.end()) {
-                for (const auto &p : it->second) {
-                    if (answers_alike(names, p)) {
-                        printed = p.text;
-                        kept = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if (kept) {
-            return compile_preprocessed(printed);
-        }
-        // No lock is held while the printer runs: it takes Python's.
-        ExpressionPrint print;
-        bool unavailable = false;
-        try {
-            print = printer(expr, names);
-        } catch (const ExpressionPrinterUnavailable &) {
-            unavailable = true;
-        }
-        if (!unavailable) {
-            printed = print.text;
-            const std::size_t size = print_bytes(expr, print);
-            if (size <= kPrintCacheBytes / 64) {
-                std::lock_guard<std::mutex> lock(cache.mutex);
-                if (cache.bytes + size > kPrintCacheBytes) {
-                    cache.prints.clear();
-                    cache.bytes = 0;
-                }
-                auto &kept_prints = cache.prints[expr];
-                if (kept_prints.size() >= kPrintsPerText) {
-                    cache.bytes -= print_bytes(expr, kept_prints.front());
-                    kept_prints.erase(kept_prints.begin());
-                }
-                kept_prints.push_back(std::move(print));
-                cache.bytes += size;
-            }
-            return compile_preprocessed(printed);
+        if (std::optional<std::string> printed = print_text(printer, expr, Impl::Names{*impl_})) {
+            return compile_preprocessed(*printed);
         }
     }
 
