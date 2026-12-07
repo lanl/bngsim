@@ -21,7 +21,8 @@ For each model, [`roundtrip.py`](roundtrip.py):
    state and six draws around it, with exact zeros, at four times). Then it
    points each function's value at one print and then the other, with
    `NetworkModel.set_function_eval_expression` (ExprTk compiling it through the
-   engine's own preprocessing), and evaluates again each time. Every value must
+   engine's own preprocessing, which `_print_through_tree(False)` selects since
+   #1921), and evaluates again each time. Every value must
    be the same double, any NaN matching any NaN. The bracketed print's shape
    does not rest on the precedence table the parser and printer share, so a
    level both have wrong still shows.
@@ -76,3 +77,66 @@ or function has.
 | values compared, bit for bit | 10,756,984 |
 | ... that differed | 0 |
 | prints ExprTk refused | 0 |
+
+## The interpreter reads the tree's print (#1921)
+
+Since #1921 the interpreter's ExprTk compiles what the tree prints
+(`bngsim._expr_engine`), not the engine's own reading of the text. A program
+without Python keeps that reading, and `_bngsim_core._print_through_tree(False)`
+selects it in this one, so [`interpreter.py`](interpreter.py) can hold the two
+to each other in one build, and a build with the change to one without it.
+
+`record` loads each file under one reading, in its own process with a time
+limit, and keeps: whether it loads (and the message where it does not); every
+text ExprTk compiled, at load and during the runs; the bits of every
+parameter's value and of every function's value at 20 sampled states and times;
+and a digest of each run's arrays, and the arrays (`--arrays`). The runs are an
+interpreted ODE run (`codegen=False`) over (0, 10) at 21 points; with
+`--default-ode`, the default ODE run, whose right-hand side is compiled but
+whose parameters, outputs and events are interpreted; and for a network, an SSA
+run over (0, 1) at 11 points, seed 7. Each run has a wall-clock limit
+(`--run-timeout`, 120 s). `--reading engine` and `--reading tree` record a build
+with this change under each reading; `--reading main` records a build without
+it, as it is. `compare A B` holds two records to each other, bit for bit, and
+lists every difference; with `--texts` it also counts the texts the two
+readings compiled alike. A run that reaches its wall-clock limit on either side
+is listed apart: the machine's load decides it, not the reading.
+
+```bash
+python parity_checks/expr_tree/interpreter.py record runs/tree.jsonl --reading tree --default-ode \
+    --net ~/.cache/bngsim/networks --net tests/data --net benchmarks/models --net parity_checks \
+    --sbml parity_checks/rr_parity/models --sbml tests/data --workers 24 --arrays runs/arrays
+python parity_checks/expr_tree/interpreter.py record runs/engine.jsonl --reading engine ...
+/path/to/main/venv/bin/python parity_checks/expr_tree/interpreter.py record runs/main.jsonl \
+    --reading main --default-ode ...
+python parity_checks/expr_tree/interpreter.py compare runs/engine.jsonl runs/tree.jsonl --texts
+python parity_checks/expr_tree/interpreter.py compare runs/main.jsonl runs/tree.jsonl
+```
+
+`python/tests/test_interpreter_reads_the_tree.py` does the same over the models
+the repository holds.
+
+### The last run
+
+At 68a65169 to 85551971 (this PR's first two commits), against main at
+59dbae30 built the same way, 2026-12-06, on one Linux node (Xeon E5-2695 v4,
+conda-forge GCC 15.3). 2,614 files, each once by content: 1,098 `.net` (961
+that BNG2.pl wrote for BNGL models, and the repository's) and 1,516 SBML (the
+rr_parity corpus, and BioModels downloads). Files are once each by content.
+
+| | engine's own reading against the tree's | main against this PR |
+|---|---|---|
+| files that load | 2,560 on both sides | 2,559 on both sides |
+| refused on both sides, with the same message | 48 | 48 |
+| parameters, bit for bit | 326,483, none different | 326,457, none different |
+| function values, bit for bit | 2,216,560, none different | 2,216,560, none different |
+| interpreted ODE runs bit-identical / failing alike | 2,538 / 21 | 2,538 / 21 |
+| default ODE runs bit-identical / failing alike | | 2,538 / 21 |
+| SSA runs bit-identical / failing alike | 1,055 / 6 | 1,054 / 6 |
+| runs or files that reached a time limit on one side or both | 31 runs, 6 files | 30 runs, 7 files |
+| texts ExprTk compiled at load / spelled alike | 135,671 / 77,402 | |
+| texts compiled during the runs / spelled alike | 114,194 / 9,968 | |
+
+Every text the two readings spelled differently differs only in brackets and
+white space, but two, which differ in a sign the lexer joins (`- -3.4e-05` and
+`+3.4e-05`).
