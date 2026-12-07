@@ -1463,6 +1463,10 @@ struct ExprTkEvaluator::Impl {
     // ExprTk's grammar would reject as `obs * ()`.
     std::unordered_set<std::string> scalar_variable_names;
 
+    // print_ahead()'s prints, by text, for the compiles that follow it, until
+    // forget_ahead() or a name is registered.
+    std::unordered_map<std::string, std::string> ahead;
+
     // ExprTk's dependency collector reports constants from the symbol table
     // alongside variables. Keep their registration keys so dependency queries
     // can return only model variables, as the public interface promises.
@@ -1621,6 +1625,7 @@ struct ExprTkEvaluator::Impl {
         symbol_table.add_constant(mapped, value);
         constant_symbol_names.insert(mapped);
         scalar_variable_names.insert(name);
+        ahead.clear();
     }
 
     void init_builtins() {
@@ -1719,6 +1724,7 @@ bool ExprTkEvaluator::try_define_variable(const std::string &name, double *addr)
         impl_->mangled_user_names[name] = mapped;
     }
     impl_->scalar_variable_names.insert(name);
+    impl_->ahead.clear();
     return true;
 }
 
@@ -1775,6 +1781,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func0 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->ahead.clear();
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func1 fn) {
@@ -1784,6 +1791,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func1 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->ahead.clear();
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func2 fn) {
@@ -1793,6 +1801,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func2 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->ahead.clear();
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func3 fn) {
@@ -1802,6 +1811,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func3 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->ahead.clear();
 }
 
 // ─── C-style logical operator replacement ────────────────────────────────────
@@ -1955,18 +1965,28 @@ void ExprTkEvaluator::print_ahead(const std::vector<const std::string *> &texts)
     const Impl::Names names{*impl_};
     for (const std::string *text : texts) {
         try {
-            print_text(printer, *text, names);
+            if (std::optional<std::string> printed = print_text(printer, *text, names)) {
+                impl_->ahead.emplace(*text, std::move(*printed));
+            }
         } catch (const std::exception &) {
-            // compile() meets the refusal again, and reports it.
+            // compile() meets the refusal again, at the same text, and
+            // reports it; nothing after it is compiled.
+            break;
         }
     }
 }
+
+void ExprTkEvaluator::forget_ahead() { impl_->ahead.clear(); }
 
 int ExprTkEvaluator::compile(const std::string &expr) {
     // The printer's text, compiled as it is: the tree has read the names, the
     // brackets of a scalar written as a call, `&&` and `||`, and the literals,
     // and printed them as ExprTk reads them.
     if (const ExpressionPrinter &printer = installed_printer()) {
+        auto ahead = impl_->ahead.find(expr);
+        if (ahead != impl_->ahead.end()) {
+            return compile_preprocessed(ahead->second);
+        }
         if (std::optional<std::string> printed = print_text(printer, expr, Impl::Names{*impl_})) {
             return compile_preprocessed(*printed);
         }

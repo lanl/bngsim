@@ -2564,6 +2564,7 @@ NetworkModel ModelBuilder::build() {
             p.evaluator_id = -1;
         }
     }
+    eval.forget_ahead();
 
     // Publish the order every later re-evaluation walks — the survivors of the
     // demotion above, which are exactly the parameters that still hold
@@ -2687,6 +2688,7 @@ NetworkModel ModelBuilder::build() {
                                      "': " + func.expression + " — " + e.what());
         }
     }
+    eval.forget_ahead();
 
     // ── Time dependence of the function block (issue #654) ───────────────
     //

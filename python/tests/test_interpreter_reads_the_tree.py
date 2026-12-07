@@ -490,6 +490,40 @@ def test_a_clone_compiles_what_its_source_printed_without_the_printer(monkeypatc
     assert printed == [new]
 
 
+def _functions_net(tmp_path: Path, bodies: list[str]) -> Path:
+    path = tmp_path / "fs.net"
+    functions = "".join(f"    {i + 1} f{i}() {body}\n" for i, body in enumerate(bodies))
+    path.write_text(
+        _NET.split("begin functions")[0].replace("1 1 0 f #_R1", "1 1 0 f0 #_R1")
+        + f"begin functions\n{functions}end functions\n"
+    )
+    return path
+
+
+def test_a_build_prints_each_text_once_and_stops_at_a_refusal(tmp_path, monkeypatch):
+    """A build prints its functions before it compiles them, and compiles
+    those prints: each text is printed once. Where one is refused, printing
+    stops there, and the compile reports it."""
+    import bngsim._expr_engine as engine
+
+    printed: list[str] = []
+    real = engine.engine_print
+
+    def counting(text, names):
+        printed.append(text)
+        return real(text, names)
+
+    monkeypatch.setattr(engine, "engine_print", counting)
+    bodies = [_unseen("x*k") for _ in range(5)]
+    Model.from_net(str(_functions_net(tmp_path, bodies)))
+    assert sorted(printed) == sorted(bodies)
+    printed.clear()
+    refused = ["k true", *(_unseen("x*k") for _ in range(4))]
+    with pytest.raises(ModelError, match="where the text should end"):
+        Model.from_net(str(_functions_net(tmp_path, refused)))
+    assert printed == ["k true", "k true"]
+
+
 @pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")
 def test_nfsim_threads_setting_parameters_while_others_run_do_not_deadlock():
     """NFsim's parameter table compiles through the printer, which takes
