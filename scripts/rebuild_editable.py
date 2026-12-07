@@ -72,6 +72,7 @@ that, and it is now how every option in the table is asked for.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import errno
 import importlib
@@ -88,7 +89,7 @@ import sys
 import sysconfig
 import tempfile
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import NamedTuple
@@ -1207,7 +1208,36 @@ def _record_source_digest(
     return status
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """The command line, which takes no arguments: ``--help`` prints what the
+    script does and the options it reads from the environment, and anything
+    else is refused, both before anything is built."""
+    names = ["CMAKE_BUILD_TYPE", *_FEATURE_OPTION_DEFAULTS, *_TUNING_SETTING_DEFAULTS]
+    epilog = "\n".join(
+        [
+            "It takes no arguments. Each of these CMake settings is set for one",
+            "rebuild by an environment variable of the same name",
+            "(BNGSIM_ENABLE_MIR=1). Unset, it takes the value pyproject.toml gives",
+            "it, or else its default: Release for the build type, and",
+            "CMakeLists.txt's for the rest.",
+            "",
+            *(f"  {name}" for name in names),
+        ]
+    )
+    return argparse.ArgumentParser(
+        prog=Path(__file__).name,
+        description=__doc__,
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+
+def main(argv: Sequence[str] = ()) -> int:
+    # The arguments are read first: --help, or a mistyped flag, must not reach
+    # the bootstrap install or the build. The default is no arguments rather
+    # than sys.argv, so that a caller in-process (the tests) is not read as
+    # passing whatever its own command line holds.
+    build_parser().parse_args(argv)
     source_dir = Path(__file__).resolve().parents[1]
     cmake_env = _cmake_env()
     cmake_sdkroot = cmake_env.get("CMAKE_OSX_SYSROOT") if cmake_env is not None else None
@@ -1339,4 +1369,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))
