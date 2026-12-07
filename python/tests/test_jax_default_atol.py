@@ -433,17 +433,20 @@ def _gradient_run_atols(tmp_path, monkeypatch, text, rtol, **kw):
 def test_the_gradients_run_on_the_quotient_holds_what_the_quotient_resolves(
     tmp_path, monkeypatch, kw
 ):
-    """At the bridge's default rtol, the gradient's run on the quotient takes
-    the plain call's tolerance (issue #1446). Below it, each species is held to
-    1e-8 of the larger of its start and its peak in a plain run, and never to
-    more than the scalar: Y, Z and C, which start at 0 and reach 6 and more,
-    take the scalar, and B, at 1e-4 throughout, 1e-12. Beside A at 1e6, every
-    species takes the scalar, as in the plain call."""
+    """At the bridge's default rtol and looser, the gradient's run on the
+    quotient takes the plain call's tolerance (issue #1446). Below it, each
+    species is held to 1e-8 of the larger of its start and its peak in a plain
+    run, and never to more than the scalar: Y, Z and C, which start at 0 and
+    reach 6 and more, take the scalar, and B, at 1e-4 throughout, 1e-12.
+    Beside A at 1e6, every species takes the scalar, as in the plain call."""
     plain = bngsim.Simulator(_load(tmp_path, MIXED_ON_THE_QUOTIENT), method="ode")
-    expected = [1e-8, 1e-12, 1e-12, 1e-12, 1e-12]
-    assert plain._run_atol(None, 1e-8).vector == pytest.approx(expected, rel=1e-12)
-    for vector in _gradient_run_atols(tmp_path, monkeypatch, MIXED_ON_THE_QUOTIENT, 1e-8, **kw):
-        assert vector == pytest.approx(expected, rel=1e-12)
+    for rtol, share in ((1e-6, 1e-10), (1e-8, 1e-12)):
+        expected = [1e-8, share, share, share, share]
+        assert plain._run_atol(None, rtol).vector == pytest.approx(expected, rel=1e-12)
+        for vector in _gradient_run_atols(
+            tmp_path, monkeypatch, MIXED_ON_THE_QUOTIENT, rtol, **kw
+        ):
+            assert vector == pytest.approx(expected, rel=1e-12)
     for vector in _gradient_run_atols(tmp_path, monkeypatch, MIXED_ON_THE_QUOTIENT, 1e-12, **kw):
         assert vector == pytest.approx([1e-8, 1e-8, 1e-8, 1e-8, 1e-12], rel=1e-12)
     counts = MIXED_ON_THE_QUOTIENT.replace("1 A() 10.0", "1 A() 1e6")
