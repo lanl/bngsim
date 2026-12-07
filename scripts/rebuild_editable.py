@@ -65,9 +65,12 @@ disagrees with what it is about to ask for (:func:`_configuration_conflicts`).
 Settings that tune a feature without deciding whether it is compiled in
 (:data:`_TUNING_SETTING_DEFAULTS`) are named on the configure line too, but a
 tree that differs in one is reconfigured rather than refused.
-Setting a same-named environment variable to a CMake boolean overrides one
-option for one rebuild — ``BNGSIM_ENABLE_MIR=1`` is the long-standing spelling of
-that, and it is now how every option in the table is asked for.
+A same-named environment variable asks for a setting on the run it is set
+for: a CMake boolean for a feature option, a whole number for a tuning setting.
+``BNGSIM_ENABLE_MIR=1`` is the long-standing spelling of that, and it is how
+every setting in both tables is asked for. Nothing keeps it: a later run without
+the variable asks for the usual value again, and refuses a tree left with
+another feature option, or reconfigures one left with another tuning setting.
 """
 
 from __future__ import annotations
@@ -1224,9 +1227,9 @@ def build_parser() -> argparse.ArgumentParser:
             *(f"  {name}" for name in names),
             "",
             "Nothing keeps a value between runs. A run without the variable asks for",
-            "the default again, and refuses a build tree configured with another",
-            "build type or feature option, saying what to do; a different",
-            f"{tuning} only reconfigures the tree.",
+            "pyproject.toml's value or the default again, and refuses a build tree",
+            "configured with another build type or feature option, saying what to",
+            f"do; a different {tuning} only reconfigures the tree.",
         ]
     )
     return argparse.ArgumentParser(

@@ -35,8 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from _source_root import bngsim_source_root  # noqa: E402
 
-# Through the rig where there is one (issue #594): under run_tests.sh this file
-# runs from a copy, where a walk-up from __file__ finds no scripts/.
+# Through the rig where there is one, as the sibling tests find it (issue #594).
 REPO_ROOT = bngsim_source_root() or Path(__file__).resolve().parents[2]
 REBUILD_EDITABLE = REPO_ROOT / "scripts" / "rebuild_editable.py"
 
@@ -130,9 +129,10 @@ def test_the_script_reads_its_own_command_line(
 ) -> None:
     # Run as a script, so the __main__ guard is what passes the command line.
     # A copy, in a directory that holds nothing else: a guard that dropped the
-    # arguments would take that directory for the source tree, find no build
-    # there, and start the bootstrap install, whose process raises. Run from
-    # the real tree, it would read the shared build and take its lock first.
+    # arguments would fail at its first process, the xcrun lookup on macOS, or
+    # where none is needed, the bootstrap install, as that directory holds no
+    # build. Run from the real tree, it could read the shared build and wait on
+    # its lock first.
     script = tmp_path / "scripts" / "rebuild_editable.py"
     script.parent.mkdir()
     shutil.copy(REBUILD_EDITABLE, script)
