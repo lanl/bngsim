@@ -1280,6 +1280,10 @@ class Simulator:
         # Issue #1420 — set_tolerances was given an ExactAtol: `_atol` is held
         # exactly rather than read as a ceiling.
         "_atol_exact",
+        # Issue #1446 — a scalar atol is read as a ceiling on this Simulator's
+        # sensitivity runs even where they are on CVODES' difference quotient,
+        # as on a plain run. Set only by the JAX bridge (see _ceiling_of).
+        "_ceiling_on_the_quotient",
         # Issue #1420 — (rtol, the scalar, the per-species atol they gave) at the
         # start of the stored trajectory, which the run_until steps after it keep.
         "_trajectory_atol",
@@ -1709,6 +1713,7 @@ class Simulator:
         # steady-state criterion marches at atol="auto" (issue #1001).
         self._atol_set = False
         self._atol_exact = False
+        self._ceiling_on_the_quotient = False
         self._trajectory_atol: tuple[float, float, list[float] | None] | None = None
         self._auto_starts: Callable[[], list[np.ndarray]] | None = None
         self._max_steps = 10000
@@ -5962,6 +5967,19 @@ class Simulator:
         not this Simulator's own ``sensitivity_params`` (a
         :meth:`compute_all_sensitivities` chunk).
 
+        The JAX bridge is the exception (issue #1446). ``jax.value_and_grad``
+        takes its value and its gradient from a sensitivity run, and the plain
+        call is a run without them, so the two have to integrate at one
+        tolerance or they are two different functions: on #1361's binding
+        model with one rate law the analytic RHS declines, the plain call gave
+        A(5000) = 4.14e-10 and the gradient's run -8.36e-10, through which its
+        dA/dkr came out 4.5 times the analytic one. The bridge sets
+        ``_ceiling_on_the_quotient`` on the Simulators its gradient runs on,
+        and they read the scalar as the plain call does. On that model the
+        gradient is then within 4e-8 of the analytic one, relative. Below
+        ``rtol`` 1e-8, finer than the quotient resolves, the bridge runs them
+        at 1e-8 (``bngsim._jax_bridge._QUOTIENT_RTOL``).
+
         ``start`` is the model whose state the call starts from, where that is
         not this Simulator's own: a :meth:`run_batch` row's clone (issue #1660).
         """
@@ -5980,6 +5998,13 @@ class Simulator:
                 self._trajectory_atol = (rtol, scalar, own)
         return atol if own is None else _Ceiling(scalar, own)
 
+    def _on_the_quotient(self, sensitivities: bool | None) -> bool:
+        """Whether a call integrates sensitivities on CVODES' difference
+        quotient; ``sensitivities`` is as in :meth:`_run_atol`."""
+        if sensitivities is None:
+            sensitivities = bool(self._sensitivity_params or self._sensitivity_ic)
+        return sensitivities and not self._codegen_provides_sens_rhs()
+
     def _ceiling_of(
         self, atol: AtolLike | None, sensitivities: bool | None = None
     ) -> float | None:
@@ -5987,15 +6012,15 @@ class Simulator:
         the state the call starts from, or ``None`` where it hands ``atol`` on
         as given: a vector, ``"auto"``, a tracking tolerance or an
         :class:`ExactAtol`, or a run whose sensitivities come from CVODES'
-        difference quotient. ``sensitivities`` is as in :meth:`_run_atol`."""
+        difference quotient, unless ``_ceiling_on_the_quotient`` is set (the
+        JAX bridge's, issue #1446). ``sensitivities`` is as in
+        :meth:`_run_atol`."""
         scalar = self._scalar_atol_of(atol)
         if scalar is None:
             return None
-        if sensitivities is None:
-            sensitivities = bool(self._sensitivity_params or self._sensitivity_ic)
-        if sensitivities and not self._codegen_provides_sens_rhs():
-            return None
-        return scalar
+        if self._ceiling_on_the_quotient or not self._on_the_quotient(sensitivities):
+            return scalar
+        return None
 
     def _tighter_ceiling(self, atol: AtolLike | None, *readings: object) -> _Ceiling | None:
         """Each species the smallest tolerance any of ``readings`` gives it

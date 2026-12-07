@@ -127,7 +127,12 @@ by its own size or go negative, and the solver reports nothing.
 - **Sensitivities on CVODES' difference quotient keep the scalar.** When
   BNGsim cannot derive `∂f/∂p` for a model (`has_analytic_sens_rhs` is
   `False`), a tighter tolerance makes the difference quotient worse, not
-  better, so such a run uses the scalar as is.
+  better, so such a run uses the scalar as is. `bngsim.jax.differentiable_solve`
+  is the exception: the run its gradient takes reads the scalar as its plain
+  call does, so `jax.value_and_grad` returns the plain call's value and the
+  gradient of that trajectory. Below `rtol` 1e-8, finer than the difference
+  quotient resolves, that run integrates at rtol 1e-8, so its value is the
+  plain call's at rtol 1e-8.
 - **It reads the state each call starts from.** A batch, a scan or a chunked
   sensitivity job derives it once for all its runs. A `run_until` step (and so
   `ReactionKernel.advance`) keeps the one its trajectory started with. For a

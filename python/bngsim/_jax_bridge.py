@@ -170,7 +170,18 @@ def differentiable_solve(
         :class:`~bngsim.AtolScaleWarning` a run raises where no ``atol`` was
         given and a species stays below its tolerance (issue #1420). Passed on
         as ``1e-8``, the default read as the caller's choice, and that warning
-        was never raised. ``"tracking"`` is the remedy it names.
+        was never raised. ``"tracking"`` is the remedy it names. The run a
+        gradient takes integrates at the same tolerance as the plain call, also
+        on a model whose sensitivities come from CVODES' difference quotient
+        (``has_analytic_sens_rhs`` is ``False``), where a
+        :class:`~bngsim.Simulator` sensitivity run keeps a scalar as given
+        (issue #1446). So the value ``jax.value_and_grad`` returns is the plain
+        call's, and the gradient is that of the same function. Below ``rtol``
+        1e-8 on such a model, finer than the difference quotient resolves, the
+        gradient's run integrates at rtol 1e-8, so its value is the plain
+        call's at rtol 1e-8, not at the ``rtol`` given. An ``atol`` that is a
+        vector, ``"tracking"`` or an :class:`~bngsim.ExactAtol` is taken as
+        given, with ``rtol``.
     max_steps : int
         Maximum internal solver steps per output point. Default ``10000``.
     chunk_size : int
@@ -464,6 +475,17 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
     parameters into ⌈Np/chunk_size⌉ parallel CVODES jobs.
     Otherwise, runs a single CVODES call with all parameters.
 
+    A scalar ``atol``, ``None`` included, is read as :func:`_run_primal`'s run
+    reads it, a ceiling over each species' scale at the start, also where the
+    sensitivities come from CVODES' difference quotient, on which a
+    :class:`~bngsim.Simulator` sensitivity run keeps the scalar (issue #1446).
+    ``jax.value_and_grad`` returns this run's ``Y`` as its value. At the scalar,
+    on #1361's binding model with a rate law the analytic sensitivity RHS
+    declines, that was -8.36e-10 where the plain call gave 4.14e-10, and the
+    gradient was taken through it: dA/dkr 9.35e-7 in one call and 1.42e-6
+    chunked, for 2.07e-7. Below ``rtol`` 1e-8 on the quotient, this run
+    integrates at 1e-8 (:func:`_quotient_rtol`).
+
     Parameters
     ----------
     model : bngsim.Model
@@ -505,6 +527,7 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
         clone.reset()
 
         sim = Simulator(clone, method="ode")
+        sim._ceiling_on_the_quotient = True  # the plain call's tolerance (issue #1446)
 
         # Compute actual n_workers if not specified
         effective_workers = n_workers if n_workers > 0 else None
@@ -515,7 +538,7 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
             params=list(diff_param_names),
             chunk_size=chunk_size,
             n_workers=effective_workers,
-            rtol=rtol,
+            rtol=_chunked_quotient_rtol(sim, t_span, diff_param_names, rtol, atol),
             atol=atol,
             max_steps=max_steps,
         )
@@ -537,11 +560,70 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
     _write_params(clone, diff_param_names, params_np, flat)
     clone.reset()
 
-    result = Simulator(clone, method="ode", sensitivity_params=list(diff_param_names)).run(
-        t_span=t_span, n_points=n_points, rtol=rtol, atol=atol, max_steps=max_steps
+    sim = Simulator(clone, method="ode", sensitivity_params=list(diff_param_names))
+    sim._ceiling_on_the_quotient = True  # the plain call's tolerance (issue #1446)
+    result = sim.run(
+        t_span=t_span,
+        n_points=n_points,
+        rtol=_quotient_rtol(sim, rtol, atol),
+        atol=atol,
+        max_steps=max_steps,
     )
 
     Y = np.asarray(result.species, dtype=np.float64)
     sens = np.asarray(result.sensitivities, dtype=np.float64)
 
     return Y, sens
+
+
+# The finest rtol a gradient's run on CVODES' difference quotient integrates at
+# (issue #1446). The quotient perturbs every species by about its tolerance,
+# with one increment, so its roundoff is double precision over that
+# tolerance's share of each species, and near the square root of double
+# precision (1.5e-8) and below, it cannot meet the error test CVODES holds the
+# sensitivities to. At rtol 1e-10, with the ceiling read at that rtol,
+# BIOMD0000000350's gradient run took 490,186 steps (210 on main, where the
+# scalar 1e-8 left its state 1e-6 of its size off). With the ceiling read at
+# this rtol and the run at the caller's, a species that starts at 0 was held
+# too tightly once it had grown: the mixed-scale model in test_jax_default_atol
+# took 23 million steps at rtol 1e-12. Read over each species' peak instead, a
+# species that grows by decades was held too loosely while it was small, and
+# its value came out 1.2% off. On seven BioModels, a gradient at this rtol came
+# within 2e-7 of a finite difference, and the tighter runs tried came within a
+# fourth of that at best. This is the default rtol, so at the default and
+# above, the gradient's run takes the plain call's tolerance.
+_QUOTIENT_RTOL = 1e-8
+
+
+def _quotient_rtol(sim, rtol, atol, *, sensitivities=None):
+    """The rtol *sim*'s gradient run integrates at: *rtol*, but no finer than
+    ``_QUOTIENT_RTOL`` where its sensitivities come from CVODES' difference
+    quotient and *atol* is a scalar read as a ceiling (issue #1446). A vector,
+    a tracking tolerance or an :class:`~bngsim.ExactAtol` is the caller's own
+    answer, and the run takes it and *rtol* as given. ``sensitivities`` is as
+    in :meth:`Simulator._run_atol`: ``True`` for a parent of
+    :meth:`~bngsim.Simulator.compute_all_sensitivities`, which has none of its
+    own."""
+    if (
+        rtol < _QUOTIENT_RTOL
+        and sim._on_the_quotient(sensitivities)
+        and sim._ceiling_of(atol, sensitivities) is not None
+    ):
+        return _QUOTIENT_RTOL
+    return rtol
+
+
+def _chunked_quotient_rtol(sim, t_span, names, rtol, atol):
+    """:func:`_quotient_rtol` for the chunked path's parent *sim*. It is built
+    without ``sensitivity_params``, and its code is a plain run's until
+    :meth:`~bngsim.Simulator.compute_all_sensitivities` builds the chunks'
+    sensitivity code, so asked before then it answered that every model is on
+    the difference quotient: a model with an analytic sensitivity RHS ran at
+    rtol 1e-8 for 1e-12, and its gradient came out 4e-8 off where the call
+    alone is 9e-12 off. Below ``_QUOTIENT_RTOL``, where the answer can change
+    the rtol, this takes the two steps the method starts with first, and the
+    method, taking them again, keeps the code they built."""
+    if rtol < _QUOTIENT_RTOL:
+        sim._prepare_output_sens_codegen()
+        sim._sync_codegen_with_the_conditions(t_span, list(names))
+    return _quotient_rtol(sim, rtol, atol, sensitivities=True)

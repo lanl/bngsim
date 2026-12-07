@@ -301,6 +301,15 @@ Things to know:
   tracked, so a solve from it is refused. Call `model.reset()` first.
 - `rtol`, `atol` and `max_steps` pass through as keywords. Each call clones the
   model, so calls are thread-safe.
+- The run a gradient takes integrates at the plain call's tolerance, also on a
+  model whose sensitivities come from CVODES' difference quotient. So the value
+  `jax.value_and_grad` returns is the plain call's. Below `rtol` 1e-8 on such
+  a model, finer than the difference quotient resolves, the gradient's run
+  integrates at rtol 1e-8, so the value is the plain call's at rtol 1e-8, not
+  at the `rtol` given. A `Simulator` sensitivity run of such a model keeps a
+  scalar `atol` as given (see
+  [the default tolerances](solvers.md#the-default-tolerances-and-models-in-small-units)),
+  so its trajectory can differ from a plain run's.
 - Outside JAX, `Result.gradient()` and the built-in objectives do the same job
   with less overhead.
 
