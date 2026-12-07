@@ -11,6 +11,7 @@
 // net_file_dir, and species-parameter references.
 
 #include "bngsim/model_builder.hpp"
+#include "bngsim/expr_compat.hpp"
 #include "bngsim/expression.hpp"
 #include "bngsim/table_function.hpp"
 #include "bngsim/types.hpp"
@@ -2643,6 +2644,12 @@ NetworkModel ModelBuilder::build() {
                     std::string ident = expr.substr(start, i - start);
                     if (i + 1 < expr.size() && expr[i] == '(' && expr[i + 1] == ')' &&
                         func_names.count(ident)) {
+                        // `g()k` would become the one name `gk` (issue #1921).
+                        if (expr_compat::starts_a_word_at(expr, i + 2)) {
+                            throw std::runtime_error(
+                                "ModelBuilder: function '" + func.name +
+                                "': " + expr_compat::written_against_empty_call_error(expr, ident));
+                        }
                         result += ident;
                         i += 2;
                     } else {

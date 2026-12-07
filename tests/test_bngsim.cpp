@@ -2908,6 +2908,46 @@ int test_u_constant_key_collision() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Issue #1921: a program without Python has no expression tree, so compile()
+// reads the text with the engine's own rules, which drop a scalar's empty
+// brackets. A name or number written against them, `x()k`, would then be read
+// as the one name `xk`: another parameter's value here. It is refused, as the
+// tree refuses it under Python.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+int test_word_against_empty_call_refused() {
+    CHECK(!bngsim::has_expression_printer(), "no printer is installed without Python");
+    bngsim::ExprTkEvaluator ev;
+    double x = 3.0;
+    double k = 2.0;
+    double xk = 7.0;
+    double x2 = 11.0;
+    ev.define_variable("x", &x);
+    ev.define_variable("k", &k);
+    ev.define_variable("xk", &xk);
+    ev.define_variable("x2", &x2);
+    for (const char *text : {"x()k", "x()2", "x()_k", "x().5", "k*x()xk"}) {
+        bool threw = false;
+        std::string msg;
+        try {
+            ev.compile(text);
+        } catch (const std::exception &e) {
+            threw = true;
+            msg = e.what();
+        }
+        CHECK(threw, std::string("a word against x() is refused: ") + text);
+        CHECK(msg.find("written against 'x()'") != std::string::npos &&
+                  msg.find(text) != std::string::npos,
+              std::string("the refusal names the text: ") + msg);
+    }
+    for (const char *text : {"x() k", "x()*k", "k*x()", "(x())k"}) {
+        const int id = ev.compile(text);
+        CHECK_CLOSE(ev.evaluate(id), 6.0, 1e-15, std::string("a product: ") + text);
+    }
+    return 0;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // Issue #42 follow-up: surface a one-time warning when any custom function
 // registered with the expression evaluator returns nan/inf. The symptom in
 // #42 was silent nan propagation; without this diagnostic the next mratio-
@@ -3333,6 +3373,7 @@ int main() {
     RUN_TEST(test_mratio_lentz_overflow_regime);
     RUN_TEST(test_reserved_call_form_ambiguity);
     RUN_TEST(test_u_constant_key_collision);
+    RUN_TEST(test_word_against_empty_call_refused);
 
     // Issue #42 follow-up: nan/inf return diagnostic for custom functions
     RUN_TEST(test_nonfinite_return_warning);

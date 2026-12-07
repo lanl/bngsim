@@ -23,6 +23,7 @@
 // the NFsim shim need to include the 1.6 MB ExprTk header to call these.
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <string>
 
@@ -78,6 +79,16 @@ std::string call_before_bracket(const std::string &expr,
 
 // The refusal for `call`, found by call_before_bracket() in `expr`.
 std::string bracket_after_call_error(const std::string &expr, const std::string &call);
+
+// Whether the character at `at` in `expr` starts a name or a number written
+// against what ends just before it: a letter, a digit, '_', or a '.' before a
+// digit. After a scalar's empty brackets, `x()k`, dropping the brackets would
+// read the two as one name, `xk` (issue #1921).
+bool starts_a_word_at(const std::string &expr, std::size_t at);
+
+// The refusal for `expr`, where a name or number is written against the empty
+// brackets of `name()`.
+std::string written_against_empty_call_error(const std::string &expr, const std::string &name);
 
 // Unconditional leading-underscore remap: "_X" → "u_X" (ExprTk rejects an
 // identifier starting with '_'). Identity for any name not starting with '_'.

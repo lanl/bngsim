@@ -15,6 +15,8 @@
 #include <bngsim/bngsim.hpp>
 #include <bngsim/c_locale_numbers.hpp>
 #include <bngsim/cc_jit.hpp>
+#include <bngsim/expr_compat.hpp>
+#include <bngsim/expression.hpp>
 #include <bngsim/function_columns.hpp>
 #include <bngsim/mir_jit.hpp>
 #include <bngsim/mir_jit_cache.hpp>
@@ -1113,6 +1115,30 @@ static std::vector<bngsim::StopRoot> stop_roots_from(const std::vector<StopRootS
         out.push_back(std::move(root));
     }
     return out;
+}
+
+// The tree's printer (issue #1921): every text ExprTkEvaluator::compile() is
+// given, read by bngsim._expr_engine.engine_text with the evaluator's names.
+static std::string tree_printer(const std::string &text, const bngsim::ExpressionNames &names) {
+    py::gil_scoped_acquire gil;
+    // Never freed: it would be released after the interpreter is gone.
+    static py::object *engine_text = nullptr;
+    try {
+        if (engine_text == nullptr) {
+            engine_text =
+                new py::object(py::module_::import("bngsim._expr_engine").attr("engine_text"));
+        }
+        return (*engine_text)(text, py::cast(&names, py::return_value_policy::reference))
+            .cast<std::string>();
+    } catch (py::error_already_set &e) {
+        // A refusal reads as its message, which quotes the text and says what
+        // in it is no rate law. Anything else keeps its type's name.
+        std::string message = py::str(e.value());
+        if (!e.matches(PyExc_ValueError)) {
+            message = std::string(py::str(e.type().attr("__name__"))) + ": " + message;
+        }
+        throw std::runtime_error(message);
+    }
 }
 
 PYBIND11_MODULE(_bngsim_core, m) {
@@ -3384,6 +3410,21 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "the model's own spelling rather than the evaluator's preprocessed "
             "form.")
         .def(
+            "_compiled_expressions",
+            [](bngsim::NetworkModel &self) {
+                std::vector<std::string> out;
+                const auto *exprtk =
+                    dynamic_cast<const bngsim::ExprTkEvaluator *>(&self.evaluator());
+                if (exprtk != nullptr) {
+                    out.reserve(exprtk->n_expressions());
+                    for (int i = 0; i < exprtk->n_expressions(); ++i)
+                        out.push_back(exprtk->preprocessed_expr(i));
+                }
+                return out;
+            },
+            "Every text the model's evaluator has compiled, in the order it compiled them: "
+            "what ExprTk read (issue #1921). For the oracle and tests.")
+        .def(
             "events_as_written",
             [](bngsim::NetworkModel &self) {
                 // The evaluator keeps each compiled expression's text; '' where
@@ -4699,6 +4740,40 @@ PYBIND11_MODULE(_bngsim_core, m) {
         "loader refuses one (issue #844): a parameter is evaluated once at build, before "
         "either has a value, so it would silently be 0. A name that is also a parameter "
         "is not state.");
+
+    // ─── The printer ExprTk reads through (issue #1921) ─────────────────────
+    //
+    // Every text ExprTkEvaluator::compile() is given goes to
+    // bngsim._expr_engine.engine_text with the evaluator's names, and what
+    // that returns is what ExprTk compiles.
+    py::class_<bngsim::ExpressionNames>(
+        m, "_ExpressionNames",
+        "The names an evaluator holds, as the printer sees them while it prints one text: "
+        "`name in names` is whether the model has a scalar so named; names.key(name) is the "
+        "symbol-table key the name is registered under. Valid only during the call.")
+        .def("__contains__", &bngsim::ExpressionNames::is_scalar, py::arg("name"))
+        .def("key", &bngsim::ExpressionNames::key, py::arg("name"));
+    m.def(
+        "_exprtk_literal",
+        [](const std::string &literal) { return bngsim::expr_compat::exact_literals(literal); },
+        py::arg("literal"),
+        "A spelling of the number literal `literal` that ExprTk reads as the double strtod "
+        "gives: the literal itself where ExprTk reads it so, otherwise an exact form.");
+    bngsim::set_expression_printer(tree_printer);
+    m.def(
+        "_print_through_tree",
+        [](bool on) {
+            const bool was = bngsim::has_expression_printer();
+            bngsim::set_expression_printer(on ? bngsim::ExpressionPrinter(tree_printer)
+                                              : bngsim::ExpressionPrinter());
+            return was;
+        },
+        py::arg("on"),
+        "For the oracle and tests that compare the two readings: with False, "
+        "ExprTkEvaluator::compile() reads text with the engine's own reading, as a program "
+        "without Python does, in place of the tree's print; with True, through the tree "
+        "again. Returns whether it was printing through the tree. Not synchronized with "
+        "compiles on other threads.");
 
     m.def(
         "reserved_names",

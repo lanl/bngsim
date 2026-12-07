@@ -675,6 +675,25 @@ std::string expr_compat::bracket_after_call_error(const std::string &expr,
            call + "*(...)'.";
 }
 
+bool expr_compat::starts_a_word_at(const std::string &expr, std::size_t at) {
+    if (at >= expr.size()) {
+        return false;
+    }
+    const auto digit = [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; };
+    const char c = expr[at];
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' ||
+           (c == '.' && at + 1 < expr.size() && digit(expr[at + 1]));
+}
+
+std::string expr_compat::written_against_empty_call_error(const std::string &expr,
+                                                          const std::string &name) {
+    return "Expression '" + expr + "': a name or number is written against '" + name +
+           "()'. Without its brackets, '" + name +
+           "' would read as one name with what follows it. BioNetGen rejects it as a syntax "
+           "error. Write the product with '*': '" +
+           name + "()*...'.";
+}
+
 // a == 0 has a closed form (issue #768): M(0, b, z) = 1, so the ratio is
 // M(1, b+1, z) = sum_k z^k / (b+1)_k. For b > 0 and z > 0 every term is
 // positive, so the sum carries no cancellation, where the fraction runs on at
@@ -1505,6 +1524,10 @@ struct ExprTkEvaluator::Impl {
                 std::string ident = expr.substr(start, i - start);
                 if (i + 1 < expr.size() && expr[i] == '(' && expr[i + 1] == ')' &&
                     scalar_variable_names.count(ident) && !is_zero_arg_builtin(ident)) {
+                    if (expr_compat::starts_a_word_at(expr, i + 2)) {
+                        throw std::runtime_error(
+                            expr_compat::written_against_empty_call_error(expr, ident));
+                    }
                     result += ident;
                     i += 2;
                 } else {
@@ -1661,6 +1684,18 @@ struct ExprTkEvaluator::Impl {
     }
 
     void set_time_ptr(double *ptr) { time_func.time_ptr = ptr; }
+
+    // The names the printer reads, as this evaluator holds them now: a text
+    // compiled before a name is registered reads it as no scalar, as it did
+    // when the engine read the text itself.
+    struct Names final : ExpressionNames {
+        const Impl &impl;
+        explicit Names(const Impl &i) : impl(i) {}
+        bool is_scalar(const std::string &name) const override {
+            return impl.scalar_variable_names.count(name) != 0;
+        }
+        std::string key(const std::string &name) const override { return impl.remap_token(name); }
+    };
 };
 
 ExprTkEvaluator::ExprTkEvaluator() : impl_(std::make_unique<Impl>()) {}
@@ -1785,7 +1820,30 @@ static std::string replace_logical_operators(const std::string &expr) {
     return result;
 }
 
+// ─── The printer (issue #1921) ───────────────────────────────────────────────
+
+namespace {
+
+ExpressionPrinter &installed_printer() {
+    static ExpressionPrinter printer;
+    return printer;
+}
+
+} // namespace
+
+void set_expression_printer(ExpressionPrinter printer) { installed_printer() = std::move(printer); }
+
+bool has_expression_printer() { return static_cast<bool>(installed_printer()); }
+
 int ExprTkEvaluator::compile(const std::string &expr) {
+    // The printer's text, compiled as it is: the tree has read the names, the
+    // brackets of a scalar written as a call, `&&` and `||`, and the literals,
+    // and printed them as ExprTk reads them.
+    if (const ExpressionPrinter &printer = installed_printer()) {
+        return compile_preprocessed(printer(expr, Impl::Names{*impl_}));
+    }
+
+    // No printer: a program without Python. The engine's own reading follows.
     // Strip `obs()` → `obs` for any name registered as a scalar variable.
     // BNGL accepts Observable references as zero-arg calls; ExprTk does
     // not. Run before remap_expression so we match against BNG-source
