@@ -86,8 +86,9 @@ end reactions
 #
 # The bound is 1e3, not issue #1446's 1e300: each sensitivity column's
 # tolerance is atol / |p|, which is subnormal at 1e300 under any atol below
-# the scalar, and the column of `big` then fails alone (under atol="tracking"
-# on main too). Every number in this file is the same at 1e3 as at 1e300.
+# the scalar. In one call the gradient is then the same at 1e300 as at 1e3,
+# but with chunk_size=1 the column of `big` fails alone, as it does under
+# atol="tracking" on main too.
 BINDING_ON_THE_QUOTIENT = """begin parameters
     1 kf 1e6
     2 kr 1e-3
@@ -113,6 +114,38 @@ begin groups
 end groups
 """
 BINDING_A_END = 4.142139124e-10  # A(5000) at rtol 1e-12, atol 1e-22
+
+# A at 10 lost at k, Y made at kb·A, from 0, beside B at 1e-4, and Z made at the
+# same clamp, which puts every column on the difference quotient. Y(T) =
+# 10·kb·(1 - exp(-k·T))/k. Y, Z and C start at 0, so their scale is B's.
+MIXED_ON_THE_QUOTIENT = """begin parameters
+    1 k 1.0
+    2 kb 3.0
+    3 kc 5.0
+    4 one 1.0
+    5 big 1e3
+end parameters
+begin functions
+    1 fY() kb*Aobs
+    2 fZ() kc*clamp(0.5,Aobs,big)
+end functions
+begin species
+    1 A() 10.0
+    2 Y() 0
+    3 Z() 0
+    4 C() 0
+    5 B() 1e-4
+end species
+begin reactions
+    1 1 0 k
+    2 0 2 fY
+    3 0 3 fZ
+    4 0 4 one
+end reactions
+begin groups
+    1 Aobs 1
+end groups
+"""
 
 
 def _load(tmp_path, text):
@@ -276,6 +309,41 @@ def test_an_atol_the_caller_chose_reaches_the_gradient_as_the_plain_call(tmp_pat
     value, _ = jax.value_and_grad(a_end)(p)
     assert float(value) == pytest.approx(plain, rel=1e-5)
     assert float(value) == pytest.approx(BINDING_A_END, rel=1e-5)
+
+
+def test_a_tight_rtol_gradient_on_the_difference_quotient_ends(tmp_path, monkeypatch):
+    """Read at rtol of each species' scale, the scalar held Y, Z and C to
+    1e-16 at rtol 1e-12, and the difference quotient cannot resolve a
+    sensitivity that finely: with a floor at 1e-8 of each scale alone, the
+    gradient's run took 23 million steps and 37 s, its ``max_steps`` of 50,000
+    notwithstanding. With the floor at 1e-2 of A's scale too, it takes 12,376
+    (issue #1446)."""
+    model = _load(tmp_path, MIXED_ON_THE_QUOTIENT)
+    probe = bngsim.Simulator(model.clone(), method="ode", sensitivity_params=["k"])
+    assert not probe.has_analytic_sens_rhs
+    steps = []
+    run = bngsim.Simulator.run
+
+    def counted(self, *args, **kwargs):
+        kwargs.setdefault("timeout", 20.0)  # a run that would not end fails here
+        result = run(self, *args, **kwargs)
+        steps.append(result.solver_stats["n_steps"])
+        return result
+
+    monkeypatch.setattr(bngsim.Simulator, "run", counted)
+    p = jnp.array([model.get_param(n) for n in model.primary_param_names])
+    t_end = 6.0
+    value, grad = jax.value_and_grad(
+        lambda q: differentiable_solve(model, q, (0.0, t_end), 3, rtol=1e-12)[-1, 1]
+    )(p)
+    assert steps and max(steps) < 200_000
+    k, kb = 1.0, 3.0
+    tail = np.exp(-k * t_end)
+    assert float(value) == pytest.approx(10.0 * kb * (1.0 - tail) / k, rel=1e-7)
+    grad = np.asarray(grad)
+    dk = 10.0 * kb * (t_end * tail / k - (1.0 - tail) / k**2)
+    np.testing.assert_allclose(grad[:2], [dk, 10.0 * (1.0 - tail) / k], rtol=1e-6)
+    np.testing.assert_array_equal(grad[2:], 0.0)  # kc, one and big do not reach Y
 
 
 def test_the_default_trajectory_and_gradient_are_unchanged(tmp_path):
