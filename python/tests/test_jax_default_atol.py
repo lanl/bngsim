@@ -150,6 +150,34 @@ begin groups
 end groups
 """
 
+# A at 10 into I at k, and I lost at kd: I rises to 3.7 near t = 0.2 and is
+# back near 1e-11 at T = 6. Z is made at a clamp, which puts every column on
+# the difference quotient.
+TRANSIENT_ON_THE_QUOTIENT = """begin parameters
+    1 k 5.0
+    2 kd 5.5
+    3 kc 1.0
+    4 big 1e3
+end parameters
+begin functions
+    1 fZ() kc*clamp(0.5,Aobs,big)
+end functions
+begin species
+    1 A() 10.0
+    2 I() 0
+    3 Z() 0
+    4 B() 1e-4
+end species
+begin reactions
+    1 1 2 k
+    2 2 0 kd
+    3 0 3 fZ
+end reactions
+begin groups
+    1 Aobs 1
+end groups
+"""
+
 
 def _load(tmp_path, text):
     path = tmp_path / "model.net"
@@ -314,6 +342,22 @@ def test_an_atol_the_caller_chose_reaches_the_gradient_as_the_plain_call(tmp_pat
     assert float(value) == pytest.approx(BINDING_A_END, rel=1e-5)
 
 
+def _count_steps(monkeypatch):
+    """The steps of every ``Simulator.run`` from here on, each failing past
+    20 s, where a run that would not end fails."""
+    steps = []
+    run = bngsim.Simulator.run
+
+    def counted(self, *args, **kwargs):
+        kwargs.setdefault("timeout", 20.0)
+        result = run(self, *args, **kwargs)
+        steps.append(result.solver_stats["n_steps"])
+        return result
+
+    monkeypatch.setattr(bngsim.Simulator, "run", counted)
+    return steps
+
+
 def test_a_tight_rtol_gradient_on_the_difference_quotient_ends(tmp_path, monkeypatch):
     """Read at rtol of each species' scale at the start, the scalar held Y, Z
     and C to 1e-16 at rtol 1e-12, and the difference quotient cannot resolve a
@@ -324,16 +368,7 @@ def test_a_tight_rtol_gradient_on_the_difference_quotient_ends(tmp_path, monkeyp
     model = _load(tmp_path, MIXED_ON_THE_QUOTIENT)
     probe = bngsim.Simulator(model.clone(), method="ode", sensitivity_params=["k"])
     assert not probe.has_analytic_sens_rhs
-    steps = []
-    run = bngsim.Simulator.run
-
-    def counted(self, *args, **kwargs):
-        kwargs.setdefault("timeout", 20.0)  # a run that would not end fails here
-        result = run(self, *args, **kwargs)
-        steps.append(result.solver_stats["n_steps"])
-        return result
-
-    monkeypatch.setattr(bngsim.Simulator, "run", counted)
+    steps = _count_steps(monkeypatch)
     p = jnp.array([model.get_param(n) for n in model.primary_param_names])
     t_end = 6.0
     value, grad = jax.value_and_grad(
@@ -347,6 +382,30 @@ def test_a_tight_rtol_gradient_on_the_difference_quotient_ends(tmp_path, monkeyp
     dk = 10.0 * kb * (t_end * tail / k - (1.0 - tail) / k**2)
     np.testing.assert_allclose(grad[:2], [dk, 10.0 * (1.0 - tail) / k], rtol=1e-6)
     np.testing.assert_array_equal(grad[2:], 0.0)  # kc, one and big do not reach Y
+
+
+def test_a_tight_rtol_gradient_at_two_points_reads_the_peak_between_them(tmp_path, monkeypatch):
+    """A gradient of Z(6) at two output points, at rtol 1e-12. I peaks between
+    them, near 1e-11 at both, and read at those two points its peak was the
+    floor's: the gradient's run did not end in 60 s. The peaks are read from
+    at least 101 points, and it takes 330 steps (issue #1446)."""
+    model = _load(tmp_path, TRANSIENT_ON_THE_QUOTIENT)
+    steps = _count_steps(monkeypatch)
+    p = jnp.array([model.get_param(n) for n in model.primary_param_names])
+    value, grad = jax.value_and_grad(
+        lambda q: differentiable_solve(model, q, (0.0, 6.0), 2, rtol=1e-12)[-1, 2]
+    )(p)
+    assert steps and max(steps) < 5_000
+    # A = 10·exp(-k·t) falls to the clamp's 0.5 at t1 = ln(20)/k, so
+    # Z(T) = kc·((9.5 - 0.5·ln 20)/k + 0.5·T), whichever way I goes.
+    k, kc, t_end = 5.0, 1.0, 6.0
+    bend = 9.5 - 0.5 * np.log(20.0)
+    assert float(value) == pytest.approx(kc * (bend / k + 0.5 * t_end), rel=1e-8)
+    grad = np.asarray(grad)
+    np.testing.assert_allclose(
+        grad[[0, 2]], [-kc * bend / k**2, bend / k + 0.5 * t_end], rtol=1e-6
+    )
+    assert grad[1] == 0.0  # kd moves only I
 
 
 def _gradient_run_atols(tmp_path, monkeypatch, text, rtol, **kw):
