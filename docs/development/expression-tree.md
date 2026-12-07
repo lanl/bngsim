@@ -291,7 +291,12 @@ returns as it is. It keeps each print, for the process, with the answers about
 names the print rests on (whether each name is a scalar, its key, whether it
 is a function), and compiles it again with no Python for the same text in any
 evaluator whose names give the same answers: a clone, a batch's row, NFsim's
-evaluator for a run's parameters, a model loaded again. Every text the interpreter reads passes there: a loader's
+evaluator for a run's parameters, a model loaded again. A build prints its
+parameters' and functions' texts before it compiles them (`print_ahead`), so
+what the printer keeps is allocated apart from the nodes ExprTk allocates for
+each text, which a run reads together: printed between compiles, it spread
+them, and a warm interpreted run of BIOMD0000000574 took 22% more cycles for
+the same instructions. Every text the interpreter reads passes there: a loader's
 function bodies, derived parameters, event triggers, assignments, delays and
 priorities, and what is compiled later, such as the conditions a sensitivity run
 roots on, the Jacobian's derivatives and the texts a scan evaluates. A text the
