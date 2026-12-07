@@ -218,6 +218,18 @@ def _sim(net: str, method: str = "ode", *conditions: str, **kw) -> bngsim.Simula
     return sim
 
 
+def _load_first(net: str, method: str, *conditions: str) -> None:
+    """Load ``net``'s compiled library before a run under a wall-clock limit.
+
+    A stochastic run's time limit also covers the first load of the model's
+    compiled library, and macOS checks each new library on that load, one at a
+    time across the machine. In a parallel suite with a cold cache, that wait
+    has taken seconds (see test_stalled_state_switch_surface.py). So a short run
+    of a model of its own, built from the same file, loads the library before
+    the clock starts. The run under test is made as before."""
+    _sim(net, method, *conditions).run(t_span=(0.0, 1e-3), n_points=2, seed=1, timeout=60.0)
+
+
 def _stop(sim: bngsim.Simulator, **kw) -> StopConditionMet:
     with pytest.raises(StopConditionMet) as met:
         sim.run(**kw)
@@ -742,10 +754,10 @@ def test_a_sensitivity_run_ends_at_the_crossing_with_its_sensitivity(nets):
 def test_an_ssa_run_past_its_condition_ends_where_it_holds(nets):
     """10 e^t passes 1e4 near t = 6.9; the run over (0, 30) used to go on to its
     timeout, ~10 e^30 firings away."""
+    sim = _sim(nets["grow"], "ssa", "Atot > 1e4")
+    _load_first(nets["grow"], "ssa", "Atot > 1e4")
     began = time.perf_counter()
-    met = _stop(
-        _sim(nets["grow"], "ssa", "Atot > 1e4"), t_span=(0, 30), n_points=301, seed=1, timeout=10
-    )
+    met = _stop(sim, t_span=(0, 30), n_points=301, seed=1, timeout=10)
     assert time.perf_counter() - began < 10
     obs = met.result.observables["Atot"]
     assert obs[-1] > 1e4 >= obs[-2]
@@ -860,6 +872,7 @@ def test_a_stochastic_run_far_from_zero_reads_the_time_its_rows_report(nets, met
 
 def test_replicates_and_batch_rows_end_where_they_hold(nets):
     run = dict(t_span=(0, 30), n_points=301, timeout=10)
+    _load_first(nets["grow"], "ssa", "Atot > 1e4")
     reps = _sim(nets["grow"], "ssa", "Atot > 1e4").run_replicates(3, seed=1, **run)
     assert all(r.stop_condition == "Atot > 1e4" and r.time[-1] < 10 for r in reps)
     reps = _sim(nets["grow"], "ssa", "Atot > 1e4").run_replicates(

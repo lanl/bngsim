@@ -729,6 +729,13 @@ def test_what_stderr_held_goes_into_the_timeout_error(tmp_path):
 
 def test_a_call_inside_its_limit_is_not_stopped():
     # A limit far above the call: the watchdog is cancelled when it returns.
+    # The limit also covers the first load of the model's compiled library,
+    # and macOS checks each new library on that load, one at a time across the
+    # machine; in a parallel suite with a cold cache, that wait has taken
+    # seconds (see test_stalled_state_switch_surface.py). The check holds for
+    # the file, whichever process loads it, so a steady state found here first
+    # leaves the command's own load of the same library quick.
+    Simulator(Model.load(CHAIN)).steady_state()
     d = _json(_bngsim("steady-state", CHAIN, "--timeout", "2", "--json"))
     assert d["result"]["converged"] is True
 
