@@ -16,6 +16,7 @@
 
 #include "bngsim/cc_jit.hpp"  // GH #190: system-cc propensity backend (no MIR)
 #include "bngsim/mir_jit.hpp" // GH #149: opt-in JIT'd propensity fast path
+#include "bngsim/mir_jit_cache.hpp"
 #include "bngsim/model.hpp"
 #include "bngsim/platform_compat.hpp" // POSIX ssize_t shim for Windows (GH #150)
 #include "bngsim/result.hpp"
@@ -1077,7 +1078,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // the model at setup and refreshed after any event that can mutate a parameter.
     std::vector<double> param_vals;
     void (*prop_jit_fn)(const double *, const double *, double *) = nullptr;
-    std::unique_ptr<MirJit> prop_jit;
+    std::shared_ptr<const MirJit> prop_jit; // from MirJitCache: one compile per source
     std::unique_ptr<CcJit> prop_cc;
     std::unique_ptr<DynamicLibrary> prop_lib;
     auto refresh_param_vals = [&]() {
@@ -2240,7 +2241,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 // as the cc default; only the realization differs by a few ULP.
                 auto emitted = model.emit_ssa_propensity_source_structure();
                 if (emitted.second == 0) { // fully covered: every reaction mass-action
-                    prop_jit = std::make_unique<MirJit>(emitted.first);
+                    prop_jit = MirJitCache::get(emitted.first);
                     prop_jit_fn = prop_jit->symbol<PropFn>("bngsim_ssa_propensities");
                     a_jit.assign(nr, 0.0);
                     prop_jit_active = true;
@@ -2255,7 +2256,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                         prop_jit_fn = prop_cc->symbol<PropFn>("bngsim_ssa_propensities");
                         prop_backend = "cc";
                     } else {
-                        prop_jit = std::make_unique<MirJit>(emitted.first);
+                        prop_jit = MirJitCache::get(emitted.first);
                         prop_jit_fn = prop_jit->symbol<PropFn>("bngsim_ssa_propensities");
                         prop_backend = "mir";
                     }

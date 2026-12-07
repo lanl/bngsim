@@ -120,6 +120,7 @@ OUTSIDE_THE_INTEGRATOR: Mapping[str, str] = {
     ),
     "include/bngsim/cc_jit.hpp": "the compiled-code cache's format tag",
     "include/bngsim/mir_jit.hpp": "the MIR compiler's choice of optimization level",
+    "include/bngsim/mir_jit_cache.hpp": "the memory the cache of MIR builds keeps by default",
     "src/_bngsim_core.cpp": "the Python binding's compile-time switches",
     "src/expression.cpp": "the expression parser's sentinels",
     "src/model_builder.cpp": "the model builder's bound on a scan",

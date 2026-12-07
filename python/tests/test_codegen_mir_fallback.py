@@ -240,7 +240,7 @@ def test_an_automatic_fallback_that_mir_cannot_compile_runs_interpreted(no_compi
         compiled.append(1)
         raise RuntimeError("MirJit: out of address space")
 
-    monkeypatch.setattr(core, "_mir_jit_compile", fails)
+    monkeypatch.setattr(core, "_mir_jit_cached", fails)
     sim = bngsim.Simulator(_decay(), method="ode")
     assert sim.codegen_backend == "exprtk"
     assert compiled == [1]

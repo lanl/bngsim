@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -23,6 +24,7 @@
 #if defined(BNGSIM_HAS_MIR)
 #include "bngsim/c_locale_numbers.hpp" // c2mir reads literals with strtod (#1235)
 
+#include <atomic> // the compile count (issue #2190)
 #include <cerrno>
 #include <cmath>   // libm addresses for the prelude's import table (GH #3)
 #include <csetjmp> // MIR's failures return to compile() by longjmp (issue #1215)
@@ -32,6 +34,11 @@
 #include <cstdio>  // open_memstream/tmpfile, FILE, fflush, fclose, stderr
 #include <cstdlib> // free, malloc, calloc, realloc, exit
 #include <cstring> // std::memset, std::memcpy, std::strcmp
+#if defined(__APPLE__)
+#include <malloc/malloc.h> // malloc_size: the heap a context keeps (issue #2190)
+#else
+#include <malloc.h> // malloc_usable_size, or _msize on Windows (issue #2190)
+#endif
 #ifndef _WIN32
 #include <dlfcn.h> // dlsym(RTLD_DEFAULT) — POSIX import resolver
 #else
@@ -256,6 +263,10 @@ inline thread_local long long mir_mapping_count = 0;
 inline thread_local long long mir_failing_mapping = -1;
 inline thread_local int mir_failing_mapping_errno = ENOMEM;
 
+// MIR compiles this process has started, by any MirJit, failed ones too: what
+// a test of the shared cache (issue #2190, bngsim/mir_jit_cache.hpp) counts.
+inline std::atomic<long long> mir_compiles_started{0};
+
 // MIR's error function. With no call under way it does what MIR's default does.
 // MIR_NO_RETURN rather than [[noreturn]]: GCC and clang make the attribute part
 // of the type MIR_error_func_t names.
@@ -297,27 +308,69 @@ inline bool mir_allocation_injected_to_fail() {
     return mir_allocation_count++ == mir_failing_allocation;
 }
 
-inline void *mir_malloc(size_t size, void *) { return mir_allocated(std::malloc(size), size); }
+// Issue #2190: the C heap a context keeps, which the shared cache
+// (bngsim/mir_jit_cache.hpp) counts against its budget. While MirJit::compile
+// runs on a thread, mir_alloc's functions there add each block they hand MIR
+// and take off each one MIR gives back, at the size the C library made it; what
+// is left when the compile is done is what the context keeps until MIR_finish.
+inline thread_local bool mir_heap_counting = false;
+inline thread_local long long mir_heap_bytes = 0;
+
+inline long long mir_block_size(void *mem) {
+    if (mem == nullptr)
+        return 0;
+#if defined(__APPLE__)
+    return static_cast<long long>(malloc_size(mem));
+#elif defined(_WIN32)
+    return static_cast<long long>(_msize(mem));
+#else
+    return static_cast<long long>(malloc_usable_size(mem));
+#endif
+}
+
+inline void *mir_heap_took(void *mem) {
+    if (mir_heap_counting)
+        mir_heap_bytes += mir_block_size(mem);
+    return mem;
+}
+
+inline void *mir_heap_realloc(void *ptr, size_t new_size) {
+    const long long before = mir_heap_counting ? mir_block_size(ptr) : 0;
+    void *mem = std::realloc(ptr, new_size);
+    if (mir_heap_counting && (mem != nullptr || new_size == 0))
+        mir_heap_bytes += mir_block_size(mem) - before;
+    return mem;
+}
+
+inline void *mir_malloc(size_t size, void *) {
+    return mir_allocated(mir_heap_took(std::malloc(size)), size);
+}
 inline void *mir_calloc(size_t num, size_t size, void *) {
-    return mir_allocated(std::calloc(num, size), num * size);
+    return mir_allocated(mir_heap_took(std::calloc(num, size)), num * size);
 }
 inline void *mir_realloc(void *ptr, size_t, size_t new_size, void *) {
-    return mir_allocated(std::realloc(ptr, new_size), new_size);
+    return mir_allocated(mir_heap_realloc(ptr, new_size), new_size);
 }
-inline void mir_free(void *ptr, void *) { std::free(ptr); }
+inline void mir_free(void *ptr, void *) {
+    if (mir_heap_counting)
+        mir_heap_bytes -= mir_block_size(ptr);
+    std::free(ptr);
+}
 
 inline void *mir_malloc_counted(size_t size, void *) {
-    return mir_allocated(mir_allocation_injected_to_fail() ? nullptr : std::malloc(size), size);
+    return mir_allocated(
+        mir_allocation_injected_to_fail() ? nullptr : mir_heap_took(std::malloc(size)), size);
 }
 inline void *mir_calloc_counted(size_t num, size_t size, void *) {
-    return mir_allocated(mir_allocation_injected_to_fail() ? nullptr : std::calloc(num, size),
+    return mir_allocated(mir_allocation_injected_to_fail() ? nullptr
+                                                           : mir_heap_took(std::calloc(num, size)),
                          num * size);
 }
 // A failed realloc leaves ptr allocated and the caller still holding it, so an
 // injected failure skips the call rather than undoing it.
 inline void *mir_realloc_counted(void *ptr, size_t, size_t new_size, void *) {
-    return mir_allocated(mir_allocation_injected_to_fail() ? nullptr : std::realloc(ptr, new_size),
-                         new_size);
+    return mir_allocated(
+        mir_allocation_injected_to_fail() ? nullptr : mir_heap_realloc(ptr, new_size), new_size);
 }
 
 // mir_alloc stays on the C heap: until vnmakarov/mir#501 (in the pin from
@@ -391,6 +444,15 @@ struct MirCodeMaps {
             mir_release_code(maps[i].addr, maps[i].len);
         n = 0;
     }
+
+    // The address space the mappings hold, the reservation included (issue
+    // #2190: what a kept build holds under a cap on the address space).
+    size_t mapped() const {
+        size_t total = 0;
+        for (size_t i = 0; i < n; ++i)
+            total += maps[i].len;
+        return total;
+    }
 };
 
 // What MIR's default code allocator returns for a refused mapping: mmap's
@@ -459,6 +521,15 @@ inline int mir_source_getc(void *data) {
 } // namespace detail
 #endif
 
+/// What MirJit throws when MIR runs out of memory or address space (issue
+/// #1215). A std::runtime_error, which Python sees as a RuntimeError; its own
+/// type so that the shared cache can free the modules no one holds and try
+/// again (issue #2190).
+class MirOutOfMemory : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+};
+
 /// In-process JIT compiler for a code-generated C RHS source string.
 ///
 /// Usage (mirrors DynamicLibrary):
@@ -498,8 +569,41 @@ class MirJit {
         throw std::runtime_error("MirJit: bngsim was built without the MIR backend (configure with "
                                  "-DBNGSIM_ENABLE_MIR=ON).");
 #else
+        detail::mir_compiles_started.fetch_add(1, std::memory_order_relaxed);
         std::string jit_source = make_jit_source(c_source);
         compile(jit_source, opt_level == kAuto ? auto_opt_level(jit_source.size()) : opt_level);
+#endif
+    }
+
+    /// The MIR compiles this process has started (any MirJit, failed ones too).
+    static long long compiles_started() noexcept {
+#if defined(BNGSIM_HAS_MIR)
+        return detail::mir_compiles_started.load(std::memory_order_relaxed);
+#else
+        return 0;
+#endif
+    }
+
+    /// The C heap this module's MIR context keeps, in bytes, as counted while it
+    /// compiled (detail::mir_heap_counting). With mapped_bytes(), what the shared
+    /// cache counts against its budget (issue #2190).
+    std::size_t heap_bytes() const noexcept {
+#if defined(BNGSIM_HAS_MIR)
+        return heap_bytes_;
+#else
+        return 0;
+#endif
+    }
+
+    /// The address space this module's code mappings hold, in bytes: MIR's
+    /// reservation for the code (MIR_CODE_RESERVE_SIZE) and any page it mapped
+    /// besides, as they stood when it compiled. MIR unmaps code only in
+    /// MIR_finish.
+    std::size_t mapped_bytes() const noexcept {
+#if defined(BNGSIM_HAS_MIR)
+        return mapped_bytes_;
+#else
+        return 0;
 #endif
     }
 
@@ -515,8 +619,12 @@ class MirJit {
         ctx_ = other.ctx_;
         code_maps_ = std::move(other.code_maps_);
         gen_inited_ = other.gen_inited_;
+        heap_bytes_ = other.heap_bytes_;
+        mapped_bytes_ = other.mapped_bytes_;
         other.ctx_ = nullptr;
         other.gen_inited_ = false;
+        other.heap_bytes_ = 0;
+        other.mapped_bytes_ = 0;
 #else
         (void)other;
 #endif
@@ -528,8 +636,12 @@ class MirJit {
             ctx_ = other.ctx_;
             code_maps_ = std::move(other.code_maps_);
             gen_inited_ = other.gen_inited_;
+            heap_bytes_ = other.heap_bytes_;
+            mapped_bytes_ = other.mapped_bytes_;
             other.ctx_ = nullptr;
             other.gen_inited_ = false;
+            other.heap_bytes_ = 0;
+            other.mapped_bytes_ = 0;
 #endif
         }
         return *this;
@@ -572,6 +684,10 @@ class MirJit {
     // a catchable compile error into a crash. Track whether gen_init ran so
     // close() only finishes the generator when it was actually started.
     bool gen_inited_ = false;
+
+    // See heap_bytes() and mapped_bytes().
+    std::size_t heap_bytes_ = 0;
+    std::size_t mapped_bytes_ = 0;
 
     // c2mir cannot parse the platform SDK <math.h>/<stdlib.h>/<string.h> (they
     // use compiler-specific extensions; on macOS c2mir reports "Unsupported
@@ -750,18 +866,29 @@ class MirJit {
         ctx_ = nullptr;
         gen_inited_ = false;
         if (failure.out_of_memory) {
-            throw std::runtime_error(
+            throw MirOutOfMemory(
                 std::string("MirJit: MIR ran out of memory or address space compiling the "
                             "generated source (") +
                 failure.message +
                 "). Under a cap on the address space (ulimit -v), every live MIR-compiled "
-                "model counts against it; free some or raise the cap.");
+                "model counts against it, and so do the builds kept for reuse up to "
+                "BNGSIM_MIR_CACHE_MB; free some, lower that, or raise the cap.");
         }
         throw std::runtime_error(
             std::string("MirJit: MIR failed compiling the generated source: ") + failure.message);
     }
 
     void compile(const std::string &jit_source, int opt_level) {
+        // Counts the heap the context keeps (see detail::mir_heap_counting).
+        struct HeapCount {
+            HeapCount() {
+                detail::mir_heap_counting = true;
+                detail::mir_heap_bytes = 0;
+            }
+            ~HeapCount() { detail::mir_heap_counting = false; }
+            HeapCount(const HeapCount &) = delete;
+            HeapCount &operator=(const HeapCount &) = delete;
+        } counting;
         code_maps_ = std::make_unique<detail::MirCodeMaps>();
         detail::MirFailure failure;
         detail::mir_initializing = true;
@@ -843,6 +970,9 @@ class MirJit {
                 MIR_link(ctx_, MIR_set_gen_interface, detail::mir_import_resolver);
             }))
             throw_mir_failure(failure);
+        heap_bytes_ =
+            detail::mir_heap_bytes > 0 ? static_cast<std::size_t>(detail::mir_heap_bytes) : 0;
+        mapped_bytes_ = code_maps_->mapped();
     }
 
     // The first import across the loaded modules that the import resolver has no

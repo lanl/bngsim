@@ -1761,6 +1761,18 @@ class _MirJit:
         """
         The address of the compiled function `name`, or 0 if the source defines none. It stays valid while this object lives. Internal.
         """
+def _mir_jit_cache_clear() -> int:
+    """
+    Free the MIR builds in the process-wide cache that no simulator holds, and return how many (issue #2190). Internal.
+    """
+def _mir_jit_cache_info() -> dict:
+    """
+    The process-wide cache of MIR builds (issue #2190): hits (lookups answered without a compile), compiles (MIR compiles this process has started, through the cache or not), modules (compiled modules kept), unused (those no simulator holds), unused_bytes (what those hold: MIR's heap, their code's address space and the source) and budget_bytes (BNGSIM_MIR_CACHE_MB in bytes, 0 when the cache is off). Internal.
+    """
+def _mir_jit_cached(source: str, fail_allocation: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
+    """
+    MIR-compile a generated C source into the process-wide cache of MIR builds, or find it there, and keep it there for the runs that follow (issue #2190). fail_allocation fails that allocation of the compile, counted from 0 (-1 fails none). A failure raises MirJit's RuntimeError. Internal.
+    """
 def _mir_jit_compile(source: str, fail_allocation: typing.SupportsInt | typing.SupportsIndex = -1, fail_mapping: typing.SupportsInt | typing.SupportsIndex = -1, fail_mapping_errno: typing.SupportsInt | typing.SupportsIndex = 12) -> tuple[int, int]:
     """
     MIR-compile a generated C source as if the C heap ran out at MIR's allocation number fail_allocation, or its code mapping number fail_mapping were refused with errno fail_mapping_errno (both counted from 0; -1 fails none), and return how many allocations and code mappings MIR made. A failure raises MirJit's RuntimeError (issue #1215). Internal.

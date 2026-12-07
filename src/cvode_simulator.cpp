@@ -51,6 +51,7 @@
 
 #include "bngsim/dynamic_library.hpp"
 #include "bngsim/mir_jit.hpp"
+#include "bngsim/mir_jit_cache.hpp"
 #include "bngsim/sundials_guards.hpp"
 #include "cvodes_roundoff_steps.hpp" // CVODES' count of its t + h == t steps
 
@@ -4594,10 +4595,12 @@ struct CvodeSimulator::Impl {
     // dlopen path above: when SolverOptions::codegen_c_source is set, the C
     // source is JIT-compiled once and the resolved function pointers cached,
     // keyed by the source string. A source change forces a one-time rebuild.
-    // The MirJit owns the JIT'd code for the simulator's lifetime (mirrors how
-    // codegen_lib owns the dlopen'd library).
+    // The module comes from the process-wide MirJitCache (issue #2190), so every
+    // simulator of one source shares one compile; holding it keeps the JIT'd code
+    // alive for the simulator's lifetime (mirrors how codegen_lib owns the
+    // dlopen'd library).
     std::string codegen_c_source_cached;
-    MirJit codegen_jit;
+    std::shared_ptr<const MirJit> codegen_jit;
 
     // ─── Warm CVODE state (GH #102 reaction kernel) ─────────────────────────
     // A plain CvodeSimulator::run() rebuilds *all* SUNDIALS state every call —
@@ -5665,35 +5668,35 @@ CVRhsFn CvodeSimulator::Impl::setup_codegen_rhs(const SolverOptions &opts, Cvode
         // an Impl member; a changed source forces a one-time rebuild). Mirrors
         // the dlopen caching below.
         if (!codegen_jit || opts.codegen_c_source != codegen_c_source_cached) {
-            codegen_jit = MirJit(opts.codegen_c_source);
-            codegen_fn = codegen_jit.symbol<CvodeUserData::CodegenRhsFn>("bngsim_codegen_rhs");
+            codegen_jit = MirJitCache::get(opts.codegen_c_source);
+            codegen_fn = codegen_jit->symbol<CvodeUserData::CodegenRhsFn>("bngsim_codegen_rhs");
             codegen_sens_fn =
-                codegen_jit.try_symbol<CvodeUserData::CodegenSensRhsFn>("bngsim_codegen_sens_rhs");
+                codegen_jit->try_symbol<CvodeUserData::CodegenSensRhsFn>("bngsim_codegen_sens_rhs");
             codegen_sens_term_scale_fn =
-                codegen_jit.try_symbol<CvodeUserData::CodegenSensTermScaleFn>(
+                codegen_jit->try_symbol<CvodeUserData::CodegenSensTermScaleFn>(
                     "bngsim_codegen_sens_term_scale");
-            codegen_sens_comoving_fn = codegen_jit.try_symbol<CvodeUserData::CodegenSensRhsFn>(
+            codegen_sens_comoving_fn = codegen_jit->try_symbol<CvodeUserData::CodegenSensRhsFn>(
                 "bngsim_codegen_sens_rhs_comoving");
             codegen_sens_term_scale_comoving_fn =
-                codegen_jit.try_symbol<CvodeUserData::CodegenSensTermScaleFn>(
+                codegen_jit->try_symbol<CvodeUserData::CodegenSensTermScaleFn>(
                     "bngsim_codegen_sens_term_scale_comoving");
             codegen_comoving_case_fn =
-                codegen_jit.try_symbol<CodegenComovingCaseFn>("bngsim_codegen_comoving_case");
+                codegen_jit->try_symbol<CodegenComovingCaseFn>("bngsim_codegen_comoving_case");
             codegen_comoving_clock_fn =
-                codegen_jit.try_symbol<CodegenComovingClockFn>("bngsim_codegen_comoving_clock");
-            codegen_comoving_approach_fn = codegen_jit.try_symbol<CodegenComovingApproachFn>(
+                codegen_jit->try_symbol<CodegenComovingClockFn>("bngsim_codegen_comoving_clock");
+            codegen_comoving_approach_fn = codegen_jit->try_symbol<CodegenComovingApproachFn>(
                 "bngsim_codegen_comoving_approach");
             codegen_counter_power_fn =
-                codegen_jit.try_symbol<CodegenCounterPowerFn>("bngsim_codegen_counter_power");
-            codegen_edge_without_case_fn = codegen_jit.try_symbol<CodegenEdgeWithoutCaseFn>(
+                codegen_jit->try_symbol<CodegenCounterPowerFn>("bngsim_codegen_counter_power");
+            codegen_edge_without_case_fn = codegen_jit->try_symbol<CodegenEdgeWithoutCaseFn>(
                 "bngsim_codegen_edge_without_case");
             codegen_jac_fn =
-                codegen_jit.try_symbol<CvodeUserData::CodegenJacFn>("bngsim_codegen_jac");
-            codegen_jac_sparse_fn = codegen_jit.try_symbol<CvodeUserData::CodegenJacSparseFn>(
+                codegen_jit->try_symbol<CvodeUserData::CodegenJacFn>("bngsim_codegen_jac");
+            codegen_jac_sparse_fn = codegen_jit->try_symbol<CvodeUserData::CodegenJacSparseFn>(
                 "bngsim_codegen_jac_sparse");
             codegen_outputs_fn =
-                codegen_jit.try_symbol<CvodeUserData::CodegenOutputsFn>("bngsim_codegen_outputs");
-            codegen_output_sens_fn = codegen_jit.try_symbol<CvodeUserData::CodegenOutputSensFn>(
+                codegen_jit->try_symbol<CvodeUserData::CodegenOutputsFn>("bngsim_codegen_outputs");
+            codegen_output_sens_fn = codegen_jit->try_symbol<CvodeUserData::CodegenOutputSensFn>(
                 "bngsim_codegen_output_sens");
             codegen_c_source_cached = opts.codegen_c_source;
             // A subsequent switch back to the dlopen path must reload the .so.

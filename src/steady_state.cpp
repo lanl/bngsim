@@ -36,6 +36,7 @@
 #include "bngsim/function_columns.hpp"
 #include "bngsim/klu_ordering.hpp"
 #include "bngsim/mir_jit.hpp"
+#include "bngsim/mir_jit_cache.hpp"
 #include "bngsim/model.hpp"
 #include "bngsim/nonneg_clamp.hpp"
 #include "bngsim/types.hpp"
@@ -123,12 +124,15 @@ class SteadyStateRhs {
         // under force_sparse_linear_solver on a model the codegen emitted dense
         // (so a dense artifact is gathered into the CSC values).
         if (use_jit) {
-            jit_ = MirJit(opts.codegen_c_source);
-            rhs_fn_ = jit_.symbol<CodegenRhsFn>("bngsim_codegen_rhs");
-            jac_fn_ = jit_.try_symbol<CodegenJacFn>("bngsim_codegen_jac");
-            jac_sparse_fn_ = jit_.try_symbol<CodegenJacSparseFn>("bngsim_codegen_jac_sparse");
-            sens_fn_ = jit_.try_symbol<CodegenSensRhsFn>("bngsim_codegen_sens_rhs");
-            output_sens_fn_ = jit_.try_symbol<CodegenOutputSensFn>("bngsim_codegen_output_sens");
+            // Shared with every other user of the source (issue #2190), so a
+            // steady_state() call after a run, or after another one, compiles
+            // nothing.
+            jit_ = MirJitCache::get(opts.codegen_c_source);
+            rhs_fn_ = jit_->symbol<CodegenRhsFn>("bngsim_codegen_rhs");
+            jac_fn_ = jit_->try_symbol<CodegenJacFn>("bngsim_codegen_jac");
+            jac_sparse_fn_ = jit_->try_symbol<CodegenJacSparseFn>("bngsim_codegen_jac_sparse");
+            sens_fn_ = jit_->try_symbol<CodegenSensRhsFn>("bngsim_codegen_sens_rhs");
+            output_sens_fn_ = jit_->try_symbol<CodegenOutputSensFn>("bngsim_codegen_output_sens");
             backend_ = "codegen-jit";
         } else {
             lib_ = DynamicLibrary(opts.codegen_so_path);
@@ -361,7 +365,7 @@ class SteadyStateRhs {
 
     NetworkModel &model_;
     DynamicLibrary lib_;
-    MirJit jit_;
+    std::shared_ptr<const MirJit> jit_;
     CodegenRhsFn rhs_fn_ = nullptr;
     CodegenJacFn jac_fn_ = nullptr;
     CodegenJacSparseFn jac_sparse_fn_ = nullptr;

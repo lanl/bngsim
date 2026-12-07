@@ -17,6 +17,7 @@
 #include <bngsim/cc_jit.hpp>
 #include <bngsim/function_columns.hpp>
 #include <bngsim/mir_jit.hpp>
+#include <bngsim/mir_jit_cache.hpp>
 #include <bngsim/refusals.hpp>
 #include <bngsim/sparse_jacobian.hpp>
 #include <bngsim/steady_state.hpp>
@@ -4208,6 +4209,70 @@ PYBIND11_MODULE(_bngsim_core, m) {
             py::arg("name"),
             "The address of the compiled function `name`, or 0 if the source defines none. It "
             "stays valid while this object lives. Internal.");
+
+    // Issue #2190: the process-wide cache of MIR builds that the ODE, steady-state
+    // and SSA paths share. _mir_jit_cached compiles a source into it (or finds it
+    // there) and leaves it there for the run that follows, as the MIR fallback's
+    // check compile does; fail_allocation fails one of the compile's allocations,
+    // as _mir_jit_compile's does, so a test can reach the retry that frees the
+    // unused modules.
+    //
+    // Internal — the leading underscore is the contract.
+    m.def(
+        "_mir_jit_cached",
+        [](const std::string &source, long long fail_allocation) {
+#ifdef BNGSIM_HAS_MIR
+            namespace detail = bngsim::detail;
+            struct Reset {
+                ~Reset() {
+                    detail::mir_test_hooks = false;
+                    detail::mir_failing_allocation = -1;
+                }
+            } reset;
+            if (fail_allocation >= 0) {
+                detail::mir_test_hooks = true;
+                detail::mir_allocation_count = 0;
+                detail::mir_mapping_count = 0;
+                detail::mir_failing_allocation = fail_allocation;
+            }
+#else
+            (void)fail_allocation;
+#endif
+            py::gil_scoped_release unlocked;
+            (void)bngsim::MirJitCache::get(source);
+        },
+        py::arg("source"), py::arg("fail_allocation") = -1,
+        "MIR-compile a generated C source into the process-wide cache of MIR builds, or find it "
+        "there, and keep it there for the runs that follow (issue #2190). fail_allocation fails "
+        "that allocation of the compile, counted from 0 (-1 fails none). A failure raises "
+        "MirJit's RuntimeError. Internal.");
+    m.def(
+        "_mir_jit_cache_info",
+        []() {
+            const bngsim::MirJitCache::Info info = bngsim::MirJitCache::info();
+            py::dict out;
+            out["hits"] = info.hits;
+            out["compiles"] = info.compiles;
+            out["modules"] = info.modules;
+            out["unused"] = info.unused;
+            out["unused_bytes"] = info.unused_bytes;
+            out["budget_bytes"] = info.budget_bytes;
+            return out;
+        },
+        "The process-wide cache of MIR builds (issue #2190): hits (lookups answered without a "
+        "compile), compiles (MIR compiles this process has started, through the cache or not), "
+        "modules (compiled modules kept), unused (those no simulator holds), unused_bytes (what "
+        "those hold: MIR's heap, their code's address space and the source) and budget_bytes "
+        "(BNGSIM_MIR_CACHE_MB in bytes, 0 when the cache is "
+        "off). Internal.");
+    m.def(
+        "_mir_jit_cache_clear",
+        []() {
+            py::gil_scoped_release unlocked;
+            return bngsim::MirJitCache::clear();
+        },
+        "Free the MIR builds in the process-wide cache that no simulator holds, and return how "
+        "many (issue #2190). Internal.");
 
     // ─── ModelBuilder (programmatic model construction) ──────────────────────
     py::class_<bngsim::ModelBuilder>(m, "ModelBuilder")

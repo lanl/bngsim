@@ -6,10 +6,9 @@ of 4 to 149 species a compiled run re-runs in 0.64x the interpreted one's time
 (geometric mean), and faster on 40 of them, so the threshold is 0 by default now.
 A model of any size takes the backend chain of #1852: ``cc`` where a C toolchain
 builds (or its library is cached), else the MIR JIT on an install that has it,
-else the interpreter. MIR compiles again for every solver it makes until its
-builds are cached (#2190); that cost is accepted rather than keep the
-interpreter. ``BNGSIM_CODEGEN_THRESHOLD`` applies to both backends,
-``BNGSIM_CODEGEN_THRESHOLD=256`` restores the old default, and
+else the interpreter. A MIR build is compiled once per process and shared by
+every solver of the model (#2190). ``BNGSIM_CODEGEN_THRESHOLD`` applies to both
+backends, ``BNGSIM_CODEGEN_THRESHOLD=256`` restores the old default, and
 ``codegen=False`` and ``BNGSIM_NO_CODEGEN`` still run the interpreter.
 
 The models here are a few species, far below the old threshold, and nothing here
@@ -138,9 +137,8 @@ def test_codegen_false_and_no_codegen_still_interpret(clean, monkeypatch):
 @pytest.mark.parametrize("strict", ["", "1"])
 def test_no_compiler_takes_mir_for_a_small_model(no_compiler, monkeypatch, strict):
     """Without a C toolchain a model of any size compiles with MIR, a small one
-    too: no floor of 256 species, though MIR compiles again for every solver it
-    makes until its builds are cached (#2190). A toolchain that cannot build is
-    not a failed build where MIR builds, so strict mode lets the fallback stand."""
+    too: no floor of 256 species. A toolchain that cannot build is not a failed
+    build where MIR builds, so strict mode lets the fallback stand."""
     if strict:
         monkeypatch.setenv("BNGSIM_CODEGEN_STRICT", strict)
     sim = bngsim.Simulator(_chain(2), method="ode")

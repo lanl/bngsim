@@ -199,6 +199,9 @@ def prepare_model_codegen_artifact(
     when its build fails, does so for a MIR build that fails too (running out
     of address space under a cap, say) rather than failing the run: the
     artifact is then ``None``, with the failure in :func:`last_codegen_error`.
+    The check compiles into the process-wide cache of MIR builds (issue
+    #2190), so the run that follows finds the module there and does not
+    compile it again.
     """
     if jit_backend:
         return jit_backend, prepare_model_codegen_source(model)
@@ -213,10 +216,10 @@ def prepare_model_codegen_artifact(
     logger.debug("No C toolchain can build codegen here; using the MIR JIT: %s", failed)
     source = prepare_model_codegen_source(model)
     if source is not None and check_fallback:
-        from bngsim._bngsim_core import _mir_jit_compile
+        from bngsim._bngsim_core import _mir_jit_cached
 
         try:
-            _mir_jit_compile(source)
+            _mir_jit_cached(source)
         except RuntimeError as e:
             _notices.log(logger, "codegen.failed", "Model codegen failed: %s", e)
             _record_codegen_error(e)
