@@ -10615,8 +10615,16 @@ class Simulator:
               on from the state for ``max_time`` (at most 1e6) moves no species
               by more than ``rtol·|y_i| + atol_i``: what tells a state the
               system rests at from one under ``tol`` that a run leaves (a model
-              in small units, or a slow one). An unstable root that a run from
-              it does not leave passes (the cubic's 0.3); on the Newton path
+              in small units, or a slow one). A state that holds a measured
+              concentration below zero, by no more than a state may (the
+              larger of 1e-7 of the largest species and the least ``atol``),
+              is asked again with it at 0, where that moves a rate: a run from
+              there must take no species further from the state than where it
+              starts, since a root that only a concentration below zero holds
+              up is no steady state. A root deeper below zero than that, or
+              one a run at these tolerances does not leave, can still pass. An
+              unstable root that a run from it does not leave passes otherwise
+              (the cubic's 0.3); on the Newton path
               :attr:`SteadyStateResult.root_stability` says so. ``atol_i`` is
               the march's own, never more than
               ``rtol`` times the largest species the solve starts with or
@@ -15089,12 +15097,17 @@ class SteadyStateResult:
         the state returned; at most 1 passes (issue #1001). The run holds
         no species coarser than :meth:`Simulator.run` would from the solve's
         start, given the same scalar ``atol``, nor one the state holds below
-        zero coarser than it would from the state (issue #1895). ``inf`` where the
-        run could not be taken to its time; NaN where none was taken (under ``"residual"``,
-        where the parity test already refused, and for a burst-free Newton
-        solve). Where the march ran away from the state returned (issue
-        #2207), the solve is not converged, and where that state passes the
-        residual test this is the march's own move from it.
+        zero coarser than it would from the state (issue #1895). Where the
+        state holds a measured concentration below zero, by no more than a
+        state may, and putting it at 0 moves a rate, this is the larger of
+        that run's move and how much further from the state than it started
+        a run from the state with it at 0 takes a species, each over its
+        tolerance. ``inf`` where the run could not be taken to its time; NaN where none
+        was taken (under ``"residual"``, where the parity test already
+        refused, and for a burst-free Newton solve). Where the march ran
+        away from the state returned (issue #2207), the solve is not
+        converged, and where that state passes the residual test this is the
+        march's own move from it.
     criterion : str
         The test ``converged`` was decided by, ``"scaled"`` or ``"residual"``.
     method_used : str
