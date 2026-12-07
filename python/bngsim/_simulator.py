@@ -5975,12 +5975,12 @@ class Simulator:
         A(5000) = 4.14e-10 and the gradient's run -8.36e-10, through which its
         dA/dkr came out 4.5 times the analytic one. The bridge sets
         ``_ceiling_on_the_quotient`` on the Simulators its gradient runs on,
-        and they read the scalar as a ceiling too. On that model the
-        gradient is then within 4e-8 of the analytic one, relative. On the
-        quotient, though, each species is held to no less than
-        ``_QUOTIENT_SCALE_RTOL`` of its scale, nor of
-        ``_QUOTIENT_SCALE_SHARE`` of the largest species', where ``rtol`` asks
-        for less (see there).
+        and they read the scalar as the plain call does. On that model the
+        gradient is then within 4e-8 of the analytic one, relative. At an
+        ``rtol`` below ``_QUOTIENT_SCALE_RTOL``, finer than the quotient
+        resolves, they hold each species to that share of its scale instead,
+        and to no less than ``_QUOTIENT_SCALE_SHARE`` of the largest species'
+        tolerance (see there).
 
         ``start`` is the model whose state the call starts from, where that is
         not this Simulator's own: a :meth:`run_batch` row's clone (issue #1660).
@@ -5991,8 +5991,12 @@ class Simulator:
         if scalar is None:
             return atol
         least = 0.0
-        if self._ceiling_on_the_quotient and self._on_the_quotient(sensitivities):
-            rtol = max(rtol, self._QUOTIENT_SCALE_RTOL)
+        if (
+            rtol < self._QUOTIENT_SCALE_RTOL
+            and self._ceiling_on_the_quotient
+            and self._on_the_quotient(sensitivities)
+        ):
+            rtol = self._QUOTIENT_SCALE_RTOL
             least = self._QUOTIENT_SCALE_SHARE
         kept = self._trajectory_atol if trajectory else None
         if kept is not None and kept[:2] == (rtol, scalar):
@@ -7246,27 +7250,27 @@ class Simulator:
     # than double precision resolves beside the largest (issue #1439).
     _ATOL_SCALE_RELEVANT = 1e-6
 
-    # The least share of a species' scale the JAX bridge's runs on CVODES'
-    # difference quotient read the ceiling at (issue #1446), whatever rtol is
-    # tighter. The quotient perturbs each species by about its tolerance, and
-    # its roundoff is then double precision over that share, so at a share
-    # near the square root of double precision (1.5e-8) and below, it cannot
-    # meet the error test CVODES holds the sensitivities to. At rtol 1e-10,
-    # BIOMD0000000350's gradient run took 490,186 steps with the ceiling at
-    # rtol of each species' scale, and 374 at this share (210 on main, where
-    # the scalar 1e-8 left its state 1e-6 of its size off). It is the bridge's
-    # default rtol, so a call at the default takes the plain call's ceiling,
-    # up to the share below.
+    # The finest share of a species' scale the JAX bridge's runs on CVODES'
+    # difference quotient hold it to (issue #1446). The quotient perturbs each
+    # species by about its tolerance, so its roundoff is double precision
+    # over that tolerance's share of the species, and near the square root of
+    # double precision (1.5e-8) and below, it cannot meet the error test
+    # CVODES holds the sensitivities to. At an rtol below this one, those runs
+    # read the ceiling at this one: at rtol 1e-10, BIOMD0000000350's gradient
+    # run took 490,186 steps at rtol of each species' scale, and 374 at this
+    # share (210 on main, where the scalar 1e-8 left its state 1e-6 of its
+    # size off). It is the bridge's default rtol, so at the default and above,
+    # the gradient's run takes the plain call's tolerance.
     _QUOTIENT_SCALE_RTOL = 1e-8
 
-    # And no species' scale is read under this share of the largest one's
-    # there. The quotient takes one increment for every species, so a species
-    # whose tolerance is small beside its sensitivity shrinks the perturbation
-    # of all of them, down to the roundoff of the largest. Species starting at
+    # Below that rtol, no species is held to less than this share of what the
+    # largest is held to, either. There ``rtol`` of a species that starts at
+    # 0 and grows stops carrying its tolerance, which stays at its start's
+    # scale, and the quotient takes one increment for every species, so that
+    # one species shrinks the perturbation of all of them. Species starting at
     # 0 beside one at 1e-4 and one at 10 (test_state_crossing_on_fallback_
     # sensitivity's _wider model) were held to 1e-12, and the gradient took
-    # 61 s at rtol 1e-12; at this share, 0.04 s. A model in molar units, its
-    # species within a few decades of one another, is held as before.
+    # 61 s at rtol 1e-12; at this share, 0.05 s.
     _QUOTIENT_SCALE_SHARE = 1e-2
 
     def _atol_is_default(self, atol: AtolLike | None) -> bool:

@@ -346,6 +346,50 @@ def test_a_tight_rtol_gradient_on_the_difference_quotient_ends(tmp_path, monkeyp
     np.testing.assert_array_equal(grad[2:], 0.0)  # kc, one and big do not reach Y
 
 
+def _gradient_run_atol(tmp_path, text, rtol, bridge=True):
+    """The tolerance the default atol gives the run a gradient takes on
+    ``text`` at ``rtol``: the JAX bridge's, or with ``bridge=False`` the plain
+    call's."""
+    model = _load(tmp_path, text)
+    if not bridge:
+        return bngsim.Simulator(model, method="ode")._run_atol(None, rtol)
+    sim = bngsim.Simulator(model, method="ode", sensitivity_params=["k"])
+    sim._ceiling_on_the_quotient = True
+    return sim._run_atol(None, rtol, sensitivities=True)
+
+
+def test_the_gradients_run_on_the_quotient_holds_what_the_quotient_resolves(tmp_path):
+    """At the bridge's default rtol, the gradient's run on the quotient takes
+    the plain call's tolerance (issue #1446). Below it, each species is held to
+    no less than 1e-8 of its scale, nor to less than 1e-2 of what the largest is
+    held to, and never to more than the scalar: beside A at 1e6, every species
+    takes the scalar."""
+    plain = _gradient_run_atol(tmp_path, MIXED_ON_THE_QUOTIENT, 1e-8, bridge=False)
+    assert plain.vector == pytest.approx([1e-8, 1e-12, 1e-12, 1e-12, 1e-12], rel=1e-12)
+    assert _gradient_run_atol(tmp_path, MIXED_ON_THE_QUOTIENT, 1e-8).vector == plain.vector
+    tight = _gradient_run_atol(tmp_path, MIXED_ON_THE_QUOTIENT, 1e-12)
+    assert tight.vector == pytest.approx([1e-8, 1e-9, 1e-9, 1e-9, 1e-9], rel=1e-12)
+    counts = MIXED_ON_THE_QUOTIENT.replace("1 A() 10.0", "1 A() 1e6")
+    assert _gradient_run_atol(tmp_path, counts, 1e-12) is None
+
+
+def test_a_tight_rtol_gradient_with_an_analytic_rhs_is_held_to_its_rtol(tmp_path):
+    """The floors are the difference quotient's. On a model with an analytic
+    sensitivity RHS, the gradient's run at rtol 1e-12 holds each species to
+    1e-12 of its scale, and its gradient is within 1e-11 of the reference;
+    held as on the quotient, it was 4e-8 off."""
+    reference = _binding_gradient(tmp_path)
+    model = _load(tmp_path, BINDING)
+    p = jnp.array([model.get_param(n) for n in model.primary_param_names])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", bngsim.AtolScaleWarning)
+        value, grad = jax.value_and_grad(
+            lambda q: differentiable_solve(model, q, (0.0, 5000.0), 51, rtol=1e-12)[-1, 0]
+        )(p)
+    assert float(value) == pytest.approx(BINDING_A_END, rel=1e-9)
+    np.testing.assert_allclose(np.asarray(grad), reference, rtol=1e-9)
+
+
 def test_the_default_trajectory_and_gradient_are_unchanged(tmp_path):
     """``None`` resolves to the Simulator's own default, the 1e-8 that was
     passed before: the numbers are the same bits."""
