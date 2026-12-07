@@ -176,7 +176,12 @@ def differentiable_solve(
         (``has_analytic_sens_rhs`` is ``False``), where a
         :class:`~bngsim.Simulator` sensitivity run keeps a scalar as given
         (issue #1446). So the value ``jax.value_and_grad`` returns is the plain
-        call's, and the gradient is that of the same function.
+        call's, and the gradient is that of the same function. Below ``rtol``
+        1e-8 on such a model, finer than the difference quotient resolves, the
+        gradient's run holds each species to no less than 1e-8 of its scale,
+        nor to less than a hundredth of what the largest species is held to,
+        so its value can differ from the plain call's by that much. A tighter
+        ``rtol`` there costs steps without giving a better gradient.
     max_steps : int
         Maximum internal solver steps per output point. Default ``10000``.
     chunk_size : int
@@ -478,7 +483,9 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
     on #1361's binding model with a rate law the analytic sensitivity RHS
     declines, that was -8.36e-10 where the plain call gave 4.14e-10, and the
     gradient was taken through it: dA/dkr 9.35e-7 in one call and 1.42e-6
-    chunked, for 2.07e-7.
+    chunked, for 2.07e-7. Below ``rtol`` 1e-8 on the quotient, the ceiling is
+    read at 1e-8 instead, with a floor at a hundredth of the largest species'
+    tolerance (``Simulator._QUOTIENT_SCALE_RTOL`` and ``_QUOTIENT_SCALE_SHARE``).
 
     Parameters
     ----------

@@ -14,7 +14,8 @@ the remedy the warning names. The default is ``None`` now, which is
 
 That gradient's run now reads the scalar as the plain call does (issue #1446):
 kept as given, it integrated another trajectory than the plain call's, and
-``jax.value_and_grad`` returned that trajectory's value and gradient.
+``jax.value_and_grad`` returned that trajectory's value and gradient. Below
+rtol 1e-8 it holds each species to what the quotient resolves instead.
 """
 
 from __future__ import annotations

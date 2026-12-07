@@ -130,7 +130,10 @@ by its own size or go negative, and the solver reports nothing.
   better, so such a run uses the scalar as is. `bngsim.jax.differentiable_solve`
   is the exception: the run its gradient takes reads the scalar as its plain
   call does, so `jax.value_and_grad` returns the plain call's value and the
-  gradient of that trajectory.
+  gradient of that trajectory. Below `rtol` 1e-8, finer than the difference
+  quotient resolves, that run holds each species to no less than 1e-8 of its
+  scale, nor to less than a hundredth of what the largest species is held to.
+  There its value can differ from the plain call's by that much.
 - **It reads the state each call starts from.** A batch, a scan or a chunked
   sensitivity job derives it once for all its runs. A `run_until` step (and so
   `ReactionKernel.advance`) keeps the one its trajectory started with. For a
