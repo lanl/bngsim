@@ -538,7 +538,7 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
             params=list(diff_param_names),
             chunk_size=chunk_size,
             n_workers=effective_workers,
-            rtol=_quotient_rtol(sim, rtol, atol, sensitivities=True),
+            rtol=_chunked_quotient_rtol(sim, t_span, diff_param_names, rtol, atol),
             atol=atol,
             max_steps=max_steps,
         )
@@ -611,3 +611,19 @@ def _quotient_rtol(sim, rtol, atol, *, sensitivities=None):
     ):
         return _QUOTIENT_RTOL
     return rtol
+
+
+def _chunked_quotient_rtol(sim, t_span, names, rtol, atol):
+    """:func:`_quotient_rtol` for the chunked path's parent *sim*. It is built
+    without ``sensitivity_params``, and its code is a plain run's until
+    :meth:`~bngsim.Simulator.compute_all_sensitivities` builds the chunks'
+    sensitivity code, so asked before then it answered that every model is on
+    the difference quotient: a model with an analytic sensitivity RHS ran at
+    rtol 1e-8 for 1e-12, and its gradient came out 4e-8 off where the call
+    alone is 9e-12 off. Below ``_QUOTIENT_RTOL``, where the answer can change
+    the rtol, this takes the two steps the method starts with first, and the
+    method, taking them again, keeps the code they built."""
+    if rtol < _QUOTIENT_RTOL:
+        sim._prepare_output_sens_codegen()
+        sim._sync_codegen_with_the_conditions(t_span, list(names))
+    return _quotient_rtol(sim, rtol, atol, sensitivities=True)

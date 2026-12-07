@@ -537,18 +537,21 @@ def test_a_tight_rtol_gradient_beside_a_large_species_is_the_plain_calls(tmp_pat
     np.testing.assert_allclose(np.asarray(grad)[:2], reference, rtol=1e-3)
 
 
-def test_a_tight_rtol_gradient_with_an_analytic_rhs_is_held_to_its_rtol(tmp_path):
+@pytest.mark.parametrize("kw", [{}, {"chunk_size": 1}], ids=["one call", "chunked"])
+def test_a_tight_rtol_gradient_with_an_analytic_rhs_is_held_to_its_rtol(tmp_path, kw):
     """Running at rtol 1e-8 is the difference quotient's. On a model with an
     analytic sensitivity RHS, the gradient's run at rtol 1e-12 holds each
     species to 1e-12 of its scale, and its gradient is within 1e-9 of the
-    reference; held as on the quotient, it was 4e-8 off."""
+    reference; held as on the quotient, it was 4e-8 off. The chunked path's
+    Simulator builds its sensitivity code only when it runs, and before that
+    took every model for one on the quotient."""
     reference = _binding_gradient(tmp_path)
     model = _load(tmp_path, BINDING)
     p = jnp.array([model.get_param(n) for n in model.primary_param_names])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", bngsim.AtolScaleWarning)
         value, grad = jax.value_and_grad(
-            lambda q: differentiable_solve(model, q, (0.0, 5000.0), 51, rtol=1e-12)[-1, 0]
+            lambda q: differentiable_solve(model, q, (0.0, 5000.0), 51, rtol=1e-12, **kw)[-1, 0]
         )(p)
     assert float(value) == pytest.approx(BINDING_A_END, rel=1e-9)
     np.testing.assert_allclose(np.asarray(grad), reference, rtol=1e-9)
