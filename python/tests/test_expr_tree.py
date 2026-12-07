@@ -27,6 +27,7 @@ import contextlib
 import functools
 import importlib.util
 import io
+import math
 import random
 import re
 import sys
@@ -69,6 +70,21 @@ TESTS = REPO / "python" / "tests"
 
 
 # ─── An ExprTk probe: the engine evaluating text ──────────────────────────────
+
+
+@pytest.fixture(autouse=True)
+def _engines_own_reading():
+    """ExprTk reads every text these tests hand the engine through the
+    engine's own reading, as it did when they were written: since #1921 the
+    interpreter compiles the tree's print, and the tree held to its own print
+    would prove less. test_interpreter_reads_the_tree.py holds that print to
+    this reading."""
+    from bngsim import _bngsim_core
+
+    was = _bngsim_core._print_through_tree(False)
+    yield
+    _bngsim_core._print_through_tree(was)
+
 
 # Each point sets every parameter and the clock; the values cross zero, so a
 # comparison, a sign or a mod reads differently between them.
@@ -605,6 +621,82 @@ def test_the_engine_reads_symbols_as_the_tree_does(tmp_path):
         assert core._eval_functions(0.0, [1.0])["f"] == value
         core.set_function_eval_expression("f", to_exprtk(parse(text, symbols={"tfun"})))
         assert core._eval_functions(0.0, [1.0])["f"] == value
+
+
+@pytest.mark.parametrize(
+    ("text", "tree", "value"),
+    [
+        # The engine renames a symbol it registers under another key only at
+        # a word boundary, so against a number's digit ExprTk reads its own
+        # word: the clock, a constant's key, or a built-in function called.
+        ("2time", Arith("*", Num("2"), Time()), 2 * 0.7),
+        ("2.5time/3", Arith("/", Arith("*", Num("2.5"), Time()), Num("3")), 2.5 * 0.7 / 3),
+        ("2u_pi", Arith("*", Num("2"), Const("_pi")), 2 * math.pi),
+        ("2u_pi(k)", Arith("*", Arith("*", Num("2"), Const("_pi")), Sym("k")), 2 * math.pi * 0.25),
+        ("2sin(k)", Arith("*", Num("2"), Func("sin", (Sym("k"),))), 2 * math.sin(0.25)),
+        # Past a boundary it is the model's symbol.
+        ("2 time", Arith("*", Num("2"), Sym("time")), 3.0),
+        ("2*u_pi", Arith("*", Num("2"), Sym("u_pi")), 2.5),
+        ("(2)sin", Arith("*", Num("2"), Sym("sin")), 1.0),
+        # A name the engine does not rename is the symbol either way.
+        ("2k", Arith("*", Num("2"), Sym("k")), 0.5),
+    ],
+)
+def test_a_renamed_symbol_against_a_number_is_exprtks_word(tmp_path, text, tree, value):
+    symbols = {"time", "u_pi", "sin", "true", "const", "ln", "k"}
+    assert parse(text, symbols=symbols) == tree
+    assert _engine_value(tmp_path, text) == pytest.approx(value, rel=1e-15)
+    # The interpreter, reading the tree's print, gives the same double.
+    from bngsim import _bngsim_core
+
+    was = _bngsim_core._print_through_tree(True)
+    try:
+        assert same_double(_engine_value(tmp_path, text), _engine_value_of_engine(tmp_path, text))
+    finally:
+        _bngsim_core._print_through_tree(was)
+
+
+def _engine_value_of_engine(tmp_path: Path, text: str) -> float:
+    from bngsim import _bngsim_core
+
+    was = _bngsim_core._print_through_tree(False)
+    try:
+        return _engine_value(tmp_path, text)
+    finally:
+        _bngsim_core._print_through_tree(was)
+
+
+@pytest.mark.parametrize("text", ["2sin", "2true", "2const", "2ln", "2.5true/3", "2u_pi()"])
+def test_a_renamed_symbol_against_a_number_with_no_place_there_is_refused(tmp_path, text):
+    """ExprTk refuses each, reading its own word where the model's symbol was
+    written: a function with no arguments, a constant, a keyword."""
+    symbols = {"time", "u_pi", "sin", "true", "const", "ln", "k"}
+    with pytest.raises(ExpressionSyntaxError):
+        parse(text, symbols=symbols)
+    with pytest.raises(bngsim.ModelError):
+        _engine_value(tmp_path, text)
+
+
+def _engine_value(tmp_path: Path, text: str) -> float:
+    """``text``'s value as the engine reads it, in a model whose parameters
+    are time, u_pi, sin, true, const, ln and k, at t = 0.7."""
+    net = tmp_path / "renamed.net"
+    params = "".join(
+        f"    {i + 1} {n} {v}\n"
+        for i, (n, v) in enumerate(
+            [("time", 1.5), ("u_pi", 1.25), ("sin", 0.5), ("true", 3), ("const", 5), ("ln", 7)]
+            + [("k", 0.25)]
+        )
+    )
+    net.write_text(
+        f"begin parameters\n{params}end parameters\n"
+        "begin species\n    1 A() 1\nend species\n"
+        "begin reactions\n    1 1 0 k #_R1\nend reactions\n"
+        f"begin functions\n    1 f() {text}\nend functions\n"
+    )
+    with contextlib.redirect_stderr(io.StringIO()):
+        core = bngsim.Model.from_net(str(net))._core
+    return core._eval_functions(0.7, [1.0])["f"]
 
 
 # ─── Table functions, delays, algebraic equations ─────────────────────────────
