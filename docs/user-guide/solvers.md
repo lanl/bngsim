@@ -131,9 +131,8 @@ by its own size or go negative, and the solver reports nothing.
   is the exception: the run its gradient takes reads the scalar as its plain
   call does, so `jax.value_and_grad` returns the plain call's value and the
   gradient of that trajectory. Below `rtol` 1e-8, finer than the difference
-  quotient resolves, that run holds each species to no less than 1e-8 of the
-  larger of its start and its peak in a plain run at rtol 1e-8, which it runs
-  first. There its value can differ from the plain call's by that much.
+  quotient resolves, that run integrates at rtol 1e-8, so its value is the
+  plain call's at rtol 1e-8.
 - **It reads the state each call starts from.** A batch, a scan or a chunked
   sensitivity job derives it once for all its runs. A `run_until` step (and so
   `ReactionKernel.advance`) keeps the one its trajectory started with. For a

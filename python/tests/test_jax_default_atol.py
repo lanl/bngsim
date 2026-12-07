@@ -15,8 +15,7 @@ the remedy the warning names. The default is ``None`` now, which is
 That gradient's run now reads the scalar as the plain call does (issue #1446):
 kept as given, it integrated another trajectory than the plain call's, and
 ``jax.value_and_grad`` returned that trajectory's value and gradient. Below
-rtol 1e-8 it holds each species to 1e-8 of the larger of its start and its peak,
-the finest share the quotient resolves, instead.
+rtol 1e-8, finer than the quotient resolves, it integrates at rtol 1e-8.
 """
 
 from __future__ import annotations
@@ -175,6 +174,34 @@ begin reactions
 end reactions
 begin groups
     1 Aobs 1
+end groups
+"""
+
+# X grows from 1e-6 at r and is lost in pairs at rK, so it rises nine decades
+# to about 1e3. D is made at a clamp, which puts every column on the difference
+# quotient, and does not reach X: GROWTH_ON_THE_QUOTIENT without D, whose
+# sensitivity RHS is analytic, is the reference.
+GROWTH_ON_THE_QUOTIENT = """begin parameters
+    1 r 1.0
+    2 rK 1e-3
+    3 kc 1e-15
+    4 big 1e3
+end parameters
+begin functions
+    1 fD() kc*clamp(0.5,Xobs,big)
+end functions
+begin species
+    1 X() 1e-6
+    2 D() 0
+    3 S() 1.0
+end species
+begin reactions
+    1 1 1,1 r
+    2 1,1 1 rK
+    3 0 2 fD
+end reactions
+begin groups
+    1 Xobs 1
 end groups
 """
 
@@ -361,10 +388,10 @@ def _count_steps(monkeypatch):
 def test_a_tight_rtol_gradient_on_the_difference_quotient_ends(tmp_path, monkeypatch):
     """Read at rtol of each species' scale at the start, the scalar held Y, Z
     and C to 1e-16 at rtol 1e-12, and the difference quotient cannot resolve a
-    sensitivity that finely. Held to 1e-8 of that scale, the gradient's run
-    took 23 million steps and 35 s, its ``max_steps`` notwithstanding, and with
-    a floor at 1e-2 of the largest species' tolerance, 12,376. Held to 1e-8 of
-    each species' peak, it takes 400, as on main (issue #1446)."""
+    sensitivity that finely. With the ceiling read at rtol 1e-8 and the run at
+    1e-12, the gradient's run took 23 million steps and 35 s, its
+    ``max_steps`` notwithstanding. Run at rtol 1e-8, it takes 222 (issue
+    #1446)."""
     model = _load(tmp_path, MIXED_ON_THE_QUOTIENT)
     probe = bngsim.Simulator(model.clone(), method="ode", sensitivity_params=["k"])
     assert not probe.has_analytic_sens_rhs
@@ -384,11 +411,11 @@ def test_a_tight_rtol_gradient_on_the_difference_quotient_ends(tmp_path, monkeyp
     np.testing.assert_array_equal(grad[2:], 0.0)  # kc, one and big do not reach Y
 
 
-def test_a_tight_rtol_gradient_at_two_points_reads_the_peak_between_them(tmp_path, monkeypatch):
+def test_a_tight_rtol_gradient_at_two_points_ends(tmp_path, monkeypatch):
     """A gradient of Z(6) at two output points, at rtol 1e-12. I peaks between
-    them, near 1e-11 at both, and read at those two points its peak was the
-    floor's: the gradient's run did not end in 60 s. The peaks are read from
-    at least 101 points, and it takes 330 steps (issue #1446)."""
+    them and is near 1e-11 at both, so no reading of the points gives it its
+    scale: held to 1e-8 of its peak at those points, the gradient's run did
+    not end in 60 s. Run at rtol 1e-8, it takes 600 steps (issue #1446)."""
     model = _load(tmp_path, TRANSIENT_ON_THE_QUOTIENT)
     steps = _count_steps(monkeypatch)
     p = jnp.array([model.get_param(n) for n in model.primary_param_names])
@@ -408,17 +435,18 @@ def test_a_tight_rtol_gradient_at_two_points_reads_the_peak_between_them(tmp_pat
     assert grad[1] == 0.0  # kd moves only I
 
 
-def _gradient_run_atols(tmp_path, monkeypatch, text, rtol, **kw):
-    """What the default atol gives the runs a gradient of Y(6) takes on
-    ``text`` at ``rtol`` through the JAX bridge, each a tolerance vector, or
-    ``None`` where every species takes the scalar."""
+def _gradient_runs(tmp_path, monkeypatch, text, rtol, **kw):
+    """The rtol and tolerance each run a gradient of Y(6) takes on ``text`` at
+    ``rtol`` through the JAX bridge integrates at: the default atol's vector,
+    ``None`` where every species takes the scalar, or an ``atol`` given in
+    ``kw`` as it reaches the run."""
     readings = []
     run_atol = bngsim.Simulator._run_atol
 
-    def spy(self, *args, **kwargs):
-        out = run_atol(self, *args, **kwargs)
+    def spy(self, atol, run_rtol, *args, **kwargs):
+        out = run_atol(self, atol, run_rtol, *args, **kwargs)
         if self._ceiling_on_the_quotient:
-            readings.append(None if out is None else list(out.vector))
+            readings.append((run_rtol, list(getattr(out, "vector", out) or []) or None))
         return out
 
     monkeypatch.setattr(bngsim.Simulator, "_run_atol", spy)
@@ -430,29 +458,59 @@ def _gradient_run_atols(tmp_path, monkeypatch, text, rtol, **kw):
 
 
 @pytest.mark.parametrize("kw", [{}, {"chunk_size": 1}], ids=["one call", "chunked"])
-def test_the_gradients_run_on_the_quotient_holds_what_the_quotient_resolves(
+def test_the_gradients_run_on_the_quotient_integrates_at_what_it_resolves(
     tmp_path, monkeypatch, kw
 ):
     """At the bridge's default rtol and looser, the gradient's run on the
-    quotient takes the plain call's tolerance (issue #1446). Below it, each
-    species is held to 1e-8 of the larger of its start and its peak in a plain
-    run, and never to more than the scalar: Y, Z and C, which start at 0 and
-    reach 6 and more, take the scalar, and B, at 1e-4 throughout, 1e-12.
-    Beside A at 1e6, every species takes the scalar, as in the plain call."""
+    quotient takes the plain call's tolerance (issue #1446). Below it, it
+    integrates at rtol 1e-8, with the plain call's tolerance at 1e-8. Beside A
+    at 1e6, every species takes the scalar, as in the plain call. A vector
+    ``atol`` is the caller's own answer, and the run takes it and ``rtol`` as
+    given."""
     plain = bngsim.Simulator(_load(tmp_path, MIXED_ON_THE_QUOTIENT), method="ode")
     for rtol, share in ((1e-6, 1e-10), (1e-8, 1e-12)):
         expected = [1e-8, share, share, share, share]
         assert plain._run_atol(None, rtol).vector == pytest.approx(expected, rel=1e-12)
-        for vector in _gradient_run_atols(
+        for run_rtol, vector in _gradient_runs(
             tmp_path, monkeypatch, MIXED_ON_THE_QUOTIENT, rtol, **kw
         ):
+            assert run_rtol == rtol
             assert vector == pytest.approx(expected, rel=1e-12)
-    for vector in _gradient_run_atols(tmp_path, monkeypatch, MIXED_ON_THE_QUOTIENT, 1e-12, **kw):
-        assert vector == pytest.approx([1e-8, 1e-8, 1e-8, 1e-8, 1e-12], rel=1e-12)
+    for run_rtol, vector in _gradient_runs(
+        tmp_path, monkeypatch, MIXED_ON_THE_QUOTIENT, 1e-12, **kw
+    ):
+        assert run_rtol == 1e-8
+        assert vector == pytest.approx([1e-8, 1e-12, 1e-12, 1e-12, 1e-12], rel=1e-12)
     counts = MIXED_ON_THE_QUOTIENT.replace("1 A() 10.0", "1 A() 1e6")
-    assert set(map(str, _gradient_run_atols(tmp_path, monkeypatch, counts, 1e-12, **kw))) == {
-        "None"
-    }
+    assert set(_gradient_runs(tmp_path, monkeypatch, counts, 1e-12, **kw)) == {(1e-8, None)}
+    given = [1e-8] * 5
+    runs = _gradient_runs(tmp_path, monkeypatch, MIXED_ON_THE_QUOTIENT, 1e-12, atol=given, **kw)
+    assert {(run_rtol, tuple(vector)) for run_rtol, vector in runs} == {(1e-12, tuple(given))}
+
+
+@pytest.mark.parametrize("kw", [{}, {"chunk_size": 1}], ids=["one call", "chunked"])
+def test_a_tight_rtol_gradient_of_a_species_that_grows_by_decades_is_right(tmp_path, kw):
+    """X grows nine decades from 1e-6, at rtol 1e-9. With the ceiling read at
+    rtol 1e-8 over each species' peak, X was held to 1e-8 while it was near
+    1e-6, and X(20) came out 1.2% off the plain call and dX/dr 0.9% off, as on
+    main at every rtol, the default too. Run at rtol 1e-8, both are within
+    6e-7, in one call and chunked (issue #1446)."""
+    analytic = _load(tmp_path, GROWTH_ON_THE_QUOTIENT.replace("    3 0 2 fD\n", ""))
+    sim = bngsim.Simulator(analytic, method="ode", sensitivity_params=["r"])
+    assert sim.has_analytic_sens_rhs
+    run = sim.run(t_span=(0.0, 20.0), n_points=5, rtol=1e-12, atol=1e-24)
+    x_end, reference = run.species[-1, 0], np.asarray(run.sensitivities)[-1, 0, 0]
+    assert x_end > 1e2
+    model = _load(tmp_path, GROWTH_ON_THE_QUOTIENT)
+    p = jnp.array([model.get_param(n) for n in model.primary_param_names])
+
+    def x_at_20(q):
+        return differentiable_solve(model, q, (0.0, 20.0), 5, rtol=1e-9, **kw)[-1, 0]
+
+    assert float(x_at_20(p)) == pytest.approx(x_end, rel=1e-6)
+    value, grad = jax.value_and_grad(x_at_20)(p)
+    assert float(value) == pytest.approx(x_end, rel=1e-5)
+    assert float(np.asarray(grad)[0]) == pytest.approx(reference, rel=1e-5)
 
 
 @pytest.mark.parametrize("kw", [{}, {"chunk_size": 1}], ids=["one call", "chunked"])
@@ -460,10 +518,9 @@ def test_a_tight_rtol_gradient_beside_a_large_species_is_the_plain_calls(tmp_pat
     """The binding model beside E, at 10 and barely consumed, at rtol 1e-10.
     With each species' tolerance floored at a hundredth of the largest's, A
     and B, near 1e-9, were held to 1e-9, their own size: the value came out
-    2.9% off the plain call and dA/dkr 59% off. Held to 1e-8 of each species'
-    peak, the gradient's run is within 6e-5 of the plain call, as it is at
-    rtol 1e-8, where E's 1e-6 share of the floor holds A and B to 1e-4 of
-    their size (issue #1446)."""
+    2.9% off the plain call and dA/dkr 59% off. Run at rtol 1e-8, the
+    gradient's run is within 6e-5 of the plain call, where E's 1e-6 share of
+    the floor holds A and B to 1e-4 of their size (issue #1446)."""
     reference = _binding_gradient(tmp_path)
     text = BINDING_ON_THE_QUOTIENT.replace("    4 D() 0\n", "    4 D() 0\n    5 E() 10\n")
     text = text.replace("    3 0 4 fD\n", "    3 0 4 fD\n    4 5 0 kc\n")
@@ -481,10 +538,10 @@ def test_a_tight_rtol_gradient_beside_a_large_species_is_the_plain_calls(tmp_pat
 
 
 def test_a_tight_rtol_gradient_with_an_analytic_rhs_is_held_to_its_rtol(tmp_path):
-    """Reading the ceiling at rtol 1e-8 is the difference quotient's. On a
-    model with an analytic sensitivity RHS, the gradient's run at rtol 1e-12
-    holds each species to 1e-12 of its scale, and its gradient is within 1e-9
-    of the reference; held as on the quotient, it was 4e-8 off."""
+    """Running at rtol 1e-8 is the difference quotient's. On a model with an
+    analytic sensitivity RHS, the gradient's run at rtol 1e-12 holds each
+    species to 1e-12 of its scale, and its gradient is within 1e-9 of the
+    reference; held as on the quotient, it was 4e-8 off."""
     reference = _binding_gradient(tmp_path)
     model = _load(tmp_path, BINDING)
     p = jnp.array([model.get_param(n) for n in model.primary_param_names])
