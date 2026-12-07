@@ -151,6 +151,22 @@ the Jacobian is singular, or where a species goes to 0 as 1/t. The march then
 goes on to `max_time`. If it ends at a state that fails the residual test, the
 last state that passed it is returned.
 
+A march can also run away. Its error can step species below zero, and two
+species that react with each other, both below zero, react at a positive rate
+and drain each other on, toward a pole. A march has run away
+where it ends unconverged with a measured species (one not declared negative
+by its initial value, nor set by a rule) further below zero than its
+tolerance, and a million times further below zero than it was where the march
+came nearest a root, after its residual rose above every value it had before
+that state, and to a million times that one (or `tol`). It returns the last
+state that passed the residual test, or else the one nearest the root it came
+to (within twice its residual), and not the state it ran to. The solve is not
+converged there: the march is a run from that state that left it, and where
+the state passes the residual test, `ss.continued_run_distance` is that run's
+move. A species the model itself takes below zero from where it was, such as
+a quantity that settles at -2 from a start at 1, is not a run-away, and
+neither is a march that comes nearest a root at its start.
+
 Above 512 unknowns there is no step. The state is polished directly if the
 polish converges, lowers the residual and moves no species more than its
 tolerance. Otherwise a run is taken on from the state first, for `max_time` or
