@@ -93,7 +93,6 @@ import math
 import re
 import struct
 from collections.abc import Callable, Container, Iterator, Mapping
-from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -880,7 +879,7 @@ class _Either:
 
     __slots__ = ("a", "b")
 
-    def __init__(self, a: AbstractSet[str], b: AbstractSet[str]) -> None:
+    def __init__(self, a: Container[str], b: Container[str]) -> None:
         self.a = a
         self.b = b
 
@@ -1026,7 +1025,7 @@ def _finish(f: _Frame) -> Node:
 
 
 class _Parser:
-    def __init__(self, text: str, toks: list[_Tok], symbols: AbstractSet[str]) -> None:
+    def __init__(self, text: str, toks: list[_Tok], symbols: Container[str]) -> None:
         self.text = text
         self.toks = toks
         self.symbols = symbols
@@ -1369,7 +1368,7 @@ class _Parser:
         return Sym(t.value)
 
 
-def parse(text: str, *, symbols: AbstractSet[str] | None = None) -> Node:
+def parse(text: str, *, symbols: Container[str] | None = None) -> Node:
     """Read ExprTk rate-law text into a tree.
 
     ``symbols`` names the model's scalars (parameters, observables, the
@@ -1382,6 +1381,10 @@ def parse(text: str, *, symbols: AbstractSet[str] | None = None) -> Node:
       except written ``k()``, which is the symbol; and a symbol whose name
       ExprTk reserves (``exp``, ``max``, ``if``) cannot be called;
     * ``time()`` is the clock, and a bare ``time`` is the model's symbol.
+
+    The parser only asks whether a name is among them, so any container
+    does, and it is not copied: the interpreter's printer passes a view of
+    the engine's own names (:mod:`bngsim._expr_engine`).
 
     Without them (``None``, which is not the empty set of a model that has
     none) every ``name(...)`` is a call, every word ExprTk reserves is
@@ -1397,11 +1400,11 @@ def parse(text: str, *, symbols: AbstractSet[str] | None = None) -> Node:
     # ExprTk inserts its implicit products before it joins operators, and
     # neither step makes a token the other acts on.
     # The engine's constants are scalars of every model: '_pi(2)' is '_pi*2'.
-    known = frozenset(symbols) if symbols is not None else frozenset()
-    # Not 'known | _ENGINE_CONSTANTS', a copy: codegen parses every function
-    # body of a model against one set of symbols, which a genome-scale model
-    # holds hundreds of thousands of, and a copy per body was quadratic (the
-    # translator's GH #161). frozenset() of a frozenset is that frozenset.
+    known: Container[str] = symbols if symbols is not None else frozenset()
+    # Neither a copy of the symbols nor 'known | _ENGINE_CONSTANTS': codegen
+    # parses every function body of a model against one set of symbols, which
+    # a genome-scale model holds hundreds of thousands of, and a copy per body
+    # was quadratic (the translator's GH #161).
     scalars = _Either(known, _ENGINE_CONSTANTS)
     toks = _join(_insert_products(text, toks, scalars, known=symbols is not None))
     return _Parser(text, toks, known).parse()
@@ -1427,7 +1430,7 @@ def _bracket(text: str) -> str:
     return "(" + text + ")"
 
 
-def _print_node(n: Node, kids: list[str]) -> str:
+def _print_node(n: Node, kids: list[str], logic: Mapping[str, str] = _PRINTED_LOGIC) -> str:
     if isinstance(n, Num):
         return n.text
     if isinstance(n, (Const, Sym)):
@@ -1474,7 +1477,7 @@ def _print_node(n: Node, kids: list[str]) -> str:
             left = _bracket(left)
         if isinstance(n.right, (Compare, Logic)) or _level(n.right) <= lv or right.startswith("-"):
             right = _bracket(right)
-        op = n.op if isinstance(n, Compare) else _PRINTED_LOGIC[n.op]
+        op = n.op if isinstance(n, Compare) else logic[n.op]
         return left + op + right
     if isinstance(n, If):
         return "if(" + ",".join(kids) + ")"
