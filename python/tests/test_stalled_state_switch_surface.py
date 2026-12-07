@@ -74,15 +74,30 @@ ON_A = "if(Aobs<thr,kb,0)"
 ON_B = "if(Bobs>thrB,kc,0)"
 
 
+def _run(model, **run_options):
+    """An ODE run of ``model``, with its compiled library loaded first.
+
+    The wall-clock budgets in this file are what end a run pinned on a
+    surface. A run that is put across takes 30 ms or less of its budget, but
+    the budget also covers the first load of the model's compiled library, and
+    macOS checks each new library on that load, one at a time across the
+    machine. In a parallel suite with a cold cache, that wait alone took a run
+    past 5 s. So a short run, which ends long before any crossing here, loads
+    the library before the clock starts, as test_timeout.py does. It runs a
+    clone, since a run leaves its end state in the model it ran, and the clone
+    compiles to the same library. The run under test is made as before, and
+    takes the same steps."""
+    bngsim.Simulator(model.clone(), method="ode").run(t_span=(0.0, 1e-3), n_points=2, timeout=60.0)
+    return bngsim.Simulator(model, method="ode").run(**run_options)
+
+
 def _ends(tmp_path, f_y, f_z, nudge, timeout=5.0):
     path = tmp_path / "m.net"
     path.write_text(NET.format(thr=THR, fY=f_y, fZ=f_z))
     model = bngsim.Model.from_net(path)
     kback = 0.1 + nudge
     model.set_param("kback", kback)
-    run = bngsim.Simulator(model, method="ode").run(
-        t_span=(0.0, T_END), n_points=2, rtol=1e-10, atol=1e-12, timeout=timeout
-    )
+    run = _run(model, t_span=(0.0, T_END), n_points=2, rtol=1e-10, atol=1e-12, timeout=timeout)
     names = list(run.species_names)
     end = np.asarray(run.species)[-1]
     a_eq = A0 * kback / (RATE + kback)
@@ -185,8 +200,14 @@ def _slow(tmp_path, eps, thr, **run_options):
     oscillator the switch does not read. Returns the state at the end."""
     path = tmp_path / "slow.net"
     path.write_text(SLOW.format(eps=eps, thr=thr))
-    run = bngsim.Simulator(bngsim.Model.from_net(path), method="ode").run(
-        t_span=(0.0, SLOW_END), n_points=2, rtol=SLOW_RTOL, atol=1e-12, timeout=5.0, **run_options
+    run = _run(
+        bngsim.Model.from_net(path),
+        t_span=(0.0, SLOW_END),
+        n_points=2,
+        rtol=SLOW_RTOL,
+        atol=1e-12,
+        timeout=5.0,
+        **run_options,
     )
     return np.asarray(run.species)[-1]
 
@@ -332,8 +353,13 @@ def test_a_threshold_on_a_sum_moves_only_the_species_the_flow_moves(tmp_path, a2
     path.write_text(
         SUM.format(eps=eps, thr=thr, a1=a1, a2=a2, op=">" if rising else "<", fixed=fixed)
     )
-    run = bngsim.Simulator(bngsim.Model.from_net(path), method="ode").run(
-        t_span=(0.0, 10.0), n_points=2, rtol=1e-10, atol=1e-12, timeout=5.0
+    run = _run(
+        bngsim.Model.from_net(path),
+        t_span=(0.0, 10.0),
+        n_points=2,
+        rtol=1e-10,
+        atol=1e-12,
+        timeout=5.0,
     )
     end = np.asarray(run.species)[-1]
     assert end[1] == a2
@@ -457,8 +483,13 @@ def test_two_species_that_move_under_one_threshold(tmp_path, cond, a0, b0, fa, f
     each. They are moved a few ulp of their own."""
     path = tmp_path / "two.net"
     path.write_text(TWO_MOVING.format(cond=cond, a0=a0, b0=b0, fa=fa, fb=fb, thr=thr))
-    run = bngsim.Simulator(bngsim.Model.from_net(path), method="ode").run(
-        t_span=(0.0, 10.0), n_points=2, rtol=1e-10, atol=1e-12, timeout=5.0
+    run = _run(
+        bngsim.Model.from_net(path),
+        t_span=(0.0, 10.0),
+        n_points=2,
+        rtol=1e-10,
+        atol=1e-12,
+        timeout=5.0,
     )
     a, b, y = np.asarray(run.species)[-1]
     assert a == pytest.approx(a0 + fa * 10.0, rel=1e-11)
@@ -496,8 +527,13 @@ SPELLED_END = 6.0
 def _spelled(tmp_path, text):
     path = tmp_path / "spelled.net"
     path.write_text(text)
-    return bngsim.Simulator(bngsim.Model.from_net(path), method="ode").run(
-        t_span=(0.0, SPELLED_END), n_points=2, rtol=1e-10, atol=1e-12, timeout=5.0
+    return _run(
+        bngsim.Model.from_net(path),
+        t_span=(0.0, SPELLED_END),
+        n_points=2,
+        rtol=1e-10,
+        atol=1e-12,
+        timeout=5.0,
     )
 
 
@@ -555,9 +591,7 @@ def test_one_switch_under_a_slow_approach_in_sbml(eps):
     )
     model = bngsim.Model.from_antimony_string(text)
     assert model.state_switch_root_conditions() == ()  # rooted by the loader
-    run = bngsim.Simulator(model, method="ode").run(
-        t_span=(0.0, SLOW_END), n_points=2, rtol=SLOW_RTOL, atol=1e-12, timeout=5.0
-    )
+    run = _run(model, t_span=(0.0, SLOW_END), n_points=2, rtol=SLOW_RTOL, atol=1e-12, timeout=5.0)
     a, y = np.asarray(run.species)[-1]
     assert a == pytest.approx(1.0 + eps * SLOW_END, rel=0.0, abs=1e-3 * eps * SLOW_END)
     assert y == pytest.approx(KB * (SLOW_END - (thr - 1.0) / eps), abs=0.1 * KB * SLOW_RTOL / eps)
@@ -577,8 +611,13 @@ def test_a_window_closing_slowly_in_sbml(r, rtol):
         "J1: -> A; r\n"
         "J2: -> Y; piecewise(k, (A >= c) && (A < cw), 0)\n"
     )
-    run = bngsim.Simulator(bngsim.Model.from_antimony_string(text), method="ode").run(
-        t_span=(0.0, 5.0), n_points=3, rtol=rtol, atol=rtol * 1e-2, timeout=10.0
+    run = _run(
+        bngsim.Model.from_antimony_string(text),
+        t_span=(0.0, 5.0),
+        n_points=3,
+        rtol=rtol,
+        atol=rtol * 1e-2,
+        timeout=10.0,
     )
     assert float(np.asarray(run.species)[-1, 1]) == pytest.approx(10.0 * w, rel=0.01)
 
@@ -601,8 +640,13 @@ def test_an_event_on_a_threshold_the_run_is_put_across_fires(eps):
         "E2: at (time > 7): A = 1\n"
         "E3: at (A < thr): W = W + 1\n"
     )
-    run = bngsim.Simulator(bngsim.Model.from_antimony_string(text), method="ode").run(
-        t_span=(0.0, SLOW_END), n_points=2, rtol=SLOW_RTOL, atol=1e-12, timeout=5.0
+    run = _run(
+        bngsim.Model.from_antimony_string(text),
+        t_span=(0.0, SLOW_END),
+        n_points=2,
+        rtol=SLOW_RTOL,
+        atol=1e-12,
+        timeout=5.0,
     )
     _, y, z, w = np.asarray(run.species)[-1]
     assert z == pytest.approx(5.0, abs=0.1 * SLOW_RTOL / eps)
