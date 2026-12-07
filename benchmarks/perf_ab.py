@@ -20,7 +20,10 @@ once, and installed into its own venv under the cache directory) or
 venv with an editable build of uncommitted changes).
 
 Every measurement is a fresh subprocess: load the ``.net``, build the Simulator,
-one cold run, then warm runs (``model.reset()`` between them). The first repeat of
+one cold run, then warm runs (``model.reset()`` between them). The workloads are
+``ode`` (the default backend, which compiles every model since #2167),
+``interpreted`` (``codegen=False``: ExprTk evaluates the right-hand side),
+``codegen`` (``codegen=True``) and ``sens`` (``codegen=True`` with sensitivities). The first repeat of
 every (model, workload, side) is a discarded warmup that also fills that side's
 codegen cache. Sides alternate order every repeat, so drift in machine speed hits
 both equally.
@@ -61,7 +64,7 @@ REPO = HERE.parent
 SUITE = HERE / "_dev" / "suite_ode.json"
 CACHE = Path(os.environ.get("BNGSIM_PERF_AB_CACHE", Path.home() / ".cache" / "bngsim" / "perf-ab"))
 
-WORKLOADS = ("ode", "codegen", "sens")
+WORKLOADS = ("ode", "interpreted", "codegen", "sens")
 METRICS = ("load_sec", "setup_sec", "cold_sec", "warm_sec")
 WORK_KEYS = ("n_steps", "n_rhs_evals", "n_jac_evals")
 
@@ -79,6 +82,8 @@ load_sec = time.perf_counter() - t0
 kw = {"method": "ode"}
 if spec["workload"] in ("codegen", "sens"):
     kw["codegen"] = True
+if spec["workload"] == "interpreted":
+    kw["codegen"] = False
 if spec["workload"] == "sens":
     kw["sensitivity_params"] = list(model.param_names)[: spec["n_sens"]]
 t0 = time.perf_counter()

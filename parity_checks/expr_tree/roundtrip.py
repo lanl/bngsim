@@ -169,6 +169,23 @@ def _symbols(core) -> frozenset[str]:
 
 
 def check_one(path: Path, seed: int) -> dict:
+    """The row for one file, with ExprTk reading every text through the
+    engine's own reading, as it did when this check was written: since #1921
+    the interpreter compiles the tree's print, and a check of the tree
+    against itself would prove less (interpreter.py holds that print to this
+    reading)."""
+    import bngsim._bngsim_core as core_mod
+
+    if not hasattr(core_mod, "_print_through_tree"):
+        return _check_one(path, seed)
+    was = core_mod._print_through_tree(False)
+    try:
+        return _check_one(path, seed)
+    finally:
+        core_mod._print_through_tree(was)
+
+
+def _check_one(path: Path, seed: int) -> dict:
     from bngsim._expr_tree import ExpressionSyntaxError, parse, same_double, to_exprtk
 
     row: dict = {"file": str(path), "kind": path.suffix.lstrip(".")}

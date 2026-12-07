@@ -671,7 +671,9 @@ def test_biomd0000000628_ends_every_pulse():
         ),
         (
             "species X = 1; X' = 1; var c = 0.5; E: at (time == c): n = n + 1, c = c + X;",
-            "sets it to (c+X), which is not known before the run",
+            # The assignment as the interpreter compiles it, printed from the
+            # expression tree (#1921).
+            "sets it to c+X, which is not known before the run",
         ),
         (
             "var c = 0.5; E: at (time == c): n = n + 1, c = c + 1; F: at (time >= 2.5): c = 4.5;",

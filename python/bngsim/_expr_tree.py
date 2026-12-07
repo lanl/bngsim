@@ -64,7 +64,10 @@ turn on it, as the engine reads it: a model's symbol named as one of ExprTk's
 words (``and``, ``exp``) is the symbol; a symbol before a bracket is a product
 (``k(3)`` is ``k*3``, ExprTk's ``post_variable_process``), but ``k()`` is the
 symbol, the engine dropping the brackets; and ``time()`` is the clock while a
-bare ``time`` is a symbol. Pass the model's scalars as ``symbols`` to
+bare ``time`` is a symbol. A symbol the engine registers under another key
+(``time``, or a name ExprTk reserves) is renamed only at a word boundary, so
+written against a number's digit it is ExprTk's own word: ``2time`` is twice
+the clock. Pass the model's scalars as ``symbols`` to
 :func:`parse`; without them every ``name(...)`` is a call. Past those three the
 tree keeps a name as written, for a pass with the model in hand: ``x`` may be a
 parameter, an observable or a function's value, and ``f()`` a scalar or a
@@ -93,7 +96,6 @@ import math
 import re
 import struct
 from collections.abc import Callable, Container, Iterator, Mapping
-from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -127,12 +129,14 @@ __all__ = [
 class ExpressionSyntaxError(ValueError):
     """Text the tree cannot read: a syntax error, or ExprTk text that is no
     rate law (an assignment, a statement, a string operator), refused by
-    name. ``position`` is the offset in ``text`` the reading stopped at."""
+    name. ``position`` is the offset in ``text`` the reading stopped at;
+    ``call`` the name called, where a bracket after a call is refused."""
 
-    def __init__(self, text: str, position: int, reason: str) -> None:
+    def __init__(self, text: str, position: int, reason: str, call: str | None = None) -> None:
         self.text = text
         self.position = position
         self.reason = reason
+        self.call = call
         super().__init__(f"{reason} at offset {position} of {text!r}")
 
 
@@ -855,6 +859,22 @@ def _reserved_name(name: str) -> bool:
     return name in _RESERVED_WORDS or name in BUILTIN_FUNCTIONS or name in _CONSTANT_KEYS
 
 
+def _glued_word(text: str, t: _Tok, symbols: Container[str]) -> bool:
+    """Whether ``t`` is a symbol of the model that ExprTk reads as its own word
+    there, not as the symbol: one the engine registers under another key (a
+    name ExprTk reserves, or ``time``), written against the digit of a number
+    before it. The engine renames such a symbol only at a word boundary
+    (``expression.cpp``'s ``remap_expression``), so ``2time`` is twice the
+    clock and ``2 time`` twice the symbol, and ``2sin`` reads ExprTk's ``sin``."""
+    return (
+        t.kind == _ID
+        and t.pos > 0
+        and _is_digit(text[t.pos - 1])
+        and t.value in symbols
+        and (t.value == "time" or _reserved_name(t.value))
+    )
+
+
 def _strips(text: str, toks: list[_Tok], i: int) -> bool:
     """Whether the engine drops the empty brackets after the name at ``i``
     (``expression.cpp``'s ``strip_empty_parens``): a symbol of the model,
@@ -880,7 +900,7 @@ class _Either:
 
     __slots__ = ("a", "b")
 
-    def __init__(self, a: AbstractSet[str], b: AbstractSet[str]) -> None:
+    def __init__(self, a: Container[str], b: Container[str]) -> None:
         self.a = a
         self.b = b
 
@@ -902,11 +922,18 @@ def _insert_products(
     symbols were given at all."""
 
     def word(t: _Tok) -> bool:
-        return t.kind == _ID and (t.value not in _RESERVED_WORDS or t.value in symbols)
+        return t.kind == _ID and (
+            t.value not in _RESERVED_WORDS
+            or (t.value in symbols and not _glued_word(text, t, symbols))
+        )
 
     def scalar_before(i: int) -> bool:
-        """A symbol at ``i`` the engine multiplies by the bracket after it."""
+        """A symbol at ``i`` the engine multiplies by the bracket after it: a
+        constant's key read as the constant (``2u_pi(3)``, ``_glued_word``)
+        too."""
         t = toks[i]
+        if _glued_word(text, t, symbols):
+            return t.value in _CONSTANT_KEYS
         return (
             t.kind == _ID
             and t.value in symbols
@@ -1026,7 +1053,7 @@ def _finish(f: _Frame) -> Node:
 
 
 class _Parser:
-    def __init__(self, text: str, toks: list[_Tok], symbols: AbstractSet[str]) -> None:
+    def __init__(self, text: str, toks: list[_Tok], symbols: Container[str]) -> None:
         self.text = text
         self.toks = toks
         self.symbols = symbols
@@ -1209,7 +1236,22 @@ class _Parser:
             return self.after_call(t, Time())
         if call and name == "tfun" and name not in self.symbols:
             return self.after_call(t, self.table_function())
-        if name in self.symbols:
+        glued = _glued_word(self.text, t, self.symbols)
+        if glued:
+            # ExprTk's own word, not the model's symbol (_glued_word): the
+            # clock, a constant's key, or a built-in function called, which
+            # the reading below takes. Any other is a word with no place here.
+            if name == "time" and not call:
+                return Time()
+            if name in _CONSTANT_KEYS and not call:
+                return Const("_" + name[2:])
+            if not (call and (name in BUILTIN_FUNCTIONS or name in ("if", "not"))):
+                raise self.error(
+                    t,
+                    f"the name {name!r} written against a number, which the engine reads "
+                    "as ExprTk's own word there, not as the model's symbol",
+                )
+        if name in self.symbols and not glued:
             if not call:
                 return Sym(name)
             # The product inserter put a '*' between a symbol and a bracket,
@@ -1222,7 +1264,8 @@ class _Parser:
             raise self.error(
                 t, f"the model's symbol {name!r} called as a function, which the engine refuses"
             )
-        self.refuse_if_refused(t)
+        if not glued:
+            self.refuse_if_refused(t)
         if name in CONSTANTS and not call:
             return Const(name)
         if name in _LOGIC_WORDS:
@@ -1273,10 +1316,16 @@ class _Parser:
         if t.kind == _OP and t.value in _OPEN:
             # expression.cpp's call_before_bracket (#1415): ExprTk would keep
             # only what the bracket holds.
-            raise self.error(
-                t,
-                f"a bracket right after the call to {head.value}, which the engine refuses: "
-                "ExprTk reads it as a second statement",
+            call = self.text[head.pos : t.pos].rstrip()
+            raise ExpressionSyntaxError(
+                self.text,
+                t.pos,
+                f"a bracket right after the call to {head.value}: the call '{call}' is not "
+                "multiplied by the bracket after it. ExprTk reads the bracket as a second "
+                "statement, and the value would be that statement's alone, which drops the "
+                "call and everything before it. BioNetGen rejects it as a syntax error. "
+                f"Write the product with '*': '{call}*(...)'",
+                call=head.value,
             )
         return node
 
@@ -1369,7 +1418,7 @@ class _Parser:
         return Sym(t.value)
 
 
-def parse(text: str, *, symbols: AbstractSet[str] | None = None) -> Node:
+def parse(text: str, *, symbols: Container[str] | None = None) -> Node:
     """Read ExprTk rate-law text into a tree.
 
     ``symbols`` names the model's scalars (parameters, observables, the
@@ -1382,6 +1431,10 @@ def parse(text: str, *, symbols: AbstractSet[str] | None = None) -> Node:
       except written ``k()``, which is the symbol; and a symbol whose name
       ExprTk reserves (``exp``, ``max``, ``if``) cannot be called;
     * ``time()`` is the clock, and a bare ``time`` is the model's symbol.
+
+    The parser only asks whether a name is among them, so any container
+    does, and it is not copied: the interpreter's printer passes a view of
+    the engine's own names (:mod:`bngsim._expr_engine`).
 
     Without them (``None``, which is not the empty set of a model that has
     none) every ``name(...)`` is a call, every word ExprTk reserves is
@@ -1397,11 +1450,11 @@ def parse(text: str, *, symbols: AbstractSet[str] | None = None) -> Node:
     # ExprTk inserts its implicit products before it joins operators, and
     # neither step makes a token the other acts on.
     # The engine's constants are scalars of every model: '_pi(2)' is '_pi*2'.
-    known = frozenset(symbols) if symbols is not None else frozenset()
-    # Not 'known | _ENGINE_CONSTANTS', a copy: codegen parses every function
-    # body of a model against one set of symbols, which a genome-scale model
-    # holds hundreds of thousands of, and a copy per body was quadratic (the
-    # translator's GH #161). frozenset() of a frozenset is that frozenset.
+    known: Container[str] = symbols if symbols is not None else frozenset()
+    # Neither a copy of the symbols nor 'known | _ENGINE_CONSTANTS': codegen
+    # parses every function body of a model against one set of symbols, which
+    # a genome-scale model holds hundreds of thousands of, and a copy per body
+    # was quadratic (the translator's GH #161).
     scalars = _Either(known, _ENGINE_CONSTANTS)
     toks = _join(_insert_products(text, toks, scalars, known=symbols is not None))
     return _Parser(text, toks, known).parse()
@@ -1427,7 +1480,7 @@ def _bracket(text: str) -> str:
     return "(" + text + ")"
 
 
-def _print_node(n: Node, kids: list[str]) -> str:
+def _print_node(n: Node, kids: list[str], logic: Mapping[str, str] = _PRINTED_LOGIC) -> str:
     if isinstance(n, Num):
         return n.text
     if isinstance(n, (Const, Sym)):
@@ -1474,7 +1527,7 @@ def _print_node(n: Node, kids: list[str]) -> str:
             left = _bracket(left)
         if isinstance(n.right, (Compare, Logic)) or _level(n.right) <= lv or right.startswith("-"):
             right = _bracket(right)
-        op = n.op if isinstance(n, Compare) else _PRINTED_LOGIC[n.op]
+        op = n.op if isinstance(n, Compare) else logic[n.op]
         return left + op + right
     if isinstance(n, If):
         return "if(" + ",".join(kids) + ")"

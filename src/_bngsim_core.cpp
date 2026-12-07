@@ -15,6 +15,8 @@
 #include <bngsim/bngsim.hpp>
 #include <bngsim/c_locale_numbers.hpp>
 #include <bngsim/cc_jit.hpp>
+#include <bngsim/expr_compat.hpp>
+#include <bngsim/expression.hpp>
 #include <bngsim/function_columns.hpp>
 #include <bngsim/mir_jit.hpp>
 #include <bngsim/mir_jit_cache.hpp>
@@ -1113,6 +1115,165 @@ static std::vector<bngsim::StopRoot> stop_roots_from(const std::vector<StopRootS
         out.push_back(std::move(root));
     }
     return out;
+}
+
+// The tree's printer (issue #1921): every text ExprTkEvaluator::compile() is
+// given, read by bngsim._expr_engine.engine_text with the evaluator's names.
+namespace {
+
+// The names the printer is handed, for the length of one call: what the
+// handle points at is a temporary of compile(), so the handle is cleared when
+// the call returns, and a view kept past it (a traceback's frame) refuses to
+// be read rather than read freed memory.
+struct ExpressionNamesHandle {
+    const bngsim::ExpressionNames *names = nullptr;
+
+    const bngsim::ExpressionNames &get() const {
+        if (names == nullptr) {
+            throw std::runtime_error("these names were an evaluator's for one compile, now over");
+        }
+        return *names;
+    }
+};
+
+// An exception the printer meets that is no refusal of the text, and that
+// the printer's own code did not raise, is not the text's: an interrupt, an
+// exception a signal handler raised (Python runs a handler wherever the main
+// thread runs Python, inside the printer too), SystemExit, one another thread
+// raised in this one. Taken for a refusal, it would fail the load, or be
+// swallowed where a failed compile is kept (a state switch's lazy compile
+// keeps it for the model's life). So it is raised again when the engine
+// returns to Python, as one that arrives during a load or a run always waited
+// for, and the text is left to the engine's own reading
+// (ExpressionPrinterUnavailable), as is every text compiled before then.
+
+// Python's main thread, where signal handlers run: set as the module loads.
+unsigned long main_thread_ident = 0;
+// The files of the printer's own code.
+py::object *printer_files = nullptr;
+
+// The exception met on the main thread, with no traceback, until the pending
+// call raises it. Read and written with Python's lock held.
+py::object *deferred = nullptr;
+bool deferred_scheduled = false;
+
+int raise_deferred(void *) {
+    deferred_scheduled = false;
+    if (deferred == nullptr) {
+        return 0;
+    }
+    py::object exc = std::move(*deferred);
+    delete deferred;
+    deferred = nullptr;
+    PyErr_SetObject(reinterpret_cast<PyObject *>(Py_TYPE(exc.ptr())), exc.ptr());
+    return -1;
+}
+
+void schedule_deferred() {
+    if (deferred != nullptr && !deferred_scheduled &&
+        Py_AddPendingCall(raise_deferred, nullptr) == 0) {
+        deferred_scheduled = true;
+    }
+}
+
+// Whether the innermost frame `e` passed through is the printer's own code:
+// where a signal handler written in Python raised it, that frame is the
+// handler's.
+bool raised_by_the_printer(const py::error_already_set &e) {
+    py::handle tb = e.trace();
+    if (!tb || tb.is_none() || printer_files == nullptr) {
+        return true;
+    }
+    while (true) {
+        py::handle next = tb.attr("tb_next");
+        if (next.is_none()) {
+            break;
+        }
+        tb = next;
+    }
+    py::object file = tb.attr("tb_frame").attr("f_code").attr("co_filename");
+    return printer_files->contains(file);
+}
+
+// Raise `e` again when the engine returns to Python. False where it is the
+// compile's failure instead: an Exception with a message that the printer's
+// own code raised (a bug). Another thread raises its exception into this one
+// as a class, which has no arguments (PyThreadState_SetAsyncExc), wherever this
+// one happens to be, the printer included; a signal handler raises its own in
+// a frame of its own, on the main thread.
+bool raise_again_later(const py::error_already_set &e) {
+    const bool exception = PyErr_GivenExceptionMatches(e.type().ptr(), PyExc_Exception) != 0;
+    const bool bare = py::len(e.value().attr("args")) == 0;
+    if (PyThread_get_thread_ident() != main_thread_ident) {
+        if (exception && !bare) {
+            return false;
+        }
+        // As the class it was raised as.
+        PyThreadState_SetAsyncExc(PyThread_get_thread_ident(), e.type().ptr());
+        return true;
+    }
+    if (exception && !bare && raised_by_the_printer(e)) {
+        return false;
+    }
+    // Without the printer's frames: they hold a view of names that are gone.
+    PyException_SetTraceback(e.value().ptr(), Py_None);
+    PyException_SetContext(e.value().ptr(), nullptr);
+    delete deferred;
+    deferred = new py::object(e.value());
+    schedule_deferred();
+    return true;
+}
+
+} // namespace
+
+static bngsim::ExpressionPrint tree_printer(const std::string &text,
+                                            const bngsim::ExpressionNames &names) {
+    py::gil_scoped_acquire gil;
+    if (deferred != nullptr && PyThread_get_thread_ident() == main_thread_ident) {
+        // An exception waits for the engine to return to Python; until then,
+        // nothing runs Python here (raise_again_later).
+        schedule_deferred();
+        throw bngsim::ExpressionPrinterUnavailable();
+    }
+    // Never freed: they would be released after the interpreter is gone.
+    static py::object *engine = nullptr;
+    static py::object *refusal = nullptr;
+    py::object handle = py::cast(ExpressionNamesHandle{&names});
+    auto &held = handle.cast<ExpressionNamesHandle &>();
+    struct Clear {
+        ExpressionNamesHandle &h;
+        ~Clear() { h.names = nullptr; }
+    } clear{held};
+    try {
+        if (engine == nullptr) {
+            py::object module = py::module_::import("bngsim._expr_engine");
+            py::object tree = py::module_::import("bngsim._expr_tree");
+            printer_files =
+                new py::object(py::make_tuple(module.attr("__file__"), tree.attr("__file__")));
+            refusal = new py::object(module.attr("ExpressionSyntaxError"));
+            engine = new py::object(std::move(module));
+        }
+        py::tuple got = engine->attr("engine_print")(text, handle);
+        bngsim::ExpressionPrint print;
+        print.text = got[0].cast<std::string>();
+        for (py::handle answer : got[1]) {
+            py::tuple a = answer.cast<py::tuple>();
+            print.answers.push_back({a[0].cast<std::string>().front(), a[1].cast<std::string>(),
+                                     a[2].cast<std::string>()});
+        }
+        return print;
+    } catch (py::error_already_set &e) {
+        if (refusal != nullptr && e.matches(refusal->ptr())) {
+            // A refusal reads as its message, which quotes the text and says
+            // what in it is no rate law.
+            throw std::runtime_error(std::string(py::str(e.value())));
+        }
+        if (raise_again_later(e)) {
+            throw bngsim::ExpressionPrinterUnavailable();
+        }
+        throw std::runtime_error(std::string(py::str(e.type().attr("__name__"))) + ": " +
+                                 std::string(py::str(e.value())));
+    }
 }
 
 PYBIND11_MODULE(_bngsim_core, m) {
@@ -3384,6 +3545,21 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "the model's own spelling rather than the evaluator's preprocessed "
             "form.")
         .def(
+            "_compiled_expressions",
+            [](bngsim::NetworkModel &self) {
+                std::vector<std::string> out;
+                const auto *exprtk =
+                    dynamic_cast<const bngsim::ExprTkEvaluator *>(&self.evaluator());
+                if (exprtk != nullptr) {
+                    out.reserve(exprtk->n_expressions());
+                    for (int i = 0; i < exprtk->n_expressions(); ++i)
+                        out.push_back(exprtk->preprocessed_expr(i));
+                }
+                return out;
+            },
+            "Every text the model's evaluator has compiled, in the order it compiled them: "
+            "what ExprTk read (issue #1921). For the oracle and tests.")
+        .def(
             "events_as_written",
             [](bngsim::NetworkModel &self) {
                 // The evaluator keeps each compiled expression's text; '' where
@@ -4699,6 +4875,59 @@ PYBIND11_MODULE(_bngsim_core, m) {
         "loader refuses one (issue #844): a parameter is evaluated once at build, before "
         "either has a value, so it would silently be 0. A name that is also a parameter "
         "is not state.");
+
+    // ─── The printer ExprTk reads through (issue #1921) ─────────────────────
+    //
+    // Every text ExprTkEvaluator::compile() is given goes to
+    // bngsim._expr_engine.engine_text with the evaluator's names, and what
+    // that returns is what ExprTk compiles.
+    py::class_<ExpressionNamesHandle>(
+        m, "_ExpressionNames",
+        "The names an evaluator holds, as the printer sees them while it prints one text: "
+        "`name in names` is whether the model has a scalar so named; names.key(name) is the "
+        "symbol-table key the name is registered under; names.is_function(name) whether a "
+        "function is registered so named. Valid only during the call.")
+        .def(
+            "__contains__",
+            [](const ExpressionNamesHandle &h, const std::string &name) {
+                return h.get().is_scalar(name);
+            },
+            py::arg("name"))
+        .def(
+            "key",
+            [](const ExpressionNamesHandle &h, const std::string &name) {
+                return h.get().key(name);
+            },
+            py::arg("name"))
+        .def(
+            "is_function",
+            [](const ExpressionNamesHandle &h, const std::string &name) {
+                return h.get().is_function(name);
+            },
+            py::arg("name"));
+    m.def(
+        "_exprtk_literal",
+        [](const std::string &literal) { return bngsim::expr_compat::exact_literals(literal); },
+        py::arg("literal"),
+        "A spelling of the number literal `literal` that ExprTk reads as the double strtod "
+        "gives: the literal itself where ExprTk reads it so, otherwise an exact form.");
+    main_thread_ident =
+        py::module_::import("threading").attr("main_thread")().attr("ident").cast<unsigned long>();
+    bngsim::set_expression_printer(tree_printer);
+    m.def(
+        "_print_through_tree",
+        [](bool on) {
+            const bool was = bngsim::has_expression_printer();
+            bngsim::set_expression_printer(on ? bngsim::ExpressionPrinter(tree_printer)
+                                              : bngsim::ExpressionPrinter());
+            return was;
+        },
+        py::arg("on"),
+        "For the oracle and tests that compare the two readings: with False, "
+        "ExprTkEvaluator::compile() reads text with the engine's own reading, as a program "
+        "without Python does, in place of the tree's print; with True, through the tree "
+        "again. Returns whether it was printing through the tree. Not synchronized with "
+        "compiles on other threads.");
 
     m.def(
         "reserved_names",

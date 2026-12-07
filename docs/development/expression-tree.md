@@ -1,5 +1,5 @@
 ---
-summary: "For contributors: the one representation of a rate law, a tree with one parser and a printer back to ExprTk text, that every backend of #1781's phase 2 moves onto; why it is in Python, what it reads and refuses, and how it is checked against ExprTk (#1918); and the generated C, printed from it since #1919."
+summary: "For contributors: the one representation of a rate law, a tree with one parser and a printer back to ExprTk text, that every backend of #1781's phase 2 moves onto; why it is in Python, what it reads and refuses, and how it is checked against ExprTk (#1918); the generated C, printed from it since #1919; and the interpreter, which compiles its print since #1921."
 ---
 
 # The expression tree
@@ -9,8 +9,9 @@ ExprTk text (#1918, phase 2.1 of
 [#1781](https://github.com/lanl/bngsim/issues/1781)). It is the one reading of
 rate-law text that the rest of phase 2 moves every backend onto: the generated C
 (#1919), JAX (#1920), the interpreter (#1921) and SymPy (#2047). #1922's
-[switch table](switch-table.md) is a pass over it. **The generated C reads it**
-(#1919, [below](#the-generated-c)); the other backends do not yet.
+[switch table](switch-table.md) is a pass over it. **The generated C**
+(#1919, [below](#the-generated-c)) **and the interpreter** (#1921,
+[below](#the-interpreter)) **read it**; JAX and SymPy do not yet.
 
 ## Why one tree
 
@@ -39,10 +40,10 @@ same tree.
   the same language. Phase 3's engine reads #1922's table as data, and compiled
   code or ExprTk text, never the tree itself.
 - **The interpreter stays ExprTk, reading text the tree printed** (#1921's first
-  option). The interpreted and compiled right-hand sides agree to the bit today
-  because both read one text: ExprTk and a C compiler given `-ffp-contract=off`
-  (but where ExprTk rewrites the arithmetic as it parses, filed
-  [below](#the-generated-c)).
+  option, done [below](#the-interpreter)). The interpreted and compiled
+  right-hand sides agree to the bit because both read one text: ExprTk and a C
+  compiler given `-ffp-contract=off` (but where ExprTk rewrites the arithmetic
+  as it parses, filed [below](#the-generated-c)).
   ExprTk also carries bngsim's instrumented `ln` (a non-finite warning) and its
   dual-number twin for derivatives. A C++ evaluator of the tree would be a
   second interpreter, to be kept bit-identical with both.
@@ -51,9 +52,9 @@ same tree.
   harder to test the way this page does, against thousands of generated texts.
 
 What a C++ tree would buy, a `.net` model built without Python, is not lost:
-#1921 can print the text at load as the `#333` zero-base logarithm guard already
-rewrites rate laws (`set_function_eval_expression`). The parse is cheap beside
-what codegen does today: a sum of 20,000 terms reads in about 0.14 s.
+a program with no Python (the C API, the native tests) keeps the engine's own
+reading of the text, [below](#the-interpreter). The parse is cheap beside what
+codegen does: a sum of 20,000 terms reads in about 0.14 s.
 
 ## What it reads
 
@@ -76,6 +77,7 @@ from the vendored `exprtk.hpp` and checked against the engine:
 | `2x`, `2(x)`, `x 2`, `(x)y`, `(a)(b)`, `x y` | products; a reserved word is never multiplied | `commutative_inserter`, `post_bracket_process` |
 | `k(3)`, `k[3]`, `2^k(3)`, where `k` is a symbol of the model | `k*3`, `k*3`, `(2^k)*3`: a symbol before a bracket is multiplied by it, at `*`'s level | `post_variable_process` |
 | `k()`, where `k` is a symbol | `k`, which the tree keeps as `k()`: the engine drops the brackets | `strip_empty_parens` |
+| `2time`, `2u_pi`, `2sin(x)`, where `time`, `u_pi` and `sin` are symbols | the clock, the constant `_pi` and the function `sin`, times 2: the engine renames a symbol that it registers under another key (a name ExprTk reserves, or `time`) only at a word boundary, so against a number's digit ExprTk reads its own word. Past a boundary, `2 time` is the symbol. Where ExprTk's word has no place there (`2sin`, `2true`), the text is refused | `remap_expression` |
 | `[x]`, `{x}` | `(x)` | |
 | `c ? a : b` | `if(c, a, b)` | |
 | `&&`, `||` | `and`, `or` (the engine turns them into the keywords before ExprTk sees them) | `expression.cpp` |
@@ -138,10 +140,11 @@ read as a second statement, #1415), a symbol the engine reserves called as a
 function (`exp(a)` in a model with a parameter `exp`; the reserved names include
 `u_pi` and the others bngsim's constants are registered under), and a name
 starting with `_` written against a digit (`2_pi`). It also refuses three kinds
-the engine takes:
+ExprTk would take, which the engine took before #1921 and refuses since, at
+load, naming the text:
 
 - a name or a number written against a symbol's empty brackets (`x()k`), which
-  the engine reads as the one name `xk` once it drops the brackets: a refusal,
+  the engine read as the one name `xk` once it dropped the brackets: a refusal,
   or another symbol's value where the model has one named `xk`;
 - a text ExprTk reads as two statements, keeping the second (`a true`,
   `a if(b,1,2)`), the hazard #1415 refused for brackets;
@@ -150,8 +153,10 @@ the engine takes:
 It takes two kinds ExprTk refuses:
 
 - a few runs of signs ExprTk's sequence check refuses (`a+++b`), read as their
-  signs multiply;
+  signs multiply. The interpreter takes them since #1921, as its print has
+  none (`a+b`);
 - a literal past ExprTk's range (`1e400`; ExprTk takes `2e308` as infinity).
+  The print keeps the literal, so the interpreter still refuses it.
 
 Without the model's symbols, it reads `k(3)` and `2x()` as calls, where the
 engine reads a product or refuses, and it refuses any empty call written against
@@ -276,17 +281,98 @@ side and compared at sampled states; its
 [README](https://github.com/lanl/bngsim/blob/main/parity_checks/codegen_c/README.md)
 has the last run.
 
+## The interpreter
+
+Since #1921 the engine's ExprTk compiles only text the tree printed.
+`ExprTkEvaluator::compile()` hands every text it is given to the printer that
+`bngsim`'s compiled module installs when it loads, `bngsim._expr_engine.engine_print`,
+with a view of the names the evaluator holds at that moment, and compiles what it
+returns as it is. It keeps each print, for the process, with the answers about
+names the print rests on (whether each name is a scalar, its key, whether it
+is a function), and compiles it again with no Python for the same text in any
+evaluator whose names give the same answers: a clone, a batch's row, NFsim's
+evaluator for a run's parameters, a model loaded again. A build prints its
+parameters' and functions' texts before it compiles them (`print_ahead`), so
+what the printer keeps is allocated apart from the nodes ExprTk allocates for
+each text, which a run reads together: printed between compiles, it spread
+them, and a warm interpreted run of BIOMD0000000574 took 22% more cycles for
+the same instructions. Every text the interpreter reads passes there: a loader's
+function bodies, derived parameters, event triggers, assignments, delays and
+priorities, and what is compiled later, such as the conditions a sensitivity run
+roots on, the Jacobian's derivatives and the texts a scan evaluates. A text the
+tree refuses is refused where it is compiled, and the message quotes it: `x()k`,
+`a true`, a comment, a statement or an assignment (`x:=1`, which set the
+parameter `x` each time the rate law was read).
+
+The print is `to_exprtk`'s, but for what the engine's symbol table needs, which
+the engine used to write into the text itself before ExprTk read it:
+
+- a name is written as the key it is registered under: `_pi` as `u_pi`, and a
+  symbol named as one of ExprTk's words (`const`) as `r_const`
+  (`remap_expression`);
+- a scalar written as a call, `obs()`, is written as the name alone
+  (`strip_empty_parens`);
+- `and` and `or` are written as ExprTk's words, not `&&` and `||`
+  (`replace_logical_operators`);
+- a literal ExprTk would read a unit in the last place off is spelled so that it
+  reads as the double `strtod` gives (`exact_literals`, which the printer asks of
+  each literal).
+
+The tree already refuses a bracket after a call (`call_before_bracket`, #1415)
+and a symbol the engine reserves called as a function. The names view says
+whether a name is a scalar of the model now, so a text compiled before a name is
+registered reads it as no scalar, as the engine's own reading did.
+
+ExprTk computes what it computed from the engine's own reading of the text: the
+tree is that reading, and the print keeps every bracket that changes the order of
+the operations. `parity_checks/expr_tree/interpreter.py` holds the two readings
+to each other over the corpora, and the branch to main; its
+[README](https://github.com/lanl/bngsim/blob/main/parity_checks/expr_tree/README.md)
+has the last run. `python/tests/test_interpreter_reads_the_tree.py` does the
+same over the repository's models.
+
+**What is not the text's.** An exception the printer meets that is no
+refusal, and that the printer's own code did not raise with a message (Ctrl-C,
+one a signal handler raised, one another thread raised in this one), is raised
+again when the engine returns to Python, and the text is read with the
+engine's own reading meanwhile, as is every text compiled before then. Taken
+for a refusal, it would fail the load, or be kept where a failed compile is
+kept (a state switch's lazy compile keeps it for the model's life).
+
+**Without Python.** A program with no Python, the C API and the native tests,
+has no tree. There `compile()` reads the text with the engine's own rules, as it
+did before #1921, and refuses `x()k` as well.
+`_bngsim_core._print_through_tree(False)` selects that reading in a Python
+process, for the oracle and the tests that compare the two.
+
+**What still writes ExprTk text from text the tree printed.** None of these
+reads a name or an operator again; each is left to the step that replaces it.
+
+- An event trigger's or a state switch's residual, `(lhs)-(rhs)`, is cut from
+  the printed comparison (`model.cpp`'s `trigger_residual_source`), and the
+  groups it repeats are computed once by `GroupSharer`'s program (#1669). Phase
+  3 reads each switch's residual from #1922's table instead (#2051).
+- The builder drops a function's brackets where another function's body calls
+  it (`g()` becomes `g`) before anything reads the bodies, so every backend
+  reads them so. It refuses `g()k` since #1921. It stays until the other readers
+  of those bodies (codegen's names, JAX, SymPy, the switch scanners) read `g()`
+  through the tree.
+- A `.net` file's `tfun(...)`: the loader cuts the table out of the function
+  body and writes `tfun_<name>()` in its place before the tree reads the body.
+- The vendored NFsim's function parser reads BNG-XML text into an ExprTk of its
+  own, with the engine's rules (`expr_compat`), for network-free runs.
+
 ## The readers today
 
 What reads rate-law text now, and the child of #1781 that moves it onto the
-tree. Names are functions; the census was taken at ba9ae3c4, and the first row
-has moved since.
+tree. Names are functions; the census was taken at ba9ae3c4, and the first and
+third rows have moved since.
 
 | reader | what it reads | moves in |
 |---|---|---|
 | `_codegen`: `_translate_expr_to_c`, `_replace_power_op`, `_floatify_int_literals`, `_replace_if_calls`, `_replace_engine_calls`, `_double_valued_logic`, their bracket matchers | ExprTk to C | moved in #1919: `_expr_c` prints the C from the tree, and these are deleted |
 | `_jax_rhs`: `_translate_expr_jax`, `_fold_minmax`, `_split_top_level_ops`, `_regroup_for_python`, `_flatten_if_chains`, `_booleans_as_doubles` | ExprTk to JAX | #1920 |
-| `src/expression.cpp`: `strip_empty_parens`, `remap_expression`, `replace_logical_operators`, `exact_literals`, `call_before_bracket`, the residuals' `GroupSharer`; `net_file_loader.cpp`'s `tfun(...)` reader | the interpreter's text | #1921 |
+| `src/expression.cpp`: `strip_empty_parens`, `remap_expression`, `replace_logical_operators`, `exact_literals`, `call_before_bracket`, the residuals' `GroupSharer`; `net_file_loader.cpp`'s `tfun(...)` reader | the interpreter's text | moved in #1921: ExprTk compiles what `_expr_engine` prints, and the first five are the reading of a program without Python only; the residuals, `GroupSharer` and the `tfun(...)` reader read printed text ([above](#the-interpreter)) |
 | `_jacobian`: `_preprocess_exprtk`, `_exprtk_to_sympy`, `sympy_to_exprtk`, `sympy_to_c`, `_inline_functions`; `_codegen`: `_rewrite_logicals`, `_translate_bngl_if_to_piecewise`, `_preprocess_derived_expr`, `_prepare_derived_expr`, and the passes they share with the JAX side and the SBML writer (`_normalize_exprtk_operators`, `_insert_implicit_products`, `_spell_mod`); `_saturable_jacobian`'s parser and `emit_exprtk` | ExprTk to and from SymPy | #2047 |
 | `_switch_sensitivity`'s condition scanners (about 30), `_clock_scan`, `_parameter_kinks`, `_smooth_pulses` | conditions, clocks, kinks | #1922's [switch table](switch-table.md) lists the switches off the tree; phase 3 reads it in their place, and phase 5 deletes the crossing solvers |
 | `_sbml_loader`: `_ast_to_exprtk_recursive` and its helpers | MathML to ExprTk | no child yet; #1921 leaves it to a later one |

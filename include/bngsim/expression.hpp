@@ -6,6 +6,7 @@
 
 #include "bngsim/dual.hpp"
 
+#include <exception>
 #include <functional>
 #include <memory>
 #include <string>
@@ -43,8 +44,15 @@ class ExpressionEvaluator {
     virtual void define_function(const std::string &name, Func2 fn) = 0;
     virtual void define_function(const std::string &name, Func3 fn) = 0;
 
-    // Compile an expression string. Returns an ID for later evaluation.
+    // Compile an expression string, as the printer prints it (see
+    // ExpressionPrinter below). Returns an ID for later evaluation.
     // Throws std::runtime_error on parse failure.
+    //
+    // ExprTkEvaluator keeps each print, process-wide, with the answers about
+    // names it rests on, and compiles it again for the same text in any
+    // evaluator whose names give the same answers, without asking the printer:
+    // a clone, a batch's rows, NFsim's evaluator for each run's parameters, a
+    // model loaded again, models that share a rate law.
     virtual int compile(const std::string &expr) = 0;
 
     // Evaluate a previously compiled expression by ID.
@@ -65,6 +73,71 @@ class ExpressionEvaluator {
     // return an empty one (issue #779).
     virtual std::vector<const double *> referenced_variable_addresses(int expr_id) const = 0;
 };
+
+// ─── The printer: what ExprTk compiles (issue #1921) ─────────────────────────
+//
+// ExprTkEvaluator::compile() does not read rate-law text itself. It hands the
+// text to the process's printer, with the evaluator's names, and compiles what
+// the printer returns as it is. bngsim's Python module installs the expression
+// tree's printer (bngsim._expr_engine): the tree reads the text as the engine
+// means it and prints it in ExprTk's own spelling, so ExprTk parses only text
+// the tree printed. A text the tree refuses, such as `x()k`, is refused here.
+//
+// A program with no printer installed (the C API and the native tests, which
+// run without Python) gets the reading the engine had before the tree: see
+// compile().
+
+// The names an evaluator holds, for the printer.
+class ExpressionNames {
+  public:
+    virtual ~ExpressionNames() = default;
+    // Whether the model has a scalar so named (a parameter, observable,
+    // species, function value or constant), by the model's own name.
+    virtual bool is_scalar(const std::string &name) const = 0;
+    // The symbol-table key a name is registered under: "_X" is "u_X", and a
+    // scalar named as an ExprTk word ("const") is "r_const". Other names are
+    // their own keys.
+    virtual std::string key(const std::string &name) const = 0;
+    // Whether a function is registered under `name` (a table's tfun_<name>,
+    // the engine's ln, rint, time, ...).
+    virtual bool is_function(const std::string &name) const = 0;
+};
+
+// What a printer throws where it cannot print now, as when Python's interrupt
+// arrives while it runs: compile() then reads the text with the engine's own
+// reading, which compiles every text the tree reads to the same program.
+class ExpressionPrinterUnavailable : public std::exception {
+  public:
+    const char *what() const noexcept override { return "the expression printer cannot print now"; }
+};
+
+// One answer the printer had from ExpressionNames while it printed: `what` is
+// 's' (is_scalar), 'k' (key) or 'f' (is_function), `answer` the key, or "1"
+// or "0".
+struct ExpressionNameAnswer {
+    char what;
+    std::string name;
+    std::string answer;
+};
+
+// What a printer gives for a text: the text ExprTk compiles, and every answer
+// about names the print rests on.
+struct ExpressionPrint {
+    std::string text;
+    std::vector<ExpressionNameAnswer> answers;
+};
+
+// The text ExprTk compiles for `text`, with the answers it rests on, or an
+// exception naming what in `text` is no rate law.
+using ExpressionPrinter =
+    std::function<ExpressionPrint(const std::string &text, const ExpressionNames &names)>;
+
+// Install the process's printer. Called once, before any compile; not
+// synchronized with compiles on other threads.
+void set_expression_printer(ExpressionPrinter printer);
+
+// Whether a printer is installed.
+bool has_expression_printer();
 
 // ─── ExprTk-based implementation ─────────────────────────────────────────────
 //
@@ -162,9 +235,9 @@ class ExprTkEvaluator : public ExpressionEvaluator {
     // now pays none.
     std::unique_ptr<ExprTkEvaluator> clone_empty() const;
 
-    // compile_preprocessed() compiles an already-preprocessed expression
-    // (logical operators and underscore names already remapped). Skips the
-    // preprocessing steps that compile() performs.
+    // compile_preprocessed() compiles text ExprTk reads as it is: what
+    // compile() compiled before (preprocessed_expr), or text built from it.
+    // It asks no printer.
     int compile_preprocessed(const std::string &preprocessed_expr);
 
     // compile_preprocessed(), but where the text computes one parenthesised
@@ -190,6 +263,17 @@ class ExprTkEvaluator : public ExpressionEvaluator {
 
     // Number of compiled expressions.
     int n_expressions() const;
+
+    // Print `texts` now, as compile() would, and keep the prints for the
+    // compiles that follow, until forget_ahead() or a name is registered
+    // (ModelBuilder::build, around its loops). The prints are allocated here
+    // rather than among the nodes ExprTk allocates as each text compiles,
+    // which a run then reads together: printed one at a time between
+    // compiles, they spread a model's nodes, and a warm run of
+    // BIOMD0000000574 took 22% more cycles for the same instructions. It stops
+    // at a text that is refused, which the compile then meets and reports.
+    void print_ahead(const std::vector<const std::string *> &texts);
+    void forget_ahead();
 
     // Identity of this evaluator's exprtk::parser, or nullptr if it has not
     // compiled anything yet (the parser is constructed lazily on first

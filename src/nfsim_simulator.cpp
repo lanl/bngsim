@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -830,6 +831,12 @@ struct NfsimSimulator::Impl {
 
     // Parse XML and set up a fresh system (shared by run() and initialize())
     ::NFcore::System *create_system() {
+        // The overridden parameters' values, worked out before NFsim's lock is
+        // taken (resolved_overrides).
+        std::optional<std::unordered_map<std::string, double>> resolved;
+        if (!param_overrides.empty()) {
+            resolved = resolved_overrides();
+        }
         StreamSuppressor suppress;
         // initializeFromXML may modify suggestedTraversalLimit; seeding it
         // with -1 (NO_LIMIT) matches NFsim CLI defaults.
@@ -848,15 +855,11 @@ struct NfsimSimulator::Impl {
         std::optional<TempXmlGuard> seed_round_guard;
         std::filesystem::path xml_to_load = xml_file;
         std::unordered_map<std::string, double> resolved_param_values;
-        if (!param_overrides.empty()) {
-            param_table.load(xml_path);
-            if (!param_table.params.empty()) {
-                resolved_param_values =
-                    evaluate_param_table_with_overrides(param_table, param_overrides);
-                temp_guard.emplace(
-                    write_param_overridden_xml(xml_file.string(), resolved_param_values));
-                xml_to_load = temp_guard->path();
-            }
+        if (resolved) {
+            resolved_param_values = std::move(*resolved);
+            temp_guard.emplace(
+                write_param_overridden_xml(xml_file.string(), resolved_param_values));
+            xml_to_load = temp_guard->path();
         }
 
         // Round fractional seed-species concentrations to integer counts at the
@@ -960,6 +963,10 @@ struct NfsimSimulator::Impl {
 
     // Prepare system for simulation (shared setup)
     void prepare_system(::NFcore::System *system, uint64_t seed) {
+        std::optional<std::unordered_map<std::string, double>> resolved;
+        if (!param_overrides.empty()) {
+            resolved = resolved_overrides();
+        }
         StreamSuppressor suppress;
         try {
             // Every draw of a run, the picks of the molecules a reaction acts
@@ -979,7 +986,7 @@ struct NfsimSimulator::Impl {
             // dependents (e.g., LT, _rateLawN, use_excess) re-evaluate against
             // the new namespace.
             if (!param_overrides.empty()) {
-                push_overrides_to_system(system);
+                push_overrides_to_system(system, resolved);
             }
         } catch (const std::exception &e) {
             // NFsim signals post-parse setup failures (e.g. unsupported
@@ -999,9 +1006,53 @@ struct NfsimSimulator::Impl {
 
     // Push the current param_overrides to a live NFsim System, propagating
     // re-evaluated dependent parameters and refreshing every reaction rate.
-    void push_overrides_to_system(::NFcore::System *system) {
+    // Every XML parameter's value with param_overrides in force, or nullopt
+    // where the XML declares no parameters. Called before NFsim's stream lock
+    // is taken, never under it: the parameters' expressions compile through
+    // the expression printer, which takes Python's lock (expression.hpp), and
+    // a thread holding Python's lock can be waiting for NFsim's in a binding
+    // that keeps Python's lock, so taking them in the other order deadlocks.
+    //
+    // The values depend only on the XML, which is read once, and on the
+    // overrides, so they are kept for the overrides they were worked out for:
+    // a run asks twice (create_system, prepare_system), and runs with the same
+    // overrides ask again, each a compile of the whole table.
+    std::optional<std::unordered_map<std::string, double>> resolved_overrides() {
         param_table.load(xml_path);
         if (param_table.params.empty()) {
+            return std::nullopt;
+        }
+        if (!resolved_values || !same_bits(resolved_for, param_overrides)) {
+            resolved_values = evaluate_param_table_with_overrides(param_table, param_overrides);
+            resolved_for = param_overrides;
+        }
+        return resolved_values;
+    }
+    std::optional<std::unordered_map<std::string, double>> resolved_values;
+    std::unordered_map<std::string, double> resolved_for;
+
+    // The same overrides, value for value to the bit: -0.0 is not 0.0 (1/V
+    // is -inf at the one), and a NaN is the NaN it was.
+    static bool same_bits(const std::unordered_map<std::string, double> &a,
+                          const std::unordered_map<std::string, double> &b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (const auto &[name, value] : a) {
+            auto it = b.find(name);
+            if (it == b.end() || std::memcmp(&value, &it->second, sizeof(double)) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // `resolved` is resolved_overrides(), worked out before the caller took
+    // NFsim's stream lock.
+    void push_overrides_to_system(
+        ::NFcore::System *system,
+        const std::optional<std::unordered_map<std::string, double>> &resolved) {
+        if (!resolved) {
             // No XML parameters parsed; fall back to the legacy flat write so
             // we still respect explicit user overrides on names NFsim knows.
             for (const auto &[name, value] : param_overrides) {
@@ -1011,7 +1062,7 @@ struct NfsimSimulator::Impl {
             return;
         }
 
-        auto values = evaluate_param_table_with_overrides(param_table, param_overrides);
+        const auto &values = *resolved;
         for (const auto &[name, value] : values) {
             system->setParameter(name, value);
         }
@@ -1065,8 +1116,9 @@ void NfsimSimulator::set_param(const std::string &name, double value) {
     // dependents) into the live NFsim System immediately. Without this the
     // post-init write was silently dropped — see issue #20.
     if (impl_->session_system) {
+        const auto resolved = impl_->resolved_overrides();
         StreamSuppressor suppress;
-        impl_->push_overrides_to_system(impl_->session_system);
+        impl_->push_overrides_to_system(impl_->session_system, resolved);
         // Reaction propensities just changed — drop NFsim's stepTo cache so
         // the next simulate() call re-samples next-firing times.
         impl_->session_system->invalidateStepToCache();
@@ -1092,8 +1144,9 @@ void NfsimSimulator::clear_param_overrides() {
     // Mirror set_param: a live session gets its parameters reset to their
     // XML-time values via re-eval-with-empty-overrides.
     if (impl_->session_system) {
+        const auto resolved = impl_->resolved_overrides();
         StreamSuppressor suppress;
-        impl_->push_overrides_to_system(impl_->session_system);
+        impl_->push_overrides_to_system(impl_->session_system, resolved);
         impl_->session_system->invalidateStepToCache();
     }
 }

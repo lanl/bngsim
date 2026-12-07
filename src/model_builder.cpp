@@ -11,6 +11,7 @@
 // net_file_dir, and species-parameter references.
 
 #include "bngsim/model_builder.hpp"
+#include "bngsim/expr_compat.hpp"
 #include "bngsim/expression.hpp"
 #include "bngsim/table_function.hpp"
 #include "bngsim/types.hpp"
@@ -2527,6 +2528,13 @@ NetworkModel ModelBuilder::build() {
     compile_order.insert(compile_order.end(), function_bound_expr.begin(),
                          function_bound_expr.end());
 
+    {
+        std::vector<const std::string *> texts;
+        texts.reserve(compile_order.size());
+        for (int pi : compile_order)
+            texts.push_back(&impl.parameters[pi].expression);
+        eval.print_ahead(texts);
+    }
     for (int pi : compile_order) {
         auto &p = impl.parameters[pi];
         try {
@@ -2556,6 +2564,7 @@ NetworkModel ModelBuilder::build() {
             p.evaluator_id = -1;
         }
     }
+    eval.forget_ahead();
 
     // Publish the order every later re-evaluation walks — the survivors of the
     // demotion above, which are exactly the parameters that still hold
@@ -2643,6 +2652,12 @@ NetworkModel ModelBuilder::build() {
                     std::string ident = expr.substr(start, i - start);
                     if (i + 1 < expr.size() && expr[i] == '(' && expr[i + 1] == ')' &&
                         func_names.count(ident)) {
+                        // `g()k` would become the one name `gk` (issue #1921).
+                        if (expr_compat::starts_a_word_at(expr, i + 2)) {
+                            throw std::runtime_error(
+                                "ModelBuilder: function '" + func.name +
+                                "': " + expr_compat::written_against_empty_call_error(expr, ident));
+                        }
                         result += ident;
                         i += 2;
                     } else {
@@ -2658,6 +2673,13 @@ NetworkModel ModelBuilder::build() {
     }
 
     // Compile functions
+    {
+        std::vector<const std::string *> texts;
+        texts.reserve(impl.functions.size());
+        for (const auto &func : impl.functions)
+            texts.push_back(&func.expression);
+        eval.print_ahead(texts);
+    }
     for (auto &func : impl.functions) {
         try {
             func.evaluator_id = eval.compile(func.expression);
@@ -2666,6 +2688,7 @@ NetworkModel ModelBuilder::build() {
                                      "': " + func.expression + " — " + e.what());
         }
     }
+    eval.forget_ahead();
 
     // ── Time dependence of the function block (issue #654) ───────────────
     //

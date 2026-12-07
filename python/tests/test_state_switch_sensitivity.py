@@ -281,7 +281,9 @@ class TestTheResidual:
             ("(X<1)&&(X>0)", "combines conditions"),
             ("not(X<1)", "combines conditions"),
             ("X", "not a relational comparison"),
-            ("X==1==1", "chains more than one comparison"),
+            # Printed (X==1)==1 (#1921): the tree brackets a comparison under
+            # another, so the chain's first link is read as a side.
+            ("X==1==1", "itself a comparison"),
             ("(X<1)!=(rho<delta)", "itself a comparison"),
             ("(X<1)<(rho<delta)", "itself a comparison"),
         ],

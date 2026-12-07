@@ -43,11 +43,17 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 namespace bngsim {
 
@@ -673,6 +679,25 @@ std::string expr_compat::bracket_after_call_error(const std::string &expr,
            "everything before it. BioNetGen rejects it as a syntax error. Write "
            "the product with '*': '" +
            call + "*(...)'.";
+}
+
+bool expr_compat::starts_a_word_at(const std::string &expr, std::size_t at) {
+    if (at >= expr.size()) {
+        return false;
+    }
+    const auto digit = [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; };
+    const char c = expr[at];
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' ||
+           (c == '.' && at + 1 < expr.size() && digit(expr[at + 1]));
+}
+
+std::string expr_compat::written_against_empty_call_error(const std::string &expr,
+                                                          const std::string &name) {
+    return "Expression '" + expr + "': a name or number is written against '" + name +
+           "()'. Without its brackets, '" + name +
+           "' would read as one name with what follows it. BioNetGen rejects it as a syntax "
+           "error. Write the product with '*': '" +
+           name + "()*...'.";
 }
 
 // a == 0 has a closed form (issue #768): M(0, b, z) = 1, so the ratio is
@@ -1438,6 +1463,10 @@ struct ExprTkEvaluator::Impl {
     // ExprTk's grammar would reject as `obs * ()`.
     std::unordered_set<std::string> scalar_variable_names;
 
+    // print_ahead()'s prints, by text, for the compiles that follow it, until
+    // forget_ahead() or a name is registered.
+    std::unordered_map<std::string, std::string> ahead;
+
     // ExprTk's dependency collector reports constants from the symbol table
     // alongside variables. Keep their registration keys so dependency queries
     // can return only model variables, as the public interface promises.
@@ -1505,6 +1534,10 @@ struct ExprTkEvaluator::Impl {
                 std::string ident = expr.substr(start, i - start);
                 if (i + 1 < expr.size() && expr[i] == '(' && expr[i + 1] == ')' &&
                     scalar_variable_names.count(ident) && !is_zero_arg_builtin(ident)) {
+                    if (expr_compat::starts_a_word_at(expr, i + 2)) {
+                        throw std::runtime_error(
+                            expr_compat::written_against_empty_call_error(expr, ident));
+                    }
                     result += ident;
                     i += 2;
                 } else {
@@ -1592,6 +1625,7 @@ struct ExprTkEvaluator::Impl {
         symbol_table.add_constant(mapped, value);
         constant_symbol_names.insert(mapped);
         scalar_variable_names.insert(name);
+        ahead.clear();
     }
 
     void init_builtins() {
@@ -1661,6 +1695,21 @@ struct ExprTkEvaluator::Impl {
     }
 
     void set_time_ptr(double *ptr) { time_func.time_ptr = ptr; }
+
+    // The names the printer reads, as this evaluator holds them now: a text
+    // compiled before a name is registered reads it as no scalar, as it did
+    // when the engine read the text itself.
+    struct Names final : ExpressionNames {
+        const Impl &impl;
+        explicit Names(const Impl &i) : impl(i) {}
+        bool is_scalar(const std::string &name) const override {
+            return impl.scalar_variable_names.count(name) != 0;
+        }
+        std::string key(const std::string &name) const override { return impl.remap_token(name); }
+        bool is_function(const std::string &name) const override {
+            return impl.symbol_table.get_function(name) != nullptr;
+        }
+    };
 };
 
 ExprTkEvaluator::ExprTkEvaluator() : impl_(std::make_unique<Impl>()) {}
@@ -1675,6 +1724,7 @@ bool ExprTkEvaluator::try_define_variable(const std::string &name, double *addr)
         impl_->mangled_user_names[name] = mapped;
     }
     impl_->scalar_variable_names.insert(name);
+    impl_->ahead.clear();
     return true;
 }
 
@@ -1731,6 +1781,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func0 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->ahead.clear();
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func1 fn) {
@@ -1740,6 +1791,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func1 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->ahead.clear();
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func2 fn) {
@@ -1749,6 +1801,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func2 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->ahead.clear();
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func3 fn) {
@@ -1758,6 +1811,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func3 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->ahead.clear();
 }
 
 // ─── C-style logical operator replacement ────────────────────────────────────
@@ -1785,7 +1839,160 @@ static std::string replace_logical_operators(const std::string &expr) {
     return result;
 }
 
+// ─── The printer (issue #1921) ───────────────────────────────────────────────
+
+namespace {
+
+ExpressionPrinter &installed_printer() {
+    static ExpressionPrinter printer;
+    return printer;
+}
+
+// The prints compile() has had, each with the answers about names it rests
+// on: an evaluator whose names give the same answers compiles the same print.
+// A few prints a text, for names that answer otherwise. Bounded: past the
+// budget it starts again empty. Never destroyed, so no compile at exit finds
+// it gone; locked around a fork, so a child does not inherit it locked.
+struct PrintCache {
+    std::mutex mutex;
+    std::unordered_map<std::string, std::vector<ExpressionPrint>> prints;
+    std::size_t bytes = 0;
+};
+constexpr std::size_t kPrintCacheBytes = std::size_t{64} << 20;
+constexpr std::size_t kPrintsPerText = 4;
+
+PrintCache &print_cache();
+
+#ifndef _WIN32
+void lock_print_cache() { print_cache().mutex.lock(); }
+void unlock_print_cache() { print_cache().mutex.unlock(); }
+#endif
+
+PrintCache &print_cache() {
+    static PrintCache *cache = [] {
+        auto *c = new PrintCache;
+#ifndef _WIN32
+        pthread_atfork(lock_print_cache, unlock_print_cache, unlock_print_cache);
+#endif
+        return c;
+    }();
+    return *cache;
+}
+
+std::size_t print_bytes(const std::string &text, const ExpressionPrint &p) {
+    std::size_t n = text.size() + p.text.size() + 64;
+    for (const auto &a : p.answers) {
+        n += a.name.size() + a.answer.size() + 48;
+    }
+    return n;
+}
+
+// Whether `names` gives every answer `print` rests on.
+bool answers_alike(const ExpressionNames &names, const ExpressionPrint &print) {
+    for (const auto &a : print.answers) {
+        switch (a.what) {
+        case 's':
+            if (names.is_scalar(a.name) != (a.answer == "1"))
+                return false;
+            break;
+        case 'k':
+            if (names.key(a.name) != a.answer)
+                return false;
+            break;
+        default:
+            if (names.is_function(a.name) != (a.answer == "1"))
+                return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+void set_expression_printer(ExpressionPrinter printer) { installed_printer() = std::move(printer); }
+
+bool has_expression_printer() { return static_cast<bool>(installed_printer()); }
+
+// The printer's text for `expr` in `names`: a kept print whose answers
+// `names` gives, else the printer's, kept. Nothing where the printer cannot
+// print now. A refusal propagates.
+static std::optional<std::string> print_text(const ExpressionPrinter &printer,
+                                             const std::string &expr,
+                                             const ExpressionNames &names) {
+    PrintCache &cache = print_cache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.prints.find(expr);
+        if (it != cache.prints.end()) {
+            for (const auto &p : it->second) {
+                if (answers_alike(names, p)) {
+                    return p.text;
+                }
+            }
+        }
+    }
+    // No lock is held while the printer runs: it takes Python's.
+    ExpressionPrint print;
+    try {
+        print = printer(expr, names);
+    } catch (const ExpressionPrinterUnavailable &) {
+        return std::nullopt;
+    }
+    std::string printed = print.text;
+    const std::size_t size = print_bytes(expr, print);
+    if (size <= kPrintCacheBytes / 64) {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.bytes + size > kPrintCacheBytes) {
+            cache.prints.clear();
+            cache.bytes = 0;
+        }
+        auto &kept = cache.prints[expr];
+        if (kept.size() >= kPrintsPerText) {
+            cache.bytes -= print_bytes(expr, kept.front());
+            kept.erase(kept.begin());
+        }
+        kept.push_back(std::move(print));
+        cache.bytes += size;
+    }
+    return printed;
+}
+
+void ExprTkEvaluator::print_ahead(const std::vector<const std::string *> &texts) {
+    const ExpressionPrinter &printer = installed_printer();
+    if (!printer) {
+        return;
+    }
+    const Impl::Names names{*impl_};
+    for (const std::string *text : texts) {
+        try {
+            if (std::optional<std::string> printed = print_text(printer, *text, names)) {
+                impl_->ahead.emplace(*text, std::move(*printed));
+            }
+        } catch (const std::exception &) {
+            // compile() meets the refusal again, at the same text, and
+            // reports it; nothing after it is compiled.
+            break;
+        }
+    }
+}
+
+void ExprTkEvaluator::forget_ahead() { impl_->ahead.clear(); }
+
 int ExprTkEvaluator::compile(const std::string &expr) {
+    // The printer's text, compiled as it is: the tree has read the names, the
+    // brackets of a scalar written as a call, `&&` and `||`, and the literals,
+    // and printed them as ExprTk reads them.
+    if (const ExpressionPrinter &printer = installed_printer()) {
+        auto ahead = impl_->ahead.find(expr);
+        if (ahead != impl_->ahead.end()) {
+            return compile_preprocessed(ahead->second);
+        }
+        if (std::optional<std::string> printed = print_text(printer, expr, Impl::Names{*impl_})) {
+            return compile_preprocessed(*printed);
+        }
+    }
+
+    // No printer: a program without Python. The engine's own reading follows.
     // Strip `obs()` → `obs` for any name registered as a scalar variable.
     // BNGL accepts Observable references as zero-arg calls; ExprTk does
     // not. Run before remap_expression so we match against BNG-source
