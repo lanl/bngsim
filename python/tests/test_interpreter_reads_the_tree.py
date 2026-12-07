@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import math
+import signal
 import struct
 from pathlib import Path
 
@@ -95,6 +96,9 @@ class _Names:
         if name.startswith("_"):
             return "u_" + name[1:]
         return self.keys.get(name, name)
+
+    def is_function(self, name):
+        return name.startswith("tfun_")
 
 
 def test_the_tree_prints_every_text_compile_reads():
@@ -203,6 +207,9 @@ def test_the_printer_reads_names_by_membership_without_copying_them():
         def key(self, name):
             return name
 
+        def is_function(self, name):
+            return False
+
     assert engine_text("obs()*2", Only()) == "obs*2"
 
 
@@ -300,6 +307,37 @@ def test_both_readings_give_the_same_values(path):
     states and, for a network, an interpreted run, bit for bit under the
     printer's text and under the engine's own reading."""
     assert _reading(path, True) == _reading(path, False)
+
+
+def test_an_interrupt_while_the_tree_prints_reaches_python(tmp_path, monkeypatch):
+    """Python runs a Ctrl-C's handler inside the printer, which a load or a
+    run calls with Python's lock taken back. The interrupt is raised when the
+    engine returns to Python, as one that arrives during a load always was,
+    not turned into a text that did not compile (which a switch's lazy
+    compile would have cached for the rest of the model's life)."""
+    import bngsim._expr_engine as engine
+
+    calls = []
+
+    def interrupted(text, names):
+        calls.append(text)
+        raise KeyboardInterrupt
+
+    path = _net(tmp_path, "x*k")
+    monkeypatch.setattr(engine, "engine_text", interrupted)
+    # Python's own handler, as an interactive session has (a test runner's
+    # worker may ignore the signal).
+    handler = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            Model.from_net(str(path))
+    finally:
+        signal.signal(signal.SIGINT, handler)
+    assert calls
+    monkeypatch.undo()
+    # Afterwards the tree prints again.
+    model = Model.from_net(str(path))
+    assert _rate(model, codegen=False) == pytest.approx(6.0, rel=1e-6)
 
 
 def test_texts_compile_from_many_threads_at_once():

@@ -29,8 +29,9 @@ the text before (``parity_checks/expr_tree/interpreter.py`` checks that over
 the corpora).
 
 ``names`` is anything that answers ``name in names`` (whether the model has a
-scalar so named) and ``names.key(name)`` (its symbol-table key): the engine
-passes ``_bngsim_core._ExpressionNames``, valid during the call.
+scalar so named), ``names.key(name)`` (its symbol-table key) and
+``names.is_function(name)`` (whether a function is registered so named): the
+engine passes ``_bngsim_core._ExpressionNames``, valid during the call.
 """
 
 from __future__ import annotations
@@ -40,8 +41,10 @@ from typing import Protocol
 
 from bngsim._expr_tree import (
     _PRINTED_LOGIC,
+    BUILTIN_FUNCTIONS,
     Call,
     Const,
+    ExpressionSyntaxError,
     Node,
     Num,
     Sym,
@@ -61,6 +64,11 @@ class Names(Protocol):
 
     def key(self, name: str) -> str: ...
 
+    def is_function(self, name: str) -> bool: ...
+
+
+#: The calls the grammar knows besides the built-in functions.
+_CALLS = frozenset(("if", "time", "not"))
 
 #: ``and`` and ``or`` as ExprTk's words, with the spaces a word needs.
 _ENGINE_LOGIC = {**_PRINTED_LOGIC, "and": " and ", "or": " or "}
@@ -98,4 +106,19 @@ def engine_text(text: str, names: Names) -> str:
     tree with ``names`` as the model's scalars, and printed by
     :func:`to_engine`. Raises :class:`~bngsim._expr_tree.ExpressionSyntaxError`
     for text that is no rate law."""
-    return to_engine(parse(text, symbols=names), names)
+    try:
+        tree = parse(text, symbols=names)
+    except ExpressionSyntaxError as e:
+        if (
+            e.call is not None
+            and e.call not in BUILTIN_FUNCTIONS
+            and e.call not in _CALLS
+            and not names.is_function(e.call)
+        ):
+            # A bracket after a call to a name no function has: say so,
+            # rather than advise a product that fails the same way.
+            raise ExpressionSyntaxError(
+                text, e.position, f"the name {e.call!r} is called, and no function has it"
+            ) from None
+        raise
+    return to_engine(tree, names)

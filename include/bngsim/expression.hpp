@@ -6,6 +6,7 @@
 
 #include "bngsim/dual.hpp"
 
+#include <exception>
 #include <functional>
 #include <memory>
 #include <string>
@@ -91,6 +92,17 @@ class ExpressionNames {
     // scalar named as an ExprTk word ("const") is "r_const". Other names are
     // their own keys.
     virtual std::string key(const std::string &name) const = 0;
+    // Whether a function is registered under `name` (a table's tfun_<name>,
+    // the engine's ln, rint, time, ...).
+    virtual bool is_function(const std::string &name) const = 0;
+};
+
+// What a printer throws where it cannot print now, as when Python's interrupt
+// arrives while it runs: compile() then reads the text with the engine's own
+// reading, which compiles every text the tree reads to the same program.
+class ExpressionPrinterUnavailable : public std::exception {
+  public:
+    const char *what() const noexcept override { return "the expression printer cannot print now"; }
 };
 
 // The text ExprTk compiles for `text`, or an exception naming what in `text`

@@ -231,6 +231,11 @@ def probe(tmp_path_factory):
     return T.Probe(tmp_path_factory.mktemp("probe"), set(T.PROBE_NAMES))
 
 
+# The C is held to ExprTk reading the text as the engine read it before the
+# interpreter compiled the tree's print (#1921), not to that print.
+_engines_own_reading = T._engines_own_reading
+
+
 def _engine_at(probe: T.Probe, text: str, points: list[dict[str, float]]) -> list[float]:
     """The engine's value of ``text`` at each point, a value for each of the
     probe's names."""

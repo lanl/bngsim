@@ -1122,15 +1122,24 @@ static std::vector<bngsim::StopRoot> stop_roots_from(const std::vector<StopRootS
 static std::string tree_printer(const std::string &text, const bngsim::ExpressionNames &names) {
     py::gil_scoped_acquire gil;
     // Never freed: it would be released after the interpreter is gone.
-    static py::object *engine_text = nullptr;
+    static py::object *engine = nullptr;
     try {
-        if (engine_text == nullptr) {
-            engine_text =
-                new py::object(py::module_::import("bngsim._expr_engine").attr("engine_text"));
+        if (engine == nullptr) {
+            engine = new py::object(py::module_::import("bngsim._expr_engine"));
         }
-        return (*engine_text)(text, py::cast(&names, py::return_value_policy::reference))
+        return engine
+            ->attr("engine_text")(text, py::cast(&names, py::return_value_policy::reference))
             .cast<std::string>();
     } catch (py::error_already_set &e) {
+        if (e.matches(PyExc_KeyboardInterrupt)) {
+            // Python ran the interrupt's handler inside the printer. Raise it
+            // again for when the engine returns to Python, as an interrupt
+            // that arrives during a load or a run waits for, and leave this
+            // text to the engine's own reading: a compile that failed here
+            // would be taken for a text that does not compile.
+            PyErr_SetInterrupt();
+            throw bngsim::ExpressionPrinterUnavailable();
+        }
         // A refusal reads as its message, which quotes the text and says what
         // in it is no rate law. Anything else keeps its type's name.
         std::string message = py::str(e.value());
@@ -4750,9 +4759,11 @@ PYBIND11_MODULE(_bngsim_core, m) {
         m, "_ExpressionNames",
         "The names an evaluator holds, as the printer sees them while it prints one text: "
         "`name in names` is whether the model has a scalar so named; names.key(name) is the "
-        "symbol-table key the name is registered under. Valid only during the call.")
+        "symbol-table key the name is registered under; names.is_function(name) whether a "
+        "function is registered so named. Valid only during the call.")
         .def("__contains__", &bngsim::ExpressionNames::is_scalar, py::arg("name"))
-        .def("key", &bngsim::ExpressionNames::key, py::arg("name"));
+        .def("key", &bngsim::ExpressionNames::key, py::arg("name"))
+        .def("is_function", &bngsim::ExpressionNames::is_function, py::arg("name"));
     m.def(
         "_exprtk_literal",
         [](const std::string &literal) { return bngsim::expr_compat::exact_literals(literal); },

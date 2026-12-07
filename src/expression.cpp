@@ -1695,6 +1695,9 @@ struct ExprTkEvaluator::Impl {
             return impl.scalar_variable_names.count(name) != 0;
         }
         std::string key(const std::string &name) const override { return impl.remap_token(name); }
+        bool is_function(const std::string &name) const override {
+            return impl.symbol_table.get_function(name) != nullptr;
+        }
     };
 };
 
@@ -1840,7 +1843,16 @@ int ExprTkEvaluator::compile(const std::string &expr) {
     // brackets of a scalar written as a call, `&&` and `||`, and the literals,
     // and printed them as ExprTk reads them.
     if (const ExpressionPrinter &printer = installed_printer()) {
-        return compile_preprocessed(printer(expr, Impl::Names{*impl_}));
+        std::string printed;
+        bool unavailable = false;
+        try {
+            printed = printer(expr, Impl::Names{*impl_});
+        } catch (const ExpressionPrinterUnavailable &) {
+            unavailable = true;
+        }
+        if (!unavailable) {
+            return compile_preprocessed(printed);
+        }
     }
 
     // No printer: a program without Python. The engine's own reading follows.
