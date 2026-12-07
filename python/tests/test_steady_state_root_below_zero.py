@@ -10,11 +10,11 @@ at 2.5e-7 for 2.05e-6, on a root of eigenvalue 2.1e5 that species_71 at
 
 A state that holds a measured concentration below zero, no deeper than a state
 may hold one, is now asked again with it at zero, where that moves a rate: a
-run from there must rest where it starts, or come back to the state. From
-``X = 0`` the system leaves the root, and the solve is refused. A state whose
-species below zero rest at zero too passes, as does one the system rests at
-below zero, and a species whose rates are no number at zero is left where it
-is. A root deeper below zero than that is not asked.
+run from there must take no species further from the state than where it
+starts. From ``X = 0`` the system leaves the root, and the solve is refused. A
+state whose species below zero rest at zero too passes, as does one the system
+rests at below zero, and a species whose rates are no number at zero is left
+where it is. A root deeper below zero than that is not asked.
 """
 
 from __future__ import annotations
@@ -67,6 +67,19 @@ CAPTURE_BESIDE_NAN = """model both
   J2: X -> ; c*X^2
   J3: T -> ; d*T
   J4: -> N; g*N*T^2/(h + T^2) - e*N + s
+  a = 1e-6; b = 1e3; c = 1e3; d = 0.5; g = 0; h = 0; e = 1; s = 1
+end"""
+
+
+# N's rate is 0/0 only with both T and X at 0, and T comes first.
+JOINT_NAN = """model joint
+  species T, N, X, Y
+  T = 1; N = 1; X = 0; Y = 1
+  J0: -> X; a*Y
+  J1: -> X; b*X
+  J2: X -> ; c*X^2
+  J3: T -> ; d*T
+  J4: -> N; g*N*(T^2 + X^2)/(h + T^2 + X^2) - e*N + s
   a = 1e-6; b = 1e3; c = 1e3; d = 0.5; g = 0; h = 0; e = 1; s = 1
 end"""
 
@@ -174,6 +187,19 @@ def test_a_rate_no_number_at_zero_does_not_hide_a_root_below_zero(tmp_path, meth
     sim = bngsim.Simulator(_model(tmp_path, text), method="ode", codegen=False)
     (entry,) = sim.steady_state_batch(
         states=[[X_LOW, 1.0, -1e-42, 1.0]], method=method, rtol=1e-6, atol=1e-9
+    )
+    assert not entry.converged
+
+
+def test_a_rate_no_number_with_two_species_at_zero_keeps_the_deeper_one_there(tmp_path):
+    # Putting X (at -1e-9) and T (at -1e-42) at 0 together makes N's rate 0/0.
+    # X is tried at zero first, the rates stay numbers, and the solve is
+    # refused; T is left where it is. (The Newton polish puts T at exactly 0,
+    # where X at 0 makes the rate 0/0 by itself, so that state is judged by
+    # the run from it alone.)
+    sim = bngsim.Simulator(_model(tmp_path, JOINT_NAN), method="ode", codegen=False)
+    (entry,) = sim.steady_state_batch(
+        states=[[-1e-42, 1.0, X_LOW, 1.0]], method="integration", rtol=1e-6, atol=1e-9
     )
     assert not entry.converged
 

@@ -7172,9 +7172,9 @@ static std::vector<double> ss_start_scales(const NetworkModel &model, double rto
 //   0 the kept one moves by 2.6e-4 of itself.
 // - So is a species that zero makes a rate no number of. BIOMD0000000888's
 //   g·N·T²/(h + T²) is 0/0 at T = 0 with h = 0, and its state holds T at
-//   -1e-42. The species a non-finite row reads are put back, and then each is
-//   tried at zero again on its own and kept there where every rate is still a
-//   number.
+//   -1e-42. The species a non-finite row reads are put back, and then tried
+//   at zero again one at a time, deepest first, each kept there where every
+//   rate is still a number.
 //
 // Empty where none is left at zero, or where that changes no rate (a species
 // at -1e-54, or one that only reacts with a species at 0): the run test of
@@ -7226,7 +7226,12 @@ static std::vector<double> ss_below_zero_at_zero(NetworkModel &model, SteadyStat
             }
         }
         // A row that is 0/0 at T = 0 may read a species whose root is below
-        // zero, too, and that species is put back with T.
+        // zero, too, and that species is put back with T. They are tried at
+        // zero again deepest first, each kept there where every rate is still
+        // a number with it and those kept before it: a T at -1e-42 is tried
+        // after an X at -1e-9.
+        std::sort(back.begin(), back.end(),
+                  [&](size_t a, size_t b) { return y[a] < y[b] || (y[a] == y[b] && a < b); });
         const auto all_finite = [&]() {
             rhs.eval(0.0, at_zero.data(), g.data());
             for (double v : g)
@@ -7382,9 +7387,11 @@ static double ss_continued_run_once(NetworkModel &model, SteadyStateRhs &rhs,
             // at zero (ss_continued_run) is read against `held`: how much
             // further from it than the run's start a species ends, over its
             // tolerance at `held`. Such a run passes where it rests where it
-            // starts or heads back toward `held`, however slowly: Y' =
-            // -k·(Y + c) rests at -c, and from 0 a run at k = 1e-6 is still
-            // 37% of the way short of it at t = 1e6.
+            // starts, or where the species put at zero head back toward
+            // `held`, however slowly: Y' = -k·(Y + c) rests at -c, and from 0
+            // a run at k = 1e-6 is still 37% of the way short of it at t =
+            // 1e6. Another species the kick moves, through a conservation law
+            // or a rate it feeds, has no such slack.
             const std::vector<double> &state = held ? *held : y;
             const double big = ss_largest_species(model, opts, state.data());
             moved = 0.0;
