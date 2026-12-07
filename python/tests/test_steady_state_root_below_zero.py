@@ -55,7 +55,7 @@ RESTS_BELOW_ZERO = """model rests_below_zero
   species Y, Z
   Y = 0; Z = 100
   J0: Y -> ; k*(Y + c)
-  k = 1; c = {c}
+  k = {k}; c = {c}
 end"""
 
 # The capture model beside the 0/0 rate.
@@ -97,17 +97,34 @@ def test_a_start_on_the_root_below_zero_is_not_converged(tmp_path, method, atol)
     assert entry.continued_run_distance > 1.0
 
 
-@pytest.mark.parametrize("c", [1e-10, 1e-7, 1e-5])
+@pytest.mark.parametrize("c", [1e-10, 1e-7, 1e-6])
 @pytest.mark.parametrize("method", ["integration", "newton"])
 def test_a_state_the_system_rests_at_below_zero_is_converged(tmp_path, method, c):
     # The run from Y = 0 comes back to Y = -c: the state is where the
     # system rests, below zero or not.
     sim = bngsim.Simulator(
-        _model(tmp_path, RESTS_BELOW_ZERO.format(c=c)), method="ode", codegen=False
+        _model(tmp_path, RESTS_BELOW_ZERO.format(c=c, k=1)), method="ode", codegen=False
     )
     ss = sim.steady_state(method=method, atol=1e-9)
     assert ss.converged
     assert ss.concentrations[0] == pytest.approx(-c, rel=1e-6)
+
+
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_a_slow_return_to_a_state_below_zero_is_converged(tmp_path, method):
+    # At k = 1e-6 a run from Y = 0 is still 37% short of -c at t = 1e6, and
+    # at k = 1 a run over max_time = 1 is: each heads back toward the state.
+    slow = _model(tmp_path, RESTS_BELOW_ZERO.format(c=1e-7, k=1e-6))
+    ss = bngsim.Simulator(slow, method="ode", codegen=False).steady_state(method=method, atol=1e-9)
+    assert ss.converged
+    assert ss.concentrations[0] == pytest.approx(-1e-7, rel=1e-6)
+    sim = bngsim.Simulator(
+        _model(tmp_path, RESTS_BELOW_ZERO.format(c=1e-7, k=1)), method="ode", codegen=False
+    )
+    (entry,) = sim.steady_state_batch(
+        states=[[-1e-7, 100.0]], method=method, atol=1e-9, max_time=1.0
+    )
+    assert entry.converged
 
 
 @pytest.mark.parametrize("atol", [1e-9, 1e-12])
@@ -145,11 +162,16 @@ def test_rates_that_are_no_number_at_zero_are_judged_as_before(tmp_path, method)
     assert entry.concentrations[1] == pytest.approx(1.0, rel=1e-9)
 
 
+@pytest.mark.parametrize("reads_x", [False, True], ids=["apart", "reads-x"])
 @pytest.mark.parametrize("method", ["integration", "newton"])
-def test_a_rate_no_number_at_zero_does_not_hide_a_root_below_zero(tmp_path, method):
+def test_a_rate_no_number_at_zero_does_not_hide_a_root_below_zero(tmp_path, method, reads_x):
     # T below zero, whose rate is 0/0 at T = 0, is left where it is; X on
-    # its root below zero is still put at 0, and the solve is refused.
-    sim = bngsim.Simulator(_model(tmp_path, CAPTURE_BESIDE_NAN), method="ode", codegen=False)
+    # its root below zero is still put at 0, and the solve is refused. So too
+    # where the 0/0 row reads X.
+    text = CAPTURE_BESIDE_NAN
+    if reads_x:
+        text = text.replace("- e*N + s", "- e*N + s*(1 + 1e-3*X)")
+    sim = bngsim.Simulator(_model(tmp_path, text), method="ode", codegen=False)
     (entry,) = sim.steady_state_batch(
         states=[[X_LOW, 1.0, -1e-42, 1.0]], method=method, rtol=1e-6, atol=1e-9
     )

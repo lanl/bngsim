@@ -7161,17 +7161,24 @@ static std::vector<double> ss_start_scales(const NetworkModel &model, double rto
 // The state `y` with each measured concentration (nonneg_clamp_mask_of, and
 // not left out by the mask) that it holds below zero, no deeper than a state
 // may hold one (ss_negative_depth, which counts such a species as nothing), at
-// zero. A species further below zero is one the model takes there, and is
-// left as it is: MODEL2003180001 rests with mcmn at -1930 and cdt1n at -11.9,
-// and from those at 0 a run moves 1.9e18 of its tolerances. So is a species
-// the mask leaves out, which is not measured: Mahasa2016 with only its last
-// species kept stops with TN1 at -2.7e-6, and from TN1 at 0 the kept one
-// moves by 2.6e-4 of itself. Where a rate is not a number there, the
-// species that rate reads are left as they are (BIOMD0000000888's
-// g·N·T²/(h + T²) is 0/0 at T = 0, h = 0, with T at -1e-42). Empty where none
-// is left at zero, or where that changes no rate (a species at -1e-54, or one
-// that only reacts with a species at 0): the run test of `y` itself is then
-// the whole test.
+// zero.
+//
+// - A species further below zero is left as it is, since a model can take one
+//   there: MODEL2003180001 rests with mcmn at -1930 and cdt1n at -11.9, as
+//   libRoadRunner has it too, and from those at 0 a run moves 1.9e18 of its
+//   tolerances.
+// - So is a species the mask leaves out, which is not measured: Mahasa2016
+//   with only its last species kept stops with TN1 at -2.7e-6, and from TN1 at
+//   0 the kept one moves by 2.6e-4 of itself.
+// - So is a species that zero makes a rate no number of. BIOMD0000000888's
+//   g·N·T²/(h + T²) is 0/0 at T = 0 with h = 0, and its state holds T at
+//   -1e-42. The species a non-finite row reads are put back, and then each is
+//   tried at zero again on its own and kept there where every rate is still a
+//   number.
+//
+// Empty where none is left at zero, or where that changes no rate (a species
+// at -1e-54, or one that only reacts with a species at 0): the run test of
+// `y` itself is then the whole test.
 static std::vector<double> ss_below_zero_at_zero(NetworkModel &model, SteadyStateRhs &rhs,
                                                  const SteadyStateOptions &opts,
                                                  const ResidualSubspace &sub,
@@ -7205,6 +7212,7 @@ static std::vector<double> ss_below_zero_at_zero(NetworkModel &model, SteadyStat
         const SlotsReadByRow rows = slots_read_by_row(model.jacobian_sparsity(), ns);
         if (!rows.covers(un))
             return {};
+        std::vector<size_t> back;
         for (size_t r = 0; r < un; ++r) {
             if (std::isfinite(g[r]))
                 continue;
@@ -7213,8 +7221,25 @@ static std::vector<double> ss_below_zero_at_zero(NetworkModel &model, SteadyStat
                 if (put[j]) {
                     at_zero[j] = y[j];
                     put[j] = 0;
+                    back.push_back(j);
                 }
             }
+        }
+        // A row that is 0/0 at T = 0 may read a species whose root is below
+        // zero, too, and that species is put back with T.
+        const auto all_finite = [&]() {
+            rhs.eval(0.0, at_zero.data(), g.data());
+            for (double v : g)
+                if (!std::isfinite(v))
+                    return false;
+            return true;
+        };
+        for (size_t j : back) {
+            at_zero[j] = 0.0;
+            if (all_finite())
+                put[j] = 1;
+            else
+                at_zero[j] = y[j];
         }
         rhs.eval(0.0, at_zero.data(), g.data());
     }
@@ -7352,29 +7377,29 @@ static double ss_continued_run_once(NetworkModel &model, SteadyStateRhs &rhs,
             const std::vector<double> at = run.make_result(false, left).concentrations;
             if (end)
                 *end = at;
-            // The largest move of a measured species from `from`, over its
-            // tolerance there.
-            const auto move_from = [&](const std::vector<double> &from) {
-                const double big = ss_largest_species(model, opts, from.data());
-                double most = 0.0;
-                for (int i : sub.included) {
-                    if (species[i].fixed)
-                        continue;
-                    const auto ui = static_cast<size_t>(i);
-                    const double d = std::abs(at[ui] - from[ui]);
-                    if (!std::isfinite(d))
-                        return inf;
-                    if (d > 0.0)
-                        most = std::max(most, d / ss_scaled_tolerance(opts, i, from[ui], big));
+            // The largest move of a measured species from `y`, over its
+            // tolerance there. A run from `held` with its species below zero
+            // at zero (ss_continued_run) is read against `held`: how much
+            // further from it than the run's start a species ends, over its
+            // tolerance at `held`. Such a run passes where it rests where it
+            // starts or heads back toward `held`, however slowly: Y' =
+            // -k·(Y + c) rests at -c, and from 0 a run at k = 1e-6 is still
+            // 37% of the way short of it at t = 1e6.
+            const std::vector<double> &state = held ? *held : y;
+            const double big = ss_largest_species(model, opts, state.data());
+            moved = 0.0;
+            for (int i : sub.included) {
+                if (species[i].fixed)
+                    continue;
+                const auto ui = static_cast<size_t>(i);
+                const double d = std::abs(at[ui] - state[ui]) - std::abs(y[ui] - state[ui]);
+                if (!std::isfinite(d)) {
+                    moved = inf;
+                    break;
                 }
-                return most;
-            };
-            moved = move_from(y);
-            // A run from `held` with its species below zero at zero rests
-            // where it starts, or comes back to `held`: Y' = -k·(Y + 1e-7)
-            // rests at -1e-7, and the run from 0 goes there.
-            if (held)
-                moved = std::min(moved, move_from(*held));
+                if (d > 0.0)
+                    moved = std::max(moved, d / ss_scaled_tolerance(opts, i, state[ui], big));
+            }
         }
     } catch (const std::exception &) {
         moved = inf;
@@ -7415,9 +7440,10 @@ static double ss_continued_run_once(NetworkModel &model, SteadyStateRhs &rhs,
 //
 // One kick is taken: a state that holds a measured concentration below zero,
 // and whose rates that concentration moves, is asked again with it at zero
-// (ss_below_zero_at_zero). It passes only where a run from there rests where
-// it starts, or comes back to the state. A root that only a concentration
-// below zero holds up is no state the system rests at. X' = a·Y + b·X - c·X²
+// (ss_below_zero_at_zero). It passes only where a run from there takes no
+// species further from the state than where it starts, by more than the
+// species' tolerance. A root that only a concentration below zero holds up is
+// no state the system rests at. X' = a·Y + b·X - c·X²
 // has its roots at X ≈ -a·Y/b and b/c; at a = 1e-6, b = c = 1e3 and Y = 1,
 // the march from X = 0 stepped onto the first, an unstable root at -1e-9
 // that BDF's long steps hold, and so did the run from it, and the solve came
@@ -7425,8 +7451,8 @@ static double ss_continued_run_once(NetworkModel &model, SteadyStateRhs &rhs,
 // BIOMD0000000457 at atol 1e-11 came back converged with species_40 at
 // 2.5e-7 for 2.05e-6, on a root with an eigenvalue of 2.1e5 that species_71
 // at -2.5e-12 holds up; from species_71 at 0 a run leaves at once. Yang2008's
-// state holds x19 at -1.1e-8 and a run from 0 stays there, and a state the
-// system does rest at below zero (Y' = -k·(Y + c)) is come back to. The
+// state holds x19 at -1.1e-8 and a run from 0 stays there, and a run from 0
+// heads back to a state the system does rest at below zero (Y' = -k·(Y + c)). The
 // second run is taken only where the first passed. It catches a root that a
 // run at the criterion's tolerances leaves; one whose departure starts below
 // what they resolve does not show: Hansen2019's unburnt state at atol 1e-11,
