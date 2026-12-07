@@ -122,7 +122,7 @@ shared `_core.differ` oracle, and emit a `_core` report that `generate_bng_matri
 renders to an HTML table:
 
 ```
-export BNGPATH=/path/to/BioNetGen-2.9.3      # legacy reference (BNG2.pl + run_network + NFsim)
+export BNGPATH=/path/to/BioNetGen-2.9.5      # legacy reference (BNG2.pl + run_network + NFsim)
 python bng_ode_run.py   --workers 4                  # ODE -> runs/report_ode.json
 python bng_stoch_run.py --track ssa --workers 4      # SSA -> runs/report_ssa.json
 python bng_stoch_run.py --track nf  --workers 4      # NF  -> runs/report_nf.json
@@ -143,7 +143,10 @@ python generate_bng_matrix.py runs/report_ode.json   # -> runs/bng_matrix_ode.ht
   leaves the exact solution, and with the model's closed-form solution after.
   The matrix is the single adjudication home.
 - **Reference engine** = legacy BNG from `$BNGPATH`/`$BNG2_PL` (no hardcoded
-  paths). Verified against BNG 2.9.3.
+  paths). The nightly runs BioNetGen 2.9.5, with NFsim 2.0.1 (2.9.3, with NFsim
+  1.14.3, until #2173). The `parity` dependency group's PyBioNetGen still bundles
+  BioNetGen 2.9.3, whose NFsim 1.14.3 the NF track refuses: set `BNGPATH` to
+  BioNetGen 2.9.4 or later to run it (#2135 tracks the group's move).
 
 > **Retired (GH #69).** The earlier `_core` sweep — `parity_core_run.py` /
 > `parity_run.py` driving `parity_diff.py`'s *own* copy of the cross-engine
@@ -237,7 +240,7 @@ track also answers *how fast does each engine integrate?* — so it **drives bot
 engines directly** instead of through the heavyweight `bionetgen.run()` subtree:
 
 ```
-export BNGPATH=/path/to/BioNetGen-2.9.3      # BNG2.pl + bin/run_network
+export BNGPATH=/path/to/BioNetGen-2.9.5      # BNG2.pl + bin/run_network
 python bng_ode_run.py --workers 4            # all 592 ODE jobs -> runs/report_ode.json
 python generate_bng_matrix.py                # -> runs/bng_matrix_ode.html
 open runs/bng_matrix_ode.html
@@ -290,10 +293,10 @@ The archive is one `.npz` per job. It holds:
 - **the network:** the `.net` BNG2.pl generated, or its failure;
 - **the reference's side:** run_network's trajectory, or for a carry-over model the native BNG2.pl protocol's, or the exception it raised;
 - **a `meta` record of what the entry is valid for.** That is checked in two places:
-  - the inputs, before the network is read: the BNGL file's and any injected action block's sha256, and the tolerances forced on both engines;
+  - the inputs, before the network is read: the BNGL file's and any injected action block's sha256, the tolerances forced on both engines, and the BioNetGen version that made the entry, which must be the one the nightly compares against (`REFERENCE_BNG_VERSION` in `_bng_common.py`, the release the workflow's `BNG_URL` fetches);
   - the spec derived from them: interval, steps, tolerances, and single- or multi-segment mode.
 
-An entry matching neither is never compared. The row is REFERENCE_FAILED, `archive_stale`; an entry that cannot be read is `archive_unreadable`, the same row. Beside the identity an entry records the reference engine's version and the harness's git revision at recording; a replayed row reports the archived version in `versions.bng`. `ARCHIVE_FORMAT` must be bumped when the harness's own network rules change (the state prefix, the netgen caps, an injected `generate_network`), because the archived `.net` was made under the recording run's rules. On six fast models, one of them carry-over, a replay with no BNG2.pl or run_network reachable gave the live run's outcome, value and comment on every job.
+An entry matching neither is never compared. The row is REFERENCE_FAILED, `archive_stale`; an entry that cannot be read is `archive_unreadable`, the same row. So an archive recorded with another BioNetGen, or kept across a move of the pin, replays as `archive_stale`, and a move of the pin needs no `ARCHIVE_FORMAT` bump. Beside the identity an entry records the harness's git revision at recording; a replayed row reports the archived BioNetGen version in `versions.bng`. `ARCHIVE_FORMAT` must be bumped when the harness's own network rules change (the state prefix, the netgen caps, an injected `generate_network`), because the archived `.net` was made under the recording run's rules. On six fast models, one of them carry-over, a replay with no BNG2.pl or run_network reachable gave the live run's outcome, value and comment on every job.
 
 In CI the nightly replays this archive Monday to Saturday (both the interpreter and the compiled arm read it) and runs BNG2.pl live on Sundays; recording and publishing it, and what may go in it, are in [`nightly/README.md`](../nightly/README.md#the-reference-archive-issue-805).
 
@@ -306,7 +309,7 @@ ensemble** per engine and compares the **observables by name** (a network-free m
 has no species, so observables-by-name is the uniform axis for both).
 
 ```
-export BNGPATH=/path/to/BioNetGen-2.9.3      # BNG2.pl + bin/run_network + bin/NFsim
+export BNGPATH=/path/to/BioNetGen-2.9.5      # BNG2.pl + bin/run_network + bin/NFsim
 python bng_stoch_run.py --track ssa --workers 4   # ~110 SSA jobs -> runs/report_ssa.json
 python bng_stoch_run.py --track nf  --workers 4   # ~235 NF jobs  -> runs/report_nf.json
 python generate_bng_matrix.py runs/report_ssa.json   # -> runs/bng_matrix_ssa.html
@@ -327,8 +330,8 @@ python generate_bng_matrix.py runs/report_nf.json    # -> runs/bng_matrix_nf.htm
   ensemble (replicate median, **cold → warm**, ensemble total, per-replicate setup).
 - **The legacy binary** runs the SAME artifact as a fresh process per seed (per-call
   cost, no warm reuse): SSA → `run_network -p ssa` with its own init/propagation CPU
-  split; NF → `NFsim` with its own total CPU + reactions/sec, given `-cb` and the
-  XML with bngsim's seed counts (next item).
+  split; NF → `NFsim` with its own total CPU + reactions/sec, given bngsim's
+  binding mode and the XML with bngsim's seed counts (next item).
 - **Judgment** is the shared `_core.differ.ensemble_verdict` over the `.gdat`
   observables (aligned by name): each ensemble is reduced to per-cell (mean, sem)
   and compared with a per-cell K=3σ frac-pass test; **PASS** iff ≥ 99% of cells
@@ -336,24 +339,36 @@ python generate_bng_matrix.py runs/report_nf.json    # -> runs/bng_matrix_nf.htm
   raised, legacy ran → `EXCEPTION`; bngsim ran, legacy raised → `REFERENCE_FAILED`;
   a clean `validate_for_ssa` refusal → `UNSUPPORTED`; build failed / both raised →
   `BAD_TEST`; no resolvable horizon → `SKIP`; wall-cap → `TIMEOUT`.
-- **NF: the same model on both sides (issue #1549).** bngsim blocks a bimolecular
-  rule from binding two sites of one complex (`block_same_complex_binding=True`, its
-  default), as BNG2.pl's network does. Legacy NFsim v1.14.3 does the same under
-  `-cb`, which BNG2.pl's `simulate_nf` passes by default (`complex=>1`): NFsim's
-  `-cb` and `-bscb` set one flag, and their output is byte-identical. So the legacy
-  run gets `-cb` whenever bngsim blocks. It also reads bngsim's seed counts: NFsim
-  truncates a fractional count, bngsim rounds it half-up (GH #51), so NFsim reads a
-  copy of the XML with those counts rounded (single-segment runs; a multi-segment
-  run's native BNG2.pl protocol reads its XML unrounded). Before #1549 it got neither unless a
-  Species observable forced `-cb`, which made 14 of 0.17.0's 15 unexplained DIFFs.
+- **NF: the same model on both sides (issues #1549, #2173).** bngsim blocks a
+  bimolecular rule from binding two sites of one complex, and checks a rule's `+` and
+  `.` against its products (`block_same_complex_binding=True`, its default), as
+  BNG2.pl's network does. NFsim 2 (2.0.1 in BioNetGen 2.9.4 and later) makes the same
+  checks by default: `-cb` and `-bscb` change nothing, and `-no-bscb` turns them off.
+  So the legacy run gets no flag when bngsim blocks and `-no-bscb` when it does not,
+  and the runner refuses an NFsim before 2: NFsim 1.14.3 (BioNetGen 2.9.3) blocked
+  only under `-cb`. The legacy run also reads bngsim's seed counts: NFsim truncates a
+  fractional count, bngsim rounds it half-up (GH #51), so NFsim reads a copy of the
+  XML with those counts rounded (single-segment runs; a multi-segment run's native
+  BNG2.pl protocol reads its XML unrounded). Before #1549 NFsim 1.14.3 got neither
+  unless a Species observable forced `-cb`, which made 14 of 0.17.0's 15 unexplained
+  DIFFs.
   NFsim flags an action passes through `param=>` (such as `-utl 5`) are not given
-  to the legacy run, as they are not to bngsim; that is why `blbr_rings_posner1995`,
-  whose action passes `-utl 5`, is KNOWN REF for legacy's traversal limit.
+  to the legacy run, as they are not to bngsim; NFsim 2 sets its own traversal limit
+  one past the largest pattern, which is what NFsim 1.14.3's `blbr_rings_posner1995`
+  needed `-utl 5` for.
   A model where legacy NFsim is still the outlier against an independent oracle
   (BNG2.pl's network, RuleMonkey, an analytic answer) is listed in `NF_KNOWN_REF`
-  with the fault and the evidence, and renders KNOWN REF. `--nf-bscb off` is for
-  timing only: bngsim runs without blocking, and legacy NFsim without `-cb` unless a
-  Species observable needs it.
+  with the fault and the evidence, and renders KNOWN REF. None is listed against
+  NFsim 2.0.1: the ten models listed against 1.14.3 pass, with bngsim-NF's seeded
+  trajectories (#2173).
+  `--nf-bscb off` is for timing only, not a parity check. bngsim's
+  `block_same_complex_binding=False` lets a bimolecular rule bind two molecules of
+  one complex and keeps the product check: a rule written `A.B -> A + B` still does
+  not fire where A and B would stay in one complex. The legacy run gets NFsim 2's
+  `-no-bscb`, which turns off both checks, and NFsim 2 has no flag that matches
+  bngsim's off mode. So on a model where such a rule can break a bond inside a ring,
+  the two engines run different dynamics: on overlap_rules2, NFsim 2.0.1 with
+  `-no-bscb` breaks the rings that bngsim keeps, and the row is a DIFF.
 - **Replicate count + seed-escalation.** Defaults to the corpus' `n_rep=10`; a
   borderline DIFF on a noisy model usually clears at higher N (small-N Monte-Carlo
   noise inflates the z-gate). The runner escalates a DIFF up `ESCALATION_RUNGS`
@@ -403,8 +418,10 @@ given longer, the legacy run might have finished.
 
 An entry is used only while it still describes the job: the BNGL's and any
 injected action block's sha256, `--n-rep`, `--seed-base` and (NF) `--nf-bscb`
-and how the harness calls NFsim (`NF_REFERENCE_CALL`, raised by #1549) must match, and so must the run derived from the artifact (interval, steps,
-molecule limit, segment mode). Otherwise, or with no entry, the row is
+and how the harness calls NFsim (`NF_REFERENCE_CALL`, raised by #1549 and #2173)
+must match, the BioNetGen that recorded it must be the one the nightly compares
+against (`REFERENCE_BNG_VERSION` in `_bng_common.py`), and the run derived from the
+artifact (interval, steps, molecule limit, segment mode) must match too. Otherwise, or with no entry, the row is
 `archive_stale` and names what changed; an entry that cannot be read at all is
 `archive_unreadable`. All three kinds of row are `REFERENCE_FAILED`, carry the
 kind in `reference_refusal`, and are never compared; re-record to clear them.

@@ -168,8 +168,12 @@ those skip. Two ways to supply it — pick either:
 ```bash
 uv sync --extra dev --group parity   # installs the pinned PyBioNetGen, which
                                      # bundles BNG2.pl + bin/run_network + bin/NFsim
-export BNGPATH=/path/to/BioNetGen-2.9.3   # ...or point at an install you already have
+export BNGPATH=/path/to/BioNetGen-2.9.5   # ...or point at an install you already have
 ```
+
+The `parity` group's PyBioNetGen still bundles BioNetGen 2.9.3, whose NFsim 1.14.3
+the NF track (`bng_stoch_run.py --track nf`) refuses. Set `BNGPATH` to BioNetGen
+2.9.4 or later to run it; the nightly runs 2.9.5 (#2135 tracks the group's move).
 
 Resolution order is `$BNG2_PL` → `$BNGPATH` → `BNG2.pl` on `$PATH` →
 PyBioNetGen's bundled copy, so an env var always **overrides** an installed

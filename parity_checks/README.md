@@ -48,7 +48,7 @@ a **matrix generator** renders the report to a single-page HTML table.
 
 ```
 # bng_parity (BNGL vs the legacy BNG stack) — needs $BNGPATH (BNG2.pl + run_network + NFsim)
-export BNGPATH=/path/to/BioNetGen-2.9.3
+export BNGPATH=/path/to/BioNetGen-2.9.5
 python bng_parity/bng_ode_run.py --workers 4                   # -> runs/report_ode.json
 python bng_parity/generate_bng_matrix.py runs/report_ode.json  # -> runs/bng_matrix_ode.html
 

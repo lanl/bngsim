@@ -30,17 +30,22 @@ ensemble means). Failure is attributed per-engine, exactly as in the ODE track:
   * scheduler per-job wall-cap overrun             -> TIMEOUT
 
 NF: both engines run the same model semantics (issue #1549). bngsim blocks a
-bimolecular rule from binding two sites of one complex
-(``block_same_complex_binding=True``, its default), as BNG2.pl's network does. The
-legacy NFsim does the same under ``-cb``, which BNG2.pl's ``simulate_nf`` passes by
-default (``complex=>1``): NFsim's ``-cb`` and ``-bscb`` set one flag
-(``cb = cb || bscb`` in NFsim.cpp), and their output is byte-identical. So the
-legacy run gets ``-cb`` whenever bngsim blocks (:func:`legacy_cb`). It also reads
-the seed counts bngsim does: NFsim truncates a fractional count and bngsim rounds
-it half-up (GH #51), so the legacy run reads an XML with those counts already
-rounded (:func:`_bng_common.seed_rounded_xml`). A multi-segment run's native
-BNG2.pl protocol gets ``-cb`` from BNG2.pl but reads its XML unrounded. Before #1549 the legacy run got
-neither unless a Species observable forced ``-cb``, and 14 of the 15 unexplained
+bimolecular rule from binding two sites of one complex, and checks a rule's ``+``
+and ``.`` against its products (``block_same_complex_binding=True``, its default),
+as BNG2.pl's network does. The legacy NFsim is NFsim 2 (BioNetGen 2.9.4 and later
+bundle 2.0.1), which makes those checks by default: ``-cb`` and ``-bscb`` change
+nothing there, and ``-no-bscb`` turns both off. So the legacy run gets no flag when
+bngsim blocks and ``-no-bscb`` when it does not (:func:`legacy_nf_flags`, #2173).
+That second call is no match: bngsim's ``False`` keeps the product check, and NFsim 2
+has no flag that does, so ``--nf-bscb off`` is for timing, not parity.
+NFsim 1.14.3 (BioNetGen 2.9.3) blocked only under ``-cb``, so an NFsim before 2 is
+refused (:func:`_bng_common.nfsim_version`). The legacy run also reads the seed
+counts bngsim does: NFsim truncates a fractional count and bngsim rounds it half-up
+(GH #51), so the legacy run reads an XML with those counts already rounded
+(:func:`_bng_common.seed_rounded_xml`). A multi-segment run's native BNG2.pl
+protocol gets ``-cb`` from BNG2.pl, which restates NFsim 2's default, but reads its
+XML unrounded. Before #1549 the legacy run neither blocked (unless a Species
+observable forced ``-cb``) nor read rounded counts, and 14 of the 15 unexplained
 DIFFs in 0.17.0's sweep were these two differences, not bngsim's.
 
 A model the legacy NFsim still gets wrong is tagged from ``NF_KNOWN_REF`` (and an
@@ -51,11 +56,14 @@ oracle that shows the reference is the outlier (BNG2.pl's network, RuleMonkey,
 COPASI, an analytic answer). See GH #183 / #118 / #69 / #1549. A model whose legacy
 reference cannot be compared against at all, with no oracle that fits the budget,
 is in ``NF_INVALID_REF``: neither engine runs, and the row is REFERENCE_FAILED with
-``reference_refusal="known_invalid"`` (#1818).
+``reference_refusal="known_invalid"`` (#1818). A model whose legacy reference is
+valid but does not finish within the nightly's budget is in ``NF_OVER_BUDGET``:
+neither engine runs either, and the row's ``reference_refusal`` is ``"over_budget"``
+(#2173).
 
 Usage
 -----
-    export BNGPATH=/path/to/BioNetGen-2.9.3   # BNG2.pl + bin/run_network + bin/NFsim
+    export BNGPATH=/path/to/BioNetGen-2.9.5   # BNG2.pl + bin/run_network + bin/NFsim
     python bng_stoch_run.py --track ssa --workers 4 --limit 20
     python bng_stoch_run.py --track nf  --workers 4 --limit 20
     python generate_bng_matrix.py runs/report_ssa.json
@@ -164,6 +172,11 @@ TRACKS = {
 # --------------------------------------------------------------------------- #
 # Tool resolution
 # --------------------------------------------------------------------------- #
+# The legacy NF call is written for NFsim 2's defaults (legacy_nf_flags), so the NF
+# track refuses an older NFsim.
+NFSIM_MIN_MAJOR = 2
+
+
 def _resolve_bng_tools(track: str) -> tuple[str, str]:
     """(BNG2.pl, legacy_bin) via the shared resolver; never hardcoded.
 
@@ -184,146 +197,78 @@ def _resolve_bng_tools(track: str) -> tuple[str, str]:
             f"ABORT: {TRACKS[track]['legacy_label']} not found at {legacy} "
             "(expected under <BNGPATH>/bin/)"
         )
+    if track == "nf":
+        ver = bc.nfsim_version(legacy)
+        if ver is None or int(ver.split(".")[0]) < NFSIM_MIN_MAJOR:
+            sys.exit(
+                f"ABORT: {legacy} is NFsim {ver or 'of unknown version'}; this track calls "
+                f"NFsim {NFSIM_MIN_MAJOR} or later (BioNetGen 2.9.4 or later), which checks "
+                "a rule's + and . by default. NFsim 1 blocks same-complex binding only "
+                "under -cb, so it would not run the model bngsim runs (#2173)."
+            )
     return bng2_pl, legacy
 
 
-def legacy_cb(bngl_text: str, nf_bscb: bool) -> bool:
-    """Whether the legacy NFsim run gets ``-cb`` (issue #1549).
+def legacy_nf_flags(nf_bscb: bool) -> list[str]:
+    """The flags the legacy NFsim run gets for bngsim's binding mode (#1549, #2173).
 
-    A Species observable needs it, and NFsim's ``-cb`` is also what blocks a
-    bimolecular rule from binding within one complex (NFsim.cpp passes
-    ``cb || bscb`` as the one blocking flag), so it is given whenever bngsim blocks.
-    BNG2.pl's ``simulate_nf`` gives it by default (``complex=>1``). Without it, the
-    legacy run bound within complexes that bngsim and BNG2.pl's network keep apart.
+    NFsim 2 checks a rule's ``+`` and ``.`` by default, as bngsim does under
+    ``block_same_complex_binding=True`` and BNG2.pl's network does: two reactant
+    patterns joined by ``+`` match two complexes, and a rule that breaks a bond
+    leaves its products apart (``+``) or joined (``.``) as written. ``-cb`` and
+    ``-bscb`` only restate that default, and a Species observable turns on NFsim 2's
+    complex tracking by itself, so a blocking run gets no flag.
+
+    Off mode has no matching call. Under ``block_same_complex_binding=False`` bngsim
+    lets a bimolecular rule bind two molecules of one complex and still checks the
+    products: a rule written ``A.B -> A + B`` does not fire where A and B would stay
+    in one complex. NFsim 2's ``-no-bscb`` turns off both checks, so there such a
+    rule breaks a bond inside a ring, and NFsim 2 has no flag that unblocks binding
+    but keeps the product check. ``-no-bscb`` is the nearest call, so an off-mode row
+    on a model with such a rule (overlap_rules2, for one) compares two engines
+    running different dynamics: off mode is for timing, not parity.
     """
-    return bool(nf_bscb) or bc.nf_needs_complex_bookkeeping(bngl_text)
+    return [] if nf_bscb else ["-no-bscb"]
 
 
-def nf_run_settings(sspec: dict, nf_bscb: bool, bngl_text: str) -> dict:
+def nf_run_settings(sspec: dict, nf_bscb: bool) -> dict:
     """Set an NF job's run spec in place, for both engines, and return it.
 
     NFsim has no t_start offset (it always simulates [0, t_end]), so the bngsim side
     starts at 0 too and the two grids coincide; the corpus has no t_start>0 NF
     action, so this only guards a future one. bngsim blocks same-complex binding
-    per ``nf_bscb``, and the legacy run gets ``-cb`` per :func:`legacy_cb`.
+    per ``nf_bscb``, and the legacy run gets :func:`legacy_nf_flags`.
     """
     sspec["t_start"] = 0.0
     sspec["nf_bscb"] = bool(nf_bscb)
-    sspec["nf_complex_bookkeeping"] = legacy_cb(bngl_text, nf_bscb)
+    sspec["nf_flags"] = legacy_nf_flags(nf_bscb)
     return sspec
 
 
 # --------------------------------------------------------------------------- #
-# Known reference-side NF divergences (legacy NFsim v1.14.3 is the buggy oracle)
+# Known reference-side NF divergences
 # --------------------------------------------------------------------------- #
 # A network-free (NF) DIFF on one of these models is a known LEGACY-NFsim bug, not a
-# bngsim defect: the legacy run, given ``-cb`` and bngsim's seed counts as every job
-# is (#1549), still disagrees with an INDEPENDENT oracle that bngsim agrees with —
-# BNG2.pl's own reaction network run by an SSA (bngsim's and ``run_network``'s), an
-# ODE network, bngsim's RuleMonkey engine (an independent network-free
+# bngsim defect: the legacy run, given bngsim's binding mode and seed counts as every
+# job is (#1549, #2173), still disagrees with an INDEPENDENT oracle that bngsim agrees
+# with — BNG2.pl's own reaction network run by an SSA (bngsim's and ``run_network``'s),
+# an ODE network, bngsim's RuleMonkey engine (an independent network-free
 # implementation), or the model's documented analytic answer. That is what
 # attributes the divergence to the reference. This track keeps the honest DIFF but
-# tags the row ``subclass="ref_bscb"`` (a historical name: none of these is now a
-# same-complex-binding case) so the matrix renders it KNOWN REF (non-scoring).
-# Folded here from the retired ``parity_diff.py`` correctness suite (GH #69),
-# restricted to the models that still DIFF in the current full sweep. Keyed by the
-# model-id stem.
+# tags the row ``subclass="ref_bscb"`` (a historical name) so the matrix renders it
+# KNOWN REF (non-scoring). Keyed by the model-id stem; an entry gives the ``issue``
+# and the ``reason``, with the oracle's numbers.
 #
-# Two legacy NFsim v1.14.3 faults account for most entries, both fixed upstream after
-# it, in commits bngsim's vendored NFsim carries (third_party/nfsim/VENDOR.json):
-_RING_SPLIT = (
-    "Legacy NFsim v1.14.3 fires a rule written A.B -> A + B on a bond inside a ring, where "
-    "breaking it leaves the two molecules joined, so it breaks bonds BNG2.pl's network keeps "
-    "(product molecularity). Upstream NFsim fixed this in 9ea54b2 (its issue #48), which "
-    "bngsim's vendored NFsim carries. "
-)
-_SHORT_UTL = (
-    "Legacy NFsim v1.14.3 sets its traversal limit to the size of the largest pattern, one "
-    "hop short of a bond made or broken beside a match, so its matches go stale: it misses "
-    "some BNG2.pl's network has and fires others it no longer has. Upstream NFsim set it to that size + 1 in 7d60f41 (its issues #52 and #53), "
-    "which bngsim's vendored NFsim carries. "
-)
-_POSNER1995 = (
-    "Against BNG2.pl's network (max_agg 14, 22 species), run by bngsim's SSA and by "
-    "run_network's, bngsim-NF agrees at 100% of points and legacy NFsim at 27-28% "
-    "(Obs_Cyclic_Dimer about 1,020-1,070 against 1,140-1,180; 30 replicates, #1549). Legacy "
-    "given -utl 5, as the rulehub copy's own action does, agrees with the network at 100%; "
-    "each ring rule alone runs at the network's rate in legacy. Legacy is the outlier."
-)
-NF_KNOWN_REF = {
-    "ode_vs_nf_discrepancy": {
-        "issue": "GH #1549 (internal#54)",
-        "reason": _RING_SPLIT + "Here B(b1!1).C(c1!1) -> B(b1) + C(c1) on the C-B-A ring. "
-        "Against bngsim's SSA on BNG2.pl's network, bngsim-NF agrees at 100% of points and "
-        "legacy NFsim at 4.5% (30 replicates). Legacy is the outlier.",
-    },
-    "debug": {
-        "issue": "GH #1549 (internal#54)",
-        "reason": _RING_SPLIT + "Here RPTOR(RNC!1).RPS6KB1(TOS!1) -> RPTOR(RNC) + "
-        "RPS6KB1(TOS) inside the seeded RPS6KB1-RPTOR-MTOR complex. Against bngsim's SSA on "
-        "BNG2.pl's network, bngsim-NF agrees at 100% of points and legacy NFsim at 0.3% "
-        "(boundPIKK about 1,000 against 200; 30 replicates). Legacy is the outlier.",
-    },
-    "debug_v3": {
-        "issue": "GH #1549 (internal#54)",
-        "reason": _RING_SPLIT + "Here the reverse of RPTOR(RNC) + RPS6KB1(TOS) <-> "
-        "RPTOR(RNC!1).RPS6KB1(TOS!1) inside the seeded MTOR/RPTOR complex. Against bngsim's "
-        "SSA on BNG2.pl's network, bngsim-NF agrees at 100% of points and legacy NFsim at "
-        "50% (30 replicates). Legacy is the outlier.",
-    },
-    "overlap_rules2": {
-        "issue": "GH #1549 (internal#54/#55)",
-        "reason": _RING_SPLIT + "Here L(r!1).R(l!1) -> L(r) + R(l) on the two-member ring "
-        "L2R2: BNG2.pl's network and bngsim-NF keep all 100 rings, and legacy NFsim has 0.07 "
-        "left on average by the end. bngsim-NF agrees with bngsim's SSA on the network at "
-        "100% of points, legacy at 1% (30 replicates). Legacy is the outlier.",
-    },
-    "testrings_wsh": {
-        "issue": "GH #1549 (internal#54)",
-        "reason": _RING_SPLIT + "Here X(a!1).Y(a!1) -> X(a) + Y(a) on an X-Y pair also "
-        "bonded at b. Against bngsim's SSA on BNG2.pl's network, bngsim-NF agrees at 100% of "
-        "points and legacy NFsim at 52% (X_Y_ring about 8,200 against 9,800; 30 "
-        "replicates). Legacy is the outlier.",
-    },
-    "blbr_rings_posner1995": {
-        "issue": "GH #1549",
-        "reason": _SHORT_UTL + "Here 4 molecules, the ring rules' L-R-L-R. " + _POSNER1995,
-    },
-    "bench_blbr_rings_posner1995": {
-        "issue": "GH #1549",
-        "reason": _SHORT_UTL + "Here 4 molecules, the ring rules' L-R-L-R; the model body is "
-        "blbr_rings_posner1995's. " + _POSNER1995,
-    },
-    "ft_clamped_species_strict": {
-        "issue": "legacy NFsim ignores $-clamped species",
-        "reason": "Fixed-species ($A) feature test. Legacy NFsim v1.14.3 silently ignores "
-        "the $ clamp; bngsim enforces it and matches the model's documented analytic answer "
-        "(A_tot=100, B_tot≈500). bngsim is correct; legacy is the wrong oracle.",
-    },
-    "ft_cooperative_binding": {
-        "issue": "GH #1549",
-        "reason": _SHORT_UTL + "Here 2 molecules, L.R, and legacy never re-opens a receptor "
-        "whose second ligand leaves: it ends with all 200 closed, against about 148 closed and "
-        "52 open on BNG2.pl's network. Against bngsim's SSA and run_network's on the network, "
-        "bngsim-NF agrees at 100% of points and legacy NFsim at 28-29% (30 replicates, #1549). "
-        "Legacy given -utl 3, upstream's size + 1, ends with 46-55 open (3 seeds), and given "
-        "-utl 99 agrees at 100%. Legacy is the outlier.",
-    },
-    # A replay night cannot show this DIFF: the archive holds only the 10-replicate
-    # legacy ensemble, which bngsim matched before #1525, so the escalation's
-    # legacy:20:11 rung is archive_unreplayable (REFERENCE_FAILED). A live night
-    # runs it and gets the DIFF this tags.
-    "error": {
-        "issue": "GH #1525",
-        "reason": "Homodimer deleted whole, I(N!1).I(N!1) -> 0 at kd. Legacy NFsim fires "
-        "it once per match, two per dimer, so at 2kd; BNG2.pl's network gives each dimer "
-        "one reaction at kd, and so does bngsim-NF since #1525. At the model's scale 1, "
-        "t = 2400, seeds 1-3: legacy NFsim leaves 13347-13387 dimers, against 13382 at 2kd; "
-        "bngsim-NF 14389-14445 and bngsim-RuleMonkey 14406-14466, against 14420 at kd, "
-        "the model's own initiator_analytical() = I20*exp(-kd*t). Its ODE twin, "
-        "delta() -> 0 at 2*kd, reproduces the legacy rate. Legacy is the outlier.",
-    },
-}
+# None is known against NFsim 2.0.1 (#2173). The ten entries this held against NFsim
+# 1.14.3 were its faults, which NFsim 2 fixed: a bond inside a ring broken by a rule
+# written A.B -> A + B (ode_vs_nf_discrepancy, debug, debug_v3, overlap_rules2,
+# testrings_wsh; upstream #48 and #51), a traversal limit one hop short of a bond made
+# or broken beside a match (blbr_rings_posner1995, bench_blbr_rings_posner1995,
+# ft_cooperative_binding; #52), a $-clamped species left unclamped
+# (ft_clamped_species_strict; #60), and a homodimer deleted whole fired once per match
+# (error; #148). Against NFsim 2.0.1 each passes at 10 replicates, with seeded
+# trajectories equal to bngsim-NF's.
+NF_KNOWN_REF: dict[str, dict] = {}
 
 
 # NF models whose legacy NFsim reference cannot be compared against at all, and
@@ -333,52 +278,90 @@ NF_KNOWN_REF = {
 # and every DIFF escalates to 30 replicates. So neither engine runs: the row is
 # REFERENCE_FAILED with reference_refusal "known_invalid" and the reason.
 #
+# None is known against NFsim 2.0.1 (#2173). The one entry this held against NFsim
+# 1.14.3, AMPK_MTORC1_ULK1_v2, runs right in NFsim 2.0.1 and is in NF_OVER_BUDGET.
+#
 # A record night writes no archive entry for such a model, so the next archive
 # also leaves it out of differential_nf, which builds its NFsim-RuleMonkey jobs
 # from the bng_nf archive (differential_run.nf_jobs). An entry comes out when a
 # valid reference for the model exists.
-NF_INVALID_REF = {
+NF_INVALID_REF: dict[str, dict] = {}
+
+
+# NF models whose legacy NFsim reference is valid, but whose replicates take longer
+# in both engines than the nightly's per-replicate cap (``--rep-timeout``, by default
+# (``--timeout`` - 30 s) / 2 n_rep, 88.5 s at the nightly's 1,800 s) and per-job cap
+# (``--timeout``) allow, so a run could only time out, after taking a worker for the
+# whole cap on every live night. So neither engine runs: the row is REFERENCE_FAILED
+# with reference_refusal "over_budget", which names the budget, not the reference,
+# as what stops the comparison, and the reason gives each engine's measured time.
+# The entry applies whatever caps a run sets; to run such a model under larger
+# ones, take it out. As for NF_INVALID_REF, a record night writes no archive entry
+# for such a model, which also leaves it out of differential_nf. An entry comes out
+# when the model fits the budget.
+NF_OVER_BUDGET = {
     "AMPK_MTORC1_ULK1_v2": {
-        "issue": "#1818",
-        "reason": "Legacy NFsim v1.14.3 stops firing partway through every run of this model "
-        "and repeats that state to t = 10,800: at seeds 1-3 it fires about 500,000 times, "
-        "and nothing changes after t = 504-540. That is the freeze #1818 describes, from a "
-        "rate law read while a firing has its molecules out of the observables "
-        "(RuleWorld/nfsim#115); AMPK_boost_factor() = 1+9*TSC2_S1387_P/TSC2tot is such a "
-        "rate. bngsim-NF froze the same way, every seed between t = 36 and 792, until #1821 "
-        "carried the upstream change; it now runs to t = 10,800 at about 11 million firings "
-        "per replicate, a few minutes each on the nightly's runners. Its old PASS compared "
-        "two frozen ensembles. The NFsim-RuleMonkey comparison (differential_nf) has timed "
-        "out on this model at its 3,000 s cap every night.",
+        "issue": "#2173",
+        "reason": "NFsim 2.0.1 no longer freezes on this model: at seeds 1-3 it runs to "
+        "t = 10,800 at about 11 million firings per replicate, and its trajectories equal "
+        "bngsim-NF's at every point. A replicate takes about 190 s in bngsim-NF and 180 s "
+        "in NFsim on a Xeon E5-2695 v3, so the 10 replicates fit neither the nightly's "
+        "88.5 s per-replicate cap nor its 1,800 s per-job cap. The NFsim-RuleMonkey "
+        "comparison (differential_nf) timed out on this model at its 3,000 s cap every "
+        "night. Until #2173 the model was in NF_INVALID_REF (#1818): legacy NFsim v1.14.3 "
+        "stopped firing partway through every run and repeated that state to t = 10,800, "
+        "from a rate law read while a firing has its molecules out of the observables "
+        "(RuleWorld/nfsim#115; AMPK_boost_factor() = 1+9*TSC2_S1387_P/TSC2tot is such a "
+        "rate). bngsim-NF froze the same way until #1821 carried the upstream change, so "
+        "the row's old PASS compared two frozen ensembles.",
     },
 }
 
+# Each table whose models run neither engine: (table, its name, the row's
+# reference_refusal, what the row's note says, what its comment says).
+_NOT_RUN = (
+    (
+        NF_INVALID_REF,
+        "NF_INVALID_REF",
+        "known_invalid",
+        "the nightly has no usable legacy NFsim reference for this model",
+        "The legacy NFsim reference is not usable for this model",
+    ),
+    (
+        NF_OVER_BUDGET,
+        "NF_OVER_BUDGET",
+        "over_budget",
+        "the legacy NFsim reference for this model is valid but does not fit the nightly's budget",
+        "The legacy NFsim reference for this model does not fit the nightly's budget",
+    ),
+)
 
-def known_invalid_reference(track: str, stem: str) -> dict | None:
-    """The row of a model whose legacy reference is catalogued as unusable, or None.
 
-    A model in ``NF_INVALID_REF`` on the nf track gets ``status="reference_failed"``
-    and ``reference_refusal="known_invalid"``; the caller runs neither engine. The
-    exception text, which a verdict file keeps as the row's note, says so first.
+def not_run_reference(track: str, stem: str) -> dict | None:
+    """The row of a model catalogued to run neither engine, or None.
+
+    On the nf track a model in ``NF_INVALID_REF`` gets ``status="reference_failed"``
+    and ``reference_refusal="known_invalid"`` (no usable legacy reference), and one in
+    ``NF_OVER_BUDGET`` gets ``reference_refusal="over_budget"`` (a valid reference
+    the nightly's budget does not fit). The caller runs neither engine. The exception
+    text, which a verdict file keeps as the row's note, says so first.
     """
     if track != "nf":
         return None
-    art = NF_INVALID_REF.get(stem)
-    if art is None:
-        return None
-    return {
-        "status": "reference_failed",
-        "reference_refusal": "known_invalid",
-        "value": None,
-        "exception": (
-            f"NFsim (legacy): known_invalid: legacy NFsim is no reference for this model "
-            f"({art['issue']}); see NF_INVALID_REF. Neither engine ran."
-        ),
-        "comment": (
-            f"The legacy NFsim reference is known to be wrong for this model: {art['reason']} "
-            "Neither engine ran; unscored."
-        ),
-    }
+    for table, name, refusal, what, why in _NOT_RUN:
+        art = table.get(stem)
+        if art is not None:
+            return {
+                "status": "reference_failed",
+                "reference_refusal": refusal,
+                "value": None,
+                "exception": (
+                    f"NFsim (legacy): {refusal}: {what} ({art['issue']}); see {name}. "
+                    "Neither engine ran."
+                ),
+                "comment": f"{why}: {art['reason']} Neither engine ran; unscored.",
+            }
+    return None
 
 
 # SSA dispositions folded from parity_diff.py's KNOWN_STOCHASTIC_ARTIFACTS (GH #69),
@@ -716,26 +699,35 @@ def _run_escalation(
 # fallback oracle — each keyed by what it was asked for. A later run replays from
 # that record with neither BNG2.pl nor the legacy binary installed. An entry whose
 # inputs no longer match the job (the BNGL's and any injected action block's
-# sha256, replicates, seed base, NF binding mode, how NFsim is called) or whose derived run (interval,
-# steps, molecule limit, segment mode) differs is stale (``archive_stale``); one
+# sha256, replicates, seed base, NF binding mode, how NFsim is called, the
+# BioNetGen that made it) or whose derived run (interval, steps, molecule limit,
+# segment mode) differs is stale (``archive_stale``); one
 # that cannot be read at all is ``archive_unreadable``. A replay that asks for an
 # ensemble the recorded run never ran, or for a failure recorded under a shorter
 # timeout than the replay allows (given longer, the legacy run might have
 # finished), is ``archive_unreplayable``. None is compared: all are
-# REFERENCE_FAILED. Beside the identity, an entry records BioNetGen's version
-# (``reference_version``) and the harness's git revision; a replayed row reports
-# the archived version as the reference's. Recording never changes a live
+# REFERENCE_FAILED. The identity's ``reference_version`` is BioNetGen's: a
+# recording writes the version it ran, and a replay asks for
+# ``_bng_common.REFERENCE_BNG_VERSION``, the nightly's pin, so a move of the pin
+# makes the archive stale by itself. Beside the identity, an entry records the
+# harness's git revision; a replayed row reports the archived version as the
+# reference's. Recording never changes a live
 # verdict: an entry that cannot be written is reported on stderr, and the row is
 # what the live run made it.
 # 2: the file name carries a hash of the key, so two keys that sanitize alike
-# no longer share a file.
-ARCHIVE_FORMAT = 2
+# no longer share a file. 3 (#2173): BioNetGen 2.9.5 (NFsim 2.0.1) replaced 2.9.3
+# (NFsim 1.14.3) as the reference, so an older entry's .net or BNG-XML and its
+# ensembles are another BioNetGen's. Since then the identity names the BioNetGen
+# too, so a later move of the pin needs no new format.
+ARCHIVE_FORMAT = 3
 # How this runner calls the legacy NFsim, part of an NF entry's identity. An entry
 # without it (absent, 1) was recorded with ``-cb`` only for a model with a Species
 # observable, on the raw XML. 2 (#1549): ``-cb`` whenever bngsim blocks same-complex
-# binding, on an XML whose fractional seed counts are rounded half-up. A replay of an
-# older entry is ``archive_stale`` until the archive is re-recorded.
-NF_REFERENCE_CALL = 2
+# binding, on an XML whose fractional seed counts are rounded half-up. 3 (#2173):
+# NFsim 2's call, no flag when bngsim blocks and ``-no-bscb`` when it does not
+# (legacy_nf_flags), on the rounded XML. A replay of an older entry is
+# ``archive_stale`` until the archive is re-recorded.
+NF_REFERENCE_CALL = 3
 
 
 class ArchiveMiss(Exception):
@@ -757,7 +749,9 @@ def _json_bytes(obj) -> np.ndarray:
 
 
 def archive_identity(spec: dict, bngl_text: str) -> dict:
-    """The job's inputs an archived reference is valid for."""
+    """The job's inputs an archived reference is valid for, with the BioNetGen it
+    comes from: the one that runs, or on a replay the nightly's
+    (:func:`_bng_common.archive_reference_version`)."""
     return {
         "format": ARCHIVE_FORMAT,
         "model_id": spec["model_id"],
@@ -768,6 +762,7 @@ def archive_identity(spec: dict, bngl_text: str) -> dict:
         "seed_base": int(spec["seed_base"]),
         "nf_bscb": bool(spec["nf_bscb"]) if spec["track"] == "nf" else None,
         "nf_reference_call": NF_REFERENCE_CALL if spec["track"] == "nf" else None,
+        "reference_version": spec.get("archive_bng_version"),
     }
 
 
@@ -795,8 +790,12 @@ class Legacy:
         self.spec, self.replay, self.record_to = spec, replay, record_to
         self.identity = archive_identity(spec, bngl_text)
         self.meta = {**self.identity, "calls": {}}
+        if replay:
+            # The identity holds the BioNetGen a replay asks for. The row reports the
+            # one the entry recorded, which _load brings with the entry, and none
+            # where there is no usable entry.
+            self.meta["reference_version"] = None
         if record_to:
-            self.meta["reference_version"] = versions.bng_version(spec.get("bng2_pl"))
             self.meta["harness_git_rev"] = git_rev(str(HERE))
         self.arrays: dict[str, tuple] = {}
         self.stale = ""
@@ -953,7 +952,11 @@ class Legacy:
                 got = json.loads(bytes(z["meta"]).decode())
                 changed = [k for k in self.identity if got.get(k) != self.identity[k]]
                 if changed:
-                    self._refuse("archive_stale", f"the job's {', '.join(changed)} changed")
+                    self._refuse(
+                        "archive_stale",
+                        f"the job's {', '.join(changed)} changed"
+                        + bc.reference_version_change(got, self.identity),
+                    )
                     return
                 arrays = {}
                 for i, key in enumerate(got["calls"]):
@@ -1038,7 +1041,7 @@ def _legacy_stoch_ensemble(
         out_prefix=out_prefix,
         timeout=timeout,
         gml=spec.get("gml"),
-        complex_bookkeeping=spec.get("nf_complex_bookkeeping", False),
+        flags=spec.get("nf_flags", ()),
         round_seeds=True,
     )
 
@@ -1085,12 +1088,13 @@ def _worker(spec: dict, q) -> None:
         q.put(res)
         return
 
-    # A catalogued unusable reference (NF_INVALID_REF): nothing to compare, so
-    # neither engine runs and no archive entry is read or written (which also
-    # leaves the model out of the next archive's differential_nf jobs).
-    invalid = known_invalid_reference(track, bngl_path.stem)
-    if invalid is not None:
-        res.update(invalid)
+    # A catalogued unusable reference (NF_INVALID_REF), or one the budget does not
+    # fit (NF_OVER_BUDGET): nothing to compare, so neither engine runs and no
+    # archive entry is read or written (which also leaves the model out of the
+    # next archive's differential_nf jobs).
+    not_run = not_run_reference(track, bngl_path.stem)
+    if not_run is not None:
+        res.update(not_run)
         res["timing"] = _with_settings({"warmup": warmup})
         q.put(res)
         return
@@ -1199,7 +1203,7 @@ def _worker(spec: dict, q) -> None:
         if sspec.get("steps") is None:
             multiseg = False
         if track == "nf":
-            nf_run_settings(sspec, spec["nf_bscb"], bngl_text)
+            nf_run_settings(sspec, spec["nf_bscb"])
         rep_timeout = spec["rep_timeout"]
         legacy.check_run(sspec, multiseg)
 
@@ -1677,11 +1681,13 @@ def main() -> int:
         choices=["on", "off"],
         default="on",
         help="NF only: bngsim block_same_complex_binding (default on, bngsim's default and "
-        "BNG2.pl's network semantics; the legacy NFsim then gets -cb, which blocks the same "
-        "way). 'off' is for timing only: bngsim runs without blocking, and legacy NFsim "
-        "without -cb unless a Species observable needs it, which then blocks there. "
-        "bngsim's vendored NFsim then also stops enforcing product molecularity, as "
-        "legacy NFsim does.",
+        "BNG2.pl's network semantics; the legacy NFsim 2 then gets no flag, since it blocks "
+        "the same way by default). 'off' is for timing only, not a parity check: bngsim "
+        "then lets a bimolecular rule bind within one complex but still refuses a firing "
+        "of A.B -> A + B that leaves A and B in one complex, while the legacy NFsim gets "
+        "-no-bscb, which turns off both of its checks. NFsim 2 has no call that matches "
+        "bngsim's off mode, so on a model where such a rule can break a bond inside a "
+        "ring (overlap_rules2, for one) the two engines run different dynamics.",
     )
     ap.add_argument("--limit", type=int, default=0, help="Max jobs after filtering (0=all).")
     ap.add_argument("--models", default="", help="Comma-separated model_id filter.")
@@ -1711,6 +1717,11 @@ def main() -> int:
 
     track = args.track
     bng2_pl, legacy_bin = (None, None) if args.reference_archive else _resolve_bng_tools(track)
+    # The BioNetGen an archive entry names: the one that runs, or on a replay the
+    # nightly's pin, so an entry another BioNetGen recorded is stale.
+    archive_bng_version = bc.archive_reference_version(
+        bng2_pl, replay=bool(args.reference_archive)
+    )
     legacy_label = TRACKS[track]["legacy_label"]
 
     jobs_path = Path(args.jobs).resolve()
@@ -1793,6 +1804,7 @@ def main() -> int:
                 "inject": bc.injected_action_block(j.overrides),
                 "reference_archive": args.reference_archive or None,
                 "write_reference_archive": args.write_reference_archive or None,
+                "archive_bng_version": archive_bng_version,
             }
         )
 
@@ -1953,14 +1965,15 @@ def main() -> int:
                 "NF: bngsim runs at block_same_complex_binding="
                 + (
                     "True (its default, BNG2.pl's network semantics), and the legacy "
-                    "NFsim v1.14.3 gets -cb, which blocks same-complex binding the same "
-                    "way (#1549). The legacy run reads the XML with fractional seed counts "
-                    "rounded half-up, as bngsim's engines read it (GH #51). Models where "
-                    "legacy NFsim is still the outlier against an independent oracle are "
-                    "tagged KNOWN REF (NF_KNOWN_REF)."
+                    "NFsim 2 blocks same-complex binding the same way by default "
+                    "(#1549, #2173). The legacy run reads the XML with fractional seed "
+                    "counts rounded half-up, as bngsim's engines read it (GH #51). Models "
+                    "where legacy NFsim is still the outlier against an independent oracle "
+                    "are tagged KNOWN REF (NF_KNOWN_REF)."
                     if nf_bscb
-                    else "False, and the legacy NFsim runs without -cb unless a Species "
-                    "observable needs it."
+                    else "False, and the legacy NFsim runs with -no-bscb, which also drops the "
+                    "product check bngsim keeps: off mode is for timing only, not a parity "
+                    "check (legacy_nf_flags)."
                 )
                 if track == "nf"
                 else ""

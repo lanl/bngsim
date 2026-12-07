@@ -38,6 +38,7 @@ def _spec(tmp_path, **change):
         "seed_base": 1,
         "nf_bscb": True,
         "inject": None,
+        "archive_bng_version": bsr.bc.REFERENCE_BNG_VERSION,
         **change,
     }
 
@@ -160,15 +161,85 @@ def test_keys_that_sanitize_alike_get_their_own_files(tmp_path):
     )
 
 
-def test_a_replay_names_the_bng_version_the_entry_recorded(tmp_path, monkeypatch):
-    monkeypatch.setattr(bsr.versions, "bng_version", lambda bng2_pl=None: "2.9.3")
+def test_a_replay_names_the_bng_version_the_entry_recorded(tmp_path):
     spec = _spec(tmp_path)
     arch = _record(tmp_path, spec)
-    monkeypatch.setattr(bsr.versions, "bng_version", lambda bng2_pl=None: None)  # none here
     replay = bsr.Legacy(spec, "the model", replay=arch)
-    assert replay.reference_version == "2.9.3"
+    assert replay.stale == ""
+    assert replay.reference_version == bsr.bc.REFERENCE_BNG_VERSION
     *_ens, timing = replay.call("legacy:10:1", pytest.fail)
-    assert timing["reference_version"] == "2.9.3" and timing["replayed_from_archive"] is True
+    assert timing["reference_version"] == bsr.bc.REFERENCE_BNG_VERSION
+    assert timing["replayed_from_archive"] is True
+
+
+@pytest.mark.parametrize("track", ["ssa", "nf"])
+def test_an_entry_another_bionetgen_recorded_is_stale(tmp_path, track):
+    """The identity names the BioNetGen that recorded the entry, and a replay asks
+    for the nightly's (#2173). An archive recorded with the parity group's 2.9.3,
+    or kept across a move of the pin, is no reference for this one."""
+    arch = _record(tmp_path, _spec(tmp_path, track=track, archive_bng_version="2.9.3"))
+    replay = bsr.Legacy(_spec(tmp_path, track=track), "the model", replay=arch)
+    assert replay.stale == (
+        "the job's reference_version changed (recorded with BioNetGen 2.9.3; the reference "
+        f"is {bsr.bc.REFERENCE_BNG_VERSION})"
+    )
+    assert replay.refusal == "archive_stale"
+    with pytest.raises(bsr.ArchiveMiss):
+        replay.build(lambda: pytest.fail("built on a replay"), tmp_path, ".net")
+    # The row does not claim the pinned BioNetGen for an entry it could not use.
+    assert replay.reference_version is None
+
+
+def test_a_replay_with_no_usable_entry_names_no_bionetgen(tmp_path):
+    """A replay asks for the pinned BioNetGen, but only an entry it reads says which
+    BioNetGen made the reference: with none, the row's version is None."""
+    spec = _spec(tmp_path)
+    assert bsr.Legacy(spec, "the model", replay=tmp_path / "empty").reference_version is None
+    path = bsr._archive_file(tmp_path / "arch", spec["key"])
+    path.parent.mkdir()
+    path.write_bytes(b"not an npz")
+    unreadable = bsr.Legacy(spec, "the model", replay=tmp_path / "arch")
+    assert unreadable.refusal == "archive_unreadable"
+    assert unreadable.reference_version is None
+
+
+def test_a_replay_asks_for_the_pinned_bionetgen_and_a_recording_names_its_own(tmp_path):
+    root = tmp_path / "BioNetGen-2.9.3"
+    root.mkdir()
+    (root / "VERSION").write_text("2.9.3\n")
+    (root / "BNG2.pl").write_text("")
+    bng2_pl = str(root / "BNG2.pl")
+    assert bsr.bc.archive_reference_version(bng2_pl, replay=False) == "2.9.3"
+    assert bsr.bc.archive_reference_version(None, replay=True) == bsr.bc.REFERENCE_BNG_VERSION
+    assert bsr.bc.archive_reference_version(bng2_pl, replay=True) == bsr.bc.REFERENCE_BNG_VERSION
+
+
+def test_the_committed_bng_archives_are_the_pinned_bionetgen_s():
+    """A move of the pin without a new archive would leave every bng replay row
+    archive_stale, and an archive recorded with another BioNetGen, or with none
+    named, would too: the committed manifest must name the pinned one alone."""
+    manifest = json.loads((HERE.parent / "nightly" / "reference_archive.json").read_text())
+    bng = {
+        r["id"]: r["reference_versions"]
+        for r in manifest["records"]
+        if r.get("reference_engine") == "bng"
+    }
+    assert set(bng) == {"bng_ode", "bng_ssa", "bng_nf"}
+    for suite, recorded in bng.items():
+        assert recorded == [bsr.bc.REFERENCE_BNG_VERSION], (suite, recorded)
+
+
+def test_the_pinned_bionetgen_is_the_one_the_nightly_fetches():
+    """REFERENCE_BNG_VERSION and the workflow's BNG_URL move together, or every
+    replay is stale (the pin moved, the constant did not) or a stale archive
+    replays (the reverse)."""
+    import re
+
+    workflow = HERE.parent.parent / ".github" / "workflows" / "nightly-parity.yml"
+    urls = re.findall(r"^\s*BNG_URL:\s*(\S+)", workflow.read_text(), re.M)
+    assert len(urls) == 1, urls
+    ver = bsr.bc.REFERENCE_BNG_VERSION
+    assert urls[0].endswith(f"/BioNetGen-{ver}/BioNetGen-{ver}-linux.tar.gz"), urls[0]
 
 
 def test_a_failed_write_never_reads_as_the_legacy_run_failing(tmp_path, capsys):
@@ -236,8 +307,21 @@ _E2E = ",".join(
 
 
 def _bng_tools() -> bool:
-    root = Path(os.environ.get("BNGPATH", "/nonexistent"))
-    return (root / "BNG2.pl").is_file() and (root / "bin" / "run_network").is_file()
+    """BNG2.pl and run_network of the BioNetGen the runner resolves."""
+    from _core import resolve_bng
+
+    r = resolve_bng()
+    return r.ok and (r.root / "bin" / "run_network").is_file()
+
+
+def _bng_is_the_pinned_one() -> bool:
+    """A replay asks for the nightly's BioNetGen, so only a recording made with it
+    replays (an older one is archive_stale, as the unit tests above check). The
+    BioNetGen is the one the runner resolves, $BNG2_PL before $BNGPATH."""
+    from _core import resolve_bng
+
+    r = resolve_bng()
+    return r.ok and bsr.versions.bng_version(str(r.bng2_pl)) == bsr.bc.REFERENCE_BNG_VERSION
 
 
 def _run(tmp_path, *args, env=None):
@@ -271,7 +355,9 @@ def _run(tmp_path, *args, env=None):
 def test_a_replay_without_bng_reproduces_the_live_verdicts(tmp_path):
     pytest.importorskip("bngsim")
     if not _bng_tools() or shutil.which("perl") is None:
-        pytest.skip("BioNetGen not available (set BNGPATH)")
+        pytest.skip("BioNetGen not available (set BNGPATH or BNG2_PL)")
+    if not _bng_is_the_pinned_one():
+        pytest.skip(f"a replayable recording needs BioNetGen {bsr.bc.REFERENCE_BNG_VERSION}")
     if not all((_BNG / "models" / m).is_file() for m in _E2E.split(",")):
         pytest.skip("BNG corpus not in this checkout")
     arch = tmp_path / "arch"
@@ -279,7 +365,10 @@ def test_a_replay_without_bng_reproduces_the_live_verdicts(tmp_path):
     assert len(list(arch.glob("*.npz"))) == len(live) == 4
     # Neither BNG2.pl nor run_network can be found by the replay or its workers.
     replay = _run(
-        tmp_path, "--reference-archive", str(arch), env={**os.environ, "BNGPATH": "/nonexistent"}
+        tmp_path,
+        "--reference-archive",
+        str(arch),
+        env={**{k: v for k, v in os.environ.items() if k != "BNG2_PL"}, "BNGPATH": "/nonexistent"},
     )
     assert set(replay) == set(live)
     for model_id, row in live.items():

@@ -97,7 +97,7 @@ REDISTRIBUTABLE = frozenset({"CC0-1.0", "CC-BY-4.0", "MIT"})
 # license, which goes along at the path NOTICE names.
 NOTICES = ("NOTICE", "third_party/rulemonkey/LICENSE")
 
-# An entry's file name, as every runner's _archive_file writes it (ARCHIVE_FORMAT 2):
+# An entry's file name, as every runner's _archive_file writes it (since ARCHIVE_FORMAT 2):
 # the sanitized key and 12 hex digits of its sha256.
 _ENTRY = re.compile(r"[A-Za-z0-9._-]+-[0-9a-f]{12}\.npz")
 

@@ -1,11 +1,14 @@
-"""#1818: an NF model whose legacy NFsim reference cannot be compared against.
+"""#1818, #2173: NF models the nightly runs neither engine on.
 
-Legacy NFsim v1.14.3 stops firing partway through every run of
+Legacy NFsim v1.14.3 stopped firing partway through every run of
 AMPK_MTORC1_ULK1_v2, and bngsim-NF did too until #1821. The nightly's PASS on
-that row compared two frozen ensembles. ``NF_INVALID_REF`` records such a model:
-its row is REFERENCE_FAILED with ``reference_refusal="known_invalid"`` and the
-reason, and neither engine runs. These tests pin the catalogue, the row and the
-worker's early return without running any engine.
+that row compared two frozen ensembles, and ``NF_INVALID_REF`` held the model:
+its row was REFERENCE_FAILED with ``reference_refusal="known_invalid"``. NFsim 2.0.1
+runs it to the end, as bngsim-NF does, but neither finishes 10 replicates within the
+nightly's caps (#2173). So the model is now in ``NF_OVER_BUDGET``, whose rows are
+REFERENCE_FAILED with ``reference_refusal="over_budget"``: the reference is valid, the
+budget is what stops the comparison. These tests pin both catalogues, the rows and
+the worker's early return without running any engine.
 """
 
 from __future__ import annotations
@@ -33,38 +36,56 @@ def _nf_job_stems() -> dict[str, list[str]]:
     return stems
 
 
-def test_ampk_is_catalogued_with_the_freeze_and_its_evidence():
-    art = bsr.NF_INVALID_REF.get(AMPK)
+def test_ampk_is_catalogued_over_budget_with_its_evidence():
+    art = bsr.NF_OVER_BUDGET.get(AMPK)
     assert art is not None
-    assert art["issue"] == "#1818"
-    # The entry says what is wrong with the reference and what changed in bngsim.
-    for fact in ("Legacy NFsim", "#1821", "two frozen ensembles"):
+    assert art["issue"] == "#2173"
+    # The entry says that NFsim 2.0.1 runs the model, what each engine costs against
+    # which cap, and why the model was in NF_INVALID_REF before.
+    for fact in ("NFsim 2.0.1", "190 s", "180 s", "88.5 s", "1,800 s", "#1818", "#1821"):
         assert fact in art["reason"], fact
+    # A valid reference is not catalogued as an invalid one (#2173).
+    assert AMPK not in bsr.NF_INVALID_REF
 
 
-def test_every_entry_names_one_nf_job_and_is_not_also_a_known_ref():
+def test_every_entry_names_one_nf_job_and_is_in_one_table():
     """A stale entry, or one that matches two models, would hide a row silently."""
     stems = _nf_job_stems()
-    for stem in bsr.NF_INVALID_REF:
-        assert len(stems.get(stem, [])) == 1, (stem, stems.get(stem))
-        assert stem not in bsr.NF_KNOWN_REF, stem
+    tables = (bsr.NF_INVALID_REF, bsr.NF_OVER_BUDGET, bsr.NF_KNOWN_REF)
+    for table in tables[:2]:
+        for stem in table:
+            assert len(stems.get(stem, [])) == 1, (stem, stems.get(stem))
+            assert sum(stem in t for t in tables) == 1, stem
 
 
-def test_the_row_is_reference_failed_and_its_note_says_why():
-    row = bsr.known_invalid_reference("nf", AMPK)
+def test_an_over_budget_row_is_reference_failed_and_its_note_says_why():
+    row = bsr.not_run_reference("nf", AMPK)
     assert row is not None
     assert bsr._OUTCOME[row["status"]] is Outcome.REFERENCE_FAILED
-    assert row["reference_refusal"] == "known_invalid"
+    assert row["reference_refusal"] == "over_budget"
     assert row["value"] is None
     # A verdict file keeps the first 200 characters of the exception as the note.
-    assert "known_invalid" in row["exception"][:200] and "#1818" in row["exception"][:200]
-    assert "Neither engine ran" in row["exception"][:200]
-    assert bsr.NF_INVALID_REF[AMPK]["reason"] in row["comment"]
+    note = row["exception"][:200]
+    assert "over_budget" in note and "#2173" in note and "NF_OVER_BUDGET" in note
+    assert "known_invalid" not in note and "valid" in note
+    assert "Neither engine ran" in note
+    assert bsr.NF_OVER_BUDGET[AMPK]["reason"] in row["comment"]
+
+
+def test_an_invalid_reference_row_is_still_known_invalid(monkeypatch):
+    monkeypatch.setitem(bsr.NF_INVALID_REF, "m", {"issue": "#1", "reason": "It froze."})
+    row = bsr.not_run_reference("nf", "m")
+    assert bsr._OUTCOME[row["status"]] is Outcome.REFERENCE_FAILED
+    assert row["reference_refusal"] == "known_invalid"
+    note = row["exception"][:200]
+    assert "known_invalid" in note and "#1" in note and "NF_INVALID_REF" in note
+    assert "Neither engine ran" in note
+    assert "It froze." in row["comment"]
 
 
 def test_only_a_catalogued_model_on_the_nf_track_is_refused():
-    assert bsr.known_invalid_reference("ssa", AMPK) is None
-    assert bsr.known_invalid_reference("nf", "some_other_model") is None
+    assert bsr.not_run_reference("ssa", AMPK) is None
+    assert bsr.not_run_reference("nf", "some_other_model") is None
 
 
 def test_the_worker_runs_neither_engine_nor_reads_the_archive(tmp_path, monkeypatch):
@@ -99,7 +120,7 @@ def test_the_worker_runs_neither_engine_nor_reads_the_archive(tmp_path, monkeypa
     bsr._worker(spec, Q())
     assert len(out) == 1
     assert out[0]["status"] == "reference_failed"
-    assert out[0]["reference_refusal"] == "known_invalid"
+    assert out[0]["reference_refusal"] == "over_budget"
     assert out[0]["model_id"] == spec["model_id"]
     assert set(out[0]["timing"]) == {"warmup"}  # no build, no ensemble
 
@@ -111,7 +132,7 @@ def test_the_committed_baseline_holds_the_row_the_nightly_extracts():
     import verdicts
 
     model_id = f"original/bngl_models/my_models/ode/{AMPK}.bngl"
-    row = bsr.known_invalid_reference("nf", AMPK)
+    row = bsr.not_run_reference("nf", AMPK)
     report = {
         "results": [
             {
@@ -138,6 +159,15 @@ def test_the_matrix_does_not_show_bngsim_as_run():
     leg_cell = gbm.render_legacy_stoch_cell("REFERENCE_FAILED", timing, "nf", "NFsim")
     assert "NOT RUN" in bn_cell and "verdict-pass" not in bn_cell
     assert "bngsim ran fine" not in leg_cell and "neither engine ran" in leg_cell
+    assert "no usable NFsim reference" in leg_cell
+    # An over-budget row says it is the budget, not the reference.
+    bn_cell = gbm.render_bngsim_stoch_cell("REFERENCE_FAILED", timing, "nf", None, "over_budget")
+    leg_cell = gbm.render_legacy_stoch_cell(
+        "REFERENCE_FAILED", timing, "nf", "NFsim", None, "over_budget"
+    )
+    assert "NOT RUN" in bn_cell and "budget" in bn_cell and "no usable" not in bn_cell
+    assert "budget" in leg_cell and "no usable" not in leg_cell
+    assert "neither engine ran" in leg_cell
     # A row where bngsim did run and the legacy engine errored still reads as before.
     ran = {"bngsim": {"rep_median_sec": 1.0, "n_rep": 10}}
     assert "NOT RUN" not in gbm.render_bngsim_stoch_cell("REFERENCE_FAILED", ran, "nf")

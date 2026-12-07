@@ -1,19 +1,19 @@
-"""How bng_stoch_run calls the legacy NFsim (issue #1549).
+"""How bng_stoch_run calls the legacy NFsim (issues #1549, #2173).
 
 bngsim runs network-free with same-complex binding blocked, as BNG2.pl's network
-does, and reads a fractional seed count rounded half-up (GH #51). Legacy NFsim
-v1.14.3 blocks only under ``-cb`` (its ``-cb`` and ``-bscb`` set one flag), which
-BNG2.pl's ``simulate_nf`` passes by default, and truncates a fractional count. The
-harness gave it ``-cb`` only for a Species observable and the raw XML, so 14 of the
-15 unexplained network-free DIFFs in 0.17.0's sweep were the harness's, not
-bngsim's. These tests pin the legacy call: ``-cb`` whenever bngsim blocks, and the
-XML with bngsim's seed counts.
+does, and reads a fractional seed count rounded half-up (GH #51). NFsim truncates a
+fractional count. NFsim 1.14.3 (BioNetGen 2.9.3) blocked only under ``-cb``, and
+the harness gave it ``-cb`` only for a Species observable and the raw XML, so 14 of
+the 15 unexplained network-free DIFFs in 0.17.0's sweep were the harness's, not
+bngsim's (#1549). NFsim 2 (BioNetGen 2.9.4 and later) blocks by default, ``-cb``
+and ``-bscb`` change nothing, and ``-no-bscb`` turns blocking off (#2173). These
+tests pin the legacy call: no flag when bngsim blocks, ``-no-bscb`` when it does
+not, NFsim 2 or later, and the XML with bngsim's seed counts.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -95,12 +95,51 @@ end model
 _MOLECULES_OBS = _SPECIES_OBS.replace("Species  Free", "Molecules  Free")
 
 
-def test_legacy_gets_cb_whenever_bngsim_blocks_same_complex_binding():
-    assert bsr.legacy_cb(_MOLECULES_OBS, True) is True
-    assert bsr.legacy_cb(_SPECIES_OBS, True) is True
-    # Blocking off (a timing comparison): -cb only where a Species observable needs it.
-    assert bsr.legacy_cb(_MOLECULES_OBS, False) is False
-    assert bsr.legacy_cb(_SPECIES_OBS, False) is True
+def test_legacy_gets_no_flag_when_bngsim_blocks_and_no_bscb_when_it_does_not():
+    """NFsim 2 blocks by default, and a Species observable turns on its complex
+    tracking by itself: -cb would only restate the default. Blocking off (a timing
+    comparison) is -no-bscb, which NFsim 2 refuses beside -cb."""
+    assert bsr.legacy_nf_flags(True) == []
+    assert bsr.legacy_nf_flags(False) == ["-no-bscb"]
+
+
+def _fake_nfsim_binary(tmp_path: Path, banner: str) -> str:
+    exe = tmp_path / "NFsim"
+    exe.write_text(f"#!/bin/sh\necho '{banner}'\n")
+    exe.chmod(0o755)
+    return str(exe)
+
+
+def test_nfsim_version_reads_the_banner(tmp_path):
+    assert bc.nfsim_version(_fake_nfsim_binary(tmp_path, "starting NFsim v2.0.1...")) == "2.0.1"
+    assert bc.nfsim_version(_fake_nfsim_binary(tmp_path, "no version here")) is None
+    assert bc.nfsim_version(str(tmp_path / "missing")) is None
+
+
+@pytest.mark.parametrize(
+    "banner,refused",
+    [
+        ("starting NFsim v1.14.3...", True),
+        ("starting NFsim v2.0.1...", False),
+        ("not NFsim", True),
+    ],
+)
+def test_the_nf_track_refuses_an_nfsim_before_2(tmp_path, monkeypatch, banner, refused):
+    """The call is written for NFsim 2's defaults: NFsim 1.14.3 without -cb would
+    bind within complexes bngsim keeps apart, so it is refused, not run."""
+    (tmp_path / "bin").mkdir()
+    shutil.move(_fake_nfsim_binary(tmp_path, banner), tmp_path / "bin" / "NFsim")
+    (tmp_path / "BNG2.pl").write_text("")
+    monkeypatch.setattr(
+        bsr,
+        "require_bng",
+        lambda *_a: SimpleNamespace(root=tmp_path, bng2_pl=tmp_path / "BNG2.pl"),
+    )
+    if refused:
+        with pytest.raises(SystemExit, match="NFsim 2 or later"):
+            bsr._resolve_bng_tools("nf")
+    else:
+        assert bsr._resolve_bng_tools("nf")[1] == str(tmp_path / "bin" / "NFsim")
 
 
 def _fake_nfsim(calls):
@@ -120,28 +159,32 @@ def _fake_nfsim(calls):
     return run
 
 
-def test_nfsim_run_gives_the_rounded_xml_and_cb(tmp_path, monkeypatch):
+def test_nfsim_run_gives_the_rounded_xml_and_the_flags(tmp_path, monkeypatch):
     calls: list[list[str]] = []
     monkeypatch.setattr(bc.subprocess, "run", _fake_nfsim(calls))
     xml = _xml(tmp_path, 421.5498)
     kw = dict(t_end=1.0, n_steps=1, n_rep=2, seed_base=1, timeout=10.0)
-    _t, obs, names, _ = bc.nfsim_run(
-        xml, "NFsim", out_prefix=str(tmp_path / "leg"), complex_bookkeeping=True, **kw
-    )
+    _t, obs, names, _ = bc.nfsim_run(xml, "NFsim", out_prefix=str(tmp_path / "leg"), **kw)
     assert names == ["X_total"] and obs[:, 0, 0].tolist() == [422.0, 422.0]
-    assert all("-cb" in c and c[c.index("-xml") + 1] != str(xml) for c in calls)
+    assert all(c[c.index("-xml") + 1] != str(xml) for c in calls)
+    assert not any({"-cb", "-bscb", "-no-bscb"} & set(c) for c in calls)
+    # The binding mode's flags go to every replicate, before -o.
+    calls.clear()
+    bc.nfsim_run(xml, "NFsim", out_prefix=str(tmp_path / "nb"), flags=["-no-bscb"], **kw)
+    assert len(calls) == 2 and all(c[-3:] == ["-no-bscb", "-o", c[-1]] for c in calls)
     # round_seeds=False hands NFsim the XML as BNG2.pl wrote it.
     calls.clear()
     _t, obs, _n, _ = bc.nfsim_run(
         xml, "NFsim", out_prefix=str(tmp_path / "raw"), round_seeds=False, **kw
     )
     assert obs[:, 0, 0].tolist() == [421.5498, 421.5498]
-    assert all("-cb" not in c and c[c.index("-xml") + 1] == str(xml) for c in calls)
+    assert all(c[c.index("-xml") + 1] == str(xml) for c in calls)
 
 
 def test_an_nf_entry_recorded_with_the_old_legacy_call_is_stale(tmp_path, monkeypatch):
-    """An archived legacy NFsim run made before #1549 (no -cb, raw XML) is not a
-    reference for the call the harness now makes: a replay refuses it."""
+    """An archived legacy NFsim run made with an older call (before #1549: no -cb,
+    raw XML; before #2173: NFsim 1.14.3's -cb) is not a reference for the call the
+    harness now makes: a replay refuses it."""
     spec = {
         "key": "m.bngl:nf",
         "model_id": "m.bngl",
@@ -152,7 +195,8 @@ def test_an_nf_entry_recorded_with_the_old_legacy_call_is_stale(tmp_path, monkey
         "inject": None,
     }
     arch = tmp_path / "arch"
-    monkeypatch.setattr(bsr, "NF_REFERENCE_CALL", None)  # what an older entry holds
+    assert bsr.NF_REFERENCE_CALL == 3
+    monkeypatch.setattr(bsr, "NF_REFERENCE_CALL", 2)  # what a #1549 entry holds
     bsr.Legacy(spec, "the model", record_to=arch).check_run(
         {"t_start": 0.0, "t_end": 1.0, "n_steps": 4}, False
     )
@@ -160,18 +204,41 @@ def test_an_nf_entry_recorded_with_the_old_legacy_call_is_stale(tmp_path, monkey
     assert bsr.Legacy(spec, "the model", replay=arch).stale == (
         "the job's nf_reference_call changed"
     )
-    # An SSA entry's identity does not carry it, so SSA archives stay valid.
+    # An SSA entry's identity does not carry it.
     ssa = {**spec, "key": "m.bngl:ssa", "track": "ssa"}
     assert bsr.archive_identity(ssa, "the model")["nf_reference_call"] is None
 
 
+@pytest.mark.parametrize("track", ["nf", "ssa"])
+def test_an_entry_recorded_against_bionetgen_2_9_3_is_stale(tmp_path, monkeypatch, track):
+    """ARCHIVE_FORMAT 3 is BioNetGen 2.9.5's archive (#2173): a format-2 entry holds
+    2.9.3's .net or BNG-XML and ensembles, so a replay refuses it on both tracks."""
+    spec = {
+        "key": f"m.bngl:{track}",
+        "model_id": "m.bngl",
+        "track": track,
+        "n_rep": 10,
+        "seed_base": 1,
+        "nf_bscb": True,
+        "inject": None,
+    }
+    arch = tmp_path / "arch"
+    assert bsr.ARCHIVE_FORMAT == 3
+    monkeypatch.setattr(bsr, "ARCHIVE_FORMAT", 2)
+    bsr.Legacy(spec, "the model", record_to=arch).check_run(
+        {"t_start": 0.0, "t_end": 1.0, "n_steps": 4}, False
+    )
+    monkeypatch.undo()
+    assert bsr.Legacy(spec, "the model", replay=arch).stale == "the job's format changed"
+
+
 # --------------------------------------------------------------------------- #
-# End to end, against BioNetGen 2.9.3's NFsim
+# End to end, against NFsim 2 (BioNetGen 2.9.4 or later)
 # --------------------------------------------------------------------------- #
 # A ring-former: A(r) + A(l) closes chains into rings unless same-complex binding
 # is blocked, and legacy NFsim without -cb then breaks ring bonds through the "+"
-# product, so its conserved A_total drifts above 30. Measured before #1549: 21% of
-# points agreed, after: 100%.
+# product, so its conserved A_total drifts above 30. Measured against NFsim 1.14.3
+# before #1549: 21% of points agreed, after: 100%.
 _RING = """begin model
 begin parameters
   kf  0.5
@@ -196,7 +263,8 @@ simulate({method=>"nf",t_end=>40,n_steps=>40})
 end actions
 """
 # A fractional seed: bngsim seeds 31 A, legacy NFsim on the raw XML 30, so A_total
-# differs at every point. Measured before #1549: 50% of points agreed, after: 100%.
+# differs at every point. Measured against NFsim 1.14.3 before #1549: 50% of points
+# agreed, after: 100%.
 _FRACTIONAL = """begin model
 begin parameters
   A0  30.6
@@ -226,14 +294,20 @@ end actions
 
 
 def _nfsim_available() -> bool:
-    root = Path(os.environ.get("BNGPATH", "/nonexistent"))
-    return (root / "BNG2.pl").is_file() and (root / "bin" / "NFsim").is_file()
+    """The NFsim of the BioNetGen the runner resolves ($BNG2_PL before $BNGPATH)."""
+    from _core import resolve_bng
+
+    r = resolve_bng()
+    if not r.ok or not (r.root / "bin" / "NFsim").is_file():
+        return False
+    ver = bc.nfsim_version(str(r.root / "bin" / "NFsim"))
+    return ver is not None and int(ver.split(".")[0]) >= bsr.NFSIM_MIN_MAJOR
 
 
 def test_ring_former_and_fractional_seed_pass_against_legacy_nfsim(tmp_path):
     pytest.importorskip("bngsim")
     if not _nfsim_available() or shutil.which("perl") is None:
-        pytest.skip("BioNetGen not available (set BNGPATH)")
+        pytest.skip("BioNetGen 2.9.4 or later not available (set BNGPATH or BNG2_PL)")
     models = tmp_path / "models" / "t"
     models.mkdir(parents=True)
     jobs = []
@@ -330,14 +404,17 @@ def test_the_ode_runner_also_only_extends_its_default_cap():
 # --------------------------------------------------------------------------- #
 # The worker's wiring, without BNG2.pl
 # --------------------------------------------------------------------------- #
-def test_an_nf_run_spec_gives_legacy_cb_whenever_bngsim_blocks():
-    sspec = bsr.nf_run_settings({"t_start": 5.0}, True, _MOLECULES_OBS)
-    assert sspec == {"t_start": 0.0, "nf_bscb": True, "nf_complex_bookkeeping": True}
-    off = bsr.nf_run_settings({"t_start": 0.0}, False, _MOLECULES_OBS)
-    assert (off["nf_bscb"], off["nf_complex_bookkeeping"]) == (False, False)
+def test_an_nf_run_spec_gives_the_legacy_run_its_binding_flags():
+    sspec = bsr.nf_run_settings({"t_start": 5.0}, True)
+    assert sspec == {"t_start": 0.0, "nf_bscb": True, "nf_flags": []}
+    off = bsr.nf_run_settings({"t_start": 0.0}, False)
+    assert (off["nf_bscb"], off["nf_flags"]) == (False, ["-no-bscb"])
 
 
-def test_the_legacy_ensemble_passes_cb_and_rounded_seeds_to_nfsim(monkeypatch):
+@pytest.mark.parametrize("nf_bscb,flags", [(True, []), (False, ["-no-bscb"])])
+def test_the_legacy_ensemble_passes_the_flags_and_rounded_seeds_to_nfsim(
+    monkeypatch, nf_bscb, flags
+):
     seen = {}
 
     def fake(xml, nfsim_bin, **kw):
@@ -345,15 +422,15 @@ def test_the_legacy_ensemble_passes_cb_and_rounded_seeds_to_nfsim(monkeypatch):
         return np.zeros(2), np.zeros((1, 2, 1)), ["X"], {}
 
     monkeypatch.setattr(bsr.bc, "nfsim_run", fake)
-    sspec = bsr.nf_run_settings({"t_end": 1.0, "n_steps": 1}, True, _MOLECULES_OBS)
+    sspec = bsr.nf_run_settings({"t_end": 1.0, "n_steps": 1}, nf_bscb)
     bsr._legacy_stoch_ensemble("nf", "m.xml", sspec, "NFsim", 10, 1, "leg", 60.0)
-    assert seen["complex_bookkeeping"] is True and seen["round_seeds"] is True
+    assert seen["flags"] == flags and seen["round_seeds"] is True
 
 
-def test_the_worker_gives_the_legacy_run_cb_and_rounded_seeds(tmp_path, monkeypatch):
+def test_the_worker_gives_the_legacy_run_its_flags_and_rounded_seeds(tmp_path, monkeypatch):
     """The worker itself, in process: BNG2.pl's XML build and the legacy NFsim run
-    are stubbed, bngsim runs for real. A model with no Species observable, and a
-    fractional seed, gets -cb and rounded seeds on the legacy side."""
+    are stubbed, bngsim runs for real. A blocking run of a model with a fractional
+    seed gives the legacy side no binding flag and rounded seeds."""
     _bngsim_seed_count(_FIXTURE)  # skips without bngsim's NFsim
     bngl = tmp_path / "m.bngl"
     bngl.write_text(
@@ -400,5 +477,5 @@ def test_the_worker_gives_the_legacy_run_cb_and_rounded_seeds(tmp_path, monkeypa
     }
     rows = []
     bsr._worker(spec, SimpleNamespace(put=rows.append))
-    assert seen["complex_bookkeeping"] is True and seen["round_seeds"] is True
+    assert seen["flags"] == [] and seen["round_seeds"] is True
     assert rows[0]["status"] == "pass", rows[0]
