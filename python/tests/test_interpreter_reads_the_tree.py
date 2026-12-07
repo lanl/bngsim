@@ -69,6 +69,15 @@ def _net(tmp_path: Path, text: str) -> Path:
     return path
 
 
+_UNSEEN = iter(range(1_000_000))
+
+
+def _unseen(text: str) -> str:
+    """``text`` with a term of 0 no earlier test wrote: the engine keeps each
+    print, so a test that needs the printer to run asks for a new text."""
+    return f"{text}+0*{next(_UNSEEN)}"
+
+
 def _rate(model: Model, *, codegen: bool) -> float:
     model.reset()
     res = Simulator(model, method="ode", codegen=codegen).run(
@@ -328,7 +337,7 @@ def test_an_interrupt_while_the_tree_prints_reaches_python(tmp_path, monkeypatch
         calls.append(text)
         raise KeyboardInterrupt
 
-    path = _net(tmp_path, "x*k")
+    path = _net(tmp_path, _unseen("x*k"))
     monkeypatch.setattr(engine, "engine_text", interrupted)
     # Python's own handler, as an interactive session has (a test runner's
     # worker may ignore the signal).
@@ -358,7 +367,7 @@ def test_another_exception_while_the_tree_prints_reaches_python(tmp_path, monkey
     def interrupted(text, names):
         raise Deadline("time is up")
 
-    path = _net(tmp_path, "x*k")
+    path = _net(tmp_path, _unseen("x*k"))
     monkeypatch.setattr(engine, "engine_text", interrupted)
     with pytest.raises(Deadline, match="time is up"):
         Model.from_net(str(path))
@@ -385,7 +394,7 @@ def test_an_exception_raised_in_a_thread_while_the_tree_prints_reaches_that_thre
     def broken(text, names):
         raise Deadline("time is up")
 
-    path = _net(tmp_path, "x*k")
+    path = _net(tmp_path, _unseen("x*k"))
     caught: list[BaseException] = []
 
     def load() -> None:
@@ -419,7 +428,7 @@ def test_a_deferred_exception_holds_no_view_of_the_names(tmp_path, monkeypatch):
 
     monkeypatch.setattr(engine, "engine_text", interrupted)
     with pytest.raises(Deadline) as info:
-        Model.from_net(str(_net(tmp_path, "x*k")))
+        Model.from_net(str(_net(tmp_path, _unseen("x*k"))))
     tb = info.value.__traceback__
     while tb is not None:
         assert "names" not in tb.tb_frame.f_locals
@@ -462,8 +471,9 @@ def test_a_clone_compiles_what_its_source_printed_without_the_printer(monkeypatc
     clone = model.clone()
     assert [clone._core.state_switch_residual(t) for t in texts] == residuals
     assert printed == []
-    clone._core.state_switch_residual("A_tot>k2")
-    assert printed == ["A_tot>k2"]
+    new = _unseen("A_tot>k2")
+    clone._core.state_switch_residual(new)
+    assert printed == [new]
 
 
 @pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")

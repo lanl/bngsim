@@ -2993,9 +2993,6 @@ NetworkModel ModelBuilder::build() {
 
     // ── 9. Freeze shared data and assign to model ────────────────────────
     impl.shared = std::move(sd);
-    // A clone compiles the texts above from their preprocessed form, so their
-    // prints are not kept for it (ExprTkEvaluator::adopt_prints).
-    eval.forget_prints();
 
     // Invalidate builder
     bimpl_.reset();

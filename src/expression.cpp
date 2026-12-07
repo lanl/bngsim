@@ -43,6 +43,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -1457,10 +1458,9 @@ struct ExprTkEvaluator::Impl {
     // ExprTk's grammar would reject as `obs * ()`.
     std::unordered_set<std::string> scalar_variable_names;
 
-    // The printer's text for each text compile() printed (see adopt_prints),
-    // and a digest of the names registered here, in any order, which a print
-    // rests on: a print is kept only while they are the same.
-    std::unordered_map<std::string, std::string> prints;
+    // A digest of the names registered here, in any order, with their kinds:
+    // what a print rests on, and so half of the key it is kept under (see
+    // compile()).
     std::uint64_t names_digest = 0;
     std::size_t names_count = 0;
 
@@ -1468,7 +1468,6 @@ struct ExprTkEvaluator::Impl {
         names_digest +=
             std::hash<std::string>{}(std::string(1, kind) + name) * 0x9E3779B97F4A7C15ULL;
         ++names_count;
-        prints.clear();
     }
 
     // ExprTk's dependency collector reports constants from the symbol table
@@ -1852,6 +1851,37 @@ ExpressionPrinter &installed_printer() {
     return printer;
 }
 
+// The prints compile() has had, by text and by the names of the evaluator
+// that asked: what the tree reads a text as turns on those names alone, so
+// another evaluator with the same names compiles the same print. Bounded: past
+// the budget it starts again empty. Never destroyed, so no compile at exit
+// finds it gone.
+struct PrintKey {
+    std::uint64_t digest;
+    std::size_t count;
+    std::string text;
+    bool operator==(const PrintKey &o) const {
+        return digest == o.digest && count == o.count && text == o.text;
+    }
+};
+struct PrintKeyHash {
+    std::size_t operator()(const PrintKey &k) const {
+        return std::hash<std::string>{}(k.text) ^ static_cast<std::size_t>(k.digest) ^
+               (k.count * 0x9E3779B97F4A7C15ULL);
+    }
+};
+struct PrintCache {
+    std::mutex mutex;
+    std::unordered_map<PrintKey, std::string, PrintKeyHash> prints;
+    std::size_t bytes = 0;
+};
+constexpr std::size_t kPrintCacheBytes = std::size_t{32} << 20;
+
+PrintCache &print_cache() {
+    static PrintCache *cache = new PrintCache;
+    return *cache;
+}
+
 } // namespace
 
 void set_expression_printer(ExpressionPrinter printer) { installed_printer() = std::move(printer); }
@@ -1863,11 +1893,22 @@ int ExprTkEvaluator::compile(const std::string &expr) {
     // brackets of a scalar written as a call, `&&` and `||`, and the literals,
     // and printed them as ExprTk reads them.
     if (const ExpressionPrinter &printer = installed_printer()) {
-        auto kept = impl_->prints.find(expr);
-        if (kept != impl_->prints.end()) {
-            return compile_preprocessed(kept->second);
-        }
+        PrintCache &cache = print_cache();
+        PrintKey key{impl_->names_digest, impl_->names_count, expr};
         std::string printed;
+        bool kept = false;
+        {
+            std::lock_guard<std::mutex> lock(cache.mutex);
+            auto it = cache.prints.find(key);
+            if (it != cache.prints.end()) {
+                printed = it->second;
+                kept = true;
+            }
+        }
+        if (kept) {
+            return compile_preprocessed(printed);
+        }
+        // No lock is held while the printer runs: it takes Python's.
         bool unavailable = false;
         try {
             printed = printer(expr, Impl::Names{*impl_});
@@ -1875,7 +1916,17 @@ int ExprTkEvaluator::compile(const std::string &expr) {
             unavailable = true;
         }
         if (!unavailable) {
-            impl_->prints.emplace(expr, printed);
+            const std::size_t size = 2 * expr.size() + printed.size() + 64;
+            {
+                std::lock_guard<std::mutex> lock(cache.mutex);
+                if (cache.bytes + size > kPrintCacheBytes) {
+                    cache.prints.clear();
+                    cache.bytes = 0;
+                }
+                if (cache.prints.emplace(std::move(key), printed).second) {
+                    cache.bytes += size;
+                }
+            }
             return compile_preprocessed(printed);
         }
     }
@@ -2415,15 +2466,6 @@ ExprTkEvaluator::ExprTkEvaluator(ExprTkEvaluator &&) noexcept = default;
 ExprTkEvaluator &ExprTkEvaluator::operator=(ExprTkEvaluator &&) noexcept = default;
 
 const void *ExprTkEvaluator::parser_identity() const { return impl_->parser.get(); }
-
-void ExprTkEvaluator::adopt_prints(const ExprTkEvaluator &source) {
-    if (source.impl_->names_digest == impl_->names_digest &&
-        source.impl_->names_count == impl_->names_count) {
-        impl_->prints = source.impl_->prints;
-    }
-}
-
-void ExprTkEvaluator::forget_prints() { impl_->prints.clear(); }
 
 std::unique_ptr<ExprTkEvaluator> ExprTkEvaluator::clone_empty() const {
     // Nothing is carried over — not the parser (issue #257), not the symbol

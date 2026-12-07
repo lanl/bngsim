@@ -47,6 +47,12 @@ class ExpressionEvaluator {
     // Compile an expression string, as the printer prints it (see
     // ExpressionPrinter below). Returns an ID for later evaluation.
     // Throws std::runtime_error on parse failure.
+    //
+    // ExprTkEvaluator keeps each print, process-wide, for the text and the
+    // names the evaluator held, and compiles it again for the same text in an
+    // evaluator holding the same names without asking the printer: a clone,
+    // a batch's rows, NFsim's evaluator for each run's parameters, a model
+    // loaded again.
     virtual int compile(const std::string &expr) = 0;
 
     // Evaluate a previously compiled expression by ID.
@@ -241,15 +247,6 @@ class ExprTkEvaluator : public ExpressionEvaluator {
 
     // Number of compiled expressions.
     int n_expressions() const;
-
-    // compile() keeps the printer's text for each text it compiled, and
-    // compiles it again for the same text without asking the printer, until a
-    // name is registered here. adopt_prints() takes `source`'s where `source`
-    // holds the same names (NetworkModel::clone, so a clone's lazy compiles do
-    // not print again); forget_prints() drops them (the end of a build, whose
-    // texts a clone compiles from preprocessed_expr instead).
-    void adopt_prints(const ExprTkEvaluator &source);
-    void forget_prints();
 
     // Identity of this evaluator's exprtk::parser, or nullptr if it has not
     // compiled anything yet (the parser is constructed lazily on first
