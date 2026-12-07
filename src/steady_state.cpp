@@ -823,7 +823,7 @@ static bool ss_inputs_let_a_stop(NetworkModel &model, SteadyStateRhs &rhs,
 // thrown out as negative.
 //
 // ss_negative_depth is how far below zero that is, which the run test reads
-// too (ss_continued_run). It skips an entry that is not finite.
+// too (ss_below_zero_at_zero). It skips an entry that is not finite.
 static double ss_negative_depth(const std::vector<double> &y, double slack = 0.0) {
     double maxabs = 0.0;
     for (double v : y) {
@@ -7160,37 +7160,64 @@ static std::vector<double> ss_start_scales(const NetworkModel &model, double rto
 
 // The state `y` with each measured concentration (nonneg_clamp_mask_of, and
 // not left out by the mask) that it holds below zero, no deeper than a state
-// may hold one (ss_negative_depth, which counts such a species as nothing),
-// at zero. A species the mask leaves out is not measured, and is left as it
-// is: Mahasa2016 with only its last species kept stops with TN1 at -2.7e-6,
-// and from TN1 at 0 the kept one moves by 2.6e-4 of itself. Empty where `y`
-// holds none, where putting them at zero changes no rate (a species at
-// -1e-54, or one that only reacts with a species at 0), or where a rate there
-// is not a number (BIOMD0000000888's g·N·T²/(h + T²) at T = 0, h = 0, with T
-// at -1e-42): the run test of `y` itself is then the whole test.
+// may hold one (ss_negative_depth, which counts such a species as nothing), at
+// zero. A species further below zero is one the model takes there, and is
+// left as it is: MODEL2003180001 rests with mcmn at -1930 and cdt1n at -11.9,
+// and from those at 0 a run moves 1.9e18 of its tolerances. So is a species
+// the mask leaves out, which is not measured: Mahasa2016 with only its last
+// species kept stops with TN1 at -2.7e-6, and from TN1 at 0 the kept one
+// moves by 2.6e-4 of itself. Where a rate is not a number there, the
+// species that rate reads are left as they are (BIOMD0000000888's
+// g·N·T²/(h + T²) is 0/0 at T = 0, h = 0, with T at -1e-42). Empty where none
+// is left at zero, or where that changes no rate (a species at -1e-54, or one
+// that only reacts with a species at 0): the run test of `y` itself is then
+// the whole test.
 static std::vector<double> ss_below_zero_at_zero(NetworkModel &model, SteadyStateRhs &rhs,
                                                  const SteadyStateOptions &opts,
                                                  const ResidualSubspace &sub,
                                                  const std::vector<double> &y) {
-    const auto un = static_cast<size_t>(model.n_species());
+    const int ns = model.n_species();
+    const auto un = static_cast<size_t>(ns);
     if (y.size() != un)
         return {};
     const std::vector<char> mask = nonneg_clamp_mask_of(model);
     const double depth = ss_negative_depth(y, ss_negative_slack(opts));
     std::vector<double> at_zero = y;
-    bool put = false;
+    std::vector<char> put(un, 0);
+    bool any = false;
     for (int i : sub.included) {
         const auto ui = static_cast<size_t>(i);
         if (mask[ui] && at_zero[ui] < 0.0 && at_zero[ui] >= -depth) {
             at_zero[ui] = 0.0;
-            put = true;
+            put[ui] = 1;
+            any = true;
         }
     }
-    if (!put)
+    if (!any)
         return {};
     std::vector<double> f(un), g(un);
     rhs.eval(0.0, y.data(), f.data());
     rhs.eval(0.0, at_zero.data(), g.data());
+    bool finite = true;
+    for (double v : g)
+        finite = finite && std::isfinite(v);
+    if (!finite) {
+        const SlotsReadByRow rows = slots_read_by_row(model.jacobian_sparsity(), ns);
+        if (!rows.covers(un))
+            return {};
+        for (size_t r = 0; r < un; ++r) {
+            if (std::isfinite(g[r]))
+                continue;
+            for (int64_t k = rows.row_ptr[r]; k < rows.row_ptr[r + 1]; ++k) {
+                const auto j = static_cast<size_t>(rows.cols[static_cast<size_t>(k)]);
+                if (put[j]) {
+                    at_zero[j] = y[j];
+                    put[j] = 0;
+                }
+            }
+        }
+        rhs.eval(0.0, at_zero.data(), g.data());
+    }
     bool moves = false;
     for (size_t i = 0; i < un; ++i) {
         if (!std::isfinite(g[i]))
@@ -7223,7 +7250,6 @@ static double ss_continued_run_once(NetworkModel &model, SteadyStateRhs &rhs,
     const auto un = static_cast<size_t>(ns);
     const double inf = std::numeric_limits<double>::infinity();
     auto &species = const_cast<std::vector<Species> &>(model.species());
-    const double largest = ss_largest_species(model, opts, y.data());
 
     SteadyStateOptions run_opts = opts;
     run_opts.max_time = std::min(opts.max_time, kRunHorizonMost);
@@ -7326,19 +7352,29 @@ static double ss_continued_run_once(NetworkModel &model, SteadyStateRhs &rhs,
             const std::vector<double> at = run.make_result(false, left).concentrations;
             if (end)
                 *end = at;
-            moved = 0.0;
-            for (int i : sub.included) {
-                if (species[i].fixed)
-                    continue;
-                const auto ui = static_cast<size_t>(i);
-                const double d = std::abs(at[ui] - y[ui]);
-                if (!std::isfinite(d)) {
-                    moved = inf;
-                    break;
+            // The largest move of a measured species from `from`, over its
+            // tolerance there.
+            const auto move_from = [&](const std::vector<double> &from) {
+                const double big = ss_largest_species(model, opts, from.data());
+                double most = 0.0;
+                for (int i : sub.included) {
+                    if (species[i].fixed)
+                        continue;
+                    const auto ui = static_cast<size_t>(i);
+                    const double d = std::abs(at[ui] - from[ui]);
+                    if (!std::isfinite(d))
+                        return inf;
+                    if (d > 0.0)
+                        most = std::max(most, d / ss_scaled_tolerance(opts, i, from[ui], big));
                 }
-                if (d > 0.0)
-                    moved = std::max(moved, d / ss_scaled_tolerance(opts, i, y[ui], largest));
-            }
+                return most;
+            };
+            moved = move_from(y);
+            // A run from `held` with its species below zero at zero rests
+            // where it starts, or comes back to `held`: Y' = -k·(Y + 1e-7)
+            // rests at -1e-7, and the run from 0 goes there.
+            if (held)
+                moved = std::min(moved, move_from(*held));
         }
     } catch (const std::exception &) {
         moved = inf;
@@ -7377,19 +7413,25 @@ static double ss_continued_run_once(NetworkModel &model, SteadyStateRhs &rhs,
 // each way of measuring the kick let some unstable root through. The Newton
 // path reports a root's eigenvalues (root_stability).
 //
-// One kick is taken: a state that holds a concentration below zero, and
-// whose rates that concentration moves, is asked again with it at zero
-// (ss_below_zero_at_zero), and passes only where a run from there does not
-// move either. A root that only a concentration below zero holds up is no
-// state the system rests at. X' = a·Y + b·X - c·X² has its roots at
-// X ≈ -a·Y/b and b/c; at a = 1e-6, b = c = 1e3 and Y = 1, the march from
-// X = 0 stepped onto the first, an unstable root at -1e-9 that BDF's long
-// steps hold, and so did the run from it, and the solve came back converged
-// there, where a resolved run from 0 rests at 1. BIOMD0000000457 at atol
-// 1e-11 came back converged with species_40 at 2.5e-7 for 2.05e-6, on a root
-// with an eigenvalue of 2.1e5 that species_71 at -2.5e-12 holds up; from
-// species_71 at 0 a run leaves at once. The second run is measured from
-// where it starts, and is taken only where the first passed.
+// One kick is taken: a state that holds a measured concentration below zero,
+// and whose rates that concentration moves, is asked again with it at zero
+// (ss_below_zero_at_zero). It passes only where a run from there rests where
+// it starts, or comes back to the state. A root that only a concentration
+// below zero holds up is no state the system rests at. X' = a·Y + b·X - c·X²
+// has its roots at X ≈ -a·Y/b and b/c; at a = 1e-6, b = c = 1e3 and Y = 1,
+// the march from X = 0 stepped onto the first, an unstable root at -1e-9
+// that BDF's long steps hold, and so did the run from it, and the solve came
+// back converged there, where a resolved run from 0 rests at 1.
+// BIOMD0000000457 at atol 1e-11 came back converged with species_40 at
+// 2.5e-7 for 2.05e-6, on a root with an eigenvalue of 2.1e5 that species_71
+// at -2.5e-12 holds up; from species_71 at 0 a run leaves at once. Yang2008's
+// state holds x19 at -1.1e-8 and a run from 0 stays there, and a state the
+// system does rest at below zero (Y' = -k·(Y + c)) is come back to. The
+// second run is taken only where the first passed. It catches a root that a
+// run at the criterion's tolerances leaves; one whose departure starts below
+// what they resolve does not show: Hansen2019's unburnt state at atol 1e-11,
+// which run() at those tolerances does not leave either. Nor does a root
+// deeper below zero than a state may hold a species (ss_below_zero_at_zero).
 static double ss_continued_run(NetworkModel &model, SteadyStateRhs &rhs,
                                const SteadyStateOptions &opts, const ResidualSubspace &sub,
                                const std::vector<double> &y) {

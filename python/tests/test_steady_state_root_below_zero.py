@@ -10,10 +10,11 @@ at 2.5e-7 for 2.05e-6, on a root of eigenvalue 2.1e5 that species_71 at
 
 A state that holds a measured concentration below zero, no deeper than a state
 may hold one, is now asked again with it at zero, where that moves a rate: a
-run from there must not move either. From ``X = 0`` the system leaves the
-root, and the solve is refused. A state whose species below zero rest at zero
-too passes, as does one whose rates are no number with them at zero, which is
-judged as before.
+run from there must rest where it starts, or come back to the state. From
+``X = 0`` the system leaves the root, and the solve is refused. A state whose
+species below zero rest at zero too passes, as does one the system rests at
+below zero, and a species whose rates are no number at zero is left where it
+is. A root deeper below zero than that is not asked.
 """
 
 from __future__ import annotations
@@ -48,6 +49,28 @@ NAN_AT_ZERO = """model nan_at_zero
 end"""
 
 
+# Y' = -k·(Y + c): the system rests at Y = -c, below zero, and a run from
+# Y = 0 goes there.
+RESTS_BELOW_ZERO = """model rests_below_zero
+  species Y, Z
+  Y = 0; Z = 100
+  J0: Y -> ; k*(Y + c)
+  k = 1; c = {c}
+end"""
+
+# The capture model beside the 0/0 rate.
+CAPTURE_BESIDE_NAN = """model both
+  species X, Y, T, N
+  X = 0; Y = 1; T = 1; N = 1
+  J0: -> X; a*Y
+  J1: -> X; b*X
+  J2: X -> ; c*X^2
+  J3: T -> ; d*T
+  J4: -> N; g*N*T^2/(h + T^2) - e*N + s
+  a = 1e-6; b = 1e3; c = 1e3; d = 0.5; g = 0; h = 0; e = 1; s = 1
+end"""
+
+
 def _model(tmp_path, text):
     path = tmp_path / "m.ant"
     path.write_text(text)
@@ -72,6 +95,19 @@ def test_a_start_on_the_root_below_zero_is_not_converged(tmp_path, method, atol)
     (entry,) = sim.steady_state_batch(states=[[X_LOW, 1.0]], method=method, rtol=1e-6, atol=atol)
     assert not entry.converged
     assert entry.continued_run_distance > 1.0
+
+
+@pytest.mark.parametrize("c", [1e-10, 1e-7, 1e-5])
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_a_state_the_system_rests_at_below_zero_is_converged(tmp_path, method, c):
+    # The run from Y = 0 comes back to Y = -c: the state is where the
+    # system rests, below zero or not.
+    sim = bngsim.Simulator(
+        _model(tmp_path, RESTS_BELOW_ZERO.format(c=c)), method="ode", codegen=False
+    )
+    ss = sim.steady_state(method=method, atol=1e-9)
+    assert ss.converged
+    assert ss.concentrations[0] == pytest.approx(-c, rel=1e-6)
 
 
 @pytest.mark.parametrize("atol", [1e-9, 1e-12])
@@ -107,6 +143,17 @@ def test_rates_that_are_no_number_at_zero_are_judged_as_before(tmp_path, method)
     assert entry.converged
     assert entry.concentrations[0] < 0.0
     assert entry.concentrations[1] == pytest.approx(1.0, rel=1e-9)
+
+
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_a_rate_no_number_at_zero_does_not_hide_a_root_below_zero(tmp_path, method):
+    # T below zero, whose rate is 0/0 at T = 0, is left where it is; X on
+    # its root below zero is still put at 0, and the solve is refused.
+    sim = bngsim.Simulator(_model(tmp_path, CAPTURE_BESIDE_NAN), method="ode", codegen=False)
+    (entry,) = sim.steady_state_batch(
+        states=[[X_LOW, 1.0, -1e-42, 1.0]], method=method, rtol=1e-6, atol=1e-9
+    )
+    assert not entry.converged
 
 
 # libRoadRunner 2.11 (CVODE, rtol 1e-10, atol 1e-18) to t = 1e8, still from 1e5.
