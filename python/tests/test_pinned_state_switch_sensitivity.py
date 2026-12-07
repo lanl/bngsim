@@ -118,8 +118,18 @@ def test_a_surface_the_steps_cross_in_small_batches_is_jumped(tmp_path, eps, max
 @pytest.mark.parametrize("eps", [1e-8, 1e-10])
 def test_the_plain_run_is_carried_across(tmp_path, eps):
     """Control. Issue #928: Y(10) = 15 to what the tolerance on A allows the
-    crossing time, rtol·A/eps."""
-    run = _run(_model(tmp_path, eps))
+    crossing time, rtol·A/eps.
+
+    A plain run's time limit also covers the first load of the model's compiled
+    library, and macOS checks each new library on that load, one at a time
+    across the machine. In a parallel suite with a cold cache, that wait has
+    taken seconds (see test_stalled_state_switch_surface.py). So a short run,
+    which ends long before the crossing, loads the library before the clock
+    starts. It runs a clone, since a run leaves its end state in the model it
+    ran, and the clone compiles to the same library."""
+    model = _model(tmp_path, eps)
+    bngsim.Simulator(model.clone(), method="ode").run(t_span=(0.0, 1e-3), n_points=2, timeout=60.0)
+    run = _run(model)
     assert np.asarray(run.species)[-1, 1] == pytest.approx(15.0, abs=3.0 * (2e-10 / eps + 1e-6))
 
 
