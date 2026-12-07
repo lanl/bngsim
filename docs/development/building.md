@@ -28,8 +28,9 @@ the venv:
 uv run --no-sync python scripts/rebuild_editable.py
 ```
 
-It takes no arguments; `--help` lists the CMake settings an environment variable
-of the same name sets for one rebuild, as `BNGSIM_ENABLE_MIR=1` does.
+It takes no arguments; `--help` lists the build type and the feature and tuning
+options that an environment variable of the same name asks for, as
+`BNGSIM_ENABLE_MIR=1` does.
 
 `uv sync --extra test --reinstall-package bngsim` also works and is the slower,
 more thorough option. Name every extra on that line: `uv sync` prunes the venv to

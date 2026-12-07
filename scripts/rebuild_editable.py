@@ -1213,15 +1213,20 @@ def build_parser() -> argparse.ArgumentParser:
     script does and the options it reads from the environment, and anything
     else is refused, both before anything is built."""
     names = ["CMAKE_BUILD_TYPE", *_FEATURE_OPTION_DEFAULTS, *_TUNING_SETTING_DEFAULTS]
+    tuning = " and ".join(_TUNING_SETTING_DEFAULTS)
     epilog = "\n".join(
         [
-            "It takes no arguments. Each of these CMake settings is set for one",
-            "rebuild by an environment variable of the same name",
-            "(BNGSIM_ENABLE_MIR=1). Unset, it takes the value pyproject.toml gives",
-            "it, or else its default: Release for the build type, and",
-            "CMakeLists.txt's for the rest.",
+            "It takes no arguments. Each of these CMake settings is asked for by an",
+            "environment variable of the same name (BNGSIM_ENABLE_MIR=1). Unset, it",
+            "takes the value pyproject.toml gives it, or else its default: Release",
+            "for the build type, and CMakeLists.txt's for the rest.",
             "",
             *(f"  {name}" for name in names),
+            "",
+            "Nothing keeps a value between runs. A run without the variable asks for",
+            "the default again, and refuses a build tree configured with another",
+            "build type or feature option, saying what to do; a different",
+            f"{tuning} only reconfigures the tree.",
         ]
     )
     return argparse.ArgumentParser(
