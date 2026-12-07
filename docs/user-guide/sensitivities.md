@@ -304,10 +304,10 @@ Things to know:
 - The run a gradient takes integrates at the plain call's tolerance, also on a
   model whose sensitivities come from CVODES' difference quotient. So the value
   `jax.value_and_grad` returns is the plain call's. Below `rtol` 1e-8 on such
-  a model, the gradient's run holds each species to no less than 1e-8 of its
-  scale, so the value can differ from the plain call's by that much, and a
-  tighter `rtol` costs steps without giving a better gradient. A `Simulator`
-  sensitivity run of such a model keeps a scalar `atol` as given (see
+  a model, the gradient's run holds each species to no less than 1e-8 of the
+  larger of its start and its peak, so the value can differ from the plain
+  call's by that much, and a tighter `rtol` gives no better gradient. A
+  `Simulator` sensitivity run of such a model keeps a scalar `atol` as given (see
   [the default tolerances](solvers.md#the-default-tolerances-and-models-in-small-units)),
   so its trajectory can differ from a plain run's.
 - Outside JAX, `Result.gradient()` and the built-in objectives do the same job

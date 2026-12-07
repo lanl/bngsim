@@ -1284,6 +1284,9 @@ class Simulator:
         # sensitivity runs even where they are on CVODES' difference quotient,
         # as on a plain run. Set only by the JAX bridge (see _ceiling_of).
         "_ceiling_on_the_quotient",
+        # Issue #1446 — each species' peak in a plain run at _QUOTIENT_SCALE_RTOL,
+        # which the bridge's runs on the quotient read the ceiling over below it.
+        "_quotient_peaks",
         # Issue #1420 — (rtol, the scalar, the per-species atol they gave) at the
         # start of the stored trajectory, which the run_until steps after it keep.
         "_trajectory_atol",
@@ -1714,6 +1717,7 @@ class Simulator:
         self._atol_set = False
         self._atol_exact = False
         self._ceiling_on_the_quotient = False
+        self._quotient_peaks: np.ndarray | None = None
         self._trajectory_atol: tuple[float, float, list[float] | None] | None = None
         self._auto_starts: Callable[[], list[np.ndarray]] | None = None
         self._max_steps = 10000
@@ -5979,8 +5983,9 @@ class Simulator:
         gradient is then within 4e-8 of the analytic one, relative. At an
         ``rtol`` below ``_QUOTIENT_SCALE_RTOL``, finer than the quotient
         resolves, they hold each species to that share of its scale instead,
-        and to no less than ``_QUOTIENT_SCALE_SHARE`` of the largest species'
-        tolerance (see there).
+        and read its scale as the larger of its start and ``_quotient_peaks``,
+        its peak in a plain run at that rtol, which the bridge gives them (see
+        ``_QUOTIENT_SCALE_RTOL``).
 
         ``start`` is the model whose state the call starts from, where that is
         not this Simulator's own: a :meth:`run_batch` row's clone (issue #1660).
@@ -5990,22 +5995,23 @@ class Simulator:
         scalar = self._ceiling_of(atol, sensitivities)
         if scalar is None:
             return atol
-        least = 0.0
+        peaks = None
         if (
             rtol < self._QUOTIENT_SCALE_RTOL
             and self._ceiling_on_the_quotient
             and self._on_the_quotient(sensitivities)
         ):
             rtol = self._QUOTIENT_SCALE_RTOL
-            least = self._QUOTIENT_SCALE_SHARE
+            peaks = self._quotient_peaks
         kept = self._trajectory_atol if trajectory else None
         if kept is not None and kept[:2] == (rtol, scalar):
             own = kept[2]
         else:
             model = self._model if start is None else start
-            own = self._atol_from_scale(
-                model.get_state(), rtol, self._ATOL_SCALE_RELEVANT, scalar, least=least
-            )
+            state = model.get_state()
+            if peaks is not None:
+                state = np.maximum(np.abs(np.asarray(state, dtype=float)), peaks)
+            own = self._atol_from_scale(state, rtol, self._ATOL_SCALE_RELEVANT, scalar)
             if trajectory:
                 self._trajectory_atol = (rtol, scalar, own)
         return atol if own is None else _Ceiling(scalar, own)
@@ -6082,7 +6088,7 @@ class Simulator:
         return float(atol) if is_scalar_atol(atol) else None  # type: ignore[arg-type]
 
     def _atol_from_scale(
-        self, state, rtol: float, share: float, scalar: float, *, least: float = 0.0
+        self, state, rtol: float, share: float, scalar: float
     ) -> list[float] | None:
         """Each species' ``rtol`` of its own scale in ``state``, but never more
         than ``scalar``; ``None`` where every species takes the scalar, so the
@@ -6106,9 +6112,6 @@ class Simulator:
         ``atol`` 1e-9, to 5e-10 for its 1e-11. CVODE then left it 1.4e-6 off the
         level its fast consumption holds it at, failed the next step's error
         test seven times, and stopped on 14 of 381 output grids (#1439).
-
-        ``least`` is a share of the largest species no species' scale is read
-        under, the one rule above included; 0 for none (issue #1446).
         """
         if not (np.isfinite(rtol) and rtol > 0.0):
             return None
@@ -6124,8 +6127,6 @@ class Simulator:
             resolved = rtol * values > np.finfo(float).eps * largest
             kept = integrated & (values < floor) & resolved
             own[kept] = np.minimum(rtol * values[kept], scalar)
-        if least > 0.0:
-            own = np.minimum(np.maximum(own, rtol * least * largest), scalar)
         if np.all(own == scalar):
             return None
         return [float(v) for v in own]
@@ -7257,21 +7258,18 @@ class Simulator:
     # double precision (1.5e-8) and below, it cannot meet the error test
     # CVODES holds the sensitivities to. At an rtol below this one, those runs
     # read the ceiling at this one: at rtol 1e-10, BIOMD0000000350's gradient
-    # run took 490,186 steps at rtol of each species' scale, and 374 at this
+    # run took 490,186 steps at rtol of each species' scale, and 268 at this
     # share (210 on main, where the scalar 1e-8 left its state 1e-6 of its
-    # size off). It is the bridge's default rtol, so at the default and above,
-    # the gradient's run takes the plain call's tolerance.
+    # size off). They read it over the larger of each species' start and its
+    # peak in a plain run at this rtol (_quotient_peaks), which the bridge
+    # gives them. Read over its start, a species that starts at 0 and grows is
+    # held to this share of the floor, and the quotient takes one increment for
+    # every species: test_jax_default_atol's MIXED_ON_THE_QUOTIENT, with Y, Z
+    # and C from 0 beside A at 10 and B at 1e-4, took 23 million steps and
+    # 35 s at rtol 1e-12, and over their peaks 400, as on main. This is the
+    # bridge's default rtol, so at the default and above, the gradient's run
+    # takes the plain call's tolerance.
     _QUOTIENT_SCALE_RTOL = 1e-8
-
-    # Below that rtol, no species is held to less than this share of what the
-    # largest is held to, either. There ``rtol`` of a species that starts at
-    # 0 and grows stops carrying its tolerance, which stays at its start's
-    # scale, and the quotient takes one increment for every species, so that
-    # one species shrinks the perturbation of all of them. Species starting at
-    # 0 beside one at 1e-4 and one at 10 (test_state_crossing_on_fallback_
-    # sensitivity's _wider model) were held to 1e-12, and the gradient took
-    # 61 s at rtol 1e-12; at this share, 0.05 s.
-    _QUOTIENT_SCALE_SHARE = 1e-2
 
     def _atol_is_default(self, atol: AtolLike | None) -> bool:
         """Whether an ODE call given *atol* runs at the default scalar, which no

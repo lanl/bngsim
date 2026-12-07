@@ -178,10 +178,10 @@ def differentiable_solve(
         (issue #1446). So the value ``jax.value_and_grad`` returns is the plain
         call's, and the gradient is that of the same function. Below ``rtol``
         1e-8 on such a model, finer than the difference quotient resolves, the
-        gradient's run holds each species to no less than 1e-8 of its scale,
-        nor to less than a hundredth of what the largest species is held to,
-        so its value can differ from the plain call's by that much. A tighter
-        ``rtol`` there costs steps without giving a better gradient.
+        gradient's run holds each species to no less than 1e-8 of the larger
+        of its start and its peak in a plain run at rtol 1e-8, which it runs
+        first, so its value can differ from the plain call's by that much. A
+        tighter ``rtol`` there gives no better gradient.
     max_steps : int
         Maximum internal solver steps per output point. Default ``10000``.
     chunk_size : int
@@ -484,8 +484,8 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
     declines, that was -8.36e-10 where the plain call gave 4.14e-10, and the
     gradient was taken through it: dA/dkr 9.35e-7 in one call and 1.42e-6
     chunked, for 2.07e-7. Below ``rtol`` 1e-8 on the quotient, the ceiling is
-    read at 1e-8 instead, with a floor at a hundredth of the largest species'
-    tolerance (``Simulator._QUOTIENT_SCALE_RTOL`` and ``_QUOTIENT_SCALE_SHARE``).
+    read at 1e-8 instead, over each species' peak in a plain run at 1e-8
+    (:func:`_hold_to_the_peaks`).
 
     Parameters
     ----------
@@ -529,6 +529,7 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
 
         sim = Simulator(clone, method="ode")
         sim._ceiling_on_the_quotient = True  # the plain call's tolerance (issue #1446)
+        _hold_to_the_peaks(sim, model, params_jnp, t_span, n_points, opts)
 
         # Compute actual n_workers if not specified
         effective_workers = n_workers if n_workers > 0 else None
@@ -563,9 +564,44 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
 
     sim = Simulator(clone, method="ode", sensitivity_params=list(diff_param_names))
     sim._ceiling_on_the_quotient = True  # the plain call's tolerance (issue #1446)
+    _hold_to_the_peaks(sim, model, params_jnp, t_span, n_points, opts)
     result = sim.run(t_span=t_span, n_points=n_points, rtol=rtol, atol=atol, max_steps=max_steps)
 
     Y = np.asarray(result.species, dtype=np.float64)
     sens = np.asarray(result.sensitivities, dtype=np.float64)
 
     return Y, sens
+
+
+# The fewest output points the plain run _hold_to_the_peaks reads peaks from
+# takes, so that a species that rises and falls between the caller's few
+# points still has its peak read.
+_PEAK_POINTS = 101
+
+
+def _hold_to_the_peaks(sim, model, params_jnp, t_span, n_points, opts) -> None:
+    """Give *sim* each species' peak in a plain run at the quotient's rtol.
+
+    Below ``Simulator._QUOTIENT_SCALE_RTOL`` (1e-8), a gradient's run on
+    CVODES' difference quotient reads the ceiling at that rtol, the finest
+    share of a species the quotient resolves (issue #1446). Read over each
+    species' start, that is too fine for a species that starts at 0 and
+    grows: it is held as though it stayed at the floor, and the quotient, which
+    perturbs every species with one increment, then shrinks its step without
+    end. Over the larger of its start and its peak, a species is held to that
+    share of the size it reaches. The peaks come from a run of the plain call
+    itself at that rtol, the same atol, and at least ``_PEAK_POINTS`` points.
+    Nothing is run where the gradient's run takes the plain call's tolerance as
+    it is: at that rtol and above, on the analytic sensitivity RHS, or where
+    ``atol`` is no scalar read as a ceiling.
+    """
+    rtol, atol = opts[:2]
+    if not (
+        rtol < sim._QUOTIENT_SCALE_RTOL
+        and sim._on_the_quotient(True)
+        and sim._ceiling_of(atol, True) is not None
+    ):
+        return
+    coarse = (sim._QUOTIENT_SCALE_RTOL, *opts[1:])
+    Y = _run_primal(model, params_jnp, t_span, max(n_points, _PEAK_POINTS), coarse)
+    sim._quotient_peaks = np.abs(Y).max(axis=0)
