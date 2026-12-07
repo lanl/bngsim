@@ -375,6 +375,10 @@ class NetworkModel:
         """
         Install a carry-over forward-sensitivity seed dx/dθ from an (n_species, n_params) ndarray whose columns are ``param_names``, as a subsequent carry_sensitivities=True run would consume. This is the write half of pending_sensitivity_seed(): it lets a protocol primitive restore a species state TOGETHER WITH its θ-derivative — set_state()/restore_concentrations() alone drop the derivative, which is what blocked carrying sensitivities from a pre-equilibration into a parameter scan (GH #81). An empty array with empty param_names clears the pending seed.
         """
+    def set_pole_guards(self, guards: collections.abc.Sequence[tuple[collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], str, str, str]]) -> None:
+        """
+        Set the quotients an ODE run watches for a step across a pole (issue #1339): one (numerator program, denominator program, owner, text, denominator text) per quotient, each program a list of (kind, index, value) operations (bngsim._pole_guards). Replaces any set before.
+        """
     def set_species_continuous(self, species_idx0: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
         Issue #1510: mark a loaded species slot a continuous quantity rather than a molecule count, so SSA/PSA do not round it to a whole number (as ModelBuilder.set_species_continuous does while a model is built). Model.from_net marks an sbml_to_net network's assignment-rule targets. No-op if species_idx0 is out of range.
@@ -571,6 +575,11 @@ class NetworkModel:
     def pending_sensitivity_seed_param_names(self) -> list[str]:
         """
         Parameter names labeling the columns of pending_sensitivity_seed() (GH #210).
+        """
+    @property
+    def pole_guards(self) -> list:
+        """
+        The quotients set_pole_guards set, as (owner, text, denominator text).
         """
     @property
     def public_observable_indices(self) -> list[int]:

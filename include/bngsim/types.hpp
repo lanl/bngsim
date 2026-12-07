@@ -1950,6 +1950,47 @@ struct StopRoot {
     double at_zero = 0.0;
 };
 
+// One instruction of a PoleGuard's program (issue #1339): a stack machine over
+// the state, as StopRootOp's is, that also reads a parameter's current value
+// and a few functions. Python compiles the programs (bngsim._pole_guards).
+struct PoleGuardOp {
+    enum Kind : int {
+        Const = 0,
+        Observable = 1, // index: the observable's 0-based index
+        Species = 2,    // index: the state entry's 0-based index
+        Param = 3,      // index: the parameter's 0-based index, read as it is now
+        Add = 4,
+        Sub = 5,
+        Mul = 6,
+        Div = 7,
+        Pow = 8,
+        Neg = 9,
+        Exp = 10,
+        Log = 11,
+        Sqrt = 12,
+        Abs = 13,
+        Min = 14,
+        Max = 15,
+    };
+    int kind = Const;
+    int index = 0;
+    double value = 0.0;
+};
+
+// A quotient N/D of the right-hand side whose denominator reads the state
+// (issue #1339). Where D changes sign between two states of a run and N keeps
+// its sign, the quotient ran from one infinity to the other between them: the
+// run stepped across a pole, where the solution ends, and is refused. `owner`
+// (the function it is in, as the message names it: "'R1'", "the rate rule for
+// 'X'"), `text` and `denominator_text` are for the refusal's message.
+struct PoleGuard {
+    std::vector<PoleGuardOp> numerator;
+    std::vector<PoleGuardOp> denominator;
+    std::string owner;
+    std::string text;
+    std::string denominator_text;
+};
+
 // ─── Solver options ──────────────────────────────────────────────────────────
 struct SolverOptions {
     double rtol = 1e-8;         // relative tolerance
