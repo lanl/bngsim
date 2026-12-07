@@ -434,3 +434,179 @@ def test_the_scan_keeps_no_model_alive(tmp_path):
     del m
     gc.collect()
     assert core() is None
+
+
+def _count_resolves(monkeypatch) -> list[tuple[float, float]]:
+    """The windows the whole search runs for, from here on."""
+    import bngsim._smooth_pulses as spm
+
+    resolved: list[tuple[float, float]] = []
+    real = spm._resolve
+
+    def counted(core, t_start, t_end, *rest):
+        resolved.append((t_start, t_end))
+        return real(core, t_start, t_end, *rest)
+
+    monkeypatch.setattr(spm, "_resolve", counted)
+    return resolved
+
+
+@pytest.mark.parametrize(
+    "law",
+    [
+        pytest.param("kx*exp(-kx*time())", id="a decay of the clock"),
+        pytest.param("kx*exp(0.1*time() - c)", id="a growth"),
+        pytest.param("kx*(1 - tanh(c))*exp(-s*time())*cosh(2*s)", id="calls of constants"),
+    ],
+)
+def test_a_law_that_is_no_bump_at_any_value_is_never_searched(tmp_path, monkeypatch, law):
+    """Issue #2211: ``exp(-kd*time())`` is a decay at every kd, but each new
+    value ran the whole search again to find no stop: 5 ms a point of a
+    ``parameter_scan`` on a chain of 200 species, more than half the point."""
+    import bngsim._smooth_pulses as spm
+
+    resolved = _count_resolves(monkeypatch)
+    m = _functions(tmp_path, f"f() {law}")
+    sim = bngsim.Simulator(m, method="ode")
+    for kx in (1.0, 2.0, 3.0):
+        m.set_param("kx", kx)
+        m.reset()
+        sim.run(t_span=(0, 30), n_points=4)
+    assert resolved == []
+    assert spm._TEXTS[m._core] is None
+
+
+@pytest.mark.parametrize("run_first", [True, False], ids=["after a run", "on a model never run"])
+def test_run_batch_rows_are_not_scanned_again(tmp_path, monkeypatch, scan, run_first):
+    """Each row runs on a clone, whose core is new, and read and scanned every
+    function text again (issue #2211). A model never run is read at its first
+    clone, so that every row after it is handed the answer too."""
+    import bngsim._smooth_pulses as spm
+
+    resolved = _count_resolves(monkeypatch)
+    m = _functions(tmp_path, "f() kx*exp(-kx*time())", "g() kx*Xo")
+    sim = bngsim.Simulator(m, method="ode")
+    if run_first:
+        sim.run(t_span=(0, 30), n_points=4)
+    params = [{"kx": 1.0 + 0.5 * i} for i in range(4)]
+    for _ in range(2):
+        rows = sim.run_batch(params=params, t_span=(0, 30), n_points=4)
+        assert len(rows) == 4
+    assert scan.searched == 2  # the two texts, once
+    assert resolved == []
+    assert spm._TEXTS[m._core] is None
+    assert spm._TEXTS[m.clone()._core] is None
+
+
+def test_a_bump_of_literal_time_is_searched_again_only_for_what_it_reads(model, monkeypatch):
+    """Keyed on every parameter and the whole state, a parameter the bump does
+    not read, or a carried run's new state, ran the whole search again (issue
+    #2211). The law reads c, s and kx; k_clock feeds T, which it does not."""
+    import bngsim._smooth_pulses as spm
+
+    resolved = _count_resolves(monkeypatch)
+    m = model("kx*0.25/(s*sqrt(_pi))*exp(-((CLK-c)/s)^2)", 0.25, clock="time()", c=25.0)
+    core = m._core
+    assert [s.time for s in smooth_pulse_stops(core, 0.0, 30.0)] == [25.0]
+    m.set_param("k_clock", 3.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bngsim.Simulator(m, method="ode").run(t_span=(0, 30), n_points=3)
+    assert [s.time for s in smooth_pulse_stops(core, 0.0, 30.0)] == [25.0]
+    assert len(resolved) == 1
+    m.set_param("c", 20.0)
+    assert [s.time for s in smooth_pulse_stops(core, 0.0, 30.0)] == [20.0]
+    assert len(resolved) == 2
+    assert spm._KEYED_ON[core] == ("c", "kx", "s")
+    clone = m.clone()
+    clone.set_param("c", 15.0)
+    assert [s.time for s in smooth_pulse_stops(clone._core, 0.0, 30.0)] == [15.0]
+    assert [s.time for s in smooth_pulse_stops(core, 0.0, 30.0)] == [20.0]
+
+
+def test_a_species_beside_a_bump_of_literal_time_is_not_read(tmp_path, monkeypatch):
+    """``kx*Xo*exp(-((time()-c)/s)^2)``, as an SBML kinetic law names its
+    species: the state is never put in, so Xo moves no stop, and the stops are
+    keyed on the parameters (issue #2211)."""
+    import bngsim._smooth_pulses as spm
+
+    resolved = _count_resolves(monkeypatch)
+    m = _functions(tmp_path, "f() kx*Xo*exp(-((time()-c)/s)^2)")
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 30.0)] == [25.0]
+    assert spm._KEYED_ON[m._core] == ("c", "kx", "s")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bngsim.Simulator(m, method="ode").run(t_span=(0, 30), n_points=2)
+    m.set_param("k_clock", 4.0)
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 30.0)] == [25.0]
+    assert len(resolved) == 1
+    m.set_param("c", 20.0)
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 30.0)] == [20.0]
+
+
+def test_a_bump_of_time_beside_a_bump_of_a_counter_reads_the_state(tmp_path):
+    """The bump of time alone would key the stops on its parameters; the one
+    of the counter T, fed at k_clock, is at the time the counter reaches 30,
+    which a carried run's state and the feed move."""
+    m = _functions(tmp_path, "f() kx*exp(-((time()-c)/s)^2) + kx*exp(-((Tobs-30)/0.5)^2)")
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 30.0)] == [15.0, 25.0]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bngsim.Simulator(m, method="ode").run(t_span=(0, 10), n_points=2)
+    t_now = float(np.asarray(m._core.get_state())[0])
+    assert t_now == pytest.approx(20.0)
+    stops = [s.time for s in smooth_pulse_stops(m._core, 0.0, 30.0)]
+    assert stops == pytest.approx([(30.0 - t_now) / 2.0, 25.0])
+    m.set_param("k_clock", 4.0)
+    stops = [s.time for s in smooth_pulse_stops(m._core, 0.0, 30.0)]
+    assert stops == pytest.approx([(30.0 - t_now) / 4.0, 25.0])
+
+
+def test_a_bump_of_a_counter_is_keyed_on_every_value(model):
+    """A counter's rate is read from the right-hand side, which any parameter
+    can move: the feed k_clock is read by no rate law with a bump call."""
+    m = model(GAUSS, 0.5)
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 30.0)] == [25.0]
+    m.set_param("k_clock", 4.0)
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 30.0)] == [12.5]
+
+
+def _centred(tmp_path, *laws: str) -> bngsim.Model:
+    path = tmp_path / "centred.net"
+    path.write_text(
+        "begin parameters\n 1 kx 1\n 2 c0 10\n 3 c 2*c0\n 4 s 0.25\nend parameters\n"
+        "begin species\n 1 X() 10\n 2 Y() 0\nend species\n"
+        "begin functions\n"
+        + "".join(f" {i} f{i}() {law}\n" for i, law in enumerate(laws, 1))
+        + "end functions\nbegin reactions\n"
+        + "".join(f" {i} 1 2 f{i} #_FUNC\n" for i in range(1, len(laws) + 1))
+        + "end reactions\n"
+    )
+    return bngsim.Model.from_net(str(path))
+
+
+def test_a_centre_read_through_a_derived_parameter(tmp_path):
+    """``c = 2*c0``: the key holds c, which a write detaches, and c0."""
+    m = _centred(tmp_path, "kx*exp(-((time()-c)/s)^2)")
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 40.0)] == [20.0]
+    m.set_param("c0", 5.0)
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 40.0)] == [10.0]
+    m.set_param("c", 12.0)
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 40.0)] == [12.0]
+
+
+def test_a_centre_written_against_a_number(tmp_path):
+    """``3c0`` reads c0 as ExprTk's lexer splits it from the 3."""
+    m = _centred(tmp_path, "kx*exp(-((time()-3c0)/s)^2)")
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 40.0)] == [30.0]
+    m.set_param("c0", 5.0)
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 40.0)] == [15.0]
+
+
+def test_a_quadratic_that_is_no_bump_at_these_values_is_one_at_others(tmp_path):
+    """``exp(-dG*(time()-c)^2)`` rises at dG = -3, and is a bump at dG = 4: the
+    answer that a model has no bump is read from its structure, not its values."""
+    m = _functions(tmp_path, "f() kx*exp(-dG*(time()-c)^2)")
+    assert smooth_pulse_stops(m._core, 0.0, 30.0) == []
+    m.set_param("dG", 4.0)
+    assert [s.time for s in smooth_pulse_stops(m._core, 0.0, 30.0)] == [25.0]
