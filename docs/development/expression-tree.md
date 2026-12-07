@@ -8,9 +8,9 @@ summary: "For contributors: the one representation of a rate law, a tree with on
 ExprTk text (#1918, phase 2.1 of
 [#1781](https://github.com/lanl/bngsim/issues/1781)). It is the one reading of
 rate-law text that the rest of phase 2 moves every backend onto: the generated C
-(#1919), JAX (#1920), the interpreter (#1921) and SymPy (#2047). #1922's switch
-table is a pass over it. **The generated C reads it** (#1919,
-[below](#the-generated-c)); the other backends do not yet.
+(#1919), JAX (#1920), the interpreter (#1921) and SymPy (#2047). #1922's
+[switch table](switch-table.md) is a pass over it. **The generated C reads it**
+(#1919, [below](#the-generated-c)); the other backends do not yet.
 
 ## Why one tree
 
@@ -288,7 +288,7 @@ has moved since.
 | `_jax_rhs`: `_translate_expr_jax`, `_fold_minmax`, `_split_top_level_ops`, `_regroup_for_python`, `_flatten_if_chains`, `_booleans_as_doubles` | ExprTk to JAX | #1920 |
 | `src/expression.cpp`: `strip_empty_parens`, `remap_expression`, `replace_logical_operators`, `exact_literals`, `call_before_bracket`, the residuals' `GroupSharer`; `net_file_loader.cpp`'s `tfun(...)` reader | the interpreter's text | #1921 |
 | `_jacobian`: `_preprocess_exprtk`, `_exprtk_to_sympy`, `sympy_to_exprtk`, `sympy_to_c`, `_inline_functions`; `_codegen`: `_rewrite_logicals`, `_translate_bngl_if_to_piecewise`, `_preprocess_derived_expr`, `_prepare_derived_expr`, and the passes they share with the JAX side and the SBML writer (`_normalize_exprtk_operators`, `_insert_implicit_products`, `_spell_mod`); `_saturable_jacobian`'s parser and `emit_exprtk` | ExprTk to and from SymPy | #2047 |
-| `_switch_sensitivity`'s condition scanners (about 30), `_clock_scan`, `_parameter_kinks`, `_smooth_pulses` | conditions, clocks, kinks | #1922 reads switches off the tree; phase 5 deletes the crossing solvers |
+| `_switch_sensitivity`'s condition scanners (about 30), `_clock_scan`, `_parameter_kinks`, `_smooth_pulses` | conditions, clocks, kinks | #1922's [switch table](switch-table.md) lists the switches off the tree; phase 3 reads it in their place, and phase 5 deletes the crossing solvers |
 | `_sbml_loader`: `_ast_to_exprtk_recursive` and its helpers | MathML to ExprTk | no child yet; #1921 leaves it to a later one |
 | `convert/`: the SBML, BNGL, `.net` and SED-ML writers' readers | ExprTk to other formats | no child |
 | name scans: `_model._names_in`, `_simulator`, `_protocol_run`, `_sbml_loader._replace_exprtk_symbols`, `_network_free_checks`, `_rulemonkey_clock` | the names a text reads | no child |

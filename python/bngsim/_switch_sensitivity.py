@@ -1979,6 +1979,21 @@ def switch_condition_scope(core, ctx=None, *, clock_candidates=None) -> SwitchCo
 # literals — a compile-time constant, with no crossing at all.
 _IDENTIFIER = re.compile(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*")
 
+# A name as ExprTk's lexer splits it from a number before it: the number is
+# read first, by the `num` rule of _codegen._EXPRTK_TOKEN_RE, so `2j`, `2.j`
+# and `1e0j` each hold the name `j`, which the evaluators read once they write
+# the product out. _IDENTIFIER finds no name after a digit or a dot, and a
+# cache key built from it missed `j` (issue #2209). The name is group 1; a
+# number matches with the group empty.
+_LEXED_NAME = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _names_read(text: str) -> list[str]:
+    """Every name in *text*, a number written against it included, for a cache
+    key that has to hold each parameter an answer reads (issue #2209). A
+    superset of :data:`_IDENTIFIER`'s, which is harmless in a key."""
+    return [name for name in _LEXED_NAME.findall(text) if name]
+
 
 def condition_cannot_cross(atom_flat: str, scope: SwitchConditionScope) -> bool:
     """True when *atom_flat* holds ONE truth value for the whole run (issue #382).
@@ -2488,11 +2503,14 @@ def _crossing_time_of_condition(
     # function — one that survives inlining is a call this could only read as a
     # constant — and a species or observable name means the crossing moves with
     # the trajectory (issue #150's business, not a fixed stop time).
-    read: list[str] = []
-    for m in _IDENTIFIER.finditer(_TIME_REF.sub(" 0 ", flat)):
+    probe = _TIME_REF.sub(" 0 ", flat)
+    for m in _IDENTIFIER.finditer(probe):
         if m.group(0) not in scope.param_idx or m.group(0) in bodies:
             return None
-        read.append(m.group(0))
+    # The key holds the names as the lexer reads them, which the evaluator
+    # does: `time() > 2j` read no `j` above, and kept the first crossing it
+    # was solved at after `j` moved (issue #2209).
+    read = set(_names_read(probe)) & scope.param_idx.keys()
 
     # The window enters only as the scale the residual is probed over, and a
     # linear crossing does not depend on it. A power of two at or above the
@@ -2506,7 +2524,7 @@ def _crossing_time_of_condition(
         flat,
         op,
         scale,
-        tuple(sorted((n, scope.values[scope.param_idx[n]]) for n in set(read))),
+        tuple(sorted((n, scope.values[scope.param_idx[n]]) for n in read)),
     )
     if key in _CROSSING_CACHE:
         return _CROSSING_CACHE[key]
@@ -3359,7 +3377,9 @@ def _stop_memo_key(atom: str, scope: SwitchConditionScope, t_start: float, t_end
     each (``onset = t0 + 1`` in one, ``t0 * 5`` in the other), which read the
     same leaf values and still have different edges."""
     flat = _inline_derived_param_refs(atom, scope.derived_exprs) or atom
-    read = sorted({m.group(0) for m in _IDENTIFIER.finditer(flat)} & scope.param_idx.keys())
+    # As the lexer reads them: the engine's scan reads `mod(time(), 2j)` with
+    # its `j`, and its stops were kept after `j` moved (issue #2209).
+    read = sorted(set(_names_read(flat)) & scope.param_idx.keys())
     return (
         flat,
         t_start,
@@ -8262,7 +8282,7 @@ def _reason_goes_by(flat: str, scope: SwitchConditionScope) -> tuple:
     *flat*, beside its text: the law with its derived parameters written
     out, what each parameter in that is, and which species are clocks."""
     written = _inline_derived_param_refs(flat, scope.derived_exprs)
-    names = set(_IDENTIFIER.findall(written)) & scope.param_idx.keys()
+    names = set(_names_read(written)) & scope.param_idx.keys()  # `2j` reads `j` (#2209)
     return (
         written,
         tuple((name, float(scope.values[scope.param_idx[name]])) for name in sorted(names)),
@@ -9927,12 +9947,14 @@ def _threshold_goes_by(text: str, scope: SwitchConditionScope) -> tuple:
     ``on = a`` in one and ``on = floor(a)`` in the other, do not share an
     answer."""
     names: set[str] = set()
-    todo = _IDENTIFIER.findall(text)
+    # Read as the lexer reads them, in the text and in each derived expression
+    # it reaches: `2j` reads `j` (issue #2209).
+    todo = _names_read(text)
     while todo:
         name = todo.pop()
         if name not in names:
             names.add(name)
-            todo.extend(_IDENTIFIER.findall(scope.derived_exprs.get(name, "")))
+            todo.extend(_names_read(scope.derived_exprs.get(name, "")))
     idx = scope.param_idx
     return (
         text,

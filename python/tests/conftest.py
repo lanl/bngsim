@@ -427,7 +427,9 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "the empty PATH the no-compiler error test runs under (#1702), and the "
         "bngsim command's tests that write through C's stdio with ctypes.CDLL(None) "
         "and close standard output with a shell (#1708), and the /bin/sh stand-in "
-        "BNG2.pl and compiler --deadline stops (#2016), and the MIR build cache's "
+        "BNG2.pl and compiler --deadline stops (#2016), the CC command lines "
+        "(a fake compiler, a real one with -Wall) the codegen warning-flag tests "
+        "run (#2191), and the MIR build cache's "
         "fork() of a child, its empty PATH and the address space it reads from "
         "Linux's /proc (#2190)",
     ),
@@ -466,6 +468,12 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         _ANYWHERE,
         "the sharded compile path, where MSVC takes the other branch, and the stack "
         "frame report (issue #1566), which cl gives only under /analyze",
+    ),
+    (
+        "has no access-analysis pass",
+        _ANYWHERE,
+        "issue #2191's check that GCC 12 and later run no access analysis under "
+        "bngsim's flags: clang and GCC 11 and older have no such pass to turn off",
     ),
     (
         "macOS only",

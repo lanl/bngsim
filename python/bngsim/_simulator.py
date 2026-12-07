@@ -14627,12 +14627,12 @@ def _ss_output_sens_block(core: Any, attr: str) -> np.ndarray:
     """Read a 2-D steady-state output-sensitivity block off a C++ core (GH #12).
 
     The pybind accessors return a ``(n_rows, n_params)`` array — empty ``(0, 0)``
-    when the block was never populated (no sensitivity run). A ``hasattr`` guard
-    tolerates an older core built before the block existed.
+    when the block was never populated (no sensitivity run), and an older core
+    built before the block existed gives the empty block. Read once: ``hasattr``
+    runs the property, which builds the block (issue #2210).
     """
-    if hasattr(core, attr):
-        return np.asarray(getattr(core, attr), dtype=np.float64)
-    return np.empty((0, 0))
+    block = getattr(core, attr, None)
+    return np.empty((0, 0)) if block is None else np.asarray(block, dtype=np.float64)
 
 
 def _ar_rule_species_reads(model, targets) -> set[int]:
