@@ -1,0 +1,135 @@
+"""A root that only a concentration below zero holds up is not a steady state.
+
+``X' = a·Y + b·X - c·X²`` has two roots: ``X ≈ -a·Y/b``, unstable, and
+``X ≈ b/c``, where a resolved run from ``X = 0`` comes to rest. With ``b``
+large, BDF's long steps hold the first: the march from ``X = 0`` stepped onto
+it, and so did the run test's run from it, so the solve came back converged at
+``X = -1e-9``. BIOMD0000000457 at ``atol=1e-11`` did the same, with species_40
+at 2.5e-7 for 2.05e-6, on a root of eigenvalue 2.1e5 that species_71 at
+-2.5e-12 holds up.
+
+A state that holds a measured concentration below zero, no deeper than a state
+may hold one, is now asked again with it at zero, where that moves a rate: a
+run from there must not move either. From ``X = 0`` the system leaves the
+root, and the solve is refused. A state whose species below zero rest at zero
+too passes, as does one whose rates are no number with them at zero, which is
+judged as before.
+"""
+
+from __future__ import annotations
+
+import bngsim
+import numpy as np
+import pytest
+
+# Y sets the state's scale, as the rest of a model does: a species below zero
+# by no more than 1e-7 of the largest counts as nothing (ss_state_is_physical).
+CAPTURE = """model capture
+  species X, Y
+  X = 0; Y = 1
+  J0: -> X; a*Y
+  J1: -> X; b*X
+  J2: X -> ; c*X^2
+  a = 1e-6; b = 1e3; c = 1e3
+end"""
+
+A, B, C = 1e-6, 1e3, 1e3
+X_LOW = (B - np.sqrt(B * B + 4 * A * C)) / (2 * C)  # -1e-9, unstable
+X_HIGH = (B + np.sqrt(B * B + 4 * A * C)) / (2 * C)  # 1, where runs rest
+
+# N's rate reads g·N·T²/(h + T²), 0/0 at T = 0 with g = h = 0, as
+# BIOMD0000000888's natural killer cell production does.
+NAN_AT_ZERO = """model nan_at_zero
+  species T, N
+  T = 1; N = 1
+  J0: T -> ; d*T
+  J1: -> N; g*N*T^2/(h + T^2) - e*N + s
+  d = 0.5; g = 0; h = 0; e = 1; s = 1
+end"""
+
+
+def _model(tmp_path, text):
+    path = tmp_path / "m.ant"
+    path.write_text(text)
+    return bngsim.Model.load(str(path))
+
+
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_the_default_solve_is_not_converged_on_the_root_below_zero(tmp_path, method):
+    # Integration came back converged at X = -1e-9 at the defaults.
+    sim = bngsim.Simulator(_model(tmp_path, CAPTURE), method="ode", codegen=False)
+    ss = sim.steady_state(method=method)
+    if ss.converged:
+        assert ss.concentrations[0] == pytest.approx(X_HIGH, rel=1e-5)
+
+
+@pytest.mark.parametrize("atol", [1e-9, 1e-12, None])
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_a_start_on_the_root_below_zero_is_not_converged(tmp_path, method, atol):
+    # Each came back converged at X = -1e-9, the Newton path's with
+    # root_stability "unstable".
+    sim = bngsim.Simulator(_model(tmp_path, CAPTURE), method="ode", codegen=False)
+    (entry,) = sim.steady_state_batch(states=[[X_LOW, 1.0]], method=method, rtol=1e-6, atol=atol)
+    assert not entry.converged
+    assert entry.continued_run_distance > 1.0
+
+
+@pytest.mark.parametrize("atol", [1e-9, 1e-12])
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_the_root_runs_rest_at_is_still_converged(tmp_path, method, atol):
+    sim = bngsim.Simulator(_model(tmp_path, CAPTURE), method="ode", codegen=False)
+    ss = sim.steady_state(method=method, rtol=1e-6, atol=atol)
+    assert ss.converged
+    assert ss.concentrations[0] == pytest.approx(X_HIGH, rel=1e-5)
+
+
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_species_below_zero_that_rest_at_zero_too_stay_converged(data_dir, method):
+    """Yang2008's arachidonic acid network (MODEL8236480549) as the
+    differential suite asks it: the state holds nine to fifteen measured
+    species below zero, x19 at -1.1e-8, and putting them at zero moves the
+    rates. A run from there rests within its tolerance of where it starts."""
+    model = bngsim.Model.from_sbml(str(data_dir / "MODEL8236480549.xml"))
+    sim = bngsim.Simulator(model, method="ode", codegen=False)
+    ss = sim.steady_state(method=method, rtol=1e-6, atol=1e-9, max_time=1e6)
+    assert ss.converged
+    x = np.asarray(ss.concentrations)
+    assert x.min() < 0.0  # the case asked about
+    assert ss.continued_run_distance <= 1.0
+
+
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_rates_that_are_no_number_at_zero_are_judged_as_before(tmp_path, method):
+    # T at -5.5e-44: with T at 0, N's rate is NaN, so the state is judged by
+    # the run from it alone, as it was.
+    sim = bngsim.Simulator(_model(tmp_path, NAN_AT_ZERO), method="ode", codegen=False)
+    (entry,) = sim.steady_state_batch(states=[[-1e-42, 1.0]], method=method, atol=1e-9)
+    assert entry.converged
+    assert entry.concentrations[0] < 0.0
+    assert entry.concentrations[1] == pytest.approx(1.0, rel=1e-9)
+
+
+# libRoadRunner 2.11 (CVODE, rtol 1e-10, atol 1e-18) to t = 1e8, still from 1e5.
+BIOMD457_SPECIES_40 = 2.051392e-06
+
+_LINEAR_SOLVERS = [
+    "dense",
+    pytest.param("klu", marks=pytest.mark.skipif(not bngsim.HAS_KLU, reason="KLU not compiled")),
+]
+
+
+@pytest.mark.parametrize("linear_solver", _LINEAR_SOLVERS)
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_biomd0000000457_is_not_converged_on_its_root_below_zero(data_dir, method, linear_solver):
+    """At rtol 1e-6 and atol 1e-11 each of these came back converged with
+    species_40 at 2.54e-7, on a root with species_71 at -2.5e-12 and an
+    eigenvalue of 2.1e5, and so did compiled code. From it with species_71 at
+    0, libRoadRunner leaves at once for the state it rests at from the start."""
+    model = bngsim.Model.from_sbml(str(data_dir / "BIOMD0000000457.xml"))
+    kwargs = {"force_sparse_linear_solver": True} if linear_solver == "klu" else {}
+    sim = bngsim.Simulator(model, method="ode", codegen=False, **kwargs)
+    ss = sim.steady_state(method=method, rtol=1e-6, atol=1e-11)
+    if ss.converged:
+        x = dict(zip(ss.species_names, np.asarray(ss.concentrations), strict=True))
+        assert x["species_40"] == pytest.approx(BIOMD457_SPECIES_40, rel=1e-4)
+        assert min(ss.concentrations) >= -1e-11
