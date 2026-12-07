@@ -1,7 +1,7 @@
 """The interpreter compiles the text the expression tree printed (issue #1921).
 
 ``ExprTkEvaluator::compile()`` no longer reads rate-law text itself. It hands
-every text to :func:`bngsim._expr_engine.engine_text`, which reads it into the
+every text to :func:`bngsim._expr_engine.engine_print`, which reads it into the
 expression tree with the evaluator's names and prints it as ExprTk reads it,
 and compiles that. So the tree's refusals hold for the interpreter too: four
 texts the engine read wrong (#1921's comment) are now refused at load, naming
@@ -338,7 +338,7 @@ def test_an_interrupt_while_the_tree_prints_reaches_python(tmp_path, monkeypatch
         raise KeyboardInterrupt
 
     path = _net(tmp_path, _unseen("x*k"))
-    monkeypatch.setattr(engine, "engine_text", interrupted)
+    monkeypatch.setattr(engine, "engine_print", interrupted)
     # Python's own handler, as an interactive session has (a test runner's
     # worker may ignore the signal).
     handler = signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -368,7 +368,7 @@ def test_another_exception_while_the_tree_prints_reaches_python(tmp_path, monkey
         raise Deadline("time is up")
 
     path = _net(tmp_path, _unseen("x*k"))
-    monkeypatch.setattr(engine, "engine_text", interrupted)
+    monkeypatch.setattr(engine, "engine_print", interrupted)
     with pytest.raises(Deadline, match="time is up"):
         Model.from_net(str(path))
     monkeypatch.undo()
@@ -404,7 +404,7 @@ def test_an_exception_raised_in_a_thread_while_the_tree_prints_reaches_that_thre
             caught.append(e)
 
     for printer in (halted, broken):
-        monkeypatch.setattr(engine, "engine_text", printer)
+        monkeypatch.setattr(engine, "engine_print", printer)
         worker = threading.Thread(target=load)
         worker.start()
         worker.join(60)
@@ -426,7 +426,7 @@ def test_a_deferred_exception_holds_no_view_of_the_names(tmp_path, monkeypatch):
         kept.append(names)
         raise Deadline("time is up")
 
-    monkeypatch.setattr(engine, "engine_text", interrupted)
+    monkeypatch.setattr(engine, "engine_print", interrupted)
     with pytest.raises(Deadline) as info:
         Model.from_net(str(_net(tmp_path, _unseen("x*k"))))
     tb = info.value.__traceback__
@@ -440,16 +440,30 @@ def test_a_deferred_exception_holds_no_view_of_the_names(tmp_path, monkeypatch):
         "x" in kept[0]  # noqa: B015 - the read is the test
 
 
-def test_the_printer_gives_a_print_again_only_where_the_names_answer_alike():
-    """Clones and batch rows ask for the same text with the same names, and
-    are given the print again. A model whose names answer otherwise gets its
-    own."""
-    assert engine_text("q()*k2", _Names({"q", "k2"})) == "q*k2"
-    assert engine_text("q()*k2", _Names({"k2"})) == "q()*k2"
-    assert engine_text("q()*k2", _Names({"q", "k2"})) == "q*k2"
-    assert engine_text("q*const", _Names({"q", "const"}, {"const": "r_const"})) == "q*r_const"
-    with pytest.raises(ExpressionSyntaxError):
-        engine_text("q*const", _Names({"q"}))
+def test_a_kept_print_serves_only_a_model_whose_names_answer_alike(tmp_path):
+    """The engine keeps each print with the answers about names it rests on.
+    The same text in a model with a parameter named time reads that parameter,
+    and in one without it, the clock: neither is given the other's print."""
+    text = _unseen("time*2")
+    with_time = tmp_path / "with_time.net"
+    with_time.write_text(_NET.replace("4 x2  11", "4 x2  11\n    5 time 1.5").format(text))
+    without = _net(tmp_path, text)
+    for path, value in ((with_time, 3.0), (without, 1.4), (with_time, 3.0), (without, 1.4)):
+        core = Model.from_net(str(path))._core
+        assert core._eval_functions(0.7, [3.0])["f"] == pytest.approx(value, rel=1e-15)
+
+
+@pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")
+def test_nfsim_tells_a_parameter_of_minus_zero_from_zero():
+    """NFsim keeps the parameter values it worked out for the overrides in
+    force; -0.0 is not 0.0 to them (kv = 1/(NA*V))."""
+    s = core_mod.NfsimSimulator(str(DATA / "nfsim" / "model_parameters.xml"))
+    s.initialize(7)
+    got = []
+    for v in (0.0, -0.0, 0.0):
+        s.set_param("V", v)
+        got.append(s.get_parameter("kv"))
+    assert got == [math.inf, -math.inf, math.inf]
 
 
 def test_a_clone_compiles_what_its_source_printed_without_the_printer(monkeypatch):
@@ -461,13 +475,13 @@ def test_a_clone_compiles_what_its_source_printed_without_the_printer(monkeypatc
     texts = [f"A_tot>k1*{i}" for i in range(20)]
     residuals = [model._core.state_switch_residual(t) for t in texts]
     printed: list[str] = []
-    real = engine.engine_text
+    real = engine.engine_print
 
     def counting(text, names):
         printed.append(text)
         return real(text, names)
 
-    monkeypatch.setattr(engine, "engine_text", counting)
+    monkeypatch.setattr(engine, "engine_print", counting)
     clone = model.clone()
     assert [clone._core.state_switch_residual(t) for t in texts] == residuals
     assert printed == []

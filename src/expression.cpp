@@ -50,6 +50,10 @@
 #include <unordered_set>
 #include <vector>
 
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+
 namespace bngsim {
 
 // ─── Mratio: confluent hypergeometric ratio M(a+1,b+1,z)/M(a,b,z) ───────────
@@ -1458,18 +1462,6 @@ struct ExprTkEvaluator::Impl {
     // ExprTk's grammar would reject as `obs * ()`.
     std::unordered_set<std::string> scalar_variable_names;
 
-    // A digest of the names registered here, in any order, with their kinds:
-    // what a print rests on, and so half of the key it is kept under (see
-    // compile()).
-    std::uint64_t names_digest = 0;
-    std::size_t names_count = 0;
-
-    void registered(char kind, const std::string &name) {
-        names_digest +=
-            std::hash<std::string>{}(std::string(1, kind) + name) * 0x9E3779B97F4A7C15ULL;
-        ++names_count;
-    }
-
     // ExprTk's dependency collector reports constants from the symbol table
     // alongside variables. Keep their registration keys so dependency queries
     // can return only model variables, as the public interface promises.
@@ -1628,7 +1620,6 @@ struct ExprTkEvaluator::Impl {
         symbol_table.add_constant(mapped, value);
         constant_symbol_names.insert(mapped);
         scalar_variable_names.insert(name);
-        registered('c', name);
     }
 
     void init_builtins() {
@@ -1727,7 +1718,6 @@ bool ExprTkEvaluator::try_define_variable(const std::string &name, double *addr)
         impl_->mangled_user_names[name] = mapped;
     }
     impl_->scalar_variable_names.insert(name);
-    impl_->registered('v', name);
     return true;
 }
 
@@ -1784,7 +1774,6 @@ void ExprTkEvaluator::define_function(const std::string &name, Func0 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
-    impl_->registered('f', name);
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func1 fn) {
@@ -1794,7 +1783,6 @@ void ExprTkEvaluator::define_function(const std::string &name, Func1 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
-    impl_->registered('f', name);
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func2 fn) {
@@ -1804,7 +1792,6 @@ void ExprTkEvaluator::define_function(const std::string &name, Func2 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
-    impl_->registered('f', name);
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func3 fn) {
@@ -1814,7 +1801,6 @@ void ExprTkEvaluator::define_function(const std::string &name, Func3 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
-    impl_->registered('f', name);
 }
 
 // ─── C-style logical operator replacement ────────────────────────────────────
@@ -1851,35 +1837,63 @@ ExpressionPrinter &installed_printer() {
     return printer;
 }
 
-// The prints compile() has had, by text and by the names of the evaluator
-// that asked: what the tree reads a text as turns on those names alone, so
-// another evaluator with the same names compiles the same print. Bounded: past
-// the budget it starts again empty. Never destroyed, so no compile at exit
-// finds it gone.
-struct PrintKey {
-    std::uint64_t digest;
-    std::size_t count;
-    std::string text;
-    bool operator==(const PrintKey &o) const {
-        return digest == o.digest && count == o.count && text == o.text;
-    }
-};
-struct PrintKeyHash {
-    std::size_t operator()(const PrintKey &k) const {
-        return std::hash<std::string>{}(k.text) ^ static_cast<std::size_t>(k.digest) ^
-               (k.count * 0x9E3779B97F4A7C15ULL);
-    }
-};
+// The prints compile() has had, each with the answers about names it rests
+// on: an evaluator whose names give the same answers compiles the same print.
+// A few prints a text, for names that answer otherwise. Bounded: past the
+// budget it starts again empty. Never destroyed, so no compile at exit finds
+// it gone; locked around a fork, so a child does not inherit it locked.
 struct PrintCache {
     std::mutex mutex;
-    std::unordered_map<PrintKey, std::string, PrintKeyHash> prints;
+    std::unordered_map<std::string, std::vector<ExpressionPrint>> prints;
     std::size_t bytes = 0;
 };
-constexpr std::size_t kPrintCacheBytes = std::size_t{32} << 20;
+constexpr std::size_t kPrintCacheBytes = std::size_t{64} << 20;
+constexpr std::size_t kPrintsPerText = 4;
+
+PrintCache &print_cache();
+
+#ifndef _WIN32
+void lock_print_cache() { print_cache().mutex.lock(); }
+void unlock_print_cache() { print_cache().mutex.unlock(); }
+#endif
 
 PrintCache &print_cache() {
-    static PrintCache *cache = new PrintCache;
+    static PrintCache *cache = [] {
+        auto *c = new PrintCache;
+#ifndef _WIN32
+        pthread_atfork(lock_print_cache, unlock_print_cache, unlock_print_cache);
+#endif
+        return c;
+    }();
     return *cache;
+}
+
+std::size_t print_bytes(const std::string &text, const ExpressionPrint &p) {
+    std::size_t n = text.size() + p.text.size() + 64;
+    for (const auto &a : p.answers) {
+        n += a.name.size() + a.answer.size() + 48;
+    }
+    return n;
+}
+
+// Whether `names` gives every answer `print` rests on.
+bool answers_alike(const ExpressionNames &names, const ExpressionPrint &print) {
+    for (const auto &a : print.answers) {
+        switch (a.what) {
+        case 's':
+            if (names.is_scalar(a.name) != (a.answer == "1"))
+                return false;
+            break;
+        case 'k':
+            if (names.key(a.name) != a.answer)
+                return false;
+            break;
+        default:
+            if (names.is_function(a.name) != (a.answer == "1"))
+                return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -1894,38 +1908,49 @@ int ExprTkEvaluator::compile(const std::string &expr) {
     // and printed them as ExprTk reads them.
     if (const ExpressionPrinter &printer = installed_printer()) {
         PrintCache &cache = print_cache();
-        PrintKey key{impl_->names_digest, impl_->names_count, expr};
+        const Impl::Names names{*impl_};
         std::string printed;
         bool kept = false;
         {
             std::lock_guard<std::mutex> lock(cache.mutex);
-            auto it = cache.prints.find(key);
+            auto it = cache.prints.find(expr);
             if (it != cache.prints.end()) {
-                printed = it->second;
-                kept = true;
+                for (const auto &p : it->second) {
+                    if (answers_alike(names, p)) {
+                        printed = p.text;
+                        kept = true;
+                        break;
+                    }
+                }
             }
         }
         if (kept) {
             return compile_preprocessed(printed);
         }
         // No lock is held while the printer runs: it takes Python's.
+        ExpressionPrint print;
         bool unavailable = false;
         try {
-            printed = printer(expr, Impl::Names{*impl_});
+            print = printer(expr, names);
         } catch (const ExpressionPrinterUnavailable &) {
             unavailable = true;
         }
         if (!unavailable) {
-            const std::size_t size = 2 * expr.size() + printed.size() + 64;
-            {
+            printed = print.text;
+            const std::size_t size = print_bytes(expr, print);
+            if (size <= kPrintCacheBytes / 64) {
                 std::lock_guard<std::mutex> lock(cache.mutex);
                 if (cache.bytes + size > kPrintCacheBytes) {
                     cache.prints.clear();
                     cache.bytes = 0;
                 }
-                if (cache.prints.emplace(std::move(key), printed).second) {
-                    cache.bytes += size;
+                auto &kept_prints = cache.prints[expr];
+                if (kept_prints.size() >= kPrintsPerText) {
+                    cache.bytes -= print_bytes(expr, kept_prints.front());
+                    kept_prints.erase(kept_prints.begin());
                 }
+                kept_prints.push_back(std::move(print));
+                cache.bytes += size;
             }
             return compile_preprocessed(printed);
         }

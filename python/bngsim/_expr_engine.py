@@ -2,8 +2,10 @@
 (issue #1921, phase 2.4 of #1781).
 
 The engine does not read rate-law text itself. ``ExprTkEvaluator::compile()``
-hands every text it is given to :func:`engine_text`, with a view of the names
-the evaluator holds, and compiles what comes back as it is. So ExprTk parses
+hands every text it is given to :func:`engine_print`, with a view of the names
+the evaluator holds, and compiles what comes back as it is. It keeps each
+print with the answers about names it rests on, and compiles it again, with
+no Python, for the same text in any evaluator whose names answer alike. So ExprTk parses
 only text the tree printed (#1918's decision), and a text the tree refuses is
 refused at load, naming the text: ``x()k``, which the engine used to read as
 the one name ``xk``; ``k true`` and ``k if(c,a,b)``, which ExprTk read as two
@@ -31,13 +33,12 @@ the corpora).
 ``names`` is anything that answers ``name in names`` (whether the model has a
 scalar so named), ``names.key(name)`` (its symbol-table key) and
 ``names.is_function(name)`` (whether a function is registered so named): the
-engine passes ``_bngsim_core._ExpressionNames``, valid during the call.
+engine passes ``_bngsim_core._ExpressionNames``, which refuses to be read once
+the call is over.
 """
 
 from __future__ import annotations
 
-import threading
-from collections import OrderedDict
 from functools import lru_cache
 from typing import Protocol
 
@@ -110,87 +111,42 @@ class _Asking:
 
     def __init__(self, names: Names) -> None:
         self.names = names
-        self.asked: dict[tuple[str, str], object] = {}
+        self.asked: dict[tuple[str, str], str] = {}
 
     def __contains__(self, name: object) -> bool:
         answer = name in self.names
-        self.asked[("in", name)] = answer  # type: ignore[index]
+        self.asked[("s", name)] = "1" if answer else "0"  # type: ignore[index]
         return answer
 
     def key(self, name: str) -> str:
         answer = self.names.key(name)
-        self.asked[("key", name)] = answer
+        self.asked[("k", name)] = answer
         return answer
 
     def is_function(self, name: str) -> bool:
         answer = self.names.is_function(name)
-        self.asked[("fn", name)] = answer
+        self.asked[("f", name)] = "1" if answer else "0"
         return answer
-
-
-def _answers(names: Names, asked: tuple) -> bool:
-    """Whether ``names`` gives every answer in ``asked``."""
-    for (what, name), answer in asked:
-        if what == "in":
-            if (name in names) != answer:
-                return False
-        elif what == "key":
-            if names.key(name) != answer:
-                return False
-        elif names.is_function(name) != answer:
-            return False
-    return True
-
-
-#: Each text printed, with the answers about names its print rests on: models
-#: that share a rate law, and the evaluators NFsim makes for its parameters,
-#: ask for the same text with names that answer alike, and are given the print
-#: again for a few lookups rather than a parse. (A model's clones keep their
-#: source's prints in the engine, ExprTkEvaluator::adopt_prints.) Bounded by
-#: an estimate of its bytes, least recently used first out.
-_PRINTED: OrderedDict[str, tuple[tuple[tuple, str], ...]] = OrderedDict()
-_PRINTED_SIZE: dict[str, int] = {}
-_PRINTED_BYTES = [0]
-_PRINTED_BUDGET = 16 << 20
-_PRINTS_PER_TEXT = 4
-_PRINTED_LOCK = threading.Lock()
-
-
-def _entry_bytes(text: str, asked: tuple, printed: str) -> int:
-    """About what one kept print costs: its strings, and a tuple per answer."""
-    return 2 * (len(text) + len(printed)) + sum(96 + len(name) for (_, name), _ in asked)
 
 
 def engine_text(text: str, names: Names) -> str:
     """The text ExprTk compiles for the rate-law text ``text``: read by the
     tree with ``names`` as the model's scalars, and printed by
     :func:`to_engine`. Raises :class:`~bngsim._expr_tree.ExpressionSyntaxError`
-    for text that is no rate law.
+    for text that is no rate law."""
+    return _print(text, names)
 
-    A text printed before, where ``names`` gives the answers its print asked
-    of the names then, is given that print again."""
-    for asked, printed in _PRINTED.get(text, ()):
-        if _answers(names, asked):
-            with _PRINTED_LOCK:
-                if text in _PRINTED:
-                    _PRINTED.move_to_end(text)
-            return printed
+
+def engine_print(text: str, names: Names) -> tuple[str, list[tuple[str, str, str]]]:
+    """:func:`engine_text`'s print, with every answer about names it rests on,
+    as ``(what, name, answer)``: ``what`` is ``"s"`` (``name in names``),
+    ``"k"`` (``names.key``) or ``"f"`` (``names.is_function``), and the answer
+    a key or ``"1"`` or ``"0"``. The engine keeps each print with them, and
+    compiles it again for the same text where a model's names give the same
+    answers (``ExprTkEvaluator::compile``)."""
     asking = _Asking(names)
     printed = _print(text, asking)
-    asked = tuple(asking.asked.items())
-    if _entry_bytes(text, asked, printed) > _PRINTED_BUDGET // 64:
-        return printed  # too wide to keep
-    with _PRINTED_LOCK:
-        entries = (*_PRINTED.get(text, ())[-(_PRINTS_PER_TEXT - 1) :], (asked, printed))
-        size = sum(_entry_bytes(text, a, p) for a, p in entries)
-        _PRINTED_BYTES[0] += size - _PRINTED_SIZE.get(text, 0)
-        _PRINTED[text] = entries
-        _PRINTED.move_to_end(text)
-        _PRINTED_SIZE[text] = size
-        while _PRINTED_BYTES[0] > _PRINTED_BUDGET and _PRINTED:
-            old, _ = _PRINTED.popitem(last=False)
-            _PRINTED_BYTES[0] -= _PRINTED_SIZE.pop(old, 0)
-    return printed
+    return printed, [(what, name, answer) for (what, name), answer in asking.asked.items()]
 
 
 def _print(text: str, names: Names) -> str:

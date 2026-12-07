@@ -48,11 +48,11 @@ class ExpressionEvaluator {
     // ExpressionPrinter below). Returns an ID for later evaluation.
     // Throws std::runtime_error on parse failure.
     //
-    // ExprTkEvaluator keeps each print, process-wide, for the text and the
-    // names the evaluator held, and compiles it again for the same text in an
-    // evaluator holding the same names without asking the printer: a clone,
-    // a batch's rows, NFsim's evaluator for each run's parameters, a model
-    // loaded again.
+    // ExprTkEvaluator keeps each print, process-wide, with the answers about
+    // names it rests on, and compiles it again for the same text in any
+    // evaluator whose names give the same answers, without asking the printer:
+    // a clone, a batch's rows, NFsim's evaluator for each run's parameters, a
+    // model loaded again, models that share a rate law.
     virtual int compile(const std::string &expr) = 0;
 
     // Evaluate a previously compiled expression by ID.
@@ -111,10 +111,26 @@ class ExpressionPrinterUnavailable : public std::exception {
     const char *what() const noexcept override { return "the expression printer cannot print now"; }
 };
 
-// The text ExprTk compiles for `text`, or an exception naming what in `text`
-// is no rate law.
+// One answer the printer had from ExpressionNames while it printed: `what` is
+// 's' (is_scalar), 'k' (key) or 'f' (is_function), `answer` the key, or "1"
+// or "0".
+struct ExpressionNameAnswer {
+    char what;
+    std::string name;
+    std::string answer;
+};
+
+// What a printer gives for a text: the text ExprTk compiles, and every answer
+// about names the print rests on.
+struct ExpressionPrint {
+    std::string text;
+    std::vector<ExpressionNameAnswer> answers;
+};
+
+// The text ExprTk compiles for `text`, with the answers it rests on, or an
+// exception naming what in `text` is no rate law.
 using ExpressionPrinter =
-    std::function<std::string(const std::string &text, const ExpressionNames &names)>;
+    std::function<ExpressionPrint(const std::string &text, const ExpressionNames &names)>;
 
 // Install the process's printer. Called once, before any compile; not
 // synchronized with compiles on other threads.

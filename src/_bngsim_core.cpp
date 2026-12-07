@@ -1195,22 +1195,24 @@ bool raised_by_the_printer(const py::error_already_set &e) {
     return printer_files->contains(file);
 }
 
-// Raise `e` again when the engine returns to Python, where it is no refusal
-// and the printer's own code did not raise it. False where it should be
-// reported as the compile's failure.
+// Raise `e` again when the engine returns to Python. False where it is the
+// compile's failure instead: an Exception with a message that the printer's
+// own code raised (a bug). Another thread raises its exception into this one
+// as a class, which has no arguments (PyThreadState_SetAsyncExc), wherever this
+// one happens to be, the printer included; a signal handler raises its own in
+// a frame of its own, on the main thread.
 bool raise_again_later(const py::error_already_set &e) {
     const bool exception = PyErr_GivenExceptionMatches(e.type().ptr(), PyExc_Exception) != 0;
+    const bool bare = py::len(e.value().attr("args")) == 0;
     if (PyThread_get_thread_ident() != main_thread_ident) {
-        // No signal handler runs here, so only another thread raises one: as
-        // a class, which is how it was raised. An Exception the printer's own
-        // code raised is the compile's.
-        if (exception) {
+        if (exception && !bare) {
             return false;
         }
+        // As the class it was raised as.
         PyThreadState_SetAsyncExc(PyThread_get_thread_ident(), e.type().ptr());
         return true;
     }
-    if (exception && raised_by_the_printer(e)) {
+    if (exception && !bare && raised_by_the_printer(e)) {
         return false;
     }
     // Without the printer's frames: they hold a view of names that are gone.
@@ -1224,7 +1226,8 @@ bool raise_again_later(const py::error_already_set &e) {
 
 } // namespace
 
-static std::string tree_printer(const std::string &text, const bngsim::ExpressionNames &names) {
+static bngsim::ExpressionPrint tree_printer(const std::string &text,
+                                            const bngsim::ExpressionNames &names) {
     py::gil_scoped_acquire gil;
     if (deferred != nullptr && PyThread_get_thread_ident() == main_thread_ident) {
         // An exception waits for the engine to return to Python; until then,
@@ -1250,7 +1253,15 @@ static std::string tree_printer(const std::string &text, const bngsim::Expressio
             refusal = new py::object(module.attr("ExpressionSyntaxError"));
             engine = new py::object(std::move(module));
         }
-        return engine->attr("engine_text")(text, handle).cast<std::string>();
+        py::tuple got = engine->attr("engine_print")(text, handle);
+        bngsim::ExpressionPrint print;
+        print.text = got[0].cast<std::string>();
+        for (py::handle answer : got[1]) {
+            py::tuple a = answer.cast<py::tuple>();
+            print.answers.push_back({a[0].cast<std::string>().front(), a[1].cast<std::string>(),
+                                     a[2].cast<std::string>()});
+        }
+        return print;
     } catch (py::error_already_set &e) {
         if (refusal != nullptr && e.matches(refusal->ptr())) {
             // A refusal reads as its message, which quotes the text and says

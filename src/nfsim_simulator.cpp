@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -1021,7 +1022,7 @@ struct NfsimSimulator::Impl {
         if (param_table.params.empty()) {
             return std::nullopt;
         }
-        if (!resolved_values || resolved_for != param_overrides) {
+        if (!resolved_values || !same_bits(resolved_for, param_overrides)) {
             resolved_values = evaluate_param_table_with_overrides(param_table, param_overrides);
             resolved_for = param_overrides;
         }
@@ -1029,6 +1030,22 @@ struct NfsimSimulator::Impl {
     }
     std::optional<std::unordered_map<std::string, double>> resolved_values;
     std::unordered_map<std::string, double> resolved_for;
+
+    // The same overrides, value for value to the bit: -0.0 is not 0.0 (1/V
+    // is -inf at the one), and a NaN is the NaN it was.
+    static bool same_bits(const std::unordered_map<std::string, double> &a,
+                          const std::unordered_map<std::string, double> &b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (const auto &[name, value] : a) {
+            auto it = b.find(name);
+            if (it == b.end() || std::memcmp(&value, &it->second, sizeof(double)) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     // `resolved` is resolved_overrides(), worked out before the caller took
     // NFsim's stream lock.

@@ -285,9 +285,13 @@ has the last run.
 
 Since #1921 the engine's ExprTk compiles only text the tree printed.
 `ExprTkEvaluator::compile()` hands every text it is given to the printer that
-`bngsim`'s compiled module installs when it loads, `bngsim._expr_engine.engine_text`,
+`bngsim`'s compiled module installs when it loads, `bngsim._expr_engine.engine_print`,
 with a view of the names the evaluator holds at that moment, and compiles what it
-returns as it is. Every text the interpreter reads passes there: a loader's
+returns as it is. It keeps each print, for the process, with the answers about
+names the print rests on (whether each name is a scalar, its key, whether it
+is a function), and compiles it again with no Python for the same text in any
+evaluator whose names give the same answers: a clone, a batch's row, NFsim's
+evaluator for a run's parameters, a model loaded again. Every text the interpreter reads passes there: a loader's
 function bodies, derived parameters, event triggers, assignments, delays and
 priorities, and what is compiled later, such as the conditions a sensitivity run
 roots on, the Jacobian's derivatives and the texts a scan evaluates. A text the
@@ -321,6 +325,14 @@ to each other over the corpora, and the branch to main; its
 [README](https://github.com/lanl/bngsim/blob/main/parity_checks/expr_tree/README.md)
 has the last run. `python/tests/test_interpreter_reads_the_tree.py` does the
 same over the repository's models.
+
+**What is not the text's.** An exception the printer meets that is no
+refusal, and that the printer's own code did not raise with a message (Ctrl-C,
+one a signal handler raised, one another thread raised in this one), is raised
+again when the engine returns to Python, and the text is read with the
+engine's own reading meanwhile, as is every text compiled before then. Taken
+for a refusal, it would fail the load, or be kept where a failed compile is
+kept (a state switch's lazy compile keeps it for the model's life).
 
 **Without Python.** A program with no Python, the C API and the native tests,
 has no tree. There `compile()` reads the text with the engine's own rules, as it
