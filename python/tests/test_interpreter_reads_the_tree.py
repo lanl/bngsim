@@ -443,6 +443,29 @@ def test_the_printer_gives_a_print_again_only_where_the_names_answer_alike():
         engine_text("q*const", _Names({"q"}))
 
 
+def test_a_clone_compiles_what_its_source_printed_without_the_printer(monkeypatch):
+    """A batch's rows are clones, and each compiles the same switch conditions
+    again: from the text its source's evaluator kept, with no Python."""
+    import bngsim._expr_engine as engine
+
+    model = Model.from_net(str(DATA / "func_composition.net"))
+    texts = [f"A_tot>k1*{i}" for i in range(20)]
+    residuals = [model._core.state_switch_residual(t) for t in texts]
+    printed: list[str] = []
+    real = engine.engine_text
+
+    def counting(text, names):
+        printed.append(text)
+        return real(text, names)
+
+    monkeypatch.setattr(engine, "engine_text", counting)
+    clone = model.clone()
+    assert [clone._core.state_switch_residual(t) for t in texts] == residuals
+    assert printed == []
+    clone._core.state_switch_residual("A_tot>k2")
+    assert printed == ["A_tot>k2"]
+
+
 @pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")
 def test_nfsim_threads_setting_parameters_while_others_run_do_not_deadlock():
     """NFsim's parameter table compiles through the printer, which takes
