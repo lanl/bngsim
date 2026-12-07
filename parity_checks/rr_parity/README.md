@@ -284,7 +284,7 @@ numbers" is deterministic. `fetch_sedml.py` checks out
 `6a09daf46af1bb89e4857436b623a7b8720863ad` (sys-bio/temp-biomodels, CC0-1.0) by
 default; `--upstream-latest` refreshes against `main` but warns about drift. The
 committed `temp_biomodels_manifest.json` records every referenced file's pinned
-commit + path + sha256 (1983 rows: 992 SED-ML + 991 SBML), and `fetch_sedml.py`
+commit + path + sha256 (1984 rows: 992 SED-ML + 992 SBML), and `fetch_sedml.py`
 verifies the fetched bytes against it. Regenerate the manifest with
 `generate_sedml_manifest.py` (schema: `parity_checks/manifest.schema.json`).
 

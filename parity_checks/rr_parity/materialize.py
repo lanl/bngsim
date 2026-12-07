@@ -50,8 +50,9 @@ DEFAULT_SBML_DIR = Path(
 )
 
 # Committed canonical-SBML overrides for models whose upstream source is bad and
-# would otherwise reconstruct WRONG: BIOMD0000000883's temp-biomodels mirror ships
-# a COPASI export (not SBML), and 14 others had empty BioModels downloads. These
+# would otherwise reconstruct WRONG: 14 had empty BioModels downloads, and
+# BIOMD0000000883's temp-biomodels SBML was taken for a COPASI export (at the
+# pinned commit it is SBML, this override's text but for line endings). These
 # small files (~1 MB, in git despite the corpus being gitignored) are copied LAST,
 # so a fresh rebuild is correct regardless of the upstream source. See the dir's
 # README. (fetch.py is also hardened to re-fetch empty/invalid files; this is the

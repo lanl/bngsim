@@ -2,7 +2,7 @@
 """Generate the pinned provenance manifest for the temp-biomodels artifacts.
 
 The rr_parity ODE corpus pulls two kinds of file from sys-bio/temp-biomodels
-(PMC12677764): the SED-ML simulation protocols and, for the ~991 jobs whose
+(PMC12677764): the SED-ML simulation protocols and, for the jobs whose
 ``sbml_origin == 'temp-biomodels'``, the SBML the SED-ML was authored against.
 Both are gitignored and re-fetched by ``fetch_sedml.py``; until now they were
 pulled from ``@main`` with no pin, so a re-fetch after upstream moved gave a
@@ -11,6 +11,9 @@ silently different corpus.
 This script writes a manifest (schema: ``../manifest.schema.json``)
 recording, for every temp-biomodels file the jobs reference, its pinned upstream
 commit + path + sha256 + license, so a re-fetch is verifiable byte-for-byte.
+A file it cannot read stops the run before anything is written: a manifest one
+record short pins nothing for that file, and ``fetch_sedml.py --verify-manifest``
+checks only the files the manifest lists (issue #1832).
 
 **Scope.** Only the *fetched* temp-biomodels artifacts. The 331 ``invented``
 protocols (``horizon_source == 'invented'``) are authored by us and live inline
@@ -195,6 +198,15 @@ def main() -> int:
             rec["horizon_source"] = hsrc
         records.append(rec)
 
+    if missing:
+        print(
+            f"MISSING ({len(missing)}) — not found in source; nothing written to {args.out}:",
+            file=sys.stderr,
+        )
+        for m in missing[:20]:
+            print(f"  {m}", file=sys.stderr)
+        return 1
+
     n_invented = sum(1 for j in jobs if j.get("params", {}).get("horizon_source") == "invented")
     n_sedml = sum(1 for r in records if r["artifact"] == "sedml")
     n_sbml = sum(1 for r in records if r["artifact"] == "sbml")
@@ -220,11 +232,6 @@ def main() -> int:
         f"mode            : {'git blobs @ ' + args.commit[:12] if git_mode else 'plain files @ ' + str(args.source_dir)}"
     )
     print(f"out             : {args.out}")
-    if missing:
-        print(f"MISSING ({len(missing)}) — not found in source:", file=sys.stderr)
-        for m in missing[:20]:
-            print(f"  {m}", file=sys.stderr)
-        return 1
     return 0
 
 

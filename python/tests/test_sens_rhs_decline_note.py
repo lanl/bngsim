@@ -429,11 +429,20 @@ class TestTheNoteIsOneOfBngsimsOwnFiles:
 
     def test_prune_collects_a_note_whose_artifact_is_gone(self, tmp_path):
         """Including one left by a sweep that predates the pairing, and the
-        process-unique temporary of a note that never landed."""
+        process-unique temporary of a note that never landed.
+
+        Both are dated an hour back. Written a moment ago they sat on the
+        ``min_age="0s"`` edge: on macOS APFS a fresh file's atime is older than
+        its mtime, so a read of it by any process moves the atime to the read's
+        moment. A read after the sweep reads its clock makes the file younger than
+        zero, and the sweep holds it back (issue #1440)."""
         stray = tmp_path / f"{cg._artifact_stem('cccc3333')}.sens.json"
         stray.write_text("{}")
         temp = tmp_path / f"{cg._artifact_stem('dddd4444')}.4711_0.sens.json"
         temp.write_text("{}")
+        hour_ago = time.time() - 3600
+        for p in (stray, temp):
+            os.utime(p, (hour_ago, hour_ago))  # atime == mtime: a read leaves it alone
 
         sweep = cache_mod.prune_codegen_cache(tmp_path, older_than="1h", min_age="0s")
         assert {p.path.name for p in sweep.removed} == {stray.name, temp.name}

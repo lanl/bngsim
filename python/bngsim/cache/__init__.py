@@ -665,12 +665,14 @@ def _stamp(st: os.stat_result) -> tuple[float, float]:
     Neither timestamp alone is trustworthy, and taking the newer of the two is
     correct under every combination we measured:
 
-    * A ``noatime`` mount, and macOS APFS for ordinary ``read()``, never move
-      ``atime`` — there, ``atime`` can be *older* than ``mtime`` and LRU on it alone
-      would evict the artifact most recently compiled. ``mtime`` rescues that.
+    * A ``noatime`` mount never moves ``atime``, and macOS APFS moves it on an
+      ordinary ``read()`` only while it is older than ``mtime`` (a write moves
+      ``mtime`` alone). So ``atime`` can be *older* than ``mtime``, and LRU on it
+      alone would evict the artifact most recently compiled. ``mtime`` rescues that.
     * ``dlopen`` does move it, including on APFS (measured: a plain ``read()`` of a
-      cached ``.dylib`` left ``atime`` untouched, ``ctypes.CDLL`` of the same file
-      advanced it), and Linux's usual ``relatime`` gives day-granularity updates.
+      cached ``.dylib`` whose ``atime`` was not older than its ``mtime`` left it
+      untouched, ``ctypes.CDLL`` of the same file advanced it), and Linux's usual
+      ``relatime`` gives day-granularity updates.
       Loading an artifact is the *only* way this cache is used, so where ``atime``
       works at all it works for exactly the access that matters.
 

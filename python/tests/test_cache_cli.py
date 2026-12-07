@@ -129,15 +129,30 @@ def write_entry(
     size: int = 1024,
     age_days: float = 30.0,
     used_days: float | None = None,
+    now: float | None = None,
 ) -> Path:
     """Create one cache file with a controlled size and (mtime, atime).
 
     ``used_days`` defaults to ``age_days`` — built and never touched since, which is
-    what a real artifact on a ``noatime`` filesystem looks like.
+    what a real artifact on a ``noatime`` filesystem looks like. It may not exceed
+    ``age_days``, a use before the build. ``_stamp`` reads ``last_used`` as the newer
+    of the two stamps, so such an entry was last used ``age_days`` ago whatever
+    ``used_days`` says, and macOS APFS moves an atime older than the mtime to the
+    present at the next ``read()`` of the file by any process, which would make the
+    entry the newest in the cache rather than the stalest (issue #1440).
+
+    ``now`` is the instant the ages count back from, ``time.time()`` by default.
+    Entries written with the same ``now`` and ages carry equal stamps; each call's
+    own ``time.time()`` would set them apart by the microseconds between the calls.
     """
+    if used_days is not None and used_days > age_days:
+        raise ValueError(
+            f"used_days={used_days} is before the build (age_days={age_days}): "
+            "last_used would read as the build time; raise age_days"
+        )
     path = root / name
     path.write_bytes(b"\0" * size)
-    now = time.time()
+    now = time.time() if now is None else now
     mtime = now - age_days * DAY
     atime = now - (age_days if used_days is None else used_days) * DAY
     os.utime(path, (atime, mtime))
@@ -467,8 +482,9 @@ class TestInfo:
         """The signal that says whether prune's LRU order is real recency or build order.
 
         Worth reporting rather than assuming, because it varies by mount: a plain
-        ``read()`` on macOS APFS leaves ``atime`` alone while ``dlopen`` advances it,
-        and a ``noatime`` mount never advances it at all.
+        ``read()`` on macOS APFS leaves ``atime`` alone unless it is older than
+        ``mtime``, while ``dlopen`` advances it, and a ``noatime`` mount never
+        advances it at all.
         """
         write_entry(cache, artifact_name("a" * 16), age_days=40, used_days=40)
         assert not ch.codegen_cache_info().atime_is_live
@@ -780,8 +796,8 @@ class TestPrune:
 
     def test_max_size_stops_as_soon_as_it_fits(self, cache: Path) -> None:
         """Not "evict until well under" — one byte over the cap costs one entry."""
-        write_entry(cache, artifact_name("a" * 16), size=400, used_days=90)
-        write_entry(cache, artifact_name("b" * 16), size=400, used_days=60)
+        write_entry(cache, artifact_name("a" * 16), size=400, age_days=90)
+        write_entry(cache, artifact_name("b" * 16), size=400, age_days=60)
         sweep = ch.prune_codegen_cache(max_size=799, dry_run=True)
         assert len(sweep.removed) == 1
 
@@ -823,7 +839,7 @@ class TestPrune:
         """``--max-size`` is a bound on the directory, so debris that counts toward it
         has to be collectable before artifacts are thrown away to make room for it."""
         stray = write_entry(cache, partial_name("z" * 16, DEAD_PID), size=600)
-        artifact = write_entry(cache, artifact_name("a" * 16), size=400, used_days=90)
+        artifact = write_entry(cache, artifact_name("a" * 16), size=400, age_days=90)
 
         sweep = ch.prune_codegen_cache(max_size=500)
 
@@ -832,24 +848,31 @@ class TestPrune:
         assert sweep.total_bytes_after == 400
 
     def test_both_bounds_compose(self, cache: Path) -> None:
-        write_entry(cache, artifact_name("a" * 16), size=400, used_days=90)
-        write_entry(cache, artifact_name("b" * 16), size=400, used_days=20)
-        write_entry(cache, artifact_name("c" * 16), size=400, used_days=10)
+        stale = write_entry(cache, artifact_name("a" * 16), size=400, age_days=90)
+        older = write_entry(cache, artifact_name("b" * 16), size=400, age_days=20)
+        write_entry(cache, artifact_name("c" * 16), size=400, age_days=10)
 
         sweep = ch.prune_codegen_cache(older_than="30d", max_size=500)
 
-        assert len(sweep.removed) == 2, "one for age, one more for size"
+        assert [e.path for e in sweep.removed] == [stale, older], "one for age, one for size"
         assert sweep.total_bytes_after == 400
 
     def test_an_entry_is_never_selected_twice(self, cache: Path) -> None:
         """Both bounds nominate the same stale artifact; double-counting it would make
-        the projected size wrong and evict a live one to cover the phantom."""
-        write_entry(cache, artifact_name("a" * 16), size=400, used_days=90)
+        the projected size wrong and evict a live one to cover the phantom.
+
+        The stale entry is built and last used 90 days ago, 60 days past the age
+        bound. Built 30 days ago and "used" 90, it read as used 30 days ago, so the
+        age bound took it only by the microseconds between this write and the sweep,
+        and a read of it by any process on APFS would have made it the newest entry
+        and ``keep`` the one evicted (issue #1440)."""
+        stale = write_entry(cache, artifact_name("a" * 16), size=400, age_days=90)
         keep = write_entry(cache, artifact_name("b" * 16), size=400, used_days=1)
 
+        stamps = {e.path.name: (e.mtime, e.last_used) for e in ch.codegen_cache_info().entries}
         sweep = ch.prune_codegen_cache(older_than="30d", max_size=400)
 
-        assert len(sweep.removed) == 1
+        assert [e.path for e in sweep.removed] == [stale], f"(mtime, last_used): {stamps}"
         assert keep.exists()
 
     def test_orphaned_keeps_this_installs_artifacts_and_takes_every_other_key(
@@ -912,7 +935,7 @@ class TestPrune:
         """Dropping the dead corpus first is usually enough on its own, and what
         survives is then measured against the cap — so a live artifact is evicted only
         if the cache is over the cap *without* its orphans."""
-        live = write_entry(cache, artifact_name("a" * 16), size=400, used_days=90)
+        live = write_entry(cache, artifact_name("a" * 16), size=400, age_days=90)
         orphan = write_entry(cache, orphan_name("b" * 16), size=4000, used_days=1)
 
         sweep = ch.prune_codegen_cache(orphaned=True, max_size=500)
@@ -923,8 +946,9 @@ class TestPrune:
     def test_eviction_order_is_deterministic_when_timestamps_tie(self, cache: Path) -> None:
         """Two runs over the same cache must make the same choice; a tie broken by dict
         or directory order would make prune's effect depend on the filesystem."""
+        now = time.time()  # one instant, so the four stamps are equal, not merely close
         for letter in "abcd":
-            write_entry(cache, artifact_name(letter * 16), size=400, used_days=30)
+            write_entry(cache, artifact_name(letter * 16), size=400, now=now)
         first = ch.prune_codegen_cache(max_size=900, dry_run=True)
         second = ch.prune_codegen_cache(max_size=900, dry_run=True)
         assert [e.path for e in first.removed] == [e.path for e in second.removed]
