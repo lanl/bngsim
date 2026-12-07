@@ -1858,15 +1858,18 @@ def test_a_march_the_step_cannot_stop_returns_the_state_the_residual_test_passed
     # beside the state), so the march was taken on past it until it ran away,
     # to a residual of 2e16 with a species at -1.8e5. It returns the state the
     # residual test passed, main's, where the eigenvalues have a positive real
-    # part (0.13) and a run from it leaves.
+    # part (0.84, with two species at -3.5e-8; put at 0, the largest is 3e-12,
+    # issue #2207) and a run from it leaves.
     #
     # The interpreted march, pinned (issue #1217): near an unstable state,
     # whether a march passes the residual test before it runs away is in the
     # last digits. On x86-64 Linux, interpreted with the closed form it passes
     # (3.9e-10), and so does compiled with jacobian="fd" (1.8e-10). Interpreted
     # with jacobian="fd" it runs away (2.6e8), and so does compiled with the
-    # compiled closed form (4.6e17, issue #2207), never passing, so a forced
-    # codegen run had no passed state to return. So is the linear solver: the
+    # compiled closed form (4.6e17), never passing, so a forced codegen run had
+    # no passed state to return, and returned the one it ran to; since issue
+    # #2207 it returns the one nearest the root it came to
+    # (test_steady_state_march_runs_away.py). So is the linear solver: the
     # model's LU fill of 0.15 takes KLU by default since #2167, and on GitHub's
     # runners (x86-64 Linux and arm64 macOS) the interpreted march on KLU ran
     # away (4.1e17), so the dense LU this was measured on is pinned too.
@@ -1880,25 +1883,19 @@ def test_a_march_the_step_cannot_stop_returns_the_state_the_residual_test_passed
     assert ss.continued_run_distance > 1.0
 
 
-# The same model on the default route, which compiles it since #2167. On the
-# compiled right-hand side the march runs away, on the dense LU (residual 4.6e17,
-# a species at -8.5e5) and on KLU, the default (5.2e17, -9.0e5), where the
-# interpreter's stays at the state the residual test passed (8.3e-10). Kept here
-# so that the default route has a test of this; not strict, since it passes
-# where the march does not run away, but only a failed assertion is expected.
-@pytest.mark.xfail(
-    strict=False,
-    raises=AssertionError,
-    reason="issue #2207: on the compiled right-hand side the march runs away from "
-    "the state the residual test passed",
-)
-def test_the_default_route_returns_the_state_the_residual_test_passed(data_dir):
+# The same model on the default route, which compiles it since #2167 and takes
+# KLU. Compiled, the march runs away, and the solve returned the state it ran to
+# (issue #2207): on the dense LU, a residual of 4.6e17 with a species at -8.5e5,
+# and on KLU, at #2167, 5.2e17 and -9.0e5. It now returns the state it passed,
+# or the one nearest the root it came to, and which of the two is in the last
+# digits: on x86-64 Linux it passes once (6.7e-10) before it runs away, and with
+# a rate constant moved by a few ulps, most often it does not.
+def test_the_default_route_returns_a_state_at_the_root(data_dir):
     path = str(data_dir / "BIOMD0000000463.xml")
     ss = bngsim.Simulator(bngsim.Model.from_sbml(path), method="ode").steady_state()
     assert not ss.converged
-    assert ss.residual < 1e-9
+    assert ss.residual < 1e-4
     assert np.min(ss.concentrations) > -1e-6
-    assert ss.continued_run_distance > 1.0
 
 
 BASIN_BESIDE_A_LOPSIDED_LAW_ANT = """model bs

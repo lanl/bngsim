@@ -1502,7 +1502,9 @@ struct SteadyStateResult {
     // species over its tolerance, across the run taken on from the returned
     // state; at most 1 passes. +inf where the run could not be taken to its
     // time; NaN where none was taken (under "residual", where the parity test
-    // already refused, and for a burst-free Newton solve).
+    // already refused, and for a burst-free Newton solve). Issue #2207: where
+    // the march ran away from the returned state and it passes the residual
+    // test, the march's own move from it.
     double continued_run_distance = std::numeric_limits<double>::quiet_NaN();
     std::string criterion;   // the criterion `converged` was decided by
     std::string method_used; // "integration" or "newton"
