@@ -326,10 +326,19 @@ result_psa = sim_psa.run(t_end=300, n_steps=1000, seed=42)
   `run_network 3.0` to crash with parse errors.
 - **run_network requires `-g netfile`** for models with functional rate laws. This flag
   registers observable groups before function evaluation begins.
-- **To regenerate a .net file**: `perl /path/to/BNG2.pl model.bngl` — this runs
-  `generate_network` from the actions block and produces a fresh `.net` file.
-- **Except `models/net/curated/`**, the eight `BNGL-Models` records the manuscript
-  names: `python models/regenerate_curated_nets.py` regenerates the whole bucket
+- **`perl /path/to/BNG2.pl model.bngl` runs the whole actions block**, the
+  authors' simulations included, not only `generate_network`. BNG2.pl rewrites
+  `model.net` at each `simulate` after a state change or an earlier run (unless
+  that `simulate` names a `suffix` or `prefix`), so the `.net` it leaves behind
+  can hold the state a later run started from rather than the seed state (see
+  Benchmarking below). For `models/bngl/models2/egfr_path.bngl` it is the
+  equilibrated network with `EGF_tot` added (`EGF() EGF_tot`, where the seed has
+  `EGF() 0`). For a seed-state `.net`, use
+  `bngsim.Model.from_bngl("model.bngl", net_out="model.net")`, which applies the
+  actions only up to the first `generate_network` and writes the network it
+  loads.
+- **For `models/net/curated/`**, the eight `BNGL-Models` records the manuscript
+  names, `python models/regenerate_curated_nets.py` regenerates the whole bucket
   and `--check` verifies the committed files still match. It strips every action
   but `generate_network` (so a record's own protocol never runs) and pins each
   artifact's sha256 in `models/curated_nets.json`.
