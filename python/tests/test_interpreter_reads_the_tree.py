@@ -366,18 +366,26 @@ def test_another_exception_while_the_tree_prints_reaches_python(tmp_path, monkey
     assert _rate(Model.from_net(str(path)), codegen=False) == pytest.approx(6.0, rel=1e-6)
 
 
+class Halt(BaseException):
+    """What another thread raises in this one (``PyThreadState_SetAsyncExc``)."""
+
+
 def test_an_exception_raised_in_a_thread_while_the_tree_prints_reaches_that_thread(
     tmp_path, monkeypatch
 ):
-    """Only another thread raises in a thread but the main one: there the
-    exception is raised again in the same thread, as its class."""
+    """No signal handler runs on a thread but the main one, so there only
+    another thread raises in the printer, and only as a class: it is raised
+    again in the same thread, as its class. An Exception the printer's own
+    code raises there is the compile's failure."""
     import bngsim._expr_engine as engine
 
-    def interrupted(text, names):
+    def halted(text, names):
+        raise Halt
+
+    def broken(text, names):
         raise Deadline("time is up")
 
     path = _net(tmp_path, "x*k")
-    monkeypatch.setattr(engine, "engine_text", interrupted)
     caught: list[BaseException] = []
 
     def load() -> None:
@@ -386,11 +394,41 @@ def test_an_exception_raised_in_a_thread_while_the_tree_prints_reaches_that_thre
         except BaseException as e:  # noqa: BLE001 - the test is what arrives
             caught.append(e)
 
-    worker = threading.Thread(target=load)
-    worker.start()
-    worker.join(60)
-    assert not worker.is_alive()
-    assert [type(e) for e in caught] == [Deadline]
+    for printer in (halted, broken):
+        monkeypatch.setattr(engine, "engine_text", printer)
+        worker = threading.Thread(target=load)
+        worker.start()
+        worker.join(60)
+        assert not worker.is_alive()
+    assert type(caught[0]) is Halt
+    assert isinstance(caught[1], ModelError)
+    assert "Deadline: time is up" in str(caught[1])
+
+
+def test_a_deferred_exception_holds_no_view_of_the_names(tmp_path, monkeypatch):
+    """The exception comes back without the printer's frames, and a view of
+    names kept past the call refuses to be read rather than read freed
+    memory."""
+    import bngsim._expr_engine as engine
+
+    kept = []
+
+    def interrupted(text, names):
+        kept.append(names)
+        raise Deadline("time is up")
+
+    monkeypatch.setattr(engine, "engine_text", interrupted)
+    with pytest.raises(Deadline) as info:
+        Model.from_net(str(_net(tmp_path, "x*k")))
+    tb = info.value.__traceback__
+    while tb is not None:
+        assert "names" not in tb.tb_frame.f_locals
+        tb = tb.tb_next
+    # One printer call: the texts after it waited for the exception to reach
+    # Python, read with the engine's own reading.
+    assert len(kept) == 1
+    with pytest.raises(RuntimeError, match="now over"):
+        "x" in kept[0]  # noqa: B015 - the read is the test
 
 
 def test_the_printer_gives_a_print_again_only_where_the_names_answer_alike():

@@ -1011,13 +1011,24 @@ struct NfsimSimulator::Impl {
     // the expression printer, which takes Python's lock (expression.hpp), and
     // a thread holding Python's lock can be waiting for NFsim's in a binding
     // that keeps Python's lock, so taking them in the other order deadlocks.
+    //
+    // The values depend only on the XML, which is read once, and on the
+    // overrides, so they are kept for the overrides they were worked out for:
+    // a run asks twice (create_system, prepare_system), and runs with the same
+    // overrides ask again, each a compile of the whole table.
     std::optional<std::unordered_map<std::string, double>> resolved_overrides() {
         param_table.load(xml_path);
         if (param_table.params.empty()) {
             return std::nullopt;
         }
-        return evaluate_param_table_with_overrides(param_table, param_overrides);
+        if (!resolved_values || resolved_for != param_overrides) {
+            resolved_values = evaluate_param_table_with_overrides(param_table, param_overrides);
+            resolved_for = param_overrides;
+        }
+        return resolved_values;
     }
+    std::optional<std::unordered_map<std::string, double>> resolved_values;
+    std::unordered_map<std::string, double> resolved_for;
 
     // `resolved` is resolved_overrides(), worked out before the caller took
     // NFsim's stream lock.

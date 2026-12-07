@@ -1119,88 +1119,149 @@ static std::vector<bngsim::StopRoot> stop_roots_from(const std::vector<StopRootS
 
 // The tree's printer (issue #1921): every text ExprTkEvaluator::compile() is
 // given, read by bngsim._expr_engine.engine_text with the evaluator's names.
-//
-// An exception the printer meets that is no refusal of the text is not the
-// text's: an interrupt, an exception a signal handler raised (Python runs a
-// handler wherever the main thread runs Python, inside the printer too), one
-// another thread raised in this one, SystemExit. Taken for a refusal, it would
-// fail the load, or be swallowed where a compile that fails is a fact about the
-// text (a state switch's lazy compile keeps it for the model's life). So it is
-// raised again for when the engine returns to Python, as one that arrives
-// during a load or a run always waited for, and the text is left to the
-// engine's own reading (ExpressionPrinterUnavailable).
 namespace {
+
+// The names the printer is handed, for the length of one call: what the
+// handle points at is a temporary of compile(), so the handle is cleared when
+// the call returns, and a view kept past it (a traceback's frame) refuses to
+// be read rather than read freed memory.
+struct ExpressionNamesHandle {
+    const bngsim::ExpressionNames *names = nullptr;
+
+    const bngsim::ExpressionNames &get() const {
+        if (names == nullptr) {
+            throw std::runtime_error("these names were an evaluator's for one compile, now over");
+        }
+        return *names;
+    }
+};
+
+// An exception the printer meets that is no refusal of the text, and that
+// the printer's own code did not raise, is not the text's: an interrupt, an
+// exception a signal handler raised (Python runs a handler wherever the main
+// thread runs Python, inside the printer too), SystemExit, one another thread
+// raised in this one. Taken for a refusal, it would fail the load, or be
+// swallowed where a failed compile is kept (a state switch's lazy compile
+// keeps it for the model's life). So it is raised again when the engine
+// returns to Python, as one that arrives during a load or a run always waited
+// for, and the text is left to the engine's own reading
+// (ExpressionPrinterUnavailable), as is every text compiled before then.
 
 // Python's main thread, where signal handlers run: set as the module loads.
 unsigned long main_thread_ident = 0;
+// The files of the printer's own code.
+py::object *printer_files = nullptr;
 
-// The exception met on the main thread, until the pending call raises it.
-// Read and written with Python's lock held.
-py::object *deferred_type = nullptr;
-py::object *deferred_value = nullptr;
-py::object *deferred_trace = nullptr;
+// The exception met on the main thread, with no traceback, until the pending
+// call raises it. Read and written with Python's lock held.
+py::object *deferred = nullptr;
 bool deferred_scheduled = false;
 
 int raise_deferred(void *) {
     deferred_scheduled = false;
-    if (deferred_type == nullptr) {
+    if (deferred == nullptr) {
         return 0;
     }
-    PyObject *trace = deferred_trace->ptr() == Py_None ? nullptr : deferred_trace->release().ptr();
-    PyErr_Restore(deferred_type->release().ptr(), deferred_value->release().ptr(), trace);
-    delete deferred_type;
-    delete deferred_value;
-    delete deferred_trace;
-    deferred_type = deferred_value = deferred_trace = nullptr;
+    py::object exc = std::move(*deferred);
+    delete deferred;
+    deferred = nullptr;
+    PyErr_SetObject(reinterpret_cast<PyObject *>(Py_TYPE(exc.ptr())), exc.ptr());
     return -1;
 }
 
-void raise_again_later(py::error_already_set &e) {
-    if (e.matches(PyExc_KeyboardInterrupt)) {
-        // As Ctrl-C itself does, so a handler of the user's runs as it would.
-        PyErr_SetInterrupt();
-        return;
-    }
-    if (PyThread_get_thread_ident() != main_thread_ident) {
-        // Only another thread raises in this one: as its class, as it was raised.
-        PyThreadState_SetAsyncExc(PyThread_get_thread_ident(), e.type().ptr());
-        return;
-    }
-    delete deferred_type;
-    delete deferred_value;
-    delete deferred_trace;
-    deferred_type = new py::object(e.type());
-    deferred_value = new py::object(e.value());
-    deferred_trace = new py::object(e.trace());
-    if (!deferred_scheduled && Py_AddPendingCall(raise_deferred, nullptr) == 0) {
+void schedule_deferred() {
+    if (deferred != nullptr && !deferred_scheduled &&
+        Py_AddPendingCall(raise_deferred, nullptr) == 0) {
         deferred_scheduled = true;
     }
+}
+
+// Whether the innermost frame `e` passed through is the printer's own code:
+// where a signal handler written in Python raised it, that frame is the
+// handler's.
+bool raised_by_the_printer(const py::error_already_set &e) {
+    py::handle tb = e.trace();
+    if (!tb || tb.is_none() || printer_files == nullptr) {
+        return true;
+    }
+    while (true) {
+        py::handle next = tb.attr("tb_next");
+        if (next.is_none()) {
+            break;
+        }
+        tb = next;
+    }
+    py::object file = tb.attr("tb_frame").attr("f_code").attr("co_filename");
+    return printer_files->contains(file);
+}
+
+// Raise `e` again when the engine returns to Python, where it is no refusal
+// and the printer's own code did not raise it. False where it should be
+// reported as the compile's failure.
+bool raise_again_later(const py::error_already_set &e) {
+    const bool exception = PyErr_GivenExceptionMatches(e.type().ptr(), PyExc_Exception) != 0;
+    if (PyThread_get_thread_ident() != main_thread_ident) {
+        // No signal handler runs here, so only another thread raises one: as
+        // a class, which is how it was raised. An Exception the printer's own
+        // code raised is the compile's.
+        if (exception) {
+            return false;
+        }
+        PyThreadState_SetAsyncExc(PyThread_get_thread_ident(), e.type().ptr());
+        return true;
+    }
+    if (exception && raised_by_the_printer(e)) {
+        return false;
+    }
+    // Without the printer's frames: they hold a view of names that are gone.
+    PyException_SetTraceback(e.value().ptr(), Py_None);
+    PyException_SetContext(e.value().ptr(), nullptr);
+    delete deferred;
+    deferred = new py::object(e.value());
+    schedule_deferred();
+    return true;
 }
 
 } // namespace
 
 static std::string tree_printer(const std::string &text, const bngsim::ExpressionNames &names) {
     py::gil_scoped_acquire gil;
+    if (deferred != nullptr && PyThread_get_thread_ident() == main_thread_ident) {
+        // An exception waits for the engine to return to Python; until then,
+        // nothing runs Python here (raise_again_later).
+        schedule_deferred();
+        throw bngsim::ExpressionPrinterUnavailable();
+    }
     // Never freed: they would be released after the interpreter is gone.
     static py::object *engine = nullptr;
     static py::object *refusal = nullptr;
+    py::object handle = py::cast(ExpressionNamesHandle{&names});
+    auto &held = handle.cast<ExpressionNamesHandle &>();
+    struct Clear {
+        ExpressionNamesHandle &h;
+        ~Clear() { h.names = nullptr; }
+    } clear{held};
     try {
         if (engine == nullptr) {
             py::object module = py::module_::import("bngsim._expr_engine");
+            py::object tree = py::module_::import("bngsim._expr_tree");
+            printer_files =
+                new py::object(py::make_tuple(module.attr("__file__"), tree.attr("__file__")));
             refusal = new py::object(module.attr("ExpressionSyntaxError"));
             engine = new py::object(std::move(module));
         }
-        return engine
-            ->attr("engine_text")(text, py::cast(&names, py::return_value_policy::reference))
-            .cast<std::string>();
+        return engine->attr("engine_text")(text, handle).cast<std::string>();
     } catch (py::error_already_set &e) {
-        if (refusal == nullptr || !e.matches(refusal->ptr())) {
-            raise_again_later(e);
+        if (refusal != nullptr && e.matches(refusal->ptr())) {
+            // A refusal reads as its message, which quotes the text and says
+            // what in it is no rate law.
+            throw std::runtime_error(std::string(py::str(e.value())));
+        }
+        if (raise_again_later(e)) {
             throw bngsim::ExpressionPrinterUnavailable();
         }
-        // A refusal reads as its message, which quotes the text and says what
-        // in it is no rate law.
-        throw std::runtime_error(std::string(py::str(e.value())));
+        throw std::runtime_error(std::string(py::str(e.type().attr("__name__"))) + ": " +
+                                 std::string(py::str(e.value())));
     }
 }
 
@@ -4809,15 +4870,30 @@ PYBIND11_MODULE(_bngsim_core, m) {
     // Every text ExprTkEvaluator::compile() is given goes to
     // bngsim._expr_engine.engine_text with the evaluator's names, and what
     // that returns is what ExprTk compiles.
-    py::class_<bngsim::ExpressionNames>(
+    py::class_<ExpressionNamesHandle>(
         m, "_ExpressionNames",
         "The names an evaluator holds, as the printer sees them while it prints one text: "
         "`name in names` is whether the model has a scalar so named; names.key(name) is the "
         "symbol-table key the name is registered under; names.is_function(name) whether a "
         "function is registered so named. Valid only during the call.")
-        .def("__contains__", &bngsim::ExpressionNames::is_scalar, py::arg("name"))
-        .def("key", &bngsim::ExpressionNames::key, py::arg("name"))
-        .def("is_function", &bngsim::ExpressionNames::is_function, py::arg("name"));
+        .def(
+            "__contains__",
+            [](const ExpressionNamesHandle &h, const std::string &name) {
+                return h.get().is_scalar(name);
+            },
+            py::arg("name"))
+        .def(
+            "key",
+            [](const ExpressionNamesHandle &h, const std::string &name) {
+                return h.get().key(name);
+            },
+            py::arg("name"))
+        .def(
+            "is_function",
+            [](const ExpressionNamesHandle &h, const std::string &name) {
+                return h.get().is_function(name);
+            },
+            py::arg("name"));
     m.def(
         "_exprtk_literal",
         [](const std::string &literal) { return bngsim::expr_compat::exact_literals(literal); },

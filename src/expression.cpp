@@ -1457,6 +1457,20 @@ struct ExprTkEvaluator::Impl {
     // ExprTk's grammar would reject as `obs * ()`.
     std::unordered_set<std::string> scalar_variable_names;
 
+    // The printer's text for each text compile() printed (see adopt_prints),
+    // and a digest of the names registered here, in any order, which a print
+    // rests on: a print is kept only while they are the same.
+    std::unordered_map<std::string, std::string> prints;
+    std::uint64_t names_digest = 0;
+    std::size_t names_count = 0;
+
+    void registered(char kind, const std::string &name) {
+        names_digest +=
+            std::hash<std::string>{}(std::string(1, kind) + name) * 0x9E3779B97F4A7C15ULL;
+        ++names_count;
+        prints.clear();
+    }
+
     // ExprTk's dependency collector reports constants from the symbol table
     // alongside variables. Keep their registration keys so dependency queries
     // can return only model variables, as the public interface promises.
@@ -1615,6 +1629,7 @@ struct ExprTkEvaluator::Impl {
         symbol_table.add_constant(mapped, value);
         constant_symbol_names.insert(mapped);
         scalar_variable_names.insert(name);
+        registered('c', name);
     }
 
     void init_builtins() {
@@ -1713,6 +1728,7 @@ bool ExprTkEvaluator::try_define_variable(const std::string &name, double *addr)
         impl_->mangled_user_names[name] = mapped;
     }
     impl_->scalar_variable_names.insert(name);
+    impl_->registered('v', name);
     return true;
 }
 
@@ -1769,6 +1785,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func0 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->registered('f', name);
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func1 fn) {
@@ -1778,6 +1795,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func1 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->registered('f', name);
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func2 fn) {
@@ -1787,6 +1805,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func2 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->registered('f', name);
 }
 
 void ExprTkEvaluator::define_function(const std::string &name, Func3 fn) {
@@ -1796,6 +1815,7 @@ void ExprTkEvaluator::define_function(const std::string &name, Func3 fn) {
     if (!impl_->symbol_table.add_function(name, *adapter))
         throw_function_not_registered(name);
     impl_->user_functions.push_back(std::move(adapter));
+    impl_->registered('f', name);
 }
 
 // ─── C-style logical operator replacement ────────────────────────────────────
@@ -1843,6 +1863,10 @@ int ExprTkEvaluator::compile(const std::string &expr) {
     // brackets of a scalar written as a call, `&&` and `||`, and the literals,
     // and printed them as ExprTk reads them.
     if (const ExpressionPrinter &printer = installed_printer()) {
+        auto kept = impl_->prints.find(expr);
+        if (kept != impl_->prints.end()) {
+            return compile_preprocessed(kept->second);
+        }
         std::string printed;
         bool unavailable = false;
         try {
@@ -1851,6 +1875,7 @@ int ExprTkEvaluator::compile(const std::string &expr) {
             unavailable = true;
         }
         if (!unavailable) {
+            impl_->prints.emplace(expr, printed);
             return compile_preprocessed(printed);
         }
     }
@@ -2390,6 +2415,15 @@ ExprTkEvaluator::ExprTkEvaluator(ExprTkEvaluator &&) noexcept = default;
 ExprTkEvaluator &ExprTkEvaluator::operator=(ExprTkEvaluator &&) noexcept = default;
 
 const void *ExprTkEvaluator::parser_identity() const { return impl_->parser.get(); }
+
+void ExprTkEvaluator::adopt_prints(const ExprTkEvaluator &source) {
+    if (source.impl_->names_digest == impl_->names_digest &&
+        source.impl_->names_count == impl_->names_count) {
+        impl_->prints = source.impl_->prints;
+    }
+}
+
+void ExprTkEvaluator::forget_prints() { impl_->prints.clear(); }
 
 std::unique_ptr<ExprTkEvaluator> ExprTkEvaluator::clone_empty() const {
     // Nothing is carried over — not the parser (issue #257), not the symbol

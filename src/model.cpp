@@ -357,6 +357,15 @@ NetworkModel NetworkModel::clone() const {
         }
     }
     copy.impl_->load_warnings = impl_->load_warnings;
+    // The texts this model printed since its build (switch conditions, guards,
+    // the Jacobian's derivatives, a scan's texts): the clone compiles them
+    // without printing again, where it holds the same names, the scan's shift
+    // among them.
+    if (impl_->scan_shift_defined) {
+        copy.impl_->evaluator->define_variable("bngsim_scan_shift_", &copy.impl_->scan_shift);
+        copy.impl_->scan_shift_defined = true;
+    }
+    copy.impl_->evaluator->adopt_prints(*impl_->evaluator);
 
     return copy;
 }

@@ -36,6 +36,7 @@ engine passes ``_bngsim_core._ExpressionNames``, valid during the call.
 
 from __future__ import annotations
 
+import threading
 from collections import OrderedDict
 from functools import lru_cache
 from typing import Protocol
@@ -141,13 +142,23 @@ def _answers(names: Names, asked: tuple) -> bool:
     return True
 
 
-#: Each text printed, with the answers about names its print rests on: a
-#: model's clones, the rows of a batch and models that share a rate law ask
-#: for the same text with the same names, and are given the print again for
-#: a few lookups rather than a parse. Bounded, oldest first out.
+#: Each text printed, with the answers about names its print rests on: models
+#: that share a rate law, and the evaluators NFsim makes for its parameters,
+#: ask for the same text with names that answer alike, and are given the print
+#: again for a few lookups rather than a parse. (A model's clones keep their
+#: source's prints in the engine, ExprTkEvaluator::adopt_prints.) Bounded by
+#: an estimate of its bytes, least recently used first out.
 _PRINTED: OrderedDict[str, tuple[tuple[tuple, str], ...]] = OrderedDict()
-_PRINTED_TEXTS = 1 << 14
+_PRINTED_SIZE: dict[str, int] = {}
+_PRINTED_BYTES = [0]
+_PRINTED_BUDGET = 16 << 20
 _PRINTS_PER_TEXT = 4
+_PRINTED_LOCK = threading.Lock()
+
+
+def _entry_bytes(text: str, asked: tuple, printed: str) -> int:
+    """About what one kept print costs: its strings, and a tuple per answer."""
+    return 2 * (len(text) + len(printed)) + sum(96 + len(name) for (_, name), _ in asked)
 
 
 def engine_text(text: str, names: Names) -> str:
@@ -160,18 +171,25 @@ def engine_text(text: str, names: Names) -> str:
     of the names then, is given that print again."""
     for asked, printed in _PRINTED.get(text, ()):
         if _answers(names, asked):
+            with _PRINTED_LOCK:
+                if text in _PRINTED:
+                    _PRINTED.move_to_end(text)
             return printed
     asking = _Asking(names)
     printed = _print(text, asking)
-    entry = (tuple(asking.asked.items()), printed)
-    # One assignment, so a print another thread makes meanwhile is kept or
-    # lost whole.
-    _PRINTED[text] = (*_PRINTED.get(text, ())[-(_PRINTS_PER_TEXT - 1) :], entry)
-    while len(_PRINTED) > _PRINTED_TEXTS:
-        try:
-            _PRINTED.popitem(last=False)
-        except KeyError:
-            break
+    asked = tuple(asking.asked.items())
+    if _entry_bytes(text, asked, printed) > _PRINTED_BUDGET // 64:
+        return printed  # too wide to keep
+    with _PRINTED_LOCK:
+        entries = (*_PRINTED.get(text, ())[-(_PRINTS_PER_TEXT - 1) :], (asked, printed))
+        size = sum(_entry_bytes(text, a, p) for a, p in entries)
+        _PRINTED_BYTES[0] += size - _PRINTED_SIZE.get(text, 0)
+        _PRINTED[text] = entries
+        _PRINTED.move_to_end(text)
+        _PRINTED_SIZE[text] = size
+        while _PRINTED_BYTES[0] > _PRINTED_BUDGET and _PRINTED:
+            old, _ = _PRINTED.popitem(last=False)
+            _PRINTED_BYTES[0] -= _PRINTED_SIZE.pop(old, 0)
     return printed
 
 

@@ -242,6 +242,15 @@ class ExprTkEvaluator : public ExpressionEvaluator {
     // Number of compiled expressions.
     int n_expressions() const;
 
+    // compile() keeps the printer's text for each text it compiled, and
+    // compiles it again for the same text without asking the printer, until a
+    // name is registered here. adopt_prints() takes `source`'s where `source`
+    // holds the same names (NetworkModel::clone, so a clone's lazy compiles do
+    // not print again); forget_prints() drops them (the end of a build, whose
+    // texts a clone compiles from preprocessed_expr instead).
+    void adopt_prints(const ExprTkEvaluator &source);
+    void forget_prints();
+
     // Identity of this evaluator's exprtk::parser, or nullptr if it has not
     // compiled anything yet (the parser is constructed lazily on first
     // compile). Two distinct evaluators must never report the same non-null
