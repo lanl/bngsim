@@ -26,8 +26,13 @@ import concurrent.futures
 import math
 import signal
 import struct
+import subprocess
+import sys
+import textwrap
+import threading
 from pathlib import Path
 
+import bngsim
 import numpy as np
 import pytest
 from bngsim import Model, ModelBuilder, ModelError, Simulator
@@ -338,6 +343,106 @@ def test_an_interrupt_while_the_tree_prints_reaches_python(tmp_path, monkeypatch
     # Afterwards the tree prints again.
     model = Model.from_net(str(path))
     assert _rate(model, codegen=False) == pytest.approx(6.0, rel=1e-6)
+
+
+class Deadline(Exception):
+    """What a SIGALRM handler of the user's raises."""
+
+
+def test_another_exception_while_the_tree_prints_reaches_python(tmp_path, monkeypatch):
+    """An exception the printer meets that is no refusal, as a signal handler
+    raises one wherever Python runs, is raised again, whole, when the engine
+    returns to Python: not reported as the text failing to compile."""
+    import bngsim._expr_engine as engine
+
+    def interrupted(text, names):
+        raise Deadline("time is up")
+
+    path = _net(tmp_path, "x*k")
+    monkeypatch.setattr(engine, "engine_text", interrupted)
+    with pytest.raises(Deadline, match="time is up"):
+        Model.from_net(str(path))
+    monkeypatch.undo()
+    assert _rate(Model.from_net(str(path)), codegen=False) == pytest.approx(6.0, rel=1e-6)
+
+
+def test_an_exception_raised_in_a_thread_while_the_tree_prints_reaches_that_thread(
+    tmp_path, monkeypatch
+):
+    """Only another thread raises in a thread but the main one: there the
+    exception is raised again in the same thread, as its class."""
+    import bngsim._expr_engine as engine
+
+    def interrupted(text, names):
+        raise Deadline("time is up")
+
+    path = _net(tmp_path, "x*k")
+    monkeypatch.setattr(engine, "engine_text", interrupted)
+    caught: list[BaseException] = []
+
+    def load() -> None:
+        try:
+            Model.from_net(str(path))
+        except BaseException as e:  # noqa: BLE001 - the test is what arrives
+            caught.append(e)
+
+    worker = threading.Thread(target=load)
+    worker.start()
+    worker.join(60)
+    assert not worker.is_alive()
+    assert [type(e) for e in caught] == [Deadline]
+
+
+def test_the_printer_gives_a_print_again_only_where_the_names_answer_alike():
+    """Clones and batch rows ask for the same text with the same names, and
+    are given the print again. A model whose names answer otherwise gets its
+    own."""
+    assert engine_text("q()*k2", _Names({"q", "k2"})) == "q*k2"
+    assert engine_text("q()*k2", _Names({"k2"})) == "q()*k2"
+    assert engine_text("q()*k2", _Names({"q", "k2"})) == "q*k2"
+    assert engine_text("q*const", _Names({"q", "const"}, {"const": "r_const"})) == "q*r_const"
+    with pytest.raises(ExpressionSyntaxError):
+        engine_text("q*const", _Names({"q"}))
+
+
+@pytest.mark.skipif(not bngsim.HAS_NFSIM, reason="NFsim not compiled in")
+def test_nfsim_threads_setting_parameters_while_others_run_do_not_deadlock():
+    """NFsim's parameter table compiles through the printer, which takes
+    Python's lock, and NFsim's bindings that set a parameter keep Python's lock
+    while they wait for NFsim's stream lock. The table is worked out before
+    that lock is taken, so a thread setting parameters on a live session and
+    one starting runs both finish."""
+    xml = DATA / "nfsim" / "model_parameters.xml"
+    script = textwrap.dedent(
+        f"""
+        import threading
+        import bngsim._bngsim_core as core
+        XML = {str(xml)!r}
+        stop = False
+        def runs():
+            ts = core.TimeSpec()
+            ts.t_start, ts.t_end, ts.n_points = 0.0, 1.0, 2
+            for i in range(40):
+                s = core.NfsimSimulator(XML)
+                s.set_param("kp", 0.01 + 1e-6 * i)
+                s.run(ts, 7, 0.0)
+        def session():
+            s = core.NfsimSimulator(XML)
+            s.initialize(7)
+            while not stop:
+                s.set_param("km", 0.1)
+                s.clear_param_overrides()
+        a = threading.Thread(target=runs, daemon=True)
+        b = threading.Thread(target=session, daemon=True)
+        a.start(); b.start(); a.join(); stop = True; b.join()
+        print("finished")
+        """
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=300
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip() == "finished"
 
 
 def test_texts_compile_from_many_threads_at_once():

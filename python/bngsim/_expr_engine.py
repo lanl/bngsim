@@ -36,6 +36,7 @@ engine passes ``_bngsim_core._ExpressionNames``, valid during the call.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from functools import lru_cache
 from typing import Protocol
 
@@ -101,11 +102,80 @@ def to_engine(node: Node, names: Names) -> str:
     return fold(node, combine)  # type: ignore[return-value]
 
 
+class _Asking:
+    """``names``, keeping every answer it gives: what a print rests on."""
+
+    __slots__ = ("asked", "names")
+
+    def __init__(self, names: Names) -> None:
+        self.names = names
+        self.asked: dict[tuple[str, str], object] = {}
+
+    def __contains__(self, name: object) -> bool:
+        answer = name in self.names
+        self.asked[("in", name)] = answer  # type: ignore[index]
+        return answer
+
+    def key(self, name: str) -> str:
+        answer = self.names.key(name)
+        self.asked[("key", name)] = answer
+        return answer
+
+    def is_function(self, name: str) -> bool:
+        answer = self.names.is_function(name)
+        self.asked[("fn", name)] = answer
+        return answer
+
+
+def _answers(names: Names, asked: tuple) -> bool:
+    """Whether ``names`` gives every answer in ``asked``."""
+    for (what, name), answer in asked:
+        if what == "in":
+            if (name in names) != answer:
+                return False
+        elif what == "key":
+            if names.key(name) != answer:
+                return False
+        elif names.is_function(name) != answer:
+            return False
+    return True
+
+
+#: Each text printed, with the answers about names its print rests on: a
+#: model's clones, the rows of a batch and models that share a rate law ask
+#: for the same text with the same names, and are given the print again for
+#: a few lookups rather than a parse. Bounded, oldest first out.
+_PRINTED: OrderedDict[str, tuple[tuple[tuple, str], ...]] = OrderedDict()
+_PRINTED_TEXTS = 1 << 14
+_PRINTS_PER_TEXT = 4
+
+
 def engine_text(text: str, names: Names) -> str:
     """The text ExprTk compiles for the rate-law text ``text``: read by the
     tree with ``names`` as the model's scalars, and printed by
     :func:`to_engine`. Raises :class:`~bngsim._expr_tree.ExpressionSyntaxError`
-    for text that is no rate law."""
+    for text that is no rate law.
+
+    A text printed before, where ``names`` gives the answers its print asked
+    of the names then, is given that print again."""
+    for asked, printed in _PRINTED.get(text, ()):
+        if _answers(names, asked):
+            return printed
+    asking = _Asking(names)
+    printed = _print(text, asking)
+    entry = (tuple(asking.asked.items()), printed)
+    # One assignment, so a print another thread makes meanwhile is kept or
+    # lost whole.
+    _PRINTED[text] = (*_PRINTED.get(text, ())[-(_PRINTS_PER_TEXT - 1) :], entry)
+    while len(_PRINTED) > _PRINTED_TEXTS:
+        try:
+            _PRINTED.popitem(last=False)
+        except KeyError:
+            break
+    return printed
+
+
+def _print(text: str, names: Names) -> str:
     try:
         tree = parse(text, symbols=names)
     except ExpressionSyntaxError as e:

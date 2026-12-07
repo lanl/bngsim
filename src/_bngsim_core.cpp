@@ -1119,34 +1119,88 @@ static std::vector<bngsim::StopRoot> stop_roots_from(const std::vector<StopRootS
 
 // The tree's printer (issue #1921): every text ExprTkEvaluator::compile() is
 // given, read by bngsim._expr_engine.engine_text with the evaluator's names.
+//
+// An exception the printer meets that is no refusal of the text is not the
+// text's: an interrupt, an exception a signal handler raised (Python runs a
+// handler wherever the main thread runs Python, inside the printer too), one
+// another thread raised in this one, SystemExit. Taken for a refusal, it would
+// fail the load, or be swallowed where a compile that fails is a fact about the
+// text (a state switch's lazy compile keeps it for the model's life). So it is
+// raised again for when the engine returns to Python, as one that arrives
+// during a load or a run always waited for, and the text is left to the
+// engine's own reading (ExpressionPrinterUnavailable).
+namespace {
+
+// Python's main thread, where signal handlers run: set as the module loads.
+unsigned long main_thread_ident = 0;
+
+// The exception met on the main thread, until the pending call raises it.
+// Read and written with Python's lock held.
+py::object *deferred_type = nullptr;
+py::object *deferred_value = nullptr;
+py::object *deferred_trace = nullptr;
+bool deferred_scheduled = false;
+
+int raise_deferred(void *) {
+    deferred_scheduled = false;
+    if (deferred_type == nullptr) {
+        return 0;
+    }
+    PyObject *trace = deferred_trace->ptr() == Py_None ? nullptr : deferred_trace->release().ptr();
+    PyErr_Restore(deferred_type->release().ptr(), deferred_value->release().ptr(), trace);
+    delete deferred_type;
+    delete deferred_value;
+    delete deferred_trace;
+    deferred_type = deferred_value = deferred_trace = nullptr;
+    return -1;
+}
+
+void raise_again_later(py::error_already_set &e) {
+    if (e.matches(PyExc_KeyboardInterrupt)) {
+        // As Ctrl-C itself does, so a handler of the user's runs as it would.
+        PyErr_SetInterrupt();
+        return;
+    }
+    if (PyThread_get_thread_ident() != main_thread_ident) {
+        // Only another thread raises in this one: as its class, as it was raised.
+        PyThreadState_SetAsyncExc(PyThread_get_thread_ident(), e.type().ptr());
+        return;
+    }
+    delete deferred_type;
+    delete deferred_value;
+    delete deferred_trace;
+    deferred_type = new py::object(e.type());
+    deferred_value = new py::object(e.value());
+    deferred_trace = new py::object(e.trace());
+    if (!deferred_scheduled && Py_AddPendingCall(raise_deferred, nullptr) == 0) {
+        deferred_scheduled = true;
+    }
+}
+
+} // namespace
+
 static std::string tree_printer(const std::string &text, const bngsim::ExpressionNames &names) {
     py::gil_scoped_acquire gil;
-    // Never freed: it would be released after the interpreter is gone.
+    // Never freed: they would be released after the interpreter is gone.
     static py::object *engine = nullptr;
+    static py::object *refusal = nullptr;
     try {
         if (engine == nullptr) {
-            engine = new py::object(py::module_::import("bngsim._expr_engine"));
+            py::object module = py::module_::import("bngsim._expr_engine");
+            refusal = new py::object(module.attr("ExpressionSyntaxError"));
+            engine = new py::object(std::move(module));
         }
         return engine
             ->attr("engine_text")(text, py::cast(&names, py::return_value_policy::reference))
             .cast<std::string>();
     } catch (py::error_already_set &e) {
-        if (e.matches(PyExc_KeyboardInterrupt)) {
-            // Python ran the interrupt's handler inside the printer. Raise it
-            // again for when the engine returns to Python, as an interrupt
-            // that arrives during a load or a run waits for, and leave this
-            // text to the engine's own reading: a compile that failed here
-            // would be taken for a text that does not compile.
-            PyErr_SetInterrupt();
+        if (refusal == nullptr || !e.matches(refusal->ptr())) {
+            raise_again_later(e);
             throw bngsim::ExpressionPrinterUnavailable();
         }
         // A refusal reads as its message, which quotes the text and says what
-        // in it is no rate law. Anything else keeps its type's name.
-        std::string message = py::str(e.value());
-        if (!e.matches(PyExc_ValueError)) {
-            message = std::string(py::str(e.type().attr("__name__"))) + ": " + message;
-        }
-        throw std::runtime_error(message);
+        // in it is no rate law.
+        throw std::runtime_error(std::string(py::str(e.value())));
     }
 }
 
@@ -4770,6 +4824,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
         py::arg("literal"),
         "A spelling of the number literal `literal` that ExprTk reads as the double strtod "
         "gives: the literal itself where ExprTk reads it so, otherwise an exact form.");
+    main_thread_ident =
+        py::module_::import("threading").attr("main_thread")().attr("ident").cast<unsigned long>();
     bngsim::set_expression_printer(tree_printer);
     m.def(
         "_print_through_tree",
