@@ -118,25 +118,28 @@ the repository holds.
 
 ### The last run
 
-At 68a65169 to 85551971 (this PR's first two commits), against main at
-59dbae30 built the same way, 2026-12-06, on one Linux node (Xeon E5-2695 v4,
-conda-forge GCC 15.3). 2,614 files, each once by content: 1,098 `.net` (961
-that BNG2.pl wrote for BNGL models, and the repository's) and 1,516 SBML (the
-rr_parity corpus, and BioModels downloads). Files are once each by content.
+At f39f5b0e (the second pass partly at 7e9ca438, which prints no text
+differently), against main at 59dbae30 built the same way,
+2026-12-06, on one Linux node (Xeon E5-2695 v4, conda-forge GCC 15.3). 2,614
+files, each once by content: 1,098 `.net` (961 that BNG2.pl wrote for BNGL
+models, and the repository's) and 1,516 SBML (the rr_parity corpus, and
+BioModels downloads). The 37 files with a run past its limit were run again
+with longer limits (`--timeout 7200 --run-timeout 1800 --ssa-t-end 0.001`).
 
 | | engine's own reading against the tree's | main against this PR |
 |---|---|---|
-| files that load | 2,560 on both sides | 2,559 on both sides |
+| files that load | 2,564 on both sides | 2,564 on both sides |
 | refused on both sides, with the same message | 48 | 48 |
-| parameters, bit for bit | 326,483, none different | 326,457, none different |
+| parameters, bit for bit | 326,572, none different | 326,572, none different |
 | function values, bit for bit | 2,216,560, none different | 2,216,560, none different |
-| interpreted ODE runs bit-identical / failing alike | 2,538 / 21 | 2,538 / 21 |
-| default ODE runs bit-identical / failing alike | | 2,538 / 21 |
-| SSA runs bit-identical / failing alike | 1,055 / 6 | 1,054 / 6 |
-| runs or files that reached a time limit on one side or both | 31 runs, 6 files | 30 runs, 7 files |
-| texts ExprTk compiled at load / spelled alike | 135,671 / 77,402 | |
+| interpreted ODE runs bit-identical / failing alike | 2,543 / 21 | 2,543 / 21 |
+| default ODE runs bit-identical / failing alike | | 2,543 / 21 |
+| SSA runs bit-identical / failing alike | 1,077 / 6 | 1,077 / 6 |
+| SSA runs past 1,800 s on both sides | 12 | 12 |
+| files past 7,200 s | 2 (`e7`, BIOMD0000000988) | 2 |
+| texts ExprTk compiled at load / spelled alike | 135,673 / 77,404 | |
 | texts compiled during the runs / spelled alike | 114,194 / 9,968 | |
 
 Every text the two readings spelled differently differs only in brackets and
-white space, but two, which differ in a sign the lexer joins (`- -3.4e-05` and
+white space, but two, where the lexer joins a sign (`- -3.4e-05` and
 `+3.4e-05`).
