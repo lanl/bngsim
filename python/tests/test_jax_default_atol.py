@@ -11,6 +11,10 @@ the scalar. ``float(atol)`` also refused every other form ``run`` takes:
 ``"auto"``, an ``ExactAtol``, a ``TrackingAtol``, a vector, and ``"tracking"``,
 the remedy the warning names. The default is ``None`` now, which is
 ``Simulator``'s default with its warning, and every form is passed on.
+
+That gradient's run now reads the scalar as the plain call does (issue #1446):
+kept as given, it integrated another trajectory than the plain call's, and
+``jax.value_and_grad`` returned that trajectory's value and gradient.
 """
 
 from __future__ import annotations
@@ -76,13 +80,19 @@ end reactions
 # The binding model plus D made at a rate law the
 # analytic sensitivity RHS declines (clamp with a parameter for its upper
 # bound), which puts every column on CVODES' difference quotient. A plain run
-# takes each species' scale from the start and gives A(5000) = 4.142e-10; a run
-# with sensitivities on the quotient keeps the scalar (Simulator._run_atol).
+# takes each species' scale from the start and gives A(5000) = 4.142e-10; a
+# Simulator run with sensitivities on the quotient keeps the scalar
+# (Simulator._run_atol), and gives -8.36e-10. D does not reach A, B or C.
+#
+# The bound is 1e3, not issue #1446's 1e300: each sensitivity column's
+# tolerance is atol / |p|, which is subnormal at 1e300 under any atol below
+# the scalar, and the column of `big` then fails alone (under atol="tracking"
+# on main too). Every number in this file is the same at 1e3 as at 1e300.
 BINDING_ON_THE_QUOTIENT = """begin parameters
     1 kf 1e6
     2 kr 1e-3
     3 kc 1e-15
-    4 big 1e300
+    4 big 1e3
 end parameters
 begin functions
     1 fD() kc*clamp(0.5,Aobs,big)
@@ -102,7 +112,7 @@ begin groups
     1 Aobs 1
 end groups
 """
-BINDING_A_END = 4.142e-10  # A(5000) at rtol 1e-12, atol 1e-22
+BINDING_A_END = 4.142139124e-10  # A(5000) at rtol 1e-12, atol 1e-22
 
 
 def _load(tmp_path, text):
@@ -206,33 +216,66 @@ def test_the_warning_names_the_callers_line(from_zero):
     assert {os.path.realpath(w.filename) for w in scale} == {os.path.realpath(__file__)}
 
 
-def test_a_gradient_on_the_difference_quotient_is_warned(tmp_path):
-    """The run a gradient takes on a model whose sensitivities fall back to the
-    difference quotient keeps the scalar, and A goes negative under it. Passed
-    on as 1e-8, that run said nothing. The plain call takes each species' scale
-    and is right and quiet."""
+def _binding_gradient(tmp_path):
+    """dA(5000)/dkf and dA(5000)/dkr of the binding model, from its analytic
+    sensitivity RHS at rtol 1e-12: the same as these columns of
+    BINDING_ON_THE_QUOTIENT, whose D does not reach A, and taken off no
+    difference quotient. A central difference of plain runs at the same
+    tolerance agrees to 3e-9."""
+    sim = bngsim.Simulator(_load(tmp_path, BINDING), method="ode", sensitivity_params=["kf", "kr"])
+    assert sim.has_analytic_sens_rhs
+    run = sim.run(t_span=(0.0, 5000.0), n_points=51, rtol=1e-12, atol=1e-24)
+    return np.asarray(run.sensitivities)[-1, 0, :]
+
+
+@pytest.mark.parametrize("kw", [{}, {"chunk_size": 1}], ids=["one call", "chunked"])
+def test_a_gradient_on_the_difference_quotient_is_the_plain_calls(tmp_path, kw):
+    """Issue #1446. The run a gradient takes on a model whose sensitivities
+    fall back to the difference quotient kept the scalar, and A went to
+    -8.36e-10 under it, with a warning, where the plain call gave 4.14e-10 and
+    none. ``jax.value_and_grad`` returned that run's value, and its dA/dkr was
+    4.5 times the analytic one in one call and 6.9 times chunked. It reads the
+    scalar as the plain call does now: one trajectory, the right one, and the
+    gradient of it."""
+    reference = _binding_gradient(tmp_path)
+    model = _load(tmp_path, BINDING_ON_THE_QUOTIENT)
+    probe = bngsim.Simulator(model.clone(), method="ode", sensitivity_params=["kr"])
+    assert not probe.has_analytic_sens_rhs
+    p = jnp.array([model.get_param(n) for n in model.primary_param_names])
+
+    def solve(q):
+        return differentiable_solve(model, q, (0.0, 5000.0), 51, **kw)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        plain = np.asarray(solve(p))
+        primal, _ = jax.jvp(solve, (p,), (jnp.ones_like(p),))
+        value, grad = jax.value_and_grad(lambda q: solve(q)[-1, 0])(p)
+    assert _scale_warnings(caught) == []
+    # The gradient's run includes the sensitivities in its error test, so its
+    # steps are not the plain call's: the same trajectory, not the same bits.
+    np.testing.assert_allclose(np.asarray(primal), plain, rtol=1e-5, atol=1e-15)
+    assert float(value) == pytest.approx(plain[-1, 0], rel=1e-5)
+    assert float(value) == pytest.approx(BINDING_A_END, rel=1e-5)
+    grad = np.asarray(grad)
+    np.testing.assert_allclose(grad[:2], reference, rtol=1e-4)
+    np.testing.assert_array_equal(grad[2:], 0.0)  # kc and big make only D
+
+
+def test_an_atol_the_caller_chose_reaches_the_gradient_as_the_plain_call(tmp_path):
+    """A scalar the caller passes is read as a ceiling by the plain call, and
+    so by the gradient's run (issue #1446). At ``atol=1e-8`` that run's value
+    was -8.36e-10 too, with no warning."""
     model = _load(tmp_path, BINDING_ON_THE_QUOTIENT)
     p = jnp.array([model.get_param(n) for n in model.primary_param_names])
 
-    def a_end(q, **kw):
-        return differentiable_solve(model, q, (0.0, 5000.0), 51, **kw)[-1, 0]
+    def a_end(q):
+        return differentiable_solve(model, q, (0.0, 5000.0), 51, atol=1e-8)[-1, 0]
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        plain = float(a_end(p))
-    assert _scale_warnings(caught) == []
-    assert plain == pytest.approx(BINDING_A_END, rel=1e-3)
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        value, _ = jax.value_and_grad(a_end)(p)
-    assert len(_scale_warnings(caught)) == 1
-    assert float(value) < 0.0
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        jax.value_and_grad(lambda q: a_end(q, atol=1e-8))(p)
-    assert _scale_warnings(caught) == []
+    plain = float(a_end(p))
+    value, _ = jax.value_and_grad(a_end)(p)
+    assert float(value) == pytest.approx(plain, rel=1e-5)
+    assert float(value) == pytest.approx(BINDING_A_END, rel=1e-5)
 
 
 def test_the_default_trajectory_and_gradient_are_unchanged(tmp_path):

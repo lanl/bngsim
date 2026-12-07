@@ -170,7 +170,13 @@ def differentiable_solve(
         :class:`~bngsim.AtolScaleWarning` a run raises where no ``atol`` was
         given and a species stays below its tolerance (issue #1420). Passed on
         as ``1e-8``, the default read as the caller's choice, and that warning
-        was never raised. ``"tracking"`` is the remedy it names.
+        was never raised. ``"tracking"`` is the remedy it names. The run a
+        gradient takes integrates at the same tolerance as the plain call, also
+        on a model whose sensitivities come from CVODES' difference quotient
+        (``has_analytic_sens_rhs`` is ``False``), where a
+        :class:`~bngsim.Simulator` sensitivity run keeps a scalar as given
+        (issue #1446). So the value ``jax.value_and_grad`` returns is the plain
+        call's, and the gradient is that of the same function.
     max_steps : int
         Maximum internal solver steps per output point. Default ``10000``.
     chunk_size : int
@@ -464,6 +470,16 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
     parameters into ⌈Np/chunk_size⌉ parallel CVODES jobs.
     Otherwise, runs a single CVODES call with all parameters.
 
+    A scalar ``atol``, ``None`` included, is read as :func:`_run_primal`'s run
+    reads it, a ceiling over each species' scale at the start, also where the
+    sensitivities come from CVODES' difference quotient, on which a
+    :class:`~bngsim.Simulator` sensitivity run keeps the scalar (issue #1446).
+    ``jax.value_and_grad`` returns this run's ``Y`` as its value. At the scalar,
+    on #1361's binding model with a rate law the analytic sensitivity RHS
+    declines, that was -8.36e-10 where the plain call gave 4.14e-10, and the
+    gradient was taken through it: dA/dkr 9.35e-7 in one call and 1.42e-6
+    chunked, for 2.07e-7.
+
     Parameters
     ----------
     model : bngsim.Model
@@ -505,6 +521,7 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
         clone.reset()
 
         sim = Simulator(clone, method="ode")
+        sim._ceiling_on_the_quotient = True  # the plain call's tolerance (issue #1446)
 
         # Compute actual n_workers if not specified
         effective_workers = n_workers if n_workers > 0 else None
@@ -537,9 +554,9 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
     _write_params(clone, diff_param_names, params_np, flat)
     clone.reset()
 
-    result = Simulator(clone, method="ode", sensitivity_params=list(diff_param_names)).run(
-        t_span=t_span, n_points=n_points, rtol=rtol, atol=atol, max_steps=max_steps
-    )
+    sim = Simulator(clone, method="ode", sensitivity_params=list(diff_param_names))
+    sim._ceiling_on_the_quotient = True  # the plain call's tolerance (issue #1446)
+    result = sim.run(t_span=t_span, n_points=n_points, rtol=rtol, atol=atol, max_steps=max_steps)
 
     Y = np.asarray(result.species, dtype=np.float64)
     sens = np.asarray(result.sensitivities, dtype=np.float64)
