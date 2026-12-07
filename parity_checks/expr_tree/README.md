@@ -118,8 +118,8 @@ the repository holds.
 
 ### The last run
 
-At f39f5b0e (the second pass partly at 7e9ca438, which prints no text
-differently), against main at 59dbae30 built the same way,
+The tree's reading at 242df825 and the engine's own at f39f5b0e (no commit
+between changes it), against main at 59dbae30 built the same way,
 2026-12-06, on one Linux node (Xeon E5-2695 v4, conda-forge GCC 15.3). 2,614
 files, each once by content: 1,098 `.net` (961 that BNG2.pl wrote for BNGL
 models, and the repository's) and 1,516 SBML (the rr_parity corpus, and
