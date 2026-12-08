@@ -509,7 +509,14 @@ _compile_counter = itertools.count()
 # there (the .net Hill law at S = 0 with 1 <= h < 2). Values that were finite
 # are unchanged. The source digest already moves; the bump is for an install
 # whose digest is empty. Invalidate v49.
-_CODEGEN_VERSION = "50"
+# v51: lanl/bngsim #1514 — the vendored ExprTk computes a constant zero operand
+# (0*x is NaN at x = inf), so the power choice no longer reads 0*y+3 as the
+# constant 3, and a law whose zero sympy folds where the engine reads the NaN
+# it makes as a number (a condition, max()...) has no closed-form derivative:
+# its Jacobian and sensitivity terms are the engine's difference quotient. The
+# source digest already moves; the bump is for an install whose digest is
+# empty. Invalidate v50.
+_CODEGEN_VERSION = "51"
 
 
 # Modules whose *source* determines the emitted C. ``_codegen`` holds the
@@ -3448,6 +3455,16 @@ def _prepare_derived_expr(
     referenced = _names_referenced_in(s_pre, diff_names)
     if not referenced and not allow_no_reference:
         return None, None  # names no parameter — a genuine zero, not a failure
+    # sympy folds a zero operand the engine computes (0*x is 0 at x = inf, not
+    # NaN), and where the engine then reads that NaN as a number, in a
+    # condition, say, sympy's value is another than the engine's (#1514).
+    from bngsim._expr_c import sympy_drops_a_nan
+
+    if sympy_drops_a_nan(expr):
+        return None, (
+            "sympy would read a zero operand of it as 0 where the engine computes a NaN "
+            "and reads it as a number"
+        )
 
     # A parameter named like one of the sympy classes we bind below would be
     # shadowed by the class and differentiate to a silent zero. Refuse instead.

@@ -19,8 +19,10 @@
   "files": {
     "header": {
       "path": "bngsim/third_party/exprtk/exprtk.hpp",
-      "sha256": "a9e3f431a2d0855bb1c264caf5c1fe124213fcfcb179c58f680f65bac654ab56",
-      "bytes": 1657173
+      "sha256": "1b6c4f300406dc7b7a622a27e3cce86393789bf5f9d27d3e7e06987651e0a45a",
+      "bytes": 1654904,
+      "upstream_sha256": "a9e3f431a2d0855bb1c264caf5c1fe124213fcfcb179c58f680f65bac654ab56",
+      "upstream_bytes": 1657173
     }
   },
   "guardrails": {
@@ -169,11 +171,22 @@
       "time"
     ]
   },
-  "local_carries": [],
+  "local_carries": [
+    {
+      "patch": "bngsim/scripts/exprtk_vendor_patches/0001-bngsim-compute-a-constant-zero-operand.patch",
+      "marker": "BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514)",
+      "issue": "https://github.com/lanl/bngsim/issues/1514",
+      "upstream_status": "not yet reported upstream; upstream master 1e4a80b, fetched 2026-12-08, still folds the zero at all six sites, and the patch applies to it",
+      "summary": "Stock ExprTk folds an operation with a constant 0 operand when it parses: 0*x and 0/x to 0, x/0 to NaN, and 0+x to x, whatever x holds. IEEE arithmetic, which the compiled C, JAX and run_network compute, gives NaN for 0*x at an infinite x, +-inf for x/0, and +0 for 0+(-0), so if(0*k1/k3<1,k1,k5) at k3 = 0 took another branch interpreted than compiled. The patch deletes those folds in synthesize_cov, voc, cob, boc and cocob_expression, both directions, so the operation is computed. The folds of 1*x, x*1 and x/1 to x, which are exact, are kept.",
+      "reapply": "A refresh applies the patch to the new upstream header and stops if it does not apply. Then read the six synthesize_*_expression sites it edits in the new header: if upstream now computes a constant zero operand, drop the patch and this entry; if not, re-derive the patch against the new header, keeping the marker comment at each site. python/tests/test_zero_operand_is_computed.py is the behavioral regression.",
+      "patch_sha256": "f3b64251d0df3977beb25ddd51189d4f146761b049c906bf902a700e18f2fee1"
+    }
+  ],
   "notes": [
     "The Partow site is ExprTk's official project homepage and download location.",
     "BNGsim pins the author-maintained GitHub mirror because it provides immutable commits for restartable vendoring.",
-    "BNGsim-specific compatibility behavior lives in include/bngsim/expression.hpp and src/expression.cpp, not in exprtk.hpp.",
+    "BNGsim-specific compatibility behavior lives in include/bngsim/expression.hpp and src/expression.cpp, not in exprtk.hpp, but for the patches of local_carries.",
+    "files.header.sha256 is the header as vendored, with the local carries applied; files.header.upstream_sha256 is upstream's at the pinned commit.",
     "Refresh third_party/exprtk only through bngsim/scripts/vendor_exprtk.py."
   ]
 }

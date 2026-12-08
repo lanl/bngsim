@@ -226,10 +226,9 @@ does (both below). The printer carries what C reads differently from ExprTk:
   `_expr_c.folded` follows its folds (`x^(1+2)` and `x^if(1,3,y)` are
   `x^3`; `x^rint(3)` is not, since ExprTk never folds a function the engine
   registers). A constant base, as `2^3` or `_pi^3`, ExprTk folds with
-  `std::pow`, and the C's `pow()` is that. So is a base or an exponent that a
-  constant zero times or over a name or a call makes constant (#1514's folds):
-  `(0*y+1.1)^7` is `std::pow`'s and `x^(0*y+3)` is `x^3`, though the C still
-  computes the zero as written. The derivatives' printers (SymPy's and the
+  `std::pow`, and the C's `pow()` is that. A constant zero times or over a
+  name makes no constant: the vendored ExprTk computes it (#1514, below), so
+  `x^(0*y+3)` is `std::pow`'s. The derivatives' printers (SymPy's and the
   saturable family's) write their powers the same way, deciding from the
   ExprTk text each hands the engine (`x^sqrt(16)` is `x^4`, and
   `mratio(1,2,3)^3` multiplies, since the engine's own functions never fold),
@@ -249,14 +248,16 @@ does (both below). The printer carries what C reads differently from ExprTk:
   interpreted. The derivatives' C reads it too.
 
 ExprTk rewrites some more of the arithmetic when it parses, and there the C
-computes the text as written, as the C before #1919 did. Two such differences
-are filed. ExprTk folds a literal zero operand (`0*x` is 0 and `x/0` NaN
-whatever `x` is), where the C computes it (#1514); a power over such a fold
-follows ExprTk (above), but where only ExprTk's forms of three operands fold
-it (`0*(y+1+z)`) it does not. And it regroups: `(a/b)/c`
-is `a/(b*c)` and `(c0*v)*c1` is `(c0*c1)*v`, among about a hundred rules, so
-`a/3/7` parts in the last bit, and `y/b/a` can be finite interpreted and `inf`
-compiled (#2169).
+computes the text as written, as the C before #1919 did. One such difference
+is filed: ExprTk regroups, `(a/b)/c` as `a/(b*c)` and `(c0*v)*c1` as
+`(c0*c1)*v`, among about a hundred rules, so `a/3/7` parts in the last bit, and
+`y/b/a` can be finite interpreted and `inf` compiled (#2169). Stock ExprTk also
+folds a constant zero operand, `0*x` to 0 and `x/0` to NaN whatever `x` is,
+where the C computes it. The vendored copy carries a patch that deletes those
+folds (#1514, `scripts/exprtk_vendor_patches/`), so `0*x` is NaN at an infinite
+`x` in both. SymPy folds `0*x` too, so a law where the engine reads such a NaN
+as a number (a comparison, an `if`'s condition, `max`...) is given no
+closed-form derivative (`_expr_c.sympy_drops_a_nan`).
 
 It declines, while the expression is in hand, what the old translator
 declined (and a few texts the old one wrote as C that did not build, such as a
@@ -268,8 +269,7 @@ the printer as the name of its table, which the emitter maps to the call.
 
 **How it is checked.** `python/tests/test_expr_c.py` compiles every text the
 tree is checked against ExprTk with (above) and holds its C to ExprTk, bit for
-bit, letting pass only a difference in the shape of #1514. Its points seldom
-reach #2169's rules, for which it has no shape. It also holds every integer
+bit. Its points seldom reach #2169's rules, for which it has no shape. It also holds every integer
 power ExprTk multiplies out, and #1802's switch, to the engine at points where
 `pow()` parts from it, the derivatives' printers likewise, and
 `folded_value` to the value the engine folds each function and operator on

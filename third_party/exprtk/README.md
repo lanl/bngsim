@@ -1,6 +1,7 @@
 # ExprTk
 
-Vendored upstream `exprtk.hpp` used by `bngsim` expression evaluation.
+Vendored upstream `exprtk.hpp` used by `bngsim` expression evaluation, with the
+local carry patches that `VENDOR.json` lists applied.
 
 ## Source Of Truth
 
@@ -19,7 +20,12 @@ site remains the upstream project homepage and official download location.
   documented in `VENDOR.json` and `bngsim/scripts/EXPRTK_VENDORING.md`.
 - BNGsim-specific compatibility behavior belongs in the wrapper layer:
   `bngsim/include/bngsim/expression.hpp` and `bngsim/src/expression.cpp`
-- Current local carries in `exprtk.hpp`: none
+- Current local carries in `exprtk.hpp`: one, kept as a patch in
+  `bngsim/scripts/exprtk_vendor_patches/`:
+  - `0001-bngsim-compute-a-constant-zero-operand.patch` (lanl/bngsim#1514):
+    an operation with a constant 0 operand (`0*x`, `0/x`, `x/0`, `0+x`) is
+    computed as IEEE arithmetic does, not folded when ExprTk parses it. Each
+    edited site carries the comment `BNGSIM LOCAL CARRY 0001`.
 
 ## Refresh Policy
 

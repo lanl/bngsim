@@ -4,6 +4,10 @@
 BNGsim treats the author-maintained GitHub mirror as the canonical vendoring
 input because it provides immutable commits and a restartable checkout-based
 workflow. The official project homepage and download remain on partow.net.
+
+The vendored header is upstream's with the patches of ``LOCAL_CARRIES``
+applied in order (``scripts/exprtk_vendor_patches/``): a refresh applies them,
+and ``--check`` rebuilds the header the same way and compares.
 """
 
 from __future__ import annotations
@@ -33,6 +37,39 @@ DEFAULT_UPSTREAM_REMOTE = "https://github.com/ArashPartow/exprtk.git"
 OFFICIAL_PROJECT_HOMEPAGE = "https://www.partow.net/programming/exprtk/index.html"
 OFFICIAL_PROJECT_DOWNLOAD = "https://www.partow.net/downloads/exprtk.zip"
 BNGSIM_WRAPPER_ALIASES = ("ln", "rint", "sign", "mratio", "time")
+PATCH_DIR = BNGSIM_ROOT / "scripts" / "exprtk_vendor_patches"
+# Each deliberate BNGsim edit to exprtk.hpp: a patch in PATCH_DIR, applied in
+# this order to upstream's header on a refresh, and a marker comment its hunks
+# write into the header. VENDOR.json records each, with its patch's sha256.
+LOCAL_CARRIES = (
+    {
+        "patch": "0001-bngsim-compute-a-constant-zero-operand.patch",
+        "marker": "BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514)",
+        "issue": "https://github.com/lanl/bngsim/issues/1514",
+        "upstream_status": (
+            "not yet reported upstream; upstream master 1e4a80b, fetched 2026-12-08, "
+            "still folds the zero at all six sites, and the patch applies to it"
+        ),
+        "summary": (
+            "Stock ExprTk folds an operation with a constant 0 operand when it parses: "
+            "0*x and 0/x to 0, x/0 to NaN, and 0+x to x, whatever x holds. IEEE "
+            "arithmetic, which the compiled C, JAX and run_network compute, gives NaN "
+            "for 0*x at an infinite x, +-inf for x/0, and +0 for 0+(-0), so "
+            "if(0*k1/k3<1,k1,k5) at k3 = 0 took another branch interpreted than "
+            "compiled. The patch deletes those folds in synthesize_cov, voc, cob, boc "
+            "and cocob_expression, both directions, so the operation is computed. The "
+            "folds of 1*x, x*1 and x/1 to x, which are exact, are kept."
+        ),
+        "reapply": (
+            "A refresh applies the patch to the new upstream header and stops if it "
+            "does not apply. Then read the six synthesize_*_expression sites it edits "
+            "in the new header: if upstream now computes a constant zero operand, drop "
+            "the patch and this entry; if not, re-derive the patch against the new "
+            "header, keeping the marker comment at each site. "
+            "python/tests/test_zero_operand_is_computed.py is the behavioral regression."
+        ),
+    },
+)
 REQUIRED_HEADER_TOKENS = (
     "static const std::string reserved_words[]",
     "static const std::string reserved_symbols[]",
@@ -225,6 +262,64 @@ def header_bytes_from_commit(exprtk_repo: Path, commit: str) -> bytes:
     ).stdout
 
 
+def _patch_env(ceiling: Path) -> dict[str, str]:
+    # git apply in a directory that is no repository applies to the files there.
+    # A GIT_DIR or GIT_WORK_TREE exported by a hook would point it at a
+    # repository instead, and discovery could find one above the directory.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CEILING_DIRECTORIES"] = str(ceiling)
+    return env
+
+
+def apply_local_carries(upstream_bytes: bytes, source: str) -> bytes:
+    """``upstream_bytes`` with each patch of :data:`LOCAL_CARRIES` applied in
+    order. Raises naming the first patch that does not apply, or that leaves
+    no marker in the header."""
+    with tempfile.TemporaryDirectory(prefix="exprtk-carries-") as tmp:
+        work = Path(tmp) / "tree"
+        work.mkdir()
+        header = work / HEADER_NAME
+        header.write_bytes(upstream_bytes)
+        for carry in LOCAL_CARRIES:
+            patch = PATCH_DIR / carry["patch"]
+            if not patch.is_file():
+                raise RuntimeError(f"local carry patch is missing: {patch}")
+            applied = subprocess.run(
+                ["git", "apply", "--whitespace=nowarn", str(patch)],
+                cwd=str(work),
+                env=_patch_env(Path(tmp)),
+                capture_output=True,
+                text=True,
+            )
+            if applied.returncode != 0:
+                raise RuntimeError(
+                    f"local carry {carry['patch']} does not apply to {source}:\n"
+                    f"  {applied.stderr.strip()}\n"
+                    f"{carry['reapply']}"
+                )
+            if carry["marker"] not in header.read_text(encoding="utf-8"):
+                raise RuntimeError(
+                    f"local carry {carry['patch']} applied but left no {carry['marker']!r} "
+                    "in exprtk.hpp: the patch has lost its marker comment"
+                )
+        return header.read_bytes()
+
+
+def local_carries_metadata() -> list[dict]:
+    """VENDOR.json's ``local_carries``: each carry, with its patch's sha256."""
+    out = []
+    for carry in LOCAL_CARRIES:
+        patch = PATCH_DIR / carry["patch"]
+        out.append(
+            {
+                **carry,
+                "patch": f"bngsim/scripts/exprtk_vendor_patches/{carry['patch']}",
+                "patch_sha256": sha256_hex(patch.read_bytes()) if patch.is_file() else "missing",
+            }
+        )
+    return out
+
+
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -267,7 +362,7 @@ def header_diff_summary(vendored_header: Path, candidate_bytes: bytes) -> str:
     if not vendored_header.exists():
         return "vendored exprtk.hpp is missing"
     if vendored_header.read_bytes() == candidate_bytes:
-        return "vendored exprtk.hpp already matches the resolved upstream ref"
+        return "vendored exprtk.hpp already matches the resolved upstream ref and its carries"
 
     fd, temp_path = tempfile.mkstemp(prefix="exprtk-candidate-", suffix=".hpp")
     os.close(fd)
@@ -292,6 +387,7 @@ def build_vendor_metadata(
     resolved_ref: str,
     commit: str,
     header_metadata: dict,
+    upstream_bytes: bytes,
 ) -> dict:
     try:
         tags = git_lines(exprtk_repo, ["tag", "--points-at", commit])
@@ -321,6 +417,8 @@ def build_vendor_metadata(
                 "path": "bngsim/third_party/exprtk/exprtk.hpp",
                 "sha256": header_metadata["sha256"],
                 "bytes": header_metadata["bytes"],
+                "upstream_sha256": sha256_hex(upstream_bytes),
+                "upstream_bytes": len(upstream_bytes),
             }
         },
         "guardrails": {
@@ -329,11 +427,12 @@ def build_vendor_metadata(
             "required_header_tokens": header_metadata["required_header_tokens"],
             "bngsim_wrapper_aliases": list(BNGSIM_WRAPPER_ALIASES),
         },
-        "local_carries": [],
+        "local_carries": local_carries_metadata(),
         "notes": [
             "The Partow site is ExprTk's official project homepage and download location.",
             "BNGsim pins the author-maintained GitHub mirror because it provides immutable commits for restartable vendoring.",
-            "BNGsim-specific compatibility behavior lives in include/bngsim/expression.hpp and src/expression.cpp, not in exprtk.hpp.",
+            "BNGsim-specific compatibility behavior lives in include/bngsim/expression.hpp and src/expression.cpp, not in exprtk.hpp, but for the patches of local_carries.",
+            "files.header.sha256 is the header as vendored, with the local carries applied; files.header.upstream_sha256 is upstream's at the pinned commit.",
             "Refresh third_party/exprtk only through bngsim/scripts/vendor_exprtk.py.",
         ],
     }
@@ -343,6 +442,7 @@ def metadata_drift(
     vendor_metadata: dict | None,
     commit: str,
     header_metadata: dict,
+    upstream_bytes: bytes,
 ) -> list[str]:
     if vendor_metadata is None:
         return [f"missing {VENDOR_DIR / METADATA_NAME}"]
@@ -375,6 +475,12 @@ def metadata_drift(
         ("files.header.sha256", header.get("sha256"), header_metadata["sha256"]),
         ("files.header.bytes", header.get("bytes"), header_metadata["bytes"]),
         (
+            "files.header.upstream_sha256",
+            header.get("upstream_sha256"),
+            sha256_hex(upstream_bytes),
+        ),
+        ("files.header.upstream_bytes", header.get("upstream_bytes"), len(upstream_bytes)),
+        (
             "guardrails.reserved_words",
             guardrails.get("reserved_words"),
             header_metadata["reserved_words"],
@@ -394,7 +500,7 @@ def metadata_drift(
             guardrails.get("bngsim_wrapper_aliases"),
             list(BNGSIM_WRAPPER_ALIASES),
         ),
-        ("local_carries", vendor_metadata.get("local_carries"), []),
+        ("local_carries", vendor_metadata.get("local_carries"), local_carries_metadata()),
     ]
 
     for label, actual, expected in expectations:
@@ -439,9 +545,9 @@ def print_summary(
     print(f"Current vendored commit: {current_commit or 'missing'}")
     print(f"Current vendored sha256: {current_header_sha}")
     print(f"Candidate sha256: {header_metadata['sha256']}")
-    print(
-        f"Header diff: {header_diff_summary(vendored_header, header_bytes_from_commit(exprtk_repo, commit))}"
-    )
+    print(f"Candidate upstream sha256: {header_metadata['upstream_sha256']}")
+    print(f"Header diff: {header_diff_summary(vendored_header, header_metadata['carried_bytes'])}")
+    print(f"Local carries: {', '.join(c['patch'] for c in LOCAL_CARRIES) or 'none'}")
     print(
         "Upstream reserved identifiers: "
         f"{len(header_metadata['reserved_words'])} reserved_words, "
@@ -480,13 +586,23 @@ def main() -> int:
     exprtk_repo = args.exprtk_repo.expanduser()
     checkout_info = verify_source_checkout(exprtk_repo)
     resolved_ref, commit = resolve_ref(exprtk_repo, args.ref)
-    header_bytes = header_bytes_from_commit(exprtk_repo, commit)
+    upstream_bytes = header_bytes_from_commit(exprtk_repo, commit)
+    header_bytes = apply_local_carries(upstream_bytes, f"{resolved_ref} ({commit})")
     header_metadata = extract_header_metadata(header_bytes)
     vendor_metadata = read_vendor_metadata()
 
     if args.summary:
         print_summary(
-            exprtk_repo, checkout_info, resolved_ref, commit, header_metadata, vendor_metadata
+            exprtk_repo,
+            checkout_info,
+            resolved_ref,
+            commit,
+            header_metadata
+            | {
+                "upstream_sha256": sha256_hex(upstream_bytes),
+                "carried_bytes": header_bytes,
+            },
+            vendor_metadata,
         )
         return 0
 
@@ -497,9 +613,10 @@ def main() -> int:
             drift.append(f"missing {vendored_header}")
         elif vendored_header.read_bytes() != header_bytes:
             drift.append(
-                f"vendored exprtk.hpp differs from resolved upstream {resolved_ref} ({commit})"
+                f"vendored exprtk.hpp differs from resolved upstream {resolved_ref} ({commit}) "
+                "with its local carries applied"
             )
-        drift.extend(metadata_drift(vendor_metadata, commit, header_metadata))
+        drift.extend(metadata_drift(vendor_metadata, commit, header_metadata, upstream_bytes))
         if drift:
             print("vendor_exprtk: DRIFT detected:", file=sys.stderr)
             for item in drift:
@@ -512,17 +629,17 @@ def main() -> int:
 
         print(
             "vendor_exprtk: OK — vendored exprtk.hpp and VENDOR.json match "
-            f"{resolved_ref} ({commit})"
+            f"{resolved_ref} ({commit}) with {len(LOCAL_CARRIES)} local carry patch(es)"
         )
         return 0
 
     metadata = build_vendor_metadata(
-        exprtk_repo, checkout_info, resolved_ref, commit, header_metadata
+        exprtk_repo, checkout_info, resolved_ref, commit, header_metadata, upstream_bytes
     )
     write_refresh(exprtk_repo, header_bytes, metadata)
     print(
         "vendor_exprtk: refreshed bngsim/third_party/exprtk/exprtk.hpp and VENDOR.json "
-        f"from {resolved_ref} ({commit})"
+        f"from {resolved_ref} ({commit}), with {len(LOCAL_CARRIES)} local carry patch(es)"
     )
     return 0
 

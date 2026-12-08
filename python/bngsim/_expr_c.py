@@ -9,12 +9,14 @@ literals, names, ``^``, comparisons read as numbers), each with its own reading
 of ExprTk's grammar.
 
 **What the C computes is what ExprTk computes, operation for operation,** but
-where ExprTk rewrites the arithmetic itself when it parses: it folds a literal
-zero operand away (``0*x`` is 0 whatever ``x`` is), where the C computes it
-(#1514); and it regroups, ``(a/b)/c`` as ``a/(b*c)`` and about a hundred rules
-more (#2169). The C computes the text as written there, as the C before this
-printer did. One rewrite the C does follow: ExprTk raises to a constant integer
-power by repeated multiplication, and so does the C (#1802).
+where ExprTk rewrites the arithmetic itself when it parses: it regroups,
+``(a/b)/c`` as ``a/(b*c)`` and about a hundred rules more (#2169). The C
+computes the text as written there, as the C before this printer did. One
+rewrite the C does follow: ExprTk raises to a constant integer power by
+repeated multiplication, and so does the C (#1802). A constant zero operand
+both compute: stock ExprTk folds ``0*x`` to 0 whatever ``x`` is, and the
+vendored copy carries a patch that computes it, NaN at an infinite ``x``
+(#1514, ``scripts/exprtk_vendor_patches/``).
 The tree is ExprTk's reading of the text, and the C is written so that a C
 compiler reads the same tree:
 
@@ -61,6 +63,7 @@ C for either: this printer compiles the models it compiled.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
@@ -88,6 +91,7 @@ from ._expr_tree import (
 
 __all__ = [
     "C_FUNCTIONS",
+    "NAN_TO_A_NUMBER",
     "Folded",
     "NoCForm",
     "folded",
@@ -97,6 +101,7 @@ __all__ = [
     "int_power_c",
     "ipow",
     "multiplied_power",
+    "sympy_drops_a_nan",
     "to_c",
 ]
 
@@ -316,12 +321,9 @@ def int_power_c(base: str, n: int) -> str:
 # never folds it). Two of its other folds are kept here, as they reach an
 # exponent: x^0 is 1 whatever x is, and a short-circuit & with a constant 0
 # operand is 0, | with a constant non-zero one 1 (synthesize_shortcircuit_
-# expression). So are its folds of a constant zero times or over a name, a call
-# and the other nodes Folded calls "folds" (#1514): 0*y+1.1 is the constant
-# 1.1 to ExprTk, raised with std::pow, and x^(0*y+3) is x^3. The C still
-# computes the zero as written (#1514); only the power follows ExprTk. Past
-# those ExprTk's forms of three and four operands decide, and an exponent or a
-# base that only one of them would fold stays as it was.
+# expression). A constant zero times or over a node that is no constant it
+# computes, as the vendored copy's patch has it (#1514): 0*y+3 is no constant,
+# and x^(0*y+3) is raised with std::pow.
 _ENGINE_FUNCTIONS = frozenset(("ln", "rint", "round", "sign", "tgamma", "mratio"))
 
 
@@ -543,36 +545,20 @@ _LOGIC_FOLD: dict[str, Callable[[bool, bool], bool]] = {
 
 class Folded(NamedTuple):
     """What ExprTk makes of a node when it parses it, as far as the power
-    choice and its zero folds (#1514) need to know: ``kind`` is
+    choice needs to know: ``kind`` is
 
     - ``"constant"``: ExprTk folds it to a literal, ``value`` (None where this
       module does not know the double: ``roundn`` past an ``int`` of digits);
-    - ``"name"``: the name alone, as ExprTk leaves ``y``, ``y+0``, ``1*y``,
-      ``y/1``, ``y^1``, ``max(y)``, ``if(1,y,2)`` and ``-(-y)``;
-    - ``"name or call"``: ``f()``, which the engine reads as the name ``f``
-      where ``f`` is a symbol of the model, and as a call where it is a
-      function it registers (a table's ``tfun_<name>()``), and what ExprTk
-      leaves of it as it leaves a name;
-    - ``"folds"``: no constant and no name, a node a constant zero times or
-      over folds to 0 (NaN for ``x/0``): a call, the clock, a negation, a
-      conditional, a power ExprTk multiplies out;
-    - ``"other"``: no constant and no name, a node this claims no zero fold
-      over: ExprTk takes ``y+1``, ``y<z``, ``y*y`` into a form of three
-      operands first and computes the zero, and decides its own forms of
-      three and four operands (``0*(y+1+z)`` folds, ``0*(y*2*3)`` does not);
-    - ``"unknown"``: this cannot tell whether ExprTk folds it to a constant
-      (a zero over an ``"other"`` node, say), and claims nothing through it.
-
-    ``negates`` is, for a negation, what it negates: ExprTk reads ``-(-x)``
-    as ``x``."""
+    - ``"other"``: no constant, a node ExprTk computes: a name, a call, the
+      clock, and any node that reads one of them, ``0*y`` among them (#1514);
+    - ``"unknown"``: this cannot tell whether ExprTk folds it to a constant (a
+      power to a constant of no known value, which is 1 if that is 0), and
+      claims nothing through it."""
 
     kind: str
     value: float | None = None
-    negates: Folded | None = None
 
 
-_NAME = Folded("name")
-_FOLDS = Folded("folds")
 _OTHER = Folded("other")
 _UNKNOWN = Folded("unknown")
 _CONSTANT_OF_NO_KNOWN_VALUE = Folded("constant")
@@ -582,16 +568,8 @@ def _constant(value: float | None) -> Folded:
     return Folded("constant", value)
 
 
-_NAME_OR_CALL = Folded("name or call")
-
-# The kinds a constant zero times or over folds to 0: a name, through
-# synthesize_cov_expression and its twin, and a call or any of the other nodes
-# of "folds", through synthesize_cob_expression and its twin.
-_ZERO_FOLDS_OVER = ("name", "name or call", "folds")
-
-
 def _not_constant(f: Folded) -> bool:
-    return f.kind in ("name", "name or call", "folds", "other")
+    return f.kind == "other"
 
 
 def _power(base: Folded, exponent: Folded) -> Folded:
@@ -609,13 +587,7 @@ def _power(base: Folded, exponent: Folded) -> Folded:
         return _constant(1.0)  # ExprTk's literal 1, whatever the base
     if base.kind == "unknown":
         return _UNKNOWN
-    if n is None:
-        return _OTHER  # std::pow, which ExprTk keeps whole
-    if base.kind in ("name", "name or call"):
-        # synthesize_voc_expression: y^1 is y, y^2 is y*y, y^n an ipow node.
-        # A call's is a bipow node, which a zero folds over too, but not y*y.
-        return base if n == 1 else (_OTHER if n == 2 else _FOLDS)
-    return _FOLDS  # a bipow node over a node that is no name
+    return _OTHER  # std::pow, or ExprTk's multiplication of a node it computes
 
 
 def _arith(op: str, left: Folded, right: Folded) -> Folded:
@@ -623,28 +595,8 @@ def _arith(op: str, left: Folded, right: Folded) -> Folded:
         if left.value is None or right.value is None:
             return _CONSTANT_OF_NO_KNOWN_VALUE
         return _constant(_ARITH_FOLD[op](left.value, right.value))
-    if left.kind == "constant" or right.kind == "constant":
-        on_left = left.kind == "constant"
-        c, x = (left, right) if on_left else (right, left)
-        if c.value is None or x.kind == "unknown":
-            return _UNKNOWN
-        if c.value == 0.0 and op in ("*", "/"):
-            # synthesize_cov_expression, synthesize_cob_expression and their
-            # twins fold a zero times or over a name or one of the nodes of
-            # "folds" (#1514); over the rest, ExprTk's forms of three and four
-            # operands decide.
-            if x.kind in _ZERO_FOLDS_OVER:
-                return _constant(0.0 if op == "*" or on_left else math.nan)
-            return _UNKNOWN
-        if x.kind in ("name", "name or call") and (
-            (op == "+" and c.value == 0.0) or (op == "*" and c.value == 1.0)
-        ):
-            return x  # synthesize_voc_expression and synthesize_boc_expression
-        if x.kind in ("name", "name or call") and op == "/" and not on_left and c.value == 1.0:
-            # y/1 is y, but a call over 1 a node of its own (synthesize_boc_
-            # expression), which this claims no zero fold over.
-            return x if x.kind == "name" else _UNKNOWN
-        return _OTHER
+    # A constant beside a node ExprTk computes is computed with it, a zero too
+    # (#1514): what ExprTk leaves of y*1 or y+0 is a node it computes as well.
     return _UNKNOWN if "unknown" in (left.kind, right.kind) else _OTHER
 
 
@@ -669,19 +621,13 @@ def _folded(n: Node, kids: list[Folded]) -> Folded:
     what it makes of each of its children: one step of :func:`folded`."""
     if isinstance(n, (Num, Const)):
         return _constant(n.value)
-    if isinstance(n, Sym):
-        return _NAME
-    if isinstance(n, Call) and not n.args:
-        return _NAME_OR_CALL
-    if isinstance(n, (Time, Call)):
-        return _FOLDS  # time() and a call with arguments: calls to ExprTk
+    if isinstance(n, (Sym, Time, Call)):
+        return _OTHER  # a name, the clock and a call
     if isinstance(n, Neg):
         (x,) = kids
         if x.kind == "constant":
             return _constant(None if x.value is None else -x.value)
-        if x.kind == "unknown":
-            return _UNKNOWN
-        return x.negates or Folded("folds", negates=x)
+        return x
     if isinstance(n, Arith):
         if n.op == "^":
             return _power(kids[0], kids[1])
@@ -708,7 +654,7 @@ def _folded(n: Node, kids: list[Folded]) -> Folded:
         cond, then, otherwise = kids
         if cond.kind == "constant" and cond.value is not None:
             return then if _true(cond.value) else otherwise
-        return _FOLDS if _not_constant(cond) else _UNKNOWN
+        return _OTHER if _not_constant(cond) else _UNKNOWN
     if isinstance(n, Func):
         if n.name == "pow":
             return _power(kids[0], kids[1])
@@ -717,13 +663,13 @@ def _folded(n: Node, kids: list[Folded]) -> Folded:
         if n.name in _ONE_ARGUMENT_IS_THE_ARGUMENT and len(kids) == 1:
             return kids[0]
         if n.name in _ENGINE_FUNCTIONS:
-            return _FOLDS  # a call ExprTk never folds
+            return _OTHER  # a call ExprTk never folds
         if all(k.kind == "constant" for k in kids):
             if any(k.value is None for k in kids):
                 return _CONSTANT_OF_NO_KNOWN_VALUE
             value = _FOLD[n.name]([k.value for k in kids])  # type: ignore[misc]
             return _CONSTANT_OF_NO_KNOWN_VALUE if value is None else _constant(value)
-        return _FOLDS if any(_not_constant(k) for k in kids) else _UNKNOWN
+        return _OTHER if any(_not_constant(k) for k in kids) else _UNKNOWN
     return _OTHER  # a table function, a delay
 
 
@@ -757,8 +703,7 @@ def multiplied_power(base: Folded, exponent: Folded) -> int | None:
     (:func:`int_power_c`), or None where it raises with std::pow: where the
     exponent folds to an integer of at most 60 either way and the base to no
     constant. A base this cannot tell (``"unknown"``) is taken as no
-    constant, as the C took every base that reads a name before the zero
-    folds were modeled."""
+    constant."""
     if base.kind == "constant" or exponent.kind != "constant" or exponent.value is None:
         return None
     return int_power(exponent.value)
@@ -774,6 +719,99 @@ def folded_text_value(text: str) -> float | None:
     except (ExpressionSyntaxError, ArithmeticError, ValueError):
         return None
     return f.value if f.kind == "constant" else None
+
+
+# ─── Where sympy folds away what the engine computes ─────────────────────────
+
+# The engine's functions whose value may be a number with a NaN among their
+# arguments, as measured on the engine: max(2, NaN) is 2, sgn(NaN) is 0,
+# pow(NaN, 0) and root(1, NaN) are 1, inrange(-1, -1, NaN) is 1.
+NAN_TO_A_NUMBER = frozenset(
+    (
+        "clamp", "equal", "iclamp", "inrange", "mand", "max", "min", "mor", "not",
+        "not_equal", "pow", "root", "roundn", "sgn", "sign", "sinc",
+    )
+)  # fmt: skip
+
+
+# A text a node that reads a NaN as a number may be in: no law without one of
+# these needs the tree read.
+_READS_NAN_TEXT = re.compile(
+    r"[<>=!&|^]|\b(?:if|and|or|xor|nand|nor|" + "|".join(sorted(NAN_TO_A_NUMBER)) + r")\b"
+)
+
+
+def _zero(f: Folded) -> bool:
+    # A constant of no known value may be 0.
+    return f.kind == "constant" and (f.value is None or f.value == 0.0)
+
+
+def _finite_constant(f: Folded) -> bool:
+    return f.kind == "constant" and f.value is not None and math.isfinite(f.value)
+
+
+def sympy_drops_a_nan(text: str) -> bool:
+    """Whether a sympy parse of ``text`` (``parse_expr`` with ``evaluate=True``)
+    reads a value of the law other than the engine's, where the engine reads a
+    NaN as a number.
+
+    sympy reads ``0*x`` and ``0/x`` as 0 whatever ``x`` is, and ``x/0`` as an
+    infinity; the engine computes them as C does (#1514): ``0*x`` and ``0/x``
+    are NaN where ``x`` is infinite or NaN, ``0/0`` is NaN and ``x/0`` is
+    ±inf. In the value of a rate a NaN is a NaN either way, and the run stops
+    at it. But a comparison, a logical operator, an ``if``'s condition, a power
+    and the functions of :data:`NAN_TO_A_NUMBER` read a NaN as a number:
+    ``if(0*k1/k3 < 1, k1, k5)`` is k5 at k3 = 0, where sympy read k1, and a
+    derivative of it was k1's branch's.
+
+    True where such a node reads, among its operands, a product or a quotient
+    one operand of which folds to a constant 0 (:func:`folded`) and the other
+    to no finite constant. False where the tree does not read the text."""
+    if not ("*" in text or "/" in text) or not _READS_NAN_TEXT.search(text):
+        return False
+    try:
+        tree = parse(text)
+    except ExpressionSyntaxError:
+        return False
+
+    class _Found(Exception):
+        pass
+
+    def step(n: Node, kids: list[tuple[Folded, bool]]) -> tuple[Folded, bool]:
+        # What ExprTk makes of n, and whether n holds a zero sympy folds
+        # that no node reading a NaN as a number reads yet.
+        views = [v for v, _ in kids]
+        holds = [h for _, h in kids]
+        if isinstance(n, If):
+            reads_nan = [True, False, False]  # the condition, not the branches
+        elif (
+            isinstance(n, (Compare, Logic))
+            or (isinstance(n, Arith) and n.op == "^")
+            or (isinstance(n, Func) and n.name in NAN_TO_A_NUMBER)
+        ):
+            reads_nan = [True] * len(kids)
+        else:
+            reads_nan = [False] * len(kids)
+        if any(h and r for h, r in zip(holds, reads_nan, strict=True)):
+            raise _Found
+        view = _folded_or_constant(n, views)
+        mine = (
+            isinstance(n, Arith)
+            and n.op in ("*", "/")
+            and any(
+                _zero(a) and not _finite_constant(b)
+                for a, b in ((views[0], views[1]), (views[1], views[0]))
+            )
+        )
+        return view, mine or any(h for h, r in zip(holds, reads_nan, strict=True) if not r)
+
+    try:
+        fold(tree, step)
+    except _Found:
+        return True
+    except (ArithmeticError, ValueError):
+        return False
+    return False
 
 
 # ─── Operators ────────────────────────────────────────────────────────────────

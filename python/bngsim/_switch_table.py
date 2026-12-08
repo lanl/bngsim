@@ -905,12 +905,10 @@ def _fold_one(n: Node, values: list[float | None]) -> float | None:
             if math.isnan(x) or math.isnan(y):
                 return math.nan
             return _worked_out(lambda: _ARITHMETIC[op](x, y))
-        if (op == "*" and 0.0 in (x, y)) or (op == "/" and x == 0.0):
-            return 0.0
-        # A number not worked out may be 0, and 0*e, 0/e and e^0 are numbers;
-        # so may e/0 be, which ExprTk folds to NaN for some forms of e.
-        maybe_0 = {"*": (x, y), "/": (x, y), "^": (y,)}.get(op, ())
-        if any(v is not None and (v == 0.0 or math.isnan(v)) for v in maybe_0):
+        # A number beside an operation is computed with it, a 0 too (#1514:
+        # 0/X is 0/0 at X = 0). But e^0 is 1, and a number not worked out may
+        # be 0.
+        if op == "^" and y is not None and math.isnan(y):
             return math.nan
         return None
     if isinstance(n, Logic) and n.op in ("&", "|"):
@@ -946,19 +944,15 @@ def _folded(n: Node, folds: dict) -> float | None:
     ``None``. The compiler works out every node that reads no name (``(0 >
     1)``, ``sgn(0)``), but for a model's functions and tables and the
     functions the engine adds (``ln(1)``, ``round(0.2)``). It reads ``e^0``
-    as 1, and ``0 & e`` and ``1 | e`` as 0 and 1, whatever ``e`` is; ``0*e``,
-    ``e*0`` and ``0/e`` as 0 where ``e`` is a name, a function, a negation or
-    most larger trees, but not an operation on two names or numbers, nor some
-    larger trees (``0*(1/X)`` and ``(0*(c*X))/X`` are NaN at X = 0, as is
-    ``(0*(sin(Y)*2))/X``); ``X/0`` as NaN (``0/0`` too, which an
-    ``if`` reads as true); and it keeps only the branch of an ``if`` that a
-    condition that is a number picks. The pass works out arithmetic,
-    comparisons, logic, ``max``, ``min`` and built-ins of one argument, and
-    gives NaN for any other number, which may be 0: a product, a quotient or
-    a power that holds one where it could decide it is read as a number too,
-    as is an ``if`` it decides. It reads every ``0*e``, ``e*0`` and ``0/e`` as
-    0, so this errs toward a number, and so toward a mark missed. Kept in
-    ``folds``, by node id."""
+    as 1, and ``0 & e`` and ``1 | e`` as 0 and 1, whatever ``e`` is, and it
+    keeps only the branch of an ``if`` that a condition that is a number
+    picks (``0/0`` is NaN, which an ``if`` reads as true). A number beside an
+    operation it computes: the vendored ExprTk does not fold ``0*e`` or
+    ``0/e`` to 0 (#1514), so ``0/X`` is NaN at X = 0. The pass works out
+    arithmetic, comparisons, logic, ``max``, ``min`` and built-ins of one
+    argument, and gives NaN for any other number, which may be 0: a power to
+    one is read as a number too (it may be ``e^0``), as is an ``if`` it
+    decides. Kept in ``folds``, by node id."""
     hit = folds.get(id(n))
     if hit is not None and hit[0] is n:
         return hit[1]
@@ -980,9 +974,9 @@ def _folded(n: Node, folds: dict) -> float | None:
 def _may_keep(n: Node, folds: dict) -> bool:
     """Whether ExprTk may keep ``n`` as an operation: the pass does not read
     it as a number, or reads it as one only it may be (NaN, see
-    :func:`_folded`). ``X/0`` is NaN in a run, but ``(X - c)/0`` is
-    infinite, with X - c's sign: so is ``(X - c)/(1 - 1)``. Where a pole may
-    be, it is read as one (:func:`_pole_steps`)."""
+    :func:`_folded`). ``(X - c)/0`` is infinite in a run, with X - c's sign,
+    and so is ``(X - c)/(1 - 1)``. Where a pole may be, it is read as one
+    (:func:`_pole_steps`)."""
     v = _folded(n, folds)
     return v is None or math.isnan(v)
 
@@ -2930,7 +2924,8 @@ def _restricted_args(n: Node, folds: dict) -> list[tuple[str, Node, bool, bool]]
     """``(op, w, past, on)`` for each argument form ``w`` of ``n`` past
     whose 0 (where it is negative) the operation is not finite (``past``), or
     at whose 0 it is not finite (``on``). A division ExprTk reads as a number
-    (``0/X``, see :func:`_folded`) is finite at its divisor's 0."""
+    (``(1 - 1)/(2 - 1)``, see :func:`_folded`) is finite at its divisor's
+    0."""
     out = []
     if isinstance(n, Func) and n.name in _RESTRICTED:
         forms, finite_at_0 = _RESTRICTED[n.name]
@@ -4755,7 +4750,7 @@ def _keeps_infinite(n: Node, i: int, folds: dict) -> bool:
     positive power, and the arguments of :data:`_KEEPS_INFINITE`. A divisor's
     does not (``k/(1 + c/X)`` is 0 at X = 0), nor does an ``if``'s branch,
     which its own condition may not take, nor anything below a node ExprTk
-    reads as a number (``log(X)*0``, see :func:`_folded`)."""
+    reads as a number (``log(X)^0``, see :func:`_folded`)."""
     if _folded(n, folds) is not None:
         return False
     if isinstance(n, Neg):

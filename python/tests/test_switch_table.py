@@ -1786,58 +1786,61 @@ def test_a_mark_on_the_surface_is_shown_not_read_loosely():
         ("if(X > c, if(Y > d, (X - c)/(X - c), 1), 0)", set()),
         ("if(X > c, sgn((X - c)/(X - c)), 0)", set()),
         ("if(X*Y > 0, atan(Y/X), 0)", set()),
-        # ExprTk's compiler reads 0*e, e*0 and 0/e as 0 where e is a name, a
-        # function or most larger trees: 0/X is 0 at X = 0. A past mark is
-        # read loosely, and stays. It does not fold a 0 beside an operation on
-        # two names or numbers, nor beside some larger trees (0*(1/X) and
-        # (0*(c*X))/X are NaN at X = 0), and the pass drops that mark too: a
-        # mark missed.
-        ("if(X > 0, 0/X, 1)", set()),
-        ("if(X > 0, (1 - 1)/X, 1)", set()),
-        ("if(X > 0, k + log(X)*0, 1)", {(0, 0, "log", False)}),
-        ("if(X > 0, 0*k*Y/X, 1)", set()),
-        ("if(X > 0, -(0*Y)/X, 1)", set()),
-        ("if(X > 0, log2(1)*Y/X, 1)", set()),
-        ("if(X > 0, 0*(1/X), 1)", set()),
-        ("if(X > 0, (0*(c*X))/X, 1)", set()),
-        ("if(X > 0, (0*(sin(Y)*2))/X, 1)", set()),
-        ("if(X > c, k + 0/((X - c)/(X - c)), 1)", set()),
+        # A number beside an operation is computed with it, a 0 too: the
+        # vendored ExprTk does not fold 0*e, e*0 or 0/e to 0 (#1514), so each
+        # of these is 0/0, or 0 times an infinity, at X = 0: a NaN.
+        ("if(X > 0, 0/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, (1 - 1)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, k + log(X)*0, 1)", {(0, 0, "log", False), (0, 0, "log", True)}),
+        ("if(X > 0, log(X)*sgn(0), 1)", {(0, 0, "log", False), (0, 0, "log", True)}),
+        ("if(X > 0, 0*k*Y/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, -(0*Y)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, log2(1)*Y/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, 0*(1/X), 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, (0*(c*X))/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, (0*(sin(Y)*2))/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > c, k + 0/((X - c)/(X - c)), 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, log2(1)/(X/X*erf(0) + erf(0)), 1)", {(0, 0, "/", True)}),
         ("if(X > 0, (0*X + Y)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, sgn(0)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, if(1 > 0, 0, X)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, (X^0 - 1)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, (X^sgn(0) - 1)/X, 1)", {(0, 0, "/", True), (0, 0, "^", False)}),
+        # X/0 is infinite, with X's sign, and NaN at X = 0, which an if reads
+        # as true: 0 here, over X.
+        ("if(X > 0, if(X/(1 - 1), 0, X)/X, 1)", {(0, 0, "/", True)}),
+        ("if(X > 0, if(X/sgn(0), 0, X)/X, 1)", {(0, 0, "/", True)}),
         # It works out every node that reads no name, keeps only the branch
-        # of an if a number decides, and reads e^0 as 1: each of these is 0
-        # at X = 0 in the engine.
-        ("if(X > 0, sgn(0)/X, 1)", set()),
-        ("if(X > 0, max(0, 0 - 1)/X, 1)", set()),
-        ("if(X > 0, (4 % 2)/X, 1)", set()),
-        ("if(X > 0, mod(4, 2)/X, 1)", set()),
-        ("if(X > 0, (0 > 1)/X, 1)", set()),
-        ("if(X > 0, (0 and 1)/X, 1)", set()),
-        ("if(X > 0, atan2(0, 1)/X, 1)", set()),
-        ("if(X > 0, if(1 > 0, 0, 1)/X, 1)", set()),
-        ("if(X > 0, if(1 > 0, 0, X)/X, 1)", set()),
-        ("if(X > 0, (X^0 - 1)/X, 1)", set()),
-        ("if(X > 0, (pow(X, 0) - 1)/X, 1)", set()),
-        ("if(X > 0, log2(1)/(X/X*erf(0) + erf(0)), 1)", set()),
-        ("if(X > 0, log(X)*sgn(0), 1)", {(0, 0, "log", False)}),
-        ("if(X > 0, if(sgn(0) < 1, 0, Y)/X, 1)", set()),
+        # of an if a number decides, and reads e^0 as 1, whatever e is: each
+        # of these is 1 at X = 0 in the engine, its exponent 0, and 1/X under
+        # it is no mark. The past mark is the power's own: an exponent not
+        # written as a number is read as one that may not be whole.
+        ("if(X > 0, (1/X)^sgn(0), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^max(0, 0 - 1), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^(4 % 2), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^mod(4, 2), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^(0 > 1), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^(0 and 1), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^atan2(0, 1), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^if(1 > 0, 0, 1), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^if(1 > 0, 0, X), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^(X^0 - 1), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^(pow(X, 0) - 1), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^if(sgn(0) < 1, 0, Y), 1)", {(0, 0, "^", False)}),
         # 0/0 and 0 times 1/0 are NaN, which an if reads as true.
-        ("if(X > 0, if(0/0, 0, X)/X, 1)", set()),
-        ("if(X > 0, if(0*(1/0), 0, X)/X, 1)", set()),
-        # X/0 is NaN to ExprTk's compiler, and its short-circuit & and | are
-        # 0 and 1 where a side decides them.
-        ("if(X > 0, if(X/(1 - 1), 0, X)/X, 1)", set()),
-        ("if(X > 0, if(X/sgn(0), 0, X)/X, 1)", set()),
-        ("if(X > 0, (0 & X)/X, 1)", set()),
-        ("if(X > 0, (sgn(0) & X)/X, 1)", set()),
-        ("if(X > 0, if(1 | X, 0, X)/X, 1)", set()),
-        ("if(X > 0, if(X | 2, 0, X)/X, 1)", set()),
+        ("if(X > 0, (1/X)^if(0/0, 0, X), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^if(0*(1/0), 0, X), 1)", {(0, 0, "^", False)}),
+        # ExprTk's short-circuit & and | are 0 and 1 where a side decides them.
+        ("if(X > 0, (1/X)^(0 & X), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^(sgn(0) & X), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^if(1 | X, 0, X), 1)", {(0, 0, "^", False)}),
+        ("if(X > 0, (1/X)^if(X | 2, 0, X), 1)", {(0, 0, "^", False)}),
         ("if(X > 0, (1 & X)*Y/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, X^0*Y/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, (0/X + 1)*Y/X, 1)", {(0, 0, "/", True)}),
         # A power of a number below 0 that may not be whole is not a number
-        # (Python's is complex): read as one that may be 0.
-        ("if(X > 0, (0 - 1)^0.5*log(X), 1)", {(0, 0, "log", False)}),
-        ("if(X > 0, (X^sgn(0) - 1)/X, 1)", {(0, 0, "^", False)}),
+        # (Python's is complex), and a product computes it.
+        ("if(X > 0, (0 - 1)^0.5*log(X), 1)", {(0, 0, "log", False), (0, 0, "log", True)}),
         # And these are not a number at X = 0.
         ("if(X > 0, max(0, 1)/X, 1)", {(0, 0, "/", True)}),
         ("if(X > 0, (1 > 0)*Y/X, 1)", {(0, 0, "/", True)}),

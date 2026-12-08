@@ -9,16 +9,14 @@ compiled as generated C is (codegen's own compile command, so
 ``-ffp-contract=off``), and evaluated at the points ExprTk evaluates them at.
 The values are read at run time, so the compiler folds nothing.
 
-Two differences are filed, both ExprTk rewriting the arithmetic when it
-parses, where the C computes the text as written (as the string translator's C
-did too):
-
-- **#1514**: ExprTk folds a literal zero operand away when it parses (``0*x``
-  is 0, ``x/0`` NaN, ``x+0`` is ``x``, -0 kept), where the C computes it. It is
-  let pass here, in its shape.
-- **#2169** is ExprTk regrouping (``(a/b)/c`` as ``a/(b*c)``, and about a
-  hundred rules more). The points here seldom reach it, and there is no shape
-  for it: a text that reaches one fails here, and belongs to #2169.
+One difference is filed, ExprTk rewriting the arithmetic when it parses,
+where the C computes the text as written (as the string translator's C did
+too): **#2169** is ExprTk regrouping (``(a/b)/c`` as ``a/(b*c)``, and about a
+hundred rules more). The points here seldom reach it, and there is no shape for
+it: a text that reaches one fails here, and belongs to #2169. Stock ExprTk also
+folds a literal zero operand away (``0*x`` is 0, ``x/0`` NaN, ``x+0`` is ``x``,
+-0 kept); the vendored copy carries a patch that computes it (#1514), and here
+it is held to the C as everything else is.
 
 A third rewrite the C follows since #1802: ExprTk raises to a constant integer
 power by repeated multiplication, and so does the C (``bngsim_ipow``), where it
@@ -49,15 +47,8 @@ from bngsim._expr_c import C_FUNCTIONS, NoCForm, folded_value, int_power, to_c
 from bngsim._expr_tree import (
     BUILTIN_FUNCTIONS,
     CONSTANTS,
-    Arith,
-    Call,
     Const,
-    Delay,
     ExpressionSyntaxError,
-    Node,
-    Sym,
-    TableFunction,
-    Time,
     parse,
     same_double,
     to_exprtk,
@@ -143,39 +134,11 @@ class _Compiled:
         return list(out)[: self.n]
 
 
-def _constant(node: Node) -> bool:
-    """Whether ExprTk folds ``node`` to a number when it parses it."""
-    return not any(isinstance(n, (Sym, Time, Call, TableFunction, Delay)) for n in walk(node))
-
-
-def _holds_a_filed_shape(tree: Node, probe: T.Probe) -> bool:
-    """Whether ``tree`` holds the shape of #1514 (the module docstring has it):
-    + - * or / with an operand that is a constant 0."""
-    return any(
-        isinstance(n, Arith)
-        and n.op in "*/+-"
-        and any(
-            _constant(side) and any(v == 0.0 for v in probe.values(to_exprtk(side)))
-            for side in (n.left, n.right)
-        )
-        for n in walk(tree)
-    )
-
-
-def _same_as_exprtk(
-    tmp_path: Path, probe: T.Probe, texts: list[str], names
-) -> tuple[int, list, int]:
-    """(texts compared, those whose printed C differs from ExprTk somewhere,
-    and how many of the differences are filed under #1514), after asserting
-    that the printer declined only what it names.
-
-    A difference under #1514 is filed wherever the text holds its shape, since
-    ExprTk's folds go on up the tree from the zero they start at (``x*0*t`` is
-    ``0*t``, which is 0 again, and ``if(x*0>y*0,1,0)/d`` is ``0/d``), so the
-    part where the text differs is not the part in the shape."""
+def _same_as_exprtk(tmp_path: Path, probe: T.Probe, texts: list[str], names) -> tuple[int, list]:
+    """(texts compared, those whose printed C differs from ExprTk somewhere),
+    after asserting that the printer declined only what it names."""
     refs = {n: f"p[{i}]" for i, n in enumerate(probe.names)}
     printed: list[tuple[str, str]] = []
-    filed_shape: list[bool] = []
     for text in dict.fromkeys(texts):
         if not probe.accepts(text):
             continue
@@ -189,23 +152,18 @@ def _same_as_exprtk(
             assert e.what in _DECLINED, (text, str(e))
             continue
         printed.append((text, c))
-        filed_shape.append(_holds_a_filed_shape(tree, probe))
     lib = _Compiled(tmp_path, [c for _, c in printed], len(probe.names))
     compiled_at = []
     for t, draws in T._POINT_VALUES:
         params = [draws[i % len(draws)] * (1 + i // len(draws)) for i in range(len(probe.names))]
         compiled_at.append(lib.values(params, t))
     wrong = []
-    filed = 0
     for j, (text, c) in enumerate(printed):
         for k, engine in enumerate(probe.values(text)):
             if engine is not None and not same_double(engine, compiled_at[k][j]):
-                if filed_shape[j]:
-                    filed += 1
-                else:
-                    wrong.append((text, c, k, engine, compiled_at[k][j]))
+                wrong.append((text, c, k, engine, compiled_at[k][j]))
                 break
-    return len(printed), wrong, filed
+    return len(printed), wrong
 
 
 # The texts each table gives the C printer (at #1919), less a margin, so that a
@@ -298,8 +256,7 @@ def test_the_folded_value_is_the_engines(tmp_path):
         "1/0", "-1/0", "0/0", "1<2", "2==2", "0 nand 1", "1 xor 1", "0 xnor 0",
         "if(0,1,2)", "if(1,3,a)", "a^0", "(a+1)^0", "0 & a", "a & 0", "2 | a", "a | -1",
         "1 & 2", "0 | 0", "max(2,a)^0", "(-10)^401", "(-1e200)^3", "pow(-1e200,3)",
-        "(-1e-200)^-3", "(1e200)^3", "root(-8,1/0)", "root(-8,-1/0)", "0*a", "a*0", "0/a",
-        "a/0", "(0*a+1.1)", "0*sin(a)",
+        "(-1e-200)^-3", "(1e200)^3", "root(-8,1/0)", "root(-8,-1/0)", "0*2", "2/0", "0/0*a^0",
     ]  # fmt: skip
     rng = random.Random(1802)
     for _ in range(1500):
@@ -325,27 +282,24 @@ def test_the_folded_value_is_the_engines(tmp_path):
     assert checked > 600, checked
     for text in (
         "a", "a+0", "0*(a+1)", "time()", "rint(2)", "sign(-3)", "ln(1)", "a^1", "if(a,1,1)",
+        "0*a", "a*0", "0/a", "a/0", "(0*a+1.1)", "0*sin(a)",
     ):  # fmt: skip
         assert folded_value(parse(text, symbols={"a"})) is None, text
 
 
-# What a constant zero multiplies or divides (#1514): ExprTk folds it over a
-# name, a call, the clock, a negation, a conditional and a power it multiplies
-# out, and computes it over its nodes of a name and a name or a constant and
-# its forms of three operands.
+# What a constant zero multiplies or divides: each node the power choice once
+# read stock ExprTk as folding a zero over (#1514), and each it read it as
+# computing one over.
 _ZERO_OVER = [
     "a", "-a", "--a", "sin(a)", "time()", "if(a,1,2)", "a^3", "(a+1)^2", "a^-2", "max(a,2)",
     "(a+0)", "(0+a)", "(1*a)", "(a*1)", "(a/1)", "a^1", "-(a+1)", "abs(a)", "pow(a,3)",
     "(a+1)", "(a*2)", "(2-a)", "(a^2)", "pow(a,2)", "(a^2.5)", "(2^a)", "mod(a,2)", "(a%2)",
     "(a<1)", "(a*2*3)", "(a+1+a)", "(-a+1)", "(sin(a)+1)", "(a-0)", "(1/a)",
-    # What ExprTk reduces to a child first: the child decides.
     "if(1,a+1,2)", "if(0,2,a+1)", "if(1,a,2)", "if(1,sin(a),2)", "max(a+1)", "min(a+1)",
     "sum(a+1)", "avg(a*2)", "mul(a+1)", "max(a)", "sum(sin(a))", "-(-(a+1))", "-(-a)",
     "-(-(-(a+1)))", "mand(a+1)", "mor(a+1)", "abs(a+1)", "max(a+1,2)",
-    # A base ExprTk leaves a name alone: squared, it is a name times a name.
     "(a+0)^2", "(1*a)^2", "(a/1)^2", "max(a)^2", "if(1,a,2)^2", "pow(a^1,2)", "(-(-a))^2",
     "(a+0)^3", "(1*a)^-2", "max(a)^1", "((a+0)*1)^2",
-    # A condition, or an operand, only ExprTk's forms of three operands fold.
     "if(0*(a+1+a)<1,a+1,a)", "(0*(a+1+a)+a)", "(0*(a+1+a)+a)^2", "if(0*(a+1+a),a+1,a)",
     # A symbol written as a call, which the engine reads as the name.
     "zz_f1()", "zz_f1()^2", "(zz_f1()+0)^2", "max(zz_f1())^2", "(-(-zz_f1()))^2",
@@ -353,87 +307,61 @@ _ZERO_OVER = [
 ]  # fmt: skip
 
 
-def test_folded_value_claims_a_zero_fold_only_where_exprtk_makes_it(tmp_path):
-    """Where :func:`folded_value` folds a constant zero operand of * or /, the
-    engine folds it too, to the same value: it is held to the engine where a
-    zero computed and a zero folded part, at an infinite or a NaN ``a``. Where
-    it claims none, ExprTk may still fold one (its forms of three operands,
-    ``0*(a+1+a)``), and a power over it is #1514's."""
+def test_folded_value_claims_no_zero_fold(tmp_path):
+    """The vendored ExprTk computes a constant zero times or over a node that
+    reads a name, and :func:`folded_value` calls none of them a constant: a
+    power over one is raised as ExprTk raises a node it computes (the test
+    below holds that to the engine). The engine's value of each is IEEE
+    arithmetic's on the zero and its own value of the other operand, to the
+    bit, at an infinite, a NaN, a finite and a negative-zero ``a``."""
+    import numpy as np
+
     probe = T.Probe(tmp_path, {"a"})
     probe.core.set_function_eval_expression("zz_f1", "a")
     points = [{"a": v} for v in (math.inf, -math.inf, math.nan, 1.5, -0.0)]
-    claimed = []
+    zeros = {"0": 0.0, "-0": -0.0, "(1-1)": 0.0, "0.0": 0.0}
+    checked = 0
     for x in _ZERO_OVER:
-        for zero in ("0", "-0", "(1-1)", "0.0"):
-            for text in (f"{zero}*{x}", f"{x}*{zero}", f"{zero}/{x}", f"{x}/{zero}"):
+        if not probe.accepts(x):
+            continue
+        xs = [np.float64(v) for v in _engine_at(probe, x, points)]
+        for zero, z in zeros.items():
+            z = np.float64(z)
+            for text, ieee in (
+                (f"{zero}*{x}", lambda v, z=z: z * v),
+                (f"{x}*{zero}", lambda v, z=z: v * z),
+                (f"{zero}/{x}", lambda v, z=z: z / v),
+                (f"{x}/{zero}", lambda v, z=z: v / z),
+            ):
                 if not probe.accepts(text):
                     continue
-                value = folded_value(parse(text, symbols={"a"}))
-                if value is None:
-                    continue
-                claimed.append(text)
-                for engine in _engine_at(probe, text, points):
-                    assert same_double(engine, value), (text, value, engine)
-    assert len(claimed) > 400, len(claimed)
-    for text in ("0*a", "a*0", "0/a", "0*sin(a)", "0*-a", "0*a^3", "0*(a+0)", "0*zz_f1()^3"):
-        assert folded_value(parse(text, symbols={"a"})) == 0.0, text
-    assert math.isnan(folded_value(parse("a/0", symbols={"a"})))
-    for text in (
-        "0*(a+1)", "(a*2)*0", "0*a^2", "0*(2^a)", "0*(a<1)", "0*(a*2*3)", "0*if(1,a+1,2)",
-        "0*max(a+1)", "0*-(-(a+1))", "0*(a+0)^2", "0*max(a)^2", "0*pow(a^1,2)",
-        "0*if(0*(a+1+a)<1,a+1,a)", "0*(0*(a+1+a)+a)", "roundn(2.5,1e300)/0",
-        "0*zz_f1()^2", "0*(zz_f1()+0)^2", "0*max(zz_f1())^2",
-    ):  # fmt: skip
-        assert folded_value(parse(text, symbols={"a"})) is None, text
+                assert folded_value(parse(text, symbols={"a"})) is None, text
+                with np.errstate(all="ignore"):
+                    want = [float(ieee(v)) for v in xs]
+                got = _engine_at(probe, text, points)
+                assert all(map(same_double, got, want)), (text, got, want)
+                checked += 1
+    assert checked > 1000, checked
 
 
 @needs_cc
-def test_a_power_over_a_folded_zero_raises_as_exprtk_does(tmp_path):
-    """A base or an exponent that ExprTk folds to a constant through a zero
-    operand (#1514) is raised as ExprTk raises it: ``(0*y+1.1)^7`` with
-    std::pow, the constant it is, and ``x^(0*y+3)`` by repeated
-    multiplication. The C printed ``bngsim_ipow`` for the first and ``pow()``
-    for the second, each a last bit off at some x. And an exponent that
-    overflows to an infinity of either sign is read with its sign:
-    ``(-1e200)^3 < 0`` is 1. At finite y, where the C's zero is ExprTk's."""
+def test_a_power_over_a_zero_raises_as_exprtk_does(tmp_path):
+    """A base or an exponent that holds a constant zero times or over a name
+    is no constant to the vendored ExprTk (#1514), and is raised as ExprTk
+    raises a node it computes: ``(0*y+1.1)^7`` by repeated multiplication,
+    and ``x^(0*y+3)`` with std::pow. Held to the engine at infinite and NaN y
+    too, where the zero is NaN. And an exponent that overflows to an infinity
+    of either sign is read with its sign: ``(-1e200)^3 < 0`` is 1."""
     names = ["x", "y"]
     texts = [
         "(0*y+1.1)^7", "(y*0+1.1)^7", "(0/y+1.1)^5", "(sin(y)*0+1.1)^7", "pow(0*y+1.1,7)",
         "x^(0*y+3)", "x^(y*0+3)", "x^(0*y-2)", "pow(x,0*y+5)", "(0*(y+1)+x)^3",
         "x^((-1e200)^3<0)", "x^(2+((-1e200)^3<0))", "x^(3*((-1e-200)^-3<0))", "x^((-10)^401>0)",
         "y*root(-8,1/0)", "(0*zz_f1()^2+1.1)^7", "(0/max(zz_f1())^2+1.1)^7",
-    ]  # fmt: skip
-    points = [{"x": x, "y": y} for x in _POWER_X[:12] + _POWER_X[20:40] for y in (0.5, -3.0)]
-    probe = T.Probe(tmp_path, set(names))
-    probe.core.set_function_eval_expression("zz_f1", "y")
-    refs = {n: f"p[{i}]" for i, n in enumerate(names)} | {"zz_f1": "p[1]"}
-    lib = _Compiled(tmp_path, [to_c(parse(t, symbols=set(names)), refs) for t in texts], 2)
-    compiled = _compiled_at(lib, names, points)
-    for j, text in enumerate(texts):
-        engine = _engine_at(probe, text, points)
-        for k, point in enumerate(points):
-            assert same_double(engine[k], compiled[k][j]), (text, point, engine[k], compiled[k][j])
-    assert not same_double(math.pow(1.1, 7), _expr_c.ipow(1.1, 7))  # the point reaches it
-
-
-@needs_cc
-def test_a_zero_exprtk_computes_leaves_the_exponent_to_pow(tmp_path):
-    """An exponent with a zero over a node ExprTk computes the zero over is
-    raised with pow(), as ExprTk raises it: a base it leaves a name alone,
-    squared (``(y+0)^2`` is ``y*y``, a node of a name and a name), and a
-    conditional whose condition only ExprTk's forms of three operands fold,
-    which this claims nothing through. With the zero folds this does claim,
-    held to the engine at infinite and NaN y too, where a zero computed and a
-    zero folded part: the C reads no exponent it multiplies out."""
-    names = ["x", "y"]
-    texts = [
         "x^(0*(y+0)^2+3)", "x^(0*(1*y)^2+3)", "x^(0*max(y)^2+3)", "x^(0*if(1,y,2)^2+3)",
         "x^(0*pow(y^1,2)+3)", "x^(0*(-(-y))^2+3)", "x^(0*if(0*(y+1+y)<1,y+1,y)+3)",
-        # A symbol written as a call is the name to the engine: squared, a name
-        # times a name.
         "x^(0*zz_f1()^2+3)", "x^(zz_f1()^2*0+5)", "x^(0*(zz_f1()+0)^2-2)",
-        # The folds it claims.
-        "x^(0*y+3)", "x^(0*(y+0)^3+3)", "x^(0*(-(-y))+3)", "x^(0*max(y)^1-2)",
+        "x^(0*(y+0)^3+3)", "x^(0*(-(-y))+3)", "x^(0*max(y)^1-2)",
         "x^(0*if(1,sin(y),2)+4)", "x^(0*zz_f1()^3+3)", "x^(0*zz_f1()+5)",
     ]  # fmt: skip
     points = [
@@ -450,13 +378,15 @@ def test_a_zero_exprtk_computes_leaves_the_exponent_to_pow(tmp_path):
         engine = _engine_at(probe, text, points)
         for k, point in enumerate(points):
             assert same_double(engine[k], compiled[k][j]), (text, point, engine[k], compiled[k][j])
+    assert not same_double(math.pow(1.1, 7), _expr_c.ipow(1.1, 7))  # the point reaches it
 
 
 def test_each_node_is_folded_once(monkeypatch):
     """The power choice folds each node once, from the leaves up. When a
-    zero's operand was folded again for each zero above it, a zero product
-    nested n deep cost about 2^n folds: seconds at 20 deep, and past the
-    codegen timeout a little deeper, where the model lost its compiled C."""
+    zero's operand was folded again for each zero above it (as the fold model
+    of stock ExprTk's zero folds once did), a zero product nested n deep cost
+    about 2^n folds: seconds at 20 deep, and past the codegen timeout a little
+    deeper, where the model lost its compiled C."""
     text = "y"
     for _ in range(40):
         text = f"(({text})*0+y)"
@@ -471,7 +401,7 @@ def test_each_node_is_folded_once(monkeypatch):
         return real(n, kids)
 
     monkeypatch.setattr(_expr_c, "_folded", counting)
-    assert _expr_c.folded(tree).kind == "name"  # each 0*... folds, and 0+y is y
+    assert _expr_c.folded(tree).kind == "other"  # each 0*... is computed
     assert calls == nodes
     calls = 0
     power = to_c(parse(f"x^({text})", symbols={"x", "y"}), {"x": "p[0]", "y": "p[1]"})
@@ -637,10 +567,9 @@ def test_generated_texts_compute_in_c_what_exprtk_does(tmp_path, probe):
     for seed in (2026, 0, 7):
         rng = random.Random(seed)
         texts += [T._random_text(rng, rng.randint(1, 5)) for _ in range(700)]
-    compared, wrong, filed = _same_as_exprtk(tmp_path, probe, texts, T.S)
+    compared, wrong = _same_as_exprtk(tmp_path, probe, texts, T.S)
     assert not wrong, wrong[:10]
     assert compared > 900  # 987 at #1919: the rest the engine refuses or C lacks
-    print(f"compared {compared}; differing in the shape of #1514: {filed}")
 
 
 @needs_cc
@@ -659,7 +588,6 @@ def test_the_expression_tables_compute_in_c_what_exprtk_does(tmp_path, filename)
             texts.append(text)
             names |= found
     probe = T.Probe(tmp_path, names)
-    compared, wrong, filed = _same_as_exprtk(tmp_path, probe, texts, names)
+    compared, wrong = _same_as_exprtk(tmp_path, probe, texts, names)
     assert not wrong, wrong[:10]
-    print(f"{filename}: compared {compared}; differing in the shape of #1514: {filed}")
     assert compared >= _TABLE_FLOORS.get(filename, 1), f"{filename}: {compared} compared"

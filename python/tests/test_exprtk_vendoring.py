@@ -3,14 +3,22 @@
 These checks are intentionally file-based rather than behavioral: they make
 manual edits to `third_party/exprtk/exprtk.hpp` or stale vendoring metadata
 fail fast before they turn into harder-to-debug parser/runtime regressions.
+The header is upstream's with the patches of VENDOR.json's `local_carries`
+applied (`scripts/exprtk_vendor_patches/`); taking them back out must give
+upstream's header, byte for byte.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 BNGSIM_ROOT = Path(__file__).resolve().parents[2]
 EXPRTK_DIR = BNGSIM_ROOT / "third_party" / "exprtk"
@@ -69,7 +77,54 @@ def test_exprtk_vendor_metadata_matches_header():
     )
     assert metadata["guardrails"]["required_header_tokens"] == EXPECTED_REQUIRED_TOKENS
     assert metadata["guardrails"]["bngsim_wrapper_aliases"] == EXPECTED_WRAPPER_ALIASES
-    assert metadata["local_carries"] == []
+    carries = metadata["local_carries"]
+    assert [c["patch"] for c in carries] == [
+        "bngsim/scripts/exprtk_vendor_patches/0001-bngsim-compute-a-constant-zero-operand.patch"
+    ]
+    for carry in carries:
+        patch = BNGSIM_ROOT / carry["patch"].removeprefix("bngsim/")
+        assert patch.is_file(), carry["patch"]
+        assert carry["patch_sha256"] == hashlib.sha256(patch.read_bytes()).hexdigest()
+        assert carry["marker"] in header_text, carry["marker"]
+        assert carry["issue"].startswith("https://github.com/lanl/bngsim/issues/")
+        assert carry["summary"] and carry["reapply"] and carry["upstream_status"]
+    # A marker in the header that no carry lists is an edit nothing records.
+    listed = {re.match(r"BNGSIM LOCAL CARRY \d{4}", c["marker"]).group(0) for c in carries}
+    assert set(re.findall(r"BNGSIM LOCAL CARRY \d{4}", header_text)) == listed
+    # Carry 0001 edits six synthesize_*_expression sites, each one marked.
+    assert header_text.count(carries[0]["marker"]) == 6
 
     missing = [token for token in EXPECTED_REQUIRED_TOKENS if token not in header_text]
     assert missing == []
+
+
+def test_taking_the_local_carries_out_gives_upstream_s_header(tmp_path):
+    """Reverse-apply each carry, last first, to a copy of the vendored header:
+    what is left must be upstream's header at the pinned commit, as VENDOR.json
+    records it. Offline: no upstream checkout is needed."""
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is not on PATH")
+    metadata = json.loads(EXPRTK_VENDOR_METADATA.read_text())
+    header = metadata["files"]["header"]
+    work = tmp_path / "tree"
+    work.mkdir()
+    shutil.copyfile(EXPRTK_HEADER, work / "exprtk.hpp")
+    # git apply outside a repository applies to the files in the directory; a
+    # GIT_DIR exported by a hook would aim it at a repository instead.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CEILING_DIRECTORIES"] = str(tmp_path)
+    for carry in reversed(metadata["local_carries"]):
+        patch = BNGSIM_ROOT / carry["patch"].removeprefix("bngsim/")
+        done = subprocess.run(
+            [git, "apply", "-R", "--whitespace=nowarn", str(patch)],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert done.returncode == 0, f"{carry['patch']} does not come back out: {done.stderr}"
+    stock = (work / "exprtk.hpp").read_bytes()
+    assert len(stock) == header["upstream_bytes"]
+    assert hashlib.sha256(stock).hexdigest() == header["upstream_sha256"]
+    assert "BNGSIM LOCAL CARRY" not in stock.decode("utf-8")

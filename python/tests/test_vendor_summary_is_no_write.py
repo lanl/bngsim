@@ -219,6 +219,8 @@ SUMMARY_CASES: dict[str, dict[str, object]] = {
             },
             "resolve_ref": ("origin/master", COMMIT),
             "header_bytes_from_commit": b"// exprtk stub\n",
+            # The local carry patches need upstream's real header to apply to.
+            "apply_local_carries": b"// exprtk stub\n",
             "extract_header_metadata": {},
             "read_vendor_metadata": {},
         },

@@ -61,7 +61,7 @@ from bngsim._codegen import (
     _translate_bngl_if_to_piecewise,
     builtin_constant_bindings,
 )
-from bngsim._expr_c import Folded, folded, int_power_c, multiplied_power
+from bngsim._expr_c import Folded, folded, int_power_c, multiplied_power, sympy_drops_a_nan
 from bngsim._expr_tree import parse
 
 logger = logging.getLogger("bngsim")
@@ -830,11 +830,18 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
     expression output sensitivities (issue #1531). Left unbound, ``sum`` ran
     Python's builtin, which raised, and ``avg`` was an undefined function whose
     derivative sympy leaves unevaluated. Its ``clamp`` is a ``Piecewise`` and is
-    not bound here: a caller that differentiates a bend asks for ``bends``."""
+    not bound here: a caller that differentiates a bend asks for ``bends``.
+
+    ``None`` too for a law whose zero operand sympy folds where the engine
+    computes it and reads the NaN it may make as a number
+    (:func:`bngsim._expr_c.sympy_drops_a_nan`, #1514): sympy read
+    ``if(0*k1/k3 < 1, k1, k5)`` as k1 at k3 = 0, where the engine takes k5."""
     try:
         import sympy as sp
         from sympy.parsing.sympy_parser import parse_expr
     except ImportError:
+        return None
+    if sympy_drops_a_nan(expr):
         return None
 
     # The products ExprTk's lexer reads between operands written side by side
