@@ -210,3 +210,69 @@ def test_a_slow_channel_fires_at_its_rate_after_a_fast_one_empties(
     mean = float(np.mean(finals))
     se = math.sqrt(20.0 / n)  # the Poisson's own, not the sample's
     assert abs(mean - 20.0) < 5 * se, mean
+
+
+# ─── Parameters that reach a point together ───────────────────────────────────
+#
+# d = sqrt(b - a) and e = sqrt(a*b), from a = 1, b = 2. RuleMonkey refuses a
+# parameter that evaluates to NaN, and checked each parameter as it was handed
+# over, so a valid point could be refused on the way there: a = 5, b = 10
+# passes d = NaN when a goes first, and a = -1, b = -1 (d = 0, e = 1) passes
+# e = NaN whichever goes first (richardposner/RuleMonkey#159).
+
+TWO = "two_params_one_sqrt"
+E_NAN = r"parameter 'e' \(sqrt\(\(a\*b\)\)\) evaluates to NaN"
+
+
+def test_a_one_shot_run_takes_a_point_its_parameters_reach_together(data_dir: Path) -> None:
+    model = bngsim.Model.from_net(_fixture(data_dir, TWO + ".net"))
+    xml = _fixture(data_dir, TWO + ".xml")
+    model.set_param("a", -1.0)
+    model.set_param("b", -1.0)
+    result = _run(model, xml)
+    # d = 0: A never decays. e = 1: B does.
+    np.testing.assert_array_equal(result.observables["A"], 100.0)
+    assert result.observables["B"][-1] < 100.0
+    model.set_param("a", 5.0)
+    model.set_param("b", 10.0)
+    result = _run(model, xml)
+    assert result.observables["A"][-1] < 100.0
+
+
+def test_a_one_shot_run_refuses_a_point_that_is_nan(data_dir: Path) -> None:
+    # a = -1 with b = 2: e = sqrt(-2). Before: B's rate was clamped to 0, and B
+    # stayed at 100 for the whole run.
+    model = bngsim.Model.from_net(_fixture(data_dir, TWO + ".net"))
+    xml = _fixture(data_dir, TWO + ".xml")
+    model.set_param("a", -1.0)
+    with pytest.raises(bngsim.SimulationError, match=E_NAN):
+        _run(model, xml)
+    model.set_param("a", 1.0)
+    assert _run(model, xml).observables["B"][-1] < 100.0
+
+
+def test_a_session_sets_parameters_together(data_dir: Path) -> None:
+    with RuleMonkeySession(_fixture(data_dir, TWO + ".xml")) as rm:
+        with pytest.raises(bngsim.ParameterError, match=E_NAN):
+            rm.set_param("a", -1.0)
+        assert rm.get_parameter("a") == 1.0
+        rm.set_params({"a": -1.0, "b": -1.0})
+        assert (rm.get_parameter("d"), rm.get_parameter("e")) == (0.0, 1.0)
+        rm.initialize(seed=1)
+        first = rm.simulate(0.0, 1.0, 3)
+        np.testing.assert_array_equal(first.observables["A"], 100.0)
+
+        # On the live session: the pool and the clock go across, and a refusal
+        # sets nothing and leaves the session running.
+        rm.set_params({"a": 5.0, "b": 10.0})
+        assert rm.initialized and rm.current_time == 1.0
+        assert rm.get_parameter("d") == math.sqrt(5.0)
+        with pytest.raises(bngsim.ParameterError, match=r"parameter 'd' .* evaluates to NaN"):
+            rm.set_params({"a": 20.0, "e": 3.0})
+        with pytest.raises(bngsim.ParameterError, match="Unknown parameter 'nope'"):
+            rm.set_params({"a": 6.0, "nope": 1.0})
+        assert (rm.get_parameter("a"), rm.get_parameter("b")) == (5.0, 10.0)
+        assert rm.initialized and rm.current_time == 1.0
+        second = rm.simulate(1.0, 2.0, 3)
+        assert second.observables["A"][0] == first.observables["A"][-1]
+        assert second.observables["A"][-1] < 100.0

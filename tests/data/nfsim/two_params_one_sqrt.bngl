@@ -1,0 +1,33 @@
+# Two parameters that feed derived ones: d = sqrt(b - a) and e = sqrt(a*b)
+# (lanl/bngsim#1788, richardposner/RuleMonkey#159). From a = 1, b = 2, the
+# point a = 5, b = 10 is valid, but a alone at 5 makes d NaN; and the point
+# a = -1, b = -1 is valid (d = 0, e = 1), but either parameter alone at -1
+# makes e NaN. RuleMonkey refuses a parameter that evaluates to NaN, so a
+# point has to reach it as one change.
+begin model
+begin parameters
+  a 1
+  b 2
+  d sqrt(b-a)
+  e sqrt(a*b)
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 100
+  B() 100
+end seed species
+begin observables
+  Molecules A A()
+  Molecules B B()
+end observables
+begin reaction rules
+  RA: A() -> 0 d
+  RB: B() -> 0 e
+end reaction rules
+end model
+
+generate_network({overwrite=>1})
+writeXML()

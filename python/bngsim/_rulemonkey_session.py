@@ -7,7 +7,7 @@ import logging
 import math
 import os
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -210,11 +210,16 @@ class RuleMonkeySession:
         session, and a start that :meth:`initialize` left unset moves the seed
         state it made.
 
+        To move several parameters to a new point, use :meth:`set_params`.
+        One at a time, the way there can pass through a NaN that the point
+        itself does not have, and that is refused.
+
         Raises
         ------
         ParameterError
-            If the model has no parameter *name*. A live session is left as it
-            was.
+            If the model has no parameter *name*, if *value* is NaN, or if it
+            makes a parameter evaluate to NaN. The parameters are left as they
+            were, and a live session as it was.
         SimulationError
             If the live session's state cannot be saved, which leaves the
             session as it was, or loaded back, which leaves it uninitialized
@@ -232,6 +237,46 @@ class RuleMonkeySession:
             self._carry_across(set_value)
         else:
             set_value()
+
+    def set_params(self, values: Mapping[str, float]) -> None:
+        """Set several parameter values as one change, before or after
+        :meth:`initialize`.
+
+        Each value reaches what it would reach from :meth:`set_param`. The
+        difference is when RuleMonkey checks the parameters derived from them:
+        once, on the result. RuleMonkey refuses a parameter that evaluates to
+        NaN, so one :meth:`set_param` at a time can be refused on the way to a
+        valid point. With ``d = sqrt(b - a)`` at a = 1, b = 2, ``set_param("a",
+        5)`` is refused while b is still 2, and ``set_params({"a": 5, "b":
+        10})`` sets d to sqrt(5). For some points no order works: with ``e =
+        sqrt(a*b)``, a move from (1, 1) to (-1, -1) passes a NaN whichever
+        parameter goes first (issue #1788).
+
+        On a live session the change is carried across as for
+        :meth:`set_param`, once for all the values.
+
+        Raises
+        ------
+        ParameterError
+            If the model has no parameter by one of the names, if a value is
+            NaN, or if the values together make a parameter evaluate to NaN.
+            None is set, and a live session is left as it was.
+        SimulationError
+            As for :meth:`set_param`.
+        """
+        self._require_alive()
+        overrides = {str(name): float(value) for name, value in values.items()}
+
+        def set_values() -> None:
+            try:
+                self._core.set_params(overrides)
+            except (RuntimeError, ValueError) as e:
+                raise ParameterError(f"Failed to set RuleMonkey parameters: {e}") from e
+
+        if self._initialized:
+            self._carry_across(set_values)
+        else:
+            set_values()
 
     def clear_param_overrides(self) -> None:
         """Clear all parameter overrides set via ``set_param``.
