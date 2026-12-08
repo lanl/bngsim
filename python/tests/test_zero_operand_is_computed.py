@@ -425,6 +425,30 @@ def test_a_sensitivity_through_a_derived_parameter_s_hidden_zero(tmp_path, caplo
     assert abs(d_k1) < 1e-6
 
 
+@needs_cc
+@pytest.mark.parametrize("jacobian", ["analytical", "auto"])
+def test_a_zero_times_an_observable_keeps_its_closed_form(tmp_path, caplog, jacobian):
+    """X -> 0 at kd*if(0*Xtot<1,k5,k1)*X: the observable Xtot is finite, so
+    0*Xtot is 0 to the engine as to sympy and the rate is kd*k5*X. The law
+    keeps its closed-form Jacobian and sensitivity right-hand side, as on
+    main, where a check that read Xtot as a parameter, which may be infinite,
+    declined both. dX/dkd = -k5*t*X(t)."""
+    net = tmp_path / "o.net"
+    net.write_text(_DECAY.format(body="kd*if(0*Xtot<1,k5,k1)"))
+    with caplog.at_level("WARNING", logger="bngsim"), contextlib.redirect_stderr(io.StringIO()):
+        sim = bngsim.Simulator(
+            bngsim.Model.from_net(str(net)),
+            "ode",
+            jacobian=jacobian,
+            sensitivity_params=["kd"],
+        )
+        r = sim.run(t_span=(0, 1), n_points=2, rtol=1e-10, atol=1e-12)
+    assert "could not be parsed" not in caplog.text
+    x1 = math.exp(-0.5)
+    assert float(np.asarray(r.species)[-1, 0]) == pytest.approx(x1, rel=1e-7)
+    assert float(np.asarray(r.sensitivities)[-1].ravel()[0]) == pytest.approx(-0.5 * x1, rel=1e-5)
+
+
 # ─── Which laws sympy reads otherwise ────────────────────────────────────────
 
 
@@ -512,9 +536,11 @@ def _sympy_value(expr, a: float) -> float | None:
 def test_every_law_sympy_reads_otherwise_is_kept_from_it(probe, monkeypatch):
     """Each zero shape read by each node, with ``a`` infinite, NaN, 0 or 1.5:
     where the engine's value is a finite number and sympy's parse of the law
-    (the check switched off) gives another, or none (``exp(-a/0)`` is
-    ``exp(zoo*a)`` to sympy, 0 to the engine at a = 1.5), the check names the
-    law, and the parse with the check on declines it. Where the engine's value
+    (the check switched off) gives another, or none, the check names the law,
+    and the parse with the check on declines it. A parse that holds sympy's
+    complex infinity or nan (``exp(-a/0)`` is ``exp(zoo*a)`` to sympy, 0 to the
+    engine at a = 1.5) the parse declines itself, the check on or off; the
+    laws left are those whose zero sympy folds away unseen. Where the engine's value
     is NaN or infinite (``3+0*a`` at a = inf) the rate is too and the run stops
     on it, so sympy's 3 is never used; and a zero's sign (``0/a`` is -0.0 at a
     = -inf, where sympy reads 0) is no other value to a rate. A zero whose
@@ -522,7 +548,7 @@ def test_every_law_sympy_reads_otherwise_is_kept_from_it(probe, monkeypatch):
     from bngsim import _jacobian
     from bngsim._expr_c import sympy_drops_a_nan
 
-    monkeypatch.setattr(_jacobian, "sympy_drops_a_nan", lambda text: False)
+    monkeypatch.setattr(_jacobian, "sympy_drops_a_nan", lambda text, finite=(): False)
     differs, missed = [], []
     for reader in _READERS:
         for shape in _ZERO_SHAPES:
@@ -540,8 +566,9 @@ def test_every_law_sympy_reads_otherwise_is_kept_from_it(probe, monkeypatch):
                         missed.append((text, a))
                     break
     assert not missed
-    # Not vacuous: sympy reads 180 of them otherwise (sympy 1.14), 109 as no number.
-    assert len(differs) >= 165, (len(differs), differs)
+    # Not vacuous: past the parse's own refusal of a zoo or a nan, sympy reads
+    # 89 of them otherwise (sympy 1.14), 33 as no number.
+    assert len(differs) >= 80, (len(differs), differs)
     monkeypatch.undo()
     assert all(_jacobian._exprtk_to_sympy(t, closed_forms=True) is None for t in differs)
     for text in [
@@ -550,3 +577,63 @@ def test_every_law_sympy_reads_otherwise_is_kept_from_it(probe, monkeypatch):
         "(0*a)^0", "0^0*a",
     ]:  # fmt: skip
         assert not sympy_drops_a_nan(text), text
+
+
+def test_a_zero_times_a_finite_name_is_a_written_zero(probe, monkeypatch):
+    """A species or an observable holds a finite number wherever a run
+    computes a law, and so does the clock: a 0 times one is 0 to the engine as
+    to sympy, and a law that writes one keeps its derivatives, as on main (the
+    discontinuity suite's clock_sawtooth_literal reads ``3.0*time()-0.0*Tobs``
+    in a condition). Each zero shape read by each node again, ``a`` now named
+    finite and only finite: where sympy reads a number other than the
+    engine's, the check still names the law. A 0 over a finite name is 0/0
+    where the name is 0, and 0 times one is a written 0 in a quotient's
+    divisor or a power's base."""
+    from bngsim import _jacobian
+    from bngsim._expr_c import sympy_drops_a_nan
+
+    for text in [
+        "if(3.0*time()-0.0*Tobs>c,1,0)",
+        "max(0*Tobs,k)",
+        "if(0*(-Tobs)<1,k,2)",
+    ]:
+        assert sympy_drops_a_nan(text), text
+        assert not sympy_drops_a_nan(text, {"Tobs"}), text
+        assert _jacobian._exprtk_to_sympy(text, finite={"Tobs"}) is not None, text
+    for text in [
+        "if(0/Tobs<1,k,2)",
+        "if(1/(1/(0*Tobs))<1,k,2)",
+        "exp(-(0*Tobs)^(-1))",
+        "if(0*Tobs*k<1,k,2)",
+    ]:
+        assert sympy_drops_a_nan(text, {"Tobs"}), text
+    # The clock is finite in every law. And 0^b sympy keeps as written, as the
+    # engine computes it (#541 differentiates it).
+    for text in ["if(0*time()<1,k,2)", "0^b*a", "(0*a)^b", "max(0^b,a)"]:
+        assert not sympy_drops_a_nan(text), text
+
+    monkeypatch.setattr(_jacobian, "sympy_drops_a_nan", lambda text, finite=(): False)
+    differs, missed, freed = [], [], []
+    for reader in _READERS:
+        for shape in _ZERO_SHAPES:
+            text = reader.format(shape)
+            expr = _jacobian._exprtk_to_sympy(text, closed_forms=True)
+            if expr is None:
+                continue
+            if sympy_drops_a_nan(text) and not sympy_drops_a_nan(text, {"a"}):
+                freed.append(text)
+            for a in (0.0, -0.0, 1.5, -1.5):
+                got = _sympy_value(expr, a)
+                engine = _engine_at(probe, text, a)
+                # A number only: sympy keeps sgn(0) a call it does not work out.
+                if math.isfinite(engine) and got is not None and got != engine:
+                    differs.append(text)
+                    if not sympy_drops_a_nan(text, {"a"}):
+                        missed.append((text, a))
+                    break
+    assert not missed
+    # Not vacuous: sympy reads 8 of them otherwise (sympy 1.14), 0/a and a/0 at
+    # a = 0; and the finite name takes 55 laws off the check's list, each
+    # of which sympy reads as the engine does.
+    assert len(differs) >= 8, (len(differs), differs)
+    assert len(freed) >= 50, (len(freed), freed)

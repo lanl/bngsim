@@ -9941,6 +9941,10 @@ class _FunctionalDfdpScope(NamedTuple):
     # where the #938 refusal reads it. ``B == 0`` over a B that a max() makes
     # from 0 is one the gate takes, and returned dY/dq = 0 for -2.
     bends_analytic: bool = False
+    # Issue #1514: the observables' names as a rate law writes them, which
+    # hold a finite number wherever a run computes the law, so a 0 times one
+    # is 0 to the engine as to sympy (see ``sympy_drops_a_nan``).
+    finite_names: frozenset[str] = frozenset()
 
 
 def _bend_under_a_break(expr, moving: set[str]) -> str | None:
@@ -10112,7 +10116,7 @@ def _functional_rate_law_partials(
     if stray:
         return None, "calls unsupported function(s): " + ", ".join(stray)
 
-    sym_expr = _exprtk_to_sympy(inlined, bends=scope.bends_analytic)
+    sym_expr = _exprtk_to_sympy(inlined, bends=scope.bends_analytic, finite=scope.finite_names)
     if sym_expr is None:
         return None, "could not be parsed for differentiation"
 
@@ -11724,6 +11728,8 @@ def _functional_dfdp_terms(
         # hides. Empty ⇒ the derivative loop that reads it never runs.
         obs_volume_weights=_observable_volume_weights(data["species"], observables, _alias),
         bends_analytic=not has_conditions,
+        finite_names=frozenset(o["name"] for o in observables)
+        - frozenset(f["name"] for f in functions),
     )
 
     # A rule-generated network reuses one rate-law expression across many

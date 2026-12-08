@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import NamedTuple
 
 from ._expr_tree import (
@@ -744,7 +744,15 @@ def _at_least_0(f: Folded) -> bool:
     return f.kind == "constant" and f.value is not None and f.value >= 0.0
 
 
-def sympy_drops_a_nan(text: str) -> bool:
+def _finite_name(n: Node, finite: Collection[str]) -> bool:
+    """Whether ``n`` is the clock or one of the names ``finite`` holds, or the
+    negation of one: a number that is finite wherever a run computes it."""
+    while isinstance(n, Neg):
+        n = n.operand
+    return isinstance(n, Time) or (isinstance(n, Sym) and n.name in finite)
+
+
+def sympy_drops_a_nan(text: str, finite: Collection[str] = frozenset()) -> bool:
     """Whether a sympy parse of ``text`` (``parse_expr`` with ``evaluate=True``)
     may read a value of the law other than the engine's, where the engine
     reads what a constant 0 operand makes of it as a number.
@@ -764,12 +772,20 @@ def sympy_drops_a_nan(text: str) -> bool:
     the engine's ``x/0`` is ±inf, and ``exp(-1/0)`` and ``0.5^(1/0)`` are 0
     to it, where sympy's are nan.
 
+    sympy keeps ``0^e`` as written where ``e`` reads a name, and the engine
+    computes it as C does; what sympy makes of ``0^(-b)``, ``zoo**b``, the
+    parse declines itself (:func:`bngsim._jacobian._exprtk_to_sympy`).
+
+    ``finite`` names the law's names that hold a finite number wherever a run
+    computes it, the species and observables: a 0 times one of them, or times
+    the clock, is 0 to the engine as to sympy, and is read as a written 0. A 0
+    over one is not: it is 0/0 where the name is 0.
+
     True where a node that reads a NaN as a number, a quotient's divisor, or
-    the base of a power to an exponent that folds to no constant of at least
-    0, holds a product or a quotient one operand of which folds to a constant
-    0 (:func:`folded`) and the other to no finite constant; and where such a
-    divisor or base folds to a constant 0 itself. False where the tree does
-    not read the text."""
+    the base of a power to a constant exponent below 0, holds a product or a
+    quotient one operand of which folds to a constant 0 (:func:`folded`) and
+    the other to no finite constant; and where such a divisor or base folds
+    to a constant 0 itself. False where the tree does not read the text."""
     if not (
         "/" in text
         or "^" in text
@@ -798,7 +814,8 @@ def sympy_drops_a_nan(text: str) -> bool:
         elif isinstance(n, Arith) and n.op == "/":
             reads_nan = [False, True]  # 1/0 is zoo to sympy
         elif power:
-            reads_nan = [not _at_least_0(views[1]), False]  # 0^-1 is zoo to sympy
+            # 0^-1 is zoo to sympy; 0^b it keeps as written.
+            reads_nan = [views[1].kind == "constant" and not _at_least_0(views[1]), False]
         elif isinstance(n, (Compare, Logic)) or (
             isinstance(n, Func) and n.name in NAN_TO_A_NUMBER
         ):
@@ -813,14 +830,15 @@ def sympy_drops_a_nan(text: str) -> bool:
         if any(h and r for h, r in zip(holds, reads_nan, strict=True)):
             raise _Found
         view = _folded_or_constant(n, views)
-        mine = (
-            isinstance(n, Arith)
-            and n.op in ("*", "/")
-            and any(
-                _zero(a) and not _finite_constant(b)
-                for a, b in ((views[0], views[1]), (views[1], views[0]))
-            )
-        )
+        if isinstance(n, Arith) and n.op == "*":
+            pairs = ((views[0], views[1], n.right), (views[1], views[0], n.left))
+            if any(_zero(z) and _finite_name(other, finite) for z, _, other in pairs):
+                # 0 to the engine as to sympy: read as a written 0.
+                return _constant(0.0), any(holds)
+            mine = any(_zero(z) and not _finite_constant(v) for z, v, _ in pairs)
+        else:
+            mine = isinstance(n, Arith) and n.op == "/" and _zero(views[0])
+            mine = mine and not _finite_constant(views[1])
         return view, mine or any(h for h, r in zip(holds, reads_nan, strict=True) if not r)
 
     try:

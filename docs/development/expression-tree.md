@@ -257,7 +257,9 @@ where the C computes it. The vendored copy carries a patch that deletes those
 folds (#1514, `scripts/exprtk_vendor_patches/`), so `0*x` is NaN at an infinite
 `x` in both. SymPy folds `0*x` too, so a law where the engine reads such a NaN
 as a number (a comparison, an `if`'s condition, `max`...) is given no
-closed-form derivative (`_expr_c.sympy_drops_a_nan`).
+closed-form derivative (`_expr_c.sympy_drops_a_nan`). A 0 times a species, an
+observable or the clock is not such a law: each is finite wherever a run
+computes it, so that product is 0 to the engine as to SymPy.
 
 It declines, while the expression is in hand, what the old translator
 declined (and a few texts the old one wrote as C that did not build, such as a

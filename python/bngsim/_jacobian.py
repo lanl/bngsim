@@ -41,7 +41,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 # Reuse the BNGL/ExprTk string rewriters from the codegen path: ``if(c,t,f)`` →
 # sympy ``Piecewise`` (issue #27) and the logical-operator rewrite (issues #53,
@@ -816,7 +816,13 @@ def _fmod_as_mod(sp):
     return cls
 
 
-def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = False):
+def _exprtk_to_sympy(
+    expr: str,
+    *,
+    bends: bool = False,
+    closed_forms: bool = False,
+    finite: Collection[str] = frozenset(),
+):
     """Parse an ExprTk rate-law string into a sympy expression, or ``None``.
 
     ``bends`` binds ``clamp`` to the ``clampval`` twin of :func:`_kink_bindings`
@@ -835,13 +841,17 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
     ``None`` too for a law whose zero operand sympy folds where the engine
     computes it and reads the NaN it may make as a number
     (:func:`bngsim._expr_c.sympy_drops_a_nan`, #1514): sympy read
-    ``if(0*k1/k3 < 1, k1, k5)`` as k1 at k3 = 0, where the engine takes k5."""
+    ``if(0*k1/k3 < 1, k1, k5)`` as k1 at k3 = 0, where the engine takes k5.
+    ``finite`` names the law's species and observables, which that check reads
+    as finite numbers. And ``None`` for a parse that holds sympy's complex
+    infinity or its nan, which no IEEE number is: ``0^(-b)`` is ``zoo**b`` to
+    it, where the engine's is +inf."""
     try:
         import sympy as sp
         from sympy.parsing.sympy_parser import parse_expr
     except ImportError:
         return None
-    if sympy_drops_a_nan(expr):
+    if sympy_drops_a_nan(expr, finite):
         return None
 
     # The products ExprTk's lexer reads between operands written side by side
@@ -906,6 +916,8 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
     # unknown function, a constant to every derivative, where the engine reads
     # the product `Atot*2`: it declines still.
     if wrote_products and parsed.atoms(sp.core.function.AppliedUndef):
+        return None
+    if isinstance(parsed, sp.Basic) and parsed.has(sp.zoo, sp.nan):
         return None
     return parsed
 
@@ -1756,7 +1768,7 @@ def differentiate_rate_law(
 
     # A clamp() is a bend like abs / min / max, which this path differentiates
     # through the kink twins below wherever they appear (issue #1227).
-    sym_expr = _exprtk_to_sympy(inlined, bends=True)
+    sym_expr = _exprtk_to_sympy(inlined, bends=True, finite=observable_names)
     if sym_expr is None:
         _declined(f"rate law {_short(rate_expr)} could not be parsed into sympy", kind="unparsed")
         return None

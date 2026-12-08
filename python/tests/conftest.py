@@ -572,6 +572,9 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
     # that cannot is a checkout that has broken, and the trackedness check would
     # have stopped running silently.
     ("not a git checkout", _LOCAL_ONLY, "actions/checkout always leaves a work tree"),
+    # test_exprtk_vendoring.py takes the vendored ExprTk header back to upstream's
+    # by reverse-applying its local carries with `git apply` (#1514).
+    ("git is not on PATH", _LOCAL_ONLY, "every CI runner has git: actions/checkout needs it"),
     ("no C compiler", _LOCAL_ONLY, "a CI leg without cc has broken, not adapted"),
     ("codegen compile unavailable", _LOCAL_ONLY, "same condition, reported from the codegen side"),
     ("no codegen backend available", _LOCAL_ONLY, "as above"),
