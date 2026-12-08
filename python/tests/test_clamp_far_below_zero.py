@@ -143,15 +143,16 @@ def test_810_on_the_difference_quotient_is_not_returned_parked_at_its_pole():
     # On arm64 main returned a cell of 3.3e26 here, where the default run (which
     # agrees with RoadRunner) has 3.4: the run carried Interferon_gamma to -3.02,
     # the pole of `/(Interferon_gamma + k4)`, and the clamp read it at 0 there. It
-    # is refused, naming it. On x86-64 the run crosses that pole without landing
-    # on it and returns 9.9e15 on main and here alike (issue #1339): nothing it
-    # returns is below 0, which is all this asserts there.
-    try:
-        result = _run_810(jacobian="fd")
-    except bngsim.SimulationError as exc:
-        assert "carried concentration 'Interferon_gamma'" in str(exc), str(exc)
-        return
-    assert np.asarray(result.species, dtype=float).min() >= -1e6 * 1e-9
+    # is refused, naming it. On x86-64 the run crossed a pole without landing on
+    # it and returned 9.9e15 (issue #1339): Type_I_T_helper_Cell_T_H1 ran off
+    # below 0 through the pole of `/(lambda_Th1 + Type_I_T_helper_Cell_T_H1)`,
+    # where the watch now refuses it.
+    with pytest.raises(bngsim.SimulationError) as info:
+        _run_810(jacobian="fd")
+    text = str(info.value)
+    assert info.value.code == "solver.pole_crossed" or (
+        "carried concentration 'Interferon_gamma'" in text
+    ), text
 
 
 def test_810_by_default_is_untouched():

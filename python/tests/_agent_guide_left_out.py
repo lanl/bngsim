@@ -68,6 +68,7 @@ LEFT_OUT = (
     "Model:param_is_expression",
     "Model:param_is_internal",
     "Model:prepare_analytical_jacobian",
+    "Model:prepare_pole_guards",
     "Model:propensities",
     "Model:pure_sink_species",
     "Model:restore_concentrations",

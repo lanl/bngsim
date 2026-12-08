@@ -1785,6 +1785,9 @@ class Simulator:
             # =1) already warmed the model at load, so this is then a no-op.
             if jacobian in ("auto", "analytical"):
                 model.prepare_analytical_jacobian()
+            # Issue #1339: the quotients every ODE run watches for a step across
+            # a pole, listed once per model as the Jacobian is.
+            model.prepare_pole_guards()
 
             # Automatic codegen, relocated from the SBML loader (GH #145 §4). It
             # triggers at/above BNGSIM_CODEGEN_THRESHOLD species, 0 by default, so every

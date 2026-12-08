@@ -369,6 +369,13 @@ Raised as `SimulationError`. The ODE solver's step size collapsed, so a whole ba
 
 Loosen ``rtol`` or ``atol``, or move the jump onto an event. A larger ``max_steps`` does not help.
 
+(code-solver-pole-crossed)=
+### `solver.pole_crossed`
+
+Raised as `SimulationError`. The ODE run stepped across a pole of a rate law, where a denominator over the state is 0 and the solution ends, so it was refused there.
+
+Read the message: it names the rate law, its denominator and the time. Keep the species it reads nonnegative, or write the law so it is defined where its denominator is 0. A long step can also jump a pole that the solution never reaches. Where a run is refused at one tolerance and runs at a tighter one, trust the tighter run.
+
 (code-solver-error-test-failure)=
 ### `solver.error_test_failure`
 
