@@ -444,6 +444,9 @@ struct NonFiniteWitness {
     int sens_ic_index = -1;       // which initial-condition column, when it is one
     std::vector<int> sens_rows;   // species rows of that column that were non-finite
     int sens_dfdp_nonfinite = -1; // 1 the ∂f/∂p half is non-finite, 0 it is finite, -1 unknown
+    // A slot inside its atol below 0 that the sensitivity RHS did not read at 0,
+    // because an assignment put it there (issue #1470); -1 for none.
+    int sens_assigned_in_band = -1;
 
     // First one wins: the earliest excursion is the one that explains the rest,
     // and re-capturing would keep overwriting it with the collapsed steps that
@@ -2282,11 +2285,15 @@ struct CvodeUserData {
     double off_y_t = 0.0;
     std::vector<double> off_y_from;
     std::vector<double> off_y_state;
-    // The slots an assignment put below 0, for sens_may_read_at: the run's
+    // The slots an assignment put below 0, for sens_may_read_at and for GH
+    // #392's snap (clamp_state_numerically_zero, issue #1470): the run's
     // start, or a restart that changed the slot (mark_put_below), and not back
     // at or above 0 at an accepted step since (clear_put_below). any_put_below
     // is whether any is; put_below_tn and put_below_h are the step last read;
-    // put_below_from is the state CVODE was last started from.
+    // put_below_from is the state CVODE was last started from. Kept where
+    // keep_put_below is set: a run with the compiled sensitivity RHS, whatever
+    // BNGSIM_SENS_AT_VALUE_STATE says, since the snap reads the marks too.
+    bool keep_put_below = false;
     std::vector<char> put_below;
     std::vector<double> put_below_from;
     bool any_put_below = false;
@@ -3050,17 +3057,41 @@ static bool drained_through_band(CvodeUserData *data, N_Vector y, double t, cons
 // Jacobian have both had since then — so wherever the sensitivity RHS is finite
 // it is not called at all and the emitted arithmetic is untouched.
 //
-// Returns nullptr when nothing would move, so the caller can skip the retry.
-static inline double *clamp_state_numerically_zero(CvodeUserData *data, const double *y_ptr) {
+// "The predictor overshooting a boundary" is how a slot gets into the band on
+// its own, not the only way (issue #1470). An assignment can put one there: an
+// event's S = -1e-10 at atol 1e-9, or a declared -1e-30. Such a slot is below 0
+// in earnest however near 0, and where a fractional power reads it the value
+// RHS reads it at 0, so the run integrates a flow that has no slope in it. J at
+// 0 keeps the slot's mass-action slopes all the same, and read with them its
+// column carried them into the rest: dS/de0 = -0.27 and dP/de0 = -0.73 at t =
+// 10 for -1 and 0, with no error. So where a slot the snap would move is one an
+// assignment put below 0 (CvodeUserData::put_below, the mark the issue #1298
+// reading refuses on), the snap declines, and the reading after it, then the
+// refusal, decide. One such slot is still snapped: where its entry in `col`,
+// the column being read, is exactly 0. J's slopes in that slot then multiply
+// nothing, so the snap reads what the flow has; #392's own fixture is such a
+// slot, a declared -1e-30 that nothing moves. `*declined` names the first slot
+// the snap declined on, for the refusal's message, and is -1 otherwise.
+//
+// Returns nullptr when nothing would move, or when the snap declines, so the
+// caller can skip the retry.
+static inline double *clamp_state_numerically_zero(CvodeUserData *data, const double *y_ptr,
+                                                   const double *col, int *declined) {
+    *declined = -1;
     const int ns = data->model->n_species();
     if (static_cast<int>(data->sens_zero_atol.size()) != ns)
         return nullptr; // no sensitivity tolerances recorded, or the hatch is off
     if (static_cast<int>(data->sens_zero_scratch.size()) != ns)
         data->sens_zero_scratch.assign(ns, 0.0);
+    const bool marked = static_cast<int>(data->put_below.size()) == ns;
     double *s = data->sens_zero_scratch.data();
     bool moved = false;
     for (int i = 0; i < ns; ++i) {
         if (y_ptr[i] < 0.0 && y_ptr[i] > -data->sens_zero_atol[i]) {
+            if (marked && data->put_below[static_cast<std::size_t>(i)] && col[i] != 0.0) {
+                *declined = i;
+                return nullptr;
+            }
             s[i] = 0.0;
             moved = true;
         } else {
@@ -3293,6 +3324,15 @@ static std::string describe_nonfinite_witness(NetworkModel &model, const NonFini
         if (n_negative > 0) {
             os << " Species below zero there: " << negatives
                << (n_negative > kMaxNamed ? ", ..." : "") << ".";
+        }
+        // Issue #1470: why a slot inside its atol was not read at 0.
+        if (w.sens_assigned_in_band >= 0 &&
+            static_cast<std::size_t>(w.sens_assigned_in_band) < species.size()) {
+            os << " " << species[static_cast<std::size_t>(w.sens_assigned_in_band)]
+               << " is below 0 by less than its atol, but the run's initial state or an event"
+                  " put it there, and its sensitivity there is not 0. Sensitivities are read at"
+                  " 0 only where the solver's own error took a species below 0; read at 0 here,"
+                  " they would be wrong.";
         }
 
         // A non-finite state has already broken the input to every law, so the
@@ -4094,8 +4134,11 @@ static double held_slide_margin(CvodeUserData *data, const StateSwitchHold::Held
 // of the #177 term scale — Σ|term| over the ∂f/∂p contributions, so a non-finite
 // row there is a non-finite term — which the same generator emits beside the RHS.
 // First capture only, like every witness, so the probe costs one call per run.
+// `declined` is the slot GH #392's snap declined to read at 0 because an
+// assignment put it below 0 (issue #1470), or -1.
 static void capture_sens_witness(CvodeUserData *data, sunrealtype t, double *y_ptr, int Ns, int iS,
-                                 const double *ySdot_ptr, CodegenSensUserDataForSO &so_data) {
+                                 const double *ySdot_ptr, CodegenSensUserDataForSO &so_data,
+                                 int declined = -1) {
     NonFiniteWitness &w = data->nonfinite_witness;
     if (w.captured) {
         return;
@@ -4104,6 +4147,7 @@ static void capture_sens_witness(CvodeUserData *data, sunrealtype t, double *y_p
     const int n_params = static_cast<int>(data->model->parameters().size());
     w.capture("The compiled sensitivity RHS", static_cast<double>(t), y_ptr, ns);
     w.sens_column = iS;
+    w.sens_assigned_in_band = declined;
     if (data->codegen_plist != nullptr && iS >= 0 && iS < data->codegen_n_sens) {
         w.sens_param = data->codegen_plist[iS];
         if (w.sens_param >= n_params) {
@@ -4160,7 +4204,7 @@ static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype t, N_Vector y, N_Vect
     double *ySdot_ptr = N_VGetArrayPointer(ySdot);
     // Issue #1298: once per step, while an assignment has a slot below 0,
     // unmark the slots this step started at or above 0 from (sens_may_read_at).
-    if (data->note_off_y)
+    if (data->keep_put_below)
         clear_put_below(data, y);
     int rc = sens_fn(Ns, static_cast<double>(t), y_ptr, N_VGetArrayPointer(ydot), iS,
                      N_VGetArrayPointer(yS), ySdot_ptr, &so_data, N_VGetArrayPointer(tmp1),
@@ -4230,8 +4274,12 @@ static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype t, N_Vector y, N_Vect
         // Nothing else changes. The retry is reached only from a non-finite
         // ySdot, `clamp_state_numerically_zero` returns null unless some
         // component is inside its own tolerance band, and a still-non-finite
-        // result falls through to exactly the disposition below.
-        if (double *clamped = clamp_state_numerically_zero(data, y_ptr)) {
+        // result falls through to exactly the disposition below. It also
+        // returns null where a slot in the band is one an assignment put there
+        // and this column's entry for it is not 0 (issue #1470).
+        int declined = -1;
+        if (double *clamped =
+                clamp_state_numerically_zero(data, y_ptr, N_VGetArrayPointer(yS), &declined)) {
             rc = sens_fn(Ns, static_cast<double>(t), clamped, N_VGetArrayPointer(ydot), iS,
                          N_VGetArrayPointer(yS), ySdot_ptr, &so_data, N_VGetArrayPointer(tmp1),
                          N_VGetArrayPointer(tmp2));
@@ -4271,7 +4319,7 @@ static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype t, N_Vector y, N_Vect
                 return 0;
             }
         }
-        capture_sens_witness(data, t, y_ptr, Ns, iS, ySdot_ptr, so_data);
+        capture_sens_witness(data, t, y_ptr, Ns, iS, ySdot_ptr, so_data, declined);
         return 1; // recoverable -> CVODES cuts h and retries
     }
     return 0;
@@ -8592,6 +8640,9 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
         const char *at_value_env = std::getenv("BNGSIM_SENS_AT_VALUE_STATE");
         user_data.note_off_y =
             sens_rhs_fn != nullptr && !(at_value_env && std::string(at_value_env) == "0");
+        // The marks that retry reads are kept with it off too: GH #392's snap
+        // reads them as well (issue #1470).
+        user_data.keep_put_below = sens_rhs_fn != nullptr;
     }
 
     // GH #392: the width of the band below zero the sensitivity RHS is allowed
@@ -9335,7 +9386,7 @@ int CvodeSimulator::Impl::reinit_cvode(void *cvode_mem, sunrealtype t, N_Vector 
     // Every CVodeSetUserData in this file registers a CvodeUserData.
     void *user_data = nullptr;
     if (CVodeGetUserData(cvode_mem, &user_data) == CV_SUCCESS && user_data != nullptr &&
-        static_cast<CvodeUserData *>(user_data)->note_off_y) {
+        static_cast<CvodeUserData *>(user_data)->keep_put_below) {
         mark_put_below(static_cast<CvodeUserData *>(user_data), cvode_mem, t, y, false);
     }
     const int flag = CVodeReInit(cvode_mem, t, y);
@@ -26694,11 +26745,11 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
         }
         // Issue #1298: with the seed, which of its slots an assignment had put
         // below 0, for a carry_sensitivities run that continues from this
-        // state; none from a run that did not keep them (note_off_y off), so
-        // that no older run's marks reach the next.
+        // state; none from a run that did not keep them (keep_put_below off),
+        // so that no older run's marks reach the next.
         if (sens.n_p > 0) {
-            const bool kept =
-                user_data.note_off_y && user_data.put_below.size() == static_cast<std::size_t>(ns);
+            const bool kept = user_data.keep_put_below &&
+                              user_data.put_below.size() == static_cast<std::size_t>(ns);
             model.add_carried_marks(std::vector<double>(y_data, y_data + ns),
                                     kept ? user_data.put_below : std::vector<char>{});
         }
