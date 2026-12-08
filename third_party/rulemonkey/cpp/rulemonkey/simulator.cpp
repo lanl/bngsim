@@ -451,9 +451,12 @@ void refuse_nan_parameters(const Model& model,
   }
 }
 
-// Parse a pattern (reactant, product, or observable) from XML.
+// Parse a pattern (reactant, product, observable, or constraint) from XML.
+// The pattern's bonds name their sites by XML id, so they resolve only
+// through id_to_flat; there is no default, because a pattern parsed without
+// one silently loses every bond.
 Pattern parse_pattern(const XmlNode& pat_node, const Model& model,
-                      std::unordered_map<std::string, std::pair<int, int>>* id_to_flat = nullptr) {
+                      std::unordered_map<std::string, std::pair<int, int>>* id_to_flat) {
   Pattern pat;
 
   // Molecules
@@ -2527,18 +2530,23 @@ Model load_model(const std::string& xml_path,
                            cd.is_product ? "ProductPattern" : "ReactantPattern");
               continue;
             }
-            // Parse each Pattern child
+            // One constraint per list: its patterns are alternatives, OR'd
+            // (Rule::Constraint).  Each pattern gets its own id map, or
+            // parse_pattern cannot resolve the pattern's bonds and drops
+            // them: B(e!1).E(b!1) would match a B and an E that are merely
+            // in the same complex.
+            Rule::Constraint c;
+            c.pattern_idx = pat_idx;
+            c.is_exclude = cd.is_exclude;
+            c.is_product = cd.is_product;
             for (auto& pn : child.children) {
               if (pn.name != "Pattern")
                 continue;
-              auto cpat = parse_pattern(pn, model);
-              Rule::Constraint c;
-              c.pattern_idx = pat_idx;
-              c.pattern = std::move(cpat);
-              c.is_exclude = cd.is_exclude;
-              c.is_product = cd.is_product;
-              rule.constraints.push_back(std::move(c));
+              std::unordered_map<std::string, std::pair<int, int>> cpat_ids;
+              c.patterns.push_back(parse_pattern(pn, model, &cpat_ids));
             }
+            if (!c.patterns.empty())
+              rule.constraints.push_back(std::move(c));
           }
         }
       }

@@ -41,9 +41,15 @@ The runtime severity model is two-level:
   weighting (the engine carries a "same components" flag and a
   symmetry factor).
 - Reactant constraints: `ListOfExcludeReactants`, `ListOfIncludeReactants`,
-  `ListOfExcludeProducts`, `ListOfIncludeProducts`. Multiple patterns
-  inside a single list are OR'd; the engine evaluates all of them on each
-  candidate match.
+  `ListOfExcludeProducts`, `ListOfIncludeProducts`, tested as BNG2 tests
+  them. A reactant constraint is tested on the reactant species, the whole
+  complex the reactant pattern matched (issue #149); a product constraint
+  on the species each product pattern ends up in once the event's
+  operations apply. Each constraint pattern is one embedding, its bonds
+  and its `.` included, and the patterns of one list are OR'd: an include
+  list passes if any of its patterns is there, an exclude list rejects if
+  any is. The check is made on the event the engine has already drawn,
+  and a failing one is a null event, so the rule's rate stays exact.
 
 ### Reaction operations
 

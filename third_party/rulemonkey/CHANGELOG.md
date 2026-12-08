@@ -147,6 +147,146 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   NaN-index, infinite-index and NaN-x cases. Both fail on `main`. The
   linear read fails only under the asan preset, and the 3e9 seed runs away
   on `main`, so that check was confirmed apart.
+- **A local-rate rule went on pricing molecules another rule had deleted.**
+  A molecule an event deletes keeps its row in every rule's per-molecule
+  tables until `incremental_update`'s per-molecule pass takes it to zero.
+  For a rule with a local rate law that pass walks a set of its own, the
+  event's molecules widened to their whole complexes, since a local
+  observable is read over the complex. The set was built from live
+  molecules only, and a deleted molecule has no complex, so it dropped out:
+  its count and local propensity stayed in the rule's total until a new
+  molecule took its slot. New test `deleted_local_rate_test` deletes every
+  A at kdel = 5 while a local rate flips it at k1 = 1. Over its 100 seeds
+  `main` read A(s~1) 100.8 at t = 0.25 and 58.9 at t = 0.5, for the closed
+  form's 63.4 and 32.3. A deleted molecule now stays in that set. BNG2
+  writes a rule whose tag is on the reactant side only, `A(m~0)%x ->
+  A(m~1)`, as a whole-molecule `Delete` and `Add`, so
+  `ft_local_fcn_mixed_scope` deletes a molecule at every event. It is the
+  one model in the four suites whose output changes at seeds 1 and 2, and
+  `main` was wrong on it: over 2000 seeds Aoff(50) read
+  120.60 ± 0.15 for the closed form 200·e^-0.5 = 121.31 (z = -4.7), and
+  now reads 121.28 ± 0.15.
+- **The Fixed-species clamp left the copies it deleted in every observable
+  and rule count.** `replenish_fixed_species` holds a `$` species at its
+  count by deleting the surplus an event makes, and erased each molecule it
+  deleted from the event's set of touched molecules. That set is what the
+  per-molecule update walks to take a deleted molecule's rows and
+  observable contributions out, so each copy the clamp deleted stayed
+  counted until a new molecule took its slot. New test
+  `deleted_fixed_species_test` holds $A(s~0) at 100 while 1000 A(s~1)
+  convert into it. Over its 50 seeds `main` had A(s~0) off the clamped 100
+  at all 250 samples after t = 0, and A()(5) read 601 for the closed form's
+  107. The clamp now leaves a deleted molecule in the set, as `fire_rule`
+  does. The clamp deletes in eleven feature-coverage models, and no model
+  in the four suites changes output at seeds 1 and 2.
+- **A molecule deleted out of a complex left stale `.` matches in the
+  complex, and its own counts behind (issue #148).** A rule whose pattern
+  joins molecules with `.` counts its matches across the whole complex, so
+  after an event makes or breaks a bond the engine recounts whole
+  complexes. Deleting a molecule out of a complex takes its bonds with it,
+  but did not count as a bond change, so the complex it shrank or split was
+  recounted only near the deleted molecule's neighbours, within the longest
+  reactant pattern of the model. #148's model, `C() -> 0` on A.D.C.B.B
+  beside `A(s~0).B(t~0) -> A(s~1).B(t~1)`: A1(0.5) read 1312, 1256 and 1263
+  at seeds 1–3, for BNG2's 788. And where the recount did run, its set was
+  rebuilt from live molecules only, so a deleted molecule dropped out and
+  its counts stayed for the rest of the run: on `X(y!1,z!2).Y(x!1).Z(x!2)
+  -> X(y,z) + Z(x)`, Ytot(0.5) read 1000, the seed, for BNG2's 82. A
+  deleted molecule with bonds now sets `bond_changed`, and a deleted
+  molecule stays in the recount's set. A whole-species delete (`A() -> 0`
+  without the keyword) takes the complex entire, so it leaves nothing to
+  recount; its molecules reach the update by the same set. New
+  BNG2-oracle models `delete_split` and `delete_gone` pin both halves. On
+  `main`, `delete_split`'s A1(0.5) reads 1266 over the test's 96 seeds,
+  for BNG2's 788, and `delete_gone`'s Ytot never leaves the seed. Ten
+  models already in the four suites delete a bonded molecule, `machine`
+  and `ensemble` among them, and none changes output at seeds 1 and 2.
+  New audit `kDeletedRowSelfCheck`, on in Debug and ASan builds, checks
+  after every event that each molecule the event deleted holds no count,
+  no local propensity and no observable contribution in any rule, and
+  aborts if one does. Taking out this fix's half of the recount, or
+  either of the two fixes above, makes it abort on `delete_gone`,
+  `deleted_local_rate_test` and `deleted_fixed_species_test` respectively.
+- **`include_reactants` and `exclude_reactants` tested one molecule, not
+  the reactant species (issue #149).** BNG2 applies a reactant constraint
+  to each species the reactant pattern could match, before it looks for the
+  pattern in it (`RxnRule::find_embeddings`). RuleMonkey tested it against
+  the reactant pattern's first molecule alone, so on `A(s~0) -> A(s~1)`,
+  `include_reactants(1,B)` looked for a B inside the A: the include never
+  fired, and `exclude_reactants(1,B)` never excluded. #149's model read
+  IB(2) 0 at seeds 1–3, for BNG2's 865, and the exclude XB(2) 882, 868 and
+  860, for 0. The constraint is now tested over the whole complex the
+  reactant pattern matched. It is still checked on the event already
+  drawn, and a failing draw is a null event, so the rule's rate stays
+  exact. New BNG2-oracle model `reactant_constraints` adds a partner two
+  bonds from the A (FB(2) read 0, for 865). The five corpus models with a
+  reactant constraint name the reacting molecule's own type in it, and
+  run byte-identical at seeds 1 and 2. The scan
+  costs time in proportion to the complex: on 10,000 molecules in chains,
+  where every event is a reactant-constrained state flip, simulation time
+  went from 0.17 to 0.18 s on chains of 100 and to 0.22 s on chains of
+  1000.
+- **A constraint pattern of several molecules was not tested as one
+  pattern.** BNG2 embeds the whole constraint pattern in the species
+  (`isomorphicToSubgraph`), so `include_reactants(1,B(e!1).E(b!1))` asks
+  for a B bound to an E. RuleMonkey lost the pattern twice over. The loader
+  parsed a constraint pattern without the map that resolves its bonds, so
+  every bond in it was dropped, without the warning a dropped bond gets
+  elsewhere. And the engine tried each molecule of the pattern on its own
+  and took any one match as a match of the pattern. On `main`, which
+  tested only the reactant molecule, `include_reactants(1,B(e!1).E(b!1))`
+  never fired on A.B.E (BondBE(2) 0 at seeds 1–3, for BNG2's 865), and
+  `exclude_reactants(1,B2(t~1).E2())` never excluded (DotBoth(2) 847, 855
+  and 863, for 0). With #149's fix alone, which looks across the species
+  molecule by molecule, the include fired on A.B.X.E, where B and E are
+  both bound but to an X between them (BondBXE(2) 861, 867 and 864, for
+  0), and the exclude blocked A2.B2(t~1) and A2.B2(t~0).E2 (DotNoE(2) and
+  DotT0(2) 0, for 865). Constraint patterns now keep their bonds, and each
+  is matched as one embedding in the species, through the same multi-
+  molecule matcher observables use. `parse_pattern`'s id map is now a
+  required argument, so no pattern can be parsed without its bonds again.
+  New BNG2-oracle model `constraint_embedding`. No corpus model's output
+  changes at seeds 1 and 2.
+- **The patterns of one `include_reactants` or `include_products` list
+  were all required, not alternatives.** BNG2 keeps a species if any
+  pattern of an include list embeds in it (`RxnRule::find_embeddings`,
+  `RxnRule::build_reaction`), so `include_reactants(1,Bi,Ei)` admits an Ai
+  whose complex holds a Bi or an Ei. RuleMonkey made a separate constraint
+  of each pattern and required every one, so the list read as Bi and Ei.
+  With the species-wide test of #149 in place, IB(2) and IE(2) read 0 at
+  seeds 1–3, for BNG2's 865. A constraint is now one list, holding all of
+  its patterns: an include passes if any is there, and an exclude rejects
+  if any is, which is what the separate exclude constraints already did.
+  New BNG2-oracle model `include_or`, with an exclude list as its control.
+  No corpus model has an include list of two patterns, and none changes
+  output at seeds 1 and 2.
+- **`include_products` and `exclude_products` tested a reactant molecule
+  before the event, not the product species after it.** BNG2 applies a
+  product constraint to the species each product pattern ends up in, once
+  the rule's operations have been applied (`RxnRule::build_reaction`).
+  RuleMonkey tested it against the one reactant molecule mapped to the
+  product pattern's first molecule, before the event: blind to what the
+  rule itself changes and to everything bonded to the molecule. New
+  BNG2-oracle model `product_constraints` has a channel for each: a state
+  the rule writes, `include_products(1,A1(s~1))` (P1(2) read 0 at seeds
+  1–3, for BNG2's 865); an unbinding that leaves an excluded C2 on the A2
+  (S1off(2) 865 to 870, for 0); a molecule and bond the rule adds (T3(2) 0,
+  for 865); a bond it makes inside a complex, under a two-molecule include
+  pattern (Ring4(2) 0, for 865); and a molecule it deletes, leaving an
+  excluded Y5 on the X5 (Dy(2) 131, 152 and 139, for 1000). The engine now
+  copies the complexes the drawn match touches into a flat scratch graph,
+  applies the rule's operations to the copy in the order `fire_rule`
+  applies them, and tests each constraint on the complex its product
+  pattern is part of. The embedding code is templated on the pool so the
+  same matcher reads the copy. Only a rule with a product constraint pays,
+  and only on an event already drawn; a failing draw is a null event, so
+  the rate stays exact. The four corpus models with a product constraint
+  run byte-identical at seeds 1 and 2. The copy costs time in proportion
+  to the complex. Simulation time on `ft_exclude_products` went from 9.3
+  to 10.4 ms (minimum of 11 alternating runs). On 10,000 molecules in
+  chains, where every event is a product-constrained state flip, it went
+  from 0.17 to 0.26 s on chains of 10, to 0.49 s on chains of 100, and to
+  2.83 s on chains of 1000.
 
 ## [3.13.0] — 2026-11-12
 

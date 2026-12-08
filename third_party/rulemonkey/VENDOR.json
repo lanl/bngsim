@@ -9,10 +9,10 @@
     "local_origin_remote": "git@github.com:richardposner/RuleMonkey.git",
     "local_upstream_remote": null,
     "fork_remote": null,
-    "branch_or_ref": "origin/sync/bngsim-expr-b0f0c4e",
-    "commit": "b6af97f23540f25dec946284ff9c608bfd81c8d0"
+    "branch_or_ref": "origin/main",
+    "commit": "e562a856d720d1ab192e743856a8a65396984bb6"
   },
-  "imported_at_utc": "2026-12-08T05:37:54+00:00",
+  "imported_at_utc": "2026-12-08T06:51:44+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",

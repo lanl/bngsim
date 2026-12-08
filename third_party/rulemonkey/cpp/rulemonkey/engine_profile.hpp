@@ -211,6 +211,25 @@ inline constexpr bool kPoolIndexSelfCheck = true;
 inline constexpr bool kPoolIndexSelfCheck = false;
 #endif
 
+// Deleted-molecule row self-check (issue #148).  A molecule an event deletes
+// leaves a row in every rule's per-molecule tables and a contribution in
+// every tracked observable, and only the per-molecule pass of
+// incremental_update and incremental_update_observables takes them to zero
+// -- so the molecule has to reach that pass, through every set the event
+// loop rebuilds on the way.  Each time one of those sets dropped it, the
+// rule priced, or the observable counted, a molecule that no longer existed.
+// With this on, the event loop checks after every event that each molecule
+// the event deleted, and whose slot no new molecule has taken, holds
+// nothing anywhere, and std::abort()s if it does.  O(deleted x (rules +
+// observables)) per event.  Build-type driven like the gates above:
+// RULEMONKEY_DELETED_ROW_SELFCHECK is set by CMakeLists.txt for Debug and
+// ASan and left unset for Release.
+#ifdef RULEMONKEY_DELETED_ROW_SELFCHECK
+inline constexpr bool kDeletedRowSelfCheck = true;
+#else
+inline constexpr bool kDeletedRowSelfCheck = false;
+#endif
+
 // ===========================================================================
 // Profile struct definitions
 // ---------------------------------------------------------------------------

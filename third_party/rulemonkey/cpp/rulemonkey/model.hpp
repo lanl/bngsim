@@ -397,15 +397,18 @@ struct Rule {
   bool checks_product_split = false;
 
   // exclude_reactants / include_reactants / exclude_products / include_products
-  // Each constraint applies to one reactant or product pattern (by index).
-  // Multiple patterns in a single ListOfExclude/Include are OR'd:
-  //   exclude: reject if molecule matches ANY exclusion pattern
-  //   include: reject if molecule matches NONE of the inclusion patterns
+  // Each constraint is one of BNG2's lists: it applies to one reactant or
+  // product pattern (by index) and holds every pattern the list names.  A
+  // pattern is tested against the whole species (the reactant's complex, or
+  // the product's complex after the event), and the patterns of a list are
+  // OR'd, as BNG2 does (RxnRule::find_embeddings, RxnRule::build_reaction):
+  //   exclude: reject if the species matches ANY of the patterns
+  //   include: reject if the species matches NONE of the patterns
   struct Constraint {
-    int pattern_idx{}; // which reactant/product pattern (0-based)
-    Pattern pattern;   // the constraint pattern (single-molecule)
-    bool is_exclude{}; // true = exclude, false = include
-    bool is_product{}; // true = product constraint, false = reactant
+    int pattern_idx{};             // which reactant/product pattern (0-based)
+    std::vector<Pattern> patterns; // the list's patterns, each one embedding
+    bool is_exclude{};             // true = exclude, false = include
+    bool is_product{};             // true = product constraint, false = reactant
   };
   std::vector<Constraint> constraints;
 };

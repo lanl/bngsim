@@ -391,9 +391,17 @@ Lines 6071–6320+. Switches on `OpType` (definitions in `model.hpp`):
   can target it.
 - `DeleteMolecule` (6253) — mark inactive, queue for compaction.
 
-`bond_changed` (line 6075) is the flag that gates expanding the
-affected set to whole complexes after firing — local-rate rules need
-the expansion; pure StateChange rules do not.
+`bond_changed` says the event may have changed a complex's membership:
+an `AddBond`, a `DeleteBond`, or a `DeleteMolecule` that takes bonds with
+it (issue #148). It gates expanding the affected set to whole complexes
+after firing — rules with a `.` between pattern molecules and local-rate
+rules need the expansion; pure StateChange rules do not. A molecule the
+event deleted stays in the affected set through every expansion, so the
+per-molecule pass of `incremental_update` takes its counts out of each
+rule's totals. `kDeletedRowSelfCheck` (Debug and ASan builds, gated from
+CMakeLists.txt) checks that after every event those builds run: each
+molecule the event deleted, unless its slot was reused, holds no count,
+no local propensity and no observable contribution in any rule.
 
 ## Schema fingerprint
 
