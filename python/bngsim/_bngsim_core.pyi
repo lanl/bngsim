@@ -1792,6 +1792,14 @@ def _exprtk_literal(literal: str) -> str:
     """
     A spelling of the number literal `literal` that ExprTk reads as the double strtod gives: the literal itself where ExprTk reads it so, otherwise an exact form.
     """
+def _loaded_library_cache_clear() -> int:
+    """
+    Let go of the compiled libraries kept loaded for steady-state solves, and return how many (issue #2225). Internal.
+    """
+def _loaded_library_cache_info() -> dict:
+    """
+    The compiled libraries a steady-state solve keeps loaded between calls (issue #2225): hits (lookups answered without a load), loads (libraries loaded) and kept (libraries kept loaded). Internal.
+    """
 def _mir_jit_cache_clear() -> int:
     """
     Free the MIR builds in the process-wide cache that no simulator holds, and return how many (issue #2190). Internal.

@@ -18,6 +18,7 @@
 #include <bngsim/expr_compat.hpp>
 #include <bngsim/expression.hpp>
 #include <bngsim/function_columns.hpp>
+#include <bngsim/loaded_library_cache.hpp>
 #include <bngsim/mir_jit.hpp>
 #include <bngsim/mir_jit_cache.hpp>
 #include <bngsim/refusals.hpp>
@@ -4506,6 +4507,27 @@ PYBIND11_MODULE(_bngsim_core, m) {
         },
         "Free the MIR builds in the process-wide cache that no simulator holds, and return how "
         "many (issue #2190). Internal.");
+    m.def(
+        "_loaded_library_cache_info",
+        []() {
+            const bngsim::LoadedLibraryCache::Info info = bngsim::LoadedLibraryCache::info();
+            py::dict out;
+            out["hits"] = info.hits;
+            out["loads"] = info.loads;
+            out["kept"] = info.kept;
+            return out;
+        },
+        "The compiled libraries a steady-state solve keeps loaded between calls (issue #2225): "
+        "hits (lookups answered without a load), loads (libraries loaded) and kept (libraries "
+        "kept loaded). Internal.");
+    m.def(
+        "_loaded_library_cache_clear",
+        []() {
+            py::gil_scoped_release unlocked;
+            return bngsim::LoadedLibraryCache::clear();
+        },
+        "Let go of the compiled libraries kept loaded for steady-state solves, and return how "
+        "many (issue #2225). Internal.");
 
     // ─── ModelBuilder (programmatic model construction) ──────────────────────
     py::class_<bngsim::ModelBuilder>(m, "ModelBuilder")

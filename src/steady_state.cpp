@@ -35,6 +35,7 @@
 #include "bngsim/fd_jacobian.hpp"
 #include "bngsim/function_columns.hpp"
 #include "bngsim/klu_ordering.hpp"
+#include "bngsim/loaded_library_cache.hpp"
 #include "bngsim/mir_jit.hpp"
 #include "bngsim/mir_jit_cache.hpp"
 #include "bngsim/model.hpp"
@@ -135,12 +136,15 @@ class SteadyStateRhs {
             output_sens_fn_ = jit_->try_symbol<CodegenOutputSensFn>("bngsim_codegen_output_sens");
             backend_ = "codegen-jit";
         } else {
-            lib_ = DynamicLibrary(opts.codegen_so_path);
-            rhs_fn_ = lib_.symbol<CodegenRhsFn>("bngsim_codegen_rhs");
-            jac_fn_ = lib_.try_symbol<CodegenJacFn>("bngsim_codegen_jac");
-            jac_sparse_fn_ = lib_.try_symbol<CodegenJacSparseFn>("bngsim_codegen_jac_sparse");
-            sens_fn_ = lib_.try_symbol<CodegenSensRhsFn>("bngsim_codegen_sens_rhs");
-            output_sens_fn_ = lib_.try_symbol<CodegenOutputSensFn>("bngsim_codegen_output_sens");
+            // Kept loaded between calls, as run() keeps its own (issue #2225):
+            // opened and closed on every call, the load was a third of a solve
+            // on a small model.
+            lib_ = LoadedLibraryCache::get(opts.codegen_so_path);
+            rhs_fn_ = lib_->symbol<CodegenRhsFn>("bngsim_codegen_rhs");
+            jac_fn_ = lib_->try_symbol<CodegenJacFn>("bngsim_codegen_jac");
+            jac_sparse_fn_ = lib_->try_symbol<CodegenJacSparseFn>("bngsim_codegen_jac_sparse");
+            sens_fn_ = lib_->try_symbol<CodegenSensRhsFn>("bngsim_codegen_sens_rhs");
+            output_sens_fn_ = lib_->try_symbol<CodegenOutputSensFn>("bngsim_codegen_output_sens");
             backend_ = "codegen-so";
         }
 
@@ -364,7 +368,7 @@ class SteadyStateRhs {
     }
 
     NetworkModel &model_;
-    DynamicLibrary lib_;
+    std::shared_ptr<const DynamicLibrary> lib_;
     std::shared_ptr<const MirJit> jit_;
     CodegenRhsFn rhs_fn_ = nullptr;
     CodegenJacFn jac_fn_ = nullptr;
