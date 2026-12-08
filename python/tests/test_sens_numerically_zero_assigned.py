@@ -166,28 +166,55 @@ def test_a_column_whose_entry_for_the_slot_is_0_is_still_answered(method, param)
     assert _right_by_difference(EVENT, param, payload)
 
 
+def _lifted_closed_form(q, t):
+    """dS/dq and dP/dq of LIFTED, as the run defines it: from the event at
+    t = 1 the value RHS reads S at 0 while it is below 0, so S rises at q and
+    P stops until S is back at 0, at t1 = 1 + e0/q, and S + P rises at q
+    throughout. The event's value e0 does not depend on q; t1 does."""
+    k4, e0 = 0.3, 1e-10
+    t1 = 1.0 + e0 / q
+    before = (1 - np.exp(-k4 * t)) / k4
+    after = (1 - np.exp(-k4 * (t - t1))) / k4 + (e0 / q) * np.exp(-k4 * (t - t1))
+    dS = np.where(t < 1, before, after)
+    dP = np.where(t < 1, t - before, t - (1 - np.exp(-k4)) / k4 - dS)
+    return dS, dP
+
+
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize(
-    "q",
+    "q, resolved",
     [
         # Main read S at 0 for the moment S takes to cross back, which is
         # 1e-8 here, and its column was right. That shape outside the band
         # (#1300's weak-source and returning tests) is refused, and this one
         # is now too: each cut step leaves S below 0 with a column entry of
         # about h.
-        pytest.param("0.01", id="lifted"),
-        # 1e-3 here, and main's dS/dq came back 3.094 for 3.109.
-        pytest.param("1e-7", id="lifted-by-a-weak-source"),
+        pytest.param("0.01", True, id="lifted"),
+        # 1e-3 here, and main's dS/dq came back 3.0942 for 3.1093. A central
+        # difference of plain runs is 1.5e-3 of the column's peak uncertain
+        # here, too wide to judge A's column, which has no closed form.
+        pytest.param("1e-7", False, id="lifted-by-a-weak-source"),
     ],
 )
-def test_a_slot_lifted_back_is_refused_or_right(method, q):
+def test_a_slot_lifted_back_is_refused_or_right(method, q, resolved):
     """The weak source fails on main. The 0.01 row is a control: main was
-    right there, and a refusal passes too."""
+    right there, and a refusal passes too. S's and P's columns are judged by
+    their closed forms, and every column by a difference where it resolves
+    them."""
     src = LIFTED.replace("QV", q)
     kind, payload = _sens(src, "q", method)
     if kind == "raised":
         assert WHY in payload
-    else:
+        return
+    S = np.asarray(payload.sensitivities)[:, :, 0]
+    names = list(payload.species_names)
+    t = np.asarray(payload.time)
+    dS, dP = _lifted_closed_form(float(q), t)
+    off = t != 1.0  # the event's own instant
+    for name, want in (("S", dS), ("P", dP)):
+        got = S[off, names.index(name)]
+        assert np.abs(got - want[off]).max() <= 1e-5 * np.abs(want).max(), name
+    if resolved:
         assert _right_by_difference(src, "q", payload)
 
 
@@ -257,9 +284,11 @@ end
 def test_a_declined_snap_is_refused_for_its_reason_or_right(method, src, param, run, judged):
     """Control. Main was right on each; the snap now declines on some (the
     rounded rows on staggered, the slot beside the solver's on simultaneous,
-    the declared slot on both). A refusal names the slot and why. A run that
-    returns is right against a difference in the columns it resolves, and the
-    rest are as small as the run can tell from 0."""
+    the declared slot on both). Which corrector declines is set by rounding,
+    so either branch passes on either. A refusal names the slot and why. A
+    run that returns is right against a difference in the columns it
+    resolves, and the rest are within 4 times the absolute tolerance the run
+    holds them to, atol/|p| for these species."""
     kind, payload = _sens(src, param, method, run)
     if kind == "raised":
         assert WHY in payload
@@ -268,4 +297,36 @@ def test_a_declined_snap_is_refused_for_its_reason_or_right(method, src, param, 
     if judged is not None:
         S = np.asarray(payload.sensitivities)[:, :, 0]
         rest = [i for i, nm in enumerate(payload.species_names) if nm not in judged]
-        assert np.abs(S[:, rest]).max() <= 1e-6 * np.abs(S).max()
+        p0 = bngsim.Model.from_antimony_string(src).get_param(param)
+        assert np.abs(S[:, rest]).max() <= 4 * run["atol"] / abs(p0)
+
+
+# Why the snap declines even where the run reads the slot where it is: Z,
+# declared at -1e-30, makes column n non-finite (d/dn of Z^n), and the event
+# puts S at -1e-10 + (n - 4), so dS/dn = 1. The value RHS is finite at S, so
+# the run reads abs(S) where S is, with a slope of -1; read at 0, the slope is
+# 0. dB/dn(t) = k e^(-1/2) (t - 1) from the event on, 2.7294 at t = 10.
+CORNER = """
+model corner
+  species S = 1, B = 1, Z = -1e-30, D = 0;
+  n = 4; Kd = 1; vmax = 1; k = 0.5; e0 = 1e-10; c = 1;
+  JH: -> D; vmax*Z^n/(Kd + Z^n);
+  JB: B -> ; k*B*abs(S);
+  E1: at (time >= 1): S = -e0 + c*(n - 4);
+end
+"""
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_slot_read_where_it_is_under_a_corner_at_0_is_refused_or_right(method):
+    """Main read S at 0 and returned dB/dn = 0 throughout, for 2.7294 at
+    t = 10, with no error. Refused now, or, if it ever runs, right."""
+    kind, payload = _sens(CORNER, "n", method)
+    if kind == "raised":
+        assert "S " + WHY in payload
+        return
+    S = np.asarray(payload.sensitivities)[:, :, 0]
+    t = np.asarray(payload.time)
+    want = np.where(t <= 1.0, 0.0, 0.5 * np.exp(-0.5) * (t - 1.0))
+    got = S[:, list(payload.species_names).index("B")]
+    assert np.abs(got - want).max() <= 1e-5 * want.max()
