@@ -11274,10 +11274,10 @@ def switch_gate_cache_digest(core, ctx=None) -> tuple:
     return (tuple(sorted(scope.clocks.items())), tuple(sorted(rows)))
 
 
-# Calls that are flat between their steps, so a side made of them alone cannot
-# be rooted (issue #1803). `mod`, `fmod`, `rem`, `frac`, `iclamp` and `%` are left
-# out: they move with their argument between jumps, as `time() - 24*floor(time()/24)`
-# does, and a schedule written with them is placed by its edges.
+# Calls that are flat between their steps (issue #1803). `mod`, `fmod`, `rem`,
+# `frac`, `iclamp` and `%` are left out: they move with their argument between
+# jumps, as `time() - 24*floor(time()/24)` does, and a schedule written with
+# them is placed by its edges.
 _FLAT_STEP_CALL = re.compile(
     r"(?<![A-Za-z0-9_.])(?:floor|ceil|round|roundn|rint|nint|trunc|sign|sgn)\s*\("
 )
@@ -11290,19 +11290,25 @@ class _JumpingPiece(NamedTuple):
 
     shown: str  # the text to name
     read: str  # the text whose names decide whether it can jump in a run
-    boolean: bool  # 0 or 1, rather than a flat step call
+    boolean: bool  # 0 or 1: a comparison or logical read as a number
     start: int  # where `shown` sits in the side
     end: int
+    step: bool = False  # a flat step call, `floor(A > 1)` included
+    in_condition: bool = False  # inside an if()'s own condition
 
 
-def _jumping_pieces(side: str) -> list[_JumpingPiece]:
+def _jumping_pieces(
+    side: str, conditions: list[tuple[int, int]] | None = None
+) -> list[_JumpingPiece]:
     """What in comparison side *side* is flat between jumps.
 
     A comparison, logical or negation read as a number is 0 or 1, as is
     ``inrange()``, and ``floor``, ``round``, ``sign`` and the like are flat
     between their steps. A boolean is the argument or parenthesized piece it
-    sits in; a step call is the call, read by its argument. An ``if()``'s own
-    condition is skipped: it is an atom of its own, rooted where it flips.
+    sits in; a step call is the call, read by its argument. Inside an
+    ``if()``'s own condition only the step calls are pieces: the condition is
+    an atom of its own, rooted where it flips. The span of each such
+    condition, outermost only, goes on *conditions* when it is given.
 
     One pass with a stack of open groups, as :func:`_iter_comparisons_anywhere`
     does it, so a deep sum costs no interpreter frames.
@@ -11315,8 +11321,13 @@ def _jumping_pieces(side: str) -> list[_JumpingPiece]:
     out: list[_JumpingPiece] = []
 
     def close(end: int) -> None:
-        start, call, boolean, _cond, call_at, open_at = frames[-1]
-        if not (call or boolean) or any(f[3] for f in frames):
+        start, call, boolean, cond, call_at, open_at = frames[-1]
+        inside = any(f[3] for f in frames[:-1])
+        if cond:
+            if conditions is not None and not inside:
+                conditions.append((start, end))
+            return
+        if not (call or boolean) or (inside and call != "step"):
             return
         piece = side[start:end].strip()
         if not piece:
@@ -11325,7 +11336,11 @@ def _jumping_pieces(side: str) -> list[_JumpingPiece]:
             # `floor(A > 1)` is a comparison read as a number all the same.
             stop = _find_close_paren_strict(side, open_at) + 1
             kind = boolean or call == "bool"
-            out.append(_JumpingPiece(side[call_at:stop], piece, kind, call_at, stop))
+            out.append(
+                _JumpingPiece(
+                    side[call_at:stop], piece, kind, call_at, stop, call == "step", inside
+                )
+            )
         else:
             at = side.index(piece, start)
             out.append(_JumpingPiece(piece, piece, True, at, at + len(piece)))
@@ -11377,6 +11392,48 @@ def _jumping_pieces(side: str) -> list[_JumpingPiece]:
     return out
 
 
+def _written_out(side: str, spans: list[tuple[int, int]]) -> str:
+    """*side* with each of *spans* written as ``0``, an outer span taking the
+    spans inside it with it."""
+    kept: list[tuple[int, int]] = []
+    for start, end in sorted(spans, key=lambda s: (s[0], -s[1])):
+        if kept and start < kept[-1][1]:
+            continue
+        kept.append((start, end))
+    for start, end in reversed(kept):
+        side = side[:start] + " 0 " + side[end:]
+    return side
+
+
+# The pieces of each side of an atom, by its text. Scanning for them is nearly
+# all an atom costs here, and it is asked of every state condition on every run
+# with sensitivities, through compute_switch_time_sens: about 10 us a condition
+# a run. What the pieces read is judged against the model each time, and most
+# atoms have none to judge. Bounded and cleared whole, as _COMPENSATED_CACHE is.
+_SIDE_PIECES_CACHE: dict[str, tuple] = {}
+
+
+def _side_pieces(atom: str) -> tuple:
+    """For each side of *atom*'s comparison, the side, its pieces and the spans
+    of its ``if()`` conditions (:func:`_jumping_pieces`); ``()`` when no side
+    has a piece, or *atom* is no comparison. Kept by the text."""
+    sides = _SIDE_PIECES_CACHE.get(atom)
+    if sides is None:
+        sides = ()
+        split = _relational_split_op(_strip_negation(atom))
+        if split is not None:
+            scanned = []
+            for side in (split[0], split[2]):
+                conditions: list[tuple[int, int]] = []
+                scanned.append((side, tuple(_jumping_pieces(side, conditions)), tuple(conditions)))
+            if any(pieces for _side, pieces, _conditions in scanned):
+                sides = tuple(scanned)
+        if len(_SIDE_PIECES_CACHE) >= _CROSSING_CACHE_MAX:
+            _SIDE_PIECES_CACHE.clear()
+        _SIDE_PIECES_CACHE[atom] = sides
+    return sides
+
+
 def _jumping_side_reason(
     atom: str, scope: SwitchConditionScope
 ) -> UncompensatedCrossingReason | None:
@@ -11393,51 +11450,60 @@ def _jumping_side_reason(
     Where it carries the residual across 0 (``> 1.5``) a root is found, but
     ``dt*/dθ`` is then read from finite differences taken across the jump, a
     ratio of probe steps; that matched by luck on one species at a threshold
-    proportional to K, and was 8 times off on two species at ``0.6 + 0.1*K``.
+    proportional to K, and was 11 times off on two species at ``0.6 + 0.1*K``.
+    A step of the state in a residual that moves is no better: the jump is not
+    rooted as an edge of its own, and ``A > 0.1 + 0.25*floor((B - 0.05*K)*5)``
+    gave dB/dK -0.0336 for -0.0048.
 
-    A comparison read as a number is refused wherever it sits, as it is in a
-    rate law's value: nothing roots where it flips. A step call is refused
-    only where it leaves the residual flat. In ``time() - 24*floor(time()/24)
-    < w`` the residual moves between the steps, the steps are stopped at, and
-    the condition is rooted as before. A piece over run-constants alone
-    (``floor(K)``, ``K > 1``) cannot jump in a run and is passed over, by
-    :func:`condition_cannot_cross`'s test. So is an ``if()`` inside a side,
-    whose own condition is rooted where it flips.
+    So a comparison read as a number, and a step call whose argument reads the
+    state, are refused wherever they sit: at the top of either side, in an
+    ``if()`` within it (its branches or its own condition), or inside another
+    step call. The SBML loader writes ``quotient(A, 0.1)`` as such an ``if()``
+    of ``ceil`` and ``floor``. A step of the clock is refused only where it
+    leaves the residual flat. In ``time() - 24*floor(time()/24) < w`` the
+    residual moves between the steps, the steps are stopped at, and the
+    condition is rooted as before; an ``if()``'s own condition is written out
+    with the steps for that test, since it is flat between its flips too. A
+    piece over run-constants alone (``floor(K)``, ``K > 1``) cannot jump in a
+    run and is passed over, by :func:`condition_cannot_cross`'s test.
     """
-    split = _relational_split_op(_strip_negation(atom))
-    if split is None:
+    sides = _side_pieces(atom)
+    if not sides:
         return None
-    lhs, _op, rhs = split
 
-    def live(text: str) -> bool:
-        flat = _inline_derived_param_refs(text, scope.derived_exprs) or text
-        return not condition_cannot_cross(flat, scope)
+    def flat(text: str) -> str:
+        return _inline_derived_param_refs(text, scope.derived_exprs) or text
 
-    found: list[_JumpingPiece] = []
+    def refused(piece: _JumpingPiece) -> UncompensatedCrossingReason:
+        return UncompensatedCrossingReason(
+            f"the condition {atom!r} compares a value that steps where {piece.shown!r} "
+            "changes (a comparison or logical read as a number is 0 or 1, and a step "
+            "call of the state is flat between its steps), and nothing locates that "
+            "step or says how it moves with the parameters"
+        )
+
+    clock_steps: list[_JumpingPiece] = []
     rest: list[str] = []
-    for side in (lhs, rhs):
-        pieces = [p for p in _jumping_pieces(side) if live(p.read)]
-        found += pieces
-        # The side with every live piece written out, outermost first.
-        text, cut = side, len(side)
-        for p in sorted(pieces, key=lambda p: (p.start, -p.end), reverse=True):
-            if p.end <= cut:
-                text = text[: p.start] + " 0 " + text[p.end :]
-                cut = p.start
-        rest.append(text)
-    if not found:
+    for side, pieces, conditions in sides:
+        kept: list[_JumpingPiece] = []
+        for p in pieces:
+            read = flat(p.read)
+            if condition_cannot_cross(read, scope):
+                continue  # run-constants alone: it cannot jump in a run
+            if p.step and not _reads_clock_and_run_constants(read, scope):
+                return refused(p)  # a step of the state
+            if p.in_condition:
+                continue  # a step of the clock in an atom of its own
+            if p.boolean:
+                return refused(p)
+            kept.append(p)
+        clock_steps += kept
+        # The side with each step of the clock, and each if()'s own condition,
+        # written out: what is left is what moves between them.
+        rest.append(_written_out(side, [(p.start, p.end) for p in kept] + list(conditions)))
+    if not clock_steps or not condition_cannot_cross(flat(f"({rest[0]})-({rest[1]})"), scope):
         return None
-    named = next((p for p in found if p.boolean), None)
-    if named is None:
-        if live(f"({rest[0]})-({rest[1]})"):
-            return None  # the residual moves between the steps
-        named = max(found, key=lambda p: p.end - p.start)
-    return UncompensatedCrossingReason(
-        f"the condition {atom!r} compares a value that steps where {named.shown!r} "
-        "changes (a comparison or logical read as a number is 0 or 1, and a step "
-        "call is flat between its steps), so its residual has no slope to locate "
-        "the flip by or to say how the flip moves with the parameters"
-    )
+    return refused(max(clock_steps, key=lambda p: p.end - p.start))
 
 
 def uncompensated_condition_reason(
@@ -11490,9 +11556,9 @@ def uncompensated_condition_reason(
        holds one truth value for the whole run and never crosses (issue #382).
 
     Before any of them, a condition whose comparison side steps,
-    ``sum(A > 1, B > 2) >= 2`` or ``floor(A*10) >= 8``, is refused
-    (:func:`_jumping_side_reason`, issue #1803): ground 2 would root it, on a
-    residual with no slope.
+    ``sum(A > 1, B > 2) >= 2``, ``floor(A*10) >= 8`` or ``A > floor(B*4)``, is
+    refused (:func:`_jumping_side_reason`, issue #1803): ground 2 would root it
+    across a step it does not locate.
 
     Admitting (2) is not a nicety: with the crossing resolved to a root, CVODES'
     difference-quotient fallback becomes *worse* than it was, not better. Its
@@ -11541,9 +11607,8 @@ def uncompensated_condition_reason(
             # well — is claimed by exactly one of the two.
             if clock_crossing_compensated(atom, scope):
                 continue
-            # Not a surface at all: a side that steps (issue #1803). Asked
-            # before grounds 2 and 3, which would root it and read a slope it
-            # does not have.
+            # A side that steps (issue #1803). Asked before grounds 2 and 3,
+            # which would root it across a step nothing locates.
             jumping = _jumping_side_reason(atom, scope)
             if jumping is not None:
                 return jumping

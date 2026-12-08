@@ -351,11 +351,21 @@ begin groups
     2 Btot 2
 end groups
 """
+# Atot is A alone, and nothing conserves A + B.
+THREE_SPECIES = TWO_SPECIES.replace("    1 Atot 1,3\n", "    1 Atot 1\n")
 
-#: name: (template, law). Each condition compares a value that is flat between
-#: jumps, so the residual a crossing is rooted on has no slope. Each was
-#: admitted, with nothing logged: the sum(), avg() and mul() spellings once
-#: those are read, the others on main too.
+# quotient(Atot, 0.1) as the SBML loader writes it: ceil() below 0, floor()
+# above.
+QUOTIENT = (
+    "(if(((((Atot)<0) and (not(((0.1)<0)))) or ((not(((Atot)<0))) and ((0.1)<0))),"
+    "ceil((Atot)/(0.1)),floor((Atot)/(0.1))))"
+)
+
+#: name: (template, law). Each condition compares a value that jumps where a
+#: comparison read as a number flips or a step of the state steps, and nothing
+#: roots the jump. Each was admitted with nothing logged, and nearly all came
+#: back wrong: the sum(), avg() and mul() spellings once those are read, the
+#: others on main too.
 STEPPED_CONDITIONS = {
     # Btot > 0.1 holds for the whole run, so each is if(Atot > 0.8, k1, 2*k1),
     # whose dB/dk1 is 0.354186. Reaching the count lands the residual on 0,
@@ -378,7 +388,7 @@ STEPPED_CONDITIONS = {
     "in_a_conjunction": (SMOOTH, "if((floor(Atot*10) >= 8) && (Btot > 0.1), k1, 2*k1)"),
     # A bound between the levels is crossed, and dt*/dθ read off finite
     # differences taken across the jump: a ratio of probe steps, right on one
-    # species at a bound proportional to K, and 8 times off in dA/dK on two.
+    # species at a bound proportional to K, and 11 times off in dA/dK on two.
     "between_the_levels": (SMOOTH, "if(sum(Atot > 0.8, Btot > 0.1) > 1.5, k1, 2*k1)"),
     "between_the_levels_on_two_species": (
         TWO_SPECIES,
@@ -394,6 +404,25 @@ STEPPED_CONDITIONS = {
     # is refused in a residual that moves too.
     "comparison_in_the_bound": (SMOOTH, "if(Atot*(Btot > 0.4 + 0.1*K) > 0.5, k1, 2*k1)"),
     "step_of_a_comparison": (SMOOTH, "if(Atot*floor(Btot > 0.4 + 0.1*K) > 0.5, k1, 2*k1)"),
+    # A step of the state behind an if(): the if()'s own condition reads the
+    # state but is flat between its flips. 0.347417 again, and the quotient
+    # between the levels gave dA/dk3 -0.161 for -0.185.
+    "guarded_step": (SMOOTH, "if(if(Atot > 0, floor(Atot*10), 0) >= 8, k1, 2*k1)"),
+    "quotient": (SMOOTH, f"if({QUOTIENT} >= 8, k1, 2*k1)"),
+    "quotient_between_the_levels": (TWO_SPECIES, f"if({QUOTIENT} > 7.5, k1, 2*k1)"),
+    "nested_steps": (SMOOTH, "if(floor(Atot*floor(Btot*4)) >= 2, k1, 2*k1)"),
+    # A step of the state in a residual that moves is not rooted as an edge of
+    # its own: dB/dK -0.0336 for -0.0048.
+    "step_in_a_residual_that_moves": (
+        THREE_SPECIES,
+        "if(Atot > 0.1 + 0.25*floor((Btot - 0.05*K)*5), k1, 2*k1)",
+    ),
+    # Right on main, where the condition never holds in the run; refused as
+    # the case above is.
+    "step_beside_the_state": (SMOOTH, "if(floor(Btot*10)*0.1 + Atot > 1.5, k1, 2*k1)"),
+    # A step of the clock behind an if() that reads the state leaves the
+    # residual flat: dB/dt_on came back 0 for -0.0313.
+    "guarded_clock_step": (SMOOTH, "if(if(Atot > 0, floor(time()/t_on), 0) >= 1, 2*k1, k1)"),
 }
 
 
@@ -448,18 +477,19 @@ SURFACE_TWINS = {
 }
 
 
-#: A step call in a residual that moves between the steps: the steps are
-#: stopped at (the schedule of issue #436's held stops is one), and the
+#: A step of the clock in a residual that moves between the steps: the steps
+#: are stopped at (the schedule of issue #436's held stops is one), and the
 #: crossing between them is rooted as before. Right on main.
-MOVING_STEPS = [
+MOVING_CLOCK_STEPS = [
     "if(Atot > floor(time())*0.1 + 0.7, k1, 2*k1)",
-    "if(floor(Btot*10)*0.1 + Atot > 1.5, k1, 2*k1)",
+    "if(Atot > 0.5 + 0.2*floor(time()), k1, 2*k1)",
+    "if(time() - floor(time()) < 0.3 + 0.5*Atot, k1, 2*k1)",
     "if(time() - 1.3*t_on*floor(time()/(1.3*t_on)) >= 1, 2*k1, k1)",
 ]
 
 
-@pytest.mark.parametrize("law", MOVING_STEPS)
-def test_a_step_call_in_a_residual_that_moves_is_still_rooted(tmp_path, law):
+@pytest.mark.parametrize("law", MOVING_CLOCK_STEPS)
+def test_a_step_of_the_clock_in_a_residual_that_moves_is_still_rooted(tmp_path, law):
     assert _gate(tmp_path, SMOOTH, law) is None
     params = ["k1", "k2", "t_on"]
     values = {"k1": 0.7, "k2": 0.3, "t_on": 1.5}
@@ -479,18 +509,114 @@ def test_a_side_that_moves_is_still_rooted(tmp_path, name):
     np.testing.assert_allclose(s, s_twin, rtol=1e-7, atol=1e-12)
 
 
-def test_the_difference_quotient_path_does_not_pin_a_parameter_of_a_stepped_condition(tmp_path):
+@pytest.mark.parametrize(
+    ("name", "moved"),
+    [("clock_in_the_count", "t_on"), ("step_in_a_residual_that_moves", "K")],
+)
+def test_the_difference_quotient_path_does_not_pin_a_parameter_of_a_stepped_condition(
+    tmp_path, name, moved
+):
     """Its atom test is the gate's, so the two agree that this crossing is not
-    compensated, and t_on, which moves it, is not held at its value."""
+    compensated, and the parameter that moves it is not held at its value."""
     from bngsim._switch_sensitivity import (
         _switch_params_in_uncompensated_conditions,
         switch_condition_scope,
     )
 
-    law = STEPPED_CONDITIONS["clock_in_the_count"][1]
-    core = bngsim.Model.from_net(str(_net(tmp_path, SMOOTH, law)))._core
+    template, law = STEPPED_CONDITIONS[name]
+    core = bngsim.Model.from_net(str(_net(tmp_path, template, law)))._core
     scope = switch_condition_scope(core)
-    assert _switch_params_in_uncompensated_conditions(scope, [law], {"t_on", "k2"}) == {"t_on"}
+    assert _switch_params_in_uncompensated_conditions(scope, [law], {moved, "k2"}) == {moved}
+
+
+def _sbml_with_condition(condition: str) -> str:
+    """A <-> B, with A -> B at piecewise(k1, *condition*, 2*k1)*A."""
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="m">
+    <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+    <listOfSpecies>
+      <species id="A" compartment="c" initialAmount="1.0" hasOnlySubstanceUnits="true"
+               boundaryCondition="false" constant="false"/>
+      <species id="B" compartment="c" initialAmount="0.5" hasOnlySubstanceUnits="true"
+               boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="k1" value="0.7" constant="true"/>
+      <parameter id="k2" value="0.3" constant="true"/>
+    </listOfParameters>
+    <listOfReactions>
+      <reaction id="r1" reversible="false">
+        <listOfReactants><speciesReference species="A" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <listOfProducts><speciesReference species="B" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><times/>
+            <piecewise>
+              <piece><ci>k1</ci>{condition}</piece>
+              <otherwise><apply><times/><cn>2</cn><ci>k1</ci></apply></otherwise>
+            </piecewise>
+            <ci>A</ci>
+          </apply>
+        </math></kineticLaw>
+      </reaction>
+      <reaction id="r2" reversible="false">
+        <listOfReactants><speciesReference species="B" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <listOfProducts><speciesReference species="A" stoichiometry="1" constant="true"/>
+        </listOfProducts>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply><times/><ci>k2</ci><ci>B</ci></apply>
+        </math></kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>
+"""
+
+
+def test_an_sbml_quotient_of_the_state_in_a_condition_is_refused(tmp_path):
+    """The loader writes quotient(A, 0.1) as an if() of ceil() and floor().
+    dB/dk1 came back 0.347417 for 0.354186, with nothing logged."""
+    pytest.importorskip("libsbml")
+    path = tmp_path / "quotient.xml"
+    path.write_text(
+        _sbml_with_condition(
+            "<apply><geq/><apply><quotient/><ci>A</ci><cn>0.1</cn></apply><cn>8</cn></apply>"
+        )
+    )
+    sim = bngsim.Simulator(
+        bngsim.Model.from_sbml(str(path)), method="ode", sensitivity_params=["k1", "k2"]
+    )
+    with pytest.raises(bngsim.SensitivityUnsupportedError, match="compares a value that steps"):
+        sim.run(t_span=(0.0, 3.0), n_points=4, rtol=1e-8, atol=1e-10)
+
+
+def test_an_atom_is_scanned_once_and_judged_against_each_model(tmp_path, monkeypatch):
+    """The scan is kept by the atom's text, and what its pieces read is judged
+    against the model each time: a name that is a parameter in one model and
+    the state in another gets an answer of its own in each."""
+    from bngsim import _switch_sensitivity as sw
+
+    atom = "Atot > 0.6 + 0.1*floor(X)"
+    law = f"if({atom}, k1, 2*k1)"
+    as_parameter = SMOOTH.replace("    4 t_on 1.5\n", "    4 t_on 1.5\n    5 X 2.0\n")
+    as_state = SMOOTH.replace("    2 Btot 2\n", "    2 Btot 2\n    3 X 2\n")
+    scopes = [
+        sw.switch_condition_scope(bngsim.Model.from_net(str(_net(tmp_path, t, law)))._core)
+        for t in (as_parameter, as_state)
+    ]
+    scanned = []
+    real = sw._jumping_pieces
+    monkeypatch.setattr(
+        sw, "_jumping_pieces", lambda side, c=None: scanned.append(side) or real(side, c)
+    )
+    monkeypatch.setattr(sw, "_SIDE_PIECES_CACHE", {})
+    assert sw._jumping_side_reason(atom, scopes[0]) is None
+    assert "floor(X)" in sw._jumping_side_reason(atom, scopes[1])
+    assert sw._jumping_side_reason(atom, scopes[0]) is None
+    assert scanned == ["Atot", "0.6 + 0.1*floor(X)"]
 
 
 @pytest.mark.parametrize(
@@ -505,6 +631,7 @@ def test_the_difference_quotient_path_does_not_pin_a_parameter_of_a_stepped_cond
         ),
         ("if(A > 1, 2, A) + if(B > 1, (C > 1), floor(D))", [("C > 1", True), ("floor(D)", False)]),
         ("time() - 24*floor(time()/24)", [("floor(time()/24)", False)]),
+        ("floor(A*floor(B*4))", [("floor(B*4)", False), ("floor(A*floor(B*4))", False)]),
         ("mod(time(), P) + A % 3 + frac(B)", []),
         ("sum(A, 0) + log1p(B) + rate_floor(C)", []),
     ],
@@ -517,6 +644,27 @@ def test_the_pieces_of_a_side_that_step(side, pieces):
     found = _jumping_pieces(side)
     assert [(p.shown, p.boolean) for p in found] == pieces
     assert all(side[p.start : p.end] == p.shown for p in found)
+
+
+def test_a_step_inside_a_step_is_written_out_with_it():
+    from bngsim._switch_sensitivity import _written_out
+
+    side = "a + floor(b*floor(c)) + d"
+    outer, inner = (4, 21), (12, 20)
+    assert side[outer[0] : outer[1]] == "floor(b*floor(c))"
+    assert _written_out(side, [inner, outer]) == "a +  0  + d"
+
+
+def test_a_step_in_an_ifs_own_condition_is_a_piece_and_its_comparison_is_not():
+    """Only the step calls of an if()'s own condition are pieces; the condition
+    is an atom of its own. Its span is handed back, to be written out."""
+    from bngsim._switch_sensitivity import _jumping_pieces
+
+    side = "if(floor(A) > (B > 1), 2, C) + if(D > 1, E, F)"
+    conditions = []
+    found = _jumping_pieces(side, conditions)
+    assert [(p.shown, p.step, p.in_condition) for p in found] == [("floor(A)", True, True)]
+    assert [side[a:b] for a, b in conditions] == ["floor(A) > (B > 1)", "D > 1"]
 
 
 # ── A parameter on a bend inside the call (issue #1332) ─────────────────────
