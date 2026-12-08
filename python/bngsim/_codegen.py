@@ -3418,12 +3418,12 @@ def _prepare_derived_expr(
     failure reason.
     """
     import sympy as sp
-    from sympy.parsing.sympy_parser import parse_expr
 
     from bngsim._jacobian import (
         builtin_shadow_bindings,
         engine_sympy_bindings,
         exprtk_closed_form_bindings,
+        sympy_parse,
     )
 
     # Pass 1: ExprTk → sympy surface syntax (if→Piecewise, ^→**, logicals →
@@ -3519,7 +3519,7 @@ def _prepare_derived_expr(
             local_dict[name] = sp.Symbol(name)
 
     try:
-        sym_expr = parse_expr(s_aliased, local_dict=local_dict, evaluate=True)
+        sym_expr = sympy_parse(s_aliased, local_dict)
     except Exception as exc:
         # Anything still unparseable (malformed BNGL, unsupported call, etc.).
         return None, f"{type(exc).__name__}: {exc}"

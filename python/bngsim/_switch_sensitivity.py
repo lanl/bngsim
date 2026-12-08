@@ -67,9 +67,58 @@ logger = logging.getLogger(__name__)
 # whole-word guard in _translate_bngl_if_to_piecewise.
 _IF_CALL = re.compile(r"(?<![A-Za-z0-9_])if\s*\(")
 
+# The word forms of the connectives below. Every scanner here reads one as the
+# operator wherever it stands, where the engine reads a model symbol of that
+# name as the symbol (issue #770), so a forward-sensitivity run refuses a model
+# that declares one (issue #1806).
+LOGICAL_OPERATOR_WORDS = ("and", "or", "nand", "nor", "xor")
+
+
+def logical_word_symbols_refusal(core) -> str | None:
+    """Why forward sensitivity is refused for the model of ``core``, or ``None``:
+    the model declares a symbol named like a word in
+    :data:`LOGICAL_OPERATOR_WORDS` (issue #1806).
+
+    The engine reads such a word in an expression as the model's own symbol, so
+    plain runs are right. The scanners here read it as the operator wherever it
+    stands. An initial value ``A0 = 2*and + 0.5*and`` or a derived rate
+    constant ``kr = 2*and`` read as naming no parameter, and its column came
+    back as exact zeros with nothing said, and ``k*and`` in a rate law, or
+    ``time() > 2*nand`` in a threshold, was refused as a comparison outside an
+    ``if()``. Teaching every scanner the model's symbols is a large change for
+    names no model needs, so the run is refused, naming the symbol. ``not``,
+    ``xnor``, ``mand`` and ``mor`` are read right and are not refused. Species
+    are not scanned: a ``.net`` species name carries its parentheses, and the
+    SBML loader renames these words.
+    """
+    found = [
+        f"{kind} {name!r}"
+        for kind, names in (
+            ("parameter", core.param_names),
+            ("observable", core.observable_names),
+            ("function", core.function_names),
+            ("table function", core.table_function_names),
+        )
+        for name in dict.fromkeys(names)
+        if name in LOGICAL_OPERATOR_WORDS
+    ]
+    if not found:
+        return None
+    return (
+        "Forward sensitivity is not supported for a model with a symbol named like a "
+        f"logical operator: {', '.join(found)}. The engine reads that word in an "
+        "expression as the model's own symbol, but the sensitivity code reads and, or, "
+        "nand, nor and xor as logical operators, so the columns could be refused for the "
+        "wrong reason or come back as exact zeros. Rename the symbol to compute "
+        "sensitivities; plain runs of this model are not affected."
+    )
+
+
 # Boolean connectives that join relational atoms inside a condition. ExprTk
 # accepts both the C and the word forms.
-_LOGICAL = re.compile(r"&&|\|\||(?<![A-Za-z0-9_])(?:and|or|nand|nor|xor)(?![A-Za-z0-9_])")
+_LOGICAL = re.compile(
+    r"&&|\|\||(?<![A-Za-z0-9_])(?:" + "|".join(LOGICAL_OPERATOR_WORDS) + r")(?![A-Za-z0-9_])"
+)
 
 # Longest-first so `<=` is never read as `<` followed by `=`.
 _RELATIONAL = re.compile(r"<=|>=|==|!=|<|>")
@@ -878,7 +927,6 @@ def _parse_clock_expr(text: str):
     caller already reads as a decline.
     """
     import sympy as sp
-    from sympy.parsing.sympy_parser import parse_expr
 
     from bngsim._codegen import (
         _PY_KEYWORD_PARAM_NAMES,
@@ -886,7 +934,7 @@ def _parse_clock_expr(text: str):
         _preprocess_derived_expr,
         _substitute_symbols_once,
     )
-    from bngsim._jacobian import builtin_shadow_bindings
+    from bngsim._jacobian import builtin_shadow_bindings, sympy_parse
 
     s = _preprocess_derived_expr(text)
     calls: set[str] = set()
@@ -907,7 +955,7 @@ def _parse_clock_expr(text: str):
     # `round` would otherwise be Python's, which folds round(2.5) to 2 (#684).
     local_dict.update(builtin_shadow_bindings(sp))
     local_dict.update({a: sp.Symbol(a) for a in alias.values()})
-    expr = parse_expr(s, local_dict=local_dict, evaluate=True)
+    expr = sympy_parse(s, local_dict)
 
     back = {a: n for n, a in renamed.items()}
 

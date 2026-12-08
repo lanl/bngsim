@@ -1997,6 +1997,8 @@ class Simulator:
         self._raise_if_unknown_sensitivity_names(
             model, self._sensitivity_params, self._sensitivity_ic
         )
+        if self._sensitivity_params or self._sensitivity_ic:
+            self._raise_if_logical_word_symbols(model)
 
         # Forward sensitivity REQUIRES an analytical codegen sensitivity RHS
         # (GH #214 follow-up): the interpreted path finite-differences the whole
@@ -2339,6 +2341,18 @@ class Simulator:
             f"their effect is already carried through the chain rule by the "
             f"primaries underneath."
         )
+
+    @staticmethod
+    def _raise_if_logical_word_symbols(model: Model) -> None:
+        """Refuse forward sensitivity on a model with a symbol named like a
+        word-form logical operator: ``and``, ``or``, ``nand``, ``nor`` or ``xor``
+        (issue #1806). The reason is
+        :func:`~bngsim._switch_sensitivity.logical_word_symbols_refusal`."""
+        from bngsim._switch_sensitivity import logical_word_symbols_refusal
+
+        reason = logical_word_symbols_refusal(model._core)
+        if reason is not None:
+            raise SensitivityUnsupportedError(reason)
 
     def _raise_if_compartment_size_params(self, param_names: list[str]) -> None:
         """Refuse a forward-sensitivity column for an **unwritable** compartment size.
@@ -9773,6 +9787,10 @@ class Simulator:
             )
             t_span = (t_start, t_end)
 
+        # Issue #1806 — the constructor's refusal, for a Simulator made without
+        # sensitivity_params.
+        self._raise_if_logical_word_symbols(self._model)
+
         # Determine parameter list
         all_param_names = self._model.param_names
         if params is not None and not isinstance(params, str):
@@ -10897,6 +10915,7 @@ class Simulator:
             # the sizes whose write is refused. (Of x(0), a steady state keeps
             # only its conserved totals, whose seed is handed over below, issue
             # #704; the ∂f/∂V half is the one in play here, and it is complete.)
+            self._raise_if_logical_word_symbols(self._model)
             self._raise_if_compartment_size_params(list(sensitivity_params))
             self._raise_if_folded_at_load_params(list(sensitivity_params))
             # Issue #329 — a function's backing slot is refused here for the
