@@ -948,6 +948,13 @@ def _warn_if_start_restarts_the_clock(
     )
 
 
+def _holds_loaded_libraries() -> bool:
+    """Whether a Simulator keeps its compiled library loaded between
+    steady-state solves: everywhere but Windows, where a loaded DLL cannot be
+    deleted or replaced."""
+    return os.name != "nt"
+
+
 class Simulator:
     """Unified simulation interface for ODE, SSA, PSA, and network-free methods.
 
@@ -1320,6 +1327,10 @@ class Simulator:
         # Code-generated RHS support
         "_codegen",
         "_codegen_so_path",
+        # Issue #2225 — the library at _codegen_so_path, loaded for the
+        # steady-state solves and kept loaded between them, as the core
+        # simulator keeps its own for run().
+        "_ss_codegen_library",
         "_codegen_c_source",
         # Issue #708 — which parameters were attached to an expression when the
         # artifact was built; None with no artifact.
@@ -1748,6 +1759,7 @@ class Simulator:
 
         # Code-generated RHS support, including model-based codegen reuse.
         self._codegen_so_path = ""
+        self._ss_codegen_library = None
         # In-process MIR micro-JIT source (GH #78). When the JIT backend is
         # selected (BNGSIM_CODEGEN_JIT=mir), the codegen C source is JIT-compiled
         # in C++ instead of being built into a .so by `cc` and dlopen'd. Carries
@@ -3694,6 +3706,9 @@ class Simulator:
         rebuild produces nothing.
         """
         self._codegen_sens_rhs_available = None
+        # Issue #2225: the library held for the steady-state solves is the old
+        # artifact's; let go of it, as a solve did at its end.
+        self._ss_codegen_library = None
 
     def _apply_state_switch_sens(
         self, opts, core, model=None, covered=None, t_start: float = 0.0
@@ -10614,6 +10629,42 @@ class Simulator:
 
     # --- Steady-state solver ------------------------------------
 
+    def _steady_state_library(self):
+        """The compiled library at ``_codegen_so_path``, loaded once and kept
+        loaded between steady-state solves (issue #2225).
+
+        Each solve loaded the library and closed it again on return, most of a
+        warm solve on a small model, where the core simulator has kept its own
+        loaded for ``run()`` since GH #77. This holds it as long as the
+        Simulator does, and loads again when the path changes. ``None`` when
+        there is no library, or when it does not load here: the solve then
+        loads it itself and raises what it raised before. A path that did not
+        load is remembered (as the path alone), so it is not tried twice a call.
+
+        Not on Windows, where a loaded DLL cannot be deleted or replaced: there
+        a solve loads the library and closes it, as it always has, so a
+        Simulator that only solves steady states leaves the file free.
+        """
+        path = self._codegen_so_path
+        held = self._ss_codegen_library
+        if not path or not _holds_loaded_libraries():
+            self._ss_codegen_library = None
+            return None
+        if isinstance(held, str):
+            if held == path:
+                return None  # it did not load: the solve says why
+        elif held is not None and held.path == path:
+            return held
+        from bngsim._bngsim_core import _LoadedLibrary
+
+        try:
+            held = _LoadedLibrary(path)
+        except RuntimeError:
+            self._ss_codegen_library = path
+            return None
+        self._ss_codegen_library = held
+        return held
+
     def steady_state(
         self,
         *,
@@ -10981,6 +11032,7 @@ class Simulator:
         opts.force_sparse_linear_solver = self._force_sparse_linear_solver
         if self._codegen_so_path:
             opts.codegen_so_path = self._codegen_so_path
+            opts.codegen_library = self._steady_state_library()
         if self._codegen_c_source:
             opts.codegen_c_source = self._codegen_c_source
         # Issue #904 — the march roots what a plain run() roots (issue #897),
@@ -12512,6 +12564,8 @@ class Simulator:
 
         # The same for every entry: each clone has the model's structure.
         entry_mask = self._ss_mask_excluding_ar_species(mask_selector)
+        # Loaded once here, not by each worker thread (issue #2225).
+        library = self._steady_state_library() if self._codegen_so_path else None
 
         def _run_one(i):
             clone = self._model.clone()
@@ -12547,6 +12601,7 @@ class Simulator:
             opts.force_sparse_linear_solver = self._force_sparse_linear_solver
             if self._codegen_so_path:
                 opts.codegen_so_path = self._codegen_so_path
+                opts.codegen_library = library
             if self._codegen_c_source:
                 opts.codegen_c_source = self._codegen_c_source
             # Issue #904 — as steady_state(), of the entry's own model.

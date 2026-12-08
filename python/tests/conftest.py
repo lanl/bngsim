@@ -431,7 +431,9 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "(a fake compiler, a real one with -Wall) the codegen warning-flag tests "
         "run (#2191), and the MIR build cache's "
         "fork() of a child, its empty PATH and the address space it reads from "
-        "Linux's /proc (#2190)",
+        "Linux's /proc (#2190), and a Simulator keeping its compiled library "
+        "loaded between steady-state solves, which it does not do on Windows, "
+        "where a loaded DLL cannot be deleted (#2225)",
     ),
     (
         "RLIMIT_AS",

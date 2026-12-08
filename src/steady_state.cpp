@@ -135,12 +135,20 @@ class SteadyStateRhs {
             output_sens_fn_ = jit_->try_symbol<CodegenOutputSensFn>("bngsim_codegen_output_sens");
             backend_ = "codegen-jit";
         } else {
-            lib_ = DynamicLibrary(opts.codegen_so_path);
-            rhs_fn_ = lib_.symbol<CodegenRhsFn>("bngsim_codegen_rhs");
-            jac_fn_ = lib_.try_symbol<CodegenJacFn>("bngsim_codegen_jac");
-            jac_sparse_fn_ = lib_.try_symbol<CodegenJacSparseFn>("bngsim_codegen_jac_sparse");
-            sens_fn_ = lib_.try_symbol<CodegenSensRhsFn>("bngsim_codegen_sens_rhs");
-            output_sens_fn_ = lib_.try_symbol<CodegenOutputSensFn>("bngsim_codegen_output_sens");
+            // The caller's library when it holds one for this path, kept loaded
+            // between solves as run() keeps its own (issue #2225); otherwise one
+            // for this solve alone. Opened and closed on every call, the load
+            // was most of a solve on a small model.
+            if (opts.codegen_library && opts.codegen_library->path == opts.codegen_so_path)
+                lib_ = opts.codegen_library;
+            else
+                lib_ = std::make_shared<const LoadedLibrary>(opts.codegen_so_path);
+            const DynamicLibrary &lib = lib_->lib;
+            rhs_fn_ = lib.symbol<CodegenRhsFn>("bngsim_codegen_rhs");
+            jac_fn_ = lib.try_symbol<CodegenJacFn>("bngsim_codegen_jac");
+            jac_sparse_fn_ = lib.try_symbol<CodegenJacSparseFn>("bngsim_codegen_jac_sparse");
+            sens_fn_ = lib.try_symbol<CodegenSensRhsFn>("bngsim_codegen_sens_rhs");
+            output_sens_fn_ = lib.try_symbol<CodegenOutputSensFn>("bngsim_codegen_output_sens");
             backend_ = "codegen-so";
         }
 
@@ -364,7 +372,7 @@ class SteadyStateRhs {
     }
 
     NetworkModel &model_;
-    DynamicLibrary lib_;
+    std::shared_ptr<const LoadedLibrary> lib_;
     std::shared_ptr<const MirJit> jit_;
     CodegenRhsFn rhs_fn_ = nullptr;
     CodegenJacFn jac_fn_ = nullptr;
