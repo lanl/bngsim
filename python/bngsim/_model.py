@@ -26,6 +26,7 @@ from bngsim._exceptions import (
     MissingFileError,
     ModelError,
     ParameterError,
+    SensitivityUnsupportedError,
     SimulationError,
     UnderSpecifiedModelError,
     UsageError,
@@ -2822,7 +2823,7 @@ class Model:
         else:
             row = declared
             if row is None:
-                row = self.effective_ic_sensitivity().get(name)
+                row = self._effective_ic_sensitivity().get(name)
             self.set_concentration(name, value)
             # Declared even where it is empty: a sum that lands back on the
             # species' initial value would otherwise put that IC's row back.
@@ -3166,11 +3167,33 @@ class Model:
             parameter's initial-condition term is yours to supply". The two are
             different answers; do not collapse them.
 
+        Raises
+        ------
+        SensitivityUnsupportedError
+            For a model with a symbol named ``and``, ``or``, ``nand``, ``nor``
+            or ``xor``, as a sensitivity run of it is refused (issue #1806):
+            an initial value over ``and`` read as naming no parameter, and its
+            entry was missing with nothing said.
+
         Examples
         --------
         >>> model.effective_ic_sensitivity(["R0", "kf"])       # doctest: +SKIP
         {'R(r)': {'R0': 1.0}}
         """
+        from bngsim._switch_sensitivity import logical_word_symbols_refusal
+
+        refusal = logical_word_symbols_refusal(self._core)
+        if refusal is not None:
+            raise SensitivityUnsupportedError(refusal)
+        return self._effective_ic_sensitivity(params)
+
+    def _effective_ic_sensitivity(
+        self, params: Iterable[str] | None = None
+    ) -> dict[str, dict[str, float]]:
+        """:meth:`effective_ic_sensitivity` without its refusal, for the callers
+        inside BNGsim: :meth:`add_concentration`, which keeps the row on a plain
+        write too, and the seeding of a sensitivity run, which has made the
+        refusal already."""
         wanted = set(self.param_names if params is None else params)
         triples, injected = self._ic_sensitivity_triples()
         species, pnames = self.species_names, self.param_names

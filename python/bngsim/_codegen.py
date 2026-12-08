@@ -1665,18 +1665,6 @@ _PY_KEYWORD_PARAM_NAMES = frozenset(
         "with",
         "yield",
     }
-) | frozenset(
-    # The names sympy's parser writes into the code it evaluates, not names a
-    # model writes: ``auto_number`` wraps every literal as ``Float('2.5')`` or
-    # ``Integer(2)``, ``repeated_decimals`` writes ``Rational``, and
-    # ``auto_symbol`` writes ``Symbol`` and ``Function``. A model symbol of one
-    # of these names, bound in the parse's local dict, is what that call then
-    # resolves to, and the parse raises "'Symbol' object is not callable":
-    # ``A0 = 2*Integer + 0.5*Integer`` lost its chain rule and seeded a column
-    # of exact zeros (issue #1801), and a rate law over it lost the analytic
-    # sensitivity right-hand side. Aliased like the keywords, so the parser's
-    # name stays the parser's.
-    {"Float", "Integer", "Rational", "Symbol", "Function"}
 )
 
 
@@ -3423,12 +3411,12 @@ def _prepare_derived_expr(
     failure reason.
     """
     import sympy as sp
-    from sympy.parsing.sympy_parser import parse_expr
 
     from bngsim._jacobian import (
         builtin_shadow_bindings,
         engine_sympy_bindings,
         exprtk_closed_form_bindings,
+        sympy_parse,
     )
 
     # Pass 1: ExprTk → sympy surface syntax (if→Piecewise, ^→**, logicals →
@@ -3524,7 +3512,7 @@ def _prepare_derived_expr(
             local_dict[name] = sp.Symbol(name)
 
     try:
-        sym_expr = parse_expr(s_aliased, local_dict=local_dict, evaluate=True)
+        sym_expr = sympy_parse(s_aliased, local_dict)
     except Exception as exc:
         # Anything still unparseable (malformed BNGL, unsupported call, etc.).
         return None, f"{type(exc).__name__}: {exc}"

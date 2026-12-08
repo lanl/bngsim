@@ -8,8 +8,12 @@ resolved to the parameter's symbol and the parse raised. On main, an initial
 value ``A0 = 2*Integer + 0.5*Integer`` seeded a column of exact zeros
 (dA/dInteger = 0 for 2.5*exp(-0.5t)), with only a log line, and a rate law, a
 derived rate constant or an observable of such a name lost the analytic
-sensitivity right-hand side, while a threshold over one was refused. The names
-are now aliased the way Python keywords are, and every shape is exact.
+sensitivity right-hand side, while a threshold over one was refused. The parser
+now writes numbers as calls of private names, so the model's symbol keeps its
+own name and every shape is exact. (Aliasing the model's symbol instead, as
+Python keywords are, left the alias where readers look a name up by the
+model's: a review found a near-flip refusal skipped, with a column 15% off, and
+clock thresholds refused. Those triggers are tests here too.)
 
 #1806. The engine reads a model symbol named ``and``, ``or``, ``nand``, ``nor``
 or ``xor`` as that symbol (issue #770), but the text scanners of the
@@ -17,9 +21,9 @@ sensitivity code read the word as a logical operator wherever it stands. On
 main, an initial value or a derived rate constant over ``and`` returned a column
 of exact zeros with nothing said, and a rate law or a threshold over one was
 refused as a comparison outside an ``if()``. A forward-sensitivity run on such a
-model is now refused up front, naming the symbol; plain runs are unaffected,
-and ``not``, ``xnor``, ``mand`` and ``mor``, which the scanners read right, are
-not refused.
+model is now refused up front, naming the symbol, and so is
+``Model.effective_ic_sensitivity``; plain runs are unaffected, and ``not``,
+``xnor``, ``mand`` and ``mor``, which the scanners read right, are not refused.
 
 Oracles: closed forms. A decays at a constant rate, so each column is an
 exponential's derivative.
@@ -206,7 +210,7 @@ def test_an_sbml_parameter_named_integer_keeps_the_analytic_right_hand_side(tmp_
 @pytest.mark.parametrize("shape", sorted(SHAPES))
 def test_a_symbol_named_like_a_logical_operator_refuses_sensitivity_by_name(tmp_path, shape, name):
     model, param, _ = SHAPES[shape](tmp_path, name)
-    with pytest.raises(SensitivityUnsupportedError, match="#1806") as info:
+    with pytest.raises(SensitivityUnsupportedError, match="named like a logical operator") as info:
         _column(model, param)
     assert repr(name) in str(info.value)
 
@@ -251,3 +255,155 @@ def test_steady_state_sensitivities_refuse_a_parameter_named_xor(tmp_path):
     sim = bngsim.Simulator(model, method="ode")
     with pytest.raises(SensitivityUnsupportedError, match="parameter 'xor'"):
         sim.steady_state(sensitivity_params=["ks"])
+
+
+def test_effective_ic_sensitivity_refuses_a_parameter_named_and(tmp_path):
+    # On main this returned {} with nothing said, for {'A()': {'and': 2.5}}.
+    model, _, _ = _ic_expression(tmp_path, "and")
+    with pytest.raises(SensitivityUnsupportedError, match="parameter 'and'"):
+        model.effective_ic_sensitivity(["and"])
+
+
+@pytest.mark.parametrize("name", ["Float", "Integer"])
+def test_effective_ic_sensitivity_reads_a_parameter_named_like_a_parser_name(tmp_path, name):
+    model, _, _ = _ic_expression(tmp_path, name)
+    assert model.effective_ic_sensitivity([name]) == {"A()": {name: pytest.approx(2.5)}}
+
+
+def test_add_concentration_on_a_model_with_a_parameter_named_and_is_not_refused(tmp_path):
+    # add_concentration keeps the species' seed row on a plain write, too.
+    model, _, _ = _rate_law(tmp_path, "and")
+    model.add_concentration("A()", 5.0)
+    assert model.get_concentration("A()") == pytest.approx(15.0)
+
+
+# ── Review triggers: shapes that read a name by the model's spelling ────────
+
+
+def _outcome(model, param, ts, **kw):
+    """The column, or the refusal's type, of a sensitivity run."""
+    try:
+        sim = bngsim.Simulator(model, method="ode", sensitivity_params=[param])
+        return np.asarray(sim.run(sample_times=ts, **kw).sensitivities)[:, 0, 0]
+    except SensitivityUnsupportedError:
+        return "refused"
+
+
+def _same(a, b):
+    if isinstance(a, str) or isinstance(b, str):
+        return a == b
+    return np.allclose(a, b, rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.parametrize("name", PARSER_NAMES)
+def test_a_parser_name_beside_a_max_near_its_flip_is_refused_as_its_twin_is(tmp_path, name):
+    """``max(2*N, 1)`` with N = 0.52, 4% from its flip, in a law on CVODES'
+    difference quotient at rtol 1e-2. The renamed twin is refused for the
+    nearby flip. Aliased, the name read as state, the check was skipped and
+    dA/dFloat came back -4.064 for the -4.777 central differences give."""
+    law = "k*max(2*{N},1)*max(Ao-thr,0)/(Ao+1)"
+
+    def build(n):
+        return _net(
+            tmp_path,
+            [(n, 0.52), ("k", 1.0), ("thr", 3.0)],
+            [("A()", "10")],
+            ["1 0 f"],
+            [("f", law.format(N=n))],
+        )
+
+    twin = _outcome(build("Ntwin"), "Ntwin", TS, rtol=1e-2, atol=1e-9)
+    assert _same(_outcome(build(name), name, TS, rtol=1e-2, atol=1e-9), twin)
+
+
+# libSBML's expansion of rem(time, P), as an SBML schedule arrives in ExprTk.
+_REM = (
+    "if(((time()<0) and (not({N}<0))) or ((not(time()<0)) and ({N}<0)),"
+    "time()-{N}*ceil(time()/{N}),time()-{N}*floor(time()/{N}))"
+)
+
+
+@pytest.mark.parametrize(
+    "law, param",
+    [
+        ("if(" + _REM + "<w,k,0.1*k)", "k"),
+        ("if(time()>if(time()<2,2*{N},3+{N}),k,0)", "N"),
+    ],
+    ids=["periodic_schedule", "guarded_threshold"],
+)
+@pytest.mark.parametrize("name", PARSER_NAMES)
+def test_a_parser_name_in_a_clock_condition_reads_as_its_twin(tmp_path, name, law, param):
+    """Float and Integer were refused here on main; aliased, every name was."""
+
+    def build(n):
+        return _net(
+            tmp_path,
+            [(n, 0.6), ("k", 1.0), ("w", 0.3)],
+            [("A()", "10")],
+            ["1 0 f"],
+            [("f", law.format(N=n))],
+        )
+
+    ts = [0.0, 0.5, 1.0, 2.0, 4.0]
+    p_twin, p_name = ("Ntwin", name) if param == "N" else (param, param)
+    twin = _outcome(build("Ntwin"), p_twin, ts, rtol=1e-10, atol=1e-12)
+    assert not isinstance(twin, str)
+    assert _same(_outcome(build(name), p_name, ts, rtol=1e-10, atol=1e-12), twin)
+
+
+@pytest.mark.parametrize("name", PARSER_NAMES)
+def test_the_conversion_validator_reads_a_parser_name(tmp_path, name):
+    from bngsim.convert._validate import _symbolic_verdict
+
+    def build(law, sub):
+        d = tmp_path / sub
+        d.mkdir()
+        return _net(d, [(name, 0.7), ("k", 1.0)], [("A()", "10")], ["1 0 f"], [("f", law)])
+
+    a = build(f"k*{name}/(k+Ao)", "a")
+    b = build(f"{name}*k/(Ao+k)", "b")
+    assert _symbolic_verdict(a, b)[0] == "equal"
+
+
+def _varvol_sbml(tmp_path, name):
+    """A compartment whose size an assignment rule moves with ``name``."""
+    path = tmp_path / f"{name}.xml"
+    path.write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+ <model id="m">
+  <listOfCompartments><compartment id="c" size="1" constant="false"/></listOfCompartments>
+  <listOfSpecies><species id="A" compartment="c" initialConcentration="5"
+   hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/></listOfSpecies>
+  <listOfParameters>
+   <parameter id="{name}" value="0.4" constant="true"/>
+   <parameter id="k" value="0.3" constant="true"/>
+  </listOfParameters>
+  <listOfRules>
+   <assignmentRule variable="c"><math xmlns="http://www.w3.org/1998/Math/MathML">
+    <apply><plus/><cn type="integer">1</cn>
+     <apply><times/><cn>0.5</cn><ci>{name}</ci>
+      <csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol>
+     </apply></apply></math></assignmentRule>
+  </listOfRules>
+  <listOfReactions>
+   <reaction id="r" reversible="false">
+    <listOfReactants>
+     <speciesReference species="A" stoichiometry="1" constant="true"/>
+    </listOfReactants>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML">
+     <apply><times/><ci>c</ci><ci>k</ci><ci>A</ci></apply></math></kineticLaw>
+   </reaction>
+  </listOfReactions>
+ </model>
+</sbml>""")
+    return bngsim.Model.from_sbml(str(path))
+
+
+@pytest.mark.parametrize("name", ["Float", "Integer"])
+def test_an_sbml_compartment_sized_by_a_parser_name_loads_and_runs_as_its_twin(tmp_path, name):
+    # On main the load itself failed, for a plain run too.
+    def species(n):
+        sim = bngsim.Simulator(_varvol_sbml(tmp_path, n), method="ode")
+        return np.asarray(sim.run(sample_times=TS, rtol=1e-10, atol=1e-12).species)
+
+    np.testing.assert_allclose(species(name), species("Ntwin"), rtol=1e-10, atol=1e-12)

@@ -2343,44 +2343,13 @@ class Simulator:
     def _raise_if_logical_word_symbols(model: Model) -> None:
         """Refuse forward sensitivity on a model with a symbol named like a
         word-form logical operator: ``and``, ``or``, ``nand``, ``nor`` or ``xor``
-        (issue #1806).
+        (issue #1806). The reason is
+        :func:`~bngsim._switch_sensitivity.logical_word_symbols_refusal`."""
+        from bngsim._switch_sensitivity import logical_word_symbols_refusal
 
-        The engine reads such a word in an expression as the model's own symbol
-        (issue #770), so plain runs are right. The text scanners of the
-        sensitivity code read it as the operator wherever it stands. An initial
-        value ``A0 = 2*and + 0.5*and`` or a derived rate constant ``kr = 2*and``
-        read as naming no parameter, and the column came back as exact zeros with
-        nothing said. ``k*and`` in a rate law, or ``time() > 2*nand`` in a
-        threshold, was refused as a comparison outside an ``if()``. Teaching every
-        scanner the model's symbols is a large change for names no model needs,
-        so the run is refused, naming the symbol. ``not``, ``xnor``, ``mand`` and
-        ``mor`` are read right and are not refused.
-        """
-        from bngsim._switch_sensitivity import LOGICAL_OPERATOR_WORDS
-
-        core = model._core
-        found = [
-            f"{kind} {name!r}"
-            for kind, names in (
-                ("parameter", core.param_names),
-                ("observable", core.observable_names),
-                ("function", core.function_names),
-                ("table function", core.table_function_names),
-                ("species", core.species_names),
-            )
-            for name in dict.fromkeys(names)
-            if name in LOGICAL_OPERATOR_WORDS
-        ]
-        if found:
-            raise SensitivityUnsupportedError(
-                "Forward sensitivity is not supported for a model with a symbol named "
-                f"like a logical operator: {', '.join(found)}. The engine reads that word "
-                "in an expression as the model's own symbol, but the sensitivity code "
-                "reads and, or, nand, nor and xor as logical operators, so the columns "
-                "could be refused for the wrong reason or come back as exact zeros "
-                "(issue #1806). Rename the symbol to run sensitivities; plain runs of "
-                "this model are not affected."
-            )
+        reason = logical_word_symbols_refusal(model._core)
+        if reason is not None:
+            raise SensitivityUnsupportedError(reason)
 
     def _raise_if_compartment_size_params(self, param_names: list[str]) -> None:
         """Refuse a forward-sensitivity column for an **unwritable** compartment size.
@@ -3025,7 +2994,7 @@ class Simulator:
             # core receives; the *report* keeps it, because "seeded, zero here" and
             # "no seeding path" are different answers to a consumer (issue #155).
             opts.set_ic_param_sens([t for t in triples if t[2] != 0.0] or [(-1, 0, 0.0)])
-        return model.effective_ic_sensitivity(names)
+        return model._effective_ic_sensitivity(names)
 
     def _apply_crossing_stops(
         self, opts, t_start, t_end, model=None, sensitivities: bool | None = None
