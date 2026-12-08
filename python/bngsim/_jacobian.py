@@ -877,11 +877,16 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
     if bends and re.search(r"\bclamp\s*\(", s):
         local["clamp"] = _kink_bindings(sp)["clampval"]
     if closed_forms:
-        for name, fn in exprtk_closed_form_bindings(sp).items():
+        # The calls in the law, found in one pass: a search per name was 7% of
+        # the parse of a long law, which every functional rate law's Jacobian
+        # now pays at load (issue #1803).
+        called = {m.group(1) for m in _IDENT_CALL_RE.finditer(s)}
+        bindings = exprtk_closed_form_bindings(sp)
+        for name in called & bindings.keys():
             # A model symbol of the same name wins, as it does for the
             # derived-parameter parse.
-            if name != "clamp" and name not in alias_of and re.search(rf"\b{name}\s*\(", s):
-                local[name] = fn
+            if name != "clamp" and name not in alias_of:
+                local[name] = bindings[name]
 
     # Apply keyword aliases (longest first so e.g. ``lambda`` is replaced before
     # a hypothetical ``lambda2`` substring would be — word-boundary anchored).
@@ -1748,8 +1753,10 @@ def differentiate_rate_law(
         return None
 
     # A clamp() is a bend like abs / min / max, which this path differentiates
-    # through the kink twins below wherever they appear (issue #1227).
-    sym_expr = _exprtk_to_sympy(inlined, bends=True)
+    # through the kink twins below wherever they appear (issue #1227). ExprTk's
+    # other calls are read as their closed forms, so ``sum(a, b)`` is ``a + b``
+    # here as it is in the sensitivity RHS's ∂f/∂p (issue #1803).
+    sym_expr = _exprtk_to_sympy(inlined, bends=True, closed_forms=True)
     if sym_expr is None:
         _declined(f"rate law {_short(rate_expr)} could not be parsed into sympy", kind="unparsed")
         return None

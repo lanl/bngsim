@@ -228,23 +228,23 @@ def test_a_sensitivity_run_beside_a_step_on_the_state_is_refused(tmp_path, body)
 
 # clamp(1,A,4) was here; it is a bend with an analytic sensitivity RHS since
 # issue #1227 (test_clamp_bend_sensitivity.py), so it no longer falls back.
-@pytest.mark.parametrize("body", ["k*avg(A,2)", "k*sum(A,2)"])
-def test_a_sensitivity_run_builds_and_falls_back(tmp_path, body):
-    """The issue's own case, plus the fallback it is supposed to reach.
+@pytest.mark.parametrize("body, c", [("k*avg(A,2)", 0.5), ("k*sum(A,2)", 1.0)])
+def test_a_sensitivity_run_builds_and_takes_the_analytic_rhs(tmp_path, body, c):
+    """The issue's own case: the rate law failed to compile, so the run never
+    got as far as the difference quotient it was meant to fall back to. Since
+    issue #1803 it does not fall back at all: ``avg`` and ``sum`` are read as
+    the sums they are, and the analytic right-hand side is taken.
 
-    None of these functions has a derivative the emitter can write, so the
-    analytic sensitivity right-hand side is declined and CVODES' own difference
-    quotient is used. That was always the intended answer. What went wrong was
-    that the rate law itself failed to compile, so the run never got as far as
-    the fallback. Both halves are checked: the run finishes, and it finished by
-    declining rather than by emitting some derivative of a step function.
+    dA/dt = -c k A (A + 2), so A/(A + 2) = R0 e^(-2ckt), A = 2R/(1 - R), and
+    dA/dk = -4ct R/(1 - R)^2.
     """
     m = _model(tmp_path, body)
     with contextlib.redirect_stderr(io.StringIO()):
         result = bngsim.Simulator(m, method="ode", sensitivity_params=["k"]).run(
-            t_span=(0.0, 4.0), n_points=9
+            t_span=(0.0, 4.0), n_points=9, rtol=1e-10, atol=1e-12
         )
-    sens = np.asarray(result.sensitivities)[:, 0, 0]
-    assert np.all(np.isfinite(sens))
-    assert np.any(sens != 0.0)
-    assert m._codegen_sens_decline is not None
+    t = np.asarray(result.time)
+    r = 5.0 / 7.0 * np.exp(-2 * c * 0.1 * t)
+    expected = -4 * c * t * r / (1 - r) ** 2
+    np.testing.assert_allclose(np.asarray(result.sensitivities)[:, 0, 0], expected, rtol=1e-6)
+    assert m._codegen_sens_decline is None

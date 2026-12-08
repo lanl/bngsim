@@ -188,10 +188,12 @@ def _bend_points(expr, sp) -> list[tuple[str, Any, Any, list[Any]]]:
 @functools.lru_cache(maxsize=4096)
 def _parsed(text: str):
     """The sympy parse of a rate law's text, kept: a batch asks each row's
-    clone, whose laws read the same."""
+    clone, whose laws read the same. Read with ExprTk's other calls as their
+    closed forms, as the sensitivity RHS reads it: ``10*sum(abs(q), s)`` at
+    q = 0 is on the bend ``10*(abs(q) + s)`` is on (issue #1803)."""
     from bngsim._jacobian import _exprtk_to_sympy
 
-    return _exprtk_to_sympy(text, bends=True)
+    return _exprtk_to_sympy(text, bends=True, closed_forms=True)
 
 
 def _clamp(lo, x, hi):

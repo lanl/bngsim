@@ -850,6 +850,10 @@ _CLOCK_SOLVE_SYMBOL = "_bng_clock_t"
 # step functions a schedule is written with, and what `_preprocess_derived_expr`
 # rewrites `if`/`&&`/`||`/`!`/comparisons into.
 _CLOCK_PARSE_CALLS = ("floor", "ceiling", "Piecewise", "And", "Or", "Not", "Eq", "Ne")
+# ExprTk's calls that are a sum or a product of their arguments, read as one
+# (issue #1803). The rest of its closed forms stay unbound here: a threshold is
+# printed back as text, and they are not all spelled as ExprTk spells them.
+_CLOCK_ARITHMETIC_CALLS = frozenset({"sum", "avg", "mul"})
 
 
 def _parse_clock_expr(text: str):
@@ -869,7 +873,8 @@ def _parse_clock_expr(text: str):
     these five sites came later and never did.
 
     A name followed by ``(`` is a call and keeps its default meaning (only the
-    step functions and logic classes are pinned); every other name is a
+    step functions, the logic classes and ExprTk's ``sum``, ``avg`` and ``mul``
+    are pinned); every other name is a
     ``Symbol``. Python keywords are aliased so the text parses, and ``dealias``
     maps a printed result back to the model's names. Keywords only, not C
     reserved words too: these results are printed with ``str()``, never through
@@ -886,7 +891,7 @@ def _parse_clock_expr(text: str):
         _preprocess_derived_expr,
         _substitute_symbols_once,
     )
-    from bngsim._jacobian import builtin_shadow_bindings
+    from bngsim._jacobian import builtin_shadow_bindings, exprtk_closed_form_bindings
 
     s = _preprocess_derived_expr(text)
     calls: set[str] = set()
@@ -906,6 +911,12 @@ def _parse_clock_expr(text: str):
     local_dict: dict = {c: getattr(sp, c) for c in _CLOCK_PARSE_CALLS}
     # `round` would otherwise be Python's, which folds round(2.5) to 2 (#684).
     local_dict.update(builtin_shadow_bindings(sp))
+    # ExprTk's sums and products as the sensitivity RHS reads them: `sum` would
+    # otherwise be Python's, which raised, and `mul` a call nothing solves, so
+    # `sum(time(), -t_on) > 0` was refused where `time() - t_on > 0` is located
+    # (issue #1803).
+    closed = exprtk_closed_form_bindings(sp)
+    local_dict.update({c: closed[c] for c in _CLOCK_ARITHMETIC_CALLS & calls})
     local_dict.update({a: sp.Symbol(a) for a in alias.values()})
     expr = parse_expr(s, local_dict=local_dict, evaluate=True)
 
