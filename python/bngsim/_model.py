@@ -1787,9 +1787,9 @@ class Model:
         pole where the denominator is 0, and the solution of a run carried to
         it ends there. CVODE can step across it without evaluating anything
         non-finite; the run is refused instead (code ``solver.pole_crossed``).
-        :mod:`bngsim._pole_guards` says what is listed and what is not. Every
-        ODE solve calls this at its setup; call it before :meth:`clone` to list
-        them once for every clone.
+        The module docstring of ``bngsim._pole_guards`` says what is listed and
+        what is not. Every ODE solve calls this at its setup; call it before
+        :meth:`clone` to list them once for every clone.
         """
         if not self._pole_guards_set:
             self._pole_guards_set = True
