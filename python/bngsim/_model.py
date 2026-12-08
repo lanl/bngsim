@@ -3171,8 +3171,17 @@ class Model:
         >>> model.effective_ic_sensitivity(["R0", "kf"])       # doctest: +SKIP
         {'R(r)': {'R0': 1.0}}
         """
+        return self._effective_ic_sensitivity_of(self._ic_sensitivity_triples(), params)
+
+    def _effective_ic_sensitivity_of(
+        self,
+        seeding: tuple[list[tuple[int, int, float]], bool],
+        params: Iterable[str] | None = None,
+    ) -> dict[str, dict[str, float]]:
+        """:meth:`effective_ic_sensitivity` of triples already worked out, for
+        the run that has just seeded from them."""
         wanted = set(self.param_names if params is None else params)
-        triples, injected = self._ic_sensitivity_triples()
+        triples, injected = seeding
         species, pnames = self.species_names, self.param_names
         out: dict[str, dict[str, float]] = {}
         if injected:

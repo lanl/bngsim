@@ -34,6 +34,7 @@ import time
 import weakref
 from collections import Counter
 from collections.abc import Callable
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -3360,7 +3361,7 @@ _DERIVED_BARE_NAME = re.compile(r"(?<![\w.])([A-Za-z_]\w*)(\s*\()?")
 
 def _prepare_derived_expr(
     expr: str,
-    primary_names: set[str],
+    primary_names: AbstractSet[str],
     derived_names,
     allow_no_reference: bool = False,
 ) -> tuple[_PreparedDerivedExpr | None, str | None]:
@@ -3751,22 +3752,7 @@ def _partial_value(deriv, subs: dict) -> float:
     which the run refuses by name. Anything numpy cannot evaluate (an engine
     function it has no name for) goes through sympy as before.
     """
-    import numpy as np
-    import sympy as sp
-
-    syms = sorted(deriv.free_symbols, key=str)
-    try:
-        fn = sp.lambdify(
-            syms,
-            deriv,  # rint, mod and frac bound at the parse: the engine's (#1800)
-            modules=[_ENGINE_ROUNDING_NUMPY, "numpy"],
-        )
-        with np.errstate(all="ignore"):
-            # numpy scalars, not Python floats: `0.0 ** -0.5` raises in Python
-            # and is inf in numpy, as in C.
-            return float(fn(*[np.float64(subs[s]) for s in syms]))
-    except Exception:  # noqa: BLE001 - the sympy route below says why, if it fails
-        return float(deriv.subs(subs).evalf())
+    return _CompiledPartial(deriv).value(subs)
 
 
 def _tie_weighted(prep):
@@ -3863,14 +3849,98 @@ def _direct_derived_partials(
     return (result or None), None
 
 
+class _CompiledPartial:
+    """One partial of a derived expression, ready to evaluate at any parameter
+    point as :func:`_partial_value` does, with the ``lambdify`` built once."""
+
+    __slots__ = ("deriv", "syms", "_fn", "_tried")
+
+    def __init__(self, deriv):
+        self.deriv = deriv
+        self.syms = sorted(deriv.free_symbols, key=str)
+        self._fn = None
+        self._tried = False
+
+    def value(self, subs: dict) -> float:
+        import numpy as np
+
+        if not self._tried:
+            import sympy as sp
+
+            try:
+                self._fn = sp.lambdify(
+                    self.syms, self.deriv, modules=[_ENGINE_ROUNDING_NUMPY, "numpy"]
+                )
+            except Exception:  # noqa: BLE001 - the sympy route below says why, if it fails
+                self._fn = None
+            self._tried = True
+        if self._fn is not None:
+            try:
+                with np.errstate(all="ignore"):
+                    return float(self._fn(*[np.float64(subs[s]) for s in self.syms]))
+            except Exception:  # noqa: BLE001 - as in _partial_value
+                pass
+        return float(self.deriv.subs(subs).evalf())
+
+
+class _DirectPartialsSymbolic(NamedTuple):
+    """What :func:`_direct_derived_partials_numeric` works out from an
+    expression's text and the parameter names alone."""
+
+    prep: _PreparedDerivedExpr | None
+    reason: str | None
+    partials: tuple[tuple[str, _CompiledPartial | None], ...]
+    """``(name, partial)`` over the names with a non-zero derivative, in the
+    order of ``prep.referenced``; ``None`` for one sympy left unevaluated."""
+
+
+@functools.lru_cache(maxsize=8192)
+def _direct_derived_partials_symbolic(
+    expr: str, primary_names: frozenset[str], derived_names: frozenset[str]
+) -> _DirectPartialsSymbolic:
+    """The parse of *expr* and its derivative by each parameter it names, kept
+    by the text and the two name sets, which are all they depend on.
+
+    A forward-sensitivity run asks for the partials of every derived initial
+    condition at the run's parameter values. The parse, the derivatives and
+    their ``lambdify`` were built again on every run, as long as the integration
+    on small models; a run now only evaluates them. An expression edited after
+    load is another text, and so another entry.
+    """
+    prep, reason = _prepare_derived_expr(expr, primary_names, derived_names)
+    if prep is None or _is_truth_value(prep.sym_expr):
+        return _DirectPartialsSymbolic(None, reason if prep is None else None, ())
+    partials: list[tuple[str, _CompiledPartial | None]] = []
+    sym_expr = _tie_weighted(prep)
+    for p_name in prep.referenced:
+        deriv = _tie_weighted_diff(sym_expr, prep.sym_map[prep.sym_name_of[p_name]])
+        if deriv == 0:
+            continue
+        if _derivative_is_unevaluated(deriv):
+            partials.append((p_name, None))
+            continue
+        # The C twin's zero-base guards, so both agree at a zero base
+        # (issue #720): the raw derivative is NaN there.
+        partials.append((p_name, _CompiledPartial(_guard_zero_base(deriv))))
+    return _DirectPartialsSymbolic(prep, None, tuple(partials))
+
+
+@functools.lru_cache(maxsize=16)
+def _same_name_set(names: frozenset[str]) -> frozenset[str]:
+    """One object per name set, so the cache above compares its keys by
+    identity and not name by name on every lookup."""
+    return names
+
+
 def _derived_expr_partials_numeric(
     expr: str,
-    primary_param_names: set,
+    primary_param_names: AbstractSet[str],
     param_idx: dict,
     param_values: list,
     derived_exprs: dict[str, str],
     warn_on_failure: bool = True,
     include_derived: bool = False,
+    derived_names: frozenset[str] | None = None,
 ) -> dict[str, float]:
     """Numeric ∂(expr)/∂primary at the nominal parameter values, for every
     primary ``expr`` reaches through the derived-parameter DAG.
@@ -3908,6 +3978,10 @@ def _derived_expr_partials_numeric(
     empty result is a *supported* outcome rather than a lost gradient — the
     switch-time scan, which probes candidate thresholds and expects
     non-parameter ones to come back empty — pass ``warn_on_failure=False``.
+
+    ``derived_names`` is ``derived_exprs``' names as a frozenset, from a caller
+    that asks about many expressions of one model and builds it once; a
+    frozenset ``primary_param_names`` is likewise used as it is.
     """
     s = expr.strip()
     if not s:
@@ -3918,8 +3992,14 @@ def _derived_expr_partials_numeric(
     except ImportError:
         return {}
 
-    primaries = set(primary_param_names)
     derived_exprs = derived_exprs or {}
+    primaries = (
+        primary_param_names
+        if isinstance(primary_param_names, frozenset)
+        else _same_name_set(frozenset(primary_param_names))
+    )
+    if derived_names is None:
+        derived_names = _same_name_set(frozenset(derived_exprs))
     out, reason = _derived_expr_partials_numeric_dag(
         s,
         primaries,
@@ -3930,6 +4010,7 @@ def _derived_expr_partials_numeric(
         {},
         (),
         include_derived,
+        derived_names,
     )
     if reason is not None:
         # Name the primaries whose chain rule was lost, which after #99 is the
@@ -3942,7 +4023,7 @@ def _derived_expr_partials_numeric(
 
 
 def _reachable_primary_names(
-    expr: str, primary_names: set[str], derived_exprs: dict[str, str]
+    expr: str, primary_names: AbstractSet[str], derived_exprs: dict[str, str]
 ) -> list[str]:
     """Every primary parameter ``expr`` reaches through the derived-parameter
     DAG, by a token closure — no parsing, no expression built (GH #99).
@@ -3968,7 +4049,7 @@ def _reachable_primary_names(
 
 def _derived_expr_partials_numeric_dag(
     expr: str,
-    primary_names: set[str],
+    primary_names: AbstractSet[str],
     param_idx: dict,
     param_values: list,
     derived_exprs: dict[str, str],
@@ -3976,6 +4057,7 @@ def _derived_expr_partials_numeric_dag(
     cache: dict[str, tuple[dict[str, float] | None, str | None]],
     stack: tuple[str, ...],
     include_derived: bool = False,
+    derived_names: frozenset[str] | None = None,
 ) -> tuple[dict[str, float] | None, str | None]:
     """:func:`_derived_param_jacobian_dag` with floats: the same chain rule
 
@@ -3993,8 +4075,10 @@ def _derived_expr_partials_numeric_dag(
     (issue #475). The memo stays valid: what it holds is the sub-expression's
     partials w.r.t. everything below it, which is the same either way.
     """
+    if derived_names is None:
+        derived_names = _same_name_set(frozenset(derived_exprs))
     direct, reason = _direct_derived_partials_numeric(
-        expr, primary_names, derived_exprs.keys(), param_idx, param_values, warn_on_failure
+        expr, primary_names, derived_names, param_idx, param_values, warn_on_failure
     )
     if reason is not None or not direct:
         return None, reason
@@ -4023,6 +4107,7 @@ def _derived_expr_partials_numeric_dag(
                 cache,
                 stack + (name,),
                 include_derived,
+                derived_names,
             )
             cache[name] = hit
         sub, why = hit
@@ -4039,7 +4124,7 @@ def _derived_expr_partials_numeric_dag(
 
 def _direct_derived_partials_numeric(
     expr: str,
-    primary_names: set[str],
+    primary_names: AbstractSet[str],
     derived_names,
     param_idx: dict,
     param_values: list,
@@ -4059,11 +4144,17 @@ def _direct_derived_partials_numeric(
     a real zero.
     """
 
-    prep, reason = _prepare_derived_expr(expr, primary_names, derived_names)
+    prep, reason, partials = _direct_derived_partials_symbolic(
+        expr,
+        primary_names
+        if isinstance(primary_names, frozenset)
+        else _same_name_set(frozenset(primary_names)),
+        derived_names
+        if isinstance(derived_names, frozenset)
+        else _same_name_set(frozenset(derived_names)),
+    )
     if prep is None:
         return None, reason
-    if _is_truth_value(prep.sym_expr):
-        return None, None
 
     subs = {
         prep.sym_map[prep.sym_name_of[p]]: param_values[param_idx[p]]
@@ -4071,19 +4162,13 @@ def _direct_derived_partials_numeric(
         if p in param_idx
     }
     out: dict[str, float] = {}
-    sym_expr = _tie_weighted(prep)
-    for p_name in prep.referenced:
-        deriv = _tie_weighted_diff(sym_expr, prep.sym_map[prep.sym_name_of[p_name]])
-        if deriv == 0:
-            continue
-        if _derivative_is_unevaluated(deriv):
+    for p_name, partial in partials:
+        if partial is None:
             if warn_on_failure:
                 _warn_chain_rule_dropped(expr, [p_name], _STEP_DERIVATIVE_REASON)
             continue
         try:
-            # The C twin's zero-base guards, so both agree at a zero base
-            # (issue #720): the raw derivative is NaN there.
-            val = _partial_value(_guard_zero_base(deriv), subs)
+            val = partial.value(subs)
         except (TypeError, ValueError) as exc:
             if warn_on_failure:
                 _warn_chain_rule_dropped(expr, [p_name], f"{type(exc).__name__}: {exc}")
@@ -4236,13 +4321,16 @@ def compute_ic_param_sens_seed(core) -> list[tuple[int, int, float]]:
     exprs = list(core.param_expressions)
     values = [core.get_param(n) for n in names]
     param_idx = {n: i for i, n in enumerate(names)}
-    primary_names = {names[i] for i in range(len(names)) if not is_expr[i]}
+    primary_names = _same_name_set(
+        frozenset(names[i] for i in range(len(names)) if not is_expr[i])
+    )
     scalars = _ScalarNames(set(names))
     derived_exprs = {
         names[i]: _products_written_out(exprs[i], scalars)
         for i in range(len(names))
         if is_expr[i] and exprs[i]
     }
+    derived_names = _same_name_set(frozenset(derived_exprs))
 
     seeds: list[tuple[int, int, float]] = []
     for (species_idx0, param_idx0), divisor in zip(refs, ref_divisors, strict=True):
@@ -4256,6 +4344,7 @@ def compute_ic_param_sens_seed(core) -> list[tuple[int, int, float]]:
                 values,
                 derived_exprs,
                 include_derived=True,
+                derived_names=derived_names,
             )
             # An unparseable derived expression yields no partials, so this
             # species gets no primary rows (pre-#43 behavior) — only the
