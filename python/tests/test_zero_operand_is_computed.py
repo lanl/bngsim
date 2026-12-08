@@ -83,8 +83,11 @@ _TEXTS = [
     # which IEEE arithmetic is not at c = 0 or c = inf: a/0 - b/0 is NaN at a =
     # 1.5, where (a - b)/0 is -inf; inf*a + inf*b is NaN at a = 0; and
     # 1/(a*0 + b*(-0.0)) is -inf at a = -1.5, where 1/(0*(a + b)) is +inf.
-    "a/0-b/0", "a/0+b/0", "a/0-b/(-0.0)", "a*(1/0)+b*(1/0)", "(1/0)*a+(1/0)*b",
-    "(1/0)*a+b*(1/0)", "a*(1/0)+(1/0)*b", "1/(a*0+b*(-0.0))", "a/2-b/2",
+    # Each regroup has a shape at c = 0 or -0 and one at c = inf here.
+    "a/0-b/0", "a/0+b/0", "a/0-b/(-0.0)", "1/(a/(1/0)-b/(1/0))",
+    "a*(1/0)+b*(1/0)", "1/(a*0+b*(-0.0))", "(1/0)*a+(1/0)*b", "1/((-0.0)*a+(-0.0)*b)",
+    "(1/0)*a+b*(1/0)", "1/((-0.0)*a+b*(-0.0))", "a*(1/0)+(1/0)*b", "1/(a*(-0.0)+(-0.0)*b)",
+    "a/2-b/2",
 ]  # fmt: skip
 _A = [math.inf, -math.inf, math.nan, 0.0, -0.0, 1.5, -1.5]
 
@@ -474,6 +477,7 @@ def _sens_run(tmp_path, net_text: str, params: list[str], **kw):
 
 
 _KZ = "    4 kd 1.0\n    5 kz k1/k3\n"
+_NET_DECAY_KX = _DECAY.replace("    4 kd 1.0\n", "    4 kd 1.0\n    5 kx 1.0\n")
 
 
 @pytest.mark.parametrize("product", ["0kz", "(0)(kz)", "0e0kz"])
@@ -484,7 +488,9 @@ def test_a_zero_written_beside_a_name_is_a_product(tmp_path, where, product):
     dX/dk5 = -t*X(t) and dX/dk1 = 0. The check that keeps such a law from
     sympy looked for a `*` in it, and these have none: sympy read 0*kz as 0
     and gave k1's column, dX/dk1 = -0.60653 and dX/dk5 = 0, with no warning
-    (the review of #1514's fix)."""
+    (the review of #1514's fix). A derived parameter's products are written
+    out before that check reads it, so it read these right; it is held here
+    too."""
     law = f"if({product}<1,k1,k5)"
     if where == "law":
         text = _DECAY.replace("    4 kd 1.0\n", _KZ).format(body=law)
@@ -525,9 +531,6 @@ def test_a_zero_times_a_plain_parameter_keeps_the_analytical_jacobian(tmp_path):
     assert d_kd == pytest.approx(-2.5 / 3.5**2, rel=1e-5)
 
 
-_NET_DECAY_KX = _DECAY.replace("    4 kd 1.0\n", "    4 kd 1.0\n    5 kx 1.0\n")
-
-
 def test_the_plain_parameters_are_the_finite_ones(tmp_path):
     """What the derivatives read as finite: the model's plain parameters, not
     a derived one (kz = k1/k3 is inf at k3 = 0), nor one whose value is an
@@ -543,6 +546,24 @@ def test_the_plain_parameters_are_the_finite_ones(tmp_path):
     names = set(core.param_names)
     assert {"kz", "kinf"} <= names
     assert plain_parameter_names(core, names) == {"k1", "k3", "k5", "kd"}
+    # Of the constants it is given: a law reads no other name as a parameter.
+    assert plain_parameter_names(core, {"k1", "kz", "kinf"}) == {"k1"}
+
+
+def test_a_derived_parameter_that_reads_0_times_a_plain_one_keeps_its_partials(tmp_path, caplog):
+    """kpick = if(0*kx<1,k1,k5) is k1: kx is a plain parameter, so 0*kx is 0
+    to the engine as to sympy, and X -> 0 at kd*kpick*X has dX/dk1 =
+    -kd*t*X(t) and dX/dk5 = 0 through kpick's closed-form partials, as on
+    main, with no word of a difference quotient."""
+    text = _NET_DECAY_KX.replace(
+        "    5 kx 1.0\n", "    5 kx 1.0\n    6 kpick if(0*kx<1,k1,k5)\n"
+    ).format(body="kd*kpick")
+    with caplog.at_level("WARNING", logger="bngsim"):
+        x1, (d_k1, d_k5) = _sens_run(tmp_path, text, ["k1", "k5"])
+    assert "sympy would read a zero operand" not in caplog.text
+    assert x1 == pytest.approx(math.exp(-2.5), rel=1e-7)
+    assert d_k1 == pytest.approx(-math.exp(-2.5), rel=1e-5)
+    assert abs(d_k5) < 1e-6
 
 
 # ─── Which laws sympy reads otherwise ────────────────────────────────────────
