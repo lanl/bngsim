@@ -1409,7 +1409,7 @@ class SteadyStateOptions:
     certify_root: bool
     certify_start: bool
     codegen_c_source: str
-    codegen_library: _LoadedLibrary
+    codegen_library: _LoadedLibrary | None
     codegen_so_path: str
     criterion: str
     force_dense_linear_solver: bool
@@ -1788,6 +1788,11 @@ class _LoadedLibrary:
     def loads() -> int:
         """
         How many libraries this process has loaded this way, for the tests.
+        """
+    @staticmethod
+    def releases() -> int:
+        """
+        How many of those it has let go of, for the tests.
         """
     def __init__(self, path: str) -> None:
         """

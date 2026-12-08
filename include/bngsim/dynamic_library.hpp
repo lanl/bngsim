@@ -153,13 +153,17 @@ struct LoadedLibrary {
     explicit LoadedLibrary(const std::string &path_in) : path(path_in), lib(path_in) {
         loads.fetch_add(1, std::memory_order_relaxed);
     }
+    ~LoadedLibrary() { releases.fetch_add(1, std::memory_order_relaxed); }
+    LoadedLibrary(const LoadedLibrary &) = delete;
+    LoadedLibrary &operator=(const LoadedLibrary &) = delete;
 
     const std::string path;
     const DynamicLibrary lib;
 
-    /// How many LoadedLibrary this process has constructed, for the tests that
-    /// count loads.
+    /// How many LoadedLibrary this process has constructed, and destroyed, for
+    /// the tests that count loads.
     static inline std::atomic<long long> loads{0};
+    static inline std::atomic<long long> releases{0};
 };
 
 } // namespace bngsim

@@ -84,8 +84,15 @@ def _solve(sim: bngsim.Simulator, model: bngsim.Model):
     return sim.steady_state(method="newton", max_time=1e6, rtol=1e-10, atol=1e-12)
 
 
+_LOADED = core._LoadedLibrary  # as built, before any test replaces it
+
+
 def _loads() -> int:
-    return core._LoadedLibrary.loads()
+    return _LOADED.loads()
+
+
+def _releases() -> int:
+    return _LOADED.releases()
 
 
 def test_repeated_solves_load_the_library_once(cc):
@@ -132,28 +139,27 @@ def test_each_simulator_holds_its_own_and_lets_go_with_it(cc):
         _solve(sim1, first)
         _solve(sim2, second)
     assert _loads() - before == 2
-    held = sim1._ss_codegen_library
-    assert held is not sim2._ss_codegen_library
+    assert sim1._ss_codegen_library is not sim2._ss_codegen_library
     # Nothing else holds it: it goes with the Simulator, as run()'s library does.
-    assert sys.getrefcount(held) == 3  # sim1's slot, `held`, the call's argument
-    del sim1, held
+    before = _releases()
+    del sim1
     gc.collect()
+    assert _releases() - before == 1
 
 
 def test_a_new_path_is_loaded_and_the_old_library_let_go(cc, tmp_path):
     model = _chain(6)
     sim = bngsim.Simulator(model, method="ode")
     _solve(sim, model)
-    old = sim._ss_codegen_library
     copy = tmp_path / ("copy" + os.path.splitext(sim._codegen_so_path)[1])
     shutil.copy(sim._codegen_so_path, copy)
     sim._codegen_so_path = str(copy)
-    before = _loads()
+    before, released = _loads(), _releases()
     for _ in range(3):
         np.testing.assert_allclose(_solve(sim, model).concentrations, _expected(6), rtol=1e-8)
     assert _loads() - before == 1
     assert sim._ss_codegen_library.path == str(copy)
-    assert sys.getrefcount(old) == 2  # `old` and the call's argument
+    assert _releases() - released == 1  # the old one, as soon as the new path is asked for
 
 
 def test_the_solve_loads_its_own_when_handed_another_paths_library(cc, tmp_path, monkeypatch):
@@ -170,18 +176,24 @@ def test_the_solve_loads_its_own_when_handed_another_paths_library(cc, tmp_path,
     assert _loads() - before == 3
 
 
-def test_a_library_that_does_not_load_still_raises_and_is_not_held(cc, tmp_path):
+def test_a_library_that_does_not_load_still_raises_and_is_tried_once_a_call(
+    cc, tmp_path, monkeypatch
+):
     model = _chain(8)
     sim = bngsim.Simulator(model, method="ode")
     bad = tmp_path / "not_a_library.so"
     bad.write_bytes(b"not a shared object")
     sim._codegen_so_path = str(bad)
-    for _ in range(2):
+    tried = []
+    real = core._LoadedLibrary
+    monkeypatch.setattr(core, "_LoadedLibrary", lambda p: tried.append(p) or real(p))
+    for _ in range(3):
         before = _loads()
         with pytest.raises(Exception, match="dlopen|LoadLibrary"):
             _solve(sim, model)
         assert _loads() == before
-        assert sim._ss_codegen_library is None
+    assert tried == [str(bad)]  # by the Simulator once; the solve says why each time
+    assert sim._ss_codegen_library == str(bad)
 
 
 def test_no_library_is_held_without_a_compiled_one(cc):
@@ -204,6 +216,29 @@ def test_a_batch_loads_once(cc):
     assert _loads() == before
     for row, total in zip(out, states.sum(axis=1), strict=True):
         np.testing.assert_allclose(row.concentrations, _expected(10) * total / 100, rtol=1e-6)
+
+
+def test_a_parallel_batch_loads_once(cc):
+    model = _chain(12)
+    sim = bngsim.Simulator(model, method="ode")
+    states = np.tile(model.get_state(), (16, 1))
+    states[:, 0] = np.linspace(50.0, 150.0, 16)
+    for expected_loads in (1, 0):  # the first batch loads, the second finds it
+        before = _loads()
+        out = sim.steady_state_batch(states=states, method="newton", max_time=1e6, n_workers=8)
+        assert _loads() - before == expected_loads
+    for row, total in zip(out, states.sum(axis=1), strict=True):
+        np.testing.assert_allclose(row.concentrations, _expected(12) * total / 100, rtol=1e-6)
+
+
+def test_a_new_artifact_lets_go_of_the_old_library(cc):
+    model = _chain(13)
+    sim = bngsim.Simulator(model, method="ode")
+    _solve(sim, model)
+    before = _releases()
+    sim._codegen_artifact_changed()
+    assert sim._ss_codegen_library is None
+    assert _releases() - before == 1
 
 
 def test_solves_on_many_threads_load_once_a_simulator(cc):

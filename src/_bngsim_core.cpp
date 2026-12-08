@@ -4517,7 +4517,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readonly("path", &bngsim::LoadedLibrary::path)
         .def_static(
             "loads", []() { return bngsim::LoadedLibrary::loads.load(); },
-            "How many libraries this process has loaded this way, for the tests.");
+            "How many libraries this process has loaded this way, for the tests.")
+        .def_static(
+            "releases", []() { return bngsim::LoadedLibrary::releases.load(); },
+            "How many of those it has let go of, for the tests.");
 
     // ─── ModelBuilder (programmatic model construction) ──────────────────────
     py::class_<bngsim::ModelBuilder>(m, "ModelBuilder")
