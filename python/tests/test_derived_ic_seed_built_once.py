@@ -202,6 +202,21 @@ def test_a_name_that_is_a_parameter_in_one_model_only(tmp_path):
     assert got is None and "unresolved symbol" in reason
 
 
+def test_a_refusal_names_the_role_the_name_has_in_each_model():
+    """The same text and the same names, with the shadowing name a primary in
+    one model and a derived parameter in the other."""
+    name = sorted(cg._DERIVED_RESERVED_NAMES)[0]
+    text, idx = f"a*{name}", {"a": 0, name: 1}
+    as_primary = cg._direct_derived_partials_numeric(
+        text, frozenset({"a", name}), frozenset(), idx, [2.0, 3.0], False
+    )
+    as_derived = cg._direct_derived_partials_numeric(
+        text, frozenset({"a"}), frozenset({name}), idx, [2.0, 3.0], False
+    )
+    assert as_primary == (None, "a primary parameter shadows a sympy name")
+    assert as_derived == (None, "a derived parameter shadows a sympy name")
+
+
 def test_a_partial_that_cannot_be_had_is_reported_on_every_run(tmp_path, caplog):
     model = load(tmp_path, net("    1 R0 2.5\n    2 kd 0.5\n    3 Rt floor(R0)+R0"))
     for _ in range(2):
