@@ -737,7 +737,7 @@ NAN_TO_A_NUMBER = frozenset(
 # A text a node that reads a NaN as a number may be in: no law without one of
 # these needs the tree read.
 _READS_NAN_TEXT = re.compile(
-    r"[<>=!&|^]|\b(?:if|and|or|xor|nand|nor|" + "|".join(sorted(NAN_TO_A_NUMBER)) + r")\b"
+    r"[<>=!&|]|\b(?:if|and|or|xor|nand|nor|" + "|".join(sorted(NAN_TO_A_NUMBER)) + r")\b"
 )
 
 
@@ -750,24 +750,42 @@ def _finite_constant(f: Folded) -> bool:
     return f.kind == "constant" and f.value is not None and math.isfinite(f.value)
 
 
+def _at_least_0(f: Folded) -> bool:
+    return f.kind == "constant" and f.value is not None and f.value >= 0.0
+
+
 def sympy_drops_a_nan(text: str) -> bool:
     """Whether a sympy parse of ``text`` (``parse_expr`` with ``evaluate=True``)
-    reads a value of the law other than the engine's, where the engine reads a
-    NaN as a number.
+    may read a value of the law other than the engine's, where the engine
+    reads what a constant 0 operand makes of it as a number.
 
-    sympy reads ``0*x`` and ``0/x`` as 0 whatever ``x`` is, and ``x/0`` as an
-    infinity; the engine computes them as C does (#1514): ``0*x`` and ``0/x``
-    are NaN where ``x`` is infinite or NaN, ``0/0`` is NaN and ``x/0`` is
-    ±inf. In the value of a rate a NaN is a NaN either way, and the run stops
-    at it. But a comparison, a logical operator, an ``if``'s condition, a power
-    and the functions of :data:`NAN_TO_A_NUMBER` read a NaN as a number:
-    ``if(0*k1/k3 < 1, k1, k5)`` is k5 at k3 = 0, where sympy read k1, and a
-    derivative of it was k1's branch's.
+    sympy reads ``0*x`` and ``0/x`` as 0 whatever ``x`` is; the engine
+    computes them as C does (#1514): NaN where ``x`` is infinite or NaN, and
+    ``0/0`` is NaN. In the value of a rate a NaN is a NaN either way, and the
+    run stops at it. But a comparison, a logical operator, an ``if``'s
+    condition and the functions of :data:`NAN_TO_A_NUMBER` but ``pow`` read a
+    NaN as a number: ``if(0*k1/k3 < 1, k1, k5)`` is k5 at k3 = 0, where sympy
+    read k1, and a derivative of it was k1's branch's. (A power reads one too,
+    ``NaN^0`` and ``1^NaN`` are 1, but sympy's ``0^0`` and ``1^0`` are 1 as
+    well.)
 
-    True where such a node reads, among its operands, a product or a quotient
-    one operand of which folds to a constant 0 (:func:`folded`) and the other
-    to no finite constant. False where the tree does not read the text."""
-    if not ("*" in text or "/" in text) or not _READS_NAN_TEXT.search(text):
+    And sympy reads a quotient by what it reads as 0, and 0 to a power that
+    may be negative, as complex infinity (``zoo``), which is no IEEE number:
+    the engine's ``x/0`` is ±inf, and ``exp(-1/0)`` and ``0.5^(1/0)`` are 0
+    to it, where sympy's are nan.
+
+    True where a node that reads a NaN as a number, a quotient's divisor, or
+    the base of a power to an exponent that folds to no constant of at least
+    0, holds a product or a quotient one operand of which folds to a constant
+    0 (:func:`folded`) and the other to no finite constant; and where such a
+    divisor or base folds to a constant 0 itself. False where the tree does
+    not read the text."""
+    if not (
+        "/" in text
+        or "^" in text
+        or "pow" in text
+        or ("*" in text and _READS_NAN_TEXT.search(text))
+    ):
         return False
     try:
         tree = parse(text)
@@ -779,19 +797,29 @@ def sympy_drops_a_nan(text: str) -> bool:
 
     def step(n: Node, kids: list[tuple[Folded, bool]]) -> tuple[Folded, bool]:
         # What ExprTk makes of n, and whether n holds a zero sympy folds
-        # that no node reading a NaN as a number reads yet.
+        # that no node reading it otherwise than the engine reads yet.
         views = [v for v, _ in kids]
         holds = [h for _, h in kids]
+        power = (isinstance(n, Arith) and n.op == "^") or (
+            isinstance(n, Func) and n.name == "pow" and len(kids) == 2
+        )
         if isinstance(n, If):
             reads_nan = [True, False, False]  # the condition, not the branches
-        elif (
-            isinstance(n, (Compare, Logic))
-            or (isinstance(n, Arith) and n.op == "^")
-            or (isinstance(n, Func) and n.name in NAN_TO_A_NUMBER)
+        elif isinstance(n, Arith) and n.op == "/":
+            reads_nan = [False, True]  # 1/0 is zoo to sympy
+        elif power:
+            reads_nan = [not _at_least_0(views[1]), False]  # 0^-1 is zoo to sympy
+        elif isinstance(n, (Compare, Logic)) or (
+            isinstance(n, Func) and n.name in NAN_TO_A_NUMBER
         ):
             reads_nan = [True] * len(kids)
         else:
             reads_nan = [False] * len(kids)
+        # A zoo reader's own operand: a divisor or a base that is a constant 0.
+        if (isinstance(n, Arith) and n.op == "/" and _zero(views[1])) or (
+            power and reads_nan[0] and _zero(views[0])
+        ):
+            raise _Found
         if any(h and r for h, r in zip(holds, reads_nan, strict=True)):
             raise _Found
         view = _folded_or_constant(n, views)

@@ -287,6 +287,46 @@ def test_nfsim_computes_a_constant_zero_operand(data_dir, tmp_path):
         assert _same(float(last[names.index(name)]), want), (name, last[names.index(name)])
 
 
+@pytest.mark.skipif(
+    not getattr(bngsim, "HAS_RULEMONKEY", False), reason="RuleMonkey not compiled in"
+)
+def test_rulemonkey_computes_a_constant_zero_operand(data_dir, tmp_path):
+    """RuleMonkey reads its rate laws with the engine's ExprTk too (it links
+    bngsim::expression). B -> 0 at g()*B, g() = if(B/0>1,2,0): B/0 is +inf
+    while B > 0, so g() is 2 and B decays. On main ExprTk folded B/0 to NaN,
+    NaN > 1 is false, g() was 0, and B stayed at 10. (An observable is a
+    finite count, so of the folds only x/0 can reach a RuleMonkey rate; and
+    ExprTk computed 0*B/(B-10) on main as well.)"""
+    src = data_dir / "nfsim"
+    texts = {
+        "net": src.joinpath("nan_rate_law.net").read_text(),
+        "xml": src.joinpath("nan_rate_law.xml").read_text(),
+    }
+    edits = [
+        ("net", "g() sqrt(k)", "g() if(B/0>1,2,0)"),
+        (
+            "xml",
+            "<Expression> sqrt(k) </Expression>",
+            "<Expression> if(B/0&gt;1,2,0) </Expression>",
+        ),
+        (
+            "xml",
+            '<Reference name="k" type="Constant"/>',
+            '<Reference name="B" type="Observable"/>',
+        ),
+    ]
+    for which, old, new in edits:
+        assert texts[which].count(old) == 1, old
+        texts[which] = texts[which].replace(old, new)
+    (tmp_path / "zero.net").write_text(texts["net"])
+    (tmp_path / "zero.xml").write_text(texts["xml"])
+    model = bngsim.Model.from_net(str(tmp_path / "zero.net"))
+    sim = bngsim.Simulator(model, method="rulemonkey", xml_path=str(tmp_path / "zero.xml"))
+    b = sim.run(t_span=(0.0, 1.0), n_points=11, seed=1, start="initial").observables["B"]
+    # At 2 per B, that no B goes by t = 1 has probability exp(-20).
+    assert b[0] == 10 and b[-1] < 10, list(b)
+
+
 # ─── The derivatives: no closed form through a hidden zero ───────────────────
 
 _DECAY = """begin parameters
@@ -443,11 +483,13 @@ def test_the_functions_that_read_a_nan_as_a_number_are_the_engines(probe):
 
 _ZERO_SHAPES = [
     "0*a", "a*0", "0/a", "a/0", "-0*a", "(1-1)*a", "log(1)*a", "0*sin(a)", "0*a/b", "b*(0*a)",
+    "a/(1-1)", "a/log(1)", "1/(0*a)", "(0*a)^(-1)", "pow(0*a,-1)", "0^(-b)*a",
+    "(1-1)^(-1)", "pow(1-1,-1)",
 ]  # fmt: skip
 _READERS = [
     "if({}<1,3,4)", "if({}>1,3,4)", "if({},3,4)", "max({},2)", "min(2,{})", "2^({})",
     "({})^0", "sgn({})", "(({})<1) and (b>1)", "not({})", "equal({},0)", "if(b>1,{},4)",
-    "3+{}", "exp({})",
+    "3+{}", "exp({})", "exp(-{})", "atan({})", "0.5^({})", "1/({})", "tanh({})",
 ]  # fmt: skip
 
 
@@ -469,11 +511,12 @@ def _sympy_value(expr, a: float) -> float | None:
 def test_every_law_sympy_reads_otherwise_is_kept_from_it(probe, monkeypatch):
     """Each zero shape read by each node, with ``a`` infinite, NaN, 0 or 1.5:
     where the engine's value is a finite number and sympy's parse of the law
-    (the check switched off) gives another, the check names the law, and the
-    parse with the check on declines it. Where the engine's value is NaN or
-    infinite (``3+0*a`` at a = inf) the rate is too and the run stops on it,
-    so sympy's 3 is never used; and a zero's sign (``0/a`` is -0.0 at a =
-    -inf, where sympy reads 0) is no other value to a rate. A zero whose
+    (the check switched off) gives another, or none (``exp(-a/0)`` is
+    ``exp(zoo*a)`` to sympy, 0 to the engine at a = 1.5), the check names the
+    law, and the parse with the check on declines it. Where the engine's value
+    is NaN or infinite (``3+0*a`` at a = inf) the rate is too and the run stops
+    on it, so sympy's 3 is never used; and a zero's sign (``0/a`` is -0.0 at a
+    = -inf, where sympy reads 0) is no other value to a rate. A zero whose
     partner is a finite constant is no such law."""
     from bngsim import _jacobian
     from bngsim._expr_c import sympy_drops_a_nan
@@ -490,15 +533,18 @@ def test_every_law_sympy_reads_otherwise_is_kept_from_it(probe, monkeypatch):
                 got = _sympy_value(expr, a)
                 engine = _engine_at(probe, text, a)
                 # Compared as numbers: -0.0 is 0.0 to a rate's reader.
-                if got is not None and math.isfinite(engine) and got != engine:
+                if math.isfinite(engine) and (got is None or got != engine):
                     differs.append(text)
                     if not sympy_drops_a_nan(text):
                         missed.append((text, a))
                     break
     assert not missed
-    # Not vacuous: sympy reads 36 of them otherwise (sympy 1.14).
-    assert len(differs) >= 30, (len(differs), differs)
+    # Not vacuous: sympy reads 155 of them otherwise (sympy 1.14), 104 as no number.
+    assert len(differs) >= 140, (len(differs), differs)
     monkeypatch.undo()
     assert all(_jacobian._exprtk_to_sympy(t, closed_forms=True) is None for t in differs)
-    for text in ["if(0*3<1,a,b)", "max(0/2,a)", "if(a-0<1,3,4)", "if(0+a<1,3,4)", "a*b<1", "0*a"]:
+    for text in [
+        "if(0*3<1,a,b)", "max(0/2,a)", "if(a-0<1,3,4)", "if(0+a<1,3,4)", "a*b<1", "0*a",
+        "a/b", "exp(-a/2)", "kcat*a*b/(1+b)", "(0*a)^2", "0^2*a", "a^(0*b)", "1/(a+0)",
+    ]:  # fmt: skip
         assert not sympy_drops_a_nan(text), text

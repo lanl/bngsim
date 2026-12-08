@@ -3456,14 +3456,15 @@ def _prepare_derived_expr(
     if not referenced and not allow_no_reference:
         return None, None  # names no parameter — a genuine zero, not a failure
     # sympy folds a zero operand the engine computes (0*x is 0 at x = inf, not
-    # NaN), and where the engine then reads that NaN as a number, in a
-    # condition, say, sympy's value is another than the engine's (#1514).
+    # NaN; 1/0 is complex infinity, not inf), and where the engine then reads
+    # what it computes as a number, in a condition, say, sympy's value is
+    # another than the engine's (#1514).
     from bngsim._expr_c import sympy_drops_a_nan
 
     if sympy_drops_a_nan(expr):
         return None, (
-            "sympy would read a zero operand of it as 0 where the engine computes a NaN "
-            "and reads it as a number"
+            "sympy would read a zero operand of it otherwise than the engine, which "
+            "computes it and reads the result as a number"
         )
 
     # A parameter named like one of the sympy classes we bind below would be
