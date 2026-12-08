@@ -311,7 +311,7 @@ CASES = [
     (sp.log(x) * x, {x: 0.0}, math.nan),
     (sp.Piecewise((x, x > 1), (2 * x, True)), {x: 0.5}, 1.0),
     (sp.Integer(7), {}, 7.0),
-    (sp.loggamma(x), {x: 3.0}, math.log(2.0)),  # numpy has no name for it: sympy's route
+    (sp.zeta(x), {x: 2.0}, math.pi**2 / 6),  # numpy has no name for it: sympy's route
 ]
 
 
@@ -332,7 +332,7 @@ def test_partials_evaluated_together_read_as_each_alone():
     unevaluated, and one that is not a number at the point."""
     derivs = [
         ("a", x * y),
-        ("b", sp.loggamma(x)),
+        ("b", sp.zeta(x + 2)),
         ("c", None),
         ("d", x**y * sp.log(x)),
         ("e", sp.Symbol("z") + x),
@@ -354,3 +354,14 @@ def test_an_evaluator_is_compiled_once():
     assert fn is not None
     assert kept.values({x: 1.0, y: 1.0}) == [("p", 2.0), ("q", 0.0)]
     assert kept._fn is fn
+
+
+def test_a_partial_numpy_cannot_give_is_compiled_alone_once(monkeypatch):
+    built = []
+    lambdify = sp.lambdify
+    monkeypatch.setattr(sp, "lambdify", lambda *a, **kw: built.append(a[1]) or lambdify(*a, **kw))
+    kept = cg._CompiledPartials([("p", sp.zeta(x)), ("q", x * y)])
+    for _ in range(3):
+        got = dict(kept.values({x: 2.0, y: 3.0}))
+        assert got == {"p": pytest.approx(math.pi**2 / 6, rel=1e-12), "q": 6.0}
+    assert len(built) == 3  # the two together, then each alone
