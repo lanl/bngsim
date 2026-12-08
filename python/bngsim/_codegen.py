@@ -11728,8 +11728,7 @@ def _functional_dfdp_terms(
         # hides. Empty ⇒ the derivative loop that reads it never runs.
         obs_volume_weights=_observable_volume_weights(data["species"], observables, _alias),
         bends_analytic=not has_conditions,
-        finite_names=frozenset(o["name"] for o in observables)
-        - frozenset(f["name"] for f in functions),
+        finite_names=frozenset(o["name"] for o in observables),
     )
 
     # A rule-generated network reuses one rate-law expression across many
