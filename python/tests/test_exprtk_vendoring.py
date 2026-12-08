@@ -11,6 +11,7 @@ upstream's header, byte for byte.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -98,15 +99,12 @@ def test_exprtk_vendor_metadata_matches_header():
     assert missing == []
 
 
-def test_taking_the_local_carries_out_gives_upstream_s_header(tmp_path):
-    """Reverse-apply each carry, last first, to a copy of the vendored header:
-    what is left must be upstream's header at the pinned commit, as VENDOR.json
-    records it. Offline: no upstream checkout is needed."""
+def _upstream_header(tmp_path: Path) -> bytes:
+    """The vendored header with each carry reverse-applied, last first."""
     git = shutil.which("git")
     if git is None:
         pytest.skip("git is not on PATH")
     metadata = json.loads(EXPRTK_VENDOR_METADATA.read_text())
-    header = metadata["files"]["header"]
     work = tmp_path / "tree"
     work.mkdir()
     shutil.copyfile(EXPRTK_HEADER, work / "exprtk.hpp")
@@ -124,7 +122,68 @@ def test_taking_the_local_carries_out_gives_upstream_s_header(tmp_path):
             text=True,
         )
         assert done.returncode == 0, f"{carry['patch']} does not come back out: {done.stderr}"
-    stock = (work / "exprtk.hpp").read_bytes()
+    return (work / "exprtk.hpp").read_bytes()
+
+
+def _vendor_script():
+    spec = importlib.util.spec_from_file_location(
+        "_vendor_exprtk_under_test", BNGSIM_ROOT / "scripts" / "vendor_exprtk.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_taking_the_local_carries_out_gives_upstream_s_header(tmp_path):
+    """What is left once the carries come out must be upstream's header at the
+    pinned commit, as VENDOR.json records it. Offline: no upstream checkout."""
+    header = json.loads(EXPRTK_VENDOR_METADATA.read_text())["files"]["header"]
+    stock = _upstream_header(tmp_path)
     assert len(stock) == header["upstream_bytes"]
     assert hashlib.sha256(stock).hexdigest() == header["upstream_sha256"]
     assert "BNGSIM LOCAL CARRY" not in stock.decode("utf-8")
+
+
+def test_the_refresh_rebuilds_the_vendored_header_and_its_record(tmp_path):
+    """vendor_exprtk.py, given upstream's header, writes back the vendored one
+    byte for byte, and finds no drift in VENDOR.json: the script's carry table
+    and the checked-in record agree."""
+    vendor = _vendor_script()
+    stock = _upstream_header(tmp_path)
+    carried = vendor.apply_local_carries(stock, "the pinned commit")
+    assert carried == EXPRTK_HEADER.read_bytes()
+    metadata = vendor.read_vendor_metadata()
+    drift = vendor.metadata_drift(
+        metadata, metadata["source"]["commit"], vendor.extract_header_metadata(carried), stock
+    )
+    assert drift == []
+    # The same check sees a record that names another upstream header.
+    tampered = json.loads(json.dumps(metadata))
+    tampered["files"]["header"]["upstream_sha256"] = "0" * 64
+    drift = vendor.metadata_drift(
+        tampered, metadata["source"]["commit"], vendor.extract_header_metadata(carried), stock
+    )
+    assert [d.split(":")[0] for d in drift] == ["files.header.upstream_sha256"]
+
+
+def test_a_carry_that_leaves_no_marker_stops_the_refresh(tmp_path, monkeypatch):
+    vendor = _vendor_script()
+    stock = _upstream_header(tmp_path)
+    carry = dict(vendor.LOCAL_CARRIES[0], marker="BNGSIM LOCAL CARRY 9999 (no such marker)")
+    monkeypatch.setattr(vendor, "LOCAL_CARRIES", (carry,))
+    with pytest.raises(RuntimeError, match="left no"):
+        vendor.apply_local_carries(stock, "the pinned commit")
+
+
+def test_a_carry_that_no_longer_applies_stops_the_refresh(tmp_path):
+    vendor = _vendor_script()
+    stock = _upstream_header(tmp_path)
+    # An upstream that has rewritten a line the patch deletes.
+    moved = stock.replace(
+        b"if (std::equal_to<T>()(T(0),c) && (details::e_mul == operation))",
+        b"if (details::is_true(T(0) == c) && (details::e_mul == operation))",
+        1,
+    )
+    assert moved != stock
+    with pytest.raises(RuntimeError, match="0001-bngsim-compute-a-constant-zero-operand"):
+        vendor.apply_local_carries(moved, "a moved upstream")
