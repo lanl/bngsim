@@ -80,7 +80,24 @@ inline void scatter_functional_observable_terms(NetworkModel &model, const doubl
             double A_j = 0.0;
             for (const auto &[k_idx, g_kj] : col.a_terms)
                 A_j += (g_kj * gv_j) * dbuf[k_idx];
-            double val = A_j * P;
+            // Issue #1825: where ∏R is 0, term A is 0. ∂func/∂x_j need not be
+            // finite there: the .net Hill law is func = Vmax·S^(h-1)/(Kh^h + S^h)
+            // times S, and ∂func/∂S holds (h-1)·S^(h-2), infinite at S = 0 for
+            // 1 < h < 2 and 0·inf at h = 1, so A_j·P read NaN where the law's
+            // slope is finite. The 0 is exact wherever func is finite at the
+            // point and equal to its limit as x_j rises from it: if ∏R is 0 by
+            // a reactant other than x_j, the rate is 0 all along x_j; if by x_j
+            // itself, the derivative of x_j^m·g(x_j) at 0 is the limit of
+            // x_j^(m-1)·g(x_j) there, which is term B. A func that is not finite
+            // there leaves term B non-finite, so a reactant's entry stays
+            // non-finite (another column's reads 0, but the rate func·∏R is
+            // itself not a number there, so the right-hand side stops on it). A
+            // func that jumps there is the exception: k·z^S with z = 0 is k at
+            // S = 0 (0^0 = 1) and 0 above it. Model.jacobian declines that
+            // law's analytical terms, but the compiled sensitivity right-hand
+            // side, which takes this rule too, reads its entry as -k where the
+            // rate's slope is 0 (and where A_j·P had read NaN).
+            double val = P != 0.0 ? A_j * P : 0.0;
             // Term B: func·∂(∏R)/∂x_j (mass-action product rule).
             if (col.is_reactant) {
                 double dP = static_cast<double>(col.mult_j);

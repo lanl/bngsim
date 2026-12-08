@@ -248,13 +248,16 @@ class SimulationError(BngsimError):
         solver_flag: str | None = None,
     ) -> None:
         # The engine raises a hard integrator failure with SUNDIALS' name for
-        # its flag ("CV_TOO_MUCH_ACC"), or "stalled" for a collapsed step, as
-        # data (issue #1702). A wrapper raised from it carries its code.
+        # its flag ("CV_TOO_MUCH_ACC"), "stalled" for a collapsed step, or
+        # "pole_crossed" for a step across a pole (issue #1339), as data (issue
+        # #1702). A wrapper raised from it carries its code.
         if solver_flag is not None and code is None:
             from bngsim._error_codes import SOLVER_FLAGS
 
             if solver_flag == "stalled":
                 code = "solver.stalled"
+            elif solver_flag == "pole_crossed":
+                code = "solver.pole_crossed"  # issue #1339, not a SUNDIALS flag
             else:
                 code = SOLVER_FLAGS.get(solver_flag, "solver.failed")
                 if details is None and solver_flag:

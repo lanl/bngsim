@@ -139,6 +139,7 @@ NOT_YET_PINNED: frozenset[str] = frozenset(
         "kFirstStepRoom",
         "kGolden",
         "kHeldProbeDoublings",
+        "kPoleBoxWorth",
         "kSensUnresolvableRelease",
         "kSlidesApart",
         "kStateSwitchHoldAfter",
@@ -653,14 +654,16 @@ def test_a_function_or_an_if_constexpr_is_not_a_constant():
     assert _audit_with(add=added) == []
 
 
-def test_a_declaration_gone_from_a_constant_declared_five_times_fails():
+def test_a_declaration_gone_from_a_constant_declared_many_times_fails():
     integrator, elsewhere = _tree()
     lines = integrator["src/cvode_simulator.cpp"].splitlines()
-    last = max(i for i, ln in enumerate(lines) if re.search(r"constexpr.*\bkMaxNamed\b", ln))
-    lines[last] = re.sub(r"\bconstexpr\b", "const", lines[last])
+    declared = [i for i, ln in enumerate(lines) if re.search(r"constexpr.*\bkMaxNamed\b", ln)]
+    assert len(declared) > 2, declared
+    lines[declared[-1]] = re.sub(r"\bconstexpr\b", "const", lines[declared[-1]])
     one_less = dict(integrator, **{"src/cvode_simulator.cpp": "\n".join(lines)})
     problems = audit(one_less, elsewhere, TABLE.read_text(encoding="utf-8"))
-    assert len(problems) == 1 and "`kMaxNamed` is declared 4 times" in problems[0], problems
+    expected = f"`kMaxNamed` is declared {len(declared) - 1} times"
+    assert len(problems) == 1 and expected in problems[0], problems
 
 
 @pytest.mark.parametrize(

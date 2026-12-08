@@ -1785,6 +1785,9 @@ class Simulator:
             # =1) already warmed the model at load, so this is then a no-op.
             if jacobian in ("auto", "analytical"):
                 model.prepare_analytical_jacobian()
+            # Issue #1339: the quotients every ODE run watches for a step across
+            # a pole, listed once per model as the Jacobian is.
+            model.prepare_pole_guards()
 
             # Automatic codegen, relocated from the SBML loader (GH #145 §4). It
             # triggers at/above BNGSIM_CODEGEN_THRESHOLD species, 0 by default, so every
@@ -2994,7 +2997,7 @@ class Simulator:
             # core receives; the *report* keeps it, because "seeded, zero here" and
             # "no seeding path" are different answers to a consumer (issue #155).
             opts.set_ic_param_sens([t for t in triples if t[2] != 0.0] or [(-1, 0, 0.0)])
-        return model._effective_ic_sensitivity(names)
+        return model._effective_ic_sensitivity_of((triples, injected), names)
 
     def _apply_crossing_stops(
         self, opts, t_start, t_end, model=None, sensitivities: bool | None = None
@@ -15736,9 +15739,10 @@ class SteadyStateResult:
         # GH #12 — observable/expression output sensitivities d(output)/dp at the
         # steady state, populated on a sensitivity run (empty otherwise). The
         # names + blocks parallel Result's: observable_names/expression_names
-        # label the rows, and expression_names is already filtered of the
-        # auto-generated _rateLawN functions by the pybind layer. Guarded with
-        # getattr for forward/backward compatibility with an older core.
+        # label the rows, already filtered by the pybind layer of the auto-generated
+        # _rateLawN functions and of bngsim's internal __bngsim_ observables and
+        # functions (issue #2239). Guarded with getattr for forward/backward
+        # compatibility with an older core.
         self._observable_names = list(getattr(core, "observable_names", []))
         self._expression_names = list(getattr(core, "expression_names", []))
         self._observable_sensitivity = _ss_output_sens_block(core, "observable_sensitivity_data")
@@ -15794,8 +15798,10 @@ class SteadyStateResult:
     def observable_names(self) -> list[str]:
         """Observable names labelling the observable output-sensitivity rows.
 
-        Populated on a sensitivity run (``sensitivity_params=[...]``); empty
-        otherwise. Provided for parity with :attr:`bngsim.Result.observable_names`.
+        Set on every solve (issue #247); the rows it labels are filled on a
+        sensitivity run (``sensitivity_params=[...]``). Provided for parity with
+        :attr:`bngsim.Result.observable_names`, and filtered as it is: bngsim's
+        internal ``__bngsim_`` observables are left out.
         """
         return self._observable_names
 
@@ -15804,8 +15810,10 @@ class SteadyStateResult:
         """Expression (global-function) names for the expression rows.
 
         Bare, user-facing names (the auto-generated ``_rateLawN`` intermediates
-        are filtered out, matching :attr:`bngsim.Result.expression_names`).
-        Populated on a sensitivity run; empty otherwise.
+        and bngsim's internal ``__bngsim_`` functions are filtered out, matching
+        :attr:`bngsim.Result.expression_names`).
+        Set on every solve (issue #247); the rows they label are filled on a
+        sensitivity run.
         """
         return self._expression_names
 

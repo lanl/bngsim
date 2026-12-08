@@ -155,6 +155,7 @@ class Model:
         "_jac_derive_sec",
         "_jac_attempted",
         "_jac_decline",
+        "_pole_guards_set",
         "_net_path",
         "_ssa_issues",
         "_ar_report_map",
@@ -345,6 +346,10 @@ class Model:
         # Issues #506/#538: why the attempt declined, {"kind", "reason", ...}, for
         # analytical_jacobian_status and analytical_jacobian_decline.
         self._jac_decline: dict | None = None
+        # Issue #1339: whether prepare_pole_guards() has listed the quotients an
+        # ODE run watches for a step across a pole, once per model; a clone
+        # carries both the guards (the C++ clone copies them) and this.
+        self._pole_guards_set: bool = False
         # Set by Model.from_net: the .net file the model was loaded from.
         # Provenance only since #803: every backend reads the built model. It
         # used to select the .net codegen path (kept for "issue #15's
@@ -1775,6 +1780,34 @@ class Model:
             }
         return bool(self._core.analytical_jacobian_complete)
 
+    def prepare_pole_guards(self) -> int:
+        """List the quotients an ODE run watches for a step across a pole
+        (issue #1339), at most once, and return how many there are.
+
+        A rate law with a denominator over the state, ``k*X/(1 + X)``, has a
+        pole where the denominator is 0, and the solution of a run carried to
+        it ends there. CVODE can step across it without evaluating anything
+        non-finite; the run is refused instead (code ``solver.pole_crossed``).
+        The module docstring of ``bngsim._pole_guards`` says what is listed and
+        what is not. Every ODE solve calls this at its setup; call it before
+        :meth:`clone` to list them once for every clone.
+        """
+        if not self._pole_guards_set:
+            self._pole_guards_set = True
+            # A model with no functions has no functional rate law to divide.
+            if self._core.n_functions > 0:
+                from bngsim._pole_guards import pole_guards
+
+                try:
+                    guards = [g.as_spec() for g in pole_guards(self._core)]
+                except Exception as e:
+                    # The listing is a reading of the model's text, and a model
+                    # it cannot read runs as it did before, unwatched.
+                    logger.debug("pole guards skipped: %s", e)
+                    guards = []
+                self._core.set_pole_guards(guards)
+        return len(self._core.pole_guards)
+
     @property
     def analytical_jacobian_status(self) -> str:
         """Whether the model carries a complete analytical Jacobian, in words.
@@ -1923,6 +1956,8 @@ class Model:
         # solve — hence warm-before-clone for parallel fitting, GH #145 §3).
         m._jac_attempted = self._jac_attempted
         m._jac_decline = dict(self._jac_decline) if self._jac_decline is not None else None
+        # Issue #1339: the C++ clone above copied the pole guards.
+        m._pole_guards_set = self._pole_guards_set
         # GH #97: same warm-clone reasoning for the #198 output-sens analysis — a
         # clone has the parent's structure, so re-running its sympy would be N×
         # waste in parallel fitting. Shared by reference (the analysis is
@@ -2823,7 +2858,7 @@ class Model:
         else:
             row = declared
             if row is None:
-                row = self._effective_ic_sensitivity().get(name)
+                row = self._effective_ic_sensitivity_of(self._ic_sensitivity_triples()).get(name)
             self.set_concentration(name, value)
             # Declared even where it is empty: a sum that lands back on the
             # species' initial value would otherwise put that IC's row back.
@@ -3185,17 +3220,18 @@ class Model:
         refusal = logical_word_symbols_refusal(self._core)
         if refusal is not None:
             raise SensitivityUnsupportedError(refusal)
-        return self._effective_ic_sensitivity(params)
+        return self._effective_ic_sensitivity_of(self._ic_sensitivity_triples(), params)
 
-    def _effective_ic_sensitivity(
-        self, params: Iterable[str] | None = None
+    def _effective_ic_sensitivity_of(
+        self,
+        seeding: tuple[list[tuple[int, int, float]], bool],
+        params: Iterable[str] | None = None,
     ) -> dict[str, dict[str, float]]:
-        """:meth:`effective_ic_sensitivity` without its refusal, for the callers
-        inside BNGsim: :meth:`add_concentration`, which keeps the row on a plain
-        write too, and the seeding of a sensitivity run, which has made the
-        refusal already."""
+        """:meth:`effective_ic_sensitivity` of triples already worked out, for
+        the run that has just seeded from them, and without its refusal, for
+        :meth:`add_concentration`, which keeps the row on a plain write too."""
         wanted = set(self.param_names if params is None else params)
-        triples, injected = self._ic_sensitivity_triples()
+        triples, injected = seeding
         species, pnames = self.species_names, self.param_names
         out: dict[str, dict[str, float]] = {}
         if injected:

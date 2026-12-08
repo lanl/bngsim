@@ -551,6 +551,13 @@ struct NetworkModel::Impl {
     // integrator behaves byte-identically to pre-#72.
     std::vector<int> discontinuity_trigger_expr_idx;
 
+    // The quotients an ODE run watches for a step across a pole (issue #1339),
+    // set after build() by set_pole_guards() (Python-driven). Plain programs
+    // over state, observables and parameters by index, with no evaluator ids,
+    // so clone() copies them as they are.
+    std::vector<PoleGuard> pole_guards;
+    std::uint64_t pole_guards_version = 0;
+
     // User-visible diagnostics produced while loading a model.
     std::vector<std::string> load_warnings;
 

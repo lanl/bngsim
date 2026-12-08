@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from bngsim._model import Model
+from bngsim._result import _is_internal_name
 from bngsim._simulator import Simulator
 
 if TYPE_CHECKING:
@@ -340,8 +341,13 @@ class ReactionKernel:
 
     @property
     def observable_names(self) -> list[str]:
-        """Observable names, in the order of :meth:`observables`."""
-        return self._sim.model.observable_names
+        """Observable names, in the order of :meth:`observables`.
+
+        As a run's result reports them: bngsim's internal ``__bngsim_``
+        observables (a legacy ``.net`` Sat/Hill law's rewrite, issues #61 and
+        #2239), which the model keeps, are left out.
+        """
+        return [n for n in self._sim.model.observable_names if not _is_internal_name(n)]
 
     @property
     def n_species(self) -> int:
@@ -350,8 +356,8 @@ class ReactionKernel:
 
     @property
     def n_observables(self) -> int:
-        """Number of observables."""
-        return self._sim.model.n_observables
+        """Number of observables (length of :meth:`observables`)."""
+        return len(self.observable_names)
 
     @property
     def time(self) -> float:

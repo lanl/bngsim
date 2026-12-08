@@ -139,6 +139,9 @@ NetworkModel NetworkModel::clone() const {
     copy.impl_->functions = impl_->functions;
     copy.impl_->has_functions = impl_->has_functions;
     copy.impl_->current_time = impl_->current_time;
+    // Issue #1339: indices, no evaluator ids, so copied as they are.
+    copy.impl_->pole_guards = impl_->pole_guards;
+    copy.impl_->pole_guards_version = impl_->pole_guards_version;
 
     // Carry-over sensitivity state (GH #210): a clone is a faithful snapshot of
     // the live species/current_time state copied just above, so it must carry
@@ -1216,6 +1219,55 @@ int NetworkModel::n_discontinuity_triggers() const {
 const std::vector<int> &NetworkModel::discontinuity_triggers() const {
     return impl_->discontinuity_trigger_expr_idx;
 }
+
+// Issue #1339. A program that would read past this model's state, observables
+// or parameters, or leave its stack other than one deep, is refused before a
+// run evaluates it: Python compiles them (bngsim._pole_guards), so a refusal
+// here is a bug there.
+void NetworkModel::set_pole_guards(std::vector<PoleGuard> guards) {
+    const int n_state = n_species();
+    const int n_obs = n_observables();
+    const int n_par = n_parameters();
+    const auto check = [&](const std::vector<PoleGuardOp> &program, std::size_t g,
+                           const char *part) {
+        long depth = 0;
+        for (const PoleGuardOp &op : program) {
+            const bool push = op.kind >= PoleGuardOp::Const && op.kind <= PoleGuardOp::Param;
+            const bool binary = (op.kind >= PoleGuardOp::Add && op.kind <= PoleGuardOp::Pow) ||
+                                op.kind == PoleGuardOp::Min || op.kind == PoleGuardOp::Max;
+            const bool unary = op.kind == PoleGuardOp::Neg ||
+                               (op.kind >= PoleGuardOp::Exp && op.kind <= PoleGuardOp::Abs);
+            const bool ok_index =
+                (op.kind != PoleGuardOp::Observable || (op.index >= 0 && op.index < n_obs)) &&
+                (op.kind != PoleGuardOp::Species || (op.index >= 0 && op.index < n_state)) &&
+                (op.kind != PoleGuardOp::Param || (op.index >= 0 && op.index < n_par));
+            if ((!push && !binary && !unary) || !ok_index || (binary && depth < 2) ||
+                (unary && depth < 1)) {
+                throw std::invalid_argument("set_pole_guards: guard " + std::to_string(g) + "'s " +
+                                            part + " is not a program over this model");
+            }
+            depth += push ? 1 : (binary ? -1 : 0);
+        }
+        if (depth != 1) {
+            throw std::invalid_argument("set_pole_guards: guard " + std::to_string(g) + "'s " +
+                                        part + " does not leave one value");
+        }
+    };
+    for (std::size_t g = 0; g < guards.size(); ++g) {
+        check(guards[g].numerator, g, "numerator");
+        check(guards[g].denominator, g, "denominator");
+        for (const auto &rate : guards[g].rates)
+            if (!rate.empty())
+                check(rate, g, "rate");
+    }
+    static std::atomic<std::uint64_t> sets{0};
+    impl_->pole_guards = std::move(guards);
+    impl_->pole_guards_version = ++sets;
+}
+
+const std::vector<PoleGuard> &NetworkModel::pole_guards() const { return impl_->pole_guards; }
+
+std::uint64_t NetworkModel::pole_guards_version() const { return impl_->pole_guards_version; }
 
 const std::vector<Species> &NetworkModel::species() const { return impl_->species; }
 const std::vector<Reaction> &NetworkModel::reactions() const { return impl_->shared->reactions; }
