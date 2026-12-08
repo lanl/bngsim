@@ -370,6 +370,11 @@ class TestSimulatorCodegenRouting:
                 # double exercises codegen routing only, so it is a no-op here.
                 return False
 
+            def prepare_pole_guards(self):
+                # Issue #1339: the ODE-solve setup lists the quotients it watches
+                # for a pole; a no-op here for the same reason.
+                return 0
+
         class DummyCvodeSimulator:
             def __init__(self, core):
                 self.core = core

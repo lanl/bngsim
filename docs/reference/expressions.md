@@ -167,6 +167,11 @@ conversion runs after model symbols are resolved, so it cannot pick up the
 symbol. The bare words `and` and `or` then mean the model's symbol, so in that
 model write the operators as `&&` and `||`, the form BNG2.pl emits.
 
+Forward sensitivity is refused for a model with a symbol named `and`, `or`,
+`nand`, `nor` or `xor`, with a `SensitivityUnsupportedError` that names the
+symbol: the sensitivity code reads those words as operators. Plain runs are not
+affected. Rename the symbol to compute sensitivities.
+
 ## Case Sensitivity
 
 BNGsim treats all identifiers as **case-sensitive**. Parameters `k3` and `K3`

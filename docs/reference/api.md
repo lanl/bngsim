@@ -309,7 +309,7 @@ Properties:
 - **`unconverged_pure_sinks`** — `list[str]`; on a *failed* solve, the write-only accumulators that were in the test and are carrying flux — i.e. the residual has a structural floor, not a slow tail. Empty otherwise
 - **`sensitivity`** — `ndarray (n_species, n_params)` species `dY_ss/dp` (or `None` if no `sensitivity_params`)
 - **`sensitivity_params`** — `list[str]`
-- **`observable_names`**, **`expression_names`** — `list[str]` labeling the output-sensitivity rows (populated on a sensitivity run; `expression_names` filters the auto-generated `_rateLawN` functions, matching `Result`)
+- **`observable_names`**, **`expression_names`** — `list[str]` labeling the output-sensitivity rows (set on every solve, the rows filled on a sensitivity run; both leave out bngsim's internal `__bngsim_` observables and functions, and `expression_names` filters the auto-generated `_rateLawN` functions, matching `Result`)
 - **`sensitivities_observables`** — `ndarray (n_observables, n_params)` exact `d(observable)/dp`
 - **`sensitivities_expressions`** — `ndarray (n_expressions, n_params)` `d(function)/dp` total derivative (state chain + explicit `∂func/∂p`)
 - **`rhs_backend`**, **`sens_jacobian_source`**, **`sens_dfdp_source`**, **`sens_output_source`** — which numerical path each piece took. `sens_output_source` (issues #75, #1002) is `"codegen"` / `"partial"` / `"none"` for the `d(function)/dp` block: the compiled `bngsim_codegen_output_sens` chain rule answered every function, some of them, or none. A function it does not answer is a NaN row, refused by name by `output_sensitivities`; it is not differenced

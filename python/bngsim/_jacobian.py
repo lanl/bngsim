@@ -816,6 +816,88 @@ def _fmod_as_mod(sp):
     return cls
 
 
+# What sympy's parser writes for a number. ``parse_expr`` turns ``2`` into the
+# call ``Integer(2)`` and ``2.5`` into ``Float('2.5')`` (and ``2j`` into
+# ``Integer(2)*I``), then evaluates that text with the caller's ``local_dict``,
+# which binds every model symbol by name. A model symbol named ``Integer`` or
+# ``Float`` therefore took the call's place, and the parse raised "'Symbol'
+# object is not callable": an initial value ``A0 = 2*Integer + 0.5*Integer``
+# lost its chain rule and seeded a column of exact zeros (issue #1801), and a
+# rate law over such a name lost the analytic sensitivity right-hand side. The
+# number is written as a call of a private name instead, so the model's symbol
+# keeps its own name, and every reader that looks it up by that name finds it.
+# The same goes for the ``Symbol('x')`` and ``Function('ceil')`` calls sympy
+# writes around a name it has no binding for: an initial value
+# ``2*Function + ceil(c)`` seeded zeros the same way.
+_PRIVATE_NUMBER_CALLS = {"Float": "_bngsim_Float", "Integer": "_bngsim_Integer", "I": "_bngsim_I"}
+_PRIVATE_NAME_CALLS = {"Symbol": "_bngsim_Symbol", "Function": "_bngsim_Function"}
+_sympy_parse_cache: dict = {}
+
+
+def sympy_parse(text: str, local_dict: dict):
+    """``parse_expr(text, local_dict=local_dict, evaluate=True)``, with each
+    number and each unbound name written as a call no model symbol can capture
+    (issue #1801).
+
+    Adds the private names to ``local_dict``, which every caller builds for
+    the one parse."""
+    import sympy as sp
+    from sympy.parsing.sympy_parser import parse_expr
+
+    transformations = _sympy_parse_cache.get("transformations")
+    if transformations is None:
+        from tokenize import NAME, NUMBER, OP
+
+        from sympy.parsing.sympy_parser import (
+            auto_number,
+            auto_symbol,
+            standard_transformations,
+        )
+
+        def private_auto_number(tokens, local, global_):
+            out = []
+            for token in tokens:
+                if token[0] != NUMBER:
+                    out.append(token)
+                    continue
+                # sympy's own transformation, on the number alone, so the text
+                # it writes stays sympy's; only the names it calls are changed.
+                for kind, value in auto_number([token], local, global_):
+                    if kind == NAME:
+                        value = _PRIVATE_NUMBER_CALLS.get(value, value)
+                    out.append((kind, value))
+            return out
+
+        def private_auto_symbol(tokens, local, global_):
+            # sympy writes an unbound name as the four tokens Symbol ( 'x' ),
+            # and a model symbol named Symbol stays one NAME token, never
+            # followed by ( and a quoted name, so only sympy's call is renamed.
+            out = auto_symbol(tokens, local, global_)
+            for i in range(len(out) - 2):
+                kind, value = out[i]
+                if (
+                    kind == NAME
+                    and value in _PRIVATE_NAME_CALLS
+                    and out[i + 1] == (OP, "(")
+                    and out[i + 2][0] == NAME
+                    and out[i + 2][1][:1] in ("'", '"')
+                ):
+                    out[i] = (NAME, _PRIVATE_NAME_CALLS[value])
+            return out
+
+        replace = {auto_number: private_auto_number, auto_symbol: private_auto_symbol}
+        transformations = tuple(replace.get(t, t) for t in standard_transformations)
+        _sympy_parse_cache["transformations"] = transformations
+    local_dict.update(
+        _bngsim_Float=sp.Float,
+        _bngsim_Integer=sp.Integer,
+        _bngsim_I=sp.I,
+        _bngsim_Symbol=sp.Symbol,
+        _bngsim_Function=sp.Function,
+    )
+    return parse_expr(text, local_dict=local_dict, transformations=transformations, evaluate=True)
+
+
 def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = False):
     """Parse an ExprTk rate-law string into a sympy expression, or ``None``.
 
@@ -833,7 +915,6 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
     not bound here: a caller that differentiates a bend asks for ``bends``."""
     try:
         import sympy as sp
-        from sympy.parsing.sympy_parser import parse_expr
     except ImportError:
         return None
 
@@ -895,7 +976,7 @@ def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = Fal
             s = re.sub(rf"\b{re.escape(ident)}\b", alias_of[ident], s)
 
     try:
-        parsed = parse_expr(s, local_dict=local, evaluate=True)
+        parsed = sympy_parse(s, local)
     except Exception:
         return None
     # A law that also holds a name against a bracket (`0.5Atot(2)`, `j[2]`)

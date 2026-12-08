@@ -562,6 +562,17 @@ class NetworkModel {
     // callers pass terms for every Functional reaction.
     bool set_functional_jacobian(const std::vector<FunctionalJacobianInput> &terms);
 
+    // The quotients of the right-hand side an ODE run watches for a step across
+    // a pole (issue #1339; PoleGuard). Python lists them (bngsim._pole_guards)
+    // and sets them once, at the first ODE run's setup; each program is checked
+    // against this model here, and a set that does not fit is refused whole.
+    // clone() carries them. Empty for a model with none, which an ODE run
+    // integrates as before. pole_guards_version() names the set: no two sets
+    // given in a process have the same, and 0 is the set a model starts with.
+    void set_pole_guards(std::vector<PoleGuard> guards);
+    const std::vector<PoleGuard> &pole_guards() const;
+    std::uint64_t pole_guards_version() const;
+
     // Why the last set_functional_jacobian call declined, if it did (issue
     // #534): the kind of refusal and — for the self-check's verdicts — the
     // probe, the entry ∂f[row]/∂x[col] and both values, which used to exist

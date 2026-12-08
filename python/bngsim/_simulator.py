@@ -1785,6 +1785,9 @@ class Simulator:
             # =1) already warmed the model at load, so this is then a no-op.
             if jacobian in ("auto", "analytical"):
                 model.prepare_analytical_jacobian()
+            # Issue #1339: the quotients every ODE run watches for a step across
+            # a pole, listed once per model as the Jacobian is.
+            model.prepare_pole_guards()
 
             # Automatic codegen, relocated from the SBML loader (GH #145 §4). It
             # triggers at/above BNGSIM_CODEGEN_THRESHOLD species, 0 by default, so every
@@ -1994,6 +1997,8 @@ class Simulator:
         self._raise_if_unknown_sensitivity_names(
             model, self._sensitivity_params, self._sensitivity_ic
         )
+        if self._sensitivity_params or self._sensitivity_ic:
+            self._raise_if_logical_word_symbols(model)
 
         # Forward sensitivity REQUIRES an analytical codegen sensitivity RHS
         # (GH #214 follow-up): the interpreted path finite-differences the whole
@@ -2336,6 +2341,18 @@ class Simulator:
             f"their effect is already carried through the chain rule by the "
             f"primaries underneath."
         )
+
+    @staticmethod
+    def _raise_if_logical_word_symbols(model: Model) -> None:
+        """Refuse forward sensitivity on a model with a symbol named like a
+        word-form logical operator: ``and``, ``or``, ``nand``, ``nor`` or ``xor``
+        (issue #1806). The reason is
+        :func:`~bngsim._switch_sensitivity.logical_word_symbols_refusal`."""
+        from bngsim._switch_sensitivity import logical_word_symbols_refusal
+
+        reason = logical_word_symbols_refusal(model._core)
+        if reason is not None:
+            raise SensitivityUnsupportedError(reason)
 
     def _raise_if_compartment_size_params(self, param_names: list[str]) -> None:
         """Refuse a forward-sensitivity column for an **unwritable** compartment size.
@@ -2980,7 +2997,7 @@ class Simulator:
             # core receives; the *report* keeps it, because "seeded, zero here" and
             # "no seeding path" are different answers to a consumer (issue #155).
             opts.set_ic_param_sens([t for t in triples if t[2] != 0.0] or [(-1, 0, 0.0)])
-        return model.effective_ic_sensitivity(names)
+        return model._effective_ic_sensitivity_of((triples, injected), names)
 
     def _apply_crossing_stops(
         self, opts, t_start, t_end, model=None, sensitivities: bool | None = None
@@ -9770,6 +9787,10 @@ class Simulator:
             )
             t_span = (t_start, t_end)
 
+        # Issue #1806 — the constructor's refusal, for a Simulator made without
+        # sensitivity_params.
+        self._raise_if_logical_word_symbols(self._model)
+
         # Determine parameter list
         all_param_names = self._model.param_names
         if params is not None and not isinstance(params, str):
@@ -10894,6 +10915,7 @@ class Simulator:
             # the sizes whose write is refused. (Of x(0), a steady state keeps
             # only its conserved totals, whose seed is handed over below, issue
             # #704; the ∂f/∂V half is the one in play here, and it is complete.)
+            self._raise_if_logical_word_symbols(self._model)
             self._raise_if_compartment_size_params(list(sensitivity_params))
             self._raise_if_folded_at_load_params(list(sensitivity_params))
             # Issue #329 — a function's backing slot is refused here for the
@@ -15717,9 +15739,10 @@ class SteadyStateResult:
         # GH #12 — observable/expression output sensitivities d(output)/dp at the
         # steady state, populated on a sensitivity run (empty otherwise). The
         # names + blocks parallel Result's: observable_names/expression_names
-        # label the rows, and expression_names is already filtered of the
-        # auto-generated _rateLawN functions by the pybind layer. Guarded with
-        # getattr for forward/backward compatibility with an older core.
+        # label the rows, already filtered by the pybind layer of the auto-generated
+        # _rateLawN functions and of bngsim's internal __bngsim_ observables and
+        # functions (issue #2239). Guarded with getattr for forward/backward
+        # compatibility with an older core.
         self._observable_names = list(getattr(core, "observable_names", []))
         self._expression_names = list(getattr(core, "expression_names", []))
         self._observable_sensitivity = _ss_output_sens_block(core, "observable_sensitivity_data")
@@ -15775,8 +15798,10 @@ class SteadyStateResult:
     def observable_names(self) -> list[str]:
         """Observable names labelling the observable output-sensitivity rows.
 
-        Populated on a sensitivity run (``sensitivity_params=[...]``); empty
-        otherwise. Provided for parity with :attr:`bngsim.Result.observable_names`.
+        Set on every solve (issue #247); the rows it labels are filled on a
+        sensitivity run (``sensitivity_params=[...]``). Provided for parity with
+        :attr:`bngsim.Result.observable_names`, and filtered as it is: bngsim's
+        internal ``__bngsim_`` observables are left out.
         """
         return self._observable_names
 
@@ -15785,8 +15810,10 @@ class SteadyStateResult:
         """Expression (global-function) names for the expression rows.
 
         Bare, user-facing names (the auto-generated ``_rateLawN`` intermediates
-        are filtered out, matching :attr:`bngsim.Result.expression_names`).
-        Populated on a sensitivity run; empty otherwise.
+        and bngsim's internal ``__bngsim_`` functions are filtered out, matching
+        :attr:`bngsim.Result.expression_names`).
+        Set on every solve (issue #247); the rows they label are filled on a
+        sensitivity run.
         """
         return self._expression_names
 

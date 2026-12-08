@@ -59,6 +59,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -66,12 +67,14 @@
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
@@ -111,10 +114,15 @@ thread_local bool g_probing_step_order = false;
 // that, which the run raises itself, so both handlers drop what CVODE says from
 // then until the next run starts (CvodeSimulator::run clears it).
 thread_local bool g_rhs_ended_call = false;
+// Set where the pole watch refused the run (issue #1339; PoleGuardWatch). What
+// CVODE says of the call that ended, "the user-provide EwtSet function failed",
+// is that refusal, which the run raises itself, so both handlers drop it.
+// Cleared where a run starts, with g_rhs_ended_call.
+thread_local bool g_pole_ended_call = false;
 
 static void log_all_but_a_batch_spent(int line, const char *func, const char *file, const char *msg,
                                       SUNErrCode err_code, void *err_user_data, SUNContext sunctx) {
-    if (g_rhs_ended_call) {
+    if (g_rhs_ended_call || g_pole_ended_call) {
         return;
     }
     if (err_code == CV_TOO_MUCH_WORK && func != nullptr && std::strcmp(func, "CVode") == 0) {
@@ -129,7 +137,7 @@ static void log_all_but_a_batch_spent(int line, const char *func, const char *fi
 static void log_all_but_an_order_probe(int line, const char *func, const char *file,
                                        const char *msg, SUNErrCode err_code, void *err_user_data,
                                        SUNContext sunctx) {
-    if (g_rhs_ended_call || (g_probing_step_order && err_code == CV_BAD_K)) {
+    if (g_rhs_ended_call || g_pole_ended_call || (g_probing_step_order && err_code == CV_BAD_K)) {
         return;
     }
     SUNLogErrHandlerFn(line, func, file, msg, err_code, err_user_data, sunctx);
@@ -436,6 +444,9 @@ struct NonFiniteWitness {
     int sens_ic_index = -1;       // which initial-condition column, when it is one
     std::vector<int> sens_rows;   // species rows of that column that were non-finite
     int sens_dfdp_nonfinite = -1; // 1 the ∂f/∂p half is non-finite, 0 it is finite, -1 unknown
+    // A slot inside its atol below 0 that the sensitivity RHS did not read at 0,
+    // because an assignment put it there (issue #1470); -1 for none.
+    int sens_assigned_in_band = -1;
 
     // First one wins: the earliest excursion is the one that explains the rest,
     // and re-capturing would keep overwriting it with the collapsed steps that
@@ -703,6 +714,1205 @@ struct StateSwitchHold {
 constexpr char kFarAtStepStart = 1;
 constexpr char kAtPole = 2;
 constexpr char kCarriedToOverflow = 3;
+
+// ─── A step across a pole (issue #1339) ──────────────────────────────────────
+//
+// A quotient N/D of the right-hand side whose denominator reads the state has a
+// pole where D is 0 (PoleGuard). A run carried to it ends there, and CVODE need
+// not land on it to pass it: its steps straddle it, from a state where D is
+// small and of one sign to one where it is of the other and the law is finite
+// again. X' = 10·X/(1 + X) - 1e-6 from X = 0, whose solution reaches the pole
+// at X = -1 by t = 1.51 and ends there, came back X(3) = -6.5e16 on the
+// difference-quotient Jacobian and +2.0e26 on the closed-form one, with no
+// error. Nothing it evaluated was non-finite, so neither the GH #135 clamp nor
+// the refusal of a run carried onto a pole (followed_below_zero, #1354) saw it.
+//
+// So D's sign is read at the end of each step CVODE accepts, in the order of
+// time. Where it changes between two of them, D is 0 on the step between, and
+// the run is refused if a rate law that reads the quotient grows without bound
+// there (pole_crossed): it stepped across a pole of the right-hand side. A zero
+// of D need not be one. A gating rate's V + 55 is 0 where its
+// 1 - exp(-(V + 55)/10) is, and k·S·(1 - P/(S·Keq)) and 1/(1 + (K/S)^2) stay
+// finite as S nears 0; there the run goes on. Reading the numerator's sign at
+// the step's two ends in its place missed S/(Km + S) with a small Km, whose S
+// changed sign with Km + S, and refused 1/(1 + (K/S)^2), whose 1 did not.
+//
+// A sign counts where the run resolves it: where it holds with each slot
+// anywhere within the run's tolerance of its value (1/ewt, CVODE's own
+// rtol·|x| + atol), as interval arithmetic shows (pole_resolved_sign). A
+// species depleted to rounding noise dithers about 0 where the exact solution
+// keeps it above: Keq·FBP below DHAP·GAP in an aldolase law changed sign where
+// FBP was -7e-17 at atol 1e-9 (MODEL2112290001), and a run whose trajectory
+// was right was refused. So a change of D's sign inside that box is held,
+// against the sign before it, until D leaves the box on the other side (a
+// crossing) or comes back (none). Past the pole of the run above X was
+// -1.00004, 40 tolerances beyond it.
+//
+// A D is read only where the state has left a box it is shown to keep its sign
+// in, by interval arithmetic (pole_certify): a model's denominators are mostly
+// far from 0, and the steps inside such a box cost a scan of the slots D
+// reads. Most keep a sign wherever the species they read are at or above 0
+// (Km + S, 1 + X, with Km > 0), and their box is that orthant; one that does
+// not (K - S, a rate-rule variable, a conserved total less its parts) gets a
+// box about the state it is read at, where one is shown and not soon left.
+// The programs are read as one graph (PolePlan), each operation once wherever
+// they share it, and one of parameters alone once a restart: their rate laws
+// inlined, a glycolysis model's twenty quotients ran to 4,300 operations, and
+// read one by one at each step, three of them made a compiled run twice as
+// long. Primed where CVODE has taken no step since it was (re)initialized: the
+// run's start, and each restart, whose state and parameters an event may have
+// moved.
+//
+// The watch is the run's error-weight function (cvode_watched_ewt), which CVODE
+// calls with the state at the end of each step it accepts, before it takes the
+// next, and at its start. It sets the weights as CVODE's own rule does, by the
+// same N_Vector operations in the same order (pole_watch_weights), so a run
+// that crosses no pole takes the steps it took unwatched, to the bit; and it
+// costs nothing at an output time, which a root, read there too, did: a root
+// that never fired made a compiled run with 1,001 rows a fifth slower. The
+// refusal is that function failing, which ends the CVode call at once
+// (CV_ILL_INPUT), with the reason in `refusal`. A step past the last row, or
+// past an event that ends its segment, is not read: a crossing inside it, with
+// the row or the event too, is not seen (near a pole CVODE's steps are tiny).
+
+// What the watch reads of a model's guards, the same at each run, and built
+// once for the guards the model has (CvodeSimulator::Impl::pole_plan_now). Per
+// guard, the slots its denominator reads that the run moves (not fixed); and
+// the slots any guard's program reads.
+struct PolePlan {
+    std::vector<std::vector<int>> moving;
+    std::vector<int> touched;
+    // The guards' programs as the watch reads them (pole_lower), as one graph
+    // (pole_graph_add): each operation a node, once wherever two programs, or
+    // two places in one, compute it, its operands before it; and whether a node
+    // reads constants and parameters alone (fixed). Per guard: the roots of its
+    // two programs, and the nodes each reads but the fixed ones, in order.
+    struct Node {
+        int kind;
+        int index;
+        double value;
+        int a;
+        int b;
+    };
+    std::vector<Node> nodes;
+    std::vector<char> node_fixed;
+    std::vector<int> num_root;
+    std::vector<int> den_root;
+    std::vector<std::vector<int>> num_reads;
+    std::vector<std::vector<int>> den_reads;
+    // Per guard, the rate of each reaction that reads its quotient
+    // (PoleGuard::rates) as a root of the graph and the nodes it reads, -1 and
+    // none for one that is no program; and the slots any guard's programs or
+    // rates read, which the watch keeps the last point's values of.
+    std::vector<std::vector<int>> rate_root;
+    std::vector<std::vector<std::vector<int>>> rate_reads;
+    std::vector<int> kept;
+};
+
+struct PoleGuardWatch {
+    const NetworkModel *model = nullptr;
+    void *cvode_mem = nullptr;
+    // The run's error-weight rule, as CVODE's own would apply it: rtol·|y| plus
+    // `atol`, or the vector `vabstol` where there is one, with `atolmin0` where
+    // an atol is 0; or the tracking rule (issue #213) where `tracking` is set.
+    double rtol = 0.0;
+    double atol = 0.0;
+    N_Vector vabstol = nullptr;
+    bool atolmin0 = false;
+    const AtolTracking *tracking = nullptr;
+    N_Vector scratch = nullptr;
+    // What it reads of the model's guards (PolePlan).
+    const PolePlan *plan = nullptr;
+    // nonneg_clamp_mask_of(model): the slots rounding alone takes below 0.
+    std::vector<char> mask;
+    // Per guard, its denominator's sign at the last point read, 0 for none.
+    std::vector<signed char> last;
+    // The value of each node of the plan's graph, and the point it holds it
+    // for, numbered by `clock`: a node of constants and parameters alone is
+    // valued where the watch is primed, any other once at a point, as a guard
+    // first asks for it.
+    std::vector<double> node_value;
+    std::vector<std::uint64_t> node_at;
+    std::uint64_t clock = 0;
+    // Each node's interval, where the watch last bounded one (pole_graph_interval).
+    std::vector<std::pair<double, double>> node_iv;
+    // A bound on the rounding error of each node's value, and the point it
+    // holds it for (pole_graph_error).
+    std::vector<double> node_err;
+    std::vector<std::uint64_t> node_err_at;
+    // Per guard: the box its denominator is shown to keep `last`'s sign in (a
+    // bound on each moving slot it bounds), with that sign, 0 for no box; the
+    // sign it keeps wherever the masked slots are at or above 0, 0 for none;
+    // after a box could not be shown, or was soon left, the points to wait
+    // before trying again and the wait after that; and the point its box was
+    // shown at (`checks` then, -1 for the orthant). `checks`: the points read.
+    struct Bound {
+        int slot;
+        double lo;
+        double hi;
+    };
+    std::vector<std::vector<Bound>> region;
+    std::vector<signed char> region_sign;
+    std::vector<signed char> orthant;
+    std::vector<int> cert_skip;
+    std::vector<int> cert_wait;
+    std::vector<long> cert_at;
+    long checks = 0;
+    // The values at the last point of the slots the plan keeps.
+    std::vector<double> last_y;
+    double last_t = std::numeric_limits<double>::quiet_NaN();
+    // Per guard, while its denominator reads a sign other than `last` that the
+    // run does not resolve: set, with the point before the first such one (its
+    // time, D there, and the state there in the slots the plan keeps).
+    std::vector<char> pending;
+    std::vector<double> then_t;
+    std::vector<double> then_d;
+    std::vector<std::vector<double>> then_y;
+    bool primed = false;
+    // A point on a step, where pole_crossed reads the programs, and the point
+    // on it where a denominator is 0.
+    std::vector<double> on_step;
+    std::vector<double> zero;
+    // Each slot's interval in the box a bound is read over (pole_resolved_sign,
+    // pole_certify), and its tolerance, from the error weights at a point where
+    // a guard is read.
+    std::vector<std::pair<double, double>> box;
+    std::vector<double> tol;
+    std::string refusal;
+
+    PoleGuardWatch() = default;
+    PoleGuardWatch(const PoleGuardWatch &) = delete;
+    PoleGuardWatch &operator=(const PoleGuardWatch &) = delete;
+    ~PoleGuardWatch() {
+        if (vabstol != nullptr)
+            N_VDestroy(vabstol);
+        if (scratch != nullptr)
+            N_VDestroy(scratch);
+    }
+};
+
+// An interval [lo, hi] that holds a program's value wherever each slot it reads
+// is in its own interval (slot_lo, slot_hi) and each parameter is its value now
+// (pole_graph_interval). Only as tight as it needs to be to show a sign: where
+// an operation's interval is not worked out here, it is the whole line.
+using PoleInterval = std::pair<double, double>;
+
+static PoleInterval pole_power_interval(PoleInterval a, double e) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    const auto pw = [](double x, double p) { return std::pow(x, p); };
+    if (!std::isfinite(e))
+        return {-inf, inf};
+    if (e == std::floor(e)) {
+        if (e == 0.0)
+            return {1.0, 1.0};
+        const bool even = std::fmod(e, 2.0) == 0.0;
+        if (e > 0.0) {
+            if (!even)
+                return {pw(a.first, e), pw(a.second, e)};
+            if (a.first >= 0.0)
+                return {pw(a.first, e), pw(a.second, e)};
+            if (a.second <= 0.0)
+                return {pw(a.second, e), pw(a.first, e)};
+            return {0.0, std::fmax(pw(a.first, e), pw(a.second, e))};
+        }
+        // A negative whole power: 1/x^|e|, of one sign where x keeps one.
+        if (a.first > 0.0)
+            return {pw(a.second, e), pw(a.first, e)};
+        if (a.second < 0.0) {
+            const double p = pw(a.first, e);
+            const double q = pw(a.second, e);
+            return {std::fmin(p, q), std::fmax(p, q)};
+        }
+        return even ? PoleInterval{0.0, inf} : PoleInterval{-inf, inf};
+    }
+    // A fractional power has no value below 0, so only the part at or above 0
+    // counts.
+    if (a.second < 0.0)
+        return {-inf, inf};
+    const double lo = std::fmax(a.first, 0.0);
+    const double p = pw(lo, e);
+    const double q = pw(a.second, e);
+    return {std::fmin(p, q), std::fmax(p, q)};
+}
+
+// A guard program as the watch reads it: an observable of one species read as
+// that species, times its factor, as observable_total reads it (to the bit),
+// but for an amount, whose volume a parameter may move between runs.
+static std::vector<PoleGuardOp> pole_lower(const std::vector<PoleGuardOp> &program,
+                                           const NetworkModel &model) {
+    std::vector<PoleGuardOp> out;
+    out.reserve(program.size());
+    const int ns = model.n_species();
+    for (const PoleGuardOp &op : program) {
+        if (op.kind == PoleGuardOp::Observable) {
+            const auto &entries = model.observables()[static_cast<std::size_t>(op.index)].entries;
+            if (entries.size() == 1 && entries[0].species_index >= 1 &&
+                entries[0].species_index <= ns &&
+                !model.species()[static_cast<std::size_t>(entries[0].species_index - 1)]
+                     .amount_valued) {
+                out.push_back({PoleGuardOp::Species, entries[0].species_index - 1, 0.0});
+                if (entries[0].factor != 1.0) {
+                    out.push_back({PoleGuardOp::Const, 0, entries[0].factor});
+                    out.push_back({PoleGuardOp::Mul, 0, 0.0});
+                }
+                continue;
+            }
+        }
+        out.push_back(op);
+    }
+    return out;
+}
+
+// The state slots a program reads: its species, and its observables' species.
+static void pole_program_slots(const std::vector<PoleGuardOp> &program, const NetworkModel &model,
+                               std::vector<int> &out) {
+    const int ns = model.n_species();
+    for (const PoleGuardOp &op : program) {
+        if (op.kind == PoleGuardOp::Species) {
+            out.push_back(op.index);
+        } else if (op.kind == PoleGuardOp::Observable) {
+            for (const GroupEntry &e :
+                 model.observables()[static_cast<std::size_t>(op.index)].entries) {
+                if (e.species_index >= 1 && e.species_index <= ns && e.factor != 0.0)
+                    out.push_back(e.species_index - 1);
+            }
+        }
+    }
+}
+
+// Mark the species `program` reads in `mark` (one entry per species), as
+// pole_program_slots lists them, reading each observable's species once
+// (`read`, one entry per observable): a BNGL function read by thousands of
+// reactions over observables of thousands of species is read by as many rates.
+static void pole_program_mark(const std::vector<PoleGuardOp> &program, const NetworkModel &model,
+                              std::vector<char> &mark, std::vector<char> &read) {
+    const int ns = model.n_species();
+    for (const PoleGuardOp &op : program) {
+        if (op.kind == PoleGuardOp::Species) {
+            mark[static_cast<std::size_t>(op.index)] = 1;
+        } else if (op.kind == PoleGuardOp::Observable) {
+            char &done = read[static_cast<std::size_t>(op.index)];
+            if (done)
+                continue;
+            done = 1;
+            for (const GroupEntry &e :
+                 model.observables()[static_cast<std::size_t>(op.index)].entries) {
+                if (e.species_index >= 1 && e.species_index <= ns && e.factor != 0.0)
+                    mark[static_cast<std::size_t>(e.species_index - 1)] = 1;
+            }
+        }
+    }
+}
+
+// Add `program` to the plan's graph (PolePlan::nodes), where `seen`
+// holds the nodes there by what they compute; its root.
+using PoleNodeKey = std::tuple<int, int, std::uint64_t, int, int>;
+static int pole_graph_add(PolePlan &w, const std::vector<PoleGuardOp> &program,
+                          std::map<PoleNodeKey, int> &seen) {
+    std::vector<int> stack;
+    for (const PoleGuardOp &op : program) {
+        int a = -1;
+        int b = -1;
+        switch (op.kind) {
+        case PoleGuardOp::Const:
+        case PoleGuardOp::Observable:
+        case PoleGuardOp::Species:
+        case PoleGuardOp::Param:
+            break;
+        case PoleGuardOp::Neg:
+        case PoleGuardOp::Exp:
+        case PoleGuardOp::Log:
+        case PoleGuardOp::Sqrt:
+        case PoleGuardOp::Abs:
+            a = stack.back();
+            stack.pop_back();
+            break;
+        default:
+            b = stack.back();
+            stack.pop_back();
+            a = stack.back();
+            stack.pop_back();
+            break;
+        }
+        // A constant by its bits, an operand by its index; nothing else counts.
+        std::uint64_t bits = 0;
+        if (op.kind == PoleGuardOp::Const)
+            std::memcpy(&bits, &op.value, sizeof bits);
+        const bool leaf = a < 0;
+        const int index = leaf && op.kind != PoleGuardOp::Const ? op.index : 0;
+        const auto [it, fresh] =
+            seen.emplace(PoleNodeKey{op.kind, index, bits, a, b}, static_cast<int>(w.nodes.size()));
+        if (fresh) {
+            w.nodes.push_back(
+                {op.kind, index, op.kind == PoleGuardOp::Const ? op.value : 0.0, a, b});
+            const bool fixed = leaf ? op.kind == PoleGuardOp::Const || op.kind == PoleGuardOp::Param
+                                    : w.node_fixed[static_cast<std::size_t>(a)] &&
+                                          (b < 0 || w.node_fixed[static_cast<std::size_t>(b)]);
+            w.node_fixed.push_back(fixed ? 1 : 0);
+        }
+        stack.push_back(it->second);
+    }
+    return stack.back();
+}
+
+// The nodes other than the fixed ones that `root` reads, itself among them, in
+// the graph's order (operands first).
+static std::vector<int> pole_graph_reads(const PolePlan &w, int root) {
+    std::vector<char> seen(w.nodes.size(), 0);
+    std::vector<int> todo{root};
+    std::vector<int> out;
+    while (!todo.empty()) {
+        const int i = todo.back();
+        todo.pop_back();
+        const auto k = static_cast<std::size_t>(i);
+        if (seen[k] || w.node_fixed[k])
+            continue;
+        seen[k] = 1;
+        out.push_back(i);
+        if (w.nodes[k].a >= 0)
+            todo.push_back(w.nodes[k].a);
+        if (w.nodes[k].b >= 0)
+            todo.push_back(w.nodes[k].b);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// A node's value at state `x` (PoleGuardOp), its operands' read from
+// node_value: a parameter as it stands, an observable as observable_total sums
+// it from `x`.
+static double pole_node_value(const PoleGuardWatch &w, const PolePlan::Node &n, const double *x) {
+    const double *v = w.node_value.data();
+    switch (n.kind) {
+    case PoleGuardOp::Const:
+        return n.value;
+    case PoleGuardOp::Observable:
+        return w.model->observable_total(static_cast<std::size_t>(n.index), x);
+    case PoleGuardOp::Species:
+        return x[n.index];
+    case PoleGuardOp::Param:
+        return w.model->parameters()[static_cast<std::size_t>(n.index)].value;
+    case PoleGuardOp::Neg:
+        return -v[n.a];
+    case PoleGuardOp::Exp:
+        return std::exp(v[n.a]);
+    case PoleGuardOp::Log:
+        return std::log(v[n.a]);
+    case PoleGuardOp::Sqrt:
+        return std::sqrt(v[n.a]);
+    case PoleGuardOp::Abs:
+        return std::fabs(v[n.a]);
+    case PoleGuardOp::Add:
+        return v[n.a] + v[n.b];
+    case PoleGuardOp::Sub:
+        return v[n.a] - v[n.b];
+    case PoleGuardOp::Mul:
+        return v[n.a] * v[n.b];
+    case PoleGuardOp::Div:
+        return v[n.a] / v[n.b];
+    case PoleGuardOp::Pow:
+        return std::pow(v[n.a], v[n.b]);
+    case PoleGuardOp::Min:
+        return std::fmin(v[n.a], v[n.b]);
+    default: // PoleGuardOp::Max
+        return std::fmax(v[n.a], v[n.b]);
+    }
+}
+
+// A first-order bound on the rounding error of a node's value `v` at state
+// `x`, as pole_node_value computes it, from its operands' values (node_value)
+// and bounds (node_err): the state, the parameters and the constants taken as
+// they are, each operation's own rounding added to what its operands carry.
+// Infinite where the value is not finite.
+static double pole_node_error(const PoleGuardWatch &w, const PolePlan::Node &n, double v,
+                              const double *x) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    constexpr double u = std::numeric_limits<double>::epsilon();
+    if (!std::isfinite(v))
+        return inf;
+    const double *val = w.node_value.data();
+    const double *err = w.node_err.data();
+    const double here = u * std::fabs(v);
+    double e = 0.0;
+    switch (n.kind) {
+    case PoleGuardOp::Const:
+    case PoleGuardOp::Species:
+    case PoleGuardOp::Param:
+        return 0.0;
+    case PoleGuardOp::Observable: {
+        const auto &species = w.model->species();
+        double sum = 0.0;
+        double terms = 0.0;
+        for (const GroupEntry &g :
+             w.model->observables()[static_cast<std::size_t>(n.index)].entries) {
+            const int i = g.species_index - 1;
+            if (i < 0 || i >= w.model->n_species())
+                continue;
+            const Species &sp = species[static_cast<std::size_t>(i)];
+            sum += std::fabs(g.factor * x[i] * (sp.amount_valued ? sp.volume_factor : 1.0));
+            terms += 1.0;
+        }
+        e = 2.0 * u * terms * sum;
+        break;
+    }
+    case PoleGuardOp::Neg:
+    case PoleGuardOp::Abs:
+        e = err[n.a];
+        break;
+    case PoleGuardOp::Exp:
+        e = std::fabs(v) * err[n.a] + here;
+        break;
+    case PoleGuardOp::Log:
+        e = err[n.a] / std::fabs(val[n.a]) + here;
+        break;
+    case PoleGuardOp::Sqrt:
+        e = (v > 0.0 ? err[n.a] / (2.0 * v) : (err[n.a] > 0.0 ? inf : 0.0)) + here;
+        break;
+    case PoleGuardOp::Add:
+    case PoleGuardOp::Sub:
+        e = err[n.a] + err[n.b] + here;
+        break;
+    case PoleGuardOp::Mul:
+        e = std::fabs(val[n.b]) * err[n.a] + std::fabs(val[n.a]) * err[n.b] + here;
+        break;
+    case PoleGuardOp::Div:
+        e = (err[n.a] + std::fabs(v) * err[n.b]) / std::fabs(val[n.b]) + here;
+        break;
+    case PoleGuardOp::Pow: {
+        const double a = val[n.a];
+        if (a == 0.0)
+            return err[n.a] == 0.0 && err[n.b] == 0.0 ? 0.0 : inf;
+        e = std::fabs(v) * (std::fabs(val[n.b]) * err[n.a] / std::fabs(a) +
+                            std::fabs(std::log(std::fabs(a))) * err[n.b]) +
+            2.0 * here;
+        break;
+    }
+    default: // PoleGuardOp::Min, PoleGuardOp::Max
+        e = std::fmax(err[n.a], err[n.b]);
+        break;
+    }
+    return std::isnan(e) ? inf : e;
+}
+
+// Value the fixed nodes, from the parameters as they stand, and give each that
+// value as its interval, and its rounding's bound.
+static void pole_graph_fix(PoleGuardWatch &w) {
+    const PolePlan &plan = *w.plan;
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < plan.nodes.size(); ++i) {
+        if (!plan.node_fixed[i])
+            continue;
+        const double v = pole_node_value(w, plan.nodes[i], nullptr);
+        w.node_value[i] = v;
+        w.node_err[i] = pole_node_error(w, plan.nodes[i], v, nullptr);
+        w.node_iv[i] = std::isfinite(v) ? PoleInterval{v, v} : PoleInterval{-inf, inf};
+    }
+}
+
+// The value of `root`, whose nodes are `reads`, at the point numbered `at`,
+// state `x`: each node valued there once, whichever guard asks first.
+static double pole_graph_value(PoleGuardWatch &w, const std::vector<int> &reads, int root,
+                               const double *x, std::uint64_t at) {
+    for (const int i : reads) {
+        const auto k = static_cast<std::size_t>(i);
+        if (w.node_at[k] == at)
+            continue;
+        w.node_value[k] = pole_node_value(w, w.plan->nodes[k], x);
+        w.node_at[k] = at;
+    }
+    return w.node_value[static_cast<std::size_t>(root)];
+}
+
+// The bound on the rounding error of `root`'s value at the point numbered
+// `at`, state `x`, where pole_graph_value has valued its nodes `reads`.
+static double pole_graph_error(PoleGuardWatch &w, const std::vector<int> &reads, int root,
+                               const double *x, std::uint64_t at) {
+    for (const int i : reads) {
+        const auto k = static_cast<std::size_t>(i);
+        if (w.node_err_at[k] == at)
+            continue;
+        w.node_err[k] = pole_node_error(w, w.plan->nodes[k], w.node_value[k], x);
+        w.node_err_at[k] = at;
+    }
+    return w.node_err[static_cast<std::size_t>(root)];
+}
+
+// A node's interval where each slot is in its interval in `slots`, its
+// operands' read from node_iv.
+static PoleInterval pole_node_interval(const PoleGuardWatch &w, const PolePlan::Node &n,
+                                       const std::vector<PoleInterval> &slots) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    const PoleInterval whole{-inf, inf};
+    const auto finite_or_whole = [&](PoleInterval v) {
+        return (std::isnan(v.first) || std::isnan(v.second)) ? whole : v;
+    };
+    const PoleInterval *iv = w.node_iv.data();
+    switch (n.kind) {
+    case PoleGuardOp::Const:
+    case PoleGuardOp::Param: {
+        const double v = pole_node_value(w, n, nullptr);
+        return std::isfinite(v) ? PoleInterval{v, v} : whole;
+    }
+    case PoleGuardOp::Species:
+        return slots[static_cast<std::size_t>(n.index)];
+    case PoleGuardOp::Observable: {
+        const auto &species = w.model->species();
+        double lo = 0.0;
+        double hi = 0.0;
+        for (const GroupEntry &e :
+             w.model->observables()[static_cast<std::size_t>(n.index)].entries) {
+            const int s = e.species_index - 1;
+            if (s < 0 || s >= static_cast<int>(slots.size()))
+                continue;
+            const Species &sp = species[static_cast<std::size_t>(s)];
+            const double f = e.factor * (sp.amount_valued ? sp.volume_factor : 1.0);
+            if (f == 0.0)
+                continue;
+            const PoleInterval v = slots[static_cast<std::size_t>(s)];
+            lo += std::fmin(f * v.first, f * v.second);
+            hi += std::fmax(f * v.first, f * v.second);
+        }
+        return finite_or_whole({lo, hi});
+    }
+    case PoleGuardOp::Neg:
+        return {-iv[n.a].second, -iv[n.a].first};
+    case PoleGuardOp::Exp:
+        return {std::exp(iv[n.a].first), std::exp(iv[n.a].second)};
+    case PoleGuardOp::Log:
+        return iv[n.a].first > 0.0 ? PoleInterval{std::log(iv[n.a].first), std::log(iv[n.a].second)}
+                                   : whole;
+    case PoleGuardOp::Sqrt:
+        return iv[n.a].second >= 0.0 ? PoleInterval{std::sqrt(std::fmax(iv[n.a].first, 0.0)),
+                                                    std::sqrt(iv[n.a].second)}
+                                     : whole;
+    case PoleGuardOp::Abs: {
+        const PoleInterval a = iv[n.a];
+        if (a.first >= 0.0)
+            return a;
+        if (a.second <= 0.0)
+            return {-a.second, -a.first};
+        return {0.0, std::fmax(-a.first, a.second)};
+    }
+    default:
+        break;
+    }
+    const PoleInterval a = iv[n.a];
+    const PoleInterval b = iv[n.b];
+    switch (n.kind) {
+    case PoleGuardOp::Add:
+        return finite_or_whole({a.first + b.first, a.second + b.second});
+    case PoleGuardOp::Sub:
+        return finite_or_whole({a.first - b.second, a.second - b.first});
+    case PoleGuardOp::Mul: {
+        // 0 times an unbounded end is 0 here: the end is a bound no value
+        // reaches.
+        const auto mul = [](double x, double y) { return x == 0.0 || y == 0.0 ? 0.0 : x * y; };
+        const double p[4] = {mul(a.first, b.first), mul(a.first, b.second), mul(a.second, b.first),
+                             mul(a.second, b.second)};
+        return finite_or_whole({*std::min_element(p, p + 4), *std::max_element(p, p + 4)});
+    }
+    case PoleGuardOp::Div:
+        if (b.first > 0.0 || b.second < 0.0) {
+            const auto div = [](double x, double y) { return std::isinf(y) ? 0.0 : x / y; };
+            const double p[4] = {div(a.first, b.first), div(a.first, b.second),
+                                 div(a.second, b.first), div(a.second, b.second)};
+            return finite_or_whole({*std::min_element(p, p + 4), *std::max_element(p, p + 4)});
+        }
+        if (b.first >= 0.0 && a.first >= 0.0)
+            return {0.0, inf};
+        return whole;
+    case PoleGuardOp::Pow:
+        if (b.first == b.second)
+            return finite_or_whole(pole_power_interval(a, b.first));
+        if (a.first > 0.0)
+            return {0.0, inf};
+        return whole;
+    case PoleGuardOp::Min:
+        return finite_or_whole({std::fmin(a.first, b.first), std::fmin(a.second, b.second)});
+    default: // PoleGuardOp::Max
+        return finite_or_whole({std::fmax(a.first, b.first), std::fmax(a.second, b.second)});
+    }
+}
+
+// The interval of `root`, whose nodes are `reads`, where each slot is in its
+// interval in `slots`: a fixed node's is its value (the whole line where that
+// is not finite).
+static PoleInterval pole_graph_interval(PoleGuardWatch &w, const std::vector<int> &reads, int root,
+                                        const std::vector<PoleInterval> &slots) {
+    for (const int i : reads)
+        w.node_iv[static_cast<std::size_t>(i)] = pole_node_interval(w, w.plan->nodes[i], slots);
+    return w.node_iv[static_cast<std::size_t>(root)];
+}
+
+// Build the plan of `model`'s guards.
+static void pole_plan_build(PolePlan &p, const NetworkModel &model) {
+    const auto &guards = model.pole_guards();
+    const std::size_t n = guards.size();
+    std::vector<std::vector<PoleGuardOp>> num(n);
+    std::vector<std::vector<PoleGuardOp>> den(n);
+    std::vector<std::vector<std::vector<PoleGuardOp>>> rates(n);
+    p.moving.assign(n, {});
+    p.touched.clear();
+    p.kept.clear();
+    const auto &species = model.species();
+    std::vector<char> keep(species.size(), 0);
+    std::vector<char> observed(model.observables().size(), 0);
+    for (std::size_t g = 0; g < n; ++g) {
+        num[g] = pole_lower(guards[g].numerator, model);
+        den[g] = pole_lower(guards[g].denominator, model);
+        std::vector<int> d;
+        pole_program_slots(den[g], model, d);
+        std::sort(d.begin(), d.end());
+        d.erase(std::unique(d.begin(), d.end()), d.end());
+        for (const int s : d)
+            if (!species[static_cast<std::size_t>(s)].fixed)
+                p.moving[g].push_back(s);
+        p.touched.insert(p.touched.end(), d.begin(), d.end());
+        pole_program_slots(num[g], model, p.touched);
+        for (const std::vector<PoleGuardOp> &rate : guards[g].rates) {
+            rates[g].push_back(pole_lower(rate, model));
+            pole_program_mark(rates[g].back(), model, keep, observed);
+        }
+    }
+    std::sort(p.touched.begin(), p.touched.end());
+    p.touched.erase(std::unique(p.touched.begin(), p.touched.end()), p.touched.end());
+    for (const int s : p.touched)
+        keep[static_cast<std::size_t>(s)] = 1;
+    for (std::size_t s = 0; s < keep.size(); ++s)
+        if (keep[s])
+            p.kept.push_back(static_cast<int>(s));
+    p.nodes.clear();
+    p.node_fixed.clear();
+    std::map<PoleNodeKey, int> seen;
+    p.num_root.assign(n, 0);
+    p.den_root.assign(n, 0);
+    p.num_reads.assign(n, {});
+    p.den_reads.assign(n, {});
+    p.rate_root.assign(n, {});
+    p.rate_reads.assign(n, {});
+    for (std::size_t g = 0; g < n; ++g) {
+        p.num_root[g] = pole_graph_add(p, num[g], seen);
+        p.den_root[g] = pole_graph_add(p, den[g], seen);
+        for (const std::vector<PoleGuardOp> &rate : rates[g])
+            p.rate_root[g].push_back(rate.empty() ? -1 : pole_graph_add(p, rate, seen));
+    }
+    for (std::size_t g = 0; g < n; ++g) {
+        p.num_reads[g] = pole_graph_reads(p, p.num_root[g]);
+        p.den_reads[g] = pole_graph_reads(p, p.den_root[g]);
+        for (const int root : p.rate_root[g])
+            p.rate_reads[g].push_back(root < 0 ? std::vector<int>{} : pole_graph_reads(p, root));
+    }
+}
+
+// Set the watch up for a run of `model` on `cvode_mem`, by `plan`, the plan of
+// its guards. Unprimed: the first point CVODE asks about primes it.
+static void pole_watch_setup(PoleGuardWatch &w, const NetworkModel &model, const PolePlan &plan,
+                             void *cvode_mem) {
+    const std::size_t n = model.pole_guards().size();
+    const auto ns = static_cast<std::size_t>(model.n_species());
+    w.model = &model;
+    w.plan = &plan;
+    w.cvode_mem = cvode_mem;
+    w.mask = nonneg_clamp_mask_of(model);
+    w.last.assign(n, 0);
+    w.node_value.assign(plan.nodes.size(), 0.0);
+    w.node_at.assign(plan.nodes.size(), 0);
+    w.clock = 0;
+    w.node_iv.assign(plan.nodes.size(), {0.0, 0.0});
+    w.node_err.assign(plan.nodes.size(), 0.0);
+    w.node_err_at.assign(plan.nodes.size(), 0);
+    w.region.assign(n, {});
+    w.region_sign.assign(n, 0);
+    w.orthant.assign(n, 0);
+    w.cert_skip.assign(n, 0);
+    w.cert_wait.assign(n, 0);
+    w.cert_at.assign(n, 0);
+    w.checks = 0;
+    w.last_y.assign(ns, 0.0);
+    w.last_t = std::numeric_limits<double>::quiet_NaN();
+    w.pending.assign(n, 0);
+    w.then_t.assign(n, 0.0);
+    w.then_d.assign(n, 0.0);
+    w.then_y.assign(n, {});
+    w.on_step.assign(ns, 0.0);
+    w.zero.assign(ns, 0.0);
+    w.box.assign(ns, {0.0, 0.0});
+    w.tol.assign(ns, 0.0);
+    w.primed = false;
+    w.refusal.clear();
+}
+
+static signed char pole_sign(double v) { return v > 0.0 ? 1 : (v < 0.0 ? -1 : 0); }
+
+// Whether `x` is inside a box of the watch's (PoleGuardWatch::region).
+static bool pole_inside(const std::vector<PoleGuardWatch::Bound> &box, const double *x) {
+    for (const PoleGuardWatch::Bound &b : box) {
+        const double v = x[b.slot];
+        if (v < b.lo || v > b.hi)
+            return false;
+    }
+    return true;
+}
+
+// Each slot's tolerance at the point, 1/ewt: rtol·|x| + atol as the run weighs
+// its error there.
+static const double *pole_watch_tolerances(PoleGuardWatch &w, N_Vector ewt) {
+    const double *e = N_VGetArrayPointer(ewt);
+    for (const int s : w.plan->touched) {
+        const double weight = e[s];
+        w.tol[static_cast<std::size_t>(s)] = weight > 0.0 ? 1.0 / weight : 0.0;
+    }
+    return w.tol.data();
+}
+
+// The sign `program` keeps at `x` with each slot it reads anywhere within its
+// tolerance `tol` of its value; 0 where that box holds 0 or both signs: a sign
+// the run does not resolve.
+static signed char pole_resolved_sign(PoleGuardWatch &w, const std::vector<int> &reads, int root,
+                                      const double *x, const double *tol) {
+    for (const int s : w.plan->touched) {
+        const auto i = static_cast<std::size_t>(s);
+        w.box[i] = {x[i] - tol[i], x[i] + tol[i]};
+    }
+    const PoleInterval v = pole_graph_interval(w, reads, root, w.box);
+    return v.first > 0.0 ? 1 : (v.second < 0.0 ? -1 : 0);
+}
+
+// A box held for this many points, or fewer, cost more to show than reading D
+// at them would have: a try reads D's interval, over its graph, once or twice.
+constexpr long kPoleBoxWorth = 8;
+
+// After guard g's box could not be shown, or was left within kPoleBoxWorth
+// points: wait longer before the next try than before the last.
+static void pole_certify_backoff(PoleGuardWatch &w, std::size_t g) {
+    w.cert_wait[g] = std::min(2 * w.cert_wait[g] + 1, 63);
+    w.cert_skip[g] = w.cert_wait[g];
+}
+
+// Give guard g a box about `x`, where its denominator has sign s = last[g], in
+// which it is shown to keep s: the masked slots' orthant where it keeps s
+// there and `x` is in it; else each moving slot within half its value (then a
+// fiftieth) and its tolerance `tol` of it. Where none is shown, the next try
+// waits a while, longer after each that fails (pole_certify_backoff).
+static void pole_certify(PoleGuardWatch &w, std::size_t g, const double *x, signed char s,
+                         const double *tol) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    w.region_sign[g] = 0;
+    w.region[g].clear();
+    if (w.orthant[g] == s) {
+        bool in = true;
+        for (const int i : w.plan->moving[g])
+            if (w.mask[static_cast<std::size_t>(i)] && !(x[i] >= 0.0))
+                in = false;
+        if (in) {
+            for (const int i : w.plan->moving[g])
+                if (w.mask[static_cast<std::size_t>(i)])
+                    w.region[g].push_back({i, 0.0, inf});
+            w.region_sign[g] = s;
+            w.cert_wait[g] = 0;
+            w.cert_at[g] = -1; // cost nothing to show: never counted as left soon
+            return;
+        }
+    }
+    if (w.cert_skip[g] > 0) {
+        --w.cert_skip[g];
+        return;
+    }
+    for (const double rho : {0.5, 0.02}) {
+        for (const int i : w.plan->touched) {
+            const auto k = static_cast<std::size_t>(i);
+            const double r = w.model->species()[k].fixed ? 0.0 : rho * std::fabs(x[k]) + tol[k];
+            w.box[k] = {x[k] - r, x[k] + r};
+        }
+        const PoleInterval v =
+            pole_graph_interval(w, w.plan->den_reads[g], w.plan->den_root[g], w.box);
+        if ((s > 0 && v.first >= 0.0) || (s < 0 && v.second <= 0.0)) {
+            for (const int i : w.plan->moving[g])
+                w.region[g].push_back({i, w.box[static_cast<std::size_t>(i)].first,
+                                       w.box[static_cast<std::size_t>(i)].second});
+            w.region_sign[g] = s;
+            w.cert_at[g] = w.checks;
+            return;
+        }
+    }
+    pole_certify_backoff(w, g);
+}
+
+static void pole_watch_keep(PoleGuardWatch &w, double t, const double *x) {
+    for (const int s : w.plan->kept)
+        w.last_y[static_cast<std::size_t>(s)] = x[s];
+    w.last_t = t;
+}
+
+// Prime the watch at (t, x), where CVODE has taken no step since it was
+// (re)initialized: show each guard's sign over the state as it is (masked slots
+// at or above 0, a fixed species at its value, any other slot anywhere), and
+// read where each starts.
+static void pole_watch_prime(PoleGuardWatch &w, double t, const double *x) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    const NetworkModel &model = *w.model;
+    const auto &guards = model.pole_guards();
+    const auto &species = model.species();
+    std::vector<PoleInterval> slots(static_cast<std::size_t>(model.n_species()));
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        if (w.mask[i])
+            slots[i] = {0.0, inf};
+        else if (species[i].fixed)
+            slots[i] = {x[i], x[i]};
+        else
+            slots[i] = {-inf, inf};
+    }
+    pole_graph_fix(w);
+    const std::uint64_t at = ++w.clock;
+    for (std::size_t g = 0; g < guards.size(); ++g) {
+        const PoleInterval d =
+            pole_graph_interval(w, w.plan->den_reads[g], w.plan->den_root[g], slots);
+        w.orthant[g] = d.first >= 0.0 ? 1 : (d.second <= 0.0 ? -1 : 0);
+        w.last[g] =
+            pole_sign(pole_graph_value(w, w.plan->den_reads[g], w.plan->den_root[g], x, at));
+        w.pending[g] = 0;
+        w.region_sign[g] = 0;
+        w.region[g].clear();
+        w.cert_skip[g] = 0;
+        w.cert_wait[g] = 0;
+    }
+    pole_watch_keep(w, t, x);
+    w.primed = true;
+}
+
+// The halvings pole_crossed finds D's zero on a step by, at most; the rungs it
+// reads a rate law on, each 1/16 as far from the zero as the one before; and
+// how much a rate must grow from one rung to the next to count as growing
+// without bound there (16 at a simple pole).
+constexpr int kPoleHalvings = 128;
+constexpr int kPoleRungs = 24;
+constexpr double kPoleRungShrink = 16.0;
+constexpr double kPoleRungGrowth = 8.0;
+// How little a rate may grow from one rung to the next to count as holding,
+// and how far below a value its rounding must be bounded for it to count.
+constexpr double kPoleRungFlat = 2.0;
+constexpr double kPoleTrust = 16.0;
+
+// Whether the step from `from` (the point before guard g's denominator D left
+// its sign, -s) to `x` (where D's sign is s, as the run resolves it, with the
+// tolerances `tol`) crossed a pole of the right-hand side. D is 0 somewhere on
+// the step; the run crossed a pole there if a rate law that reads the quotient
+// grows without bound as the state nears that zero. Where D's zero is no pole
+// of the rate law, the run goes on: a gating rate's numerator V + 55 is 0 with
+// 1 - exp(-(V + 55)/10), and k·S·(1 - P/(S·Keq)) and 1/(1 + (K/S)^2) stay
+// finite as S nears 0; a rate law with an S/(Km + S) does not as S nears -Km.
+// Nor is a change of sign through infinity, as 1 + K/S's where S is 0.
+//
+// The zero is found by halving the step, D's slots halved themselves, so that
+// it is found as finely as their values near it can be told apart: a step
+// from S = 8 to S = -1, halved along its length, placed S's zero no nearer
+// than 1e-15, and S/(Km + S) with a Km of 1e-12 looked bounded. Each rate law
+// is read on either side of the zero on a ladder of points along the step,
+// the first where the slot of D's that moves most, in tolerances, is a
+// tolerance from it, each next one kPoleRungShrink times nearer; a rate that
+// grows more than kPoleRungGrowth times on each of the last two rungs it is
+// read on grows without bound there (it grows kPoleRungShrink times at a
+// simple pole), and one that holds within kPoleRungFlat on them is finite.
+// The ladder stops where D no longer falls toward its zero as it should, and a
+// rate is read no further from a rung where its rounding is no longer bounded
+// well below its value (pole_node_error): the zero of exp(a·V) - 1 that the
+// arithmetic finds is at V = 1.4e-15, where exp rounds to 1, and a GHK current
+// V·(...)/(exp(a·V) - 1), finite at V = 0, read 0.19, then 10.7 and 140 a
+// rung or two nearer. Where a rate is no program, or neither grew nor held, or
+// was read on too few rungs to tell, the quotient's numerator is read in its
+// place: the run crossed a pole if it keeps a sign at the zero, over the
+// tolerances there. `why` says which.
+static bool pole_crossed(PoleGuardWatch &w, std::size_t g, const double *from, const double *x,
+                         signed char s, const double *tol, std::string &why) {
+    const PolePlan &plan = *w.plan;
+    const std::vector<int> &d_reads = plan.den_reads[g];
+    const int d_root = plan.den_root[g];
+    const std::vector<int> &d_slots = plan.moving[g];
+    double *on = w.on_step.data();
+    double *zero = w.zero.data();
+
+    // Halve the step until D's slots can be halved no further, or as far as
+    // the ladder reads: `lo` short of the zero (D of from's sign, or 0), `hi`
+    // past it (of sign s), `t_lo` and `t_hi` the shares of the step there.
+    std::vector<double> lo(d_slots.size());
+    std::vector<double> hi(d_slots.size());
+    for (std::size_t j = 0; j < d_slots.size(); ++j) {
+        lo[j] = from[d_slots[j]];
+        hi[j] = x[d_slots[j]];
+    }
+    for (const int i : plan.kept)
+        on[i] = from[i];
+    double t_lo = 0.0;
+    double t_hi = 1.0;
+    for (int k = 0; k < kPoleHalvings; ++k) {
+        bool halved = false;
+        for (std::size_t j = 0; j < d_slots.size(); ++j) {
+            const double mid = lo[j] + 0.5 * (hi[j] - lo[j]);
+            on[d_slots[j]] = mid;
+            halved = halved || (mid != lo[j] && mid != hi[j]);
+        }
+        if (!halved)
+            break;
+        const double t_mid = t_lo + 0.5 * (t_hi - t_lo);
+        const bool past = pole_sign(pole_graph_value(w, d_reads, d_root, on, ++w.clock)) == s;
+        for (std::size_t j = 0; j < d_slots.size(); ++j)
+            (past ? hi : lo)[j] = on[d_slots[j]];
+        (past ? t_hi : t_lo) = t_mid;
+    }
+    // The zero: D's slots between lo and hi, the others as far along the step.
+    const double t_zero = t_lo + 0.5 * (t_hi - t_lo);
+    for (const int i : plan.kept)
+        zero[i] = from[i] + t_zero * (x[i] - from[i]);
+    for (std::size_t j = 0; j < d_slots.size(); ++j)
+        zero[d_slots[j]] = lo[j] + 0.5 * (hi[j] - lo[j]);
+    // The point `offset` along the step from the zero (a share of the step),
+    // numbered for the graph.
+    const auto point = [&](double offset) {
+        for (const int i : plan.kept)
+            on[i] = zero[i] + offset * (x[i] - from[i]);
+        return ++w.clock;
+    };
+
+    // The ladder's first rung, as a share of the step.
+    double fast = 0.0;
+    for (const int i : d_slots)
+        if (tol[i] > 0.0)
+            fast = std::fmax(fast, std::fabs(x[i] - from[i]) / tol[i]);
+    // A value read on a rung counts where its rounding is bounded below
+    // 1/kPoleTrust of it (pole_graph_error).
+    const auto trusted = [](double v, double e) { return e * kPoleTrust <= std::fabs(v); };
+    const std::size_t n_rates = plan.rate_root[g].size();
+    // Per rate: whether it is still read (a program, and trusted on each rung
+    // so far), the rungs it was trusted on, its size on the last (the larger of
+    // the two sides), and the rungs in a row up to it it grew on, or held
+    // within a factor kPoleRungFlat of the rung before on.
+    std::vector<char> read(n_rates, 0);
+    std::vector<int> seen(n_rates, 0);
+    std::vector<double> size(n_rates, 0.0);
+    std::vector<int> grew(n_rates, 0);
+    std::vector<int> flat(n_rates, 0);
+    for (std::size_t r = 0; r < n_rates; ++r)
+        read[r] = plan.rate_root[g][r] >= 0 ? 1 : 0;
+    std::vector<double> r_past(n_rates, 0.0);
+    std::vector<char> r_past_ok(n_rates, 0);
+    double offset = fast > 0.0 ? std::fmin(1.0, 1.0 / fast) : 0.0;
+    double d_before = 0.0;
+    for (int k = 0; k < kPoleRungs && offset > 0.0; ++k, offset /= kPoleRungShrink) {
+        const std::uint64_t past = point(offset);
+        const double d_past = pole_graph_value(w, d_reads, d_root, on, past);
+        const double d_past_err = pole_graph_error(w, d_reads, d_root, on, past);
+        for (std::size_t r = 0; r < n_rates; ++r) {
+            if (!read[r])
+                continue;
+            const auto &reads = plan.rate_reads[g][r];
+            const int root = plan.rate_root[g][r];
+            r_past[r] = pole_graph_value(w, reads, root, on, past);
+            r_past_ok[r] = trusted(r_past[r], pole_graph_error(w, reads, root, on, past));
+        }
+        const std::uint64_t short_of = point(-offset);
+        const double d_short = pole_graph_value(w, d_reads, d_root, on, short_of);
+        const double d_short_err = pole_graph_error(w, d_reads, d_root, on, short_of);
+        // D of the new sign past the zero and the old short of it, as far as
+        // its rounding can tell, and nearer 0 than on the rung before by about
+        // as much as the rung is nearer the zero (else the rungs are too near
+        // to tell apart). A D that grows as much instead changes sign through
+        // infinity, at a pole of its own, as 1 + K/S does where S is 0: the
+        // quotient is 0 there, and the quotient D's pole is of has a guard of
+        // its own.
+        const double d_size = std::fmax(std::fabs(d_past), std::fabs(d_short));
+        if (pole_sign(d_past) != s || pole_sign(d_short) != -s || !trusted(d_past, d_past_err) ||
+            !trusted(d_short, d_short_err))
+            break;
+        if (k == 1 && d_size >= kPoleRungGrowth * d_before)
+            return false;
+        if (k > 0 && !(d_size * kPoleRungGrowth <= d_before))
+            break;
+        d_before = d_size;
+        for (std::size_t r = 0; r < n_rates; ++r) {
+            if (!read[r])
+                continue;
+            const auto &reads = plan.rate_reads[g][r];
+            const int root = plan.rate_root[g][r];
+            const double r_short = pole_graph_value(w, reads, root, on, short_of);
+            if (!r_past_ok[r] ||
+                !trusted(r_short, pole_graph_error(w, reads, root, on, short_of))) {
+                read[r] = 0; // rounding has the last word on it from here
+                continue;
+            }
+            const double now = std::fmax(std::fabs(r_past[r]), std::fabs(r_short));
+            const bool up = seen[r] > 0 && size[r] > 0.0 && now > kPoleRungGrowth * size[r];
+            const bool level = seen[r] > 0 && now <= kPoleRungFlat * size[r];
+            grew[r] = up ? grew[r] + 1 : 0;
+            flat[r] = level ? flat[r] + 1 : 0;
+            size[r] = now;
+            ++seen[r];
+        }
+    }
+    // A rate grows without bound at the zero where it grew on the last two
+    // rungs it was read on, and is finite there where it held on them; one
+    // that did neither, or was read on too few, is not known.
+    bool unknown = n_rates == 0;
+    for (std::size_t r = 0; r < n_rates; ++r) {
+        if (plan.rate_root[g][r] >= 0 && seen[r] >= 3 && grew[r] >= 2) {
+            why = "a rate law that reads the quotient grows without bound where the "
+                  "denominator is 0 on that step";
+            return true;
+        }
+        if (plan.rate_root[g][r] < 0 || seen[r] < 3 || flat[r] < 2)
+            unknown = true;
+    }
+    if (!unknown)
+        return false; // every rate that reads it stays finite there
+    const std::uint64_t at = point(0.0);
+    const double n_zero = pole_graph_value(w, plan.num_reads[g], plan.num_root[g], on, at);
+    if (pole_resolved_sign(w, plan.num_reads[g], plan.num_root[g], on, tol) == 0)
+        return false;
+    char buf[96];
+    std::snprintf(buf, sizeof(buf),
+                  "its numerator is not 0 where the denominator is on that step (%.6g)", n_zero);
+    why = buf;
+    return true;
+}
+
+// Record the refusal of guard g, whose denominator changed sign between the
+// point its record holds (then_t) and (t, x) at a pole, as `why` says
+// (pole_crossed).
+static void pole_watch_refuse(PoleGuardWatch &w, std::size_t g, double t, const double *x,
+                              const std::string &why) {
+    const NetworkModel &model = *w.model;
+    const PoleGuard &guard = model.pole_guards()[g];
+    const double t_then = w.then_t[g];
+    const double d_then = w.then_d[g];
+    const std::uint64_t now = ++w.clock;
+    const double d_now = pole_graph_value(w, w.plan->den_reads[g], w.plan->den_root[g], x, now);
+    // The species its denominator reads that are below 0 now, deepest first.
+    std::vector<int> d_slots;
+    pole_program_slots(guard.denominator, model, d_slots);
+    std::sort(d_slots.begin(), d_slots.end());
+    d_slots.erase(std::unique(d_slots.begin(), d_slots.end()), d_slots.end());
+    // An amount-valued species as the run reports it, its amount.
+    const auto &species = model.species();
+    std::vector<std::pair<double, int>> below;
+    for (const int s : d_slots) {
+        const Species &sp = species[static_cast<std::size_t>(s)];
+        if (x[s] < 0.0)
+            below.emplace_back(x[s] * (sp.amount_valued ? sp.volume_factor : 1.0), s);
+    }
+    std::sort(below.begin(), below.end());
+    std::string where;
+    constexpr std::size_t kMaxNamed = 3;
+    for (std::size_t k = 0; k < below.size() && k < kMaxNamed; ++k) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), " = %.6g", below[k].first);
+        where += std::string(k == 0 ? ", where '" : ", '") +
+                 species[static_cast<std::size_t>(below[k].second)].name + "'" + buf;
+    }
+    if (below.size() > kMaxNamed)
+        where += ", ...";
+    // The two times, to as many digits as tell them apart: near a pole CVODE's
+    // steps are a few ulps of the clock, or too small to move it at all.
+    char then_text[40];
+    char now_text[40];
+    for (int digits = 9; digits <= 17; ++digits) {
+        std::snprintf(then_text, sizeof(then_text), "%.*g", digits, t_then);
+        std::snprintf(now_text, sizeof(now_text), "%.*g", digits, t);
+        if (std::strcmp(then_text, now_text) != 0)
+            break;
+    }
+    const std::string span =
+        t_then == t ? std::string("at t=") + now_text + ", on a step too small to move the clock"
+                    : std::string("between t=") + then_text + " and t=" + now_text;
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "The run is refused at t=%.9g: it stepped across a pole of a ",
+                  t);
+    std::string text = buf;
+    text += "rate law. The denominator of " + guard.text + " in " + guard.owner + " changed sign " +
+            span;
+    std::snprintf(buf, sizeof(buf), " (from %.6g to %.6g)", d_then, d_now);
+    text += buf + where + ", and " + why;
+    text += ". The quotient is unbounded where " + guard.denominator_text +
+            " is 0, and the solution ends there: past it the run would return a trajectory "
+            "that is no solution of the model. Typically a rounding error tipped a species "
+            "below 0 and the model's own laws carried it to the pole, as at an unstable "
+            "equilibrium at 0. A model that keeps the species nonnegative, or a rate law "
+            "defined where its denominator is 0, may avoid it. Where the solution keeps to "
+            "one side of the pole and a long step jumped it, a tighter tolerance keeps the run "
+            "on its side.";
+    w.refusal = std::move(text);
+    g_pole_ended_call = true;
+}
+
+// Ask the watch about y, the state at the end of the step CVODE is on, whose
+// error weights are `ewt`. False where the run is refused (here, or at a point
+// before, which nothing goes on from).
+static bool pole_watch_check(PoleGuardWatch &w, N_Vector y, N_Vector ewt) {
+    if (!w.refusal.empty())
+        return false;
+    const double *x = N_VGetArrayPointer(y);
+    long nst = 0;
+    sunrealtype tn = 0.0;
+    if (CVodeGetNumSteps(w.cvode_mem, &nst) != CV_SUCCESS ||
+        CVodeGetCurrentTime(w.cvode_mem, &tn) != CV_SUCCESS)
+        return true; // nowhere to place the point
+    const double t = static_cast<double>(tn);
+    if (!w.primed || nst == 0) {
+        pole_watch_prime(w, t, x);
+        return true;
+    }
+    ++w.checks;
+    std::uint64_t at = ++w.clock; // this point's number in the graph
+    const double *tol = nullptr;  // read where a box is left, once a point
+    const auto tolerances = [&]() {
+        if (tol == nullptr)
+            tol = pole_watch_tolerances(w, ewt);
+        return tol;
+    };
+    for (std::size_t g = 0; g < w.plan->den_root.size(); ++g) {
+        if (w.region_sign[g] != 0) {
+            if (pole_inside(w.region[g], x))
+                continue; // shown to keep its sign here
+            w.region_sign[g] = 0;
+            if (w.cert_at[g] >= 0 && w.checks - w.cert_at[g] <= kPoleBoxWorth)
+                pole_certify_backoff(w, g); // left soon: not worth showing
+            else
+                w.cert_wait[g] = 0;
+        }
+        const signed char s =
+            pole_sign(pole_graph_value(w, w.plan->den_reads[g], w.plan->den_root[g], x, at));
+        if (s == 0)
+            continue; // no sign to read: the last one stands
+        if (s == w.last[g] || w.last[g] == 0) {
+            w.last[g] = s;
+            w.pending[g] = 0; // back on its side, if it left: no crossing
+            pole_certify(w, g, x, s, tolerances());
+            continue;
+        }
+        if (!w.pending[g]) {
+            // The crossing starts at the point before, the last of the old sign.
+            w.pending[g] = 1;
+            w.then_t[g] = w.last_t;
+            const std::uint64_t then = ++w.clock;
+            w.then_d[g] = pole_graph_value(w, w.plan->den_reads[g], w.plan->den_root[g],
+                                           w.last_y.data(), then);
+            w.then_y[g] = w.last_y;
+            at = ++w.clock; // the nodes read at the point before hold its values now
+        }
+        if (pole_resolved_sign(w, w.plan->den_reads[g], w.plan->den_root[g], x, tolerances()) != s)
+            continue; // within the run's tolerance of 0: held
+        w.pending[g] = 0;
+        w.last[g] = s;
+        std::string why;
+        const bool crossed = pole_crossed(w, g, w.then_y[g].data(), x, s, tolerances(), why);
+        at = ++w.clock; // the nodes pole_crossed read hold the step's values now
+        if (crossed) {
+            pole_watch_refuse(w, g, t, x, why);
+            return false;
+        }
+        pole_certify(w, g, x, s, tolerances());
+    }
+    pole_watch_keep(w, t, x);
+    return true;
+}
 
 struct CvodeUserData {
     NetworkModel *model;
@@ -1075,11 +2285,15 @@ struct CvodeUserData {
     double off_y_t = 0.0;
     std::vector<double> off_y_from;
     std::vector<double> off_y_state;
-    // The slots an assignment put below 0, for sens_may_read_at: the run's
+    // The slots an assignment put below 0, for sens_may_read_at and for GH
+    // #392's snap (clamp_state_numerically_zero, issue #1470): the run's
     // start, or a restart that changed the slot (mark_put_below), and not back
     // at or above 0 at an accepted step since (clear_put_below). any_put_below
     // is whether any is; put_below_tn and put_below_h are the step last read;
-    // put_below_from is the state CVODE was last started from.
+    // put_below_from is the state CVODE was last started from. Kept where
+    // keep_put_below is set: a run with the compiled sensitivity RHS, whatever
+    // BNGSIM_SENS_AT_VALUE_STATE says, since the snap reads the marks too.
+    bool keep_put_below = false;
     std::vector<char> put_below;
     std::vector<double> put_below_from;
     bool any_put_below = false;
@@ -1091,6 +2305,9 @@ struct CvodeUserData {
     const std::vector<StopRoot> *stop_roots = nullptr;
     std::vector<double> *stop_stack = nullptr;
     int n_model_roots = 0;
+    // Issue #1339: the watch on the model's pole guards, which
+    // cvode_watched_ewt reads. Null where the run has none.
+    PoleGuardWatch *pole_watch = nullptr;
 };
 
 // CVODE's error-weight callback for the tracking absolute tolerance (issue
@@ -1099,6 +2316,70 @@ struct CvodeUserData {
 // file's user-data type and the shared rule lives in atol_vector.hpp.
 static int cvode_tracking_ewt(N_Vector y, N_Vector ewt, void *user_data) {
     return fill_tracking_ewt(static_cast<CvodeUserData *>(user_data)->atol_tracking, y, ewt);
+}
+
+// The run's error weights at y, as CVODE's own rule sets them: cvEwtSetSS and
+// cvEwtSetSV's N_Vector operations, in their order, or the tracking rule's.
+static int pole_watch_weights(PoleGuardWatch &w, N_Vector y, N_Vector ewt) {
+    if (w.tracking != nullptr)
+        return fill_tracking_ewt(*w.tracking, y, ewt);
+    N_VAbs(y, w.scratch);
+    if (w.vabstol == nullptr) {
+        N_VScale(w.rtol, w.scratch, w.scratch);
+        N_VAddConst(w.scratch, w.atol, w.scratch);
+    } else {
+        N_VLinearSum(w.rtol, w.scratch, 1.0, w.vabstol, w.scratch);
+    }
+    if (w.atolmin0 && N_VMin(w.scratch) <= 0.0)
+        return -1;
+    N_VInv(w.scratch, ewt);
+    return 0;
+}
+
+// CVODE's error-weight function on a watched run (PoleGuardWatch): the run's
+// weights, then the watch, at each step's end. A refusal fails it.
+static int cvode_watched_ewt(N_Vector y, N_Vector ewt, void *user_data) {
+    PoleGuardWatch *watch = static_cast<CvodeUserData *>(user_data)->pole_watch;
+    if (watch == nullptr)
+        return -1; // no watch, and no rule to set the weights by: fail the call
+    PoleGuardWatch &w = *watch;
+    const int flag = pole_watch_weights(w, y, ewt);
+    if (flag != 0)
+        return flag;
+    return pole_watch_check(w, y, ewt) ? 0 : -1;
+}
+
+// Watch a run on `cvode_mem` (user data `data`, tolerances as
+// apply_cvode_tolerances was given them) for a step across a pole: set the
+// watch up and make it the run's error-weight function.
+static void pole_watch_install(PoleGuardWatch &w, const PolePlan &plan, CvodeUserData &data,
+                               void *cvode_mem, N_Vector y, double rtol, double atol,
+                               const std::vector<double> &atol_v) {
+    pole_watch_setup(w, *data.model, plan, cvode_mem);
+    w.rtol = rtol;
+    w.atol = atol;
+    w.tracking = data.atol_tracking.active() ? &data.atol_tracking : nullptr;
+    if (w.scratch == nullptr)
+        w.scratch = N_VClone(y);
+    if (!atol_v.empty() && w.vabstol == nullptr) {
+        w.vabstol = N_VClone(y);
+        if (w.vabstol != nullptr) {
+            double *a = N_VGetArrayPointer(w.vabstol);
+            for (std::size_t i = 0; i < atol_v.size(); ++i)
+                a[i] = atol_v[i];
+        }
+    }
+    if (w.scratch == nullptr || (!atol_v.empty() && w.vabstol == nullptr))
+        throw std::runtime_error("N_VClone failed for the pole watch");
+    w.atolmin0 =
+        atol_v.empty() ? atol == 0.0 : *std::min_element(atol_v.begin(), atol_v.end()) == 0.0;
+    data.pole_watch = &w;
+    const int flag = CVodeWFtolerances(cvode_mem, cvode_watched_ewt);
+    if (flag != CV_SUCCESS) {
+        data.pole_watch = nullptr;
+        throw std::runtime_error("CVodeWFtolerances for the pole watch failed: " +
+                                 std::to_string(flag));
+    }
 }
 
 // Tfun dispatch thunk: invoked by codegen .so to evaluate a table function at
@@ -1776,17 +3057,50 @@ static bool drained_through_band(CvodeUserData *data, N_Vector y, double t, cons
 // Jacobian have both had since then — so wherever the sensitivity RHS is finite
 // it is not called at all and the emitted arithmetic is untouched.
 //
-// Returns nullptr when nothing would move, so the caller can skip the retry.
-static inline double *clamp_state_numerically_zero(CvodeUserData *data, const double *y_ptr) {
+// "The predictor overshooting a boundary" is how a slot gets into the band on
+// its own, not the only way (issue #1470). An assignment can put one there: an
+// event's S = -1e-10 at atol 1e-9, or a declared -1e-30. Such a slot is below 0
+// in earnest however near 0, and where a fractional power reads it the value
+// RHS reads it at 0, so the run integrates a flow that has no slope in it. J at
+// 0 keeps the slot's mass-action slopes all the same, and read with them its
+// column carried them into the rest: dS/de0 = -0.27 and dP/de0 = -0.73 at t =
+// 10 for -1 and 0, with no error. So where a slot the snap would move is one an
+// assignment put below 0 (CvodeUserData::put_below, the mark the issue #1298
+// reading refuses on), the snap declines, and the reading after it, then the
+// refusal, decide. One such slot is still snapped: where its entry in `col`,
+// the column being read, is exactly 0. J's slopes in that slot then multiply
+// nothing, so the snap reads what the flow has; #392's own fixture is such a
+// slot, a declared -1e-30 that nothing moves. `*declined` names the first slot
+// the snap declined on, for the refusal's message, and is -1 otherwise.
+//
+// The rule refuses some runs whose columns were right: an entry that is not 0
+// only by rounding (an event's X = X - 3*Y, -2.8e-17), a marked slot beside
+// the one whose law is non-finite, a slot the value RHS reads where it is
+// rather than at 0 (a declared -1e-30 that mass action moves). Declining only
+// where the value RHS read the slot at 0 would answer the last two, but J at 0
+// is J where the flow reads such a slot only for a law smooth through 0: true
+// of mass action, not of abs(S), whose slope is -1 at -1e-10 and 0 at 0. The
+// snap cannot tell the two apart, so it declines on both.
+//
+// Returns nullptr when nothing would move, or when the snap declines, so the
+// caller can skip the retry.
+static inline double *clamp_state_numerically_zero(CvodeUserData *data, const double *y_ptr,
+                                                   const double *col, int *declined) {
+    *declined = -1;
     const int ns = data->model->n_species();
     if (static_cast<int>(data->sens_zero_atol.size()) != ns)
         return nullptr; // no sensitivity tolerances recorded, or the hatch is off
     if (static_cast<int>(data->sens_zero_scratch.size()) != ns)
         data->sens_zero_scratch.assign(ns, 0.0);
+    const bool marked = static_cast<int>(data->put_below.size()) == ns;
     double *s = data->sens_zero_scratch.data();
     bool moved = false;
     for (int i = 0; i < ns; ++i) {
         if (y_ptr[i] < 0.0 && y_ptr[i] > -data->sens_zero_atol[i]) {
+            if (marked && data->put_below[static_cast<std::size_t>(i)] && col[i] != 0.0) {
+                *declined = i;
+                return nullptr;
+            }
             s[i] = 0.0;
             moved = true;
         } else {
@@ -2020,6 +3334,16 @@ static std::string describe_nonfinite_witness(NetworkModel &model, const NonFini
             os << " Species below zero there: " << negatives
                << (n_negative > kMaxNamed ? ", ..." : "") << ".";
         }
+        // Issue #1470: why a slot inside its atol was not read at 0.
+        if (w.sens_assigned_in_band >= 0 &&
+            static_cast<std::size_t>(w.sens_assigned_in_band) < species.size()) {
+            os << " " << species[static_cast<std::size_t>(w.sens_assigned_in_band)]
+               << " is below 0 by less than its atol, but the run's initial state, an event or"
+                  " the run it continues put it there, and its sensitivity there is not 0."
+                  " Inside the atol, sensitivities are read at 0 only where the solver's own"
+                  " error took a species below 0, or where the species' own sensitivity is"
+                  " exactly 0; read at 0 here, they could be wrong.";
+        }
 
         // A non-finite state has already broken the input to every law, so the
         // domain advice below (which is about a finite-but-out-of-range state)
@@ -2140,6 +3464,21 @@ static std::string cvode_flag_name(int flag) {
     return name;
 }
 
+// Whether CVODE's `flag` is the pole watch refusing the run (issue #1339): its
+// error-weight function failing, with a refusal in it.
+static bool pole_watch_refused(int flag, const CvodeUserData &data) {
+    return flag == CV_ILL_INPUT && data.pole_watch != nullptr && !data.pole_watch->refusal.empty();
+}
+
+// The flag a failure carries to Python (issue #1702): SUNDIALS' name for it, or
+// "pole_crossed" where the pole watch refused the run (issue #1339), which
+// Python reads as the code solver.pole_crossed.
+static std::string cvode_failure_flag(int flag, const CvodeUserData &data) {
+    if (pole_watch_refused(flag, data))
+        return "pole_crossed";
+    return cvode_flag_name(flag);
+}
+
 // The message a CVODE hard failure raises with. `flag` gains SUNDIALS' own name
 // for it (CVodeGetReturnFlagName mallocs the string), and the witness — if this
 // run left one — gains the species and the rate law behind it. `t_internal` is
@@ -2149,6 +3488,10 @@ static std::string cvode_flag_name(int flag) {
 static std::string
 cvode_failure_message(double t, int flag, CvodeUserData &data,
                       double t_internal = std::numeric_limits<double>::quiet_NaN()) {
+    // A step across a pole (issue #1339) is a refusal of the run, not a failure
+    // of CVODE's, and says so whole.
+    if (pole_watch_refused(flag, data))
+        return data.pole_watch->refusal;
     std::string msg =
         "CVODE integration failed at t=" + std::to_string(t) + " with flag=" + std::to_string(flag);
     if (char *name = CVodeGetReturnFlagName(static_cast<long int>(flag))) {
@@ -2801,8 +4144,11 @@ static double held_slide_margin(CvodeUserData *data, const StateSwitchHold::Held
 // of the #177 term scale — Σ|term| over the ∂f/∂p contributions, so a non-finite
 // row there is a non-finite term — which the same generator emits beside the RHS.
 // First capture only, like every witness, so the probe costs one call per run.
+// `declined` is the slot GH #392's snap declined to read at 0 because an
+// assignment put it below 0 (issue #1470), or -1.
 static void capture_sens_witness(CvodeUserData *data, sunrealtype t, double *y_ptr, int Ns, int iS,
-                                 const double *ySdot_ptr, CodegenSensUserDataForSO &so_data) {
+                                 const double *ySdot_ptr, CodegenSensUserDataForSO &so_data,
+                                 int declined = -1) {
     NonFiniteWitness &w = data->nonfinite_witness;
     if (w.captured) {
         return;
@@ -2811,6 +4157,7 @@ static void capture_sens_witness(CvodeUserData *data, sunrealtype t, double *y_p
     const int n_params = static_cast<int>(data->model->parameters().size());
     w.capture("The compiled sensitivity RHS", static_cast<double>(t), y_ptr, ns);
     w.sens_column = iS;
+    w.sens_assigned_in_band = declined;
     if (data->codegen_plist != nullptr && iS >= 0 && iS < data->codegen_n_sens) {
         w.sens_param = data->codegen_plist[iS];
         if (w.sens_param >= n_params) {
@@ -2867,7 +4214,7 @@ static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype t, N_Vector y, N_Vect
     double *ySdot_ptr = N_VGetArrayPointer(ySdot);
     // Issue #1298: once per step, while an assignment has a slot below 0,
     // unmark the slots this step started at or above 0 from (sens_may_read_at).
-    if (data->note_off_y)
+    if (data->keep_put_below)
         clear_put_below(data, y);
     int rc = sens_fn(Ns, static_cast<double>(t), y_ptr, N_VGetArrayPointer(ydot), iS,
                      N_VGetArrayPointer(yS), ySdot_ptr, &so_data, N_VGetArrayPointer(tmp1),
@@ -2937,8 +4284,12 @@ static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype t, N_Vector y, N_Vect
         // Nothing else changes. The retry is reached only from a non-finite
         // ySdot, `clamp_state_numerically_zero` returns null unless some
         // component is inside its own tolerance band, and a still-non-finite
-        // result falls through to exactly the disposition below.
-        if (double *clamped = clamp_state_numerically_zero(data, y_ptr)) {
+        // result falls through to exactly the disposition below. It also
+        // returns null where a slot in the band is one an assignment put there
+        // and this column's entry for it is not 0 (issue #1470).
+        int declined = -1;
+        if (double *clamped =
+                clamp_state_numerically_zero(data, y_ptr, N_VGetArrayPointer(yS), &declined)) {
             rc = sens_fn(Ns, static_cast<double>(t), clamped, N_VGetArrayPointer(ydot), iS,
                          N_VGetArrayPointer(yS), ySdot_ptr, &so_data, N_VGetArrayPointer(tmp1),
                          N_VGetArrayPointer(tmp2));
@@ -2978,7 +4329,7 @@ static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype t, N_Vector y, N_Vect
                 return 0;
             }
         }
-        capture_sens_witness(data, t, y_ptr, Ns, iS, ySdot_ptr, so_data);
+        capture_sens_witness(data, t, y_ptr, Ns, iS, ySdot_ptr, so_data, declined);
         return 1; // recoverable -> CVODES cuts h and retries
     }
     return 0;
@@ -4445,6 +5796,20 @@ struct SwitchJumpScratch {
 
 struct CvodeSimulator::Impl {
     NetworkModel &model;
+    // The plan of the model's guards the pole watch reads (issue #1339), built
+    // at the first run that has guards and kept until they change: the version
+    // of them it is the plan of (NetworkModel::pole_guards_version). Built at
+    // each run, a glycolysis model's took 0.3 ms of a 0.45 ms run.
+    PolePlan pole_plan;
+    std::uint64_t pole_plan_version = 0;
+    const PolePlan &pole_plan_now() {
+        if (pole_plan_version != model.pole_guards_version()) {
+            pole_plan_version = 0;
+            pole_plan_build(pole_plan, model);
+            pole_plan_version = model.pole_guards_version();
+        }
+        return pole_plan;
+    }
     double rtol = 1e-8;
     double atol = 1e-8;
     // Simulator-level per-species absolute tolerance (issue #196). Empty keeps
@@ -6405,6 +7770,39 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
         }
         CVodeSetNoInactiveRootWarn(cvode_mem);
     }
+    // Issue #1339: the watch for a step across a pole (PoleGuardWatch), the
+    // run's error-weight function while it runs. The tolerances go back to the
+    // ones the setup gave CVODE when it ends, for a later run without it.
+    PoleGuardWatch pole_watch;
+    struct PoleWatchOff {
+        CvodeUserData &data;
+        bool &valid;
+        void *mem;
+        SUNContext ctx;
+        double rtol;
+        double atol;
+        const std::vector<double> &atol_v;
+        int ns;
+        bool on = false;
+        ~PoleWatchOff() {
+            if (!on)
+                return;
+            try {
+                apply_cvode_tolerances(mem, ctx, rtol, atol, atol_v, ns,
+                                       data.atol_tracking.active() ? cvode_tracking_ewt : nullptr);
+            } catch (...) {
+                // CVODE still has the watch's weight function: the next run
+                // builds its solver afresh.
+                valid = false;
+            }
+            data.pole_watch = nullptr;
+        }
+    } pole_watch_off{w.user_data, w.valid, cvode_mem, w.ctx, w.rtol, w.atol, w.atol_vec, ns};
+    if (!model.pole_guards().empty()) {
+        pole_watch_off.on = true;
+        pole_watch_install(pole_watch, pole_plan_now(), w.user_data, cvode_mem, w.y, w.rtol, w.atol,
+                           w.atol_vec);
+    }
     if (opts.stop_check &&
         opts.stop_check(0, times.t_start, y_data, ns, obs_buf.data(), n_obs, false)) {
         stop_met = true;
@@ -6502,7 +7900,7 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
             if (flag < 0) {
                 rethrow_pending_callback_error(w.user_data);
                 throw SolverFailure(cvode_failure_message(t_out[i], flag, w.user_data),
-                                    cvode_flag_name(flag));
+                                    cvode_failure_flag(flag, w.user_data));
             }
         }
 
@@ -7252,6 +8650,9 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
         const char *at_value_env = std::getenv("BNGSIM_SENS_AT_VALUE_STATE");
         user_data.note_off_y =
             sens_rhs_fn != nullptr && !(at_value_env && std::string(at_value_env) == "0");
+        // The marks that retry reads are kept with it off too: GH #392's snap
+        // reads them as well (issue #1470).
+        user_data.keep_put_below = sens_rhs_fn != nullptr;
     }
 
     // GH #392: the width of the band below zero the sensitivity RHS is allowed
@@ -7995,7 +9396,7 @@ int CvodeSimulator::Impl::reinit_cvode(void *cvode_mem, sunrealtype t, N_Vector 
     // Every CVodeSetUserData in this file registers a CvodeUserData.
     void *user_data = nullptr;
     if (CVodeGetUserData(cvode_mem, &user_data) == CV_SUCCESS && user_data != nullptr &&
-        static_cast<CvodeUserData *>(user_data)->note_off_y) {
+        static_cast<CvodeUserData *>(user_data)->keep_put_below) {
         mark_put_below(static_cast<CvodeUserData *>(user_data), cvode_mem, t, y, false);
     }
     const int flag = CVodeReInit(cvode_mem, t, y);
@@ -18175,6 +19576,7 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // SUNDIALS.
     require_steppable_ode_span(times);
     g_rhs_ended_call = false;
+    g_pole_ended_call = false;
 
     // A run far from t = 0 of a model that reads no clock is integrated on its
     // own clock, the time elapsed since ode_elapsed_clock_origin (issue #1681).
@@ -21159,6 +22561,12 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     std::vector<sunrealtype> land_g_after(land_g_before.size());
     const RootSignWatch root_watch{n_roots, &user_data, &land_g_before, &land_g_after};
 
+    // Issue #1339: the watch for a step across a pole (PoleGuardWatch), the
+    // run's error-weight function.
+    PoleGuardWatch pole_watch;
+    if (!model.pole_guards().empty())
+        pole_watch_install(pole_watch, impl_->pole_plan_now(), user_data, cvode_mem, y, rtol, atol,
+                           atol_v);
     // A run whose only roots are its stop conditions' (issue #2018).
     if (n_roots == 0 && n_stop_roots > 0) {
         impl_->register_roots(cvode_mem, ctx, 0, 0, n_stop_roots);
@@ -23255,7 +24663,7 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                 CVodeGetCurrentTime(cvode_mem, &t_internal);
                 throw SolverFailure(cvode_failure_message(t_target, flag, user_data,
                                                           static_cast<double>(t_internal)),
-                                    cvode_flag_name(flag));
+                                    cvode_failure_flag(flag, user_data));
             }
             t_now = t_ret;
             // A window a switch opened and closed inside the step just taken
@@ -25347,11 +26755,11 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
         }
         // Issue #1298: with the seed, which of its slots an assignment had put
         // below 0, for a carry_sensitivities run that continues from this
-        // state; none from a run that did not keep them (note_off_y off), so
-        // that no older run's marks reach the next.
+        // state; none from a run that did not keep them (keep_put_below off),
+        // so that no older run's marks reach the next.
         if (sens.n_p > 0) {
-            const bool kept =
-                user_data.note_off_y && user_data.put_below.size() == static_cast<std::size_t>(ns);
+            const bool kept = user_data.keep_put_below &&
+                              user_data.put_below.size() == static_cast<std::size_t>(ns);
             model.add_carried_marks(std::vector<double>(y_data, y_data + ns),
                                     kept ? user_data.put_below : std::vector<char>{});
         }

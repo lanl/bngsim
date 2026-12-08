@@ -6929,9 +6929,23 @@ static void compute_ss_output_sensitivity(NetworkModel &model, SteadyStateRhs &r
         // no row (NaN) gives NaN to whatever reads it, as above. Where the
         // state sits on a function's change of branch (dual.hpp), the row is
         // taken from each side, and left NaN where the sides differ.
+        // An internal `__bngsim_` function (a legacy .net Sat/Hill law's
+        // rewrite, issue #2239) is a row no result returns, and the compiled
+        // evaluator leaves it outside the user-function closure: left
+        // unanswered, it calls neither for this pass nor for the scan for
+        // species with no row below.
+        const auto any_unanswered = [&]() {
+            for (int m = 0; m < n_func; ++m) {
+                if (!answered[m] &&
+                    !is_internal_name(result.function_names[static_cast<size_t>(m)])) {
+                    return true;
+                }
+            }
+            return false;
+        };
         result.function_sens_tied.assign(static_cast<size_t>(n_func), 0);
         std::vector<uint8_t> by_dual(n_func, 0);
-        if (!std::all_of(answered.begin(), answered.end(), [](uint8_t a) { return a != 0; }) &&
+        if (any_unanswered() &&
             std::all_of(pidx.begin(), pidx.end(), [](int i) { return i >= 0; })) {
             const auto columns = [&](DualTie tie, bool *tied, std::vector<double> &out) {
                 out.assign(static_cast<size_t>(np) * n_func, nan);
@@ -7000,12 +7014,16 @@ static void compute_ss_output_sensitivity(NetworkModel &model, SteadyStateRhs &r
 
         // Counted over the rows a result returns: an auto-generated _rateLawN
         // is not among them, and the evaluator does not differentiate one
-        // outside the user-function closure.
+        // outside the user-function closure. Nor is an internal `__bngsim_`
+        // function (issue #2239): the .net Hill rewrite's row, answered by
+        // dual numbers, had labelled a steady state whose returned rows the
+        // compiled chain rule answered whole as
+        // "codegen+automatic-differentiation".
         int n_returned = 0;
         int n_returned_answered = 0;
         int n_returned_by_dual = 0;
         for (int m = 0; m < n_func; ++m) {
-            if (!is_auto_rate_law(result.function_names[static_cast<size_t>(m)])) {
+            if (is_user_function(result.function_names[static_cast<size_t>(m)])) {
                 ++n_returned;
                 n_returned_answered += answered[m];
                 n_returned_by_dual += by_dual[m];
@@ -7026,7 +7044,7 @@ static void compute_ss_output_sensitivity(NetworkModel &model, SteadyStateRhs &r
         // value, not for a missing row. Only which values move is read here,
         // so the parameters need not be derived again for it.
         std::vector<int> rowless;
-        if (!std::all_of(answered.begin(), answered.end(), [](uint8_t a) { return a != 0; })) {
+        if (any_unanswered()) {
             for (int i = 0; i < ns; ++i) {
                 const double *dxi = result.sensitivity.data() + static_cast<size_t>(i) * np;
                 if (!std::all_of(dxi, dxi + np, [](double v) { return std::isfinite(v); })) {

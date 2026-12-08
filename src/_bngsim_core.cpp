@@ -1093,6 +1093,14 @@ static bngsim::StopCheck make_stop_check(py::object fn, std::vector<int> species
 // (bngsim._stop_in_run).
 using StopRootSpec = std::tuple<std::vector<std::tuple<int, int, double>>, double>;
 
+// Issue #1339: a pole guard as Python hands it (bngsim._pole_guards.PoleGuard
+// .as_spec): its numerator's and denominator's programs, each a list of
+// (kind, index, value) operations, and the owner and texts its refusal names.
+using PoleGuardSpec =
+    std::tuple<std::vector<std::tuple<int, int, double>>, std::vector<std::tuple<int, int, double>>,
+               std::string, std::string, std::string,
+               std::vector<std::vector<std::tuple<int, int, double>>>>;
+
 static std::vector<bngsim::StopRoot> stop_roots_from(const std::vector<StopRootSpec> &roots) {
     std::vector<bngsim::StopRoot> out;
     out.reserve(roots.size());
@@ -3601,6 +3609,52 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_property_readonly("n_discontinuity_triggers",
                                &bngsim::NetworkModel::n_discontinuity_triggers)
         .def(
+            "set_pole_guards",
+            [](bngsim::NetworkModel &self, const std::vector<PoleGuardSpec> &specs) {
+                std::vector<bngsim::PoleGuard> guards;
+                guards.reserve(specs.size());
+                const auto ops = [](const std::vector<std::tuple<int, int, double>> &program) {
+                    std::vector<bngsim::PoleGuardOp> out;
+                    out.reserve(program.size());
+                    for (const auto &[kind, index, value] : program) {
+                        bngsim::PoleGuardOp op;
+                        op.kind = kind;
+                        op.index = index;
+                        op.value = value;
+                        out.push_back(op);
+                    }
+                    return out;
+                };
+                for (const auto &[numerator, denominator, owner, text, denominator_text, rates] :
+                     specs) {
+                    bngsim::PoleGuard g;
+                    g.numerator = ops(numerator);
+                    g.denominator = ops(denominator);
+                    g.owner = owner;
+                    g.text = text;
+                    g.denominator_text = denominator_text;
+                    for (const auto &rate : rates)
+                        g.rates.push_back(ops(rate));
+                    guards.push_back(std::move(g));
+                }
+                self.set_pole_guards(std::move(guards));
+            },
+            py::arg("guards"),
+            "Set the quotients an ODE run watches for a step across a pole (issue #1339): "
+            "one (numerator program, denominator program, owner, text, denominator text, "
+            "rate programs) per quotient, each program a list of (kind, index, value) "
+            "operations and each rate one of a reaction that reads the quotient, empty for "
+            "one that is no program (bngsim._pole_guards). Replaces any set before.")
+        .def_property_readonly(
+            "pole_guards",
+            [](const bngsim::NetworkModel &self) {
+                py::list out;
+                for (const bngsim::PoleGuard &g : self.pole_guards())
+                    out.append(py::make_tuple(g.owner, g.text, g.denominator_text));
+                return out;
+            },
+            "The quotients set_pole_guards set, as (owner, text, denominator text).")
+        .def(
             "state_switch_residual",
             [](const bngsim::NetworkModel &self, const std::string &condition_src) {
                 std::string why;
@@ -5136,15 +5190,26 @@ PYBIND11_MODULE(_bngsim_core, m) {
                                            vec->data(), capsule);
             })
         // GH #12 — observable/expression output sensitivities at steady state.
-        // Observable names + block are exposed as-is; the function block is
-        // recorded per RAW function, so ``expression_*`` filter the auto-
-        // generated _rateLawN rows (mirroring Result.expression_names /
+        // Both blocks are recorded per RAW observable / function. ``observable_*``
+        // leave out bngsim's internal ``__bngsim_`` observables (a legacy .net
+        // Sat/Hill law's rewrite, issues #61 and #2239), as a run's Result does;
+        // ``expression_*`` filter the auto-generated _rateLawN rows and the
+        // internal functions (mirroring Result.expression_names /
         // .expression_sensitivity_data), and ``raw_expression_*`` keep them.
-        .def_readonly("observable_names", &bngsim::SteadyStateResult::observable_names)
+        .def_property_readonly("observable_names",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   std::vector<std::string> filtered;
+                                   for (size_t i :
+                                        bngsim::public_observable_indices(r.observable_names)) {
+                                       filtered.push_back(r.observable_names[i]);
+                                   }
+                                   return filtered;
+                               })
         .def_property_readonly("observable_sensitivity_data",
                                [](const bngsim::SteadyStateResult &r) {
-                                   return matrix_to_ndarray_2d(r.observable_sensitivity,
-                                                               r.n_sens_params);
+                                   return matrix_to_ndarray_2d_rows(
+                                       r.observable_sensitivity, r.n_sens_params,
+                                       bngsim::public_observable_indices(r.observable_names));
                                })
         .def_property_readonly("expression_names",
                                [](const bngsim::SteadyStateResult &r) {
@@ -5197,10 +5262,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
                                                                r.n_sens_params);
                                })
         // Issue #247 — observable / function VALUES at the returned state, on
-        // every solve. ``expression_values`` filters the auto-generated _rateLawN
-        // rows by the same rule ``expression_names`` does, so the two stay
-        // index-parallel; ``raw_expression_values`` keeps them.
-        .def_readonly("observable_values", &bngsim::SteadyStateResult::observable_values)
+        // every solve. ``observable_values`` and ``expression_values`` filter by
+        // the same rules ``observable_names`` and ``expression_names`` do, so
+        // each pair stays index-parallel; ``raw_expression_values`` keeps them.
+        .def_property_readonly("observable_values",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   std::vector<double> filtered;
+                                   for (size_t i :
+                                        bngsim::public_observable_indices(r.observable_names)) {
+                                       if (i < r.observable_values.size()) {
+                                           filtered.push_back(r.observable_values[i]);
+                                       }
+                                   }
+                                   return filtered;
+                               })
         .def_property_readonly("expression_values",
                                [](const bngsim::SteadyStateResult &r) {
                                    const auto keep = user_function_indices(r.function_names);
