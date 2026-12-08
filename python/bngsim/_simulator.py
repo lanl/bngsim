@@ -7060,9 +7060,12 @@ class Simulator:
                     # evaluates to NaN, and one at a time a valid point can
                     # pass through one: d = sqrt(b - a) does when a moves
                     # before b (issue #1788, richardposner/RuleMonkey#159).
-                    # One the model still derives and holds at NaN is left
-                    # for RuleMonkey to derive: it refuses it naming its
-                    # expression, where it would refuse the value as given.
+                    # One the model still derives and holds at NaN goes
+                    # second, so that RuleMonkey derives it first: it refuses
+                    # it naming its expression, where it would refuse the
+                    # value as given. It derives one only from the XML's
+                    # expr=, and without that it holds the XML's number: the
+                    # second call then refuses the NaN as given.
                     core = self._model._core
                     derived = {
                         name
@@ -7071,13 +7074,15 @@ class Simulator:
                         )
                         if is_expression
                     }
+                    later = {
+                        name: value
+                        for name, value in overrides.items()
+                        if math.isnan(value) and name in derived
+                    }
                     self._sim.set_params(
-                        {
-                            name: value
-                            for name, value in overrides.items()
-                            if not (math.isnan(value) and name in derived)
-                        }
+                        {name: value for name, value in overrides.items() if name not in later}
                     )
+                    self._sim.set_params(later)
                 else:
                     for name, value in overrides.items():
                         self._sim.set_param(name, value)

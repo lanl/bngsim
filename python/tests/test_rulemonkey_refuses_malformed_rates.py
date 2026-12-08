@@ -21,6 +21,7 @@ The fixtures are in ``tests/data/nfsim``, each with the BNGL it was written from
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 import bngsim
@@ -259,6 +260,31 @@ def test_a_one_shot_run_refuses_a_parameter_set_to_nan(data_dir: Path, name: str
     model.set_param(name, math.nan)
     with pytest.raises(bngsim.SimulationError, match=f"value for '{name}' is NaN"):
         _run(model, _fixture(data_dir, TWO + ".xml"))
+
+
+def test_a_derived_parameter_held_at_nan_is_refused_without_its_expression(
+    data_dir: Path, tmp_path: Path
+) -> None:
+    # Older BNG XML gives a parameter its value alone, with no expr=, and
+    # RuleMonkey then holds d at the XML's 1 whatever a and b are. The model
+    # holds d = sqrt(2 - 5) = NaN, and that must not run at 1.
+    text = Path(_fixture(data_dir, TWO + ".xml")).read_text()
+    bare = re.sub(r' expr="[^"]*"', "", text)
+    assert bare.count("expr=") == 0 and text.count("expr=") == 4
+    xml = tmp_path / "bare.xml"
+    xml.write_text(bare)
+    model = bngsim.Model.from_net(_fixture(data_dir, TWO + ".net"))
+    model.set_param("a", 5.0)
+    with pytest.raises(bngsim.SimulationError, match="value for 'd' is NaN"):
+        _run(model, str(xml))
+    # At a valid point the model's d reaches RuleMonkey, which on this XML
+    # holds the XML's 1 for d: at a = b = 2, d = 0, and A never decays.
+    with RuleMonkeySession(str(xml)) as rm:
+        rm.set_params({"a": 2.0, "b": 2.0})
+        assert rm.get_parameter("d") == 1.0
+    model.set_param("a", 2.0)
+    model.set_param("b", 2.0)
+    np.testing.assert_array_equal(_run(model, str(xml)).observables["A"], 100.0)
 
 
 def test_a_session_sets_parameters_together(data_dir: Path) -> None:
