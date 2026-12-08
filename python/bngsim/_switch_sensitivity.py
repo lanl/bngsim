@@ -67,9 +67,17 @@ logger = logging.getLogger(__name__)
 # whole-word guard in _translate_bngl_if_to_piecewise.
 _IF_CALL = re.compile(r"(?<![A-Za-z0-9_])if\s*\(")
 
+# The word forms of the connectives below. Every scanner here reads one as the
+# operator wherever it stands, where the engine reads a model symbol of that
+# name as the symbol (issue #770), so a forward-sensitivity run refuses a model
+# that declares one (issue #1806).
+LOGICAL_OPERATOR_WORDS = ("and", "or", "nand", "nor", "xor")
+
 # Boolean connectives that join relational atoms inside a condition. ExprTk
 # accepts both the C and the word forms.
-_LOGICAL = re.compile(r"&&|\|\||(?<![A-Za-z0-9_])(?:and|or|nand|nor|xor)(?![A-Za-z0-9_])")
+_LOGICAL = re.compile(
+    r"&&|\|\||(?<![A-Za-z0-9_])(?:" + "|".join(LOGICAL_OPERATOR_WORDS) + r")(?![A-Za-z0-9_])"
+)
 
 # Longest-first so `<=` is never read as `<` followed by `=`.
 _RELATIONAL = re.compile(r"<=|>=|==|!=|<|>")

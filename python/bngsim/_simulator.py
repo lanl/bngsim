@@ -1994,6 +1994,8 @@ class Simulator:
         self._raise_if_unknown_sensitivity_names(
             model, self._sensitivity_params, self._sensitivity_ic
         )
+        if self._sensitivity_params or self._sensitivity_ic:
+            self._raise_if_logical_word_symbols(model)
 
         # Forward sensitivity REQUIRES an analytical codegen sensitivity RHS
         # (GH #214 follow-up): the interpreted path finite-differences the whole
@@ -2336,6 +2338,49 @@ class Simulator:
             f"their effect is already carried through the chain rule by the "
             f"primaries underneath."
         )
+
+    @staticmethod
+    def _raise_if_logical_word_symbols(model: Model) -> None:
+        """Refuse forward sensitivity on a model with a symbol named like a
+        word-form logical operator: ``and``, ``or``, ``nand``, ``nor`` or ``xor``
+        (issue #1806).
+
+        The engine reads such a word in an expression as the model's own symbol
+        (issue #770), so plain runs are right. The text scanners of the
+        sensitivity code read it as the operator wherever it stands. An initial
+        value ``A0 = 2*and + 0.5*and`` or a derived rate constant ``kr = 2*and``
+        read as naming no parameter, and the column came back as exact zeros with
+        nothing said. ``k*and`` in a rate law, or ``time() > 2*nand`` in a
+        threshold, was refused as a comparison outside an ``if()``. Teaching every
+        scanner the model's symbols is a large change for names no model needs,
+        so the run is refused, naming the symbol. ``not``, ``xnor``, ``mand`` and
+        ``mor`` are read right and are not refused.
+        """
+        from bngsim._switch_sensitivity import LOGICAL_OPERATOR_WORDS
+
+        core = model._core
+        found = [
+            f"{kind} {name!r}"
+            for kind, names in (
+                ("parameter", core.param_names),
+                ("observable", core.observable_names),
+                ("function", core.function_names),
+                ("table function", core.table_function_names),
+                ("species", core.species_names),
+            )
+            for name in dict.fromkeys(names)
+            if name in LOGICAL_OPERATOR_WORDS
+        ]
+        if found:
+            raise SensitivityUnsupportedError(
+                "Forward sensitivity is not supported for a model with a symbol named "
+                f"like a logical operator: {', '.join(found)}. The engine reads that word "
+                "in an expression as the model's own symbol, but the sensitivity code "
+                "reads and, or, nand, nor and xor as logical operators, so the columns "
+                "could be refused for the wrong reason or come back as exact zeros "
+                "(issue #1806). Rename the symbol to run sensitivities; plain runs of "
+                "this model are not affected."
+            )
 
     def _raise_if_compartment_size_params(self, param_names: list[str]) -> None:
         """Refuse a forward-sensitivity column for an **unwritable** compartment size.
@@ -9770,6 +9815,10 @@ class Simulator:
             )
             t_span = (t_start, t_end)
 
+        # Issue #1806 — the constructor's refusal, for a Simulator made without
+        # sensitivity_params.
+        self._raise_if_logical_word_symbols(self._model)
+
         # Determine parameter list
         all_param_names = self._model.param_names
         if params is not None and not isinstance(params, str):
@@ -10894,6 +10943,7 @@ class Simulator:
             # the sizes whose write is refused. (Of x(0), a steady state keeps
             # only its conserved totals, whose seed is handed over below, issue
             # #704; the ∂f/∂V half is the one in play here, and it is complete.)
+            self._raise_if_logical_word_symbols(self._model)
             self._raise_if_compartment_size_params(list(sensitivity_params))
             self._raise_if_folded_at_load_params(list(sensitivity_params))
             # Issue #329 — a function's backing slot is refused here for the
