@@ -28,12 +28,11 @@ K1 = 0.21
 REFUSED = r"sits on a kink of a rate law"
 
 
-def _net(params, functions=(), reactions=(), x0="0") -> str:
+def _net(params, functions=(), reactions=(), x0="0", species="X()") -> str:
     lines = ["s 1.3", f"k1 {K1}", *params]
     text = "begin parameters\n" + "".join(f"    {i} {t}\n" for i, t in enumerate(lines, 1))
-    text += (
-        f"end parameters\nbegin species\n    1 X() {x0}\n    2 E() 1\n    3 S() 0\nend species\n"
-    )
+    text += f"end parameters\nbegin species\n    1 {species} {x0}\n"
+    text += "    2 E() 1\n    3 S() 0\nend species\n"
     text += "begin groups\n    1 Xo 1\nend groups\n"
     if functions:
         text += "begin functions\n"
@@ -48,9 +47,9 @@ def _net(params, functions=(), reactions=(), x0="0") -> str:
 def model(tmp_path):
     count = iter(range(10_000))
 
-    def build(params, functions=(), reactions=(), x0="0") -> bngsim.Model:
+    def build(params, functions=(), reactions=(), x0="0", species="X()") -> bngsim.Model:
         path = tmp_path / f"kink_{next(count)}.net"
-        path.write_text(_net(params, functions, reactions, x0))
+        path.write_text(_net(params, functions, reactions, x0, species))
         return bngsim.Model.from_net(str(path))
 
     return build
@@ -122,9 +121,11 @@ def test_a_second_call_describes_no_bend_and_reads_no_law_again(model, counted):
     assert first["bend_points"] >= 3
     assert first["readings"] == 1
     assert first["written_out"] >= 3
+    walked = pk._law_symbols.cache_info().misses
     for _ in range(4):
         assert parameters_on_a_kink(m._core, ["q", "s"]) == []
     assert counted == first
+    assert pk._law_symbols.cache_info().misses == walked  # no law walked for its symbols again
 
 
 def test_bends_that_read_the_state_or_the_clock_cost_nothing_again(model, counted):
@@ -191,9 +192,13 @@ def test_a_batch_row_on_the_kink_is_named_with_the_reading_kept(model):
     m = model(["q 0.5"], functions=["r() 10*abs(q) + s"])
     sim, _ = _run(m, ["q"])
     for rows, bad in (([{"q": 0.5}, {"q": 0.0}], 1), ([{"q": 0.0}, {"q": 0.5}], 0)):
-        with pytest.raises(
-            bngsim.SensitivityUnsupportedError, match=f"run_batch row {bad}: .*" + REFUSED
+        with (
+            warnings.catch_warnings(),
+            pytest.raises(
+                bngsim.SensitivityUnsupportedError, match=f"run_batch row {bad}: .*" + REFUSED
+            ),
         ):
+            warnings.simplefilter("ignore")
             sim.run_batch(t_span=(0, 100), n_points=2, params=rows)
 
 
@@ -250,15 +255,111 @@ def test_models_that_differ_in_what_is_written_are_read_apart(model, on, off, fi
             assert "abs(q)" in lines[0]
 
 
-def test_the_same_laws_under_other_parameter_names_are_read_apart(model):
-    """A law's symbols are read back through the model's names."""
-    a = model(["q 0", "w 1"], functions=["r() 10*abs(q) + w + s"])
-    b = model(["w 0", "q 1"], functions=["r() 10*abs(w) + q + s"])
+def test_models_that_differ_only_in_a_parameters_name_are_read_apart(model):
+    """The same expressions, laws and reactions: the name is all that differs,
+    and it is in the line."""
+    a = model(["q 0", "kd 10*abs(q) + 1"], reactions=["0 1 s", "1 0 kd"])
+    b = model(["q 0", "kx 10*abs(q) + 1"], reactions=["0 1 s", "1 0 kx"])
     for _ in range(2):
-        assert parameters_on_a_kink(a._core, ["q", "w"]) == [f"'q' in reaction 1 (r): {ON}"]
-        assert parameters_on_a_kink(b._core, ["q", "w"]) == [
-            "'w' in reaction 1 (r): abs(w), on its switch at w = 0"
+        assert parameters_on_a_kink(a._core, ["q"]) == [
+            f"'q' in reaction 2 (rate constant kd): {ON}"
         ]
+        assert parameters_on_a_kink(b._core, ["q"]) == [
+            f"'q' in reaction 2 (rate constant kx): {ON}"
+        ]
+
+
+def test_models_that_differ_only_in_a_species_name_are_read_apart(model):
+    made = dict(params=["q 0", "x0 10*abs(q)"], reactions=["0 1 s", "1 0 k1"], x0="x0")
+    a, b = model(**made), model(**made, species="Y()")
+    for _ in range(2):
+        assert parameters_on_a_kink(a._core, ["q"]) == [
+            f"'q' in the initial amount of X() (x0): {ON}"
+        ]
+        assert parameters_on_a_kink(b._core, ["q"]) == [
+            f"'q' in the initial amount of Y() (x0): {ON}"
+        ]
+
+
+def test_a_derived_parameter_given_a_value_is_read_as_a_value(model):
+    """``set_param`` on a derived parameter makes it a value of its own: its
+    expression stays in the model as text, and only its flag says it is no
+    longer read. The reading kept from before must not answer."""
+    m = model(["q 0", "e 2*q"], functions=["r() 10*abs(e) + s"])
+    assert parameters_on_a_kink(m._core, ["q", "e"]) == [
+        f"'q' in reaction 1 (r): {ON}",
+        "'e' in reaction 1 (r): abs(e), on its switch at e = 0",
+    ]
+    m.set_param("e", 7.0)
+    assert parameters_on_a_kink(m._core, ["q", "e"]) == []
+    m.set_param("q", 0.5)
+    m.set_param("e", 0.0)
+    assert parameters_on_a_kink(m._core, ["q", "e"]) == [
+        "'e' in reaction 1 (r): abs(e), on its switch at e = 0"
+    ]
+
+
+# --- threads ------------------------------------------------------------------
+
+
+def _too_long(model, n: int = 1500):
+    """``r = 10*min(e0, 1) + s`` with ``e0 = q + a0 + ... `` too long to write
+    out, read over the derived parameters it names (issue #1530)."""
+    derived = [f"a{i} 0*w" for i in range(n)]
+    e0 = "e0 q + " + " + ".join(f"a{i}" for i in range(n))
+    return model(["q 1.0", "w 5", *derived, e0, "r 10*min(e0, 1) + s"])
+
+
+def test_what_a_parameter_reaches_is_worked_out_for_each_call(model, monkeypatch):
+    """Its memo holds a placeholder while it is filled. Kept with the reading,
+    a second thread of a batch read the placeholder for the answer, found that
+    ``q`` moved nothing, and the kink was not refused."""
+    m = _too_long(model)
+    used = []
+    kinks = pk._kinks
+
+    def recording(*a, reach=None, **k):
+        if reach is not None:
+            used.append(reach)
+        return kinks(*a, reach=reach, **k)
+
+    monkeypatch.setattr(pk, "_kinks", recording)
+    for _ in range(3):
+        assert len(parameters_on_a_kink(m._core, ["q"])) == 1
+    assert len(used) == 3
+    assert len({id(r) for r in used}) == 3
+
+
+def test_threads_asking_about_one_model_all_find_the_kink(model):
+    """A parallel batch's workers ask at once, each of its row's clone."""
+    import sys
+    import threading
+
+    m = _too_long(model)
+    expected = parameters_on_a_kink(m._core, ["q"])
+    assert len(expected) == 1 and "the sides were not compared" in expected[0]
+    n = 8
+    cores = [m._core.clone() for _ in range(n)]
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(3):
+            for kept in (pk._reading, pk._bends, pk._law_symbols):
+                kept.cache_clear()
+            start, got = threading.Barrier(n), [None] * n
+
+            def work(i, start=start, got=got):
+                start.wait()
+                got[i] = parameters_on_a_kink(cores[i], ["q"])
+
+            threads = [threading.Thread(target=work, args=(i,)) for i in range(n)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert got == [expected] * n
+    finally:
+        sys.setswitchinterval(interval)
 
 
 # --- what is asked is not kept with what is read ------------------------------

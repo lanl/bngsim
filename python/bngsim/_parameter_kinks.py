@@ -278,7 +278,9 @@ def _values(exprs, subs, sp) -> list[float]:
 
 # The models whose reading is kept, and for each the groups of parameters asked
 # about (the primaries together, each derived parameter alone) whose laws are.
-_READINGS_KEPT = 16
+# Few models: an entry holds its key, the model as written, which is 7 MB for a
+# network of 58,000 reactions.
+_READINGS_KEPT = 4
 _GROUPS_KEPT = 64
 
 
@@ -287,7 +289,7 @@ class _Reading:
     which laws and derived parameters hold a bend, and each as it is parsed.
     None of it reads a parameter's value."""
 
-    __slots__ = ("all_names", "derived", "laws", "derived_laws", "spelled", "reach", "_texts")
+    __slots__ = ("all_names", "derived", "laws", "derived_laws", "spelled", "_texts")
 
     def __init__(self, shape: tuple) -> None:
         from bngsim._codegen import (
@@ -322,7 +324,6 @@ class _Reading:
         self.spelled = {
             (_alias_keyword_param(n) if n in _PY_KEYWORD_PARAM_NAMES else n): n for n in names
         }
-        self.reach = _reach(self.derived)
         self._texts: dict[str | None, list[tuple[str, str, bool]]] = {}
 
     def texts(self, kept: str | None) -> list[tuple[str, str, bool]]:
@@ -384,10 +385,12 @@ def parameters_on_a_kink(
         return []
     shape = _shape(core)
     try:
-        read = _reading(shape)
+        hash(shape)
     except TypeError:
         # A function body that is not text has no hash: read without keeping.
         read = _Reading(shape)
+    else:
+        read = _reading(shape)
     if not read.laws and not read.derived_laws:
         return []
     try:
@@ -404,6 +407,9 @@ def parameters_on_a_kink(
     # laws for all the primaries, and one more per derived parameter asked about.
     groups: list[tuple[set[str], str | None]] = [({p for p in asked if p not in derived}, None)]
     groups += [({p}, p) for p in asked if p in derived]
+    # Built for this call, as its memo is filled: kept with the reading, a
+    # thread of a batch read another's half-filled entry and missed a kink.
+    reach = _reach(derived)
     out: list[str] = []
     for group, kept in groups:
         if not group:
@@ -424,7 +430,7 @@ def parameters_on_a_kink(
                 values,
                 sp,
                 conditions,
-                reach=read.reach if as_written else None,
+                reach=reach if as_written else None,
             )
             for p, bend in found:
                 out.append(f"{p!r} in {where}: {bend}")
