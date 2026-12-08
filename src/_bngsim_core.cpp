@@ -5136,15 +5136,26 @@ PYBIND11_MODULE(_bngsim_core, m) {
                                            vec->data(), capsule);
             })
         // GH #12 — observable/expression output sensitivities at steady state.
-        // Observable names + block are exposed as-is; the function block is
-        // recorded per RAW function, so ``expression_*`` filter the auto-
-        // generated _rateLawN rows (mirroring Result.expression_names /
+        // Both blocks are recorded per RAW observable / function. ``observable_*``
+        // leave out bngsim's internal ``__bngsim_`` observables (a legacy .net
+        // Sat/Hill law's rewrite, issues #61 and #2239), as a run's Result does;
+        // ``expression_*`` filter the auto-generated _rateLawN rows and the
+        // internal functions (mirroring Result.expression_names /
         // .expression_sensitivity_data), and ``raw_expression_*`` keep them.
-        .def_readonly("observable_names", &bngsim::SteadyStateResult::observable_names)
+        .def_property_readonly("observable_names",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   std::vector<std::string> filtered;
+                                   for (size_t i :
+                                        bngsim::public_observable_indices(r.observable_names)) {
+                                       filtered.push_back(r.observable_names[i]);
+                                   }
+                                   return filtered;
+                               })
         .def_property_readonly("observable_sensitivity_data",
                                [](const bngsim::SteadyStateResult &r) {
-                                   return matrix_to_ndarray_2d(r.observable_sensitivity,
-                                                               r.n_sens_params);
+                                   return matrix_to_ndarray_2d_rows(
+                                       r.observable_sensitivity, r.n_sens_params,
+                                       bngsim::public_observable_indices(r.observable_names));
                                })
         .def_property_readonly("expression_names",
                                [](const bngsim::SteadyStateResult &r) {
@@ -5197,10 +5208,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
                                                                r.n_sens_params);
                                })
         // Issue #247 — observable / function VALUES at the returned state, on
-        // every solve. ``expression_values`` filters the auto-generated _rateLawN
-        // rows by the same rule ``expression_names`` does, so the two stay
-        // index-parallel; ``raw_expression_values`` keeps them.
-        .def_readonly("observable_values", &bngsim::SteadyStateResult::observable_values)
+        // every solve. ``observable_values`` and ``expression_values`` filter by
+        // the same rules ``observable_names`` and ``expression_names`` do, so
+        // each pair stays index-parallel; ``raw_expression_values`` keeps them.
+        .def_property_readonly("observable_values",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   std::vector<double> filtered;
+                                   for (size_t i :
+                                        bngsim::public_observable_indices(r.observable_names)) {
+                                       if (i < r.observable_values.size()) {
+                                           filtered.push_back(r.observable_values[i]);
+                                       }
+                                   }
+                                   return filtered;
+                               })
         .def_property_readonly("expression_values",
                                [](const bngsim::SteadyStateResult &r) {
                                    const auto keep = user_function_indices(r.function_names);

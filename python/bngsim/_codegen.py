@@ -12699,6 +12699,16 @@ def _is_auto_rate_law(name: str) -> bool:
     return name.startswith("_rateLaw") and name[len("_rateLaw") :].isdigit()
 
 
+def _is_user_function(name: str) -> bool:
+    """True for a function a result reports as an expression: neither an
+    auto-generated ``_rateLawN`` nor one bngsim made for its own use under the
+    reserved ``__bngsim_`` prefix (the .net loader's rewrite of a legacy
+    Sat/Hill rate law, issue #2239). Mirrors ``bngsim._result._is_user_function``
+    and ``is_user_function`` in ``include/bngsim/function_columns.hpp``."""
+    internal = name.startswith("__bngsim_") and len(name) > len("__bngsim_")
+    return not _is_auto_rate_law(name) and not internal
+
+
 def _output_sens_analysis_key(core, model=None) -> tuple:
     """Memo key for :func:`_analyze_output_sens` (GH #97).
 
@@ -12942,12 +12952,14 @@ def _compute_output_sens_analysis(model, core) -> dict:
         if not p.get("is_const", True) and p.get("expression", "")
     }
     # Only USER functions are selectable — the auto-generated _rateLawN rate-law
-    # intermediates are filtered out of the result block and never addressed by a
-    # selector. A genome-scale model can carry thousands of them and running sympy
-    # on each would dominate codegen, so differentiate only user functions and
-    # what they transitively reference, pruned here via a cheap regex reference
-    # graph before any sympy. Functions outside that closure are recorded with a
-    # zero placeholder (they are filtered out of the user-facing block anyway).
+    # intermediates and bngsim's own __bngsim_* functions (one per legacy .net
+    # Sat/Hill reaction, issue #2239) are filtered out of the result block and
+    # never addressed by a selector. A genome-scale model can carry thousands of
+    # them and running sympy on each would dominate codegen, so differentiate only
+    # user functions and what they transitively reference, pruned here via a cheap
+    # regex reference graph before any sympy. Functions outside that closure are
+    # recorded with a zero placeholder (they are filtered out of the user-facing
+    # block anyway).
     #
     # This runs BEFORE the derived-parameter chain rule below, even though the
     # function loop needs it later: it is pure regex, it can decline the whole
@@ -12966,7 +12978,7 @@ def _compute_output_sens_analysis(model, core) -> dict:
             if j is not None and j != i:
                 refs[i].add(j)
     relevant: set[int] = set()
-    stack = [i for i, f in enumerate(functions) if not _is_auto_rate_law(f["name"])]
+    stack = [i for i, f in enumerate(functions) if _is_user_function(f["name"])]
     while stack:
         i = stack.pop()
         if i in relevant:

@@ -1383,8 +1383,9 @@ class Result:
     def expression_names(self) -> list[str]:
         """Expression (function) names (bare, in-memory column keys).
 
-        Auto-generated ``_rateLawN`` rate-law intermediates are filtered
-        out; recover them via :attr:`raw_expression_names`.
+        Auto-generated ``_rateLawN`` rate-law intermediates and bngsim's
+        internal ``__bngsim_`` functions are filtered out; recover them via
+        :attr:`raw_expression_names`.
         """
         return self._expression_names
 
@@ -1398,7 +1399,7 @@ class Result:
         (e.g. a consumer-built ``.scan``) and want an intent-revealing
         name.
         """
-        return [n for n in self._expression_names if not _is_auto_rate_law(n)]
+        return [n for n in self._expression_names if _is_user_function(n)]
 
     @property
     def raw_expression_names(self) -> list[str]:
@@ -4618,7 +4619,7 @@ class Result:
                 i
                 for i, n in enumerate(self._expression_names)
                 if (_is_auto_rate_law(n) and print_rate_laws)
-                or (not _is_auto_rate_law(n) and print_functions)
+                or (_is_user_function(n) and print_functions)
             ]
             if keep:
                 names = names + [self._expression_names[i] for i in keep]
@@ -5847,6 +5848,24 @@ def _is_auto_rate_law(name: str) -> bool:
     output to match BNG2.pl, which never writes them to its result files.
     """
     return name.startswith("_rateLaw") and name[len("_rateLaw") :].isdigit()
+
+
+def _is_internal_name(name: str) -> bool:
+    """True for a name under bngsim's reserved ``__bngsim_`` prefix: a function
+    or observable bngsim made for its own use (the .net loader's rewrite of a
+    legacy Sat/Hill rate law, issues #61 and #2239), which a model keeps for its
+    rate law but a result does not report. Mirrors ``is_internal_name`` in
+    ``include/bngsim/function_columns.hpp``.
+    """
+    return name.startswith("__bngsim_") and len(name) > len("__bngsim_")
+
+
+def _is_user_function(name: str) -> bool:
+    """True for a function a result reports: neither an auto-generated
+    ``_rateLawN`` nor an internal ``__bngsim_`` one (:func:`_is_internal_name`).
+    Mirrors ``is_user_function`` in ``include/bngsim/function_columns.hpp``.
+    """
+    return not _is_auto_rate_law(name) and not _is_internal_name(name)
 
 
 # Output-selector kinds and the prefixes that map onto them (GH #195). The
