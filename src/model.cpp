@@ -1256,6 +1256,9 @@ void NetworkModel::set_pole_guards(std::vector<PoleGuard> guards) {
     for (std::size_t g = 0; g < guards.size(); ++g) {
         check(guards[g].numerator, g, "numerator");
         check(guards[g].denominator, g, "denominator");
+        for (const auto &rate : guards[g].rates)
+            if (!rate.empty())
+                check(rate, g, "rate");
     }
     static std::atomic<std::uint64_t> sets{0};
     impl_->pole_guards = std::move(guards);

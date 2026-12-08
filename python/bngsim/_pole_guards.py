@@ -13,22 +13,27 @@ run lands on) sees it, and the run returned X = -6.5e16, or +2.0e26, with no
 error.
 
 This module lists, for the engine, each quotient ``N/D`` that the right-hand
-side evaluates and whose denominator reads the state. The engine watches the
-sign of each ``D`` at the end of each step CVODE accepts. Where ``D`` changes
-sign and ``N`` keeps a sign of its own, the
-quotient ran from one infinity to the other between them: a pole lay on the
-trajectory, and the run is refused there. Where ``N`` changes sign with ``D``
-the quotient can be finite at the zero, as a gating rate
-``(V + 55)/(1 - exp(-(V + 55)/10))`` is, and the run goes on.
+side evaluates and whose denominator reads the state, with the rate laws that
+read it. The engine watches the sign of each ``D`` at the end of each step
+CVODE accepts. Where ``D`` changes sign, it finds where on the step ``D`` is 0
+and asks whether a rate law that reads the quotient grows without bound as the
+state nears that point. If one does, a pole lay on the trajectory, and the run
+is refused there. If none does, the zero is no pole of the right-hand side
+and the run goes on: a numerator that is 0 there too, as in a gating rate
+``(V + 55)/(1 - exp(-(V + 55)/10))``; a factor outside the quotient that is,
+as in ``k*S*(1 - P/(S*Keq))``; a quotient inside a denominator, as in
+``1/(1 + (K/S)^2)``, where the law tends to 0.
 
 **What is a quotient.** ``a / b``, and a power ``b^e`` or ``pow(b, e)`` whose
 exponent reads no state and is a negative odd integer at the model's values,
 read as ``1 / b^-e``: an even one keeps its sign across ``b = 0``, and a
 fractional one has no value below it, which the engine's non-finite handling
-already refuses. Functions are followed to their bodies, through any number of
-other functions. A quotient inside an ``if``'s branches, a comparison or a
-logical operator is not listed: whether it feeds the rate turns on a condition
-the engine would have to watch too.
+already refuses. The exponent is read once, where the quotients are listed (a
+model's first ODE run, or ``Model.prepare_pole_guards``): a ``set_param`` that
+makes it odd later leaves that power unwatched. Functions are followed to their
+bodies, through any number of other functions. A quotient inside an ``if``'s
+branches, a comparison or a logical operator is not listed: whether it feeds
+the rate turns on a condition the engine would have to watch too.
 
 **What the engine reads.** Each ``N`` and ``D`` is a program for a stack
 machine over the state, the observables and the parameters (their values at
@@ -109,18 +114,23 @@ _MAX_PROGRAM = 4096
 _TRUTH_FUNCTIONS = frozenset(("not", "equal", "not_equal", "inrange", "mand", "mor"))
 
 
+Program = tuple[tuple[int, int, float], ...]
+
+
 @dataclass(frozen=True)
 class PoleGuard:
     """One quotient: where it was found (``owner``, the function it is in as
     the refusal names it: ``'R1'``, or ``the rate rule for 'X'``), its text
-    and its denominator's, and the two programs, each a tuple of
-    ``(kind, index, value)`` operations."""
+    and its denominator's, its two programs, each a tuple of
+    ``(kind, index, value)`` operations, and the rate of each reaction or
+    rate rule that reads it as a program (``()`` for one that is no program)."""
 
     owner: str
     text: str
     denominator_text: str
-    numerator: tuple[tuple[int, int, float], ...]
-    denominator: tuple[tuple[int, int, float], ...]
+    numerator: Program
+    denominator: Program
+    rates: tuple[Program, ...] = ()
 
     def as_spec(self) -> tuple:
         """The form ``NetworkModel.set_pole_guards`` takes."""
@@ -130,6 +140,7 @@ class PoleGuard:
             self.owner,
             self.text,
             self.denominator_text,
+            [list(r) for r in self.rates],
         )
 
 
@@ -294,47 +305,74 @@ def _owner(name: str) -> str:
     return f"'{name}'"
 
 
+def _rate(model: _Model, reaction: Mapping) -> Program:
+    """A reaction's rate as the right-hand side reads it, a program: its
+    function, times its reactants where the reaction multiplies them in (the
+    BNGL convention); ``()`` where it is no program."""
+    program = model.function_program(reaction["function_name"])
+    if program is None:
+        return ()
+    if reaction.get("apply_species_factor"):
+        for s in reaction.get("reactants", ()):
+            program = program + ((_SPECIES, int(s), 0.0), (_MUL, 0, 0.0))
+    return program if len(program) <= _MAX_PROGRAM else ()
+
+
 def pole_guards(core) -> list[PoleGuard]:
     """The quotients the right-hand side of a loaded model (its core) can be
     carried across a pole of, as the engine watches them."""
     data = core.codegen_data()
     model = _Model(data)
-    todo = [
-        r["function_name"]
+    reactions = [
+        r
         for r in data["reactions"]
         if r.get("type") == "functional" and r.get("function_name") in model.functions
     ]
-    seen: set[str] = set()
-    guards: list[PoleGuard] = []
-    keys: set[tuple] = set()
-    while todo:
-        name = todo.pop()
-        if name in seen:
+    # Each function a rate reads, unconditionally and through any others,
+    # with the reactions whose rates read it, in the order first reached.
+    bodies: dict[str, tuple[list[tuple[Node, Node]], list[str]] | None] = {}
+    readers: dict[str, list[int]] = {}
+    for i, reaction in enumerate(reactions):
+        todo = [reaction["function_name"]]
+        seen: set[str] = set()
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            readers.setdefault(name, []).append(i)
+            if name not in bodies:
+                tree = model.tree(name)
+                bodies[name] = None if tree is None else _quotients(tree, model)
+            body = bodies[name]
+            if body is not None:
+                todo.extend(body[1])
+    rates: dict[int, Program] = {}
+    found: dict[tuple, dict] = {}
+    for name, readers_of in readers.items():
+        body = bodies[name]
+        if body is None:
             continue
-        seen.add(name)
-        tree = model.tree(name)
-        if tree is None:
-            continue
-        found, reads = _quotients(tree, model)
-        todo.extend(reads)
-        for numerator, denominator in found:
+        for numerator, denominator in body[0]:
             d = model.program(denominator)
             if d is None or not _reads_state(d):
                 continue
             n = model.program(numerator)
             if n is None:
                 continue
-            key = (n, d)
-            if key in keys:
-                continue
-            keys.add(key)
-            guards.append(
-                PoleGuard(
-                    owner=_owner(name),
-                    text=to_exprtk(Arith("/", numerator, denominator)),
-                    denominator_text=to_exprtk(denominator),
-                    numerator=n,
-                    denominator=d,
-                )
+            guard = found.setdefault(
+                (n, d),
+                {
+                    "owner": _owner(name),
+                    "text": to_exprtk(Arith("/", numerator, denominator)),
+                    "denominator_text": to_exprtk(denominator),
+                    "numerator": n,
+                    "denominator": d,
+                    "rates": {},  # in the order first read, each once
+                },
             )
-    return guards
+            for i in readers_of:
+                if i not in rates:
+                    rates[i] = _rate(model, reactions[i])
+                guard["rates"].setdefault(rates[i], None)
+    return [PoleGuard(**{**g, "rates": tuple(g["rates"])}) for g in found.values()]

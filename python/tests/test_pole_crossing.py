@@ -131,6 +131,44 @@ def test_unwatched_the_run_steps_across_the_pole_with_no_error():
     assert abs(float(np.asarray(r.species)[-1, 0])) > 1e3
 
 
+def test_a_michaelis_menten_law_carried_to_its_pole_is_refused():
+    # With Km far below the run's tolerance, S overshoots 0 as it depletes,
+    # and S' = -5·S/(Km + S) carries it on to -Km, the pole. S changes sign
+    # with Km + S there, and unwatched the run went on with S falling at 5 per
+    # unit time, to S(10) = -41.
+    text = """
+    species S = 10
+    Km = 1e-9
+    R1: S -> ; 5*S/(Km + S)
+    """
+    with pytest.raises(bngsim.SimulationError) as info:
+        bngsim.Simulator(_model(text), "ode").run(t_span=(0.0, 10.0), n_points=101, **TOL)
+    assert info.value.code == "solver.pole_crossed"
+    assert "grows without bound" in str(info.value)
+    # S reaches 0 at t = 2, on the step the refusal names.
+    m = re.search(r"between t=([-+0-9.eE]+) and t=([-+0-9.eE]+)", str(info.value))
+    assert m, str(info.value)
+    assert float(m.group(1)) < 2.0 < float(m.group(2))
+
+
+def test_the_refusal_gives_an_amount_valued_species_as_an_amount():
+    # X is an amount in a compartment of volume 2, and its law's pole is where
+    # the amount is -1.
+    text = """
+    compartment C = 2
+    substanceOnly species X in C
+    X = 0
+    k = 10; s = 1e-6
+    R1: -> X; k*X/(1 + X)
+    R2: X -> ; s
+    """
+    with pytest.raises(bngsim.SimulationError) as info:
+        bngsim.Simulator(_model(text), "ode").run(t_span=(0.0, 3.0), n_points=31, **TOL)
+    m = re.search(r"where 'X' = ([-+0-9.eE]+)", str(info.value))
+    assert m, str(info.value)
+    assert float(m.group(1)) == pytest.approx(-1.0, abs=1e-3)
+
+
 def test_a_cold_path_run_with_an_event_is_refused_too():
     # An event puts the run on the cold path, which installs the watch on its
     # own.
@@ -170,7 +208,7 @@ def test_a_simulator_reads_the_guards_its_model_has_at_each_run():
     model = _model()
     assert model.prepare_pole_guards() == 1
     listed = [g.as_spec() for g in pole_guards(model._core)]
-    on_x = [([(0, 0, 1.0)], [(2, 0, 0.0)], "'R1'", "1/X", "X")]
+    on_x = [([(0, 0, 1.0)], [(2, 0, 0.0)], "'R1'", "1/X", "X", [])]
     sim = bngsim.Simulator(model, "ode", jacobian="fd")
 
     def run():
@@ -206,13 +244,21 @@ def test_a_removable_zero_is_crossed_and_integrated():
     assert y[-1] == pytest.approx(4.1, rel=1e-8)
 
 
-def test_a_gating_rate_through_its_removable_zero_is_integrated():
+@pytest.mark.parametrize(
+    "law",
+    [
+        pytest.param("V/(1 - exp(-V))", id="numerator-in-the-quotient"),
+        # The quotient's numerator is 1 here, and its zero is the factor's.
+        pytest.param("1/(1 - exp(-V))*V", id="numerator-outside-the-quotient"),
+    ],
+)
+def test_a_gating_rate_through_its_removable_zero_is_integrated(law):
     # The Hodgkin-Huxley form v/(1 - exp(-v)), finite at v = 0 (it is 1 there),
     # with v carried across 0. Y(2) is the integral of the rate over v.
-    text = """
+    text = f"""
     species V = -1.05, Y = 0
     R1: -> V; 1
-    R2: -> Y; V/(1 - exp(-V))
+    R2: -> Y; {law}
     """
     model = _model(text)
     assert model.prepare_pole_guards() == 1
@@ -235,6 +281,59 @@ def test_a_depleted_michaelis_menten_substrate_is_not_refused():
     for name, model in (("watched", _model(text)), ("unwatched", _unwatched(_model(text)))):
         r = bngsim.Simulator(model, "ode").run(t_span=(0.0, 50.0), n_points=51, **TOL)
         runs[name] = (np.asarray(r.species), r.solver_stats["n_steps"])
+    assert runs["watched"][1] == runs["unwatched"][1]
+    np.testing.assert_array_equal(runs["watched"][0], runs["unwatched"][0])
+
+
+# S, drained at a constant rate, crosses 0 at t = 10, and with it a denominator
+# of each law; each stays finite as S nears 0. 1 + 0.5/S changes sign through
+# infinity, not 0, and reaches 0 only at S = -0.5, past the end of the run.
+THROUGH = """
+species S = 1, P = 1, Y = 0
+k = 1; Keq = 2
+R1: S -> ; 0.1
+R2: -> Y; {law}
+"""
+
+
+@pytest.mark.parametrize(
+    "law",
+    [
+        pytest.param("k*S*(1 - P/(S*Keq))", id="a-factor-outside-the-quotient"),
+        pytest.param("1/(1 + (0.5/S)^2)", id="a-quotient-inside-a-denominator"),
+        pytest.param("P/(1 + 0.5/S)", id="a-denominator-through-infinity"),
+    ],
+)
+def test_a_zero_that_is_no_pole_of_the_rate_law_is_crossed(law):
+    text = THROUGH.format(law=law)
+    assert _model(text).prepare_pole_guards() >= 1
+    runs = {}
+    for name, model in (("watched", _model(text)), ("unwatched", _unwatched(_model(text)))):
+        r = bngsim.Simulator(model, "ode").run(t_span=(0.0, 14.0), n_points=15, **TOL)
+        runs[name] = (np.asarray(r.species), r.solver_stats["n_steps"])
+        assert runs[name][0][-1, list(r.species_names).index("S")] < -0.3  # it crossed
+    assert runs["watched"][1] == runs["unwatched"][1]
+    np.testing.assert_array_equal(runs["watched"][0], runs["unwatched"][0])
+
+
+@pytest.mark.parametrize("tol", [TOL, {"rtol": 1e-4, "atol": 1e-6}], ids=["default", "loose"])
+def test_a_ghk_current_through_its_removable_zero_is_not_refused(tol):
+    # A GHK current S·(1.2·exp(a·S) - 0.341)/(exp(a·S) - 1) less its value at
+    # S = 0, so 0 there, with S carried across 0. The arithmetic's
+    # exp(a·S) - 1 is 0 not at S = 0 alone but wherever exp rounds to 1, and
+    # read within a few of those the law is its rounding, which grows as the
+    # point nears the zero: MODEL0406553884's i_Cas was refused so.
+    a = 0.0787
+    text = f"""
+    species S = 1, Y = 0
+    R1: S -> ; 1
+    R2: -> Y; S*(1.2*exp({a}*S) - 0.341)/(exp({a}*S) - 1) - {(1.2 - 0.341) / a!r}
+    """
+    runs = {}
+    for name, model in (("watched", _model(text)), ("unwatched", _unwatched(_model(text)))):
+        r = bngsim.Simulator(model, "ode").run(t_span=(0.0, 1.4), n_points=15, **tol)
+        runs[name] = (np.asarray(r.species), r.solver_stats["n_steps"])
+    assert runs["watched"][0][-1, 0] < -0.3  # it crossed
     assert runs["watched"][1] == runs["unwatched"][1]
     np.testing.assert_array_equal(runs["watched"][0], runs["unwatched"][0])
 

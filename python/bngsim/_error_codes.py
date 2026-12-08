@@ -385,7 +385,9 @@ _CODES = (
         "state is 0 and the solution ends, so it was refused there.",
         "Read the message: it names the rate law, its denominator and the time. Keep the "
         "species it reads nonnegative, or write the law so it is defined where its "
-        "denominator is 0.",
+        "denominator is 0. A long step can also jump a pole that the solution never "
+        "reaches. Where a run is refused at one tolerance and runs at a tighter one, "
+        "trust the tighter run.",
     ),
     ErrorCode(
         "solver.error_test_failure",

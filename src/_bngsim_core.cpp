@@ -1098,7 +1098,8 @@ using StopRootSpec = std::tuple<std::vector<std::tuple<int, int, double>>, doubl
 // (kind, index, value) operations, and the owner and texts its refusal names.
 using PoleGuardSpec =
     std::tuple<std::vector<std::tuple<int, int, double>>, std::vector<std::tuple<int, int, double>>,
-               std::string, std::string, std::string>;
+               std::string, std::string, std::string,
+               std::vector<std::vector<std::tuple<int, int, double>>>>;
 
 static std::vector<bngsim::StopRoot> stop_roots_from(const std::vector<StopRootSpec> &roots) {
     std::vector<bngsim::StopRoot> out;
@@ -3624,22 +3625,26 @@ PYBIND11_MODULE(_bngsim_core, m) {
                     }
                     return out;
                 };
-                for (const auto &[numerator, denominator, owner, text, denominator_text] : specs) {
+                for (const auto &[numerator, denominator, owner, text, denominator_text, rates] :
+                     specs) {
                     bngsim::PoleGuard g;
                     g.numerator = ops(numerator);
                     g.denominator = ops(denominator);
                     g.owner = owner;
                     g.text = text;
                     g.denominator_text = denominator_text;
+                    for (const auto &rate : rates)
+                        g.rates.push_back(ops(rate));
                     guards.push_back(std::move(g));
                 }
                 self.set_pole_guards(std::move(guards));
             },
             py::arg("guards"),
             "Set the quotients an ODE run watches for a step across a pole (issue #1339): "
-            "one (numerator program, denominator program, owner, text, denominator text) "
-            "per quotient, each program a list of (kind, index, value) operations "
-            "(bngsim._pole_guards). Replaces any set before.")
+            "one (numerator program, denominator program, owner, text, denominator text, "
+            "rate programs) per quotient, each program a list of (kind, index, value) "
+            "operations and each rate one of a reaction that reads the quotient, empty for "
+            "one that is no program (bngsim._pole_guards). Replaces any set before.")
         .def_property_readonly(
             "pole_guards",
             [](const bngsim::NetworkModel &self) {

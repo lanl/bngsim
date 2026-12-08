@@ -1978,10 +1978,12 @@ struct PoleGuardOp {
 };
 
 // A quotient N/D of the right-hand side whose denominator reads the state
-// (issue #1339). Where D changes sign between two states of a run and N keeps
-// its sign, the quotient ran from one infinity to the other between them: the
-// run stepped across a pole, where the solution ends, and is refused. `owner`
-// (the function it is in, as the message names it: "'R1'", "the rate rule for
+// (issue #1339). Where D changes sign between two states of a run and a rate
+// that reads the quotient grows without bound where D is 0 between them, the
+// run stepped across a pole, where the solution ends, and is refused. `rates`:
+// the rate of each reaction or rate rule that reads it, an empty program for
+// one that is no program (where N is then read in its place). `owner` (the
+// function it is in, as the message names it: "'R1'", "the rate rule for
 // 'X'"), `text` and `denominator_text` are for the refusal's message.
 struct PoleGuard {
     std::vector<PoleGuardOp> numerator;
@@ -1989,6 +1991,7 @@ struct PoleGuard {
     std::string owner;
     std::string text;
     std::string denominator_text;
+    std::vector<std::vector<PoleGuardOp>> rates;
 };
 
 // ─── Solver options ──────────────────────────────────────────────────────────
