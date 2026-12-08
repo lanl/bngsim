@@ -118,6 +118,15 @@ products can never be what it writes (BioNetGen makes no reaction for it, and
 RuleMonkey never fires it), a Michaelis-Menten law over a pattern that matches
 several species, `TotalRate`, and the like.
 
+Both engines refuse a rate law that evaluates to NaN, infinity or a negative
+number, when the run reaches it: `sqrt(k)` at k < 0 from the start, or
+`k*(Obs - setpoint)` once `Obs` falls below the setpoint. The run raises
+`bngsim.SimulationError`, and RuleMonkey's message names the rule, its rate
+function, the value and the time. A session that a refusal stops partway is no
+longer initialized: call `initialize()` to run again. (`method="ssa"` on the
+generated network runs a negative rate in reverse, with an `ssa.reverse_fire`
+notice.)
+
 ### Functions that read an observable outside their argument
 
 In `fA(x) = k*(1+AC(x))*(1+0.01*MAB)`, `AC(x)` is read through the argument and
