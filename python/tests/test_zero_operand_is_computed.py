@@ -679,41 +679,82 @@ def test_an_output_sensitivity_beside_a_zero_times_a_finite_name(tmp_path):
         r.output_sensitivities("expression:o_f")
 
 
-def _sbml_size_cases():
+def _sbml_size_cases() -> dict[str, tuple[str, np.ndarray]]:
+    """Each SBML document, and cv at t = 0, 1, 2: cv sized at 2 + 0.1*S3, or
+    2 + 0.1*P with P' = -0.1*P from 2, or 2 + rateOf(S3), written with a 0
+    times a name under a reader, by the rule, the rate rule its size reads,
+    or the law S3 decays by."""
     import test_size_rate_unknown_refused as R
 
-    zero_k = R.a("times", R.cn(0), R.ci("k"))
-    s3 = R.a("times", R.cn(0.1), R.ci("S3"))
-    under_lt = R.a("lt", zero_k, R.cn(1))
+    a, ci, cn = R.a, R.ci, R.cn
+    k = '<parameter id="k" value="1" constant="true"/>'
+    p = '<parameter id="P" value="2" constant="false"/>'
+    s3 = a("times", cn(0.1), ci("S3"))
+    cv = 2 + 0.1 * R.S3_T
+
+    def zero(name):
+        return a("times", cn(0), ci(name))
+
     piece = (
-        f"<piecewise><piece>{R.cn(1)}{under_lt}</piece>"
-        f"<otherwise>{R.cn(2)}</otherwise></piecewise>"
+        f"<piecewise><piece>{cn(1)}{a('lt', zero('k'), cn(1))}</piece>"
+        f"<otherwise>{cn(2)}</otherwise></piecewise>"
     )
-    return {
-        "piecewise(1, 0*k < 1, 2)": R.a("plus", R.cn(2), R.a("times", s3, piece)),
-        "max(0*k, 0.1*S3)": R.a("plus", R.cn(2), R.a("max", zero_k, s3)),
-        "max(0*S3, 0.1*S3)": R.a(
-            "plus", R.cn(2), R.a("max", R.a("times", R.cn(0), R.ci("S3")), s3)
+    p_decays = [("P", a("times", cn(-0.1), ci("P")))]
+    law = a("times", cn(0.1), ci("S3"), ci("c"))
+    xml = R.doc([("cv", a("plus", cn(2), R.ROF_S3))])
+    plain = f"<kineticLaw><math {R._M}>{law}</math></kineticLaw>"
+    assert xml.count(plain) == 1
+    local = (
+        f"<kineticLaw><math {R._M}>{a('times', law, a('max', cn(1), zero('kl')))}</math>"
+        '<listOfLocalParameters><localParameter id="kl" value="1"/>'
+        "</listOfLocalParameters></kineticLaw>"
+    )
+    docs = {
+        "piecewise(1, 0*k < 1, 2)": R.doc(
+            [("cv", a("plus", cn(2), a("times", s3, piece)))], params=k
+        ),
+        "max(0*k, 0.1*S3)": R.doc([("cv", a("plus", cn(2), a("max", zero("k"), s3)))], params=k),
+        "max(0*S3, 0.1*S3)": R.doc([("cv", a("plus", cn(2), a("max", zero("S3"), s3)))]),
+        "max(0*c, 0.1*S3), c a constant compartment": R.doc(
+            [("cv", a("plus", cn(2), a("max", zero("c"), s3)))]
+        ),
+        "max(0*P, 0.1*P), P a rate rule's": R.doc(
+            [("cv", a("plus", cn(2), a("max", zero("P"), a("times", cn(0.1), ci("P")))))],
+            params=p,
+            rate_rules=p_decays,
+        ),
+        "P' = -0.1*P*max(1, 0*k)": R.doc(
+            [("cv", a("plus", cn(2), a("times", cn(0.1), ci("P"))))],
+            params=k + p,
+            rate_rules=[("P", a("times", cn(-0.1), ci("P"), a("max", cn(1), zero("k"))))],
         ),
     }
+    out = {name: (doc, cv) for name, doc in docs.items()}
+    # The rate of rateOf(S3) is read off the law S3 decays by (#1281).
+    out["rateOf(S3), S3 at 0.1*S3*c*max(1, 0*kl), kl a local parameter"] = (
+        xml.replace(plain, local),
+        2 + R.RATE_T,
+    )
+    return out
 
 
 @pytest.mark.parametrize("case", list(_sbml_size_cases()))
 def test_a_size_beside_a_zero_times_a_finite_name_is_diluted(case):
-    """cv := 2 + 0.1*S3 (written as each case), S3 decaying at 0.1*S3 from 2,
-    and X in cv at 0.25*X*cv: [X] is X's amount over cv(t), as in
-    test_size_rate_unknown_refused. The loader reads the rule through the
-    sympy parse for cv's rate, which declines a 0 times a name under a reader
-    unless it is told the name is finite. It was told nothing, and the model,
-    which main loads, was refused as one whose size moves at a rate bngsim
-    cannot follow."""
+    """X in cv at 0.25*X*cv, and cv at 2 + 0.1*S3 (S3 decaying at 0.1*S3
+    from 2), 2 + 0.1*P (P the same) or 2 + rateOf(S3), as each case writes
+    it: [X] is X's
+    amount over cv(t), as in test_size_rate_unknown_refused. The loader reads
+    the rule, a rate rule it reads and the law S3 decays by through the sympy
+    parse for cv's rate, which declines a 0 times a name under a reader
+    unless it is told the name is finite. It was told nothing, and each
+    model, which main loads, was refused as one whose size moves at a rate
+    bngsim cannot follow."""
     import test_size_rate_unknown_refused as R
 
-    k = '<parameter id="k" value="1" constant="true"/>'
-    xml = R.doc([("cv", _sbml_size_cases()[case])], params=k)
+    xml, cv = _sbml_size_cases()[case]
     with contextlib.redirect_stderr(io.StringIO()):
         x = R._x(xml)
-    np.testing.assert_allclose(x, R._amount_over(2 + 0.1 * R.S3_T), rtol=1e-5)
+    np.testing.assert_allclose(x, R._amount_over(cv), rtol=1e-5)
 
 
 # ─── Which laws sympy reads otherwise ────────────────────────────────────────
