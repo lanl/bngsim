@@ -93,6 +93,10 @@ class RuleMonkeySimulator {
 
     // Configuration.
     void set_param(const std::string &name, double value);
+    // Several overrides as one change: RuleMonkey checks the derived
+    // parameters once, on the result, so a valid point is not refused on the
+    // way there (richardposner/RuleMonkey#159). A refusal sets nothing.
+    void set_params(const std::unordered_map<std::string, double> &values);
     void clear_param_overrides();
     // Seed amounts for the next run, keyed by `<Species id=>`, replacing any
     // set before; rounded half-up like every seed and outranking a parameter

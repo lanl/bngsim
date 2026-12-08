@@ -1,0 +1,35 @@
+# Issues #1789 and #1788: table functions read at an index that is NaN.
+# A -> 0 at F, a table indexed by the parameter d = sqrt(k): set k = -1 and
+# d is NaN. B -> 0 at G, a table indexed by the function h() = sqrt(kh): set
+# kh = -1 and h() is NaN while every parameter stays finite. At k = kh = 1
+# both indices are 1, and both rates 6.
+begin model
+begin parameters
+  k   1
+  d   sqrt(k)
+  kh  1
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 100
+  B() 100
+end seed species
+begin observables
+  Molecules A A()
+  Molecules B B()
+end observables
+begin functions
+  h() sqrt(kh)
+  F() tfun([0,1,2], [5,6,7], d)
+  G() tfun([0,1,2], [5,6,7], h)
+end functions
+begin reaction rules
+  A() -> 0 F()
+  B() -> 0 G()
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

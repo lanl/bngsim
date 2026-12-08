@@ -293,16 +293,40 @@ try {
 }
 ```
 
+## Refused inputs
+
+A model whose numbers cannot mean anything is refused with
+`std::runtime_error` (issues #146, #147). BioNetGen's stochastic simulators
+refuse most of these inputs, and hang or quietly fire nothing on the rest:
+
+- **A NaN parameter**, from the model's own expression (`sqrt(k)` or `k^0.5`
+  at k < 0) or from an override. The constructor refuses one in the XML.
+  `set_param` refuses a NaN value, and an override that makes a derived
+  parameter NaN, and leaves the overrides as they were.
+- **A seed amount that is no molecule count**: NaN, negative, or more than
+  2,147,483,647 copies. Each run checks its seed amounts before it starts, so
+  an override that makes one negative is refused by the next run. A `Fixed`
+  species' amount is checked at load too.
+- **A rate that is NaN, infinite or negative**, whenever a rate law evaluates
+  to one: a rate constant at the start of a run, a function rate law at the
+  moment it goes negative (`k*(Obs - setpoint)` once `Obs` falls below the
+  setpoint), and a local function at the molecule where it does. So is an
+  `MM` rule whose `Km` an override makes negative. The message names the
+  rule, the function, the value and the time.
+  [Troubleshooting](troubleshooting.md#function-rate-law-goes-negative) shows
+  how to split such a rule.
+
+A refusal stops the run, and no partial result is returned. A session that a
+refusal stops is ended, since the event it interrupted is half applied:
+`has_session()` then reads false, and `initialize()` starts a new one. In
+`run_ensemble()` a replicate's refusal is rethrown like any other replicate
+error. `rm_driver` exits 1.
+
 ## Messages on stderr
 
 A few conditions are reported as one-line warnings on stderr rather than
 thrown, because the run can go on. Examples:
 
-- **A negative rate.** A rate law that evaluates negative is clamped to zero.
-  The warning prints once per rule in each `run()` or session, and once per
-  rule for a whole `run_ensemble()`, so a fitting loop sees it on every run.
-  [Troubleshooting](troubleshooting.md#function-rate-law-goes-negative) covers
-  it.
 - **Unsettled parameters.** A parameter whose derivations do not settle, which
   usually means a dependency cycle.
 

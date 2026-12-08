@@ -118,6 +118,25 @@ products can never be what it writes (BioNetGen makes no reaction for it, and
 RuleMonkey never fires it), a Michaelis-Menten law over a pattern that matches
 several species, `TotalRate`, and the like.
 
+RuleMonkey refuses a rate law that evaluates to NaN, infinity or a negative
+number when the run reaches it: `sqrt(k)` at k < 0 from the start, or
+`k*(Obs - setpoint)` once `Obs` falls below the setpoint. The run raises
+`bngsim.SimulationError`, naming the rule, its rate function, the value and the
+time. A session that a refusal stops partway is no longer initialized: call
+`initialize()` to run again. NFsim refuses these rate laws too, but it checks a
+function like the second one as it sets up the run, and can refuse it there
+while the rate is still positive. (`method="ssa"` on the generated network runs
+a negative rate in reverse, with an `ssa.reverse_fire` notice.)
+
+RuleMonkey also refuses a parameter that evaluates to NaN, such as `sqrt(k)` at
+k < 0. A run hands RuleMonkey every parameter you have changed as one change,
+and RuleMonkey checks the parameters derived from them once, on the result. So
+a valid point runs even where the way there passes through a NaN: from a = 1,
+b = 2, with `d = sqrt(b - a)`, the point a = 5, b = 10 runs, though a = 5 alone
+would make d NaN. In a `RuleMonkeySession`, set such parameters together with
+`set_params`: one `set_param` at a time is checked after each call, and can be
+refused on the way.
+
 ### Functions that read an observable outside their argument
 
 In `fA(x) = k*(1+AC(x))*(1+0.01*MAB)`, `AC(x)` is read through the argument and

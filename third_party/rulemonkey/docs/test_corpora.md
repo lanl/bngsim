@@ -1,7 +1,7 @@
 # Test corpora
 
 RuleMonkey's correctness story rests on four independent test suites
-totalling 203 BNGL models. Every check compares the RM trajectory
+totalling 204 BNGL models. Every check compares the RM trajectory
 against a gold-standard reference:
 
 - an NFsim ensemble, BNG2 ODE or a hand-rolled Gillespie SSA for the first
@@ -18,7 +18,7 @@ scored by relative error instead.
 | `feature_coverage` | 90 | NFsim 20-rep + BNG2 ODE | `harness/benchmark_feature_coverage.py` | ~3 min |
 | `corpus` | 71 | NFsim 100-rep ensemble (with 2 SSA exceptions) | `harness/benchmark_full.py` | smoke 2 min / guard 15 min / full 3 h |
 | `nfsim_basicmodels` | 29 | NFsim 100-rep ensemble | `harness/basicmodels.py` | ~5 min |
-| `bng_oracle` | 13 | BNG2 network: ODE, or an SSA ensemble | `tests/bng_oracle/check.py` (ctest `bng_oracle`) | ~40 s |
+| `bng_oracle` | 14 | BNG2 network: ODE, or an SSA ensemble | `tests/bng_oracle/check.py` (ctest `bng_oracle`) | ~40 s |
 
 Last full sweep of the three NFsim suites (2026-08-06): **182 / 182
 PASS** at the canonical verdict thresholds. CI runs `feature_coverage`
@@ -137,7 +137,7 @@ directory.
 
 ## `bng_oracle` — BioNetGen's own answer
 
-13 models (`tests/bng_oracle/models/*.bngl`) whose expected behaviour comes
+14 models (`tests/bng_oracle/models/*.bngl`) whose expected behaviour comes
 from BNG2.pl's `generate_network()` expansion rather than from an NFsim
 ensemble. A model belongs here when NFsim is wrong about it. An NFsim
 reference would then be permanently red for the wrong reason, and would pull
@@ -159,8 +159,8 @@ The models pin:
   propensity following that count in the same event when a bond forms or
   breaks out of the event's own reach;
 - whole-species deletes, and partial deletes without `DeleteMolecules`;
-- the `+` and `.` between product patterns (#102, #104), and rules whose
-  products can never form (#105);
+- the `+` and `.` between product patterns (#102, #104), including on rings
+  a rule cannot part, and rules whose products can never form (#105);
 - the Arrhenius rate law as BNG2's network builds it (#107, #109).
 
 The per-model table, with what each column pins, is in the suite's
@@ -187,6 +187,8 @@ model-configuration surface:
 | `smoke_test` | Engine loads `A_plus_A.xml` and steps a short simulation without crashing |
 | `set_param_test` | Parameter overrides reach the engine for Ele / MM / initial-conc / eBNGL-energy paths; derived-parameter cascades work in declaration and reverse-dependency order; BNG2 `expr=` derivations re-derive seed amounts; clearing an override un-bakes a prior run; unknown names throw; mid-session add_molecules conserves mass |
 | `param_expr_gate_test` | Corpus-wide: a no-op `set_param` switches the cascade onto `<Parameter expr=>`, and no model's parameters may drift off their loaded `<Parameter value=>` when it does (issue #23) |
+| `nan_refusal_test` | A table function at a NaN index reads NaN for both step and linear methods, and the run is refused on it as a NaN rate (issue #146); a NaN parameter is refused at load and from `set_param`, which leaves the overrides as they were; `set_params` takes overrides that feed one derived parameter as one change, and a refusal from it sets nothing (issue #159); BNG2's `value="NaN"` is refused and `"Inf"` loads as infinity; a NaN, negative or past-INT_MAX seed amount is refused |
+| `negative_rate_test` | A negative, NaN or infinite rate is refused, naming the rule (issue #147): a function rate law that goes negative mid-run, in `run()`, `run_ensemble()` and a session, which it ends; a rate constant; a local rate law; a FunctionProduct rule's second factor; and a local rate's running sum that rounds just below zero is not |
 | `initial_amount_test` | Seed-species introspection and pin/release; pins outrank parameter derivations, reach the engine, cover literal `concentration=` and `Fixed="1"` clamp targets, and un-bake on clear |
 | `save_load_test` | A save/load continuation matches the same session continued in process, sample for sample; XML mismatch is refused via the schema fingerprint; pre-V2 state files are refused |
 
@@ -241,7 +243,7 @@ tests/
     rm/
       summary.tsv                                    # RM wall times for the timing comparison
   bng_oracle/
-    models/*.bngl                                    # 13 BNGL sources
+    models/*.bngl                                    # 14 BNGL sources
     xml/*.xml                                        # BNG2-written XML
     reference/{model}.{mean,sem}.tsv                 # BNG2 network ODE or SSA reference
     check.py                                         # scorer (ctest bng_oracle)

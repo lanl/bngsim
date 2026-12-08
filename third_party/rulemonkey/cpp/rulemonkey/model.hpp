@@ -1,6 +1,11 @@
 #pragma once
 
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -392,15 +397,18 @@ struct Rule {
   bool checks_product_split = false;
 
   // exclude_reactants / include_reactants / exclude_products / include_products
-  // Each constraint applies to one reactant or product pattern (by index).
-  // Multiple patterns in a single ListOfExclude/Include are OR'd:
-  //   exclude: reject if molecule matches ANY exclusion pattern
-  //   include: reject if molecule matches NONE of the inclusion patterns
+  // Each constraint is one of BNG2's lists: it applies to one reactant or
+  // product pattern (by index) and holds every pattern the list names.  A
+  // pattern is tested against the whole species (the reactant's complex, or
+  // the product's complex after the event), and the patterns of a list are
+  // OR'd, as BNG2 does (RxnRule::find_embeddings, RxnRule::build_reaction):
+  //   exclude: reject if the species matches ANY of the patterns
+  //   include: reject if the species matches NONE of the patterns
   struct Constraint {
-    int pattern_idx{}; // which reactant/product pattern (0-based)
-    Pattern pattern;   // the constraint pattern (single-molecule)
-    bool is_exclude{}; // true = exclude, false = include
-    bool is_product{}; // true = product constraint, false = reactant
+    int pattern_idx{};             // which reactant/product pattern (0-based)
+    std::vector<Pattern> patterns; // the list's patterns, each one embedding
+    bool is_exclude{};             // true = exclude, false = include
+    bool is_product{};             // true = product constraint, false = reactant
   };
   std::vector<Constraint> constraints;
 };
@@ -606,6 +614,40 @@ struct SpeciesInit {
   std::vector<SpeciesInitMol> molecules;
   std::vector<SpeciesInitBond> bonds;
 };
+
+// The copies a seed amount instantiates: truncated toward zero, as NFsim's
+// `(int)` cast does (NFinput.cpp).  A NaN or negative amount is refused
+// (issue #146), as set_initial_amount already refuses one.  NFsim 2.0.1
+// refuses a negative amount ("I cannot, in good conscience, make a
+// negative number ... of species"), and run_network's SSA refuses it as a
+// negative rate; at a NaN amount that SSA never returns.  RuleMonkey seeded
+// none, through a cast that was undefined behaviour for NaN.  An amount
+// past INT_MAX is refused too: the cast saturated to INT_MAX on arm64 and
+// gave INT_MIN on x86-64, so the same model ran at about 2^31 copies on one
+// and none on the other.
+// `v` for a message, as %g, except that NaN is "NaN" whatever its sign:
+// printf spells a NaN "nan", "-nan" or "-nan(ind)" by platform and by the
+// sign bit it carries (sqrt(-1) sets it on x86-64).
+inline std::string format_number(double v) {
+  if (std::isnan(v))
+    return "NaN";
+  std::array<char, 32> num{};
+  std::snprintf(num.data(), num.size(), "%g", v);
+  return num.data();
+}
+
+inline int seed_copies(double amount, const std::string& species_name) {
+  if (!(amount >= 0.0))
+    throw std::runtime_error("seed species '" + species_name + "': amount " +
+                             format_number(amount) +
+                             " is not a molecule count (it must be a finite, non-negative "
+                             "number)");
+  if (amount >= 2147483648.0)
+    throw std::runtime_error("seed species '" + species_name + "': amount " +
+                             format_number(amount) + " is more copies than can be seeded (" +
+                             std::to_string(std::numeric_limits<int>::max()) + " at most)");
+  return static_cast<int>(amount);
+}
 
 // A seed species marked `Fixed="1"` in XML (BNGL `$` prefix).  Per
 // BNG2 ODE semantics, such a species has d/dt = 0: its population is

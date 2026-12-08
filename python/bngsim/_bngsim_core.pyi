@@ -1001,6 +1001,10 @@ class RuleMonkeySimulator:
         """
         Set a parameter override
         """
+    def set_params(self, values: collections.abc.Mapping[str, typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        """
+        Set several parameter overrides as one change: the derived parameters are checked once, on the result, and a refusal sets nothing
+        """
     def set_reads_clock(self, enabled: bool) -> None:
         """
         Whether the model reads the clock (default true): one-shot runs then run on the model's clock, else on time elapsed since t_start

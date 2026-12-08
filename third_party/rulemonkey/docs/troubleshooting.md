@@ -155,26 +155,26 @@ LHS-`+` and RHS-`+` rules RM enforces.
 ### Function rate law goes negative
 
 If a function rate law in your BNGL can evaluate to a negative number
-during simulation, the two engines diverge:
+during simulation, every stochastic simulator in the BioNetGen portfolio
+refuses the run when it does:
 
-- **NFsim** prints `The function you provided for functional rxn …
-  evaluates to a value less than zero!` and aborts the run.  This
-  surfaces immediately when the negative branch is reached, which may
-  be at `t=0` or partway through the trajectory.
-- **RuleMonkey** clamps the propensity to zero for that step and keeps
-  running — the affected reaction is treated as having no firing rate
-  while the underlying expression is negative.  The clamp is in
-  `set_rule_propensity` (`cpp/rulemonkey/engine.cpp`) and applies to
-  every rate-update path.  On the first clamp per rule, RM prints one
-  diagnostic line to stderr:
+- **NFsim 2.0.1** prints `The function you provided for functional rxn …
+  evaluates to a value less than zero!  You cannot have a negative
+  propensity (here <value>)!` and exits 1.
+- **`run_network`'s SSA** (BioNetGen 2.9.5) prints `Negative rate detected
+  in rxn_rate()` and exits 1.
+- **RuleMonkey** throws, and `rm_driver` exits 1, with:
   ```
-  WARN: rule '<rule-id>' (<rule-name>) propensity clamped to 0 — rate
-  function '<fn-name>' evaluated to <value> at t=<time>;
-  further clamps on this rule are silent
+  ERROR: rule '<rule-id>' (<rule-name>): rate function '<fn-name>' evaluated
+  to <value> at t=<time>; a rate must be a finite, non-negative number
   ```
-  Subsequent clamps on the same rule are silent.  This catches the
-  authoring slip without spamming the log on a model that legitimately
-  oscillates around the zero crossing.
+  RuleMonkey refuses a NaN or infinite rate the same way.  Before issue
+  #147 it clamped the propensity to zero, warned once per rule, and ran
+  on, so a mis-authored model ran to completion and looked valid.
+
+The refusal comes when the negative branch is reached, which may be at
+`t=0` or partway through the trajectory.  `run_network`'s ODE stops on a
+negative function rate too (exit 1).
 
 This shows up when a continuous-ODE rate term has been folded into a
 single BNGL rule.  For example:

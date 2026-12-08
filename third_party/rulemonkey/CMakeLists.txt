@@ -297,6 +297,18 @@ if(RULEMONKEY_ENABLE_ASAN OR CMAKE_BUILD_TYPE STREQUAL "Debug")
 endif()
 
 # ---------------------------------------------------------------------------
+# Deleted-molecule row self-check (issue #148).  Every molecule an event
+# deletes must leave no count in any rule's per-molecule tables and no
+# contribution in any tracked observable once the event's update has run;
+# the event loop checks each one and aborts if it does.  O(deleted x (rules
+# + observables)) per event, compiled IN for Debug and ASan and OUT of
+# Release, matching the self-checks above.
+# ---------------------------------------------------------------------------
+if(RULEMONKEY_ENABLE_ASAN OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+    target_compile_definitions(rulemonkey PRIVATE RULEMONKEY_DELETED_ROW_SELFCHECK)
+endif()
+
+# ---------------------------------------------------------------------------
 # Examples (off by default — host projects opt in)
 # ---------------------------------------------------------------------------
 option(RULEMONKEY_BUILD_EXAMPLES "Build the C++ embedding examples" OFF)

@@ -7055,8 +7055,37 @@ class Simulator:
                 # offset, which the clear would drop.
                 self._sim.clear_param_overrides()
                 overrides = parameter_overrides(self._model, self._xml_param_names)
-                for name, value in overrides.items():
-                    self._sim.set_param(name, value)
+                if self._method == "rulemonkey":
+                    # As one change. RuleMonkey refuses a parameter that
+                    # evaluates to NaN, and one at a time a valid point can
+                    # pass through one: d = sqrt(b - a) does when a moves
+                    # before b (issue #1788, richardposner/RuleMonkey#159).
+                    # One the model still derives and holds at NaN goes
+                    # second, so that RuleMonkey derives it first: it refuses
+                    # it naming its expression, where it would refuse the
+                    # value as given. It derives one only from the XML's
+                    # expr=, and without that it holds the XML's number: the
+                    # second call then refuses the NaN as given.
+                    core = self._model._core
+                    derived = {
+                        name
+                        for name, is_expression in zip(
+                            core.param_names, core.param_is_expression, strict=True
+                        )
+                        if is_expression
+                    }
+                    later = {
+                        name: value
+                        for name, value in overrides.items()
+                        if math.isnan(value) and name in derived
+                    }
+                    self._sim.set_params(
+                        {name: value for name, value in overrides.items() if name not in later}
+                    )
+                    self._sim.set_params(later)
+                else:
+                    for name, value in overrides.items():
+                        self._sim.set_param(name, value)
                 # And its seed amounts, the same way (issue #1373). These outrank
                 # a parameter override the species' concentration= reads, as
                 # Model.set_concentration outranks the parameter it was set from,

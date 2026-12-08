@@ -7,7 +7,7 @@ import logging
 import math
 import os
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -210,11 +210,16 @@ class RuleMonkeySession:
         session, and a start that :meth:`initialize` left unset moves the seed
         state it made.
 
+        To move several parameters to a new point, use :meth:`set_params`.
+        One at a time, the way there can pass through a NaN that the point
+        itself does not have, and that is refused.
+
         Raises
         ------
         ParameterError
-            If the model has no parameter *name*. A live session is left as it
-            was.
+            If the model has no parameter *name*, if *value* is NaN, or if it
+            makes a parameter evaluate to NaN. The parameters are left as they
+            were, and a live session as it was.
         SimulationError
             If the live session's state cannot be saved, which leaves the
             session as it was, or loaded back, which leaves it uninitialized
@@ -232,6 +237,46 @@ class RuleMonkeySession:
             self._carry_across(set_value)
         else:
             set_value()
+
+    def set_params(self, values: Mapping[str, float]) -> None:
+        """Set several parameter values as one change, before or after
+        :meth:`initialize`.
+
+        Each value reaches what it would reach from :meth:`set_param`. The
+        difference is when RuleMonkey checks the parameters derived from them:
+        once, on the result. RuleMonkey refuses a parameter that evaluates to
+        NaN, so one :meth:`set_param` at a time can be refused on the way to a
+        valid point. With ``d = sqrt(b - a)`` at a = 1, b = 2, ``set_param("a",
+        5)`` is refused while b is still 2, and ``set_params({"a": 5, "b":
+        10})`` sets d to sqrt(5). For some points no order works: with ``e =
+        sqrt(a*b)``, a move from (1, 1) to (-1, -1) passes a NaN whichever
+        parameter goes first (issue #1788).
+
+        On a live session the change is carried across as for
+        :meth:`set_param`, once for all the values.
+
+        Raises
+        ------
+        ParameterError
+            If the model has no parameter by one of the names, if a value is
+            NaN, or if the values together make a parameter evaluate to NaN.
+            None is set, and a live session is left as it was.
+        SimulationError
+            As for :meth:`set_param`.
+        """
+        self._require_alive()
+        overrides = {str(name): float(value) for name, value in values.items()}
+
+        def set_values() -> None:
+            try:
+                self._core.set_params(overrides)
+            except (RuntimeError, ValueError) as e:
+                raise ParameterError(f"Failed to set RuleMonkey parameters: {e}") from e
+
+        if self._initialized:
+            self._carry_across(set_values)
+        else:
+            set_values()
 
     def clear_param_overrides(self) -> None:
         """Clear all parameter overrides set via ``set_param``.
@@ -360,6 +405,15 @@ class RuleMonkeySession:
             destroyed (or the context manager exited) before reuse — the
             live RuleMonkey session sits at the last completed event and
             subsequent state is undefined for bngsim purposes.
+
+        Raises
+        ------
+        SimulationError
+            If a rate law evaluates to NaN, an infinity or a negative number
+            during the segment. The message names the rule, its rate function,
+            the value and the time. RuleMonkey ends the session there, so the
+            session is then uninitialized: call :meth:`initialize` to run
+            again. :meth:`step_to` does the same.
         """
         self._require_initialized()
 
@@ -406,7 +460,7 @@ class RuleMonkeySession:
         except SimulationTimeout:
             raise
         except RuntimeError as e:
-            raise SimulationError(f"RuleMonkey simulation failed: {e}") from e
+            raise self._advance_failed("simulation", e) from e
         drop_added_rows(core_result, len(explicit_times), lead, trail)
         result = Result(core_result)
         result._seed = self._seed
@@ -436,7 +490,7 @@ class RuleMonkeySession:
         except SimulationTimeout:
             raise
         except RuntimeError as e:
-            raise SimulationError(f"RuleMonkey step_to failed: {e}") from e
+            raise self._advance_failed("step_to", e) from e
 
     def get_molecule_count(self, mol_type: str) -> int:
         """Get the current count of a molecule type."""
@@ -844,6 +898,21 @@ class RuleMonkeySession:
                         "session is no longer initialized: call initialize() to start it "
                         "again."
                     ) from e
+
+    def _advance_failed(self, what: str, e: RuntimeError) -> SimulationError:
+        """The error for a segment or step that the core raised in. RuleMonkey
+        ends its session when it refuses a rate partway through an advance (a
+        NaN, infinite or negative rate, issues #1788 and #1789), since the event
+        it stopped in is half applied. The session is then uninitialized here
+        too, and the error says so, where every later call would have failed
+        with RuleMonkey's bare "No active session"."""
+        if self._core.has_session():
+            return SimulationError(f"RuleMonkey {what} failed: {e}")
+        self._initialized = False
+        return SimulationError(
+            f"RuleMonkey {what} failed: {e}. The session is no longer initialized: "
+            "call initialize() to start it again."
+        )
 
     def _seed_afresh(self) -> None:
         """Release the seed amounts a change on the live session pinned (see

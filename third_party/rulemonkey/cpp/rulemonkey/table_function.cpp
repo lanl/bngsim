@@ -18,6 +18,16 @@ TableFunction::TableFunction(std::string name, std::vector<double> xs, std::vect
     throw std::runtime_error("tfun '" + name_ + "': requires at least 2 data points");
   if (xs_.size() != ys_.size())
     throw std::runtime_error("tfun '" + name_ + "': x and y arrays must have equal length");
+  // An x must not be NaN (issue #146).  Every comparison with NaN is false,
+  // so the ordering test below let one through, and evaluate()'s binary
+  // search needs the xs sorted: with NaN last, a finite index could run the
+  // search off the end.  `.tfun` files and inline xData are both read with
+  // strtod, which accepts "nan".
+  for (size_t i = 0; i < xs_.size(); ++i) {
+    if (std::isnan(xs_[i]))
+      throw std::runtime_error("tfun '" + name_ + "': x value " + std::to_string(i + 1) +
+                               " is NaN");
+  }
   for (size_t i = 1; i < xs_.size(); ++i) {
     if (xs_[i] <= xs_[i - 1])
       throw std::runtime_error("tfun '" + name_ + "': x values must be strictly increasing");
@@ -73,6 +83,14 @@ double TableFunction::evaluate(double x) const {
   // an internal cursor — that is implementation detail of NFsim's streaming
   // counter, not a BNG-spec semantic).  Authors who want zero-before-table
   // behavior must place an explicit (xs[0], 0) leading sample.
+  //
+  // A NaN index has no table value (issue #146).  Both endpoint tests are
+  // false for NaN, so it used to reach the binary search, which put it past
+  // the last breakpoint: the step method returned ys.back(), and the linear
+  // method read xs[n] and ys[n].  It now gives NaN, which the rate law
+  // carries as a NaN rate.  An infinite index is ordered, and clamps.
+  if (std::isnan(x))
+    return x;
   if (x <= xs_.front())
     return ys_.front();
   if (x >= xs_.back())

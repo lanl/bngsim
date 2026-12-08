@@ -4157,6 +4157,9 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "every ~1024 SSA events; on overrun, raises bngsim.SimulationTimeout.")
         .def("set_param", &bngsim::RuleMonkeySimulator::set_param, py::arg("name"),
              py::arg("value"), "Set a parameter override")
+        .def("set_params", &bngsim::RuleMonkeySimulator::set_params, py::arg("values"),
+             "Set several parameter overrides as one change: the derived parameters are "
+             "checked once, on the result, and a refusal sets nothing")
         .def("clear_param_overrides", &bngsim::RuleMonkeySimulator::clear_param_overrides,
              "Clear all parameter overrides")
         .def(

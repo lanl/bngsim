@@ -41,14 +41,11 @@ public:
   // point (no partial event state is left exposed).
   Result run(const TimeSpec& ts, const CancelCallback& should_continue = {});
 
-  // Shares the warn-once latch of the "propensity clamped to 0" warning
-  // with other engines (run_ensemble): `latch[ri]` is rule ri's flag, and
-  // the warning prints only from the first engine to clamp that rule.
-  // Non-owning; it must hold one flag per model rule and outlive this
-  // engine.  Without it each engine warns once per rule on its own.
-  void share_clamp_warnings(std::atomic<bool>* latch);
-
   double current_time() const;
+  // Whether a run stopped on a refused rate (one that evaluated negative,
+  // NaN or infinite; issue #147).  The event it stopped in is half applied,
+  // so the engine must not run again.
+  bool refused() const;
   std::vector<double> get_observable_values();
 
   // Global-function values for the current pool state, in the same order

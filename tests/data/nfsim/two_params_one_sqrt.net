@@ -1,0 +1,19 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 a  1  # Constant
+    2 b  2  # Constant
+    3 d  sqrt((b-a))  # ConstantExpression
+    4 e  sqrt((a*b))  # ConstantExpression
+end parameters
+begin species
+    1 A() 100
+    2 B() 100
+end species
+begin reactions
+    1 1 0 d #RA
+    2 2 0 e #RB
+end reactions
+begin groups
+    1 A                    1
+    2 B                    2
+end groups

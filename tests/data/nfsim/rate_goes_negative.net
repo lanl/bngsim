@@ -1,0 +1,21 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 k1   1  # Constant
+    2 kb   0.1  # Constant
+    3 thr  50  # Constant
+end parameters
+begin functions
+    1 g() kb*(A-thr)
+end functions
+begin species
+    1 A() 100
+    2 B() 1000
+end species
+begin reactions
+    1 1 0 k1 #_R1
+    2 2 0 g #_R2
+end reactions
+begin groups
+    1 A                    1
+    2 B                    2
+end groups

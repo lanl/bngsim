@@ -446,6 +446,15 @@ void RuleMonkeySimulator::set_param(const std::string &name, double value) {
     impl_->apply_seed_rounding();
 }
 
+void RuleMonkeySimulator::set_params(const std::unordered_map<std::string, double> &values) {
+    // One at a time, a point can pass through a NaN on the way, as d =
+    // sqrt(b - a) does when a moves before b, and RuleMonkey refuses a
+    // parameter that evaluates to NaN (richardposner/RuleMonkey#159).
+    std::vector<std::pair<std::string, double>> const list(values.begin(), values.end());
+    impl_->sim->set_params(list);
+    impl_->apply_seed_rounding();
+}
+
 void RuleMonkeySimulator::clear_param_overrides() {
     impl_->sim->clear_param_overrides();
     impl_->apply_seed_rounding();

@@ -191,7 +191,13 @@ Public entry: `Engine::run` (lines 7099–7103) → `Impl::run_ssa`
 
 1. Recompute total propensity if a baseline-flush is due (line 6577).
    Propensity is otherwise maintained by delta-updates from
-   `incremental_update` to absorb floating-point drift over long runs.
+   `incremental_update`. A flush is due every 4,096 events, to absorb
+   floating-point drift over long runs. It is also due sooner, whenever
+   the drift the running sum could carry exceeds 1e-10 of the total
+   (issue #150). That bound is epsilon × (writes that changed a
+   propensity since the last flush) × (largest total held since then).
+   It matters when the total falls far below its high water, as when a
+   fast channel empties beside a slow one.
 2. Sample a Δt via exponential draw on `total_propensity` (line 6605).
    When a rate law reads `time` (`clock_rules` is non-empty, issue #86),
    the same Exp(1) draw is spent against the hazard integrated over time
@@ -338,7 +344,9 @@ exist (lines 4516–4534), (2) maps affected types to candidate rule
 indices (lines 4549–4578), (3) for each candidate, recomputes
 embedding totals via the pattern-matching layer above. Per-rule deltas
 feed `set_rule_propensity` and a running `total_propensity` sum;
-periodic baseline flushes (loop top, line 6577) absorb FP drift.
+baseline flushes at the loop top (line 6577) absorb FP drift. They come
+every 4,096 events, and sooner when the drift bound of issue #150 says
+they must.
 
 There is no per-rule embedding cache across events — each affected
 rule recomputes from scratch. The cache that *does* exist is the
@@ -383,9 +391,17 @@ Lines 6071–6320+. Switches on `OpType` (definitions in `model.hpp`):
   can target it.
 - `DeleteMolecule` (6253) — mark inactive, queue for compaction.
 
-`bond_changed` (line 6075) is the flag that gates expanding the
-affected set to whole complexes after firing — local-rate rules need
-the expansion; pure StateChange rules do not.
+`bond_changed` says the event may have changed a complex's membership:
+an `AddBond`, a `DeleteBond`, or a `DeleteMolecule` that takes bonds with
+it (issue #148). It gates expanding the affected set to whole complexes
+after firing — rules with a `.` between pattern molecules and local-rate
+rules need the expansion; pure StateChange rules do not. A molecule the
+event deleted stays in the affected set through every expansion, so the
+per-molecule pass of `incremental_update` takes its counts out of each
+rule's totals. `kDeletedRowSelfCheck` (Debug and ASan builds, gated from
+CMakeLists.txt) checks that after every event those builds run: each
+molecule the event deleted, unless its slot was reused, holds no count,
+no local propensity and no observable contribution in any rule.
 
 ## Schema fingerprint
 

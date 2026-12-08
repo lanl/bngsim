@@ -7,6 +7,303 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`set_params` takes several parameter overrides as one change (issue
+  #159).** Since #146, `set_param` refuses an override that makes any
+  parameter NaN, and it checks after every call. A host that moved several
+  parameters to a new point one `set_param` at a time was refused when the
+  way there passed through a NaN, though the point was valid: with
+  `d = sqrt(b - a)` at a = 1, b = 2, `set_param("a", 5)` is refused while b
+  is still 2, on the way to a = 5, b = 10, where d = sqrt(5). For some points
+  no order works: with `d = sqrt(a*b)`, a move from (1, 1) to (-1, -1)
+  passes a NaN whichever goes first. `set_params` checks each name and value
+  as `set_param` does, then checks the derived parameters once, on the
+  result. A refusal sets nothing. BNGsim hands RuleMonkey every parameter a
+  model has changed before each run, so it hit this on fitting and scan
+  points (lanl/bngsim#1788). `nan_refusal_test` covers it.
+
+### Changed
+
+- **A rate that evaluates negative, NaN or infinite is refused, not
+  clamped to 0 (issue #147).** RuleMonkey clamped such a propensity to 0,
+  warned once per rule, and ran on, so a malformed model ran to completion
+  and looked valid. It now throws when a rate law evaluates to one, naming
+  the rule, its rate function, the value and the time: `rule 'RR2' (_R2):
+  rate function 'prod_rate' evaluated to -1 at t=0.284939; a rate must be
+  a finite, non-negative number`. `rm_driver` exits 1. That is what
+  BioNetGen 2.9.5's stochastic simulators do with a negative rate:
+  `run_network`'s SSA stops ("Negative rate detected in rxn_rate()"), and
+  NFsim 2.0.1 stops on a negative function rate ("You cannot have a
+  negative propensity (here …)!"). At a NaN rate `run_network`'s SSA
+  never returns, and its ODE stops with a CVODE error. An `MM` rule whose `Km` an
+  override makes negative is refused the same way (issue #46 refused one
+  in the XML at load), naming `Km`. The check is made where each rate is
+  evaluated, so a local function is refused at the molecule where it goes
+  negative. A local rate's propensity is a running sum of those checked
+  terms, and where every term is 0 it can round a little below zero
+  (-1e-19 to -1e-15 on `AN`, `ANx` and `isingspin_localfcn`); that is read
+  as 0, not refused. A session that a refusal stops is ended, since the
+  event it interrupted is half applied: `has_session()` then reads false.
+  `run_ensemble()` rethrows a replicate's refusal like any other replicate
+  error, so the ensemble-wide clamp warning is gone. All 204 models in the
+  four suites run byte-identical to `main` at seeds 1 and 2, with no
+  refusal. The test `negative_rate_clamp_test` becomes
+  `negative_rate_test`, which pins the refusal in `run()`,
+  `run_ensemble()` and a session, for a rate constant of -1, Inf and NaN,
+  for a local rate law and for a FunctionProduct rule's second factor, and
+  pins that `isingspin_localfcn`'s rounding is not refused.
+
+- **CI runs against BioNetGen 2.9.5.** The `feature_coverage` and
+  `perf_diff` jobs downloaded BioNetGen 2.9.3. They now download 2.9.5
+  (NFsim 2.0.1), and the harness scripts default to
+  `~/Simulations/BioNetGen-2.9.5`. Every vendored reference is used as
+  before; the harness calls BNG2 and NFsim only for a reference that is
+  missing. One reference was missing: 2.9.3's NFsim refused `ft_tfun`, and
+  NFsim 2.0.1 runs it. So `ft_tfun`'s NFsim reference, made with NFsim 2.0.1,
+  is vendored and listed in `MANIFEST.tsv`. It agrees with the ODE, which
+  stays the verdict. Otherwise a run would write that reference into the
+  tree, and the next run in the same checkout would refuse to start, since
+  the manifest does not list it. `perf_diff` runs twice in one checkout, so
+  it now also deletes the untracked files under
+  `tests/models/feature_coverage` before checking out the PR head.
+
+  Test infrastructure only: no engine, API or build-system behaviour
+  changes for a consumer of the library.
+
+### Fixed
+
+- **A slow channel fired at the running total's rounding error once a fast
+  channel emptied (issue #150, from lanl/bngsim#1667).** Every waiting
+  time and selection is drawn against `total_propensity`, a running sum
+  that each propensity write updates by its change. The main loop re-summed
+  it from scratch only every 4,096 events, or when it read 0 or less. Each
+  write rounds at the magnitude of the totals it passes through, so a fast
+  channel that emptied inside one interval left its rounding as the whole
+  of what the survivors were drawn against. When the draw landed past the
+  true cumulative sum, the fallthrough gave the event to the last rule with
+  positive propensity. `0 -> D` at 1e-6 beside `A + B -> C` at kf, with
+  1000 A and 1000 B, should give D(2e7) a mean of 20 at every kf. Over 100
+  seeds it read 38.14 at kf = 1e4, where the leftover was 1.907e-6, one
+  spacing of doubles at 1e10. It read 0 at kf = 123456.7, where the
+  leftover was a positive 7.3e-11. At kf = 1e5 the leftover was exactly 0,
+  the `<= 0` test re-summed, and the run was right. The engine now also
+  counts the writes that changed a propensity since the last re-sum, and
+  keeps the largest total held since then. Each such write rounds twice,
+  each time by at most half a spacing of doubles at that high water, so
+  the drift is at most epsilon · writes · high water. The main loop
+  re-sums whenever that bound exceeds 1e-10 of the total. While the total
+  stays near its high water, the bound reaches that only after about
+  450,000 writes, so the periodic re-sum mostly comes first. A write that
+  leaves a propensity unchanged adds an exact 0 and is not counted; that
+  is 75–80% of writes on AN and egfr_nf_iter5p12h10. At seed 1 the guard
+  fires in 49 of the 204 models in the four suites, most of them a few
+  times a run. egfr_nf_iter5p12h10 has it most often, once per 186 events.
+  All 204 are byte-identical to `main` at seeds 1 and 2, the 49 included:
+  a fresh sum differs from the running one in bits too low to change a
+  draw on those trajectories. Wall time, min of 3 alternating reps against
+  `main`, is within noise: 0.98–1.01× on the five models where the guard
+  fires most (egfr_nf_iter5p12h10, AN, PushPull,
+  bench_blbr_heterogeneity_goldstein1980, r02 at 5 reps) and on lat and
+  tcr, where it never fires. New test
+  `propensity_drift_test` runs #150's model at all four kf against the
+  closed form ks·t, at both samples; it fails on `main` at kf = 1e4 and
+  123456.7.
+- **A table function at a NaN index ran at the table's last value, or read
+  past the end of the table (issue #146, from lanl/bngsim#1789).** Both
+  endpoint tests in `TableFunction::evaluate` are false for NaN, so a NaN
+  index fell through to the binary search, which placed it past the last
+  breakpoint. The step method returned the last y, and the run went on at
+  that rate: #146's model, `A -> 0` at a step table x = 0,1,2 → y = 5,6,7
+  indexed by `d = sqrt(k)`, ran at 7 at k = -1, the same as at d = 2.5. The
+  linear method read `xs[n]` and `ys[n]`, one past the end (an ASan
+  container-overflow at `table_function.cpp:96`). A NaN index now gives NaN
+  for both methods, and the run is refused on the NaN rate (see #147
+  above). An infinite index still takes the boundary clamp. A table with a
+  NaN x is now refused at load: the ordering check let NaN through, and
+  with NaN last a finite index could run the search off the end. BioNetGen
+  2.9.5's `run_network` reads a table function, and its ODE stops with an
+  error at a NaN index.
+- **A parameter that evaluates to NaN ran, and was reported as a dependency
+  cycle (issue #146).** Load-time parameter resolution and the cascade that
+  `set_param` and every `run()` go through tested convergence with `!=`.
+  NaN never equals itself, so a parameter that resolved to NaN ran both
+  loops to their cap and printed "did not converge … a dependency cycle is
+  likely", and the run went on with it. Both loops now count NaN to NaN as
+  settled, and a parameter that evaluates to NaN is refused, naming the
+  expression that produced it: `parameter 'd' (sqrt(k)) evaluates to NaN`.
+  The constructor refuses one in the XML. `set_param` refuses a NaN value,
+  and an override that makes a derived parameter NaN, and then leaves the
+  overrides as they were. BioNetGen 2.9.5 refuses it too: BNG2.pl stops on
+  `sqrt(k)`, `ln(k)` or `0/0` at k = -1, and NFsim 2.0.1 stops on the
+  `value="NaN"` BNG2.pl writes for `k^0.5`, which BNG2.pl lets through.
+- **BNG2's NaN and infinite parameter values were loaded as 0 (issue
+  #146).** Where BNG2.pl accepts a parameter that evaluates to NaN or
+  overflows, it writes the value as Perl prints it: `h k^0.5` at k = -1 as
+  `value="NaN"`, `big 10^400` as `value="Inf"`. ExprTk read those as
+  undefined symbols, so RuleMonkey warned that the parameter "could not be
+  resolved" and used 0. NaN is now refused as above, and `Inf` and `-Inf`
+  load as infinities, unless a parameter carries that name; case is
+  ignored, for older Perls' `nan` and `inf`.
+- **A NaN or negative seed amount ran (issues #146, #147).** A seed
+  species' amount went through a bare `static_cast<int>`, which is
+  undefined behaviour for NaN (a UBSan report under the asan preset) and in
+  practice seeded no copies; a negative amount also seeded none. Both are
+  now refused, as NFsim 2.0.1 refuses a negative amount ("I cannot, in good
+  conscience, make a negative number (-10) of species") and a NaN one; BNG2's
+  `run_network` SSA hangs on a NaN amount and stops on a negative one. A
+  run checks its seed amounts before it starts, and a `Fixed` species'
+  amount is checked at load too. The same cast took an amount past INT_MAX
+  to INT_MAX on arm64, where a seed of 3e9 grew past 8 GB in 20 s, and to
+  INT_MIN, so no copies, on x86-64. Such an amount is now refused ("seed
+  species 'A()': amount 3e+09 is more copies than can be seeded
+  (2147483647 at most)"). `rm_driver` exits 1 on each of these refusals.
+  New test `nan_refusal_test` covers these four entries on #146's table
+  indexed by `c() = sqrt(k)`, and `table_function_test` adds the
+  NaN-index, infinite-index and NaN-x cases. Both fail on `main`. The
+  linear read fails only under the asan preset, and the 3e9 seed runs away
+  on `main`, so that check was confirmed apart.
+- **A local-rate rule went on pricing molecules another rule had deleted.**
+  A molecule an event deletes keeps its row in every rule's per-molecule
+  tables until `incremental_update`'s per-molecule pass takes it to zero.
+  For a rule with a local rate law that pass walks a set of its own, the
+  event's molecules widened to their whole complexes, since a local
+  observable is read over the complex. The set was built from live
+  molecules only, and a deleted molecule has no complex, so it dropped out:
+  its count and local propensity stayed in the rule's total until a new
+  molecule took its slot. New test `deleted_local_rate_test` deletes every
+  A at kdel = 5 while a local rate flips it at k1 = 1. Over its 100 seeds
+  `main` read A(s~1) 100.8 at t = 0.25 and 58.9 at t = 0.5, for the closed
+  form's 63.4 and 32.3. A deleted molecule now stays in that set. BNG2
+  writes a rule whose tag is on the reactant side only, `A(m~0)%x ->
+  A(m~1)`, as a whole-molecule `Delete` and `Add`, so
+  `ft_local_fcn_mixed_scope` deletes a molecule at every event. It is the
+  one model in the four suites whose output changes at seeds 1 and 2, and
+  `main` was wrong on it: over 2000 seeds Aoff(50) read
+  120.60 ± 0.15 for the closed form 200·e^-0.5 = 121.31 (z = -4.7), and
+  now reads 121.28 ± 0.15.
+- **The Fixed-species clamp left the copies it deleted in every observable
+  and rule count.** `replenish_fixed_species` holds a `$` species at its
+  count by deleting the surplus an event makes, and erased each molecule it
+  deleted from the event's set of touched molecules. That set is what the
+  per-molecule update walks to take a deleted molecule's rows and
+  observable contributions out, so each copy the clamp deleted stayed
+  counted until a new molecule took its slot. New test
+  `deleted_fixed_species_test` holds $A(s~0) at 100 while 1000 A(s~1)
+  convert into it. Over its 50 seeds `main` had A(s~0) off the clamped 100
+  at all 250 samples after t = 0, and A()(5) read 601 for the closed form's
+  107. The clamp now leaves a deleted molecule in the set, as `fire_rule`
+  does. The clamp deletes in eleven feature-coverage models, and no model
+  in the four suites changes output at seeds 1 and 2.
+- **A molecule deleted out of a complex left stale `.` matches in the
+  complex, and its own counts behind (issue #148).** A rule whose pattern
+  joins molecules with `.` counts its matches across the whole complex, so
+  after an event makes or breaks a bond the engine recounts whole
+  complexes. Deleting a molecule out of a complex takes its bonds with it,
+  but did not count as a bond change, so the complex it shrank or split was
+  recounted only near the deleted molecule's neighbours, within the longest
+  reactant pattern of the model. #148's model, `C() -> 0` on A.D.C.B.B
+  beside `A(s~0).B(t~0) -> A(s~1).B(t~1)`: A1(0.5) read 1312, 1256 and 1263
+  at seeds 1–3, for BNG2's 788. And where the recount did run, its set was
+  rebuilt from live molecules only, so a deleted molecule dropped out and
+  its counts stayed for the rest of the run: on `X(y!1,z!2).Y(x!1).Z(x!2)
+  -> X(y,z) + Z(x)`, Ytot(0.5) read 1000, the seed, for BNG2's 82. A
+  deleted molecule with bonds now sets `bond_changed`, and a deleted
+  molecule stays in the recount's set. A whole-species delete (`A() -> 0`
+  without the keyword) takes the complex entire, so it leaves nothing to
+  recount; its molecules reach the update by the same set. New
+  BNG2-oracle models `delete_split` and `delete_gone` pin both halves. On
+  `main`, `delete_split`'s A1(0.5) reads 1266 over the test's 96 seeds,
+  for BNG2's 788, and `delete_gone`'s Ytot never leaves the seed. Ten
+  models already in the four suites delete a bonded molecule, `machine`
+  and `ensemble` among them, and none changes output at seeds 1 and 2.
+  New audit `kDeletedRowSelfCheck`, on in Debug and ASan builds, checks
+  after every event that each molecule the event deleted holds no count,
+  no local propensity and no observable contribution in any rule, and
+  aborts if one does. Taking out this fix's half of the recount, or
+  either of the two fixes above, makes it abort on `delete_gone`,
+  `deleted_local_rate_test` and `deleted_fixed_species_test` respectively.
+- **`include_reactants` and `exclude_reactants` tested one molecule, not
+  the reactant species (issue #149).** BNG2 applies a reactant constraint
+  to each species the reactant pattern could match, before it looks for the
+  pattern in it (`RxnRule::find_embeddings`). RuleMonkey tested it against
+  the reactant pattern's first molecule alone, so on `A(s~0) -> A(s~1)`,
+  `include_reactants(1,B)` looked for a B inside the A: the include never
+  fired, and `exclude_reactants(1,B)` never excluded. #149's model read
+  IB(2) 0 at seeds 1–3, for BNG2's 865, and the exclude XB(2) 882, 868 and
+  860, for 0. The constraint is now tested over the whole complex the
+  reactant pattern matched. It is still checked on the event already
+  drawn, and a failing draw is a null event, so the rule's rate stays
+  exact. New BNG2-oracle model `reactant_constraints` adds a partner two
+  bonds from the A (FB(2) read 0, for 865). The five corpus models with a
+  reactant constraint name the reacting molecule's own type in it, and
+  run byte-identical at seeds 1 and 2. The scan
+  costs time in proportion to the complex: on 10,000 molecules in chains,
+  where every event is a reactant-constrained state flip, simulation time
+  went from 0.17 to 0.18 s on chains of 100 and to 0.22 s on chains of
+  1000.
+- **A constraint pattern of several molecules was not tested as one
+  pattern.** BNG2 embeds the whole constraint pattern in the species
+  (`isomorphicToSubgraph`), so `include_reactants(1,B(e!1).E(b!1))` asks
+  for a B bound to an E. RuleMonkey lost the pattern twice over. The loader
+  parsed a constraint pattern without the map that resolves its bonds, so
+  every bond in it was dropped, without the warning a dropped bond gets
+  elsewhere. And the engine tried each molecule of the pattern on its own
+  and took any one match as a match of the pattern. On `main`, which
+  tested only the reactant molecule, `include_reactants(1,B(e!1).E(b!1))`
+  never fired on A.B.E (BondBE(2) 0 at seeds 1–3, for BNG2's 865), and
+  `exclude_reactants(1,B2(t~1).E2())` never excluded (DotBoth(2) 847, 855
+  and 863, for 0). With #149's fix alone, which looks across the species
+  molecule by molecule, the include fired on A.B.X.E, where B and E are
+  both bound but to an X between them (BondBXE(2) 861, 867 and 864, for
+  0), and the exclude blocked A2.B2(t~1) and A2.B2(t~0).E2 (DotNoE(2) and
+  DotT0(2) 0, for 865). Constraint patterns now keep their bonds, and each
+  is matched as one embedding in the species, through the same multi-
+  molecule matcher observables use. `parse_pattern`'s id map is now a
+  required argument, so no pattern can be parsed without its bonds again.
+  New BNG2-oracle model `constraint_embedding`. No corpus model's output
+  changes at seeds 1 and 2.
+- **The patterns of one `include_reactants` or `include_products` list
+  were all required, not alternatives.** BNG2 keeps a species if any
+  pattern of an include list embeds in it (`RxnRule::find_embeddings`,
+  `RxnRule::build_reaction`), so `include_reactants(1,Bi,Ei)` admits an Ai
+  whose complex holds a Bi or an Ei. RuleMonkey made a separate constraint
+  of each pattern and required every one, so the list read as Bi and Ei.
+  With the species-wide test of #149 in place, IB(2) and IE(2) read 0 at
+  seeds 1–3, for BNG2's 865. A constraint is now one list, holding all of
+  its patterns: an include passes if any is there, and an exclude rejects
+  if any is, which is what the separate exclude constraints already did.
+  New BNG2-oracle model `include_or`, with an exclude list as its control.
+  No corpus model has an include list of two patterns, and none changes
+  output at seeds 1 and 2.
+- **`include_products` and `exclude_products` tested a reactant molecule
+  before the event, not the product species after it.** BNG2 applies a
+  product constraint to the species each product pattern ends up in, once
+  the rule's operations have been applied (`RxnRule::build_reaction`).
+  RuleMonkey tested it against the one reactant molecule mapped to the
+  product pattern's first molecule, before the event: blind to what the
+  rule itself changes and to everything bonded to the molecule. New
+  BNG2-oracle model `product_constraints` has a channel for each: a state
+  the rule writes, `include_products(1,A1(s~1))` (P1(2) read 0 at seeds
+  1–3, for BNG2's 865); an unbinding that leaves an excluded C2 on the A2
+  (S1off(2) 865 to 870, for 0); a molecule and bond the rule adds (T3(2) 0,
+  for 865); a bond it makes inside a complex, under a two-molecule include
+  pattern (Ring4(2) 0, for 865); and a molecule it deletes, leaving an
+  excluded Y5 on the X5 (Dy(2) 131, 152 and 139, for 1000). The engine now
+  copies the complexes the drawn match touches into a flat scratch graph,
+  applies the rule's operations to the copy in the order `fire_rule`
+  applies them, and tests each constraint on the complex its product
+  pattern is part of. The embedding code is templated on the pool so the
+  same matcher reads the copy. Only a rule with a product constraint pays,
+  and only on an event already drawn; a failing draw is a null event, so
+  the rate stays exact. The four corpus models with a product constraint
+  run byte-identical at seeds 1 and 2. The copy costs time in proportion
+  to the complex. Simulation time on `ft_exclude_products` went from 9.3
+  to 10.4 ms (minimum of 11 alternating runs). On 10,000 molecules in
+  chains, where every event is a product-constrained state flip, it went
+  from 0.17 to 0.26 s on chains of 10, to 0.49 s on chains of 100, and to
+  2.83 s on chains of 1000.
+
 ## [3.13.0] — 2026-11-12
 
 ### Deprecated

@@ -23,4 +23,5 @@ begin reaction rules
   B() -> 0 g()
 end reaction rules
 end model
+generate_network({overwrite=>1})
 writeXML()
