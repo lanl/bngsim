@@ -566,6 +566,156 @@ def test_a_derived_parameter_that_reads_0_times_a_plain_one_keeps_its_partials(t
     assert abs(d_k5) < 1e-6
 
 
+# ─── What else reads a law through sympy ─────────────────────────────────────
+
+_KINK_NET = """begin parameters
+    1 s   1.3
+    2 k1  0.21
+    3 q   1.0
+end parameters
+begin species
+    1 X() 0
+end species
+begin groups
+    1 Xo 1
+end groups
+begin functions
+    1 r() {law}
+end functions
+begin reactions
+    1 0 1 r
+    2 1 0 k1
+end reactions
+"""
+
+
+@pytest.mark.parametrize("zero", ["0*s", "0*Xo"])
+def test_a_kink_beside_a_zero_times_a_finite_name_is_refused(tmp_path, zero):
+    """r() = 10*min(q + 0*s, 1) + s at q = 1 sits on min's kink in q, as
+    10*min(q, 1) + s does, and a sensitivity to q is refused (issue #1332).
+    The kink check reads the law through the sympy parse, which declines a 0
+    times a name under min unless it is told the name is finite. It was told
+    nothing, so it skipped the law, and the run returned the compiled column
+    at the tie with no word."""
+    from bngsim._parameter_kinks import parameters_on_a_kink
+
+    path = tmp_path / "kink.net"
+    path.write_text(_KINK_NET.format(law=f"10*min(q + {zero}, 1) + s"))
+    m = bngsim.Model.from_net(str(path))
+    assert parameters_on_a_kink(m._core, ["q"]) == [
+        "'q' in reaction 1 (r): min(1, q), whose arguments [1, q] tie at 1"
+    ]
+    with (
+        contextlib.redirect_stderr(io.StringIO()),
+        pytest.raises(bngsim.SensitivityUnsupportedError, match="sits on a kink of a rate law"),
+    ):
+        bngsim.Simulator(m, method="ode", sensitivity_params=["s", "q"]).run(
+            t_span=(0, 100), n_points=2
+        )
+
+
+@pytest.mark.parametrize("reader", ["if(0*kx > 1, 0, 1)", "min(1 + 0*Tobs, 2)"])
+def test_a_pulse_beside_a_zero_times_a_finite_name_is_stopped_on(tmp_path, reader):
+    """X -> Y at a Gaussian of area 0.5 in a counter T fed at rate 2, centred
+    at T = 50 (t = 25), times a factor that is 1: Y(30) = 10*(1 - e^(-1/4)),
+    as in test_smooth_pulse_stops. The search for the pulse reads the law
+    through the sympy parse, which declines a 0 times a name under a reader
+    unless it is told the name is finite. It was told nothing, so the pulse
+    went unseen, the run stepped over it, and Y(30) was 0."""
+    from bngsim._smooth_pulses import smooth_pulse_stops
+
+    gauss = "kx*0.5/(s*sqrt(_pi))*exp(-((Tobs-c)/s)^2)"
+    path = tmp_path / "pulse.net"
+    path.write_text(
+        "begin parameters\n 1 kx 1\n 2 k_clock 2\n 3 c 50.0\n 4 s 0.005\nend parameters\n"
+        "begin species\n 1 T() 0\n 2 X() 10\n 3 Y() 0\nend species\n"
+        f"begin functions\n 1 f() {reader}*{gauss}\nend functions\n"
+        "begin reactions\n 1 0 1 k_clock\n 2 2 3 f #_FUNC\nend reactions\n"
+        "begin groups\n 1 Tobs 1\nend groups\n"
+    )
+    m = bngsim.Model.from_net(str(path))
+    assert [stop.time for stop in smooth_pulse_stops(m._core, 0.0, 30.0)] == pytest.approx([25.0])
+    with contextlib.redirect_stderr(io.StringIO()):
+        r = bngsim.Simulator(m, method="ode").run(
+            t_span=(0, 30), n_points=3, rtol=1e-9, atol=1e-11
+        )
+    assert float(np.asarray(r.species)[-1, 2]) == pytest.approx(
+        10.0 * (1.0 - math.exp(-0.25)), rel=1e-6
+    )
+
+
+@needs_cc
+def test_an_output_sensitivity_beside_a_zero_times_a_finite_name(tmp_path):
+    """0 -> A at s, A -> 0 at k, A(0) = 1, so A(t) = s/k + (1 - s/k)e^(-kt).
+    F = sc*root(Atot + 0*K, 2) is sc*sqrt(A): dF/dsc = sqrt(A) and dF/dk =
+    sc*(dA/dk)/(2*sqrt(A)), and the same with 0*Atot. The output partials read
+    the body through the sympy parse, which declines a 0 times a name under
+    root unless it is told the name is finite. It was told nothing, and both
+    were refused, where main gave them. A 0 times a function's value is still
+    refused there: the function may be NaN or infinite."""
+    s, k, big_k, sc, t = 1.5, 0.3, 2.0, 1.37, 2.0
+    path = tmp_path / "out.net"
+    path.write_text(
+        f"begin parameters\n 1 s {s}\n 2 k {k}\n 3 K {big_k}\n 4 sc {sc}\nend parameters\n"
+        "begin species\n 1 A() 1.0\nend species\n"
+        "begin reactions\n 1 0 1 s\n 2 1 0 k\nend reactions\n"
+        "begin groups\n 1 Atot 1\nend groups\nbegin functions\n"
+        " 1 o_k() sc*root(Atot + 0*K, 2)\n 2 o_a() sc*root(Atot + 0*Atot, 2)\n"
+        " 3 o_f() sc*root(Atot + 0*o_k(), 2)\nend functions\n"
+    )
+    with contextlib.redirect_stderr(io.StringIO()):
+        sim = bngsim.Simulator(
+            bngsim.Model.from_net(str(path)), method="ode", sensitivity_params=["k", "sc"]
+        )
+        r = sim.run(sample_times=[0.0, 1.0, t], rtol=1e-10, atol=1e-12)
+    e = math.exp(-k * t)
+    a = s / k + (1 - s / k) * e
+    da_dk = -(s / k**2) * (1 - e) - t * (1 - s / k) * e
+    want = [sc * da_dk / (2 * math.sqrt(a)), math.sqrt(a)]
+    for name in ["o_k", "o_a"]:
+        got = r.output_sensitivities(f"expression:{name}")[-1, 0, :]
+        np.testing.assert_allclose(got, want, rtol=1e-7, err_msg=name)
+    with pytest.raises(bngsim.UsageError, match="could not parse expression"):
+        r.output_sensitivities("expression:o_f")
+
+
+def _sbml_size_cases():
+    import test_size_rate_unknown_refused as R
+
+    zero_k = R.a("times", R.cn(0), R.ci("k"))
+    s3 = R.a("times", R.cn(0.1), R.ci("S3"))
+    under_lt = R.a("lt", zero_k, R.cn(1))
+    piece = (
+        f"<piecewise><piece>{R.cn(1)}{under_lt}</piece>"
+        f"<otherwise>{R.cn(2)}</otherwise></piecewise>"
+    )
+    return {
+        "piecewise(1, 0*k < 1, 2)": R.a("plus", R.cn(2), R.a("times", s3, piece)),
+        "max(0*k, 0.1*S3)": R.a("plus", R.cn(2), R.a("max", zero_k, s3)),
+        "max(0*S3, 0.1*S3)": R.a(
+            "plus", R.cn(2), R.a("max", R.a("times", R.cn(0), R.ci("S3")), s3)
+        ),
+    }
+
+
+@pytest.mark.parametrize("case", list(_sbml_size_cases()))
+def test_a_size_beside_a_zero_times_a_finite_name_is_diluted(case):
+    """cv := 2 + 0.1*S3 (written as each case), S3 decaying at 0.1*S3 from 2,
+    and X in cv at 0.25*X*cv: [X] is X's amount over cv(t), as in
+    test_size_rate_unknown_refused. The loader reads the rule through the
+    sympy parse for cv's rate, which declines a 0 times a name under a reader
+    unless it is told the name is finite. It was told nothing, and the model,
+    which main loads, was refused as one whose size moves at a rate bngsim
+    cannot follow."""
+    import test_size_rate_unknown_refused as R
+
+    k = '<parameter id="k" value="1" constant="true"/>'
+    xml = R.doc([("cv", _sbml_size_cases()[case])], params=k)
+    with contextlib.redirect_stderr(io.StringIO()):
+        x = R._x(xml)
+    np.testing.assert_allclose(x, R._amount_over(2 + 0.1 * R.S3_T), rtol=1e-5)
+
+
 # ─── Which laws sympy reads otherwise ────────────────────────────────────────
 
 

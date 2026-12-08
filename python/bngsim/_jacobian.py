@@ -3757,6 +3757,7 @@ def differentiate_expression_output_partials(
     param_cref: dict[str, str],
     function_cref: dict[str, str],
     deadline: float | None = None,
+    finite_names: Collection[str] = frozenset(),
 ):
     """Differentiate a global-function body w.r.t. each *directly referenced*
     symbol (species / observable / parameter / earlier function), WITHOUT
@@ -3792,6 +3793,11 @@ def differentiate_expression_output_partials(
     property of the *build*, not of this function, and the caller has to know the
     difference (it marks every remaining function unsupported instead of
     attributing the failure to this body). ``None`` (the default) is unbounded.
+
+    ``finite_names`` (issue #1514) names the symbols the body reads as finite
+    numbers, its species, observables and plain parameters: a 0 times one of
+    them under a reader is 0 to the engine as to sympy. A 0 times any other
+    name there, a function's value or a derived parameter, does not parse.
     """
     reason = unsupported_expr_construct(body)
     if reason is not None:
@@ -3805,7 +3811,7 @@ def differentiate_expression_output_partials(
     if _check_deadline(deadline):
         raise _DerivationBudgetExceeded
 
-    sym_expr = _exprtk_to_sympy(body, closed_forms=True)
+    sym_expr = _exprtk_to_sympy(body, closed_forms=True, finite=finite_names)
     if sym_expr is None:
         return None, "could not parse expression for differentiation"
 

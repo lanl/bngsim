@@ -10029,11 +10029,50 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
         }
         _rr_alias = {_alias(s): s for s in _rr_rhs_ex}  # alias -> safe name
         _ar_alias = {_alias(s): s for s in _ar_rhs_ex}  # alias -> safe name
+        # What a rule or a law reads as a finite number, spelled as its ExprTk
+        # text spells it, so that a 0 times one is 0 to the parse as to the
+        # engine (issue #1514). Left out, the parse declined `2 + max(0*k, S)`,
+        # and the size was refused as one whose rate is unknown. A species and
+        # a rate rule's variable hold the run's state, and a constant parameter,
+        # compartment or local parameter its own finite value. Not what an
+        # assignment rule, an initial assignment or a reaction's rate sets,
+        # which may be an infinity.
+        _set_by_rule = set(assignment_targets) | {
+            sbml_model.getInitialAssignment(k).getSymbol()
+            for k in range(sbml_model.getNumInitialAssignments())
+        }
+        _finite_ids = {s for s in _sbml_species_ids if s not in assignment_targets}
+        _finite_ids.update(_rr_ids)
+        for k in range(sbml_model.getNumParameters()):
+            _p = sbml_model.getParameter(k)
+            if (
+                _p.getConstant()
+                and _p.isSetValue()
+                and _math.isfinite(_p.getValue())
+                and _p.getId() not in _set_by_rule
+            ):
+                _finite_ids.add(_p.getId())
+        for k in range(sbml_model.getNumCompartments()):
+            _c = sbml_model.getCompartment(k)
+            if (
+                _c.getConstant()
+                and _c.isSetSize()
+                and _math.isfinite(_c.getSize())
+                and _c.getId() not in _set_by_rule
+            ):
+                _finite_ids.add(_c.getId())
+        for j in range(sbml_model.getNumReactions()):
+            _rx = sbml_model.getReaction(j)
+            if _rx.getKineticLaw() is not None:
+                for _lp in _kinetic_law_local_params(_rx.getKineticLaw()):
+                    if _math.isfinite(_local_param_value(_lp)):
+                        _finite_ids.add(_local_param_name(_rx.getId(), _lp.getId()))
+        _finite_names = frozenset(_safe_name(x) for x in _finite_ids)
         _rr_sym_cache: dict[str, object] = {}
 
         def _rr_deriv(safe: str):
             if safe not in _rr_sym_cache:
-                _rr_sym_cache[safe] = _exprtk_to_sympy(_rr_rhs_ex[safe])
+                _rr_sym_cache[safe] = _exprtk_to_sympy(_rr_rhs_ex[safe], finite=_finite_names)
             return _rr_sym_cache[safe]  # sympy expr, or None on parse failure
 
         # Each rule is parsed once and its rate derived once, however many
@@ -10047,7 +10086,7 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
 
         def _ar_sym(safe: str):
             if safe not in _ar_sym_cache:
-                _ar_sym_cache[safe] = _exprtk_to_sympy(_ar_rhs_ex[safe])
+                _ar_sym_cache[safe] = _exprtk_to_sympy(_ar_rhs_ex[safe], finite=_finite_names)
             return _ar_sym_cache[safe]  # sympy expr, or None on parse failure
 
         _on_path = object()  # a rule whose walk is under way: reaching it again is a cycle
@@ -10202,7 +10241,7 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
             text = "+".join(terms) or "0"
             if not species_hosu.get(target, False):
                 text = f"({text})/{_safe_name(comp)}"
-            g = _exprtk_to_sympy(text)
+            g = _exprtk_to_sympy(text, finite=_finite_names)
             return None if g is None or _jumps(g) else g
 
         def _holds(safe_var: str) -> bool:

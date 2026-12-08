@@ -12954,6 +12954,7 @@ def _compute_output_sens_analysis(model, core) -> dict:
     from bngsim._jacobian import (
         _DerivationBudgetExceeded,
         differentiate_expression_output_partials,
+        plain_parameter_names,
     )
 
     data = core.codegen_data()
@@ -13103,6 +13104,13 @@ def _compute_output_sens_analysis(model, core) -> dict:
     # closure) is filtered out of the block and left at the caller's zero.
     func_infos: list[dict] = []
     n_done = 0
+    # What a body reads as a finite number (issue #1514): a function's name
+    # wins a collision, and a function's value may be NaN or inf.
+    finite_names = (
+        plain_parameter_names(core, primary_param_names)
+        | frozenset(species_names)
+        | frozenset(obs_names)
+    ) - frozenset(func_names)
     for i, f in enumerate(functions):
         name = f["name"]
         if i not in relevant:
@@ -13150,6 +13158,7 @@ def _compute_output_sens_analysis(model, core) -> dict:
                 param_cref=param_map,
                 function_cref=func_map,
                 deadline=deadline,
+                finite_names=finite_names,
             )
         except _DerivationBudgetExceeded:
             budget_reason = _output_sens_budget_reason(

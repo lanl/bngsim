@@ -186,12 +186,14 @@ def _bend_points(expr, sp) -> list[tuple[str, Any, Any, list[Any]]]:
 
 
 @functools.lru_cache(maxsize=4096)
-def _parsed(text: str):
+def _parsed(text: str, finite: frozenset[str] = frozenset()):
     """The sympy parse of a rate law's text, kept: a batch asks each row's
-    clone, whose laws read the same."""
+    clone, whose laws read the same. *finite* names what the law reads as a
+    finite number (issue #1514): without it, a 0 times a name under a bend,
+    such as ``min(q + 0*s, 1)``, does not parse, and the law goes unjudged."""
     from bngsim._jacobian import _exprtk_to_sympy
 
-    return _exprtk_to_sympy(text, bends=True)
+    return _exprtk_to_sympy(text, bends=True, finite=finite)
 
 
 def _clamp(lo, x, hi):
@@ -243,7 +245,7 @@ def parameters_on_a_kink(
         _inline_derived_param_refs,
         _products_written_out,
     )
-    from bngsim._jacobian import has_condition_construct
+    from bngsim._jacobian import has_condition_construct, plain_parameter_names
     from bngsim._switch_sensitivity import _BEND_CALL
 
     all_names = list(core.param_names)
@@ -280,6 +282,13 @@ def parameters_on_a_kink(
         (_alias_keyword_param(n) if n in _PY_KEYWORD_PARAM_NAMES else n): n for n in all_names
     }
     asked = [p for p in names if p in values]
+    # What a law reads as a finite number, so that a 0 times one is 0 to the
+    # parse as to the engine (issue #1514). A derived parameter is not one.
+    finite = (
+        plain_parameter_names(core, all_names)
+        | frozenset(core.observable_names)
+        | frozenset(core.species_names)
+    )
     # Every derived parameter but the one asked about is inlined, so a bend
     # written over a derived parameter is attributed to what it is built from,
     # and the one asked about keeps its name (issue #475): one reading of the
@@ -300,14 +309,14 @@ def parameters_on_a_kink(
                 # has: on a bend that a parameter asked about moves through
                 # them, it is refused without asking whether the law has a
                 # derivative there, which needs the long text.
-                law = _parsed(derived[text])
+                law = _parsed(derived[text], finite)
                 found = (
                     []
                     if law is None
                     else _kinks(law, group, spelled, values, sp, conditions, reach=reach)
                 )
             else:
-                law = _parsed(full)
+                law = _parsed(full, finite)
                 if law is None:
                     continue
                 found = _kinks(law, group, spelled, values, sp, conditions)
