@@ -4,15 +4,15 @@
   "source": {
     "authoritative_remote": "https://github.com/richardposner/RuleMonkey.git",
     "authoritative_branch": "main",
-    "local_checkout": "/tmp/rm-setparams-1788",
+    "local_checkout": "~/Code/RuleMonkey",
     "upstream_remote": "https://github.com/richardposner/RuleMonkey.git",
     "local_origin_remote": "git@github.com:richardposner/RuleMonkey.git",
     "local_upstream_remote": null,
     "fork_remote": null,
-    "branch_or_ref": "c711d20",
-    "commit": "c711d2054f080ced429a25be2c6ce90cfc532b4f"
+    "branch_or_ref": "7acf6f5",
+    "commit": "7acf6f5b6566dfe6ec43d9ffdd853d5792a4827c"
   },
-  "imported_at_utc": "2026-12-08T07:30:03+00:00",
+  "imported_at_utc": "2026-12-08T09:06:28+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
