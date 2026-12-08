@@ -27,7 +27,9 @@ public:
   // Parses and validates `xml_path` immediately.
   //
   // Throws std::runtime_error if the path is empty or missing, the method is
-  // unsupported, or the XML cannot be imported by the active runtime.
+  // unsupported, the XML cannot be imported by the active runtime, a
+  // parameter evaluates to NaN, or a `Fixed="1"` species' amount is NaN,
+  // negative or more than INT_MAX copies (issues #146, #147).
   explicit RuleMonkeySimulator(const std::string& xml_path, Method method = Method::NfExact);
   ~RuleMonkeySimulator();
 
@@ -52,6 +54,12 @@ public:
   // `ts.t_start`, so a late start loses no resolution: only the clock a
   // rate law reads is rounded (issue #110).  Throws std::runtime_error if
   // `ts.t_end` is not finite or is earlier than `ts.t_start`.
+  //
+  // A malformed model is refused when the run reaches it: std::runtime_error
+  // if a seed amount is NaN, negative or more than INT_MAX copies, or a rate
+  // law evaluates to NaN, an infinity or a negative number (issues #146,
+  // #147).  The message names the species, or the rule, its rate function,
+  // the value and the time.  No partial result is returned.
   //
   // Each call seeds a new RNG from `seed`; repeated calls with the same XML,
   // method, TimeSpec, overrides, molecule limit, and seed are reproducible
@@ -97,9 +105,8 @@ public:
   // count or timing.  The simulator stays usable after either kind of
   // throw.  The molecule limit is not an error: a replicate that exceeds
   // it stops firing and holds that state for its remaining samples, as in
-  // run(), and is averaged in like any other.  A rule's "propensity clamped
-  // to 0" warning prints once for the whole ensemble, from whichever
-  // replicate clamps it first.
+  // run(), and is averaged in like any other.  A refused rate or seed
+  // amount (see run()) is a replicate's exception like any other.
   //
   // Throws std::runtime_error if `spec.n_reps < 1`, `spec.n_threads < 0`,
   // or `ts.t_end` is earlier than `ts.t_start`.
@@ -149,8 +156,8 @@ public:
   // a rate law that reads time() starts from its value there (issue #98);
   // the first `simulate()` then takes `t_start` as its segment start.
   //
-  // Throws std::runtime_error if `t_start` is not finite.  A throw leaves no
-  // session active.
+  // Throws std::runtime_error if `t_start` is not finite, or if a seed
+  // amount is refused (see run()).  A throw leaves no session active.
   void initialize(std::uint64_t seed = 42, double t_start = 0.0);
 
   // Advances the active session to absolute logical time `time` and
@@ -166,6 +173,11 @@ public:
   // `current_time()` then reflects the last fully-applied event, so the
   // caller may inspect partial state, resume by calling step_to / simulate
   // again, or call `destroy_session()` to discard the run.
+  //
+  // A rate refused mid-advance (see run()) throws std::runtime_error and
+  // ends the session, since the event it interrupted is half applied:
+  // `has_session()` is then false, and `initialize()` starts a new one.
+  // simulate() does the same.
   void step_to(double time, const CancelCallback& should_continue = {});
 
   // Samples a segment from the active session starting at the current session
@@ -394,7 +406,10 @@ public:
   //
   // Throws std::runtime_error if `name` is not a parameter declared in the
   // loaded XML, or if a session is currently active; call `destroy_session()`
-  // first to mutate overrides, then re-`initialize()`.
+  // first to mutate overrides, then re-`initialize()`.  Also throws if
+  // `value` is NaN, or if the override makes a parameter evaluate to NaN
+  // (issues #146, #147); the overrides are then left as they were.  A seed
+  // amount the override makes negative is refused by the next run.
   void set_param(const std::string& name, double value);
 
   // Clears all instance-local parameter overrides.

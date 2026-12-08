@@ -4,15 +4,15 @@
   "source": {
     "authoritative_remote": "https://github.com/richardposner/RuleMonkey.git",
     "authoritative_branch": "main",
-    "local_checkout": "/tmp/rulemonkey-vendor-candidate",
+    "local_checkout": "/tmp/rm-exprsync-1788",
     "upstream_remote": "https://github.com/richardposner/RuleMonkey.git",
-    "local_origin_remote": "https://github.com/richardposner/RuleMonkey.git",
+    "local_origin_remote": "git@github.com:richardposner/RuleMonkey.git",
     "local_upstream_remote": null,
     "fork_remote": null,
-    "branch_or_ref": "origin/main",
-    "commit": "db7d1dfff60d52dedd8dd1e04742de2f5f579c5c"
+    "branch_or_ref": "origin/sync/bngsim-expr-b0f0c4e",
+    "commit": "b6af97f23540f25dec946284ff9c608bfd81c8d0"
   },
-  "imported_at_utc": "2026-11-13T02:56:27+00:00",
+  "imported_at_utc": "2026-12-08T05:37:54+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -30,7 +30,7 @@
   },
   "exprtk_sync": {
     "rulemonkey_vendor_note": "third_party/bngsim_expr/VENDOR",
-    "pinned_bngsim_commit": "e527f6c206f071a03b6a5541b766b6a10e1a78bc",
+    "pinned_bngsim_commit": "b0f0c4e7141098deb20a03cd081484b02cc649c0",
     "verified_against_bngsim_paths": [
       "bngsim/third_party/exprtk/exprtk.hpp",
       "bngsim/include/bngsim/expression.hpp",

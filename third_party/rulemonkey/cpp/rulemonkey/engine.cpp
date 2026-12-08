@@ -3302,14 +3302,6 @@ struct RuleState {
   uint64_t b_relevant_mask = 0;
   bool a_mask_complete = false;
 
-  // First-occurrence latch for the negative-propensity clamp diagnostic
-  // in set_rule_propensity.  Once a rule's rate has evaluated negative
-  // and been clamped to 0 once, further negative evaluations are silent
-  // (otherwise an oscillator with a state-dependent rate would spam the
-  // log).  Default-constructed false; never reset, so the warning fires
-  // at most once per rule per engine (one run() or session), and once per
-  // rule for a whole run_ensemble, whose engines share a latch.
-  bool clamp_warned = false;
   bool b_mask_complete = false;
 };
 
@@ -3578,8 +3570,8 @@ double compute_propensity(const RuleState& rs, const Rule& rule, double rate, do
     //
     // Km < 0 has no reading at all — the discriminant can go negative, and
     // where it does not the expression yields a finite but meaningless rate.
-    // Answer NaN so set_rule_propensity clamps it to zero and says so once;
-    // a statically negative Km is additionally refused at load.
+    // Answer NaN, which set_rule_propensity refuses, naming Km (issue #147);
+    // a Km negative at load is refused there.
     if (Km <= 0) {
       if (Km < 0)
         return std::numeric_limits<double>::quiet_NaN();
@@ -3971,9 +3963,6 @@ struct Engine::Impl {
   int molecule_limit;
   std::mt19937_64 rng;
   bool initialized = false;
-  // run_ensemble's shared "propensity clamped to 0" latch, one flag per
-  // rule; null outside an ensemble (see Engine::share_clamp_warnings).
-  std::atomic<bool>* shared_clamp_latch = nullptr;
 
   // Cached-incremental canonical-label layer (issue #9 §2 step 5, plan
   // decision #6).  Maps a live complex id to its last-computed canonical
@@ -4660,53 +4649,110 @@ struct Engine::Impl {
   static constexpr int64_t kPropensityRebaselineInterval = 4096;
   int64_t events_since_propensity_rebaseline = 0;
 
+  // The periodic re-sum is not enough on its own (issue #150).  A write that
+  // changes a propensity rounds twice, once in `new - old` and once adding
+  // that to the total.  Each time it is off by at most half a spacing of
+  // doubles at a value no larger than the largest total held since the last
+  // re-sum.  So W such writes leave the total off by at most
+  // epsilon * W * high_water, which scales with the high water, not with the
+  // total now.  When a fast channel empties within one interval, that drift
+  // becomes the whole of what a slow survivor is drawn against.  In #150,
+  // `0 -> D` at 1e-6 beside an `A + B -> C` at 1e10 fired at 1.9e-6, one
+  // spacing of doubles at 1e10.  At kf = 123456.7 it drew against a
+  // leftover of 7e-11 and never fired.  The few events left in the run never
+  // reached the next re-sum.
+  //
+  // So the main loop also re-sums whenever that bound exceeds this fraction
+  // of the total.  While the total stays near its high water, the bound
+  // reaches that only after about 450,000 writes, more than most models make
+  // in one interval.  So the periodic re-sum mostly comes first, and the
+  // guard fires when the total falls far below its high water.  Where it
+  // fires often, it costs one pass over the rules per many events.  The
+  // selection scan already makes one such pass every event.
+  static constexpr double kPropensityDriftTolerance = 1e-10;
+  double propensity_high_water = 0;
+  int64_t propensity_writes_since_rebaseline = 0;
+
+  bool propensity_drift_may_exceed_tolerance() const {
+    return std::numeric_limits<double>::epsilon() *
+               static_cast<double>(propensity_writes_since_rebaseline) * propensity_high_water >
+           kPropensityDriftTolerance * total_propensity;
+  }
+
+  // A rate law must evaluate to a finite, non-negative number; anything else
+  // is refused (issue #147).  BioNetGen 2.9.5's stochastic simulators refuse
+  // a negative rate: run_network's SSA with "Negative rate detected in
+  // rxn_rate()", NFsim 2.0.1 with "You cannot have a negative propensity".
+  // At a NaN rate run_network's SSA never returns, and its ODE stops on a
+  // CVODE error.  RuleMonkey used to clamp both to 0 with one warning and
+  // carry on, so a malformed model ran to completion and looked valid.
+  // `v >= 0` is false for NaN, so NaN is caught too.
+  static bool valid_rate(double v) {
+    return v >= 0 && v != std::numeric_limits<double>::infinity();
+  }
+
+  // Set by a refusal below: the event it interrupts is half applied.
+  bool refused = false;
+
+  [[noreturn]] void refuse_rate(const Rule& rule, const std::string& what, double v) {
+    refused = true;
+    throw std::runtime_error("rule '" + rule.id + "' (" + rule.name + "): " + what +
+                             " evaluated to " + format_number(v) +
+                             " at t=" + format_number(current_time) +
+                             "; a rate must be a finite, non-negative number");
+  }
+
+  // `v`, the value of `rule`'s rate law, or `rule`'s rate-law function `fn`
+  // where the law is local; refused unless it is a valid rate.
+  double checked_rate(const Rule& rule, double v, const std::string& fn) {
+    if (!valid_rate(v))
+      refuse_rate(rule, fn.empty() ? std::string("rate") : "rate function '" + fn + "'", v);
+    return v;
+  }
+
   void set_rule_propensity(RuleState& rs, double new_value) {
     // A rule whose products can never be what it writes holds zero, so it
     // is never drawn (issue #105).  Every write comes through here.
     if (rs.never_fires)
       new_value = 0;
-    // `!(v >= 0)` rather than `v < 0` so NaN takes the clamp too (issue #46).
-    // A NaN comes from a rate law evaluated outside its domain — a negative
-    // MM Km is the reachable one, since Km is a parameter and an override or
-    // a fit can move it there after load.  NaN compares false against
-    // everything, so the old `v < 0` test passed it straight through and
-    // std::max returned it unchanged: total_propensity became NaN and the
-    // sampler kept drawing events off it.  Measured on an MM rule with
-    // Km = -1: 80 events fired against a NaN propensity, exit code 0, and an
-    // ordinary-looking .gdat.
-    if (!(new_value >= 0) && !rs.clamp_warned) {
-      rs.clamp_warned = true;
+    if (!valid_rate(new_value)) {
       // rs is always inside rule_states (every call site indexes through
       // rule_states[ri] or iterates the vector), so pointer arithmetic to
       // recover the index is well-defined for vector elements.
       auto const ri = static_cast<size_t>(&rs - rule_states.data());
-      // In an ensemble only the first replicate to clamp the rule warns.
-      if (shared_clamp_latch == nullptr || !shared_clamp_latch[ri].exchange(true)) {
-        auto const& rule = model.rules[ri];
-        const char* fn = rule.rate_law.function_name.c_str();
-        // Name the cause when we know it: an MM rule reporting NaN with a
-        // negative Km is that Km, not an arithmetic accident downstream.
-        bool const mm_domain = std::isnan(new_value) && rule.rate_law.type == RateLawType::MM &&
-                               rule.rate_law.mm_Km < 0;
-        if (mm_domain) {
-          fprintf(stderr,
-                  "WARN: rule '%s' (%s) propensity clamped to 0 — MM Km=%g is outside "
-                  "the rate law's domain (Km must be > 0) at t=%g; further clamps on "
-                  "this rule are silent\n",
-                  rule.id.c_str(), rule.name.c_str(), rule.rate_law.mm_Km, current_time);
-        } else {
-          fprintf(stderr,
-                  "WARN: rule '%s' (%s) propensity clamped to 0 — rate%s%s%s "
-                  "evaluated to %g at t=%g; further clamps on this rule are silent\n",
-                  rule.id.c_str(), rule.name.c_str(), (fn[0] != 0 ? " function '" : ""), fn,
-                  (fn[0] != 0 ? "'" : ""), new_value, current_time);
-        }
+      auto const& rule = model.rules[ri];
+      // A local rate law's propensity is a running sum of per-molecule
+      // terms, each checked where it is evaluated (evaluate_local_rate).  A
+      // sum of non-negative terms that reads below zero is rounding left
+      // over from adding and removing them: AN, ANx and isingspin_localfcn
+      // reach -1e-19 to -1e-15 where every term is 0.  It is 0.
+      bool const running_sum =
+          rs.has_local_rates || rule.rate_law.type == RateLawType::FunctionProduct;
+      if (running_sum && new_value < 0) {
+        new_value = 0;
+      } else if (rule.rate_law.type == RateLawType::MM && rule.rate_law.mm_Km < 0) {
+        // compute_propensity answers NaN for Km < 0 (issue #46).  A Km
+        // negative at load is refused there; this is one that set_param or a
+        // scan moved below 0.
+        refused = true;
+        throw std::runtime_error("rule '" + rule.id + "' (" + rule.name +
+                                 "): MM Km=" + format_number(rule.rate_law.mm_Km) +
+                                 " is outside the rate law's domain (Km must be > 0)");
+      } else {
+        refuse_rate(rule, "propensity", new_value);
       }
     }
-    if (!(new_value >= 0))
-      new_value = 0;
-    total_propensity += new_value - rs.propensity;
+    double const old_value = rs.propensity;
+    total_propensity += new_value - old_value;
     rs.propensity = new_value;
+    // The drift bound (issue #150) counts every write that can round, and
+    // every value the running total passes through, mid-event ones included.
+    // A write that leaves the propensity as it was adds an exact 0, and is
+    // most writes: 75-80% on AN and egfr_nf_iter5p12h10.
+    if (new_value != old_value) {
+      ++propensity_writes_since_rebaseline;
+      propensity_high_water = std::max(propensity_high_water, total_propensity);
+    }
   }
   void set_rule_propensity(int ri, double new_value) {
     set_rule_propensity(rule_states[ri], new_value);
@@ -4717,6 +4763,8 @@ struct Engine::Impl {
     for (auto& rs : rule_states)
       s += rs.propensity;
     total_propensity = s;
+    propensity_high_water = s;
+    propensity_writes_since_rebaseline = 0;
     events_since_propensity_rebaseline = 0;
   }
 
@@ -5142,9 +5190,9 @@ struct Engine::Impl {
       // becomes 422 under round but 421 under truncate; the reference
       // ensemble was generated with NFsim's 421, and the new #29
       // hard-fail catches the 1-molecule degenerate-observable
-      // mismatch).  Keep the cast explicit and the truncation intent
-      // documented rather than masking the FP edge case with rounding.
-      int const count = static_cast<int>(si.concentration); // truncate toward zero (NFsim parity)
+      // mismatch).  seed_copies keeps the truncation; don't mask the FP
+      // edge case with rounding.
+      int const count = seed_copies(si.concentration, si.name); // truncates (NFsim parity)
       if (count <= 0)
         continue;
       templates.push_back(resolve_seed_template(si, count));
@@ -7149,7 +7197,7 @@ struct Engine::Impl {
         auto& md = rs.mol_data[mid];
         auto& ax = rs.mol_aux[mid];
         if (md.count_a > 0) {
-          ax.local_rate = std::max<double>(evaluate_local_rate(rule, mid), 0);
+          ax.local_rate = evaluate_local_rate(rule, mid);
           ax.local_propensity = (md.count_a / rs.embedding_correction_a) * ax.local_rate;
         } else {
           ax.local_rate = 0;
@@ -7167,7 +7215,7 @@ struct Engine::Impl {
           auto& md = rs.mol_data[mid];
           auto& ax = rs.mol_aux[mid];
           if (md.count_b > 0) {
-            ax.local_rate_b = std::max<double>(evaluate_local_rate_b(rule, mid), 0);
+            ax.local_rate_b = evaluate_local_rate_b(rule, mid);
             ax.local_propensity_b = (md.count_b / rs.embedding_correction_b) * ax.local_rate_b;
           } else {
             ax.local_rate_b = 0;
@@ -7198,7 +7246,6 @@ struct Engine::Impl {
         auto& ax = rs.mol_aux[mid];
         if (md.count_a > 0) {
           ax.local_rate = evaluate_local_rate(rule, mid);
-          ax.local_rate = std::max<double>(ax.local_rate, 0);
           ax.local_propensity = (md.count_a / rs.embedding_correction_a) * ax.local_rate;
         } else {
           ax.local_rate = 0;
@@ -7221,7 +7268,13 @@ struct Engine::Impl {
 
   // --- Rate evaluation ---
 
+  // The rule's rate law, refused unless it is a valid rate (issue #147).
   double evaluate_rate(const Rule& rule) {
+    return checked_rate(rule, timed_rate(rule), rule.rate_law.function_name);
+  }
+
+  // evaluate_rate_impl, timed on a sample of calls in a dev-profile build.
+  double timed_rate(const Rule& rule) {
     if constexpr (kExprEvalProfile) {
       expr_eval_profile_.evaluate_rate_calls++;
       if (rule.rate_law.is_dynamic) {
@@ -8684,26 +8737,32 @@ struct Engine::Impl {
   // molecule (per-molecule scope).
   // For pattern-level argument binding: evaluates observables across the
   // molecule's entire complex (complex-wide scope).
+  // Each value is checked as a rate (issue #147): the rule's propensity is a
+  // running sum of these, which set_rule_propensity can then trust.
   double evaluate_local_rate(const Rule& rule, int mol_id) {
     if (rule.rate_law.arrhenius)
-      return arrhenius_weight(rule, mol_id, 0);
+      return checked_rate(rule, arrhenius_weight(rule, mol_id, 0), "");
     // DOR1 (issue #34): this side carries no per-instance factor, so it
     // weighs in at its plain embedding count.  Returning 1 here — rather than
     // branching at every call site — keeps local_propensity = count_a/corr_a.
     if (rule.rate_law.unity_factor_a)
       return 1.0;
-    return evaluate_local_factor(rule.rate_law.function_name, rule.rate_law.local_arg_is_molecule,
-                                 mol_id);
+    return checked_rate(rule,
+                        evaluate_local_factor(rule.rate_law.function_name,
+                                              rule.rate_law.local_arg_is_molecule, mol_id),
+                        rule.rate_law.function_name);
   }
 
   // FunctionProduct B-side factor f2 evaluated at a reactant-B molecule.
   double evaluate_local_rate_b(const Rule& rule, int mol_id) {
     if (rule.rate_law.arrhenius)
-      return arrhenius_weight(rule, mol_id, 1);
+      return checked_rate(rule, arrhenius_weight(rule, mol_id, 1), "");
     if (rule.rate_law.unity_factor_b)
       return 1.0;
-    return evaluate_local_factor(rule.rate_law.function_name_b,
-                                 rule.rate_law.local_arg_is_molecule_b, mol_id);
+    return checked_rate(rule,
+                        evaluate_local_factor(rule.rate_law.function_name_b,
+                                              rule.rate_law.local_arg_is_molecule_b, mol_id),
+                        rule.rate_law.function_name_b);
   }
 
   // The weight an Arrhenius rule on the exact path keeps on a molecule at one
@@ -9390,12 +9449,12 @@ struct Engine::Impl {
               if (cit != local_rate_cache.end()) {
                 ndx.local_rate = cit->second;
               } else {
-                ndx.local_rate = std::max(evaluate_local_rate(rule, mid), 0.0);
+                ndx.local_rate = evaluate_local_rate(rule, mid);
                 local_rate_cache[cx] = ndx.local_rate;
               }
             } else {
               // Molecule-level: evaluate per molecule
-              ndx.local_rate = std::max(evaluate_local_rate(rule, mid), 0.0);
+              ndx.local_rate = evaluate_local_rate(rule, mid);
             }
             ndx.local_propensity = (nd.count_a / rs.embedding_correction_a) * ndx.local_rate;
           }
@@ -9409,11 +9468,11 @@ struct Engine::Impl {
               if (cit != local_rate_cache_b.end()) {
                 ndx.local_rate_b = cit->second;
               } else {
-                ndx.local_rate_b = std::max(evaluate_local_rate_b(rule, mid), 0.0);
+                ndx.local_rate_b = evaluate_local_rate_b(rule, mid);
                 local_rate_cache_b[cx] = ndx.local_rate_b;
               }
             } else {
-              ndx.local_rate_b = std::max(evaluate_local_rate_b(rule, mid), 0.0);
+              ndx.local_rate_b = evaluate_local_rate_b(rule, mid);
             }
             ndx.local_propensity_b = (nd.count_b / rs.embedding_correction_b) * ndx.local_rate_b;
           }
@@ -11938,8 +11997,12 @@ struct Engine::Impl {
       // total_propensity is delta-updated by set_rule_propensity at every
       // rs.propensity write; periodically re-baseline to flush accumulated
       // FP drift (per-event delta sums + and - cancelations slowly bias the
-      // running total relative to a fresh sum).
-      if (++events_since_propensity_rebaseline >= kPropensityRebaselineInterval)
+      // running total relative to a fresh sum), and sooner if the drift that
+      // has accumulated could be more than a sliver of the total, which
+      // happens when the total falls far below what it held since the last
+      // re-baseline (issue #150).
+      if (++events_since_propensity_rebaseline >= kPropensityRebaselineInterval ||
+          propensity_drift_may_exceed_tolerance())
         recompute_total_propensity();
 
       // Zero total propensity is absorbing only when nothing can move
@@ -12658,7 +12721,7 @@ void Engine::initialize(double t_start) {
   impl_->initialized = true;
 }
 
-void Engine::share_clamp_warnings(std::atomic<bool>* latch) { impl_->shared_clamp_latch = latch; }
+bool Engine::refused() const { return impl_->refused; }
 
 Result Engine::run(const TimeSpec& ts, const CancelCallback& should_continue) {
   // Every run, simulate(), step_to(), ensemble replicate and scan point

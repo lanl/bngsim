@@ -1,6 +1,11 @@
 #pragma once
 
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -606,6 +611,40 @@ struct SpeciesInit {
   std::vector<SpeciesInitMol> molecules;
   std::vector<SpeciesInitBond> bonds;
 };
+
+// The copies a seed amount instantiates: truncated toward zero, as NFsim's
+// `(int)` cast does (NFinput.cpp).  A NaN or negative amount is refused
+// (issue #146), as set_initial_amount already refuses one.  NFsim 2.0.1
+// refuses a negative amount ("I cannot, in good conscience, make a
+// negative number ... of species"), and run_network's SSA refuses it as a
+// negative rate; at a NaN amount that SSA never returns.  RuleMonkey seeded
+// none, through a cast that was undefined behaviour for NaN.  An amount
+// past INT_MAX is refused too: the cast saturated to INT_MAX on arm64 and
+// gave INT_MIN on x86-64, so the same model ran at about 2^31 copies on one
+// and none on the other.
+// `v` for a message, as %g, except that NaN is "NaN" whatever its sign:
+// printf spells a NaN "nan", "-nan" or "-nan(ind)" by platform and by the
+// sign bit it carries (sqrt(-1) sets it on x86-64).
+inline std::string format_number(double v) {
+  if (std::isnan(v))
+    return "NaN";
+  std::array<char, 32> num{};
+  std::snprintf(num.data(), num.size(), "%g", v);
+  return num.data();
+}
+
+inline int seed_copies(double amount, const std::string& species_name) {
+  if (!(amount >= 0.0))
+    throw std::runtime_error("seed species '" + species_name + "': amount " +
+                             format_number(amount) +
+                             " is not a molecule count (it must be a finite, non-negative "
+                             "number)");
+  if (amount >= 2147483648.0)
+    throw std::runtime_error("seed species '" + species_name + "': amount " +
+                             format_number(amount) + " is more copies than can be seeded (" +
+                             std::to_string(std::numeric_limits<int>::max()) + " at most)");
+  return static_cast<int>(amount);
+}
 
 // A seed species marked `Fixed="1"` in XML (BNGL `$` prefix).  Per
 // BNG2 ODE semantics, such a species has d/dt = 0: its population is

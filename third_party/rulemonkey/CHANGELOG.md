@@ -7,6 +7,147 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A rate that evaluates negative, NaN or infinite is refused, not
+  clamped to 0 (issue #147).** RuleMonkey clamped such a propensity to 0,
+  warned once per rule, and ran on, so a malformed model ran to completion
+  and looked valid. It now throws when a rate law evaluates to one, naming
+  the rule, its rate function, the value and the time: `rule 'RR2' (_R2):
+  rate function 'prod_rate' evaluated to -1 at t=0.284939; a rate must be
+  a finite, non-negative number`. `rm_driver` exits 1. That is what
+  BioNetGen 2.9.5's stochastic simulators do with a negative rate:
+  `run_network`'s SSA stops ("Negative rate detected in rxn_rate()"), and
+  NFsim 2.0.1 stops on a negative function rate ("You cannot have a
+  negative propensity (here …)!"). At a NaN rate `run_network`'s SSA
+  never returns, and its ODE stops with a CVODE error. An `MM` rule whose `Km` an
+  override makes negative is refused the same way (issue #46 refused one
+  in the XML at load), naming `Km`. The check is made where each rate is
+  evaluated, so a local function is refused at the molecule where it goes
+  negative. A local rate's propensity is a running sum of those checked
+  terms, and where every term is 0 it can round a little below zero
+  (-1e-19 to -1e-15 on `AN`, `ANx` and `isingspin_localfcn`); that is read
+  as 0, not refused. A session that a refusal stops is ended, since the
+  event it interrupted is half applied: `has_session()` then reads false.
+  `run_ensemble()` rethrows a replicate's refusal like any other replicate
+  error, so the ensemble-wide clamp warning is gone. All 204 models in the
+  four suites run byte-identical to `main` at seeds 1 and 2, with no
+  refusal. The test `negative_rate_clamp_test` becomes
+  `negative_rate_test`, which pins the refusal in `run()`,
+  `run_ensemble()` and a session, for a rate constant of -1, Inf and NaN,
+  for a local rate law and for a FunctionProduct rule's second factor, and
+  pins that `isingspin_localfcn`'s rounding is not refused.
+
+- **CI runs against BioNetGen 2.9.5.** The `feature_coverage` and
+  `perf_diff` jobs downloaded BioNetGen 2.9.3. They now download 2.9.5
+  (NFsim 2.0.1), and the harness scripts default to
+  `~/Simulations/BioNetGen-2.9.5`. Every vendored reference is used as
+  before; the harness calls BNG2 and NFsim only for a reference that is
+  missing. One reference was missing: 2.9.3's NFsim refused `ft_tfun`, and
+  NFsim 2.0.1 runs it. So `ft_tfun`'s NFsim reference, made with NFsim 2.0.1,
+  is vendored and listed in `MANIFEST.tsv`. It agrees with the ODE, which
+  stays the verdict. Otherwise a run would write that reference into the
+  tree, and the next run in the same checkout would refuse to start, since
+  the manifest does not list it. `perf_diff` runs twice in one checkout, so
+  it now also deletes the untracked files under
+  `tests/models/feature_coverage` before checking out the PR head.
+
+  Test infrastructure only: no engine, API or build-system behaviour
+  changes for a consumer of the library.
+
+### Fixed
+
+- **A slow channel fired at the running total's rounding error once a fast
+  channel emptied (issue #150, from lanl/bngsim#1667).** Every waiting
+  time and selection is drawn against `total_propensity`, a running sum
+  that each propensity write updates by its change. The main loop re-summed
+  it from scratch only every 4,096 events, or when it read 0 or less. Each
+  write rounds at the magnitude of the totals it passes through, so a fast
+  channel that emptied inside one interval left its rounding as the whole
+  of what the survivors were drawn against. When the draw landed past the
+  true cumulative sum, the fallthrough gave the event to the last rule with
+  positive propensity. `0 -> D` at 1e-6 beside `A + B -> C` at kf, with
+  1000 A and 1000 B, should give D(2e7) a mean of 20 at every kf. Over 100
+  seeds it read 38.14 at kf = 1e4, where the leftover was 1.907e-6, one
+  spacing of doubles at 1e10. It read 0 at kf = 123456.7, where the
+  leftover was a positive 7.3e-11. At kf = 1e5 the leftover was exactly 0,
+  the `<= 0` test re-summed, and the run was right. The engine now also
+  counts the writes that changed a propensity since the last re-sum, and
+  keeps the largest total held since then. Each such write rounds twice,
+  each time by at most half a spacing of doubles at that high water, so
+  the drift is at most epsilon · writes · high water. The main loop
+  re-sums whenever that bound exceeds 1e-10 of the total. While the total
+  stays near its high water, the bound reaches that only after about
+  450,000 writes, so the periodic re-sum mostly comes first. A write that
+  leaves a propensity unchanged adds an exact 0 and is not counted; that
+  is 75–80% of writes on AN and egfr_nf_iter5p12h10. At seed 1 the guard
+  fires in 49 of the 204 models in the four suites, most of them a few
+  times a run. egfr_nf_iter5p12h10 has it most often, once per 186 events.
+  All 204 are byte-identical to `main` at seeds 1 and 2, the 49 included:
+  a fresh sum differs from the running one in bits too low to change a
+  draw on those trajectories. Wall time, min of 3 alternating reps against
+  `main`, is within noise: 0.98–1.01× on the five models where the guard
+  fires most (egfr_nf_iter5p12h10, AN, PushPull,
+  bench_blbr_heterogeneity_goldstein1980, r02 at 5 reps) and on lat and
+  tcr, where it never fires. New test
+  `propensity_drift_test` runs #150's model at all four kf against the
+  closed form ks·t, at both samples; it fails on `main` at kf = 1e4 and
+  123456.7.
+- **A table function at a NaN index ran at the table's last value, or read
+  past the end of the table (issue #146, from lanl/bngsim#1789).** Both
+  endpoint tests in `TableFunction::evaluate` are false for NaN, so a NaN
+  index fell through to the binary search, which placed it past the last
+  breakpoint. The step method returned the last y, and the run went on at
+  that rate: #146's model, `A -> 0` at a step table x = 0,1,2 → y = 5,6,7
+  indexed by `d = sqrt(k)`, ran at 7 at k = -1, the same as at d = 2.5. The
+  linear method read `xs[n]` and `ys[n]`, one past the end (an ASan
+  container-overflow at `table_function.cpp:96`). A NaN index now gives NaN
+  for both methods, and the run is refused on the NaN rate (see #147
+  above). An infinite index still takes the boundary clamp. A table with a
+  NaN x is now refused at load: the ordering check let NaN through, and
+  with NaN last a finite index could run the search off the end. BioNetGen
+  2.9.5's `run_network` reads a table function, and its ODE stops with an
+  error at a NaN index.
+- **A parameter that evaluates to NaN ran, and was reported as a dependency
+  cycle (issue #146).** Load-time parameter resolution and the cascade that
+  `set_param` and every `run()` go through tested convergence with `!=`.
+  NaN never equals itself, so a parameter that resolved to NaN ran both
+  loops to their cap and printed "did not converge … a dependency cycle is
+  likely", and the run went on with it. Both loops now count NaN to NaN as
+  settled, and a parameter that evaluates to NaN is refused, naming the
+  expression that produced it: `parameter 'd' (sqrt(k)) evaluates to NaN`.
+  The constructor refuses one in the XML. `set_param` refuses a NaN value,
+  and an override that makes a derived parameter NaN, and then leaves the
+  overrides as they were. BioNetGen 2.9.5 refuses it too: BNG2.pl stops on
+  `sqrt(k)`, `ln(k)` or `0/0` at k = -1, and NFsim 2.0.1 stops on the
+  `value="NaN"` BNG2.pl writes for `k^0.5`, which BNG2.pl lets through.
+- **BNG2's NaN and infinite parameter values were loaded as 0 (issue
+  #146).** Where BNG2.pl accepts a parameter that evaluates to NaN or
+  overflows, it writes the value as Perl prints it: `h k^0.5` at k = -1 as
+  `value="NaN"`, `big 10^400` as `value="Inf"`. ExprTk read those as
+  undefined symbols, so RuleMonkey warned that the parameter "could not be
+  resolved" and used 0. NaN is now refused as above, and `Inf` and `-Inf`
+  load as infinities, unless a parameter carries that name; case is
+  ignored, for older Perls' `nan` and `inf`.
+- **A NaN or negative seed amount ran (issues #146, #147).** A seed
+  species' amount went through a bare `static_cast<int>`, which is
+  undefined behaviour for NaN (a UBSan report under the asan preset) and in
+  practice seeded no copies; a negative amount also seeded none. Both are
+  now refused, as NFsim 2.0.1 refuses a negative amount ("I cannot, in good
+  conscience, make a negative number (-10) of species") and a NaN one; BNG2's
+  `run_network` SSA hangs on a NaN amount and stops on a negative one. A
+  run checks its seed amounts before it starts, and a `Fixed` species'
+  amount is checked at load too. The same cast took an amount past INT_MAX
+  to INT_MAX on arm64, where a seed of 3e9 grew past 8 GB in 20 s, and to
+  INT_MIN, so no copies, on x86-64. Such an amount is now refused ("seed
+  species 'A()': amount 3e+09 is more copies than can be seeded
+  (2147483647 at most)"). `rm_driver` exits 1 on each of these refusals.
+  New test `nan_refusal_test` covers these four entries on #146's table
+  indexed by `c() = sqrt(k)`, and `table_function_test` adds the
+  NaN-index, infinite-index and NaN-x cases. Both fail on `main`. The
+  linear read fails only under the asan preset, and the 3e9 seed runs away
+  on `main`, so that check was confirmed apart.
+
 ## [3.13.0] — 2026-11-12
 
 ### Deprecated

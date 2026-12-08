@@ -119,7 +119,7 @@ will be removed in 4.0 (issue #139).
 
 ## Behavior differences vs NFsim
 
-Three intentional differences are worth knowing about when comparing RM
+Two intentional differences are worth knowing about when comparing RM
 and NFsim runs of the same BNGL model:
 
 1. **Strict BNGL semantics.** RM enforces the `+` on both sides of a rule,
@@ -137,24 +137,7 @@ and NFsim runs of the same BNGL model:
    [`docs/troubleshooting.md`](docs/troubleshooting.md) § "Differs from
    NFsim by a small but reproducible amount" for the practical
    guidance.
-2. **Negative function-based propensities are clamped, not refused.**
-   If a function rate law evaluates negative at some point in the
-   trajectory (a common authoring slip is `prod() = k*(Obs - setpoint)`
-   with no sign guard, which can flip sign when `Obs < setpoint`), RM
-   treats that reaction as propensity 0 for the affected step and
-   emits one `WARN: rule '…' propensity clamped to 0 …` line to stderr
-   the first time this happens to each rule; further clamps on the same
-   rule are silent so an oscillator around the zero crossing doesn't
-   spam the log. NFsim refuses the model and exits with a "negative
-   propensity" error. Both behaviors are defensible — the underlying
-   BNGL is mis-authored for SSA, where a single reaction whose rate can
-   flip sign should be split into two reactions each guarded by
-   `if(expr > 0, expr, 0)` (or the symmetric form for the other
-   direction). See [`docs/model_semantics.md`](docs/model_semantics.md)
-   § "Rate laws / Function" for the engine-side rule and
-   [`docs/troubleshooting.md`](docs/troubleshooting.md) § "Function
-   rate law goes negative" for porting guidance.
-3. **`TotalRate` on a symmetry-permutable reactant pattern is refused.**
+2. **`TotalRate` on a symmetry-permutable reactant pattern is refused.**
    Where a rule's reactant pattern touches a component that its molecule
    type declares more than once, NFsim expands the rule into one reaction
    class per symmetry permutation and gives *each* class the whole total

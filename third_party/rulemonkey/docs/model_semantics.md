@@ -205,26 +205,27 @@ The runtime severity model is two-level:
     column, `get_function_values()`) reflects an unspecified per-molecule
     slot — don't rely on it; NFsim treats the same construct as a model
     error.
-  - **Negative-value clamp.** If the expression evaluates to a negative
-    number at some point in the trajectory, RM clamps the resulting
-    propensity to zero for that step — the reaction simply doesn't fire
-    until the expression becomes non-negative again. The clamp lives
-    in `set_rule_propensity` (`cpp/rulemonkey/engine.cpp`) and runs on
-    every rate-update path (synthesis rules, normal updates, local-rate
-    updates). On the first clamp per rule, RM emits one stderr line
-    like `WARN: rule 'RR2' (_R2) propensity clamped to 0 — rate function
-    'prod_rate' evaluated to -1 at t=0.851; further clamps on this rule
-    are silent` so the authoring slip surfaces without spamming the log
-    on oscillator-style trajectories.  NFsim's behavior on the same
-    input is to refuse the model and exit with a "negative propensity"
-    error. **Both behaviors are defensible workarounds for a model
-    that's mis-authored for SSA semantics**: a single reaction whose
-    rate flips sign with state is really two reactions (one for each
-    direction), each guarded by `if(expr > 0, expr, 0)` (or the
-    symmetric form for the other direction). If you're porting a
-    continuous-ODE rate law verbatim into a BNGL rule, audit for this
-    and split before either engine will give you physically meaningful
-    trajectories.
+  - **A negative, NaN or infinite value is refused.** If the expression
+    evaluates to one at some point in the trajectory, the run is refused
+    there, with an error naming the rule, the function, the value and the
+    time: `rule 'RR2' (_R2): rate function 'prod_rate' evaluated to -1 at
+    t=0.284939; a rate must be a finite, non-negative number`. RM used to
+    clamp such a propensity to zero, warn once per rule and run on (issue
+    #147). BioNetGen 2.9.5's stochastic simulators refuse it too:
+    `run_network`'s SSA ("Negative rate detected in rxn_rate()") and NFsim
+    2.0.1 ("You cannot have a negative propensity (here …)!"), and
+    `run_network`'s SSA never returns at a NaN rate. The check is made where each rate is
+    evaluated (`checked_rate` in `cpp/rulemonkey/engine.cpp`), so a local
+    function is refused at the molecule where it goes negative. A local
+    rate's propensity is a running sum of those checked per-molecule
+    terms; where every term is 0 the sum can round a little below zero
+    (-1e-19 to -1e-15 on `AN`, `ANx` and `isingspin_localfcn`), and that
+    is read as 0. A model that sets off the refusal is mis-authored for
+    SSA: a single reaction whose rate flips sign with state is really two
+    reactions (one for each direction), each guarded by
+    `if(expr > 0, expr, 0)` (or the symmetric form for the other
+    direction). If you're porting a continuous-ODE rate law verbatim into
+    a BNGL rule, audit for this and split it.
 - **`FunctionProduct`** — NFsim's DOR2: the rule rate is the product of
   two per-reactant local-function factors, each evaluated in the context
   of a different tagged reactant (`%x:A(..) + %y:B(..) -> ...
@@ -268,8 +269,9 @@ The runtime severity model is two-level:
   `Km → 0⁺` the law tends to `a = kcat·min(S, E)` (binding infinitely tight,
   so turnover is substrate-limited when the enzyme is in excess and
   enzyme-limited otherwise), and RM returns exactly that on the `Km = 0`
-  line. `Km < 0` is refused at load, or clamped to zero propensity with a
-  warning when it arrives through an override (issue #46). RM evaluates
+  line. `Km < 0` is refused at load, and when it arrives through an
+  override the run is refused once the rule has both substrate and enzyme
+  (issues #46, #147). RM evaluates
   `sFree` in the cancellation-free form `2·Km·S/(q − diff)` when
   `diff = S − Km − E` is negative, which is where the textbook
   `0.5·(diff + q)` loses its significant digits — against 60-digit
@@ -477,7 +479,9 @@ The runtime severity model is two-level:
   derived parameters (`concentration="LT"`, `LT = f(AT_nM, …)`).
 - Amounts are real-valued in the XML and **truncated toward zero** when
   the engine instantiates molecules — NFsim parity, and several corpus
-  models depend on it (`NL = 421.5498` seeds 421, not 422).
+  models depend on it (`NL = 421.5498` seeds 421, not 422). An amount that is
+  NaN or negative is refused, and so is one past 2,147,483,647, as NFsim
+  refuses a negative one (issues #146, #147).
 - `set_initial_amount(key, amount)` pins a seed amount directly, for the
   case no parameter drives it (a bare `concentration="1000"`) or where
   the caller would rather state the molecule count outright. Keyed by
@@ -533,7 +537,7 @@ treat at least one of these as a signal to refuse the model.
 | An `RateLaw type="Arrhenius"` rule outside the shapes RM runs | RM runs an energy rule that makes one bond between two reactant patterns, or breaks one within one, between molecules of two types, with no other operation and no include/exclude constraint: expanded at load where that is exact, and otherwise counted at each firing (see "Energy-based BNGL" below). State-change energy rules, intramolecular ring-closure binding, same-type homodimer binding and >2-reactant rules would be silently dropped, and so would a rule off the expansion in a model with an energy pattern joined only by `.`, so they are refused, with a message naming the rule and the reason. (A bare `<ListOfEnergyPatterns>` with `Function`-type rate laws is fully supported and is **not** a trigger.) |
 | A rule with three or more `<ReactantPattern>` children, where a pattern's `.`-joined molecules are not bonded to each other, the rate law is not `Ele`, or there are more than 6 patterns | Rules of 3-6 reactant patterns under an elementary rate law are simulated, each pattern a single molecule or a bonded complex (see "N-ary reactant rules" below). The shapes listed here fall outside that path and would drop onto the two-slot machinery, whose slot B merges patterns 2..n into one bond-free pattern that scores zero embeddings for free reactants — the rule would silently hold zero propensity and never fire, with mass still conserved so the trajectory looks valid (issues #24, #26). Rewrite as a sequence of at most bimolecular steps. |
 | Any rule with `RateLaw type="Sat"` | Deprecated; rewrite as `MM(kcat, Km)`. |
-| An `MM(kcat,Km)` rule whose `Km` resolves to a negative value | Outside the rate law's domain: the discriminant `(S−Km−E)² + 4·Km·S` can go negative, and where it does not the expression still yields a finite but meaningless rate (issue #46). A `Km` that arrives *after* load through `set_param` / `parameter_scan` cannot be caught here and is clamped to zero propensity with one warning per rule instead. |
+| An `MM(kcat,Km)` rule whose `Km` resolves to a negative value | Outside the rate law's domain: the discriminant `(S−Km−E)² + 4·Km·S` can go negative, and where it does not the expression still yields a finite but meaningless rate (issue #46). A `Km` that arrives *after* load through `set_param` / `parameter_scan` cannot be caught here; the run is refused instead, once the rule has both substrate and enzyme (issue #147). |
 | Any rule with `RateLaw type="Hill"` | Network-only; use `generate_network()` + ODE/SSA instead of network-free. |
 | Any `<MoleculeType population="1">` | Hybrid particle-population SSA not implemented; would be silently treated as ordinary particles with diverging trajectories. |
 | Multi-molecule or bonded `<Species Fixed="1">` | RM currently supports only single-molecule, unbonded Fixed species. |
