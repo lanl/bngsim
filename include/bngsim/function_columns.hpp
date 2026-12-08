@@ -37,12 +37,32 @@ inline bool is_auto_rate_law(const std::string &name) {
     return true;
 }
 
-// Column indices of the user-named (non-_rateLawN) functions, in order.
+// True for a name in bngsim's reserved `__bngsim_` namespace, which no
+// user-declared observable or function can occupy. The .net loader's rewrite of
+// a legacy Sat/Hill rate law puts its scaffolding observables
+// (`__bngsim_net_rewrite_obs_*`, issue #61) and its rate function
+// (`__bngsim_net_rewrite_<law>_<reaction>`, issue #2239) there: the model keeps
+// them for the rewritten rate law to read, but the .net declares neither and
+// run_network writes neither, so no user-facing column, name or sensitivity row
+// of a result shows them.
+inline bool is_internal_name(const std::string &name) {
+    static const std::string prefix = "__bngsim_";
+    return name.size() > prefix.size() && name.compare(0, prefix.size(), prefix) == 0;
+}
+
+// True for a function a result reports: neither an auto-generated `_rateLawN`
+// nor an internal `__bngsim_` one.
+inline bool is_user_function(const std::string &name) {
+    return !is_auto_rate_law(name) && !is_internal_name(name);
+}
+
+// Column indices of the user-named functions (no `_rateLawN`, no internal
+// `__bngsim_` function), in order.
 inline std::vector<size_t> user_function_indices(const std::vector<std::string> &names) {
     std::vector<size_t> keep;
     keep.reserve(names.size());
     for (size_t i = 0; i < names.size(); ++i) {
-        if (!is_auto_rate_law(names[i])) {
+        if (is_user_function(names[i])) {
             keep.push_back(i);
         }
     }
@@ -52,14 +72,15 @@ inline std::vector<size_t> user_function_indices(const std::vector<std::string> 
 // Column indices selected for .gdat/.scan output, in declared order: the
 // user-named functions when ``print_functions``, plus the auto-generated
 // ``_rateLawN`` columns when ``print_rate_laws``. Both default off → no
-// function columns at all (observables-only output).
+// function columns at all (observables-only output). An internal `__bngsim_`
+// function is never a column (issue #2239).
 inline std::vector<size_t> gdat_function_indices(const std::vector<std::string> &names,
                                                  bool print_functions, bool print_rate_laws) {
     std::vector<size_t> keep;
     keep.reserve(names.size());
     for (size_t i = 0; i < names.size(); ++i) {
         const bool is_rl = is_auto_rate_law(names[i]);
-        if ((is_rl && print_rate_laws) || (!is_rl && print_functions)) {
+        if ((is_rl && print_rate_laws) || (is_user_function(names[i]) && print_functions)) {
             keep.push_back(i);
         }
     }
@@ -74,11 +95,8 @@ inline std::vector<size_t> gdat_function_indices(const std::vector<std::string> 
 // internal and must never surface in user-facing .gdat output or the
 // observable_{names,data,n_observables} API — run_network never emits them
 // (issue #61). The `__bngsim_` prefix is a reserved namespace no user-declared
-// observable can occupy.
-inline bool is_internal_observable(const std::string &name) {
-    static const std::string prefix = "__bngsim_";
-    return name.size() > prefix.size() && name.compare(0, prefix.size(), prefix) == 0;
-}
+// observable can occupy (is_internal_name).
+inline bool is_internal_observable(const std::string &name) { return is_internal_name(name); }
 
 // Column indices of the user-facing (non-internal) observables, in order.
 inline std::vector<size_t> public_observable_indices(const std::vector<std::string> &names) {
