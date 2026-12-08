@@ -36,7 +36,7 @@ from collections import Counter
 from collections.abc import Callable
 from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from bngsim import _codegen_toolchain as _toolchain
 from bngsim import _notices, _phases, _term_order
@@ -3576,20 +3576,23 @@ def _derivative_is_unevaluated(deriv) -> bool:
     return bool(deriv.has(sp.Derivative))
 
 
-def _guard_zero_base(deriv):
+def _guard_zero_base(deriv, raised: list | None = None):
     """*deriv* with the emitters' zero-base rewrites applied (issue #720).
 
     The same :func:`bngsim._jacobian._emitter_rewrites` pass ``sympy_to_c``
     runs, so ``P**e*log(P)`` and ``e*P**e/P`` take their limit at ``P = 0``
     instead of evaluating to NaN. A rewrite that raises, or that folds a
     non-finite atom back in (issue #541), leaves *deriv* as it was: the guard
-    is an improvement where it applies, never a new failure.
+    is an improvement where it applies, never a new failure. *raised* collects
+    the exception of a rewrite that raised, for a caller that keeps the result.
     """
     from bngsim._jacobian import _emitter_rewrites, _folds_nonfinite
 
     try:
         guarded = _emitter_rewrites(deriv)
-    except Exception:  # noqa: BLE001 - keep the unguarded derivative
+    except Exception as exc:  # noqa: BLE001 - keep the unguarded derivative
+        if raised is not None:
+            raised.append(exc)
         return deriv
     return deriv if _folds_nonfinite(guarded) else guarded
 
@@ -3737,24 +3740,6 @@ def engine_rounding_bindings() -> dict:
     return {"rint": rint, "mod": fmod, "frac": frac, fmod.__name__: fmod}
 
 
-def _partial_value(deriv, subs: dict) -> float:
-    """*deriv* at the point *subs*, in IEEE double arithmetic, as the C twin
-    computes it (issue #720).
-
-    The guarded forms divide through by the base, so at a zero base they read
-    ``pow(0, -k)``: C takes that to ``inf`` and ``1/inf`` to 0, the limit, while
-    sympy's ``subs``/``evalf`` takes it to ``zoo`` and the sum to NaN, or leaves a
-    ``zoo`` that ``float()`` refuses. The first disagreed with the C twin at a
-    removable singularity (d/dE of ``E^n/(E^n+h^n)`` at E = 0, n = 2: 0 in C,
-    NaN here); the second made a genuinely infinite partial (d/dE of ``E^n`` at
-    n = 0.5) a *dropped* one, which the event-threshold detector reads as
-    dt*/dp = 0. Evaluated the way C does, the first is 0 and the second ``inf``,
-    which the run refuses by name. Anything numpy cannot evaluate (an engine
-    function it has no name for) goes through sympy as before.
-    """
-    return _CompiledPartial(deriv).value(subs)
-
-
 def _tie_weighted(prep):
     """*prep*'s expression with each ``min`` / ``max`` over a parameter it names
     in its #1126 twin, so a tie of n arguments weighs 1 in all, as it does in a
@@ -3849,52 +3834,180 @@ def _direct_derived_partials(
     return (result or None), None
 
 
-class _CompiledPartial:
-    """One partial of a derived expression, ready to evaluate at any parameter
-    point as :func:`_partial_value` does, with the ``lambdify`` built once."""
+# A failure of the stack or of memory says where the call was made from, not
+# what the expression is: what it leaves behind is not kept.
+_PASSING_FAILURES = (RecursionError, MemoryError)
 
-    __slots__ = ("deriv", "syms", "_fn", "_tried")
 
-    def __init__(self, deriv):
-        self.deriv = deriv
-        self.syms = sorted(deriv.free_symbols, key=str)
+class _CompiledPartials:
+    """The partials of one derived expression, ready to evaluate at any
+    parameter point in IEEE double arithmetic, as the C twin computes them
+    (issue #720).
+
+    The guarded forms divide through by the base, so at a zero base they read
+    ``pow(0, -k)``: C takes that to ``inf`` and ``1/inf`` to 0, the limit, while
+    sympy's ``subs``/``evalf`` takes it to ``zoo`` and the sum to NaN, or leaves a
+    ``zoo`` that ``float()`` refuses. The first disagreed with the C twin at a
+    removable singularity (d/dE of ``E^n/(E^n+h^n)`` at E = 0, n = 2: 0 in C,
+    NaN here); the second made a genuinely infinite partial (d/dE of ``E^n`` at
+    n = 0.5) a *dropped* one, which the event-threshold detector reads as
+    dt*/dp = 0. Evaluated the way C does, the first is 0 and the second ``inf``,
+    which the run refuses by name. Anything numpy cannot evaluate (an engine
+    function it has no name for) goes through sympy as before.
+
+    One ``lambdify`` answers for every partial of the expression, built at the
+    first evaluation: each carries its own copy of numpy's namespace, about
+    14 kB, which one per partial multiplied. A partial the shared one cannot
+    give is evaluated on its own, numpy first and then sympy.
+    """
+
+    __slots__ = ("names", "derivs", "_live", "_syms", "_fn", "_tried", "_single")
+
+    def __init__(self, partials):
+        self.names = tuple(name for name, _ in partials)
+        # None for a derivative sympy left unevaluated.
+        self.derivs = tuple(deriv for _, deriv in partials)
+        self._live = tuple(i for i, d in enumerate(self.derivs) if d is not None)
+        free = set().union(*(self.derivs[i].free_symbols for i in self._live))
+        self._syms = sorted(free, key=str)
         self._fn = None
         self._tried = False
+        self._single: dict[int, tuple[list, Callable | None]] = {}
 
-    def value(self, subs: dict) -> float:
+    @staticmethod
+    def _lambdify(syms, what):
+        import sympy as sp
+
+        # rint, mod and frac bound at the parse: the engine's (#1800).
+        return sp.lambdify(syms, what, modules=[_ENGINE_ROUNDING_NUMPY, "numpy"])
+
+    def _alone(self, i: int, subs: dict) -> float:
+        """Partial *i* by itself: numpy, and whatever numpy cannot evaluate
+        through sympy."""
         import numpy as np
 
-        if not self._tried:
-            import sympy as sp
-
+        deriv = self.derivs[i]
+        kept = self._single.get(i)
+        if kept is None:
+            syms = sorted(deriv.free_symbols, key=str)
             try:
-                self._fn = sp.lambdify(
-                    self.syms, self.deriv, modules=[_ENGINE_ROUNDING_NUMPY, "numpy"]
-                )
+                kept = (syms, self._lambdify(syms, deriv))
+            except _PASSING_FAILURES:
+                kept = None
             except Exception:  # noqa: BLE001 - the sympy route below says why, if it fails
-                self._fn = None
-            self._tried = True
+                kept = (syms, None)
+            if kept is not None:
+                self._single[i] = kept
+        if kept is not None and kept[1] is not None:
+            try:
+                with np.errstate(all="ignore"):
+                    # numpy scalars, not Python floats: `0.0 ** -0.5` raises in
+                    # Python and is inf in numpy, as in C.
+                    return float(kept[1](*[np.float64(subs[s]) for s in kept[0]]))
+            except Exception:  # noqa: BLE001 - the sympy route below says why, if it fails
+                pass
+        return float(deriv.subs(subs).evalf())
+
+    def values(self, subs: dict) -> list[tuple[str, float | Exception | None]]:
+        """``(name, value)`` for each partial at the point *subs*: a float,
+        ``None`` for a derivative sympy left unevaluated, or the ``TypeError``
+        or ``ValueError`` of one that is not a number there."""
+        import numpy as np
+
+        if not self._tried and self._live:
+            try:
+                self._fn = self._lambdify(self._syms, [self.derivs[i] for i in self._live])
+                self._tried = True
+            except _PASSING_FAILURES:
+                pass
+            except Exception:  # noqa: BLE001 - each partial is then evaluated alone
+                self._tried = True
+        together: dict[int, Any] = {}
         if self._fn is not None:
             try:
                 with np.errstate(all="ignore"):
-                    return float(self._fn(*[np.float64(subs[s]) for s in self.syms]))
-            except Exception:  # noqa: BLE001 - as in _partial_value
-                pass
-        return float(self.deriv.subs(subs).evalf())
+                    got = self._fn(*[np.float64(subs[s]) for s in self._syms])
+                together = dict(zip(self._live, got, strict=True))
+            except Exception:  # noqa: BLE001 - each partial is then evaluated alone
+                together = {}
+        out: list[tuple[str, float | Exception | None]] = []
+        for i, name in enumerate(self.names):
+            if self.derivs[i] is None:
+                out.append((name, None))
+                continue
+            try:
+                try:
+                    if i not in together:
+                        raise LookupError(i)
+                    val = float(together[i])
+                except Exception:  # noqa: BLE001 - this partial alone, as it was read before
+                    val = self._alone(i, subs)
+            except (TypeError, ValueError) as exc:
+                out.append((name, exc))
+                continue
+            out.append((name, val))
+        return out
 
 
 class _DirectPartialsSymbolic(NamedTuple):
     """What :func:`_direct_derived_partials_numeric` works out from an
     expression's text and the parameter names alone."""
 
-    prep: _PreparedDerivedExpr | None
     reason: str | None
-    partials: tuple[tuple[str, _CompiledPartial | None], ...]
-    """``(name, partial)`` over the names with a non-zero derivative, in the
-    order of ``prep.referenced``; ``None`` for one sympy left unevaluated."""
+    symbols: tuple[tuple[str, object], ...]
+    """``(parameter name, its sympy symbol)`` for each parameter the
+    expression names."""
+    partials: _CompiledPartials | None
+    """Over the names with a non-zero derivative, in the order of the names
+    referenced; ``None`` for an expression with nothing to differentiate, or
+    one that could not be read (``reason`` then says why)."""
 
 
-@functools.lru_cache(maxsize=8192)
+class _NotKept(Exception):
+    """Carries an entry out of the cache that is not to remember it."""
+
+    def __init__(self, entry: _DirectPartialsSymbolic):
+        super().__init__()
+        self.entry = entry
+
+
+@functools.lru_cache(maxsize=2048)
+def _kept_direct_partials(
+    expr: str, primary_names: frozenset[str], derived_names: frozenset[str]
+) -> _DirectPartialsSymbolic:
+    prep, reason = _prepare_derived_expr(expr, primary_names, derived_names)
+    if prep is None:
+        entry = _DirectPartialsSymbolic(reason, (), None)
+        if reason is not None and reason.startswith(
+            tuple(f"{kind.__name__}:" for kind in _PASSING_FAILURES)
+        ):
+            raise _NotKept(entry)
+        return entry
+    if _is_truth_value(prep.sym_expr):
+        return _DirectPartialsSymbolic(None, (), None)
+    partials: list[tuple[str, object]] = []
+    raised: list[Exception] = []
+    sym_expr = _tie_weighted(prep)
+    for p_name in prep.referenced:
+        deriv = _tie_weighted_diff(sym_expr, prep.sym_map[prep.sym_name_of[p_name]])
+        if deriv == 0:
+            continue
+        if _derivative_is_unevaluated(deriv):
+            partials.append((p_name, None))
+            continue
+        # The C twin's zero-base guards, so both agree at a zero base
+        # (issue #720): the raw derivative is NaN there.
+        partials.append((p_name, _guard_zero_base(deriv, raised)))
+    entry = _DirectPartialsSymbolic(
+        None,
+        tuple((p, prep.sym_map[prep.sym_name_of[p]]) for p in prep.referenced),
+        _CompiledPartials(partials),
+    )
+    if any(isinstance(exc, _PASSING_FAILURES) for exc in raised):
+        raise _NotKept(entry)
+    return entry
+
+
 def _direct_derived_partials_symbolic(
     expr: str, primary_names: frozenset[str], derived_names: frozenset[str]
 ) -> _DirectPartialsSymbolic:
@@ -3906,26 +4019,19 @@ def _direct_derived_partials_symbolic(
     their ``lambdify`` were built again on every run, as long as the integration
     on small models; a run now only evaluates them. An expression edited after
     load is another text, and so another entry.
+
+    The 2,048 expressions last asked about are kept, for the life of the
+    process: a run that asks about more than that finds none of them the next
+    time, and works them out again as every run did. What a full stack or
+    memory left unread is not kept, since the next call may read it.
     """
-    prep, reason = _prepare_derived_expr(expr, primary_names, derived_names)
-    if prep is None or _is_truth_value(prep.sym_expr):
-        return _DirectPartialsSymbolic(None, reason if prep is None else None, ())
-    partials: list[tuple[str, _CompiledPartial | None]] = []
-    sym_expr = _tie_weighted(prep)
-    for p_name in prep.referenced:
-        deriv = _tie_weighted_diff(sym_expr, prep.sym_map[prep.sym_name_of[p_name]])
-        if deriv == 0:
-            continue
-        if _derivative_is_unevaluated(deriv):
-            partials.append((p_name, None))
-            continue
-        # The C twin's zero-base guards, so both agree at a zero base
-        # (issue #720): the raw derivative is NaN there.
-        partials.append((p_name, _CompiledPartial(_guard_zero_base(deriv))))
-    return _DirectPartialsSymbolic(prep, None, tuple(partials))
+    try:
+        return _kept_direct_partials(expr, primary_names, derived_names)
+    except _NotKept as not_kept:
+        return not_kept.entry
 
 
-@functools.lru_cache(maxsize=16)
+@functools.lru_cache(maxsize=64)
 def _same_name_set(names: frozenset[str]) -> frozenset[str]:
     """One object per name set, so the cache above compares its keys by
     identity and not name by name on every lookup."""
@@ -4144,7 +4250,7 @@ def _direct_derived_partials_numeric(
     a real zero.
     """
 
-    prep, reason, partials = _direct_derived_partials_symbolic(
+    reason, symbols, partials = _direct_derived_partials_symbolic(
         expr,
         primary_names
         if isinstance(primary_names, frozenset)
@@ -4153,25 +4259,19 @@ def _direct_derived_partials_numeric(
         if isinstance(derived_names, frozenset)
         else _same_name_set(frozenset(derived_names)),
     )
-    if prep is None:
+    if partials is None:
         return None, reason
 
-    subs = {
-        prep.sym_map[prep.sym_name_of[p]]: param_values[param_idx[p]]
-        for p in prep.referenced
-        if p in param_idx
-    }
+    subs = {sym: param_values[param_idx[p]] for p, sym in symbols if p in param_idx}
     out: dict[str, float] = {}
-    for p_name, partial in partials:
-        if partial is None:
+    for p_name, val in partials.values(subs):
+        if val is None:
             if warn_on_failure:
                 _warn_chain_rule_dropped(expr, [p_name], _STEP_DERIVATIVE_REASON)
             continue
-        try:
-            val = partial.value(subs)
-        except (TypeError, ValueError) as exc:
+        if isinstance(val, Exception):
             if warn_on_failure:
-                _warn_chain_rule_dropped(expr, [p_name], f"{type(exc).__name__}: {exc}")
+                _warn_chain_rule_dropped(expr, [p_name], f"{type(val).__name__}: {val}")
             continue
         # A partial still non-finite after the guards (d(E^n)/dE at E = 0 with
         # n < 1, a genuinely infinite derivative) is kept, not dropped: a

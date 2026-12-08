@@ -60,7 +60,7 @@ def columns(model, params):
 
 @pytest.fixture(autouse=True)
 def _fresh_cache():
-    kept = getattr(cg, "_direct_derived_partials_symbolic", None)
+    kept = getattr(cg, "_kept_direct_partials", None)
     if kept is not None:
         kept.cache_clear()
     yield
@@ -114,7 +114,7 @@ def test_a_run_asks_for_the_seed_once(tmp_path, monkeypatch):
 
 
 def test_the_first_expression_is_kept_and_a_second_model_reuses_it(tmp_path):
-    info = cg._direct_derived_partials_symbolic.cache_info
+    info = cg._kept_direct_partials.cache_info
     columns(load(tmp_path, PRODUCT), ["R0"])
     after_first = info()
     assert after_first.misses >= 1
@@ -213,13 +213,79 @@ def test_a_partial_that_cannot_be_had_is_reported_on_every_run(tmp_path, caplog)
 
 
 def test_a_cache_too_small_for_the_model_gives_the_same_columns(tmp_path, monkeypatch):
+    """NESTED asks about two expressions; a cache of one forgets each in turn."""
+    import functools
+
     model = load(tmp_path, NESTED)
     want = columns(model, ["R0", "a", "Q"])
-    cached = cg._direct_derived_partials_symbolic
-    monkeypatch.setattr(cg, "_direct_derived_partials_symbolic", cached.__wrapped__)
-    got = columns(model, ["R0", "a", "Q"])
+    small = functools.lru_cache(maxsize=1)(cg._kept_direct_partials.__wrapped__)
+    monkeypatch.setattr(cg, "_kept_direct_partials", small)
+    for a in (3.0, 0.5, 3.0):
+        model.set_param("a", a)
+        got = columns(model, ["R0", "a", "Q"])
+    assert small.cache_info().misses >= 6 and small.cache_info().currsize == 1
     for p in want:
         assert got[p] == pytest.approx(want[p], rel=1e-12, abs=0)
+
+
+def test_one_evaluator_is_built_for_an_expression_not_one_for_each_partial(tmp_path, monkeypatch):
+    """Each lambdify holds its own copy of numpy's namespace, which a model of
+    thousands of derived initial conditions multiplied."""
+    built = []
+    lambdify = sp.lambdify
+    monkeypatch.setattr(sp, "lambdify", lambda *a, **kw: built.append(a[1]) or lambdify(*a, **kw))
+    text = net("    1 a 2\n    2 b 3\n    3 c 4\n    4 d 5\n    5 kd 0.5\n    6 Rt a*b*c*d")
+    model = load(tmp_path, text)
+    assert model.effective_ic_sensitivity(["a", "b", "c", "d"]) == {
+        "B()": {"a": 60.0, "b": 40.0, "c": 30.0, "d": 24.0}
+    }
+    assert len(built) == 1 and len(built[0]) == 4
+
+
+def test_what_a_full_stack_left_unread_is_read_the_next_time(monkeypatch):
+    """A parse that fails for want of stack says where it was called from. Kept,
+    it dropped the expression's chain rule for the rest of the process."""
+    names, idx = frozenset({"a", "b"}), {"a": 0, "b": 1}
+    prepare = cg._prepare_derived_expr
+    monkeypatch.setattr(
+        cg,
+        "_prepare_derived_expr",
+        lambda *a, **kw: (None, "RecursionError: maximum recursion depth exceeded"),
+    )
+    got = cg._direct_derived_partials_numeric("a*b", names, frozenset(), idx, [2.0, 3.0], False)
+    assert got == (None, "RecursionError: maximum recursion depth exceeded")
+    monkeypatch.setattr(cg, "_prepare_derived_expr", prepare)
+    got = cg._direct_derived_partials_numeric("a*b", names, frozenset(), idx, [2.0, 3.0], False)
+    assert got == ({"a": 3.0, "b": 2.0}, None)
+
+
+def test_a_guard_a_full_stack_cut_short_is_tried_the_next_time(monkeypatch):
+    import bngsim._jacobian as jac
+
+    names, idx = frozenset({"a", "n"}), {"a": 0, "n": 1}
+    rewrites = jac._emitter_rewrites
+
+    def no_stack(_):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(jac, "_emitter_rewrites", no_stack)
+    unguarded = cg._direct_derived_partials_numeric(
+        "a^n", names, frozenset(), idx, [0.0, 2.0], False
+    )
+    assert unguarded[0] is None or math.isnan(unguarded[0].get("n", 0.0))
+    monkeypatch.setattr(jac, "_emitter_rewrites", rewrites)
+    got = cg._direct_derived_partials_numeric("a^n", names, frozenset(), idx, [0.0, 1.0], False)
+    assert got == ({"a": 1.0}, None)  # d/dn is 0 under the guard, and dropped as a zero
+
+
+def test_a_reason_that_is_the_expressions_own_is_kept(monkeypatch):
+    names = frozenset({"a"})
+    for _ in range(2):
+        got = cg._direct_derived_partials_numeric(
+            "a+E", names, frozenset(), {"a": 0}, [2.0], False
+        )
+        assert got[0] is None and "unresolved symbol" in got[1]
+    assert cg._kept_direct_partials.cache_info().hits == 1
 
 
 # ── the evaluator, against the one it replaces ───────────────────────
@@ -227,29 +293,64 @@ def test_a_cache_too_small_for_the_model_gives_the_same_columns(tmp_path, monkey
 x, y = sp.symbols("x y")
 
 
-@pytest.mark.parametrize(
-    "deriv, point, want",
-    [
-        (x * y, {x: 2.0, y: 3.0}, 6.0),
-        (x ** (-sp.Rational(1, 2)), {x: 0.0}, math.inf),  # as C, not a ZeroDivisionError
-        (sp.log(x) * x, {x: 0.0}, math.nan),
-        (sp.Piecewise((x, x > 1), (2 * x, True)), {x: 0.5}, 1.0),
-        (sp.Integer(7), {}, 7.0),
-        (sp.loggamma(x), {x: 3.0}, math.log(2.0)),  # numpy has no name for it: sympy's route
-    ],
-)
+def partial_value_as_it_was(deriv, subs):
+    """The evaluation each run made before: one lambdify per partial, numpy
+    first, then sympy."""
+    syms = sorted(deriv.free_symbols, key=str)
+    try:
+        fn = sp.lambdify(syms, deriv, modules=[cg._ENGINE_ROUNDING_NUMPY, "numpy"])
+        with np.errstate(all="ignore"):
+            return float(fn(*[np.float64(subs[s]) for s in syms]))
+    except Exception:  # noqa: BLE001
+        return float(deriv.subs(subs).evalf())
+
+
+CASES = [
+    (x * y, {x: 2.0, y: 3.0}, 6.0),
+    (x ** (-sp.Rational(1, 2)), {x: 0.0}, math.inf),  # as C, not a ZeroDivisionError
+    (sp.log(x) * x, {x: 0.0}, math.nan),
+    (sp.Piecewise((x, x > 1), (2 * x, True)), {x: 0.5}, 1.0),
+    (sp.Integer(7), {}, 7.0),
+    (sp.loggamma(x), {x: 3.0}, math.log(2.0)),  # numpy has no name for it: sympy's route
+]
+
+
+@pytest.mark.parametrize("deriv, point, want", CASES)
 def test_a_kept_evaluator_reads_as_a_fresh_one(deriv, point, want):
-    kept = cg._CompiledPartial(deriv)
+    kept = cg._CompiledPartials([("p", deriv)])
     for _ in range(2):
-        got = kept.value(point)
+        ((name, got),) = kept.values(point)
+        assert name == "p"
         assert got == pytest.approx(want, rel=1e-12, nan_ok=True)
-        assert cg._partial_value(deriv, point) == pytest.approx(got, rel=1e-12, nan_ok=True)
+        assert got == pytest.approx(
+            partial_value_as_it_was(deriv, point), rel=0, abs=0, nan_ok=True
+        )
+
+
+def test_partials_evaluated_together_read_as_each_alone():
+    """One that numpy cannot evaluate beside ones it can, one sympy left
+    unevaluated, and one that is not a number at the point."""
+    derivs = [
+        ("a", x * y),
+        ("b", sp.loggamma(x)),
+        ("c", None),
+        ("d", x**y * sp.log(x)),
+        ("e", sp.Symbol("z") + x),
+    ]
+    kept = cg._CompiledPartials(derivs)
+    for point in ({x: 3.0, y: 2.0}, {x: 0.0, y: 0.5}, {x: 3.0, y: -1.0}):
+        got = dict(kept.values(point))
+        assert got["c"] is None
+        assert isinstance(got["e"], TypeError)  # z has no value
+        for name in "abd":
+            want = partial_value_as_it_was(dict(derivs)[name], point)
+            assert got[name] == pytest.approx(want, rel=0, abs=0, nan_ok=True)
 
 
 def test_an_evaluator_is_compiled_once():
-    kept = cg._CompiledPartial(x * y + 1)
-    assert kept.value({x: 2.0, y: 3.0}) == 7.0
+    kept = cg._CompiledPartials([("p", x * y + 1), ("q", x - y)])
+    assert kept.values({x: 2.0, y: 3.0}) == [("p", 7.0), ("q", -1.0)]
     fn = kept._fn
     assert fn is not None
-    assert kept.value({x: 1.0, y: 1.0}) == 2.0
+    assert kept.values({x: 1.0, y: 1.0}) == [("p", 2.0), ("q", 0.0)]
     assert kept._fn is fn

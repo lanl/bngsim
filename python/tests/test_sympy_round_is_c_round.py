@@ -125,7 +125,7 @@ def test_a_literal_past_the_doubles_is_not_folded():
 @pytest.mark.parametrize("x", CASES + EDGES)
 def test_numpy_evaluates_a_symbolic_round_as_c_does(x):
     """lambdify(modules="numpy") is how the derived-parameter partials are
-    evaluated (_codegen._partial_value). Unspelled, round is numpy.round."""
+    evaluated (_codegen._CompiledPartials). Unspelled, round is numpy.round."""
     h = sp.Symbol("h")
     fn = sp.lambdify(h, ROUND(h), modules="numpy")
     assert float(fn(np.float64(x))) == _c_round(x)
