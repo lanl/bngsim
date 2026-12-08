@@ -3073,6 +3073,15 @@ static bool drained_through_band(CvodeUserData *data, N_Vector y, double t, cons
 // slot, a declared -1e-30 that nothing moves. `*declined` names the first slot
 // the snap declined on, for the refusal's message, and is -1 otherwise.
 //
+// The rule refuses some runs whose columns were right: an entry that is not 0
+// only by rounding (an event's X = X - 3*Y, -2.8e-17), a marked slot beside
+// the one whose law is non-finite, a slot the value RHS reads where it is
+// rather than at 0 (a declared -1e-30 that mass action moves). Declining only
+// where the value RHS read the slot at 0 would answer the last two, but J at 0
+// is J where the flow reads such a slot only for a law smooth through 0: true
+// of mass action, not of abs(S), whose slope is -1 at -1e-10 and 0 at 0. The
+// snap cannot tell the two apart, so it declines on both.
+//
 // Returns nullptr when nothing would move, or when the snap declines, so the
 // caller can skip the retry.
 static inline double *clamp_state_numerically_zero(CvodeUserData *data, const double *y_ptr,
@@ -3329,10 +3338,11 @@ static std::string describe_nonfinite_witness(NetworkModel &model, const NonFini
         if (w.sens_assigned_in_band >= 0 &&
             static_cast<std::size_t>(w.sens_assigned_in_band) < species.size()) {
             os << " " << species[static_cast<std::size_t>(w.sens_assigned_in_band)]
-               << " is below 0 by less than its atol, but the run's initial state or an event"
-                  " put it there, and its sensitivity there is not 0. Sensitivities are read at"
-                  " 0 only where the solver's own error took a species below 0; read at 0 here,"
-                  " they would be wrong.";
+               << " is below 0 by less than its atol, but the run's initial state, an event or"
+                  " the run it continues put it there, and its sensitivity there is not 0."
+                  " Inside the atol, sensitivities are read at 0 only where the solver's own"
+                  " error took a species below 0, or where the species' own sensitivity is"
+                  " exactly 0; read at 0 here, they could be wrong.";
         }
 
         // A non-finite state has already broken the input to every law, so the

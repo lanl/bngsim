@@ -37,15 +37,19 @@ METHODS = ["staggered", "simultaneous"]
 
 # The issue's model. From t = 1 S sits at -e0, inside atol, with nothing moving
 # it: dS/de0 = -1, and dA/de0 = dP/de0 = 0.
-EVENT = """
+EVENT_AT = """
 model left_below
   species S = 1, A = 1, P = 0;
   k = 0.1; k4 = 0.3; e0 = 1e-10;
   J2: A -> ; k*A*S^1.5;
   J4: S -> P; k4*S;
-  E1: at (time >= 1): S = -e0;
+  E1: at (TRIGGER): S = -e0;
 end
 """
+EVENT = EVENT_AT.replace("TRIGGER", "time >= 1")
+
+# The refusal's own sentence, which every refusal of this kind carries.
+WHY = "is below 0 by less than its atol"
 
 # The same with a source q that lifts S back above 0 after the event.
 LIFTED = """
@@ -60,7 +64,7 @@ end
 """
 
 
-def _sens(src, param, method):
+def _sens(src, param, method, run=RUN):
     """``("raised", message)`` or ``("returned", run)``, from a fresh Model."""
     sim = bngsim.Simulator(
         bngsim.Model.from_antimony_string(src),
@@ -69,27 +73,33 @@ def _sens(src, param, method):
         sensitivity_method=method,
     )
     try:
-        return "returned", sim.run(**RUN)
+        return "returned", sim.run(**run)
     except SimulationError as exc:
         return "raised", str(exc)
 
 
-def _plain(src, param, value, rtol):
+def _plain(src, param, value, rtol, run=RUN):
     model = bngsim.Model.from_antimony_string(src)
     model.set_param(param, value)
-    run = bngsim.Simulator(model, method="ode", jacobian="fd").run(
-        t_span=RUN["t_span"], n_points=RUN["n_points"], rtol=rtol, atol=rtol * 1e-3
+    out = bngsim.Simulator(model, method="ode", jacobian="fd").run(
+        t_span=run["t_span"], n_points=run["n_points"], rtol=rtol, atol=rtol * 1e-3
     )
-    return np.asarray(run.species)
+    return np.asarray(out.species)
 
 
-def _right_by_difference(src, param, run):
+def _right_by_difference(src, param, result, run=RUN, species=None):
     """The run's column against a central difference of plain runs, judged
     against the column's own peak: a parameter as small as these makes the
-    proportional-response yardstick of ``_fd_sens.mismatches`` far too wide."""
-    S = np.asarray(run.sensitivities)[:, :, 0]
+    proportional-response yardstick of ``_fd_sens.mismatches`` far too wide.
+    ``species`` keeps the comparison to those, where the rest are noise to a
+    difference; the default is every species."""
+    names = list(result.species_names)
+    keep = [names.index(nm) for nm in species] if species else list(range(len(names)))
+    S = np.asarray(result.sensitivities)[:, keep, 0]
     p0 = bngsim.Model.from_antimony_string(src).get_param(param)
-    fd = central_difference(lambda v, rtol: _plain(src, param, v, rtol), p0, rtol=1e-11)
+    fd = central_difference(
+        lambda v, rtol: _plain(src, param, v, rtol, run)[:, keep], p0, rtol=1e-11
+    )
     assert not fd.kink.any()
     peak = np.abs(fd.value).max()
     assert fd.err.max() <= 1e-5 * peak, "the difference cannot judge this column"
@@ -97,11 +107,21 @@ def _right_by_difference(src, param, run):
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_a_slot_an_event_left_inside_its_atol_is_not_read_at_0(method):
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        pytest.param("time >= 1", id="at-a-time"),
+        # The same assignment from an event on the state, at t = 0.58.
+        pytest.param("A < 0.95", id="on-the-state"),
+    ],
+)
+def test_a_slot_an_event_left_inside_its_atol_is_not_read_at_0(method, trigger):
     """The issue: -0.27 and -0.73 for -1 and 0, on both correctors. Refused
-    now, or, if it ever runs, right."""
-    kind, payload = _sens(EVENT, "e0", method)
-    if kind == "returned":
+    now, for that reason, or, if it ever runs, right."""
+    kind, payload = _sens(EVENT_AT.replace("TRIGGER", trigger), "e0", method)
+    if kind == "raised":
+        assert WHY in payload
+    else:
         S = np.asarray(payload.sensitivities)[:, :, 0]
         names = list(payload.species_names)
         t = np.asarray(payload.time)
@@ -118,8 +138,9 @@ def test_the_refusal_says_why_a_slot_inside_its_atol_was_not_read_at_0():
     assert kind == "raised"
     assert "sensitivity RHS returned a non-finite value" in detail
     assert "S = -1e-10" in detail
-    assert "S is below 0 by less than its atol" in detail
-    assert "initial state or an event put it there" in detail
+    assert "S " + WHY in detail
+    assert "initial state, an event or the run it continues put it there" in detail
+    assert "they could be wrong" in detail
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -129,7 +150,7 @@ def test_turning_the_value_state_reading_off_does_not_bring_it_back(method, monk
     monkeypatch.setenv("BNGSIM_SENS_AT_VALUE_STATE", "0")
     kind, detail = _sens(EVENT, "e0", method)
     assert kind == "raised", "the snap read S at 0 with the hatch off"
-    assert "S is below 0 by less than its atol" in detail
+    assert "S " + WHY in detail
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -164,5 +185,87 @@ def test_a_slot_lifted_back_is_refused_or_right(method, q):
     right there, and a refusal passes too."""
     src = LIFTED.replace("QV", q)
     kind, payload = _sens(src, "q", method)
-    if kind == "returned":
+    if kind == "raised":
+        assert WHY in payload
+    else:
         assert _right_by_difference(src, "q", payload)
+
+
+# The rule's cost, from the review: three shapes whose columns main had right
+# and the snap now declines. Each is refused for this reason, or right.
+
+# An event that empties X by arithmetic, X = X - 3*Y with X = 3*Y, leaves it
+# at -2.8e-17, and its dX/dkd, 0 in exact arithmetic, at a rounding residue
+# that is not 0. Main's dA/dkd(10) = 0.00619397, as a central difference has it.
+ROUNDED = """
+model rounded
+  species X = 0.3, Y = 0.1, A = 1, P = 0;
+  k = 0.1; kd = 0.7; q = 0.01;
+  J0: -> X; q*TQ;
+  J1: X -> ; kd*X*(1-TQ);
+  J1b: Y -> ; kd*Y;
+  J2: A -> P; k*A*X^1.5;
+  TQ = 0;
+  E1: at (time >= TEV): X = X - 3*Y, TQ = 1;
+end
+"""
+
+# X's own error takes it below 0, where d/dn of X^n is NaN; S1, which an event
+# put at -e0*n, is read only by mass action. Main's dB/dn(50) = -0.0086644.
+BESIDE = """
+model beside
+  species X = 1, B = 0, S1 = 1, W = 0;
+  kx = 5; vmax = 1; Kd = 1; n = 4; k1 = 0.05; e0 = 1e-13;
+  JX: X -> ; kx*X;
+  JB: -> B; vmax*X^n/(Kd + X^n);
+  J1: S1 -> W; k1*S1;
+  E1: at (time >= 0.5): S1 = -e0*n;
+end
+"""
+BESIDE_RUN = dict(t_span=(0.0, 50.0), n_points=51, rtol=1e-6, atol=1e-12)
+
+# #392's declared slot, with mass action moving it. Main's dB/dn(10) = -0.376908,
+# the column of the same run with A = 0.
+DECLARED = """
+model declared_moved
+  species A = -1e-30, B = 1, C = 1, D = 0, W = 0;
+  n = 4; Kd = 1; vmax = 1; k2 = 0.5; kc = 0.1;
+  JC: C -> ; kc*C;
+  JB: -> B; vmax*C^n/(Kd + C^n);
+  JA: A + B -> W; k2*A*B;
+  JH: -> D; vmax*A^n/(Kd + A^n);
+end
+"""
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize(
+    "src, param, run, judged",
+    [
+        pytest.param(ROUNDED.replace("TEV", "1"), "kd", RUN, None, id="rounded-to-below-0-at-1"),
+        pytest.param(
+            ROUNDED.replace("TEV", "2.5"), "kd", RUN, None, id="rounded-to-below-0-at-2.5"
+        ),
+        # X falls to solver noise by t = 50, and S1's and W's columns, about
+        # 1e-13, are below the absolute tolerance the run holds them to
+        # (atol/n = 2.5e-13): neither a difference nor the run resolves those.
+        pytest.param(BESIDE, "n", BESIDE_RUN, ["B"], id="beside-a-slot-the-solver-took-below-0"),
+        # A's and W's columns are 0 to 1e-39, which a difference reads as a kink.
+        pytest.param(DECLARED, "n", RUN, ["B", "C", "D"], id="declared-and-moved"),
+    ],
+)
+def test_a_declined_snap_is_refused_for_its_reason_or_right(method, src, param, run, judged):
+    """Control. Main was right on each; the snap now declines on some (the
+    rounded rows on staggered, the slot beside the solver's on simultaneous,
+    the declared slot on both). A refusal names the slot and why. A run that
+    returns is right against a difference in the columns it resolves, and the
+    rest are as small as the run can tell from 0."""
+    kind, payload = _sens(src, param, method, run)
+    if kind == "raised":
+        assert WHY in payload
+        return
+    assert _right_by_difference(src, param, payload, run, judged)
+    if judged is not None:
+        S = np.asarray(payload.sensitivities)[:, :, 0]
+        rest = [i for i, nm in enumerate(payload.species_names) if nm not in judged]
+        assert np.abs(S[:, rest]).max() <= 1e-6 * np.abs(S).max()
