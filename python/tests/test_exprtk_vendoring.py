@@ -92,8 +92,9 @@ def test_exprtk_vendor_metadata_matches_header():
     # A marker in the header that no carry lists is an edit nothing records.
     listed = {re.match(r"BNGSIM LOCAL CARRY \d{4}", c["marker"]).group(0) for c in carries}
     assert set(re.findall(r"BNGSIM LOCAL CARRY \d{4}", header_text)) == listed
-    # Carry 0001 edits six synthesize_*_expression sites, each one marked.
-    assert header_text.count(carries[0]["marker"]) == 6
+    # Carry 0001 edits eleven synthesize_*_expression sites, each one marked:
+    # six folds of a constant 0 operand, and five regroups by a shared constant.
+    assert header_text.count(carries[0]["marker"]) == 11
 
     missing = [token for token in EXPECTED_REQUIRED_TOKENS if token not in header_text]
     assert missing == []

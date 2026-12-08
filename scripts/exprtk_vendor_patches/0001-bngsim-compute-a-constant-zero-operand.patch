@@ -11,11 +11,22 @@ synthesize_cob_expression, synthesize_boc_expression and
 synthesize_cocob_expression (both directions), so the operation is
 computed. The folds of 1*x, x*1 and x/1 to x are kept: they are exact.
 
+It also keeps five regroups from firing when their shared constant c is 0
+or not finite: (c*v0) +/- (c*v1), (v0*c) +/- (v1*c), (c*v0) +/- (v1*c) and
+(v0*c) +/- (c*v1) to c*(v0 +/- v1), and (v0/c) +/- (v1/c) to
+(v0 +/- v1)/c, in synthesize_covocov_expression0,
+synthesize_vocovoc_expression0 (two rules), synthesize_covovoc_expression0
+and synthesize_vococov_expression0. They are exact for a finite c that is
+not 0, but not at c = 0, where a/0 - b/0 is NaN at a = 1, b = 0.5 and
+(a - b)/0 is inf, nor at c = +-inf (a folded 1/0), where inf*a + inf*b is
+NaN at a = 0 and inf*(a + b) is inf. Stock ExprTk's fold of x/0 to NaN
+hid the first of these.
+
 bngsim issue: https://github.com/lanl/bngsim/issues/1514
 Applies to: ArashPartow/exprtk 66883f0ddb034371ef38f2799f772c05bc904571
 
 diff --git a/exprtk.hpp b/exprtk.hpp
-index 2f80e7c..61d692f 100644
+index 2f80e7c..77b5073 100644
 --- a/exprtk.hpp
 +++ b/exprtk.hpp
 @@ -35642,21 +35642,10 @@ namespace exprtk
@@ -168,3 +179,78 @@ index 2f80e7c..61d692f 100644
                 else if (std::equal_to<T>()(T(1),c) && (details::e_mul == operation))
                    return static_cast<details::variable_node<Type>*>(branch[0]);
                 else if (std::equal_to<T>()(T(1),c) && (details::e_div == operation))
+@@ -38257,8 +38195,14 @@ namespace exprtk
+                      return (synthesis_result) ? result : error_node();
+                   }
+                   // (c * v0) +/- (c * v1) --> (covov) c * (v0 +/- v1)
++                  // BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514): only for a finite c that is not 0
++                  // (c - c is 0 where c is finite). At c = 0 or +-inf this regroup is not IEEE
++                  // arithmetic on the text: a/0 - b/0 is NaN at a = 1, b = 0.5 where (a - b)/0 is
++                  // inf, and inf*a + inf*b is NaN at a = 0 where inf*(a + b) is inf.
+                   else if (
+                             (std::equal_to<T>()(c0,c1)) &&
++                            (std::not_equal_to<T>()(T(0),c0)) &&
++                            (std::equal_to<T>()(T(0),c0 - c0)) &&
+                             (details::e_mul == o0)      &&
+                             (details::e_mul == o2)      &&
+                             (
+@@ -38473,8 +38417,14 @@ namespace exprtk
+                      return (synthesis_result) ? result : error_node();
+                   }
+                   // (v0 * c) +/- (v1 * c) --> (covov) c * (v0 +/- v1)
++                  // BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514): only for a finite c that is not 0
++                  // (c - c is 0 where c is finite). At c = 0 or +-inf this regroup is not IEEE
++                  // arithmetic on the text: a/0 - b/0 is NaN at a = 1, b = 0.5 where (a - b)/0 is
++                  // inf, and inf*a + inf*b is NaN at a = 0 where inf*(a + b) is inf.
+                   else if (
+                             (std::equal_to<T>()(c0,c1)) &&
++                            (std::not_equal_to<T>()(T(0),c0)) &&
++                            (std::equal_to<T>()(T(0),c0 - c0)) &&
+                             (details::e_mul == o0)      &&
+                             (details::e_mul == o2)      &&
+                             (
+@@ -38501,8 +38451,14 @@ namespace exprtk
+                      return (synthesis_result) ? result : error_node();
+                   }
+                   // (v0 / c) +/- (v1 / c) --> (vovoc) (v0 +/- v1) / c
++                  // BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514): only for a finite c that is not 0
++                  // (c - c is 0 where c is finite). At c = 0 or +-inf this regroup is not IEEE
++                  // arithmetic on the text: a/0 - b/0 is NaN at a = 1, b = 0.5 where (a - b)/0 is
++                  // inf, and inf*a + inf*b is NaN at a = 0 where inf*(a + b) is inf.
+                   else if (
+                             (std::equal_to<T>()(c0,c1)) &&
++                            (std::not_equal_to<T>()(T(0),c0)) &&
++                            (std::equal_to<T>()(T(0),c0 - c0)) &&
+                             (details::e_div == o0)      &&
+                             (details::e_div == o2)      &&
+                             (
+@@ -38695,8 +38651,14 @@ namespace exprtk
+                      return (synthesis_result) ? result : error_node();
+                   }
+                   // (c * v0) +/- (v1 * c) --> (covov) c * (v0 +/- v1)
++                  // BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514): only for a finite c that is not 0
++                  // (c - c is 0 where c is finite). At c = 0 or +-inf this regroup is not IEEE
++                  // arithmetic on the text: a/0 - b/0 is NaN at a = 1, b = 0.5 where (a - b)/0 is
++                  // inf, and inf*a + inf*b is NaN at a = 0 where inf*(a + b) is inf.
+                   else if (
+                             (std::equal_to<T>()(c0,c1)) &&
++                            (std::not_equal_to<T>()(T(0),c0)) &&
++                            (std::equal_to<T>()(T(0),c0 - c0)) &&
+                             (details::e_mul == o0)      &&
+                             (details::e_mul == o2)      &&
+                             (
+@@ -38889,8 +38851,14 @@ namespace exprtk
+                      return (synthesis_result) ? result : error_node();
+                   }
+                   // (v0 * c) +/- (c * v1) --> (covov) c * (v0 +/- v1)
++                  // BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514): only for a finite c that is not 0
++                  // (c - c is 0 where c is finite). At c = 0 or +-inf this regroup is not IEEE
++                  // arithmetic on the text: a/0 - b/0 is NaN at a = 1, b = 0.5 where (a - b)/0 is
++                  // inf, and inf*a + inf*b is NaN at a = 0 where inf*(a + b) is inf.
+                   else if (
+                             (std::equal_to<T>()(c0,c1)) &&
++                            (std::not_equal_to<T>()(T(0),c0)) &&
++                            (std::equal_to<T>()(T(0),c0 - c0)) &&
+                             (details::e_mul == o0)      &&
+                             (details::e_mul == o2)      &&
+                             (

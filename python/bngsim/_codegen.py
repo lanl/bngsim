@@ -21,6 +21,7 @@ import hashlib
 import itertools
 import json
 import logging
+import math
 import operator
 import os
 import platform
@@ -3461,7 +3462,7 @@ def _prepare_derived_expr(
     # another than the engine's (#1514).
     from bngsim._expr_c import sympy_drops_a_nan
 
-    if sympy_drops_a_nan(expr):
+    if sympy_drops_a_nan(expr, primary_names):
         return None, (
             "sympy would read a zero operand of it otherwise than the engine, which "
             "computes it and reads the result as a number"
@@ -8529,6 +8530,7 @@ def _functional_jacobian_groups(
         _TIME_SYM,
         build_per_species_c,
         differentiate_rate_law_c,
+        plain_parameter_names,
         rateof_rate_laws,
     )
 
@@ -8582,6 +8584,7 @@ def _functional_jacobian_groups(
     # than being folded into its coefficient at emit time. Empty ⇒ unchanged text.
     species_volume_sym = {i: n for i, n in enumerate(ctx.get("species_volume_param") or ()) if n}
     constants = set(ctx["constant_names"])
+    finite_names = plain_parameter_names(core, constants)
     ctx_obs_names = set(obs_groups)
 
     def _net_affected(rxn) -> list[tuple[int, float, int, float, int]]:
@@ -8691,6 +8694,7 @@ def _functional_jacobian_groups(
                 resolve_symbol,
                 deadline,
                 species_volume_sym,
+                finite_names,
             )
             if terms is None:
                 return None
@@ -8769,7 +8773,13 @@ def _functional_jacobian_groups(
         od = observable_terms_by_law.get(rxn["rate_expr"])
         if od is None:
             od = differentiate_rate_law_c(
-                rxn["rate_expr"], func_map, ctx_obs_names, constants, resolve_symbol, deadline
+                rxn["rate_expr"],
+                func_map,
+                ctx_obs_names,
+                constants,
+                resolve_symbol,
+                deadline,
+                finite_names,
             )
             if od is None:
                 return None
@@ -9941,9 +9951,10 @@ class _FunctionalDfdpScope(NamedTuple):
     # where the #938 refusal reads it. ``B == 0`` over a B that a max() makes
     # from 0 is one the gate takes, and returned dY/dq = 0 for -2.
     bends_analytic: bool = False
-    # Issue #1514: the observables' names as a rate law writes them, which
-    # hold a finite number wherever a run computes the law, so a 0 times one
-    # is 0 to the engine as to sympy (see ``sympy_drops_a_nan``).
+    # Issue #1514: the observables' and the plain parameters' names as a rate
+    # law writes them, which hold a finite number wherever a run computes the
+    # law, so a 0 times one is 0 to the engine as to sympy (see
+    # ``sympy_drops_a_nan``). Not a derived parameter: k1/k3 is inf at k3 = 0.
     finite_names: frozenset[str] = frozenset()
 
 
@@ -10985,7 +10996,11 @@ def _counter_powers(
         seen.add(frxn["rate_expr"])
         try:
             inlined = _inline_functions(frxn["rate_expr"], scope.func_map)
-            parsed = _exprtk_to_sympy(inlined) if inlined is not None else None
+            parsed = (
+                _exprtk_to_sympy(inlined, finite=scope.finite_names)
+                if inlined is not None
+                else None
+            )
         except Exception:  # noqa: BLE001 - a law that is not read
             parsed = None
         if parsed is None:
@@ -11076,7 +11091,9 @@ def _functional_comoving_plan(
     def parse_derived(name: str):
         if name not in derived_parsed:
             text = scope.derived_exprs.get(name, "")
-            derived_parsed[name] = _exprtk_to_sympy(text) if text else None
+            derived_parsed[name] = (
+                _exprtk_to_sympy(text, finite=scope.finite_names) if text else None
+            )
         return derived_parsed[name]
 
     def reads(name: str) -> frozenset[str]:
@@ -11167,7 +11184,11 @@ def _functional_comoving_plan(
         if text not in parsed_laws:
             _check_derivation_deadline(scope.deadline)
             inlined = _inline_functions(text, scope.func_map)
-            parsed = _exprtk_to_sympy(inlined) if inlined is not None else None
+            parsed = (
+                _exprtk_to_sympy(inlined, finite=scope.finite_names)
+                if inlined is not None
+                else None
+            )
             if parsed is None:
                 return None
             names = {s.name for s in parsed.free_symbols}
@@ -11508,7 +11529,7 @@ def _edge_parameters_by_name(
         if name not in behind:
             behind[name] = found = {name}
             text = scope.derived_exprs.get(name, "") if name in derived_names else ""
-            parsed = _exprtk_to_sympy(text) if text else None
+            parsed = _exprtk_to_sympy(text, finite=scope.finite_names) if text else None
             for sym in () if parsed is None else parsed.free_symbols:
                 read = scope.param_of_alias.get(sym.name, sym.name)
                 if read in scope.param_idx_by_name and read not in found:
@@ -11524,7 +11545,11 @@ def _edge_parameters_by_name(
         seen.add(frxn["rate_expr"])
         try:
             inlined = _inline_functions(frxn["rate_expr"], scope.func_map)
-            parsed = _exprtk_to_sympy(inlined) if inlined is not None else None
+            parsed = (
+                _exprtk_to_sympy(inlined, finite=scope.finite_names)
+                if inlined is not None
+                else None
+            )
             if parsed is None:
                 raise ValueError("a rate law that is not read")
             if not {symbol.name for symbol in parsed.free_symbols} & clocks:
@@ -11728,7 +11753,14 @@ def _functional_dfdp_terms(
         # hides. Empty ⇒ the derivative loop that reads it never runs.
         obs_volume_weights=_observable_volume_weights(data["species"], observables, _alias),
         bends_analytic=not has_conditions,
-        finite_names=frozenset(o["name"] for o in observables),
+        finite_names=frozenset(o["name"] for o in observables)
+        | frozenset(
+            p["name"]
+            for p in params
+            if p["name"] in primary_param_names
+            and p["name"] not in {f["name"] for f in functions}
+            and math.isfinite(float(p["value"]))
+        ),
     )
 
     # A rule-generated network reuses one rate-law expression across many

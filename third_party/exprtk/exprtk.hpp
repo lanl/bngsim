@@ -38195,8 +38195,14 @@ namespace exprtk
                      return (synthesis_result) ? result : error_node();
                   }
                   // (c * v0) +/- (c * v1) --> (covov) c * (v0 +/- v1)
+                  // BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514): only for a finite c that is not 0
+                  // (c - c is 0 where c is finite). At c = 0 or +-inf this regroup is not IEEE
+                  // arithmetic on the text: a/0 - b/0 is NaN at a = 1, b = 0.5 where (a - b)/0 is
+                  // inf, and inf*a + inf*b is NaN at a = 0 where inf*(a + b) is inf.
                   else if (
                             (std::equal_to<T>()(c0,c1)) &&
+                            (std::not_equal_to<T>()(T(0),c0)) &&
+                            (std::equal_to<T>()(T(0),c0 - c0)) &&
                             (details::e_mul == o0)      &&
                             (details::e_mul == o2)      &&
                             (
@@ -38411,8 +38417,14 @@ namespace exprtk
                      return (synthesis_result) ? result : error_node();
                   }
                   // (v0 * c) +/- (v1 * c) --> (covov) c * (v0 +/- v1)
+                  // BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514): only for a finite c that is not 0
+                  // (c - c is 0 where c is finite). At c = 0 or +-inf this regroup is not IEEE
+                  // arithmetic on the text: a/0 - b/0 is NaN at a = 1, b = 0.5 where (a - b)/0 is
+                  // inf, and inf*a + inf*b is NaN at a = 0 where inf*(a + b) is inf.
                   else if (
                             (std::equal_to<T>()(c0,c1)) &&
+                            (std::not_equal_to<T>()(T(0),c0)) &&
+                            (std::equal_to<T>()(T(0),c0 - c0)) &&
                             (details::e_mul == o0)      &&
                             (details::e_mul == o2)      &&
                             (
@@ -38439,8 +38451,14 @@ namespace exprtk
                      return (synthesis_result) ? result : error_node();
                   }
                   // (v0 / c) +/- (v1 / c) --> (vovoc) (v0 +/- v1) / c
+                  // BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514): only for a finite c that is not 0
+                  // (c - c is 0 where c is finite). At c = 0 or +-inf this regroup is not IEEE
+                  // arithmetic on the text: a/0 - b/0 is NaN at a = 1, b = 0.5 where (a - b)/0 is
+                  // inf, and inf*a + inf*b is NaN at a = 0 where inf*(a + b) is inf.
                   else if (
                             (std::equal_to<T>()(c0,c1)) &&
+                            (std::not_equal_to<T>()(T(0),c0)) &&
+                            (std::equal_to<T>()(T(0),c0 - c0)) &&
                             (details::e_div == o0)      &&
                             (details::e_div == o2)      &&
                             (
@@ -38633,8 +38651,14 @@ namespace exprtk
                      return (synthesis_result) ? result : error_node();
                   }
                   // (c * v0) +/- (v1 * c) --> (covov) c * (v0 +/- v1)
+                  // BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514): only for a finite c that is not 0
+                  // (c - c is 0 where c is finite). At c = 0 or +-inf this regroup is not IEEE
+                  // arithmetic on the text: a/0 - b/0 is NaN at a = 1, b = 0.5 where (a - b)/0 is
+                  // inf, and inf*a + inf*b is NaN at a = 0 where inf*(a + b) is inf.
                   else if (
                             (std::equal_to<T>()(c0,c1)) &&
+                            (std::not_equal_to<T>()(T(0),c0)) &&
+                            (std::equal_to<T>()(T(0),c0 - c0)) &&
                             (details::e_mul == o0)      &&
                             (details::e_mul == o2)      &&
                             (
@@ -38827,8 +38851,14 @@ namespace exprtk
                      return (synthesis_result) ? result : error_node();
                   }
                   // (v0 * c) +/- (c * v1) --> (covov) c * (v0 +/- v1)
+                  // BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514): only for a finite c that is not 0
+                  // (c - c is 0 where c is finite). At c = 0 or +-inf this regroup is not IEEE
+                  // arithmetic on the text: a/0 - b/0 is NaN at a = 1, b = 0.5 where (a - b)/0 is
+                  // inf, and inf*a + inf*b is NaN at a = 0 where inf*(a + b) is inf.
                   else if (
                             (std::equal_to<T>()(c0,c1)) &&
+                            (std::not_equal_to<T>()(T(0),c0)) &&
+                            (std::equal_to<T>()(T(0),c0 - c0)) &&
                             (details::e_mul == o0)      &&
                             (details::e_mul == o2)      &&
                             (

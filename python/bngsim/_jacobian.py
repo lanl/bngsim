@@ -842,10 +842,12 @@ def _exprtk_to_sympy(
     computes it and reads the NaN it may make as a number
     (:func:`bngsim._expr_c.sympy_drops_a_nan`, #1514): sympy read
     ``if(0*k1/k3 < 1, k1, k5)`` as k1 at k3 = 0, where the engine takes k5.
-    ``finite`` names the law's species and observables, which that check reads
-    as finite numbers. And ``None`` for a parse that holds sympy's complex
-    infinity or its nan, which no IEEE number is: ``0^(-b)`` is ``zoo**b`` to
-    it, where the engine's is +inf."""
+    ``finite`` names the law's species, observables and plain parameters,
+    which that check reads as finite numbers. And ``None`` for a parse that
+    holds sympy's nan or an ``AccumBounds``, or its complex infinity where
+    something reads it as a number (:func:`_non_finite_read_as_a_number`): no
+    IEEE number is any of them, and ``if(0^(-b) < 1, k1, k5)`` is
+    ``zoo**b < 1`` to sympy."""
     try:
         import sympy as sp
         from sympy.parsing.sympy_parser import parse_expr
@@ -917,9 +919,37 @@ def _exprtk_to_sympy(
     # the product `Atot*2`: it declines still.
     if wrote_products and parsed.atoms(sp.core.function.AppliedUndef):
         return None
-    if isinstance(parsed, sp.Basic) and parsed.has(sp.zoo, sp.nan):
+    if isinstance(parsed, sp.Basic) and _non_finite_read_as_a_number(parsed, sp):
         return None
     return parsed
+
+
+def _non_finite_read_as_a_number(e, sp) -> bool:
+    """Whether ``e`` holds sympy's nan or an ``AccumBounds``, or its complex
+    infinity somewhere that reads it as a number (#1514): in a power, a
+    function or a condition.
+
+    A ``zoo`` reached from the root through sums, products and the values of
+    a ``Piecewise`` alone is the law's own value there, and the engine's is
+    an infinity or a NaN at the same point (``k*A/if(t<=10,a2,0)`` past
+    t = 10), at which the run stops: what reads it downstream says where
+    (:func:`unemitted_derivative_reason`). Anywhere else IEEE arithmetic may
+    make a number of it where sympy keeps none. A nan or an ``AccumBounds``
+    may be what is left of such a reader, wherever it is: ``exp(-1/(t-t))``
+    is nan to sympy and 0 to the engine, and ``atan(1/(t-t))`` is
+    ``AccumBounds(-pi/2, pi/2)`` to sympy and pi/2 to the engine."""
+    if e is sp.nan or isinstance(e, sp.AccumBounds):
+        return True
+    if e is sp.zoo:
+        return False
+    if isinstance(e, (sp.Add, sp.Mul)):
+        return any(_non_finite_read_as_a_number(a, sp) for a in e.args)
+    if isinstance(e, sp.Piecewise):
+        return any(
+            _non_finite_read_as_a_number(value, sp) or cond.has(sp.zoo, sp.nan, sp.AccumBounds)
+            for value, cond in e.args
+        )
+    return e.has(sp.zoo, sp.nan, sp.AccumBounds)
 
 
 # ─── Function inlining ─────────────────────────────────────────────────────
@@ -1715,12 +1745,34 @@ def _finish_zero_bases(deriv):
 # ─── Core: differentiate w.r.t. observables ────────────────────────────────
 
 
+def plain_parameter_names(core, constant_names: Collection[str]) -> frozenset[str]:
+    """The names of ``constant_names`` that are the model's plain parameters,
+    set to a finite number: what a rate law reads of one is a finite number
+    wherever a run computes it, so a 0 times one is 0 to the engine as to
+    sympy (issue #1514). Not a derived parameter, which ``k1/k3`` makes inf at
+    k3 = 0, nor a table function, nor a parameter set to an infinity, nor a
+    slot bngsim synthesized (one holds a function's value)."""
+    plain = {
+        name
+        for name, derived, internal, value in zip(
+            core.param_names,
+            core.param_is_expression,
+            core.param_is_internal,
+            core.get_param_values(),
+            strict=True,
+        )
+        if not derived and not internal and math.isfinite(float(value))
+    }
+    return frozenset(plain.intersection(constant_names))
+
+
 def differentiate_rate_law(
     rate_expr: str,
     func_map: dict[str, str],
     observable_names: set[str],
     constant_names: set[str],
     deadline: float | None = None,
+    finite_names: Collection[str] = frozenset(),
 ):
     """Differentiate a rate-law expression w.r.t. each observable it depends on.
 
@@ -1751,6 +1803,11 @@ def differentiate_rate_law(
         before each per-observable ``sp.diff`` so one pathological rate law cannot
         run the build-time derivation unbounded. ``None`` (the default, used by
         the codegen emitter) means no budget.
+    finite_names : Collection[str], optional
+        The constants that are the model's plain parameters, set to a finite
+        number (:func:`plain_parameter_names`). With the observables, they are
+        the names a 0 times which is a written 0 (issue #1514,
+        :func:`bngsim._expr_c.sympy_drops_a_nan`).
     """
     try:
         import sympy as sp
@@ -1768,7 +1825,9 @@ def differentiate_rate_law(
 
     # A clamp() is a bend like abs / min / max, which this path differentiates
     # through the kink twins below wherever they appear (issue #1227).
-    sym_expr = _exprtk_to_sympy(inlined, bends=True, finite=observable_names)
+    sym_expr = _exprtk_to_sympy(
+        inlined, bends=True, finite=set(observable_names) | set(finite_names)
+    )
     if sym_expr is None:
         _declined(f"rate law {_short(rate_expr)} could not be parsed into sympy", kind="unparsed")
         return None
@@ -3836,6 +3895,7 @@ def build_per_species_sympy(
     constant_names: set[str],
     deadline: float | None = None,
     species_volume_sym: dict[int, str] | None = None,
+    finite_names: Collection[str] = frozenset(),
 ):
     """Chain-rule ``∂rate/∂obs_k`` through each observable's species group into
     one per-species *sympy* derivative:
@@ -3866,7 +3926,9 @@ def build_per_species_sympy(
     except ImportError:
         return None
 
-    dd = differentiate_rate_law(rate_expr, func_map, set(obs_groups), constant_names, deadline)
+    dd = differentiate_rate_law(
+        rate_expr, func_map, set(obs_groups), constant_names, deadline, finite_names
+    )
     if dd is None:
         return None
 
@@ -3921,6 +3983,7 @@ def build_per_species_terms(
     constant_names: set[str],
     deadline: float | None = None,
     species_volume_sym: dict[int, str] | None = None,
+    finite_names: Collection[str] = frozenset(),
 ) -> list[tuple[int, str]] | None:
     """SBML / ``apply_species_factor=false`` path.
 
@@ -3950,6 +4013,7 @@ def build_per_species_terms(
         constant_names,
         deadline,
         species_volume_sym,
+        finite_names,
     )
     if terms is None:
         return None
@@ -3975,6 +4039,7 @@ def build_per_observable_terms(
     observable_names: set[str],
     constant_names: set[str],
     deadline: float | None = None,
+    finite_names: Collection[str] = frozenset(),
 ) -> list[tuple[str, str]] | None:
     """``.net`` / ``apply_species_factor=true`` path.
 
@@ -3995,7 +4060,9 @@ def build_per_observable_terms(
     if deadline is not None:
         _load_derivation_modules()  # issue #2101: off the budget's clock
 
-    dd = differentiate_rate_law(rate_expr, func_map, observable_names, constant_names, deadline)
+    dd = differentiate_rate_law(
+        rate_expr, func_map, observable_names, constant_names, deadline, finite_names
+    )
     if dd is None:
         return None
     out: list[tuple[str, str]] = []
@@ -4073,6 +4140,7 @@ def build_per_species_c(
     resolve_symbol,
     deadline=None,
     species_volume_sym=None,
+    finite_names: Collection[str] = frozenset(),
 ) -> list[tuple[int, str]] | None:
     """Codegen per-species path: ``[(species_idx0, c_str)]`` or ``None``.
 
@@ -4110,6 +4178,7 @@ def build_per_species_c(
         constant_names,
         deadline,
         species_volume_sym,
+        finite_names,
     )
     if terms is None:
         return None
@@ -4123,7 +4192,13 @@ def build_per_species_c(
 
 
 def differentiate_rate_law_c(
-    rate_expr, func_map, observable_names, constant_names, resolve_symbol, deadline=None
+    rate_expr,
+    func_map,
+    observable_names,
+    constant_names,
+    resolve_symbol,
+    deadline=None,
+    finite_names: Collection[str] = frozenset(),
 ) -> list[tuple[str, str]] | None:
     """Codegen per-observable path: ordered ``[(observable_name, c_str)]`` or
     ``None``. Native saturable family first (no SymPy), then SymPy.
@@ -4145,7 +4220,9 @@ def differentiate_rate_law_c(
         if emitted:
             return out
 
-    dd = differentiate_rate_law(rate_expr, func_map, observable_names, constant_names, deadline)
+    dd = differentiate_rate_law(
+        rate_expr, func_map, observable_names, constant_names, deadline, finite_names
+    )
     if dd is None:
         return None
     out2: list[tuple[str, str]] = []
@@ -4789,6 +4866,7 @@ def attach_functional_jacobian(core) -> bool:
     # size, which keeps their ExprTk derivative text unchanged.
     species_volume_sym = {i: n for i, n in enumerate(ctx.get("species_volume_param") or ()) if n}
     constants = set(ctx["constant_names"])
+    finite_names = plain_parameter_names(core, constants)
     obs_names = set(obs_groups)
 
     # GH #95: bound the build-time symbolic derivation. A model that derives under
@@ -4878,7 +4956,7 @@ def attach_functional_jacobian(core) -> bool:
                     # scatters through the observable group and applies the
                     # mass-action species-factor product rule.
                     terms = build_per_observable_terms(
-                        rate_expr, func_map, obs_names, constants, deadline
+                        rate_expr, func_map, obs_names, constants, deadline, finite_names
                     )
                 else:
                     # SBML per-species path.
@@ -4890,6 +4968,7 @@ def attach_functional_jacobian(core) -> bool:
                         constants,
                         deadline,
                         species_volume_sym,
+                        finite_names,
                     )
                 if terms is None:
                     logger.debug("analytical Jacobian: reaction %d declined", rxn["rxn_idx"])

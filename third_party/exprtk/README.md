@@ -24,8 +24,10 @@ site remains the upstream project homepage and official download location.
   `bngsim/scripts/exprtk_vendor_patches/`:
   - `0001-bngsim-compute-a-constant-zero-operand.patch` (lanl/bngsim#1514):
     an operation with a constant 0 operand (`0*x`, `0/x`, `x/0`, `0+x`) is
-    computed as IEEE arithmetic does, not folded when ExprTk parses it. Each
-    edited site carries the comment `BNGSIM LOCAL CARRY 0001`.
+    computed as IEEE arithmetic does, not folded when ExprTk parses it, and a
+    regroup by a shared constant (`a/c - b/c` to `(a - b)/c`) is not made where
+    that constant is 0 or not finite. Each edited site carries the comment
+    `BNGSIM LOCAL CARRY 0001`.
 
 ## Refresh Policy
 

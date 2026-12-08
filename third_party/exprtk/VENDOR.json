@@ -19,8 +19,8 @@
   "files": {
     "header": {
       "path": "bngsim/third_party/exprtk/exprtk.hpp",
-      "sha256": "1b6c4f300406dc7b7a622a27e3cce86393789bf5f9d27d3e7e06987651e0a45a",
-      "bytes": 1654904,
+      "sha256": "3f227ebd95ea0187d37bb7561c3e2a458fad5a92a28ffba2c13bdbd938d59f01",
+      "bytes": 1657459,
       "upstream_sha256": "a9e3f431a2d0855bb1c264caf5c1fe124213fcfcb179c58f680f65bac654ab56",
       "upstream_bytes": 1657173
     }
@@ -176,10 +176,10 @@
       "patch": "bngsim/scripts/exprtk_vendor_patches/0001-bngsim-compute-a-constant-zero-operand.patch",
       "marker": "BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514)",
       "issue": "https://github.com/lanl/bngsim/issues/1514",
-      "upstream_status": "not yet reported upstream; upstream master 1e4a80b, fetched 2026-12-08, still folds the zero at all six sites, and the patch applies to it",
-      "summary": "Stock ExprTk folds an operation with a constant 0 operand when it parses: 0*x and 0/x to 0, x/0 to NaN, and 0+x to x, whatever x holds. IEEE arithmetic, which the compiled C, JAX and run_network compute, gives NaN for 0*x at an infinite x, +-inf for x/0, and +0 for 0+(-0), so if(0*k1/k3<1,k1,k5) at k3 = 0 took another branch interpreted than compiled. The patch deletes those folds in synthesize_cov, voc, cob, boc and cocob_expression, both directions, so the operation is computed. The folds of 1*x, x*1 and x/1 to x, which are exact, are kept.",
-      "reapply": "A refresh applies the patch to the new upstream header and stops if it does not apply. Then read the six synthesize_*_expression sites it edits in the new header: if upstream now computes a constant zero operand, drop the patch and this entry; if not, re-derive the patch against the new header, keeping the marker comment at each site. python/tests/test_zero_operand_is_computed.py is the behavioral regression.",
-      "patch_sha256": "f3b64251d0df3977beb25ddd51189d4f146761b049c906bf902a700e18f2fee1"
+      "upstream_status": "not yet reported upstream; upstream master 1e4a80b, fetched 2026-12-08, still folds the zero at all six sites and regroups at all five, and the patch applies to it",
+      "summary": "Stock ExprTk folds an operation with a constant 0 operand when it parses: 0*x and 0/x to 0, x/0 to NaN, and 0+x to x, whatever x holds. IEEE arithmetic, which the compiled C, JAX and run_network compute, gives NaN for 0*x at an infinite x, +-inf for x/0, and +0 for 0+(-0), so if(0*k1/k3<1,k1,k5) at k3 = 0 took another branch interpreted than compiled. The patch deletes those folds in synthesize_cov, voc, cob, boc and cocob_expression, both directions, so the operation is computed. The folds of 1*x, x*1 and x/1 to x, which are exact, are kept. It also keeps five regroups, c*v0 +/- c*v1 to c*(v0 +/- v1) in four spellings and v0/c +/- v1/c to (v0 +/- v1)/c, from firing where c is 0 or not finite, where they are not IEEE arithmetic on the text: a/0 - b/0 is NaN at a = 1, b = 0.5, and (a - b)/0 is inf.",
+      "reapply": "A refresh applies the patch to the new upstream header and stops if it does not apply. Then read the eleven sites it edits in the new header, six folds and five regroups in synthesize_*_expression: if upstream now computes a constant zero operand and regroups by a finite nonzero constant alone, drop the patch and this entry; if not, re-derive the patch against the new header, keeping the marker comment at each site. python/tests/test_zero_operand_is_computed.py is the behavioral regression.",
+      "patch_sha256": "a34c31d46e1f7231add3a4092f39f00bda390be05f05843be1b3b27b156baa73"
     }
   ],
   "notes": [

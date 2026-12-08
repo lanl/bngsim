@@ -196,7 +196,12 @@ Current local carries inside `exprtk.hpp`:
   so `if(0*k1/k3<1,k1,k5)` at `k3 = 0` took a different branch when interpreted
   than when compiled. The patch deletes those folds at the six
   `synthesize_*_expression` sites, so the operation is computed; the exact
-  folds of `1*x`, `x*1` and `x/1` stay. Marker: `BNGSIM LOCAL CARRY 0001`.
+  folds of `1*x`, `x*1` and `x/1` stay. It also keeps five regroups by a shared
+  constant `c` (`c*v0 ± c*v1` to `c*(v0 ± v1)`, in four spellings, and
+  `v0/c ± v1/c` to `(v0 ± v1)/c`) from firing where `c` is 0 or not finite.
+  There they are not IEEE arithmetic on the text: `a/0 - b/0` is NaN at
+  `a = 1, b = 0.5`, and `(a - b)/0` is inf. Marker: `BNGSIM LOCAL CARRY 0001`,
+  at all eleven sites.
 
 On a refresh, if a patch no longer applies, read the sites it edits in the new
 header. If upstream now does what the patch does, drop the patch and its

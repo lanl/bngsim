@@ -255,11 +255,15 @@ is filed: ExprTk regroups, `(a/b)/c` as `a/(b*c)` and `(c0*v)*c1` as
 folds a constant zero operand, `0*x` to 0 and `x/0` to NaN whatever `x` is,
 where the C computes it. The vendored copy carries a patch that deletes those
 folds (#1514, `scripts/exprtk_vendor_patches/`), so `0*x` is NaN at an infinite
-`x` in both. SymPy folds `0*x` too, so a law where the engine reads such a NaN
-as a number (a comparison, an `if`'s condition, `max`...) is given no
+`x` in both. The patch also keeps five regroups by a shared constant `c`,
+`a/c - b/c` to `(a - b)/c` and `c*a + c*b` to `c*(a + b)`, from firing where `c`
+is 0 or infinite, where they are not IEEE arithmetic: `a/0 - b/0` is NaN, and
+`(a - b)/0` is not. SymPy folds `0*x` too, so a law where the engine reads such
+a NaN as a number (a comparison, an `if`'s condition, `max`...) is given no
 closed-form derivative (`_expr_c.sympy_drops_a_nan`). A 0 times a species, an
-observable or the clock is not such a law: each is finite wherever a run
-computes it, so that product is 0 to the engine as to SymPy.
+observable, a plain parameter or the clock is not such a law: each is finite
+wherever a run computes it, so that product is 0 to the engine as to SymPy. A
+derived parameter is not one, since `k1/k3` is inf at `k3 = 0`.
 
 It declines, while the expression is in hand, what the old translator
 declined (and a few texts the old one wrote as C that did not build, such as a

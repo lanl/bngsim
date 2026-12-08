@@ -79,6 +79,12 @@ _TEXTS = [
     "(2*sin(a))*0", "(2/sin(a))*0", "(sin(a)/2)/0", "(2-sin(a))/0", "0/(2+sin(a))",
     "if(0*a<1,3,4)", "if(a/0>1,3,4)", "max(0*a,2)", "equal(0*a,0)",
     "0*(a/b)", "(a/b)/0", "0*(a+1)", "0*(a*10)", "0*(1/a)", "a-0", "0-a",
+    # ExprTk regroups c*a +/- c*b to c*(a +/- b) and a/c +/- b/c to (a +/- b)/c,
+    # which IEEE arithmetic is not at c = 0 or c = inf: a/0 - b/0 is NaN at a =
+    # 1.5, where (a - b)/0 is -inf; inf*a + inf*b is NaN at a = 0; and
+    # 1/(a*0 + b*(-0.0)) is -inf at a = -1.5, where 1/(0*(a + b)) is +inf.
+    "a/0-b/0", "a/0+b/0", "a/0-b/(-0.0)", "a*(1/0)+b*(1/0)", "(1/0)*a+(1/0)*b",
+    "(1/0)*a+b*(1/0)", "a*(1/0)+(1/0)*b", "1/(a*0+b*(-0.0))", "a/2-b/2",
 ]  # fmt: skip
 _A = [math.inf, -math.inf, math.nan, 0.0, -0.0, 1.5, -1.5]
 
@@ -100,10 +106,11 @@ def _ieee(text: str, a: float, b: float = 2.0) -> float:
             inner = m.group(1) or m.group(2)
             v = _ieee(inner, a, b)
             return 3.0 if (v < 1 if m.group(1) else v > 1) else 4.0
-        env = dict(_NUMPY, a=np.float64(a), b=np.float64(b))
+        env = dict(_NUMPY, a=np.float64(a), b=np.float64(b), _f=np.float64)
         # Every literal is a double, as in C: Python's -0 is the integer 0,
-        # which would drop the sign IEEE gives -0*a.
-        text = re.sub(r"(?<![\w.])(\d+)(?![\w.])", r"\1.0", text)
+        # which would drop the sign IEEE gives -0*a, and Python's 1.0/0.0
+        # raises where C's is inf.
+        text = re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)(?![\w.])", r"_f(\1)", text)
         return float(eval(text, {"__builtins__": {}}, env))  # noqa: S307 - test-only texts
 
 
@@ -117,7 +124,8 @@ def test_the_engine_computes_a_constant_zero_operand(probe, text):
     """The interpreter's value of ``text`` is IEEE arithmetic's, to the bit
     (the sign of a zero included), at infinite, NaN, zero and finite ``a``.
     On main 36 of these differed: 0*a was 0 at a = inf, a/0 was NaN at 1.5,
-    and 0+a was -0.0 at a = -0.0."""
+    and 0+a was -0.0 at a = -0.0. With those folds gone and the regroups
+    left, a/0-b/0 read -inf at a = 1.5 and a*(1/0)+b*(1/0) read inf at a = 0."""
     probe.core.set_function_eval_expression("zz_f0", text)
     wrong = []
     for a in _A:
@@ -159,6 +167,9 @@ _RUN_CASES = {
     "if(0*k1/k3<1,k1,k5)": 0.5,
     "if(kx/0>1,k1,k5)": 2.5,
     "0*k1/k3": None,
+    # inf - inf is NaN; ExprTk's regroup to (k1 - k5)/0 made it 2/0 = inf, so
+    # interpreted it took k1, once x/0 was no longer folded to NaN.
+    "if(k1/0-k5/0>1,k1,k5)": 0.5,
 }
 
 
@@ -176,7 +187,9 @@ def _x1(tmp_path: Path, body: str, **kw) -> float | None:
 
 @pytest.mark.parametrize("body", list(_RUN_CASES))
 def test_an_interpreted_run_reads_the_rate_as_run_network_does(tmp_path, body):
-    """codegen=False ran 2.5, 0.5 and 0 on main, and finished each time."""
+    """codegen=False ran 2.5, 0.5 and 0 on main, and finished each time. The
+    last case main ran right, by its fold of k1/0 to NaN, and with the folds
+    alone deleted it ran 2.5."""
     want = _RUN_CASES[body]
     got = _x1(tmp_path, body, codegen=False)
     if want is None:
@@ -449,6 +462,89 @@ def test_a_zero_times_an_observable_keeps_its_closed_form(tmp_path, caplog, jaco
     assert float(np.asarray(r.sensitivities)[-1].ravel()[0]) == pytest.approx(-0.5 * x1, rel=1e-5)
 
 
+def _sens_run(tmp_path, net_text: str, params: list[str], **kw):
+    net = tmp_path / "z.net"
+    net.write_text(net_text)
+    with contextlib.redirect_stderr(io.StringIO()):
+        sim = bngsim.Simulator(
+            bngsim.Model.from_net(str(net)), "ode", sensitivity_params=params, **kw
+        )
+        r = sim.run(t_span=(0, 1), n_points=2, rtol=1e-10, atol=1e-12)
+    return float(np.asarray(r.species)[-1, 0]), np.asarray(r.sensitivities)[-1].ravel()
+
+
+_KZ = "    4 kd 1.0\n    5 kz k1/k3\n"
+
+
+@pytest.mark.parametrize("product", ["0kz", "(0)(kz)", "0e0kz"])
+@pytest.mark.parametrize("where", ["law", "derived parameter"])
+def test_a_zero_written_beside_a_name_is_a_product(tmp_path, where, product):
+    """ExprTk reads 0kz, (0)(kz) and 0e0kz as 0*kz, which is NaN at kz = k1/k3
+    = inf, so if(0kz<1,k1,k5) is k5, and X -> 0 at that rate times X has
+    dX/dk5 = -t*X(t) and dX/dk1 = 0. The check that keeps such a law from
+    sympy looked for a `*` in it, and these have none: sympy read 0*kz as 0
+    and gave k1's column, dX/dk1 = -0.60653 and dX/dk5 = 0, with no warning
+    (the review of #1514's fix)."""
+    law = f"if({product}<1,k1,k5)"
+    if where == "law":
+        text = _DECAY.replace("    4 kd 1.0\n", _KZ).format(body=law)
+    else:
+        text = _DECAY.replace("    4 kd 1.0\n", _KZ + f"    6 kpick {law}\n").format(body="kpick")
+    x1, (d_k5, d_k1) = _sens_run(tmp_path, text, ["k5", "k1"])
+    assert x1 == pytest.approx(math.exp(-0.5), rel=1e-7)
+    assert d_k5 == pytest.approx(-math.exp(-0.5), rel=1e-5)
+    assert abs(d_k1) < 1e-6
+
+
+@needs_cc
+def test_a_zero_times_a_plain_parameter_keeps_the_closed_form(tmp_path):
+    """X -> 0 at kd*if(Xtot>0*kx+0.5,k1,k5)*X. A plain parameter holds a
+    finite number, so 0*kx is 0 to the engine as to sympy: X decays at k1
+    until X = 0.5, at t1 = ln 2/(kd*k1), and at k5 after, so X(1) =
+    0.5*exp(-kd*k5*(1 - t1)), dX/dkd = -k5*X(1), dX/dk1 = -k5*ln 2*X(1)/k1^2
+    and dX/dk5 = (ln 2/k1 - kd)*X(1). Main ran these; a check that read kx as
+    a number that may be infinite refused the sensitivities outright."""
+    text = _NET_DECAY_KX.format(body="kd*if(Xtot>0*kx+0.5,k1,k5)")
+    x1, (d_kd, d_k1, d_k5) = _sens_run(tmp_path, text, ["kd", "k1", "k5"])
+    t1 = math.log(2) / 2.5
+    want = 0.5 * math.exp(-0.5 * (1 - t1))
+    assert x1 == pytest.approx(want, rel=1e-7)
+    assert d_kd == pytest.approx(-0.5 * want, rel=1e-4)
+    assert d_k1 == pytest.approx(-0.5 * math.log(2) * want / 2.5**2, rel=1e-4)
+    assert d_k5 == pytest.approx((math.log(2) / 2.5 - 1) * want, rel=1e-4)
+
+
+@needs_cc
+def test_a_zero_times_a_plain_parameter_keeps_the_analytical_jacobian(tmp_path):
+    """X -> 0 at kd*max(k5,0*kx+k1*Xtot)*X, which is kd*k1*X^2 while k1*X >
+    k5: X(t) = 1/(1 + kd*k1*t), so X(1) = 1/3.5 and dX/dkd = -k1*t*X(t)^2.
+    Main ran this with jacobian="analytical"; the check above refused it."""
+    text = _NET_DECAY_KX.format(body="kd*max(k5,0*kx+k1*Xtot)")
+    x1, (d_kd,) = _sens_run(tmp_path, text, ["kd"], jacobian="analytical")
+    assert x1 == pytest.approx(1 / 3.5, rel=1e-7)
+    assert d_kd == pytest.approx(-2.5 / 3.5**2, rel=1e-5)
+
+
+_NET_DECAY_KX = _DECAY.replace("    4 kd 1.0\n", "    4 kd 1.0\n    5 kx 1.0\n")
+
+
+def test_the_plain_parameters_are_the_finite_ones(tmp_path):
+    """What the derivatives read as finite: the model's plain parameters, not
+    a derived one (kz = k1/k3 is inf at k3 = 0), nor one whose value is an
+    infinity, written as arithmetic the build folds (kinf 1/0)."""
+    from bngsim._jacobian import plain_parameter_names
+
+    net = tmp_path / "p.net"
+    net.write_text(
+        _DECAY.replace("    4 kd 1.0\n", _KZ + "    6 kinf 1/0\n").format(body="kd*Xtot")
+    )
+    with contextlib.redirect_stderr(io.StringIO()):
+        core = bngsim.Model.from_net(str(net))._core
+    names = set(core.param_names)
+    assert {"kz", "kinf"} <= names
+    assert plain_parameter_names(core, names) == {"k1", "k3", "k5", "kd"}
+
+
 # ─── Which laws sympy reads otherwise ────────────────────────────────────────
 
 
@@ -539,8 +635,9 @@ def test_every_law_sympy_reads_otherwise_is_kept_from_it(probe, monkeypatch):
     (the check switched off) gives another, or none, the check names the law,
     and the parse with the check on declines it. A parse that holds sympy's
     complex infinity or nan (``exp(-a/0)`` is ``exp(zoo*a)`` to sympy, 0 to the
-    engine at a = 1.5) the parse declines itself, the check on or off; the
-    laws left are those whose zero sympy folds away unseen. Where the engine's value
+    engine at a = 1.5) the parse declines itself, the check on or off, where
+    the zoo is read (here, in a function) or is a nan; the laws left are
+    those whose zero sympy folds away unseen. Where the engine's value
     is NaN or infinite (``3+0*a`` at a = inf) the rate is too and the run stops
     on it, so sympy's 3 is never used; and a zero's sign (``0/a`` is -0.0 at a
     = -inf, where sympy reads 0) is no other value to a rate. A zero whose
@@ -577,6 +674,29 @@ def test_every_law_sympy_reads_otherwise_is_kept_from_it(probe, monkeypatch):
         "(0*a)^0", "0^0*a",
     ]:  # fmt: skip
         assert not sympy_drops_a_nan(text), text
+
+
+def test_a_zoo_is_refused_where_something_reads_it():
+    """sympy's nan and its AccumBounds, anywhere, and its complex infinity in
+    a power, a function or a condition, stand for no number the engine
+    computes there: exp(-1/(t-t)) is nan to sympy and 0 to the engine, and
+    atan(1/(t-t)) is AccumBounds(-pi/2, pi/2) to sympy and pi/2 to it. A zoo
+    reached through sums, products and an if's values alone is the law's own
+    value, an infinity to the engine as well, and the law is parsed, so what
+    reads its derivative says where (SIR_v4's k*A/if(t<=10,a2,0), whose reason
+    test_zero_base_power_derivative holds)."""
+    from bngsim import _jacobian
+
+    for text in ["k*A/if(t<=10,a2,0)", "k*A+1/(t-t)", "if(t<1,1/(t-t),2)*A"]:
+        assert _jacobian._exprtk_to_sympy(text) is not None, text
+    for text in [
+        "k*A+exp(-1/(t-t))",
+        "atan(1/(t-t))*A",
+        "0^(-b)*a",
+        "if(0^(-b)<1,k1,k5)",
+        "if(1/(t-t)>1,k1,k5)",
+    ]:
+        assert _jacobian._exprtk_to_sympy(text) is None, text
 
 
 def test_a_zero_times_a_finite_name_is_a_written_zero(probe, monkeypatch):

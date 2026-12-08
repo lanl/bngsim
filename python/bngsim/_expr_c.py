@@ -777,21 +777,19 @@ def sympy_drops_a_nan(text: str, finite: Collection[str] = frozenset()) -> bool:
     parse declines itself (:func:`bngsim._jacobian._exprtk_to_sympy`).
 
     ``finite`` names the law's names that hold a finite number wherever a run
-    computes it, the species and observables: a 0 times one of them, or times
-    the clock, is 0 to the engine as to sympy, and is read as a written 0. A 0
-    over one is not: it is 0/0 where the name is 0.
+    computes it, the species, the observables and the model's plain
+    parameters: a 0 times one of them, or times the clock, is 0 to the engine
+    as to sympy, and is read as a written 0. A 0 over one is not: it is 0/0
+    where the name is 0. A derived parameter is not one: ``k1/k3`` is inf at
+    k3 = 0, which is the case this check is for.
 
     True where a node that reads a NaN as a number, a quotient's divisor, or
     the base of a power to a constant exponent below 0, holds a product or a
     quotient one operand of which folds to a constant 0 (:func:`folded`) and
     the other to no finite constant; and where such a divisor or base folds
     to a constant 0 itself. False where the tree does not read the text."""
-    if not (
-        "/" in text
-        or "^" in text
-        or "pow" in text
-        or ("*" in text and _READS_NAN_TEXT.search(text))
-    ):
+    # A product needs no `*`: ExprTk reads `0 k`, `0k` and `(0)(k)` as 0*k.
+    if not ("/" in text or "^" in text or "pow" in text or _READS_NAN_TEXT.search(text)):
         return False
     try:
         tree = parse(text)

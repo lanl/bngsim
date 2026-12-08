@@ -48,7 +48,8 @@ LOCAL_CARRIES = (
         "issue": "https://github.com/lanl/bngsim/issues/1514",
         "upstream_status": (
             "not yet reported upstream; upstream master 1e4a80b, fetched 2026-12-08, "
-            "still folds the zero at all six sites, and the patch applies to it"
+            "still folds the zero at all six sites and regroups at all five, and the "
+            "patch applies to it"
         ),
         "summary": (
             "Stock ExprTk folds an operation with a constant 0 operand when it parses: "
@@ -58,14 +59,19 @@ LOCAL_CARRIES = (
             "if(0*k1/k3<1,k1,k5) at k3 = 0 took another branch interpreted than "
             "compiled. The patch deletes those folds in synthesize_cov, voc, cob, boc "
             "and cocob_expression, both directions, so the operation is computed. The "
-            "folds of 1*x, x*1 and x/1 to x, which are exact, are kept."
+            "folds of 1*x, x*1 and x/1 to x, which are exact, are kept. It also keeps "
+            "five regroups, c*v0 +/- c*v1 to c*(v0 +/- v1) in four spellings and "
+            "v0/c +/- v1/c to (v0 +/- v1)/c, from firing where c is 0 or not finite, "
+            "where they are not IEEE arithmetic on the text: a/0 - b/0 is NaN at a = 1, "
+            "b = 0.5, and (a - b)/0 is inf."
         ),
         "reapply": (
             "A refresh applies the patch to the new upstream header and stops if it "
-            "does not apply. Then read the six synthesize_*_expression sites it edits "
-            "in the new header: if upstream now computes a constant zero operand, drop "
-            "the patch and this entry; if not, re-derive the patch against the new "
-            "header, keeping the marker comment at each site. "
+            "does not apply. Then read the eleven sites it edits in the new header, six "
+            "folds and five regroups in synthesize_*_expression: if upstream now "
+            "computes a constant zero operand and regroups by a finite nonzero constant "
+            "alone, drop the patch and this entry; if not, re-derive the patch against "
+            "the new header, keeping the marker comment at each site. "
             "python/tests/test_zero_operand_is_computed.py is the behavioral regression."
         ),
     },
