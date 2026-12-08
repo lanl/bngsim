@@ -4442,6 +4442,31 @@ void RuleMonkeySimulator::set_param(const std::string& name, double value) {
   }
 }
 
+void RuleMonkeySimulator::set_params(const std::vector<std::pair<std::string, double>>& values) {
+  if (impl_->session)
+    throw std::runtime_error("Cannot set_params during active session");
+  for (const auto& [name, value] : values) {
+    if (!impl_->base_parameters.count(name))
+      throw std::runtime_error("Unknown parameter '" + name +
+                               "' (set_params only accepts names declared in the loaded XML)");
+    if (std::isnan(value))
+      throw std::runtime_error("set_params: value for '" + name + "' is NaN");
+  }
+  // One change: the derived parameters are checked once, on the result, so a
+  // point that set_param could reach only through a NaN is taken (issue #159).
+  // A refusal leaves the overrides as they were.
+  auto prior = impl_->param_overrides;
+  for (const auto& [name, value] : values)
+    impl_->param_overrides[name] = value;
+  try {
+    impl_->sync_parameters();
+  } catch (...) {
+    impl_->param_overrides = std::move(prior);
+    impl_->sync_parameters();
+    throw;
+  }
+}
+
 void RuleMonkeySimulator::clear_param_overrides() {
   if (impl_->session)
     throw std::runtime_error("Cannot clear_param_overrides during active session");

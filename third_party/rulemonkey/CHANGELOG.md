@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`set_params` takes several parameter overrides as one change (issue
+  #159).** Since #146, `set_param` refuses an override that makes any
+  parameter NaN, and it checks after every call. A host that moved several
+  parameters to a new point one `set_param` at a time was refused when the
+  way there passed through a NaN, though the point was valid: with
+  `d = sqrt(b - a)` at a = 1, b = 2, `set_param("a", 5)` is refused while b
+  is still 2, on the way to a = 5, b = 10, where d = sqrt(5). For some points
+  no order works: with `d = sqrt(a*b)`, a move from (1, 1) to (-1, -1)
+  passes a NaN whichever goes first. `set_params` checks each name and value
+  as `set_param` does, then checks the derived parameters once, on the
+  result. A refusal sets nothing. BNGsim hands RuleMonkey every parameter a
+  model has changed before each run, so it hit this on fitting and scan
+  points (lanl/bngsim#1788). `nan_refusal_test` covers it.
+
 ### Changed
 
 - **A rate that evaluates negative, NaN or infinite is refused, not

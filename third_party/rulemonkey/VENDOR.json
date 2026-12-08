@@ -4,15 +4,15 @@
   "source": {
     "authoritative_remote": "https://github.com/richardposner/RuleMonkey.git",
     "authoritative_branch": "main",
-    "local_checkout": "/tmp/rm-exprsync-1788",
+    "local_checkout": "/tmp/rm-setparams-1788",
     "upstream_remote": "https://github.com/richardposner/RuleMonkey.git",
     "local_origin_remote": "git@github.com:richardposner/RuleMonkey.git",
     "local_upstream_remote": null,
     "fork_remote": null,
-    "branch_or_ref": "origin/main",
-    "commit": "e562a856d720d1ab192e743856a8a65396984bb6"
+    "branch_or_ref": "c711d20",
+    "commit": "c711d2054f080ced429a25be2c6ce90cfc532b4f"
   },
-  "imported_at_utc": "2026-12-08T06:51:44+00:00",
+  "imported_at_utc": "2026-12-08T07:30:03+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",

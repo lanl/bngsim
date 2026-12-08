@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "rulemonkey/types.hpp"
@@ -411,6 +412,16 @@ public:
   // (issues #146, #147); the overrides are then left as they were.  A seed
   // amount the override makes negative is refused by the next run.
   void set_param(const std::string& name, double value);
+
+  // Sets several parameter overrides as one change (issue #159).  Each name
+  // and value is checked as by `set_param`, and the derived parameters are
+  // checked once, on the result.  A point that `set_param` could reach only
+  // through a NaN is then taken: with `d = sqrt(b - a)` at a = 1, b = 2,
+  // `set_param("a", 5)` is refused while b is still 2, and
+  // `set_params({{"a", 5}, {"b", 10}})` sets d = sqrt(5).  A name given twice
+  // takes its last value.  Throws as `set_param` does, and nothing is set:
+  // the overrides are left as they were.
+  void set_params(const std::vector<std::pair<std::string, double>>& values);
 
   // Clears all instance-local parameter overrides.
   // Throws std::runtime_error if a session is currently active.
