@@ -503,7 +503,13 @@ _compile_counter = itertools.count()
 # are the same to the bit; an unchunked source is byte-identical. The source
 # digest already moves; the bump is for an install whose digest is empty.
 # Invalidate v48.
-_CODEGEN_VERSION = "49"
+# v50: lanl/bngsim #1825 — a Functional reaction's (∂func/∂x_j)·∏R Jacobian term
+# and its ∂func/∂p·∏R sensitivity term are read as 0 where ∏R (a reactant) is 0,
+# where they were the product, which is NaN when the derivative is not finite
+# there (the .net Hill law at S = 0 with 1 <= h < 2). Values that were finite
+# are unchanged. The source digest already moves; the bump is for an install
+# whose digest is empty. Invalidate v49.
+_CODEGEN_VERSION = "50"
 
 
 # Modules whose *source* determines the emitted C. ``_codegen`` holds the
@@ -4772,6 +4778,17 @@ def _emit_sens_rhs_body(
             # above is decided from these terms.
             _, _, dpd_dprimary_c = entry
             parts = [f"({dpd_dprimary_c})", *geom]
+            # Issue #1825: a Functional rate is func·∏R, and ∏R does not move
+            # with p, so where a reactant is 0 and func is finite the rate is 0
+            # for every p and ∂rate/∂p is 0 (where func is not finite the rate
+            # itself is not a number). ∂func/∂p need not be finite there: the
+            # .net Hill law's ∂func/∂h holds S^(h-1)·log(S), -inf at S = 0 and
+            # h = 1, which times the S = 0 factor read NaN.
+            if rxn.get("functional_species_factor"):
+                zero = " || ".join(f"y[{s}] == 0.0" for s in sorted(rxn["reactant_mult"]))
+                emit(f"        v = ({zero}) ? 0.0 : {' * '.join(parts)};")
+                _scatter_v(rxn, skip_zero=False, out=out, abs_terms=abs_terms, emit=emit)
+                return
 
         emit(f"        v = {' * '.join(parts)};")
         _scatter_v(rxn, skip_zero=False, out=out, abs_terms=abs_terms, emit=emit)
@@ -8788,7 +8805,9 @@ def _functional_jacobian_groups(
         for sp_j, col in cols.items():
             aj = " + ".join(f"{g}*d{k}" for (k, g) in col["a_terms"])
             grp.append("        {")
-            grp.append(f"            double val = ({aj if aj else '0.0'}) * P;")
+            # Issue #1825: where ∏R is 0 the term (∂func/∂x_j)·∏R is 0, as
+            # scatter_functional_observable_terms takes it; see the note there.
+            grp.append(f"            double val = P != 0.0 ? ({aj if aj else '0.0'}) * P : 0.0;")
             if col["is_reactant"]:
                 dp_parts = [_jac_c_float(col["mult_j"])]
                 for s, m in rmult.items():
@@ -12289,6 +12308,9 @@ def generate_sens_from_model(
             "reactant_mult": dict(rmult),
             "derived_terms": derived_terms,
             "amount_factor_c": amount_factor_c,
+            # Issue #1825: a Functional rate times a species factor; its
+            # ∂func/∂p terms are read as 0 where a reactant is 0.
+            "functional_species_factor": rxn["type"] == "functional" and bool(rmult),
         }
         # Issue #545: a clock-dependent Functional law's comoving ∂func/∂p replaces
         # its plain terms in a comoving case; the span says which terms those are.
