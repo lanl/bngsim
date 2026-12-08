@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <stdexcept>
 #include <string>
 #include <utility> // std::exchange
@@ -142,6 +143,23 @@ class DynamicLibrary {
         return sym;
 #endif
     }
+};
+
+/// A library loaded from a path, with the path it was loaded from, for a caller
+/// that keeps it loaded across calls and hands it to the code that uses it.
+/// Issue #2225: a Simulator holds one for its steady-state solves, as its
+/// CvodeSimulator holds its own for run() (GH #77).
+struct LoadedLibrary {
+    explicit LoadedLibrary(const std::string &path_in) : path(path_in), lib(path_in) {
+        loads.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    const std::string path;
+    const DynamicLibrary lib;
+
+    /// How many LoadedLibrary this process has constructed, for the tests that
+    /// count loads.
+    static inline std::atomic<long long> loads{0};
 };
 
 } // namespace bngsim

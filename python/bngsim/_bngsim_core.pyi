@@ -1409,6 +1409,7 @@ class SteadyStateOptions:
     certify_root: bool
     certify_start: bool
     codegen_c_source: str
+    codegen_library: _LoadedLibrary
     codegen_so_path: str
     criterion: str
     force_dense_linear_solver: bool
@@ -1779,6 +1780,22 @@ class _ExpressionNames:
         ...
     def key(self, name: str) -> str:
         ...
+class _LoadedLibrary:
+    """
+    A compiled model library loaded from a path and kept loaded while this object lives, for SteadyStateOptions.codegen_library (issue #2225). Internal.
+    """
+    @staticmethod
+    def loads() -> int:
+        """
+        How many libraries this process has loaded this way, for the tests.
+        """
+    def __init__(self, path: str) -> None:
+        """
+        Load the library at path. Raises RuntimeError when it does not load.
+        """
+    @property
+    def path(self) -> str:
+        ...
 class _MirJit:
     def __init__(self, source: str, opt_level: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
         """
@@ -1791,14 +1808,6 @@ class _MirJit:
 def _exprtk_literal(literal: str) -> str:
     """
     A spelling of the number literal `literal` that ExprTk reads as the double strtod gives: the literal itself where ExprTk reads it so, otherwise an exact form.
-    """
-def _loaded_library_cache_clear() -> int:
-    """
-    Let go of the compiled libraries kept loaded for steady-state solves, and return how many (issue #2225). Internal.
-    """
-def _loaded_library_cache_info() -> dict:
-    """
-    The compiled libraries a steady-state solve keeps loaded between calls (issue #2225): hits (lookups answered without a load), loads (libraries loaded) and kept (libraries kept loaded). Internal.
     """
 def _mir_jit_cache_clear() -> int:
     """

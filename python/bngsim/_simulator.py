@@ -1320,6 +1320,10 @@ class Simulator:
         # Code-generated RHS support
         "_codegen",
         "_codegen_so_path",
+        # Issue #2225 — the library at _codegen_so_path, loaded for the
+        # steady-state solves and kept loaded between them, as the core
+        # simulator keeps its own for run().
+        "_ss_codegen_library",
         "_codegen_c_source",
         # Issue #708 — which parameters were attached to an expression when the
         # artifact was built; None with no artifact.
@@ -1748,6 +1752,7 @@ class Simulator:
 
         # Code-generated RHS support, including model-based codegen reuse.
         self._codegen_so_path = ""
+        self._ss_codegen_library = None
         # In-process MIR micro-JIT source (GH #78). When the JIT backend is
         # selected (BNGSIM_CODEGEN_JIT=mir), the codegen C source is JIT-compiled
         # in C++ instead of being built into a .so by `cc` and dlopen'd. Carries
@@ -10596,6 +10601,33 @@ class Simulator:
 
     # --- Steady-state solver ------------------------------------
 
+    def _steady_state_library(self):
+        """The compiled library at ``_codegen_so_path``, loaded once and kept
+        loaded between steady-state solves (issue #2225).
+
+        Each solve loaded the library and closed it again on return, most of a
+        warm solve on a small model, where the core simulator has kept its own
+        loaded for ``run()`` since GH #77. This holds it as long as the
+        Simulator does, and loads again when the path changes. ``None`` when
+        there is no library, or when it does not load here: the solve then
+        loads it itself and raises what it raised before.
+        """
+        path = self._codegen_so_path
+        held = self._ss_codegen_library
+        if not path:
+            self._ss_codegen_library = None
+            return None
+        if held is None or held.path != path:
+            self._ss_codegen_library = None  # let go of the old one first
+            from bngsim._bngsim_core import _LoadedLibrary
+
+            try:
+                held = _LoadedLibrary(path)
+            except RuntimeError:
+                return None
+            self._ss_codegen_library = held
+        return held
+
     def steady_state(
         self,
         *,
@@ -10962,6 +10994,7 @@ class Simulator:
         opts.force_sparse_linear_solver = self._force_sparse_linear_solver
         if self._codegen_so_path:
             opts.codegen_so_path = self._codegen_so_path
+            opts.codegen_library = self._steady_state_library()
         if self._codegen_c_source:
             opts.codegen_c_source = self._codegen_c_source
         # Issue #904 — the march roots what a plain run() roots (issue #897),
@@ -12528,6 +12561,7 @@ class Simulator:
             opts.force_sparse_linear_solver = self._force_sparse_linear_solver
             if self._codegen_so_path:
                 opts.codegen_so_path = self._codegen_so_path
+                opts.codegen_library = self._steady_state_library()
             if self._codegen_c_source:
                 opts.codegen_c_source = self._codegen_c_source
             # Issue #904 — as steady_state(), of the entry's own model.

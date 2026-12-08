@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -18,6 +19,8 @@
 #include <vector>
 
 namespace bngsim {
+
+struct LoadedLibrary; // bngsim/dynamic_library.hpp
 
 // A hard failure of the integrator (issue #1702): CVODE gave up with a flag, or
 // a step collapsed so the run made no progress. The message is what it always
@@ -1422,6 +1425,11 @@ struct SteadyStateOptions {
     // sensitivity assembly — exactly as SolverOptions::codegen_so_path is by the
     // time-course solve (issue #63). Empty ⇒ the interpreted ExprTk RHS.
     std::string codegen_so_path;
+    // The library at codegen_so_path, already loaded by the caller and kept
+    // loaded across calls (issue #2225). Used when its path is codegen_so_path;
+    // otherwise, or when unset, the solve loads the library and closes it again
+    // when it returns, as every solve did before.
+    std::shared_ptr<const LoadedLibrary> codegen_library;
 
     // In-process MIR micro-JIT source (GH #78), the JIT-backend analogue of
     // codegen_so_path: the SAME C the codegen emits, compiled in-process instead
