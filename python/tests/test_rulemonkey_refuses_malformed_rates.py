@@ -251,6 +251,16 @@ def test_a_one_shot_run_refuses_a_point_that_is_nan(data_dir: Path) -> None:
     assert _run(model, xml).observables["B"][-1] < 100.0
 
 
+@pytest.mark.parametrize("name", ["a", "d"])
+def test_a_one_shot_run_refuses_a_parameter_set_to_nan(data_dir: Path, name: str) -> None:
+    # One the model was told to hold at NaN, base or derived, is handed over
+    # as it is and refused. Left out, RuleMonkey would run it at the XML's value.
+    model = bngsim.Model.from_net(_fixture(data_dir, TWO + ".net"))
+    model.set_param(name, math.nan)
+    with pytest.raises(bngsim.SimulationError, match=f"value for '{name}' is NaN"):
+        _run(model, _fixture(data_dir, TWO + ".xml"))
+
+
 def test_a_session_sets_parameters_together(data_dir: Path) -> None:
     with RuleMonkeySession(_fixture(data_dir, TWO + ".xml")) as rm:
         with pytest.raises(bngsim.ParameterError, match=E_NAN):
