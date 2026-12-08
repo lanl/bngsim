@@ -977,6 +977,30 @@ static void pole_program_slots(const std::vector<PoleGuardOp> &program, const Ne
     }
 }
 
+// Mark the species `program` reads in `mark` (one entry per species), as
+// pole_program_slots lists them, reading each observable's species once
+// (`read`, one entry per observable): a BNGL function read by thousands of
+// reactions over observables of thousands of species is read by as many rates.
+static void pole_program_mark(const std::vector<PoleGuardOp> &program, const NetworkModel &model,
+                              std::vector<char> &mark, std::vector<char> &read) {
+    const int ns = model.n_species();
+    for (const PoleGuardOp &op : program) {
+        if (op.kind == PoleGuardOp::Species) {
+            mark[static_cast<std::size_t>(op.index)] = 1;
+        } else if (op.kind == PoleGuardOp::Observable) {
+            char &done = read[static_cast<std::size_t>(op.index)];
+            if (done)
+                continue;
+            done = 1;
+            for (const GroupEntry &e :
+                 model.observables()[static_cast<std::size_t>(op.index)].entries) {
+                if (e.species_index >= 1 && e.species_index <= ns && e.factor != 0.0)
+                    mark[static_cast<std::size_t>(e.species_index - 1)] = 1;
+            }
+        }
+    }
+}
+
 // Add `program` to the plan's graph (PolePlan::nodes), where `seen`
 // holds the nodes there by what they compute; its root.
 using PoleNodeKey = std::tuple<int, int, std::uint64_t, int, int>;
@@ -1328,6 +1352,8 @@ static void pole_plan_build(PolePlan &p, const NetworkModel &model) {
     p.touched.clear();
     p.kept.clear();
     const auto &species = model.species();
+    std::vector<char> keep(species.size(), 0);
+    std::vector<char> observed(model.observables().size(), 0);
     for (std::size_t g = 0; g < n; ++g) {
         num[g] = pole_lower(guards[g].numerator, model);
         den[g] = pole_lower(guards[g].denominator, model);
@@ -1342,14 +1368,16 @@ static void pole_plan_build(PolePlan &p, const NetworkModel &model) {
         pole_program_slots(num[g], model, p.touched);
         for (const std::vector<PoleGuardOp> &rate : guards[g].rates) {
             rates[g].push_back(pole_lower(rate, model));
-            pole_program_slots(rates[g].back(), model, p.kept);
+            pole_program_mark(rates[g].back(), model, keep, observed);
         }
     }
     std::sort(p.touched.begin(), p.touched.end());
     p.touched.erase(std::unique(p.touched.begin(), p.touched.end()), p.touched.end());
-    p.kept.insert(p.kept.end(), p.touched.begin(), p.touched.end());
-    std::sort(p.kept.begin(), p.kept.end());
-    p.kept.erase(std::unique(p.kept.begin(), p.kept.end()), p.kept.end());
+    for (const int s : p.touched)
+        keep[static_cast<std::size_t>(s)] = 1;
+    for (std::size_t s = 0; s < keep.size(); ++s)
+        if (keep[s])
+            p.kept.push_back(static_cast<int>(s));
     p.nodes.clear();
     p.node_fixed.clear();
     std::map<PoleNodeKey, int> seen;

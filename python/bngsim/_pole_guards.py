@@ -43,7 +43,10 @@ operations ``+ - * / ^``, negation, ``exp``, ``ln``/``log``, ``sqrt``, ``abs``,
 time, a table function, a rate ``rate_of__X``, a function with arguments) is
 not listed, nor is one whose ``D`` reads no state. Neither is a
 Michaelis-Menten rate law's own quotient: its free substrate is no
-expression a model writes.
+expression a model writes. A rate law is read the same way; one that reads the
+time or a piecewise (a stimulus, a time course) is read without each term and
+factor that reads no listed quotient, which is finite where a denominator is
+0 (``_Model.rate_program``).
 
 **What it costs.** A quotient the engine can show keeps its sign wherever
 every species it reads is at or above 0 (``Km + S``, ``1 + X``, with ``Km > 0``)
@@ -123,7 +126,8 @@ class PoleGuard:
     the refusal names it: ``'R1'``, or ``the rate rule for 'X'``), its text
     and its denominator's, its two programs, each a tuple of
     ``(kind, index, value)`` operations, and the rate of each reaction or
-    rate rule that reads it as a program (``()`` for one that is no program)."""
+    rate rule that reads it as a program (``_Model.rate_program``; ``()``
+    for one that is no program)."""
 
     owner: str
     text: str
@@ -142,6 +146,9 @@ class PoleGuard:
             self.denominator_text,
             [list(r) for r in self.rates],
         )
+
+
+_DROPPED = object()  # _Model._reading: no program, and no watched quotient read
 
 
 class _Model:
@@ -237,6 +244,110 @@ class _Model:
         except RecursionError:
             return None
 
+    def watches(self, node: Node) -> bool:
+        """Whether ``node`` reads, anywhere in it (an ``if``'s branches
+        included, functions written out), a quotient whose denominator is a
+        program that reads the state: one the engine may watch."""
+        stack = [node]
+        seen: set[str] = set()
+        while stack:
+            n = stack.pop()
+            fn = self.function_named(n)
+            if fn is not None:
+                if fn not in seen:
+                    seen.add(fn)
+                    tree = self.tree(fn)
+                    if tree is None:
+                        return True  # unread: count it as one
+                    stack.append(tree)
+                continue
+            denominator = None
+            if isinstance(n, Arith) and n.op == "/":
+                denominator = n.right
+            elif (isinstance(n, Arith) and n.op == "^") or (
+                isinstance(n, Func) and n.name == "pow"
+            ):
+                base, exponent = n.children
+                if _odd_negative_integer(self.constant(exponent)):
+                    denominator = base
+            if denominator is not None:
+                d = self.program(denominator)
+                if d is not None and _reads_state(d):
+                    return True
+            stack.extend(n.children)
+        return False
+
+    def rate_program(self, node: Node) -> tuple | None:
+        """A rate ``node`` as the engine reads it for a pole: its program, or,
+        where it is no program, the program of what is left of it once each
+        term and factor that reads no watched quotient is dropped (a stimulus
+        ``piecewise(8, time < 40, 5)``, a time course ``1 + 0.5*sin(time)``).
+        Those are finite where a quotient's denominator is 0, so the rest grows
+        without bound there where the rate does. None where a watched quotient
+        is read in some other way that is no program."""
+        out = self._reading(node)
+        return out if isinstance(out, tuple) and len(out) <= _MAX_PROGRAM else None
+
+    def _reading(self, node: Node) -> tuple | object | None:
+        """rate_program's program for ``node``, _DROPPED where it is no program
+        and reads no watched quotient."""
+        program = self.program(node)
+        if program is not None:
+            return program
+        if not self.watches(node):
+            return _DROPPED
+        fn = self.function_named(node)
+        if fn is not None:
+            tree = self.tree(fn)
+            if tree is None or fn in self._compiling:
+                return None
+            self._compiling.add(fn)
+            try:
+                return self._reading(tree)
+            finally:
+                self._compiling.discard(fn)
+        if isinstance(node, Neg):
+            inner = self._reading(node.operand)
+            return inner + ((_NEG, 0, 0.0),) if isinstance(inner, tuple) else None
+        if isinstance(node, Arith) and node.op in ("+", "-"):
+            return self._joined(node, ("+", "-"), _ADD, _SUB)
+        if isinstance(node, Arith) and node.op in ("*", "/"):
+            return self._joined(node, ("*", "/"), _MUL, _DIV)
+        return None
+
+    def _joined(self, node: Node, ops: tuple[str, str], join: int, inverse: int) -> tuple | None:
+        """A sum (``ops`` ``+ -``) or a product (``* /``) at ``node``, read
+        term by term (rate_program), the terms that are _DROPPED left out."""
+        terms: list[tuple[Node, bool]] = []
+        todo: list[tuple[Node, bool]] = [(node, False)]
+        while todo:
+            n, inverted = todo.pop()
+            if isinstance(n, Arith) and n.op in ops:
+                todo.append((n.right, inverted != (n.op == ops[1])))
+                todo.append((n.left, inverted))
+            else:
+                terms.append((n, inverted))
+        out: tuple = ()
+        for n, inverted in terms:
+            program = self._reading(n)
+            if program is None:
+                return None
+            if program is _DROPPED:
+                continue
+            assert isinstance(program, tuple)
+            if not out:
+                if not inverted:
+                    out = program
+                elif join == _ADD:
+                    out = program + ((_NEG, 0, 0.0),)
+                else:
+                    out = ((_CONST, 0, 1.0),) + program + ((_DIV, 0, 0.0),)
+            else:
+                out = out + program + ((inverse if inverted else join, 0, 0.0),)
+            if len(out) > _MAX_PROGRAM:
+                return None
+        return out or None
+
     def constant(self, node: Node) -> float | None:
         """``node``'s value where it reads parameters and numbers alone."""
 
@@ -307,9 +418,14 @@ def _owner(name: str) -> str:
 
 def _rate(model: _Model, reaction: Mapping) -> Program:
     """A reaction's rate as the right-hand side reads it, a program: its
-    function, times its reactants where the reaction multiplies them in (the
-    BNGL convention); ``()`` where it is no program."""
-    program = model.function_program(reaction["function_name"])
+    function (as _Model.rate_program reads it), times its reactants where the
+    reaction multiplies them in (the BNGL convention); ``()`` where it is no
+    program."""
+    name = reaction["function_name"]
+    program = model.function_program(name)
+    if program is None:
+        tree = model.tree(name)
+        program = None if tree is None else model.rate_program(tree)
     if program is None:
         return ()
     if reaction.get("apply_species_factor"):

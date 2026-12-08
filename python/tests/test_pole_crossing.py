@@ -131,24 +131,34 @@ def test_unwatched_the_run_steps_across_the_pole_with_no_error():
     assert abs(float(np.asarray(r.species)[-1, 0])) > 1e3
 
 
-def test_a_michaelis_menten_law_carried_to_its_pole_is_refused():
+@pytest.mark.parametrize(
+    "law",
+    [
+        pytest.param("5*S/(Km + S)", id="alone"),
+        # A rate law that reads the time is no program: it is read without its
+        # time course, which is finite at the pole.
+        pytest.param("(1 + 0.5*sin(time))*(5*S/(Km + S))", id="times-a-time-course"),
+    ],
+)
+def test_a_michaelis_menten_law_carried_to_its_pole_is_refused(law):
     # With Km far below the run's tolerance, S overshoots 0 as it depletes,
     # and S' = -5·S/(Km + S) carries it on to -Km, the pole. S changes sign
     # with Km + S there, and unwatched the run went on with S falling at 5 per
     # unit time, to S(10) = -41.
-    text = """
+    text = f"""
     species S = 10
     Km = 1e-9
-    R1: S -> ; 5*S/(Km + S)
+    R1: S -> ; {law}
     """
     with pytest.raises(bngsim.SimulationError) as info:
         bngsim.Simulator(_model(text), "ode").run(t_span=(0.0, 10.0), n_points=101, **TOL)
     assert info.value.code == "solver.pole_crossed"
     assert "grows without bound" in str(info.value)
-    # S reaches 0 at t = 2, on the step the refusal names.
+    # S reaches 0 on the step the refusal names: at t = 2 at the steady rate.
     m = re.search(r"between t=([-+0-9.eE]+) and t=([-+0-9.eE]+)", str(info.value))
     assert m, str(info.value)
-    assert float(m.group(1)) < 2.0 < float(m.group(2))
+    if "time" not in law:
+        assert float(m.group(1)) < 2.0 < float(m.group(2))
 
 
 def test_the_refusal_gives_an_amount_valued_species_as_an_amount():
@@ -302,6 +312,17 @@ R2: -> Y; {law}
         pytest.param("k*S*(1 - P/(S*Keq))", id="a-factor-outside-the-quotient"),
         pytest.param("1/(1 + (0.5/S)^2)", id="a-quotient-inside-a-denominator"),
         pytest.param("P/(1 + 0.5/S)", id="a-denominator-through-infinity"),
+        # A rate law that also reads the time is no program, and is read
+        # without the terms and factors that read no quotient: a time course,
+        # a stimulus. Read whole, in the numerator's place, the first two were
+        # refused.
+        pytest.param(
+            "(1 + 0.5*sin(time))*k*S*(1 - P/(S*Keq))", id="a-factor-outside-times-a-time-course"
+        ),
+        pytest.param(
+            "piecewise(2, time < 5, 1) + 1/(1 + (0.5/S)^2)", id="a-nested-quotient-and-a-stimulus"
+        ),
+        pytest.param("k*S*(1 - P/(S*Keq))/(2 + cos(time))", id="divided-by-a-time-course"),
     ],
 )
 def test_a_zero_that_is_no_pole_of_the_rate_law_is_crossed(law):
@@ -317,17 +338,32 @@ def test_a_zero_that_is_no_pole_of_the_rate_law_is_crossed(law):
 
 
 @pytest.mark.parametrize("tol", [TOL, {"rtol": 1e-4, "atol": 1e-6}], ids=["default", "loose"])
-def test_a_ghk_current_through_its_removable_zero_is_not_refused(tol):
+@pytest.mark.parametrize(
+    "form",
+    [
+        pytest.param("{ghk}", id="alone"),
+        # Beside a stimulus the rate is no program, and the current is read
+        # without it (the stimulus is finite where exp(a·S) - 1 is 0). With S
+        # outside the quotient, its numerator is not 0 there, so the current
+        # must be read; it is about 10.9 at S = 0.
+        pytest.param(
+            "piecewise(8, time < 0.5, 5) - 0.01*{outside}", id="outside-beside-a-stimulus"
+        ),
+    ],
+)
+def test_a_ghk_current_through_its_removable_zero_is_not_refused(tol, form):
     # A GHK current S·(1.2·exp(a·S) - 0.341)/(exp(a·S) - 1) less its value at
     # S = 0, so 0 there, with S carried across 0. The arithmetic's
     # exp(a·S) - 1 is 0 not at S = 0 alone but wherever exp rounds to 1, and
     # read within a few of those the law is its rounding, which grows as the
     # point nears the zero: MODEL0406553884's i_Cas was refused so.
     a = 0.0787
+    ghk = f"S*(1.2*exp({a}*S) - 0.341)/(exp({a}*S) - 1) - {(1.2 - 0.341) / a!r}"
+    outside = f"S*((1.2*exp({a}*S) - 0.341)/(exp({a}*S) - 1))"
     text = f"""
     species S = 1, Y = 0
     R1: S -> ; 1
-    R2: -> Y; S*(1.2*exp({a}*S) - 0.341)/(exp({a}*S) - 1) - {(1.2 - 0.341) / a!r}
+    R2: -> Y; {form.format(ghk=ghk, outside=outside)}
     """
     runs = {}
     for name, model in (("watched", _model(text)), ("unwatched", _unwatched(_model(text)))):
