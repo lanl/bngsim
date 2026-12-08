@@ -826,13 +826,18 @@ def _fmod_as_mod(sp):
 # rate law over such a name lost the analytic sensitivity right-hand side. The
 # number is written as a call of a private name instead, so the model's symbol
 # keeps its own name, and every reader that looks it up by that name finds it.
+# The same goes for the ``Symbol('x')`` and ``Function('ceil')`` calls sympy
+# writes around a name it has no binding for: an initial value
+# ``2*Function + ceil(c)`` seeded zeros the same way.
 _PRIVATE_NUMBER_CALLS = {"Float": "_bngsim_Float", "Integer": "_bngsim_Integer", "I": "_bngsim_I"}
+_PRIVATE_NAME_CALLS = {"Symbol": "_bngsim_Symbol", "Function": "_bngsim_Function"}
 _sympy_parse_cache: dict = {}
 
 
 def sympy_parse(text: str, local_dict: dict):
     """``parse_expr(text, local_dict=local_dict, evaluate=True)``, with each
-    number written as a call no model symbol can capture (issue #1801).
+    number and each unbound name written as a call no model symbol can capture
+    (issue #1801).
 
     Adds the private names to ``local_dict``, which every caller builds for
     the one parse."""
@@ -841,9 +846,13 @@ def sympy_parse(text: str, local_dict: dict):
 
     transformations = _sympy_parse_cache.get("transformations")
     if transformations is None:
-        from tokenize import NAME, NUMBER
+        from tokenize import NAME, NUMBER, OP
 
-        from sympy.parsing.sympy_parser import auto_number, standard_transformations
+        from sympy.parsing.sympy_parser import (
+            auto_number,
+            auto_symbol,
+            standard_transformations,
+        )
 
         def private_auto_number(tokens, local, global_):
             out = []
@@ -859,11 +868,33 @@ def sympy_parse(text: str, local_dict: dict):
                     out.append((kind, value))
             return out
 
-        transformations = tuple(
-            private_auto_number if t is auto_number else t for t in standard_transformations
-        )
+        def private_auto_symbol(tokens, local, global_):
+            # sympy writes an unbound name as the four tokens Symbol ( 'x' ),
+            # and a model symbol named Symbol stays one NAME token, never
+            # followed by ( and a quoted name, so only sympy's call is renamed.
+            out = auto_symbol(tokens, local, global_)
+            for i in range(len(out) - 2):
+                kind, value = out[i]
+                if (
+                    kind == NAME
+                    and value in _PRIVATE_NAME_CALLS
+                    and out[i + 1] == (OP, "(")
+                    and out[i + 2][0] == NAME
+                    and out[i + 2][1][:1] in ("'", '"')
+                ):
+                    out[i] = (NAME, _PRIVATE_NAME_CALLS[value])
+            return out
+
+        replace = {auto_number: private_auto_number, auto_symbol: private_auto_symbol}
+        transformations = tuple(replace.get(t, t) for t in standard_transformations)
         _sympy_parse_cache["transformations"] = transformations
-    local_dict.update(_bngsim_Float=sp.Float, _bngsim_Integer=sp.Integer, _bngsim_I=sp.I)
+    local_dict.update(
+        _bngsim_Float=sp.Float,
+        _bngsim_Integer=sp.Integer,
+        _bngsim_I=sp.I,
+        _bngsim_Symbol=sp.Symbol,
+        _bngsim_Function=sp.Function,
+    )
     return parse_expr(text, local_dict=local_dict, transformations=transformations, evaluate=True)
 
 

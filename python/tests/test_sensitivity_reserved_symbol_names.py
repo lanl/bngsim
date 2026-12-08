@@ -86,6 +86,18 @@ def _ic_expression_no_integer(tmp_path, name):
     return model, name, [2.5 * math.exp(-0.5 * t) for t in TS]
 
 
+def _ic_expression_with_a_call(tmp_path, name):
+    """A(0) = 2*N + ceil(2.5): dA/dN = 2*exp(-0.5t). sympy has no ``ceil``, so
+    its parser writes the call as ``Function('ceil')(Float('2.5'))``."""
+    model = _net(
+        tmp_path,
+        [(name, 1.0), ("kd", 0.5), ("A0", f"2*{name}+ceil(2.5)")],
+        [("A()", "A0")],
+        ["1 0 kd"],
+    )
+    return model, name, [2 * math.exp(-0.5 * t) for t in TS]
+
+
 def _rate_law(tmp_path, name):
     """A' = -2*k*N*A, A(0) = 10, k = 1, N = 0.7: dA/dN = -2*k*t*A."""
     model = _net(
@@ -133,6 +145,7 @@ def _observable_name(tmp_path, name):
 SHAPES = {
     "initial_value": _ic_expression,
     "initial_value_float_literal": _ic_expression_no_integer,
+    "initial_value_with_a_call": _ic_expression_with_a_call,
     "rate_law": _rate_law,
     "derived_rate_constant": _derived_rate_constant,
     "clock_threshold": _clock_threshold,
@@ -365,9 +378,11 @@ def test_the_conversion_validator_reads_a_parser_name(tmp_path, name):
     assert _symbolic_verdict(a, b)[0] == "equal"
 
 
-def _varvol_sbml(tmp_path, name):
-    """A compartment whose size an assignment rule moves with ``name``."""
-    path = tmp_path / f"{name}.xml"
+def _varvol_sbml(tmp_path, name, call):
+    """A compartment whose size an assignment rule moves with ``name``, plus
+    ``factorial(3)`` when ``call``: a call sympy writes as ``Function(...)``."""
+    term = '<apply><factorial/><cn type="integer">3</cn></apply>' if call else ""
+    path = tmp_path / f"{name}_{call}.xml"
     path.write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
 <sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
  <model id="m">
@@ -380,7 +395,7 @@ def _varvol_sbml(tmp_path, name):
   </listOfParameters>
   <listOfRules>
    <assignmentRule variable="c"><math xmlns="http://www.w3.org/1998/Math/MathML">
-    <apply><plus/><cn type="integer">1</cn>
+    <apply><plus/><cn type="integer">1</cn>{term}
      <apply><times/><cn>0.5</cn><ci>{name}</ci>
       <csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol>
      </apply></apply></math></assignmentRule>
@@ -399,11 +414,15 @@ def _varvol_sbml(tmp_path, name):
     return bngsim.Model.from_sbml(str(path))
 
 
-@pytest.mark.parametrize("name", ["Float", "Integer"])
-def test_an_sbml_compartment_sized_by_a_parser_name_loads_and_runs_as_its_twin(tmp_path, name):
-    # On main the load itself failed, for a plain run too.
+@pytest.mark.parametrize("call", [False, True])
+@pytest.mark.parametrize("name", PARSER_NAMES)
+def test_an_sbml_compartment_sized_by_a_parser_name_loads_and_runs_as_its_twin(
+    tmp_path, name, call
+):
+    # On main the load itself failed, for a plain run too: for Float and
+    # Integer always, for Function beside the call.
     def species(n):
-        sim = bngsim.Simulator(_varvol_sbml(tmp_path, n), method="ode")
+        sim = bngsim.Simulator(_varvol_sbml(tmp_path, n, call), method="ode")
         return np.asarray(sim.run(sample_times=TS, rtol=1e-10, atol=1e-12).species)
 
     np.testing.assert_allclose(species(name), species("Ntwin"), rtol=1e-10, atol=1e-12)
