@@ -484,12 +484,13 @@ def test_the_functions_that_read_a_nan_as_a_number_are_the_engines(probe):
 _ZERO_SHAPES = [
     "0*a", "a*0", "0/a", "a/0", "-0*a", "(1-1)*a", "log(1)*a", "0*sin(a)", "0*a/b", "b*(0*a)",
     "a/(1-1)", "a/log(1)", "1/(0*a)", "(0*a)^(-1)", "pow(0*a,-1)", "0^(-b)*a",
-    "(1-1)^(-1)", "pow(1-1,-1)",
+    "(1-1)^(-1)", "pow(1-1,-1)", "a/exp(1000)^(-1)",
 ]  # fmt: skip
 _READERS = [
     "if({}<1,3,4)", "if({}>1,3,4)", "if({},3,4)", "max({},2)", "min(2,{})", "2^({})",
     "({})^0", "sgn({})", "(({})<1) and (b>1)", "not({})", "equal({},0)", "if(b>1,{},4)",
     "3+{}", "exp({})", "exp(-{})", "atan({})", "0.5^({})", "1/({})", "tanh({})",
+    "({}<1)+2", "({} and 1)+2",
 ]  # fmt: skip
 
 
@@ -539,12 +540,13 @@ def test_every_law_sympy_reads_otherwise_is_kept_from_it(probe, monkeypatch):
                         missed.append((text, a))
                     break
     assert not missed
-    # Not vacuous: sympy reads 155 of them otherwise (sympy 1.14), 104 as no number.
-    assert len(differs) >= 140, (len(differs), differs)
+    # Not vacuous: sympy reads 180 of them otherwise (sympy 1.14), 109 as no number.
+    assert len(differs) >= 165, (len(differs), differs)
     monkeypatch.undo()
     assert all(_jacobian._exprtk_to_sympy(t, closed_forms=True) is None for t in differs)
     for text in [
         "if(0*3<1,a,b)", "max(0/2,a)", "if(a-0<1,3,4)", "if(0+a<1,3,4)", "a*b<1", "0*a",
         "a/b", "exp(-a/2)", "kcat*a*b/(1+b)", "(0*a)^2", "0^2*a", "a^(0*b)", "1/(a+0)",
+        "(0*a)^0", "0^0*a",
     ]:  # fmt: skip
         assert not sympy_drops_a_nan(text), text

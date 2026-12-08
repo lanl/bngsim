@@ -551,16 +551,14 @@ class Folded(NamedTuple):
       module does not know the double: ``roundn`` past an ``int`` of digits);
     - ``"other"``: no constant, a node ExprTk computes: a name, a call, the
       clock, and any node that reads one of them, ``0*y`` among them (#1514);
-    - ``"unknown"``: this cannot tell whether ExprTk folds it to a constant (a
-      power to a constant of no known value, which is 1 if that is 0), and
-      claims nothing through it."""
+      and a node this cannot tell ExprTk folds to a constant (a power to a
+      constant of no known value, which is 1 if that is 0)."""
 
     kind: str
     value: float | None = None
 
 
 _OTHER = Folded("other")
-_UNKNOWN = Folded("unknown")
 _CONSTANT_OF_NO_KNOWN_VALUE = Folded("constant")
 
 
@@ -568,25 +566,18 @@ def _constant(value: float | None) -> Folded:
     return Folded("constant", value)
 
 
-def _not_constant(f: Folded) -> bool:
-    return f.kind == "other"
-
-
 def _power(base: Folded, exponent: Folded) -> Folded:
     if exponent.kind != "constant":
         # 1^y is no constant to ExprTk either: it reads a name.
-        return _UNKNOWN if exponent.kind == "unknown" else _OTHER
+        return _OTHER
     if base.kind == "constant":
         if base.value is None or exponent.value is None:
             return _CONSTANT_OF_NO_KNOWN_VALUE
         return _constant(_c_pow(base.value, exponent.value))
     if exponent.value is None:
-        return _UNKNOWN
-    n = int_power(exponent.value)
-    if n == 0:
+        return _OTHER  # 1 if the exponent is 0
+    if int_power(exponent.value) == 0:
         return _constant(1.0)  # ExprTk's literal 1, whatever the base
-    if base.kind == "unknown":
-        return _UNKNOWN
     return _OTHER  # std::pow, or ExprTk's multiplication of a node it computes
 
 
@@ -597,7 +588,7 @@ def _arith(op: str, left: Folded, right: Folded) -> Folded:
         return _constant(_ARITH_FOLD[op](left.value, right.value))
     # A constant beside a node ExprTk computes is computed with it, a zero too
     # (#1514): what ExprTk leaves of y*1 or y+0 is a node it computes as well.
-    return _UNKNOWN if "unknown" in (left.kind, right.kind) else _OTHER
+    return _OTHER
 
 
 def _no_fold_unless_constant(kids: list[Folded], value: Callable[[list[float]], float]) -> Folded:
@@ -608,7 +599,7 @@ def _no_fold_unless_constant(kids: list[Folded], value: Callable[[list[float]], 
         if len(doubles) < len(kids):
             return _CONSTANT_OF_NO_KNOWN_VALUE
         return _constant(value(doubles))
-    return _OTHER if any(_not_constant(k) for k in kids) else _UNKNOWN
+    return _OTHER
 
 
 # The functions of any number of arguments that ExprTk reduces to their one
@@ -645,7 +636,7 @@ def _folded(n: Node, kids: list[Folded]) -> Folded:
             if any(k.kind == "constant" and k.value is None for k in kids) and not all(
                 k.kind == "constant" for k in kids
             ):
-                return _UNKNOWN  # it may decide it
+                return _OTHER  # it may decide it
         logic = _LOGIC_FOLD[n.op]
         return _no_fold_unless_constant(
             kids, lambda v: 1.0 if logic(_true(v[0]), _true(v[1])) else 0.0
@@ -654,7 +645,7 @@ def _folded(n: Node, kids: list[Folded]) -> Folded:
         cond, then, otherwise = kids
         if cond.kind == "constant" and cond.value is not None:
             return then if _true(cond.value) else otherwise
-        return _OTHER if _not_constant(cond) else _UNKNOWN
+        return _OTHER
     if isinstance(n, Func):
         if n.name == "pow":
             return _power(kids[0], kids[1])
@@ -669,7 +660,7 @@ def _folded(n: Node, kids: list[Folded]) -> Folded:
                 return _CONSTANT_OF_NO_KNOWN_VALUE
             value = _FOLD[n.name]([k.value for k in kids])  # type: ignore[misc]
             return _CONSTANT_OF_NO_KNOWN_VALUE if value is None else _constant(value)
-        return _OTHER if any(_not_constant(k) for k in kids) else _UNKNOWN
+        return _OTHER
     return _OTHER  # a table function, a delay
 
 
@@ -702,7 +693,6 @@ def multiplied_power(base: Folded, exponent: Folded) -> int | None:
     """The n ExprTk raises ``base`` to ``exponent`` by, multiplying it out
     (:func:`int_power_c`), or None where it raises with std::pow: where the
     exponent folds to an integer of at most 60 either way and the base to no
-    constant. A base this cannot tell (``"unknown"``) is taken as no
     constant."""
     if base.kind == "constant" or exponent.kind != "constant" or exponent.value is None:
         return None
