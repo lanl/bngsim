@@ -360,6 +360,15 @@ class RuleMonkeySession:
             destroyed (or the context manager exited) before reuse — the
             live RuleMonkey session sits at the last completed event and
             subsequent state is undefined for bngsim purposes.
+
+        Raises
+        ------
+        SimulationError
+            If a rate law evaluates to NaN, an infinity or a negative number
+            during the segment. The message names the rule, its rate function,
+            the value and the time. RuleMonkey ends the session there, so the
+            session is then uninitialized: call :meth:`initialize` to run
+            again. :meth:`step_to` does the same.
         """
         self._require_initialized()
 
@@ -406,7 +415,7 @@ class RuleMonkeySession:
         except SimulationTimeout:
             raise
         except RuntimeError as e:
-            raise SimulationError(f"RuleMonkey simulation failed: {e}") from e
+            raise self._advance_failed("simulation", e) from e
         drop_added_rows(core_result, len(explicit_times), lead, trail)
         result = Result(core_result)
         result._seed = self._seed
@@ -436,7 +445,7 @@ class RuleMonkeySession:
         except SimulationTimeout:
             raise
         except RuntimeError as e:
-            raise SimulationError(f"RuleMonkey step_to failed: {e}") from e
+            raise self._advance_failed("step_to", e) from e
 
     def get_molecule_count(self, mol_type: str) -> int:
         """Get the current count of a molecule type."""
@@ -844,6 +853,21 @@ class RuleMonkeySession:
                         "session is no longer initialized: call initialize() to start it "
                         "again."
                     ) from e
+
+    def _advance_failed(self, what: str, e: RuntimeError) -> SimulationError:
+        """The error for a segment or step that the core raised in. RuleMonkey
+        ends its session when it refuses a rate partway through an advance (a
+        NaN, infinite or negative rate, issues #1788 and #1789), since the event
+        it stopped in is half applied. The session is then uninitialized here
+        too, and the error says so, where every later call would have failed
+        with RuleMonkey's bare "No active session"."""
+        if self._core.has_session():
+            return SimulationError(f"RuleMonkey {what} failed: {e}")
+        self._initialized = False
+        return SimulationError(
+            f"RuleMonkey {what} failed: {e}. The session is no longer initialized: "
+            "call initialize() to start it again."
+        )
 
     def _seed_afresh(self) -> None:
         """Release the seed amounts a change on the live session pinned (see

@@ -1,0 +1,26 @@
+# Issue #1667: 0 -> D at ks = 1e-6 beside A + B -> C at kf, with 1000 A and
+# 1000 B. D(T) is Poisson with mean ks*T whatever kf is: 20 at T = 2e7.
+begin model
+begin parameters
+  kf 1e4
+  ks 1e-6
+end parameters
+begin molecule types
+  A()
+  B()
+  C()
+  D()
+end molecule types
+begin seed species
+  A() 1000
+  B() 1000
+end seed species
+begin observables
+  Molecules D D()
+end observables
+begin reaction rules
+  A() + B() -> C() kf
+  0 -> D() ks
+end reaction rules
+end model
+writeXML()
