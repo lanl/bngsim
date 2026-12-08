@@ -46,7 +46,9 @@ pytestmark = [
 ]
 
 # On Windows nothing is held (a loaded DLL cannot be deleted or replaced).
-holds = pytest.mark.skipif(os.name == "nt", reason="Windows loads per solve")
+holds = pytest.mark.skipif(
+    os.name == "nt", reason="POSIX-specific: on Windows a solve loads and closes its library"
+)
 
 
 @pytest.fixture
