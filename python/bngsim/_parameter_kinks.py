@@ -494,7 +494,7 @@ def _kinks(law, asked, spelled, values, sp, conditions, *, reach=None) -> list[t
         else:
             if got[0] != 0.0:
                 continue
-            on = sides
+            on = list(sides)
             bend = None
         if reach is not None:
             line = bend or f"{construct}, on its switch"
