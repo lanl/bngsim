@@ -948,6 +948,13 @@ def _warn_if_start_restarts_the_clock(
     )
 
 
+def _holds_loaded_libraries() -> bool:
+    """Whether a Simulator keeps its compiled library loaded between
+    steady-state solves: everywhere but Windows, where a loaded DLL cannot be
+    deleted or replaced."""
+    return os.name != "nt"
+
+
 class Simulator:
     """Unified simulation interface for ODE, SSA, PSA, and network-free methods.
 
@@ -10615,10 +10622,14 @@ class Simulator:
         there is no library, or when it does not load here: the solve then
         loads it itself and raises what it raised before. A path that did not
         load is remembered (as the path alone), so it is not tried twice a call.
+
+        Not on Windows, where a loaded DLL cannot be deleted or replaced: there
+        a solve loads the library and closes it, as it always has, so a
+        Simulator that only solves steady states leaves the file free.
         """
         path = self._codegen_so_path
         held = self._ss_codegen_library
-        if not path:
+        if not path or not _holds_loaded_libraries():
             self._ss_codegen_library = None
             return None
         if isinstance(held, str):

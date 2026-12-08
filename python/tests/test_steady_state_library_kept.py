@@ -45,6 +45,9 @@ pytestmark = [
     under_jit_no_cc_artifact,
 ]
 
+# On Windows nothing is held (a loaded DLL cannot be deleted or replaced).
+holds = pytest.mark.skipif(os.name == "nt", reason="Windows loads per solve")
+
 
 @pytest.fixture
 def cc(monkeypatch, tmp_path):
@@ -95,6 +98,7 @@ def _releases() -> int:
     return _LOADED.releases()
 
 
+@holds
 def test_repeated_solves_load_the_library_once(cc):
     model = _chain(3)
     sim = bngsim.Simulator(model, method="ode")
@@ -118,6 +122,7 @@ def test_a_kept_library_gives_what_the_interpreter_gives(cc):
     np.testing.assert_allclose(kept.concentrations, plain.concentrations, rtol=1e-9)
 
 
+@holds
 def test_a_parameter_set_between_solves_reaches_the_kept_library(cc):
     model = _chain(3)
     sim = bngsim.Simulator(model, method="ode")
@@ -129,6 +134,7 @@ def test_a_parameter_set_between_solves_reaches_the_kept_library(cc):
     np.testing.assert_allclose(moved.concentrations, _expected(3, kr=0.6), rtol=1e-8)
 
 
+@holds
 def test_each_simulator_holds_its_own_and_lets_go_with_it(cc):
     first, second = _chain(5), _chain(5)
     sim1 = bngsim.Simulator(first, method="ode")
@@ -147,6 +153,7 @@ def test_each_simulator_holds_its_own_and_lets_go_with_it(cc):
     assert _releases() - before == 1
 
 
+@holds
 def test_a_new_path_is_loaded_and_the_old_library_let_go(cc, tmp_path):
     model = _chain(6)
     sim = bngsim.Simulator(model, method="ode")
@@ -176,6 +183,7 @@ def test_the_solve_loads_its_own_when_handed_another_paths_library(cc, tmp_path,
     assert _loads() - before == 3
 
 
+@holds
 def test_a_library_that_does_not_load_still_raises_and_is_tried_once_a_call(
     cc, tmp_path, monkeypatch
 ):
@@ -196,6 +204,25 @@ def test_a_library_that_does_not_load_still_raises_and_is_tried_once_a_call(
     assert sim._ss_codegen_library == str(bad)
 
 
+def test_on_windows_each_solve_loads_and_closes_its_own(cc, monkeypatch):
+    """A loaded DLL cannot be deleted or replaced, so nothing is held there."""
+    model = _chain(15)
+    sim = bngsim.Simulator(model, method="ode")
+    _solve(sim, model)  # held, wherever this runs but on Windows
+    monkeypatch.setattr(simmod, "_holds_loaded_libraries", lambda: False)
+    before, released = _loads(), _releases()
+    for _ in range(3):
+        np.testing.assert_allclose(_solve(sim, model).concentrations, _expected(15), rtol=1e-8)
+    assert sim._ss_codegen_library is None
+    assert _loads() - before == 3
+    assert _releases() - released == 3 + (os.name != "nt")  # and the one it held
+    states = np.tile(model.get_state(), (4, 1))
+    before = _loads()
+    sim.steady_state_batch(states=states, method="newton", max_time=1e6, n_workers=2)
+    assert _loads() - before == 4
+    assert sim._ss_codegen_library is None
+
+
 def test_no_library_is_held_without_a_compiled_one(cc):
     model = _chain(9)
     sim = bngsim.Simulator(model, method="ode", codegen=False)
@@ -205,6 +232,7 @@ def test_no_library_is_held_without_a_compiled_one(cc):
     assert sim._ss_codegen_library is None
 
 
+@holds
 def test_a_batch_loads_once(cc):
     model = _chain(10)
     sim = bngsim.Simulator(model, method="ode")
@@ -218,6 +246,7 @@ def test_a_batch_loads_once(cc):
         np.testing.assert_allclose(row.concentrations, _expected(10) * total / 100, rtol=1e-6)
 
 
+@holds
 def test_a_parallel_batch_loads_once(cc):
     model = _chain(12)
     sim = bngsim.Simulator(model, method="ode")
@@ -246,6 +275,7 @@ def test_a_parallel_batch_asks_for_the_library_once(cc, monkeypatch):
     assert len(asked) == 1
 
 
+@holds
 def test_a_new_artifact_lets_go_of_the_old_library(cc):
     model = _chain(13)
     sim = bngsim.Simulator(model, method="ode")
@@ -256,6 +286,7 @@ def test_a_new_artifact_lets_go_of_the_old_library(cc):
     assert _releases() - before == 1
 
 
+@holds
 def test_solves_on_many_threads_load_once_a_simulator(cc):
     models = [_chain(11) for _ in range(8)]
     sims = [bngsim.Simulator(m, method="ode") for m in models]
