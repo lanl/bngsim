@@ -10626,7 +10626,6 @@ class Simulator:
                 return None  # it did not load: the solve says why
         elif held is not None and held.path == path:
             return held
-        self._ss_codegen_library = None  # let go of the old one first
         from bngsim._bngsim_core import _LoadedLibrary
 
         try:

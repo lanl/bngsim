@@ -231,6 +231,21 @@ def test_a_parallel_batch_loads_once(cc):
         np.testing.assert_allclose(row.concentrations, _expected(12) * total / 100, rtol=1e-6)
 
 
+def test_a_parallel_batch_asks_for_the_library_once(cc, monkeypatch):
+    """Asked by each worker, the slot is read and written from several threads,
+    which free-threaded Python does not serialise."""
+    model = _chain(14)
+    sim = bngsim.Simulator(model, method="ode")
+    asked = []
+    real = simmod.Simulator._steady_state_library
+    monkeypatch.setattr(
+        simmod.Simulator, "_steady_state_library", lambda self: asked.append(1) or real(self)
+    )
+    states = np.tile(model.get_state(), (8, 1))
+    sim.steady_state_batch(states=states, method="newton", max_time=1e6, n_workers=4)
+    assert len(asked) == 1
+
+
 def test_a_new_artifact_lets_go_of_the_old_library(cc):
     model = _chain(13)
     sim = bngsim.Simulator(model, method="ode")
