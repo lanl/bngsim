@@ -2995,7 +2995,7 @@ class Simulator:
             # core receives; the *report* keeps it, because "seeded, zero here" and
             # "no seeding path" are different answers to a consumer (issue #155).
             opts.set_ic_param_sens([t for t in triples if t[2] != 0.0] or [(-1, 0, 0.0)])
-        return model.effective_ic_sensitivity(names)
+        return model._effective_ic_sensitivity_of((triples, injected), names)
 
     def _apply_crossing_stops(
         self, opts, t_start, t_end, model=None, sensitivities: bool | None = None
