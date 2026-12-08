@@ -323,6 +323,202 @@ def test_a_counters_own_column_under_the_call_is_its_twins(tmp_path, law, param)
     np.testing.assert_allclose(s, s_twin, rtol=1e-9)
 
 
+# ── A condition that counts comparisons, or compares a step ─────────────────
+
+# Atot is two species here, so a crossing surface has more than one direction.
+TWO_SPECIES = """begin parameters
+    1 k1 0.7
+    2 K 2.0
+    3 k2 0.3
+    4 k3 0.2
+end parameters
+begin functions
+    1 f() {law}
+end functions
+begin species
+    1 A() 1.0
+    2 B() 0.5
+    3 C() 0.1
+end species
+begin reactions
+    1 1 2 f
+    2 2 1 k2
+    3 1 3 k3
+    4 3 2 k3
+end reactions
+begin groups
+    1 Atot 1,3
+    2 Btot 2
+end groups
+"""
+
+#: name: (template, law). Each condition compares a value that is flat between
+#: jumps, so the residual a crossing is rooted on has no slope. Each was
+#: admitted, with nothing logged: the sum(), avg() and mul() spellings once
+#: those are read, the others on main too.
+STEPPED_CONDITIONS = {
+    # Btot > 0.1 holds for the whole run, so each is if(Atot > 0.8, k1, 2*k1),
+    # whose dB/dk1 is 0.354186. Reaching the count lands the residual on 0,
+    # where no root is reported: 0.347417 at rtol 1e-6, 1e-8 and 1e-10.
+    "sum": (SMOOTH, "if(sum(Atot > 0.8, Btot > 0.1) >= 2, k1, 2*k1)"),
+    "avg": (SMOOTH, "if(avg(Atot > 0.8, Btot > 0.1) >= 1, k1, 2*k1)"),
+    "mul": (SMOOTH, "if(mul(Atot > 0.8, Btot > 0.1) >= 1, k1, 2*k1)"),
+    "below_the_count": (SMOOTH, "if(sum(Atot > 0.8, Btot > 0.1) < 2, 2*k1, k1)"),
+    "count_on_the_right": (SMOOTH, "if(2 <= sum(Atot > 0.8, Btot > 0.1), k1, 2*k1)"),
+    "count_with_a_constant": (SMOOTH, "if(sum(Atot > 0.8, Btot > 0.1, 1) >= 3, k1, 2*k1)"),
+    "off_to_on": (SMOOTH, "if(sum(Atot < 0.8, Btot > 0.1) > 1, k1, 2*k1)"),
+    # dB/dt_on and dB/dK came back 0 for -0.0313 and -0.0148.
+    "clock_in_the_count": (SMOOTH, "if(sum(time() > t_on, Btot > 0.1) >= 2, 2*k1, k1)"),
+    "parameter_in_the_count": (SMOOTH, "if(sum(Atot < K*0.4, Btot > 0.1) >= 2, k1, 2*k1)"),
+    "plus": (SMOOTH, "if((Atot > 0.8) + (Btot > 0.1) >= 2, k1, 2*k1)"),
+    "plus_zero": (SMOOTH, "if((Atot > 0.8) + 0 >= 1, k1, 2*k1)"),
+    "sqrt": (SMOOTH, "if(sqrt(Atot > 0.8) >= 1, k1, 2*k1)"),
+    "floor": (SMOOTH, "if(floor(Atot*10) >= 8, k1, 2*k1)"),
+    "negated": (SMOOTH, "if(not(sum(Atot > 0.8, Btot > 0.1) >= 2), 2*k1, k1)"),
+    "in_a_conjunction": (SMOOTH, "if((floor(Atot*10) >= 8) && (Btot > 0.1), k1, 2*k1)"),
+    # A bound between the levels is crossed, and dt*/dθ read off finite
+    # differences taken across the jump: a ratio of probe steps, right on one
+    # species at a bound proportional to K, and 8 times off in dA/dK on two.
+    "between_the_levels": (SMOOTH, "if(sum(Atot > 0.8, Btot > 0.1) > 1.5, k1, 2*k1)"),
+    "between_the_levels_on_two_species": (
+        TWO_SPECIES,
+        "if(sum(Atot > 0.6 + 0.1*K, 0) > 0.5, k1, 2*k1)",
+    ),
+    "product_on_two_species": (
+        TWO_SPECIES,
+        "if((Atot > 0.6 + 0.1*K)*(Btot > 0.01) > 0.5, k1, 2*k1)",
+    ),
+    "floor_between_the_levels": (TWO_SPECIES, "if(floor(Atot*10) > 7.5, k1, 2*k1)"),
+    # A comparison in the bound: dB/dK 0.0460 for 0.0153, and the same under
+    # floor(). Nothing roots where a comparison read as a number flips, so it
+    # is refused in a residual that moves too.
+    "comparison_in_the_bound": (SMOOTH, "if(Atot*(Btot > 0.4 + 0.1*K) > 0.5, k1, 2*k1)"),
+    "step_of_a_comparison": (SMOOTH, "if(Atot*floor(Btot > 0.4 + 0.1*K) > 0.5, k1, 2*k1)"),
+}
+
+
+@pytest.mark.parametrize("name", list(STEPPED_CONDITIONS))
+def test_a_condition_that_compares_a_step_is_refused(tmp_path, name):
+    from bngsim._switch_sensitivity import UncompensatedCrossingReason
+
+    template, law = STEPPED_CONDITIONS[name]
+    reason = _gate(tmp_path, template, law)
+    assert isinstance(reason, UncompensatedCrossingReason)
+    assert "compares a value that steps" in reason
+    params = ["k1", "K", "k2", "t_on" if template is SMOOTH else "k3"]
+    with pytest.raises(bngsim.SensitivityUnsupportedError, match="compares a value that steps"):
+        _run(tmp_path, template, law, params, 3.0, 1e-8)
+
+
+SMOOTH_DERIVED = SMOOTH.replace("    4 t_on 1.5\n", "    4 t_on 1.5\n    5 Kq 1.25*K\n")
+
+#: name: (template, twin, law). Each side is a surface the trajectory crosses: a
+#: call, a continuous if(), or a step of run-constants alone. Each is rooted.
+SURFACE_TWINS = {
+    "sum_of_a_species": (
+        SMOOTH,
+        "if(Atot > K*0.4, k1, 2*k1)",
+        "if(sum(Atot, 0) > K*0.4, k1, 2*k1)",
+    ),
+    "continuous_if": (
+        SMOOTH,
+        "if(Atot > K*0.4, k1, 2*k1)",
+        "if(if(Atot > 0.9, 0.9, Atot) > K*0.4, k1, 2*k1)",
+    ),
+    "floor_of_a_parameter": (
+        SMOOTH,
+        "if(Atot > 0.8, k1, 2*k1)",
+        "if(Atot > 0.6 + 0.1*floor(K*1.25), k1, 2*k1)",
+    ),
+    "floor_of_a_derived_parameter": (
+        SMOOTH_DERIVED,
+        "if(Atot > 0.8, k1, 2*k1)",
+        "if(Atot > 0.6 + 0.1*floor(Kq), k1, 2*k1)",
+    ),
+    "comparison_of_a_parameter": (
+        SMOOTH,
+        "if(Atot > 0.8, k1, 2*k1)",
+        "if(Atot > 0.8*(K > 1), k1, 2*k1)",
+    ),
+    "comparison_of_a_derived_parameter": (
+        SMOOTH_DERIVED,
+        "if(Atot > 0.8, k1, 2*k1)",
+        "if(Atot > 0.8*(Kq > 1), k1, 2*k1)",
+    ),
+}
+
+
+#: A step call in a residual that moves between the steps: the steps are
+#: stopped at (the schedule of issue #436's held stops is one), and the
+#: crossing between them is rooted as before. Right on main.
+MOVING_STEPS = [
+    "if(Atot > floor(time())*0.1 + 0.7, k1, 2*k1)",
+    "if(floor(Btot*10)*0.1 + Atot > 1.5, k1, 2*k1)",
+    "if(time() - 1.3*t_on*floor(time()/(1.3*t_on)) >= 1, 2*k1, k1)",
+]
+
+
+@pytest.mark.parametrize("law", MOVING_STEPS)
+def test_a_step_call_in_a_residual_that_moves_is_still_rooted(tmp_path, law):
+    assert _gate(tmp_path, SMOOTH, law) is None
+    params = ["k1", "k2", "t_on"]
+    values = {"k1": 0.7, "k2": 0.3, "t_on": 1.5}
+    _, s = _final(tmp_path, SMOOTH, law, params, 3.0, 1e-10, 1)
+    fd = _central_difference(tmp_path, SMOOTH, law, params, 3.0, 1, values)
+    np.testing.assert_allclose(s, fd, rtol=1e-5, atol=1e-8)
+
+
+@pytest.mark.parametrize("name", list(SURFACE_TWINS))
+def test_a_side_that_moves_is_still_rooted(tmp_path, name):
+    template, twin, law = SURFACE_TWINS[name]
+    assert _gate(tmp_path, template, law) is None
+    params = ["k1", "K", "k2"]
+    y_twin, s_twin = _final(tmp_path, template, twin, params, 3.0, 1e-10, 1)
+    y, s = _final(tmp_path, template, law, params, 3.0, 1e-10, 1)
+    assert y == pytest.approx(y_twin, rel=1e-9)
+    np.testing.assert_allclose(s, s_twin, rtol=1e-7, atol=1e-12)
+
+
+def test_the_difference_quotient_path_does_not_pin_a_parameter_of_a_stepped_condition(tmp_path):
+    """Its atom test is the gate's, so the two agree that this crossing is not
+    compensated, and t_on, which moves it, is not held at its value."""
+    from bngsim._switch_sensitivity import (
+        _switch_params_in_uncompensated_conditions,
+        switch_condition_scope,
+    )
+
+    law = STEPPED_CONDITIONS["clock_in_the_count"][1]
+    core = bngsim.Model.from_net(str(_net(tmp_path, SMOOTH, law)))._core
+    scope = switch_condition_scope(core)
+    assert _switch_params_in_uncompensated_conditions(scope, [law], {"t_on", "k2"}) == {"t_on"}
+
+
+@pytest.mark.parametrize(
+    ("side", "pieces"),
+    [
+        ("sum(A > 1, B > 2)", [("A > 1", True), ("B > 2", True)]),
+        ("(A && B) + not(C)", [("A && B", True), ("not(C)", True)]),
+        ("(A and B)*2", [("A and B", True)]),
+        (
+            "floor(A > 1) + inrange(0, B, 1)",
+            [("floor(A > 1)", True)] + [("inrange(0, B, 1)", True)] * 3,
+        ),
+        ("if(A > 1, 2, A) + if(B > 1, (C > 1), floor(D))", [("C > 1", True), ("floor(D)", False)]),
+        ("time() - 24*floor(time()/24)", [("floor(time()/24)", False)]),
+        ("mod(time(), P) + A % 3 + frac(B)", []),
+        ("sum(A, 0) + log1p(B) + rate_floor(C)", []),
+    ],
+)
+def test_the_pieces_of_a_side_that_step(side, pieces):
+    """An if()'s own condition is passed over; it is rooted as an atom of its
+    own. mod(), % and frac() move between their jumps."""
+    from bngsim._switch_sensitivity import _jumping_pieces
+
+    found = _jumping_pieces(side)
+    assert [(p.shown, p.boolean) for p in found] == pieces
+    assert all(side[p.start : p.end] == p.shown for p in found)
+
+
 # ── A parameter on a bend inside the call (issue #1332) ─────────────────────
 
 KINK = """begin parameters
