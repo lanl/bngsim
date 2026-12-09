@@ -1,0 +1,32 @@
+# GH #2236: B -> 0 at kb*(A - thr). No rule changes A, so with A = 100 and
+# thr = 50 the rate is +5 for the whole run, and the mean of B(0.5) is
+# 1000*exp(-2.5) = 82.085. It is negative at every count of A below thr, and
+# NFsim checked it at each one while setup counted the 100 A molecules into
+# their observable one at a time: it refused the model at setup ("here -4.9",
+# at A = 1), and a restore, which takes every molecule out first, at any
+# thr above 0.
+begin model
+begin parameters
+  kb  0.1
+  thr 50
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 100
+  B() 1000
+end seed species
+begin observables
+  Molecules A A()
+  Molecules B B()
+end observables
+begin functions
+  g() kb*(A - thr)
+end functions
+begin reaction rules
+  B() -> 0 g()
+end reaction rules
+end model
+writeXML()
