@@ -1,0 +1,91 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 k            1  # Constant
+    2 X0           1000  # Constant
+    3 X0h          500  # Constant
+    4 _C1_local1   k*1  # ConstantExpression
+    5 _C2_local1   k*1  # ConstantExpression
+    6 _C3_local1   k*1  # ConstantExpression
+    7 _C4_local1   k*1  # ConstantExpression
+    8 _C5_local1   0.1*1  # Constant
+    9 _C6_local1   k*1  # ConstantExpression
+   10 _C7_local1   k*1  # ConstantExpression
+   11 _C8_local1   k*1  # ConstantExpression
+   12 _C9_local1   k*1  # ConstantExpression
+   13 _C10_local1  k*1  # ConstantExpression
+   14 _C11_local1  k*1  # ConstantExpression
+   15 _C12_local1  k*1  # ConstantExpression
+end parameters
+begin species
+    1 P1(b!1,b,s~0).Q1(a!1) X0
+    2 P2(c!1,s~0).Q2(a!1) X0
+    3 P3(b!1,b!2,s~0).Q3(a!1).Q3(a!2) X0
+    4 P4(b!1,b!2,s~0).Q4(a!1).Q4(a!2) X0
+    5 S5(s~0) X0
+    6 E5(d!1,d!2).F5(e!1).F5(e!2) 10
+    7 G6(e!1,e).P6(c!1,s~0) X0
+    8 P7(s~0) X0
+    9 P8(c!1,s~0).Q8(a!1) X0
+   10 L9(s!1,s!2).R9(s!1).T9(s!2) X0
+   11 P10(b~0!1,b~0!2).Q10(a!1).Q10(a!2) X0h
+   12 L11(s!1,s!2).R11(s!1).T11(s!2) X0
+   13 H12(b!1,b!2).Q12(a!1,s~0).Q12(a!2,s~0) X0h
+   14 P1(b!1,b,s~1).Q1(a!1) 0
+   15 P2(c!1,s~1).Q2(a!1) 0
+   16 P3(b!1,b!2,s~1).Q3(a!1).Q3(a!2) 0
+   17 P4(b!1,b!2,s~1).Q4(a!1).Q4(a!2) 0
+   18 S5(s~1) 0
+   19 G6(e!1,e).P6(c!1,s~1) 0
+   20 P7(s~1) 0
+   21 P8(c!1,s~1).Q8(a!1) 0
+   22 L9(s!1,s).R9(s!1) 0
+   23 T9(s) 0
+   24 P10(b~0!1,b~1!2).Q10(a!2).Q10(a!1) 0
+   25 L11(s!1,s).R11(s!1) 0
+   26 T11(s) 0
+   27 H12(b!1,b!2).Q12(a!2,s~0).Q12(a!1,s~1) 0
+   28 P10(b~1!1,b~1!2).Q10(a!2).Q10(a!1) 0
+   29 H12(b!1,b!2).Q12(a!2,s~1).Q12(a!1,s~1) 0
+end species
+begin reactions
+    1 1 14 _C1_local1 #C1
+    2 2 15 _C2_local1 #C2
+    3 3 16 _C3_local1 #C3
+    4 4 17 _C4_local1 #C4
+    5 5,6 6,18 _C5_local1 #C5
+    6 7 19 _C6_local1 #C6
+    7 8 20 _C7_local1 #C7
+    8 9 21 _C8_local1 #C8
+    9 10 22,23 _C9_local1 #C9
+   10 11 24 2*_C10_local1 #C10
+   11 12 25,26 _C11_local1 #C11
+   12 13 27 2*_C12_local1 #C12
+   13 24 28 _C10_local1 #C10
+   14 27 29 _C12_local1 #C12
+end reactions
+begin groups
+    1 P1on                 14
+    2 P2on                 15
+    3 P3on                 16
+    4 P4on                 17
+    5 S5on                 18
+    6 P6on                 19
+    7 P7on                 20
+    8 P8on                 21
+    9 T9off                23
+   10 P10on                24,2*28
+   11 T11off               26
+   12 Q1m                  1,14
+   13 Q2m                  2,15
+   14 P3m                  3,16
+   15 P4m                  4,17
+   16 F5m                  2*6
+   17 G6m                  7,19
+   18 P7m                  8,20
+   19 Q8m                  9,21
+   20 R9m                  10,22
+   21 Q10m                 2*11,2*24,2*28
+   22 R11m                 12,25
+   23 Q12on                27,2*29
+   24 H12m                 13,27,29
+end groups

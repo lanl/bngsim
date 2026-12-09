@@ -1,0 +1,37 @@
+# A local function of two tags, f(x,y), on RuleMonkey.
+#
+# BNG2.pl writes the law fA(x)*fB(y) as one function of two tags. Its network
+# binds each A-B pair at fA*fB = 4k, so 1000 A's and 1000 B's leave
+# 1000 - 1000/(1 + 1000*4k*2) = 444.4 bound at t = 2. On bngsim main RuleMonkey
+# bound 282.5 (20 seeds), with no error. NFsim fails at run time: the two tags
+# are in different reactants. bngsim refuses R1 on method='rm';
+# two_tag_function_product, which writes the same law as
+# FunctionProduct("fA(x)","fB(y)"), runs on both engines.
+# Written with BioNetGen master f88f322 (2.9.5).
+begin model
+begin parameters
+  k  1e-4
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  A(b)  1000
+  B(a)  1000
+end seed species
+begin observables
+  Molecules AB A(b!1).B(a!1)
+  Molecules SA A()
+  Molecules SB B()
+end observables
+begin functions
+  fA(x) = k*(1+SA(x))
+  fB(y) = 1+SB(y)
+end functions
+begin reaction rules
+  R1: A%x(b) + B%y(a) -> A%x(b!1).B%y(a!1) fA(x)*fB(y)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()
