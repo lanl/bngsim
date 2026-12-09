@@ -355,6 +355,7 @@ class NfsimSession:
             self._core.initialize(used_seed)
         except RuntimeError as e:
             self._initialized = False
+            self._seed = None
             raise SimulationError(f"NFsim initialization failed: {e}") from e
         self._initialized = True
         self._seed = used_seed
@@ -913,13 +914,14 @@ class NfsimSession:
 
     @property
     def initialized(self) -> bool:
-        """Whether ``initialize()`` has been called."""
+        """Whether a session is live: the last ``initialize()`` succeeded."""
         return self._initialized
 
     @property
     def seed(self) -> int | None:
         """The integer RNG seed used by ``initialize()``, or ``None``
-        if the session has not been initialized yet."""
+        if the session has not been initialized yet or the last
+        ``initialize()`` failed."""
         return self._seed
 
     @property

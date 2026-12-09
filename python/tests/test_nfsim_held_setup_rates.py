@@ -397,6 +397,7 @@ def test_a_refused_set_param_stops_the_session(data_dir: Path) -> None:
         with pytest.raises(SimulationError, match="setup failed"):
             nf.initialize(seed=1)
         assert not nf.initialized
+        assert nf.seed is None
         not_initialized = "not initialized"
         with pytest.raises(SimulationError, match=not_initialized):
             nf.step_to(5.0)
