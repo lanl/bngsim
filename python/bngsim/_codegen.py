@@ -9501,10 +9501,23 @@ def generate_jacobian_from_model(model) -> str | None:
 # free-symbol check below can see, so it is rejected here by name instead, where
 # the message can say which call blocked the model. Read from the symbolic core
 # rather than re-listed, so the two cannot drift (the #56 lesson).
+#
+# The rate law is parsed with the closed forms of ExprTk's other calls (``sum``,
+# ``avg``, ``mul``, ``log1p``, ``erfc``, ...), so their names are heads too. Left
+# out, ``sum(a, b, c)`` declined the model to the difference quotient where
+# ``a + b + c`` was differentiated, and that quotient is wrong over a narrow bend
+# (issue #1803). ``clamp`` is a bend, a head only where bends are differentiated.
 def _exprtk_call_heads() -> frozenset[str]:
-    from bngsim._jacobian import _ENGINE_SYMPY_FUNCS, _EXPRTK_TO_SYMPY_FUNC
+    import sympy as sp
 
-    return frozenset(_EXPRTK_TO_SYMPY_FUNC) | _ENGINE_SYMPY_FUNCS
+    from bngsim._jacobian import (
+        _ENGINE_SYMPY_FUNCS,
+        _EXPRTK_TO_SYMPY_FUNC,
+        exprtk_closed_form_bindings,
+    )
+
+    closed = frozenset(exprtk_closed_form_bindings(sp)) - {"clamp"}
+    return frozenset(_EXPRTK_TO_SYMPY_FUNC) | _ENGINE_SYMPY_FUNCS | closed
 
 
 # The heads that ``_preprocess_exprtk`` rewrites into a sympy *construct* before
@@ -10283,7 +10296,7 @@ def _functional_rate_law_partials(
     if stray:
         return None, "calls unsupported function(s): " + ", ".join(stray)
 
-    sym_expr = _exprtk_to_sympy(inlined, bends=scope.bends_analytic)
+    sym_expr = _exprtk_to_sympy(inlined, bends=scope.bends_analytic, closed_forms=True)
     if sym_expr is None:
         return None, "could not be parsed for differentiation"
 
@@ -11152,7 +11165,7 @@ def _counter_powers(
         seen.add(frxn["rate_expr"])
         try:
             inlined = _inline_functions(frxn["rate_expr"], scope.func_map)
-            parsed = _exprtk_to_sympy(inlined) if inlined is not None else None
+            parsed = _exprtk_to_sympy(inlined, closed_forms=True) if inlined is not None else None
         except Exception:  # noqa: BLE001 - a law that is not read
             parsed = None
         if parsed is None:
@@ -11243,7 +11256,7 @@ def _functional_comoving_plan(
     def parse_derived(name: str):
         if name not in derived_parsed:
             text = scope.derived_exprs.get(name, "")
-            derived_parsed[name] = _exprtk_to_sympy(text) if text else None
+            derived_parsed[name] = _exprtk_to_sympy(text, closed_forms=True) if text else None
         return derived_parsed[name]
 
     def reads(name: str) -> frozenset[str]:
@@ -11334,7 +11347,7 @@ def _functional_comoving_plan(
         if text not in parsed_laws:
             _check_derivation_deadline(scope.deadline)
             inlined = _inline_functions(text, scope.func_map)
-            parsed = _exprtk_to_sympy(inlined) if inlined is not None else None
+            parsed = _exprtk_to_sympy(inlined, closed_forms=True) if inlined is not None else None
             if parsed is None:
                 return None
             names = {s.name for s in parsed.free_symbols}
@@ -11675,7 +11688,7 @@ def _edge_parameters_by_name(
         if name not in behind:
             behind[name] = found = {name}
             text = scope.derived_exprs.get(name, "") if name in derived_names else ""
-            parsed = _exprtk_to_sympy(text) if text else None
+            parsed = _exprtk_to_sympy(text, closed_forms=True) if text else None
             for sym in () if parsed is None else parsed.free_symbols:
                 read = scope.param_of_alias.get(sym.name, sym.name)
                 if read in scope.param_idx_by_name and read not in found:
@@ -11691,7 +11704,7 @@ def _edge_parameters_by_name(
         seen.add(frxn["rate_expr"])
         try:
             inlined = _inline_functions(frxn["rate_expr"], scope.func_map)
-            parsed = _exprtk_to_sympy(inlined) if inlined is not None else None
+            parsed = _exprtk_to_sympy(inlined, closed_forms=True) if inlined is not None else None
             if parsed is None:
                 raise ValueError("a rate law that is not read")
             if not {symbol.name for symbol in parsed.free_symbols} & clocks:
