@@ -5051,13 +5051,18 @@ PYBIND11_MODULE(_bngsim_core, m) {
                        &bngsim::SteadyStateOptions::force_sparse_linear_solver)
         .def_readwrite("codegen_so_path", &bngsim::SteadyStateOptions::codegen_so_path)
         // Issue #2225 — the library at codegen_so_path, kept loaded by the caller.
+        // std::optional, so the generated stub says it may be None, as it may.
         .def_property(
             "codegen_library",
-            [](const bngsim::SteadyStateOptions &self) {
+            [](const bngsim::SteadyStateOptions &self)
+                -> std::optional<std::shared_ptr<bngsim::LoadedLibrary>> {
+                if (!self.codegen_library)
+                    return std::nullopt;
                 return std::const_pointer_cast<bngsim::LoadedLibrary>(self.codegen_library);
             },
-            [](bngsim::SteadyStateOptions &self, std::shared_ptr<bngsim::LoadedLibrary> lib) {
-                self.codegen_library = std::move(lib);
+            [](bngsim::SteadyStateOptions &self,
+               std::optional<std::shared_ptr<bngsim::LoadedLibrary>> lib) {
+                self.codegen_library = lib ? std::move(*lib) : nullptr;
             })
         .def_readwrite("codegen_c_source", &bngsim::SteadyStateOptions::codegen_c_source)
         .def_readwrite("sensitivity_params", &bngsim::SteadyStateOptions::sensitivity_params)
