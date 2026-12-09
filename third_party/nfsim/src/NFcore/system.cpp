@@ -744,9 +744,21 @@ void System::prepareForSimulation()
 
 
   	//prep each molecule type for the simulation
-  	for( molTypeIter = allMoleculeTypes.begin(); molTypeIter != allMoleculeTypes.end(); molTypeIter++ ) {
-  		(*molTypeIter)->prepareForSimulation();
+  	//
+  	// Each molecule type counts its molecules into the observables one at a
+  	// time, so every count but the last is of no state the system is in: no
+  	// rate that reads an observable is computed from one. recompute_A_tot()
+  	// below computes every rate from the counted state (RuleWorld/nfsim#162).
+  	beginDeferredFiringPropensityUpdates();
+  	try {
+  		for( molTypeIter = allMoleculeTypes.begin(); molTypeIter != allMoleculeTypes.end(); molTypeIter++ ) {
+  			(*molTypeIter)->prepareForSimulation();
+  		}
+  	} catch (...) {
+  		dropDeferredFiringPropensityUpdates();
+  		throw;
   	}
+  	dropDeferredFiringPropensityUpdates();
 	
 
   	//cout<<"here 7..."<<endl;
@@ -929,6 +941,12 @@ void System::endDeferredFiringPropensityUpdates()
 		double new_a = (*it)->update_a();
 		a_tot = selector->update(*it, old_a, new_a);
 	}
+	heldFiringReactions.clear();
+}
+
+void System::dropDeferredFiringPropensityUpdates()
+{
+	deferringFiringPropensityUpdates = false;
 	heldFiringReactions.clear();
 }
 

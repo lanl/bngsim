@@ -1,0 +1,43 @@
+# GH #2236: the count of X(s~P) read as a difference of two observables,
+# Xtot - Xu. NFsim counts a molecule into its observables one at a time, in the
+# order they are declared, and recomputed each rate that reads one at each
+# count. An X(s~U) is counted in Xu before Xtot, so between the two gB() is
+# kb*(Xtot - Xu) = -kb wherever no X is phosphorylated; Xu_last comes after
+# Xtot, so gC() is -kb between the two when an X(s~U) is taken out. Neither
+# rate is negative at any state the model is in. Setup counts the 10 seed
+# X(s~U) in, so NFsim refused the model there; add_species() and
+# remove_species() refused an X(s~U) added or taken out with no X(s~P), with
+# some of the molecules already in or out.
+begin model
+begin parameters
+  kb 0.1
+  kp 1
+end parameters
+begin molecule types
+  X(s~U~P)
+  B()
+  C()
+end molecule types
+begin seed species
+  X(s~U) 10
+  B() 100
+  C() 100
+end seed species
+begin observables
+  Molecules Xu X(s~U)
+  Molecules Xtot X()
+  Molecules Xu_last X(s~U)
+  Molecules B B()
+  Molecules C C()
+end observables
+begin functions
+  gB() kb*(Xtot - Xu)
+  gC() kb*(Xtot - Xu_last)
+end functions
+begin reaction rules
+  X(s~U) -> X(s~P) kp
+  B() -> 0 gB()
+  C() -> 0 gC()
+end reaction rules
+end model
+writeXML()

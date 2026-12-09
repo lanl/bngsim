@@ -440,6 +440,16 @@ namespace NFcore
 						&& noteHeldFiringPropensityUpdate(r);
 			}
 			void endDeferredFiringPropensityUpdates();
+			/* Setup counts the seed molecules into the observables one at a
+			 * time (MoleculeType::prepareForSimulation), and a restore takes
+			 * every molecule out of them one at a time before setup counts the
+			 * saved ones back (SystemSnapshot::restore). Those counts are of no
+			 * state the system is in either: kb*(A - thr) is negative at A = 1,
+			 * and a model that starts at A = 100 and thr = 50 was refused there
+			 * (RuleWorld/nfsim#162). Both hold the same updates. Setup computes
+			 * every rate from the counted state (recompute_A_tot()), so its
+			 * hold ends here, without computing what it held. */
+			void dropDeferredFiringPropensityUpdates();
 
 
 

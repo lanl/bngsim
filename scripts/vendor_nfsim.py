@@ -650,6 +650,31 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-setup-held-rates",
+        "kind": "local",
+        "status": (
+            "Hold the update of a rate that reads an observable while setup counts the "
+            "seed molecules into the observables one at a time, and while a restore "
+            "takes every molecule out of them one at a time before setup counts the "
+            "saved ones back, as bngsim/carry-hold-observable-rates holds it while a "
+            "firing is applied. Setup computes every rate from the counted state "
+            "(recompute_A_tot), so its hold ends without computing what it held. "
+            "Before, B() -> 0 at kb*(A - thr) with A = 100 and thr = 50, +5 for the "
+            "whole run, was refused at setup, where it was checked at A = 1 (-4.9), "
+            "and a restore was refused wherever the rate is negative at a smaller "
+            "count than the state restored (GH #2236; RuleWorld/nfsim#162, filed with "
+            "a standalone reproduction). Drop it when the base takes upstream's fix."
+        ),
+        "commits": [
+            {
+                "commit": "14ef4c6eaa21487296e92d0a13d5408307287956",
+                "summary": (
+                    "bngsim: hold a rate that reads an observable while setup counts molecules"
+                ),
+            },
+        ],
+    },
 )
 
 SUMMARY_PREVIEW_LIMIT = 12

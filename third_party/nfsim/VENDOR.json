@@ -2,16 +2,16 @@
   "name": "NFsim",
   "vendored_path": "bngsim/third_party/nfsim",
   "source": {
-    "local_checkout": "/tmp/nfsim-vendor-candidate",
+    "local_checkout": "/private/tmp/nfsim-vendor-candidate",
     "upstream_remote": "https://github.com/RuleWorld/nfsim.git",
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
     "branch_or_ref": "bngsim/vendor",
-    "commit": "fae25bbaf4fbb56ba6dcc2a68cde4617af14fe4f",
+    "commit": "14ef4c6eaa21487296e92d0a13d5408307287956",
     "base_ref": "origin/master",
     "base_commit": "1a54f38701ab2213de831f9ba272cbb14f7c371f"
   },
-  "imported_at_utc": "2026-12-04T20:33:49+00:00",
+  "imported_at_utc": "2026-12-09T07:28:12+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -314,6 +314,17 @@
         {
           "commit": "fae25bbaf4fbb56ba6dcc2a68cde4617af14fe4f",
           "summary": "bngsim: draw reactant picks from the System's generator"
+        }
+      ]
+    },
+    {
+      "topic": "bngsim/carry-setup-held-rates",
+      "kind": "local",
+      "status": "Hold the update of a rate that reads an observable while setup counts the seed molecules into the observables one at a time, and while a restore takes every molecule out of them one at a time before setup counts the saved ones back, as bngsim/carry-hold-observable-rates holds it while a firing is applied. Setup computes every rate from the counted state (recompute_A_tot), so its hold ends without computing what it held. Before, B() -> 0 at kb*(A - thr) with A = 100 and thr = 50, +5 for the whole run, was refused at setup, where it was checked at A = 1 (-4.9), and a restore was refused wherever the rate is negative at a smaller count than the state restored (GH #2236; RuleWorld/nfsim#162, filed with a standalone reproduction). Drop it when the base takes upstream's fix.",
+      "commits": [
+        {
+          "commit": "14ef4c6eaa21487296e92d0a13d5408307287956",
+          "summary": "bngsim: hold a rate that reads an observable while setup counts molecules"
         }
       ]
     }

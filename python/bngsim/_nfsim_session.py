@@ -583,6 +583,10 @@ class NfsimSession:
         ------
         ValueError
             If *count* is not positive.
+        SimulationError
+            If NFsim refuses the edit: past the molecule limit, or at a rate
+            law negative at the state the edit leaves. It raised a bare
+            ``RuntimeError`` before, where :meth:`add_species` raised this.
         """
         self._require_initialized()
         self._refuse_edit_of_constant_reads("add_molecules", mol_type)
@@ -592,7 +596,10 @@ class NfsimSession:
                 f"count must be positive, got {count}. "
                 "Use remove_species() for exact species removal."
             )
-        self._core.add_molecules(mol_type, count)
+        try:
+            self._core.add_molecules(mol_type, count)
+        except RuntimeError as e:
+            raise SimulationError(f"NFsim add_molecules failed: {e}") from e
 
     def get_species_count(self, pattern: str) -> int:
         """Get the current count of an exact BNGL species pattern.
