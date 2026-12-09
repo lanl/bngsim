@@ -608,6 +608,12 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "vendored SUNDIALS every CI leg builds draws both, so a leg that skips has "
         "broken: local-only",
     ),
+    (
+        "a derivation budget is not judged on an xdist worker",
+        _ANYWHERE,
+        "issue #2252: the budget is seconds by the wall, and a run on one worker per "
+        "core stretches those whatever the derivation costs; a serial run judges it",
+    ),
     # Missing .net / .xml fixtures. Deliberately last and deliberately narrow:
     # this is the category that rots silently, so it matches the exact phrasings
     # in use rather than a blanket "not found".

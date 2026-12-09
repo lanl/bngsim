@@ -447,8 +447,13 @@ _B469 = Path("parity_checks/rr_parity/models/BIOMD0000000469/BIOMD0000000469_url
 )
 def test_biomd469_prints_its_biomass_law_once_and_compiles_a_correct_jacobian(monkeypatch):
     """19.2 MB of Jacobian before, 18.1 MB of it the biomass law's 65 column
-    derivatives once per carrier; under 1 MB after, and still right."""
+    derivatives once per carrier; under 1 MB after, and still right.
+
+    The budget is off: this is about what is printed, and under the default 20 s
+    by the wall a busy machine loses the Jacobian before anything is (issue
+    #2252). test_jacobian_shared_rate_law_cache holds the model to its budget."""
     _clear_env(monkeypatch)
+    monkeypatch.setenv("BNGSIM_JAC_DERIV_BUDGET_S", "inf")
     m = bngsim.Model.from_sbml(str(_B469))
     assert m.prepare_analytical_jacobian() is True, m.analytical_jacobian_status
     carriers = _carriers(m)[(False, "r_2584/cell")]
