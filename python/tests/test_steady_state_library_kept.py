@@ -97,6 +97,10 @@ def _loads() -> int:
 
 
 def _releases() -> int:
+    # Garbage first. A library an earlier test on this worker left in a
+    # reference cycle goes at the next collection, and when that came inside
+    # the span a test counts, it counted as one more release.
+    gc.collect()
     return _LOADED.releases()
 
 
