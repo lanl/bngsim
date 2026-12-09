@@ -727,10 +727,26 @@ class TestNonDifferentiableConstructs:
         # re/im — 62 s for a single dAbs on BIOMD0000000385. The steps' twins
         # differentiate as constants, so several over several observables cost
         # nothing.
+        #
+        # The clock starts after one derivation of another law. The first in a
+        # process makes sympy load what it loads on first use (its parser, its
+        # printers, the modules a derivative pulls in), and that load, not the
+        # derivation, was most of what the limit measured: 22 ms of a 26 ms
+        # call here, and 1.13 s on a loaded runner. The law is another one so
+        # that nothing sympy or bngsim keeps of it answers the timed call.
+        #
+        # And the clock counts this process's own seconds. With every core
+        # asked for four times over, the 4 ms that are left took up to 0.27 s
+        # by the wall, waiting for a core, and under 0.01 s by this clock. The
+        # cost guarded against is sympy's own work, which this clock counts.
+        J._load_derivation_modules()
+        assert J.build_per_observable_terms("k*floor(A - 2*B)*A", {}, {"A", "B"}, {"k"}) == [
+            ("A", "k*floor(A - 2*B)")
+        ]
         expr = "k*sign(A*B + A/B) + sign(B*B - A) + sign(A + B)"
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         assert J.build_per_observable_terms(expr, {}, {"A", "B"}, {"k"}) == []
-        assert time.perf_counter() - t0 < 1.0
+        assert time.process_time() - t0 < 1.0
 
 
 class TestUnevaluatedDerivativeIsNotEmittable:
