@@ -1,0 +1,18 @@
+# Created by BioNetGen 2.9.3
+begin parameters
+    1 k   1  # Constant
+    2 X0  1000  # Constant
+end parameters
+begin functions
+    1 ft() k*(1+(0*time()))
+end functions
+begin species
+    1 A(b!1,s~0).B(a1!1,a2) X0
+    2 A(b!1,s~1).B(a1!1,a2) 0
+end species
+begin reactions
+    1 1 2 ft #R
+end reactions
+begin groups
+    1 A1                   2
+end groups

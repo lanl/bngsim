@@ -1,0 +1,33 @@
+# A MatchOnce reactant RuleMonkey runs, and species that would let a complex
+# hold two matches of it (bngsim issue #1525, RuleMonkey issue #153).
+#
+# R flips each A bound to a B at k: B(a2) is free in every seed species, and
+# no rule binds it, so no complex holds two A, and A1(t) = X0*(1 - exp(-k*t)).
+# The trimer A(b!1,s~0).B(a1!1,a2!2).A(b!2,s~0) holds two matches of R's
+# pattern, so RuleMonkey 3.14.0 refuses it when a session adds it, sets its
+# count, or loads a saved state that holds it. The rate reads the clock, so a
+# session's unset start can move to the first segment's start.
+begin model
+begin parameters
+  k   1
+  X0  1000
+end parameters
+begin molecule types
+  A(b,s~0~1)
+  B(a1,a2)
+end molecule types
+begin seed species
+  A(b!1,s~0).B(a1!1,a2)  X0
+end seed species
+begin observables
+  Molecules A1 A(s~1)
+end observables
+begin functions
+  ft() = k*(1 + 0*time())
+end functions
+begin reaction rules
+  R: {MatchOnce}A(b!+,s~0) -> A(b!+,s~1) ft()
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

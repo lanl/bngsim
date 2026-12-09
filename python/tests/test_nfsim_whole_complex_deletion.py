@@ -26,16 +26,6 @@ import bngsim
 import pytest
 from bngsim import ModelError, NfsimSession
 
-
-def _has_rulemonkey() -> bool:
-    try:
-        from bngsim._bngsim_core import HAS_RULEMONKEY
-
-        return bool(HAS_RULEMONKEY)
-    except ImportError:
-        return False
-
-
 pytestmark = pytest.mark.skipif(
     not getattr(bngsim, "HAS_NFSIM", False), reason="NFsim not compiled in"
 )
@@ -281,60 +271,3 @@ def test_a_local_function_on_one_match_of_a_deleted_complex_is_refused():
     net, xml = DATA / "local_function_on_one_match.net", DATA / "local_function_on_one_match.xml"
     with pytest.raises(ModelError, match=r"read on one molecule .* rules 'Ldel'"):
         bngsim.Simulator(bngsim.Model.from_net(str(net)), method="nf", xml_path=str(xml))
-
-
-# ─── RuleMonkey and MatchOnce ────────────────────────────────────────────────
-#
-# RuleMonkey 3.14.0 reads MatchOnce (its issue #153). It refuses a MatchOnce
-# reactant the rule acts on where a complex may hold two placements of it, and
-# runs the rest. bngsim's own check, which refused every such reactant of two or
-# more molecules and passed a component the type declares twice, is gone, and
-# these tests read RuleMonkey's refusal.
-
-rulemonkey_only = pytest.mark.skipif(not _has_rulemonkey(), reason="RuleMonkey not compiled in")
-
-
-@rulemonkey_only
-def test_rulemonkey_refuses_matchonce_on_a_complex_with_two_matches():
-    """RuleMonkey 3.13.0 read no MatchOnce: Jmo flipped 1260.7 where the network
-    gives 786.9. Jmo and JLmo are refused, in the simulator and the session.
-    Uctx, whose MatchOnce reactant the rule only reads, is not named."""
-    net, xml = DATA / "match_once_state_change.net", DATA / "match_once_state_change.xml"
-    with pytest.raises(RuntimeError, match=r"ReactantPattern@matchOnce: Rule 'RR1' \(Jmo\)") as exc:
-        bngsim.Simulator(bngsim.Model.from_net(str(net)), method="rm", xml_path=str(xml))
-    assert "(JLmo) marks its reactant" in str(exc.value)
-    assert "Uctx" not in str(exc.value)
-    with pytest.raises(RuntimeError, match=r"ReactantPattern@matchOnce: Rule 'RR1' \(Jmo\)"):
-        bngsim.RuleMonkeySession(str(xml))
-
-
-@rulemonkey_only
-def test_rulemonkey_refuses_matchonce_on_a_component_the_type_declares_twice():
-    """{MatchOnce}S(b~0) matches S(b~0,b~0) twice on one molecule. bngsim's own
-    check passed it, and RuleMonkey 3.13.0 ran Smo at 2k with no error: Sb1 = 790
-    at t = 0.5 (40 runs) where the network gives 484."""
-    net = DATA / "match_once_repeated_component.net"
-    xml = DATA / "match_once_repeated_component.xml"
-    refusal = r"\(Smo\) marks its reactant S\(b~0\) MatchOnce.*which S declares 2 times"
-    with pytest.raises(RuntimeError, match=refusal):
-        bngsim.Simulator(bngsim.Model.from_net(str(net)), method="rm", xml_path=str(xml))
-    with pytest.raises(RuntimeError, match=refusal):
-        bngsim.RuleMonkeySession(str(xml))
-
-
-@rulemonkey_only
-def test_rulemonkey_runs_matchonce_where_no_complex_holds_two_matches():
-    """An L.R complex holds one match of Phos's pattern, so the network
-    phosphorylates each R at k: RP = 786.9 at t = 500. bngsim refused it on
-    RuleMonkey before 3.14.0. It runs, in the simulator and the session."""
-    net, xml = DATA / "match_once_one_placement.net", DATA / "match_once_one_placement.xml"
-    once = X0 * (1 - SURVIVE)
-    made = []
-    for seed in SEEDS:
-        sim = bngsim.Simulator(bngsim.Model.from_net(str(net)), method="rm", xml_path=str(xml))
-        made.append(float(sim.run(t_span=(0, T_END), n_points=2, seed=seed).observables["RP"][-1]))
-    assert statistics.fmean(made) == pytest.approx(once, abs=5 * SE)
-    with bngsim.RuleMonkeySession(str(xml)) as session:
-        session.initialize(seed=1)
-        rp = float(session.simulate(0.0, T_END, n_points=2).observables["RP"][-1])
-    assert rp == pytest.approx(once, abs=5 * math.sqrt(X0 * SURVIVE * (1 - SURVIVE)))

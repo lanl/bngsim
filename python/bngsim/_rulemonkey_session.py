@@ -14,6 +14,7 @@ from typing import Any, NoReturn
 from bngsim import _notices
 from bngsim._exceptions import (
     BngsimError,
+    ModelError,
     ParameterError,
     RuleMonkeyWarning,
     SimulationError,
@@ -47,6 +48,25 @@ def warn_rulemonkey_diagnostics(core: Any, stacklevel: int = 1) -> None:
             code="rulemonkey.unsupported",
             stacklevel=stacklevel + 1,
         )
+
+
+#: The start of the message the core raises when RuleMonkey refuses a model at
+#: load (src/rulemonkey_simulator.cpp, reject_unsupported_errors).
+_RULEMONKEY_REFUSAL = "RuleMonkey cannot honor this BNG XML"
+
+
+def load_rulemonkey(core_cls: Any, xml_path: str) -> Any:
+    """``core_cls(xml_path)``, with RuleMonkey's refusal of a model it cannot
+    run, such as a ``MatchOnce`` reactant a complex may hold twice, raised as
+    the :class:`ModelError` bngsim's own refusals are: a traceback-free error
+    with code ``model.error`` from the command line. Any other failure is
+    raised as it was."""
+    try:
+        return core_cls(xml_path)
+    except RuntimeError as e:
+        if isinstance(e, BngsimError) or not str(e).startswith(_RULEMONKEY_REFUSAL):
+            raise
+        raise ModelError(str(e)) from e
 
 
 def _require_whole_state(path: str | Path) -> None:
@@ -155,9 +175,9 @@ class RuleMonkeySession:
             from bngsim._rulemonkey_clock import offset_clock_xml
 
             with offset_clock_xml(self._xml_path) as rm_xml:
-                self._core = RuleMonkeySimulator(rm_xml)
+                self._core = load_rulemonkey(RuleMonkeySimulator, rm_xml)
         else:
-            self._core = RuleMonkeySimulator(self._xml_path)
+            self._core = load_rulemonkey(RuleMonkeySimulator, self._xml_path)
         warn_rulemonkey_diagnostics(self._core, stacklevel=2)
         if molecule_limit is not None:
             self._core.set_molecule_limit(int(molecule_limit))
@@ -567,11 +587,13 @@ class RuleMonkeySession:
         count = round_half_up(count)
         if count <= 0:
             raise UsageError(f"count must be positive, got {count}")
-        self._start_unset = False
         try:
             self._core.add_species(pattern, count)
         except RuntimeError as e:
             raise SimulationError(f"RuleMonkey add_species failed: {e}") from e
+        # After the call: one RuleMonkey refuses changes nothing, and leaves
+        # an unset start as it was (see _place_segment).
+        self._start_unset = False
 
     def remove_species(self, pattern: str, count: int) -> None:
         """Remove exact BNGL species instances from the live RuleMonkey session.
@@ -609,11 +631,13 @@ class RuleMonkeySession:
         count = round_half_up(count)
         if count < 0:
             raise UsageError(f"count must be nonnegative, got {count}")
-        self._start_unset = False
         try:
             self._core.set_species_count(pattern, count)
         except RuntimeError as e:
             raise SimulationError(f"RuleMonkey set_species_count failed: {e}") from e
+        # After the call: one RuleMonkey refuses changes nothing, and leaves
+        # an unset start as it was (see _place_segment).
+        self._start_unset = False
 
     def evaluate(self, expr: str, overrides: dict[str, float] | None = None) -> float:
         """Evaluate a BNG expression against the live session's current state.
