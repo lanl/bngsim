@@ -349,14 +349,14 @@ def test_a_wrong_place_is_told_by_the_colours_not_by_going_on(monkeypatch):
     # An 8x8 lattice against one bonded otherwise: every place tried for the
     # first molecule is wrong, and refinement says so by a colour that holds
     # more nodes of one complex than of the other. Without that, each place
-    # is followed to its end, at many times the work (in steps, which no
-    # machine's load changes).
+    # is followed further, at more than twice the work: 165,826 steps with
+    # it and 362,562 without (steps, which no machine's load changes).
     rng = random.Random(8)
     a = parse(_spelled(_lattice(8), 64))
     b = parse(_spelled(_lattice(8, shift=1), 64, rng))
     work = _species_graph._Work()
     assert not same_species(a, b, work)
-    assert work.limit - work.left < 400_000
+    assert work.limit - work.left < 250_000
 
 
 def _sixteen(joined) -> Edges:
