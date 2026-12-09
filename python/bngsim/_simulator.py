@@ -5738,7 +5738,7 @@ class Simulator:
             # What the non-finite retry put back goes on with the trajectory,
             # which the next run_until step continues (issue #1826): without
             # it, legs between intervene() calls read V(40) = -93.56 where one
-            # run reads -69.84. restore() then puts the snapshot's own in.
+            # run reads -69.95. restore() then puts the snapshot's own in.
             if isinstance(old, CvodeSimulator):
                 self._sim.set_trajectory_clamp_kept(old.trajectory_clamp_kept())
         elif self._method in ("ssa", "psa"):

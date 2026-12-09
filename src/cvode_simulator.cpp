@@ -2920,7 +2920,9 @@ static const char *spare_at_pole(CvodeUserData *data, N_Vector y, const double *
 
 // spare_at_pole's own_falls for a Jacobian's callers, which hold no derivative:
 // whether slot `i`'s own derivative is below 0 at `x`, read once from the model.
-// Only a slot already far below 0 with an infinite row of its own asks.
+// Only a slot already far below 0 asks: one with an infinite row of its own,
+// or one read with the others at the joint reading of species carried out
+// together.
 static bool own_derivative_falls(CvodeUserData *data, sunrealtype t, const double *x,
                                  std::size_t i) {
     std::vector<double> f(static_cast<std::size_t>(data->model->n_species()));
