@@ -117,7 +117,10 @@ def test_a_tag_the_changed_molecules_do_not_fix_is_refused(method, label):
     with pytest.raises(ModelError) as exc:
         _simulator(REFUSED, method)
     message = str(exc.value)
-    assert message.startswith(f"{label} cannot run a rule whose rate law is a local function")
+    assert message.startswith(
+        f"{label} cannot run a rule whose rate law is a local function tagged on a molecule"
+        " the rule does not change, where"
+    )
     for rule, molecule in REFUSED_RULES:
         assert f"rule '{rule}' ({molecule}%x)" in message
     assert "first molecule" not in message
@@ -190,6 +193,23 @@ def test_a_pattern_that_leaves_the_other_copy_unlisted_is_reported(tmp_path):
         assert context_tags_on_two_molecules(FIXED.with_suffix(".xml"), backend) == []
 
 
+def test_a_component_of_an_undeclared_molecule_type_is_never_fixed(tmp_path):
+    """C2's P2 declares c once, which fixes the tagged Q2. With P2's molecule
+    type removed from the XML, the count of c is unknown, and C2 is reported
+    rather than passed."""
+    import re
+
+    from bngsim._network_free_checks import context_tags_on_two_molecules
+
+    xml = FIXED.with_suffix(".xml").read_text()
+    stripped, n = re.subn(r'<MoleculeType id="P2">.*?</MoleculeType>', "", xml, flags=re.S)
+    assert n == 1
+    path = tmp_path / "undeclared.xml"
+    path.write_text(stripped)
+    for backend in ("nfsim", "rulemonkey"):
+        assert context_tags_on_two_molecules(path, backend) == [("C2", "x", "Q2", False, False)]
+
+
 @pytest.mark.skipif(not _has("HAS_NFSIM"), reason="NFsim not compiled in")
 def test_nfsim_refuses_a_pattern_whose_first_molecule_is_not_fixed():
     """W1 tags the whole pattern B(a!1).A(b!1,s~0), whose first molecule, B, the
@@ -201,7 +221,10 @@ def test_nfsim_refuses_a_pattern_whose_first_molecule_is_not_fixed():
     with pytest.raises(ModelError) as exc:
         _simulator(FIRST, "nf")
     message = str(exc.value)
-    assert message.startswith("NFsim (method='nf' / 'nf_reject') cannot run a rule")
+    assert message.startswith(
+        "NFsim (method='nf' / 'nf_reject') cannot run a rule whose rate law is a local"
+        " function tagged on a molecule the rule does not change or on a whole pattern,"
+    )
     for item in FIRST_ITEMS:
         assert item in message
     assert "Writing a changed molecule first does both." in message

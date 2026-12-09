@@ -855,7 +855,8 @@ def _fixed_molecules(
 
     A component's match is fixed when it is in *known*, when its bond partner's
     is, or when its molecule's is and the pattern lists every copy of its name
-    on that molecule, all but this one free (``numberOfBonds="0"``) or fixed. A
+    on that molecule, all but this one free (``numberOfBonds="0"``) or fixed; a
+    component its molecule type does not declare is never fixed that way. A
     molecule's match is fixed when it is a seed or one of its components' is."""
     owner: dict[str, str] = {}
     copies: dict[str, dict[str, list[str]]] = {}  # molecule -> name -> its listed copies
@@ -885,7 +886,8 @@ def _fixed_molecules(
             types = declared.get(molecules[mid].get("name") or "", {})
             for name, ids in copies[mid].items():
                 open_ = [c for c in ids if c not in free and c not in comps]
-                if len(open_) == 1 and len(ids) >= types.get(name, 1):
+                declared_n = types.get(name)  # unknown: never fixed this way
+                if len(open_) == 1 and declared_n is not None and len(ids) >= declared_n:
                     comps.add(open_[0])
         grew = (len(fixed), len(comps)) != size
     return fixed
@@ -923,7 +925,7 @@ def context_tags_on_two_molecules(
     (:func:`_fixed_molecules`, from the changed molecules and the components
     the rule operates on). That passes a single component (``A(c!1,s~0).B%x(a!1)``),
     the other copies listed free (``A(b!1,b,s~0).B%x(a!1)``), and the other
-    copy in a bond the rule breaks (``R%x(s!1).L(s!1,s!2).R(s!2,s)``), and reports
+    copy in a bond the rule breaks (``R%x(s!1).L(s!1,s!2).T(s!2)``), and reports
     a bond from a component declared twice, a molecule joined only by ``.``, a
     wildcard bond. A tag in a reactant the rule does not change is counted once
     per complex by both engines and is not reported.
@@ -1017,10 +1019,11 @@ def refuse_context_tags(xml_path: str | Path, backend: str) -> None:
         if any(whole or ahead for *_, whole, ahead in found)
         else ""
     )
+    whole_pattern = " or on a whole pattern" if any(w for *_, w, _ in found) else ""
     raise ModelError(
         f"{label} cannot run a rule whose rate law is a local function tagged on a "
-        "molecule the rule does not change, where it counts or prices the places the rule "
-        "acts otherwise than BioNetGen's network: "
+        f"molecule the rule does not change{whole_pattern}, where it counts or prices the "
+        "places the rule acts otherwise than BioNetGen's network: "
         + ", ".join(item(*f) for f in found)
         + f". The network makes one reaction for each place such a rule acts and prices "
         f"it at one match of the tag; {engine} counts and prices each match, so the rule "

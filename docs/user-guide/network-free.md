@@ -258,7 +258,7 @@ The tagged molecule is fixed when a chain of the pattern's bonds reaches it from
 a changed molecule, and each bond leaves a component its molecule type declares
 once, a component the rule changes, or one whose other copies the pattern lists
 free (`A(b!1,b,s~0).B%x(a!1)`) or the rule changes
-(`R%x(s!1).L(s!1,s!2).R(s!2,s)`, where the rule breaks the bond on L's other s).
+(`R%x(s!1).L(s!1,s!2).T(s!2)`, where the rule breaks the bond on L's other s).
 A tagged molecule joined to the pattern only by `.`, or reached through any
 other component declared twice, is refused. The test reads only the patterns
 and the molecule types, so it refuses some rules that no species in the model
