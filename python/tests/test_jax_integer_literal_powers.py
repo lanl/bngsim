@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from bngsim._jax_rhs import _jax_numeric_literals_as_floats, _translate_expr_jax
+from bngsim._jax_rhs import _expr_to_jax, _jax_names
 
 
 def test_integer_literal_powers_translate_to_float_arithmetic():
-    translated = _translate_expr_jax(
-        "k*((1500^6)+Atot)/(1500^6)", {"k": 0}, {"Atot": 0}, set(), []
-    )
-    assert translated == "params[0]*((1500.0**6.0)+obs[0])/(1500.0**6.0)"
+    refs, scalars = _jax_names({"k": 0}, {"Atot": 0}, set())
+    translated = _expr_to_jax("k*((1500^6)+Atot)/(1500^6)", refs, scalars)
+    assert translated == "params[0]*(1500.0**6.0+obs[0])/1500.0**6.0"
 
 
 @pytest.mark.parametrize(
@@ -22,13 +21,17 @@ def test_integer_literal_powers_translate_to_float_arithmetic():
     ],
 )
 def test_integer_rewrite_preserves_other_numeric_forms_and_strings(expr, expected):
-    assert _translate_expr_jax(expr, {}, {}, set(), []) == expected
+    assert _expr_to_jax(expr, {}, frozenset()) == expected
 
 
 def test_integer_rewrite_does_not_touch_digits_inside_quoted_strings():
-    assert _jax_numeric_literals_as_floats("tfun('dose1500.dat', x)+2") == (
-        "tfun('dose1500.dat', x)+2.0"
-    )
+    # A table function is refused by name; its quoted file name is not read as
+    # a numeric literal or identifier.
+    from bngsim._expr_tree import TableFunction, parse
+
+    node = parse("tfun('dose1500.dat', x)+2", symbols=frozenset({"x"}))
+    assert isinstance(node.left, TableFunction)
+    assert node.left.file == "dose1500.dat"
 
 
 NET = """begin parameters

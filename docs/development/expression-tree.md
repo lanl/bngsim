@@ -10,8 +10,8 @@ ExprTk text (#1918, phase 2.1 of
 rate-law text that the rest of phase 2 moves every backend onto: the generated C
 (#1919), JAX (#1920), the interpreter (#1921) and SymPy (#2047). #1922's
 [switch table](switch-table.md) is a pass over it. **The generated C**
-(#1919, [below](#the-generated-c)) **and the interpreter** (#1921,
-[below](#the-interpreter)) **read it**; JAX and SymPy do not yet.
+(#1919, [below](#the-generated-c)), **JAX** (#1920), **and the interpreter** (#1921,
+[below](#the-interpreter)) **read it**; SymPy does not yet.
 
 ## Why one tree
 
@@ -371,7 +371,7 @@ third rows have moved since.
 | reader | what it reads | moves in |
 |---|---|---|
 | `_codegen`: `_translate_expr_to_c`, `_replace_power_op`, `_floatify_int_literals`, `_replace_if_calls`, `_replace_engine_calls`, `_double_valued_logic`, their bracket matchers | ExprTk to C | moved in #1919: `_expr_c` prints the C from the tree, and these are deleted |
-| `_jax_rhs`: `_translate_expr_jax`, `_fold_minmax`, `_split_top_level_ops`, `_regroup_for_python`, `_flatten_if_chains`, `_booleans_as_doubles` | ExprTk to JAX | #1920 |
+| `_jax_rhs`: `_translate_expr_jax`, `_fold_minmax`, `_split_top_level_ops`, `_regroup_for_python`, `_flatten_if_chains`, `_booleans_as_doubles` | ExprTk to JAX | moved in #1920: `_expr_jax` prints the JAX Python from the tree, and these are deleted |
 | `src/expression.cpp`: `strip_empty_parens`, `remap_expression`, `replace_logical_operators`, `exact_literals`, `call_before_bracket`, the residuals' `GroupSharer`; `net_file_loader.cpp`'s `tfun(...)` reader | the interpreter's text | moved in #1921: ExprTk compiles what `_expr_engine` prints, and the first five are the reading of a program without Python only; the residuals, `GroupSharer` and the `tfun(...)` reader read printed text ([above](#the-interpreter)) |
 | `_jacobian`: `_preprocess_exprtk`, `_exprtk_to_sympy`, `sympy_to_exprtk`, `sympy_to_c`, `_inline_functions`; `_codegen`: `_rewrite_logicals`, `_translate_bngl_if_to_piecewise`, `_preprocess_derived_expr`, `_prepare_derived_expr`, and the passes they share with the JAX side and the SBML writer (`_normalize_exprtk_operators`, `_insert_implicit_products`, `_spell_mod`); `_saturable_jacobian`'s parser and `emit_exprtk` | ExprTk to and from SymPy | #2047 |
 | `_switch_sensitivity`'s condition scanners (about 30), `_clock_scan`, `_parameter_kinks`, `_smooth_pulses` | conditions, clocks, kinks | #1922's [switch table](switch-table.md) lists the switches off the tree; phase 3 reads it in their place, and phase 5 deletes the crossing solvers |

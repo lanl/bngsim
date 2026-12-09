@@ -26,7 +26,7 @@ import io
 
 import numpy as np
 import pytest
-from bngsim._jax_rhs import _translate_expr_jax
+from bngsim._jax_rhs import _expr_to_jax, _jax_names
 
 try:  # JAX is an optional extra
     import jax  # noqa: F401
@@ -40,7 +40,8 @@ OBS = {"B": 0}
 
 
 def _t(expr: str) -> str:
-    return _translate_expr_jax(expr, PARAMS, OBS, set(), [])
+    refs, scalars = _jax_names(PARAMS, OBS, set())
+    return _expr_to_jax(expr, refs, scalars)
 
 
 # ── The names that now translate ─────────────────────────────────────────────
@@ -107,12 +108,12 @@ def test_every_reserved_name_translates_or_is_one_of_the_refused():
 @pytest.mark.parametrize(
     "expr, want",
     [
-        ("max(B,k1,2)", "jnp.maximum(jnp.maximum(obs[0],params[0]),2.0)"),
-        ("min(B,k1,2,3)", "jnp.minimum(jnp.minimum(jnp.minimum(obs[0],params[0]),2.0),3.0)"),
+        ("max(B,k1,2)", "jnp.maximum(jnp.maximum(obs[0], params[0]), 2.0)"),
+        ("min(B,k1,2,3)", "jnp.minimum(jnp.minimum(jnp.minimum(obs[0], params[0]), 2.0), 3.0)"),
         ("max(B)", "(obs[0])"),
         (
             "max(B, min(k1,B,3))",
-            "jnp.maximum(obs[0], jnp.minimum(jnp.minimum(params[0],obs[0]),3.0))",
+            "jnp.maximum(obs[0], jnp.minimum(jnp.minimum(params[0], obs[0]), 3.0))",
         ),
         # a binary call is left exactly as written, spaces and all
         ("max(B, k1)", "jnp.maximum(obs[0], params[0])"),
@@ -170,12 +171,11 @@ def test_a_quoted_file_name_is_not_read_as_identifiers():
 def test_a_translatable_expression_is_not_refused():
     """The guard must stay quiet on everything that does work — the table, an
     if(), a function reference and the operators."""
-    out = _translate_expr_jax(
+    refs, scalars = _jax_names(PARAMS, OBS, {"other"})
+    out = _expr_to_jax(
         "if(B>1 && k1<2, log10(B)+sinh(k1)+other(), _pi*B^2)",
-        PARAMS,
-        OBS,
-        {"other"},
-        ["other"],
+        refs,
+        scalars,
     )
     assert "jnp.where(" in out and "func_other" in out
 

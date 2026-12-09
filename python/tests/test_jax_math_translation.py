@@ -26,7 +26,7 @@ import re
 
 import numpy as np
 import pytest
-from bngsim._jax_rhs import _translate_expr_jax
+from bngsim._jax_rhs import _expr_to_jax, _jax_names
 
 try:  # JAX is an optional extra
     import jax  # noqa: F401
@@ -40,7 +40,8 @@ OBS = {"B": 0}
 
 
 def _t(expr: str) -> str:
-    return _translate_expr_jax(expr, PARAMS, OBS, set(), [])
+    refs, scalars = _jax_names(PARAMS, OBS, set())
+    return _expr_to_jax(expr, refs, scalars)
 
 
 # ── The rewrite ──────────────────────────────────────────────────────────────
@@ -78,9 +79,9 @@ def test_the_logarithms(expr, want):
         ("acos(B)", "jnp.arccos(obs[0])"),
         ("atan(B)", "jnp.arctan(obs[0])"),
         ("abs(k1)", "jnp.abs(params[0])"),
-        ("min(B,k1)", "jnp.minimum(obs[0],params[0])"),
-        ("max(B,k1)", "jnp.maximum(obs[0],params[0])"),
-        ("pow(B,2)", "jnp.power(obs[0],2.0)"),
+        ("min(B,k1)", "jnp.minimum(obs[0], params[0])"),
+        ("max(B,k1)", "jnp.maximum(obs[0], params[0])"),
+        ("pow(B,2)", "jnp.power(obs[0], 2.0)"),
         ("rint(B)", "__bngsim_rint__(obs[0])"),
         ("floor(B)", "jnp.floor(obs[0])"),
         ("ceil(B)", "jnp.ceil(obs[0])"),
@@ -124,7 +125,8 @@ def test_a_longer_name_is_not_partially_matched():
 
 
 def test_a_model_name_that_merely_contains_one_is_left_alone():
-    out = _translate_expr_jax("explicit*k1", {"k1": 0}, {"explicit": 0}, set(), [])
+    refs, scalars = _jax_names({"k1": 0}, {"explicit": 0}, set())
+    out = _expr_to_jax("explicit*k1", refs, scalars)
     assert out == "obs[0]*params[0]"
 
 

@@ -49,7 +49,7 @@ import pytest
 from bngsim import Model, Simulator
 from bngsim._bngsim_core import ModelBuilder
 from bngsim._jacobian import _preprocess_exprtk, differentiate_rate_law
-from bngsim._jax_rhs import _translate_expr_jax
+from bngsim._jax_rhs import _expr_to_jax, _jax_names
 
 # An observable named `t`, and a rate law that references it the way BNG2.pl
 # emits a scalar — as a zero-argument call. `law = k*t()` means `k*A`, so the
@@ -196,7 +196,8 @@ def test_jax_translator_keeps_the_clock_and_the_observable_apart():
     Before the fix `time()` translated to `obs[3]` in this model — the clock
     replaced by a population, silently.
     """
-    tr = lambda e: _translate_expr_jax(e, {"k": 0}, {"t": 3, "Atot": 1}, set(), [])  # noqa: E731
+    refs, scalars = _jax_names({"k": 0}, {"t": 3, "Atot": 1}, set())
+    tr = lambda e: _expr_to_jax(e, refs, scalars)  # noqa: E731
     assert tr("k*time()") == "params[0]*t"
     assert tr("k*t()") == "params[0]*obs[3]"
     assert tr("k*t") == "params[0]*obs[3]"
