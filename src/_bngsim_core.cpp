@@ -15,6 +15,7 @@
 #include <bngsim/bngsim.hpp>
 #include <bngsim/c_locale_numbers.hpp>
 #include <bngsim/cc_jit.hpp>
+#include <bngsim/dynamic_library.hpp>
 #include <bngsim/expr_compat.hpp>
 #include <bngsim/expression.hpp>
 #include <bngsim/function_columns.hpp>
@@ -4506,6 +4507,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
         },
         "Free the MIR builds in the process-wide cache that no simulator holds, and return how "
         "many (issue #2190). Internal.");
+    py::class_<bngsim::LoadedLibrary, std::shared_ptr<bngsim::LoadedLibrary>>(
+        m, "_LoadedLibrary",
+        "A compiled model library loaded from a path and kept loaded while this object lives, "
+        "for SteadyStateOptions.codegen_library (issue #2225). Internal.")
+        .def(py::init<const std::string &>(), py::arg("path"),
+             py::call_guard<py::gil_scoped_release>(),
+             "Load the library at path. Raises RuntimeError when it does not load.")
+        .def_readonly("path", &bngsim::LoadedLibrary::path)
+        .def_static(
+            "loads", []() { return bngsim::LoadedLibrary::loads.load(); },
+            "How many libraries this process has loaded this way, for the tests.")
+        .def_static(
+            "releases", []() { return bngsim::LoadedLibrary::releases.load(); },
+            "How many of those it has let go of, for the tests.");
 
     // ─── ModelBuilder (programmatic model construction) ──────────────────────
     py::class_<bngsim::ModelBuilder>(m, "ModelBuilder")
@@ -5035,6 +5050,15 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("force_sparse_linear_solver",
                        &bngsim::SteadyStateOptions::force_sparse_linear_solver)
         .def_readwrite("codegen_so_path", &bngsim::SteadyStateOptions::codegen_so_path)
+        // Issue #2225 — the library at codegen_so_path, kept loaded by the caller.
+        .def_property(
+            "codegen_library",
+            [](const bngsim::SteadyStateOptions &self) {
+                return std::const_pointer_cast<bngsim::LoadedLibrary>(self.codegen_library);
+            },
+            [](bngsim::SteadyStateOptions &self, std::shared_ptr<bngsim::LoadedLibrary> lib) {
+                self.codegen_library = std::move(lib);
+            })
         .def_readwrite("codegen_c_source", &bngsim::SteadyStateOptions::codegen_c_source)
         .def_readwrite("sensitivity_params", &bngsim::SteadyStateOptions::sensitivity_params)
         .def(
@@ -5190,15 +5214,26 @@ PYBIND11_MODULE(_bngsim_core, m) {
                                            vec->data(), capsule);
             })
         // GH #12 — observable/expression output sensitivities at steady state.
-        // Observable names + block are exposed as-is; the function block is
-        // recorded per RAW function, so ``expression_*`` filter the auto-
-        // generated _rateLawN rows (mirroring Result.expression_names /
+        // Both blocks are recorded per RAW observable / function. ``observable_*``
+        // leave out bngsim's internal ``__bngsim_`` observables (a legacy .net
+        // Sat/Hill law's rewrite, issues #61 and #2239), as a run's Result does;
+        // ``expression_*`` filter the auto-generated _rateLawN rows and the
+        // internal functions (mirroring Result.expression_names /
         // .expression_sensitivity_data), and ``raw_expression_*`` keep them.
-        .def_readonly("observable_names", &bngsim::SteadyStateResult::observable_names)
+        .def_property_readonly("observable_names",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   std::vector<std::string> filtered;
+                                   for (size_t i :
+                                        bngsim::public_observable_indices(r.observable_names)) {
+                                       filtered.push_back(r.observable_names[i]);
+                                   }
+                                   return filtered;
+                               })
         .def_property_readonly("observable_sensitivity_data",
                                [](const bngsim::SteadyStateResult &r) {
-                                   return matrix_to_ndarray_2d(r.observable_sensitivity,
-                                                               r.n_sens_params);
+                                   return matrix_to_ndarray_2d_rows(
+                                       r.observable_sensitivity, r.n_sens_params,
+                                       bngsim::public_observable_indices(r.observable_names));
                                })
         .def_property_readonly("expression_names",
                                [](const bngsim::SteadyStateResult &r) {
@@ -5251,10 +5286,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
                                                                r.n_sens_params);
                                })
         // Issue #247 — observable / function VALUES at the returned state, on
-        // every solve. ``expression_values`` filters the auto-generated _rateLawN
-        // rows by the same rule ``expression_names`` does, so the two stay
-        // index-parallel; ``raw_expression_values`` keeps them.
-        .def_readonly("observable_values", &bngsim::SteadyStateResult::observable_values)
+        // every solve. ``observable_values`` and ``expression_values`` filter by
+        // the same rules ``observable_names`` and ``expression_names`` do, so
+        // each pair stays index-parallel; ``raw_expression_values`` keeps them.
+        .def_property_readonly("observable_values",
+                               [](const bngsim::SteadyStateResult &r) {
+                                   std::vector<double> filtered;
+                                   for (size_t i :
+                                        bngsim::public_observable_indices(r.observable_names)) {
+                                       if (i < r.observable_values.size()) {
+                                           filtered.push_back(r.observable_values[i]);
+                                       }
+                                   }
+                                   return filtered;
+                               })
         .def_property_readonly("expression_values",
                                [](const bngsim::SteadyStateResult &r) {
                                    const auto keep = user_function_indices(r.function_names);

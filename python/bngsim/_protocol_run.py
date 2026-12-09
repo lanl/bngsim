@@ -1332,21 +1332,30 @@ class _Runner:
     def _one_row(self, t0: float) -> Result:
         """A run that runs no time, as BNG2.pl's does: one row, the state at *t0*,
         whose amounts it then reads back as numbers."""
-        from bngsim._result import Result
+        from bngsim._result import Result, _is_internal_name, _is_user_function
 
         self.now = t0
         self._resolve_symbolic()
         self.symbolic.clear()
         state = self._state()
         observables, functions = self._reads_now(state)
-        names = [n for n in functions if not n.startswith("_rateLaw")]
+        # As a run's Result reports them, by the same rules: the auto-generated
+        # _rateLawN functions and bngsim's own __bngsim_* observables and
+        # functions (a legacy .net Sat/Hill law's rewrite, issues #61 and #2239)
+        # are left out.
+        kept = [
+            (n, v)
+            for n, v in zip(self.model.observable_names, observables, strict=True)
+            if not _is_internal_name(n)
+        ]
+        names = [n for n in functions if _is_user_function(n)]
         result = Result(
             _time=np.array([t0]),
             _species=state[None, :],
-            _observables=np.array([observables]),
+            _observables=np.array([[v for _, v in kept]]),
             _expressions=np.array([[functions[n] for n in names]]) if names else None,
             _species_names=list(self.model.species_names),
-            _observable_names=list(self.model.observable_names),
+            _observable_names=[n for n, _ in kept],
             _expression_names=names,
         )
         # Its one row is its start, recorded as a run's is (issue #1701).

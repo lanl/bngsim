@@ -69,12 +69,16 @@ _REACH_HYPERBOLIC = 19.0
 
 @functools.lru_cache(maxsize=4096)
 def _parsed(text: str, finite: frozenset[str] = frozenset()):
-    """*finite* names what the law reads as a finite number (issue #1514):
+    """The sympy parse of a rate law, with ExprTk's other calls as their closed
+    forms. Without them, a train of bumps written ``sum(exp(...), exp(...))``
+    ran Python's ``sum``, which raised, so none of its bumps had a stop, and Y
+    came back 0 for 8.3 where ``exp(...) + exp(...)`` is right (issue #1803).
+    *finite* names what the law reads as a finite number (issue #1514):
     without it, a 0 times a name under a reader, such as ``if(0*kx > 1, 0, 1)``
     beside the bump, does not parse, and the bump goes unseen."""
     from bngsim._jacobian import _exprtk_to_sympy
 
-    return _exprtk_to_sympy(text, finite=finite)
+    return _exprtk_to_sympy(text, closed_forms=True, finite=finite)
 
 
 def _counter_clocks(core, t_start: float, spelled) -> dict[str, tuple[float, float, bool]]:

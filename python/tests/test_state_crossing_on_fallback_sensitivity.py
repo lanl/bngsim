@@ -87,12 +87,15 @@ def _y_columns(sim):
     return np.asarray(run.sensitivities)[-1, list(run.species_names).index("Y()"), :]
 
 
-def _refused(sim, names, rtol=1e-10):
+# A condition that compares a step alone is refused before this check reads it
+# (issue #1803), with its own reason.
+_STEPPED_CONDITION = "compares a value that steps"
+
+
+def _refused(sim, names, rtol=1e-10, match="a rate law of it holds"):
     """Refused before the run starts, by an error that names the crossing."""
     assert not sim.has_analytic_sens_rhs
-    with pytest.raises(
-        bngsim.SensitivityUnsupportedError, match="a rate law of it holds"
-    ) as caught:
+    with pytest.raises(bngsim.SensitivityUnsupportedError, match=match) as caught:
         sim.run(t_span=(0.0, T_END), n_points=3, rtol=rtol, atol=1e-2 * rtol, timeout=10)
     assert names in str(caught.value)
 
@@ -174,7 +177,7 @@ def test_a_step_call_on_the_state_inside_a_condition_is_refused(tmp_path):
     through a step call. dZ/dk came back −67.9 for −49.5."""
     law = "kc*clamp(0.5,Aobs,big)*if(floor(Aobs/P)>2,1,2)"
     sim = _simulator(tmp_path, "kb", law, ["k"], decays=True)
-    _refused(sim, "floor(Aobs/P)", rtol=1e-4)
+    _refused(sim, "floor(Aobs/P)", rtol=1e-4, match=_STEPPED_CONDITION)
 
 
 def test_a_step_of_time_that_a_requested_parameter_moves_is_refused(tmp_path):
@@ -391,10 +394,10 @@ def _wider(tmp_path, fy, fz=DECLINED, decays=True, extra=(), k=1.0, n=0.0):
     return bngsim.Model.from_net(path)
 
 
-def _refused_run(model, params, **kwargs):
+def _refused_run(model, params, match="a rate law of it holds", **kwargs):
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=params)
     assert not sim.has_analytic_sens_rhs
-    with pytest.raises(bngsim.SensitivityUnsupportedError, match="a rate law of it holds"):
+    with pytest.raises(bngsim.SensitivityUnsupportedError, match=match):
         sim.run(t_span=(0.0, T_END), n_points=3, rtol=1e-4, atol=1e-6, timeout=20, **kwargs)
 
 
@@ -1040,18 +1043,18 @@ def test_one_simulator_is_asked_again_for_other_columns(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("fy", "fz", "params"),
+    ("fy", "fz", "params", "match"),
     [
-        ("kb", "kc*floor(Cobs/P)", ["P", "kc"]),
-        ("if(floor(Cobs/P)>2,kb,0)", DECLINED, ["P"]),
+        ("kb", "kc*floor(Cobs/P)", ["P", "kc"], "a rate law of it holds"),
+        ("if(floor(Cobs/P)>2,kb,0)", DECLINED, ["P"], _STEPPED_CONDITION),
     ],
     ids=["outside-a-condition", "in-a-condition"],
 )
-def test_a_step_of_a_counter_nothing_moves_is_a_step_of_the_clock(tmp_path, fy, fz, params):
+def test_a_step_of_a_counter_nothing_moves_is_a_step_of_the_clock(tmp_path, fy, fz, params, match):
     """``floor(Cobs/P)`` with C a counter no column moves steps where
     ``floor(time()/P)`` does, and its steps move with P: dZ/dP came back
     −56.72 for −50, and −16.17 for −9 with the step in a condition."""
-    _refused_run(_wider(tmp_path, fy, fz, decays=False), params)
+    _refused_run(_wider(tmp_path, fy, fz, decays=False), params, match=match)
 
 
 def test_a_step_table_indexed_through_a_function_is_refused(tmp_path):
