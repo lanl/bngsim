@@ -391,12 +391,45 @@ def test_a_refused_set_param_stops_the_session(data_dir: Path) -> None:
         with pytest.raises(bngsim.ParameterError):
             nf.set_param("thr", 110.0)
         _refuses_to_advance(nf, "set_param")
-        # The override stays set, so a new session is refused at setup.
+        # The override stays set, so a new session is refused at setup, and
+        # what setup built before it refused is not a session either. Before,
+        # step_to() went on from it with B frozen at 1000.
         with pytest.raises(SimulationError, match="setup failed"):
             nf.initialize(seed=1)
+        assert not nf.initialized
+        not_initialized = "not initialized"
+        with pytest.raises(SimulationError, match=not_initialized):
+            nf.step_to(5.0)
+        with pytest.raises(SimulationError, match=not_initialized):
+            nf.simulate(0.0, 0.5, 3)
+        # With no System, a write is kept for the next initialize(), as before
+        # the first. Before, it went into the refused System, and NFsim
+        # refused it there.
+        nf.set_param("thr", 120.0)
         nf.set_param("thr", 50.0)
         nf.initialize(seed=1)
         assert nf.simulate(0.0, 0.5, 3).n_times == 3
+
+
+def test_a_refused_clear_param_overrides_stops_the_session(data_dir: Path) -> None:
+    with NfsimSession(_xml(data_dir, THRESHOLD)) as nf:
+        nf.initialize(seed=1)
+        nf.set_param("thr", 30.0)
+        nf.remove_species("A()", 60)  # kb*(40 - 30) = +1
+        with pytest.raises(bngsim.ParameterError, match="clear NFsim parameter overrides") as err:
+            nf.clear_param_overrides()  # kb*(40 - 50) = -1
+        assert _refused_for_a_negative_rate(err.value, "-1")
+        _refuses_to_advance(nf, "clear_param_overrides")
+
+
+def test_a_refused_set_species_count_stops_the_session_under_its_own_name(
+    data_dir: Path,
+) -> None:
+    with NfsimSession(_xml(data_dir, THRESHOLD)) as nf:
+        nf.initialize(seed=1)
+        with pytest.raises(SimulationError, match="set_species_count failed"):
+            nf.set_species_count("A()", 40)
+        _refuses_to_advance(nf, "set_species_count")
 
 
 def test_an_edit_stopped_at_the_molecule_limit_stops_the_session(data_dir: Path) -> None:

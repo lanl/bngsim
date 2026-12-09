@@ -1155,6 +1155,11 @@ struct NfsimSimulator::Impl {
             throw std::runtime_error("NfsimSimulator: No active session. Call initialize() first.");
         }
     }
+
+    // The edits behind add_species(), remove_species() and set_species_count().
+    // `call` names the public call, which a refusal stops the session at.
+    void add_species_as(const char *call, const std::string &pattern, int count);
+    void remove_species_as(const char *call, const std::string &pattern, int count);
 };
 
 // ─── Constructor / Destructor ────────────────────────────────────────────────
@@ -1555,10 +1560,15 @@ void NfsimSimulator::initialize(uint64_t seed) {
     impl_->session_logical_time = 0.0;
     impl_->session_snapshots.clear();
 
-    impl_->session_system = impl_->create_system();
-    impl_->prepare_system(impl_->session_system, seed);
-    impl_->cache_obs_names(impl_->session_system);
-    impl_->cache_function_set(impl_->session_system);
+    // Built aside and kept only once it is ready (issue #2236 review): a
+    // System NFsim refused at setup is not a session. Kept as one, it went on
+    // from the molecules setup had counted when it threw, with no stop, and
+    // its cached functions still pointed into the System it replaced.
+    std::unique_ptr<::NFcore::System> system(impl_->create_system());
+    impl_->prepare_system(system.get(), seed);
+    impl_->cache_obs_names(system.get());
+    impl_->cache_function_set(system.get());
+    impl_->session_system = system.release();
 }
 
 void NfsimSimulator::step_to(double time) {
@@ -1775,13 +1785,8 @@ int NfsimSimulator::get_species_count(const std::string &pattern) const {
     return static_cast<int>(matching_molecules(resolved).size());
 }
 
-void NfsimSimulator::add_species(const std::string &pattern, int count) {
-    impl_->require_session();
-    if (count <= 0) {
-        throw std::runtime_error("NfsimSimulator::add_species: count must be positive");
-    }
-
-    auto resolved = resolve_exact_single_molecule_pattern(impl_->session_system, pattern);
+void NfsimSimulator::Impl::add_species_as(const char *call, const std::string &pattern, int count) {
+    auto resolved = resolve_exact_single_molecule_pattern(session_system, pattern);
     StreamSuppressor suppress;
     auto edit = [&] {
         for (int i = 0; i < count; ++i) {
@@ -1807,18 +1812,14 @@ void NfsimSimulator::add_species(const std::string &pattern, int count) {
             resolved.mt->addMoleculeToRunningSystem(mol);
         }
     };
-    edit_with_held_observable_rates(impl_->session_system, &impl_->session_stopped_at,
-                                    "add_species()", impl_->session_logical_time, suppress, edit);
-    impl_->session_system->invalidateStepToCache();
+    edit_with_held_observable_rates(session_system, &session_stopped_at, call, session_logical_time,
+                                    suppress, edit);
+    session_system->invalidateStepToCache();
 }
 
-void NfsimSimulator::remove_species(const std::string &pattern, int count) {
-    impl_->require_session();
-    if (count <= 0) {
-        throw std::runtime_error("NfsimSimulator::remove_species: count must be positive");
-    }
-
-    auto resolved = resolve_exact_single_molecule_pattern(impl_->session_system, pattern);
+void NfsimSimulator::Impl::remove_species_as(const char *call, const std::string &pattern,
+                                             int count) {
+    auto resolved = resolve_exact_single_molecule_pattern(session_system, pattern);
     auto matches = matching_molecules(resolved);
     if (static_cast<int>(matches.size()) < count) {
         throw std::runtime_error("NfsimSimulator::remove_species: insufficient matches for '" +
@@ -1833,10 +1834,25 @@ void NfsimSimulator::remove_species(const std::string &pattern, int count) {
             resolved.mt->removeMoleculeFromRunningSystem(mol);
         }
     };
-    edit_with_held_observable_rates(impl_->session_system, &impl_->session_stopped_at,
-                                    "remove_species()", impl_->session_logical_time, suppress,
-                                    edit);
-    impl_->session_system->invalidateStepToCache();
+    edit_with_held_observable_rates(session_system, &session_stopped_at, call, session_logical_time,
+                                    suppress, edit);
+    session_system->invalidateStepToCache();
+}
+
+void NfsimSimulator::add_species(const std::string &pattern, int count) {
+    impl_->require_session();
+    if (count <= 0) {
+        throw std::runtime_error("NfsimSimulator::add_species: count must be positive");
+    }
+    impl_->add_species_as("add_species()", pattern, count);
+}
+
+void NfsimSimulator::remove_species(const std::string &pattern, int count) {
+    impl_->require_session();
+    if (count <= 0) {
+        throw std::runtime_error("NfsimSimulator::remove_species: count must be positive");
+    }
+    impl_->remove_species_as("remove_species()", pattern, count);
 }
 
 void NfsimSimulator::set_species_count(const std::string &pattern, int count) {
@@ -1848,9 +1864,9 @@ void NfsimSimulator::set_species_count(const std::string &pattern, int count) {
     int current = get_species_count(pattern);
     int delta = count - current;
     if (delta > 0) {
-        add_species(pattern, delta);
+        impl_->add_species_as("set_species_count()", pattern, delta);
     } else if (delta < 0) {
-        remove_species(pattern, -delta);
+        impl_->remove_species_as("set_species_count()", pattern, -delta);
     }
 }
 

@@ -271,9 +271,20 @@ class NfsimSession:
         When called on a live session, parameters revert to their
         XML-time values and dependent expressions are re-evaluated so
         the System matches the original BNG XML namespace.
+
+        Raises
+        ------
+        ParameterError
+            After :meth:`initialize`, if NFsim refuses the XML-time values
+            at a rate law they make negative (issue #2236); the session then
+            refuses to advance until :meth:`initialize`, and the overrides
+            stay cleared.
         """
         self._require_alive()
-        self._core.clear_param_overrides()
+        try:
+            self._core.clear_param_overrides()
+        except (RuntimeError, ValueError) as e:
+            raise ParameterError(f"Failed to clear NFsim parameter overrides: {e}") from e
 
     def evaluate(self, expr: str, overrides: dict[str, float] | None = None) -> float:
         """Evaluate a BNG expression in the current parameter namespace.
@@ -332,7 +343,9 @@ class NfsimSession:
             If ``seed`` is negative or past 2**32 - 1. A live session is
             left as it was.
         SimulationError
-            If initialization fails.
+            If initialization fails. The session it replaced is gone, and
+            calls that need a session are refused until an ``initialize()``
+            succeeds.
         """
         from bngsim._seed import _resolve_seed
 
@@ -341,6 +354,7 @@ class NfsimSession:
         try:
             self._core.initialize(used_seed)
         except RuntimeError as e:
+            self._initialized = False
             raise SimulationError(f"NFsim initialization failed: {e}") from e
         self._initialized = True
         self._seed = used_seed
