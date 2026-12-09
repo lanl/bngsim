@@ -89,7 +89,8 @@ def test_the_issues_model_runs_at_its_rate(data_dir: Path) -> None:
     assert abs(b.mean() - expected) < 5 * se, (b.mean(), expected, se)
     # Each B decays on its own at rate 5: B(0.5) is binomial, 1000 trials.
     p = expected / 1000.0
-    assert b.var(ddof=1) == pytest.approx(1000 * p * (1 - p), rel=0.15)
+    # 5 standard errors of a variance from 1000 runs, sqrt(2/999) each.
+    assert b.var(ddof=1) == pytest.approx(1000 * p * (1 - p), rel=0.23)
 
 
 @pytest.mark.parametrize("thr", [1.01, 2.0, 50.0, 99.0])
@@ -339,3 +340,80 @@ def test_add_molecules_refused_by_nfsim_raises_simulation_error(data_dir: Path) 
             nf.initialize(seed=1)
             with pytest.raises(SimulationError, match=f"NFsim {edit} failed: .*molecule limit"):
                 getattr(nf, edit)("A" if edit == "add_molecules" else "A()", 3000)
+
+
+# ─── A call NFsim refuses partway stops the session ───────────────────────────
+
+
+def _refuses_to_advance(nf: NfsimSession, call: str) -> None:
+    stopped = rf"this session stopped when {call}\(\) was refused inside NFsim"
+    with pytest.raises(SimulationError, match=stopped):
+        nf.simulate(0.0, 0.5, 3)
+    with pytest.raises(SimulationError, match=stopped):
+        nf.step_to(1.0)
+
+
+def test_a_refused_edit_stops_the_session(data_dir: Path) -> None:
+    # The refused reaction kept the negative rate NFsim stored before it threw,
+    # and the selector's total kept the old one. Before: with the 60 A put
+    # back, A = 100 and B = 1 read as a sound state, and B decayed at
+    # 5 + 1 + 5 = 11, not 5, with no error.
+    with NfsimSession(_xml(data_dir, THRESHOLD)) as nf:
+        nf.initialize(seed=1)
+        nf.remove_species("B()", 999)
+        with pytest.raises(SimulationError, match="remove_species failed"):
+            nf.remove_species("A()", 60)
+        nf.add_species("A()", 60)
+        assert _observables(nf) == {"A": 100, "B": 1}
+        _refuses_to_advance(nf, "remove_species")
+        nf.initialize(seed=1)
+        assert nf.simulate(0.0, 0.5, 3).n_times == 3
+
+
+def test_a_refused_restore_stops_the_session(data_dir: Path) -> None:
+    # Before: the restore was done, at a rate of -1, and simulate() ran with B
+    # frozen at 1000.
+    with NfsimSession(_xml(data_dir, THRESHOLD)) as nf:
+        nf.initialize(seed=1)
+        nf.remove_species("A()", 40)
+        nf.save_concentrations()
+        nf.add_species("A()", 40)
+        nf.set_param("thr", 70.0)
+        with pytest.raises(SimulationError, match="restore_concentrations failed"):
+            nf.restore_concentrations()
+        _refuses_to_advance(nf, "restore_concentrations")
+
+
+def test_a_refused_set_param_stops_the_session(data_dir: Path) -> None:
+    # Before: simulate() ran with B frozen at 1000.
+    with NfsimSession(_xml(data_dir, THRESHOLD)) as nf:
+        nf.initialize(seed=1)
+        with pytest.raises(bngsim.ParameterError):
+            nf.set_param("thr", 110.0)
+        _refuses_to_advance(nf, "set_param")
+        # The override stays set, so a new session is refused at setup.
+        with pytest.raises(SimulationError, match="setup failed"):
+            nf.initialize(seed=1)
+        nf.set_param("thr", 50.0)
+        nf.initialize(seed=1)
+        assert nf.simulate(0.0, 0.5, 3).n_times == 3
+
+
+def test_an_edit_stopped_at_the_molecule_limit_stops_the_session(data_dir: Path) -> None:
+    with NfsimSession(_xml(data_dir, THRESHOLD), molecule_limit=1500) as nf:
+        nf.initialize(seed=1)
+        with pytest.raises(SimulationError, match="molecule limit"):
+            nf.add_species("A()", 3000)
+        _refuses_to_advance(nf, "add_species")
+
+
+def test_an_edit_refused_before_nfsim_changes_anything_does_not_stop_the_session(
+    data_dir: Path,
+) -> None:
+    with NfsimSession(_xml(data_dir, THRESHOLD)) as nf:
+        nf.initialize(seed=1)
+        with pytest.raises(SimulationError, match="insufficient matches"):
+            nf.remove_species("A()", 101)
+        with pytest.raises(SimulationError):
+            nf.add_species("Q()", 1)
+        assert nf.simulate(0.0, 0.5, 3).n_times == 3

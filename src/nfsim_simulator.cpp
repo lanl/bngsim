@@ -41,6 +41,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <typeinfo>
 #include <unordered_map>
 #include <vector>
 
@@ -121,13 +122,17 @@ static std::string summarize_nfsim_log(const std::string &raw) {
 // went to the StreamSuppressor. Setup relays it (issue #63). A rate law found
 // negative in a run, at a session edit, a restore or a set_param said
 // "quitting" and nothing else (issue #2236), so `work` there relays the
-// captured log the same way, after NFsim's own message. Only a
-// std::runtime_error is rethrown with it, as one, which is what NFsim throws.
+// captured log the same way, after NFsim's own message. Only a plain
+// std::runtime_error, which is what NFsim throws, is rethrown with it: a
+// subclass (bngsim::TimeoutError and the other typed refusals) goes on as it
+// is, since the Python layer tells them apart by type.
 template <typename Work>
 static void relay_nfsim_log_on_error(const StreamSuppressor &suppress, Work &&work) {
     try {
         work();
     } catch (const std::runtime_error &e) {
+        if (typeid(e) != typeid(std::runtime_error))
+            throw;
         const std::string details = summarize_nfsim_log(suppress.captured_output());
         if (details.empty())
             throw;
@@ -767,7 +772,24 @@ struct NfsimSessionStop {
     const char *call;
     double t;
     const char *why;
+    // A step left a firing partway done or a total not finite (false), or
+    // NFsim refused an edit, a restore or a set_param partway (true).
+    bool refused_edit = false;
 };
+
+// A call that changes the live System (an edit, a restore, a post-init
+// set_param) and that NFsim refuses partway leaves the session stopped (see
+// Impl::session_stopped_at), with NFsim's log on the error.
+template <typename Work>
+static void nfsim_session_change(std::optional<NfsimSessionStop> *stop, const char *call,
+                                 double t_now, const StreamSuppressor &suppress, Work &&work) {
+    try {
+        relay_nfsim_log_on_error(suppress, work);
+    } catch (...) {
+        *stop = NfsimSessionStop{call, t_now, "was refused inside NFsim", true};
+        throw;
+    }
+}
 
 struct NfsimSimulator::Impl {
     std::string xml_path;
@@ -816,6 +838,15 @@ struct NfsimSimulator::Impl {
     // and leaves NFsim's clock where the stop left it, ahead of the session's
     // own time, so a segment after it would repeat the restored state over
     // that gap.
+    //
+    // Set too when NFsim refuses a session edit, a restore or a set_param
+    // partway (issue #2236 review): a rate law negative at the state it leaves
+    // is stored in its reaction before NFsim throws, and is not given to the
+    // selector, whose total keeps the old propensity; the other rates the call
+    // held are not computed. A segment after it fired at those rates with no
+    // error, the refused rate's old one among them, and a later edit that put
+    // the molecules back left the total too high by it (B decayed at 11 per
+    // molecule, where the model says 5).
     std::optional<NfsimSessionStop> session_stopped_at;
     // Named concentration snapshots, keyed by label ("" = default/unlabeled
     // slot). Each label owns its own SystemSnapshot, so multiple named states
@@ -841,10 +872,16 @@ struct NfsimSimulator::Impl {
         std::ostringstream os;
         os << where << ": this session stopped when " << session_stopped_at->call << " "
            << session_stopped_at->why << ", at t = " << std::setprecision(17)
-           << session_stopped_at->t
-           << " in that call's times. NFsim's state from there is not the state at the time "
-              "it reached, and a further segment would start from it as though the time "
-              "between had run. initialize() starts the session again.";
+           << session_stopped_at->t;
+        if (session_stopped_at->refused_edit)
+            os << ". NFsim had changed some of its molecules or rates when it refused, so its "
+                  "propensities from there are not those of the molecules it holds, and a "
+                  "further segment would fire at rates that are not the model's. initialize() "
+                  "starts the session again.";
+        else
+            os << " in that call's times. NFsim's state from there is not the state at the time "
+                  "it reached, and a further segment would start from it as though the time "
+                  "between had run. initialize() starts the session again.";
         throw std::runtime_error(os.str());
     }
 
@@ -1137,8 +1174,9 @@ void NfsimSimulator::set_param(const std::string &name, double value) {
     if (impl_->session_system) {
         const auto resolved = impl_->resolved_overrides();
         StreamSuppressor suppress;
-        relay_nfsim_log_on_error(
-            suppress, [&] { impl_->push_overrides_to_system(impl_->session_system, resolved); });
+        nfsim_session_change(
+            &impl_->session_stopped_at, "set_param()", impl_->session_logical_time, suppress,
+            [&] { impl_->push_overrides_to_system(impl_->session_system, resolved); });
         // Reaction propensities just changed — drop NFsim's stepTo cache so
         // the next simulate() call re-samples next-firing times.
         impl_->session_system->invalidateStepToCache();
@@ -1166,7 +1204,8 @@ void NfsimSimulator::clear_param_overrides() {
     if (impl_->session_system) {
         const auto resolved = impl_->resolved_overrides();
         StreamSuppressor suppress;
-        relay_nfsim_log_on_error(
+        nfsim_session_change(
+            &impl_->session_stopped_at, "clear_param_overrides()", impl_->session_logical_time,
             suppress, [&] { impl_->push_overrides_to_system(impl_->session_system, resolved); });
         impl_->session_system->invalidateStepToCache();
     }
@@ -1673,20 +1712,19 @@ Result NfsimSimulator::simulate(double t_start, double t_end, int n_points, doub
 // and NFsim refused the edit there, with some of its molecules added (issue
 // #2236). So the update of every rate that reads an observable is held, as in
 // a firing, and each is computed once from the state the edit leaves. A rate
-// negative there is still refused. If the edit itself throws, the molecules it
-// got to stay, and their rates are computed before the error goes on.
+// negative there is still refused. An edit NFsim refuses, there or partway
+// (the molecule limit), stops the session, so the rates it held are dropped.
 template <typename Edit>
 static void edit_with_held_observable_rates(::NFcore::System *system,
-                                            const StreamSuppressor &suppress, Edit &&edit) {
-    relay_nfsim_log_on_error(suppress, [&] {
+                                            std::optional<NfsimSessionStop> *stop, const char *call,
+                                            double t_now, const StreamSuppressor &suppress,
+                                            Edit &&edit) {
+    nfsim_session_change(stop, call, t_now, suppress, [&] {
         system->beginDeferredFiringPropensityUpdates();
         try {
             edit();
         } catch (...) {
-            try {
-                system->endDeferredFiringPropensityUpdates();
-            } catch (...) {
-            }
+            system->dropDeferredFiringPropensityUpdates();
             throw;
         }
         system->endDeferredFiringPropensityUpdates();
@@ -1708,12 +1746,14 @@ void NfsimSimulator::add_molecules(const std::string &molecule_type_name, int co
     // populateWithDefaultMolecules adds to the existing count (doesn't reset).
     // Each molecule is registered with reaction lists via addMoleculeToRunningSystem.
     StreamSuppressor suppress;
-    edit_with_held_observable_rates(system, suppress, [&] {
+    auto edit = [&] {
         for (int i = 0; i < count; ++i) {
             ::NFcore::Molecule *mol = mt->genDefaultMolecule();
             mt->addMoleculeToRunningSystem(mol);
         }
-    });
+    };
+    edit_with_held_observable_rates(system, &impl_->session_stopped_at, "add_molecules()",
+                                    impl_->session_logical_time, suppress, edit);
     system->invalidateStepToCache();
 }
 
@@ -1743,7 +1783,7 @@ void NfsimSimulator::add_species(const std::string &pattern, int count) {
 
     auto resolved = resolve_exact_single_molecule_pattern(impl_->session_system, pattern);
     StreamSuppressor suppress;
-    edit_with_held_observable_rates(impl_->session_system, suppress, [&] {
+    auto edit = [&] {
         for (int i = 0; i < count; ++i) {
             ::NFcore::Molecule *mol = resolved.mt->genDefaultMolecule();
             for (const auto &kv : resolved.nonclass) {
@@ -1766,7 +1806,9 @@ void NfsimSimulator::add_species(const std::string &pattern, int count) {
             }
             resolved.mt->addMoleculeToRunningSystem(mol);
         }
-    });
+    };
+    edit_with_held_observable_rates(impl_->session_system, &impl_->session_stopped_at,
+                                    "add_species()", impl_->session_logical_time, suppress, edit);
     impl_->session_system->invalidateStepToCache();
 }
 
@@ -1785,12 +1827,15 @@ void NfsimSimulator::remove_species(const std::string &pattern, int count) {
     }
 
     StreamSuppressor suppress;
-    edit_with_held_observable_rates(impl_->session_system, suppress, [&] {
+    auto edit = [&] {
         for (int i = 0; i < count; ++i) {
             ::NFcore::Molecule *mol = matches[static_cast<size_t>(i)];
             resolved.mt->removeMoleculeFromRunningSystem(mol);
         }
-    });
+    };
+    edit_with_held_observable_rates(impl_->session_system, &impl_->session_stopped_at,
+                                    "remove_species()", impl_->session_logical_time, suppress,
+                                    edit);
     impl_->session_system->invalidateStepToCache();
 }
 
@@ -1878,7 +1923,9 @@ void NfsimSimulator::restore_concentrations(const std::string &label) {
     // simulate()/step_to() re-samples (NFcore::System::resetConcentrations does
     // this too; SystemSnapshot::restore() alone does not).
     impl_->session_system->invalidateStepToCache();
-    relay_nfsim_log_on_error(suppress, [&] { it->second->restore(impl_->session_system); });
+    nfsim_session_change(&impl_->session_stopped_at, "restore_concentrations()",
+                         impl_->session_logical_time, suppress,
+                         [&] { it->second->restore(impl_->session_system); });
 }
 
 bool NfsimSimulator::has_saved_concentrations(const std::string &label) const {

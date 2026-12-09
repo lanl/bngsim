@@ -254,7 +254,10 @@ class NfsimSession:
         ------
         ParameterError
             If the parameter name is not recognized or if expression
-            propagation fails for some dependent parameter.
+            propagation fails for some dependent parameter. Or, after
+            :meth:`initialize`, if NFsim refuses the new value at a rate law
+            it makes negative (issue #2236); the session then refuses to
+            advance until :meth:`initialize`, and the override stays set.
         """
         self._require_alive()
         try:
@@ -585,8 +588,9 @@ class NfsimSession:
             If *count* is not positive.
         SimulationError
             If NFsim refuses the edit: past the molecule limit, or at a rate
-            law negative at the state the edit leaves. It raised a bare
-            ``RuntimeError`` before, where :meth:`add_species` raised this.
+            law negative at the state the edit leaves (issue #2236).
+            NFsim's state is then not that of its molecules, so the session
+            refuses to advance until :meth:`initialize`.
         """
         self._require_initialized()
         self._refuse_edit_of_constant_reads("add_molecules", mol_type)
@@ -641,6 +645,14 @@ class NfsimSession:
         count : int
             Number of instances to add. Must be > 0. A fractional value is
             rounded to the nearest integer (round-half-up, GH #51).
+
+        Raises
+        ------
+        SimulationError
+            If NFsim refuses the edit: past the molecule limit, or at a rate
+            law negative at the state the edit leaves (issue #2236).
+            NFsim's state is then not that of its molecules, so the session
+            refuses to advance until :meth:`initialize`.
         """
         self._require_initialized()
         self._refuse_edit_of_constant_reads("add_species", pattern)
@@ -662,6 +674,14 @@ class NfsimSession:
         count : int
             Number of instances to remove. Must be > 0. A fractional value is
             rounded to the nearest integer (round-half-up, GH #51).
+
+        Raises
+        ------
+        SimulationError
+            If NFsim refuses the edit at a rate law negative at the state it
+            leaves (issue #2236).
+            NFsim's state is then not that of its molecules, so the session
+            refuses to advance until :meth:`initialize`.
         """
         self._require_initialized()
         self._refuse_edit_of_constant_reads("remove_species", pattern)
@@ -678,7 +698,9 @@ class NfsimSession:
 
         This is implemented as a diff against ``get_species_count(pattern)``
         and may add or remove exact species instances. A fractional *count* is
-        rounded to the nearest integer (round-half-up, GH #51).
+        rounded to the nearest integer (round-half-up, GH #51). An edit NFsim
+        refuses raises :class:`SimulationError` and stops the session, as
+        :meth:`add_species` and :meth:`remove_species` do.
         """
         self._require_initialized()
         self._refuse_edit_of_constant_reads("set_species_count", pattern)
@@ -823,7 +845,9 @@ class NfsimSession:
         SimulationError
             If the session is not initialized, or no snapshot has been saved
             under the requested ``label`` (or the default slot when ``label`` is
-            omitted).
+            omitted). Or if NFsim refuses the restore, at a rate law negative
+            at the state restored (issue #2236); the session then refuses to
+            advance until :meth:`initialize`.
         """
         self._require_initialized()
         key = "" if label is None else str(label)
