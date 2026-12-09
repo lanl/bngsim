@@ -254,13 +254,22 @@ complexes at t = 0.5, with f = k). Both engines refuse such a rule.
 
 The tagged molecule is fixed when a chain of the pattern's bonds reaches it from
 a changed molecule, and each bond leaves a component its molecule type declares
-once, or one whose other copies the pattern lists free (`A(b!1,b,s~0).B%x(a!1)`).
-A tagged molecule joined to the pattern only by `.`, or reached through a
-component declared twice, is refused. The test reads only the patterns and the
-molecule types, so it refuses some rules that no species in the model could
-match twice. A tag on the whole pattern (`%x:A(...)`), a tag on a molecule the
-rule changes, and a tag in a reactant the rule does not change at all, such as
-a catalyst, run on both engines.
+once, a component the rule changes, or one whose other copies the pattern lists
+free (`A(b!1,b,s~0).B%x(a!1)`) or the rule changes
+(`R%x(s!1).L(s!1,s!2).R(s!2,s)`, where the rule breaks the bond on L's other s).
+A tagged molecule joined to the pattern only by `.`, or reached through any
+other component declared twice, is refused. The test reads only the patterns
+and the molecule types, so it refuses some rules that no species in the model
+could match twice. A tag on a molecule the rule changes, and a tag in a
+reactant the rule does not change at all, such as a catalyst, run on both
+engines.
+
+A tag on the whole pattern (`%x:A(...)`) runs on RuleMonkey. NFsim keeps only a
+pattern's first molecule as its template and reads such a tag there, so on
+NFsim that first molecule must be fixed in the same way: `%x:B(a!1).A(b!1,s~0)`
+on the A above, with its two B's, ran at 625 on NFsim and 395 on RuleMonkey,
+and NFsim refuses it. Listing a changed molecule first,
+`%x:A(b!1,s~0).B(a!1)`, runs on both engines.
 
 **`TotalRate`.** The rate law gives the rule's whole rate, so no symmetry factor
 is applied. Two cautions: BioNetGen does not implement `TotalRate` for networks,

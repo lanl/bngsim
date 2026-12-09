@@ -1,0 +1,34 @@
+# A local function tagged on the whole pattern (%x:), whose first molecule is
+# one the rule does not change and the changed A does not fix.
+#
+# NFsim keeps only a pattern's first molecule as its template, and counts a
+# whole-pattern tag once for each match of that molecule: on bngsim main, W1
+# changed 624.8 of 1000 A's by t = 0.5 (10 seeds), where BioNetGen's network
+# gives 1000*(1 - exp(-0.5)) = 393.5. RuleMonkey gives 394.7. bngsim refuses W1
+# on method='nf' and runs it on method='rm'.
+# Written with BioNetGen master f88f322 (2.9.5).
+begin model
+begin parameters
+  k   1
+  X0  1000
+end parameters
+begin molecule types
+  A(b,b,s~0~1)
+  B(a)
+end molecule types
+begin seed species
+  A(b!1,b!2,s~0).B(a!1).B(a!2)  X0
+end seed species
+begin observables
+  Molecules Aon A(s~1)
+  Molecules Am  A()
+end observables
+begin functions
+  w(x) = k*Am(x)
+end functions
+begin reaction rules
+  W1: %x:B(a!1).A(b!1,s~0) -> B(a!1).A(b!1,s~1) w(x)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

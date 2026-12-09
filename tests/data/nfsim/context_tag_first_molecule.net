@@ -1,0 +1,17 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 k           1  # Constant
+    2 X0          1000  # Constant
+    3 _W1_local1  k*1  # ConstantExpression
+end parameters
+begin species
+    1 A(b!1,b!2,s~0).B(a!1).B(a!2) X0
+    2 A(b!1,b!2,s~1).B(a!1).B(a!2) 0
+end species
+begin reactions
+    1 1 2 _W1_local1 #W1
+end reactions
+begin groups
+    1 Aon                  2
+    2 Am                   1,2
+end groups

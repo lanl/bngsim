@@ -2,12 +2,14 @@
 # RuleMonkey count as BioNetGen's network does, and bngsim runs on both.
 #
 # Every function is k (one per tagged molecule or complex), and every
-# subsystem's changed count at t = 0.5 is 1000*(1 - exp(-0.5)) = 393.5.
+# subsystem's changed count at t = 0.5 is 1000*(1 - exp(-0.5)) = 393.5
+# (C10: 500 P10's, each with two b's to flip).
 # Written with BioNetGen master f88f322 (2.9.5).
 begin model
 begin parameters
   k   1
   X0  1000
+  X0h 500
 end parameters
 begin molecule types
   P1(b,b,s~0~1)
@@ -24,6 +26,16 @@ begin molecule types
   P6(c,s~0~1)
   G6(e,e)
   P7(s~0~1)
+  P8(c,s~0~1)
+  Q8(a)
+  R9(s)
+  L9(s,s)
+  T9(s)
+  P10(b~0~1,b~0~1)
+  Q10(a)
+  R11(s)
+  L11(s,s)
+  T11(s)
 end molecule types
 begin seed species
   P1(b!1,b,s~0).Q1(a!1)              X0
@@ -34,6 +46,10 @@ begin seed species
   E5(d!1,d!2).F5(e!1).F5(e!2)        10
   P6(c!1,s~0).G6(e!1,e)              X0
   P7(s~0)                            X0
+  P8(c!1,s~0).Q8(a!1)                X0
+  R9(s!1).L9(s!1,s!2).T9(s!2)       X0
+  P10(b~0!1,b~0!2).Q10(a!1).Q10(a!2) X0h
+  R11(s!1).L11(s!1,s!2).T11(s!2)    X0
 end seed species
 begin observables
   Molecules P1on P1(s~1)
@@ -43,6 +59,10 @@ begin observables
   Molecules S5on S5(s~1)
   Molecules P6on P6(s~1)
   Molecules P7on P7(s~1)
+  Molecules P8on P8(s~1)
+  Molecules T9off T9(s)
+  Molecules P10on P10(b~1!?)
+  Molecules T11off T11(s)
   Molecules Q1m  Q1()
   Molecules Q2m  Q2()
   Molecules P3m  P3()
@@ -50,6 +70,10 @@ begin observables
   Molecules F5m  F5()
   Molecules G6m  G6()
   Molecules P7m  P7()
+  Molecules Q8m  Q8()
+  Molecules R9m  R9()
+  Molecules Q10m Q10()
+  Molecules R11m R11()
 end observables
 begin functions
   g1(x) = k*Q1m(x)
@@ -59,13 +83,17 @@ begin functions
   g5(x) = 0.1*F5m(x)
   g6(x) = k*G6m(x)
   g7(x) = k*P7m(x)
+  g8(x) = k*Q8m(x)
+  g9(x) = k*R9m(x)
+  g10(x) = k*Q10m(x)
+  g11(x) = k*R11m(x)
 end functions
 begin reaction rules
   # P1's other b is listed free, so one Q1 per P1
   C1: P1(b!1,b,s~0).Q1%x(a!1) -> P1(b!1,b,s~1).Q1%x(a!1) g1(x)
   # P2's c is single
   C2: P2(c!1,s~0).Q2%x(a!1) -> P2(c!1,s~1).Q2%x(a!1) g2(x)
-  # a tag on the whole pattern reads one value per complex
+  # a tag on the whole pattern, the changed P3 written first
   C3: %x:P3(b!1,s~0).Q3(a!1) -> P3(b!1,s~1).Q3(a!1) g3(x)
   # a tag on the molecule the rule changes
   C4: P4%x(b!1,s~0).Q4(a!1) -> P4%x(b!1,s~1).Q4(a!1) g4(x)
@@ -76,6 +104,16 @@ begin reaction rules
   # no tag on the product: BNG2.pl writes a deletion of the whole complex
   # and an addition, so every molecule of the pattern is changed
   C7: P7(s~0)%x -> P7(s~1) g7(x)
+  # as C2, with the tagged molecule written first
+  C8: Q8%x(a!1).P8(c!1,s~0) -> Q8%x(a!1).P8(c!1,s~1) g8(x)
+  # a tag on the whole pattern, whose first molecule R9 the rule does not
+  # change: L9 declares s twice, and the rule breaks the bond on its other s
+  C9: %x:R9(s!1).L9(s!1,s!2).T9(s!2) -> R9(s!1).L9(s!1,s) + T9(s) g9(x)
+  # P10 declares b twice, and the rule changes the b that holds the tagged Q10:
+  # two places on each P10, one Q10 at each
+  C10: P10(b~0!1).Q10%x(a!1) -> P10(b~1!1).Q10%x(a!1) g10(x)
+  # as C9, with the tag on R11
+  C11: R11%x(s!1).L11(s!1,s!2).T11(s!2) -> R11%x(s!1).L11(s!1,s) + T11(s) g11(x)
 end reaction rules
 end model
 generate_network({overwrite=>1})
