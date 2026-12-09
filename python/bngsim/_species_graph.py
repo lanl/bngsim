@@ -260,7 +260,9 @@ def _pairing(
     work: _Work,
 ) -> bool | None:
     """Whether some pairing of the nodes keeps every colour and every edge;
-    ``None`` if *budget* places were tried without an answer."""
+    ``None`` if *budget* places were tried without an answer. The places it
+    tried are taken from *work*, which whoever spends from it next finds
+    short: an answer the search reached is not thrown away."""
     n = len(a.labels)
     # Where a node of each colour can go.
     coloured: dict[int, list[int]] = {}
@@ -319,8 +321,6 @@ def _pairing(
                 tried += 1
                 if budget is not None and tried > budget:
                     return None
-                if tried > work.left:
-                    raise SpeciesSearchLimit(work.limit)
                 if j not in used and fits(at, j):
                     image[order[at]] = j
                     used.add(j)

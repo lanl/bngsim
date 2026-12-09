@@ -345,6 +345,55 @@ def test_the_work_is_one_lookups_however_many_names_look_alike(monkeypatch):
         SpeciesIndex(names).find(asked)
 
 
+def test_a_wrong_place_is_told_by_the_colours_not_by_going_on(monkeypatch):
+    # An 8x8 lattice against one bonded otherwise: every place tried for the
+    # first molecule is wrong, and refinement says so by a colour that holds
+    # more nodes of one complex than of the other. Without that, each place
+    # is followed to its end, at many times the work (in steps, which no
+    # machine's load changes).
+    rng = random.Random(8)
+    a = parse(_spelled(_lattice(8), 64))
+    b = parse(_spelled(_lattice(8, shift=1), 64, rng))
+    work = _species_graph._Work()
+    assert not same_species(a, b, work)
+    assert work.limit - work.left < 400_000
+
+
+def _sixteen(joined) -> Edges:
+    return [
+        (u, v) for u in range(16) for v in range(u + 1, 16) if joined(divmod(u, 4), divmod(v, 4))
+    ]
+
+
+def _four_all_bonded(edges: Edges) -> int:
+    bonded = {frozenset(e) for e in edges}
+    return sum(
+        all(frozenset(pair) in bonded for pair in itertools.combinations(four, 2))
+        for four in itertools.combinations(range(16), 4)
+    )
+
+
+def test_two_complexes_no_refinement_tells_apart_are_told_apart():
+    # Sixteen molecules of six sites, each bonded to six others, any two
+    # bonded molecules sharing two neighbours and any two others two as well,
+    # in both complexes: the rook's graph (a 4x4 board, bonded along rows and
+    # columns) and Shrikhande's. Their closed walks agree at every length.
+    # Oracle: the board has eight sets of four molecules all bonded to each
+    # other, its rows and columns, and Shrikhande's graph has none.
+    rook = _sixteen(lambda p, q: p[0] == q[0] or p[1] == q[1])
+    steps = {(0, 1), (0, 3), (1, 0), (3, 0), (1, 1), (3, 3)}
+    shrikhande = _sixteen(lambda p, q: ((p[0] - q[0]) % 4, (p[1] - q[1]) % 4) in steps)
+    assert len(rook) == len(shrikhande) == 48
+    assert _closed_walks(rook, 16, 8) == _closed_walks(shrikhande, 16, 8)
+    assert (_four_all_bonded(rook), _four_all_bonded(shrikhande)) == (8, 0)
+    rng = random.Random(16)
+    for edges, other in ((rook, shrikhande), (shrikhande, rook)):
+        a = parse(_spelled(edges, 16))
+        assert same_species(a, parse(_spelled(edges, 16, rng)))
+        assert not same_species(a, parse(_spelled(other, 16, rng)))
+        assert SpeciesIndex([_spelled(edges, 16)]).find(_spelled(other, 16, rng)) is None
+
+
 # --- Against every numbering, with the search given nothing -------------------
 
 
