@@ -26,6 +26,7 @@ from __future__ import annotations
 import itertools
 import json
 import random
+import re
 import subprocess
 import sys
 import textwrap
@@ -416,6 +417,35 @@ def _bonded_at_random(n: int, degree: int, rng: random.Random) -> Edges:
     stubs = [v for v in range(n) for _ in range(degree)]
     rng.shuffle(stubs)
     return [(stubs[i], stubs[i + 1]) for i in range(0, len(stubs), 2)]
+
+
+def _bonds(text: str) -> Edges:
+    """The molecules each bond of *text* joins, read from the text alone."""
+    ends: dict[str, list[int]] = {}
+    for at, molecule in enumerate(text.split(".")):
+        for label in re.findall(r"!(\d+)", molecule):
+            ends.setdefault(label, []).append(at)
+    return [(u, v) for u, v in ends.values()]
+
+
+def test_a_place_the_search_rules_out_is_followed_by_the_next():
+    # Eight molecules of four sites, with a bond inside two of them and two
+    # bonds between one pair. For the first molecule given its own colour,
+    # one of the places it could go passes refinement and is ruled out only
+    # by the search; the place after it is the right one. Oracle: every
+    # numbering of the eight molecules.
+    own = (
+        "M(s!3,s!8,s!9,s!14).M(s!5,s!11,s!15,s!16).M(s!7,s!10,s!11,s!12).M(s!2,s!8,s!12,s!13)"
+        ".M(s!6,s!7,s!15,s!16).M(s!1,s!1,s!6,s!14).M(s!3,s!4,s!4,s!5).M(s!2,s!9,s!10,s!13)"
+    )
+    other = (
+        "M(s!6,s!4,s!1,s!9).M(s!1,s!16,s!2,s!2).M(s!9,s!6,s!5,s!14).M(s!5,s!8,s!3,s!8)"
+        ".M(s!15,s!12,s!11,s!7).M(s!4,s!13,s!12,s!14).M(s!15,s!3,s!10,s!16).M(s!13,s!11,s!10,s!7)"
+    )
+    assert _same_by_every_numbering(_bonds(own), _bonds(other), 8)
+    a, b = parse(own), parse(other)
+    assert same_species(a, b) and same_species(b, a)
+    assert SpeciesIndex([own]).find(other) == own
 
 
 @pytest.mark.parametrize("places", [(0, 0), (32, 256)], ids=["no search", "the search"])
