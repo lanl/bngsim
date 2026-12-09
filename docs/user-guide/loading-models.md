@@ -440,6 +440,42 @@ the entry says why: `display_name_shared` lists every element of the file
 that has it, and `display_name_is_an_id` marks one that is an id. A saved
 Result keeps them.
 
+### Ids the model renames
+
+A few SBML ids are words the expression evaluator keeps for itself: its
+reserved words in any case (`null`, `nan`, `inf`, `and`, `if`), the clock
+(`time`, `t`) and the names of its functions (`sin`, `min`, `log`). BNGsim
+holds an element with such an id as
+`_ant_<id>`, and that is the name in `species_names`, `param_names` and a
+Result's columns. The species `null` of BIOMD0000000648 is `_ant_null`, and
+the species `NAn` of BIOMD0000000554 is `_ant_NAn`. A file that already has
+the id `_ant_null` gets `_ant_null_1` for the other.
+
+The load logs a warning that names each renamed species and parameter, and
+`describe()` gives each one the file's `id` beside its `name`, as does
+`result.record["columns"]`. `describe()` lists 50 entries of each kind unless
+`limit=None` asks for all:
+
+```python
+model = bngsim.Model.from_antimony_string("""
+A = 10; null = 0; k = 1
+J0: A -> null; k*A
+""")
+print(model.species_names)  # ['A', '_ant_null']
+listed = model.describe(limit=None)["species"]
+names = {s.get("id", s["name"]): s["name"] for s in listed}
+print(names["null"])  # _ant_null
+r = bngsim.Simulator(model).run(t_span=(0, 2), n_points=3)
+print(bool((r.species["null"] == r.species["_ant_null"]).all()))  # True
+```
+
+The id reads its element in every call that takes a display name (listed
+above): `model.get_concentration("null")` and `result.species["null"]` read
+`_ant_null`. An id is read before any display name. The calls that take no
+display name take the model's name alone: a `steady_state` result's
+`ss["_ant_null"]`, its `mask=`, `result.expressions` and
+`result.resolve_outputs`.
+
 ## Models from BioModels
 
 `Model.from_biomodels` loads a BioModels entry by its id:
