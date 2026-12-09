@@ -26,16 +26,6 @@ import bngsim
 import pytest
 from bngsim import ModelError, NfsimSession
 
-
-def _has_rulemonkey() -> bool:
-    try:
-        from bngsim._bngsim_core import HAS_RULEMONKEY
-
-        return bool(HAS_RULEMONKEY)
-    except ImportError:
-        return False
-
-
 pytestmark = pytest.mark.skipif(
     not getattr(bngsim, "HAS_NFSIM", False), reason="NFsim not compiled in"
 )
@@ -281,16 +271,3 @@ def test_a_local_function_on_one_match_of_a_deleted_complex_is_refused():
     net, xml = DATA / "local_function_on_one_match.net", DATA / "local_function_on_one_match.xml"
     with pytest.raises(ModelError, match=r"read on one molecule .* rules 'Ldel'"):
         bngsim.Simulator(bngsim.Model.from_net(str(net)), method="nf", xml_path=str(xml))
-
-
-@pytest.mark.skipif(not _has_rulemonkey(), reason="RuleMonkey not compiled in")
-def test_rulemonkey_refuses_matchonce_on_a_complex_with_two_matches():
-    """RuleMonkey reads no MatchOnce on a rule: Jmo flipped 1260.7 where the
-    network gives 786.9. Refused, as the session is. Uctx, whose MatchOnce
-    reactant the rule never touches, is not named: RuleMonkey counts a context
-    reactant once per complex anyway (1004.6 for 1000)."""
-    net, xml = DATA / "match_once_state_change.net", DATA / "match_once_state_change.xml"
-    with pytest.raises(ModelError, match=r"rules 'Jmo', 'JLmo'\. RuleMonkey reads no"):
-        bngsim.Simulator(bngsim.Model.from_net(str(net)), method="rm", xml_path=str(xml))
-    with pytest.raises(ModelError, match="RuleMonkey reads no MatchOnce on a rule and counts"):
-        bngsim.RuleMonkeySession(str(xml))

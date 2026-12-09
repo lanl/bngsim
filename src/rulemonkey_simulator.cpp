@@ -36,6 +36,21 @@ rulemonkey::CancelCallback make_cancel_callback(const WallClockBudget &budget) {
     return [budget]() noexcept { return budget.elapsed() <= budget.limit_seconds(); };
 }
 
+// RuleMonkey ends each refusal with advice for its command-line driver,
+// "Pass --ignore-unsupported to run anyway ...", an option bngsim does not
+// offer. That last sentence is dropped, and reject_unsupported_errors says
+// bngsim's own way out once, at the end.
+std::string without_driver_advice(const std::string &text) {
+    std::size_t end = text.find("Pass --ignore-unsupported");
+    if (end == std::string::npos) {
+        return text;
+    }
+    while (end > 0 && text[end - 1] == ' ') {
+        --end;
+    }
+    return text.substr(0, end);
+}
+
 std::string
 unsupported_feature_summary(const std::vector<rulemonkey::UnsupportedFeature> &features) {
     std::ostringstream os;
@@ -48,7 +63,7 @@ unsupported_feature_summary(const std::vector<rulemonkey::UnsupportedFeature> &f
             os << "; ";
         }
         first = false;
-        os << feature.element << ": " << feature.feature;
+        os << feature.element << ": " << without_driver_advice(feature.feature);
     }
     return os.str();
 }
@@ -56,7 +71,10 @@ unsupported_feature_summary(const std::vector<rulemonkey::UnsupportedFeature> &f
 void reject_unsupported_errors(const rulemonkey::RuleMonkeySimulator &sim) {
     std::string errors = unsupported_feature_summary(sim.unsupported_features());
     if (!errors.empty()) {
-        throw std::runtime_error("RuleMonkey cannot honor this BNG XML: " + errors);
+        throw std::runtime_error("RuleMonkey cannot honor this BNG XML: " + errors +
+                                 " Simulate it with method='ode' or method='ssa' on the "
+                                 "network BNG2.pl generates, or with method='nf' where "
+                                 "NFsim runs it.");
     }
 }
 

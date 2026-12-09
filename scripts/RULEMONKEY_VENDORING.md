@@ -13,10 +13,10 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
 ## Current Baseline
 
 - `bngsim/third_party/rulemonkey/VENDOR.json` currently records authoritative
-  branch `main`, resolved source ref `origin/main`, and commit
-  `db7d1dfff60d52dedd8dd1e04742de2f5f579c5c`: RuleMonkey 3.13.0 plus the
-  merge of richardposner/RuleMonkey#144, which re-synced its standalone copy
-  of bngsim's expression layer. Its vendored surface is 3.13.0's.
+  branch `main`, resolved source ref `v3.14.0`, and commit
+  `bcd931bd41b9419a21256a1fbe7f02ee4eb82c5c`: the RuleMonkey 3.14.0 release
+  tag, vendored with `--ref v3.14.0`. Its ExprTk sync pin, bngsim `b0f0c4e`,
+  already matched this tree, so no upstream re-sync came first.
 - **Refreshing this pin can be a two-repo, ordered job.** The `EXPRTK_SYNC_FILES`
   guard compares RuleMonkey's standalone `third_party/bngsim_expr` copy against
   this tree's `expression.cpp` and friends, and it fails closed. So when
@@ -36,7 +36,8 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
   re-synced the copy to bngsim `e527f6c`, and this tree vendors that merge
   rather than the `v3.13.0` tag. It also grew the copy from four files to
   eight, because `expression.cpp` had come to include four more bngsim
-  headers (below).
+  headers (below). 3.13.0 → 3.14.0 needed no such step: the pin `b0f0c4e`
+  matched this tree.
 - Vendoring metadata records canonical upstream remote
   `https://github.com/richardposner/RuleMonkey.git`.
 - The preferred disposable checkout is `/tmp/rulemonkey-vendor-candidate`.

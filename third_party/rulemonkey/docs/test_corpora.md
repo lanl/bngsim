@@ -4,18 +4,19 @@ RuleMonkey's correctness story rests on four independent test suites
 totalling 204 BNGL models. Every check compares the RM trajectory
 against a gold-standard reference:
 
-- an NFsim ensemble, BNG2 ODE or a hand-rolled Gillespie SSA for the first
-  three suites;
+- an NFsim ensemble, a BNG2 SSA ensemble, BNG2 ODE or a hand-rolled
+  Gillespie SSA for the first three suites;
 - BioNetGen's own reaction network, integrated by its ODE or SSA solver, for
   `bng_oracle`.
 
-A reference with a spread is scored by a z-score threshold. A
-`feature_coverage` model whose reference is a deterministic BNG2 ODE is
-scored by relative error instead.
+Every verdict is a z-score threshold. A deterministic BNG2 ODE reference is
+scored on RuleMonkey's own ensemble spread, and only where it is the exact
+mean; elsewhere in `feature_coverage` it is a coarse second check (25%
+relative error) behind a BNG2 SSA ensemble.
 
 | Suite | Models | Reference | Driver | Wall time |
 |---|---:|---|---|---|
-| `feature_coverage` | 90 | NFsim 20-rep + BNG2 ODE | `harness/benchmark_feature_coverage.py` | ~3 min |
+| `feature_coverage` | 90 | NFsim 20-rep; BNG2 SSA 10000-rep or ODE where NFsim is wrong | `harness/benchmark_feature_coverage.py` | ~3 min |
 | `corpus` | 71 | NFsim 100-rep ensemble (with 2 SSA exceptions) | `harness/benchmark_full.py` | smoke 2 min / guard 15 min / full 3 h |
 | `nfsim_basicmodels` | 29 | NFsim 100-rep ensemble | `harness/basicmodels.py` | ~5 min |
 | `bng_oracle` | 14 | BNG2 network: ODE, or an SSA ensemble | `tests/bng_oracle/check.py` (ctest `bng_oracle`) | ~40 s |
@@ -45,9 +46,13 @@ Models break down by family:
 | `ss_*` | 5 | Steady-state / longer-time-scale variants |
 | `nf_*` | 4 | Network-free-only constructs (NFsim ref only) |
 
-Each model carries its own NFsim reference (or BNG2 ODE reference
-where NFsim refuses the model — the `--full` mode of the harness
-cross-checks both).  Per-model rationale lives in `EDG_RATIONALE.md`
+Each model carries its own NFsim reference. The 14 models NFsim gets
+wrong or refuses (`NFSIM_UNRELIABLE` in the harness) are scored on BioNetGen's
+own network instead: the same time-integrated z against a 10000-rep BNG2 SSA
+ensemble, with the BNG2 ODE as a 25% relative-error second check, or against
+the ODE alone for the two models BNG2's SSA cannot run (`time()` and `tfun()`
+rates). The `--full` mode of the harness cross-checks every model against
+ODE and SSA references.  Per-model rationale lives in `EDG_RATIONALE.md`
 inside the model directory.
 
 ```bash
@@ -169,7 +174,9 @@ The per-model table, with what each column pins, is in the suite's
 ```bash
 ctest --preset release -R bng_oracle                        # as CI runs it
 python3 tests/bng_oracle/check.py --driver build/release/rm_driver
-BNG2=~/path/to/BNG2.pl python3 tests/bng_oracle/generate_references.py   # regenerate
+BNG2=~/Simulations/BioNetGen-2.9.5/BNG2.pl \
+BNG2_SSA=~/Simulations/BioNetGen-2.9.3/BNG2.pl \
+    python3 tests/bng_oracle/generate_references.py          # regenerate
 ```
 
 Scoring is a z on the difference of two means: RuleMonkey's ensemble SEM is
@@ -214,6 +221,55 @@ Both presets are wired into CI (`.github/workflows/ci.yml`).
   existing feature in a non-obvious way.
 - **Fixing behaviour where NFsim is wrong**: add a `bng_oracle`
   model, with BioNetGen's network as the reference.
+
+## Which BioNetGen
+
+The BNG2 references, and the XML BNG2 writes for `feature_coverage` and
+`bng_oracle`, come from BioNetGen 2.9.5, the current release. There are three
+exceptions, two of them for defects in 2.9.5:
+
+- **No SSA reference comes from 2.9.5.** `bng_oracle`'s `ssa` references, and
+  those under `feature_coverage/reference/ssa/`, are BioNetGen 2.9.3's. In
+  2.9.5's network SSA (`run_network -p ssa`), runs started from different seeds
+  are not independent, so the mean of an ensemble over seeds is wrong. For
+  `0 -> A()` at rate 1 on a 0.01 output grid, seeds 2, 3, 4, 5, 7, 8, 9, 10, 14
+  and 16 all put the first event at t = 0.89; 2.9.3 gives 20 different times
+  for seeds 1-20. At rate 50, sampled once at t = 2.5, seeds 1-100 average
+  116.05 against an exact 125 (2.9.3: 123.27). At rate 0.5, sampled every
+  2.5, none of seeds 1-200 has fired by the first sample, where 71% should
+  have. The cause, reported as
+  [RuleWorld/bionetgen#367](https://github.com/RuleWorld/bionetgen/issues/367),
+  is that 2.9.4 and 2.9.5 seed with `rand()` instead of `random()`. On macOS
+  the first `rand()` after `srand(seed)` is 16807·seed for small seeds, so the
+  first waiting time is set by the seed rather than drawn, and the seeds 1..N
+  our generators use are exactly the case that goes wrong. Linux is untested.
+  `tests/bng_oracle/generate_references.py` and
+  `harness/benchmark_feature_coverage.py` therefore take the SSA install
+  separately, as `BNG2_SSA`, and refuse 2.9.4 and 2.9.5 for it.
+- **`ft_mm_ratelaw_sym`'s ODE reference is 2.9.3's.** 2.9.5's `run_network`
+  refuses a Michaelis-Menten reaction with other than two products ("Incorrect
+  number of reactants or products for reaction type"), and this model's has
+  four. BNG2.pl 2.9.5 writes the same network as 2.9.3, byte for byte.
+- **The XML under `tests/cpp/`, `tests/reference/` and `Testing/` is as 2.9.3
+  wrote it.** For each of the 163 BNGL models behind it, 2.9.5 writes the same
+  XML but for two attributes RuleMonkey does not read (`output` on
+  `<Observable>`, `automorphisms` on an observable's `<Pattern>`), a `>` in an
+  attribute escaped as `&gt;` (4 models), and a leading unary minus
+  parenthesized, `(-1)` for `-1` (2 models). On those six, RuleMonkey's
+  trajectories are byte-identical on the two. The order of parameters and
+  functions is unchanged: 2.9.5's `writeXML` is no more dependency-ordered than
+  2.9.3's.
+
+Where both versions run a model, 2.9.5's ODE output is byte-identical to
+2.9.3's. That holds for every ODE reference in `feature_coverage` and
+`bng_oracle`, and for `edg_time_dependent_rate`, whose time() rate both refresh
+only at output steps.
+
+BNG2.pl loads its Perl modules and `run_network` from `$BNGPATH` when that is
+set, and from its own directory only otherwise. With `BNGPATH` pointing at
+another install, a BNG2.pl runs that install's BioNetGen: 2.9.5's BNG2.pl with
+`BNGPATH` at a 2.9.3 tree prints "BioNetGen version 2.9.3". The scripts that
+run BNG2 set `BNGPATH` to the directory of the BNG2.pl they run.
 
 ## Reference data layout
 

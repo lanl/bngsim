@@ -1,10 +1,15 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <limits>
+#include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -89,6 +94,12 @@ struct Pattern {
   // For Species observables: optional stoichiometric constraint
   std::string relation; // "", "==", ">=", "<="
   int quantity = -1;
+
+  // An observable pattern's `matchOnce="1"` (issue #165): the pattern adds
+  // at most 1 per species, however many ways it matches there.  BNG2 sets it
+  // on every Species pattern without a quantity, and on a Molecules pattern
+  // written `{MatchOnce}A(...)`.  Read for observable patterns only.
+  bool match_once = false;
 
   int flat_comp_count() const {
     int n = 0;
@@ -668,6 +679,215 @@ struct FixedSpecies {
   std::vector<int> required_comp_state;
 };
 
+// ---- MatchOnce on a transformed reactant (issue #153) ----------------------
+
+// A reactant pattern marked MatchOnce (`{MatchOnce}A(s~0) -> A(s~1)`,
+// matchOnce="1" in the XML) that its rule transforms, short of deleting its
+// whole species.
+//
+// BioNetGen gives such a pattern ONE reaction per matching species: its
+// subgraph search stops at the first embedding (SpeciesGraph.pm), and the
+// rule acts on that one.  RuleMonkey counts a transformed reactant once per
+// placement of its reaction center (issue #88), so it agrees with BioNetGen
+// only where a complex can hold at most one placement.  Elsewhere it would
+// run the rule up to as many times too fast as a complex holds matches, so
+// such a slot is refused at load.  Matching BioNetGen there would take
+// more than a per-complex count: which match it acts on follows its own
+// ordering of the species' molecules (a sort on each molecule's own type,
+// components, states and bond counts, ties left in the order the network
+// generator built the species in), and that choice decides the products.
+//
+// A pattern the rule does not transform, and one whose whole species the
+// rule deletes, are already counted once per complex (issues #33, #97), so
+// neither is recorded here.
+struct MatchOnceSlot {
+  std::string rule_id;
+  std::string rule_name;
+  std::string pattern_text; // the reactant pattern, as BNGL, for messages
+  int pattern_index = -1;   // which of the rule's reactant patterns
+  // Why a complex can hold two placements whatever the model's bonds, or ""
+  // when that turns on which molecules can bond to which (below).
+  std::string always;
+  // A pattern molecule holding part of the rule's reaction center: a
+  // component whose state or bond the rule changes, or the molecule itself
+  // when the rule deletes it.
+  struct CenterMolecule {
+    int type_index = -1;
+    // Its components listed free (BNGL `A(b)`), one entry per listing, by
+    // the molecule type's component name.
+    std::vector<std::string> free_names;
+    // Its index in the rule's reactant pattern.
+    int pattern_molecule = -1;
+    // In the center only because the rate law's local function is tagged
+    // on it: RM counts one instance per tagged molecule a placement
+    // reaches (docs/model_semantics.md), so a second molecule of its type
+    // in the complex is a second instance.
+    bool rate_tag = false;
+  };
+  std::vector<CenterMolecule> centers;
+};
+
+// A component of a molecule type, by the type's own name for it: (type
+// index, component name).  A type that declares a name twice has one site
+// for both copies.
+using BondSite = std::pair<int, std::string>;
+
+// Which sites a bond between two molecules can join: a seed species' bond, a
+// rule's AddBond, or a bond a session brought in.  Each bond is listed both
+// ways.  A bond within one molecule is left out; it does not bring a second
+// molecule into the complex.
+struct BondGraph {
+  std::map<BondSite, std::set<BondSite>> edges;
+  // A bond RM could not place on two sites, for the message, or "".  The
+  // walk cannot follow it, so it refuses every slot it would decide.
+  std::string unresolved;
+};
+
+// The molecule type's own name for a component a pattern names `name`.
+// Older XML numbers repeated components (`r1`, `r2` for `r`); parse_pattern
+// strips the digits the same way.
+inline std::string type_component_name(const MoleculeType& mt, const std::string& name) {
+  if (mt.comp_index_by_name(name) >= 0)
+    return name;
+  std::string base = name;
+  while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back())))
+    base.pop_back();
+  return mt.comp_index_by_name(base) >= 0 ? base : name;
+}
+
+inline int declared_components(const MoleculeType& mt, const std::string& name) {
+  int n = 0;
+  for (const auto& c : mt.components)
+    if (c.name == name)
+      ++n;
+  return n;
+}
+
+// Species-XML component index -> molecule-type component index, for one
+// molecule of a seed species, -1 where the type has no such component.
+// Repeated names match in order: the N-th `b` of the species is the N-th
+// `b` of the type.
+inline std::vector<int> seed_component_mapping(const SpeciesInitMol& sim,
+                                               const MoleculeType& mtype) {
+  std::vector<int> mapping(sim.comp_states.size(), -1);
+  std::unordered_map<std::string, int> name_count;
+  for (int ci = 0; ci < static_cast<int>(sim.comp_states.size()); ++ci) {
+    const auto& cname = sim.comp_states[ci].first;
+    int const occurrence = name_count[cname]++;
+    int found = 0;
+    for (int mi = 0; mi < static_cast<int>(mtype.components.size()); ++mi) {
+      if (mtype.components[mi].name == cname) {
+        if (found == occurrence) {
+          mapping[ci] = mi;
+          break;
+        }
+        ++found;
+      }
+    }
+  }
+  return mapping;
+}
+
+// Why one complex can hold two placements of `slot`'s reaction center,
+// given the bonds `graph` allows, or "" when it cannot.
+//
+// The rule changes no component a center molecule's type declares twice, so
+// one placement maps each center molecule to one molecule of the complex.
+// Two placements differ in at least one of them, so the complex holds a
+// second molecule of that one's type, T: a chain of bonds from the first,
+// leaving it through a component the pattern does not list free, across
+// molecules each entered through one component and left through another
+// (or through a second copy of the same name), to the second.  Every such
+// chain follows a walk in `graph` from T back to T, so when no walk does,
+// for any center molecule, no complex holds two placements.
+inline std::string match_once_reason(const std::vector<MoleculeType>& types,
+                                     const MatchOnceSlot& slot, const BondGraph& graph) {
+  if (!slot.always.empty())
+    return slot.always;
+  if (!graph.unresolved.empty())
+    return graph.unresolved;
+  if (slot.centers.empty())
+    return "the rule's reaction center did not resolve";
+  auto valid = [&](int type) { return type >= 0 && type < static_cast<int>(types.size()); };
+  auto declared = [&](int type, const std::string& name) {
+    return valid(type) ? declared_components(types[type], name) : 1;
+  };
+  auto site_text = [&](const BondSite& s) {
+    return (valid(s.first) ? types[s.first].name : std::string("?")) + "(" + s.second + ")";
+  };
+  auto names_of = [&](int type) {
+    std::set<std::string> names;
+    if (valid(type))
+      for (const auto& c : types[type].components)
+        names.insert(c.name);
+    return names;
+  };
+  for (const auto& center : slot.centers) {
+    int const t = center.type_index;
+    if (!valid(t))
+      return "the pattern's molecule type did not resolve";
+    const MoleculeType& mt = types[t];
+    // Breadth-first over (molecule type, the component it was entered by),
+    // remembering how each was reached, for the message.
+    BondSite const origin{t, std::string()};
+    std::map<BondSite, std::pair<BondSite, BondSite>> came_from; // state -> (left by, previous)
+    std::deque<BondSite> queue;
+    // The bonds from the center molecule to the second T: ... `left_by` of
+    // `state` to `to`.
+    auto found = [&](BondSite state, const BondSite& left_by, const BondSite& to) {
+      std::vector<std::pair<BondSite, BondSite>> links{{left_by, to}};
+      while (state != origin) {
+        auto const& [by, prev] = came_from.at(state);
+        links.emplace_back(by, state);
+        state = prev;
+      }
+      const std::string& first = links.back().first.second;
+      std::string out = center.rate_tag ? "the rate law tags " + mt.name + " per molecule, " : "";
+      out += "the pattern does not list " +
+             std::string(declared_components(mt, first) > 1 ? "every " : "") + mt.name + "(" +
+             first + ") free, and a complex may hold a second " + mt.name + " through the " +
+             (links.size() > 1 ? "bonds " : "bond ");
+      for (auto it = links.rbegin(); it != links.rend(); ++it)
+        out +=
+            (it == links.rbegin() ? "" : ", ") + site_text(it->first) + "-" + site_text(it->second);
+      return out;
+    };
+    auto step = [&](const BondSite& state, const BondSite& left_by) -> std::string {
+      auto const edges = graph.edges.find(left_by);
+      if (edges == graph.edges.end())
+        return {};
+      for (const BondSite& to : edges->second) {
+        if (to.first == t)
+          return found(state, left_by, to);
+        if (came_from.emplace(to, std::pair{left_by, state}).second)
+          queue.push_back(to);
+      }
+      return {};
+    };
+    // Leave the center molecule through a component the pattern leaves free
+    // to be bound: one it does not list free, or lists free fewer times than
+    // T declares it.
+    for (const auto& name : names_of(t)) {
+      int const listed =
+          static_cast<int>(std::count(center.free_names.begin(), center.free_names.end(), name));
+      if (listed < declared_components(mt, name))
+        if (std::string why = step(origin, {t, name}); !why.empty())
+          return why;
+    }
+    while (!queue.empty()) {
+      BondSite const state = std::move(queue.front());
+      queue.pop_front();
+      for (const auto& name : names_of(state.first)) {
+        if (name == state.second && declared(state.first, name) < 2)
+          continue; // its one copy holds the bond the walk came in by
+        if (std::string why = step(state, {state.first, name}); !why.empty())
+          return why;
+      }
+    }
+  }
+  return {};
+}
+
 // ---- Complete model --------------------------------------------------------
 
 struct Model {
@@ -720,6 +940,11 @@ struct Model {
 
   std::vector<SpeciesInit> initial_species;
   std::vector<FixedSpecies> fixed_species; // forward-declared; defined below
+
+  // Every MatchOnce reactant pattern a rule transforms (issue #153; see
+  // MatchOnceSlot), read off the rules as written, before an Arrhenius rule
+  // is expanded at load.
+  std::vector<MatchOnceSlot> match_once_slots;
 
   std::string xml_path;
 

@@ -1,0 +1,15 @@
+# Created by BioNetGen 2.9.3
+begin parameters
+    1 k   1e-3  # Constant
+    2 X0  2000  # Constant
+end parameters
+begin species
+    1 L(r!1).R(Y~0,l!1) X0
+    2 L(r!1).R(Y~P,l!1) 0
+end species
+begin reactions
+    1 1 2 k #Phos
+end reactions
+begin groups
+    1 RP                   2
+end groups

@@ -1,0 +1,17 @@
+# Created by BioNetGen 2.9.3
+begin parameters
+    1 k    1  # Constant
+    2 X0   1000  # Constant
+end parameters
+begin species
+    1 S(b~0,b~0) X0
+    2 S(b~0,b~1) 0
+    3 S(b~1,b~1) 0
+end species
+begin reactions
+    1 1 2 k #Smo
+    2 2 3 k #Smo
+end reactions
+begin groups
+    1 Sb1                  2,2*3
+end groups

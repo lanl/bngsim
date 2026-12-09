@@ -268,18 +268,6 @@ def _a_complex_of_its_own(
     return all(free.get(name, 0) >= most.get(name, 1) for name in bondable.get(mtype, set()))
 
 
-def _transformed(rule: ET.Element, pattern: ET.Element) -> bool:
-    """Whether an operation of *rule* acts on *pattern*: names it, or one of its
-    molecules or components."""
-    pid = pattern.get("id") or ""
-    for ops in _children(rule, "ListOfOperations"):
-        for op in ops.iter():
-            for value in op.attrib.values():
-                if value == pid or value.startswith(pid + "_"):
-                    return True
-    return False
-
-
 def _per_complex_reactants(root: ET.Element) -> list[tuple[ET.Element, ET.Element, str]]:
     """``(rule, reactant pattern, kind)`` for each reactant BioNetGen counts once
     per complex, ``kind`` ``"deleted"`` (the rule deletes its whole complex, no
@@ -375,40 +363,6 @@ def local_functions_on_one_match(xml_path: str | Path) -> list[str]:
     return _unique(out)
 
 
-def rulemonkey_match_once_rules(xml_path: str | Path) -> list[str]:
-    """The names of the rules in *xml_path* with a MatchOnce reactant the rule
-    transforms whose complex may hold two matches. RuleMonkey reads no MatchOnce
-    on a rule and counts such a reactant once per match (issue #1525); one the
-    rule never touches it counts once per complex anyway. Empty when the file
-    cannot be parsed."""
-    root = _parse(xml_path)
-    if root is None:
-        return []
-    return _unique(
-        [
-            _rule_name(rule)
-            for rule, pattern, kind in _per_complex_reactants(root)
-            if kind == "MatchOnce" and _transformed(rule, pattern)
-        ]
-    )
-
-
-def refuse_rulemonkey_match_once(xml_path: str | Path) -> None:
-    """Raise :class:`ModelError` if *xml_path* has a rule
-    :func:`rulemonkey_match_once_rules` names."""
-    found = rulemonkey_match_once_rules(xml_path)
-    if not found:
-        return
-    raise ModelError(
-        "RuleMonkey (method='rm' / 'nf_exact') cannot run a model with MatchOnce on a "
-        "reactant whose complex may hold two matches of it: rules "
-        + ", ".join(f"'{n}'" for n in found)
-        + ". RuleMonkey reads no MatchOnce on a rule and counts such a reactant once per "
-        "match, where BioNetGen counts it once per complex. Simulate it "
-        "with method='nf', or with method='ode' or method='ssa' on the generated network."
-    )
-
-
 def refuse_nfsim_rate_laws(xml_path: str | Path) -> None:
     """Raise :class:`ModelError` if *xml_path* has a rule NFsim would run wrong or
     not at all: an Arrhenius rate law (RuleWorld/nfsim#102), a type NFsim does
@@ -494,9 +448,11 @@ def refuse_rulemonkey_compartments(xml_path: str | Path) -> None:
     """Raise :class:`ModelError` if *xml_path* declares compartments.
 
     RuleMonkey does not scale rates by compartment volume or keep molecules in
-    their compartments, and means to refuse such a model at load, but its check
-    looks for ``<Compartment>`` where BNG2 writes ``<compartment>``, so it ran
-    one with the wrong rates and no error (issue #1022).
+    their compartments. Up to 3.13.0 its own load-time check looked for
+    ``<Compartment>`` where BNG2 writes ``<compartment>``, so it ran such a
+    model with the wrong rates and no error (issue #1022). 3.14.0 refuses it at
+    load too; this check stays so that the refusal is a ModelError that names
+    the compartments.
     """
     found = compartments(xml_path)
     if not found:
