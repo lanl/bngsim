@@ -28,6 +28,14 @@ class CvodeSimulator:
     @typing.overload
     def set_tolerances(self, rtol: typing.SupportsFloat | typing.SupportsIndex, atol: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
+    def set_trajectory_clamp_kept(self, kept: bytes) -> None:
+        """
+        Hand a rebuilt simulator the marks trajectory_clamp_kept() returned.
+        """
+    def trajectory_clamp_kept(self) -> bytes:
+        """
+        What the non-finite retry put back on the trajectory the last run that returned left, one byte per species, for a run that continues it.
+        """
 class ModelBuilder:
     def __init__(self) -> None:
         ...

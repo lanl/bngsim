@@ -704,7 +704,10 @@ interpreted evaluator, so a model's own warnings (`bngsim: warning:
 
 A species whose own law drives it to minus infinity in finite time also fails
 this way. `X' = -(1 + X^2)` from `X = 1` fails at `t = 3*pi/4`, naming the law.
-Some such failures can name only the state.
+So do species that drive each other there: `X' = -(1 + Y^2)`,
+`Y' = -(1 + X^2)` from `X = Y = 1` fails at the same time, and with
+`Y' = -(1 + X^4)` it fails at `t = 2.03`. Some such failures
+can name only the state.
 
 Fix it in the model: constrain the species, or write the law so it is defined
 where the solver looks. `ln(abs(S))` equals `ln(S)` for every `S > 0` and is
@@ -719,10 +722,17 @@ concentrations: a species declared with a negative initial value, a fixed
 species and a rate-rule target keep their values. A species further below 0
 than any rounding of 0 (10^6 of its atol) keeps its value where the law stays
 finite without the change, and once it has gone that far, it keeps its value at
-any depth for the rest of the run. So a voltage at -61 keeps its value beside a
-`sqrt` of another species. At a loose atol this threshold can reach a species'
-own range: at `ExactAtol(1e-4)` it is 100, so a voltage that crosses 0 on its
-own is read as 0 until it first passes -100.
+any depth for the rest of the run, and for the `run_until` steps that continue
+it, across `intervene()` and back to a `snapshot()` with `restore()`. So a voltage at -61 keeps its value beside a `sqrt` of another species. At a
+loose atol this threshold can reach a species' own range: at `ExactAtol(1e-4)`
+it is 100, so a voltage that crosses 0 on its own is read as 0 until it first
+passes -100.
+
+A species read as 0 this way has no slope in the right-hand side the run then
+integrates, so in a plain run the closed-form Jacobian has none in it either, as
+the finite-difference Jacobian has none. A run with forward sensitivities on
+the compiled sensitivity right-hand side keeps the Jacobian's slope there, as
+its sensitivity equations do.
 
 ## Logging
 

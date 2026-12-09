@@ -5731,7 +5731,14 @@ class Simulator:
         if self._method == "ode":
             from bngsim._bngsim_core import CvodeSimulator
 
+            old = getattr(self, "_sim", None)
             self._sim = CvodeSimulator(self._model._core)
+            # What the non-finite retry put back goes on with the trajectory,
+            # which the next run_until step continues (issue #1826): without
+            # it, legs between intervene() calls read V(40) = -93.56 where one
+            # run reads -69.95. restore() then puts the snapshot's own in.
+            if isinstance(old, CvodeSimulator):
+                self._sim.set_trajectory_clamp_kept(old.trajectory_clamp_kept())
         elif self._method in ("ssa", "psa"):
             self._sim = self._new_ssa_engine(self._model._core)
 
@@ -13629,6 +13636,11 @@ class Simulator:
                 self._model.species_names[i] for i in self._model._core.ic_superseded_species
             ],
         }
+        # ...and what the non-finite retry had put back on the trajectory, which
+        # a run_until step from the restored state continues (issue #1826).
+        kept = getattr(self._sim, "trajectory_clamp_kept", None)
+        if kept is not None:
+            snap["clamp_kept"] = kept()
         self._snapshot_stack.append(copy.deepcopy(snap))
         logger.debug(
             "Snapshot captured at t=%.6g",
@@ -13715,6 +13727,10 @@ class Simulator:
 
         # Recreate simulator with restored state
         self._recreate_interactive_sim()
+        # ...with what the retry had put back at the snapshot, not since: a
+        # snapshot from before that was kept has none (issue #1826).
+        if hasattr(self._sim, "set_trajectory_clamp_kept"):
+            self._sim.set_trajectory_clamp_kept(snapshot.get("clamp_kept", b""))
 
         logger.info(
             "Restored to t=%.6g",
