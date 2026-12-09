@@ -463,6 +463,15 @@ def _display(record: dict | None, *kinds: str) -> dict[str, str]:
     return out
 
 
+def _file_ids(record: dict | None) -> dict[str, str]:
+    """The id in the SBML file of each name the load made for an id the
+    evaluator keeps for itself (``{"_ant_null": "null"}``): what an entry
+    shows as its ``id`` beside the ``name`` the model holds it under."""
+    if record is None:
+        return {}
+    return {made: sid for sid, made in (record.get("renamed") or {}).items()}
+
+
 def _parameters(model: Model, record: dict | None, limit: int | None) -> list[dict[str, Any]]:
     from bngsim._model import _names_in
 
@@ -479,6 +488,7 @@ def _parameters(model: Model, record: dict | None, limit: int | None) -> list[di
     declared = None if record is None else record["parameters"]
     frozen = model._frozen_params
     shown = _display(record, "parameters", "compartments")
+    ids = _file_ids(record)
     out: list[dict[str, Any]] = []
     for i, name in enumerate(names):
         if internal[i]:
@@ -486,6 +496,8 @@ def _parameters(model: Model, record: dict | None, limit: int | None) -> list[di
         if declared is not None and name not in declared and not name.startswith("_lp_"):
             continue
         entry: dict[str, Any] = {"name": name}
+        if name in ids:
+            entry["id"] = ids[name]
         if name in shown:
             entry["display_name"] = shown[name]
         entry["value"] = float(core.get_param(name))
@@ -526,11 +538,14 @@ def _species(
     in_comp = None if record is None else record["species"]
     # A state that is no species is a parameter or a compartment the file names.
     shown = _display(record, "parameters", "compartments", "species")
+    ids = _file_ids(record)
     species: list[dict[str, Any]] = []
     other: list[dict[str, Any]] = []
     for i, name in enumerate(names):
         sp = meta[i]
         entry: dict[str, Any] = {"name": name}
+        if name in ids:
+            entry["id"] = ids[name]
         if name in shown:
             entry["display_name"] = shown[name]
         entry["initial"] = initial[i]
@@ -1048,6 +1063,8 @@ def _text(d: dict[str, Any]) -> str:
 
     def param(p: dict) -> str:
         s = f"{named(p)} = {_num(p['value'])}  {p['kind'].replace('_', ' ')}"
+        if p.get("id"):
+            s += f" (the file's {p['id']})"
         if p.get("expression"):
             s += f": {p['expression']}"
         if p.get("overridden"):
@@ -1068,6 +1085,8 @@ def _text(d: dict[str, Any]) -> str:
 
     def species(sp: dict) -> str:
         s = f"{named(sp)}  {_num(sp['initial'])}"
+        if sp.get("id"):
+            s += f" (the file's {sp['id']})"
         bits = []
         if "compartment" in sp:
             bits.append(f"in {sp['compartment']}")

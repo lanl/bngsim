@@ -4259,12 +4259,37 @@ class Model:
             return {}
         return (record.get("display_index") or {}).get(kind) or {}
 
+    def _file_ids(self) -> dict[str, str]:
+        """Each id of the model's SBML file that the load renamed, with the
+        model's name for it: ``{"null": "_ant_null"}``. Empty for a model
+        loaded from no SBML, or one whose ids the evaluator keeps none of."""
+        record = self._sbml_record
+        return {} if record is None else record.get("renamed") or {}
+
+    def _by_file_id(self, name: object, kind: str) -> str | None:
+        """The model's name of the *kind* element (``species`` or
+        ``parameters``) whose id in the SBML file is *name*, where the load
+        renamed it; ``None`` where *name* is no such id."""
+        renamed = self._file_ids()
+        made = renamed.get(name) if renamed and isinstance(name, str) else None
+        if made is None:
+            return None
+        held = self._core.param_names if kind == "parameters" else self._core.species_names
+        return made if made in held else None
+
     def _by_display_name(self, name: object, kind: str) -> str | None:
         """The model's name of the one *kind* element (``species`` or
         ``parameters``) whose SBML display name is *name*, where *name* is no
         name of the model; ``None`` where it is no element's. A display name
         several share raises the kind's not-found error, naming each: it is
-        never resolved to one of them."""
+        never resolved to one of them.
+
+        An id of the file the load renamed, an evaluator's word such as
+        ``null`` that the model holds as ``_ant_null``, reads the element it
+        is the id of, before any display name: an id always wins."""
+        made = self._by_file_id(name, kind)
+        if made is not None:
+            return made
         index = self._display_index(kind)
         found = index.get(name) if index and isinstance(name, str) else None
         if not found or self._is_an_id(name):  # type: ignore[arg-type]
@@ -4288,7 +4313,10 @@ class Model:
         name that is one element's replaced by that element's name; *names*
         itself where the model has no display names of *kind*."""
         index = self._display_index(kind)
-        if not index or not names or not any(isinstance(n, str) and n in index for n in names):
+        renamed = self._file_ids()
+        if not names or not any(
+            isinstance(n, str) and (n in index or n in renamed) for n in names
+        ):
             return names
         known = set(self._core.param_names if kind == "parameters" else self.species_names)
         return [
@@ -4303,10 +4331,9 @@ class Model:
         follows). Two keys that name one parameter are refused: which value
         is meant is not known."""
         index = self._display_index("parameters")
-        if (
-            not index
-            or not isinstance(params, dict)
-            or not any(isinstance(k, str) and k in index for k in params)
+        ids = self._file_ids()
+        if not isinstance(params, dict) or not any(
+            isinstance(k, str) and (k in index or k in ids) for k in params
         ):
             # No key is a display name: what a call by the names costs.
             return params
@@ -4323,9 +4350,14 @@ class Model:
             name = renamed.get(key, key)
             if name in out:
                 given = [k for k in params if renamed.get(k, k) == name]
+                other = (
+                    "its id in the model's file"
+                    if any(k in ids for k in given)
+                    else "its SBML display name"
+                )
                 raise UsageError(
                     f"Parameter {name!r} is given twice, as {_both(given)}: "
-                    "one is its SBML display name. Give it once.",
+                    f"one is {other}. Give it once.",
                     code="usage.invalid_argument",
                     details={"name": name, "given": given},
                 )
@@ -4446,7 +4478,9 @@ class Model:
           left out, and for SBML every parameter the loader made: the list is
           the file's own, its compartments and its reactions' local ones
           (``_lp_<reaction>_<id>``, with a suffix where a model id is spelled
-          so).
+          so). For SBML, the file's ``id`` where bngsim renamed it: an id
+          that is a word of the expression evaluator (``and``, ``null``) is
+          held as ``_ant_<id>``.
         * ``compartments`` (SBML and Antimony only): ``name``, the file's
           ``id`` where bngsim renamed it, ``size`` (where a run from the
           initial state starts: the parameter's value, which ``set_param``
@@ -4455,7 +4489,9 @@ class Model:
           where the file gives no usable size and 1 is used) and
           ``size_set_by``, a list of ``"rate_rule"``, ``"assignment_rule"``
           and ``"event"``, empty for a constant size.
-        * ``species``: ``name``, ``initial`` (what :meth:`reset` restores and
+        * ``species``: ``name``, the file's ``id`` where bngsim renamed it
+          (as for a parameter: the SBML species ``null`` is ``_ant_null``, and
+          a lookup by name takes either), ``initial`` (what :meth:`reset` restores and
           the first row of a run from it), ``fixed`` (no reaction changes it),
           ``set_by`` (the rules or events that do), and ``reported: False``
           for one with no column in ``Result.species``. For SBML and Antimony,
