@@ -47,9 +47,12 @@ LOCAL_CARRIES = (
         "marker": "BNGSIM LOCAL CARRY 0001 (lanl/bngsim#1514)",
         "issue": "https://github.com/lanl/bngsim/issues/1514",
         "upstream_status": (
-            "not yet reported upstream; upstream master 1e4a80b, fetched 2026-12-08, "
-            "still folds the zero at all six sites and regroups at all five, and the "
-            "patch applies to it"
+            "reported upstream on 2026-12-08 as ArashPartow/exprtk#63, which keeps the "
+            "zero folds on by default but runs them only with strength reduction enabled, "
+            "and factors out only a finite nonzero constant; if upstream takes that "
+            "change as is, this patch can go only if bngsim also turns strength reduction "
+            "off. Upstream master 1e4a80b, fetched 2026-12-08, still folds the zero at "
+            "all six sites and regroups at all five, and the patch applies to it"
         ),
         "summary": (
             "Stock ExprTk folds an operation with a constant 0 operand when it parses: "
