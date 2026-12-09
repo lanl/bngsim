@@ -40,6 +40,13 @@ The runtime severity model is two-level:
 - Symmetric components (`P(s,s)`) with the correct combinatorial
   weighting (the engine carries a "same components" flag and a
   symmetry factor).
+- `{MatchOnce}` on a reactant pattern wherever it cannot change the count:
+  on a reactant the rule leaves unchanged or deletes whole, and on one
+  where the rule changes no component a type declares twice and no chain
+  of the bonds the model can make leads from a component the pattern does
+  not list free to a second molecule of the type of any pattern molecule
+  the rule changes or its rate law tags. Elsewhere it is refused — see
+  "MatchOnce" below.
 - Reactant constraints: `ListOfExcludeReactants`, `ListOfIncludeReactants`,
   `ListOfExcludeProducts`, `ListOfIncludeProducts`, tested as BNG2 tests
   them. A reactant constraint is tested on the reactant species, the whole
@@ -95,7 +102,9 @@ The runtime severity model is two-level:
   through derived-parameter chains — see "Parameter overrides" below).
 - **`Function`** — arbitrary expression evaluated against a live
   variable map. Supports parameters, observables, the clock as `time()`
-  or a bare `t`, and references to other functions. A model symbol
+  or a bare `t` (or a bare `time`, in an XML BNG2 did not write: BNG2
+  refuses it, and ExprTk calls its zero-argument built-in without
+  parentheses), and references to other functions. A model symbol
   named `time` or `t` is that symbol: BNG2 accepts an observable named
   `time`, and a bare `time` then reads it while `time()` still reads the
   clock; a parameter, observable or function named `t` takes `t` from
@@ -131,7 +140,13 @@ The runtime severity model is two-level:
     0 and the rule never fired. When the tag sits on untransformed
     context, each tagged molecule prices its own instances: a center
     reached through two tagged molecules counts once for each, which is
-    NFsim's reading too.
+    NFsim's reading too. BNG2.pl 2.9.5's network does not: it makes one
+    reaction there, priced at the tagged molecule of the first match it
+    finds, so the two differ wherever one complex holds two tagged
+    molecules a placement reaches. `Y(p~0,x!1).X(y!1)%t ->
+    Y(p~1,x!1).X(y!1)%t` with `f(t) = k1*Xs(t)` on a `Y` bound to two `X`
+    is one reaction at rate `k1` in BNG2's network, and RM counts two, at
+    `k1` each.
   - **A per-molecule tag on a reactant pattern the rule does not
     transform.** Such a pattern is *context*: every embedding of it yields
     the identical reaction, so BNG2's network expansion emits one instance
@@ -175,8 +190,8 @@ The runtime severity model is two-level:
     the rescan on events where none of them changed, since a per-instance
     rate cannot move if nothing the rate reads moved. That matters because
     a bare observable is usually a volume proxy, a total or a clock and is
-    constant for most or all of a run; a rule reading `time` has no value
-    to compare and is rescanned unconditionally. And an
+    constant for most or all of a run; a rule reading the clock has no
+    value to compare and is rescanned unconditionally. And an
     observable used *both ways inside one function* (`O + O(x)`) cannot be
     represented — RM holds one value slot per observable — so RM resolves
     it at local scope and emits a load-time warning naming the function.
@@ -197,14 +212,18 @@ The runtime severity model is two-level:
     A rate that is 0 at the start (`k*time()`) was taken as an absorbing
     state and never fired, and one that was merely small when held
     outlasted the run (issue #86). A rule takes this path when its
-    function chain reads `time` or `t`, directly, through another
-    function, or as a TFUN counter. A dependency RM cannot enumerate is
-    counted as reading it. Local rates are included. Each panel node
-    rescans such a rule in full, so a local rate over many instances
-    pays several rescans per event. A global function that reads `time`
-    is reported at each sample's own time. The clock is the model's: a
-    run from `t_start = 5` reads `time() = 5` on its first row (see
-    "Where a run starts" below).
+    function chain reads the clock, directly, through another function,
+    or as a TFUN counter. A dependency RM cannot enumerate is counted as
+    reading it. The clock is read where the evaluator reads it: the call
+    `time()`, or a bare `t` or `time` that no model symbol takes. A local
+    function's tag is not the clock whatever it is named: `f(t) =
+    k*Obs(t)` reads none, since the evaluator drops the argument list
+    and reads the observable's slot. Local rates are included. Each
+    panel node rescans such a rule in full, so a local rate over many
+    instances pays several rescans per event. A global function that
+    reads `time` is reported at each sample's own time. The clock is the
+    model's: a run from `t_start = 5` reads `time() = 5` on its first
+    row (see "Where a run starts" below).
   - **Global function of a local function is ill-defined.** A global
     (no-argument) function that references a *local* function has no
     molecule context at global scope, so its exposed value (`.gdat`
@@ -360,6 +379,20 @@ The runtime severity model is two-level:
   quantifier applies to that pattern's own complex-wide count. This is
   what NFsim reports, and what the incremental tracker keeps per pattern
   rather than per observable (issue #81).
+- `{MatchOnce}` on a `Molecules` observable's pattern
+  (`Molecules M {MatchOnce}A(b!+)`, written `matchOnce="1"` in the XML)
+  makes that pattern add at most 1 per complex, however many ways it
+  matches there, as BNG2 counts it (issue #165). A complex holding two
+  matching molecules counts once. The other patterns of the observable
+  count as usual. BNG2 drops the keyword, with no warning, when a space
+  follows the braces (`{MatchOnce} A(b!+)`, RuleWorld/bionetgen#312), so
+  RM never sees it there. NFsim 2.0.1 counts every match.
+- An observable read inside a local function counts the same way on the
+  tagged molecule or complex (issue #165). A `Species` pattern, or a
+  `{MatchOnce}` one, adds 1 where it matches (a quantifier applied to the
+  matches it has there), and a plain `Molecules` pattern adds its
+  matches. With the tag on a molecule, the matches are those whose first
+  pattern molecule is the tagged one, as BNG2 evaluates them.
 
 ### Strict BNGL semantics
 
@@ -549,6 +582,7 @@ treat at least one of these as a signal to refuse the model.
 | Multi-molecule or bonded `<Species Fixed="1">` | RM currently supports only single-molecule, unbonded Fixed species. |
 | Two or more `<Species Fixed="1">` of the same `MoleculeType` | RM currently allows at most one Fixed species per molecule type to avoid matching-overlap ambiguity. |
 | A `TotalRate` rule whose reactant pattern touches a component that its molecule type declares two or more of | RM and NFsim disagree on the rate and BNG2 cannot settle it, since it does not implement `TotalRate` for network simulations at all (issue #61). Such a component can land on more than one of a molecule's slots, which is exactly what NFsim permutes over: it expands the rule into one reaction class per permutation and gives *each* class the whole total rate, so the rule runs at `rate × #{populated permutations}`, while RM takes the rate law as the whole propensity. Measured on `C(s) + D(t)`: 1.00x with one free site, 2.02x with two, 2.98x with three. BNG2's network expansion implies a third number again. Name the components distinctly, or drop `TotalRate` and fold the reactant counts into the rate law. The test is structural and deliberately conservative — every `TotalRate` rule in NFsim's own validation models (`v21`–`v26`), in `oscSystem`, and in the RuleHub examples names its components distinctly and is **not** refused. |
+| `{MatchOnce}` on a reactant pattern the rule transforms, where one complex can hold two placements of its reaction center (or two of a molecule its rate law tags) | BNG2 makes one reaction per species from such a reactant, at the first match it finds; RM counts one per placement of the reaction center, so it would fire the rule up to as many times faster as a complex holds matches — 2x on `{MatchOnce}A(s~0) -> A(s~1)` over `A(b!1,s~0).A(b!1,s~0)` (issue #153). Which match BNG2 finds first depends on how it orders the species' molecules and components, so RM refuses rather than guesses. The message names the rule, the pattern and the reason. See "MatchOnce" below for what runs. |
 | A rate law reading `reactant_N()` on a rule with fewer than `N` reactant patterns | There is no such reactant to count, so the placeholder never receives a value: a propensity of zero and a rule that silently never fires (issue #59). |
 | A rate law reading `reactant_N()` that is also a local (per-instance) function | RM resolves reactant counts for whole-rule rate functions only. The placeholder would again read zero, giving the same silent no-op. |
 
@@ -639,6 +673,110 @@ Two things follow for the sampler, and both are enforced:
   rejection makes the realized rate the injective count exactly rather than
   approximately. Under `-bscb` these draws are already gone: the two seeds
   share a complex, so the same-complex check rejects them first.
+
+## MatchOnce
+
+`{MatchOnce}` before a reactant pattern (`matchOnce="1"` on its
+`<ReactantPattern>` in the XML) tells BNG2 to stop at the first match of
+the pattern into a species (`isomorphicToSubgraph` in `SpeciesGraph.pm`),
+so the rule makes one reaction per species from that reactant, at that
+match. RM also reads the attribute on the `<ReactionRule>`, as a default
+each pattern's own attribute overrides, and takes `"1"` or `"true"` in any
+case. BNG2 writes only the first form. NFsim reads the same two places,
+and of these values `"1"`, `"true"` and `"True"`.
+
+RM does not implement the first-match rule. Which match is first is set
+by BNG2's order of the species' molecules and components, which sorts them
+by name, state and bonds and leaves ties in the order the network
+generator met them, so on a species with two matches it can depend on how
+the species was made. RM counts a transformed reactant once per placement
+of its reaction center (see "Multi-molecule reactant patterns" above).
+The two agree wherever one complex holds at most one placement, and RM
+runs MatchOnce there:
+
+- **A reactant the rule leaves unchanged** (context). RM counts it once
+  per complex whatever the attribute says (issue #33).
+- **A reactant whose whole species the rule deletes** (`A() -> 0`, no
+  `DeleteMolecules`). Counted once per complex too.
+- **A reactant where the rule changes no component a type declares twice,
+  and no chain of the bonds the model can make leads from a component the
+  pattern does not list free to a second molecule of the type of any
+  pattern molecule the rule changes** (one with a component whose state or
+  bond the rule changes, or one the rule deletes). Each such molecule then
+  holds its part of the reaction center in one way, and a complex the
+  pattern matches holds no other molecule that could, so there is one
+  placement.
+
+A local rate law tagged on one molecule of the pattern (`%x` on a
+molecule) adds that molecule to the ones the last condition is about,
+even where the rule does not change it: RM counts one instance per tagged
+molecule a placement reaches (see "A per-molecule tag on any molecule of a
+pattern" above), so a complex holding two of them holds two instances.
+`{MatchOnce}Y(p~0,x!1).X(y!1)%t -> Y(p~1,x!1).X(y!1)%t f(t)` over a `Y`
+bound to two `X` is refused, though it changes the one `Y`; tagged on the
+ligand of a receptor that binds one, it runs.
+
+For the last, RM follows the bonds the model can make between two
+molecules: every one a seed species holds and every one a rule's `AddBond`
+makes (BNG2 writes an `AddBond` for every bond a rule makes, a synthesized
+molecule's included). From each pattern molecule the rule changes, of type
+T, it goes out through each component the pattern does not list free, and
+on through every molecule those bonds reach, entering each through one
+component and leaving through another, or through a second copy of a name
+the type declares twice. If no such chain comes back to T, no complex holds
+two. A receptor `R(l,Y~0~P)` bound to a ligand `L(r)` with no other site
+runs, whether the pattern is `{MatchOnce}R(Y~0)` or
+`{MatchOnce}L(r!1).R(l!1,Y~0)`; so does `{MatchOnce}X(y!1).Y(x!1,p~0) ->
+X(y!1).Y(x!1,p~1)` over a `Y` bound to two `X`, which matches twice but
+changes the one `Y`. A bond within one molecule, as in a ring a rule
+closes on one molecule, brings no second molecule in.
+
+The walk is by molecule type and ignores states and what a rule requires
+before it binds, so it can refuse a reactant that no complex the model
+makes holds twice; it does not run one that a complex does. The test of a
+component the type declares twice is conservative too: it refuses
+`{MatchOnce}S(b~0,b~1) -> S(b~1,b~1)`, although the states let only one
+copy of `b` be the changed one. A rule that bonds two molecules already
+bonded to each other, closing a ring between them as bivalent binding
+does (`A(x!1,y).B(x!1,y) -> A(x!1,y!2).B(x!1,y!2)`), looks to the walk like
+a chain to a second `A`, so a MatchOnce flip of `A` in the same model is
+refused, though no complex holds two. A bond RM cannot place on two
+components of the model's types refuses every MatchOnce reactant the walk
+would decide.
+
+Anywhere else the reactant is refused at load (Tier 0, above), with a
+message naming the rule, the pattern and the reason, and for a chain of
+bonds, the bonds. Against BNG2's network, RM was off by 83 to 122 standard
+errors on each of eleven refused shapes measured (40 runs of 1000 complexes):
+a flip on a dimer, the same as the first of two reactants, a flip on a
+chain `U.V.U` through a molecule of another type, a molecule delete on a
+dimer, a flip of a component the type declares twice, a flip on either end
+of a trimer whose ends differ, a bond made to one of two sites of the same
+name, and four two-molecule patterns: a flip on a homodimer,
+`{MatchOnce}J(d!1,s~0).J(d!1,s~0) -> J(d!1,s~1).J(d!1,s~0)`, which holds a
+match on either subunit; `{MatchOnce}L(r!1,s~0).R(l!1) ->
+L(r!1,s~1).R(l!1)` on a receptor `R(l,l)` bound to two ligands; a flip of
+both molecules of `{MatchOnce}Hb(p!1,s~0).Pb(h!1,s~0)` on an `Hb`
+bound to two `Pb`, which only the walk from `Pb` finds; and the `Y.X`
+rule tagged on `X` above. On that last one the two differ without
+`{MatchOnce}` too, because BNG2 makes one reaction there and RM one per
+tagged molecule (see "A per-molecule tag on any molecule of a pattern"
+above).
+
+What the load decided can change only through a species the run adds, so
+`add_species`, `set_species_count` and `load_state` refuse one whose bonds
+would let a complex hold two placements of a MatchOnce reactant RM ran. They
+count every kind of bond the session can already make: the model's own,
+and every kind a species added before, or the loaded state, brought in. A
+refused `add_species` or `set_species_count` changes nothing; a refused
+`load_state` leaves no session, as any `load_state` that fails does.
+
+`--ignore-unsupported` runs a model refused at load anyway, counting each
+placement, which is the rate BNG2 gives without `{MatchOnce}` for every
+reason but a rate law tagged per molecule, where the two differ with or
+without the attribute. It does not reach the run-time refusals, which are
+exceptions; but they do not check a reactant the load already reported, so
+a model run that way is not stopped later for it.
 
 ## N-ary reactant rules
 

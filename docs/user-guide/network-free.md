@@ -263,14 +263,19 @@ touches. There, some rules are refused:
   correct it, and a local function read on one molecule (`A%x()`), whose value
   can differ between the matches. A local function read on the whole species
   (`%x:A()`) runs.
-- `rm` reads no `MatchOnce`, so it refuses a `MatchOnce` reactant the rule acts
-  on. A `MatchOnce` reactant the rule only reads is already counted once per
-  complex, and runs.
+- `rm` refuses a `MatchOnce` reactant the rule acts on where a complex may
+  hold two matches of it. RuleMonkey makes that call itself, from the bonds the
+  model's seed species and rules can make, so a two-molecule pattern such as
+  `{MatchOnce}L(r!1).R(l!1,Y~0) -> L(r!1).R(l!1,Y~P)` runs when `L` and `R`
+  each have one bond site. A `MatchOnce` reactant the rule only reads, or
+  deletes whole, runs. RuleMonkey also refuses a species added to a session, or
+  a saved state loaded into one, that would let a complex hold two matches of a
+  `MatchOnce` reactant it runs.
 
-One case is not handled: a `MatchOnce` pattern that matches one molecule twice
-through a repeated component. `{MatchOnce}S(b~0) -> S(b~1) k` on
-`S(b~0~1,b~0~1)` runs at 2k on both engines, where BioNetGen's network runs it
-at k.
+One case is not handled on `nf`: a `MatchOnce` pattern that matches one molecule
+twice through a component the type declares twice.
+`{MatchOnce}S(b~0) -> S(b~1) k` on `S(b~0~1,b~0~1)` runs at 2k on `nf`, where
+BioNetGen's network runs it at k. `rm` refuses it.
 
 ## Sessions
 

@@ -248,6 +248,9 @@ sim.destroy_session();
     - `add_molecules(type, n)` adds unbound molecules of one type.
     - `add_species(pattern, n)`, `remove_species(pattern, n)` and
       `set_species_count(pattern, n)` change one fully specified species.
+      A species whose bonds would let one complex hold two placements of
+      the reaction center of a MatchOnce reactant RuleMonkey runs is refused, as is a checkpoint
+      holding such bonds ([MatchOnce](model_semantics.md#matchonce)).
 - **Species.**
     - `enumerate_species()` lists every live species with its count, by canonical
       BNGL string.
