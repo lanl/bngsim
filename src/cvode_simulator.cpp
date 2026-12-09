@@ -2843,11 +2843,13 @@ static const char *spare_at_pole(CvodeUserData *data, N_Vector y, const double *
         return nullptr;
     const double *y_ptr = N_VGetArrayPointer(y);
     bool any = false;
-    std::vector<std::size_t> far; // the slots the step started far below 0
+    // The slots the step started far below 0 (not `far`, which <windows.h>
+    // defines away).
+    std::vector<std::size_t> far_slots;
     for (std::size_t i = 0; i < data->clamp_far.size(); ++i) {
         if (!data->clamp_far[i])
             continue;
-        far.push_back(i);
+        far_slots.push_back(i);
         double *x = clamp_state_nonneg(data, y);
         x[i] = y_ptr[i];
         const bool infinite_here = read_at(x) == ClampReading::infinite;
@@ -2889,14 +2891,14 @@ static const char *spare_at_pole(CvodeUserData *data, N_Vector y, const double *
         }
         any = any || pole || carried;
     }
-    if (!any && far.size() >= 2) { // carried out together (issue #1827)
+    if (!any && far_slots.size() >= 2) { // carried out together (issue #1827)
         double *x = clamp_state_nonneg(data, y);
-        for (const std::size_t i : far)
+        for (const std::size_t i : far_slots)
             x[i] = y_ptr[i];
         if (read_at(x) == ClampReading::infinite) {
             bool carried_out = false;
             std::vector<std::size_t> together;
-            for (const std::size_t i : far) {
+            for (const std::size_t i : far_slots) {
                 if (!own_falls(i, x))
                     continue;
                 together.push_back(i);
