@@ -428,6 +428,13 @@ inline Dual sgn(const Dual &x) {
 // and at a power of 0 (a base of 0 and an exponent above 0) it stays 0 as the
 // exponent moves, where a^b·ln(a)·b' reads 0·(−∞): a Hill coefficient over a
 // species at 0.
+// A base held at 0 under an exponent that moves through 0 is a jump: 0^0 = 1
+// between 0^b = 0 above and inf below. It has no derivative along the
+// exponent, so it is given NaN, where a^b·ln(a)·b' reads −inf, which is what a
+// power that is continuous and steep there reads (x^x at 0, as √x reads +inf).
+// A caller can then take an infinite derivative of a finite value for a
+// vertical tangent, whose value is its limit, and no other power's is one
+// (issue #2242, the species-factor rule in model_dual.cpp).
 inline Dual pow(const Dual &a, const Dual &b) {
     const double value = std::pow(a.v, b.v);
     double d = 0.0;
@@ -436,6 +443,9 @@ inline Dual pow(const Dual &a, const Dual &b) {
         d += b.v * std::pow(a.v, b.v - 1.0) * a.d;
     }
     if (b.d != 0.0 && value != 0.0) {
+        if (a.v == 0.0 && a.d == 0.0 && b.v == 0.0) {
+            return Dual(value, std::numeric_limits<double>::quiet_NaN());
+        }
         d += value * std::log(a.v) * b.d;
     }
     return Dual(value, d);
