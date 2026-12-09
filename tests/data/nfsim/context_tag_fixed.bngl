@@ -3,7 +3,8 @@
 #
 # Every function is k (one per tagged molecule or complex), and every
 # subsystem's changed count at t = 0.5 is 1000*(1 - exp(-0.5)) = 393.5
-# (C10: 500 P10's, each with two b's to flip).
+# (C10: 500 P10's, each with two b's to flip; C12: 500 H12's, each holding
+# two Q12's).
 # Written with BioNetGen master f88f322 (2.9.5).
 begin model
 begin parameters
@@ -36,6 +37,8 @@ begin molecule types
   R11(s)
   L11(s,s)
   T11(s)
+  H12(b,b)
+  Q12(a,s~0~1)
 end molecule types
 begin seed species
   P1(b!1,b,s~0).Q1(a!1)              X0
@@ -50,6 +53,7 @@ begin seed species
   R9(s!1).L9(s!1,s!2).T9(s!2)       X0
   P10(b~0!1,b~0!2).Q10(a!1).Q10(a!2) X0h
   R11(s!1).L11(s!1,s!2).T11(s!2)    X0
+  H12(b!1,b!2).Q12(a!1,s~0).Q12(a!2,s~0) X0h
 end seed species
 begin observables
   Molecules P1on P1(s~1)
@@ -74,6 +78,8 @@ begin observables
   Molecules R9m  R9()
   Molecules Q10m Q10()
   Molecules R11m R11()
+  Molecules Q12on Q12(s~1)
+  Molecules H12m H12()
 end observables
 begin functions
   g1(x) = k*Q1m(x)
@@ -87,6 +93,7 @@ begin functions
   g9(x) = k*R9m(x)
   g10(x) = k*Q10m(x)
   g11(x) = k*R11m(x)
+  g12(x) = k*H12m(x)
 end functions
 begin reaction rules
   # P1's other b is listed free, so one Q1 per P1
@@ -114,6 +121,9 @@ begin reaction rules
   C10: P10(b~0!1).Q10%x(a!1) -> P10(b~1!1).Q10%x(a!1) g10(x)
   # as C9, with the tag on R11
   C11: R11%x(s!1).L11(s!1,s!2).T11(s!2) -> R11%x(s!1).L11(s!1,s) + T11(s) g11(x)
+  # the tagged H12, written first, holds the changed Q12's on its doubled b;
+  # each Q12 fixes H12
+  C12: H12%x(b!1).Q12(a!1,s~0) -> H12%x(b!1).Q12(a!1,s~1) g12(x)
 end reaction rules
 end model
 generate_network({overwrite=>1})

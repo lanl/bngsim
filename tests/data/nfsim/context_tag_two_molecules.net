@@ -1,12 +1,15 @@
 # Created by BioNetGen 2.9.5
 begin parameters
-    1 k           1  # Constant
-    2 X0          1000  # Constant
-    3 _R1_local1  k*1  # ConstantExpression
-    4 _R2_local1  1e-3*1  # Constant
-    5 _R3_local1  k*1  # ConstantExpression
-    6 _R4_local1  k*1  # ConstantExpression
-    7 _R5_local1  1e-3*1  # Constant
+    1 k             1  # Constant
+    2 X0            1000  # Constant
+    3 _R1_local1    k*1  # ConstantExpression
+    4 _R2_local1    1e-3*1  # Constant
+    5 _R3_local1    k*1  # ConstantExpression
+    6 _R4_local1    k*1  # ConstantExpression
+    7 _R5_local1    1e-3*1  # Constant
+    8 _R6_local1    k*1  # ConstantExpression
+    9 _R7_local1    k*1  # ConstantExpression
+   10 _R8_local1    (1e-3*1)*1  # Constant
 end parameters
 begin species
     1 A1(b!1,b!2,s~0).B1(a!1).B1(a!2) X0
@@ -16,28 +19,45 @@ begin species
     5 A4(c!1,s~0).B4(a!2).B4(a!3).D4(a!1,b!2,b!3) X0
     6 A5(b!1,b!2,c).B5(a!1).B5(a!2) X0
     7 L5(r) 1000
-    8 A1(b!1,b!2,s~1).B1(a!1).B1(a!2) 0
-    9 A2(b!1,b!2,s~1).B2(a!1).B2(a!2) 0
-   10 A3(b!1,b!2,s~1).B3(a!1).B3(a!2) 0
-   11 A4(c!1,s~1).B4(a!2).B4(a!3).D4(a!1,b!2,b!3) 0
-   12 A5(b!1,b!2,c!3).B5(a!1).B5(a!2).L5(r!3) 0
+    8 A6(b!1,b!2,b,s~0).B6(a!1).B6(a!2) X0
+    9 A7(b!1,b!2,s~0).B7(a!1).B7(a!2) X0
+   10 A8(b!1,b!2,c).B8(a!1).B8(a!2) X0
+   11 L8(r) 1000
+   12 A1(b!1,b!2,s~1).B1(a!1).B1(a!2) 0
+   13 A2(b!1,b!2,s~1).B2(a!1).B2(a!2) 0
+   14 A3(b!1,b!2,s~1).B3(a!1).B3(a!2) 0
+   15 A4(c!1,s~1).B4(a!2).B4(a!3).D4(a!1,b!2,b!3) 0
+   16 A5(b!1,b!2,c!3).B5(a!1).B5(a!2).L5(r!3) 0
+   17 A6(b!1,b!2,b,s~1).B6(a!1).B6(a!2) 0
+   18 A7(b!1,b!2,s~1).B7(a!1).B7(a!2) 0
+   19 A8(b!1,b!2,c!3).B8(a!1).B8(a!2).L8(r!3) 0
 end species
 begin reactions
-    1 1 8 _R1_local1 #R1
-    2 2,3 3,9 _R2_local1 #R2
-    3 4 10 _R3_local1 #R3
-    4 5 11 _R4_local1 #R4
-    5 6,7 12 _R5_local1 #R5
+    1 1 12 _R1_local1 #R1
+    2 2,3 3,13 _R2_local1 #R2
+    3 4 14 _R3_local1 #R3
+    4 5 15 _R4_local1 #R4
+    5 6,7 16 _R5_local1 #R5
+    6 8 17 _R6_local1 #R6
+    7 9 18 _R7_local1 #R7
+    8 10,11 19 _R8_local1 #R8
 end reactions
 begin groups
-    1 A1on                 8
-    2 A2on                 9
-    3 A3on                 10
-    4 A4on                 11
-    5 A5L                  12
-    6 B1m                  2*1,2*8
-    7 B2m                  2*2,2*9
-    8 B3m                  2*4,2*10
-    9 B4m                  2*5,2*11
-   10 B5m                  2*6,2*12
+    1 A1on                 12
+    2 A2on                 13
+    3 A3on                 14
+    4 A4on                 15
+    5 A5L                  16
+    6 A6on                 17
+    7 A7on                 18
+    8 A8L                  19
+    9 B1m                  2*1,2*12
+   10 B2m                  2*2,2*13
+   11 B3m                  2*4,2*14
+   12 B4m                  2*5,2*15
+   13 B5m                  2*6,2*16
+   14 B6m                  2*8,2*17
+   15 B7m                  2*9,2*18
+   16 B8m                  2*10,2*19
+   17 L8m                  11,19
 end groups
