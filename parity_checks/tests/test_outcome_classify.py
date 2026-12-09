@@ -413,6 +413,17 @@ def test_no_ground_truth_keeps_any_other_raise_scoring(refused_as, code):
         assert f"not {refused_as}" in comment
 
 
+@pytest.mark.parametrize("natural,value", [(Outcome.PASS, 0.0), (Outcome.DIFF, 0.52)])
+def test_an_entry_that_names_a_refusal_leaves_a_run_that_ran_on_scoring(natural, value):
+    """For such an entry the refusal is the expected answer: bngsim running on past
+    the point is what a regression of the refusal looks like, so it shows."""
+    outcome, comment, applied = rr_run._apply_no_ground_truth(
+        natural, value, "r", None, "", refused_as="solver.pole_crossed", code=None
+    )
+    assert (outcome, applied) == (natural, False)
+    assert "ran on where the entry expects its refusal as solver.pole_crossed" in comment
+
+
 @pytest.mark.parametrize("natural", [Outcome.REFERENCE_FAILED, Outcome.TIMEOUT, Outcome.BAD_TEST])
 def test_a_named_refusal_does_not_reach_a_row_that_is_no_exception(natural):
     """A code on a row whose reference failed, or that both engines refused, is not

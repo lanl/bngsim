@@ -357,27 +357,28 @@ def test_the_isotopic_rate_law_is_singular_where_a_total_crosses_zero():
     rr = _suite(SPLIT, _roadrunner)
     for total in ("GLC_e_tot", "GNT_e_tot"):
         assert _at(rr, total, 8.0) > 0 > _at(rr, total, 9.0), total
-    assert _at(rr, "GLC_e_tot", 100.0) < -1e17 and _at(rr, "GNT_e_tot", 100.0) < -1e32
+    assert -5.0e17 < _at(rr, "GLC_e_tot", 100.0) < -4.8e17
+    assert -7.5e32 < _at(rr, "GNT_e_tot", 100.0) < -7.2e32
 
 
 @pytest.mark.parametrize("rtol,atol", SPLIT_REFUSALS)
 def test_bngsim_refuses_the_run_where_glucose_runs_out(rtol, atol):
     """bngsim refuses the run as solver.pole_crossed at the zero of GLC_e_tot,
-    between t = 8 and 9, at every tolerance (#1339): its state is a little off the
+    between t = 8.09 and 8.19, at every tolerance (#1339): its state is a little off the
     0/0 point, so the rate grows without bound on the step. The entry names that
     refusal, so the row is non-scoring like the rest of the entry."""
     import re
 
+    _model(SPLIT)  # skips first where the corpus model or an engine is absent
     from bngsim import SimulationError
 
-    _model(SPLIT)
     with pytest.raises(SimulationError) as info:
         _bngsim(SPLIT, rtol, atol)
     assert info.value.code == ov.NO_GROUND_TRUTH[SPLIT]["refused_as"] == "solver.pole_crossed"
     text = str(info.value)
     assert "The denominator of _v1_PTS*GLC_e_0/GLC_e_tot in 'r1_0_PTS'" in text
     t = float(re.search(r"refused at t=([0-9.e+-]+)", text).group(1))
-    assert 8.0 < t < 9.0, t
+    assert 8.09 < t < 8.19, t
 
 
 def test_the_isotopologue_split_converges_at_no_tolerance():

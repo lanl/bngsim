@@ -103,9 +103,9 @@ NO_GROUND_TRUTH_APPLIED = re.compile(re.escape(NO_GROUND_TRUTH_LABEL) + r"( \([^
 
 def is_no_ground_truth(result: dict) -> bool:
     """A BAD_TEST that an authored NO_GROUND_TRUTH override applied to: both
-    engines ran, and neither agrees with itself over the horizon, or bngsim
-    refused the run with the code the entry names, where the model has no unique
-    solution past a point inside it. Drawn as that, not as the default BAD_TEST
+    engines ran, and neither agrees with itself over the horizon; or, for an
+    entry that names a refusal, bngsim refused the run with that code, where the
+    model has no unique solution past a point inside it. Drawn as that, not as the default BAD_TEST
     reading of two engines that rejected the model. An entry that did not apply,
     as where both engines raised, leaves that reading alone."""
     return result.get("outcome") == "BAD_TEST" and bool(

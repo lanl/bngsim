@@ -666,13 +666,14 @@ def test_every_authored_no_ground_truth_entry_reads_as_one_where_it_applies():
 
     assert ov.NO_GROUND_TRUTH
     for key, entry in ov.NO_GROUND_TRUTH.items():
-        outcome, comment, applied = rr_run._apply_no_ground_truth(
-            Outcome.DIFF, 0.5, entry["reason"], entry.get("issue"), ""
-        )
-        assert applied
-        assert gm.is_no_ground_truth({"outcome": str(outcome), "comment": comment}), key
-        if entry.get("refused_as"):
-            # bngsim's refusal with the code the entry names (#1339) reads the same.
+        if not entry.get("refused_as"):
+            outcome, comment, applied = rr_run._apply_no_ground_truth(
+                Outcome.DIFF, 0.5, entry["reason"], entry.get("issue"), ""
+            )
+            assert applied
+            assert gm.is_no_ground_truth({"outcome": str(outcome), "comment": comment}), key
+        else:
+            # An entry that names a refusal (#1339) applies to that refusal alone.
             outcome, comment, applied = rr_run._apply_no_ground_truth(
                 Outcome.EXCEPTION,
                 None,

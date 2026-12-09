@@ -66,8 +66,10 @@ sub-particle SSA artifact says nothing about the ODE run):
                     unique solution past a point inside the horizon, bngsim may
                     refuse to run past it, and an entry may name the code of
                     that refusal (``refused_as``, e.g. ``solver.pole_crossed``,
-                    #1339). That refusal is reclassified too; any other bngsim
-                    raise stays a scoring EXCEPTION. Each entry MUST cite the
+                    #1339). Such an entry reclassifies that refusal alone: any
+                    other bngsim raise stays a scoring EXCEPTION, and a PASS or
+                    DIFF (bngsim ran on past the point) keeps scoring, so a
+                    regression of the refusal shows. Each entry MUST cite the
                     convergence study that shows it, run from this repository by
                     ``parity_checks/tests/test_rr_known_artifact_evidence.py``.
 
@@ -682,7 +684,7 @@ def overrides_for(model_id: str, method: str) -> list[dict]:
     ``field="no_ground_truth"`` -> ``value={"issue":..}`` (reason in ``reason``) —
     a DIFF or PASS with no ground truth over the horizon, reclassified BAD_TEST;
     ``value`` holds ``"refused_as"`` too where the entry names the code of a
-    bngsim refusal it reclassifies as well;
+    bngsim refusal, the one outcome it then reclassifies;
     ``field="no_oracle_adjudicated"`` -> ``value={"issue":..,"verdict":..}`` (reason
     in ``reason``) — annotates a REFERENCE_FAILED row settled by an independent
     oracle (verdict confirm/uncoverable), marking its refusal class SETTLED.

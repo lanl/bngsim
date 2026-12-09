@@ -50,8 +50,9 @@ both engines ran, and neither agrees with itself as the tolerance tightens, so
 the comparison checks nothing; a non-finite DIFF keeps scoring
 (``_apply_no_ground_truth``). Where the model has no unique solution past a
 point inside the horizon, an entry may name the code bngsim refuses the run
-with (``refused_as``): that refusal checks nothing against the reference either,
-and any other bngsim raise stays a scoring EXCEPTION.
+with (``refused_as``): it then disposes of that refusal alone, which checks
+nothing against the reference either. Any other bngsim raise stays a scoring
+EXCEPTION, and a bngsim that runs on past the point keeps its scoring verdict.
 
 Each REFERENCE_FAILED row is further sub-classified by WHY RoadRunner refused
 (``JobResult.reference_refusal``, via ``classify_reference_refusal``), because
@@ -189,12 +190,12 @@ NO_GROUND_TRUTH_APPLIED = re.compile(re.escape(NO_GROUND_TRUTH_LABEL) + r"( \([^
 
 def _no_ground_truth_applies(outcome, value, *, refused_as=None, code=None) -> bool:
     """Does a NO_GROUND_TRUTH entry dispose of a row with this natural outcome and
-    metric? A PASS, a DIFF whose metric is finite, or an EXCEPTION that is
-    bngsim's refusal with the code the entry names in ``refused_as``
-    (``_apply_no_ground_truth`` says why). The progress line asks too, so it tags
-    only the rows the report reclassifies."""
-    if outcome == Outcome.EXCEPTION:
-        return refused_as is not None and code == refused_as
+    metric? A PASS, or a DIFF whose metric is finite; or, for an entry that names
+    a refusal in ``refused_as``, only an EXCEPTION that is bngsim's refusal with
+    that code (``_apply_no_ground_truth`` says why). The progress line asks too,
+    so it tags only the rows the report reclassifies."""
+    if refused_as is not None:
+        return outcome == Outcome.EXCEPTION and code == refused_as
     return outcome == Outcome.PASS or (
         outcome == Outcome.DIFF and (value is None or math.isfinite(value))
     )
@@ -210,10 +211,12 @@ def _apply_no_ground_truth(
     ``DIFF`` or a ``PASS`` becomes ``BAD_TEST`` (non-scoring), with the reason and
     the natural verdict in the comment.
 
-    So does an ``EXCEPTION`` whose bngsim error code (``code``) is the one the
-    entry names (``refused_as``). There the model has no unique solution past a
-    point inside the horizon, and bngsim refuses to run past it: a refusal that,
-    like the reference's answer past that point, checks nothing.
+    An entry that names a refusal (``refused_as``) is for a model with no unique
+    solution past a point inside the horizon, which bngsim refuses to run past.
+    It disposes of that ``EXCEPTION`` alone, where bngsim's error code (``code``)
+    is the one named: a refusal that, like the reference's answer past the point,
+    checks nothing. A PASS or DIFF there means bngsim ran on past the point, which
+    is what a regression of the refusal looks like, so it keeps scoring.
 
     Not applied, and the row kept as it is with a note, when:
 
@@ -224,7 +227,8 @@ def _apply_no_ground_truth(
       * the engines were not compared at all (EXCEPTION, REFERENCE_FAILED,
         TIMEOUT, BAD_TEST): a bngsim raise other than the entry's ``refused_as``
         stays a visible, scoring row, and a timeout falsifies nothing, so the
-        entry is inapplicable, not stale.
+        entry is inapplicable, not stale;
+      * the entry names a refusal and bngsim ran on (PASS or DIFF).
     """
     tag = f" ({issue})" if issue else ""
     if _no_ground_truth_applies(outcome, value, refused_as=refused_as, code=code):
@@ -234,7 +238,12 @@ def _apply_no_ground_truth(
         if outcome == Outcome.EXCEPTION:
             note += f", refused as {code}"
         return Outcome.BAD_TEST, note + (f" | {comment}" if comment else ""), True
-    if outcome == Outcome.DIFF:
+    if refused_as is not None and outcome in (Outcome.PASS, Outcome.DIFF):
+        why = (
+            f"natural={outcome}: bngsim ran on where the entry expects its refusal as "
+            f"{refused_as}; re-triage"
+        )
+    elif outcome == Outcome.DIFF:
         why = (
             f"max_rel={value} is not two answers drifting apart (grid or species "
             "mismatch, or non-finite output); re-triage"
@@ -1184,7 +1193,7 @@ def main() -> int:
             n_invalid_ref += int(not stale)
         # No ground truth: both engines ran, and neither agrees with itself as the
         # tolerance tightens, so a DIFF or PASS here checked nothing -> BAD_TEST;
-        # so did bngsim's refusal with the code an entry names (refused_as). A
+        # for an entry that names a refusal (refused_as), only that refusal. A
         # non-finite DIFF and any other uncompared row are left as they are (see
         # _apply_no_ground_truth); so is an archive-refused row, like the two above.
         ngt = None if archive_refused else no_truth.get(r.get("key"))
