@@ -6,7 +6,7 @@ complex whose molecules, sites and bonds all look alike and close in rings (a
 lattice with wrapped edges, a cube) refining the colours splits nothing, and
 the search that followed had no bound: another spelling of a 5-cube of
 ``M(s,s,s,s,s)`` got no answer in 60 s, and a 4x4 lattice bonded otherwise
-took 11 s to be refused.
+took 11 to 15 s to be refused.
 
 The matching now gives one node a colour of its own, tries each place it could
 go, and refines again; and one lookup is given a fixed amount of work, past
@@ -313,8 +313,11 @@ def test_a_lookup_out_of_work_is_refused_by_name_and_the_own_name_still_works(
     assert model.get_concentration(own) == 1.0
     model.set_concentration(own, 3.0)
     assert model.get_concentration(own) == 3.0
-    # The replay reads a name it cannot place as one it cannot read.
-    assert _species_name(model, other) is None
+    # The replay's lookup says the same, where "no such species" would be a
+    # claim nothing supports.
+    with pytest.raises(ModelError) as raised:
+        _species_name(model, other)
+    assert raised.value.code == "species.search_limit"
 
 
 def test_a_lookup_out_of_work_is_not_remembered(tmp_path, monkeypatch):
@@ -327,6 +330,99 @@ def test_a_lookup_out_of_work_is_not_remembered(tmp_path, monkeypatch):
     # With the work it needs, the same name on the same model is found.
     monkeypatch.undo()
     assert model.get_concentration(other) == 1.0
+
+
+def test_the_replay_names_a_lookup_out_of_work_and_the_load_counts_its_action(
+    tmp_path, little_work
+):
+    from bngsim._bngl_loader import dropped_state_changes
+    from bngsim._exceptions import ConversionError
+    from bngsim._protocol_run import _Runner
+    from bngsim.convert._protocol import StateChange
+
+    own = _spelled(_cube(5), 32)
+    other = _spelled(_cube(5), 32, random.Random(1))
+    model = _net(tmp_path, own)
+    # At the load, an action whose species was not looked for to the end
+    # counts as a change, as any action that cannot be read does.
+    text = (
+        "begin model\nend model\ngenerate_network({overwrite=>1})\n"
+        f'setConcentration("{other}", 1)\nsimulate({{method=>"ode",t_end=>1,n_steps=>1}})\n'
+    )
+    assert dropped_state_changes(model, text) == [f"setConcentration('{other}', '1')"]
+    # At the replay, the error is the lookup's, not "the network has no species".
+    runner = object.__new__(_Runner)
+    runner.model, runner.index = model, {own: 0}
+    with pytest.raises(ConversionError) as raised:
+        runner._species(StateChange("set_concentration", target=other, value=1.0))
+    assert "20,000 steps" in str(raised.value) and "has no species" not in str(raised.value)
+    assert runner._species(StateChange("set_concentration", target=own, value=1.0)) == 0
+
+
+def test_a_refused_name_is_refused_at_once_when_asked_again(monkeypatch):
+    own = _spelled(_cube(5), 32)
+    other = _spelled(_cube(5), 32, random.Random(1))
+    monkeypatch.setattr(_species_graph, "SEARCH_LIMIT", 20_000)
+    index = SpeciesIndex([own])
+    with pytest.raises(SpeciesSearchLimit):
+        index.find(other)
+    # The second refusal reads no graph: the matching is not entered.
+    monkeypatch.setattr(_species_graph, "_by_colours", None)
+    monkeypatch.setattr(_species_graph, "_plainly", None)
+    with pytest.raises(SpeciesSearchLimit) as raised:
+        index.find(other)
+    assert raised.value.limit == 20_000
+
+
+def test_a_name_already_matched_is_found_though_a_look_alike_runs_out_of_work(monkeypatch):
+    # A network with a ring of twelve and, of the same parts, a 6x6 lattice's
+    # worth of look-alikes is not needed: two names of one key, the asked
+    # species and a lattice bonded otherwise. The plain search matches the
+    # first; the second needs more than the work given, and takes nothing
+    # from the answer.
+    rng = random.Random(36)
+    own = _spelled(_lattice(6), 36)
+    look_alike = _spelled(_lattice(6, shift=1), 36, rng)
+    asked = own.replace("!", "!9")  # the same species under other bond labels
+    assert asked != own and _species_graph._plainly(parse(asked), parse(own)) is True
+    assert _species_graph._plainly(parse(asked), parse(look_alike)) is None
+    monkeypatch.setattr(_species_graph, "SEARCH_LIMIT", 500)
+    with pytest.raises(SpeciesSearchLimit):
+        SpeciesIndex([look_alike]).find(asked)
+    for names in ([own, look_alike], [look_alike, own]):
+        assert SpeciesIndex(names).find(asked) == own
+
+
+def _pieces_of(*parts: tuple[Edges, int]) -> tuple[Edges, int]:
+    edges: Edges = []
+    n = 0
+    for part, size in parts:
+        edges += [(u + n, v + n) for u, v in part]
+        n += size
+    return edges, n
+
+
+def test_unbonded_pieces_are_matched_one_against_one():
+    # Four 4x4 lattices, unbonded, against four of which the last is bonded
+    # otherwise, and against themselves in another spelling. A choice made
+    # in one piece tells nothing of the others; matched whole, the work
+    # multiplies over the pieces and passes the limit, and piece by piece it
+    # adds: 106,077 steps for the first answer here.
+    rng = random.Random(4)
+    whole, n = _pieces_of(*[(_lattice(4), 16)] * 4)
+    odd, _ = _pieces_of(*[(_lattice(4), 16)] * 3, (_lattice(4, shift=1), 16))
+    a = parse(_spelled(whole, n))
+    assert a is not None
+    work = _species_graph._Work()
+    assert not same_species(a, parse(_spelled(odd, n, rng)), work)
+    assert work.limit - work.left < 200_000
+    assert same_species(a, parse(_spelled(whole, n, rng)))
+    # Pieces of other sizes are told apart by their sizes: a ring of twelve
+    # and two rings of six.
+    ring = [(i, (i + 1) % 12) for i in range(12)]
+    rings, _ = _pieces_of(*[([(i, (i + 1) % 6) for i in range(6)], 6)] * 2)
+    one, two = parse(_spelled(ring, 12)), parse(_spelled(rings, 12, rng))
+    assert one.key == two.key and _species_graph._by_colours(one, two, work) is False
 
 
 def test_the_work_is_one_lookups_however_many_names_look_alike(monkeypatch):

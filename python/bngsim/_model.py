@@ -2743,7 +2743,8 @@ class Model:
             It has to be the whole species: a component or a state left out,
             or a wildcard, names none. Matching another spelling is given a
             fixed amount of work: a large complex whose molecules, sites and
-            bonds look alike and close in rings can exceed it, and is then
+            bonds look alike and close in rings can exceed it, as can a name
+            compared with many species of the same parts, and is then
             refused (``code`` ``species.search_limit``); the name
             ``species_names`` gives is found without a search.
         value : float
@@ -3012,9 +3013,10 @@ class Model:
                 f"Species '{name}' was not looked for to the end: it is not one of the "
                 f"model's names as written, and telling whether it is another spelling of "
                 f"one took more than the {out_of_work.limit:,} steps a lookup is given. That "
-                f"happens for a large complex whose molecules, sites and bonds look alike "
-                f"and close in rings. Give the species as Model.species_names writes it, "
-                f"which is found without a search.",
+                f"happens where many molecules, sites and bonds look alike: in a large "
+                f"complex closed in rings, or against many species of the same parts. "
+                f"Give the species as Model.species_names writes it, which is found "
+                f"without a search.",
                 code="species.search_limit",
                 details={"name": name, "limit": out_of_work.limit},
             ) from None

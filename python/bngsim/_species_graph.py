@@ -337,9 +337,9 @@ def _pairing(
         work.left -= tried
 
 
-def _pieces(g: SpeciesGraph) -> list[int]:
-    """The sizes of the graph's connected pieces, sorted."""
-    sizes: list[int] = []
+def _pieces(g: SpeciesGraph) -> list[SpeciesGraph]:
+    """The graph's connected pieces, each a graph of its own."""
+    pieces: list[SpeciesGraph] = []
     seen: set[int] = set()
     for start in range(len(g.labels)):
         if start in seen:
@@ -351,8 +351,26 @@ def _pieces(g: SpeciesGraph) -> list[int]:
                 if j not in seen:
                     seen.add(j)
                     queue.append(j)
-        sizes.append(len(queue))
-    return sorted(sizes)
+        if len(queue) == len(g.labels):
+            return [g]
+        at = {i: k for k, i in enumerate(queue)}
+        labels = tuple(g.labels[i] for i in queue)
+        edges = tuple(frozenset(at[j] for j in g.edges[i]) for i in queue)
+        key = tuple(sorted((label, len(edges[k])) for k, label in enumerate(labels)))
+        pieces.append(SpeciesGraph(labels, edges, key, g.prefix))
+    return pieces
+
+
+def _plainly(a: SpeciesGraph, b: SpeciesGraph) -> bool | None:
+    """Whether *a* and *b* are one species, by the plain search alone: a
+    chain, a ring or a small species is done in a few places a node. ``None``
+    if it has tried its places without an answer; it costs no more than
+    those, which are not taken from a lookup's work."""
+    if a.key != b.key:
+        return False
+    palette = {label: c for c, label in enumerate(sorted(set(a.labels)))}
+    ca, cb = [palette[x] for x in a.labels], [palette[x] for x in b.labels]
+    return _pairing(a, b, ca, cb, _PLACES_A_NODE * len(a.labels) + _PLACES_MORE, _Work())
 
 
 def same_species(a: SpeciesGraph, b: SpeciesGraph, work: _Work | None = None) -> bool:
@@ -360,23 +378,33 @@ def same_species(a: SpeciesGraph, b: SpeciesGraph, work: _Work | None = None) ->
     nodes keeps every label and every edge. Raises :class:`SpeciesSearchLimit`
     where telling takes more than *work*, :data:`SEARCH_LIMIT` if none is
     given."""
-    if a.key != b.key:
-        return False
-    if work is None:
-        work = _Work()
+    found = _plainly(a, b)
+    if found is None:
+        found = _by_colours(a, b, _Work() if work is None else work)
+    return found
+
+
+def _by_colours(a: SpeciesGraph, b: SpeciesGraph, work: _Work) -> bool:
+    """:func:`same_species` for two graphs the plain search has not told."""
     n = len(a.labels)
     base = _PLACES_A_NODE * n + _PLACES_MORE
-    # The plain search first: a chain, a ring or a small species is done in a
-    # few places a node.
-    palette = {label: c for c, label in enumerate(sorted(set(a.labels)))}
-    found = _pairing(
-        a, b, [palette[x] for x in a.labels], [palette[x] for x in b.labels], base, work
-    )
-    if found is not None:
-        return found
     work.spend(2 * n)
-    if _pieces(a) != _pieces(b):
+    pieces, unmatched = _pieces(a), _pieces(b)
+    if sorted(len(g.labels) for g in pieces) != sorted(len(g.labels) for g in unmatched):
         return False  # one ring and two rings of the same parts
+    if len(pieces) > 1:
+        # Unbonded pieces are matched one against one: being one species
+        # sorts pieces into kinds, so the first match a piece finds is as
+        # good as any, and the work adds over the pieces where a choice in
+        # one would otherwise be made again for every choice in another.
+        for piece in pieces:
+            for at, twin in enumerate(unmatched):
+                if same_species(piece, twin, work):
+                    del unmatched[at]
+                    break
+            else:
+                return False
+        return True
 
     def search(colours: _Colours, budget: int) -> bool | None:
         ca, cb = colours.halves()
@@ -477,14 +505,18 @@ class SpeciesIndex:
         # A bin's names as graphs, read when a name first falls in it.
         self._graphs: dict[_Rough, dict[_Key, list[tuple[str, SpeciesGraph]]]] = {}
         self._found: dict[str, str | None] = {}
+        # The names a lookup ran out of work on, and the work it had.
+        self._refused: dict[str, int] = {}
 
     def find(self, text: str) -> str | None:
         """The network's name for the species *text* spells; ``None`` if it
         spells no species of the network, or is no complete species. Raises
-        :class:`SpeciesSearchLimit` where the work of one lookup does not tell
-        (nothing is kept of such a lookup, which a later one repeats)."""
+        :class:`SpeciesSearchLimit` where the work of one lookup does not tell,
+        and again at once when the same name is asked under the same limit."""
         if text in self._found:
             return self._found[text]
+        if self._refused.get(text) == SEARCH_LIMIT:
+            raise SpeciesSearchLimit(SEARCH_LIMIT)
         graph = parse(text)
         found = None
         if graph is not None:
@@ -496,14 +528,28 @@ class SpeciesIndex:
                     if other is not None:
                         by_key.setdefault(other.key, []).append((name, other))
                 self._graphs[rough] = by_key
-            # One lookup's work for all the names it is compared with, so
-            # that a lookup returns however many of them look alike.
+            # The plain search on every name first, which tells nearly all;
+            # then the names it has not told, with one lookup's work for all
+            # of them, so that a lookup returns however many look alike.
+            same: list[str] = []
+            untold: list[tuple[str, SpeciesGraph]] = []
+            for name, other in self._graphs[rough].get(graph.key, ()):
+                if _prefix_fits(graph, other):
+                    plainly = _plainly(graph, other)
+                    if plainly:
+                        same.append(name)
+                    elif plainly is None:
+                        untold.append((name, other))
             work = _Work()
-            same = [
-                name
-                for name, other in self._graphs[rough].get(graph.key, ())
-                if _prefix_fits(graph, other) and same_species(graph, other, work)
-            ]
+            try:
+                same += [name for name, other in untold if _by_colours(graph, other, work)]
+            except SpeciesSearchLimit:
+                # A name already matched is the species, whatever the names
+                # not yet told are: a network names a species once.
+                if not same:
+                    if len(self._refused) < 4096:
+                        self._refused[text] = work.limit
+                    raise
             # Two names of one network for one species would be a network
             # BNG2.pl does not write: neither is picked.
             found = same[0] if len(same) == 1 else None

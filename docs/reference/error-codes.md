@@ -190,7 +190,7 @@ Use a name from ``Model.species_names``. ``details['close_matches']`` lists near
 (code-species-search-limit)=
 ### `species.search_limit`
 
-Raised as `ModelError`. A species name that is not one of the model's as written, and that could not be told from another spelling of one within the work a lookup is given: a large complex whose molecules, sites and bonds look alike and close in rings.
+Raised as `ModelError`. A species name that is not one of the model's as written, and that could not be told from another spelling of one within the work a lookup is given: many of its molecules, sites and bonds look alike, in a large complex closed in rings or against many species of the same parts.
 
 Give the species as ``Model.species_names`` writes it, which is found without a search.
 

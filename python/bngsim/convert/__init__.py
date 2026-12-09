@@ -892,6 +892,7 @@ def _not_as_generated(model: Any, bngl: Path, protocol: ProtocolSpec | None) -> 
     that does not evaluate before generation): a ``.net`` is refused only on
     a difference shown."""
     from bngsim._bngl_loader import _species_name, _value
+    from bngsim._exceptions import ModelError
 
     try:
         text = bngl.read_text(encoding="utf-8", errors="replace")
@@ -1050,7 +1051,10 @@ def _not_as_generated(model: Any, bngl: Path, protocol: ProtocolSpec | None) -> 
     seed_of: dict[str, str] = {}
     every_seed_read = True
     for pattern, amount in seeds:
-        sname = _species_name(model, pattern)
+        try:
+            sname = _species_name(model, pattern)
+        except ModelError:
+            sname = None  # a lookup out of work: the seed is not read
         if sname is not None and _value(work, amount) is not None:
             seed_of[sname] = amount
             held_as[sname] = ("expr", amount)

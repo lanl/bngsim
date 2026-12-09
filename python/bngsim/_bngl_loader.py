@@ -392,11 +392,13 @@ def _species_name(model, pattern: str) -> str | None:
     as BNG2.pl's ``setConcentration`` finds it. Or else, on a model whose
     species are SBML ids, the one whose id is the molecule's name: the SBML
     bngsim writes for a network names ``A()`` ``A``, and an archive's protocol
-    still says ``A()``."""
+    still says ``A()``. Raises :class:`~bngsim.ModelError`
+    (``species.search_limit``) for a spelling whose lookup ran out of work."""
     try:
         return model._species_call(pattern, model._core.get_concentration)[0]
-    except ModelError:
-        pass
+    except ModelError as e:
+        if e.code == "species.search_limit":
+            raise  # not looked for to the end: nothing says the network has none
     key = _molecule_key(pattern)
     if key is not None:
         for name in model.species_names:
@@ -412,7 +414,10 @@ def _target(model, verb: str, args: list[str]) -> tuple[str, str] | None:
         return None
     if verb.lower() in _PARAMETER_SETS:
         return ("param", args[0]) if args[0] in model.param_names else None
-    name = _species_name(model, args[0])
+    try:
+        name = _species_name(model, args[0])
+    except ModelError:
+        return None  # a lookup out of work: the target is not read
     return None if name is None else ("species", name)
 
 
