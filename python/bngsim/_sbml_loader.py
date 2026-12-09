@@ -13377,10 +13377,12 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
     # (_safe_name), and that name is what the model and a run report. Say so
     # once, at load, with both spellings: nothing else tells a caller who
     # matches species by the file's ids that one is listed under another.
-    _held = {*core.species_names, *core.param_names}
-    _respelled = sorted(
-        (sid, made) for sid, made in model._sbml_record["renamed"].items() if made in _held
-    )
+    _respelled = []
+    if model._sbml_record["renamed"]:
+        _held = {*core.species_names, *core.param_names}
+        _respelled = sorted(
+            (sid, made) for sid, made in model._sbml_record["renamed"].items() if made in _held
+        )
     if _respelled:
         _more = f" and {len(_respelled) - 3} more" if len(_respelled) > 3 else ""
         logger.warning(

@@ -4314,8 +4314,10 @@ class Model:
         itself where the model has no display names of *kind*."""
         index = self._display_index(kind)
         renamed = self._file_ids()
-        if not names or not any(
-            isinstance(n, str) and (n in index or n in renamed) for n in names
+        if (
+            not (index or renamed)
+            or not names
+            or not any(isinstance(n, str) and (n in index or n in renamed) for n in names)
         ):
             return names
         known = set(self._core.param_names if kind == "parameters" else self.species_names)
@@ -4332,8 +4334,10 @@ class Model:
         is meant is not known."""
         index = self._display_index("parameters")
         ids = self._file_ids()
-        if not isinstance(params, dict) or not any(
-            isinstance(k, str) and (k in index or k in ids) for k in params
+        if (
+            not (index or ids)
+            or not isinstance(params, dict)
+            or not any(isinstance(k, str) and (k in index or k in ids) for k in params)
         ):
             # No key is a display name: what a call by the names costs.
             return params
