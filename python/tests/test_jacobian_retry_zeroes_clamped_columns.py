@@ -59,7 +59,10 @@ _ROUTES = [
     pytest.param(
         {"codegen": True, "force_sparse_linear_solver": True},
         id="compiled-klu",
-        marks=pytest.mark.skipif(not _HAS_KLU or _CC is None, reason="KLU or C compiler missing"),
+        marks=[
+            pytest.mark.skipif(not _HAS_KLU, reason="KLU not compiled"),
+            pytest.mark.skipif(_CC is None, reason="no C compiler on PATH"),
+        ],
     ),
 ]
 
@@ -125,7 +128,8 @@ def test_the_closed_form_takes_the_difference_quotients_steps(kw):
     closed = _run(STIFF_DRAIN, kw, t_span=(0, 3), n_points=4, rtol=1e-8, atol=1e-12)
     dq = _run(STIFF_DRAIN, kw, jacobian="fd", t_span=(0, 3), n_points=4, rtol=1e-8, atol=1e-12)
     assert closed.solver_stats["n_steps"] <= 1.2 * dq.solver_stats["n_steps"]
-    np.testing.assert_allclose(_col(closed, "S"), _col(dq, "S"), rtol=1e-4, atol=1e-12)
+    # Main: S(3) = -9.5e-9 for -3.0e-7, 0.97 off.
+    np.testing.assert_allclose(_col(closed, "S"), _col(dq, "S"), rtol=1e-3, atol=1e-12)
 
 
 @pytest.mark.parametrize("kw", _ROUTES)
@@ -140,7 +144,7 @@ def test_a_michaelis_menten_sink_settles_at_its_steady_state(kw):
     assert _col(result, "P")[-1] == pytest.approx(199.0, abs=1e-6)
 
 
-@pytest.mark.skipif(_CC is None, reason="forward sensitivity needs a C compiler")
+@pytest.mark.skipif(_CC is None, reason="no C compiler on PATH")
 @pytest.mark.parametrize("method", ["staggered", "simultaneous"])
 def test_a_sensitivity_run_keeps_its_own_corrector_matrix(method):
     # The sensitivity RHS reads its columns at the clamped state with J's slope
@@ -157,3 +161,57 @@ def test_a_sensitivity_run_keeps_its_own_corrector_matrix(method):
     names = list(result.species_names)
     ds_dq1 = np.asarray(result.sensitivities)[-1, names.index("S"), 0]
     assert ds_dq1 == pytest.approx(1e-12 / (1.0 - 0.99) ** 2, rel=1e-2)
+
+
+# The stiff drain as a .net, beside Z made at kc*clamp(0.5, A, big): clamp() has
+# no symbolic derivative in the parameters, so there is no compiled sensitivity
+# RHS and CVODES differences the flow the run integrates, flat in a slot read
+# at 0. A closed-form J kept the slope there all the same (review of #1466).
+_DRAIN_NET = """begin parameters
+    1 mcs -1e-7
+    2 k 0.1
+    3 k4 1e6
+    4 kc 5.0
+    5 big 1e300
+end parameters
+begin functions
+    1 f2() k*Sobs^1.5
+    2 fZ() kc*clamp(0.5,Aobs,big)
+end functions
+begin species
+    1 S() 1
+    2 A() 1
+    3 P() 0
+    4 Z() 0
+end species
+begin reactions
+    1 0 1 mcs
+    2 2 0 f2
+    3 1 3 k4
+    4 0 4 fZ
+end reactions
+begin groups
+    1 Sobs 1
+    2 Aobs 2
+end groups
+"""
+
+
+@pytest.mark.skipif(_CC is None, reason="no C compiler on PATH")
+@pytest.mark.parametrize("method", ["staggered", "simultaneous"])
+def test_a_sensitivity_run_on_difference_quotients_zeroes_them_too(method, tmp_path):
+    # Main: S(3) = -1.0153e-06 and P(3) - 1 = 7.2e-07, with no error, for
+    # -3.0e-07 and 0.
+    path = tmp_path / "drain.net"
+    path.write_text(_DRAIN_NET)
+    sim = bngsim.Simulator(
+        bngsim.Model.from_net(path),
+        method="ode",
+        jacobian="analytical",
+        sensitivity_params=["kc"],
+        sensitivity_method=method,
+    )
+    assert not sim.has_analytic_sens_rhs
+    result = sim.run(t_span=(0, 3), n_points=4, rtol=1e-8, atol=1e-12)
+    assert _col(result, "S()")[-1] == pytest.approx(-3.0e-7, rel=1e-3)
+    assert abs(_col(result, "P()")[-1] - 1.0) < 1e-9

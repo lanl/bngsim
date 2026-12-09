@@ -14,8 +14,11 @@ read both at 0, where each law is -1: from 1, 1 (X = Y = tan(pi/4 - t)) the
 run returned X(3) = -3.5e+286 with no error. Where no slot is kept on its own
 and two or more started the step far below 0, they are now read once all at
 their values, and those whose own row is infinite there and whose own law
-drives them down are left alone together. The run is refused at the blow-up,
-as the difference quotient already refused it.
+drives them down are left alone together, with every other one whose own
+law drives it down there: where the laws grow at different rates only one row
+overflows, through the other species, and read at 0 that species made the
+reading finite again. The run is refused at the blow-up, as the difference
+quotient already refused the symmetric pair.
 
 An undershoot the clamp is for is read at 0 as before: two species that
 overflow each other's laws but whose own laws push them back up toward 0.
@@ -62,11 +65,17 @@ RING = (
     "  J3: Z -> ; 1 + X*X;"
 )
 EXP_PAIR = "species X = 1, Y = 1;\n  J1: X -> ; 1 + exp(-Y);\n  J2: Y -> ; 1 + exp(-X);"
+# Laws that grow at different rates: only Y's overflows, through X.
+UNEVEN = "species X = 1, Y = 1;\n  J1: X -> ; 1 + Y*Y;\n  J2: Y -> ; 1 + X*X*X*X;"
+# The pair, and Z carried out by X; Z's law overflows first, through X.
+PASSENGER = PAIR + "\n  species Z = 1;\n  J3: Z -> ; 1 + X*X*X*X;"
 # Each pair from 1, 1 stays symmetric, X = Y: the quadratic is X' = -(1 + X^2),
 # tan(pi/4 - t), and the exponential X' = -(1 + exp(-X)), which reaches -inf at
 # ln(e + 1).
 T_TAN = 3.0 * math.pi / 4.0
 T_EXP = math.log(math.e + 1.0)
+# No closed form: where DOP853 at rtol 1e-10 to 1e-13 stalls, to 1e-12.
+T_UNEVEN = 2.0315275818
 
 
 @pytest.fixture(autouse=True)
@@ -98,13 +107,22 @@ def _assert_refused_at(info, t_star, grid):
 
 @pytest.mark.parametrize(
     ("body", "t_star"),
-    [(PAIR, T_TAN), (RING, T_TAN), (EXP_PAIR, T_EXP)],
-    ids=["pair", "ring of three", "exp pair"],
+    [
+        (PAIR, T_TAN),
+        (RING, T_TAN),
+        (EXP_PAIR, T_EXP),
+        (UNEVEN, T_UNEVEN),
+        (PASSENGER, T_TAN),
+    ],
+    ids=["pair", "ring of three", "exp pair", "uneven pair", "pair with a passenger"],
 )
 @pytest.mark.parametrize("kw", _ROUTES)
 def test_species_carried_out_together_are_refused_at_their_blowup(body, t_star, kw):
     # Main returned X(3) = -3.5e+286 (pair), -1.0e+290 (ring) and X(2) = -711.2
-    # (exp pair) on every route but the difference quotient.
+    # (exp pair) on every route but the difference quotient, and X(3) =
+    # -5.2e+256 (uneven pair; the quotient refused it) and -8.6e+153 (pair with a
+    # passenger, on every route). The first fix of #1827 still returned the last
+    # two: it kept only the slots whose own rows overflow.
     sim = _sim(body, **kw)
     with pytest.raises(bngsim.SimulationError) as info:
         sim.run((0.0, 3.0), 4)

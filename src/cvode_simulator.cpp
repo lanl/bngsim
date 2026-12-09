@@ -2283,9 +2283,10 @@ struct CvodeUserData {
     // BNGSIM_SENS_AT_VALUE_STATE=0.
     bool note_off_y = false;
     // Issue #1466: whether the closed-form Jacobian's retry keeps J's slope in
-    // the slots it read at 0 (a forward-sensitivity run, whose sensitivity RHS
-    // reads its columns there with the slope kept) or zeroes those columns, as
-    // the flow a plain run integrates has none there (zero_columns_read_at_zero).
+    // the slots it read at 0 (a forward-sensitivity run on the compiled
+    // sensitivity RHS, which reads its columns there with the slope kept) or
+    // zeroes those columns, as the flow the run integrates has none there
+    // (zero_columns_read_at_zero).
     bool jac_keeps_clamped_slopes = false;
     bool off_y_valid = false;
     double off_y_t = 0.0;
@@ -2812,12 +2813,16 @@ static bool csc_row_infinite(const double *jac, const JacobianSparsity &sp, std:
 // infinite row of its own, none was left alone, and the clamp read both at 0,
 // where each law is -1: the run returned X(3) = -3.5e+286 with no error. Where
 // no slot is left alone on its own reading and two or more started the step far
-// below 0, they are read once more all at their values, and those whose own row
-// is infinite there and whose own law drives them on down are carried to an
-// overflow together, where the reading is finite with each of them an atol
-// below 0 (the test one slot gets, above). An undershoot the clamp is for is
-// read at 0 as before: its own law pushes it back up (W*exp(-W/1e-7)), or the
-// overflow reaches up to 0 (exp(-1/S)).
+// below 0, they are read once more all at their values. Where the own row of
+// one of them is infinite there and its own law drives it on down, the run has
+// carried them out, and every one whose own law drives it on down there is
+// carried to an overflow with it, where the reading is finite with each of them
+// an atol below 0 (the test one slot gets, above). Every one, not only those
+// whose own rows are infinite: where the laws grow at different rates, as in
+// X' = -(1 + Y^2), Y' = -(1 + X^4), only Y's row overflows, through X, and with
+// X read at 0 the reading was finite again and the run returned X(3) = -5.2e+256.
+// An undershoot the clamp is for is read at 0 as before: its own law pushes it
+// back up (W*exp(-W/1e-7)), or the overflow reaches up to 0 (exp(-1/S)).
 //
 // Each spared candidate costs one evaluation, and each one infinite on its own
 // two or three more, and the joint reading one or two; none of this runs unless
@@ -2889,12 +2894,15 @@ static const char *spare_at_pole(CvodeUserData *data, N_Vector y, const double *
         for (const std::size_t i : far)
             x[i] = y_ptr[i];
         if (read_at(x) == ClampReading::infinite) {
+            bool carried_out = false;
             std::vector<std::size_t> together;
             for (const std::size_t i : far) {
-                if (own_row_infinite(i) && own_falls(i, x))
-                    together.push_back(i);
+                if (!own_falls(i, x))
+                    continue;
+                together.push_back(i);
+                carried_out = carried_out || own_row_infinite(i);
             }
-            if (!together.empty()) {
+            if (carried_out) {
                 x = clamp_state_nonneg(data, y);
                 for (const std::size_t i : together)
                     x[i] = -data->clamp_atol[i];
@@ -3218,8 +3226,9 @@ static inline bool jac_has_nonfinite(const double *jac_data, std::size_t count) 
 // has the zero column too. A slot the retry read at its value (put back, spared,
 // or never below 0) keeps its column.
 //
-// Not in a forward-sensitivity run (CvodeUserData::jac_keeps_clamped_slopes):
-// its sensitivity RHS reads its columns at the clamped state with J's slope kept
+// Not in a forward-sensitivity run on the compiled sensitivity RHS
+// (CvodeUserData::jac_keeps_clamped_slopes): that reads its columns at the
+// clamped state with J's slope kept
 // (issues #1298, #1300), which is right for a species parked a hair below 0,
 // and the corrector's matrix has to stay the one that system reads.
 static void zero_columns_read_at_zero(const CvodeUserData *data, const double *y, double *jac,
@@ -3233,6 +3242,7 @@ static void zero_columns_read_at_zero(const CvodeUserData *data, const double *y
     }
 }
 
+#ifdef BNGSIM_HAS_KLU
 // The same for a CSC Jacobian with sparsity `sp`.
 static void zero_columns_read_at_zero(const CvodeUserData *data, const double *y, double *vals,
                                       const JacobianSparsity &sp) {
@@ -3248,6 +3258,7 @@ static void zero_columns_read_at_zero(const CvodeUserData *data, const double *y
             vals[k] = 0.0;
     }
 }
+#endif // BNGSIM_HAS_KLU
 
 // Format a double the way a diagnostic wants it: enough digits to see that a
 // concentration is -1.2e-09 rather than "0", without printf's 6-digit padding.
@@ -8802,9 +8813,12 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
         // The marks that retry reads are kept with it off too: GH #392's snap
         // reads them as well (issue #1470).
         user_data.keep_put_below = sens_rhs_fn != nullptr;
-        // The corrector's matrix stays the one the sensitivity system reads
-        // (issue #1466).
-        user_data.jac_keeps_clamped_slopes = true;
+        // The corrector's matrix stays the one the compiled sensitivity RHS
+        // reads, slope kept (issue #1466). CVODES' own difference quotient,
+        // where there is no compiled one, differences the flow the run
+        // integrates, flat in a slot read at 0, so its columns are zeroed as
+        // in a plain run: kept, the stiff drain's state was S(3) = -1.0e-6.
+        user_data.jac_keeps_clamped_slopes = sens_rhs_fn != nullptr;
     }
 
     // GH #392: the width of the band below zero the sensitivity RHS is allowed
@@ -19605,6 +19619,14 @@ void CvodeSimulator::set_tolerances(double rtol, const std::vector<double> &atol
 }
 
 void CvodeSimulator::set_max_steps(int max_steps) { impl_->max_steps = max_steps; }
+
+std::vector<char> CvodeSimulator::trajectory_clamp_kept() const {
+    return impl_->trajectory_clamp_kept;
+}
+
+void CvodeSimulator::set_trajectory_clamp_kept(std::vector<char> kept) {
+    impl_->trajectory_clamp_kept = std::move(kept);
+}
 
 std::tuple<long, int, double> CvodeSimulator::last_run_roundoff_steps() const {
     return {impl_->last_run_roundoff_steps, impl_->last_run_roundoff_first_row,
