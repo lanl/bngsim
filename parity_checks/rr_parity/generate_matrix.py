@@ -1824,6 +1824,15 @@ def generate_html(report_path: Path, output_path: Path) -> None:
                 bn_footnote = '<div class="footnote">An engine raised an exception</div>'
             if exception:
                 bn_footnote += f'<div class="error-msg">{_escape(exception)}</div>'
+        elif is_no_ground_truth(result) and _bngsim_raised(result):
+            # An entry that names a refusal (refused_as): bngsim refused the run.
+            bn_footnote = (
+                '<div class="footnote">Refused the run where the model stops having a '
+                "unique solution, inside this horizon; RoadRunner ran on past it, so "
+                "there is no answer to check either against</div>"
+            )
+            if exception:
+                bn_footnote += f'<div class="error-msg">{_escape(exception)}</div>'
         elif is_no_ground_truth(result):
             bn_footnote = (
                 '<div class="footnote">Both engines ran; neither agrees with itself as '
@@ -1930,6 +1939,11 @@ def generate_html(report_path: Path, output_path: Path) -> None:
             elif exc_kind == "dead":
                 rr_footnote = '<div class="footnote">Worker crashed — which engine failed is unattributable</div>'
             # else: "other" (legacy non-prefixed raise) — leave RR footnote empty
+        elif is_no_ground_truth(result) and _bngsim_raised(result):
+            rr_footnote = (
+                '<div class="footnote">Ran on past where the model stops having a '
+                "unique solution; no ground truth to check it against</div>"
+            )
         elif is_no_ground_truth(result):
             rr_footnote = '<div class="footnote">Ran; no ground truth to check it against</div>'
         elif is_invalid_reference(result):

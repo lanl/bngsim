@@ -68,8 +68,10 @@ sub-particle SSA artifact says nothing about the ODE run):
                     that refusal (``refused_as``, e.g. ``solver.pole_crossed``,
                     #1339). Such an entry reclassifies that refusal alone: any
                     other bngsim raise stays a scoring EXCEPTION, and a PASS or
-                    DIFF (bngsim ran on past the point) keeps scoring, so a
-                    regression of the refusal shows. Each entry MUST cite the
+                    DIFF (bngsim ran on past the point) keeps scoring. (The
+                    nightly lists that change from BAD_TEST without alerting on
+                    it; the refusal itself is guarded by test_pole_crossing.py
+                    and the entry's study.) Each entry MUST cite the
                     convergence study that shows it, run from this repository by
                     ``parity_checks/tests/test_rr_known_artifact_evidence.py``.
 
@@ -657,14 +659,16 @@ NO_GROUND_TRUTH: dict[str, dict] = {
             "constant split solves the model; the gluconate split, fed from its "
             "source, is repelled from it at a rate that grows as 1/|Stot|. The "
             "model has no unique solution past t = 8.1. bngsim refuses the run "
-            "there, as solver.pole_crossed at the zero of GLC_e_tot, between t = "
-            "8.09 and 8.19 at every rtol from 1e-6 to 1e-13: its state is a little "
+            "there, as solver.pole_crossed on the step across the zero of "
+            "GLC_e_tot (t = 8.0986), ending by t = 8.19 at every rtol from 1e-6 "
+            "to 1e-13: its state is a little "
             "off the 0/0 point, so the rate grows without bound on the step. "
             "RoadRunner runs on, the totals to -4.9e17 and -7.3e32, and in its "
             "runs GNT_e_0/1 and _6PG_0/1, which the split feeds, converge at no "
             "tolerance (at rtol 1e-12 against 1e-13 they move by more than a "
-            "tenth of their range) while its 17 other columns do (within 1e-4 of "
-            "their range). Through t = 8 the engines agree on every column. Until "
+            "tenth of their range) while 17 of its other 21 columns do (within "
+            "1e-4 of their range). Through t = 8 the engines agree on every "
+            "column. Until "
             "#1339 bngsim ran on too, and its split converged at no tolerance "
             "either (GNT_e_0(100) was -6.5e31 at rtol 1e-9, +4.9e31 at 1e-11). "
             "Formerly a KNOWN_ARTIFACT, 'both engines blow up to ~-5e16 and agree "
