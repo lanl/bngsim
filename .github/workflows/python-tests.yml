@@ -466,6 +466,16 @@ jobs:
         if: ${{ !cancelled() && steps.sbml_pin.outcome == 'success' && steps.sbml_fetch.outcome != 'failure' }}
         run: uv run --no-sync python ci/sbml_suite_gate.py --suite "$RUNNER_TEMP/sbml-test-suite" --fresh-out "sbml-suite-verdicts-${{ matrix.leg.label }}-${{ matrix.shard }}.json"
 
+      - name: Record pytest step outcomes
+        if: always() && (steps.pytest.conclusion != 'skipped' || steps.parity_pytest.conclusion != 'skipped')
+        run: |
+          if [ "${{ steps.pytest.conclusion }}" != "skipped" ]; then
+            printf '%s\n' "${{ steps.pytest.outcome }}" > "python-tests-${{ matrix.leg.label }}-${{ matrix.shard }}.outcome"
+          fi
+          if [ "${{ steps.parity_pytest.conclusion }}" != "skipped" ]; then
+            printf '%s\n' "${{ steps.parity_pytest.outcome }}" > "parity-tests-${{ matrix.leg.label }}-${{ matrix.shard }}.outcome"
+          fi
+
       # Conditioned on the pytest step having been reached, not just on always():
       # if the build fails there is no log to upload, and if-no-files-found=error
       # would then report a second, misleading failure on top of the real one.
@@ -479,6 +489,7 @@ jobs:
           path: |
             python-tests-${{ matrix.leg.label }}-${{ matrix.shard }}.log
             python-tests-${{ matrix.leg.label }}-${{ matrix.shard }}.xml
+            python-tests-${{ matrix.leg.label }}-${{ matrix.shard }}.outcome
           if-no-files-found: error
 
       - name: Upload parity pytest log
@@ -489,6 +500,7 @@ jobs:
           path: |
             parity-tests-${{ matrix.leg.label }}-${{ matrix.shard }}.log
             parity-tests-${{ matrix.leg.label }}-${{ matrix.shard }}.xml
+            parity-tests-${{ matrix.leg.label }}-${{ matrix.shard }}.outcome
           if-no-files-found: error
 
       - name: Upload coverage data
@@ -583,12 +595,14 @@ jobs:
   # parity report, held per test file to the same leg on main. conftest collects
   # each test file in exactly one shard, so the shards' sum is what one unsharded
   # job reported. The labels here are the legs' labels above; test_ci_shards.py
-  # holds the two lists together. It runs only when every shard passed: a
-  # failed test is not in the counts, and would read as a lost one.
+  # holds the two lists together. Uses !cancelled() so a runner-capacity
+  # cancellation or failure on one leg (e.g. macos-15) does not skip the counts
+  # guard for other legs whose shards passed; each leg verifies its own shards'
+  # recorded outcomes are 'success' before counting them.
   python-tests-counts:
     name: Python suite counts · ${{ matrix.label }}
     needs: python-tests
-    if: ${{ !github.event.inputs.pytest_args }}
+    if: ${{ !cancelled() && !github.event.inputs.pytest_args }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # actions: read for main's counts artifact; pull-requests: read for the
@@ -654,6 +668,14 @@ jobs:
           collected=0
           skipped=0
           L="${{ matrix.label }}"
+          check_outcome() {
+            local outcome
+            outcome="$(cat "$1" 2>/dev/null || true)"
+            if [ "$outcome" != "success" ]; then
+              echo "::error::$(basename "$1") outcome is '${outcome:-missing}' (expected 'success') — not counting a failed or unfinished shard."
+              exit 1
+            fi
+          }
           add_summary() {
             local summary
             summary="$(grep -E '[0-9]+ (passed|failed).* in [0-9.]+s' "$1" 2>/dev/null | tail -1 || true)"
@@ -668,8 +690,10 @@ jobs:
             collected=$(( collected + $(count passed) + $(count skipped) + $(count xfailed) + $(count xpassed) ))
           }
           for shard in 1 2; do
+            check_outcome "logs/python-tests-log-$L-$shard/python-tests-$L-$shard.outcome"
             add_summary "logs/python-tests-log-$L-$shard/python-tests-$L-$shard.log"
           done
+          check_outcome "logs/parity-tests-log-$L-1/parity-tests-$L-1.outcome"
           add_summary "logs/parity-tests-log-$L-1/parity-tests-$L-1.log"
           echo "leg total (python/tests + parity_checks/tests): $collected collected, $skipped skipped"
 
