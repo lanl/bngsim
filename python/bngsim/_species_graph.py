@@ -13,6 +13,9 @@ components, and the bonds between components. Two names spell one species when
 some pairing of the two names' molecules, components and bonds keeps every
 name, state, compartment and bond. That pairing is searched for, not computed
 from a canonical order: species are small, and a search is easy to see right.
+The search is given a fixed amount of work (:data:`SEARCH_LIMIT`), so that a
+lookup always returns: a complex it cannot tell within that is refused by
+name, and the network's own name for a species is found without a search.
 
 What is no complete species matches nothing, as BNG2.pl refuses it: a bond
 wildcard (``!+``, ``!?``), a state wildcard (``~?``), a bond label written once
@@ -128,35 +131,148 @@ def parse(text: str) -> SpeciesGraph | None:
     return SpeciesGraph(tuple(labels), edges, key, prefix)
 
 
-def _refined(
-    a: SpeciesGraph, b: SpeciesGraph, ca: list[int], cb: list[int], rounds: int
-) -> tuple[list[int], list[int], bool]:
-    """The two graphs' colours, each node's refined *rounds* times by the
-    colours next to it, in one palette for both; and whether a round changed
-    nothing more. Two nodes that some pairing of the graphs matches keep one
-    colour through every round, so a node may only go where its colour is."""
-    for _ in range(rounds):
-        sa = [(c, tuple(sorted(ca[k] for k in a.edges[i]))) for i, c in enumerate(ca)]
-        sb = [(c, tuple(sorted(cb[k] for k in b.edges[i]))) for i, c in enumerate(cb)]
-        palette = {s: n for n, s in enumerate(sorted(set(sa) | set(sb)))}
-        na, nb = [palette[s] for s in sa], [palette[s] for s in sb]
-        if len(set(na)) == len(set(ca)) and len(set(nb)) == len(set(cb)):
-            return ca, cb, True
-        ca, cb = na, nb
-    return ca, cb, False
+class SpeciesSearchLimit(Exception):
+    """Two graphs took more work than one lookup is given without telling
+    whether they are one species; ``limit`` is the work it was given."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(limit)
+        self.limit = limit
+
+
+#: The work one lookup is given: places a node was tried at, and colours
+#: worked out again. A species of a rule-based network takes a few hundred;
+#: this many take a few seconds.
+SEARCH_LIMIT = 10_000_000
+
+#: The places a search may try before the colours are refined: this many for
+#: each node, and this many more.
+_PLACES_A_NODE, _PLACES_MORE = 32, 256
+
+
+class _Work:
+    """What is left of a lookup's work."""
+
+    __slots__ = ("left", "limit")
+
+    def __init__(self) -> None:
+        self.left = self.limit = SEARCH_LIMIT
+
+    def spend(self, amount: int) -> None:
+        self.left -= amount
+        if self.left < 0:
+            raise SpeciesSearchLimit(self.limit)
+
+
+class _Colours:
+    """A colour for each node of two graphs, the second graph's nodes after
+    the first's, in one palette: two nodes that some pairing of the graphs
+    matches have one colour, so a node may only go where its colour is, and a
+    colour holds as many nodes of one graph as of the other."""
+
+    __slots__ = ("edges", "n", "of", "size", "stale")
+
+    def __init__(self, a: SpeciesGraph, b: SpeciesGraph) -> None:
+        n = self.n = len(a.labels)
+        self.edges: tuple[tuple[int, ...], ...] = tuple(tuple(e) for e in a.edges) + tuple(
+            tuple(k + n for k in e) for e in b.edges
+        )
+        palette = {label: c for c, label in enumerate(sorted(set(a.labels)))}
+        self.of = [palette[x] for x in a.labels + b.labels]
+        self.size = Counter(self.of)
+        # The nodes whose colour may not yet tell what the colours next to
+        # them tell: all of them, until the colours are refined.
+        self.stale: set[int] = set(range(2 * n))
+
+    def copy(self) -> _Colours:
+        new = object.__new__(_Colours)
+        new.edges, new.n = self.edges, self.n
+        new.of, new.size, new.stale = list(self.of), self.size.copy(), set(self.stale)
+        return new
+
+    def halves(self) -> tuple[list[int], list[int]]:
+        return self.of[: self.n], self.of[self.n :]
+
+    def refine(self, rounds: int | None, work: _Work) -> bool:
+        """Split the colours by the colours next to each node, *rounds* times
+        or, with ``None``, until a round splits nothing. ``False`` if a colour
+        then holds more nodes of one graph than of the other, which no pairing
+        allows. A round reads only the nodes next to one whose colour the
+        round before changed, so a change that spreads from one node costs
+        what it reaches."""
+        of, size, edges, n = self.of, self.size, self.edges, self.n
+        while self.stale and rounds != 0:
+            if rounds is not None:
+                rounds -= 1
+            work.spend(len(self.stale))
+            groups: dict[int, dict[tuple[int, ...], list[int]]] = {}
+            for x in self.stale:
+                around = tuple(sorted([of[k] for k in edges[x]]))
+                groups.setdefault(of[x], {}).setdefault(around, []).append(x)
+            changed: list[int] = []
+            fits = True
+            for colour, by_around in groups.items():
+                # The colour's nodes that were not read keep it: what is next
+                # to them is what it was. Where all were read, one group does.
+                parts = sorted(by_around)
+                if sum(len(by_around[p]) for p in parts) == size[colour]:
+                    parts = parts[1:]
+                for part in parts:
+                    nodes = by_around[part]
+                    new = len(size)
+                    for x in nodes:
+                        of[x] = new
+                    size[new] = len(nodes)
+                    size[colour] -= len(nodes)
+                    fits = fits and 2 * sum(1 for x in nodes if x < n) == len(nodes)
+                    changed += nodes
+            self.stale = {k for x in changed for k in edges[x]}
+            if not fits:
+                return False
+        return True
+
+    def choice(self) -> tuple[int, list[int]]:
+        """A node of the first graph that shares its colour, and the nodes of
+        the second it could go to; of the colour that leaves the fewest. Some
+        colour must be shared."""
+        colour = min((size, c) for c, size in self.size.items() if size > 2)[1]
+        n = self.n
+        return self.of.index(colour), [j for j in range(n) if self.of[n + j] == colour]
+
+    def pair(self, node: int, other: int) -> None:
+        """Give *node* of the first graph and *other* of the second one new
+        colour: a pairing that sends the one to the other is looked for."""
+        n = self.n
+        new = len(self.size)
+        self.size[self.of[node]] -= 2
+        self.size[new] = 2
+        self.of[node] = self.of[n + other] = new
+        self.stale.update(self.edges[node])
+        self.stale.update(self.edges[n + other])
 
 
 def _pairing(
-    a: SpeciesGraph, b: SpeciesGraph, ca: list[int], cb: list[int], budget: int | None
+    a: SpeciesGraph,
+    b: SpeciesGraph,
+    ca: list[int],
+    cb: list[int],
+    budget: int | None,
+    work: _Work,
 ) -> bool | None:
     """Whether some pairing of the nodes keeps every colour and every edge;
     ``None`` if *budget* places were tried without an answer."""
     n = len(a.labels)
+    # Where a node of each colour can go.
+    coloured: dict[int, list[int]] = {}
+    for j, c in enumerate(cb):
+        coloured.setdefault(c, []).append(j)
     # Breadth first, so that each node after the first of its connected piece
-    # is joined to one already placed, which leaves it few places to go.
+    # is joined to one already placed, which leaves it few places to go. A
+    # piece starts at its node of the rarest colour, which has the fewest
+    # places: one, for a node whose colour is its own.
     order: list[int] = []
     seen: set[int] = set()
-    for start in range(n):
+    for start in sorted(range(n), key=lambda i: (len(coloured.get(ca[i], ())), i)):
         if start in seen:
             continue
         seen.add(start)
@@ -189,51 +305,137 @@ def _pairing(
     # deeper than Python lets a function call itself.
     choices: list[Iterator[int]] = []
     at = 0
-    while at < n:
-        if at == len(choices):
-            places: Iterable[int] = b.edges[image[before[at][0]]] if before[at] else range(n)
-            choices.append(iter(sorted(places)))
-        for j in choices[at]:
-            if budget is not None:
-                budget -= 1
-                if budget < 0:
+    tried = 0
+    try:
+        while at < n:
+            if at == len(choices):
+                places: Iterable[int] = (
+                    sorted(b.edges[image[before[at][0]]])
+                    if before[at]
+                    else coloured.get(ca[order[at]], [])
+                )
+                choices.append(iter(places))
+            for j in choices[at]:
+                tried += 1
+                if budget is not None and tried > budget:
                     return None
-            if j not in used and fits(at, j):
-                image[order[at]] = j
-                used.add(j)
-                at += 1
-                break
-        else:  # nowhere left for this node: move the one before it
-            choices.pop()
-            if at == 0:
-                return False
-            at -= 1
-            used.discard(image.pop(order[at]))
-    return True
+                if tried > work.left:
+                    raise SpeciesSearchLimit(work.limit)
+                if j not in used and fits(at, j):
+                    image[order[at]] = j
+                    used.add(j)
+                    at += 1
+                    break
+            else:  # nowhere left for this node: move the one before it
+                choices.pop()
+                if at == 0:
+                    return False
+                at -= 1
+                used.discard(image.pop(order[at]))
+        return True
+    finally:
+        work.left -= tried
 
 
-def same_species(a: SpeciesGraph, b: SpeciesGraph) -> bool:
+def _pieces(g: SpeciesGraph) -> list[int]:
+    """The sizes of the graph's connected pieces, sorted."""
+    sizes: list[int] = []
+    seen: set[int] = set()
+    for start in range(len(g.labels)):
+        if start in seen:
+            continue
+        seen.add(start)
+        queue = [start]
+        for i in queue:  # grows as it is read
+            for j in g.edges[i]:
+                if j not in seen:
+                    seen.add(j)
+                    queue.append(j)
+        sizes.append(len(queue))
+    return sorted(sizes)
+
+
+def same_species(a: SpeciesGraph, b: SpeciesGraph, work: _Work | None = None) -> bool:
     """Whether *a* and *b* are one species: some pairing of the two graphs'
-    nodes keeps every label and every edge."""
+    nodes keeps every label and every edge. Raises :class:`SpeciesSearchLimit`
+    where telling takes more than *work*, :data:`SEARCH_LIMIT` if none is
+    given."""
     if a.key != b.key:
         return False
-    palette = {label: n for n, label in enumerate(sorted(set(a.labels)))}
-    ca, cb = [palette[x] for x in a.labels], [palette[x] for x in b.labels]
+    if work is None:
+        work = _Work()
+    n = len(a.labels)
+    base = _PLACES_A_NODE * n + _PLACES_MORE
     # The plain search first: a chain, a ring or a small species is done in a
-    # few places a node. A branched species whose sites share a name can send
-    # it down a wrong branch at every fork; when it has tried too many places,
-    # the colours are refined, which tells such branches apart, and it starts
-    # again. Colours that no round changes are as fine as they get, and the
-    # search then runs to its end.
-    budget, rounds, settled = 32 * len(a.labels) + 256, 8, False
-    while True:
-        found = _pairing(a, b, ca, cb, None if settled else budget)
-        if found is not None:
-            return found
-        ca, cb, settled = _refined(a, b, ca, cb, rounds)
-        if Counter(ca) != Counter(cb):
+    # few places a node.
+    palette = {label: c for c, label in enumerate(sorted(set(a.labels)))}
+    found = _pairing(
+        a, b, [palette[x] for x in a.labels], [palette[x] for x in b.labels], base, work
+    )
+    if found is not None:
+        return found
+    work.spend(2 * n)
+    if _pieces(a) != _pieces(b):
+        return False  # one ring and two rings of the same parts
+
+    def search(colours: _Colours, budget: int) -> bool | None:
+        ca, cb = colours.halves()
+        # Colours that are each one node's leave every node one place: the
+        # search then runs to its end, which is near.
+        return _pairing(a, b, ca, cb, None if len(set(ca)) == n else budget, work)
+
+    # A branched species whose sites share a name can send the search down a
+    # wrong branch at every fork. When it has tried too many places, the
+    # colours are refined, which tells such branches apart, and it starts
+    # again, with more rounds of refinement each time.
+    colours = _Colours(a, b)
+    budget, rounds = base, 8
+    while colours.stale:
+        if not colours.refine(rounds, work):
             return False
         budget, rounds = 2 * budget, 4 * rounds
+        found = search(colours, budget)
+        if found is not None:
+            return found
+    # The colours are as fine as refinement makes them and the search has not
+    # told. In a complex whose molecules, sites and bonds all look alike and
+    # close in rings (a lattice with wrapped edges, a cube) they are what they
+    # were at the start, and the search would go through the complex's
+    # symmetries one at a time. So one node of *a* is given a colour of its
+    # own, and so is, in turn, each node of *b* it could go to, which are
+    # those of its colour: any pairing sends it to one of them. Refinement
+    # then splits the colours around the two nodes, and under each choice the
+    # answer is sought the same way. (Individualization and refinement, as
+    # nauty does it and BNG2.pl's HNauty; without their pruning by the
+    # symmetries found, which the limit on the work stands in for.)
+    #
+    # The choices still open, innermost last: the colours before the choice,
+    # *a*'s node, and *b*'s nodes not yet tried.
+    open_: list[tuple[_Colours, int, Iterator[int]]] = []
+    while True:
+        # Some colour is shared, or the search had run to its end.
+        node, places = colours.choice()
+        open_.append((colours, node, iter(places)))
+        while open_:
+            colours, node, others = open_[-1]
+            other = next(others, None)
+            if other is None:
+                open_.pop()
+                continue
+            colours = colours.copy()
+            work.spend(2 * n)
+            colours.pair(node, other)
+            # Refinement first: where *other* is the wrong place it mostly
+            # says so, at the cost of the nodes whose colours it changes.
+            if not colours.refine(None, work):
+                continue
+            found = search(colours, base)
+            if found:
+                return True
+            if found is None:
+                break  # no answer under this choice either: choose again
+        else:
+            return False
 
 
 def _rough(text: str) -> _Rough:
@@ -278,7 +480,9 @@ class SpeciesIndex:
 
     def find(self, text: str) -> str | None:
         """The network's name for the species *text* spells; ``None`` if it
-        spells no species of the network, or is no complete species."""
+        spells no species of the network, or is no complete species. Raises
+        :class:`SpeciesSearchLimit` where the work of one lookup does not tell
+        (nothing is kept of such a lookup, which a later one repeats)."""
         if text in self._found:
             return self._found[text]
         graph = parse(text)
@@ -292,10 +496,13 @@ class SpeciesIndex:
                     if other is not None:
                         by_key.setdefault(other.key, []).append((name, other))
                 self._graphs[rough] = by_key
+            # One lookup's work for all the names it is compared with, so
+            # that a lookup returns however many of them look alike.
+            work = _Work()
             same = [
                 name
                 for name, other in self._graphs[rough].get(graph.key, ())
-                if _prefix_fits(graph, other) and same_species(graph, other)
+                if _prefix_fits(graph, other) and same_species(graph, other, work)
             ]
             # Two names of one network for one species would be a network
             # BNG2.pl does not write: neither is picked.

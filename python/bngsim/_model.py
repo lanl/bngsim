@@ -32,7 +32,7 @@ from bngsim._exceptions import (
     UsageError,
 )
 from bngsim._extension_handle import raise_cannot_pickle, raise_cannot_shallow_copy
-from bngsim._species_graph import SpeciesIndex
+from bngsim._species_graph import SpeciesIndex, SpeciesSearchLimit
 from bngsim._xml_text import read_xml_text
 
 
@@ -2741,7 +2741,11 @@ class Model:
             no components (the species ``C()``, whatever else is named ``C``;
             in a model with compartments it needs its compartment, ``@c:C``).
             It has to be the whole species: a component or a state left out,
-            or a wildcard, names none.
+            or a wildcard, names none. Matching another spelling is given a
+            fixed amount of work: a large complex whose molecules, sites and
+            bonds look alike and close in rings can exceed it, and is then
+            refused (``code`` ``species.search_limit``); the name
+            ``species_names`` gives is found without a search.
         value : float
             New concentration value.
 
@@ -3001,7 +3005,19 @@ class Model:
                 return bare, call(bare)
             except (KeyError, RuntimeError):
                 pass
-        spelled = self._species_spelled(name)
+        try:
+            spelled = self._species_spelled(name)
+        except SpeciesSearchLimit as out_of_work:
+            raise ModelError(
+                f"Species '{name}' was not looked for to the end: it is not one of the "
+                f"model's names as written, and telling whether it is another spelling of "
+                f"one took more than the {out_of_work.limit:,} steps a lookup is given. That "
+                f"happens for a large complex whose molecules, sites and bonds look alike "
+                f"and close in rings. Give the species as Model.species_names writes it, "
+                f"which is found without a search.",
+                code="species.search_limit",
+                details={"name": name, "limit": out_of_work.limit},
+            ) from None
         if spelled is not None:
             return spelled, call(spelled)
         shown = self._by_display_name(name, "species")
