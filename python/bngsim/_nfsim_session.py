@@ -914,7 +914,8 @@ class NfsimSession:
 
     @property
     def initialized(self) -> bool:
-        """Whether a session is live: the last ``initialize()`` succeeded."""
+        """Whether a session is live, that is, whether the last
+        ``initialize()`` succeeded."""
         return self._initialized
 
     @property
