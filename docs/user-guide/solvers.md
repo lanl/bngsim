@@ -680,7 +680,8 @@ row the state where the run stands: repeated samples at `t = 0`, such as
 `t = 1e17` are 16 apart, and an output 16 or 32 after a run's start there was
 given the start state. Such an output is refused, with the same
 `usage.span_out_of_reach`, where a species would move past its tolerance over
-the distance and the distance is more than `rtol` of the model's time scale;
+the distance and the distance is more than `rtol` of the model's time scale
+(or `1e-8` of it, at a tighter `rtol`);
 otherwise the row is kept. The second test keeps a row that is right for the
 model's scale: a dose on a sample time with the next sample a double later,
 as `np.union1d` of a grid and measured times gives (`0.3` and

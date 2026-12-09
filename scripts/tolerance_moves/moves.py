@@ -64,6 +64,7 @@ EXCLUDE_FILES = ("python/tests/test_tolerance_table_ratchet.py",)
 VALUES: dict[str, list] = {
     "kFarStartScales": [0, 1e20, 5e24, 1e25, 5e25, 1.5e26, 2e26, 1e30, 1e300],
     "kFarStartFloor": [0, 1e3, 1e5, 1e7, 1e12, 1e20, 1e25, 1e300],
+    "kInBandScales": [0, 1e-12, 1e-10, 3e-10, 1e-6, 2e-6, 1e-3, 100],
     "kFarAtStepStart": [0, 2, 3, 5],
     "kAtPole": [0, 1, 3, 5],
     "kCarriedToOverflow": [0, 1, 2, 5],

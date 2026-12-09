@@ -5887,11 +5887,20 @@ static double near_output(sunrealtype t, double out) {
 // B = 0 at t0 + 16 and t0 + 32, where B is 1, with no error or warning. Refused
 // where a species would move past its error weight, atol_i + rtol·|y_i|, over
 // the distance at its rate there, and the distance is more than rtol of the
-// model's time scale (model_time_scale). The second keeps a row the model is
-// right at for its scale: a dose that sets L = 1e6 on a sample time, with the
-// next sample a double later, moves a complex at 0 by 2e-8 of the 1e4 it
-// reaches, past its weight of atol alone, over 2e-12 of its time scale. A model
-// with no time scale is held to its weights alone.
+// model's time scale (model_time_scale), or kInBandScales of it at a tighter
+// rtol. The second keeps a row the model is right at for its scale: a dose
+// that sets L = 1e6 on a sample time, with the next sample a double later,
+// moves a complex at 0 by 2e-8 of the 1e4 it reaches, past its weight of atol
+// alone, over 2e-12 of its time scale. A model with no time scale is held to
+// its weights alone.
+//
+// kInBandScales: at rtol 1e-12, that dose on np.linspace(0, 48, 481) at
+// t = 47.9, a double before its sample, is 2.6e-10 of a 2.75e-5 h time scale
+// (kon·L = 10 per second), and main's row there is right to that; held to rtol
+// alone it was refused. A slow model far out, A -> B at k = 1e-7 with an output
+// 16 after t = 1e17, is 1.6e-6 of its time scale, and its row is off by 160
+// times its tolerance. The floor sits between them.
+constexpr double kInBandScales = 1e-8;
 static void refuse_an_output_inside_the_roundoff(NetworkModel &model, sunrealtype t, N_Vector y,
                                                  double out, double rtol, double atol,
                                                  const std::vector<double> &atol_v) {
@@ -5913,7 +5922,7 @@ static void refuse_an_output_inside_the_roundoff(NetworkModel &model, sunrealtyp
     if (!moves)
         return;
     const double scale = model_time_scale(model, now, x, n, rtol, atol, atol_v);
-    if (std::isnan(scale) || (scale > 0.0 && !(gap > rtol * scale)))
+    if (std::isnan(scale) || (scale > 0.0 && !(gap > std::max(rtol, kInBandScales) * scale)))
         return;
     char text[640];
     std::snprintf(text, sizeof(text),

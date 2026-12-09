@@ -152,3 +152,34 @@ def test_an_output_inside_the_band_after_a_step_where_the_model_moves_is_refused
     # 64 after it, outside the band, the output is integrated to.
     r = _sim(text).run(sample_times=[t0, t0 + 4096 + 64, t0 + 8192], start="initial")
     np.testing.assert_allclose(np.asarray(r.species)[1:, 1], 1.0, rtol=1e-6)
+
+
+@pytest.mark.parametrize(("t_dose", "t_end", "n_points"), [(0.3, 1.0, 11), (47.9, 48.0, 481)])
+def test_a_dose_a_double_before_its_grid_sample_keeps_its_row_at_a_tight_tolerance(
+    t_dose, t_end, n_points
+):
+    # np.linspace(0, 1, 11)[3] is 0.30000000000000004 and np.linspace(0, 48,
+    # 481)[479] is 47.900000000000006, each a double after the dose. At rtol
+    # 1e-12 the gap is 2e-12 and 2.6e-10 of the model's time scale, more than
+    # rtol of it, and main's row there is right to that: the band check holds
+    # a row to no less than kInBandScales (1e-8) of the time scale.
+    grid = np.linspace(0.0, t_end, n_points)
+    i = int(np.searchsorted(grid, t_dose))
+    assert 0.0 < grid[i] - t_dose < 1e-14
+    r = _sim(_dosed(t_dose)).run(sample_times=list(grid), start="initial", rtol=1e-12, atol=1e-12)
+    s = np.asarray(r.species)
+    assert s[i, 2] < 1e-5
+    default = np.asarray(
+        _sim(_dosed(t_dose)).run(sample_times=list(grid), start="initial").species
+    )
+    np.testing.assert_allclose(s, default, rtol=1e-6, atol=1e-3)
+
+
+def test_a_slow_model_far_out_is_refused_where_its_row_is_past_tolerance():
+    # A -> B at k = 1e-7, an output 16 after t = 1e17: 1.6e-6 of the model's
+    # time scale, 1e7. On main its row was the start state, B = 0, where B is
+    # 1 - e^-1.6e-6 = 1.6e-6, 160 times atol.
+    slow = DECAY.replace("k = 1;", "k = 1e-7;")
+    with pytest.raises(bngsim.UsageError, match="CVODE cannot integrate over") as info:
+        _sim(slow).run(sample_times=[1e17, 1e17 + 16, 1e17 + 64], start="initial")
+    assert info.value.code == "usage.span_out_of_reach"
