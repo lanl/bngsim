@@ -62,8 +62,13 @@ sub-particle SSA artifact says nothing about the ODE run):
                     species mismatch, or non-finite output: what a loader
                     regression looks like) keeps its scoring DIFF, and any other
                     outcome is left as it is (#1565's rule, from the AMICI suite's
-                    NO_GROUND_TRUTH). Each entry MUST cite the convergence study
-                    that shows it, run from this repository by
+                    NO_GROUND_TRUTH). One exception: where the model has no
+                    unique solution past a point inside the horizon, bngsim may
+                    refuse to run past it, and an entry may name the code of
+                    that refusal (``refused_as``, e.g. ``solver.pole_crossed``,
+                    #1339). That refusal is reclassified too; any other bngsim
+                    raise stays a scoring EXCEPTION. Each entry MUST cite the
+                    convergence study that shows it, run from this repository by
                     ``parity_checks/tests/test_rr_known_artifact_evidence.py``.
 
   TOL_OVERRIDES   — a per-model integration tolerance (rtol/atol) applied
@@ -638,25 +643,31 @@ NO_GROUND_TRUTH: dict[str, dict] = {
     },
     "MODEL2310250001:ode": {
         "issue": None,
+        "refused_as": "solver.pole_crossed",
         "reason": (
             "Millard2023 gluconolactone-gluconate bypass in E. coli, over an "
             "invented t_end = 100. Every rate is isotopic_irreversible(v, S, "
             "Stot) = v*S/Stot, and uptake is zero-order, so while biomass X grows "
-            "exponentially (to 2.3e16) the extracellular glucose and gluconate "
-            "totals are driven through 0 between t = 8 and 9 and on to -4.9e17 "
-            "and -7.3e32. S/Stot is singular where Stot crosses 0, and past that "
-            "the gluconate isotopologue split is repelled from its source's at a "
-            "rate that grows as 1/|Stot|: it has no unique solution. So GNT_e_0/1 "
-            "and _6PG_0/1, which it feeds, converge at no tolerance in either "
-            "engine (at rtol 1e-12 against 1e-13 they move by 0.23 to 11 times "
-            "their range; GNT_e_0(100) is -6.5e31 in bngsim at 1e-9, +4.9e31 at "
-            "1e-11), "
-            "and GAP_0/1 and PYR_0/1 downstream by up to 10%. The other 17 "
-            "columns, the totals among them, converge in both engines and agree "
-            "(within 2.1e-5 of their range), and every column agrees through t = "
-            "8. Formerly a KNOWN_ARTIFACT, 'both engines blow up to ~-5e16 and "
-            "agree within 6%' (max_rel_err is 0.34 now). parity_checks/tests/"
-            "test_rr_known_artifact_evidence.py runs this study."
+            "exponentially the extracellular glucose and gluconate totals are "
+            "driven through 0 between t = 8 and 9. The uptake keeps each glucose "
+            "isotopologue's share of the total, so on the exact solution both "
+            "reach 0 with their total, where each rate is 0/0, and past that any "
+            "constant split solves the model; the gluconate split, fed from its "
+            "source, is repelled from it at a rate that grows as 1/|Stot|. The "
+            "model has no unique solution past t = 8.1. bngsim refuses the run "
+            "there, as solver.pole_crossed at the zero of GLC_e_tot, between t = "
+            "8.09 and 8.19 at every rtol from 1e-6 to 1e-13: its state is a little "
+            "off the 0/0 point, so the rate grows without bound on the step. "
+            "RoadRunner runs on, the totals to -4.9e17 and -7.3e32, and in its "
+            "runs GNT_e_0/1 and _6PG_0/1, which the split feeds, converge at no "
+            "tolerance (at rtol 1e-12 against 1e-13 they move by more than a "
+            "tenth of their range) while its 17 other columns do (within 1e-4 of "
+            "their range). Through t = 8 the engines agree on every column. Until "
+            "#1339 bngsim ran on too, and its split converged at no tolerance "
+            "either (GNT_e_0(100) was -6.5e31 at rtol 1e-9, +4.9e31 at 1e-11). "
+            "Formerly a KNOWN_ARTIFACT, 'both engines blow up to ~-5e16 and agree "
+            "within 6%'. parity_checks/tests/test_rr_known_artifact_evidence.py "
+            "runs this study."
         ),
     },
 }
@@ -670,6 +681,8 @@ def overrides_for(model_id: str, method: str) -> list[dict]:
     ``field="invalid_reference"`` -> ``value={"issue":..}`` (reason in ``reason``);
     ``field="no_ground_truth"`` -> ``value={"issue":..}`` (reason in ``reason``) —
     a DIFF or PASS with no ground truth over the horizon, reclassified BAD_TEST;
+    ``value`` holds ``"refused_as"`` too where the entry names the code of a
+    bngsim refusal it reclassifies as well;
     ``field="no_oracle_adjudicated"`` -> ``value={"issue":..,"verdict":..}`` (reason
     in ``reason``) — annotates a REFERENCE_FAILED row settled by an independent
     oracle (verdict confirm/uncoverable), marking its refusal class SETTLED.
@@ -722,9 +735,10 @@ def overrides_for(model_id: str, method: str) -> list[dict]:
         )
     if key in NO_GROUND_TRUTH:
         d = NO_GROUND_TRUTH[key]
-        out.append(
-            {"field": "no_ground_truth", "value": {"issue": d.get("issue")}, "reason": d["reason"]}
-        )
+        value = {"issue": d.get("issue")}
+        if d.get("refused_as"):
+            value["refused_as"] = d["refused_as"]
+        out.append({"field": "no_ground_truth", "value": value, "reason": d["reason"]})
     if key in NO_ORACLE_ADJUDICATED:
         d = NO_ORACLE_ADJUDICATED[key]
         out.append(

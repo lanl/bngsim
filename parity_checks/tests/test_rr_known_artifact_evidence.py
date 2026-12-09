@@ -18,7 +18,8 @@ default run:
   move to NO_GROUND_TRUTH (non-scoring). For each, neither engine agrees with
   itself at any tolerance it accepts (to rtol 1e-15, or 1e-13 for the split), so
   no answer over the job's horizon can be checked, and a PASS there checked
-  nothing.
+  nothing. Since #1339 bngsim refuses MODEL2310250001's run where the glucose
+  total crosses 0, and its entry names that refusal (``refused_as``).
 
 Two more were added for #1632. BIOMD0000000627's KNOWN_ARTIFACT quoted RoadRunner
 at a bounded step as its oracle (#482) without a test that ran it; it joins 879
@@ -112,6 +113,9 @@ SPLIT = "MODEL2310250001:ode"
 UNSETTLED = ("GNT_e_0", "GNT_e_1", "_6PG_0", "_6PG_1")
 DOWNSTREAM = ("GAP_0", "GAP_1", "PYR_0", "PYR_1")
 SPLIT_TIGHT = ((1e-12, 1e-18), (1e-13, 1e-20))
+# What bngsim refuses MODEL2310250001's run as, where the glucose total crosses 0,
+# at every tolerance from the sweep's to the tightest.
+SPLIT_REFUSALS = ((1e-6, 1e-9), (1e-9, 1e-12), *SPLIT_TIGHT)
 # The TOL_OVERRIDES entry whose claims are checked here (#1632).
 HELD = "BIOMD0000000375:ode"
 
@@ -328,8 +332,11 @@ def test_the_oscillators_agree_where_the_trajectory_is_pinned(key):
 
 
 def test_the_isotopic_rate_law_is_singular_where_a_total_crosses_zero():
-    """Every rate is isotopic_irreversible(v, S, Stot) = v*S/Stot, and the glucose
-    and gluconate totals pass through 0 between t = 8 and 9."""
+    """Every rate is isotopic_irreversible(v, S, Stot) = v*S/Stot. Each glucose
+    isotopologue is taken up at its share of the total, so its share holds and it
+    reaches 0 with the total, where each rate is 0/0; past that any constant split
+    solves the model. The glucose and gluconate totals pass through 0 between t = 8
+    and 9 in RoadRunner, which runs on."""
     libsbml = pytest.importorskip("libsbml")
     xml, _, _ = _model(SPLIT)
     model = libsbml.readSBMLFromString(xml).getModel()
@@ -337,19 +344,48 @@ def test_the_isotopic_rate_law_is_singular_where_a_total_crosses_zero():
         f for f in model.getListOfFunctionDefinitions() if f.getId() == "isotopic_irreversible"
     ]
     assert libsbml.formulaToL3String(fd.getMath()) == "lambda(v, S, Stot, v * S / Stot)"
-    bn = _suite(SPLIT, _bngsim)
+    rules = {
+        r.getVariable(): libsbml.formulaToL3String(r.getMath()) for r in model.getListOfRules()
+    }
+    assert rules["GLC_e_tot"] == "GLC_e_0 + GLC_e_1"
+    for i in ("0", "1"):
+        assert rules[f"GLC_e_{i}"] == f"-X * r1_{i}_PTS"
+        law = model.getReaction(f"r1_{i}_PTS").getKineticLaw().getMath()
+        assert libsbml.formulaToL3String(law) == (
+            f"isotopic_irreversible(_v1_PTS, GLC_e_{i}, GLC_e_tot)"
+        )
+    rr = _suite(SPLIT, _roadrunner)
     for total in ("GLC_e_tot", "GNT_e_tot"):
-        assert _at(bn, total, 8.0) > 0 > _at(bn, total, 9.0), total
+        assert _at(rr, total, 8.0) > 0 > _at(rr, total, 9.0), total
+    assert _at(rr, "GLC_e_tot", 100.0) < -1e17 and _at(rr, "GNT_e_tot", 100.0) < -1e32
 
 
-@pytest.mark.parametrize("engine", ["bngsim", "roadrunner"])
-def test_the_isotopologue_split_converges_at_no_tolerance(engine):
-    """At rtol 1e-12 and again at 1e-13, the gluconate split and the 6PG split it
-    feeds move by more than a tenth of their range in either engine, while every
-    column agrees through t = 8 and the 17 columns outside the split agree to
-    1e-4 of theirs."""
-    run = _bngsim if engine == "bngsim" else _roadrunner
-    a, b = (run(SPLIT, *tol) for tol in SPLIT_TIGHT)
+@pytest.mark.parametrize("rtol,atol", SPLIT_REFUSALS)
+def test_bngsim_refuses_the_run_where_glucose_runs_out(rtol, atol):
+    """bngsim refuses the run as solver.pole_crossed at the zero of GLC_e_tot,
+    between t = 8 and 9, at every tolerance (#1339): its state is a little off the
+    0/0 point, so the rate grows without bound on the step. The entry names that
+    refusal, so the row is non-scoring like the rest of the entry."""
+    import re
+
+    from bngsim import SimulationError
+
+    _model(SPLIT)
+    with pytest.raises(SimulationError) as info:
+        _bngsim(SPLIT, rtol, atol)
+    assert info.value.code == ov.NO_GROUND_TRUTH[SPLIT]["refused_as"] == "solver.pole_crossed"
+    text = str(info.value)
+    assert "The denominator of _v1_PTS*GLC_e_0/GLC_e_tot in 'r1_0_PTS'" in text
+    t = float(re.search(r"refused at t=([0-9.e+-]+)", text).group(1))
+    assert 8.0 < t < 9.0, t
+
+
+def test_the_isotopologue_split_converges_at_no_tolerance():
+    """In RoadRunner, which runs on past the zero, at rtol 1e-12 and again at 1e-13
+    the gluconate split and the 6PG split it feeds move by more than a tenth of
+    their range, while every column agrees through t = 8 and the 17 columns outside
+    the split agree to 1e-4 of theirs."""
+    a, b = (_roadrunner(SPLIT, *tol) for tol in SPLIT_TIGHT)
     worst = _worst_over_scale(a, b)
     for name in UNSETTLED:
         assert worst[name] > 0.1, (name, worst[name])
@@ -359,14 +395,19 @@ def test_the_isotopologue_split_converges_at_no_tolerance(engine):
     assert _compare(a, b, rows=rows_to_8)[0] == "pass"
 
 
-def test_the_engines_agree_outside_the_split():
-    """The row is a DIFF only in the split; on the other 17 columns bngsim and
-    RoadRunner pass against each other at the suite's tolerance."""
-    bn, rr = _suite(SPLIT, _bngsim), _suite(SPLIT, _roadrunner)
-    assert _compare(bn, rr)[0] == "diff"
-    rest = set(bn[2]) - set(UNSETTLED) - set(DOWNSTREAM)
-    assert len(rest) == 17
-    assert _compare(bn, rr, columns=rest)[0] == "pass"
+def test_the_engines_agree_through_t_8():
+    """Up to where the solution stops being unique, bngsim and RoadRunner pass
+    against each other on every column at the suite's tolerance: bngsim run to
+    t = 8 on the job's grid, against RoadRunner's rows to t = 8."""
+    import _rr_common as rc
+
+    xml, t0, p = _model(SPLIT)
+    rr = _suite(SPLIT, _roadrunner)
+    rows_to_8 = int(np.searchsorted(rr[0], 8.0)) + 1
+    bn = rc.bn_ode(xml, t0, 8.0, rows_to_8, rc.DEFAULT_RTOL, rc.DEFAULT_ATOL)[:3]
+    np.testing.assert_allclose(bn[0], rr[0][:rows_to_8], rtol=0, atol=1e-12)
+    assert len(rc.align_common(bn[2], rr[2])[2]) == len(rr[2])
+    assert _compare(bn, rr, rows=rows_to_8)[0] == "pass"
 
 
 # --------------------------------------------------------------------------- #

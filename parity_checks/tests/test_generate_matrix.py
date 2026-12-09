@@ -671,6 +671,21 @@ def test_every_authored_no_ground_truth_entry_reads_as_one_where_it_applies():
         )
         assert applied
         assert gm.is_no_ground_truth({"outcome": str(outcome), "comment": comment}), key
+        if entry.get("refused_as"):
+            # bngsim's refusal with the code the entry names (#1339) reads the same.
+            outcome, comment, applied = rr_run._apply_no_ground_truth(
+                Outcome.EXCEPTION,
+                None,
+                entry["reason"],
+                entry.get("issue"),
+                "",
+                refused_as=entry["refused_as"],
+                code=entry["refused_as"],
+            )
+            assert applied
+            row = {"outcome": str(outcome), "comment": comment}
+            assert gm.is_no_ground_truth(row), key
+            assert gm.humanize_comment(row).startswith("No ground truth"), key
 
 
 @pytest.mark.parametrize(

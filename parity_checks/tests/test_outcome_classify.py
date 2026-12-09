@@ -374,6 +374,55 @@ def test_no_ground_truth_leaves_an_uncompared_row_alone():
         assert f"natural={natural}" in comment
 
 
+def test_no_ground_truth_reclassifies_the_refusal_its_entry_names():
+    """Where the model has no unique solution past a point inside the horizon,
+    bngsim refuses the run, and an entry may name that refusal's code (#1339)."""
+    outcome, comment, applied = rr_run._apply_no_ground_truth(
+        Outcome.EXCEPTION,
+        None,
+        "no solution past t = 8.1",
+        None,
+        "",
+        refused_as="solver.pole_crossed",
+        code="solver.pole_crossed",
+    )
+    assert (outcome, applied) == (Outcome.BAD_TEST, True)
+    assert comment == (
+        f"{rr_run.NO_GROUND_TRUTH_LABEL}: no solution past t = 8.1 | was EXCEPTION, "
+        "refused as solver.pole_crossed"
+    )
+
+
+@pytest.mark.parametrize(
+    "refused_as,code",
+    [
+        (None, "solver.pole_crossed"),  # the entry names no refusal
+        ("solver.pole_crossed", None),  # a raise with no code: a loader error, say
+        ("solver.pole_crossed", "solver.clamp_far_below_zero"),  # another refusal
+    ],
+)
+def test_no_ground_truth_keeps_any_other_raise_scoring(refused_as, code):
+    """Only the refusal the entry names is disposed of: any other bngsim raise is
+    what a regression on the model looks like, and stays a scoring EXCEPTION."""
+    outcome, comment, applied = rr_run._apply_no_ground_truth(
+        Outcome.EXCEPTION, None, "r", None, "", refused_as=refused_as, code=code
+    )
+    assert (outcome, applied) == (Outcome.EXCEPTION, False)
+    assert "did not apply" in comment
+    if refused_as:
+        assert f"not {refused_as}" in comment
+
+
+@pytest.mark.parametrize("natural", [Outcome.REFERENCE_FAILED, Outcome.TIMEOUT, Outcome.BAD_TEST])
+def test_a_named_refusal_does_not_reach_a_row_that_is_no_exception(natural):
+    """A code on a row whose reference failed, or that both engines refused, is not
+    the case the entry names: there is no reference answer that ran on."""
+    outcome, _c, applied = rr_run._apply_no_ground_truth(
+        natural, None, "r", None, "", refused_as="solver.pole_crossed", code="solver.pole_crossed"
+    )
+    assert (outcome, applied) == (natural, False)
+
+
 @pytest.mark.parametrize(
     "status,value",
     [
@@ -394,3 +443,14 @@ def test_the_progress_line_tags_a_row_badtest_only_where_its_entry_applies(statu
     res.update(value=value, metric="max_rel_err", exception="bngsim: x")
     rr_run._make_progress({}, frozenset({key}))(1, 1, res)
     assert ("→BADTEST*" in capsys.readouterr().out) is applied
+
+
+@pytest.mark.parametrize(
+    "code,tagged", [("solver.pole_crossed", True), ("solver.clamp_far_below_zero", False)]
+)
+def test_the_progress_line_tags_the_refusal_an_entry_names(code, tagged, capsys):
+    key = "MODEL2310250001:ode"
+    res = {"status": "exception", "key": key, "model_id": "MODEL2310250001", "method": "ode"}
+    res.update(exception="bngsim: SimulationError: x", bngsim_code=code)
+    rr_run._make_progress({}, frozenset({key}), {key: "solver.pole_crossed"})(1, 1, res)
+    assert ("ERR →BADTEST*" in capsys.readouterr().out) is tagged
