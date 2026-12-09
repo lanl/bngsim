@@ -235,50 +235,60 @@ def test_not_emits_no_c_int_operator():
 # JAX computes a comparison as a boolean, and adds two booleans as a logical or:
 # ((A>0)+(B>0)) was 1 where the engine has 2, and -(A>B) raised. The values are
 # checked against the interpreter in test_expression_backend_equivalence.py;
-# these pin which text the pass touches. They need no JAX: the pass is textual.
+# these pin what ``bngsim._expr_jax.to_jax`` emits.
+
+
+def _jax_expr(expr: str) -> str:
+    from bngsim._jax_rhs import _expr_to_jax, _jax_names
+
+    refs, scalars = _jax_names(
+        {n: i for i, n in enumerate(PARAMS)},
+        {n: i for i, n in enumerate(OBSERVABLES)},
+        set(),
+    )
+    return _expr_to_jax(expr, refs, scalars)
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("expr", "expect"),
     [
-        "jnp.where(obs[0] > obs[1], params[0], params[1])",
-        "jnp.where(jnp.logical_and(obs[0] > 1.0, obs[1] < 2.0), 1.0, 0.0)",
-        "params[0] * obs[0] / (params[1] + obs[0])",
+        ("if(A > B, thr, 1)", "jnp.where(obs[0]>obs[1], params[0], 1.0)"),
+        (
+            "if(A > 1 && B < 2, 1, 0)",
+            "jnp.where(jnp.logical_and(obs[0]>1.0, obs[1]<2.0), 1.0, 0.0)",
+        ),
+        ("thr * A / (1 + A)", "params[0]*obs[0]/(1.0+obs[0])"),
     ],
 )
-def test_jax_leaves_a_condition_as_it_was(text):
-    from bngsim._jax_rhs import _booleans_as_doubles
-
-    assert _booleans_as_doubles(text) == text
+def test_jax_leaves_a_condition_as_it_was(expr, expect):
+    assert _jax_expr(expr) == expect
 
 
 @pytest.mark.parametrize(
-    "text, expect",
+    ("expr", "expect"),
     [
         (
-            "(obs[0] > 0.0) + (obs[1] > 0.0)",
-            "jnp.where(obs[0] > 0.0, 1.0, 0.0) + jnp.where(obs[1] > 0.0, 1.0, 0.0)",
+            "(A > 0) + (B > 0)",
+            "jnp.where(obs[0]>0.0, 1.0, 0.0)+jnp.where(obs[1]>0.0, 1.0, 0.0)",
         ),
-        ("-(obs[0] > obs[1])", "-jnp.where(obs[0] > obs[1], 1.0, 0.0)"),
-        ("obs[0] > obs[1]", "jnp.where(obs[0] > obs[1], 1.0, 0.0)"),
+        ("-(A > B)", "-jnp.where(obs[0]>obs[1], 1.0, 0.0)"),
+        ("A > B", "jnp.where(obs[0]>obs[1], 1.0, 0.0)"),
         (
-            "jnp.where(params[0], obs[0] > 1.0, obs[1] > 1.0) * 2.0",
-            "jnp.where(params[0], jnp.where(obs[0] > 1.0, 1.0, 0.0), "
-            "jnp.where(obs[1] > 1.0, 1.0, 0.0)) * 2.0",
+            "if(thr, A > 1, B > 1) * 2",
+            "jnp.where(params[0], jnp.where(obs[0]>1.0, 1.0, 0.0), "
+            "jnp.where(obs[1]>1.0, 1.0, 0.0))*2.0",
         ),
         (
-            "jnp.logical_not(obs[0] > 1.0) / 2.0",
-            "jnp.where(jnp.logical_not(obs[0] > 1.0), 1.0, 0.0) / 2.0",
+            "not(A > 1) / 2",
+            "jnp.where(jnp.logical_not(obs[0]>1.0), 1.0, 0.0)/2.0",
         ),
         # A comparison's operands are left as booleans; the comparison, the
         # whole expression, is a value.
         (
-            "jnp.logical_not(obs[0] > obs[1]) == (obs[1] > obs[0])",
-            "jnp.where(jnp.logical_not(obs[0] > obs[1]) == (obs[1] > obs[0]), 1.0, 0.0)",
+            "not(A > B) == (B > A)",
+            "jnp.where(jnp.logical_not(obs[0]>obs[1])==(obs[1]>obs[0]), 1.0, 0.0)",
         ),
     ],
 )
-def test_jax_reads_a_double_where_arithmetic_does(text, expect):
-    from bngsim._jax_rhs import _booleans_as_doubles
-
-    assert _booleans_as_doubles(text) == expect
+def test_jax_reads_a_double_where_arithmetic_does(expr, expect):
+    assert _jax_expr(expr) == expect
