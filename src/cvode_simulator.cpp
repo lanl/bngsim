@@ -63,6 +63,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <iomanip>
 #include <iterator>
@@ -2281,6 +2282,11 @@ struct CvodeUserData {
     // set: a run with the compiled sensitivity RHS, unless
     // BNGSIM_SENS_AT_VALUE_STATE=0.
     bool note_off_y = false;
+    // Issue #1466: whether the closed-form Jacobian's retry keeps J's slope in
+    // the slots it read at 0 (a forward-sensitivity run, whose sensitivity RHS
+    // reads its columns there with the slope kept) or zeroes those columns, as
+    // the flow a plain run integrates has none there (zero_columns_read_at_zero).
+    bool jac_keeps_clamped_slopes = false;
     bool off_y_valid = false;
     double off_y_t = 0.0;
     std::vector<double> off_y_from;
@@ -2799,9 +2805,23 @@ static bool csc_row_infinite(const double *jac, const JacobianSparsity &sp, std:
 // atol below 0 too, but W is the undershoot the clamp is for, and kept there it
 // had the run refused at its first step.
 //
+// Species that carry each other out are left alone together (issue #1827):
+// X' = -(1 + Y^2), Y' = -(1 + X^2) from 1, 1 is X = Y = tan(pi/4 - t), which
+// has no value from t = 3pi/4 on. Each law overflows through the other
+// species, never through its own, so no far slot read on its own has an
+// infinite row of its own, none was left alone, and the clamp read both at 0,
+// where each law is -1: the run returned X(3) = -3.5e+286 with no error. Where
+// no slot is left alone on its own reading and two or more started the step far
+// below 0, they are read once more all at their values, and those whose own row
+// is infinite there and whose own law drives them on down are carried to an
+// overflow together, where the reading is finite with each of them an atol
+// below 0 (the test one slot gets, above). An undershoot the clamp is for is
+// read at 0 as before: its own law pushes it back up (W*exp(-W/1e-7)), or the
+// overflow reaches up to 0 (exp(-1/S)).
+//
 // Each spared candidate costs one evaluation, and each one infinite on its own
-// two or three more; none of this runs unless an infinity was read at a step
-// started far below 0.
+// two or three more, and the joint reading one or two; none of this runs unless
+// an infinity was read at a step started far below 0.
 template <class ReadAt, class OwnRowInfinite, class OwnFalls>
 static const char *spare_at_pole(CvodeUserData *data, N_Vector y, const double *values,
                                  std::size_t count, ReadAt &&read_at,
@@ -2818,9 +2838,11 @@ static const char *spare_at_pole(CvodeUserData *data, N_Vector y, const double *
         return nullptr;
     const double *y_ptr = N_VGetArrayPointer(y);
     bool any = false;
+    std::vector<std::size_t> far; // the slots the step started far below 0
     for (std::size_t i = 0; i < data->clamp_far.size(); ++i) {
         if (!data->clamp_far[i])
             continue;
+        far.push_back(i);
         double *x = clamp_state_nonneg(data, y);
         x[i] = y_ptr[i];
         const bool infinite_here = read_at(x) == ClampReading::infinite;
@@ -2861,6 +2883,28 @@ static const char *spare_at_pole(CvodeUserData *data, N_Vector y, const double *
             data->clamp_far[i] = 0;
         }
         any = any || pole || carried;
+    }
+    if (!any && far.size() >= 2) { // carried out together (issue #1827)
+        double *x = clamp_state_nonneg(data, y);
+        for (const std::size_t i : far)
+            x[i] = y_ptr[i];
+        if (read_at(x) == ClampReading::infinite) {
+            std::vector<std::size_t> together;
+            for (const std::size_t i : far) {
+                if (own_row_infinite(i) && own_falls(i, x))
+                    together.push_back(i);
+            }
+            if (!together.empty()) {
+                x = clamp_state_nonneg(data, y);
+                for (const std::size_t i : together)
+                    x[i] = -data->clamp_atol[i];
+                if (read_at(x) == ClampReading::finite) {
+                    for (const std::size_t i : together)
+                        data->clamp_far[i] = kCarriedToOverflow;
+                    any = true;
+                }
+            }
+        }
     }
     data->clamp_far_any = any;
     return any ? data->clamp_far.data() : nullptr;
@@ -3155,6 +3199,54 @@ static inline bool jac_has_nonfinite(const double *jac_data, std::size_t count) 
         if (!std::isfinite(jac_data[i]))
             return true;
     return false;
+}
+
+// The columns of the slots the Jacobian's retry read at 0, zeroed, for a plain
+// run (issue #1466). Where the retry read slot j at 0, so that the state it
+// read (rhs_nonneg_scratch, where every reading leaves it) is not y there, the
+// flow the run integrates, f at that state, reads the slot at 0 under any small
+// change of y: it has no slope in it. J at that state keeps one, and CVODE's
+// corrector matrix disagreed with the system it solves in that column. Where
+// the slope is small the corrector only failed often: MODEL2001200002's L sits
+// a hair below 0 from t = 25 with its own column at -lamda_reg*Treg, about
+// -155, and the run took ten times the difference quotient's steps. Where it is
+// stiff the corrector accepted iterates that had not converged, with no error:
+// S drained at a constant 1e-7 beside S -> P at k4 = 1e6 kept -k4 in S's column
+// and came back at S(3) = -9.5e-9 for -3.0e-7, and a Michaelis-Menten sink at
+// Km = 1e-12 kept Vmax/Km = 1e12 and was stepped across its pole at S = -Km. The
+// difference quotient steps each slot and reads the flat clamp, so its matrix
+// has the zero column too. A slot the retry read at its value (put back, spared,
+// or never below 0) keeps its column.
+//
+// Not in a forward-sensitivity run (CvodeUserData::jac_keeps_clamped_slopes):
+// its sensitivity RHS reads its columns at the clamped state with J's slope kept
+// (issues #1298, #1300), which is right for a species parked a hair below 0,
+// and the corrector's matrix has to stay the one that system reads.
+static void zero_columns_read_at_zero(const CvodeUserData *data, const double *y, double *jac,
+                                      std::size_t n) {
+    if (data->jac_keeps_clamped_slopes || data->rhs_nonneg_scratch.size() != n)
+        return;
+    const double *at = data->rhs_nonneg_scratch.data();
+    for (std::size_t j = 0; j < n; ++j) {
+        if (at[j] != y[j])
+            std::fill(jac + j * n, jac + (j + 1) * n, 0.0);
+    }
+}
+
+// The same for a CSC Jacobian with sparsity `sp`.
+static void zero_columns_read_at_zero(const CvodeUserData *data, const double *y, double *vals,
+                                      const JacobianSparsity &sp) {
+    const auto n = static_cast<std::size_t>(sp.n);
+    if (data->jac_keeps_clamped_slopes || data->rhs_nonneg_scratch.size() != n ||
+        sp.col_ptrs.size() != n + 1)
+        return;
+    const double *at = data->rhs_nonneg_scratch.data();
+    for (std::size_t j = 0; j < n; ++j) {
+        if (at[j] == y[j])
+            continue;
+        for (int64_t k = sp.col_ptrs[j]; k < sp.col_ptrs[j + 1]; ++k)
+            vals[k] = 0.0;
+    }
 }
 
 // Format a double the way a diagnostic wants it: enough digits to see that a
@@ -4376,8 +4468,10 @@ static int cvode_analytical_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /
             data, y, jac, n * n, read_at,
             [&](std::size_t i) { return dense_row_infinite(jac, n, i); },
             [&](std::size_t i, const double *x) { return own_derivative_falls(data, t, x, i); });
-        if (read_narrowed(data, y, spare, read_at))
-            return 0; // issue #1661
+        if (read_narrowed(data, y, spare, read_at)) { // issue #1661
+            zero_columns_read_at_zero(data, y_ptr, jac, n);
+            return 0;
+        }
         model->fill_dense_analytical_jacobian(static_cast<double>(t),
                                               clamp_state_nonneg(data, y, spare), jac);
         // Still non-finite: once more, with the slots the mask leaves alone that
@@ -4395,6 +4489,7 @@ static int cvode_analytical_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /
                 return -1;
             return 1; // still non-finite: recoverable, not a silent success (issue #867)
         }
+        zero_columns_read_at_zero(data, y_ptr, jac, n); // issue #1466
     }
     return 0;
 }
@@ -4447,8 +4542,10 @@ static int cvode_codegen_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy
             data, y, jac, n * n, read_at,
             [&](std::size_t i) { return dense_row_infinite(jac, n, i); },
             [&](std::size_t i, const double *x) { return own_derivative_falls(data, t, x, i); });
-        if (read_narrowed(data, y, spare, read_at))
-            return 0; // issue #1661
+        if (read_narrowed(data, y, spare, read_at)) { // issue #1661
+            zero_columns_read_at_zero(data, y_ptr, jac, n);
+            return 0;
+        }
         rc = data->codegen_jac_fn(static_cast<double>(t), clamp_state_nonneg(data, y, spare), jac,
                                   &data->codegen_so_data);
         // Still non-finite: once more, with the slots the mask leaves alone that
@@ -4467,6 +4564,8 @@ static int cvode_codegen_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy
                 return -1;
             return 1; // still non-finite: recoverable, not a silent success (issue #867)
         }
+        if (rc == 0)
+            zero_columns_read_at_zero(data, y_ptr, jac, n); // issue #1466
     }
     return rc;
 }
@@ -4653,8 +4752,10 @@ static int cvode_analytical_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy*/,
             data, y, jac_data, static_cast<std::size_t>(sp.nnz), read_at,
             [&](std::size_t i) { return csc_row_infinite(jac_data, sp, i); },
             [&](std::size_t i, const double *x) { return own_derivative_falls(data, t, x, i); });
-        if (read_narrowed(data, y, spare, read_at))
-            return 0; // issue #1661
+        if (read_narrowed(data, y, spare, read_at)) { // issue #1661
+            zero_columns_read_at_zero(data, conc, jac_data, sp);
+            return 0;
+        }
         model->fill_sparse_analytical_jacobian(static_cast<double>(t),
                                                clamp_state_nonneg(data, y, spare), jac_data);
         // Still non-finite: once more, with the slots the mask leaves alone that
@@ -4672,6 +4773,7 @@ static int cvode_analytical_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy*/,
                 return -1;
             return 1; // still non-finite: recoverable, not a silent success (issue #867)
         }
+        zero_columns_read_at_zero(data, conc, jac_data, sp); // issue #1466
     }
 
     return 0; // success
@@ -4730,8 +4832,10 @@ static int cvode_codegen_sparse_jac_body(sunrealtype t, N_Vector y, N_Vector /*f
             data, y, jac_data, static_cast<std::size_t>(sp.nnz), read_at,
             [&](std::size_t i) { return csc_row_infinite(jac_data, sp, i); },
             [&](std::size_t i, const double *x) { return own_derivative_falls(data, t, x, i); });
-        if (read_narrowed(data, y, spare, read_at))
-            return 0; // issue #1661
+        if (read_narrowed(data, y, spare, read_at)) { // issue #1661
+            zero_columns_read_at_zero(data, y_ptr, jac_data, sp);
+            return 0;
+        }
         rc = data->codegen_jac_sparse_fn(static_cast<double>(t), clamp_state_nonneg(data, y, spare),
                                          jac_data, &data->codegen_so_data);
         // Still non-finite: once more, with the slots the mask leaves alone that
@@ -4751,6 +4855,8 @@ static int cvode_codegen_sparse_jac_body(sunrealtype t, N_Vector y, N_Vector /*f
                 return -1;
             return 1; // still non-finite: recoverable, not a silent success (issue #867)
         }
+        if (rc == 0)
+            zero_columns_read_at_zero(data, y_ptr, jac_data, sp); // issue #1466
     }
     return rc;
 }
@@ -6121,6 +6227,47 @@ struct CvodeSimulator::Impl {
     // warm run keeps the solver's count (SolverOptions::continues_trajectory).
     // 0 on every path that starts from a fresh or reset count.
     long blas_factor_base = 0;
+
+    // What the narrowed retry put back (CvodeUserData::clamp_kept, issue
+    // #1661) on the trajectory the last run that returned left, for a run that
+    // continues it (SolverOptions::continues_trajectory), on either path (issue
+    // #1826). The cold path builds its user data per call, and
+    // record_clamp_tolerances clears the marks there, so each run_until leg of a
+    // model with an event, roots or sensitivities read every slot at 0 again
+    // until it passed the threshold once more, and the legs drifted from the one
+    // run: V(40) = -93.56 for -69.95 at ExactAtol(1e-4). Not kept by a run that
+    // raises: the attempt that retries it (GH #176) starts from the run before.
+    std::vector<char> trajectory_clamp_kept;
+
+    // A run's marks to start from: the trajectory's where it continues one,
+    // none otherwise.
+    void start_clamp_kept(const SolverOptions &opts, CvodeUserData &data) const {
+        if (opts.continues_trajectory &&
+            trajectory_clamp_kept.size() == static_cast<std::size_t>(data.model->n_species()))
+            data.clamp_kept = trajectory_clamp_kept;
+        else
+            data.clamp_kept.clear();
+    }
+
+    // Keeps a run's marks as the trajectory's where the run returns, by
+    // whichever of its returns (issue #1826).
+    struct KeepClampKept {
+        Impl &impl;
+        const CvodeUserData &data;
+        const int uncaught = std::uncaught_exceptions();
+        KeepClampKept(Impl &i, const CvodeUserData &d) : impl(i), data(d) {}
+        KeepClampKept(const KeepClampKept &) = delete;
+        KeepClampKept &operator=(const KeepClampKept &) = delete;
+        ~KeepClampKept() {
+            if (std::uncaught_exceptions() != uncaught)
+                return;
+            try {
+                impl.trajectory_clamp_kept = data.clamp_kept;
+            } catch (...) {
+                impl.trajectory_clamp_kept.clear();
+            }
+        }
+    };
 
     // Publish the final state (and the forward-sensitivity carry-over seed)
     // back onto the model for the next action in a multi-action sequence.
@@ -7629,9 +7776,11 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
     // so a second run from the same state put a slot back from its first retry
     // where the first run read it at 0, and the two differed (by 3.7 in V at
     // ExactAtol(1e-4)). A run that continues the previous one is the same
-    // integration and keeps it, as it keeps the factor count above.
-    if (!opts.continues_trajectory)
-        w.user_data.clamp_kept.clear();
+    // integration and keeps it, as it keeps the factor count above: from the
+    // last run that returned, on whichever path (issue #1826), and not from an
+    // attempt that raised.
+    start_clamp_kept(opts, w.user_data);
+    KeepClampKept keep_clamp_kept_on_exit{*this, w.user_data};
 
     // ─── Integration loop (no events, no sensitivities) ──────────────────────
     void *cvode_mem = w.cvode_mem;
@@ -8653,6 +8802,9 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
         // The marks that retry reads are kept with it off too: GH #392's snap
         // reads them as well (issue #1470).
         user_data.keep_put_below = sens_rhs_fn != nullptr;
+        // The corrector's matrix stays the one the sensitivity system reads
+        // (issue #1466).
+        user_data.jac_keeps_clamped_slopes = true;
     }
 
     // GH #392: the width of the band below zero the sensitivity RHS is allowed
@@ -19884,6 +20036,11 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     impl_->create_cvode_core(times, opts, ns, rtol, atol, atol_v, max_steps, ctx, y, cvode_mem,
                              user_data, codegen_param_buf);
     user_data.budget = budget; // read inside each CVode call too (issue #1838)
+    // What the narrowed retry put back on the trajectory this run continues,
+    // which record_clamp_tolerances cleared (issue #1826), kept again as the
+    // run returns.
+    impl_->start_clamp_kept(opts, user_data);
+    Impl::KeepClampKept keep_clamp_kept_on_exit{*impl_, user_data};
     double *y_data = y.data();
     // The state the run starts from, which a tighter run confirming an order
     // starts from too (issue #1025).
