@@ -4,6 +4,11 @@
 # checkout with core.autocrlf=true rewrites LF->CRLF and every checksum drifts.
 third_party/** -text
 
+# The ExprTk carries are applied to that byte-for-byte header, and VENDOR.json
+# anchors each patch's checksum, so they are checked out byte-for-byte too. A
+# CRLF copy of a patch fails its checksum and no longer applies (issue #1514).
+scripts/exprtk_vendor_patches/*.patch -text
+
 # Every entry in CHANGELOG.md is inserted at the same anchor — the top of
 # `## [Unreleased]` → `### Fixed` — so any two pull requests open at the same
 # time edit the same region and git stops on a conflict. That is not an
