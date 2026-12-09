@@ -376,21 +376,22 @@ def test_the_compiled_jacobian_derives_each_rate_law_once_and_places_it_everywhe
         (
             "build_per_species_terms",
             ["rate_expr", "func_map", "obs_groups", "species_amount", "constant_names"]
-            + ["deadline", "species_volume_sym"],
+            + ["deadline", "species_volume_sym", "finite_names"],
         ),
         (
             "build_per_observable_terms",
-            ["rate_expr", "func_map", "observable_names", "constant_names", "deadline"],
+            ["rate_expr", "func_map", "observable_names", "constant_names", "deadline"]
+            + ["finite_names"],
         ),
         (
             "build_per_species_c",
             ["rate_expr", "func_map", "obs_groups", "species_amount", "constant_names"]
-            + ["resolve_symbol", "deadline", "species_volume_sym"],
+            + ["resolve_symbol", "deadline", "species_volume_sym", "finite_names"],
         ),
         (
             "differentiate_rate_law_c",
             ["rate_expr", "func_map", "observable_names", "constant_names", "resolve_symbol"]
-            + ["deadline"],
+            + ["deadline", "finite_names"],
         ),
     ],
 )

@@ -4940,7 +4940,8 @@ def attach_functional_jacobian(core) -> bool:
     processed = 0
     # Issue #532: what a rate law derives to depends on its text and on inputs that
     # are fixed for this whole attach — the function map, the observable groups,
-    # the species metadata, the constants, the writable volumes — and never on
+    # the species metadata, the constants, the writable volumes, the names read
+    # as finite (issue #1514) — and never on
     # which reaction carries it: the reaction's own stoichiometry is applied by
     # the C++ scatter, not here. So the terms of a rate law shared by several
     # reactions are derived once and handed to each of them. Sharing is common:
