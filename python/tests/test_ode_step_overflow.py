@@ -32,8 +32,11 @@ A run that starts too far from t = 0 for its model is refused before it
 steps: that is where the clock-reading run over (1e308, 1.7e308) now ends, on
 either RHS, where a compiled RHS returned A = B = 0 (it reads 0*time() at inf
 as NaN, which the interpreted one folds to 0, and so was refused only at a kept
-step to inf). Issue #1943 (a first output far past the model's time scale)
-is not this file's.
+step to inf). So is a run whose first output is too far past its model's
+time scale (issue #1943), where CVODE's first step, sized from that output, is
+already too long: ``A -> B`` at k = 1 over ``(0, 7e307)``, the issue's run here,
+and ``(0, 3e306)``, which returned B = 0 and A + B = 0, now end there, and the
+overflow is reached from an output at t = 1 first.
 """
 
 from __future__ import annotations
@@ -89,12 +92,14 @@ def _span(a, b):
     return {"t_span": (a, b), "n_points": 5}
 
 
+# The issue's run, with an output at t = 1 first, so that CVODE's first step is
+# on the model's scale: from there its steps grow to the end of the doubles.
+EARLY = {"sample_times": [0.0, 1.0, 1.75e307, 3.5e307, 5.25e307, 7e307]}
+
 # Each hung or returned NaN rows before, with no error.
 OVERFLOWS = [
-    pytest.param("k", 1.0, _span(0.0, 7e307), id="the issue's run that never returned"),
-    pytest.param(READS_THE_CLOCK, 1.0, _span(0.0, 7e307), id="it, reading the clock"),
-    pytest.param("k", 1.0, _span(1e308, 1.7e308), id="moved onto (0, 7e307)"),
-    pytest.param("k", 1.0, _span(-1.7e308, -1e308), id="a far run below 0"),
+    pytest.param("k", 1.0, EARLY, id="the issue's run that never returned"),
+    pytest.param(READS_THE_CLOCK, 1.0, EARLY, id="it, reading the clock"),
     pytest.param("k", 0.0, _span(0.0, 1e306), id="a model at rest"),
     pytest.param("k", 0.0, _span(-7e307, 0.0), id="a model at rest, toward 0"),
 ]
@@ -126,6 +131,29 @@ def test_a_run_whose_step_overflows_ends_there(tmp_path, capfd, law, k, times):
     _decays_from_1(sim.run((0.0, 5.0), 6), k)
 
 
+# Over each the first output is 1.75e307 of A -> B's time scales out, so CVODE's
+# first step is too long for it before any step can overflow (issue #1943).
+FIRST_OUTPUT_TOO_FAR = [
+    pytest.param("k", _span(0.0, 7e307), id="the issue's run"),
+    pytest.param(READS_THE_CLOCK, _span(0.0, 7e307), id="it, reading the clock"),
+    pytest.param("k", _span(1e308, 1.7e308), id="moved onto (0, 7e307)"),
+    pytest.param("k", _span(-1.7e308, -1e308), id="a far run below 0"),
+]
+
+
+@pytest.mark.parametrize(("law", "times"), FIRST_OUTPUT_TOO_FAR)
+def test_a_run_whose_first_output_is_too_far_is_refused_before_it_steps(
+    tmp_path, capfd, law, times
+):
+    sim = _sim(tmp_path, _net(law))
+    with pytest.raises(bngsim.UsageError, match="first output point") as info:
+        sim.run(**times, timeout=30)
+    assert info.value.code == "usage.span_out_of_reach"
+    assert "[ERROR]" not in capfd.readouterr().err
+    assert sim.current_time == 0.0
+    _decays_from_1(sim.run((0.0, 5.0), 6))
+
+
 @pytest.mark.parametrize("n_points", [3, 5])
 def test_a_grid_whose_times_cannot_be_finite_is_refused_before_it_runs(tmp_path, n_points):
     # 2e308 is past the largest double, so the grid's spacing is inf: its
@@ -149,7 +177,9 @@ KEPT_AT_INF = [
     pytest.param("clock", {}, {"max_step": 1e307}, id="the warm loop"),
     pytest.param("clock", {}, {"max_step": 1e307, "max_steps": 5}, id="a retried batch"),
     # An event takes the run down the cold loop, and so do sensitivities: from
-    # 0, as a run that starts far from 0 is refused before it steps.
+    # 0, as a run that starts far from 0 is refused before it steps, and of a
+    # constant rate, which has no time scale for a first output 1.79e308 out
+    # to be refused against (issue #1943).
     pytest.param("event", {}, {"max_step": 1e307}, id="the cold loop"),
     pytest.param(
         "event",
@@ -158,7 +188,7 @@ KEPT_AT_INF = [
         id="the cold loop, sensitivities",
     ),
 ]
-EVENT = "species A = 1, B = 0; k = 1; J1: A -> B; k*A; E1: at time > 1e10: A = 1;"
+EVENT = "species A = 0; k = 1; J1: -> A; k; E1: at time > 1e10: A = 0;"
 
 
 @pytest.mark.parametrize(("model", "sim_kw", "run_kw"), KEPT_AT_INF)
@@ -179,10 +209,12 @@ def test_a_step_kept_at_inf_is_refused_as_its_call_returns(tmp_path, model, sim_
 
 @pytest.mark.parametrize("num_processors", [1, 2], ids=["sequential", "threads"])
 def test_a_batch_row_or_scan_point_that_overflows_is_named(tmp_path, num_processors):
-    # Over (0, 3e306) A -> B at k = 1 returns, and at k = 1e-300 its step
+    # Over (0, 3e306) A' = k returns A = t at k = 1, and at k = 1e-300 its step
     # passes the largest double: whether a row gets there turns on its values,
-    # so the error names the row, as a refusal partway does.
-    sim = _sim(tmp_path, _net())
+    # so the error names the row, as a refusal partway does. (A -> B at k = 1,
+    # here before, returned B = 0 and A + B = 0, and is now refused before it
+    # steps, issue #1943.)
+    sim = _sim(tmp_path, CLOCK_NET)
     with pytest.raises(bngsim.UsageError, match=r"^run_batch row 1: .*largest double") as info:
         sim.run_batch(
             t_span=(0.0, 3e306),
@@ -209,7 +241,9 @@ def test_compute_all_sensitivities_ends_it_as_it_is():
             sim.compute_all_sensitivities(
                 t_span=span, n_points=5, params=["k", "k2"], chunk_size=2
             )
-        assert "larger unit" in str(info.value)
+        # (0, 7e307) is refused before it steps, its first output too far out
+        # (issue #1943); (-1e308, 1e308) before it starts, its grid not finite.
+        assert info.value.code == "usage.span_out_of_reach"
         assert "rtol" not in str(info.value)
 
 

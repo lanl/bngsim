@@ -653,6 +653,35 @@ usually moved onto its own and starts at 0; one whose origin stays far from 0
 is refused as one that reads it. Start the run nearer 0, or measure time in a
 larger unit.
 
+**A first output point too far out** for the model is refused the same way.
+CVODE sizes its first step from the first output time, no shorter than about
+`2.2e-14` of it, so a run from 0 whose first output is far past the model's
+time scale takes the same first step as a far start: `A -> B` at `k = 1` over
+`(0, T)` at 5 points is exact while its first output, `T/4`, is `2.5e25` out,
+fails in CVODE from `2.5e27`, and over `(0, 1e100)` returned `B = 0` and
+`A + B = 0` with no error. A run whose first output past its start lies more
+than 1e26 of its model's time scales out is refused before it steps. An output
+point on the model's own scale first is the way round: with
+`sample_times=[0, 1, 2.5e99, 5e99, 1e100]` CVODE's first step is sized from
+`t = 1`, and every row is right. A model at rest at the start has no time scale
+to read and is left to the run, so one that a switch on the clock or an event
+wakes later is not caught. Nor is a network that keeps a flux cycling at
+equilibrium, which can lose its total to rounding over a span that long
+whatever its first output.
+
+**An output point too close to where the run stands.** CVODE does not
+integrate over less than about twice the spacing of the doubles at the time it
+stands at, and an output point inside that distance is taken as reached, its
+row the state where the run stands: repeated samples at `t = 0`, such as
+`[0, 0, 0, 5]`, read so. Far from 0 that distance is wide: the doubles near
+`t = 1e17` are 16 apart, and an output 16 or 32 after a run's start there was
+given the start state. Such an output is refused, with the same
+`usage.span_out_of_reach`, where a species would move past its tolerance over
+the distance; where none would, the row is kept. So is a grid finer than the
+doubles, such as 11 points over `(1e17, 1e17 + 10)`, whose times round onto
+`t0` and `t0 + 16`: its rows at `t0` are right, and the first at `t0 + 16` is
+refused.
+
 ### Steps too small to move the clock
 
 Before each step CVODE checks whether `t + h == t` in double precision. Where
