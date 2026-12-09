@@ -152,7 +152,7 @@ def test_if_chain_flattens_and_single_if_stays_where():
 # ─── End-to-end against Model.rhs under jax.jit ──────────────────────────────
 
 
-@pytest.mark.skipif(not JAX_AVAILABLE, reason="JAX is not installed")
+@pytest.mark.skipif(not JAX_AVAILABLE, reason="JAX not installed")
 @pytest.mark.parametrize(
     "expr",
     [
@@ -200,7 +200,7 @@ end groups
         np.testing.assert_allclose(f_jax, f_eng, rtol=1e-13, atol=1e-13)
 
 
-@pytest.mark.skipif(not JAX_AVAILABLE, reason="JAX is not installed")
+@pytest.mark.skipif(not JAX_AVAILABLE, reason="JAX not installed")
 def test_check_rhs_against_engine_ignores_nan_propensity_on_unrelated_species(tmp_path):
     """A NaN propensity on one reaction must not poison unrelated species'
     gross-flux tolerances via dense ``0.0 * NaN`` matmul."""
