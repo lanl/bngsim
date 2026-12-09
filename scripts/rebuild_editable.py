@@ -1056,6 +1056,19 @@ def _normalize_stub_build_stamps(stub_text: str) -> str:
     return _STUB_CAPABILITY_RE.sub(r"\1...", normalized)
 
 
+#: The stub is the module ``bngsim._bngsim_core`` itself, so its own classes are in
+#: scope by their bare names. pybind11-stubgen writes them bare, except inside a
+#: union: a ``std::optional`` of one of the module's classes comes out as
+#: ``bngsim._bngsim_core._LoadedLibrary | None``, a name the stub never imports, and
+#: mypy refuses it ("Name 'bngsim' is not defined"). The prefix is dropped.
+_STUB_SELF_PREFIX_RE = re.compile(r"\bbngsim\._bngsim_core\.(?=[A-Za-z_])")
+
+
+def _strip_stub_self_prefix(stub_text: str) -> str:
+    """Drop the stub's own module prefix from the names it declares itself."""
+    return _STUB_SELF_PREFIX_RE.sub("", stub_text)
+
+
 def _regenerate_stub(
     source_dir: Path, *, env: dict[str, str] | None, build_dir: Path | None = None
 ) -> None:
@@ -1075,7 +1088,8 @@ def _regenerate_stub(
     The generated values that describe the build rather than the API — the
     ``__build_commit__``/``__pybind11_version__``/``__version__`` stamps and the
     ``HAS_*`` capability flags — are normalized away before the stub lands; see
-    :func:`_normalize_stub_build_stamps`.
+    :func:`_normalize_stub_build_stamps`. So is the module's own prefix on a name it
+    declares; see :func:`_strip_stub_self_prefix`.
     """
     if os.environ.get("BNGSIM_SKIP_STUBGEN", "") not in ("", "0"):
         print("stubgen=skipped (BNGSIM_SKIP_STUBGEN)", flush=True)
@@ -1130,7 +1144,9 @@ def _regenerate_stub(
         generated = Path(tmp) / "bngsim" / "_bngsim_core.pyi"
         if not generated.is_file():
             raise FileNotFoundError(f"pybind11-stubgen did not produce {generated}")
-        stub_dest.write_text(_normalize_stub_build_stamps(generated.read_text()))
+        stub_dest.write_text(
+            _strip_stub_self_prefix(_normalize_stub_build_stamps(generated.read_text()))
+        )
     print(f"stub_regenerated={stub_dest}", flush=True)
 
 

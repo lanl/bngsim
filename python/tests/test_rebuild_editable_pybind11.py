@@ -297,6 +297,28 @@ def test_stub_normalization_is_a_noop_when_a_stamp_is_absent() -> None:
     assert mod._normalize_stub_build_stamps(generated) == generated
 
 
+def test_the_stub_drops_its_own_module_prefix() -> None:
+    """pybind11-stubgen writes a ``std::optional`` of one of the module's own
+    classes with the module's name in front, which the stub never imports, so mypy
+    refused it. The prefix goes; other modules' names stay."""
+    mod = _load_rebuild_editable()
+    generated = "\n".join(
+        [
+            "class SteadyStateOptions:",
+            "    codegen_library: bngsim._bngsim_core._LoadedLibrary | None",
+            "    def f(self, x: numpy.typing.NDArray[numpy.float64]) -> None: ...",
+            "    def g(self) -> bngsim._bngsim_core_extra.Thing: ...",
+        ]
+    )
+
+    stripped = mod._strip_stub_self_prefix(generated)
+
+    assert "    codegen_library: _LoadedLibrary | None" in stripped
+    assert "numpy.typing.NDArray[numpy.float64]" in stripped
+    assert "bngsim._bngsim_core_extra.Thing" in stripped
+    assert mod._strip_stub_self_prefix(stripped) == stripped
+
+
 # ── The remedy text and the extra behind it ───────────────────────────────────
 
 

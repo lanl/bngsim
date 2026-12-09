@@ -209,9 +209,29 @@ def test_job_overrides_reads_no_oracle_adjudicated():
 def test_job_no_ground_truth_reads_its_override_and_leaves_the_four_tuple_alone():
     reason = "neither engine agrees with itself"
     job = _job([Override(field="no_ground_truth", value={"issue": None}, reason=reason)])
-    assert _job_no_ground_truth(job) == (reason, None)
+    assert _job_no_ground_truth(job) == (reason, None, None)
     assert _job_overrides(job) == (None, None, None, None)
     assert _job_no_ground_truth(_job([])) is None
+
+
+def test_job_no_ground_truth_reads_the_refusal_an_entry_names():
+    """An entry may name the code of a bngsim refusal it disposes of (#1339)."""
+    value = {"issue": "#1", "refused_as": "solver.pole_crossed"}
+    job = _job([Override(field="no_ground_truth", value=value, reason="r")])
+    assert _job_no_ground_truth(job) == ("r", "#1", "solver.pole_crossed")
+
+
+def test_an_entry_that_names_a_refusal_round_trips_it():
+    """overrides_for carries ``refused_as`` in the record's value, and only for an
+    entry that names one, so the other entries' records are as they were."""
+    named = [k for k, d in ov.NO_GROUND_TRUTH.items() if d.get("refused_as")]
+    assert named, "no NO_GROUND_TRUTH entry names a refusal"
+    for key in ov.NO_GROUND_TRUTH:
+        (rec,) = ov.overrides_for(*key.rsplit(":", 1))
+        want = {"issue": ov.NO_GROUND_TRUTH[key].get("issue")}
+        if key in named:
+            want["refused_as"] = ov.NO_GROUND_TRUTH[key]["refused_as"]
+        assert rec["value"] == want, key
 
 
 # --------------------------------------------------------------------------- #

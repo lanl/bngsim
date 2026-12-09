@@ -666,11 +666,27 @@ def test_every_authored_no_ground_truth_entry_reads_as_one_where_it_applies():
 
     assert ov.NO_GROUND_TRUTH
     for key, entry in ov.NO_GROUND_TRUTH.items():
-        outcome, comment, applied = rr_run._apply_no_ground_truth(
-            Outcome.DIFF, 0.5, entry["reason"], entry.get("issue"), ""
-        )
-        assert applied
-        assert gm.is_no_ground_truth({"outcome": str(outcome), "comment": comment}), key
+        if not entry.get("refused_as"):
+            outcome, comment, applied = rr_run._apply_no_ground_truth(
+                Outcome.DIFF, 0.5, entry["reason"], entry.get("issue"), ""
+            )
+            assert applied
+            assert gm.is_no_ground_truth({"outcome": str(outcome), "comment": comment}), key
+        else:
+            # An entry that names a refusal (#1339) applies to that refusal alone.
+            outcome, comment, applied = rr_run._apply_no_ground_truth(
+                Outcome.EXCEPTION,
+                None,
+                entry["reason"],
+                entry.get("issue"),
+                "",
+                refused_as=entry["refused_as"],
+                code=entry["refused_as"],
+            )
+            assert applied
+            row = {"outcome": str(outcome), "comment": comment}
+            assert gm.is_no_ground_truth(row), key
+            assert gm.humanize_comment(row).startswith("No ground truth"), key
 
 
 @pytest.mark.parametrize(
@@ -739,6 +755,52 @@ def test_the_ode_page_draws_a_both_raised_row_beside_an_entry_as_that(tmp_path):
     assert html.count(">NO TRUTH<") == 2  # the applied row's two badges, and no more
     assert html.count("neither agrees with itself as the tolerance tightens") == 1
     assert html.count("Both engines rejected this model") == 2  # the both-raised row
+
+
+def test_the_ode_page_draws_a_refused_no_truth_row_as_a_refusal(tmp_path):
+    """Where an entry names bngsim's refusal (refused_as, #1339) and bngsim refused,
+    the page says so and shows the refusal, not that both engines ran."""
+    import json
+
+    import rr_run
+    from _core import Outcome
+
+    exception = "bngsim: SimulationError: The run is refused at t=8.13: it stepped across a pole"
+    outcome, comment, applied = rr_run._apply_no_ground_truth(
+        Outcome.EXCEPTION,
+        None,
+        "no unique solution past t = 8.1",
+        None,
+        "",
+        refused_as="solver.pole_crossed",
+        code="solver.pole_crossed",
+    )
+    assert applied
+    row = {
+        "model_id": "MODEL0000000001",
+        "method": "ode",
+        "reference_engine": "roadrunner",
+        "outcome": str(outcome),
+        "comment": comment,
+        "exception": exception,
+    }
+    meta = {
+        "tally": {"BAD_TEST": 1},
+        "n_jobs": 1,
+        "elapsed_sec": 1.0,
+        "versions": {"bngsim": "0", "roadrunner": "0", "python": "3", "platform": "x"},
+    }
+    report = tmp_path / "report_ode.json"
+    report.write_text(json.dumps({"_meta": meta, "results": [row]}))
+    out = tmp_path / "m.html"
+    gm.generate_html(report, out)
+    html = out.read_text()
+    assert html.count(">NO TRUTH<") == 2
+    assert "Refused the run where the model stops having a unique solution" in html
+    assert "stepped across a pole" in html
+    assert "neither agrees with itself as the tolerance tightens" not in html
+    assert "Both engines rejected this model" not in html
+    assert "Ran on past where the model stops having a unique solution" in html
 
 
 def test_an_invalid_reference_row_is_drawn_as_that():
