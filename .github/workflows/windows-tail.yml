@@ -81,6 +81,7 @@ on:
       - "python/bngsim/_term_order.py"
       - "python/bngsim/_expr_tree.py"
       - "python/bngsim/_expr_c.py"
+      - "python/bngsim/_expr_sympy.py"
       - "python/bngsim/_simulator.py"
       - "python/bngsim/_version.py"
       - "python/bngsim/_net_reader.py"

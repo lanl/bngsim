@@ -207,7 +207,7 @@ def _with_a_case(model) -> set[str]:
     return {names[int(index)] for index in re.findall(r"case (\d+):\n        if \(k == 0\)", body)}
 
 
-SINGULAR = "((p[2] - 1.0) < 1.0 && (p[2] - 1.0) != 0.0)"
+SINGULAR = "((p[2]-1.0) < 1.0 && (p[2]-1.0) != 0.0)"
 
 
 def _singular_in(model) -> str:
@@ -633,8 +633,8 @@ def _chosen(tmp_path, a, a2):
 def test_an_exponent_chosen_by_a_condition_is_asked_branch_by_branch(tmp_path):
     """Each value the exponent can take is asked at the run's parameters,
     whichever the run is on at the edge."""
-    one = "((p[2] - 1.0) < 1.0 && (p[2] - 1.0) != 0.0)"
-    other = "((p[10] - 1.0) < 1.0 && (p[10] - 1.0) != 0.0)"
+    one = "((p[2]-1.0) < 1.0 && (p[2]-1.0) != 0.0)"
+    other = "((p[10]-1.0) < 1.0 && (p[10]-1.0) != 0.0)"
     listed = _without_a_case(_chosen(tmp_path, 3.0, 3.0))
     assert set(listed) == {"wc", "wb", "wa"}
     assert set(listed["wb"].split(" || ")) == {one, other}
@@ -850,18 +850,18 @@ def test_by_name_a_law_that_is_not_read_lists_every_parameter(tmp_path, monkeypa
     it is listed for every parameter, at every value."""
     import sys
 
-    from bngsim import _jacobian
+    from bngsim import _expr_sympy
 
     model = _model(tmp_path, "plain", 1.1)
     _ending_early(monkeypatch, RuntimeError("plan"))
-    real = _jacobian._exprtk_to_sympy
+    real = _expr_sympy.parse_to_sympy
 
     def unread(text, *args, **kwargs):
         if sys._getframe(1).f_code.co_name == "_edge_parameters_by_name":
             return None
         return real(text, *args, **kwargs)
 
-    monkeypatch.setattr(_jacobian, "_exprtk_to_sympy", unread)
+    monkeypatch.setattr(_expr_sympy, "parse_to_sympy", unread)
     assert _without_a_case(model) == {EVERY: "1"}
 
 

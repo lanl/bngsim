@@ -203,9 +203,10 @@ class TestTheRule:
         ``thresh`` — no Dirac delta for ``_is_emittable`` to catch, no C the
         compiler would reject, no warning anyone would see."""
         import sympy as sp
-        from bngsim._jacobian import _exprtk_to_sympy, _is_emittable
+        from bngsim._expr_sympy import parse_to_sympy
+        from bngsim._jacobian import _is_emittable
 
-        expr = _exprtk_to_sympy("if(I>=thresh,beta,0)*I")
+        expr = parse_to_sympy("if(I>=thresh,beta,0)*I")
         d = sp.diff(expr, sp.Symbol("thresh"))
         assert d == 0
         assert _is_emittable(expr)
@@ -613,7 +614,7 @@ class TestIssue108ThresholdValueSharesOnePreparation:
         expression as written. Spying on sympy's parser rather than on a bngsim
         helper keeps this true of *any* implementation that stops flattening.
         """
-        import sympy.parsing.sympy_parser as spp
+        from bngsim import _expr_sympy
 
         depth = 12
         chain = _squaring_chain(depth)
@@ -630,9 +631,11 @@ class TestIssue108ThresholdValueSharesOnePreparation:
         assert len(flattened) > 2**depth, "the fixture no longer blows up when flattened"
 
         seen: list[str] = []
-        real_parse = spp.parse_expr
+        real_parse = _expr_sympy.parse_for_sympy
         monkeypatch.setattr(
-            spp, "parse_expr", lambda s, **kw: (seen.append(s), real_parse(s, **kw))[1]
+            _expr_sympy,
+            "parse_for_sympy",
+            lambda s, *args, **kw: (seen.append(s), real_parse(s, *args, **kw))[1],
         )
         value = sw._evaluate_threshold(expr, param_idx, values, chain)
 
@@ -2216,10 +2219,10 @@ class TestABooleanCoercedToANumberKeepsItsClock:
         """The defect, at the parse. The guard has to come back as a condition
         that still reads the clock, rather than as a truth value."""
         import sympy as sp
-        from sympy.parsing.sympy_parser import parse_expr
+        from bngsim._expr_sympy import parse_to_sympy
 
         text = sw._clock_symbol_sub(_XOR_GUARD, "time()", sw._CLOCK_SOLVE_SYMBOL)
-        cond = parse_expr(cg._preprocess_derived_expr(text))
+        cond = parse_to_sympy(text, derived=True)
         assert isinstance(cond, sp.logic.boolalg.Boolean)
         assert sp.Symbol(sw._CLOCK_SOLVE_SYMBOL) in cond.free_symbols
         assert cond is not sp.true and cond is not sp.false

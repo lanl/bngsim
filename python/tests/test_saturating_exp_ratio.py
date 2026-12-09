@@ -61,11 +61,15 @@ import pytest
 pytest.importorskip("sympy")
 import sympy as sp  # noqa: E402
 from bngsim import _saturable_jacobian as _sat  # noqa: E402
+from bngsim._expr_sympy import (  # noqa: E402
+    emit_sympy_c as sympy_to_c,
+)
+from bngsim._expr_sympy import (
+    emit_sympy_exprtk as sympy_to_exprtk,
+)
 from bngsim._jacobian import (  # noqa: E402
     _integer_at_least,
     _rewrite_saturating_ratio,
-    sympy_to_c,
-    sympy_to_exprtk,
 )
 
 k, t, t0, a, u, c = sp.symbols("k t t0 a u c")
@@ -307,8 +311,12 @@ class TestTheNativeMirror:
         node = derivs["S"]
 
         with np.errstate(over="ignore", invalid="ignore"):
+            from bngsim._expr_tree import to_exprtk as _tree_to_exprtk
+
             raw = eval(  # noqa: S307 - this module's own emitted text
-                _sat._emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, dict(self.POINT)
+                _tree_to_exprtk(_sat.to_expr_tree(node)).replace("^", "**"),
+                {"exp": np.exp},
+                dict(self.POINT),
             )
             fixed = eval(  # noqa: S307
                 _sat.emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, dict(self.POINT)
@@ -317,12 +325,14 @@ class TestTheNativeMirror:
         assert fixed == 0.0
 
     def test_the_native_rewrite_is_the_same_function_away_from_the_overflow(self):
+        from bngsim._expr_tree import to_exprtk as _tree_to_exprtk
+
         node = self._dS()["S"]
         near = dict(self.POINT, S=10.02)
 
         with np.errstate(over="ignore", invalid="ignore"):
             raw = eval(  # noqa: S307
-                _sat._emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, near
+                _tree_to_exprtk(_sat.to_expr_tree(node)).replace("^", "**"), {"exp": np.exp}, near
             )
             fixed = eval(  # noqa: S307
                 _sat.emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, near
@@ -332,11 +342,13 @@ class TestTheNativeMirror:
 
     def test_a_law_with_no_exponential_emits_the_same_text_as_before(self):
         """The gate: nothing in the family that cannot overflow this way moves."""
+        from bngsim._expr_tree import to_exprtk as _tree_to_exprtk
+
         derivs = _sat.differentiate_rate_law_native(
             "vmax*S/(KM + S)", {}, {"S"}, frozenset({"vmax", "KM"})
         )
         node = derivs["S"]
-        assert _sat.emit_exprtk(node) == _sat._emit_exprtk(node)
+        assert _sat.emit_exprtk(node) == _tree_to_exprtk(_sat.to_expr_tree(node))
 
     # ── a summand with a coefficient, on this side of the pair (issue #549) ──
     #
@@ -349,11 +361,15 @@ class TestTheNativeMirror:
         return _sat.differentiate_rate_law_native(self.COEFF_LAW, {}, {"S"}, self.CONSTS)["S"]
 
     def test_a_coefficient_on_the_summand_is_divided_through_too(self):
+        from bngsim._expr_tree import to_exprtk as _tree_to_exprtk
+
         node = self._coeff_dS()
 
         with np.errstate(over="ignore", invalid="ignore"):
             raw = eval(  # noqa: S307 - this module's own emitted text
-                _sat._emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, dict(self.POINT)
+                _tree_to_exprtk(_sat.to_expr_tree(node)).replace("^", "**"),
+                {"exp": np.exp},
+                dict(self.POINT),
             )
             fixed = eval(  # noqa: S307
                 _sat.emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, dict(self.POINT)
@@ -362,12 +378,14 @@ class TestTheNativeMirror:
         assert fixed == 0.0
 
     def test_the_coefficient_form_is_the_same_function_away_from_the_overflow(self):
+        from bngsim._expr_tree import to_exprtk as _tree_to_exprtk
+
         node = self._coeff_dS()
         near = dict(self.POINT, S=10.02)
 
         with np.errstate(over="ignore", invalid="ignore"):
             raw = eval(  # noqa: S307
-                _sat._emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, near
+                _tree_to_exprtk(_sat.to_expr_tree(node)).replace("^", "**"), {"exp": np.exp}, near
             )
             fixed = eval(  # noqa: S307
                 _sat.emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, near

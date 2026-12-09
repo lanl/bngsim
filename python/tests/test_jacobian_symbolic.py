@@ -19,6 +19,7 @@ import pytest
 
 sympy = pytest.importorskip("sympy")
 import sympy as sp  # noqa: E402
+from bngsim import _expr_sympy as ES  # noqa: E402
 from bngsim import _jacobian as J  # noqa: E402
 
 _TIME = J._TIME_SYM
@@ -26,7 +27,7 @@ _TIME = J._TIME_SYM
 
 def _lambdify(exprtk_str, varnames):
     """Parse an ExprTk string back to sympy and lambdify over ``varnames``."""
-    e = J._exprtk_to_sympy(exprtk_str)
+    e = ES.parse_to_sympy(exprtk_str)
     assert e is not None, f"re-parse failed: {exprtk_str!r}"
     return sp.lambdify([sp.Symbol(v) for v in varnames], e, "numpy")
 
@@ -177,36 +178,36 @@ class TestLogicalOperators:
 
     @pytest.mark.parametrize("expr", EQUIVALENT)
     def test_and_spellings_agree(self, expr):
-        e = J._exprtk_to_sympy(expr)
+        e = ES.parse_to_sympy(expr)
         assert e is not None, f"failed to parse {expr!r}"
-        assert e == J._exprtk_to_sympy("if((A>Km) and (A<2*Km),k*A,0)")
+        assert e == ES.parse_to_sympy("if((A>Km) and (A<2*Km),k*A,0)")
 
     @pytest.mark.parametrize("expr", ["if((A>Km)||(B>Km),k,0)", "if(A>Km or B>Km,k,0)"])
     def test_or_spellings_agree(self, expr):
-        e = J._exprtk_to_sympy(expr)
+        e = ES.parse_to_sympy(expr)
         assert e is not None, f"failed to parse {expr!r}"
-        assert e == J._exprtk_to_sympy("if((A>Km)|(B>Km),k,0)")
+        assert e == ES.parse_to_sympy("if((A>Km)|(B>Km),k,0)")
 
     def test_and_binds_tighter_than_or(self):
         """``a && b || c`` is ``(a && b) || c``, matching ExprTk and BNGL."""
-        got = J._exprtk_to_sympy("if(A>1 && B>2 || C>3,k,0)")
-        want = J._exprtk_to_sympy("if((A>1 && B>2) || C>3,k,0)")
+        got = ES.parse_to_sympy("if(A>1 && B>2 || C>3,k,0)")
+        want = ES.parse_to_sympy("if((A>1 && B>2) || C>3,k,0)")
         assert got is not None and got == want
-        assert got != J._exprtk_to_sympy("if(A>1 && (B>2 || C>3),k,0)")
+        assert got != ES.parse_to_sympy("if(A>1 && (B>2 || C>3),k,0)")
 
     def test_comma_is_not_a_logical_boundary(self):
         """A depth-0 comma separates arguments; a logical inside one argument must
         not swallow it (``Piecewise((v, cond), …)``, ``max(a, b)``)."""
         A, B, k, Km = sp.symbols("A B k Km")
-        e = J._exprtk_to_sympy("if(A>1 && B>2,k*A,k*Km)")
+        e = ES.parse_to_sympy("if(A>1 && B>2,k*A,k*Km)")
         assert e is not None
         assert e == sp.Piecewise((k * A, sp.And(A > 1, B > 2)), (k * Km, True))
         # a non-logical multi-arg call keeps its arguments too
-        assert J._exprtk_to_sympy("max(A,B)+min(A,2)") == sp.Max(A, B) + sp.Min(A, 2)
+        assert ES.parse_to_sympy("max(A,B)+min(A,2)") == sp.Max(A, B) + sp.Min(A, 2)
 
     def test_word_operators_are_not_matched_inside_identifiers(self):
         """``land`` / ``orbit`` are identifiers, not operator occurrences."""
-        e = J._exprtk_to_sympy("k*land + orbit")
+        e = ES.parse_to_sympy("k*land + orbit")
         assert e is not None
         assert {str(s) for s in e.free_symbols} == {"k", "land", "orbit"}
 
@@ -234,7 +235,7 @@ class TestLogicalOperators:
         terms = J.build_per_observable_terms("if((A>Km)&&(A<3*Km),k*A,0)", {}, {"A"}, {"k", "Km"})
         assert terms
         for _obs, s in terms:
-            assert J._exprtk_to_sympy(s) is not None, f"emitted {s!r} does not re-parse"
+            assert ES.parse_to_sympy(s) is not None, f"emitted {s!r} does not re-parse"
 
     def test_unbalanced_parens_still_fall_back(self):
         assert (
@@ -242,24 +243,23 @@ class TestLogicalOperators:
             is None
         )
 
-    def test_deeply_nested_logical_free_expression_is_untouched(self):
-        """A logical-free expression must not be walked at all. Real models nest
-        `if()` hundreds deep — the mallela2024 COVID model has a 354-level daily
-        lookup table — and a rewrite that descended per paren level blew Python's
-        recursion limit on it."""
+    def test_deeply_nested_logical_free_expression_does_not_recurse(self):
+        """Real models nest `if()` hundreds deep — the mallela2024 COVID model
+        has a 354-level daily lookup table — so parsing must be iterative and
+        not blow Python's recursion limit."""
+        from bngsim._expr_tree import parse
+
         expr = "0"
         for i in range(400):
             expr = f"if((t<={i}),{i}.0,{expr})"
-        assert J._rewrite_logicals(expr) == expr  # no descent, no RecursionError
+        assert parse(expr) is not None  # iterative, no RecursionError
 
-    def test_pathologically_nested_logical_falls_back_not_crashes(self):
-        """Past the rewrite budget the string is returned untouched, so the caller
-        gets the FD fallback rather than a RecursionError."""
+    def test_pathologically_nested_logical_does_not_crash(self):
+        """Deeply nested logical expressions must not raise RecursionError."""
         expr = "A>0"
         for _ in range(400):
             expr = f"({expr}) && (A>0)"
-        J._rewrite_logicals(expr)  # must not raise
-        assert J.build_per_observable_terms(f"if({expr},k*A,0)", {}, {"A"}, {"k"}) is None
+        assert ES.parse_to_sympy(f"if({expr},k*A,0)") is not None
 
 
 class TestEqualityOperators:
@@ -275,29 +275,27 @@ class TestEqualityOperators:
 
     def test_equality_condition_is_preserved(self):
         x = sp.Symbol("x")
-        assert J._exprtk_to_sympy("if(x==0,1,2)") == sp.Piecewise((1, sp.Eq(x, 0)), (2, True))
+        assert ES.parse_to_sympy("if(x==0,1,2)") == sp.Piecewise((1, sp.Eq(x, 0)), (2, True))
 
     def test_inequality_condition_is_preserved(self):
         x = sp.Symbol("x")
-        assert J._exprtk_to_sympy("if(x!=0,1,2)") == sp.Piecewise((1, sp.Ne(x, 0)), (2, True))
+        assert ES.parse_to_sympy("if(x!=0,1,2)") == sp.Piecewise((1, sp.Ne(x, 0)), (2, True))
 
     def test_condition_no_longer_collapses_to_a_bare_branch(self):
         """The exact defect in the report: the comparison must not vanish, leaving
         the else-branch (``2``) or the matched branch (``1``) as a constant."""
-        assert J._exprtk_to_sympy("if(x==0,1,2)") != sp.Integer(2)
-        assert J._exprtk_to_sympy("if(x!=0,1,2)") != sp.Integer(1)
+        assert ES.parse_to_sympy("if(x==0,1,2)") != sp.Integer(2)
+        assert ES.parse_to_sympy("if(x!=0,1,2)") != sp.Integer(1)
         # and the ``k/x`` guard the report highlights is now a real guard
         x, k = sp.symbols("x k")
-        assert J._exprtk_to_sympy("if(x==0,0,k/x)") == sp.Piecewise(
-            (0, sp.Eq(x, 0)), (k / x, True)
-        )
+        assert ES.parse_to_sympy("if(x==0,0,k/x)") == sp.Piecewise((0, sp.Eq(x, 0)), (k / x, True))
 
     def test_nested_equality_keeps_every_branch(self):
         """BIOMD0000000248's shape — a nested ``==`` selector collapsed to the
         innermost else-branch (``VmaxVH``), dropping the other two. Every branch
         must now be reachable."""
         sel, a, b, c = sp.symbols("sel a b c")
-        g = J._exprtk_to_sympy("if((sel==1),a,if((sel==2),b,c))")
+        g = ES.parse_to_sympy("if((sel==1),a,if((sel==2),b,c))")
         assert g is not None
         assert g.subs(sel, 1) == a and g.subs(sel, 2) == b and g.subs(sel, 3) == c
 
@@ -305,10 +303,10 @@ class TestEqualityOperators:
         """``flag==1 && x>0`` is ``(flag==1) && (x>0)``: the equality is an operand
         of the And, matching ExprTk/BNGL precedence."""
         flag, x, k = sp.symbols("flag x k")
-        assert J._exprtk_to_sympy("if(flag==1 && x>0, k, 0)") == sp.Piecewise(
+        assert ES.parse_to_sympy("if(flag==1 && x>0, k, 0)") == sp.Piecewise(
             (k, sp.And(sp.Eq(flag, 1), x > 0)), (0, True)
         )
-        assert J._exprtk_to_sympy("if(flag!=1 || x>0, k, 0)") == sp.Piecewise(
+        assert ES.parse_to_sympy("if(flag!=1 || x>0, k, 0)") == sp.Piecewise(
             (k, sp.Or(sp.Ne(flag, 1), x > 0)), (0, True)
         )
 
@@ -325,13 +323,12 @@ class TestEqualityOperators:
         """<, <=, >, >= already parse to sympy relationals; the equality rewrite
         must not disturb them (they carry no ``==`` / ``!=`` to match)."""
         x = sp.Symbol("x")
-        assert J._exprtk_to_sympy(f"if(x{op}1,1,2)") == sp.Piecewise((1, rel(x, 1)), (2, True))
+        assert ES.parse_to_sympy(f"if(x{op}1,1,2)") == sp.Piecewise((1, rel(x, 1)), (2, True))
 
-    def test_equality_present_but_logical_free_still_descends(self):
-        """The cheap pre-filter must fire on ``==`` with no logical operator
-        present — that case short-circuited before the fix and left it raw."""
-        pre = J._rewrite_logicals("Piecewise((1, x==0), (2, True))")
-        assert "Eq(x, 0)" in pre and "x==0" not in pre
+    def test_equality_present_but_logical_free_still_translates(self):
+        """Equality with no logical operator still produces ``Eq``."""
+        x = sp.Symbol("x")
+        assert ES.parse_to_sympy("if(x==0, 1, 2)") == sp.Piecewise((1, sp.Eq(x, 0)), (2, True))
 
     def test_derivative_tracks_the_active_branch(self):
         """The payoff: ``d/dA if(sel==1, k*A, k*A*A)`` selects ``k`` in the matched
@@ -355,7 +352,7 @@ class TestEqualityOperators:
         terms = J.build_per_observable_terms("if(sel==1, k*A, k*A*A)", {}, {"A"}, {"k", "sel"})
         assert terms
         for _obs, s in terms:
-            assert J._exprtk_to_sympy(s) is not None, f"emitted {s!r} does not re-parse"
+            assert ES.parse_to_sympy(s) is not None, f"emitted {s!r} does not re-parse"
 
 
 class TestBooleanCoercedToANumber:
@@ -377,7 +374,7 @@ class TestBooleanCoercedToANumber:
         """The defect itself: before the rewrite this parsed to a bare ``1``,
         the condition gone and the matched branch left behind."""
         x = sp.Symbol("x")
-        got = J._exprtk_to_sympy("if(((x<0))!=0,1,2)")
+        got = ES.parse_to_sympy("if(((x<0))!=0,1,2)")
         assert got == sp.Piecewise((1, x < 0), (2, True))
         assert got != sp.Integer(1)
 
@@ -385,7 +382,7 @@ class TestBooleanCoercedToANumber:
         """``(X) == 0`` is ExprTk for "X is false"; sympy folds ``Not(x<0)`` to
         the opposite comparison."""
         x = sp.Symbol("x")
-        assert J._exprtk_to_sympy("if(((x<0))==0,1,2)") == sp.Piecewise((1, x >= 0), (2, True))
+        assert ES.parse_to_sympy("if(((x<0))==0,1,2)") == sp.Piecewise((1, x >= 0), (2, True))
 
     def test_the_xor_expansion_keeps_the_symbol_it_switches_on(self):
         """BIOMD0000000577's shape, as bngsim's SBML loader writes ``<xor/>``:
@@ -394,7 +391,7 @@ class TestBooleanCoercedToANumber:
         sign test collapsed to ``False`` and the branch was chosen for every
         ``x``. It has to keep switching on ``x``."""
         x = sp.Symbol("x")
-        got = J._exprtk_to_sympy("if((((x<0))!=0)!=(((24.0<0))!=0),1,2)")
+        got = ES.parse_to_sympy("if((((x<0))!=0)!=(((24.0<0))!=0),1,2)")
         assert x in got.free_symbols
         assert got.subs(x, -1) == 1 and got.subs(x, 1) == 2
 
@@ -405,20 +402,21 @@ class TestBooleanCoercedToANumber:
         numeric test and keeps the meaning it has always had (GH #335)."""
         p = sp.Symbol("p")
         rel = sp.Ne if "!=" in text else sp.Eq
-        assert J._exprtk_to_sympy(text) == sp.Piecewise((1, rel(p, 0)), (2, True))
+        assert ES.parse_to_sympy(text) == sp.Piecewise((1, rel(p, 0)), (2, True))
 
     def test_a_relational_compared_to_one_is_the_condition(self):
         """``1`` is ExprTk's true, so ``(x<0) != 1`` is ``Not(x<0)`` and
         ``(x<0) == 1`` is ``x<0``. BNG2.pl writes ``if(((a>1)==1),k1,k2)``
         verbatim; left as ``Eq``/``Ne``, sympy folded it to a constant and the
         sympy-derived quantities took the wrong branch (issue #754)."""
-        assert J._rewrite_logicals("((x<0))!=1") == "Not(((x<0)))"
-        assert J._rewrite_logicals("((x<0))==1") == "((x<0))"
+        x = sp.Symbol("x")
+        assert ES.parse_to_sympy("if(((x<0))!=1, 1, 2)") == sp.Piecewise((1, x >= 0), (2, True))
+        assert ES.parse_to_sympy("if(((x<0))==1, 1, 2)") == sp.Piecewise((1, x < 0), (2, True))
 
     def test_a_relational_compared_to_another_number_is_left_alone(self):
         """Only 0 and 1. ExprTk's 0/1 never equals 2, and sympy's
         ``Eq(Boolean, 2)`` is already ``False``, so there is nothing to fix."""
-        assert J._rewrite_logicals("((x<0))!=2") == "Ne(((x<0)), 2)"
+        assert ES.parse_to_sympy("if(((x<0))!=2, 1, 2)") == sp.Integer(1)
 
     def test_both_targets_spell_the_boolean_constant_they_are_handed(self):
         """Neither target knows sympy's ``False``, so whatever reaches them has to
@@ -434,13 +432,15 @@ class TestBooleanCoercedToANumber:
         d = J.differentiate_rate_law(
             "if((((A<Km))!=0)!=(((24.0<0))!=0), k*A*A, k*A)", {}, {"A"}, {"k", "Km"}
         )["A"]
-        text = J.sympy_to_exprtk(d)
+        text = ES.emit_sympy_exprtk(d)
         assert text is not None and "False" not in text and "True" not in text
-        assert J._exprtk_to_sympy(text) is not None, f"emitted {text!r} does not re-parse"
-        c = J.sympy_to_c(d, lambda n: {"A": "y[0]", "k": "p[0]", "Km": "p[1]"}.get(n))
+        assert ES.parse_to_sympy(text) is not None, f"emitted {text!r} does not re-parse"
+        c = ES.emit_sympy_c(d, lambda n: {"A": "y[0]", "k": "p[0]", "Km": "p[1]"}.get(n))
         assert c is not None and "False" not in c and "True" not in c
         for node in (sp.Ne(sp.Symbol("A") < sp.Symbol("Km"), sp.false), sp.Ne(sp.true, sp.false)):
-            spelled = J.sympy_to_exprtk(sp.Piecewise((sp.Integer(1), node), (sp.Integer(2), True)))
+            spelled = ES.emit_sympy_exprtk(
+                sp.Piecewise((sp.Integer(1), node), (sp.Integer(2), True))
+            )
             assert spelled is not None and "False" not in spelled and "True" not in spelled
 
     def test_derivative_tracks_the_branch_the_coercion_selects(self):
@@ -492,7 +492,7 @@ class TestAConstantBooleanOperandIsFolded:
         guard holds — and before this it raised there and the whole law was
         declined."""
         law = f"if(if({self._GUARD},1.0,2.0)>1.5,k1,0)"
-        assert J._exprtk_to_sympy(law) is not None
+        assert ES.parse_to_sympy(law) is not None
 
     @pytest.mark.parametrize(
         ("text", "below", "above"),
@@ -510,7 +510,7 @@ class TestAConstantBooleanOperandIsFolded:
         ``==`` is the opposite of ``!=`` in both. Each law here is written so the
         answer is ``1`` below zero and ``2`` above it."""
         x = sp.Symbol("x")
-        got = J._exprtk_to_sympy(text)
+        got = ES.parse_to_sympy(text)
         assert x in got.free_symbols
         assert got.subs(x, -1.0) == below
         assert got.subs(x, 1.0) == above
@@ -520,7 +520,7 @@ class TestAConstantBooleanOperandIsFolded:
         other operand is boolean. ``p < 0`` on a parameter is a real test whose
         value is not known here, so the guard keeps both of its halves — and
         sympy handles that shape perfectly well."""
-        got = J._exprtk_to_sympy("if((((x<0))!=0)!=(((p<0))!=0),1,2)")
+        got = ES.parse_to_sympy("if((((x<0))!=0)!=(((p<0))!=0),1,2)")
         assert {sp.Symbol("x"), sp.Symbol("p")} <= got.free_symbols
 
     @pytest.mark.parametrize("text", ["if(p!=0,1,2)", "if(p==0,1,2)"])
@@ -529,7 +529,7 @@ class TestAConstantBooleanOperandIsFolded:
         be 0 or 1, but ``p != 0`` there is a real numeric test."""
         p = sp.Symbol("p")
         rel = sp.Ne if "!=" in text else sp.Eq
-        assert J._exprtk_to_sympy(text) == sp.Piecewise((1, rel(p, 0)), (2, True))
+        assert ES.parse_to_sympy(text) == sp.Piecewise((1, rel(p, 0)), (2, True))
 
     def test_the_derivative_tracks_the_branch_the_guard_selects(self):
         """The payoff, against a finite difference of the plain spelling of the
@@ -582,10 +582,10 @@ class TestBooleanConditionEmission:
 
         d = J.differentiate_rate_law(self._ITE_RATE, {}, {"A"}, {"k", "Km", "Km2"})["A"]
         assert d.has(ITE), "the fixture must actually fold to an ITE, else it guards nothing"
-        s = J.sympy_to_exprtk(d)
+        s = ES.emit_sympy_exprtk(d)
         assert s is not None and "ITE" not in s
-        assert J._exprtk_to_sympy(s) is not None, f"emitted {s!r} does not re-parse"
-        c = J.sympy_to_c(
+        assert ES.parse_to_sympy(s) is not None, f"emitted {s!r} does not re-parse"
+        c = ES.emit_sympy_c(
             d, lambda n: {"A": "y[0]", "k": "p[0]", "Km": "p[1]", "Km2": "p[2]"}.get(n)
         )
         assert c is not None and "ITE" not in c
@@ -621,12 +621,12 @@ class TestNonFiniteEmissionGuard:
         x = sp.Symbol("x")
         expr = sp.Piecewise((const, sp.Eq(x, 0)), (x, True))
         assert J._is_emittable(expr) is False
-        assert J.sympy_to_exprtk(expr) is None
-        assert J.sympy_to_c(expr, lambda n: "y[0]") is None
+        assert ES.emit_sympy_exprtk(expr) is None
+        assert ES.emit_sympy_c(expr, lambda n: "y[0]") is None
 
     def test_bare_non_finite_declines(self):
         assert J._is_emittable(sp.zoo) is False
-        assert J.sympy_to_exprtk(2 * sp.Symbol("k") + sp.zoo) is None
+        assert ES.emit_sympy_exprtk(2 * sp.Symbol("k") + sp.zoo) is None
 
     def test_finite_guarded_quotient_still_emits(self):
         """The guard must not reject an ordinary finite derivative — the very
@@ -634,8 +634,8 @@ class TestNonFiniteEmissionGuard:
         x, k = sp.symbols("x k")
         fin = sp.Piecewise((0, sp.Eq(x, 0)), (k / x, True))
         assert J._is_emittable(fin) is True
-        assert J.sympy_to_exprtk(fin) is not None
-        assert J.sympy_to_c(fin, lambda n: {"x": "y[0]", "k": "p[0]"}.get(n)) is not None
+        assert ES.emit_sympy_exprtk(fin) is not None
+        assert ES.emit_sympy_c(fin, lambda n: {"x": "y[0]", "k": "p[0]"}.get(n)) is not None
 
 
 class TestFallbackContract:
@@ -777,15 +777,15 @@ class TestUnevaluatedDerivativeIsNotEmittable:
     def test_printers_decline_rather_than_emit_it(self, fn):
         x = sp.Symbol("A")
         d = sp.diff(fn(x), x)
-        assert J.sympy_to_exprtk(d) is None
-        assert J.sympy_to_c(d, lambda n: n) is None
+        assert ES.emit_sympy_exprtk(d) is None
+        assert ES.emit_sympy_c(d, lambda n: n) is None
 
     def test_ordinary_derivatives_still_emittable(self):
         x = sp.Symbol("A")
         for e in (x / (1 + x**2), sp.exp(x) * x, sp.sqrt(x), sp.sin(x) * sp.log(x)):
             d = sp.diff(e, x)
             assert J._is_emittable(d) is True, f"{e} regressed"
-            assert J.sympy_to_exprtk(d) is not None
+            assert ES.emit_sympy_exprtk(d) is not None
 
 
 def test_nondifferentiable_set_matches_a_live_rederivation():
@@ -819,7 +819,7 @@ def test_nondifferentiable_set_matches_a_live_rederivation():
     """
     a, b, c = sp.Symbol("A"), sp.Symbol("B"), sp.Symbol("C")
     derived = set()
-    for name in J._SYMPY_FUNC_TO_EXPRTK:
+    for name in ES.SYMPY_FUNC_TO_EXPRTK:
         fn = getattr(sp, name, None) or J.engine_sympy_bindings(sp).get(name)
         assert fn is not None, f"{name} maps to no sympy object — emitter map is stale"
         # Every arity, rather than the first that builds: `Min(A)` degenerates to
@@ -837,7 +837,7 @@ def test_nondifferentiable_set_matches_a_live_rederivation():
             call = J._prepare_steps(J._prepare_kinks(call, {"A", "B", "C"}), {"A", "B", "C"})
             derivs = [J._finish_steps(J._finish_kinks(sp.diff(call, arg))) for arg in args]
             refused = [
-                J.sympy_to_exprtk(d) is None and J.sympy_to_c(d, lambda n: n) is None
+                ES.emit_sympy_exprtk(d) is None and ES.emit_sympy_c(d, lambda n: n) is None
                 for d in derivs
             ]
             if all(refused):
@@ -862,19 +862,19 @@ class TestEmitterRoundTrip:
         "src", ["A^2", "sqrt(A)", "1.0/A", "exp(A)*A", "A^(-2)", "k*A/(Km+A)"]
     )
     def test_roundtrip_value(self, src):
-        e = J._exprtk_to_sympy(src)
-        s = J.sympy_to_exprtk(e)
+        e = ES.parse_to_sympy(src)
+        s = ES.emit_sympy_exprtk(e)
         assert s is not None
-        back = J._exprtk_to_sympy(s)
+        back = ES.parse_to_sympy(s)
         diff = sp.simplify(e - back)
         assert diff == 0, f"{src} -> {s} did not round-trip ({diff})"
 
     def test_power_uses_caret_not_double_star(self):
-        s = J.sympy_to_exprtk(J._exprtk_to_sympy("A^3"))
+        s = ES.emit_sympy_exprtk(ES.parse_to_sympy("A^3"))
         assert "**" not in s and "^" in s
 
     def test_time_symbol_emits_as_time_call(self):
-        s = J.sympy_to_exprtk(J._exprtk_to_sympy("k*time()"))
+        s = ES.emit_sympy_exprtk(ES.parse_to_sympy("k*time()"))
         assert "time()" in s
 
 

@@ -60,35 +60,29 @@ def _tables(kind):
 # ─── the name set's split, once per set ────────────────────────────────────
 
 
-def test_the_split_runs_once_for_every_expression_over_one_name_set(monkeypatch):
-    calls = []
-    real = cg._split_word_names
-
-    def counted(names):
-        calls.append(len(names))
-        return real(names)
-
-    monkeypatch.setattr(cg, "_split_word_names", counted)
-    cg._split_word_names_of.cache_clear()
-    primary = {f"k{i}" for i in range(200)}
-    derived = [f"d{i}" for i in range(50)]
+def test_the_derived_parse_walks_no_table_of_primary_names(counting):
+    """Parsing through the expression tree (issue #2047) only checks membership
+    in ``primary_names`` per identifier in the expression — zero walks over the
+    model's parameter table, even when a fresh container is passed per call."""
+    primary = counting({f"k{i}": i for i in range(200)})
+    derived = {f"d{i}" for i in range(50)}
+    counting.walks = 0
     for i in range(50):
-        # A new set object each time, as the callers build one per call.
-        prep, reason = cg._prepare_derived_expr(f"k{i}*k{i + 1}+d{i}", set(primary), list(derived))
+        prep, reason = cg._prepare_derived_expr(f"k{i}*k{i + 1}+d{i}", primary, derived)
         assert reason is None and prep is not None
-    assert calls == [250]
+    assert counting.walks == 0
 
 
-def test_a_new_name_set_is_split_on_its_own(monkeypatch):
+def test_the_split_helper_caches_per_name_set(monkeypatch):
     calls = []
     real = cg._split_word_names
     monkeypatch.setattr(
         cg, "_split_word_names", lambda names: calls.append(len(names)) or real(names)
     )
     cg._split_word_names_of.cache_clear()
-    cg._prepare_derived_expr("a*b", {"a", "b"}, [])
-    cg._prepare_derived_expr("a*b", {"a", "b", "c"}, [])
-    cg._prepare_derived_expr("a*b", {"a", "b"}, [])
+    cg._split_word_names_of(frozenset({"a", "b"}))
+    cg._split_word_names_of(frozenset({"a", "b", "c"}))
+    cg._split_word_names_of(frozenset({"a", "b"}))
     assert calls == [2, 3]
 
 
@@ -123,23 +117,23 @@ MAIN = {
         [
             (
                 0,
-                "obs[0]*((((obs[0]*p[0] - p[1] >= 0.0)) ? (1.0) : (0.0))/2.0"
-                " + (((obs[0]*p[0] - p[1] > 0.0)) ? (1.0) : (0.0))/2.0)",
+                "obs[0]*(((obs[0]*p[0]-p[1]>=0.0) ? (1.0) : (0.0))/2.0"
+                "+((obs[0]*p[0]-p[1]>0.0) ? (1.0) : (0.0))/2.0)",
             ),
             (
                 1,
-                "-(((obs[0]*p[0] - p[1] >= 0.0)) ? (1.0) : (0.0))/2.0"
-                " - (((obs[0]*p[0] - p[1] > 0.0)) ? (1.0) : (0.0))/2.0",
+                "-((obs[0]*p[0]-p[1]>=0.0) ? (1.0) : (0.0))/2.0"
+                "-((obs[0]*p[0]-p[1]>0.0) ? (1.0) : (0.0))/2.0",
             ),
         ],
         None,
     ),
     "beta^kf*Itot": (
         [
-            (0, "obs[0]*p[1]*1.0*pow(p[0], p[1] - 1.0)"),
+            (0, "obs[0]*p[1]*1.0*pow(p[0], p[1]-1.0)"),
             (
                 1,
-                "obs[0]*((((p[0] == 0.0) && (p[1] > 0.0))) ? (0.0) : (pow(p[0], p[1])*log(p[0])))",
+                "obs[0]*(((p[0]==0.0)&&(p[1]>0.0)) ? (0.0) : (pow(p[0], p[1])*log(p[0])))",
             ),
         ],
         None,
@@ -148,8 +142,8 @@ MAIN = {
         [
             (
                 0,
-                "2.0*((((obs[0] - p[0] <= 0.0)) ? (1.0) : (0.0))/2.0"
-                " + (((obs[0] - p[0] < 0.0)) ? (1.0) : (0.0))/2.0)*fmax(obs[0], p[0])",
+                "2.0*(((obs[0]-p[0]<=0.0) ? (1.0) : (0.0))/2.0"
+                "+((obs[0]-p[0]<0.0) ? (1.0) : (0.0))/2.0)*bngsim_max(obs[0], p[0])",
             )
         ],
         None,
@@ -172,10 +166,10 @@ MAIN = {
         [
             (
                 0,
-                "((((obs[0] - p[0] <= 0.0)) ? (1.0) : (0.0))/2.0 + (((obs[0] - p[0] < 0.0)) ?"
+                "(((obs[0]-p[0]<=0.0) ? (1.0) : (0.0))/2.0+((obs[0]-p[0]<0.0) ?"
                 " (1.0) : (0.0))/2.0)/p[1]",
             ),
-            (1, "-fmax(obs[0], p[0])/bngsim_ipow(p[1], 2)"),
+            (1, "-bngsim_max(obs[0], p[0])/bngsim_ipow(p[1], 2)"),
         ],
         None,
     ),
@@ -215,11 +209,11 @@ WEIGHTS = {"Itot": {0: "1.0/p[3]"}}
 MAIN_WITH_WEIGHTS = {
     "abs(Itot-beta)*kf": (
         [
-            (0, "-p[1]*((double)((0.0 < (obs[0] - p[0])) - ((obs[0] - p[0]) < 0.0)))"),
-            (1, "bngsim_abs(obs[0] - p[0])"),
+            (0, "-p[1]*(((obs[0]-p[0]) > 0.0) ? 1.0 : (((obs[0]-p[0]) < 0.0) ? -1.0 : 0.0))"),
+            (1, "bngsim_abs(obs[0]-p[0])"),
             (
                 0,
-                "(p[1]*((double)((0.0 < (obs[0] - p[0])) - ((obs[0] - p[0]) < 0.0)))) *"
+                "(p[1]*(((obs[0]-p[0]) > 0.0) ? 1.0 : (((obs[0]-p[0]) < 0.0) ? -1.0 : 0.0))) *"
                 " (1.0/p[3])",
             ),
         ],
@@ -227,11 +221,11 @@ MAIN_WITH_WEIGHTS = {
     ),
     "max(Itot, 0)^2*kf": (
         [
-            (1, "bngsim_ipow(fmax(0.0, obs[0]), 2)"),
+            (1, "bngsim_ipow(bngsim_max(0.0, obs[0]), 2)"),
             (
                 0,
-                "(2.0*p[1]*((((obs[0] >= 0.0)) ? (1.0) : (0.0))/2.0 + (((obs[0] > 0.0)) ?"
-                " (1.0) : (0.0))/2.0)*fmax(0.0, obs[0])) * (1.0/p[3])",
+                "(2.0*p[1]*(((obs[0]>=0.0) ? (1.0) : (0.0))/2.0+((obs[0]>0.0) ?"
+                " (1.0) : (0.0))/2.0)*bngsim_max(0.0, obs[0])) * (1.0/p[3])",
             ),
         ],
         None,
@@ -240,7 +234,7 @@ MAIN_WITH_WEIGHTS = {
     "abs(Itot)*kf": (
         [
             (1, "bngsim_abs(obs[0])"),
-            (0, "(p[1]*((double)((0.0 < (obs[0])) - ((obs[0]) < 0.0)))) * (1.0/p[3])"),
+            (0, "(p[1]*(((obs[0]) > 0.0) ? 1.0 : (((obs[0]) < 0.0) ? -1.0 : 0.0))) * (1.0/p[3])"),
         ],
         None,
     ),

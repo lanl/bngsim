@@ -39,11 +39,16 @@ import pytest
 pytest.importorskip("sympy")
 import sympy as sp  # noqa: E402
 from bngsim import _saturable_jacobian as _sat  # noqa: E402
+from bngsim._expr_sympy import (  # noqa: E402
+    emit_sympy_c as sympy_to_c,
+)
+from bngsim._expr_sympy import (
+    emit_sympy_exprtk as sympy_to_exprtk,
+)
+from bngsim._expr_tree import to_exprtk as _tree_to_exprtk  # noqa: E402
 from bngsim._jacobian import (  # noqa: E402
     _remove_removable_power_denominators,
     _rewrite_saturating_ratio,
-    sympy_to_c,
-    sympy_to_exprtk,
 )
 
 x, n, K, p = sp.symbols("x n K p")
@@ -242,7 +247,7 @@ class TestWhyTheLeftoverGoesInTheDenominator:
         ``pow`` accepted before is one it still accepts."""
         text = sympy_to_exprtk(self.TERM)
         assert "sqrt" not in text
-        for spelling in ("(x)^(1 - n)", "(x)^(1 - 2*n)"):
+        for spelling in ("x^(1-n)", "x^(1-2*n)"):
             assert spelling in text, text
 
 
@@ -417,7 +422,7 @@ class TestTheNativeMirror:
             )
         assert law_value == 0.0  # the model runs straight past it
 
-        assert np.isnan(self._eval(_sat._emit_exprtk(node), 1e35, **point))
+        assert np.isnan(self._eval(_tree_to_exprtk(_sat.to_expr_tree(node)), 1e35, **point))
         assert np.isfinite(self._eval(_sat.emit_exprtk(node), 1e35, **point))
 
     def test_the_activating_ratio_is_repaired_too(self):
@@ -426,7 +431,7 @@ class TestTheNativeMirror:
         must still agree about the derivative, which is the whole reason this
         module carries a copy of the rewrite at all (GH #336's lesson)."""
         node = self._node()
-        assert np.isnan(self._eval(_sat._emit_exprtk(node), 1e50))
+        assert np.isnan(self._eval(_tree_to_exprtk(_sat.to_expr_tree(node)), 1e50))
         assert np.isfinite(self._eval(_sat.emit_exprtk(node), 1e50))
 
     def test_the_393_point_still_reads_zero(self):
@@ -435,7 +440,7 @@ class TestTheNativeMirror:
 
     def test_it_is_the_same_function_away_from_the_overflow(self):
         node = self._node()
-        raw = self._eval(_sat._emit_exprtk(node), 2.2)
+        raw = self._eval(_tree_to_exprtk(_sat.to_expr_tree(node)), 2.2)
         assert np.isfinite(raw) and raw != 0.0
         assert self._eval(_sat.emit_exprtk(node), 2.2) == pytest.approx(raw, rel=1e-14)
 
@@ -444,7 +449,7 @@ class TestTheNativeMirror:
             "vmax*S/(KM + S)", {}, {"S"}, frozenset({"vmax", "KM"})
         )
         node = derivs["S"]
-        assert _sat.emit_exprtk(node) == _sat._emit_exprtk(node)
+        assert _sat.emit_exprtk(node) == _tree_to_exprtk(_sat.to_expr_tree(node))
 
 
 # ─── the shape through a solve ─────────────────────────────────────────────

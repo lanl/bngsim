@@ -422,7 +422,8 @@ def _symbolic_rhs(model: Model):
     except ImportError:
         return None
 
-    from bngsim._jacobian import _exprtk_to_sympy, _inline_functions
+    from bngsim._expr_sympy import parse_to_sympy
+    from bngsim._jacobian import _inline_functions
 
     data = model._core.codegen_data()
     species = data["species"]
@@ -467,7 +468,7 @@ def _symbolic_rhs(model: Model):
         inlined = _inline_functions(expr_str, func_map)
         if inlined is None:
             return None
-        ex = _exprtk_to_sympy(inlined)
+        ex = parse_to_sympy(inlined)
         if ex is None:
             return None
         subs = {}

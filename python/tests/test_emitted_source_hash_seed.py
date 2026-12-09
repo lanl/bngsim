@@ -298,19 +298,19 @@ def test_two_generators_with_one_key_are_told_apart_by_what_they_are(monkeypatch
 
 @pytest.mark.parametrize(
     "emitter, text",
-    [("exprtk", "2.0*((A)^(1.0))*p + 2*A*q"), ("c", "2.0*bngsim_ipow(A, 1)*p + 2.0*A*q")],
+    [("exprtk", "2.0*A^1.0*p+2*A*q"), ("c", "2.0*bngsim_ipow(A, 1)*p+2.0*A*q")],
 )
 def test_both_printers_of_the_jacobian_print_the_tied_sum_one_way(monkeypatch, emitter, text):
     """``sympy_to_exprtk`` writes the Jacobian the interpreter evaluates and
     ``sympy_to_c`` the one that is compiled. Each has a printer of its own, and
     each printed the tied sum either way round, with the order its set of
     generators came in."""
-    from bngsim import _jacobian
+    from bngsim import _expr_sympy
 
     def emit(expr):
         if emitter == "exprtk":
-            return _jacobian.sympy_to_exprtk(expr)
-        return _jacobian.sympy_to_c(expr, lambda name: name)
+            return _expr_sympy.emit_sympy_exprtk(expr)
+        return _expr_sympy.emit_sympy_c(expr, lambda name: name)
 
     expr, _ = _tied_sum()
     seen = _from_every_set_order(expr, monkeypatch, read=emit)
@@ -464,7 +464,7 @@ def test_a_mismatch_costs_one_cancel(monkeypatch):
 
 _PRINTED = """
 import sympy as sp
-from bngsim._jacobian import sympy_to_c, sympy_to_exprtk
+from bngsim._expr_sympy import emit_sympy_c as sympy_to_c, emit_sympy_exprtk as sympy_to_exprtk
 a, b, c, k, X, Y = sp.symbols("a b c k X Y")
 tied = 2.0*a*X**1.0 + 2*b*X
 other = 2*a*X + c*Y
@@ -517,7 +517,8 @@ def test_the_c_printer_of_a_derived_parameter_and_srepr_are_one_way_too():
     partials of a derived parameter, and ``_term_order.srepr``, which is what
     sets of expressions are sorted by where their order is emitted."""
     script = _PRINTED.replace(
-        "from bngsim._jacobian import sympy_to_c, sympy_to_exprtk",
+        "from bngsim._expr_sympy import "
+        "emit_sympy_c as sympy_to_c, emit_sympy_exprtk as sympy_to_exprtk",
         "from bngsim._term_order import ccode, srepr",
     ).replace("PRINTERS", 'ccode(e), "|", srepr(e)')
     printed = {seed: _printed_under(seed, script) for seed in _SEEDS}
@@ -612,16 +613,16 @@ def test_the_key_of_a_set_like_operation_is_one_whichever_way_its_arguments_are_
 @pytest.mark.parametrize(
     ("text", "c", "exprtk"),
     [
-        ("1 - 4*p", "1.0 - 4.0*p", "1 - 4*p"),
+        ("1 - 4*p", "1.0-4.0*p", "1-4*p"),
         ("-x*y/2", "-x*y/2.0", "-x*y/2"),
-        ("-2*x/p**2", "-2.0*x/bngsim_ipow(p, 2)", "-2*x/((p)^(2))"),
+        ("-2*x/p**2", "-2.0*x/bngsim_ipow(p, 2)", "-2*x/p^2"),
         (
             "x/2 - (y - z)/(2*(1 - 4*p))",
-            "x/2.0 - (y - z)/(2.0 - 8.0*p)",
-            "x/2 - (y - z)/(2 - 8*p)",
+            "x/2.0-(y-z)/(2.0-8.0*p)",
+            "x/2-(y-z)/(2-8*p)",
         ),
-        ("-(y - z)/2", "-y/2.0 + z/2.0", "-y/2 + z/2"),
-        ("-1.5*x*(y + z)/(p + 1)", "-1.5*x*(y + z)/(p + 1.0)", "-1.5*x*(y + z)/(p + 1)"),
+        ("-(y - z)/2", "-y/2.0+z/2.0", "-y/2+z/2"),
+        ("-1.5*x*(y + z)/(p + 1)", "-1.5*x*(y+z)/(p+1.0)", "-1.5*x*(y+z)/(p+1)"),
     ],
 )
 def test_a_product_with_a_sign_is_printed_as_it_was(text, c, exprtk):
@@ -631,7 +632,12 @@ def test_a_product_with_a_sign_is_printed_as_it_was(text, c, exprtk):
     over as -1 and its size, and a product given back to its printer that way
     is printed ``-1.0*4.0*p``: a first version of the factor order did, and
     changed the sensitivity source of 117 corpus models of 203."""
-    from bngsim._jacobian import sympy_to_c, sympy_to_exprtk
+    from bngsim._expr_sympy import (
+        emit_sympy_c as sympy_to_c,
+    )
+    from bngsim._expr_sympy import (
+        emit_sympy_exprtk as sympy_to_exprtk,
+    )
 
     expr = sp.sympify(text)
     assert sympy_to_c(expr, lambda name: name) == c
@@ -644,14 +650,19 @@ def test_a_product_that_was_never_evaluated_is_printed_in_the_order_it_was_built
     emitters build such products (a rate times ``1.0`` times a power). They
     are printed as they were: sorting their factors as the others' are
     changed the source of 71 corpus models of 203."""
-    from bngsim._jacobian import sympy_to_c, sympy_to_exprtk
+    from bngsim._expr_sympy import (
+        emit_sympy_c as sympy_to_c,
+    )
+    from bngsim._expr_sympy import (
+        emit_sympy_exprtk as sympy_to_exprtk,
+    )
 
     p, q, x, y = sp.symbols("p q x y")
     built = [
         (
             sp.Mul(p, q, sp.Integer(1), x**y, evaluate=False),
             "p*q*1.0*pow(x, y)",
-            "p*q*1*((x)^(y))",
+            "p*q*1*x^y",
         ),
         (sp.Mul(sp.S.One, y, x, evaluate=False), "1.0*y*x", "1*y*x"),
         (sp.Mul(y, 2, x, evaluate=False), "y*2.0*x", "y*2*x"),
@@ -851,7 +862,7 @@ def test_a_nest_as_deep_as_main_prints_is_printed():
     down already, at 190. The version of this change that wrapped
     ``_print_Mul`` stopped at 165 from a script: a frame more for each product
     on the way down."""
-    from bngsim._jacobian import sympy_to_c
+    from bngsim._expr_sympy import emit_sympy_c as sympy_to_c
 
     x, a = sp.symbols("x a")
     expr = x

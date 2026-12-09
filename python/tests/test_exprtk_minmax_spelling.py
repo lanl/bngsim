@@ -76,21 +76,21 @@ def _core(model):
 
 
 def test_min_and_max_emit_the_engines_spelling():
-    from bngsim._jacobian import sympy_to_exprtk
+    from bngsim._expr_sympy import emit_sympy_exprtk
 
     a, b = sp.Symbol("a"), sp.Symbol("b")
-    assert sympy_to_exprtk(sp.Max(a, b)) == "max(a,b)"
-    assert sympy_to_exprtk(sp.Min(a, b)) == "min(a,b)"
+    assert emit_sympy_exprtk(sp.Max(a, b)) == "max(a,b)"
+    assert emit_sympy_exprtk(sp.Min(a, b)) == "min(a,b)"
 
 
 def test_an_n_ary_min_or_max_folds_into_binary_calls():
     """Matching the C twin, and the shape the loader already produces for an
     n-ary ``max()`` written in a model's own text."""
-    from bngsim._jacobian import sympy_to_c, sympy_to_exprtk
+    from bngsim._expr_sympy import emit_sympy_c, emit_sympy_exprtk
 
     a, b, c = sp.symbols("a b c")
-    assert sympy_to_exprtk(sp.Max(a, b, c)) == "max(max(a,b),c)"
-    assert sympy_to_c(sp.Max(a, b, c), lambda n: n) == "fmax(fmax(a, b), c)"
+    assert emit_sympy_exprtk(sp.Max(a, b, c)) == "max(max(a,b),c)"
+    assert emit_sympy_c(sp.Max(a, b, c), lambda n: n) == "bngsim_max(bngsim_max(a, b), c)"
 
 
 def test_the_engine_accepts_what_the_emitter_writes(tmp_path):
@@ -103,9 +103,9 @@ def test_the_engine_accepts_what_the_emitter_writes(tmp_path):
     of every construct either emitter claims to support, rather than of one. The
     negative half stays here, because that file only asks the question of things
     that are supposed to work."""
-    from bngsim._jacobian import sympy_to_exprtk
+    from bngsim._expr_sympy import emit_sympy_exprtk
 
-    emitted = sympy_to_exprtk(sp.Max(sp.Symbol("k1"), sp.Symbol("k2")))
+    emitted = emit_sympy_exprtk(sp.Max(sp.Symbol("k1"), sp.Symbol("k2")))
     model = _model(tmp_path, f"{emitted}*Aobs", tag="_ok")
     assert _core(model)._eval_functions(0.0, [10.0])["law"] == pytest.approx(0.5 * 10.0)
 
@@ -179,15 +179,15 @@ def test_the_zero_log_guard_survives_a_max(tmp_path):
 
 def test_a_lattice_operation_with_no_spelling_is_refused():
     """``StrPrinter._print_LatticeOp`` printing a class name is what made
-    ``Max`` look emittable. Anything else reaching it now declines instead."""
-    from bngsim._jacobian import _ExprTkEmitError, _make_printer
+    ``Max`` look emittable. Anything else reaching ``from_sympy`` declines
+    instead."""
+    from bngsim._expr_sympy import NoTreeForm, from_sympy
 
     class _Unknown(sp.Max):  # a lattice operation with no method of its own
         pass
 
-    printer = _make_printer()()
-    with pytest.raises(_ExprTkEmitError):
-        printer._print_LatticeOp(_Unknown(sp.Symbol("a"), sp.Symbol("b")))
+    with pytest.raises(NoTreeForm):
+        from_sympy(_Unknown(sp.Symbol("a"), sp.Symbol("b")), target="exprtk")
 
 
 @pytest.mark.parametrize("name", ["Xor", "Implies", "Equivalent"])
@@ -201,22 +201,23 @@ def test_a_boolean_node_with_no_spelling_is_refused(name):
     number rather than a refusal. Nothing in the loader builds one today, and
     this is the guard for the day something does.
     """
-    from bngsim._jacobian import _is_emittable, sympy_to_c, sympy_to_exprtk
+    from bngsim._expr_sympy import emit_sympy_c, emit_sympy_exprtk
+    from bngsim._jacobian import _is_emittable
     from sympy.logic import boolalg
 
     a, b = sp.Symbol("a"), sp.Symbol("b")
     node = getattr(boolalg, name)(a > 0, b > 0)
     assert type(node).__name__ == name, "sympy no longer builds this node"
     assert not _is_emittable(node)
-    assert sympy_to_exprtk(node) is None
-    assert sympy_to_c(node, lambda n: n) is None
+    assert emit_sympy_exprtk(node) is None
+    assert emit_sympy_c(node, lambda n: n) is None
 
 
 def test_the_boolean_nodes_that_do_have_a_spelling_still_emit():
     """The guard above must not take out the three connectives every
     conditional rate law is built from, nor ``ITE``, which ``_is_emittable``
     sees before ``_normalize_booleans`` rewrites it away."""
-    from bngsim._jacobian import sympy_to_c, sympy_to_exprtk
+    from bngsim._expr_sympy import emit_sympy_c, emit_sympy_exprtk
     from sympy.logic.boolalg import ITE
 
     a, b, c = sp.symbols("a b c")
@@ -226,5 +227,5 @@ def test_the_boolean_nodes_that_do_have_a_spelling_still_emit():
         sp.Not(a > 0),
         ITE(a > 0, b > 0, c > 0),
     ):
-        assert sympy_to_exprtk(node) is not None, node
-        assert sympy_to_c(node, lambda n: n) is not None, node
+        assert emit_sympy_exprtk(node) is not None, node
+        assert emit_sympy_c(node, lambda n: n) is not None, node

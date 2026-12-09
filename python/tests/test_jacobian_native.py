@@ -35,7 +35,9 @@ _TIME = J._TIME_SYM
 
 
 def _lambdify(exprtk_str, varnames):
-    e = J._exprtk_to_sympy(exprtk_str)
+    from bngsim._expr_sympy import parse_to_sympy
+
+    e = parse_to_sympy(exprtk_str)
     assert e is not None, f"re-parse failed: {exprtk_str!r}"
     return sp.lambdify([sp.Symbol(v) for v in varnames], e, "numpy")
 

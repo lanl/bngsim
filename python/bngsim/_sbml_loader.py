@@ -9939,12 +9939,11 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
         from sympy.functions.elementary.piecewise import ExprCondPair as _ExprCondPair
 
         from bngsim._codegen import _PY_KEYWORD_PARAM_NAMES, _alias_keyword_param
+        from bngsim._expr_sympy import emit_sympy_exprtk, parse_to_sympy
         from bngsim._jacobian import (
             _TIME_SYM,
-            _exprtk_to_sympy,
             _finish_kinks,
             _prepare_kinks,
-            sympy_to_exprtk,
         )
 
         # Python keywords only. This round trip prints back to *ExprTk* through
@@ -10033,7 +10032,7 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
 
         def _rr_deriv(safe: str):
             if safe not in _rr_sym_cache:
-                _rr_sym_cache[safe] = _exprtk_to_sympy(_rr_rhs_ex[safe])
+                _rr_sym_cache[safe] = parse_to_sympy(_rr_rhs_ex[safe])
             return _rr_sym_cache[safe]  # sympy expr, or None on parse failure
 
         # Each rule is parsed once and its rate derived once, however many
@@ -10047,7 +10046,7 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
 
         def _ar_sym(safe: str):
             if safe not in _ar_sym_cache:
-                _ar_sym_cache[safe] = _exprtk_to_sympy(_ar_rhs_ex[safe])
+                _ar_sym_cache[safe] = parse_to_sympy(_ar_rhs_ex[safe])
             return _ar_sym_cache[safe]  # sympy expr, or None on parse failure
 
         _on_path = object()  # a rule whose walk is under way: reaching it again is a cycle
@@ -10202,7 +10201,7 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
             text = "+".join(terms) or "0"
             if not species_hosu.get(target, False):
                 text = f"({text})/{_safe_name(comp)}"
-            g = _exprtk_to_sympy(text)
+            g = parse_to_sympy(text)
             return None if g is None or _jumps(g) else g
 
         def _holds(safe_var: str) -> bool:
@@ -10487,7 +10486,7 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
                 continue
             expr, rules = _comp_by_name.get(comp, (vdot, []))
             parts = [expr, *map(_rate_by_name, rules)]
-            texts = [sympy_to_exprtk(e) for e in parts]
+            texts = [emit_sympy_exprtk(e) for e in parts]
             if any(t is None for t in texts):
                 _comp_vdot_ex[comp] = None
                 if comp in ar_comp_moving:
@@ -11043,8 +11042,8 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
                     [c_read, _sp.Not(c_read), v_false, v_true],
                     f"_szj_{_safe_name(comp)}_{k_root}_",
                 )
-                helper_texts = [(name, sympy_to_exprtk(body)) for name, body in helpers]
-                texts = [sympy_to_exprtk(e) for e in written]
+                helper_texts = [(name, emit_sympy_exprtk(body)) for name, body in helpers]
+                texts = [emit_sympy_exprtk(e) for e in written]
                 # Under a name none of the model's parameters has: a function
                 # of a parameter's name is bound to it (#266) and overwrote it.
                 renamed = {name: _unique_param_name(name) for name, _ in helpers}

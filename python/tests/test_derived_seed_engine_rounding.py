@@ -160,7 +160,7 @@ def test_the_kink_check_reads_a_percent_as_fmod():
     # the engine's fmod (#1815): (p + 2) % 2 at p = -2.5 is fmod(-0.5, 2), -0.5.
     # Read as sympy's Mod(p, 2) it was 1.5.
     import sympy as sp
-    from bngsim._jacobian import _exprtk_to_sympy
+    from bngsim._expr_sympy import parse_to_sympy as _exprtk_to_sympy
     from bngsim._parameter_kinks import _values
 
     p = sp.Symbol("p")

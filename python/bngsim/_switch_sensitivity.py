@@ -40,6 +40,7 @@ import functools
 import itertools
 import logging
 import math
+import operator
 import re
 import sys
 import threading
@@ -51,8 +52,6 @@ from typing import NamedTuple
 from bngsim import _notices, _term_order
 from bngsim._codegen import (
     _BUILTIN_CONSTANT_VALUES,
-    _DERIVED_BARE_NAME,
-    _ORDERING_OPS,
     _derived_expr_partials_numeric,
     _find_close_paren_strict,
     _inline_derived_param_refs,
@@ -60,6 +59,13 @@ from bngsim._codegen import (
     _split_top_level_commas,
 )
 from bngsim._exceptions import SensitivityUnsupportedError
+
+_ORDERING_OPS = {
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+}
 
 logger = logging.getLogger(__name__)
 
@@ -931,25 +937,19 @@ def _parse_clock_expr(text: str):
     used both ways, or two names that would share an alias, raises, which every
     caller already reads as a decline.
     """
-    import sympy as sp
-
     from bngsim._codegen import (
         _PY_KEYWORD_PARAM_NAMES,
         _alias_keyword_param,
-        _preprocess_derived_expr,
         _substitute_symbols_once,
     )
-    from bngsim._jacobian import (
-        builtin_shadow_bindings,
-        exprtk_closed_form_bindings,
-        sympy_parse,
-    )
+    from bngsim._expr_sympy import parse_for_sympy, to_sympy
+    from bngsim._expr_tree import Call, Func, Sym, walk
 
-    s = _preprocess_derived_expr(text)
-    calls: set[str] = set()
-    names: set[str] = set()
-    for m in _DERIVED_BARE_NAME.finditer(s):
-        (calls if m.group(2) else names).add(m.group(1))
+    tree = parse_for_sympy(text)
+    calls = {n.name for n in walk(tree) if isinstance(n, Func) or (isinstance(n, Call) and n.args)}
+    names = {
+        n.name for n in walk(tree) if isinstance(n, Sym) or (isinstance(n, Call) and not n.args)
+    }
     names -= {"True", "False"}
     if names & calls:
         raise ValueError(f"{sorted(names & calls)} used both as a value and as a call")
@@ -957,20 +957,7 @@ def _parse_clock_expr(text: str):
     if len(set(alias.values())) != len(alias):
         raise ValueError("two names share a sympy alias")
     renamed = {n: a for n, a in alias.items() if n != a}
-    if renamed:
-        s = _substitute_symbols_once(s, renamed)
-
-    local_dict: dict = {c: getattr(sp, c) for c in _CLOCK_PARSE_CALLS}
-    # `round` would otherwise be Python's, which folds round(2.5) to 2 (#684).
-    local_dict.update(builtin_shadow_bindings(sp))
-    # ExprTk's sums and products as the sensitivity RHS reads them: `sum` would
-    # otherwise be Python's, which raised, and `mul` a call nothing solves, so
-    # `sum(time(), -t_on) > 0` was refused where `time() - t_on > 0` is located
-    # (issue #1803).
-    closed = exprtk_closed_form_bindings(sp)
-    local_dict.update({c: closed[c] for c in _CLOCK_ARITHMETIC_CALLS & calls})
-    local_dict.update({a: sp.Symbol(a) for a in alias.values()})
-    expr = sympy_parse(s, local_dict)
+    expr = to_sympy(tree, clock_mode=True, symbol_alias=alias)
 
     back = {a: n for n, a in renamed.items()}
 
@@ -1425,9 +1412,10 @@ def _guarded_cells_of(
     try:
         import sympy as sp
 
-        from bngsim._jacobian import _TIME_SYM, _exprtk_to_sympy, _value_symbol_names
+        from bngsim._expr_sympy import parse_to_sympy
+        from bngsim._jacobian import _TIME_SYM, _value_symbol_names
 
-        expr = _exprtk_to_sympy(other)
+        expr = parse_to_sympy(other)
         if expr is None:
             return None
         clock_name = _TIME_SYM if clock_sym in _TIME_SYMBOLS else clock_sym
@@ -8360,20 +8348,87 @@ _CHOICE_CALL = re.compile(r"(?<![A-Za-z0-9_.])(?:abs|max|min)\s*\(")
 
 
 def _syntax_tree(expr: str) -> ast.Expression | None:
-    """The Python syntax tree of an ExprTk expression, or ``None`` where it
-    is not Python once :func:`bngsim._jacobian._preprocess_exprtk` has it."""
+    """The Python syntax tree of an ExprTk expression, built from the one
+    expression tree (``bngsim._expr_tree``), or ``None`` if it cannot be read."""
     from bngsim._codegen import _PY_KEYWORD_PARAM_NAMES, _alias_keyword_param
-    from bngsim._jacobian import _LITERAL_KEYWORDS, _preprocess_exprtk
+    from bngsim._expr_tree import (
+        Arith,
+        Call,
+        Compare,
+        Const,
+        Func,
+        If,
+        Logic,
+        Neg,
+        Num,
+        Sym,
+        Time,
+        fold,
+        parse,
+    )
+    from bngsim._jacobian import _LITERAL_KEYWORDS, _TIME_SYM
+
+    kw_alias = _PY_KEYWORD_PARAM_NAMES - _LITERAL_KEYWORDS - {"and", "or", "not"}
+    binops = {
+        "+": ast.Add,
+        "-": ast.Sub,
+        "*": ast.Mult,
+        "/": ast.Div,
+        "%": ast.Mod,
+        "^": ast.Pow,
+    }
+    cmps = {"<": ast.Lt, "<=": ast.LtE, ">": ast.Gt, ">=": ast.GtE}
+
+    def sym_name(name: str) -> str:
+        return _alias_keyword_param(name) if name in kw_alias else name
+
+    def combine(n, kids):
+        if isinstance(n, Num):
+            return ast.Constant(int(n.text) if n.text.isdigit() else n.value)
+        if isinstance(n, Const):
+            return ast.Name(id=n.name, ctx=ast.Load())
+        if isinstance(n, Sym):
+            return ast.Name(id=sym_name(n.name), ctx=ast.Load())
+        if isinstance(n, Time):
+            return ast.Name(id=_TIME_SYM, ctx=ast.Load())
+        if isinstance(n, Neg):
+            return ast.UnaryOp(op=ast.USub(), operand=kids[0])
+        if isinstance(n, Arith):
+            return ast.BinOp(left=kids[0], op=binops[n.op](), right=kids[1])
+        if isinstance(n, Compare):
+            if n.op in ("==", "!="):
+                fn = "Eq" if n.op == "==" else "Ne"
+                return ast.Call(func=ast.Name(id=fn, ctx=ast.Load()), args=kids, keywords=[])
+            return ast.Compare(left=kids[0], ops=[cmps[n.op]()], comparators=[kids[1]])
+        if isinstance(n, Logic):
+            if n.op in ("and", "&"):
+                fn = "And"
+            elif n.op in ("or", "|"):
+                fn = "Or"
+            else:
+                raise ValueError(n.op)
+            return ast.Call(func=ast.Name(id=fn, ctx=ast.Load()), args=kids, keywords=[])
+        if isinstance(n, If):
+            return ast.Call(
+                func=ast.Name(id="Piecewise", ctx=ast.Load()),
+                args=[
+                    ast.Tuple(elts=[kids[1], kids[0]], ctx=ast.Load()),
+                    ast.Tuple(elts=[kids[2], ast.Constant(True)], ctx=ast.Load()),
+                ],
+                keywords=[],
+            )
+        if isinstance(n, Func):
+            fn = "Not" if n.name == "not" else n.name
+            return ast.Call(func=ast.Name(id=fn, ctx=ast.Load()), args=kids, keywords=[])
+        if isinstance(n, Call):
+            if not n.args:
+                return ast.Name(id=sym_name(n.name), ctx=ast.Load())
+            return ast.Call(func=ast.Name(id=n.name, ctx=ast.Load()), args=kids, keywords=[])
+        raise ValueError(type(n).__name__)
 
     try:
-        text = _preprocess_exprtk(expr)
-        # A parameter named with a Python keyword, ``lambda``, under the alias
-        # the symbolic path gives it.
-        for name in set(_IDENTIFIER.findall(text)) & (
-            _PY_KEYWORD_PARAM_NAMES - _LITERAL_KEYWORDS - {"and", "or", "not"}
-        ):
-            text = re.sub(rf"\b{re.escape(name)}\b", _alias_keyword_param(name), text)
-        return ast.parse(text.strip(), mode="eval")
+        body = fold(parse(expr), combine)
+        return ast.fix_missing_locations(ast.Expression(body=body))  # type: ignore[arg-type]
     except Exception:  # noqa: BLE001 - not an expression this reads
         return None
 

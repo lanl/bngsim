@@ -25,7 +25,7 @@ from bngsim._codegen import (
     _products_written_out,
     compute_ic_param_sens_seed,
 )
-from bngsim._jacobian import _exprtk_to_sympy
+from bngsim._expr_sympy import parse_to_sympy as _exprtk_to_sympy
 
 # Every way to write 2*j without the `*`, for a scalar j.
 SPELLINGS = [
@@ -122,12 +122,13 @@ def test_a_law_over_the_state_matches_its_star_spelling(tmp_path, s):
 
 
 @pytest.mark.parametrize("s", ["j[2]", "j{2}"])
-def test_a_law_with_exprtks_other_brackets_is_left_to_decline(tmp_path, s):
-    """The law's parse is not told the model's scalars. Written round, ``j[2]``
-    reads as a call of ``j``, a constant: exact zeros for a column the
-    difference quotient gets right. A parse that calls an unknown name after
-    the text was rewritten declines."""
-    assert _exprtk_to_sympy(f"({s})/8") is None
+def test_a_law_with_exprtks_other_brackets_keeps_its_product(tmp_path, s):
+    """ExprTk treats ``[2]`` and ``{2}`` as grouping brackets, never as a
+    function call, so the expression tree reads ``j[2]`` as ``j * 2`` directly
+    and both the symbolic derivative and the full run match the closed form."""
+    import sympy as sp
+
+    assert _exprtk_to_sympy(f"({s})/8") == sp.Symbol("j") / 4
     assert _column(tmp_path, _net("law", s)) == pytest.approx(
         _closed_form("law"), rel=1e-5, abs=1e-8
     )
@@ -310,11 +311,22 @@ def test_a_derived_parameter_that_is_a_truth_value_has_a_zero_column(tmp_path, a
     assert _column(tmp_path, make(1.5)) == [0.0, 0.0, 0.0]
 
 
-@pytest.mark.parametrize("g", ["0.5Atot(2)", "2j(3)", "Atot(2) + 0.5kd"])
-def test_an_output_expression_with_a_name_against_a_bracket_is_refused(tmp_path, g):
-    """The law's parse is not told that ``Atot`` is a scalar: with the other
-    products written, ``Atot(2)`` parsed as a call, a constant, and the output
-    sensitivity came back zeros."""
+@pytest.mark.parametrize(
+    ("g", "expected"),
+    [
+        ("0.5Atot(2)", [-t * 4 * math.exp(-0.5 * t) for t in T]),
+        ("2j(3)", [0.0 for _ in T]),
+        ("Atot(2) + 0.5kd", [-2 * t * 4 * math.exp(-0.5 * t) + 0.5 for t in T]),
+    ],
+)
+def test_an_output_expression_with_a_name_against_a_bracket_computes_its_column(
+    tmp_path, g, expected
+):
+    """Without the model's symbol table, ``Atot(2)`` is declined rather than
+    silently read as a call. With the expression tree's symbol-aware parse
+    (issue #2047), ``differentiate_expression_output_partials`` knows ``Atot``
+    and ``j`` are model scalars, so ``Atot(2)`` parses as ``Atot * 2`` and the
+    output sensitivity matches the exact closed form."""
     assert _exprtk_to_sympy(g) is None
     text = (
         "begin parameters\n    1 j 1.5\n    2 kd 0.5\nend parameters\n"
@@ -329,8 +341,8 @@ def test_an_output_expression_with_a_name_against_a_bracket_is_refused(tmp_path,
         result = bngsim.Simulator(model, method="ode", sensitivity_params=["kd"]).run(
             sample_times=T, rtol=1e-10, atol=1e-12
         )
-    with pytest.raises(bngsim.UsageError):
-        result.output_sensitivities("expression:g")
+    got = [float(v) for v in result.output_sensitivities("expression:g").ravel()]
+    assert got == pytest.approx(expected, rel=1e-6, abs=1e-9)
 
 
 def test_an_output_expression_of_lexer_products_has_its_column(tmp_path):

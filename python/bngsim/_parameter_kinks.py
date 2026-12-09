@@ -244,9 +244,9 @@ def _parsed(text: str):
     clone, whose laws read the same. Read with ExprTk's other calls as their
     closed forms, as the sensitivity RHS reads it: ``10*sum(abs(q), s)`` at
     q = 0 is on the bend ``10*(abs(q) + s)`` is on (issue #1803)."""
-    from bngsim._jacobian import _exprtk_to_sympy
+    from bngsim._expr_sympy import parse_to_sympy
 
-    return _exprtk_to_sympy(text, bends=True, closed_forms=True)
+    return parse_to_sympy(text, bends=True, closed_forms=True)
 
 
 def _clamp(lo, x, hi):

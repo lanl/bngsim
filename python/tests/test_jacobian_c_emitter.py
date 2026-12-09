@@ -22,7 +22,7 @@ import pytest
 pytest.importorskip("sympy")
 import sympy as sp  # noqa: E402
 from bngsim._codegen import _CODEGEN_PRELUDE_LINES  # noqa: E402
-from bngsim._jacobian import sympy_to_c  # noqa: E402
+from bngsim._expr_sympy import emit_sympy_c as sympy_to_c  # noqa: E402
 
 _CC = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
 needs_cc = pytest.mark.skipif(_CC is None, reason="no C compiler (cc/clang/gcc) on PATH")

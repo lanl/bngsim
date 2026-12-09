@@ -215,31 +215,35 @@ def _nested_piecewise(n: int):
 @pytest.mark.parametrize(
     "pw, expect",
     [
-        (sp.Piecewise((a, t <= 1), (d, True)), "(((t <= 1.0)) ? (a) : (d))"),
+        (sp.Piecewise((a, t <= 1), (d, True)), "((t<=1.0) ? (a) : (d))"),
         (
             sp.Piecewise((a, t <= 1), (b, t <= 2), (d, True)),
-            "(((t <= 1.0)) ? (a) : ((t <= 2.0)) ? (b) : (d))",
+            "((t<=1.0) ? (a) : (t<=2.0) ? (b) : (d))",
         ),
         # A Piecewise that is all of the default joins the chain.
         (
             sp.Piecewise((a, t <= 1), (sp.Piecewise((b, t <= 2), (d, True)), True)),
-            "(((t <= 1.0)) ? (a) : ((t <= 2.0)) ? (b) : (d))",
+            "((t<=1.0) ? (a) : (t<=2.0) ? (b) : (d))",
         ),
         # No default: 0.0, as before.
         (
             sp.Piecewise((a, t <= 1), (b, t <= 2)),
-            "(((t <= 1.0)) ? (a) : ((t <= 2.0)) ? (b) : (0.0))",
+            "((t<=1.0) ? (a) : (t<=2.0) ? (b) : (0.0))",
         ),
     ],
 )
 def test_a_piecewise_prints_to_c_as_one_chain(pw, expect):
-    assert J.sympy_to_c(pw, str) == expect
+    from bngsim._expr_sympy import emit_sympy_c
+
+    assert emit_sympy_c(pw, str) == expect
 
 
 @pytest.mark.parametrize("n", [98, 128])
 def test_the_c_of_a_nested_piecewise_is_no_deeper_than_of_two(n):
+    from bngsim._expr_sympy import emit_sympy_c
+
     def depth(pieces):
-        return _bracket_depth(J.sympy_to_c(_nested_piecewise(pieces), str))
+        return _bracket_depth(emit_sympy_c(_nested_piecewise(pieces), str))
 
     assert depth(n) == depth(2) < CLANG_BRACKET_LIMIT
 
@@ -248,22 +252,29 @@ def test_the_c_of_a_nested_piecewise_is_no_deeper_than_of_two(n):
 
 
 @pytest.mark.parametrize(
-    "expr, expect",
+    "expr",
     [
-        (
-            "if(a,b,if(c, d, if (x,y,z)))",
-            "Piecewise((b, a), (Piecewise((d, c), (Piecewise((y, x), (z, True)), True)), True))",
-        ),
+        "if(a,b,if(c, d, if (x,y,z)))",
         # Its brackets too.
-        (
-            "if(a,b,( if(c,d,(if(x,y,z))) ))",
-            "Piecewise((b, a), (( Piecewise((d, c), "
-            "((Piecewise((y, x), (z, True))), True)) ), True))",
-        ),
+        "if(a,b,( if(c,d,(if(x,y,z))) ))",
     ],
 )
-def test_the_parse_text_of_a_chain_nests_as_it_always_has(expr, expect):
-    assert cg._translate_bngl_if_to_piecewise(expr) == expect
+def test_the_parse_of_a_small_chain_nests_right(expr):
+    from bngsim._expr_sympy import parse_to_sympy
+
+    sa, sb, sc, sd, sx, sy, sz = sp.symbols("a b c d x y z")
+    expect = sp.Piecewise(
+        (sb, sa),
+        (
+            sp.Piecewise(
+                (sd, sc),
+                (sp.Piecewise((sy, sx), (sz, True)), True),
+                True,
+            ),
+            True,
+        ),
+    )
+    assert sp.srepr(parse_to_sympy(expr)) == sp.srepr(expect)
 
 
 def _window(n: int, value) -> str:
@@ -289,22 +300,25 @@ _PARSED_CHAINS = [
 def test_the_parse_of_a_chain_is_the_right_nested_piecewise(text):
     """What sympy is given is the nested Piecewise, link by link: a flat one
     merges links of one value and drops links it takes to be unreachable."""
+    from bngsim._expr_sympy import parse_to_sympy
 
     def nested(expr: str):
         # Read without the code under test: the link is if(cond, value, rest).
         if not expr.startswith("if(") or cg._find_close_paren_strict(expr, 2) != len(expr) - 1:
-            return J._exprtk_to_sympy(expr)
+            return parse_to_sympy(expr)
         cond, value, rest = (arg.strip() for arg in cg._split_top_level_commas(expr[3:-1]))
         return J._piecewise_of_if(sp)(
-            (J._exprtk_to_sympy(value), J._exprtk_to_sympy(cond)), (nested(rest), True)
+            (parse_to_sympy(value), parse_to_sympy(cond)), (nested(rest), True)
         )
 
-    parsed = J._exprtk_to_sympy(text)
+    parsed = parse_to_sympy(text)
     assert parsed is not None
     assert sp.srepr(parsed) == sp.srepr(nested(text))
 
 
 def test_a_chain_of_1000_links_is_walked_without_a_frame_for_each():
+    from bngsim._expr_tree import If, fold, parse
+
     def chain(n):
         return "".join(f"if(time()<{i + 1},{i % 7}," for i in range(n)) + "0" + ")" * n
 
@@ -317,7 +331,8 @@ def test_a_chain_of_1000_links_is_walked_without_a_frame_for_each():
     for written in (chain, bracketed):
         text = written(1000)
         assert list(_iter_if_conditions(text)) == [f"time()<{i + 1}" for i in range(1000)]
-        assert cg._translate_bngl_if_to_piecewise(text).count("Piecewise(") == 1000
+        n_ifs = fold(parse(text), lambda node, kids: int(isinstance(node, If)) + sum(kids))
+        assert n_ifs == 1000
         assert depth(text) == depth(written(2))
 
 
@@ -705,8 +720,10 @@ def test_a_chain_of_windows_builds_its_analytic_sensitivity_rhs(tmp_path):
     # thirteen windows, which a flat Piecewise merges into one Or of windows in
     # normal form, doubling with each: the build ran past its budget and the
     # analytic RHS was declined.
+    from bngsim._expr_sympy import parse_to_sympy
+
     chain = _window(14, lambda i: f"k{i}")
-    parsed = J._exprtk_to_sympy(chain)
+    parsed = parse_to_sympy(chain)
     assert sp.count_ops(sp.diff(parsed, sp.Symbol("k0"))) <= 2 * 14
     params = {f"k{i}": 1.0 + 0.1 * i for i in range(14)}
     has_sens, s = _window_sensitivity(tmp_path, chain, params, ["k0", "k1", "k2"], 15)
@@ -716,8 +733,10 @@ def test_a_chain_of_windows_builds_its_analytic_sensitivity_rhs(tmp_path):
 
 @needs_cc
 def test_a_chain_of_windows_of_one_value_parses_small_and_runs(tmp_path):
+    from bngsim._expr_sympy import parse_to_sympy
+
     chain = _window(16, lambda i: "k")
-    parsed = J._exprtk_to_sympy(chain)
+    parsed = parse_to_sympy(chain)
     assert sp.count_ops(parsed) <= 2 * 16  # merged into one Or, 786k
     has_sens, s = _window_sensitivity(tmp_path, chain, {"k": 0.5}, ["k"], 20)
     assert has_sens

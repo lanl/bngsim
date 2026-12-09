@@ -281,10 +281,12 @@ def test_the_guard_condition_reaches_the_emitters_without_an_ite():
     rate = "k*A^if(time()<5,n1,n2)*log(A+2)"
     terms = J.build_per_observable_terms(rate, {}, {"A"}, {"k", "n1", "n2"})
     assert terms is not None and "ITE" not in terms[0][1], terms
-    value = J._exprtk_to_sympy(rate)
+    from bngsim._expr_sympy import emit_sympy_c, parse_to_sympy
+
+    value = parse_to_sympy(rate)
     deriv = sp.diff(value, sp.Symbol("n1"))
     names = {"A": "y[0]", "k": "p[0]", "n1": "p[1]", "n2": "p[2]", J._TIME_SYM: "t"}
-    c = J.sympy_to_c(deriv, names.get)
+    c = emit_sympy_c(deriv, names.get)
     assert c is not None and "ITE" not in c, c
 
 
@@ -331,15 +333,17 @@ def test_a_zero_folded_into_a_rewrite_condition_is_refused_not_printed():
         "k*I*if((t>=if(t<T,ton1,0))&&(t<=if(t<T,ton1+dur1,0)),"
         "(t-if(t<T,ton1,0))/(if(t<T,ton1+dur1,0)-if(t<T,ton1,0)),0)^(if(t<T,a1,a2)-1)"
     )
-    value = J._exprtk_to_sympy(rate)
+    from bngsim._expr_sympy import emit_sympy_c, emit_sympy_exprtk, parse_to_sympy
+
+    value = parse_to_sympy(rate)
     params = {"k", "T", "ton1", "dur1", "a1", "a2"}
     prepared = J._prepare_zero_bases(value, params, params)
     deriv = J._finish_zero_bases(sp.diff(prepared, sp.Symbol("a1")))
     assert not deriv.has(sp.zoo, sp.nan), "the zoo must come from the rewrites, not before"
     names = {"k": "p[0]", "I": "obs[0]", "t": "obs[1]", "T": "p[1]", "ton1": "p[2]"}
     names.update({"dur1": "p[3]", "a1": "p[4]", "a2": "p[5]"})
-    assert J.sympy_to_c(deriv, names.get) is None
-    assert J.sympy_to_exprtk(deriv) is None
+    assert emit_sympy_c(deriv, names.get) is None
+    assert emit_sympy_exprtk(deriv) is None
     assert "once the emitters' rewrites have run" in J.unemitted_derivative_reason(deriv, prepared)
 
 
@@ -365,15 +369,17 @@ def test_a_rate_law_that_divides_by_zero_says_where():
     assert J.differentiate_rate_law(rate, {}, {"A", "t"}, {"k", "a2"}) is None
     reason = J.last_decline_reason()
     assert "with respect to A carries a symbolic zoo" in reason, reason
-    assert "which the rate law itself already has where (t > 10)" in reason, reason
+    assert "which the rate law itself already has where t>10" in reason, reason
 
 
 def test_the_sensitivity_reason_names_the_singularity_not_a_function():
-    value = J._exprtk_to_sympy("k*A/if(t<=10,a2,0)")
+    from bngsim._expr_sympy import parse_to_sympy
+
+    value = parse_to_sympy("k*A/if(t<=10,a2,0)")
     reason = J.unemitted_derivative_reason(sp.diff(value, sp.Symbol("k")), value)
     assert "unsupported function" not in reason
     assert reason.startswith("carries a symbolic zoo")
-    assert "where (t > 10)" in reason
+    assert "where t>10" in reason
 
 
 def test_a_derivative_that_introduces_the_singularity_keeps_the_plain_reason():

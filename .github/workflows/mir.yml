@@ -141,6 +141,7 @@ on:
       - "python/bngsim/_term_order.py"
       - "python/bngsim/_expr_tree.py"
       - "python/bngsim/_expr_c.py"
+      - "python/bngsim/_expr_sympy.py"
       - "python/bngsim/__init__.py"
       - "python/tests/test_mir_equivalence.py"
       - "python/tests/test_codegen*.py"

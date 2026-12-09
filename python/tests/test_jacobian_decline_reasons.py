@@ -94,7 +94,7 @@ def test_an_unset_volume_in_a_chain_rule_factor_is_named(info):
 
 @pytest.mark.parametrize("path", ["per_species", "per_observable"])
 def test_a_derivative_that_does_not_print_is_named(path, info, monkeypatch):
-    monkeypatch.setattr(J, "sympy_to_exprtk", lambda *a, **k: None)
+    monkeypatch.setattr(J, "emit_sympy_exprtk", lambda *a, **k: None)
     if path == "per_species":
         terms = J.build_per_species_terms(
             "k*sin(A_tot)", {}, {"A_tot": [(0, 1.0)]}, {0: (False, 1.0)}, {"k"}

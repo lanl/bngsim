@@ -70,7 +70,7 @@ def _context(n, nonlinear=False):
 def test_the_inlined_law_is_the_collected_sum():
     law, funcs = _context(26)
     assert J._inlined_length(law, funcs) > 1_000_000
-    assert J._inline_functions(law, funcs) == "k*(121393*S + 75025.0)"
+    assert J._inline_functions(law, funcs) == "k*(121393*S+75025.0)"
 
 
 def test_a_short_law_is_written_out_as_before():
@@ -113,8 +113,10 @@ def test_the_law_is_printed_back_in_its_own_form():
 
     S, K, n = sp.symbols("S K n")
     hill = S**n / (K**n + S**n)
-    assert J._exprtk_to_sympy(J.sympy_to_exprtk(hill, rewrites=False)) == hill
-    assert J.sympy_to_exprtk(hill) != J.sympy_to_exprtk(hill, rewrites=False)
+    from bngsim._expr_sympy import emit_sympy_exprtk, parse_to_sympy
+
+    assert parse_to_sympy(emit_sympy_exprtk(hill, rewrites=False)) == hill
+    assert emit_sympy_exprtk(hill) != emit_sympy_exprtk(hill, rewrites=False)
 
 
 _HILL_NET = """begin parameters

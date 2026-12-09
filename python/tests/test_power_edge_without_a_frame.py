@@ -686,7 +686,7 @@ def test_a_rate_law_that_is_not_read_is_taken_to_hold_a_power(tmp_path, monkeypa
     value, where a law that is read is asked its exponent."""
     import sys
 
-    from bngsim import _codegen, _jacobian
+    from bngsim import _codegen
 
     def body(src):
         head = "int bngsim_codegen_counter_power(int k, const double* p)"
@@ -695,16 +695,18 @@ def test_a_rate_law_that_is_not_read_is_taken_to_hold_a_power(tmp_path, monkeypa
     def source():
         return _codegen.generate_sens_from_model(core, functional=True, emit_term_scale=True)
 
+    from bngsim import _expr_sympy
+
     core = _on_a_counter(tmp_path, "closing", 3.0)._core
-    assert "if (((p[2] - 1.0) < 1.0 && (p[2] - 1.0) != 0.0)) {" in body(source())
-    real = _jacobian._exprtk_to_sympy
+    assert "if (((p[2]-1.0) < 1.0 && (p[2]-1.0) != 0.0)) {" in body(source())
+    real = _expr_sympy.parse_to_sympy
 
     def unread(text, *args, **kwargs):
         if sys._getframe(1).f_code.co_name == "_counter_powers":
             raise ValueError("not read")
         return real(text, *args, **kwargs)
 
-    monkeypatch.setattr(_jacobian, "_exprtk_to_sympy", unread)
+    monkeypatch.setattr(_expr_sympy, "parse_to_sympy", unread)
     listed = body(source())
     assert "if (1) {" in listed
     assert "if (k == 0) return 1;" in listed
@@ -981,13 +983,13 @@ def test_a_gate_written_through_a_selection_is_not_solved_for(tmp_path, monkeypa
     monkeypatch.setattr(sympy, "simplify", counted)
     (tmp_path / "base").mkdir()
     by_year = _on_a_counter(tmp_path, "closing", 0.99, text=BY_YEAR)
-    assert "if (((p[2] - 1.0) < 1.0 && (p[2] - 1.0) != 0.0)) {" in generate(by_year)
+    assert "if (((p[2]-1.0) < 1.0 && (p[2]-1.0) != 0.0)) {" in generate(by_year)
     assert worked_out[0] == 0
     # The same where the selection is in the power's base alone, under a
     # gate that is linear in the counter.
     in_the_base = BY_YEAR.replace("if(t>=onx(),if(t<=(onx()+D),", "if(t>=on,if(t<=(on+D),")
     in_the_base = _on_a_counter(tmp_path / "base", "closing", 0.99, text=in_the_base)
-    assert "if (((p[2] - 1.0) < 1.0 && (p[2] - 1.0) != 0.0)) {" in generate(in_the_base)
+    assert "if (((p[2]-1.0) < 1.0 && (p[2]-1.0) != 0.0)) {" in generate(in_the_base)
     assert worked_out[0] == 0
     # A gate that is linear in the counter is worked out.
     generate(_on_a_counter(tmp_path, "closing", 0.99))

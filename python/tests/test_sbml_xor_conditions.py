@@ -22,7 +22,7 @@ from __future__ import annotations
 import bngsim
 import numpy as np
 import pytest
-from bngsim._jacobian import _exprtk_to_sympy
+from bngsim._expr_sympy import parse_to_sympy as _exprtk_to_sympy
 from bngsim._sbml_loader import _xor_text
 
 _M = 'xmlns="http://www.w3.org/1998/Math/MathML"'

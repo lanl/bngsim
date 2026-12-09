@@ -279,10 +279,10 @@ class TestTheAdmittedHeads:
         """An admitted head must leave a fully bound sympy expression — no
         applied undefined function, which is the shape the free-symbol check
         below the scan cannot see and the scan exists to reject."""
-        from bngsim._jacobian import _exprtk_to_sympy
+        from bngsim._expr_sympy import parse_to_sympy
         from sympy.core.function import AppliedUndef
 
-        expr = _exprtk_to_sympy(self.PROBES[head])
+        expr = parse_to_sympy(self.PROBES[head])
         assert expr is not None, head
         assert not expr.atoms(AppliedUndef), (head, expr)
 
@@ -292,10 +292,10 @@ class TestTheAdmittedHeads:
         more connectives and no rewrite maps any of them, so admitting them would
         hand ``parse_expr`` a call it cannot bind — the scan's message ("calls
         unsupported function(s)") is the better of the two failures."""
-        from bngsim._jacobian import _exprtk_to_sympy
+        from bngsim._expr_sympy import parse_to_sympy
 
         assert head not in cg._condition_call_heads()
-        assert _exprtk_to_sympy(f"if((X>1) {head} (X<2),a,b)") is None
+        assert parse_to_sympy(f"if((X>1) {head} (X<2),a,b)") is None
 
     @pytest.mark.parametrize("head", sorted(PROBES))
     def test_the_heads_are_admitted_only_behind_the_condition_gate(self, head):
