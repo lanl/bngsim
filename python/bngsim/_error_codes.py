@@ -201,6 +201,15 @@ _CODES = (
         "The model has no species by that name.",
         "Use a name from ``Model.species_names``. ``details['close_matches']`` lists near ones.",
     ),
+    ErrorCode(
+        "species.search_limit",
+        "ModelError",
+        "A species name that is not one of the model's as written, and that could not be "
+        "told from another spelling of one within the work a lookup is given: many of its "
+        "molecules, sites and bonds look alike, in a large complex closed in rings or "
+        "against many species of the same parts.",
+        "Give the species as ``Model.species_names`` writes it, which is found without a search.",
+    ),
     # ─── Choosing and setting up a run ───────────────────────────────────────
     ErrorCode(
         "output.not_found",

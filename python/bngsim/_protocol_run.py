@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from bngsim import _notices
-from bngsim._exceptions import ConversionError, ConversionWarning, NotFoundError
+from bngsim._exceptions import ConversionError, ConversionWarning, ModelError, NotFoundError
 from bngsim._seed import derived_seeds
 
 if TYPE_CHECKING:
@@ -753,7 +753,10 @@ class _Runner:
     def _species(self, change: StateChange) -> int:
         from bngsim._bngl_loader import _species_name
 
-        name = _species_name(self.model, change.target or "")
+        try:
+            name = _species_name(self.model, change.target or "")
+        except ModelError as e:
+            raise ConversionError(f"{_action(change)}: {e}") from e
         if name is None:
             raise ConversionError(
                 f"{_action(change)}: the network has no species {change.target!r}"
