@@ -543,7 +543,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
 					c = mappingSet[k]->get(0)->getMolecule()->getComplex();
 					for(int i=0; i<system->getNumOfSpeciesObs(); i++) {
 						matches = system->getSpeciesObs(i)->isObservable(c);
-						system->getSpeciesObs(i)->straightSubtract(matches);
+						if (matches > 0)
+							system->getSpeciesObs(i)->subtract(matches);
 					}
 				}
 			}
@@ -561,7 +562,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
 					c = addmol->getComplex();
 					for (int i=0; i < system->getNumOfSpeciesObs(); i++) {
 						matches = system->getSpeciesObs(i)->isObservable(c);
-						system->getSpeciesObs(i)->straightSubtract(matches);
+						if (matches > 0)
+							system->getSpeciesObs(i)->subtract(matches);
 					}
 				}
 			}
@@ -646,7 +648,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
 				matches = 0;
 				for ( int i=0; i < system->getNumOfSpeciesObs(); i++ ) {
 					matches = system->getSpeciesObs(i)->isObservable(c);
-					system->getSpeciesObs(i)->straightAdd(matches);
+					if (matches > 0)
+						system->getSpeciesObs(i)->add(matches);
 				}
 			}
 
@@ -682,6 +685,12 @@ string ReactionClass::fire(double random_A_number, bool track) {
 			mol->updateRxnMembership(this, useConnectedUpdate);
 		}
 	}
+	// A fixed species the firing took from, or added to, is put back at its
+	// count here, inside the span: a rate that reads it is then computed at
+	// the fixed count, not one off it (which k*(A - 50) with $A() 50 is
+	// negative at, and the run stopped there).
+	this->system->replenishFixedSpeciesInFiring();
+
 	// The products are counted again and are in their reactions: compute what
 	// was held, from this state.
 	if (this->onTheFlyObservables)

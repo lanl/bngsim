@@ -1,0 +1,37 @@
+# GH #2256: B -> 0 at g() = kb*sgn*(thr - A), with A read through a Species
+# observable and A -> 0 at k. g() is 0 at the start (A = thr = 100) and rises
+# as A decays, so B(5) has mean 18.28 (see the test). With sgn = -1, k = 0 and
+# ks = 10 it rises as 0 -> A() makes A instead, and the mean is 292.5. NFsim counted a Species
+# observable without updating the rates that read it: g() stayed 0, its rule
+# never fired, and B(5) was 1000. A session edit (add_species, remove_species,
+# set_species_count, add_molecules) did not count it at all.
+begin model
+begin parameters
+  kb  0.01
+  thr 100
+  k   1
+  ks  0
+  sgn 1
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 100
+  B() 1000
+end seed species
+begin observables
+  Species A A()
+  Molecules B B()
+end observables
+begin functions
+  g() kb*sgn*(thr - A)
+end functions
+begin reaction rules
+  A() -> 0 k
+  0 -> A() ks
+  B() -> 0 g()
+end reaction rules
+end model
+writeXML()

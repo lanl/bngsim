@@ -1724,6 +1724,32 @@ Result NfsimSimulator::simulate(double t_start, double t_end, int n_points, doub
 // a firing, and each is computed once from the state the edit leaves. A rate
 // negative there is still refused. An edit NFsim refuses, there or partway
 // (the molecule limit), stops the session, so the rates it held are dropped.
+//
+// NFsim's addMoleculeToRunningSystem and removeMoleculeFromRunningSystem count
+// a molecule into and out of the Molecules observables only. A Species
+// observable counts complexes, so an edit counts those itself, through the two
+// helpers below: without them the observable kept the count it had before the
+// edit, and so did every rate that reads it (issue #2256).
+static void add_molecule_to_running_system(::NFcore::System *system, ::NFcore::MoleculeType *mt,
+                                           ::NFcore::Molecule *mol) {
+    mt->addMoleculeToRunningSystem(mol);
+    if (system->isUsingComplex()) {
+        system->addComplexToSpeciesObservables(mol->getComplex());
+    }
+}
+
+// The species calls take out free molecules only (resolve_exact_single_molecule_
+// pattern refuses a bond), and a free molecule is a complex of its own, so the
+// whole of what a Species observable counted goes out with it.
+static void remove_molecule_from_running_system(::NFcore::System *system,
+                                                ::NFcore::MoleculeType *mt,
+                                                ::NFcore::Molecule *mol) {
+    if (system->isUsingComplex()) {
+        system->removeComplexFromSpeciesObservables(mol->getComplex());
+    }
+    mt->removeMoleculeFromRunningSystem(mol);
+}
+
 template <typename Edit>
 static void edit_with_held_observable_rates(::NFcore::System *system,
                                             std::optional<NfsimSessionStop> *stop, const char *call,
@@ -1759,7 +1785,7 @@ void NfsimSimulator::add_molecules(const std::string &molecule_type_name, int co
     auto edit = [&] {
         for (int i = 0; i < count; ++i) {
             ::NFcore::Molecule *mol = mt->genDefaultMolecule();
-            mt->addMoleculeToRunningSystem(mol);
+            add_molecule_to_running_system(system, mt, mol);
         }
     };
     edit_with_held_observable_rates(system, &impl_->session_stopped_at, "add_molecules()",
@@ -1809,7 +1835,7 @@ void NfsimSimulator::Impl::add_species_as(const char *call, const std::string &p
                     mol->setComponentState(group.indices[k], group.sorted_constraints[k].state);
                 }
             }
-            resolved.mt->addMoleculeToRunningSystem(mol);
+            add_molecule_to_running_system(session_system, resolved.mt, mol);
         }
     };
     edit_with_held_observable_rates(session_system, &session_stopped_at, call, session_logical_time,
@@ -1831,7 +1857,7 @@ void NfsimSimulator::Impl::remove_species_as(const char *call, const std::string
     auto edit = [&] {
         for (int i = 0; i < count; ++i) {
             ::NFcore::Molecule *mol = matches[static_cast<size_t>(i)];
-            resolved.mt->removeMoleculeFromRunningSystem(mol);
+            remove_molecule_from_running_system(session_system, resolved.mt, mol);
         }
     };
     edit_with_held_observable_rates(session_system, &session_stopped_at, call, session_logical_time,
