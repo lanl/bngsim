@@ -255,22 +255,31 @@ many matches it holds. That is what BioNetGen's network does, and what
 1/m, where m is the number of matches in the picked complex. A `TotalRate` rule
 is not thinned. RuleMonkey counts a whole-complex deletion once per complex.
 
-A complex may hold two matches when the pattern has two or more molecules, or
-is one molecule that does not list free every component some bond in the model
-touches. There, some rules are refused:
+On `nf`, a complex may hold two matches when the pattern has two or more
+molecules, or is one molecule that does not list free every component some bond
+in the model touches. There, `nf` refuses a Michaelis-Menten law, which is not
+linear so the thinning can't correct it, and a local function read on one
+molecule (`A%x()`), whose value can differ between the matches. A local function
+read on the whole species (`%x:A()`) runs.
 
-- `nf` refuses a Michaelis-Menten law, which is not linear so the thinning can't
-  correct it, and a local function read on one molecule (`A%x()`), whose value
-  can differ between the matches. A local function read on the whole species
-  (`%x:A()`) runs.
-- `rm` reads no `MatchOnce`, so it refuses a `MatchOnce` reactant the rule acts
-  on. A `MatchOnce` reactant the rule only reads is already counted once per
-  complex, and runs.
+One case is not handled on `nf`: a `MatchOnce` pattern that matches one molecule
+twice through a component the type declares twice.
+`{MatchOnce}S(b~0) -> S(b~1) k` on `S(b~0~1,b~0~1)` runs at 2k on `nf`, where
+BioNetGen's network runs it at k. `rm` refuses it.
 
-One case is not handled: a `MatchOnce` pattern that matches one molecule twice
-through a repeated component. `{MatchOnce}S(b~0) -> S(b~1) k` on
-`S(b~0~1,b~0~1)` runs at 2k on both engines, where BioNetGen's network runs it
-at k.
+On `rm`, RuleMonkey decides for itself whether a complex may hold two matches of
+a `MatchOnce` reactant the rule changes, and refuses the rule if it may. It
+runs the rule when the rule changes no component the molecule type declares
+twice, and no chain of the kinds of bond the seed species and rules make leads
+from the pattern to a second molecule of a type the rule changes. So
+`{MatchOnce}L(r!1).R(l!1,Y~0) -> L(r!1).R(l!1,Y~P)` runs when `L` and `R` each
+have one bond site, while a pattern of two subunits of a homodimer is refused. The test errs
+toward refusing: it looks at molecule types and bonds, not at the species
+themselves. For example, `{MatchOnce}S(b~0,b~1) -> S(b~1,b~1)` is refused,
+though no `S` can match it twice. A `MatchOnce` reactant the rule only reads, or
+deletes whole, runs. A session refuses `add_species`, `set_species_count` or
+`load_state` when the species would let a complex hold two matches of a
+`MatchOnce` reactant it runs, and changes nothing.
 
 ## Sessions
 

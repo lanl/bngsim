@@ -4179,6 +4179,14 @@ struct Engine::Impl {
   // Per-rule event counting for diagnostics
   std::vector<uint64_t> rule_fire_counts;
 
+  // Per-rule count of per-instance local-rate evaluations (evaluate_local_rate
+  // and evaluate_local_rate_b) since the rule states were last built, for
+  // the RM_PRINT_TIMING report.  An event should reprice only the instances it
+  // touched.  A count that grows by the rule's instance count per event is
+  // the rule being rescanned in full, which is what a local rate tagged `t`
+  // cost while the loader read that tag as the clock.
+  std::vector<uint64_t> rule_local_rate_evals;
+
   // SSA loop timing instrumentation (cumulative seconds).
   //   timing_sample : select_reactants (pick a rule's reactants)
   //   timing_select : currently unused
@@ -4447,10 +4455,11 @@ struct Engine::Impl {
   // The order rebuild_eval_vars settles the function table in: each
   // function after every function it reads, and a TFUN after the function
   // that is its counter (issue #111).  Declaration order wherever that
-  // already is one.  BNG2 does not promise it: 2.9.3's writeXML moves only
-  // a function's direct references ahead of it, so `a() = b()`,
-  // `b() = 2*c()`, `c() = k` comes out as b, a, c, and a tfun() index is
-  // not a reference at all, since BNG2 parses the call as a placeholder.
+  // already is one.  BNG2 does not promise it: its writeXML, in 2.9.3 and
+  // 2.9.5 alike, moves only a function's direct references ahead of it, so
+  // `a() = b()`, `b() = 2*c()`, `c() = k` comes out as b, a, c, and a tfun()
+  // index is not a reference at all, since BNG2 parses the call as a
+  // placeholder.
   std::vector<int> eval_settle_order_;
 
   // Eval-layout slots of the `reactant_N()` placeholders the model
@@ -4536,8 +4545,8 @@ struct Engine::Impl {
     // model symbol of that name wins: emplace leaves a parameter's entry in
     // place, and an observable or function below overwrites the alias.  The
     // clock is not entered under `time` -- the call form `time()` reads it
-    // through the evaluator, and a bare `time` is a model symbol or nothing
-    // (issue #87).
+    // through the evaluator, and so does a bare `time` that no model symbol
+    // takes, which ExprTk calls as the zero-argument built-in (issue #87).
     eval_time_slot = next++;
     eval_layout_index.emplace("t", eval_time_slot);
 
@@ -4740,56 +4749,14 @@ struct Engine::Impl {
     }
   }
 
-  // Rewrite `name(...)` -> `name` for every identifier that names an
-  // eval-layout slot (parameter / observable / global function / tfun
-  // magic name).  RM's legacy AST evaluator treated a reference like
-  // `M_on(z)` or `frac_P()` as "the current value of the slot named
-  // M_on / frac_P" — the argument list was parsed but never evaluated
-  // (BNG2 emits observable-at-local-scope and function references this
-  // way).  ExprTk has no such notion: `M_on` is a scalar variable, so
-  // `M_on(z)` would be misparsed as the implicit product `M_on * (z)`.
-  // Stripping the balanced argument list reproduces the slot-value
-  // semantics exactly.  Builtin calls (`exp`, `if`, `time`, ...) are not
-  // eval-layout names, so they pass through untouched -- and `time()` stays
-  // the clock even beside a model symbol named `time` (issue #87).
+  // The text the evaluator compiles: `name(...)` -> `name` for every
+  // identifier that names an eval-layout slot (parameter / observable /
+  // global function / tfun magic name), so that `M_on(z)` or `frac_P()` is
+  // the current value of that slot.  See expr::strip_slot_call_args, which
+  // the loader's dependency walk shares so that it reads the same text.
   std::string strip_layout_call_args(const std::string& expr) const {
-    std::string out;
-    out.reserve(expr.size());
-    size_t i = 0;
-    const size_t n = expr.size();
-    while (i < n) {
-      const bool at_boundary =
-          (i == 0) ||
-          (!std::isalnum(static_cast<unsigned char>(expr[i - 1])) && expr[i - 1] != '_');
-      const bool ident_start = std::isalpha(static_cast<unsigned char>(expr[i])) || expr[i] == '_';
-      if (at_boundary && ident_start) {
-        size_t const start = i;
-        ++i;
-        while (i < n && (std::isalnum(static_cast<unsigned char>(expr[i])) || expr[i] == '_'))
-          ++i;
-        std::string const ident = expr.substr(start, i - start);
-        out += ident;
-        bool const clock_call = ident == "time" && i + 1 < n && expr[i + 1] == ')';
-        if (i < n && expr[i] == '(' && !clock_call && eval_layout_index.count(ident)) {
-          int depth = 0;
-          for (; i < n; ++i) {
-            if (expr[i] == '(') {
-              ++depth;
-            } else if (expr[i] == ')') {
-              --depth;
-              if (depth == 0) {
-                ++i;
-                break;
-              }
-            }
-          }
-        }
-        continue;
-      }
-      out += expr[i];
-      ++i;
-    }
-    return out;
+    return expr::strip_slot_call_args(
+        expr, [this](const std::string& ident) { return eval_layout_index.count(ident) != 0; });
   }
 
   // Uniform [0, 1)
@@ -5219,37 +5186,12 @@ struct Engine::Impl {
 
   // --- Initialization ---
 
-  // Build a mapping from species-XML component index to MoleculeType component
-  // index for a single molecule.  Handles duplicate component names by matching
-  // the N-th occurrence in the species to the N-th occurrence in the type.
-  static std::vector<int> build_comp_mapping(const SpeciesInitMol& sim, const MoleculeType& mtype) {
-    std::vector<int> mapping(sim.comp_states.size(), -1);
-    std::unordered_map<std::string, int> name_count;
-
-    for (int ci = 0; ci < static_cast<int>(sim.comp_states.size()); ++ci) {
-      auto& cname = sim.comp_states[ci].first;
-      int const occurrence = name_count[cname]++;
-
-      int found = 0;
-      for (int mi = 0; mi < static_cast<int>(mtype.components.size()); ++mi) {
-        if (mtype.components[mi].name == cname) {
-          if (found == occurrence) {
-            mapping[ci] = mi;
-            break;
-          }
-          ++found;
-        }
-      }
-    }
-    return mapping;
-  }
-
   // One seed species with every per-copy decision already made: which
   // molecule types to create, which component slots to set to which
   // state index, and which component slots to bond.  Everything here is
   // a function of the SpeciesInit and the model alone, so it is the same
   // for all `count` copies — resolving it per copy is what made
-  // `build_comp_mapping` (an unordered_map keyed by component name,
+  // `seed_component_mapping` (an unordered_map keyed by component name,
   // built and thrown away per molecule) about a sixth of session build
   // on a million-molecule pool (issue #67).
   struct SeedTemplate {
@@ -5288,7 +5230,7 @@ struct Engine::Impl {
     for (const auto& sim : si.molecules) {
       const auto& mtype = model.molecule_types[sim.type_index];
       auto const n_type_comps = static_cast<int>(mtype.components.size());
-      auto cmap = build_comp_mapping(sim, mtype);
+      auto cmap = seed_component_mapping(sim, mtype);
 
       SeedTemplate::Mol m;
       m.type_index = sim.type_index;
@@ -5539,6 +5481,7 @@ struct Engine::Impl {
     rule_states.resize(n_rules);
     bind_infos.resize(n_rules);
     rule_fire_counts.assign(n_rules, 0);
+    rule_local_rate_evals.assign(n_rules, 0);
     // Before any propensity is set: set_rule_propensity reads it.
     for (int ri = 0; ri < n_rules; ++ri) {
       auto const& rule = model.rules[ri];
@@ -7357,7 +7300,7 @@ struct Engine::Impl {
         auto& md = rs.mol_data[mid];
         auto& ax = rs.mol_aux[mid];
         if (md.count_a > 0) {
-          ax.local_rate = evaluate_local_rate(rule, mid);
+          ax.local_rate = evaluate_local_rate(rule_idx, mid);
           ax.local_propensity = (md.count_a / rs.embedding_correction_a) * ax.local_rate;
         } else {
           ax.local_rate = 0;
@@ -7375,7 +7318,7 @@ struct Engine::Impl {
           auto& md = rs.mol_data[mid];
           auto& ax = rs.mol_aux[mid];
           if (md.count_b > 0) {
-            ax.local_rate_b = evaluate_local_rate_b(rule, mid);
+            ax.local_rate_b = evaluate_local_rate_b(rule_idx, mid);
             ax.local_propensity_b = (md.count_b / rs.embedding_correction_b) * ax.local_rate_b;
           } else {
             ax.local_rate_b = 0;
@@ -7405,7 +7348,7 @@ struct Engine::Impl {
         auto& md = rs.mol_data[mid];
         auto& ax = rs.mol_aux[mid];
         if (md.count_a > 0) {
-          ax.local_rate = evaluate_local_rate(rule, mid);
+          ax.local_rate = evaluate_local_rate(rule_idx, mid);
           ax.local_propensity = (md.count_a / rs.embedding_correction_a) * ax.local_rate;
         } else {
           ax.local_rate = 0;
@@ -7962,7 +7905,21 @@ struct Engine::Impl {
         continue;
       }
 
-      if (obs.type == "Molecules") {
+      // A `{MatchOnce}` pattern counts per complex, not per molecule
+      // (issue #165).  A Molecules observable made only of such patterns
+      // counts exactly as a Species observable does, and takes the Species
+      // path.  One that mixes them with plain patterns fits neither path,
+      // so it is left to the full walk, which counts each pattern its own
+      // way.
+      int n_match_once = 0;
+      for (auto& pat : obs.patterns)
+        n_match_once += pat.match_once ? 1 : 0;
+      bool const molecules_plain = obs.type == "Molecules" && n_match_once == 0;
+      bool const per_complex =
+          obs.type == "Species" ||
+          (obs.type == "Molecules" && n_match_once == static_cast<int>(obs.patterns.size()));
+
+      if (molecules_plain) {
         // Tracked via the per-mid delta path; obs_values stays fresh
         // after every event.  Any number of patterns, each multi-mol
         // or single-mol — Molecules aggregates per-mid via a straight
@@ -7971,7 +7928,7 @@ struct Engine::Impl {
         incr_obs_is_species[oi] = 0;
         incr_obs_is_tracked[oi] = 1;
         incr_tracked_obs_indices.push_back(oi);
-      } else if (obs.type == "Species" && kSpeciesIncrObs) {
+      } else if (per_complex && kSpeciesIncrObs) {
         // Trivial Species obs (every pattern a bare `T()` with no
         // components or bonds) are skipped: rm_tlbr_rings declares 300
         // `Size_N R()=N` histogram observables with identical
@@ -8634,7 +8591,10 @@ struct Engine::Impl {
       auto& pm = pat.molecules[0];
       bool const multi = pat.molecules.size() > 1;
 
-      if (obs.type == "Molecules") {
+      // A `{MatchOnce}` pattern on a Molecules observable adds 1 per
+      // complex it matches, as a Species pattern does (issue #165), so it
+      // takes the Species branch below; it has no quantity relation.
+      if (obs.type == "Molecules" && !pat.match_once) {
         if constexpr (kRecordAtProfile) {
           if (rap_po)
             rap_po->molecules_branch_calls++;
@@ -8765,37 +8725,44 @@ struct Engine::Impl {
   // From-scratch recompute of an observable's value seeded at mol_id.
   // `width` accumulates count_embeddings_* invocations — the real work
   // unit, read by the issue #10 spike counters and zero on the fast path.
+  //
+  // Each pattern counts as BNG2's `Observable::evaluate` counts it (issue
+  // #165): a plain Molecules pattern adds its matches, while a Species
+  // pattern, or a `{MatchOnce}` one, adds 1 where it matches (a Species
+  // pattern's quantity relation applied to those matches).  On one
+  // molecule the matches are those whose first pattern molecule is
+  // mol_id, as BNG2's `match($sg, 0, $mol_idx)`; complex-wide they are the
+  // complex's.
   double evaluate_observable_on_recompute(const Observable& obs, int mol_id, bool complex_wide,
                                           uint64_t& width) const {
     double total = 0;
-    if (complex_wide) {
-      int const cx = pool.complex_of(mol_id);
-      for (auto& pat : obs.patterns) {
-        if (pat.molecules.empty())
-          continue;
-        auto& pm = pat.molecules[0];
-        bool const multi = pat.molecules.size() > 1;
+    for (auto& pat : obs.patterns) {
+      if (pat.molecules.empty())
+        continue;
+      auto& pm = pat.molecules[0];
+      bool const multi = pat.molecules.size() > 1;
+      int matches = 0;
+      if (complex_wide) {
+        int const cx = pool.complex_of(mol_id);
         for (int const mid : pool.molecules_in_complex(cx)) {
           auto& mol = pool.molecule(mid);
           if (!mol.active || mol.type_index != pm.type_index)
             continue;
           ++width;
-          total += multi ? count_multi_molecule_embeddings(pool, mid, pat, model)
-                         : count_embeddings_single(pool, mid, pm, model);
+          matches += multi ? count_multi_molecule_embeddings(pool, mid, pat, model)
+                           : count_embeddings_single(pool, mid, pm, model);
         }
-      }
-    } else {
-      for (auto& pat : obs.patterns) {
-        if (pat.molecules.empty())
-          continue;
-        auto& pm = pat.molecules[0];
+      } else {
         if (pool.molecule(mol_id).type_index != pm.type_index)
           continue;
-        bool const multi = pat.molecules.size() > 1;
         ++width;
-        total += multi ? count_multi_molecule_embeddings(pool, mol_id, pat, model)
-                       : count_embeddings_single(pool, mol_id, pm, model);
+        matches = multi ? count_multi_molecule_embeddings(pool, mol_id, pat, model)
+                        : count_embeddings_single(pool, mol_id, pm, model);
       }
+      if (obs.type == "Species" || pat.match_once)
+        total += species_quantity_passes(pat, matches) ? 1 : 0;
+      else
+        total += matches;
     }
     return total;
   }
@@ -8899,7 +8866,9 @@ struct Engine::Impl {
   // molecule's entire complex (complex-wide scope).
   // Each value is checked as a rate (issue #147): the rule's propensity is a
   // running sum of these, which set_rule_propensity can then trust.
-  double evaluate_local_rate(const Rule& rule, int mol_id) {
+  double evaluate_local_rate(int rule_idx, int mol_id) {
+    ++rule_local_rate_evals[rule_idx];
+    const Rule& rule = model.rules[rule_idx];
     if (rule.rate_law.arrhenius)
       return checked_rate(rule, arrhenius_weight(rule, mol_id, 0), "");
     // DOR1 (issue #34): this side carries no per-instance factor, so it
@@ -8914,7 +8883,9 @@ struct Engine::Impl {
   }
 
   // FunctionProduct B-side factor f2 evaluated at a reactant-B molecule.
-  double evaluate_local_rate_b(const Rule& rule, int mol_id) {
+  double evaluate_local_rate_b(int rule_idx, int mol_id) {
+    ++rule_local_rate_evals[rule_idx];
+    const Rule& rule = model.rules[rule_idx];
     if (rule.rate_law.arrhenius)
       return checked_rate(rule, arrhenius_weight(rule, mol_id, 1), "");
     if (rule.rate_law.unity_factor_b)
@@ -9617,12 +9588,12 @@ struct Engine::Impl {
               if (cit != local_rate_cache.end()) {
                 ndx.local_rate = cit->second;
               } else {
-                ndx.local_rate = evaluate_local_rate(rule, mid);
+                ndx.local_rate = evaluate_local_rate(ri, mid);
                 local_rate_cache[cx] = ndx.local_rate;
               }
             } else {
               // Molecule-level: evaluate per molecule
-              ndx.local_rate = evaluate_local_rate(rule, mid);
+              ndx.local_rate = evaluate_local_rate(ri, mid);
             }
             ndx.local_propensity = (nd.count_a / rs.embedding_correction_a) * ndx.local_rate;
           }
@@ -9636,11 +9607,11 @@ struct Engine::Impl {
               if (cit != local_rate_cache_b.end()) {
                 ndx.local_rate_b = cit->second;
               } else {
-                ndx.local_rate_b = evaluate_local_rate_b(rule, mid);
+                ndx.local_rate_b = evaluate_local_rate_b(ri, mid);
                 local_rate_cache_b[cx] = ndx.local_rate_b;
               }
             } else {
-              ndx.local_rate_b = evaluate_local_rate_b(rule, mid);
+              ndx.local_rate_b = evaluate_local_rate_b(ri, mid);
             }
             ndx.local_propensity_b = (nd.count_b / rs.embedding_correction_b) * ndx.local_rate_b;
           }
@@ -12866,9 +12837,15 @@ struct Engine::Impl {
       for (int ri = 0; ri < n_rules; ++ri) {
         auto& rule = model.rules[ri];
         auto& rs = rule_states[ri];
-        fprintf(stderr, "  %s (%s): fires=%llu  propensity=%.6g  a_total=%.6g\n", rule.id.c_str(),
+        fprintf(stderr, "  %s (%s): fires=%llu  propensity=%.6g  a_total=%.6g", rule.id.c_str(),
                 rule.name.c_str(), static_cast<unsigned long long>(rule_fire_counts[ri]),
                 rs.propensity, rs.a_total);
+        // Only a rule that prices its instances one by one has a count to
+        // show, so every other line reads as it always has.
+        if (rs.has_local_rates || rule_local_rate_evals[ri] != 0)
+          fprintf(stderr, "  local_rate_evals=%llu",
+                  static_cast<unsigned long long>(rule_local_rate_evals[ri]));
+        fprintf(stderr, "\n");
       }
     }
 
@@ -13330,6 +13307,33 @@ long Engine::total_complex_count() const {
     if (!cx.second.empty())
       ++n;
   return n;
+}
+
+std::vector<std::array<int, 4>> Engine::intermolecular_bonds() const {
+  std::set<std::array<int, 4>> seen;
+  const auto& pool = impl_->pool;
+  for (int m = 0; m < pool.molecule_count(); ++m) {
+    const auto& mol = pool.molecule(m);
+    if (!mol.active)
+      continue;
+    for (int c = 0; c < static_cast<int>(mol.comp_ids.size()); ++c) {
+      int const partner = pool.component(mol.comp_ids[c]).bond_partner;
+      if (partner < 0)
+        continue;
+      int const pm = pool.mol_of_comp(partner);
+      if (pm == m)
+        continue;
+      const auto& other = pool.molecule(pm);
+      auto const it = std::find(other.comp_ids.begin(), other.comp_ids.end(), partner);
+      if (it == other.comp_ids.end())
+        continue;
+      std::array<int, 4> a{mol.type_index, c, other.type_index,
+                           static_cast<int>(it - other.comp_ids.begin())};
+      std::array<int, 4> const b{a[2], a[3], a[0], a[1]};
+      seen.insert(std::min(a, b));
+    }
+  }
+  return {seen.begin(), seen.end()};
 }
 
 // --- Pattern-keyed species methods (issue #9 §1) ---------------------------

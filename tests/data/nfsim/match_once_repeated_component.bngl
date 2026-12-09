@@ -1,0 +1,29 @@
+# MatchOnce on a component the molecule type declares twice (bngsim issue #1525,
+# RuleMonkey issue #153).
+#
+# S(b~0~1,b~0~1): {MatchOnce}S(b~0) matches S(b~0,b~0) twice on one molecule, and
+# BNG2.pl's network flips one b at k per S. bngsim's own MatchOnce check looked
+# for a second molecule in the complex and passed this model, and RuleMonkey
+# 3.13.0 ignored MatchOnce here, so method='rm' ran Smo at 2*k with no error:
+# Sb1 = 790 at t = 0.5 (k = 1, 40 runs), where the network gives 484.
+# RuleMonkey 3.14.0 refuses the model when it is loaded.
+begin model
+begin parameters
+  k   1
+  X0  1000
+end parameters
+begin molecule types
+  S(b~0~1,b~0~1)
+end molecule types
+begin seed species
+  S(b~0,b~0)  X0
+end seed species
+begin observables
+  Molecules Sb1 S(b~1)
+end observables
+begin reaction rules
+  Smo: {MatchOnce}S(b~0) -> S(b~1) k
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

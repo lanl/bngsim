@@ -582,6 +582,362 @@ Pattern parse_pattern(const XmlNode& pat_node, const Model& model,
   return pat;
 }
 
+// ---- MatchOnce on a transformed reactant (issue #153) ----------------------
+
+// A matchOnce attribute's value: "1" or "true" in any case, space trimmed.
+// NFsim reads "1", "true" and "True"; BNG2 writes only "1".
+bool xml_flag_set(const std::string& value) {
+  std::string v = trim(value);
+  std::transform(v.begin(), v.end(), v.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return v == "1" || v == "true";
+}
+
+// Pattern molecules [start, end) as BNGL, for a message.
+std::string pattern_bngl(const Pattern& pat, int start, int end) {
+  std::string out;
+  std::unordered_map<int, int> label; // bond label -> its number in the text
+  for (int mi = start; mi < end; ++mi) {
+    const auto& pm = pat.molecules[mi];
+    if (mi > start)
+      out += '.';
+    out += pm.type_name + '(';
+    for (size_t ci = 0; ci < pm.components.size(); ++ci) {
+      const auto& pc = pm.components[ci];
+      if (ci > 0)
+        out += ',';
+      out += pc.name;
+      if (!pc.required_state.empty())
+        out += '~' + pc.required_state;
+      switch (pc.bond_constraint) {
+      case BondConstraint::Free:
+        break;
+      case BondConstraint::Bound:
+        out += "!+";
+        break;
+      case BondConstraint::Wildcard:
+        out += "!?";
+        break;
+      case BondConstraint::BoundTo: {
+        auto const it = label.emplace(pc.bond_label, static_cast<int>(label.size()) + 1).first;
+        out += '!' + std::to_string(it->second);
+        break;
+      }
+      }
+    }
+    out += ')';
+  }
+  return out;
+}
+
+// Pattern molecule `mi` of `pat` as a molecule the walk of
+// match_once_reason starts from, or nothing if its type does not resolve.
+std::optional<MatchOnceSlot::CenterMolecule> center_molecule(const Pattern& pat, int mi,
+                                                             const Model& model) {
+  int const t = pat.molecules[mi].type_index;
+  if (t < 0 || t >= static_cast<int>(model.molecule_types.size()))
+    return std::nullopt;
+  const MoleculeType& mt = model.molecule_types[t];
+  MatchOnceSlot::CenterMolecule center;
+  center.type_index = t;
+  center.pattern_molecule = mi;
+  for (const auto& pc : pat.molecules[mi].components)
+    if (pc.bond_constraint == BondConstraint::Free)
+      center.free_names.push_back(
+          (pc.comp_type_index >= 0 && pc.comp_type_index < static_cast<int>(mt.components.size()))
+              ? mt.components[pc.comp_type_index].name
+              : type_component_name(mt, pc.name));
+  return center;
+}
+
+// Record each MatchOnce reactant pattern of `rule` that the rule transforms
+// short of deleting its whole species (MatchOnceSlot).  `match_once` holds
+// one flag per reactant pattern.
+void record_match_once_slots(const Rule& rule, const std::vector<char>& match_once, Model& model) {
+  ReactantTransforms const rt = reactant_pattern_transforms(rule);
+  const Pattern& pat = rule.reactant_pattern;
+  int const n_rp = static_cast<int>(rule.reactant_pattern_starts.size());
+  int const n_mols = static_cast<int>(pat.molecules.size());
+  for (int p = 0; p < n_rp && p < static_cast<int>(match_once.size()); ++p) {
+    if (match_once[p] == 0 || rt.is_context(p) || rt.deletes_species(p))
+      continue;
+    int const start = rule.reactant_pattern_starts[p];
+    int const end = (p + 1 < n_rp) ? rule.reactant_pattern_starts[p + 1] : n_mols;
+    MatchOnceSlot slot;
+    slot.rule_id = rule.id;
+    slot.rule_name = rule.name;
+    slot.pattern_text = pattern_bngl(pat, start, end);
+    slot.pattern_index = p;
+    if (!rt.resolvable) {
+      slot.always = "an operation of the rule did not resolve to a reactant component, so RM "
+                    "cannot tell what the rule changes";
+      model.match_once_slots.push_back(std::move(slot));
+      continue;
+    }
+    // The pattern's molecules that hold part of the reaction center: those
+    // with a component whose state or bond the rule changes, and those the
+    // rule deletes.  A changed component the type declares twice can be
+    // placed on either copy, two reactions in one molecule.
+    std::vector<char> in_center(static_cast<size_t>(end - start), 0);
+    auto molecule_type = [&](int mi) -> const MoleculeType* {
+      int const t = pat.molecules[mi].type_index;
+      return (t >= 0 && t < static_cast<int>(model.molecule_types.size()))
+                 ? &model.molecule_types[t]
+                 : nullptr;
+    };
+    auto touch = [&](int flat) {
+      if (flat < 0 || !slot.always.empty())
+        return;
+      int const mi = pat.mol_of_flat(flat);
+      if (mi < start || mi >= end)
+        return;
+      in_center[static_cast<size_t>(mi - start)] = 1;
+      const MoleculeType* mt = molecule_type(mi);
+      const PatternComponent& pc = pat.molecules[mi].components[flat - pat.flat_index(mi, 0)];
+      if (mt == nullptr || pc.comp_type_index < 0 ||
+          pc.comp_type_index >= static_cast<int>(mt->components.size())) {
+        slot.always = "a component the rule changes did not resolve to one its molecule type "
+                      "declares";
+        return;
+      }
+      std::string const& name = mt->components[pc.comp_type_index].name;
+      int const n = declared_components(*mt, name);
+      if (n > 1)
+        slot.always = "the rule changes " + mt->name + "(" + name + "), which " + mt->name +
+                      " declares " + std::to_string(n) +
+                      " times, so one molecule holds a match on each";
+    };
+    for (const auto& op : rule.operations) {
+      if (op.type == OpType::StateChange) {
+        touch(op.comp_flat);
+      } else if (op.type == OpType::AddBond || op.type == OpType::DeleteBond) {
+        touch(op.comp_flat_a);
+        touch(op.comp_flat_b);
+      } else if (op.type == OpType::DeleteMolecule && op.delete_pattern_mol_idx >= start &&
+                 op.delete_pattern_mol_idx < end) {
+        in_center[static_cast<size_t>(op.delete_pattern_mol_idx - start)] = 1;
+      }
+    }
+    for (int mi = start; mi < end && slot.always.empty(); ++mi) {
+      if (in_center[static_cast<size_t>(mi - start)] == 0)
+        continue;
+      auto center = center_molecule(pat, mi, model);
+      if (!center) {
+        slot.always = "the pattern's molecule type did not resolve";
+        break;
+      }
+      slot.centers.push_back(std::move(*center));
+    }
+    model.match_once_slots.push_back(std::move(slot));
+  }
+}
+
+// Add to the slots `rule` recorded from `first` on the molecule its rate
+// law's local function is tagged on, per molecule, where that molecule is
+// in the slot's pattern and not already a center molecule.  RM prices each
+// instance at the tagged molecule and counts one instance per tagged
+// molecule a placement reaches (docs/model_semantics.md, "A per-molecule
+// tag on any molecule of a pattern"), so a complex holding a second
+// molecule of the tagged one's type holds a second instance, even where
+// the rule changes neither.  Called once the rate law is read, which is
+// after record_match_once_slots.
+void add_rate_tag_centers(const Rule& rule, std::size_t first, Model& model) {
+  const RateLaw& rl = rule.rate_law;
+  std::vector<int> tags;
+  if (rl.local_arg_is_molecule && rl.local_tag_mol >= 0)
+    tags.push_back(rl.local_tag_mol);
+  if (rl.local_arg_is_molecule_b && rl.local_tag_mol_b >= 0)
+    tags.push_back(rl.local_tag_mol_b);
+  const Pattern& pat = rule.reactant_pattern;
+  int const n_rp = static_cast<int>(rule.reactant_pattern_starts.size());
+  int const n_mols = static_cast<int>(pat.molecules.size());
+  for (std::size_t i = first; i < model.match_once_slots.size(); ++i) {
+    MatchOnceSlot& slot = model.match_once_slots[i];
+    int const p = slot.pattern_index;
+    if (!slot.always.empty() || p < 0 || p >= n_rp)
+      continue;
+    int const start = rule.reactant_pattern_starts[p];
+    int const end = (p + 1 < n_rp) ? rule.reactant_pattern_starts[p + 1] : n_mols;
+    for (int const mi : tags) {
+      if (mi < start || mi >= end ||
+          std::any_of(slot.centers.begin(), slot.centers.end(),
+                      [&](const auto& c) { return c.pattern_molecule == mi; }))
+        continue;
+      auto center = center_molecule(pat, mi, model);
+      if (!center) {
+        slot.always = "the pattern's molecule type did not resolve";
+        break;
+      }
+      center->rate_tag = true;
+      slot.centers.push_back(std::move(*center));
+    }
+  }
+}
+
+// The site of `type`'s component `comp` (its index in the type), or nothing
+// when either does not resolve.
+std::optional<BondSite> bond_site(const Model& model, int type, int comp) {
+  if (type < 0 || type >= static_cast<int>(model.molecule_types.size()))
+    return std::nullopt;
+  const auto& mt = model.molecule_types[type];
+  if (comp < 0 || comp >= static_cast<int>(mt.components.size()))
+    return std::nullopt;
+  return BondSite{type, mt.components[comp].name};
+}
+
+// Add a bond between `a` and `b` to `graph`, both ways; true if it was new.
+bool add_bond_edge(BondGraph& graph, const BondSite& a, const BondSite& b) {
+  bool const grew = graph.edges[a].insert(b).second;
+  graph.edges[b].insert(a);
+  return grew;
+}
+
+// The bonds between molecules that `model` as loaded can make: every bond a
+// seed species holds between two of its molecules, and every AddBond of a
+// rule between two.  BNG2 writes an AddBond for every bond a rule makes, a
+// synthesized molecule's included, so a complex the model makes from its
+// seeds holds no other kind of bond.
+BondGraph model_bond_graph(const Model& model) {
+  BondGraph graph;
+  // Seed bonds, resolved as the engine resolves them when it builds the
+  // seeds (Engine::Impl::resolve_seed_template): a component by its name's
+  // occurrence in the type, an index past the species' own list as the
+  // type's.  A bond the engine drops is not made, so it is left out here
+  // too.
+  for (const auto& sp : model.initial_species) {
+    std::vector<std::vector<int>> maps;
+    maps.reserve(sp.molecules.size());
+    for (const auto& m : sp.molecules)
+      maps.push_back(m.type_index >= 0 &&
+                             m.type_index < static_cast<int>(model.molecule_types.size())
+                         ? seed_component_mapping(m, model.molecule_types[m.type_index])
+                         : std::vector<int>{});
+    auto end = [&](int mi, int ci) -> std::optional<BondSite> {
+      if (mi < 0 || mi >= static_cast<int>(sp.molecules.size()) || ci < 0)
+        return std::nullopt;
+      int const local = ci < static_cast<int>(maps[mi].size()) ? maps[mi][ci] : ci;
+      return bond_site(model, sp.molecules[mi].type_index, local);
+    };
+    for (const auto& b : sp.bonds) {
+      if (b.mol_a == b.mol_b)
+        continue; // a bond within one molecule joins no second one
+      auto a = end(b.mol_a, b.comp_a);
+      auto c = end(b.mol_b, b.comp_b);
+      if (a && c)
+        add_bond_edge(graph, *a, *c);
+    }
+  }
+  for (const auto& rule : model.rules) {
+    // One end of an AddBond: which molecule it is on (a reactant pattern
+    // molecule, or a product molecule the rule adds) and its site.
+    using End = std::pair<std::pair<int, int>, std::optional<BondSite>>;
+    auto end = [&](int flat, int product_mol, int product_comp) -> End {
+      if (flat >= 0) {
+        int const mi = rule.reactant_pattern.mol_of_flat(flat);
+        if (mi < 0)
+          return {{0, -1}, std::nullopt};
+        const auto& pm = rule.reactant_pattern.molecules[mi];
+        const auto& pc = pm.components[flat - rule.reactant_pattern.flat_index(mi, 0)];
+        return {{0, mi}, bond_site(model, pm.type_index, pc.comp_type_index)};
+      }
+      if (product_mol < 0 || product_mol >= static_cast<int>(rule.product_pattern.molecules.size()))
+        return {{1, -1}, std::nullopt};
+      return {
+          {1, product_mol},
+          bond_site(model, rule.product_pattern.molecules[product_mol].type_index, product_comp)};
+    };
+    for (const auto& op : rule.operations) {
+      if (op.type != OpType::AddBond)
+        continue;
+      End const a = end(op.comp_flat_a, op.product_mol_a, op.product_comp_a);
+      End const b = end(op.comp_flat_b, op.product_mol_b, op.product_comp_b);
+      if (!a.second || !b.second) {
+        if (graph.unresolved.empty())
+          graph.unresolved = "rule '" + rule.id +
+                             "' makes a bond RM could not place on two "
+                             "components, so RM cannot tell which molecules it joins";
+        continue;
+      }
+      if (a.first != b.first) // a bond within one molecule joins no second one
+        add_bond_edge(graph, *a.second, *b.second);
+    }
+  }
+  return graph;
+}
+
+// 'id' (name) of a MatchOnce slot's rule, or 'id' where the two are one.
+std::string rule_label(const MatchOnceSlot& slot) {
+  std::string out = "'" + slot.rule_id + "'";
+  if (!slot.rule_name.empty() && slot.rule_name != slot.rule_id)
+    out += " (" + slot.rule_name + ")";
+  return out;
+}
+
+// A bond between molecules a session brings in, as two sites.
+using BondEdge = std::pair<BondSite, BondSite>;
+
+// `graph` grown by the bonds `extra`, or nothing when they add no kind of
+// bond it lacks.  Throws if the grown graph would let a complex hold two
+// matches of a MatchOnce reactant `graph` does not (#153): one RM ran at
+// load because no complex could.  `what` names the call, for the message.
+//
+// `graph` is what the session can already make: the model's own bonds and
+// every kind a species added before brought in.  Checking against the model
+// alone would miss two species that are each harmless but that a rule's
+// bond can join into a chain from one match to a second.
+std::optional<BondGraph> admit_match_once_bonds(const Model& model, const BondGraph& graph,
+                                                const std::vector<BondEdge>& extra,
+                                                const std::string& what) {
+  if (model.match_once_slots.empty() || extra.empty())
+    return std::nullopt;
+  BondGraph more = graph;
+  bool grew = false;
+  for (const auto& [a, b] : extra)
+    grew |= add_bond_edge(more, a, b);
+  if (!grew)
+    return std::nullopt;
+  std::string found;
+  for (const auto& slot : model.match_once_slots) {
+    if (!match_once_reason(model.molecule_types, slot, graph).empty())
+      continue; // refused at load already
+    std::string const why = match_once_reason(model.molecule_types, slot, more);
+    if (!why.empty())
+      found += (found.empty() ? "" : "; ") + ("rule " + rule_label(slot) + ", MatchOnce reactant " +
+                                              slot.pattern_text + ": " + why);
+  }
+  if (!found.empty())
+    throw std::runtime_error(
+        what +
+        " holds a kind of bond between two molecules that no seed species or rule of the "
+        "model makes, and no species added earlier in the session holds, so a complex could "
+        "then hold two placements of a MatchOnce reactant's reaction center, where BNG2 makes "
+        "one reaction per species and RM would count one per placement: " +
+        found);
+  return more;
+}
+
+// The bonds between two molecules of the species pattern `pat`.
+std::vector<BondEdge> pattern_bond_edges(const Model& model, const Pattern& pat) {
+  std::vector<BondEdge> out;
+  auto site = [&](int flat) -> std::optional<BondSite> {
+    int const mi = pat.mol_of_flat(flat);
+    if (mi < 0)
+      return std::nullopt;
+    const auto& pm = pat.molecules[mi];
+    return bond_site(model, pm.type_index,
+                     pm.components[flat - pat.flat_index(mi, 0)].comp_type_index);
+  };
+  for (const auto& b : pat.bonds) {
+    if (pat.mol_of_flat(b.comp_flat_a) == pat.mol_of_flat(b.comp_flat_b))
+      continue;
+    auto a = site(b.comp_flat_a);
+    auto c = site(b.comp_flat_b);
+    if (a && c)
+      out.emplace_back(*a, *c);
+  }
+  return out;
+}
+
 // ---- eBNGL energy-rule expansion helpers ----------------------------------
 // Support for `Arrhenius` energy rate laws: at model load, each energy rule
 // is expanded into a finite set of conventional rules with pre-computed rate
@@ -2005,6 +2361,9 @@ Model load_model(const std::string& xml_path,
           if (!qty.empty())
             pat.quantity = std::stoi(qty);
 
+          // `{MatchOnce}` (issue #165).
+          pat.match_once = xml_flag_set(opt_attr(pn, "matchOnce"));
+
           obs.patterns.push_back(std::move(pat));
         }
       }
@@ -2111,8 +2470,8 @@ Model load_model(const std::string& xml_path,
           auto& et = gf.expression_text;
           // Two BNG2 emit conventions for the lookup-result sentinel:
           //   - BNG2 2.9.3 (uppercase TFUN()):   "__TFUN__VAL__" (13 chars)
-          //   - BNG2 dev / fix-tfun-has-tfuns-reset (lowercase tfun()):
-          //                                      "__TFUN_VAL__"  (12 chars)
+          //   - BNG2 2.9.5, and the dev branch fix-tfun-has-tfuns-reset it
+          //     came from (lowercase tfun()):    "__TFUN_VAL__"  (12 chars)
           // Try the longer form first so we don't half-substitute it.
           for (const auto& [sentinel, slen] :
                std::initializer_list<std::pair<const char*, std::size_t>>{
@@ -2218,8 +2577,8 @@ Model load_model(const std::string& xml_path,
       auto ep_id = opt_attr(epn, "id");
       auto ep_expr = opt_attr(epn, "expression");
       double const energy = resolve_cached(ep_expr, load_eval, load_eval_ids);
-      // The graph lives under a <Pattern> child (BNG 2.9.3) or, in older
-      // emit conventions, directly as <ListOfMolecules>/<ListOfBonds>.
+      // The graph lives under a <Pattern> child (BNG 2.9.3 and 2.9.5) or, in
+      // older emit conventions, directly as <ListOfMolecules>/<ListOfBonds>.
       auto* pat_node = find_child(epn, "Pattern");
       std::unordered_map<std::string, std::pair<int, int>> ep_id_map;
       const Pattern pat = parse_pattern(pat_node != nullptr ? *pat_node : epn, model, &ep_id_map);
@@ -2259,6 +2618,11 @@ Model load_model(const std::string& xml_path,
       // Reactant patterns
       auto* rp_list = find_child(rrn, "ListOfReactantPatterns");
       int rp_count = 0;
+      // One flag per reactant pattern: 1 = MatchOnce.  BNG2 writes the
+      // attribute on the ReactantPattern; NFsim also reads it on the
+      // ReactionRule, as a default each pattern's own attribute overrides.
+      std::vector<char> rp_match_once;
+      bool const rule_match_once = xml_flag_set(opt_attr(rrn, "matchOnce"));
       if (rp_list) {
         for (auto& rpn : rp_list->children) {
           if (rpn.name != "ReactantPattern")
@@ -2267,6 +2631,12 @@ Model load_model(const std::string& xml_path,
           rule.reactant_pattern_starts.push_back(mol_offset);
 
           // Register ReactantPattern ID → first molecule in this pattern
+          std::string const rp_match_once_attr = opt_attr(rpn, "matchOnce");
+          rp_match_once.push_back(
+              (rp_match_once_attr.empty() ? rule_match_once : xml_flag_set(rp_match_once_attr))
+                  ? 1
+                  : 0);
+
           auto rp_id = opt_attr(rpn, "id");
           if (!rp_id.empty()) {
             reactant_id_map[rp_id] = {mol_offset, -1};
@@ -2369,33 +2739,123 @@ Model load_model(const std::string& xml_path,
       // Operations
       auto* ops_node = find_child(rrn, "ListOfOperations");
       if (ops_node) {
+        // An operation that names nothing its rule holds would be dropped,
+        // in whole or in part, and the rule would run doing other than the
+        // XML says, so it is malformed XML, refused like a missing
+        // attribute.  BNG2 never writes one, except the state "?" below.
+        auto attr = [](const std::string& name, const std::string& value) {
+          std::string out = name;
+          out += "=\"";
+          out += value;
+          out += '"';
+          return out;
+        };
+        auto bad_op = [&](const XmlNode& opn, const std::string& attrs, const std::string& why) {
+          std::string msg = "XML: rule '";
+          msg += rule.id;
+          msg += '\'';
+          if (rule.name != rule.id) {
+            msg += " (";
+            msg += rule.name;
+            msg += ')';
+          }
+          msg += ": <";
+          msg += opn.name;
+          if (!attrs.empty()) {
+            msg += ' ';
+            msg += attrs;
+          }
+          msg += "> ";
+          msg += why;
+          return std::runtime_error(msg);
+        };
+        // The component a reactant id names, or nothing: the id may name a
+        // molecule or a pattern, or nothing in the rule at all.
+        auto reactant_component = [&](const std::string& id) -> const std::pair<int, int>* {
+          auto it = reactant_id_map.find(id);
+          return it != reactant_id_map.end() && it->second.second >= 0 ? &it->second : nullptr;
+        };
+        auto product_component = [&](const std::string& id) -> const std::pair<int, int>* {
+          auto it = product_id_map.find(id);
+          return it != product_id_map.end() && it->second.second >= 0 ? &it->second : nullptr;
+        };
+        // The product molecules the <Add> operations read so far make: the
+        // only ones an AddBond may name by a product id, since the engine
+        // resolves such an end through an Add that has already run.  BNG2
+        // writes every Add before every AddBond.
+        std::set<int> added;
+        // Why an AddBond end that names product component `comp` of product
+        // molecule `mol`, which no earlier Add makes, is malformed.
+        auto product_end_problem = [&](int mol, int comp) {
+          const auto& pm = rule.product_pattern.molecules[mol];
+          int const flat = rule.product_pattern.flat_index(mol, comp);
+          if (std::find(rule.reactant_to_product_map.begin(), rule.reactant_to_product_map.end(),
+                        flat) != rule.reactant_to_product_map.end())
+            return std::string("names a product component the rule maps from a reactant, which "
+                               "BNG2 names by its reactant id");
+          if (std::find(rule.reactant_mol_to_product_mol.begin(),
+                        rule.reactant_mol_to_product_mol.end(),
+                        mol) != rule.reactant_mol_to_product_mol.end())
+            // BNG2 writes this for `A%1(x) + B(a) -> A%1(x,y!1).B(a!1)`, and
+            // its network binds A(x), the component the reactant names
+            // (RuleWorld/bionetgen#369).
+            return "names " + pm.type_name + "(" + pm.components[comp].name +
+                   "), which the product lists and its labeled reactant does not (or lists "
+                   "fewer of): BNG2 writes this for a rule such as A%1(x) + B(a) -> "
+                   "A%1(x,y!1).B(a!1), and its network then does not make the bond the rule "
+                   "writes. List the component on the reactant too";
+          return std::string("names a component of a product molecule no earlier <Add> of the "
+                             "rule makes");
+        };
         for (auto& opn : ops_node->children) {
           RuleOp op;
 
           if (opn.name == "StateChange") {
             op.type = OpType::StateChange;
             auto site = need_attr(opn, "site");
-            auto sit = reactant_id_map.find(site);
-            if (sit != reactant_id_map.end() && sit->second.second >= 0) {
-              op.comp_flat =
-                  rule.reactant_pattern.flat_index(sit->second.first, sit->second.second);
-            }
+            const auto* at = reactant_component(site);
+            if (at == nullptr)
+              throw bad_op(opn, attr("site", site),
+                           "names no component of the rule's reactant patterns");
+            op.comp_flat = rule.reactant_pattern.flat_index(at->first, at->second);
             op.new_state = need_attr(opn, "finalState");
-            if (op.new_state == "PLUS") {
-              op.is_increment = true;
+            const auto& pm = rule.reactant_pattern.molecules[at->first];
+            const auto& pc = pm.components[at->second];
+            std::string const comp_text = pm.type_name + "(" + pc.name + ")";
+            std::string const attrs = attr("site", site) + " " + attr("finalState", op.new_state);
+            int declared_states = 0;
+            if (pm.type_index >= 0 && pc.comp_type_index >= 0)
+              declared_states = static_cast<int>(model.molecule_types[pm.type_index]
+                                                     .components[pc.comp_type_index]
+                                                     .allowed_states.size());
+            if (op.new_state == "PLUS" || op.new_state == "MINUS") {
+              // NFsim's increment and decrement, through the declared states.
+              if (declared_states == 0)
+                throw bad_op(opn, attrs,
+                             "steps the state of " + comp_text +
+                                 ", which declares no states to step through (RM reads PLUS and "
+                                 "MINUS as the steps, as NFsim does)");
+              (op.new_state == "PLUS" ? op.is_increment : op.is_decrement) = true;
               op.new_state = "";
-            } else if (op.new_state == "MINUS") {
-              op.is_decrement = true;
-              op.new_state = "";
+            } else if (op.new_state == "?") {
+              // BNG2 writes this for a product component written `s~?` where
+              // the reactant writes `s` or `s~u`, not `s~?`, and its network
+              // then holds species whose component is in the state "?",
+              // which the type does not declare (RuleWorld/bionetgen#368).
+              throw bad_op(opn, attrs,
+                           "sets " + comp_text +
+                               " to no declared state: BNG2 writes this for a product "
+                               "component written ~? where the reactant gives it no ~?, and "
+                               "makes species in a state \"?\" the type does not declare. "
+                               "Write the product component as the reactant writes it, or give "
+                               "it one of the states its type declares");
             } else {
-              // Resolve state index
-              if (sit != reactant_id_map.end()) {
-                auto& pm = rule.reactant_pattern.molecules[sit->second.first];
-                auto& pc = pm.components[sit->second.second];
-                if (pm.type_index >= 0 && pc.comp_type_index >= 0)
-                  op.new_state_index = model.molecule_types[pm.type_index].state_index(
-                      pc.comp_type_index, op.new_state);
-              }
+              if (pm.type_index >= 0 && pc.comp_type_index >= 0)
+                op.new_state_index = model.molecule_types[pm.type_index].state_index(
+                    pc.comp_type_index, op.new_state);
+              if (op.new_state_index < 0)
+                throw bad_op(opn, attrs,
+                             "names a state the component " + comp_text + " does not declare");
             }
             rule.operations.push_back(std::move(op));
 
@@ -2403,36 +2863,37 @@ Model load_model(const std::string& xml_path,
             op.type = OpType::AddBond;
             auto s1 = need_attr(opn, "site1");
             auto s2 = need_attr(opn, "site2");
+            if (s1 == s2)
+              throw bad_op(opn, attr("site1", s1) + " " + attr("site2", s2),
+                           "bonds a component to itself");
             // Try reactant pattern first, then product pattern
-            auto rit1 = reactant_id_map.find(s1);
-            auto rit2 = reactant_id_map.find(s2);
-            if (rit1 != reactant_id_map.end() && rit1->second.second >= 0)
-              op.comp_flat_a =
-                  rule.reactant_pattern.flat_index(rit1->second.first, rit1->second.second);
-            if (rit2 != reactant_id_map.end() && rit2->second.second >= 0)
-              op.comp_flat_b =
-                  rule.reactant_pattern.flat_index(rit2->second.first, rit2->second.second);
+            if (const auto* at = reactant_component(s1))
+              op.comp_flat_a = rule.reactant_pattern.flat_index(at->first, at->second);
+            if (const auto* at = reactant_component(s2))
+              op.comp_flat_b = rule.reactant_pattern.flat_index(at->first, at->second);
             // If a site is on a product-pattern molecule (newly added),
             // store the product mol index and the molecule-TYPE component
             // index (not the pattern-local index) for fire-time resolution.
             if (op.comp_flat_a < 0) {
-              auto pit = product_id_map.find(s1);
-              if (pit != product_id_map.end()) {
-                op.product_mol_a = pit->second.first;
-                // Convert pattern comp index → type comp index
-                auto& ppmc = rule.product_pattern.molecules[pit->second.first]
-                                 .components[pit->second.second];
-                op.product_comp_a = ppmc.comp_type_index;
-              }
+              const auto* at = product_component(s1);
+              if (at == nullptr)
+                throw bad_op(opn, attr("site1", s1), "names no component of the rule's patterns");
+              if (added.count(at->first) == 0)
+                throw bad_op(opn, attr("site1", s1), product_end_problem(at->first, at->second));
+              op.product_mol_a = at->first;
+              // Convert pattern comp index → type comp index
+              op.product_comp_a =
+                  rule.product_pattern.molecules[at->first].components[at->second].comp_type_index;
             }
             if (op.comp_flat_b < 0) {
-              auto pit = product_id_map.find(s2);
-              if (pit != product_id_map.end()) {
-                op.product_mol_b = pit->second.first;
-                auto& ppmc = rule.product_pattern.molecules[pit->second.first]
-                                 .components[pit->second.second];
-                op.product_comp_b = ppmc.comp_type_index;
-              }
+              const auto* at = product_component(s2);
+              if (at == nullptr)
+                throw bad_op(opn, attr("site2", s2), "names no component of the rule's patterns");
+              if (added.count(at->first) == 0)
+                throw bad_op(opn, attr("site2", s2), product_end_problem(at->first, at->second));
+              op.product_mol_b = at->first;
+              op.product_comp_b =
+                  rule.product_pattern.molecules[at->first].components[at->second].comp_type_index;
             }
             rule.operations.push_back(std::move(op));
 
@@ -2440,14 +2901,27 @@ Model load_model(const std::string& xml_path,
             op.type = OpType::DeleteBond;
             auto s1 = need_attr(opn, "site1");
             auto s2 = need_attr(opn, "site2");
-            auto it1 = reactant_id_map.find(s1);
-            auto it2 = reactant_id_map.find(s2);
-            if (it1 != reactant_id_map.end() && it1->second.second >= 0)
-              op.comp_flat_a =
-                  rule.reactant_pattern.flat_index(it1->second.first, it1->second.second);
-            if (it2 != reactant_id_map.end() && it2->second.second >= 0)
-              op.comp_flat_b =
-                  rule.reactant_pattern.flat_index(it2->second.first, it2->second.second);
+            const auto* at1 = reactant_component(s1);
+            if (at1 == nullptr)
+              throw bad_op(opn, attr("site1", s1),
+                           "names no component of the rule's reactant patterns");
+            const auto* at2 = reactant_component(s2);
+            if (at2 == nullptr)
+              throw bad_op(opn, attr("site2", s2),
+                           "names no component of the rule's reactant patterns");
+            op.comp_flat_a = rule.reactant_pattern.flat_index(at1->first, at1->second);
+            op.comp_flat_b = rule.reactant_pattern.flat_index(at2->first, at2->second);
+            // The engine breaks whatever bond site1 holds, so a pair the
+            // pattern does not bond would break some other bond.
+            if (std::none_of(
+                    rule.reactant_pattern.bonds.begin(), rule.reactant_pattern.bonds.end(),
+                    [&](const PatternBond& b) {
+                      return (b.comp_flat_a == op.comp_flat_a && b.comp_flat_b == op.comp_flat_b) ||
+                             (b.comp_flat_a == op.comp_flat_b && b.comp_flat_b == op.comp_flat_a);
+                    }))
+              throw bad_op(opn, attr("site1", s1) + " " + attr("site2", s2),
+                           "names two components the rule's reactant pattern does not bond to "
+                           "each other");
             // Parse ensureConnected: when "1", the bond break must leave
             // both molecules in the same complex (ring-bond-only unbinding).
             auto ec = opn.attributes.find("ensureConnected");
@@ -2460,14 +2934,38 @@ Model load_model(const std::string& xml_path,
             auto add_id = need_attr(opn, "id");
             // Find the molecule in product pattern
             auto pit = product_id_map.find(add_id);
-            if (pit != product_id_map.end()) {
-              op.add_product_mol_idx = pit->second.first;
-              auto& prod_mol = rule.product_pattern.molecules[pit->second.first];
-              op.add_spec.type_index = prod_mol.type_index;
-              for (auto& pc : prod_mol.components) {
-                if (!pc.required_state.empty() && pc.required_state_index >= 0)
-                  op.add_spec.comp_states.emplace_back(pc.comp_type_index, pc.required_state_index);
-              }
+            if (pit == product_id_map.end() || pit->second.second >= 0)
+              throw bad_op(opn, attr("id", add_id),
+                           "names no molecule of the rule's product patterns");
+            if (std::find(rule.reactant_mol_to_product_mol.begin(),
+                          rule.reactant_mol_to_product_mol.end(),
+                          pit->second.first) != rule.reactant_mol_to_product_mol.end())
+              throw bad_op(opn, attr("id", add_id),
+                           "names a product molecule the rule maps from a reactant, not one it "
+                           "makes");
+            if (!added.insert(pit->second.first).second)
+              throw bad_op(opn, attr("id", add_id),
+                           "adds a product molecule an earlier <Add> of the rule adds");
+            op.add_product_mol_idx = pit->second.first;
+            auto& prod_mol = rule.product_pattern.molecules[pit->second.first];
+            op.add_spec.type_index = prod_mol.type_index;
+            for (auto& pc : prod_mol.components) {
+              // A component its type does not declare would leave an
+              // AddBond to it at type component -1.
+              if (pc.comp_type_index < 0)
+                throw bad_op(opn, attr("id", add_id),
+                             "makes " + prod_mol.type_name + " with a component " +
+                                 prod_mol.type_name + "(" + pc.name +
+                                 ") its type does not declare");
+              // BNG2 refuses to make a molecule in a wildcard or undeclared
+              // state ("May not use wildcard for component state in species").
+              if (!pc.required_state.empty() && pc.required_state_index < 0)
+                throw bad_op(opn, attr("id", add_id),
+                             "makes " + prod_mol.type_name + " with " + prod_mol.type_name + "(" +
+                                 pc.name + ") in the state \"" + pc.required_state +
+                                 "\", which its type does not declare");
+              if (!pc.required_state.empty() && pc.required_state_index >= 0)
+                op.add_spec.comp_states.emplace_back(pc.comp_type_index, pc.required_state_index);
             }
             rule.operations.push_back(std::move(op));
 
@@ -2488,9 +2986,17 @@ Model load_model(const std::string& xml_path,
             op.delete_connected = names_pattern && del_mols != "1";
             op.delete_requires_product_count = !names_pattern && del_mols != "1";
             auto dit = reactant_id_map.find(del_id);
-            if (dit != reactant_id_map.end())
-              op.delete_pattern_mol_idx = dit->second.first;
+            if (dit == reactant_id_map.end() || dit->second.second >= 0)
+              throw bad_op(opn, attr("id", del_id),
+                           "names no molecule or pattern of the rule's reactant patterns");
+            op.delete_pattern_mol_idx = dit->second.first;
             rule.operations.push_back(std::move(op));
+          } else if (opn.name != "ChangeCompartment") {
+            // ChangeCompartment needs compartments, which RM reports as
+            // unsupported on their own.
+            throw bad_op(opn, "",
+                         "is not an operation RM knows: BNG2 writes StateChange, AddBond, "
+                         "DeleteBond, Add, Delete and ChangeCompartment");
           }
         }
       }
@@ -2550,6 +3056,10 @@ Model load_model(const std::string& xml_path,
           }
         }
       }
+
+      // Before the rate law: an Arrhenius rule leaves the loop there.
+      std::size_t const first_match_once_slot = model.match_once_slots.size();
+      record_match_once_slots(rule, rp_match_once, model);
 
       // Rate law
       auto* rl_node = find_child(rrn, "RateLaw");
@@ -2826,6 +3336,7 @@ Model load_model(const std::string& xml_path,
       //     transforms, *inside* the law rather than on the finished
       //     propensity, since the law is not linear in it (issue #37)
 
+      add_rate_tag_centers(rule, first_match_once_slot, model);
       model.rules.push_back(std::move(rule));
       // An Arrhenius rule on the exact path split by class runs as one rule
       // per class (ArrheniusExact::split), each the rule itself.
@@ -3003,6 +3514,29 @@ Model load_model(const std::string& xml_path,
     // verdict only chose a path and is not safe now that a missing
     // observable would suppress a rescan.  Nothing in the corpora writes
     // one: a cyclic function chain has no value to evaluate at all.
+    // The model symbols the engine's evaluator gives a slot of their own
+    // (Engine::Impl::init_eval_layout): every parameter, observable and
+    // function.  A call of one of these is that slot's value, its argument
+    // list unread (expr::strip_slot_call_args).  The evaluator's layout
+    // also holds the clock alias `t` and each TFUN's `__tfun_NAME__`; the
+    // walk can leave both out, since the loader writes the TFUN name bare,
+    // never called, and `t(...)` reads the clock whether or not its
+    // argument list is dropped.  A model symbol named `t` takes the alias's
+    // slot, and the bare word is then that symbol rather than the clock;
+    // one named `time` likewise takes the bare `time`, which is otherwise
+    // the evaluator's zero-argument built-in, the clock again.
+    std::unordered_set<std::string> slot_names(model.parameter_names_ordered.begin(),
+                                               model.parameter_names_ordered.end());
+    for (const auto& obs : model.observables)
+      slot_names.insert(obs.name);
+    for (const auto& gf : model.functions)
+      slot_names.insert(gf.name);
+    bool const bare_t_is_clock = slot_names.count("t") == 0;
+    bool const bare_time_is_clock = slot_names.count("time") == 0;
+    auto const is_slot = [&slot_names](const std::string& ident) {
+      return slot_names.count(ident) != 0;
+    };
+
     std::unordered_map<std::string, GlobalDeps> fn_deps;
     std::unordered_set<std::string> in_progress;
     auto global_deps = [&](const std::string& fname, auto&& self) -> GlobalDeps {
@@ -3055,19 +3589,27 @@ Model load_model(const std::string& xml_path,
         }
       }
 
+      // The clock is read where the evaluator reads it, in the text it
+      // compiles: a tag inside an argument list the evaluator drops is not
+      // a reference to anything, so a local function tagged `t` -- `f(t) =
+      // k*Obs(t)` -- does not read the time, and a `t` that a model symbol
+      // owns is that symbol.  Matching tokens by name alone took both for
+      // the clock, and the rule then paid a full rescan at every event and
+      // at every node of the hazard integration that places the next one.
+      if (expr::reads_clock(expr::strip_slot_call_args(gf.expression_text, is_slot),
+                            bare_t_is_clock, bare_time_is_clock))
+        deps.time = true;
+
       for (const auto& tok : expr::collect_variables(gf.expression_text)) {
         // An observable tagged inside THIS function is per-instance and
         // already covered by the affected-molecule path; any other
         // observable reference is the system-wide count.  A parameter or
         // a builtin name matches none of the three and is constant.
-        bool const is_time = (tok == "time" || tok == "t");
         auto const oi = model.observable_index.find(tok);
         bool const is_global_obs =
             oi != model.observable_index.end() &&
             std::find(gf.local_observable_names.begin(), gf.local_observable_names.end(), tok) ==
                 gf.local_observable_names.end();
-        if (is_time)
-          deps.time = true;
         if (is_global_obs)
           deps.obs.push_back(oi->second);
         if (model.function_index.count(tok) != 0U)
@@ -3174,6 +3716,27 @@ Model load_model(const std::string& xml_path,
                "firing, which needs every energy pattern to be connected. The rule would "
                "be silently dropped. Pass --ignore-unsupported to run anyway without that "
                "rule."});
+    // MatchOnce on a transformed reactant a complex can hold twice (#153).
+    BondGraph const bond_graph = model_bond_graph(model);
+    for (const auto& slot : model.match_once_slots) {
+      std::string const why = match_once_reason(model.molecule_types, slot, bond_graph);
+      if (why.empty())
+        continue;
+      unsupported_out->push_back(
+          {Severity::Error, "ReactantPattern@matchOnce",
+           "Rule " + rule_label(slot) + " marks its reactant " + slot.pattern_text +
+               " MatchOnce, where RM may count two reactions on one complex: " + why +
+               ". BNG2 makes one reaction per species from such a reactant, at the first "
+               "match it finds, which depends on how BNG2 orders the species' molecules "
+               "and components; RM counts one per placement of the rule's reaction center "
+               "(and per molecule its rate law tags), so it would fire the rule faster on a "
+               "complex that holds two. RM runs MatchOnce on a reactant the rule leaves "
+               "unchanged or deletes whole, and on one where the rule changes no component a "
+               "type declares twice and no chain of the bonds the model can make leads from a "
+               "component the pattern does not list free to a second molecule of the type of "
+               "any molecule of the pattern the rule changes or its rate law tags. Pass "
+               "--ignore-unsupported to run anyway, counting each placement."});
+    }
     for (const auto& what : mixed_scope_observables)
       unsupported_out->push_back(
           {Severity::Warn, "Function/Expression",
@@ -3646,7 +4209,9 @@ std::vector<UnsupportedFeature> scan_unsupported(const XmlNode& model_node) {
     bool has_compartments = false;
     if (comp_list) {
       for (auto& c : comp_list->children) {
-        if (c.name == "Compartment") {
+        // BNG2 writes the element lowercase; RM used to look only for
+        // "Compartment", so it ran BNG2's compartment models with no error.
+        if (c.name == "compartment" || c.name == "Compartment") {
           has_compartments = true;
           break;
         }
@@ -3964,6 +4529,12 @@ struct RuleMonkeySimulator::Impl {
   int molecule_limit = -1;
 
   std::unique_ptr<Engine> session;
+  // The bonds between molecules the session can make (model_bond_graph,
+  // and each kind a species added at run time or a loaded state brought
+  // in), against which add_species, set_species_count and load_state
+  // refuse a species that would let a complex hold two matches of a
+  // MatchOnce reactant (#153).  Empty while the model has none.
+  BondGraph match_once_bonds;
 
   std::vector<std::string> obs_names;
   std::vector<std::string> param_names;
@@ -4725,6 +5296,8 @@ void RuleMonkeySimulator::initialize(std::uint64_t seed, double t_start) {
   auto session = std::make_unique<Engine>(impl_->model, seed, impl_->molecule_limit);
   session->initialize(t_start);
   impl_->session = std::move(session);
+  impl_->match_once_bonds =
+      impl_->model.match_once_slots.empty() ? BondGraph{} : model_bond_graph(impl_->model);
 }
 
 void RuleMonkeySimulator::step_to(double time, const CancelCallback& should_continue) {
@@ -4825,7 +5398,25 @@ void RuleMonkeySimulator::load_state(const std::string& path) {
   impl_->session.reset();
   auto session = std::make_unique<Engine>(impl_->model, 0, impl_->molecule_limit);
   session->load_state(path);
+  BondGraph base;
+  std::optional<BondGraph> grown;
+  if (!impl_->model.match_once_slots.empty()) {
+    base = model_bond_graph(impl_->model);
+    std::vector<BondEdge> bonds;
+    for (auto [type_a, comp_a, type_b, comp_b] : session->intermolecular_bonds()) {
+      auto a = bond_site(impl_->model, type_a, comp_a);
+      auto b = bond_site(impl_->model, type_b, comp_b);
+      if (!a || !b)
+        throw std::runtime_error("load_state('" + path +
+                                 "'): the saved state bonds a component its molecule type "
+                                 "does not declare");
+      bonds.emplace_back(*a, *b);
+    }
+    grown = admit_match_once_bonds(impl_->model, base, bonds,
+                                   "load_state('" + path + "'): the saved state");
+  }
   impl_->session = std::move(session);
+  impl_->match_once_bonds = grown ? std::move(*grown) : std::move(base);
 }
 
 bool RuleMonkeySimulator::has_session() const { return impl_->session != nullptr; }
@@ -4926,7 +5517,14 @@ void RuleMonkeySimulator::add_species(const std::string& pattern, int count) {
   if (!impl_->session)
     throw std::runtime_error("No active session");
   const Pattern pat = parse_species_pattern(pattern, impl_->model);
+  std::optional<BondGraph> grown;
+  if (count > 0)
+    grown = admit_match_once_bonds(impl_->model, impl_->match_once_bonds,
+                                   pattern_bond_edges(impl_->model, pat),
+                                   "add_species('" + pattern + "')");
   impl_->session->add_species(pat, count);
+  if (grown)
+    impl_->match_once_bonds = std::move(*grown);
 }
 
 void RuleMonkeySimulator::remove_species(const std::string& pattern, int count) {
@@ -4940,7 +5538,14 @@ void RuleMonkeySimulator::set_species_count(const std::string& pattern, int coun
   if (!impl_->session)
     throw std::runtime_error("No active session");
   const Pattern pat = parse_species_pattern(pattern, impl_->model);
+  std::optional<BondGraph> grown;
+  if (count > 0)
+    grown = admit_match_once_bonds(impl_->model, impl_->match_once_bonds,
+                                   pattern_bond_edges(impl_->model, pat),
+                                   "set_species_count('" + pattern + "')");
   impl_->session->set_species_count(pat, count);
+  if (grown)
+    impl_->match_once_bonds = std::move(*grown);
 }
 
 } // namespace rulemonkey

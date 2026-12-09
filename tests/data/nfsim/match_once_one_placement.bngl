@@ -1,0 +1,29 @@
+# MatchOnce on a reactant that no complex can hold twice (bngsim issue #1525,
+# RuleMonkey issue #153).
+#
+# L(r) and R(l) each have one bond site, so an L.R complex holds one match of
+# Phos's pattern, and BNG2.pl's network phosphorylates each R at k:
+# RP(t) = X0*(1 - exp(-k*t)), 786.9 at t = 500. bngsim refused this model on
+# method='rm', as it refused every MatchOnce reactant of two molecules that the
+# rule acts on, until RuleMonkey 3.14.0 read MatchOnce itself.
+begin model
+begin parameters
+  k   1e-3
+  X0  2000
+end parameters
+begin molecule types
+  L(r)
+  R(l,Y~0~P)
+end molecule types
+begin seed species
+  L(r!1).R(l!1,Y~0)  X0
+end seed species
+begin observables
+  Molecules RP R(Y~P)
+end observables
+begin reaction rules
+  Phos: {MatchOnce}L(r!1).R(l!1,Y~0) -> L(r!1).R(l!1,Y~P) k
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

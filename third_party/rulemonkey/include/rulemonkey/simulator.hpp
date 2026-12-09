@@ -278,7 +278,10 @@ public:
   int get_species_count(const std::string& pattern) const;
 
   // Instantiates `count` fresh copies of the species `pattern` into the
-  // active session's pool.  Throws if `count <= 0`.
+  // active session's pool.  Throws if `count <= 0`, and, changing nothing,
+  // if the species holds a kind of bond between two molecules that would
+  // let a complex hold two placements of the reaction center of a MatchOnce
+  // reactant the model's load ran (issue #153; docs/model_semantics.md, "MatchOnce").
   void add_species(const std::string& pattern, int count);
 
   // Removes `count` live copies of the species `pattern` from the pool.
@@ -286,7 +289,8 @@ public:
   void remove_species(const std::string& pattern, int count);
 
   // Drives the live count of species `pattern` to exactly `count`,
-  // adding or removing the difference.  Throws if `count < 0`.
+  // adding or removing the difference.  Throws if `count < 0`, and, for a
+  // positive `count`, as add_species does for a MatchOnce reactant.
   void set_species_count(const std::string& pattern, int count);
 
   // Returns the current active-session molecule count for the named imported
@@ -361,7 +365,11 @@ public:
   // and component indices, so a mismatched XML would silently produce
   // corrupt trajectories).  The schema must match exactly; non-schema
   // fields (parameter values, rate constants, seed concentrations) may
-  // differ between save and load.
+  // differ between save and load.  Throws too, as add_species does, if the
+  // saved state holds a kind of bond between two molecules that would let a
+  // complex hold two placements of the reaction center of a MatchOnce
+  // reactant the model's load ran.
+  // A load_state that throws leaves no session.
   //
   // *Important caveat*: the fingerprint covers molecule-type schema only
   // — molecule type names, component names, and allowed states.  It does
