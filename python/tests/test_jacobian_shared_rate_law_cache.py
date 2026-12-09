@@ -13,10 +13,11 @@ The five Smallbone 2013 linlog BioModels (BIOMD0000000469–473) have a biomass
 reaction with 65 reactants and 3 products. Its 5,413-character law was derived
 once for each of the 68 per-species reactions it becomes: 92% of a 29 s
 derivation that ran into the 20 s budget, so whether the model kept its analytical
-Jacobian depended on machine load. ``attach_functional_jacobian`` and the compiled
-Jacobian's reconstruction (``_codegen._functional_jacobian_groups``) now derive
-each distinct rate law once per path and hand the terms to every reaction that
-carries it.
+Jacobian depended on machine load (and on a busy enough machine it still does: the
+budget is seconds by the wall, which the last test here takes into account).
+``attach_functional_jacobian`` and the compiled Jacobian's reconstruction
+(``_codegen._functional_jacobian_groups``) now derive each distinct rate law once
+per path and hand the terms to every reaction that carries it.
 
 The caches live for one derivation of one model, so nothing in them can outlive
 its inputs. What would make them wrong is a builder that starts reading something
@@ -26,6 +27,7 @@ reaction-specific; the signature test below fails first.
 from __future__ import annotations
 
 import inspect
+import os
 import re
 import time
 from pathlib import Path
@@ -407,11 +409,17 @@ def test_only_the_rate_law_reaches_a_builder_from_the_reaction(builder, paramete
 _B469 = Path("parity_checks/rr_parity/models/BIOMD0000000469/BIOMD0000000469_url.xml")
 
 
-@pytest.mark.skipif(
+_needs_b469 = pytest.mark.skipif(
     not _B469.exists(), reason="rr_parity corpus model BIOMD0000000469 not present"
 )
-def test_biomd469_derives_its_biomass_law_once_and_keeps_its_jacobian(monkeypatch):
+
+
+@_needs_b469
+def test_biomd469_derives_its_biomass_law_once(monkeypatch):
+    """What the cache does, which no load on the machine changes: the budget is
+    off, so the derivation runs to its end however long the machine takes."""
     _clear_env(monkeypatch)
+    monkeypatch.setenv("BNGSIM_JAC_DERIV_BUDGET_S", "inf")
     m = bngsim.Model.from_sbml(str(_B469))
     rxns = m._core.functional_jacobian_context()["functional_reactions"]
     per_species = _recording(monkeypatch, "build_per_species_terms")
@@ -422,3 +430,82 @@ def test_biomd469_derives_its_biomass_law_once_and_keeps_its_jacobian(monkeypatc
     assert len(per_species["r_2584/cell"]) == 1
     assert len(per_species) == len({r["rate_expr"] for r in rxns})
     assert m.analytical_jacobian_status == "complete"
+
+
+def _load_now() -> float | None:
+    """The machine's one-minute load average, where it has one (not Windows)."""
+    try:
+        return os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return None
+
+
+def _why_the_budget_is_not_judged(
+    load: float | None, cpus: int | None, own: float, wall: float
+) -> str | None:
+    """Why a derivation that ran out of its budget says nothing about the
+    derivation, or None when it does.
+
+    The budget is seconds by the wall, and two things stretch those on a busy
+    machine. The process waits for a core, and then its own seconds fall short
+    of the wall's. Or it shares a core with another thread (hyperthreading, a
+    clock turned down), which its own seconds count in full, and only the load
+    shows: more to run than half the logical CPUs, which is every core of a
+    machine with two threads to each. Neither known, the budget is judged."""
+    if own < 0.8 * wall:
+        return (
+            f"the process had {own:.1f} s of its own in {wall:.1f} s by the wall, "
+            "so it waited for a core"
+        )
+    if load is not None and cpus and load > cpus / 2:
+        return f"the load average is {load:.1f} on {cpus} logical CPUs"
+    return None
+
+
+@pytest.mark.parametrize(
+    ("load", "cpus", "own", "wall", "says"),
+    [
+        (1.0, 12, 19.9, 20.1, None),  # a quiet machine: the derivation is slow
+        (6.0, 12, 19.9, 20.1, None),  # as much to run as cores, and no more
+        (6.1, 12, 19.9, 20.1, "load average is 6.1 on 12"),
+        (15.0, 12, 19.9, 20.1, "load average is 15.0 on 12"),  # the issue's machine
+        (1.0, 12, 16.0, 20.1, "waited for a core"),  # 16.0 of 20.1 is under 0.8
+        (1.0, 12, 16.1, 20.1, None),
+        (None, 12, 19.9, 20.1, None),  # no load average to read (Windows)
+        (None, 12, 7.0, 20.1, "waited for a core"),
+        (15.0, None, 19.9, 20.1, None),  # no count of CPUs to hold it against
+        (15.0, 0, 19.9, 20.1, None),
+    ],
+)
+def test_a_budget_that_ran_out_is_judged_unless_the_machine_was_busy(load, cpus, own, wall, says):
+    why = _why_the_budget_is_not_judged(load, cpus, own, wall)
+    assert (why is None) if says is None else (why is not None and says in why), why
+
+
+@_needs_b469
+def test_biomd469_keeps_its_jacobian_under_the_default_budget(monkeypatch):
+    """The derivation fits the 20 s it is given: the whole call takes 4.7 s on an
+    Apple M-series machine, about 13 s on a 6-core Intel one. With every core
+    asked for four times over the call took 29 s here and still kept its
+    Jacobian, and six times over the budget ran out with 2.5 s of the process's
+    own time spent. That is the machine, not the derivation, so then the budget
+    is not judged."""
+    _clear_env(monkeypatch)
+    m = bngsim.Model.from_sbml(str(_B469))
+    before = _load_now()
+    wall, own = time.perf_counter(), time.process_time()
+    kept = m.prepare_analytical_jacobian()
+    own, wall = time.process_time() - own, time.perf_counter() - wall
+    if kept:
+        assert m.analytical_jacobian_status == "complete"
+        return
+    decline = m.analytical_jacobian_decline
+    assert decline is not None and decline["kind"] == "budget", m.analytical_jacobian_status
+    loads = [x for x in (before, _load_now()) if x is not None]
+    why = _why_the_budget_is_not_judged(max(loads, default=None), os.cpu_count(), own, wall)
+    if why is not None:
+        pytest.skip(f"the budget is not judged on a busy machine: {why}")
+    pytest.fail(
+        f"{m.analytical_jacobian_status} ({own:.1f} s of the process's own time, "
+        f"{wall:.1f} s by the wall, load average {loads})"
+    )

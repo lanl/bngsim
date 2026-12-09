@@ -612,6 +612,13 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
     # this is the category that rots silently, so it matches the exact phrasings
     # in use rather than a blanket "not found".
     ("not present", _ANYWHERE, "optional fixture absent from this checkout"),
+    (
+        "the budget is not judged on a busy machine",
+        _ANYWHERE,
+        "issue #2252: a derivation budget is seconds by the wall, so on a machine with "
+        "more to run than cores it runs out whatever the derivation costs; the test "
+        "fails a budget that ran out on a quiet machine",
+    ),
     ("not found", _ANYWHERE, "optional fixture absent from this checkout"),
     ("not available", _ANYWHERE, "optional fixture absent from this checkout"),
 )
