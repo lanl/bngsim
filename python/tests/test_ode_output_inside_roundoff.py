@@ -102,3 +102,53 @@ def test_a_grid_whose_times_round_together_keeps_rows_that_are_right():
     elapsed = np.asarray(r.time) - 1e15
     assert len(set(elapsed.tolist())) < len(elapsed)
     np.testing.assert_allclose(np.asarray(r.species)[:, 0], np.exp(-elapsed), rtol=0, atol=3e-6)
+
+
+def _dosed(t_dose: float) -> str:
+    # Molecules, hours: a ligand bolus on a measured time binds a receptor at
+    # kon·R = 360 per hour.
+    return (
+        "species L = 0, R = 1e4, C = 0; kon = 3.6e-2; koff = 36; "
+        "J1: L + R -> C; kon*L*R; J2: C -> L + R; koff*C; "
+        f"E1: at time >= {t_dose}: L = 1e6;"
+    )
+
+
+@pytest.mark.parametrize(("t_dose", "t_end", "n_points"), [(0.3, 1.0, 11), (47.9, 48.0, 481)])
+def test_a_sample_a_double_after_a_dose_keeps_its_row(t_dose, t_end, n_points):
+    # A plotting grid merged with the measured times (np.union1d) holds both
+    # 0.3 and 0.1 * 3 = 0.30000000000000004. The run restarts on the dose, and
+    # the next sample is a double later: C moves by kon·L·R times that gap,
+    # 2e-8 of the 1e4 it reaches at the first dose and 2.6e-6 at the second,
+    # past its weight of atol alone where it stands at 0, but 2e-12 and 2.6e-10
+    # of the model's time scale. The row there is the run's, as on main.
+    grid = np.linspace(0.0, t_end, n_points)
+    times = np.union1d(grid, [t_dose])
+    i = int(np.searchsorted(times, t_dose))
+    assert 0.0 < times[i + 1] - times[i] < 1e-14
+    r = _sim(_dosed(t_dose)).run(sample_times=list(times), start="initial")
+    s = np.asarray(r.species)
+    np.testing.assert_array_equal(s[i], [1e6, 1e4, 0.0])
+    assert s[i + 1, 2] < 1e-5
+    # Every other row is the run's on the grid alone.
+    on_grid = np.asarray(
+        _sim(_dosed(t_dose)).run(sample_times=list(grid), start="initial").species
+    )
+    np.testing.assert_allclose(np.delete(s, i + 1, axis=0), on_grid, rtol=1e-5, atol=1e-3)
+
+
+def test_an_output_inside_the_band_after_a_step_where_the_model_moves_is_refused():
+    # The cold loop's other exit: a delayed bolus executes 32 before an output
+    # at 1e17, where the doubles are 16 apart, and the row there was the state
+    # the bolus left, A = 1 and B = 0, where B is 1 - e^-32.
+    text = (
+        "species A = 0, B = 0; k = 1; J1: A -> B; k*A; "
+        "E1: at 2048 after (time >= 1e17 + 2048): A = 1;"
+    )
+    t0 = 1e17
+    with pytest.raises(bngsim.UsageError, match="CVODE cannot integrate over") as info:
+        _sim(text).run(sample_times=[t0, t0 + 4096 + 32, t0 + 8192], start="initial")
+    assert info.value.code == "usage.span_out_of_reach"
+    # 64 after it, outside the band, the output is integrated to.
+    r = _sim(text).run(sample_times=[t0, t0 + 4096 + 64, t0 + 8192], start="initial")
+    np.testing.assert_allclose(np.asarray(r.species)[1:, 1], 1.0, rtol=1e-6)

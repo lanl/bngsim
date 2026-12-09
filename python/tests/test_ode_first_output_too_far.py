@@ -51,6 +51,9 @@ def _refused(call):
         # The issue's case: B = 0 and A + B = 0 on main, with no error.
         (DECAY, {"t_span": (0.0, 1e100), "n_points": 5}, {}),
         (DECAY, {"sample_times": [0.0, 2.5e99, 5e99, 1e100]}, {}),
+        # A first sample the loops take as reached, inside CVODE's band of the
+        # start: the first step is still sized from the far one.
+        (DECAY, {"sample_times": [0.0, 1e-200, 2.5e99, 5e99, 1e100]}, {}),
         (CLOCK, {"t_span": (0.0, 1e100), "n_points": 5}, {}),
         (EVENT, {"t_span": (0.0, 1e100), "n_points": 5}, {}),
         (DECAY, {"t_span": (0.0, 1e100), "n_points": 5}, {"sensitivity_params": ["k"]}),
@@ -62,6 +65,7 @@ def _refused(call):
     ids=[
         "grid",
         "sample times",
+        "a first sample inside the band",
         "a model that reads the clock",
         "the event loop",
         "with sensitivities",

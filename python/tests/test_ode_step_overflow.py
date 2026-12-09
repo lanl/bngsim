@@ -102,6 +102,8 @@ OVERFLOWS = [
     pytest.param(READS_THE_CLOCK, 1.0, EARLY, id="it, reading the clock"),
     pytest.param("k", 0.0, _span(0.0, 1e306), id="a model at rest"),
     pytest.param("k", 0.0, _span(-7e307, 0.0), id="a model at rest, toward 0"),
+    # At rest it has no time scale for #1943 to refuse its first output by.
+    pytest.param("k", 0.0, _span(1e308, 1.7e308), id="a model at rest, moved onto (0, 7e307)"),
 ]
 
 
