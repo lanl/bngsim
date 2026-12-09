@@ -108,7 +108,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 | A Michaelis-Menten law, or a local function read on one molecule (`A%x()`), on a whole-complex deletion that may match twice in a complex | refused (below) | runs |
 | `MatchOnce` on a reactant the rule acts on that may match twice in a complex | runs | refused (below) |
 | A local function tagged on a molecule the rule does not change, where a complex may hold two such molecules for one place the rule acts | refused (below) | refused (below) |
-| A rate law that is one local function of two tags, `f(x,y)` or `fA(x)*fB(y)` | refused | refused (below) |
+| A rate law of two local-function arguments: `f(x,y)`, `fA(x)*fB(y)`, or a `FunctionProduct` | fails when the run starts, except the forms below | refused, except a `FunctionProduct` with one tag in each of two reactants (below) |
 
 NFsim also refuses any rate-law type it does not implement, such as `Hill` or
 `Sat`: it implements `Ele`, `MM` and function rate laws only. Energy patterns
@@ -257,7 +257,7 @@ complexes at t = 0.5, with f = k). Both engines refuse such a rule.
 The tagged molecule is fixed when a chain of the pattern's bonds reaches it from
 a changed molecule, and each bond leaves a component its molecule type declares
 once, a component the rule changes, or one whose other copies the pattern lists
-free (`A(b!1,b,s~0).B%x(a!1)`) or the rule changes
+free (`A(b!1,b,s~0).B%x(a!1)`) or fixed in the same way
 (`R%x(s!1).L(s!1,s!2).T(s!2)`, where the rule breaks the bond on L's other s).
 A tagged molecule joined to the pattern only by `.`, or reached through any
 other component declared twice, is refused. The test reads only the patterns
@@ -282,15 +282,25 @@ changes 393.5, and NFsim refuses it. Writing a changed molecule first,
 `%x:A(b!1,s~0).B(a!1)` or `B(a!2,s~0).D(a!1,b!2).A%x(c!1)`, runs on both
 engines at the network's rate.
 
-**A local function of two tags.** BNG2.pl writes a rate law such as
-`fA(x)*fB(y)`, like `f(x,y)`, as one function of two tags. RuleMonkey runs such
-a rule at about half the network's rate, with no error:
-`A(b)%x + B(a)%y -> A(b!1).B(a!1) fA(x)*fB(y)` bound 282.5 of 1,000 pairs at
-t = 2 where the network binds 444.4, and the other models of this form in
-bngsim's and NFsim's tests ran as low. RuleMonkey refuses it, and NFsim refuses
-any local function of more than one argument. Written as
-`FunctionProduct("fA(x)","fB(y)")`, a product of two one-tag functions, the law
-runs at the network's rate on both engines.
+**Rate laws of two local-function arguments.** BNG2.pl writes a rate law such
+as `fA(x)*fB(y)`, like `f(x,y)`, as one function of two tags. RuleMonkey runs
+such a rule at about half the network's rate, with no error:
+`A%x(b) + B%y(a) -> A%x(b!1).B%y(a!1) fA(x)*fB(y)` bound 282.5 of 1,000 pairs
+at t = 2 where the network binds 444.4, and the other models of this form in
+bngsim's and NFsim's tests ran as low. Written as
+`FunctionProduct("fA(x)","fB(y)")`, a product of two one-tag functions with
+one tag in each reactant, the law runs at the network's rate on both engines.
+RuleMonkey runs every other `FunctionProduct` of two arguments wrong: both tags
+in one reactant (91.2 against 166.7, and a state change of that form never
+fired), the same tag in both factors, or a factor of two tags. RuleMonkey
+refuses all of these. A `FunctionProduct` of one argument, such as
+`FunctionProduct("fA(x)","c()")`, runs on RuleMonkey.
+
+NFsim fails when the run starts on a function declared with two arguments, on a
+product of tags in two reactants not written as a `FunctionProduct`, and on a
+`FunctionProduct` with both tags in one reactant, a factor of two tags, or a
+factor of none. It runs `fA(x)*fB(y)` with both tags in one reactant at the
+network's rate.
 
 **`TotalRate`.** The rate law gives the rule's whole rate, so no symmetry factor
 is applied. Two cautions: BioNetGen does not implement `TotalRate` for networks,

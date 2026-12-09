@@ -82,12 +82,12 @@
         <ListOfProductPatterns>
           <ProductPattern id="RR1_PP1">
             <ListOfMolecules>
-              <Molecule id="RR1_PP1_M1" name="A">
+              <Molecule id="RR1_PP1_M1" name="A" label="x">
                 <ListOfComponents>
                   <Component id="RR1_PP1_M1_C1" name="b" numberOfBonds="1"/>
                 </ListOfComponents>
               </Molecule>
-              <Molecule id="RR1_PP1_M2" name="B">
+              <Molecule id="RR1_PP1_M2" name="B" label="y">
                 <ListOfComponents>
                   <Component id="RR1_PP1_M2_C1" name="a" numberOfBonds="1"/>
                 </ListOfComponents>
@@ -100,22 +100,18 @@
         </ListOfProductPatterns>
         <RateLaw id="RR1_RateLaw" type="Function" name="_rateLaw1" totalrate="0">
           <ListOfArguments>
-            <Argument id="x" type="ObjectReference" value="RR1_RP1_M1"/>
             <Argument id="y" type="ObjectReference" value="RR1_RP2_M1"/>
+            <Argument id="x" type="ObjectReference" value="RR1_RP1_M1"/>
           </ListOfArguments>
         </RateLaw>
         <Map>
-          <MapItem sourceID="RR1_RP1_M1"/>
-          <MapItem sourceID="RR1_RP1_M1_C1"/>
-          <MapItem sourceID="RR1_RP2_M1"/>
-          <MapItem sourceID="RR1_RP2_M1_C1"/>
+          <MapItem sourceID="RR1_RP1_M1" targetID="RR1_PP1_M1"/>
+          <MapItem sourceID="RR1_RP1_M1_C1" targetID="RR1_PP1_M1_C1"/>
+          <MapItem sourceID="RR1_RP2_M1" targetID="RR1_PP1_M2"/>
+          <MapItem sourceID="RR1_RP2_M1_C1" targetID="RR1_PP1_M2_C1"/>
         </Map>
         <ListOfOperations>
-          <Add id="RR1_PP1_M1"/>
-          <Add id="RR1_PP1_M2"/>
-          <AddBond site1="RR1_PP1_M1_C1" site2="RR1_PP1_M2_C1"/>
-          <Delete id="RR1_RP1" DeleteMolecules="0"/>
-          <Delete id="RR1_RP2" DeleteMolecules="0"/>
+          <AddBond site1="RR1_RP1_M1_C1" site2="RR1_RP2_M1_C1"/>
         </ListOfOperations>
       </ReactionRule>
     </ListOfReactionRules>
@@ -184,8 +180,8 @@
       </Function>
       <Function id="_rateLaw1">
         <ListOfArguments>
-          <Argument id="x"/>
           <Argument id="y"/>
+          <Argument id="x"/>
         </ListOfArguments>
         <ListOfReferences>
           <Reference name="fA" type="Function"/>

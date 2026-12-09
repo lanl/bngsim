@@ -55,10 +55,12 @@ so there that molecule must be fixed too; and it enumerates a pattern from its
 first molecule that carries a tag or a change, so an unchanged tagged molecule
 written there must fix every changed one.
 
-A rate law that is one local function of two tags (``f(x,y)``, and
+A rate law of two or more local-function tags (``f(x,y)``, and
 ``fA(x)*fB(y)``, which BNG2.pl writes the same way) is refused on RuleMonkey
-(:func:`two_tag_functions`): it ran at about half the network's rate. The same
-law written as ``FunctionProduct("fA(x)","fB(y)")`` runs on both engines.
+(:func:`two_tag_functions`): it ran at about half the network's rate. A
+``FunctionProduct("fA(x)","fB(y)")`` with one tag in each of two reactants
+runs on both engines; RuleMonkey runs other FunctionProducts of two arguments
+wrong, and they are refused too.
 """
 
 from __future__ import annotations
@@ -1038,16 +1040,21 @@ def refuse_context_tags(xml_path: str | Path, backend: str) -> None:
 
 
 def two_tag_functions(xml_path: str | Path) -> list[tuple[str, list[str]]]:
-    """``(rule name, tags)`` for each rule whose rate law is one local function
-    of two or more tags (``f(x,y)``, written ``type="Function"``). Empty when
-    the file cannot be parsed.
+    """``(rule name, arguments)`` for each rule whose rate law takes two or more
+    local-function arguments in a form RuleMonkey runs at the wrong rate: a
+    ``Function`` of two or more tags, and a ``FunctionProduct`` other than one
+    whose two factors each take one argument, in different reactants. Empty
+    when the file cannot be parsed.
 
-    RuleMonkey runs such a rule at the wrong rate, with no error:
-    ``A(b)%x + B(a)%y -> A(b!1).B(a!1) fA(x)*fB(y)`` bound 282.5 of 1000 pairs
-    by t = 2 where BioNetGen's network gives 444.4. The same law written as
-    ``FunctionProduct("fA(x)","fB(y)")``, a product of two one-tag functions,
-    runs right (441.3). NFsim refuses a local function of more than one
-    argument at load."""
+    BNG2.pl writes ``fA(x)*fB(y)``, like ``f(x,y)``, as one function of two
+    tags (``type="Function"``). RuleMonkey ran
+    ``A%x(b) + B%y(a) -> A%x(b!1).B%y(a!1) fA(x)*fB(y)`` at 282.5 of 1000 pairs
+    bound by t = 2 where BioNetGen's network gives 444.4, with no error. The
+    same law written as ``FunctionProduct("fA(x)","fB(y)")`` runs right
+    (441.3). A ``FunctionProduct`` with both arguments in one reactant (even the
+    same tag twice), or with a factor of two tags, runs wrong too: 89.5 against
+    166.7, and a state change that never fired. A ``FunctionProduct`` with one
+    argument runs right."""
     root = _parse(xml_path)
     if root is None:
         return []
@@ -1055,12 +1062,33 @@ def two_tag_functions(xml_path: str | Path) -> list[tuple[str, list[str]]]:
     for rule in root.iter():
         if _local(rule.tag) != "ReactionRule":
             continue
+        pids = [
+            p.get("id") or ""
+            for lst in _children(rule, "ListOfReactantPatterns")
+            for p in _children(lst, "ReactantPattern")
+        ]
         for law in _children(rule, "RateLaw"):
-            if law.get("type") != "Function":
+            lists = [
+                [arg.get("value") or "" for arg in _children(args, "Argument")]
+                for args in law
+                if _local(args.tag).startswith("ListOfArguments")
+            ]
+            tags = [
+                arg.get("id") or "?"
+                for args in law
+                if _local(args.tag).startswith("ListOfArguments")
+                for arg in _children(args, "Argument")
+            ]
+            if law.get("type") == "FunctionProduct":
+                if len(tags) < 2:
+                    continue
+                if [len(v) for v in lists] == [1, 1]:
+                    where = [{pid for pid in pids if _names({v[0]}, pid)} for v in lists]
+                    if all(where) and where[0].isdisjoint(where[1]):
+                        continue  # one argument in each of two reactants
+            elif len(set(tags)) < 2:
                 continue
-            tags = [tag for tag, _ in _rate_law_tags(rule)]
-            if len(tags) >= 2:
-                out.append((_rule_name(rule), tags))
+            out.append((_rule_name(rule), tags))
     return out
 
 
@@ -1071,10 +1099,12 @@ def refuse_rulemonkey_two_tag_functions(xml_path: str | Path) -> None:
     if not found:
         return
     raise ModelError(
-        "RuleMonkey (method='rm' / 'nf_exact') cannot run a rule whose rate law is one "
-        "local function of two or more tags: "
+        "RuleMonkey (method='rm' / 'nf_exact') cannot run a rule whose rate law takes two "
+        "or more local-function arguments, other than a FunctionProduct with one argument "
+        "in each of two reactants: "
         + ", ".join(f"rule '{r}' ({', '.join(t)})" for r, t in found)
-        + ". It runs such a rule at the wrong rate. Write the law as a product of "
-        'one-tag functions, FunctionProduct("fA(x)","fB(y)"), or simulate the model with '
-        "method='ode' or method='ssa' on the network BNG2.pl generates."
+        + ". It runs such a rule at the wrong rate. Write a law whose two tags are in "
+        'different reactants as FunctionProduct("fA(x)","fB(y)"), one tag in each factor, '
+        "or simulate the model with method='ode' or method='ssa' on the network BNG2.pl "
+        "generates."
     )

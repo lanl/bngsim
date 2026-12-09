@@ -17,9 +17,12 @@ first molecule that carries a tag or a change, and an unchanged tagged molecule
 written there can miss changed ones: 246 where the network gives 393.5. bngsim
 refuses both on NFsim alone.
 
-RuleMonkey runs one local function of two tags, ``f(x,y)``, at about half the
-network's rate: 282.5 against 444.4. bngsim refuses it on RuleMonkey; the same
-law written as ``FunctionProduct("fA(x)","fB(y)")`` runs on both engines.
+RuleMonkey runs one local function of two tags, ``f(x,y)`` or ``fA(x)*fB(y)``,
+at about half the network's rate: 282.5 against 444.4. bngsim refuses it on
+RuleMonkey; the same law written as ``FunctionProduct("fA(x)","fB(y)")``, one
+tag in each reactant, runs on both engines. RuleMonkey runs other
+FunctionProducts of two arguments wrong (both in one reactant, the same tag
+twice, a factor of two tags), and bngsim refuses those too.
 
 The fixtures are in ``tests/data/nfsim/``; their headers give the counts
 measured on bngsim main. Each subsystem holds 1000 complexes at k = 1, so the
@@ -44,6 +47,8 @@ FIRST = DATA / "context_tag_first_molecule"
 REWRITTEN = DATA / "context_tag_first_molecule_rewritten"
 TWO_TAGS = DATA / "two_tag_function"
 PRODUCT = DATA / "two_tag_function_product"
+PRODUCT_REFUSED = DATA / "two_tag_function_product_refused"
+ONE_ARGUMENT = DATA / "function_product_one_argument"
 
 ONCE = 1000 * (1 - math.exp(-0.5))  # 393.5
 SD = math.sqrt(ONCE * math.exp(-0.5))  # one run's binomial sd, 15.4
@@ -280,30 +285,75 @@ def test_writing_a_changed_molecule_first_runs_at_the_network_rate(method, label
 def test_rulemonkey_refuses_a_local_function_of_two_tags():
     """R1's rate law, fA(x)*fB(y), is written as one local function of two tags.
     RuleMonkey bound 282.5 on main where the network gives 444.4. It is refused,
-    in the simulator and the session, with FunctionProduct as the rewrite."""
+    in the simulator and the session, with FunctionProduct, one tag in each
+    factor, as the rewrite."""
     with pytest.raises(ModelError) as exc:
         _simulator(TWO_TAGS, "rm")
     message = str(exc.value)
     assert message.startswith(
-        "RuleMonkey (method='rm' / 'nf_exact') cannot run a rule whose rate law is one local"
-        " function of two or more tags: rule 'R1' (x, y)."
+        "RuleMonkey (method='rm' / 'nf_exact') cannot run a rule whose rate law takes two or"
+        " more local-function arguments, other than a FunctionProduct with one argument in"
+        " each of two reactants: rule 'R1' ("
     )
-    assert 'FunctionProduct("fA(x)","fB(y)")' in message
-    with pytest.raises(ModelError, match=r"two or more tags: rule 'R1' \(x, y\)"):
+    assert 'FunctionProduct("fA(x)","fB(y)"), one tag in each factor' in message
+    with pytest.raises(ModelError, match=r"two reactants: rule 'R1' \("):
         bngsim.RuleMonkeySession(str(TWO_TAGS.with_suffix(".xml")))
 
 
-def test_a_local_function_of_two_tags_is_reported_and_a_product_is_not():
+@pytest.mark.skipif(not _has("HAS_RULEMONKEY"), reason="RuleMonkey not compiled in")
+def test_rulemonkey_refuses_a_function_product_it_runs_wrong():
+    """P1-P4 are FunctionProducts of two arguments that RuleMonkey runs wrong on
+    main: both tags in one reactant of a binding rule (91.2 against 166.7) and
+    of a state change (0.0 against 393.5: it never fires), a factor of two tags
+    (88.2), and the same tag in both factors (89.7). Each is refused, in the
+    simulator and the session."""
+    with pytest.raises(ModelError) as exc:
+        _simulator(PRODUCT_REFUSED, "rm")
+    for rule in ("P1", "P2", "P3", "P4"):
+        assert f"rule '{rule}' (" in str(exc.value)
+    with pytest.raises(ModelError, match=r"rule 'P1' \("):
+        bngsim.RuleMonkeySession(str(PRODUCT_REFUSED.with_suffix(".xml")))
+
+
+def test_which_rate_laws_of_two_arguments_are_reported():
     from bngsim._network_free_checks import two_tag_functions
 
-    assert two_tag_functions(TWO_TAGS.with_suffix(".xml")) == [("R1", ["x", "y"])]
-    assert two_tag_functions(PRODUCT.with_suffix(".xml")) == []
+    def found(stem):
+        return [(r, sorted(t)) for r, t in two_tag_functions(stem.with_suffix(".xml"))]
+
+    assert found(TWO_TAGS) == [("R1", ["x", "y"])]
+    assert found(PRODUCT_REFUSED) == [
+        ("P1", ["x", "y"]),
+        ("P2", ["x", "y"]),
+        ("P3", ["x", "y", "y"]),
+        ("P4", ["x", "x"]),
+    ]
+    assert found(PRODUCT) == []
+    assert found(ONE_ARGUMENT) == []
+
+
+@pytest.mark.skipif(not _has("HAS_RULEMONKEY"), reason="RuleMonkey not compiled in")
+def test_rulemonkey_runs_a_function_product_of_one_argument_at_the_network_rate():
+    """Control. FunctionProduct("fA(x)","c()"), one argument and a global
+    factor, binds as the network does on RuleMonkey (NFsim refuses it at run
+    time)."""
+    bound = [
+        float(
+            _simulator(ONE_ARGUMENT, "rm")
+            .run(t_span=(0, 2), n_points=2, seed=seed)
+            .observables["AB"][-1]
+        )
+        for seed in SEEDS
+    ]
+    assert statistics.fmean(bound) == pytest.approx(
+        BOUND, abs=5 * BOUND_SD / math.sqrt(len(SEEDS))
+    )
 
 
 @pytest.mark.parametrize(("method", "label"), ENGINES)
 def test_a_function_product_runs_at_the_network_rate(method, label):
-    """Control. The same law written as FunctionProduct("fA(x)","fB(y)") binds
-    as the network does on both engines."""
+    """Control. The same law written as FunctionProduct("fA(x)","fB(y)"), one
+    tag in each reactant, binds as the network does on both engines."""
     bound = [
         float(
             _simulator(PRODUCT, method)
