@@ -143,6 +143,7 @@ class Model:
     __slots__ = (
         "_core",
         "_species_index",
+        "_file_id_names",
         "_codegen_so_path",
         "_codegen_c_source",
         "_codegen_attachment",
@@ -218,6 +219,9 @@ class Model:
         # The species by structure, for a name written another way than
         # the network writes it; built at the first such name.
         self._species_index: SpeciesIndex | None = None
+        # The model's name of each id its SBML load renamed, by the kind a
+        # lookup asks for; built at the first lookup that misses.
+        self._file_id_names: dict[str, dict[str, str]] | None = None
         # Every parameter's value as the model was built, which a network-free
         # run compares the model's values with to find the ones set since, and
         # hands its backend (issue #1360, _network_free_params). A clone keeps
@@ -4271,11 +4275,21 @@ class Model:
         ``parameters``) whose id in the SBML file is *name*, where the load
         renamed it; ``None`` where *name* is no such id."""
         renamed = self._file_ids()
-        made = renamed.get(name) if renamed and isinstance(name, str) else None
-        if made is None:
+        if not renamed or not isinstance(name, str) or name not in renamed:
             return None
-        held = self._core.param_names if kind == "parameters" else self._core.species_names
-        return made if made in held else None
+        by_kind = self._file_id_names
+        if by_kind is None:
+            # Once: the core's names are lists it builds at each read, and a
+            # model's species and parameters are what its load made them.
+            held = {
+                "parameters": set(self._core.param_names),
+                "species": set(self._core.species_names),
+            }
+            by_kind = self._file_id_names = {
+                k: {sid: made for sid, made in renamed.items() if made in names}
+                for k, names in held.items()
+            }
+        return by_kind[kind].get(name)
 
     def _by_display_name(self, name: object, kind: str) -> str | None:
         """The model's name of the one *kind* element (``species`` or

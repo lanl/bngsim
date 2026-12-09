@@ -13388,8 +13388,10 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
         logger.warning(
             "%s of the model's file %s the expression evaluator keeps for itself, so the "
             "model holds %s as %s%s: that is the name in Model.species_names, "
-            "Model.param_names and a Result's columns. A lookup by name takes either "
-            "spelling, and Model.describe() gives each one's id in the file.",
+            "Model.param_names and a Result's columns. The calls that read an SBML "
+            "display name (get_concentration, get_param, set_param, result.species) "
+            "read the file's id too, and Model.describe(limit=None) gives each "
+            "renamed name its id in the file.",
             "An id" if len(_respelled) == 1 else "Ids",
             "is a word" if len(_respelled) == 1 else "are words",
             "it" if len(_respelled) == 1 else "them",

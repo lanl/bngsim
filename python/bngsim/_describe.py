@@ -787,8 +787,11 @@ def describe_model(model: Model, *, limit: int | None = 50) -> ModelDescription:
     # rates, by the file's ids; the loader's own (a rate rule's _rhs_, a
     # dilution's _dil_, a volume-scaled _vd_ rate) are left out.
     ids = None if record is None else record["ids"]
+    file_ids = _file_ids(record)
     functions = [
-        {"name": n, "expression": _clip(e, limit)}
+        {"name": n}
+        | ({"id": file_ids[n]} if n in file_ids else {})
+        | {"expression": _clip(e, limit)}
         for n, e in zip(core.function_names, core.function_expressions, strict=True)
         if ids is None or n in ids
     ]
@@ -1129,7 +1132,15 @@ def _text(d: dict[str, Any]) -> str:
     section("other_states", "Other states", species)
     section("parameters", "Parameters", param)
     section("observables", "Observables", lambda o: f"{o['name']} = {o['reads']}")
-    section("functions", "Functions", lambda f: f"{f['name']} = {f['expression']}")
+    section(
+        "functions",
+        "Functions",
+        lambda f: (
+            f"{f['name']}"
+            + (f" (the file's {f['id']})" if f.get("id") else "")
+            + f" = {f['expression']}"
+        ),
+    )
     section("reactions", "Reactions", reaction)
     section("events", "Events", event)
     section(

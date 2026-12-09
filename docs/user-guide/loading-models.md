@@ -453,7 +453,8 @@ the id `_ant_null` gets `_ant_null_1` for the other.
 
 The load logs a warning that names each renamed species and parameter, and
 `describe()` gives each one the file's `id` beside its `name`, as does
-`result.record["columns"]`:
+`result.record["columns"]`. `describe()` lists 50 entries of each kind unless
+`limit=None` asks for all:
 
 ```python
 model = bngsim.Model.from_antimony_string("""
@@ -461,7 +462,8 @@ A = 10; null = 0; k = 1
 J0: A -> null; k*A
 """)
 print(model.species_names)  # ['A', '_ant_null']
-names = {s.get("id", s["name"]): s["name"] for s in model.describe()["species"]}
+listed = model.describe(limit=None)["species"]
+names = {s.get("id", s["name"]): s["name"] for s in listed}
 print(names["null"])  # _ant_null
 r = bngsim.Simulator(model).run(t_span=(0, 2), n_points=3)
 print(bool((r.species["null"] == r.species["_ant_null"]).all()))  # True
@@ -469,7 +471,10 @@ print(bool((r.species["null"] == r.species["_ant_null"]).all()))  # True
 
 The id reads its element in every call that takes a display name (listed
 above): `model.get_concentration("null")` and `result.species["null"]` read
-`_ant_null`. An id is read before any display name.
+`_ant_null`. An id is read before any display name. The calls that take no
+display name take the model's name alone: a `steady_state` result's
+`ss["_ant_null"]`, its `mask=`, `result.expressions` and
+`result.resolve_outputs`.
 
 ## Models from BioModels
 

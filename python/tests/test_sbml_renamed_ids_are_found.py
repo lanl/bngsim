@@ -158,7 +158,7 @@ def test_a_run_from_the_id_is_the_run_from_the_models_name():
     assert not np.array_equal(scans[0][0].species, scans[0][1].species)
 
 
-def test_a_results_column_is_read_by_the_id_in_the_file(tmp_path):
+def test_a_results_column_is_read_by_the_id_in_the_file():
     result = _run(_load("null"))
     assert list(result.species_names) == ["A", "_ant_null", "Z"]
     # The same model with the id spelled B, which nothing renames.
@@ -167,7 +167,12 @@ def test_a_results_column_is_read_by_the_id_in_the_file(tmp_path):
     np.testing.assert_array_equal(result.species["null"], result.species["_ant_null"])
     np.testing.assert_array_equal(result.observables["null"], result.observables["_ant_null"])
     assert result.species["null"][-1] > 0.5
-    # A result read back from a file has no model: its record names the column.
+
+
+def test_a_result_read_back_from_a_file_is_read_by_the_id(tmp_path):
+    """A loaded result has no model: its record names the column."""
+    pytest.importorskip("h5py")
+    result = _run(_load("null"))
     path = tmp_path / "run.h5"
     result.save(path)
     loaded = bngsim.Result.load(path)
@@ -205,6 +210,42 @@ def test_describe_gives_the_files_id_of_each_name_the_load_made():
     assert sum("(the file's and)" in line for line in text.splitlines()) == 1
 
 
+def test_a_parameter_a_rule_sets_has_its_id_among_the_functions():
+    """A parameter with an assignment rule (COPASI's ``log``) is held as a
+    function of the made name, which describe() lists under ``functions``."""
+    doc = libsbml.readSBMLFromString(_sbml("B"))
+    m = doc.getModel()
+    p = m.createParameter()
+    p.setId("log")
+    p.setConstant(False)
+    rule = m.createAssignmentRule()
+    rule.setVariable("log")
+    rule.setMath(libsbml.parseL3Formula("2 * A"))
+    model = bngsim.Model.from_sbml_string(libsbml.writeSBMLToString(doc))
+    assert "_ant_log" in model.function_names
+    functions = {f["name"]: f.get("id") for f in model.describe(limit=None)["functions"]}
+    assert functions["_ant_log"] == "log"
+    assert all(v is None for n, v in functions.items() if n != "_ant_log")
+    assert "_ant_log (the file's log) = " in str(model.describe(limit=None))
+    assert model.get_param("log") == model.get_param("_ant_log") == 20.0
+
+
+def test_a_second_lookup_by_the_id_reads_what_the_first_did():
+    """The ids are sorted by kind once per model; each kind keeps its own."""
+    model = _load("null", "and")
+    for _ in range(2):
+        assert model.get_concentration("null") == 0.5
+        assert model.get_param("and") == 0.3
+        with pytest.raises(ParameterError):
+            model.get_param("null")
+        with pytest.raises(ModelError):
+            model.get_concentration("and")
+    assert model._file_id_names == {
+        "parameters": {"and": "_ant_and"},
+        "species": {"null": "_ant_null"},
+    }
+
+
 def test_a_results_record_gives_the_files_id_of_a_renamed_column():
     record = _run(_load("null")).record["columns"]
     for kind in ("species", "observables"):
@@ -225,6 +266,7 @@ def test_the_load_says_once_what_it_renamed(caplog):
     assert "'_ant_null' (the file's 'null')" in said[0]
     assert "'_ant_and' (the file's 'and')" in said[0]
     assert said[0].startswith("Ids of the model's file are words")
+    assert "Model.describe(limit=None)" in said[0]
     assert " more" not in said[0]
 
 
@@ -242,7 +284,7 @@ def test_more_than_three_renamed_ids_are_counted_not_listed(caplog):
         _load("null", extra_species=extra)
     said = _said(caplog)
     assert len(said) == 1
-    assert said[0].count("the file's") == 3 and "and 2 more" in said[0]
+    assert said[0].count("(the file's") == 3 and "and 2 more" in said[0]
 
 
 def test_three_renamed_ids_are_all_listed(caplog):
@@ -250,7 +292,7 @@ def test_three_renamed_ids_are_all_listed(caplog):
         _load("null", "and", extra_species=(("sin", None),))
     said = _said(caplog)
     assert len(said) == 1
-    assert said[0].count("the file's") == 3 and " more" not in said[0]
+    assert said[0].count("(the file's") == 3 and " more" not in said[0]
 
 
 def test_a_load_from_antimony_says_it_too(caplog):
