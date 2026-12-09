@@ -107,6 +107,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 | A function with an argument that reads an observable outside it | refused (below) | runs |
 | A Michaelis-Menten law, or a local function read on one molecule (`A%x()`), on a whole-complex deletion that may match twice in a complex | refused (below) | runs |
 | `MatchOnce` on a reactant the rule acts on that may match twice in a complex | runs | refused (below) |
+| A local function tagged on a molecule the rule does not change, where a complex may hold two such molecules for one place the rule acts | refused (below) | refused (below) |
 
 NFsim also refuses any rate-law type it does not implement, such as `Hill` or
 `Sat`: it implements `Ele`, `MM` and function rate laws only. Energy patterns
@@ -239,6 +240,27 @@ An enzyme-side symmetry needs no factor: BNG2.pl writes 1 there.
 **Context patterns.** A reactant pattern the rule never modifies, such as a
 multi-subunit scaffold, is counted once per complex, not once per way it
 matches inside that complex.
+
+**A local function tagged on a molecule the rule does not change.** BioNetGen's
+network makes one reaction for each place a rule acts, meaning each set of
+molecules the rule changes, however many ways the rest of the pattern matches
+there. It takes the function's value at the first match it finds. Both engines
+count that place once for each molecule the tag can land on. The two agree when
+the molecules the rule changes fix the tagged one. They disagree for
+`A(b!1,s~0).B%x(a!1) -> A(b!1,s~1).B%x(a!1) f(x)` on
+`A(b!1,b!2,s~0).B(a!1).B(a!2)`, where each A carries two B's: both engines act
+on such an A twice as often as the network does (630 against 393.5 in 1,000
+complexes at t = 0.5, with f = k). Both engines refuse such a rule.
+
+The tagged molecule is fixed when a chain of the pattern's bonds reaches it from
+a changed molecule, and each bond leaves a component its molecule type declares
+once, or one whose other copies the pattern lists free (`A(b!1,b,s~0).B%x(a!1)`).
+A tagged molecule joined to the pattern only by `.`, or reached through a
+component declared twice, is refused. The test reads only the patterns and the
+molecule types, so it refuses some rules that no species in the model could
+match twice. A tag on the whole pattern (`%x:A(...)`), a tag on a molecule the
+rule changes, and a tag in a reactant the rule does not change at all, such as
+a catalyst, run on both engines.
 
 **`TotalRate`.** The rate law gives the rule's whole rate, so no symmetry factor
 is applied. Two cautions: BioNetGen does not implement `TotalRate` for networks,

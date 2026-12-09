@@ -1629,6 +1629,7 @@ class Simulator:
                 )
             from bngsim._bngsim_core import NfsimSimulator
             from bngsim._network_free_checks import (
+                refuse_context_tags,
                 refuse_nfsim_compartments,
                 refuse_nfsim_rate_laws,
                 refuse_nfsim_stale_local_functions,
@@ -1638,6 +1639,7 @@ class Simulator:
 
             refuse_time_dependent_rate_laws(xml_path, "nfsim")
             refuse_nfsim_rate_laws(xml_path)
+            refuse_context_tags(xml_path, "nfsim")
             refuse_nfsim_stale_local_functions(xml_path)
             refuse_nfsim_compartments(xml_path)
             self._sim = NfsimSimulator(xml_path)
@@ -1679,6 +1681,7 @@ class Simulator:
                 )
             from bngsim._bngsim_core import RuleMonkeySimulator
             from bngsim._network_free_checks import (
+                refuse_context_tags,
                 refuse_rulemonkey_compartments,
                 refuse_rulemonkey_match_once,
                 rulemonkey_clock,
@@ -1687,6 +1690,7 @@ class Simulator:
             from bngsim._rulemonkey_session import warn_rulemonkey_diagnostics
 
             refuse_rulemonkey_compartments(xml_path)
+            refuse_context_tags(xml_path, "rulemonkey")
             refuse_rulemonkey_match_once(xml_path)
             # Elapsed time, which keeps event times small at a large t_start. A
             # model that reads the clock reads model time (issue #1022): through

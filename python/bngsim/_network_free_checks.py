@@ -43,6 +43,13 @@ change, directly or through a function it calls, is refused on NFsim too
 (issue #1062): NFsim re-evaluates such a function only on the complexes a
 reaction produces, so that term goes stale on every other molecule
 (RuleWorld/nfsim#104).
+
+A local function tagged on a molecule the rule does not change is refused on
+both engines where the molecules the rule changes do not fix which molecule the
+tag lands on (:func:`context_tags_on_two_molecules`). BioNetGen's network makes
+one reaction there, and NFsim and RuleMonkey count one per tagged molecule, so
+``A(b!1,s~0).B%x(a!1)`` on an A that carries two B's ran at twice the rate.
+RuleMonkey documents that counting as its reading (docs/model_semantics.md).
 """
 
 from __future__ import annotations
@@ -834,3 +841,159 @@ def _nfsim_clock(ctr: str) -> bool:
     lowercases the name and checks it before any model symbol of that name
     (tfun_is_time_name in third_party/nfsim/src/NFinput/parseFuncXML.cpp)."""
     return ctr.strip().lower() in _RULEMONKEY_CLOCK_COUNTERS
+
+
+_TAG_ENGINES = {
+    "nfsim": ("NFsim (method='nf' / 'nf_reject')", "NFsim"),
+    "rulemonkey": ("RuleMonkey (method='rm' / 'nf_exact')", "RuleMonkey"),
+}
+
+
+def _declared_components(root: ET.Element) -> dict[str, dict[str, int]]:
+    """For each molecule type, how many components of each name it declares."""
+    out: dict[str, dict[str, int]] = {}
+    for mt in root.iter():
+        if _local(mt.tag) != "MoleculeType" or not mt.get("id"):
+            continue
+        seen = out.setdefault(mt.get("id") or "", {})
+        for lst in _children(mt, "ListOfComponentTypes"):
+            for ct in _children(lst, "ComponentType"):
+                name = ct.get("id") or ""
+                seen[name] = seen.get(name, 0) + 1
+    return out
+
+
+def _operated_ids(rule: ET.Element) -> set[str]:
+    """Every id an operation of *rule* names: patterns, molecules, components."""
+    return {
+        value
+        for ops in _children(rule, "ListOfOperations")
+        for op in ops.iter()
+        for value in op.attrib.values()
+    }
+
+
+def _names(ids: set[str], eid: str) -> bool:
+    """Whether *ids* holds *eid* or an id inside it (``<eid>_...``)."""
+    return any(v == eid or v.startswith(eid + "_") for v in ids)
+
+
+def _fixed_molecules(
+    pattern: ET.Element,
+    molecules: dict[str, ET.Element],
+    changed: set[str],
+    declared: dict[str, dict[str, int]],
+) -> set[str]:
+    """The molecules of *pattern* whose match the *changed* ones fix: those a
+    chain of the pattern's bonds reaches from a changed molecule, each bond
+    leaving a component its molecule type declares once, or one whose other
+    copies the pattern lists free (``numberOfBonds="0"``)."""
+    owner: dict[str, tuple[str, str]] = {}
+    free: dict[str, dict[str, int]] = {}
+    for mid, mol in molecules.items():
+        free[mid] = {}
+        for cl in _children(mol, "ListOfComponents"):
+            for comp in _children(cl, "Component"):
+                name = comp.get("name") or ""
+                owner[comp.get("id") or ""] = (mid, name)
+                if comp.get("numberOfBonds") == "0":
+                    free[mid][name] = free[mid].get(name, 0) + 1
+    bonds: dict[str, list[tuple[str, str]]] = {}
+    for bl in _children(pattern, "ListOfBonds"):
+        for bond in _children(bl, "Bond"):
+            one, two = (owner.get(bond.get(s) or "") for s in ("site1", "site2"))
+            if one is None or two is None:
+                continue
+            bonds.setdefault(one[0], []).append((two[0], one[1]))
+            bonds.setdefault(two[0], []).append((one[0], two[1]))
+    fixed, todo = set(changed), list(changed)
+    while todo:
+        here = todo.pop()
+        for there, site in bonds.get(here, []):
+            if there in fixed:
+                continue
+            n = declared.get(molecules[here].get("name") or "", {}).get(site, 1)
+            if n <= 1 or free[here].get(site, 0) >= n - 1:
+                fixed.add(there)
+                todo.append(there)
+    return fixed
+
+
+def context_tags_on_two_molecules(xml_path: str | Path) -> list[tuple[str, str, str]]:
+    """``(rule name, tag, molecule type)`` for each local-function tag on one
+    molecule (``B%x``) that the rule does not change, in a reactant pattern
+    the rule does change, where the molecules it changes do not fix which
+    molecule the tag lands on. Empty when the file cannot be parsed.
+
+    BioNetGen's network makes one reaction for each place a rule acts (its
+    changed molecules), however many ways the rest of the pattern matches
+    there, and prices it at the tag of the first match. NFsim and RuleMonkey
+    count each molecule the tag can land on, so ``A(b!1,s~0).B%x(a!1)`` acts
+    twice on ``A(b!1,b!2,s~0).B(a!1).B(a!2)``: 627 against the network's 393.5
+    in 1,000 such complexes at k = 1 and t = 0.5. The tagged molecule is fixed
+    when a chain of the pattern's bonds reaches it from a changed molecule and
+    each bond leaves a component its molecule type declares once, or one whose
+    other copies the pattern lists free. Anything else is reported: a bond from
+    a component declared twice, a molecule joined to the rest only by ``.``,
+    a wildcard bond. A tag on a whole pattern (``%x:``) reads one value per
+    complex, and a tag in a reactant the rule does not change is counted once
+    per complex by both engines; neither is reported."""
+    root = _parse(xml_path)
+    if root is None:
+        return []
+    declared = _declared_components(root)
+    out: list[tuple[str, str, str]] = []
+    for rule in root.iter():
+        if _local(rule.tag) != "ReactionRule":
+            continue
+        operated = _operated_ids(rule)
+        tags = [
+            (arg.get("id") or "?", arg.get("value") or "")
+            for law in _children(rule, "RateLaw")
+            for args in _children(law, "ListOfArguments")
+            for arg in _children(args, "Argument")
+        ]
+        for lst in _children(rule, "ListOfReactantPatterns"):
+            for pattern in _children(lst, "ReactantPattern"):
+                pid = pattern.get("id") or ""
+                molecules = {
+                    m.get("id") or "": m
+                    for ml in _children(pattern, "ListOfMolecules")
+                    for m in _children(ml, "Molecule")
+                }
+                tagged = [(tag, mid) for tag, mid in tags if mid in molecules]
+                if not tagged or not _names(operated, pid):
+                    continue
+                if pid in operated:  # the rule acts on the whole complex
+                    changed = set(molecules)
+                else:
+                    changed = {mid for mid in molecules if _names(operated, mid)}
+                fixed = _fixed_molecules(pattern, molecules, changed, declared)
+                for tag, mid in tagged:
+                    if mid not in fixed:
+                        out.append((_rule_name(rule), tag, molecules[mid].get("name") or "?"))
+    return list(dict.fromkeys(out))
+
+
+def refuse_context_tags(xml_path: str | Path, backend: str) -> None:
+    """Raise :class:`ModelError` if *xml_path* has a rule
+    :func:`context_tags_on_two_molecules` reports. *backend* is ``"nfsim"`` or
+    ``"rulemonkey"``; both count such a rule once per tagged molecule."""
+    found = context_tags_on_two_molecules(xml_path)
+    if not found:
+        return
+    label, engine = _TAG_ENGINES[backend]
+    raise ModelError(
+        f"{label} cannot run a rule whose rate law is a local function tagged on a "
+        "molecule the rule does not change, where the molecules the rule changes do not "
+        "fix which molecule the tag lands on: "
+        + ", ".join(f"rule '{r}' ({m}%{t})" for r, t, m in found)
+        + f". BioNetGen's network makes one reaction for each place such a rule acts, "
+        f"and {engine} counts that place once for each molecule the tag can land on, so "
+        "the rule runs too fast: twice as fast where a complex holds two. The tag is "
+        "fixed when a chain of the pattern's bonds reaches the tagged molecule from a "
+        "changed one, each bond leaving a component its molecule type declares once or "
+        "one whose other copies the pattern lists free. Rewrite the pattern that way, "
+        "or simulate the model with method='ode' or method='ssa' on the network BNG2.pl "
+        "generates."
+    )

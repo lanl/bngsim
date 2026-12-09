@@ -1,0 +1,77 @@
+# Local functions tagged on a molecule the rule does not change, where the
+# molecules the rule changes do not fix which molecule the tag lands on.
+#
+# Every function is k (one per tagged molecule), and every subsystem holds
+# X0 = 1000 complexes. BNG2.pl's network makes one reaction per place a rule
+# acts, so each subsystem's changed count at t = 0.5 is 1000*(1 - exp(-0.5)) =
+# 393.5 (A5L, which R5 binds: 333.3). NFsim and RuleMonkey count each
+# molecule the tag can land on. On bngsim main, mean of 10 seeds (rm / nf):
+# A1on 629.5 / 640.2, A2on 642.1 / 636.5, A3on 636.5 / 623.6, A4on 630.9 /
+# 393.4, A5L 503.4 / 506.5. NFsim counts R4 right with a constant function,
+# but where the two B4's give different values it prices the other one: 624.8
+# where the network gives 393.5. bngsim refuses all five rules on method='rm'
+# and method='nf'.
+# Written with BioNetGen master f88f322 (2.9.5).
+begin model
+begin parameters
+  k   1
+  X0  1000
+end parameters
+begin molecule types
+  A1(b,b,s~0~1)
+  B1(a)
+  A2(b,b,s~0~1)
+  B2(a)
+  L2(r)
+  A3(b,b,s~0~1)
+  B3(a)
+  A4(c,s~0~1)
+  D4(a,b,b)
+  B4(a)
+  A5(b,b,c)
+  B5(a)
+  L5(r)
+end molecule types
+begin seed species
+  A1(b!1,b!2,s~0).B1(a!1).B1(a!2)            X0
+  A2(b!1,b!2,s~0).B2(a!1).B2(a!2)            X0
+  L2(r)                                      1000
+  A3(b!1,b!2,s~0).B3(a!1).B3(a!2)            X0
+  A4(c!1,s~0).D4(a!1,b!2,b!3).B4(a!2).B4(a!3) X0
+  A5(b!1,b!2,c).B5(a!1).B5(a!2)              X0
+  L5(r)                                      1000
+end seed species
+begin observables
+  Molecules A1on A1(s~1)
+  Molecules A2on A2(s~1)
+  Molecules A3on A3(s~1)
+  Molecules A4on A4(s~1)
+  Molecules A5L  A5(c!+)
+  Molecules B1m  B1()
+  Molecules B2m  B2()
+  Molecules B3m  B3()
+  Molecules B4m  B4()
+  Molecules B5m  B5()
+end observables
+begin functions
+  f1(x) = k*B1m(x)
+  f2(x) = 1e-3*B2m(x)
+  f3(x) = k*B3m(x)
+  f4(x) = k*B4m(x)
+  f5(x) = 1e-3*B5m(x)
+end functions
+begin reaction rules
+  # the tagged B1 hangs off A1's doubled b
+  R1: A1(b!1,s~0).B1%x(a!1) -> A1(b!1,s~1).B1%x(a!1) f1(x)
+  # the same, in the second reactant of a bimolecular rule
+  R2: L2(r) + A2(b!1,s~0).B2%x(a!1) -> L2(r) + A2(b!1,s~1).B2%x(a!1) f2(x)
+  # the tagged B3 is joined to A3 by '.' alone
+  R3: A3(s~0).B3%x() -> A3(s~1).B3%x() f3(x)
+  # A4's c is single, but D4's b is doubled
+  R4: A4(c!1,s~0).D4(a!1,b!2).B4%x(a!2) -> A4(c!1,s~1).D4(a!1,b!2).B4%x(a!2) f4(x)
+  # L5 binds A5's c; the tagged B5 hangs off A5's doubled b
+  R5: L5(r) + A5(b!1,c).B5%x(a!1) -> L5(r!2).A5(b!1,c!2).B5%x(a!1) f5(x)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

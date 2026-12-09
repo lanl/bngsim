@@ -162,6 +162,7 @@ class NfsimSession:
 
         from bngsim._network_free_checks import (
             constant_read_types,
+            refuse_context_tags,
             refuse_nfsim_compartments,
             refuse_nfsim_rate_laws,
             refuse_nfsim_stale_local_functions,
@@ -170,6 +171,7 @@ class NfsimSession:
 
         refuse_time_dependent_rate_laws(self._xml_path, "nfsim")
         refuse_nfsim_rate_laws(self._xml_path)
+        refuse_context_tags(self._xml_path, "nfsim")
         refuse_nfsim_stale_local_functions(self._xml_path)
         refuse_nfsim_compartments(self._xml_path)
         # Reads let through only because no rule can change their observable
