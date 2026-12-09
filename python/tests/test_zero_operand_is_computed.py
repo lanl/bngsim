@@ -714,7 +714,8 @@ def test_a_pulse_beside_a_zero_times_a_finite_name_is_stopped_on(tmp_path, reade
 def test_an_output_sensitivity_beside_a_zero_times_a_finite_name(tmp_path):
     """0 -> A at s, A -> 0 at k, A(0) = 1, so A(t) = s/k + (1 - s/k)e^(-kt).
     F = sc*root(Atot + 0*K, 2) is sc*sqrt(A): dF/dsc = sqrt(A) and dF/dk =
-    sc*(dA/dk)/(2*sqrt(A)), and the same with 0*Atot. The output partials read
+    sc*(dA/dk)/(2*sqrt(A)), and the same with 0*Atot and with 0*Kz, Kz a
+    derived parameter set to 2*K. The output partials read
     the body through the sympy parse, which declines a 0 times a name under
     root unless it is told the name is finite. It was told nothing, and both
     were refused, where main gave them. A 0 times a function's value is still
@@ -722,12 +723,14 @@ def test_an_output_sensitivity_beside_a_zero_times_a_finite_name(tmp_path):
     s, k, big_k, sc, t = 1.5, 0.3, 2.0, 1.37, 2.0
     path = tmp_path / "out.net"
     path.write_text(
-        f"begin parameters\n 1 s {s}\n 2 k {k}\n 3 K {big_k}\n 4 sc {sc}\nend parameters\n"
+        f"begin parameters\n 1 s {s}\n 2 k {k}\n 3 K {big_k}\n 4 sc {sc}\n 5 Kz 2*K\n"
+        "end parameters\n"
         "begin species\n 1 A() 1.0\nend species\n"
         "begin reactions\n 1 0 1 s\n 2 1 0 k\nend reactions\n"
         "begin groups\n 1 Atot 1\nend groups\nbegin functions\n"
         " 1 o_k() sc*root(Atot + 0*K, 2)\n 2 o_a() sc*root(Atot + 0*Atot, 2)\n"
-        " 3 o_f() sc*root(Atot + 0*o_k(), 2)\nend functions\n"
+        " 3 o_f() sc*root(Atot + 0*o_k(), 2)\n 4 o_z() sc*root(Atot + 0*Kz, 2)\n"
+        "end functions\n"
     )
     with contextlib.redirect_stderr(io.StringIO()):
         sim = bngsim.Simulator(
@@ -738,7 +741,7 @@ def test_an_output_sensitivity_beside_a_zero_times_a_finite_name(tmp_path):
     a = s / k + (1 - s / k) * e
     da_dk = -(s / k**2) * (1 - e) - t * (1 - s / k) * e
     want = [sc * da_dk / (2 * math.sqrt(a)), math.sqrt(a)]
-    for name in ["o_k", "o_a"]:
+    for name in ["o_k", "o_a", "o_z"]:
         got = r.output_sensitivities(f"expression:{name}")[-1, 0, :]
         np.testing.assert_allclose(got, want, rtol=1e-7, err_msg=name)
     with pytest.raises(bngsim.UsageError, match="could not parse expression"):
