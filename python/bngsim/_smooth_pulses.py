@@ -466,7 +466,7 @@ def _bump_parser(core):
         _inline_derived_param_refs,
         _products_written_out,
     )
-    from bngsim._jacobian import plain_parameter_names
+    from bngsim._jacobian import finite_parameter_names
 
     def spelled(name: str) -> str:
         """*name* as the parse spells it: a Python keyword is aliased (GH #108),
@@ -486,10 +486,10 @@ def _bump_parser(core):
     }
 
     # What the written-out law reads as a finite number: the derived
-    # parameters are written out of it, and what is left of the parameters is
-    # plain (issue #1514).
+    # parameters are written out of it, and what is left of the parameters
+    # holds a finite number (issue #1514).
     finite = (
-        plain_parameter_names(core, names)
+        finite_parameter_names(core, names)
         | frozenset(core.observable_names)
         | frozenset(core.species_names)
     )

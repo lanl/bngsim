@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from bngsim import _codegen_toolchain as _toolchain
 from bngsim import _notices, _phases, _term_order
 from bngsim._exceptions import CodegenBuildError, CodegenToolchainError
-from bngsim._expr_c import NoCForm, to_c
+from bngsim._expr_c import NoCForm, finite_through, to_c
 from bngsim._expr_tree import ExpressionSyntaxError, parse
 
 if TYPE_CHECKING:
@@ -8530,7 +8530,7 @@ def _functional_jacobian_groups(
         _TIME_SYM,
         build_per_species_c,
         differentiate_rate_law_c,
-        plain_parameter_names,
+        finite_parameter_names,
         rateof_rate_laws,
     )
 
@@ -8584,7 +8584,7 @@ def _functional_jacobian_groups(
     # than being folded into its coefficient at emit time. Empty ⇒ unchanged text.
     species_volume_sym = {i: n for i, n in enumerate(ctx.get("species_volume_param") or ()) if n}
     constants = set(ctx["constant_names"])
-    finite_names = plain_parameter_names(core, constants)
+    finite_names = finite_parameter_names(core, constants)
     ctx_obs_names = set(obs_groups)
 
     def _net_affected(rxn) -> list[tuple[int, float, int, float, int]]:
@@ -9951,10 +9951,10 @@ class _FunctionalDfdpScope(NamedTuple):
     # where the #938 refusal reads it. ``B == 0`` over a B that a max() makes
     # from 0 is one the gate takes, and returned dY/dq = 0 for -2.
     bends_analytic: bool = False
-    # Issue #1514: the observables' and the plain parameters' names as a rate
+    # Issue #1514: the observables' and the finite parameters' names as a rate
     # law writes them, which hold a finite number wherever a run computes the
     # law, so a 0 times one is 0 to the engine as to sympy (see
-    # ``sympy_drops_a_nan``). Not a derived parameter: k1/k3 is inf at k3 = 0.
+    # ``sympy_drops_a_nan``). Not a derived parameter k1/k3: inf at k3 = 0.
     finite_names: frozenset[str] = frozenset()
 
 
@@ -11726,6 +11726,20 @@ def _functional_dfdp_terms(
     # ``.net`` model the rate expression *is* one of the bodies, but the check
     # should not depend on that. A model whose scope cannot be assembled keeps
     # the pre-#68 behaviour — conditions decline it.
+    # What a law reads as a finite number (issue #1514): the observables, and
+    # the parameters set to a finite number, a derived one only where its
+    # expression is finite wherever theirs are (2*kx, not k1/k3). A function's
+    # name wins a collision, and a function's value may be NaN or inf.
+    function_names = {f["name"] for f in functions}
+    finite_values = {
+        p["name"]
+        for p in params
+        if p["name"] not in function_names and math.isfinite(float(p["value"]))
+    }
+    finite_names = frozenset(o["name"] for o in observables) | finite_through(
+        primary_param_names & finite_values,
+        {n: e for n, e in derived_exprs.items() if n in finite_values},
+    )
     switch_scope = None
     conditional_text = list(func_map.values()) + [
         str(r.get("rate_expr", "")) for r in frxn_by_idx.values()
@@ -11753,14 +11767,7 @@ def _functional_dfdp_terms(
         # hides. Empty ⇒ the derivative loop that reads it never runs.
         obs_volume_weights=_observable_volume_weights(data["species"], observables, _alias),
         bends_analytic=not has_conditions,
-        finite_names=frozenset(o["name"] for o in observables)
-        | frozenset(
-            p["name"]
-            for p in params
-            if p["name"] in primary_param_names
-            and p["name"] not in {f["name"] for f in functions}
-            and math.isfinite(float(p["value"]))
-        ),
+        finite_names=finite_names,
     )
 
     # A rule-generated network reuses one rate-law expression across many
@@ -12954,7 +12961,7 @@ def _compute_output_sens_analysis(model, core) -> dict:
     from bngsim._jacobian import (
         _DerivationBudgetExceeded,
         differentiate_expression_output_partials,
-        plain_parameter_names,
+        finite_parameter_names,
     )
 
     data = core.codegen_data()
@@ -13107,7 +13114,7 @@ def _compute_output_sens_analysis(model, core) -> dict:
     # What a body reads as a finite number (issue #1514): a function's name
     # wins a collision, and a function's value may be NaN or inf.
     finite_names = (
-        plain_parameter_names(core, primary_param_names)
+        finite_parameter_names(core, primary_param_names | set(derived_exprs))
         | frozenset(species_names)
         | frozenset(obs_names)
     ) - frozenset(func_names)

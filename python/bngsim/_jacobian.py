@@ -61,7 +61,14 @@ from bngsim._codegen import (
     _translate_bngl_if_to_piecewise,
     builtin_constant_bindings,
 )
-from bngsim._expr_c import Folded, folded, int_power_c, multiplied_power, sympy_drops_a_nan
+from bngsim._expr_c import (
+    Folded,
+    finite_through,
+    folded,
+    int_power_c,
+    multiplied_power,
+    sympy_drops_a_nan,
+)
 from bngsim._expr_tree import parse
 
 logger = logging.getLogger("bngsim")
@@ -842,8 +849,9 @@ def _exprtk_to_sympy(
     computes it and reads the NaN it may make as a number
     (:func:`bngsim._expr_c.sympy_drops_a_nan`, #1514): sympy read
     ``if(0*k1/k3 < 1, k1, k5)`` as k1 at k3 = 0, where the engine takes k5.
-    ``finite`` names the law's species, observables and plain parameters,
-    which that check reads as finite numbers. And ``None`` for a parse that
+    ``finite`` names the law's species, observables and parameters that hold
+    a finite number (:func:`finite_parameter_names`), which that check reads
+    as finite numbers. And ``None`` for a parse that
     holds sympy's nan or an ``AccumBounds``, or its complex infinity where
     something reads it as a number (:func:`_non_finite_read_as_a_number`): no
     IEEE number is any of them, and ``if(0^(-b) < 1, k1, k5)`` is
@@ -1745,25 +1753,32 @@ def _finish_zero_bases(deriv):
 # ─── Core: differentiate w.r.t. observables ────────────────────────────────
 
 
-def plain_parameter_names(core, constant_names: Collection[str]) -> frozenset[str]:
-    """The names of ``constant_names`` that are the model's plain parameters,
-    set to a finite number: what a rate law reads of one is a finite number
-    wherever a run computes it, so a 0 times one is 0 to the engine as to
-    sympy (issue #1514). Not a derived parameter, which ``k1/k3`` makes inf at
-    k3 = 0, nor a table function, nor a parameter set to an infinity, nor a
-    slot bngsim synthesized (one holds a function's value)."""
-    plain = {
-        name
-        for name, derived, internal, value in zip(
-            core.param_names,
-            core.param_is_expression,
-            core.param_is_internal,
-            core.get_param_values(),
-            strict=True,
-        )
-        if not derived and not internal and math.isfinite(float(value))
-    }
-    return frozenset(plain.intersection(constant_names))
+def finite_parameter_names(core, constant_names: Collection[str]) -> frozenset[str]:
+    """The names of ``constant_names`` that are the model's parameters set to
+    a finite number: what a rate law reads of one is a finite number wherever
+    a run computes it, so a 0 times one is 0 to the engine as to sympy (issue
+    #1514). A plain parameter, and a derived one whose expression is finite
+    wherever theirs are (``kz = 2*kx``, :func:`bngsim._expr_c.finite_through`).
+    Not a derived parameter a quotient or a call defines, which ``k1/k3``
+    makes inf at k3 = 0, nor a table function, nor a parameter set to an
+    infinity, nor a slot bngsim synthesized (one holds a function's value)."""
+    plain: set[str] = set()
+    derived: dict[str, str] = {}
+    for name, is_derived, internal, value, text in zip(
+        core.param_names,
+        core.param_is_expression,
+        core.param_is_internal,
+        core.get_param_values(),
+        core.param_expressions,
+        strict=True,
+    ):
+        if internal or not math.isfinite(float(value)):
+            continue
+        if is_derived:
+            derived[name] = text
+        else:
+            plain.add(name)
+    return finite_through(plain, derived).intersection(constant_names)
 
 
 def differentiate_rate_law(
@@ -1804,9 +1819,9 @@ def differentiate_rate_law(
         run the build-time derivation unbounded. ``None`` (the default, used by
         the codegen emitter) means no budget.
     finite_names : Collection[str], optional
-        The constants that are the model's plain parameters, set to a finite
-        number (:func:`plain_parameter_names`). With the observables, they are
-        the names a 0 times which is a written 0 (issue #1514,
+        The constants that are the model's parameters set to a finite number
+        (:func:`finite_parameter_names`). With the observables, they are the
+        names a 0 times which is a written 0 (issue #1514,
         :func:`bngsim._expr_c.sympy_drops_a_nan`).
     """
     try:
@@ -3795,9 +3810,10 @@ def differentiate_expression_output_partials(
     attributing the failure to this body). ``None`` (the default) is unbounded.
 
     ``finite_names`` (issue #1514) names the symbols the body reads as finite
-    numbers, its species, observables and plain parameters: a 0 times one of
-    them under a reader is 0 to the engine as to sympy. A 0 times any other
-    name there, a function's value or a derived parameter, does not parse.
+    numbers, its species, observables and parameters that hold a finite number
+    (:func:`finite_parameter_names`): a 0 times one of them under a reader is
+    0 to the engine as to sympy. A 0 times any other name there, a function's
+    value or a derived parameter such as ``k1/k3``, does not parse.
     """
     reason = unsupported_expr_construct(body)
     if reason is not None:
@@ -4872,7 +4888,7 @@ def attach_functional_jacobian(core) -> bool:
     # size, which keeps their ExprTk derivative text unchanged.
     species_volume_sym = {i: n for i, n in enumerate(ctx.get("species_volume_param") or ()) if n}
     constants = set(ctx["constant_names"])
-    finite_names = plain_parameter_names(core, constants)
+    finite_names = finite_parameter_names(core, constants)
     obs_names = set(obs_groups)
 
     # GH #95: bound the build-time symbolic derivation. A model that derives under

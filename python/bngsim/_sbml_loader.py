@@ -9939,6 +9939,7 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
         from sympy.functions.elementary.piecewise import ExprCondPair as _ExprCondPair
 
         from bngsim._codegen import _PY_KEYWORD_PARAM_NAMES, _alias_keyword_param
+        from bngsim._expr_c import finite_through
         from bngsim._jacobian import (
             _TIME_SYM,
             _exprtk_to_sympy,
@@ -10035,8 +10036,8 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
         # and the size was refused as one whose rate is unknown. A species and
         # a rate rule's variable hold the run's state, and a constant parameter,
         # compartment or local parameter its own finite value. Not what an
-        # assignment rule, an initial assignment or a reaction's rate sets,
-        # which may be an infinity.
+        # initial assignment sets, nor an assignment rule or a reaction's rate
+        # that may be an infinity: one that is a quotient or a call.
         _set_by_rule = set(assignment_targets) | {
             sbml_model.getInitialAssignment(k).getSymbol()
             for k in range(sbml_model.getNumInitialAssignments())
@@ -10067,7 +10068,9 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
                 for _lp in _kinetic_law_local_params(_rx.getKineticLaw()):
                     if _math.isfinite(_local_param_value(_lp)):
                         _finite_ids.add(_local_param_name(_rx.getId(), _lp.getId()))
-        _finite_names = frozenset(_safe_name(x) for x in _finite_ids)
+        # And an assignment rule or a reaction's rate that is a sum, a product
+        # or a whole power of those: finite wherever they are.
+        _finite_names = finite_through(frozenset(_safe_name(x) for x in _finite_ids), _ar_rhs_ex)
         _rr_sym_cache: dict[str, object] = {}
 
         def _rr_deriv(safe: str):

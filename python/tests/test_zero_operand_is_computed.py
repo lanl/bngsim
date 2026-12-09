@@ -502,15 +502,33 @@ def test_a_zero_written_beside_a_name_is_a_product(tmp_path, where, product):
     assert abs(d_k1) < 1e-6
 
 
+# A 0 times a number that is finite wherever the run computes it: a plain
+# parameter; and, the review's second round found, a product or a sum of
+# finite names, a whole power of one, a function built of them, and a derived
+# parameter that is (2*kx), which the check read as names that may be infinite.
+_FINITE_ZEROS = {
+    "0*kx": _NET_DECAY_KX,
+    "kx*k1*0": _NET_DECAY_KX,
+    "0*(kx+k1)": _NET_DECAY_KX,
+    "0*Xtot^2": _NET_DECAY_KX,
+    "0*g()": _NET_DECAY_KX.replace("    1 f() {body}\n", "    1 g() kx*Xtot\n    2 f() {body}\n"),
+    "0*kz": _NET_DECAY_KX.replace("    5 kx 1.0\n", "    5 kx 1.0\n    6 kz 2*kx\n"),
+}
+
+
 @needs_cc
-def test_a_zero_times_a_plain_parameter_keeps_the_closed_form(tmp_path):
+@pytest.mark.parametrize("zero", list(_FINITE_ZEROS))
+def test_a_zero_times_a_plain_parameter_keeps_the_closed_form(tmp_path, zero):
     """X -> 0 at kd*if(Xtot>0*kx+0.5,k1,k5)*X. A plain parameter holds a
     finite number, so 0*kx is 0 to the engine as to sympy: X decays at k1
     until X = 0.5, at t1 = ln 2/(kd*k1), and at k5 after, so X(1) =
     0.5*exp(-kd*k5*(1 - t1)), dX/dkd = -k5*X(1), dX/dk1 = -k5*ln 2*X(1)/k1^2
     and dX/dk5 = (ln 2/k1 - kd)*X(1). Main ran these; a check that read kx as
-    a number that may be infinite refused the sensitivities outright."""
-    text = _NET_DECAY_KX.format(body="kd*if(Xtot>0*kx+0.5,k1,k5)")
+    a number that may be infinite refused the sensitivities outright. The
+    same for each 0 times a sum, a product or a whole power of finite
+    numbers."""
+    assert "{body}" in _FINITE_ZEROS[zero]
+    text = _FINITE_ZEROS[zero].format(body=f"kd*if(Xtot>{zero}+0.5,k1,k5)")
     x1, (d_kd, d_k1, d_k5) = _sens_run(tmp_path, text, ["kd", "k1", "k5"])
     t1 = math.log(2) / 2.5
     want = 0.5 * math.exp(-0.5 * (1 - t1))
@@ -531,23 +549,71 @@ def test_a_zero_times_a_plain_parameter_keeps_the_analytical_jacobian(tmp_path):
     assert d_kd == pytest.approx(-2.5 / 3.5**2, rel=1e-5)
 
 
-def test_the_plain_parameters_are_the_finite_ones(tmp_path):
-    """What the derivatives read as finite: the model's plain parameters, not
-    a derived one (kz = k1/k3 is inf at k3 = 0), nor one whose value is an
-    infinity, written as arithmetic the build folds (kinf 1/0)."""
-    from bngsim._jacobian import plain_parameter_names
+def test_the_finite_parameters_are_the_plain_ones_and_what_they_build(tmp_path):
+    """What the derivatives read as finite: the model's plain parameters, and
+    a derived one built of them by sums, products and whole powers, through a
+    chain (k2 = 2*k1, kw = (k2 + kd)^2). Not a quotient (kz = k1/k3 is inf at
+    k3 = 0, and kq = k1/k5 at k5 = 0 though it is 5 where it is built), nor
+    what reads one (kr = 2*kq), nor one whose value is an infinity, written as
+    arithmetic the build folds (kinf 1/0)."""
+    from bngsim._jacobian import finite_parameter_names
 
     net = tmp_path / "p.net"
-    net.write_text(
-        _DECAY.replace("    4 kd 1.0\n", _KZ + "    6 kinf 1/0\n").format(body="kd*Xtot")
-    )
+    built = "    6 kinf 1/0\n    7 k2 2*k1\n    8 kw (k2+kd)^2\n    9 kq k1/k5\n    10 kr 2*kq\n"
+    net.write_text(_DECAY.replace("    4 kd 1.0\n", _KZ + built).format(body="kd*Xtot"))
     with contextlib.redirect_stderr(io.StringIO()):
         core = bngsim.Model.from_net(str(net))._core
     names = set(core.param_names)
-    assert {"kz", "kinf"} <= names
-    assert plain_parameter_names(core, names) == {"k1", "k3", "k5", "kd"}
+    assert {"kz", "kinf", "k2", "kw", "kq", "kr"} <= names
+    assert finite_parameter_names(core, names) == {"k1", "k3", "k5", "kd", "k2", "kw"}
     # Of the constants it is given: a law reads no other name as a parameter.
-    assert plain_parameter_names(core, {"k1", "kz", "kinf"}) == {"k1"}
+    assert finite_parameter_names(core, {"k1", "kz", "kinf", "kw"}) == {"k1", "kw"}
+
+
+def test_finite_through_follows_a_chain_and_nothing_else():
+    """A name a definition makes finite wherever the names it reads are, in
+    any order of definition; not through a quotient, a call, a name that is
+    not finite, a cycle, or a text that does not parse."""
+    from bngsim._expr_c import finite_through
+
+    definitions = {
+        "a3": "a2^2 + 1",
+        "a2": "-a1*kx",
+        "a1": "2*kx",
+        "q": "kx/a1",
+        "c": "exp(kx)",
+        "u": "a1 + kn",
+        "v": "q*2",
+        "y1": "y2 + 1",
+        "y2": "y1*2",
+        "bad": "2*(kx",
+    }
+    assert finite_through({"kx"}, definitions) == {"kx", "a1", "a2", "a3"}
+    assert finite_through({"kx", "kn"}, definitions) == {"kx", "kn", "a1", "a2", "a3", "u"}
+    assert finite_through(set(), definitions) == set()
+
+
+@needs_cc
+def test_a_zero_times_a_derived_quotient_is_kept_from_sympy(tmp_path):
+    """X -> 0 at kd*if(0*kq<1,k1,k5)*X, kq = k1/k3, built at k3 = 1 and run at
+    k3 = 0: kq is inf, 0*kq is NaN, the condition fails, and X decays at k5,
+    X(1) = exp(-kd*k5) and dX/dkd = -k5*X(1). kq is 2.5 where the model is
+    built, but a derived parameter is finite only where its expression is:
+    read as finite, sympy took k1's branch for dX/dkd."""
+    net = tmp_path / "q.net"
+    net.write_text(
+        _DECAY.replace("    2 k3 0.0\n", "    2 k3 1.0\n")
+        .replace("    4 kd 1.0\n", "    4 kd 1.0\n    5 kq k1/k3\n")
+        .format(body="kd*if(0*kq<1,k1,k5)")
+    )
+    with contextlib.redirect_stderr(io.StringIO()):
+        model = bngsim.Model.from_net(str(net))
+        sim = bngsim.Simulator(model, "ode", sensitivity_params=["kd"])
+        model.set_param("k3", 0.0)
+        r = sim.run(t_span=(0, 1), n_points=2, rtol=1e-10, atol=1e-12)
+    x1 = math.exp(-0.5)
+    assert float(np.asarray(r.species)[-1, 0]) == pytest.approx(x1, rel=1e-7)
+    assert float(np.asarray(r.sensitivities)[-1].ravel()[0]) == pytest.approx(-0.5 * x1, rel=1e-5)
 
 
 def test_a_derived_parameter_that_reads_0_times_a_plain_one_keeps_its_partials(tmp_path, caplog):
@@ -683,7 +749,9 @@ def _sbml_size_cases() -> dict[str, tuple[str, np.ndarray]]:
     """Each SBML document, and cv at t = 0, 1, 2: cv sized at 2 + 0.1*S3, or
     2 + 0.1*P with P' = -0.1*P from 2, or 2 + rateOf(S3), written with a 0
     times a name under a reader, by the rule, the rate rule its size reads,
-    or the law S3 decays by."""
+    or the law S3 decays by. The name is a species, a constant parameter or
+    compartment, a rate rule's variable, a local parameter, or what an
+    assignment rule sets to a product of those (Q = 2*k)."""
     import test_size_rate_unknown_refused as R
 
     a, ci, cn = R.a, R.ci, R.cn
@@ -723,6 +791,13 @@ def _sbml_size_cases() -> dict[str, tuple[str, np.ndarray]]:
             params=p,
             rate_rules=p_decays,
         ),
+        "max(0*Q, 0.1*S3), Q an assignment rule's 2*k": R.doc(
+            [
+                ("Q", a("times", cn(2), ci("k"))),
+                ("cv", a("plus", cn(2), a("max", zero("Q"), s3))),
+            ],
+            params=k + '<parameter id="Q" value="2" constant="false"/>',
+        ),
         "P' = -0.1*P*max(1, 0*k)": R.doc(
             [("cv", a("plus", cn(2), a("times", cn(0.1), ci("P"))))],
             params=k + p,
@@ -755,6 +830,45 @@ def test_a_size_beside_a_zero_times_a_finite_name_is_diluted(case):
     with contextlib.redirect_stderr(io.StringIO()):
         x = R._x(xml)
     np.testing.assert_allclose(x, R._amount_over(cv), rtol=1e-5)
+
+
+@pytest.mark.parametrize("partner", ["kx", "kx + Q"])
+def test_an_sbml_law_beside_a_zero_times_a_finite_name_keeps_its_jacobian(partner):
+    """S -> 0 at k*S*c*max(1, 0*kx) in an SBML model, kx a constant parameter,
+    or at k*S*c*max(1, 0*(kx + Q)), Q what an assignment rule sets to 2*kx:
+    max(1, 0) is 1, so S(t) =
+    exp(-k*t), and the law's Jacobian is -k. An SBML law takes its Jacobian
+    per species, and that path read kx as a name that may be infinite unless
+    told otherwise: jacobian="analytical" was refused, where main ran it."""
+    import test_size_rate_unknown_refused as R
+
+    a, ci, cn = R.a, R.ci, R.cn
+    times = ci("kx") if partner == "kx" else a("plus", ci("kx"), ci("Q"))
+    law = a("times", ci("k"), ci("S"), ci("c"), a("max", cn(1), a("times", cn(0), times)))
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">'
+        '<model id="m"><listOfCompartments><compartment id="c" size="1" constant="true"/>'
+        "</listOfCompartments><listOfSpecies>"
+        '<species id="S" compartment="c" initialConcentration="1" constant="false" '
+        'hasOnlySubstanceUnits="false" boundaryCondition="false"/></listOfSpecies>'
+        '<listOfParameters><parameter id="k" value="0.5" constant="true"/>'
+        '<parameter id="kx" value="3" constant="true"/>'
+        '<parameter id="Q" value="6" constant="false"/></listOfParameters>'
+        f'<listOfRules><assignmentRule variable="Q"><math {R._M}>'
+        f"{a('times', cn(2), ci('kx'))}</math></assignmentRule></listOfRules>"
+        '<listOfReactions><reaction id="r" reversible="false"><listOfReactants>'
+        '<speciesReference species="S" stoichiometry="1" constant="true"/></listOfReactants>'
+        f"<kineticLaw><math {R._M}>{law}</math></kineticLaw></reaction></listOfReactions>"
+        "</model></sbml>"
+    )
+    with contextlib.redirect_stderr(io.StringIO()):
+        model = bngsim.Model.from_sbml_string(xml)
+        r = bngsim.Simulator(model, method="ode", jacobian="analytical").run(
+            sample_times=[0.0, 1.0], rtol=1e-10, atol=1e-12
+        )
+    s = np.asarray(r.species)[:, list(r.species_names).index("S")]
+    assert s[-1] == pytest.approx(math.exp(-0.5), rel=1e-7)
 
 
 # ─── Which laws sympy reads otherwise ────────────────────────────────────────
@@ -938,6 +1052,27 @@ def test_a_zero_times_a_finite_name_is_a_written_zero(probe, monkeypatch):
         "exp(-(0*Tobs)^(-1))",
         "if(0*Tobs*k<1,k,2)",
     ]:
+        assert sympy_drops_a_nan(text, {"Tobs"}), text
+    # A sum, a difference, a product or a negation of finite numbers is one,
+    # and so is one to a whole power of 0 or more, but not a quotient, a root,
+    # a call, a power below 0 or of no whole number, nor anything with a name
+    # that may not be finite in it (the review's second round).
+    for partner in ["(Tobs+Tobs)", "(Tobs-1)", "(-Tobs*2)", "Tobs^2", "pow(Tobs,3)", "(2*Tobs)^2"]:
+        text = f"if(0*{partner}<1,k,2)"
+        assert sympy_drops_a_nan(text), text
+        assert not sympy_drops_a_nan(text, {"Tobs"}), text
+        assert not sympy_drops_a_nan(f"if({partner}*0<1,k,2)", {"Tobs"}), text
+    for partner in [
+        "(Tobs/Tobs)",
+        "Tobs^-1",
+        "Tobs^0.5",
+        "Tobs^k",
+        "exp(Tobs)",
+        "sqrt(Tobs)",
+        "(Tobs+k)",
+        "(Tobs+1e999)",
+    ]:
+        text = f"if(0*{partner}<1,k,2)"
         assert sympy_drops_a_nan(text, {"Tobs"}), text
     # The clock is finite in every law. And 0^b sympy keeps as written, as the
     # engine computes it (#541 differentiates it).

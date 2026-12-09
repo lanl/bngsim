@@ -94,6 +94,7 @@ __all__ = [
     "NAN_TO_A_NUMBER",
     "Folded",
     "NoCForm",
+    "finite_through",
     "folded",
     "folded_text_value",
     "folded_value",
@@ -744,12 +745,84 @@ def _at_least_0(f: Folded) -> bool:
     return f.kind == "constant" and f.value is not None and f.value >= 0.0
 
 
-def _finite_name(n: Node, finite: Collection[str]) -> bool:
-    """Whether ``n`` is the clock or one of the names ``finite`` holds, or the
-    negation of one: a number that is finite wherever a run computes it."""
-    while isinstance(n, Neg):
-        n = n.operand
-    return isinstance(n, Time) or (isinstance(n, Sym) and n.name in finite)
+def _names_of_a_finite_form(n: Node) -> set[str] | None:
+    """The names ``n`` reads, where ``n`` is a number that is finite wherever
+    they all are, or None where it may not be: the clock, a finite literal or
+    named constant, a name, and a sum, a difference, a product or a negation
+    of such numbers, or one to a whole power of 0 or more (#1514). Not a
+    quotient (``1/k`` is inf at k = 0), a root, nor a call (``exp(k)``). A sum
+    or a product of finite numbers past 1.8e308 is inf, which no model meant
+    to run reaches."""
+    names: set[str] = set()
+    stack = [n]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, Neg):
+            stack.append(n.operand)
+        elif isinstance(n, Arith) and n.op in ("+", "-", "*"):
+            stack.extend((n.left, n.right))
+        elif (isinstance(n, Arith) and n.op == "^") or (
+            isinstance(n, Func) and n.name == "pow" and len(n.args) == 2
+        ):
+            base, exponent = n.children
+            power = folded_value(exponent)
+            if power is None or not (power >= 0.0 and power.is_integer()):
+                return None
+            stack.append(base)
+        elif isinstance(n, Sym):
+            names.add(n.name)
+        elif isinstance(n, (Num, Const)):
+            if not math.isfinite(n.value):
+                return None
+        elif not isinstance(n, Time):
+            return None
+    return names
+
+
+def _finite(n: Node, finite: Collection[str]) -> bool:
+    """Whether ``n`` is a number that is finite wherever a run computes it,
+    built of the clock, finite constants and the names ``finite`` holds
+    (:func:`_names_of_a_finite_form`)."""
+    names = _names_of_a_finite_form(n)
+    return names is not None and all(name in finite for name in names)
+
+
+def finite_through(finite: Collection[str], definitions: Mapping[str, str]) -> frozenset[str]:
+    """``finite`` and each name of ``definitions`` whose text is a number that
+    is finite wherever those are (:func:`_names_of_a_finite_form`), through
+    any chain of them: ``kz`` of ``kz = 2*kx``, where ``kx`` is finite, and
+    ``ky = kz + 1`` after it. Not a name a quotient or a call defines, one on
+    a cycle, nor one whose text does not parse (#1514)."""
+    out = set(finite)
+    waiting: dict[str, set[str]] = {}
+    readers: dict[str, list[str]] = {}
+    ready: list[str] = []
+    for name, text in definitions.items():
+        if name in out:
+            continue
+        try:
+            names = _names_of_a_finite_form(parse(text))
+        except (ExpressionSyntaxError, ArithmeticError, ValueError):
+            continue
+        if names is None:
+            continue
+        pending = {m for m in names if m not in out}
+        if not pending:
+            ready.append(name)
+            continue
+        waiting[name] = pending
+        for m in pending:
+            readers.setdefault(m, []).append(name)
+    while ready:
+        name = ready.pop()
+        out.add(name)
+        for reader in readers.pop(name, ()):
+            pending = waiting[reader]
+            pending.discard(name)
+            if not pending:
+                del waiting[reader]
+                ready.append(reader)
+    return frozenset(out)
 
 
 def sympy_drops_a_nan(text: str, finite: Collection[str] = frozenset()) -> bool:
@@ -777,11 +850,13 @@ def sympy_drops_a_nan(text: str, finite: Collection[str] = frozenset()) -> bool:
     parse declines itself (:func:`bngsim._jacobian._exprtk_to_sympy`).
 
     ``finite`` names the law's names that hold a finite number wherever a run
-    computes it, the species, the observables and the model's plain
-    parameters: a 0 times one of them, or times the clock, is 0 to the engine
-    as to sympy, and is read as a written 0. A 0 over one is not: it is 0/0
-    where the name is 0. A derived parameter is not one: ``k1/k3`` is inf at
-    k3 = 0, which is the case this check is for.
+    computes it, the species, the observables and the model's parameters (a
+    derived one only where its expression is finite wherever those are,
+    :func:`finite_through`): a 0 times one of them, or times the clock, or
+    times a sum, a product or a whole power of 0 or more of such numbers, is
+    0 to the engine as to sympy, and is read as a written 0. A 0 over one is
+    not: it is 0/0 where the name is 0. A derived parameter ``k1/k3`` is not
+    one: it is inf at k3 = 0, which is the case this check is for.
 
     True where a node that reads a NaN as a number, a quotient's divisor, or
     the base of a power to a constant exponent below 0, holds a product or a
@@ -830,7 +905,7 @@ def sympy_drops_a_nan(text: str, finite: Collection[str] = frozenset()) -> bool:
         view = _folded_or_constant(n, views)
         if isinstance(n, Arith) and n.op == "*":
             pairs = ((views[0], views[1], n.right), (views[1], views[0], n.left))
-            if any(_zero(z) and _finite_name(other, finite) for z, _, other in pairs):
+            if any(_zero(z) and _finite(other, finite) for z, _, other in pairs):
                 # 0 to the engine as to sympy: read as a written 0.
                 return _constant(0.0), any(holds)
             mine = any(_zero(z) and not _finite_constant(v) for z, v, _ in pairs)

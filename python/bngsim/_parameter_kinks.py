@@ -245,7 +245,7 @@ def parameters_on_a_kink(
         _inline_derived_param_refs,
         _products_written_out,
     )
-    from bngsim._jacobian import has_condition_construct, plain_parameter_names
+    from bngsim._jacobian import finite_parameter_names, has_condition_construct
     from bngsim._switch_sensitivity import _BEND_CALL
 
     all_names = list(core.param_names)
@@ -283,9 +283,9 @@ def parameters_on_a_kink(
     }
     asked = [p for p in names if p in values]
     # What a law reads as a finite number, so that a 0 times one is 0 to the
-    # parse as to the engine (issue #1514). A derived parameter is not one.
+    # parse as to the engine (issue #1514). A derived parameter k1/k3 is not.
     finite = (
-        plain_parameter_names(core, all_names)
+        finite_parameter_names(core, all_names)
         | frozenset(core.observable_names)
         | frozenset(core.species_names)
     )
