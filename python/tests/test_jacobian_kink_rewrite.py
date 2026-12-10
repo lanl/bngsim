@@ -38,8 +38,10 @@ def test_max_over_two_observables_differentiates_branchwise():
     assert dd is not None and set(dd) == {"A", "B"}
     assert (_at(dd["A"], A=2, B=1, k=3), _at(dd["B"], A=2, B=1, k=3)) == (3.0, 0.0)
     assert (_at(dd["A"], A=1, B=2, k=3), _at(dd["B"], A=1, B=2, k=3)) == (0.0, 3.0)
+    from bngsim._expr_sympy import emit_sympy_exprtk
+
     for e in dd.values():
-        s = J.sympy_to_exprtk(e)
+        s = emit_sympy_exprtk(e)
         assert s is not None and "if(" in s and "Heaviside" not in s, s
 
 
@@ -55,7 +57,9 @@ def test_abs_differentiates_to_sign_times_the_inner_derivative():
     assert dd is not None and set(dd) == {"A", "C"}
     assert (_at(dd["A"], A=2, C=1, k=3), _at(dd["C"], A=2, C=1, k=3)) == (3.0, -3.0)
     assert (_at(dd["A"], A=1, C=2, k=3), _at(dd["C"], A=1, C=2, k=3)) == (-3.0, 3.0)
-    s = J.sympy_to_exprtk(dd["A"])
+    from bngsim._expr_sympy import emit_sympy_exprtk
+
+    s = emit_sympy_exprtk(dd["A"])
     assert s is not None and "sign(" in s and "re(" not in s and "im(" not in s, s
     # the derivative does not copy the argument: one sign(), no if() branches
     assert "if(" not in s, s
@@ -69,7 +73,9 @@ def test_n_ary_max_and_nested_kinks_emit():
     assert nested is not None
     assert _at(nested["A"], A=-3, B=1, k=1) == -1.0  # |A| > B, on the negative side
     assert _at(nested["A"], A=0.5, B=1, k=1) == 0.0  # B wins
-    assert all(J.sympy_to_exprtk(e) is not None for e in nested.values())
+    from bngsim._expr_sympy import emit_sympy_exprtk
+
+    assert all(emit_sympy_exprtk(e) is not None for e in nested.values())
 
 
 def test_kinks_over_parameters_only_are_not_rewritten():
@@ -94,7 +100,9 @@ def test_prepare_leaves_piecewise_conditions_and_parameter_abs_alone():
     d = J._finish_kinks(sp.diff(out, A))
     twins = J._kink_bindings(sp).values()
     assert not any(d.has(t) for t in twins) and not d.has(sp.Heaviside), d
-    assert J.sympy_to_exprtk(d) is not None
+    from bngsim._expr_sympy import emit_sympy_exprtk
+
+    assert emit_sympy_exprtk(d) is not None
 
 
 @pytest.mark.parametrize("law", ["k*max(A,B)", "k*min(A,B)", "k*max(A,B,C)", "k*min(C,A,B)"])

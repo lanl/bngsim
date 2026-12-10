@@ -72,7 +72,6 @@ from ._expr_tree import (
     Compare,
     Const,
     Delay,
-    ExpressionSyntaxError,
     Func,
     If,
     Logic,
@@ -83,7 +82,6 @@ from ._expr_tree import (
     TableFunction,
     Time,
     fold,
-    parse,
 )
 
 __all__ = [
@@ -91,7 +89,6 @@ __all__ = [
     "Folded",
     "NoCForm",
     "folded",
-    "folded_text_value",
     "folded_value",
     "int_power",
     "int_power_c",
@@ -764,18 +761,6 @@ def multiplied_power(base: Folded, exponent: Folded) -> int | None:
     return int_power(exponent.value)
 
 
-def folded_text_value(text: str) -> float | None:
-    """:func:`folded_value` of ExprTk text: what a derivative printer's ExprTk
-    twin hands the engine as a power's exponent, which the printer's C must
-    raise to as ExprTk does. None where ExprTk folds it to no constant, where
-    this cannot tell, or where the tree does not read it."""
-    try:
-        f = folded(parse(text))
-    except (ExpressionSyntaxError, ArithmeticError, ValueError):
-        return None
-    return f.value if f.kind == "constant" else None
-
-
 # ─── Operators ────────────────────────────────────────────────────────────────
 
 # The level at which C reads each printed operator, where a node's printed text
@@ -849,16 +834,25 @@ _NOT_A_NAME = (
 )
 
 
-def to_c(node: Node | AlgebraicEquation, refs: Mapping[str, str]) -> str:
+def to_c(
+    node: Node | AlgebraicEquation,
+    refs: Mapping[str, str],
+    *,
+    calls: Mapping[str, str] | None = None,
+    time_ref: str | None = "t",
+    bare_time_is_clock: bool = True,
+) -> str:
     """C for ``node``, a double-valued expression.
 
     ``refs`` maps each name the C may read to its C reference: a :class:`Sym`
     and a :class:`Call` with no arguments (a symbol written ``f()``, or a
     table's ``tfun_<name>()``) are looked up there, and a bare ``time`` it does
-    not hold is the clock, ``t``. Raises :class:`NoCForm` for a name it does
-    not hold, a call with arguments to a function the model defines, ``xor``,
-    ``nand``, ``nor``, ``xnor``, ``true``, ``false``, an inline table function,
-    a delay and an algebraic equation."""
+    not hold is the clock, ``time_ref`` (default ``"t"``). ``calls``, when
+    given, maps a :class:`Call` with arguments to its C helper name (used by
+    derivative emission for ``mratio_dz`` → ``bngsim_mratio_dz``). Raises
+    :class:`NoCForm` for a name ``refs`` does not hold, a call with arguments
+    not in ``calls``, ``xor``, ``nand``, ``nor``, ``xnor``, ``true``,
+    ``false``, an inline table function, a delay and an algebraic equation."""
     if isinstance(node, AlgebraicEquation):
         raise NoCForm("an algebraic equation", "no engine solves one")
 
@@ -866,8 +860,8 @@ def to_c(node: Node | AlgebraicEquation, refs: Mapping[str, str]) -> str:
         ref = refs.get(name)
         if ref is not None:
             return ref
-        if name == "time":
-            return "t"
+        if bare_time_is_clock and name == "time" and time_ref is not None:
+            return time_ref
         raise NoCForm(repr(name), _NOT_A_NAME)
 
     def power(base: str, base_folded: Folded, exponent: str, exponent_folded: Folded) -> str:
@@ -930,9 +924,15 @@ def to_c(node: Node | AlgebraicEquation, refs: Mapping[str, str]) -> str:
             # back as the same double.
             return repr(CONSTANTS[n.name])
         if isinstance(n, Time):
-            return "t"
+            if time_ref is None:
+                raise NoCForm("time()", "no C reference was given for time()")
+            return time_ref
         if isinstance(n, Call):
             if n.args:
+                c_name = calls.get(n.name) if calls is not None else None
+                if c_name is not None:
+                    args = [_number(a, k) for a, k in zip(n.args, kids, strict=True)]
+                    return f"{c_name}({', '.join(args)})"
                 raise NoCForm(
                     repr(n.name),
                     "it is a call with arguments, and the generated C defines no function "

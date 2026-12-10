@@ -41,28 +41,23 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Container
 
-# Reuse the BNGL/ExprTk string rewriters from the codegen path: ``if(c,t,f)`` →
-# sympy ``Piecewise`` (issue #27) and the logical-operator rewrite (issues #53,
-# #56). Both live in ``_codegen`` so the derived-parameter chain-rule path there
-# and this symbolic core share one implementation, with the import going one
-# way only.
 from bngsim import _notices
 from bngsim._codegen import (
-    _BUILTIN_CONSTANT_VALUES,
     _PY_KEYWORD_PARAM_NAMES,
     _RATEOF_PREFIX,
     _alias_keyword_param,
-    _coerce_booleans_used_as_numbers,
-    _normalize_exprtk_operators,
     _psvs_row_divisor,
-    _rewrite_logicals,
-    _translate_bngl_if_to_piecewise,
-    builtin_constant_bindings,
 )
-from bngsim._expr_c import Folded, folded, int_power_c, multiplied_power
-from bngsim._expr_tree import parse
+from bngsim._expr_sympy import (
+    SYMPY_FUNC_TO_C,
+    SYMPY_FUNC_TO_EXPRTK,
+    TIME_SYM,
+    emit_sympy_c,
+    emit_sympy_exprtk,
+    parse_to_sympy,
+)
 
 logger = logging.getLogger("bngsim")
 
@@ -153,48 +148,26 @@ def _short(rate_expr: str, limit: int = 80) -> str:
     return repr(rate_expr if len(rate_expr) <= limit else rate_expr[: limit - 3] + "...")
 
 
-# Placeholder symbol standing in for ExprTk ``time()`` / ``t()`` while the
-# expression lives in sympy. It is a constant w.r.t. species, and the ExprTk
-# emitter maps it back to ``time()``.
-_TIME_SYM = "_bngsim_time_csymbol"
+# Placeholder symbol standing in for ExprTk ``time()`` while an expression
+# lives in sympy (canonical home: ``bngsim._expr_sympy.TIME_SYM``).
+_TIME_SYM = TIME_SYM
 
-# The prefix ``_alias_keyword_param`` prepends, taken FROM that function so the
-# alias and its inverse cannot drift apart. ``sympy_to_exprtk`` is the only
-# emitter that has to undo the alias itself (see ``_print_Symbol``).
-_KW_ALIAS_PREFIX = _alias_keyword_param("")
-
-# Python-keyword names that are *literals*, not identifiers — they must never be
-# aliased to a parameter symbol (e.g. the ``True`` default in a Piecewise
-# condition). Subset of ``_PY_KEYWORD_PARAM_NAMES`` left for sympy to interpret.
+# Python-keyword names that are *literals*, not identifiers.
 _LITERAL_KEYWORDS = frozenset({"True", "False", "None"})
 
-# ExprTk built-in / reserved function names that may appear inside a rate law.
-# Identifiers followed by ``(`` that are in this set parse as sympy functions
-# rather than free symbols. ``log`` is the natural logarithm in both ExprTk and
-# sympy (the SBML loader maps MathML ``ln`` → ExprTk ``log``).
-_EXPRTK_TO_SYMPY_FUNC = {
-    "exp": "exp",
-    "log": "log",  # natural log
-    "ln": "log",
-    "log10": None,  # handled specially: log10(x) → log(x)/log(10)
-    "log2": None,
-    "sqrt": "sqrt",
-    "abs": "Abs",
-    "sign": "sign",
-    "sin": "sin",
-    "cos": "cos",
-    "tan": "tan",
-    "asin": "asin",
-    "acos": "acos",
-    "atan": "atan",
-    "sinh": "sinh",
-    "cosh": "cosh",
-    "tanh": "tanh",
-    "min": "Min",
-    "max": "Max",
-    "floor": "floor",
-    "ceil": "ceiling",
-}
+
+class _EitherSymbols(Container[str]):
+    """Membership in either of two symbol containers without copying them."""
+
+    __slots__ = ("_a", "_b")
+
+    def __init__(self, a: Container[str], b: Container[str]) -> None:
+        self._a = a
+        self._b = b
+
+    def __contains__(self, item: object) -> bool:
+        return item in self._a or item in self._b
+
 
 # ExprTk calls that share a name with a Python builtin. ``parse_expr`` puts
 # Python's builtin functions in its global namespace, so a call left unbound
@@ -520,92 +493,12 @@ def _make_engine_classes(sp) -> dict:
     return {"mratio": mratio, "mratio_dz": mratio_dz}
 
 
-# sympy function names that the ExprTk emitter can represent. A derivative
-# containing any other function (Heaviside, DiracDelta, erf, gamma, …) is not
-# representable and triggers the FD fallback.
-_SYMPY_FUNC_TO_EXPRTK = {
-    "exp": "exp",
-    "log": "log",
-    "sqrt": "sqrt",  # also produced from Pow(_, 1/2); see _ExprTkPrinter
-    "Abs": "abs",
-    "sign": "sign",
-    "sin": "sin",
-    "cos": "cos",
-    "tan": "tan",
-    "asin": "asin",
-    "acos": "acos",
-    "atan": "atan",
-    "sinh": "sinh",
-    "cosh": "cosh",
-    "tanh": "tanh",
-    "Min": "min",
-    "Max": "max",
-    "floor": "floor",
-    "ceiling": "ceil",
-    # The engine's own (issue #457), spelled the same on both sides. This is for
-    # a derivative that still carries the value — ``d/dk (k*mratio(...))`` is
-    # ``mratio(...)``. The derivative *of* mratio is ``mratio_dz``, which is
-    # deliberately absent: the engine has no such function.
-    "mratio": "mratio",
-}
-
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 _IDENT_CALL_RE = re.compile(r"([A-Za-z_]\w*)\s*\(")
-# A zero-arg call: `divide()`. BNGL accepts an Observable (and any other
-# scalar) written as a call wherever the bareword is valid, and BNG2.pl
-# preserves whichever form the user wrote (issue #28). ``time()`` is the only
-# zero-argument ExprTk built-in — _preprocess_exprtk rewrites it to a
-# placeholder *before* this pattern runs — so every other empty argument list
-# is unambiguously a scalar reference and the parens must go.
 _EMPTY_CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(\s*\)")
 
 
-# ─── ExprTk string → sympy ────────────────────────────────────────────────
-
-
-def _preprocess_exprtk(expr: str) -> str:
-    """Rewrite an ExprTk expression string into a form ``sympy.parse_expr`` can
-    tokenize: ``time()``→placeholder, ``obs()``→``obs``, ``if(c,t,f)``→Piecewise,
-    ``^``→``**``, logicals → sympy ``And``/``Or``/``Not`` calls."""
-    # ExprTk's reading of =, <>, -- and relational chains, made explicit so
-    # parse_expr does not read them as Python (issue #734).
-    s = _normalize_exprtk_operators(expr.strip())
-    # time() → constant placeholder. `time` is the ONLY clock symbol the
-    # evaluator binds: `t` is deliberately left free as an ordinary model
-    # identifier, so that a BNGL model declaring `Molecules t counter()` loads
-    # (src/expression.cpp — the registration comment and the file header).
-    #
-    # Issue #659 — this used to match `t()` as well, which is issue #28's bug
-    # surviving for exactly one name. `t()` is not the clock; it is how BNG2.pl
-    # writes a reference to a scalar named `t`, and the engine reads it that way
-    # (strip_empty_parens). Rewriting it here erased the observable: the partial
-    # of `k*t()` w.r.t. `t` came back empty instead of `k`, so the derived
-    # Jacobian entry was wrong. The C++ FD self-check catches it and declines
-    # the whole attach, which is why it cost the model its analytical Jacobian
-    # rather than its answers. `t()` now falls through to the zero-arg strip
-    # below, exactly as `Atot()` does.
-    s = re.sub(r"\btime\s*\(\s*\)", _TIME_SYM, s)
-    # obs() → obs for every remaining zero-arg call (issue #28), mirroring
-    # ``ExprTkEvaluator::compile``'s strip_empty_parens (src/expression.cpp).
-    # Without it ``parse_expr`` builds an *applied undefined function* with no
-    # arguments, which shares no symbol with the bareword form: differentiating
-    # ``100*divide()`` w.r.t. the observable ``divide`` then yields 0 — a
-    # silently wrong Jacobian entry / output-sensitivity partial — while
-    # ``k1*Atot()`` yields a derivative the C printer cannot render, i.e. a
-    # spurious "not representable" decline. Runs after the time rewrite, which
-    # needs the parens it matches on.
-    s = _EMPTY_CALL_RE.sub(r"\1", s)
-    # if(c, t, f) → Piecewise((t, c), (f, True))
-    s = _translate_bngl_if_to_piecewise(s)
-    # power operator
-    s = s.replace("^", "**")
-    # Logicals → sympy call form, so parse_expr never evaluates the truth value
-    # of a symbolic operand and BNGL's precedence survives. ``not(x)`` becomes
-    # ``Not(x)`` first (all three are bound in the local dict).
-    s = re.sub(r"\bnot\s*\(", "Not(", s)
-    s = _rewrite_logicals(s)
-    # A truth value used as a number becomes ExprTk's 1/0 (issue #824).
-    return _coerce_booleans_used_as_numbers(s)
+# ─── SymPy helper constructors used by bngsim._expr_sympy ──────────────────
 
 
 _piecewise_of_if_cache: dict = {}
@@ -726,75 +619,6 @@ def _truth_comparisons(sp) -> dict:
     return bound
 
 
-def _build_local_dict(preprocessed: str, sp):
-    """Bind every identifier in ``preprocessed`` to a plain sympy Symbol (so
-    names like ``E``, ``S``, ``I``, ``N`` are not mistaken for sympy constants
-    or functions), and bind recognized call identifiers to sympy functions.
-
-    Returns ``(local_dict, alias_of)`` where ``alias_of`` maps an original
-    identifier to the (possibly keyword-aliased) symbol name used in sympy, or
-    ``None`` if a ``log10``/``log2`` rewrite is needed first.
-    """
-    called = {m.group(1) for m in _IDENT_CALL_RE.finditer(preprocessed)}
-    all_idents = set(_IDENT_RE.findall(preprocessed))
-
-    # The engine's built-in physical constants, bound to their values. Without
-    # this every one of them arrives as a plain Symbol, and the rate-law
-    # differentiators then reject the law for "unrecognized symbol(s)" — which
-    # cost a model its whole analytic sensitivity RHS over a `_pi` in one rate
-    # law. Bound before the loop below, which would otherwise overwrite them with
-    # plain Symbols.
-    local: dict = {
-        **builtin_constant_bindings(sp),
-        # Rebound to a Symbol by the loop below where the name is a variable.
-        **builtin_shadow_bindings(sp),
-        # The engine's own functions, which sympy has no counterpart for
-        # (issue #457). Bound unconditionally, like the constants above: no
-        # model may name a parameter after one, so there is nothing to lose a
-        # tie with.
-        **engine_sympy_bindings(sp),
-        "Piecewise": _piecewise_of_if(sp),
-        "Not": sp.Not,
-        "And": sp.And,
-        "Or": sp.Or,
-        # ``Eq`` / ``Ne`` are the call form ``_rewrite_logicals`` produces for
-        # ``==`` / ``!=`` (GH #335). Bound here — like the connectives — so the
-        # round trip does not lean on ``parse_expr``'s implicit sympy global dict.
-        **_truth_comparisons(sp),
-    }
-    alias_of: dict[str, str] = {}
-
-    for ident in all_idents:
-        if ident in ("Piecewise", "Not", "And", "Or", "Eq", "Ne") or ident in _LITERAL_KEYWORDS:
-            # Bound/handled by sympy as literals; never a parameter symbol.
-            continue
-        if ident in _BUILTIN_CONSTANT_VALUES or ident in _ENGINE_SYMPY_FUNCS:
-            continue  # already bound above, and no model may rebind either one
-        if ident in called and ident in _EXPRTK_TO_SYMPY_FUNC:
-            mapped = _EXPRTK_TO_SYMPY_FUNC[ident]
-            if mapped is None:
-                # log10 / log2 are rewritten in _exprtk_to_sympy before this.
-                continue
-            local[ident] = getattr(sp, mapped)
-            continue
-        if ident in called:
-            # An un-inlined user-function call — caller must inline first.
-            # Bind nothing; parse will fail or leave a free function, caught
-            # by the free-symbol check.
-            continue
-        # A variable identifier. Keyword-named params (e.g. ``lambda``) get a
-        # safe alias so parse_expr can tokenize them. Keywords only: this module
-        # emits through :func:`sympy_to_c`, whose resolve callback never lets
-        # sympy print a symbol name, so a C reserved word needs no alias to
-        # survive the round trip (GH #108; the rule is in
-        # :func:`bngsim._codegen._alias_keyword_param`).
-        alias = _alias_keyword_param(ident) if ident in _PY_KEYWORD_PARAM_NAMES else ident
-        alias_of[ident] = alias
-        local[alias] = sp.Symbol(alias)
-
-    return local, alias_of
-
-
 def _fmod_as_mod(sp):
     """The engine's ``mod`` for a rate-law parse: two numbers fold as C's
     ``fmod`` (the sign follows the first argument), and anything else stays
@@ -814,179 +638,6 @@ def _fmod_as_mod(sp):
         cls = type("mod", (fmod,), {})
         _engine_sympy_cache["fmod_as_mod"] = cls
     return cls
-
-
-# What sympy's parser writes for a number. ``parse_expr`` turns ``2`` into the
-# call ``Integer(2)`` and ``2.5`` into ``Float('2.5')`` (and ``2j`` into
-# ``Integer(2)*I``), then evaluates that text with the caller's ``local_dict``,
-# which binds every model symbol by name. A model symbol named ``Integer`` or
-# ``Float`` therefore took the call's place, and the parse raised "'Symbol'
-# object is not callable": an initial value ``A0 = 2*Integer + 0.5*Integer``
-# lost its chain rule and seeded a column of exact zeros (issue #1801), and a
-# rate law over such a name lost the analytic sensitivity right-hand side. The
-# number is written as a call of a private name instead, so the model's symbol
-# keeps its own name, and every reader that looks it up by that name finds it.
-# The same goes for the ``Symbol('x')`` and ``Function('ceil')`` calls sympy
-# writes around a name it has no binding for: an initial value
-# ``2*Function + ceil(c)`` seeded zeros the same way.
-_PRIVATE_NUMBER_CALLS = {"Float": "_bngsim_Float", "Integer": "_bngsim_Integer", "I": "_bngsim_I"}
-_PRIVATE_NAME_CALLS = {"Symbol": "_bngsim_Symbol", "Function": "_bngsim_Function"}
-_sympy_parse_cache: dict = {}
-
-
-def sympy_parse(text: str, local_dict: dict):
-    """``parse_expr(text, local_dict=local_dict, evaluate=True)``, with each
-    number and each unbound name written as a call no model symbol can capture
-    (issue #1801).
-
-    Adds the private names to ``local_dict``, which every caller builds for
-    the one parse."""
-    import sympy as sp
-    from sympy.parsing.sympy_parser import parse_expr
-
-    transformations = _sympy_parse_cache.get("transformations")
-    if transformations is None:
-        from tokenize import NAME, NUMBER, OP
-
-        from sympy.parsing.sympy_parser import (
-            auto_number,
-            auto_symbol,
-            standard_transformations,
-        )
-
-        def private_auto_number(tokens, local, global_):
-            out = []
-            for token in tokens:
-                if token[0] != NUMBER:
-                    out.append(token)
-                    continue
-                # sympy's own transformation, on the number alone, so the text
-                # it writes stays sympy's; only the names it calls are changed.
-                for kind, value in auto_number([token], local, global_):
-                    if kind == NAME:
-                        value = _PRIVATE_NUMBER_CALLS.get(value, value)
-                    out.append((kind, value))
-            return out
-
-        def private_auto_symbol(tokens, local, global_):
-            # sympy writes an unbound name as the four tokens Symbol ( 'x' ),
-            # and a model symbol named Symbol stays one NAME token, never
-            # followed by ( and a quoted name, so only sympy's call is renamed.
-            out = auto_symbol(tokens, local, global_)
-            for i in range(len(out) - 2):
-                kind, value = out[i]
-                if (
-                    kind == NAME
-                    and value in _PRIVATE_NAME_CALLS
-                    and out[i + 1] == (OP, "(")
-                    and out[i + 2][0] == NAME
-                    and out[i + 2][1][:1] in ("'", '"')
-                ):
-                    out[i] = (NAME, _PRIVATE_NAME_CALLS[value])
-            return out
-
-        replace = {auto_number: private_auto_number, auto_symbol: private_auto_symbol}
-        transformations = tuple(replace.get(t, t) for t in standard_transformations)
-        _sympy_parse_cache["transformations"] = transformations
-    local_dict.update(
-        _bngsim_Float=sp.Float,
-        _bngsim_Integer=sp.Integer,
-        _bngsim_I=sp.I,
-        _bngsim_Symbol=sp.Symbol,
-        _bngsim_Function=sp.Function,
-    )
-    return parse_expr(text, local_dict=local_dict, transformations=transformations, evaluate=True)
-
-
-def _exprtk_to_sympy(expr: str, *, bends: bool = False, closed_forms: bool = False):
-    """Parse an ExprTk rate-law string into a sympy expression, or ``None``.
-
-    ``bends`` binds ``clamp`` to the ``clampval`` twin of :func:`_kink_bindings`
-    (issue #1227), for a caller that differentiates bends and turns the twins
-    back with :func:`_finish_kinks`. Off, a ``clamp`` call is left unbound, as
-    it always was, for every other reader of this parse.
-
-    ``closed_forms`` binds the smooth calls of
-    :func:`exprtk_closed_form_bindings` (``sum``, ``avg``, ``mul``, ``log1p``,
-    ``erfc``, ``ncdf``, ...), as the derived-parameter parse does, for the
-    expression output sensitivities (issue #1531). Left unbound, ``sum`` ran
-    Python's builtin, which raised, and ``avg`` was an undefined function whose
-    derivative sympy leaves unevaluated. Its ``clamp`` is a ``Piecewise`` and is
-    not bound here: a caller that differentiates a bend asks for ``bends``."""
-    try:
-        import sympy as sp
-    except ImportError:
-        return None
-
-    # The products ExprTk's lexer reads between operands written side by side
-    # (`2j`, `(a)b`, `x y`), written out: Python reads `2j` as an imaginary
-    # number, and the build failed on its `I`. This parse is not told which
-    # names are the model's scalars, so `k(x)` stays the call it reads as.
-    from bngsim._codegen import _products_written_out
-
-    as_written = expr
-    expr = _products_written_out(expr)
-    wrote_products = expr != as_written
-    # ExprTk's `%` on doubles is fmod, its `mod()`. Left as written, Python's
-    # parser reads it as sympy's floored Mod, which folds two numbers at once
-    # (`-2.5 % 2` to 1.5 for the engine's -0.5: the law `k*((-2.5 % 2)+1)` was
-    # read as 2.5*k, and dA/dk came back five times too large) and simplifies
-    # by identities fmod does not have (`(p + 2) % 2` to `Mod(p, 2)`). Spelled
-    # as a call of a private name before the parse, it is bound below to a
-    # `mod` that folds numbers as fmod; the name is private so that a model's
-    # own scalar named `mod` is not called.
-    spelled_mod = "%" in expr
-    if spelled_mod:
-        from bngsim._codegen import _ENGINE_ROUNDING_NAMES, _spell_mod
-
-        expr = _spell_mod(expr, call=_ENGINE_ROUNDING_NAMES[1])
-    s = _preprocess_exprtk(expr)
-    # log10(x) → log(x)/log(10); log2(x) → log(x)/log(2). Done on the string so
-    # the function-call form is gone before parsing.
-    s = re.sub(r"\blog10\s*\(", "(1.0/log(10))*log(", s)
-    s = re.sub(r"\blog2\s*\(", "(1.0/log(2))*log(", s)
-
-    local, alias_of = _build_local_dict(s, sp)
-    if spelled_mod or re.search(r"\bmod\s*\(", s):
-        fmod = _fmod_as_mod(sp)
-        if spelled_mod:
-            local[_ENGINE_ROUNDING_NAMES[1]] = fmod
-        # The call as a model writes it, unless `mod` is a scalar of the model
-        # in this law: then every `mod(` is that scalar's, as it was.
-        if not re.search(r"\bmod\b(?!\s*\()", s):
-            local["mod"] = fmod
-    if bends and re.search(r"\bclamp\s*\(", s):
-        local["clamp"] = _kink_bindings(sp)["clampval"]
-    if closed_forms:
-        # The calls in the law, found in one pass: a search per name was 7% of
-        # the parse of a long law, which every functional rate law's Jacobian
-        # now pays at load (issue #1803).
-        called = {m.group(1) for m in _IDENT_CALL_RE.finditer(s)}
-        bindings = exprtk_closed_form_bindings(sp)
-        for name in called & bindings.keys():
-            # A model symbol of the same name wins, as it does for the
-            # derived-parameter parse.
-            if name != "clamp" and name not in alias_of:
-                local[name] = bindings[name]
-
-    # Apply keyword aliases (longest first so e.g. ``lambda`` is replaced before
-    # a hypothetical ``lambda2`` substring would be — word-boundary anchored).
-    for ident in sorted(alias_of, key=len, reverse=True):
-        if alias_of[ident] != ident:
-            s = re.sub(rf"\b{re.escape(ident)}\b", alias_of[ident], s)
-
-    try:
-        parsed = sympy_parse(s, local)
-    except Exception:
-        return None
-    # A law that also holds a name against a bracket (`0.5Atot(2)`, `j[2]`)
-    # did not parse before its other products, or its square brackets, were
-    # written, and declined. Parsed now, the `Atot(2)` in it is a call of an
-    # unknown function, a constant to every derivative, where the engine reads
-    # the product `Atot*2`: it declines still.
-    if wrote_products and parsed.atoms(sp.core.function.AppliedUndef):
-        return None
-    return parsed
 
 
 # ─── Function inlining ─────────────────────────────────────────────────────
@@ -1057,7 +708,7 @@ def _compact_inlined(expr: str, func_map: dict[str, str]) -> str | None:
     built: dict[str, object] = {}
 
     def parsed(text: str):
-        sym = _exprtk_to_sympy(text)
+        sym = parse_to_sympy(text)
         if sym is None:
             return None
         subs = {}
@@ -1094,7 +745,7 @@ def _compact_inlined(expr: str, func_map: dict[str, str]) -> str | None:
     # it is much shorter than the text: a law just past the limit whose terms do
     # not collect (BIOMD0000000628, 21,041 characters written out) printed longer
     # than that, and paid the parse and print on top for nothing.
-    printed = sympy_to_exprtk(top, rewrites=False)
+    printed = emit_sympy_exprtk(top, rewrites=False)
     if printed is None or 2 * len(printed) > predicted:
         return None
     return printed
@@ -1837,7 +1488,12 @@ def differentiate_rate_law(
     # through the kink twins below wherever they appear (issue #1227). ExprTk's
     # other calls are read as their closed forms, so ``sum(a, b)`` is ``a + b``
     # here as it is in the sensitivity RHS's ∂f/∂p (issue #1803).
-    sym_expr = _exprtk_to_sympy(inlined, bends=True, closed_forms=True)
+    sym_expr = parse_to_sympy(
+        inlined,
+        symbols=_EitherSymbols(observable_names, constant_names),
+        bends=True,
+        closed_forms=True,
+    )
     if sym_expr is None:
         _declined(f"rate law {_short(rate_expr)} could not be parsed into sympy", kind="unparsed")
         return None
@@ -1976,12 +1632,13 @@ def _nonfinite_value_note(value) -> str:
             node = next((arg for arg in node.args if arg.has(*bad)), None)
             if node is None:
                 return ""
-    if not _printer_cache:
-        _printer_cache.append(_make_printer()())
-    try:
-        where = [_printer_cache[0].doprint(c) for c in conditions]
-    except Exception:
-        where = []
+    where: list[str] = []
+    for c in conditions:
+        s = emit_sympy_exprtk(c, rewrites=False)
+        if s is None:
+            where = []
+            break
+        where.append(s)
     if not where:
         return (
             ", which the rate law itself already has: sympy reads a division by zero, or "
@@ -2065,7 +1722,7 @@ def _non_emittable_reason(expr) -> str | None:
         # the first name only C can render — ExprTk has no such function, and
         # writing the identity out instead would hand the interpreted engine a
         # derivative that throws where the compiled helper falls back.
-        if name not in _SYMPY_FUNC_TO_EXPRTK and name not in _SYMPY_FUNC_TO_C:
+        if name not in SYMPY_FUNC_TO_EXPRTK and name not in SYMPY_FUNC_TO_C:
             return f"carries the function {name}, which no emitter spells"
     # Boolean nodes are ``Application`` but not ``Function``, so the scan above
     # is blind to them in the same way it is blind to ``Min`` and ``Max``. Three
@@ -3032,10 +2689,10 @@ def guard_rate_law_text(text: str) -> str | None:
         import sympy  # noqa: F401
     except ImportError:
         return None
-    sym = _exprtk_to_sympy(text)
+    sym = parse_to_sympy(text)
     if sym is None:
         return None
-    guarded = sympy_to_exprtk(sym)
+    guarded = emit_sympy_exprtk(sym)
     if guarded is None:
         return None
     if guarded == text or "if(" not in guarded:
@@ -3111,170 +2768,7 @@ def guard_function_expressions(core) -> list[tuple[str, str, str]]:
     return changed
 
 
-# ─── sympy → ExprTk emitter ────────────────────────────────────────────────
-
-
-class _ExprTkEmitError(Exception):
-    """Internal: a construct the ExprTk printer has no spelling for. Caught by
-    ``sympy_to_exprtk`` and converted to a ``None`` return (FD fallback)."""
-
-
-def _make_printer():
-    """Build an ExprTk StrPrinter subclass (lazily, so sympy import stays
-    optional)."""
-    from sympy.printing.str import StrPrinter
-
-    from bngsim._term_order import SeedFreeTermOrder, ordered_args
-
-    class _ExprTkPrinter(SeedFreeTermOrder, StrPrinter):
-        def _print_Pow(self, expr):
-            from sympy import S
-
-            b, e = expr.base, expr.exp
-            if e == S.Half:
-                return f"sqrt({self._print(b)})"
-            if e == -S.Half:
-                return f"(1.0/sqrt({self._print(b)}))"
-            if e == -S.One:
-                return f"(1.0/({self._print(b)}))"
-            return f"(({self._print(b)})^({self._print(e)}))"
-
-        def _print_Piecewise(self, expr):
-            # ((v1, c1), (v2, c2), ..., (vn, True)) → if(c1, v1, if(c2, v2, ... vn))
-            args = list(expr.args)
-            # Default else: last True branch, or 0.0.
-            else_str = "0.0"
-            pieces = []
-            for val, cond in args:
-                if cond is True or (hasattr(cond, "is_Boolean") and cond == True):  # noqa: E712
-                    else_str = self._print(val)
-                    break
-                pieces.append((self._print(cond), self._print(val)))
-            out = else_str
-            for cond_s, val_s in reversed(pieces):
-                out = f"if({cond_s},{val_s},{out})"
-            return out
-
-        def _print_Relational(self, expr):
-            # sympy's StrPrinter prints Eq/Ne in *function* form (``Eq(a, b)``),
-            # which ExprTk does not know. Every relational it can produce has an
-            # infix ExprTk spelling, so print them all that way (GH #310).
-            lhs, rhs = (self._print(a) for a in expr.args)
-            return f"({lhs} {expr.rel_op} {rhs})"
-
-        # ExprTk has no boolean type: a comparison is worth ``1.0`` or ``0.0``,
-        # and these are the constants of that arithmetic. Without a spelling
-        # here sympy's ``StrPrinter`` prints its own — ``True`` / ``False`` —
-        # which the engine rejects as an undefined symbol. They are reachable
-        # from ``Ne(x < 0, False)``, which is what a model's own boolean
-        # coercion parses to once one side of it folds (GH #467): sympy's
-        # ``Eq`` / ``Ne`` do not simplify against a boolean constant the way
-        # ``And`` / ``Or`` / ``Not`` do, so the atom survives to the printer.
-        def _print_BooleanTrue(self, expr):
-            return "1"
-
-        def _print_BooleanFalse(self, expr):
-            return "0"
-
-        # `&&` / `||`, not the keywords `and` / `or` (issue #770). The engine's
-        # compile() renames model symbols first and turns `&&` / `||` into the
-        # keywords last, so the C-style spelling cannot be captured by a model
-        # symbol named `and` or `or`; a printed keyword would be, exactly as the
-        # model's own text used to be.
-        def _print_And(self, expr):
-            return "(" + " && ".join(self._print(a) for a in ordered_args(expr.args)) + ")"
-
-        def _print_Or(self, expr):
-            return "(" + " || ".join(self._print(a) for a in ordered_args(expr.args)) + ")"
-
-        def _print_Not(self, expr):
-            return f"(not({self._print(expr.args[0])}))"
-
-        def _print_Function(self, expr):
-            name = type(expr).__name__
-            mapped = _SYMPY_FUNC_TO_EXPRTK.get(name)
-            if mapped is None:
-                # No ExprTk spelling. Printing the sympy name would emit a call
-                # the engine cannot compile, and the failure would land at
-                # evaluation time rather than here. ``sympy_to_exprtk`` turns
-                # this into its ``None``, and the caller uses the
-                # finite-difference Jacobian (issue #457).
-                raise _ExprTkEmitError(f"function {name}")
-            return f"{mapped}({self.stringify(expr.args, ',')})"
-
-        def _print_Abs(self, expr):
-            return f"abs({self._print(expr.args[0])})"
-
-        # ``Min`` and ``Max`` are not ``Function`` subclasses, so they never reach
-        # ``_print_Function`` above and the ``_SYMPY_FUNC_TO_EXPRTK`` entries for
-        # them were never read. sympy's own ``StrPrinter._print_LatticeOp``
-        # handled them instead, and it prints the class name: ``Max(k1, k2)``.
-        # ExprTk is case sensitive, so the engine rejected that with "Undefined
-        # symbol: 'Max'" and the model lost its analytic Jacobian for that
-        # reaction, or its zero-logarithm guard, without saying so (issue #460).
-        #
-        # Folded into nested binary calls rather than emitted n-ary, matching the
-        # C twin below and the shape the loader already produces for an n-ary
-        # ``max()`` in a model's own text.
-        def _print_Min(self, expr):
-            return self._fold("min", ordered_args(expr.args))
-
-        def _print_Max(self, expr):
-            return self._fold("max", ordered_args(expr.args))
-
-        def _fold(self, fn, args):
-            printed = [self._print(a) for a in args]
-            out = printed[0]
-            for p in printed[1:]:
-                out = f"{fn}({out},{p})"
-            return out
-
-        def _print_LatticeOp(self, expr):
-            # Everything reaching here is a lattice operation with no method of
-            # its own above, and sympy's fallback for one is to print its class
-            # name — which is what made ``Max`` look like a working emission for
-            # so long. Refuse instead, so the next such node declines to the
-            # finite-difference Jacobian rather than emitting a call the engine
-            # cannot parse. ``And`` and ``Or`` are lattice operations too and are
-            # unaffected: their own methods above are more specific.
-            raise _ExprTkEmitError(f"lattice operation {type(expr).__name__}")
-
-        def _print_Float(self, expr):
-            # Full round-trippable precision; ExprTk parses standard C floats.
-            return repr(float(expr))
-
-        def _print_Symbol(self, expr):
-            if expr.name == _TIME_SYM:
-                return "time()"
-            # Undo the Python-keyword alias `_exprtk_to_sympy` applied on the way
-            # in. The C twin of this emitter (`sympy_to_c`) resolves every symbol
-            # through a callback keyed by alias and so never had to; this one
-            # prints names straight through, so without the reverse step an
-            # ExprTk derivative over a parameter named `def` / `lambda` / `is`
-            # comes out reading `_BNG_KW_def`, ExprTk rejects it as an undefined
-            # symbol, and the WHOLE model silently drops to the FD Jacobian —
-            # visible only under BNGSIM_JAC_DEBUG. (Found via #170: putting the
-            # storage divide back into a Functional law is what first made a
-            # keyword-named *compartment* appear inside a differentiated rate.)
-            # Guarded on the suffix actually being a keyword, so an ordinary
-            # parameter that merely starts with the prefix is left alone.
-            name = expr.name
-            if name.startswith(_KW_ALIAS_PREFIX):
-                stem = name[len(_KW_ALIAS_PREFIX) :]
-                if stem in _PY_KEYWORD_PARAM_NAMES:
-                    return stem
-            return name
-
-        def _print_Exp1(self, expr):
-            return "exp(1)"
-
-        def _print_Pi(self, expr):
-            return "_pi"
-
-    return _ExprTkPrinter
-
-
-_printer_cache: list = []
+# ─── Emitter rewrites shared by SymPy → tree emission (#2047) ──────────────
 
 
 def _emitter_rewrites(expr):
@@ -3306,328 +2800,6 @@ def _folds_nonfinite(rewritten) -> bool:
     import sympy as sp
 
     return bool(rewritten.has(sp.zoo, sp.oo, -sp.oo, sp.nan))
-
-
-def sympy_to_exprtk(expr, *, rewrites: bool = True) -> str | None:
-    """Emit a sympy expression as an ExprTk string, or ``None`` if it contains
-    a construct the emitter cannot represent.
-
-    ``rewrites=False`` prints the expression as it stands, without
-    :func:`_emitter_rewrites`. Those are for a derivative about to be evaluated;
-    a rate law printed back for its consumers to parse and differentiate again
-    (:func:`_compact_inlined`) has to keep its own form, or a Hill term
-    ``S^n/(K^n + S^n)`` comes back as ``1/(K^n/S^n + 1)``, 0/0 at S = 0, and
-    its derivative there is NaN (issue #1124, item 5)."""
-    try:
-        import sympy as sp  # noqa: F401
-    except ImportError:
-        return None
-    expr = _normalize_booleans(expr)
-    if not _is_emittable(expr):
-        return None
-    if rewrites:
-        try:
-            expr = _emitter_rewrites(expr)
-        except Exception:
-            return None
-    if _folds_nonfinite(expr):
-        return None
-    if not _printer_cache:
-        _printer_cache.append(_make_printer()())
-    try:
-        s = _printer_cache[0].doprint(expr)
-    except Exception:
-        return None
-    # Never hand a non-finite literal to the engine: a NaN/Inf in a derivative
-    # means the model state itself is degenerate (e.g. unset IC / volume), and
-    # the analytical Jacobian must defer to FD rather than poison the matrix.
-    if re.search(r"(?<![A-Za-z0-9_])(nan|inf|-inf)(?![A-Za-z0-9_])", s, re.IGNORECASE):
-        return None
-    return s
-
-
-# ─── sympy → C emitter (codegen) ───────────────────────────────────────────
-#
-# The codegen counterpart of ``sympy_to_exprtk`` (GH #76, Task 4): emits the
-# *same* ``differentiate_rate_law`` sympy expressions as C (``math.h``) source
-# instead of ExprTk, so a compiled ``.so`` Jacobian reuses the symbolic core
-# with no re-derivation. Two differences from the ExprTk emitter:
-#
-#   * **Symbols are not globals.** ExprTk registers observable/parameter names as
-#     evaluator variables; C needs every free symbol mapped to a concrete
-#     expression (``y[i]``, ``data->param_values[idx]``, the time variable). The
-#     caller supplies that mapping via ``resolve_symbol``; the printer owns only
-#     operator / function / literal syntax. A symbol the resolver cannot map
-#     fails the whole emission (``None``) rather than referencing an undefined C
-#     variable — same fail-safe contract as the rest of the module.
-#   * **C idioms.** ``^``→``pow``/repeated multiply, ``if(c,t,f)``→ternary,
-#     word logicals→``&&``/``||``/``!``, ``abs``→``bngsim_abs`` (ExprTk's, which
-#     keeps the sign of -0.0), ``Min``/``Max``→ nested ``fmin``/``fmax``,
-#     integers→double literals (no C integer division).
-
-_SYMPY_FUNC_TO_C = {
-    "exp": "exp",
-    "log": "log",  # natural log (C ``log``)
-    "sqrt": "sqrt",
-    "sin": "sin",
-    "cos": "cos",
-    "tan": "tan",
-    "asin": "asin",
-    "acos": "acos",
-    "atan": "atan",
-    "sinh": "sinh",
-    "cosh": "cosh",
-    "tanh": "tanh",
-    # <math.h> calls ExprTk has under the same name, which the MIR JIT's
-    # prelude declares: a derivative that keeps the call (d/dsc of
-    # ``sc*asinh(u)`` is ``asinh(u)``) was refused as not representable in C
-    # (issue #1531). ``erfc``, ``log1p`` and ``expm1`` arrive as the classes of
-    # :func:`exprtk_closed_form_bindings`, whose names these are.
-    "asinh": "asinh",
-    "acosh": "acosh",
-    "atanh": "atanh",
-    "erf": "erf",
-    "erfc": "erfc",
-    "log1p": "log1p",
-    "expm1": "expm1",
-    # The engine's own, and the derivative of it (issue #457). Both are helpers
-    # the generated source carries — see ``_codegen._SPECIAL_FUNCTION_C_LINES``.
-    "mratio": "bngsim_mratio",
-    "mratio_dz": "bngsim_mratio_dz",
-    # Abs, sign, Min, Max, floor, ceiling have dedicated _print_* methods below.
-}
-
-
-class _CEmitError(Exception):
-    """Internal: an unresolvable symbol or unmappable construct. Caught by
-    ``sympy_to_c`` and converted to a ``None`` return (FD fallback)."""
-
-
-@functools.lru_cache(maxsize=4096)
-def _twin_folded(expr) -> Folded:
-    """What ExprTk makes of ``expr`` (:func:`bngsim._expr_c.folded`), printed
-    as the ExprTk twin (:func:`sympy_to_exprtk`) prints it: no constant where
-    it reads a symbol. A text the tree does not read is taken as the constant
-    SymPy says it is (NaN), so its power stays pow(), as it was before
-    #1802."""
-    if expr.free_symbols:
-        return Folded("other")
-    if not _printer_cache:
-        _printer_cache.append(_make_printer()())
-    try:
-        tree = parse(_printer_cache[0].doprint(expr))
-    except Exception:
-        return Folded("constant", math.nan)
-    return folded(tree)
-
-
-def _make_c_printer():
-    """Build a C ``StrPrinter`` subclass (lazily, so sympy import stays
-    optional). Mirrors ``_ExprTkPrinter`` term-for-term in C syntax; every
-    symbol is routed through the instance ``_resolver`` callback."""
-    from sympy.printing.str import StrPrinter
-
-    from bngsim._term_order import SeedFreeTermOrder, ordered_args
-
-    class _CPrinter(SeedFreeTermOrder, StrPrinter):
-        # Set per call by sympy_to_c; None outside an emission.
-        _resolver: Callable[[str], str | None] | None = None
-
-        def _print_Pow(self, expr):
-            from sympy import S
-
-            b, e = expr.base, expr.exp
-            if e == S.Half:
-                return f"sqrt({self._print(b)})"
-            if e == -S.Half:
-                return f"(1.0/sqrt({self._print(b)}))"
-            if e == -S.One:
-                return f"(1.0/({self._print(b)}))"
-            if e.is_number:
-                # The ExprTk printer writes ``(b)^(e)``, and ExprTk raises b to
-                # a constant integer e of at most 60 either way by repeated
-                # multiplication, so the C multiplies in its order (#1802). A
-                # base it folds to a constant it raises with std::pow, as the
-                # C's pow() does. Both turn on what ExprTk folds the twin's
-                # text to: ``sqrt(16)`` is 4, and ``mratio(1,2,3)``, a function
-                # the engine registers, is no constant.
-                exponent = Folded("constant", float(e)) if e.is_Integer else _twin_folded(e)
-                n = multiplied_power(_twin_folded(b), exponent)
-                if n is not None:
-                    return int_power_c(self._print(b), n)
-            return f"pow({self._print(b)}, {self._print(e)})"
-
-        def _print_Piecewise(self, expr):
-            # ((v1, c1), …, (vn, True)) → ((c1) ? (v1) : (c2) ? (v2) : … : (else)),
-            # one chain, which C groups from the right as it would the nested
-            # form. A Piecewise that is all of the else joins the chain, which is
-            # how the parse builds an if() chain. Nested, each piece cost two
-            # levels of brackets: a table of 98 links, the most the parse reads,
-            # came to 200 of clang's limit of 256 (issue #1814).
-            from sympy import Piecewise
-
-            args = list(expr.args)
-            else_str = "0.0"
-            links = []
-            i = 0
-            while i < len(args):
-                val, cond = args[i]
-                i += 1
-                if cond is True or (hasattr(cond, "is_Boolean") and cond == True):  # noqa: E712
-                    if isinstance(val, Piecewise):
-                        args, i = list(val.args), 0
-                        continue
-                    else_str = self._print(val)
-                    break
-                links.append(f"({self._print(cond)}) ? ({self._print(val)}) : ")
-            if not links:
-                return else_str
-            return f"({''.join(links)}({else_str}))"
-
-        def _print_Relational(self, expr):
-            # As in the ExprTk printer: StrPrinter's ``Eq(a, b)`` / ``Ne(a, b)``
-            # function form is not C, and every relational has an infix C
-            # spelling (GH #310).
-            lhs, rhs = (self._print(a) for a in expr.args)
-            return f"({lhs} {expr.rel_op} {rhs})"
-
-        # The ExprTk twin's note applies here too (GH #467); C spells a boolean
-        # the same way, as ``1`` and ``0``.
-        def _print_BooleanTrue(self, expr):
-            return "1"
-
-        def _print_BooleanFalse(self, expr):
-            return "0"
-
-        def _print_And(self, expr):
-            return "(" + " && ".join(self._print(a) for a in ordered_args(expr.args)) + ")"
-
-        def _print_Or(self, expr):
-            return "(" + " || ".join(self._print(a) for a in ordered_args(expr.args)) + ")"
-
-        def _print_Not(self, expr):
-            return f"(!({self._print(expr.args[0])}))"
-
-        def _print_Function(self, expr):
-            name = type(expr).__name__
-            mapped = _SYMPY_FUNC_TO_C.get(name)
-            if mapped is None:
-                raise _CEmitError(f"function {name}")
-            return f"{mapped}({self.stringify(expr.args, ', ')})"
-
-        def _print_Abs(self, expr):
-            # ExprTk's abs, which keeps the sign of -0.0 where fabs does not
-            # (the generated source's prelude; lanl/bngsim #1919).
-            return f"bngsim_abs({self._print(expr.args[0])})"
-
-        def _print_sign(self, expr):
-            # double-valued signum ∈ {-1.0, 0.0, 1.0}; arises from d/dx |f|.
-            a = self._print(expr.args[0])
-            return f"((double)((0.0 < ({a})) - (({a}) < 0.0)))"
-
-        def _print_floor(self, expr):
-            return f"floor({self._print(expr.args[0])})"
-
-        def _print_ceiling(self, expr):
-            return f"ceil({self._print(expr.args[0])})"
-
-        def _print_Min(self, expr):
-            return self._cfold("fmin", ordered_args(expr.args))
-
-        def _print_Max(self, expr):
-            return self._cfold("fmax", ordered_args(expr.args))
-
-        def _print_LatticeOp(self, expr):
-            # The ExprTk twin's note applies here too (issue #460). This printer
-            # already had Min and Max, so it never emitted a sympy class name,
-            # but the fallback that let its twin do so is the same one.
-            raise _CEmitError(f"lattice operation {type(expr).__name__}")
-
-        def _cfold(self, fn, args):
-            ps = [self._print(a) for a in args]
-            out = ps[0]
-            for p in ps[1:]:
-                out = f"{fn}({out}, {p})"
-            return out
-
-        def _print_Float(self, expr):
-            return repr(float(expr))
-
-        def _print_Integer(self, expr):
-            # Double literal: no sub-expression can trigger C integer division.
-            return f"{int(expr)}.0"
-
-        def _print_Rational(self, expr):
-            return f"({int(expr.p)}.0/{int(expr.q)}.0)"
-
-        def _print_Symbol(self, expr):
-            return self._resolve(expr.name)
-
-        def _resolve(self, name):
-            mapped = self._resolver(name) if self._resolver is not None else None
-            if mapped is None:
-                raise _CEmitError(f"symbol {name}")
-            return mapped
-
-        def _print_Exp1(self, expr):
-            return "exp(1.0)"
-
-        def _print_Pi(self, expr):
-            return "M_PI"
-
-    return _CPrinter
-
-
-_c_printer_local = threading.local()
-
-
-def _c_printer():
-    printer = getattr(_c_printer_local, "printer", None)
-    if printer is None:
-        printer = _make_c_printer()()
-        _c_printer_local.printer = printer
-    return printer
-
-
-def sympy_to_c(expr, resolve_symbol) -> str | None:
-    """Emit a sympy expression as C (``math.h``) source, or ``None``.
-
-    ``resolve_symbol(name) -> str | None`` maps each free-symbol name (an
-    observable, a parameter, or the ``_TIME_SYM`` time placeholder) to a C
-    expression. A ``None`` from the resolver — an unknown / un-mappable symbol —
-    fails the whole emission so the model keeps its existing Jacobian rather than
-    emit a reference to an undefined C variable. ``None`` is also returned for an
-    un-representable construct (special function, NaN/Inf literal) — the same
-    fail-safe contract as ``sympy_to_exprtk``.
-    """
-    try:
-        import sympy as sp  # noqa: F401
-    except ImportError:
-        return None
-    expr = _normalize_booleans(expr)
-    if not _is_emittable(expr):
-        return None
-    try:
-        expr = _emitter_rewrites(expr)
-    except Exception:
-        return None
-    if _folds_nonfinite(expr):
-        return None
-    printer = _c_printer()
-    printer._resolver = resolve_symbol
-    try:
-        s = printer.doprint(expr)
-    except Exception:
-        # _CEmitError (unresolvable symbol / unmappable fn) or any printer
-        # failure → FD fallback.
-        return None
-    finally:
-        printer._resolver = None
-    # Never hand a non-finite literal to the compiler: a NaN/Inf in a derivative
-    # means a degenerate model state; defer to FD rather than poison the matrix.
-    if re.search(r"(?<![A-Za-z0-9_])(nan|inf|-inf)(?![A-Za-z0-9_])", s, re.IGNORECASE):
-        return None
-    return s
 
 
 # ─── GH #198: expression / global-function output-sensitivity partials ──────
@@ -3815,7 +2987,18 @@ def differentiate_expression_output_partials(
     if _check_deadline(deadline):
         raise _DerivationBudgetExceeded
 
-    sym_expr = _exprtk_to_sympy(body, closed_forms=True)
+    class _OutputSymbols:
+        __slots__ = ()
+
+        def __contains__(self, item: object) -> bool:
+            return (
+                item in param_cref
+                or item in species_cref
+                or item in observable_cref
+                or item in function_cref
+            )
+
+    sym_expr = parse_to_sympy(body, symbols=_OutputSymbols(), closed_forms=True)
     if sym_expr is None:
         return None, "could not parse expression for differentiation"
 
@@ -3884,7 +3067,7 @@ def differentiate_expression_output_partials(
         deriv = sp.diff(sym_expr, sp.Symbol(alias))
         if deriv == 0:
             continue
-        c_expr = sympy_to_c(deriv, resolve)
+        c_expr = emit_sympy_c(deriv, resolve)
         if c_expr is None:
             return None, (
                 f"derivative w.r.t. {alias_orig[alias]} is not representable in C "
@@ -4024,7 +3207,7 @@ def build_per_species_terms(
         return None
     out: list[tuple[int, str]] = []
     for sp_idx, expr in terms:
-        s = sympy_to_exprtk(expr)
+        s = emit_sympy_exprtk(expr)
         if s is None:
             _declined(
                 f"the derivative of rate law {_short(rate_expr)} for species {sp_idx} "
@@ -4069,7 +3252,7 @@ def build_per_observable_terms(
         return None
     out: list[tuple[str, str]] = []
     for obs_name, dexpr in dd.items():
-        s = sympy_to_exprtk(dexpr)
+        s = emit_sympy_exprtk(dexpr)
         if s is None:
             _declined(
                 f"the derivative of rate law {_short(rate_expr)} with respect to "
@@ -4184,7 +3367,7 @@ def build_per_species_c(
         return None
     out2: list[tuple[int, str]] = []
     for sp_idx, expr in terms:
-        c = sympy_to_c(expr, resolve_symbol)
+        c = emit_sympy_c(expr, resolve_symbol)
         if c is None:
             return None
         out2.append((sp_idx, c))
@@ -4219,7 +3402,7 @@ def differentiate_rate_law_c(
         return None
     out2: list[tuple[str, str]] = []
     for obs_name, dexpr in dd.items():
-        c = sympy_to_c(dexpr, resolve_symbol)
+        c = emit_sympy_c(dexpr, resolve_symbol)
         if c is None:
             return None
         out2.append((obs_name, c))
@@ -4485,7 +3668,6 @@ def _load_derivation_modules() -> None:
     try:
         import sympy
         import sympy.codegen.cfunctions  # noqa: F401
-        import sympy.parsing.sympy_parser  # noqa: F401
         import sympy.printing.c  # noqa: F401
 
         x = sympy.Symbol("x", positive=True)

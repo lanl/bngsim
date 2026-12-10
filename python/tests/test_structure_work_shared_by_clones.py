@@ -442,14 +442,14 @@ def test_clones_analyzed_at_once_leave_the_memo_whole(tmp_path, monkeypatch):
 def _parses(monkeypatch) -> list:
     from bngsim import _jacobian
 
-    real = _jacobian._exprtk_to_sympy
+    real = _jacobian.parse_to_sympy
     parsed: list = []
 
     def counted(text, *args, **kwargs):
         parsed.append(text)
         return real(text, *args, **kwargs)
 
-    monkeypatch.setattr(_jacobian, "_exprtk_to_sympy", counted)
+    monkeypatch.setattr(_jacobian, "parse_to_sympy", counted)
     return parsed
 
 
@@ -497,7 +497,7 @@ def test_a_guard_read_from_the_memo_is_still_applied(tmp_path, fresh_guard_memo)
         assert np.all(np.isfinite(species)) and species[-1, 0] > 0.1
 
 
-@pytest.mark.parametrize("step", ["_exprtk_to_sympy", "sympy_to_exprtk"])
+@pytest.mark.parametrize("step", ["parse_to_sympy", "emit_sympy_exprtk"])
 def test_a_text_that_could_not_be_decided_is_asked_again(monkeypatch, fresh_guard_memo, step):
     """The parser and the writer each return nothing on any exception, and
     running out of stack is one (it is the writer that does, in a deep call
@@ -528,11 +528,11 @@ def test_a_clone_has_its_parents_guard_and_does_not_ask(tmp_path, monkeypatch, f
     def functions(model):
         return [f.get("eval_expression") for f in model._core.codegen_data()["functions"]]
 
-    real = _jacobian._exprtk_to_sympy
-    monkeypatch.setattr(_jacobian, "_exprtk_to_sympy", lambda expr: None)
+    real = _jacobian.parse_to_sympy
+    monkeypatch.setattr(_jacobian, "parse_to_sympy", lambda expr: None)
     undecided = _model(tmp_path)
     assert undecided._guarded_functions == []
-    monkeypatch.setattr(_jacobian, "_exprtk_to_sympy", real)
+    monkeypatch.setattr(_jacobian, "parse_to_sympy", real)
     parsed = _parses(monkeypatch)
     clone = undecided.clone()
     assert clone._guarded_functions == [] and functions(clone) == functions(undecided)

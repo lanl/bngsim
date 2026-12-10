@@ -64,15 +64,14 @@ import pytest
 
 sp = pytest.importorskip("sympy")
 
+from bngsim import _expr_sympy as es  # noqa: E402
 from bngsim import _jacobian as jac  # noqa: E402
 from bngsim._codegen import _CODEGEN_PRELUDE_LINES  # noqa: E402
-from bngsim._jacobian import (  # noqa: E402
-    _SYMPY_FUNC_TO_C,
-    _SYMPY_FUNC_TO_EXPRTK,
-    _TIME_SYM,
-    sympy_to_c,
-    sympy_to_exprtk,
-)
+from bngsim._expr_sympy import SYMPY_FUNC_TO_C as _SYMPY_FUNC_TO_C  # noqa: E402
+from bngsim._expr_sympy import SYMPY_FUNC_TO_EXPRTK as _SYMPY_FUNC_TO_EXPRTK  # noqa: E402
+from bngsim._expr_sympy import TIME_SYM as _TIME_SYM  # noqa: E402
+from bngsim._expr_sympy import emit_sympy_c as sympy_to_c  # noqa: E402
+from bngsim._expr_sympy import emit_sympy_exprtk as sympy_to_exprtk  # noqa: E402
 
 _CC = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
 needs_cc = pytest.mark.skipif(_CC is None, reason="no C compiler (cc/clang/gcc) on PATH")
@@ -232,6 +231,7 @@ CASES: tuple[Case, ...] = (
         notes="nested, so the second condition is only asked when the first fails",
     ),
     # ── literals and named constants ─────────────────────────────────────
+    Case("difference", x0 - x1),
     Case("decimal literal", sp.Float(2.5) * x0),
     Case("whole number literal", sp.Integer(3) + x0),
     Case("fraction literal", sp.Rational(2, 3) + x0),
@@ -480,61 +480,68 @@ def test_every_emittable_function_has_a_case():
     )
 
 
-#: ``_print_LatticeOp`` is on both printers to refuse, not to write anything, so
-#: no case can reach it and produce text. test_exprtk_minmax_spelling.py holds
-#: that one.
-REFUSAL_ONLY_METHODS = frozenset({"_print_LatticeOp"})
+def test_every_emitted_tree_construct_is_exercised():
+    """Every expression-tree node kind and operator that ``from_sympy`` builds
+    for either target must be reached by at least one case in ``CASES``.
 
-
-def _instrumented(make_printer):
-    """A fresh printer class that records which ``_print_*`` methods ran."""
-    printer_class = make_printer()
-    ran: set[str] = set()
-
-    for name in [attr for attr in vars(printer_class) if attr.startswith("_print_")]:
-        original = getattr(printer_class, name)
-
-        def recorded(self, expr, *args, _original=original, _name=name, **kwargs):
-            ran.add(_name)
-            return _original(self, expr, *args, **kwargs)
-
-        setattr(printer_class, name, recorded)
-    return printer_class, ran
-
-
-def test_every_printer_method_is_exercised(monkeypatch):
-    """No printer method may go untested, in either emitter.
-
-    The name tables are one half of what the emitters support and the printer
-    methods are the other, so both halves need a guard. A method with no case is
-    a spelling nothing has ever asked the target about, which is the state
-    ``Max`` was in for the opposite reason: it had a table entry and no method.
-
-    Written by instrumenting the printers rather than by listing the methods,
-    because a list is one more thing to keep in step. A case that stops reaching
-    a method — sympy folding it away, say — fails here rather than quietly
-    covering less.
+    The name tables are one half of what the emitters support and the tree
+    nodes (arithmetic, comparisons, logicals, conditionals, negation, time,
+    calls) are the other, so both halves need a guard. A case that stops
+    reaching a construct — sympy folding it away, say — fails here rather than
+    quietly covering less.
     """
-    exprtk_class, exprtk_ran = _instrumented(jac._make_printer)
-    c_class, c_ran = _instrumented(jac._make_c_printer)
-    monkeypatch.setattr(jac, "_printer_cache", [exprtk_class()])
-    monkeypatch.setattr(jac._c_printer_local, "printer", c_class(), raising=False)
+    from bngsim._expr_tree import Arith, Call, Compare, Func, If, Logic, Neg, Num, Sym, Time, fold
 
-    for case in CASES:
-        _emit_exprtk(case)
-        _emit_c(case)
+    expected_exprtk = {
+        Num,
+        Sym,
+        Time,
+        Neg,
+        Arith,
+        Compare,
+        Logic,
+        If,
+        Func,
+    }
+    expected_c = expected_exprtk | {Call}
+    expected_arith = {"+", "-", "*", "/", "^"}
+    expected_compare = {"==", "!=", "<", "<=", ">", ">="}
+    expected_logic = {"and", "or"}
 
-    for label, printer_class, ran in (
-        ("ExprTk", exprtk_class, exprtk_ran),
-        ("C", c_class, c_ran),
-    ):
-        defined = {attr for attr in vars(printer_class) if attr.startswith("_print_")}
-        missed = sorted(defined - ran - REFUSAL_ONLY_METHODS)
-        assert not missed, (
-            f"the {label} emitter's {missed} were not reached by any case in this file. "
-            f"Add a case that produces one, so the target is asked whether it accepts "
-            f"what they write."
-        )
+    for target, expected_types in (("exprtk", expected_exprtk), ("c", expected_c)):
+        seen_types: set[type] = set()
+        seen_arith: set[str] = set()
+        seen_compare: set[str] = set()
+        seen_logic: set[str] = set()
+
+        def record(
+            node,
+            _kids,
+            _types=seen_types,
+            _arith=seen_arith,
+            _compare=seen_compare,
+            _logic=seen_logic,
+        ):
+            _types.add(type(node))
+            if isinstance(node, Arith):
+                _arith.add(node.op)
+            elif isinstance(node, Compare):
+                _compare.add(node.op)
+            elif isinstance(node, Logic):
+                _logic.add(node.op)
+            return None
+
+        for case in CASES:
+            try:
+                tree = es.from_sympy(case.expr, target=target)
+            except es.NoTreeForm:
+                continue
+            fold(tree, record)
+
+        assert expected_types <= seen_types, (target, expected_types - seen_types)
+        assert expected_arith <= seen_arith, (target, expected_arith - seen_arith)
+        assert expected_compare <= seen_compare, (target, expected_compare - seen_compare)
+        assert expected_logic <= seen_logic, (target, expected_logic - seen_logic)
 
 
 # ─── the boolean family issue #460 left behind ───────────────────────────────
@@ -623,7 +630,7 @@ def test_no_rate_law_produces_a_boolean_node_with_no_spelling():
     declined = set()
     for text in CONDITION_TEXTS:
         try:
-            parsed = jac._exprtk_to_sympy(text)
+            parsed = es.parse_to_sympy(text)
         except Exception:
             parsed = None
         if parsed is None:

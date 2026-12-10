@@ -15,7 +15,7 @@ import logging
 import bngsim
 import numpy as np
 import pytest
-from bngsim._jacobian import _preprocess_exprtk
+from bngsim._expr_sympy import parse_to_sympy
 
 _NET = """begin parameters
     1 a 0.5
@@ -60,14 +60,21 @@ def test_the_analytic_sensitivity_rhs_is_used_and_exact(tmp_path, cond, caplog):
 
 
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    "text",
     [
         # A condition in its own place is untouched.
-        ("if(a<b,2,1)", "Piecewise((2, a<b), (1, True))"),
+        "if(a<b,2,1)",
         # Used as a number, it is ExprTk's 1/0.
-        ("k*(A>1)", "k * Piecewise((1, A > 1), (0, True))"),
-        ("if(c, a<b, 0)", "Piecewise((Piecewise((1, a < b), (0, True)), c), (0, True))"),
+        "k*(A>1)",
+        "if(c, a<b, 0)",
     ],
 )
-def test_rewrite(text, expected):
-    assert _preprocess_exprtk(text) == expected
+def test_rewrite(text):
+    sp = pytest.importorskip("sympy")
+    a, b, c, k, A = sp.symbols("a b c k A")
+    expected = {
+        "if(a<b,2,1)": sp.Piecewise((2, a < b), (1, True)),
+        "k*(A>1)": k * sp.Piecewise((1, A > 1), (0, True)),
+        "if(c, a<b, 0)": sp.Piecewise((sp.Piecewise((1, a < b), (0, True)), c), (0, True)),
+    }[text]
+    assert parse_to_sympy(text) == expected

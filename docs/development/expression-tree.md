@@ -1,5 +1,5 @@
 ---
-summary: "For contributors: the one representation of a rate law, a tree with one parser and a printer back to ExprTk text, that every backend of #1781's phase 2 moves onto; why it is in Python, what it reads and refuses, and how it is checked against ExprTk (#1918); the generated C, printed from it since #1919; and the interpreter, which compiles its print since #1921."
+summary: "For contributors: the one representation of a rate law, a tree with one parser and a printer back to ExprTk text, that every backend of #1781's phase 2 moves onto; why it is in Python, what it reads and refuses, and how it is checked against ExprTk (#1918); the generated C, printed from it since #1919; JAX, printed from it since #1920; the interpreter, which compiles its print since #1921; and SymPy translation, moved onto it in #2047."
 ---
 
 # The expression tree
@@ -10,8 +10,9 @@ ExprTk text (#1918, phase 2.1 of
 rate-law text that the rest of phase 2 moves every backend onto: the generated C
 (#1919), JAX (#1920), the interpreter (#1921) and SymPy (#2047). #1922's
 [switch table](switch-table.md) is a pass over it. **The generated C**
-(#1919, [below](#the-generated-c)), **JAX** (#1920), **and the interpreter** (#1921,
-[below](#the-interpreter)) **read it**; SymPy does not yet.
+(#1919, [below](#the-generated-c)), **JAX** (#1920), **the interpreter** (#1921,
+[below](#the-interpreter)) **and SymPy** (#2047, [below](#sympy)) **all read
+it.**
 
 ## Why one tree
 
@@ -230,10 +231,10 @@ does (both below). The printer carries what C reads differently from ExprTk:
   constant zero times or over a name or a call makes constant (#1514's folds):
   `(0*y+1.1)^7` is `std::pow`'s and `x^(0*y+3)` is `x^3`, though the C still
   computes the zero as written. The derivatives' printers (SymPy's and the
-  saturable family's) write their powers the same way, deciding from the
-  ExprTk text each hands the engine (`x^sqrt(16)` is `x^4`, and
-  `mratio(1,2,3)^3` multiplies, since the engine's own functions never fold),
-  so the compiled and interpreted Jacobians agree too. `%` is `fmod`. A bracket that changes
+  saturable family's) print through `_expr_tree` and `_expr_c` since #2047,
+  so they write their powers the same way (`bngsim_ipow` for constant integer
+  powers of non-constant bases) and the compiled and interpreted Jacobians
+  agree too. `%` is `fmod`. A bracket that changes
   the order of two operations is kept (`a-(b-c)`, `a*(b/c)`), and the others
   are dropped.
 - **An `if` that is all of another's false branch continues one `?:` chain**
@@ -362,18 +363,72 @@ reads a name or an operator again; each is left to the step that replaces it.
 - The vendored NFsim's function parser reads BNG-XML text into an ExprTk of its
   own, with the engine's rules (`expr_compat`), for network-free runs.
 
+## SymPy
+
+Since #2047 SymPy translation goes through `bngsim._expr_sympy`, both ways,
+so the analytic Jacobian (interpreted ExprTk and compiled C), the analytic
+sensitivity right-hand side (`∂f/∂p`, derived-parameter chain rules, output
+sensitivities, comoving frames and counter powers), smooth-pulse and
+parameter-kink scans, and SBML rule differentiation all read and write through
+the one expression tree. The string preprocessors and SymPy printers they
+replaced (`_preprocess_exprtk`, `_exprtk_to_sympy`, `sympy_to_exprtk`,
+`sympy_to_c`, `_make_printer`, `_make_c_printer`, `_rewrite_logicals`,
+`_translate_bngl_if_to_piecewise`, `_coerce_booleans_used_as_numbers`,
+`_preprocess_derived_expr`, `sympy_parse`, `_expr_c.folded_text_value`) are
+deleted, and `_saturable_jacobian` parses via `_expr_tree.parse` and emits via
+`to_expr_tree` → `_expr_tree.to_exprtk` / `_expr_c.to_c` (still importing no
+SymPy).
+
+Both directions are iterative (explicit stacks, no Python recursion):
+
+- **Tree → SymPy (`to_sympy` / `parse_to_sympy`)** folds `bngsim._expr_tree.Node`
+  directly into SymPy without passing text through `parse_expr` or Python's
+  parser (so 340-link `if()` chains no longer hit Python's 200-bracket limit).
+  It preserves right-nested `Piecewise` (#1814), ExprTk boolean-as-number
+  coercions (#467, #754, #824), C `fmod` semantics for `%` (or `sp.Mod` in
+  `clock_mode=True`), Python-keyword symbol aliasing, and model-symbol-aware
+  parsing (`symbols=...`, without copying the caller's symbol table, #2099).
+  Constructs with no safe SymPy spelling (`xor`, `nand`, `nor`, `xnor`,
+  `true`/`false`, `trunc`, `TableFunction`, `Delay`) raise `NoSymPyForm` and
+  decline cleanly.
+- **SymPy → Tree (`from_sympy` / `emit_sympy_exprtk` / `emit_sympy_c`)** runs
+  the derivative rewrites (`_emitter_rewrites`, unless `rewrites=False`),
+  orders `Add`, `Mul`, `And`, `Or`, `Min` and `Max` via `bngsim._term_order`
+  for `PYTHONHASHSEED`-independent output (#550) while preserving unevaluated
+  `Mul` factor order, flattens right-nested `Piecewise` into right-nested `If`
+  nodes (which `_expr_c` prints as a single flat `?:` chain of bracket depth 1,
+  #1814), and emits through `_expr_tree.to_exprtk` or `_expr_c.to_c` (with
+  `DERIVATIVE_C_CALLS = {"mratio_dz": "bngsim_mratio_dz"}` passed only on the
+  derivative C path so normal rate laws never admit `mratio_dz`).
+
+Two intentional improvements come with printing derivatives through `_expr_c`:
+`Min`/`Max` emit `bngsim_min`/`bngsim_max` instead of `fmin`/`fmax` (matching
+ExprTk's `std::min`/`std::max` NaN semantics, #660), and `_expr_c` keeps
+explicit brackets around division factors inside products (`a*(b/c)` where the
+old printers dropped them and changed rounding by 1 ULP).
+
+**How it is checked.** `python/tests/test_expr_sympy.py` tests both directions,
+iterative depth safety, refusal contracts, and central-difference agreement;
+`test_emitter_target_acceptance.py` compiles every emitted construct against
+ExprTk and `<math.h>`. `parity_checks/codegen_sympy/oracle.py` checks the new
+path against the deleted string translators across the `.net` and SBML corpora
+(byte-identity, bit-identical evaluation of every changed derivative at 32
+states, and central-difference agreement against the RHS); its
+[README](https://github.com/lanl/bngsim/blob/main/parity_checks/codegen_sympy/README.md)
+has the last run.
+
 ## The readers today
 
 What reads rate-law text now, and the child of #1781 that moves it onto the
-tree. Names are functions; the census was taken at ba9ae3c4, and the first and
-third rows have moved since.
+tree. Names are functions; the census was taken at ba9ae3c4, and the first four
+rows have moved since.
 
 | reader | what it reads | moves in |
 |---|---|---|
 | `_codegen`: `_translate_expr_to_c`, `_replace_power_op`, `_floatify_int_literals`, `_replace_if_calls`, `_replace_engine_calls`, `_double_valued_logic`, their bracket matchers | ExprTk to C | moved in #1919: `_expr_c` prints the C from the tree, and these are deleted |
 | `_jax_rhs`: `_translate_expr_jax`, `_fold_minmax`, `_split_top_level_ops`, `_regroup_for_python`, `_flatten_if_chains`, `_booleans_as_doubles` | ExprTk to JAX | moved in #1920: `_expr_jax` prints the JAX Python from the tree, and these are deleted |
 | `src/expression.cpp`: `strip_empty_parens`, `remap_expression`, `replace_logical_operators`, `exact_literals`, `call_before_bracket`, the residuals' `GroupSharer`; `net_file_loader.cpp`'s `tfun(...)` reader | the interpreter's text | moved in #1921: ExprTk compiles what `_expr_engine` prints, and the first five are the reading of a program without Python only; the residuals, `GroupSharer` and the `tfun(...)` reader read printed text ([above](#the-interpreter)) |
-| `_jacobian`: `_preprocess_exprtk`, `_exprtk_to_sympy`, `sympy_to_exprtk`, `sympy_to_c`, `_inline_functions`; `_codegen`: `_rewrite_logicals`, `_translate_bngl_if_to_piecewise`, `_preprocess_derived_expr`, `_prepare_derived_expr`, and the passes they share with the JAX side and the SBML writer (`_normalize_exprtk_operators`, `_insert_implicit_products`, `_spell_mod`); `_saturable_jacobian`'s parser and `emit_exprtk` | ExprTk to and from SymPy | #2047 |
+| `_jacobian`: `_preprocess_exprtk`, `_exprtk_to_sympy`, `sympy_to_exprtk`, `sympy_to_c`, `_inline_functions`; `_codegen`: `_rewrite_logicals`, `_translate_bngl_if_to_piecewise`, `_preprocess_derived_expr`, `_prepare_derived_expr`, and the passes they share with the JAX side and the SBML writer (`_normalize_exprtk_operators`, `_insert_implicit_products`, `_spell_mod`); `_saturable_jacobian`'s parser and `emit_exprtk` | ExprTk to and from SymPy | moved in #2047: `_expr_sympy` translates both ways through the tree, `_saturable_jacobian` parses and emits through the tree, and the SymPy string translators are deleted (`_normalize_exprtk_operators`, `_insert_implicit_products` and `_spell_mod` remain only for `convert/_sbml_writer` and switch/kink helpers) |
 | `_switch_sensitivity`'s condition scanners (about 30), `_clock_scan`, `_parameter_kinks`, `_smooth_pulses` | conditions, clocks, kinks | #1922's [switch table](switch-table.md) lists the switches off the tree; phase 3 reads it in their place, and phase 5 deletes the crossing solvers |
 | `_sbml_loader`: `_ast_to_exprtk_recursive` and its helpers | MathML to ExprTk | no child yet; #1921 leaves it to a later one |
 | `convert/`: the SBML, BNGL, `.net` and SED-ML writers' readers | ExprTk to other formats | no child |

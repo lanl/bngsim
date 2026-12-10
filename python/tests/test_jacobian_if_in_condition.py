@@ -42,14 +42,18 @@ def test_the_parse_takes_no_set_theory(law, monkeypatch):
         raise AssertionError("sympy's ITE rewrite ran")
 
     monkeypatch.setattr(sp.Piecewise, "_eval_rewrite_as_ITE", refuse)
-    assert J._exprtk_to_sympy(law) is not None
+    from bngsim._expr_sympy import parse_to_sympy
+
+    assert parse_to_sympy(law) is not None
 
 
 @pytest.mark.parametrize("law", LAWS)
 def test_the_parse_equals_sympys_own(law, monkeypatch):
-    ours = J._exprtk_to_sympy(law)
+    from bngsim._expr_sympy import parse_to_sympy
+
+    ours = parse_to_sympy(law)
     monkeypatch.setitem(J._piecewise_of_if_cache, "built", sp.Piecewise)
-    theirs = J._exprtk_to_sympy(law)
+    theirs = parse_to_sympy(law)
     syms = {str(s): s for s in ours.free_symbols | theirs.free_symbols}
     values = dict(offset=0.5, fA=1.1, fF=1.3, fC=1.7)
     for T in np.arange(-1.0, 30.0, 0.5):
@@ -172,7 +176,9 @@ NUMBER_CONDITIONS = [
 
 @pytest.mark.parametrize(("law", "exprtk"), NUMBER_CONDITIONS)
 def test_a_number_used_as_a_condition_is_read_as_exprtk_reads_it(law, exprtk):
-    parsed = J._exprtk_to_sympy(law)
+    from bngsim._expr_sympy import parse_to_sympy
+
+    parsed = parse_to_sympy(law)
     assert parsed is not None
     syms = {str(s): s for s in parsed.free_symbols}
     for F in (1.0, 0.3, 0.0, 2.0, -1.0):

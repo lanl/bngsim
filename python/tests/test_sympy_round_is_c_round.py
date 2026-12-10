@@ -36,7 +36,8 @@ import numpy as np
 import pytest
 import sympy as sp
 from bngsim import _switch_sensitivity as sw
-from bngsim._jacobian import _exprtk_to_sympy, builtin_shadow_bindings
+from bngsim._expr_sympy import parse_to_sympy as _exprtk_to_sympy
+from bngsim._jacobian import builtin_shadow_bindings
 
 ROUND = builtin_shadow_bindings(sp)["round"]
 CLOCK = frozenset({"time", "time()"})

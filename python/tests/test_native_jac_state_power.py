@@ -75,14 +75,14 @@ def test_a_constant_base_keeps_its_logarithm():
     """`ln(2)` is a number; nothing the state does can make it singular."""
     out = _native("k*2^B", {"B"})
     assert out is not None
-    assert emit_c(out["B"], lambda name: name) == "(k * (pow(2.0, B) * log(2.0)))"
+    assert emit_c(out["B"], lambda name: name) == "k*(pow(2.0, B)*log(2.0))"
 
 
 def test_a_constant_exponent_is_unchanged():
     """The other branch — `n·A^(n-1)` — synthesizes no logarithm at all."""
     out = _native("k*A^n", {"A"})
     assert out is not None
-    assert emit_c(out["A"], lambda name: name) == "(k * (n * pow(A, (n - 1.0))))"
+    assert emit_c(out["A"], lambda name: name) == "k*(n*pow(A, n-1.0))"
 
 
 def test_a_power_of_constants_is_still_a_zero_column():

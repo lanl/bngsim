@@ -569,6 +569,7 @@ def test_the_derivative_printers_raise_to_integer_powers_as_exprtk_does(tmp_path
     raise to a constant integer power alike (#1802). The SymPy printers and the
     saturable family's native ones, at the power points."""
     import sympy as sp
+    from bngsim import _expr_sympy as ES
     from bngsim import _jacobian as J
     from bngsim import _saturable_jacobian as N
 
@@ -580,7 +581,7 @@ def test_the_derivative_printers_raise_to_integer_powers_as_exprtk_does(tmp_path
         x**3, x**4, x**-2, x**7, x**-11, (x + y) ** 5, x**60, x**61, x ** sp.Rational(1, 3),
         x ** sp.Float(3.0), sp.pi**3 * x, sp.diff(x**4 / (K**4 + x**4), x),
     ):  # fmt: skip
-        pairs.append((J.sympy_to_c(expr, refs.get), J.sympy_to_exprtk(expr)))
+        pairs.append((ES.emit_sympy_c(expr, refs.get), ES.emit_sympy_exprtk(expr)))
     # A base the engine never folds (its own mratio), and exponents that fold
     # to an integer from a text that is no number.
     for law, wrt in (
@@ -589,7 +590,7 @@ def test_the_derivative_printers_raise_to_integer_powers_as_exprtk_does(tmp_path
     ):  # fmt: skip
         partial = J.differentiate_rate_law(law, {}, {"x", "y"}, {"K"})
         assert partial is not None and wrt in partial, law
-        pairs.append((J.sympy_to_c(partial[wrt], refs.get), J.sympy_to_exprtk(partial[wrt])))
+        pairs.append((ES.emit_sympy_c(partial[wrt], refs.get), ES.emit_sympy_exprtk(partial[wrt])))
     for law, wrt in (
         ("x^4/(K^4+x^4)", "x"), ("y*x^-3", "x"), ("x^9*y^2", "x"), ("x^61", "x"),
         ("y*x^sqrt(16)", "x"), ("y*x^sqrt(16)", "y"), ("y*x^(exp(0)*3)", "y"),

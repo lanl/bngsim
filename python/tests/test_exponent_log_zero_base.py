@@ -48,11 +48,13 @@ import pytest
 
 pytest.importorskip("sympy")
 
-from bngsim._jacobian import (  # noqa: E402
-    _guard_exponent_log_at_zero,
-    sympy_to_c,
-    sympy_to_exprtk,
+from bngsim._expr_sympy import (  # noqa: E402
+    emit_sympy_c as sympy_to_c,
 )
+from bngsim._expr_sympy import (
+    emit_sympy_exprtk as sympy_to_exprtk,
+)
+from bngsim._jacobian import _guard_exponent_log_at_zero  # noqa: E402
 
 # A Hill activation whose activator starts at exactly zero. Reaction 1 is the
 # basal B → A that lifts A off zero (without it A stays at zero forever and the
@@ -438,7 +440,7 @@ class TestBothEmitters:
         assert c is not None
         # Each log() of a possibly-zero base sits inside a ternary that returns
         # 0.0 when the base is zero and the exponent positive.
-        assert "((y[0] == 0.0) && (p[0] > 0.0))) ? (0.0) : (pow(y[0], p[0])*log(y[0]))" in c
+        assert "((y[0]==0.0)&&(p[0]>0.0)) ? (0.0) : (pow(y[0], p[0])*log(y[0]))" in c
         # sympy's StrPrinter spells equality as the function call `Eq(a, b)`,
         # which is neither C nor ExprTk; nothing may leak out in that form.
         assert "Eq(" not in c
@@ -447,7 +449,7 @@ class TestBothEmitters:
         expr, _ = _hill_derivative()
         s = sympy_to_exprtk(expr)
         assert s is not None
-        assert "if(((x == 0) && (n > 0)),0,((x)^(n))*log(x))" in s
+        assert "if((x==0)&&(n>0),0,x^n*log(x))" in s
         assert "Eq(" not in s
 
     def test_both_emitters_carry_the_squared_logarithm_into_the_branch(self):
@@ -462,14 +464,13 @@ class TestBothEmitters:
         c = sympy_to_c(expr, lambda s: {"x": "y[0]", "n": "p[0]", "v": "p[1]"}.get(s))
         assert c is not None
         assert (
-            "((y[0] == 0.0) && (p[0] > 0.0))) ? (0.0) : "
-            "(pow(y[0], p[0])*bngsim_ipow(log(y[0]), 2))" in c
+            "((y[0]==0.0)&&(p[0]>0.0)) ? (0.0) : (pow(y[0], p[0])*bngsim_ipow(log(y[0]), 2))" in c
         )
         assert "Eq(" not in c
 
         s = sympy_to_exprtk(expr)
         assert s is not None
-        assert "if(((x == 0) && (n > 0)),0,((x)^(n))*((log(x))^(2)))" in s
+        assert "if((x==0)&&(n>0),0,x^n*log(x)^2)" in s
         assert "Eq(" not in s
 
 
@@ -605,9 +606,9 @@ class TestTheShapeThroughASolve:
         through bngsim's own converter it answers the limit at ``S = 0`` instead
         of NaN."""
         import sympy as sp
-        from bngsim._jacobian import _exprtk_to_sympy
+        from bngsim._expr_sympy import parse_to_sympy
 
-        expr = _exprtk_to_sympy("vmax*Atot^n*log(Atot)")
+        expr = parse_to_sympy("vmax*Atot^n*log(Atot)")
         deriv = sp.diff(expr, sp.Symbol("n"))
         assert (
             deriv

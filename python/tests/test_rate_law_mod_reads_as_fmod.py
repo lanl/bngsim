@@ -20,7 +20,7 @@ import warnings
 import bngsim
 import pytest
 import sympy as sp
-from bngsim._jacobian import _exprtk_to_sympy
+from bngsim._expr_sympy import parse_to_sympy as _exprtk_to_sympy
 
 # (what the law multiplies k by, its value under fmod, its value floored)
 CONSTANTS = [

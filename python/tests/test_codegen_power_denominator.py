@@ -69,11 +69,11 @@ needs_cc = pytest.mark.skipif(_CC is None, reason="no C compiler on PATH")
 pytest.importorskip("sympy")
 import sympy as sp  # noqa: E402
 from bngsim._expr_c import ipow  # noqa: E402
+from bngsim._expr_sympy import emit_sympy_c as sympy_to_c  # noqa: E402
 from bngsim._jacobian import (  # noqa: E402
     _power_denominator_quotient,
     _remove_removable_power_denominators,
     _symbol_multiple_quotient,
-    sympy_to_c,
 )
 
 x, y, K, a, b = sp.symbols("x y K a b", positive=True)

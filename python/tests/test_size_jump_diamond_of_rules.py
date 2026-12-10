@@ -160,7 +160,7 @@ def test_a_condition_over_a_diamond_reads_its_rules_by_name():
     v = _size(times, n, "condition")
     away = _away(v)
     model, sn = _run(n, "condition", times)
-    assert model._core.event_trigger_sources() == ["(r19 > 0.5)", "(r19 <= 0.5)"]
+    assert model._core.event_trigger_sources() == ["r19>0.5", "r19<=0.5"]
     assert not [f for f in model.function_names if f.startswith("_szj_")]
     np.testing.assert_allclose(sn[away], (5 * v[0] / v)[away], rtol=1e-8)
 
@@ -221,7 +221,7 @@ def test_two_relations_over_a_diamond_load_in_linear_time(shape, roots):
     model = bngsim.Model.from_sbml_string(_doc(n, shape))
     assert time.perf_counter() - began < 2.0
     triggers = model._core.event_trigger_sources()
-    assert f"(r{n - 1} > {1.2 if shape == 'and' else 1.4})" in triggers
+    assert f"r{n - 1}>{1.2 if shape == 'and' else 1.4}" in triggers
     assert len(triggers) == 2 * roots
     away = _away(v)
     np.testing.assert_allclose(_sn(model, times)[away], (5 * v[0] / v)[away], rtol=1e-8)

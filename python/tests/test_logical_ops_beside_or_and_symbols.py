@@ -117,13 +117,13 @@ def test_printer_writes_c_style_logicals():
     """The derived Jacobian's text uses `&&` / `||`, which compile() turns into
     the keywords only after the remap."""
     sp = pytest.importorskip("sympy")
-    from bngsim._jacobian import sympy_to_exprtk
+    from bngsim._expr_sympy import emit_sympy_exprtk
 
     x, y = sp.symbols("x y")
     both = sp.Piecewise((x, sp.And(x > 1, y < 2)), (0, True))
     either = sp.Piecewise((x, sp.Or(x > 1, y < 2)), (0, True))
-    assert sympy_to_exprtk(both) == "if(((x > 1) && (y < 2)),x,0)"
-    assert sympy_to_exprtk(either) == "if(((x > 1) || (y < 2)),x,0)"
+    assert emit_sympy_exprtk(both) == "if((x>1)&&(y<2),x,0)"
+    assert emit_sympy_exprtk(either) == "if((x>1)||(y<2),x,0)"
 
 
 @pytest.mark.parametrize("declare", [False, True], ids=["plain", "with_and_or"])

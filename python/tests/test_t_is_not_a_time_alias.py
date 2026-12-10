@@ -48,7 +48,8 @@ import numpy as np
 import pytest
 from bngsim import Model, Simulator
 from bngsim._bngsim_core import ModelBuilder
-from bngsim._jacobian import _preprocess_exprtk, differentiate_rate_law
+from bngsim._expr_sympy import TIME_SYM, parse_to_sympy
+from bngsim._jacobian import differentiate_rate_law
 from bngsim._jax_rhs import _expr_to_jax, _jax_names
 
 # An observable named `t`, and a rate law that references it the way BNG2.pl
@@ -91,11 +92,13 @@ def _model(path):
 
 def test_preprocess_leaves_t_call_alone_and_takes_time_call():
     """`time()` becomes the clock placeholder; `t()` becomes the scalar `t`."""
-    assert _preprocess_exprtk("k*time()") == "k*_bngsim_time_csymbol"
-    assert _preprocess_exprtk("k*t()") == "k*t"
+    sp = pytest.importorskip("sympy")
+    k, t, atot = sp.symbols("k t Atot")
+    assert parse_to_sympy("k*time()") == k * sp.Symbol(TIME_SYM)
+    assert parse_to_sympy("k*t()") == k * t
     # The zero-arg strip that handles `t()` is issue #28's, unchanged for
     # every other name.
-    assert _preprocess_exprtk("k*Atot()") == "k*Atot"
+    assert parse_to_sympy("k*Atot()") == k * atot
 
 
 def test_partial_wrt_an_observable_named_t():

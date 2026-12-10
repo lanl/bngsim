@@ -21,7 +21,6 @@ import hashlib
 import itertools
 import json
 import logging
-import operator
 import os
 import platform
 import re
@@ -42,7 +41,7 @@ from bngsim import _codegen_toolchain as _toolchain
 from bngsim import _notices, _phases, _term_order
 from bngsim._exceptions import CodegenBuildError, CodegenToolchainError
 from bngsim._expr_c import NoCForm, to_c
-from bngsim._expr_tree import ExpressionSyntaxError, parse
+from bngsim._expr_tree import Call, ExpressionSyntaxError, Sym, parse, walk
 
 if TYPE_CHECKING:
     # Import-time cycle: _switch_sensitivity imports this module. Only the
@@ -537,6 +536,7 @@ _CODEGEN_SOURCE_MODULES = (
     "_term_order",
     "_expr_tree",
     "_expr_c",
+    "_expr_sympy",
 )
 
 
@@ -1846,83 +1846,6 @@ def _split_top_level_commas(s: str) -> list[str]:
     return parts
 
 
-def _translate_bngl_if_to_piecewise(expr: str) -> str:
-    """Rewrite every BNGL ``if(c, t, f)`` substring to sympy
-    ``Piecewise((t, c), (f, True))``, recursively, with balanced-paren and
-    top-level-comma parsing. Whole-word match on ``if`` so identifiers like
-    ``stiff`` are left alone."""
-    pattern = re.compile(r"(?<![A-Za-z0-9_])if\s*\(")
-    out_parts: list[str] = []
-    cursor = 0
-    while True:
-        m = pattern.search(expr, cursor)
-        if m is None:
-            out_parts.append(expr[cursor:])
-            break
-        out_parts.append(expr[cursor : m.start()])
-        open_paren = m.end() - 1
-        close_paren = _find_close_paren_strict(expr, open_paren)
-        if close_paren < 0:
-            # Malformed — leave the rest alone; parse_expr will raise.
-            out_parts.append(expr[m.start() :])
-            break
-        inner = expr[open_paren + 1 : close_paren]
-        args = _split_top_level_commas(inner)
-        if len(args) != 3:
-            # Not the BNGL if(c, t, f) shape — emit unchanged and move on.
-            out_parts.append(expr[m.start() : close_paren + 1])
-            cursor = close_paren + 1
-            continue
-        # Recurse so nested ifs are translated too, except along a chain of
-        # false branches that are each all one if(): those are followed here
-        # and written in as each other's default, the same nested text without
-        # a Python frame per link (:func:`_bracketed_if_call`).
-        # Each link keeps the brackets its false branch was written in.
-        links = []
-        while True:
-            c_raw, t_raw, f_raw = (a.strip() for a in args)
-            c = _translate_bngl_if_to_piecewise(c_raw)
-            t = _translate_bngl_if_to_piecewise(t_raw)
-            link = _bracketed_if_call(f_raw)
-            if link is None:
-                links.append((c, t, "", ""))
-                break
-            before, args, after = link
-            links.append((c, t, before, after))
-        piecewise = _translate_bngl_if_to_piecewise(f_raw)
-        for c, t, before, after in reversed(links):
-            piecewise = f"Piecewise(({t}, {c}), ({before}{piecewise}{after}, True))"
-        out_parts.append(piecewise)
-        cursor = close_paren + 1
-    return "".join(out_parts)
-
-
-# ─── ExprTk logical operators → sympy And / Or call form ──────────────────
-#
-# Lives here, next to the ``if()`` → Piecewise rewriter, because both the
-# derived-parameter chain rule below and ``_jacobian``'s symbolic core need it
-# (issues #53 and #56) and ``_jacobian`` already imports from this module.
-
-# ExprTk spells logical AND / OR three ways each: the word form and the doubled
-# and single symbolic forms. Hand-written BNGL ``.net`` conditions overwhelmingly
-# use ``&&`` / ``||`` (e.g. ``if(((t>=sigma)&&(t<tau1)),lambda0,0)``). Ordered
-# loosest-binding level first, so ``a && b || c`` splits at ``||`` first — ExprTk
-# binds ``and`` tighter than ``or``, as does BNGL.
-_LOGICAL_LEVELS: tuple[tuple[str, tuple[tuple[str, bool], ...]], ...] = (
-    ("Or", (("||", False), ("|", False), ("or", True))),
-    ("And", (("&&", False), ("&", False), ("and", True))),
-)
-
-
-_COMMA_TOKEN: tuple[tuple[str, bool], ...] = ((",", False),)
-
-
-# ExprTk's two equality relationals. Both start with a distinct character (``=``
-# vs ``!``), so listing them together never lets one shadow the other, and
-# neither overlaps ``<=`` / ``>=`` (whose ``=`` is not preceded by ``=`` / ``!``).
-_EQUALITY_TOKENS: tuple[tuple[str, bool], ...] = (("==", False), ("!=", False))
-
-
 def _depth0_token_spans(s: str, tokens: tuple[tuple[str, bool], ...]) -> list[tuple[int, int]]:
     """Spans of every ``tokens`` occurrence at paren depth 0 in ``s``.
 
@@ -1964,156 +1887,6 @@ def _depth0_token_spans(s: str, tokens: tuple[tuple[str, bool], ...]) -> list[tu
         else:
             i += 1
     return spans if depth == 0 else []
-
-
-# Cheap pre-filter: a substring with neither a logical token nor an equality
-# operator is returned as-is, which keeps the rewrite off the hot path *and*
-# stops it descending into deeply nested logical-free expressions (e.g. the
-# 354-deep nested-if daily lookup table in the mallela2024 COVID model).
-# ``==`` / ``!=`` join the filter (GH #335): they need the same descent so
-# ``a == b`` can be rewritten before parse_expr evaluates it with Python
-# semantics. The four ordering relationals are deliberately absent — parse_expr
-# already turns ``<``/``<=``/``>``/``>=`` into sympy relationals, so a condition
-# built only from those still short-circuits here and is left untouched.
-_LOGICAL_OR_EQUALITY_PRESENT_RE = re.compile(r"[&|]|\band\b|\bor\b|[=!]=")
-
-# Nesting budget for the rewrite. A logical nested deeper than this is
-# pathological; exhausting the budget returns the substring untouched, so
-# parse_expr raises and the caller falls back — the pre-fix behavior, never a
-# wrong derivative. Each level costs ~3 Python frames.
-_LOGICAL_REWRITE_BUDGET = 100
-
-
-# What reads as a truth value after the logical rewrite: a comparison, or one of
-# the sympy call forms _rewrite_logicals and _translate_bngl_if_to_piecewise emit.
-_BOOLEAN_CALLS = frozenset({"Eq", "Ne", "And", "Or", "Not"})
-_BOOLEAN_TEXT_RE = re.compile(r"[<>]|\b(?:Eq|Ne|And|Or|Not)\(")
-
-
-def _coerce_booleans_used_as_numbers(expr: str) -> str:
-    """Read a truth value used as a number the way ExprTk does (issue #824).
-
-    ExprTk has no boolean type: a comparison is the number 1 or 0, and a
-    condition may do arithmetic or ordering on it -- `(a==b)<1` (BNG2.pl's own
-    parenthesization of `a==b<1`), `(a<b)*2>1`, `(a<b)+(b<a)>0`. sympy has no
-    such coercion, so `Eq(a, b) < 1` raised TypeError, the rate law "could not
-    be parsed for differentiation", and the analytic sensitivity RHS was declined
-    for the whole model. Every truth value that is an operand of arithmetic, of a
-    comparison, of an ordinary function call or a Piecewise *value* is wrapped as
-    `Piecewise((1, cond), (0, True))`, ExprTk's own 1/0. A truth value in its own
-    place -- a Piecewise condition, an argument of And/Or/Not -- is left alone.
-    Text that does not parse as Python is returned unchanged for the caller's
-    parse to refuse, as before.
-    """
-    if not _BOOLEAN_TEXT_RE.search(expr):
-        return expr
-    import ast
-
-    try:
-        tree = ast.parse(expr, mode="eval")
-    except SyntaxError:
-        return expr
-
-    def is_bool(node: ast.AST) -> bool:
-        if isinstance(node, ast.Compare):
-            return True
-        return (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in _BOOLEAN_CALLS
-        )
-
-    changed = False
-
-    def num(node: ast.expr) -> ast.expr:
-        nonlocal changed
-        if not is_bool(node):
-            return node
-        changed = True
-        one, zero = ast.Constant(1), ast.Constant(0)
-        return ast.Call(
-            func=ast.Name(id="Piecewise", ctx=ast.Load()),
-            args=[
-                ast.Tuple(elts=[one, node], ctx=ast.Load()),
-                ast.Tuple(elts=[zero, ast.Constant(True)], ctx=ast.Load()),
-            ],
-            keywords=[],
-        )
-
-    class _Coerce(ast.NodeTransformer):
-        def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
-            self.generic_visit(node)
-            node.left, node.right = num(node.left), num(node.right)
-            return node
-
-        def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
-            self.generic_visit(node)
-            if not isinstance(node.op, ast.Not):
-                node.operand = num(node.operand)
-            return node
-
-        def visit_Compare(self, node: ast.Compare) -> ast.AST:
-            self.generic_visit(node)
-            node.left = num(node.left)
-            node.comparators = [num(c) for c in node.comparators]
-            return node
-
-        def visit_Call(self, node: ast.Call) -> ast.AST:
-            self.generic_visit(node)
-            name = node.func.id if isinstance(node.func, ast.Name) else None
-            if name in ("And", "Or", "Not"):
-                return node  # truth values in their own place
-            if name == "Piecewise":
-                for arg in node.args:
-                    if isinstance(arg, ast.Tuple) and arg.elts:
-                        arg.elts[0] = num(arg.elts[0])  # the value, not the condition
-                return node
-            if name in ("Eq", "Ne"):
-                # Eq(bool, bool) compares truth values; Eq(bool, x) compares a
-                # number with x, which needs the bool as its 1/0.
-                if len(node.args) == 2 and is_bool(node.args[0]) != is_bool(node.args[1]):
-                    node.args = [num(a) for a in node.args]
-                return node
-            node.args = [num(a) for a in node.args]
-            return node
-
-    new_tree = _Coerce().visit(tree)
-    if not changed:
-        return expr
-    ast.fix_missing_locations(new_tree)
-    return ast.unparse(new_tree)
-
-
-def _rewrite_logicals(expr: str) -> str:
-    """Rewrite ExprTk logical AND / OR into sympy ``And(...)`` / ``Or(...)`` calls
-    and the equality relationals ``==`` / ``!=`` into ``Eq(...)`` / ``Ne(...)``.
-
-    A direct ``&&`` → ``&`` substitution is **not** correct. Python binds ``&``
-    tighter than a comparison, so ``a >= b & c < d`` reassociates to
-    ``a >= (b & c) < d`` and ``parse_expr`` then raises on the chained
-    comparison. Rewriting to the call form preserves ExprTk's precedence
-    (comparisons bind tighter than logicals), which is what BNGL means — and it
-    holds whether or not the author parenthesized each operand.
-
-    ``==`` / ``!=`` need the same treatment for a different reason (GH #335):
-    ``parse_expr`` evaluates ``Symbol('x') == 0`` with *Python* semantics, so it
-    returns the bool ``False`` and the comparison is gone before sympy sees a
-    condition — ``if(x==0,1,2)`` would parse to a bare ``2``. Rewriting them to
-    the ``Eq`` / ``Ne`` call form is the exact analogue of the logical rewrite:
-    it keeps the operator out of Python's hands and preserves the same tighter-
-    than-logical precedence. The four ordering relationals build sympy
-    relationals directly and are left untouched.
-
-    One spelling of an equality is not an equality at all. ExprTk has no boolean
-    type, so a boolean written back into arithmetic reads ``(X) != 0``, and
-    :func:`_boolean_zero_test` turns that back into ``X`` — reading it as a
-    comparison against a number is what makes the comparison vanish (GH #467).
-    """
-    if not _LOGICAL_OR_EQUALITY_PRESENT_RE.search(expr):
-        return expr
-    if expr.count("(") != expr.count(")"):
-        return expr  # malformed; parse_expr will raise and the caller falls back
-    return _rewrite_logicals_checked(expr, _LOGICAL_REWRITE_BUDGET)
 
 
 # ─── ExprTk spellings that C and Python read differently (issue #734) ─────
@@ -2427,309 +2200,11 @@ def _depth0_like_all_levels(s: str) -> list[tuple[int, list[int]]]:
     return found
 
 
-def _split_depth0(s: str, tokens: tuple[tuple[str, bool], ...]) -> list[str] | None:
-    """``s`` split at every depth-0 ``tokens`` occurrence, or ``None`` if none."""
-    spans = _depth0_token_spans(s, tokens)
-    if not spans:
-        return None
-    parts: list[str] = []
-    cursor = 0
-    for start, end in spans:
-        parts.append(s[cursor:start])
-        cursor = end
-    parts.append(s[cursor:])
-    return [p.strip() for p in parts]
-
-
-def _split_equality_depth0(s: str) -> tuple[str, str, str] | None:
-    """Split ``s`` at its right-most depth-0 ``==`` / ``!=`` into
-    ``(fn, left, right)`` with ``fn`` ∈ ``{"Eq", "Ne"}``, or ``None`` when the
-    string carries no depth-0 equality operator.
-
-    Right-most so a (pathological) chained ``a == b == c`` left-associates the
-    way ExprTk evaluates it — ``Eq(Eq(a, b), c)`` — rather than the reverse.
-    Equality binds tighter than the logical connectives, so this is tried only
-    after the comma and And/Or levels have peeled those away, leaving a single
-    comparison at each leaf.
-    """
-    spans = _depth0_token_spans(s, _EQUALITY_TOKENS)
-    if not spans:
-        return None
-    start, end = spans[-1]
-    fn = "Eq" if s[start:end] == "==" else "Ne"
-    return fn, s[:start], s[end:]
-
-
-# Names the logical rewrite emits whose result is a sympy ``Boolean`` rather than
-# a number. Used to recognize an already-rewritten boolean operand; the ordering
-# relationals are recognized by their operator instead, since ``parse_expr``
-# builds those directly and the rewrite leaves them as written.
-_BOOLEAN_CALL_NAMES = frozenset({"And", "Or", "Not", "Eq", "Ne"})
-
-# The four ordering relationals, longest spelling first so ``<=`` is never read
-# as ``<`` followed by a stray ``=``.
-_ORDERING_TOKENS: tuple[tuple[str, bool], ...] = (
-    ("<=", False),
-    (">=", False),
-    ("<", False),
-    (">", False),
-)
-
-_CALL_HEAD_RE = re.compile(r"\A([A-Za-z_]\w*)\s*\(")
-
-
-def _strip_outer_parens(s: str) -> str:
-    """``s`` with every redundant wrapping ``(...)`` removed.
-
-    ``(((x<0)))`` → ``x<0``. A group that closes before the end — ``(a)+(b)`` —
-    is not a wrapper and is left alone.
-    """
-    s = s.strip()
-    while s.startswith("(") and s.endswith(")"):
-        depth = 0
-        close = -1
-        for pos, c in enumerate(s):
-            if c == "(":
-                depth += 1
-            elif c == ")":
-                depth -= 1
-                if depth == 0:
-                    close = pos
-                    break
-        if close != len(s) - 1:
-            return s  # unbalanced, or the first group closes early
-        s = s[1:-1].strip()
-    return s
-
-
-def _is_boolean_operand(s: str) -> bool:
-    """Whether the rewritten expression *s* denotes a sympy ``Boolean``.
-
-    True for a bare ordering comparison (``x < 0``) and for a whole-string call
-    to one of the connectives the rewrite emits (``Ne(a, b)``, ``And(...)``).
-    False for everything numeric, including a name — a parameter's *value* may
-    well be 0 or 1, but the expression is not a boolean and must keep its
-    comparison against zero.
-    """
-    s = _strip_outer_parens(s)
-    if not s:
-        return False
-    if _depth0_token_spans(s, _ORDERING_TOKENS):
-        return True
-    m = _CALL_HEAD_RE.match(s)
-    if m is None or m.group(1) not in _BOOLEAN_CALL_NAMES:
-        return False
-    depth = 0
-    for i in range(m.end() - 1, len(s)):
-        if s[i] == "(":
-            depth += 1
-        elif s[i] == ")":
-            depth -= 1
-            if depth == 0:
-                return i == len(s) - 1
-    return False
-
-
-def _is_zero_literal(s: str) -> bool:
-    """Whether *s* is a numeric literal equal to zero (``0``, ``0.0``, ``0.``)."""
-    try:
-        return float(_strip_outer_parens(s)) == 0.0
-    except ValueError:
-        return False
-
-
-#: A numeric literal in the spellings a rate law may carry: ``0``, ``24.0``,
-#: ``.5``, ``1e-3``, with an optional sign. Deliberately not ``float()`` alone,
-#: which also accepts ``inf``, ``nan`` and Python's ``1_0`` — all of which are
-#: identifiers to the engine, so reading one as a number would put a parameter's
-#: name where its value belongs.
-_NUMERIC_LITERAL_RE = re.compile(r"\A[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\Z")
-
-
-def _numeric_literal(s: str) -> float | None:
-    """*s* as a number when it is a bare numeric literal, else ``None``."""
-    s = _strip_outer_parens(s)
-    return float(s) if _NUMERIC_LITERAL_RE.match(s) else None
-
-
-#: The four ordering relationals as Python operators, for deciding a comparison
-#: between two numeric literals without going near a parser.
-_ORDERING_OPS = {
-    "<": operator.lt,
-    "<=": operator.le,
-    ">": operator.gt,
-    ">=": operator.ge,
-}
-
-
-def _constant_comparison(s: str) -> bool | None:
-    """The truth value of *s* when it compares two numeric literals, else
-    ``None`` (GH #473).
-
-    ``120.0 < 0`` is one, and it is not a test anyone makes at run time: it is
-    what is left of a sign test on a period the model wrote as a number. sympy's
-    parser folds it to ``False`` on sight, which is why :func:`_boolean_zero_test`
-    has to know its value here — by the time the surrounding ``!=`` is built the
-    operand is a boolean constant, and ``Ne`` against one of those is a shape
-    sympy cannot work with at all.
-    """
-    s = _strip_outer_parens(s)
-    spans = _depth0_token_spans(s, _ORDERING_TOKENS)
-    if len(spans) != 1:
-        return None
-    start, end = spans[0]
-    op = _ORDERING_OPS.get(s[start:end])
-    left = _numeric_literal(s[:start])
-    right = _numeric_literal(s[end:])
-    if op is None or left is None or right is None:
-        return None
-    return op(left, right)
-
-
-def _boolean_zero_test(fn: str, left: str, right: str) -> str | None:
-    """``X`` for ``X != 0`` and ``Not(X)`` for ``X == 0`` when ``X`` is boolean,
-    else ``None`` — leave it to the caller's ``Eq`` / ``Ne`` call form (GH #467).
-
-    ExprTk has no boolean type: a comparison evaluates to ``1.0`` or ``0.0``, and
-    anything writing a boolean back into arithmetic leans on that. bngsim's own
-    SBML loader does it for MathML's ``<xor/>``, which is how the corpus spells
-    the sign test inside an expansion of ``rem(a, b)``::
-
-        if( ((a<0))!=0 != ((b<0))!=0, a - b*ceil(a/b), a - b*floor(a/b) )
-
-    Left as an equality against a number, sympy reads that as something else
-    entirely. A ``Boolean`` is never equal to the integer ``0``, so ``Ne(a<0, 0)``
-    folds to ``True`` *whatever* ``a`` is, the sign test disappears, and the
-    ``if()`` collapses to one branch before anything downstream looks at it. Both
-    the recognizer that reads such a condition as a schedule
-    (``_switch_sensitivity._clock_periodic_schedule``) and the probe that checks
-    the schedule against the model's own residual
-    (``_switch_sensitivity._schedule_matches_residual``) reach sympy through this
-    same preparation, so they inherit the fold together — the guard fails in the
-    same place as the thing it guards.
-
-    The other operand of that ``!=`` gets the same treatment (GH #473). MathML
-    ``<xor/>`` is lowered with the coercion on *both* sides, and when the second
-    one compares two numbers — ``(120.0 < 0) != 0``, the sign of a period the
-    model wrote as a literal — sympy's parser folds it to the boolean constant
-    ``False`` before the outer ``!=`` is built. sympy has no reading for ``Ne``
-    against a boolean constant: it does not simplify, and asking it for the set
-    of clock values where it holds raises, which is what a nested ``if()`` in a
-    condition ends up doing. So the constant is folded here instead, and
-    ``X != False`` becomes ``X`` while ``X != True`` becomes ``Not(X)``.
-
-    Deliberately narrow. Only a literal zero and a comparison between two
-    numeric literals are claimed as the constant, and only when the other
-    operand is *syntactically* boolean, so ``p != 0`` on a parameter — where
-    ExprTk's coercion is a real numeric test — keeps the meaning it has always
-    had.
-    """
-    for operand, other in ((left, right), (right, left)):
-        if not _is_boolean_operand(operand):
-            continue
-        if _is_zero_literal(other):
-            return operand if fn == "Ne" else f"Not({operand})"
-        # The literal 1 is ExprTk's true, so `(cond) == 1` is `cond` and
-        # `(cond) != 1` is `Not(cond)`. Left to Eq/Ne, sympy folds both to a
-        # constant, since a Boolean never equals Integer 1: the if() lost its
-        # condition in every sympy-derived quantity (sensitivity RHS, analytic
-        # Jacobian, steady-state dY/dp) while the trajectory, which ExprTk
-        # evaluates, stayed right (issue #754). Any other literal is fine as it
-        # is: ExprTk's 0/1 never equals 2, and sympy's Eq(Boolean, 2) is False.
-        if _numeric_literal(other) == 1.0:
-            return operand if fn == "Eq" else f"Not({operand})"
-        constant = _constant_comparison(other)
-        if constant is None:
-            continue
-        negate = constant if fn == "Ne" else not constant
-        return f"Not({operand})" if negate else operand
-    return None
-
-
-def _rewrite_logicals_checked(s: str, budget: int) -> str:
-    if budget <= 0 or not _LOGICAL_OR_EQUALITY_PRESENT_RE.search(s):
-        return s
-    # A depth-0 comma is an argument separator (``Piecewise((v, cond), …)``,
-    # ``max(a, b)``), never a logical operand boundary — recurse per argument
-    # first so a logical inside one argument cannot swallow the comma.
-    args = _split_depth0(s, _COMMA_TOKEN)
-    if args is not None:
-        return ", ".join(_rewrite_logicals_checked(a, budget - 1) for a in args)
-    for fn, tokens in _LOGICAL_LEVELS:
-        operands = _split_depth0(s, tokens)
-        if operands is None:
-            continue
-        return (
-            f"{fn}(" + ", ".join(_rewrite_logicals_checked(p, budget - 1) for p in operands) + ")"
-        )
-    # Equality / inequality: tighter-binding than every logical, so reached only
-    # once the connectives above are gone. Wrap into the ``Eq`` / ``Ne`` call form
-    # (GH #335) and recurse into each operand — an operand can carry a nested
-    # ``if()`` whose own condition holds another ``==``.
-    rel = _split_equality_depth0(s)
-    if rel is not None:
-        fn, left, right = rel
-        left = _rewrite_logicals_checked(left, budget - 1)
-        right = _rewrite_logicals_checked(right, budget - 1)
-        # ``(X) != 0`` is ExprTk's spelling of the boolean X itself, not a
-        # comparison against a number; reading it as one folds the comparison
-        # away at parse time (GH #467).
-        coerced = _boolean_zero_test(fn, left, right)
-        if coerced is not None:
-            return coerced
-        return f"{fn}({left}, {right})"
-    return _rewrite_logicals_in_groups(s, budget)
-
-
-def _rewrite_logicals_in_groups(s: str, budget: int) -> str:
-    """Recurse into each depth-0 ``(...)`` group of a string that has no depth-0
-    logical operator, so nested conditions are rewritten too."""
-    out: list[str] = []
-    depth = 0
-    start = -1
-    for i, c in enumerate(s):
-        if c == "(":
-            if depth == 0:
-                start = i
-            depth += 1
-            continue
-        if c == ")":
-            depth -= 1
-            if depth == 0 and start >= 0:
-                inner = s[start + 1 : i]
-                out.append("(" + _rewrite_logicals_checked(inner, budget - 1) + ")")
-                start = -1
-            continue
-        if depth == 0:
-            out.append(c)
-    return "".join(out)
-
-
-# Names bound to sympy classes/functions in the derived-parameter local dict.
-# A primary parameter sharing one of these names would be shadowed by the class
-# and silently differentiate to zero, so the chain rule refuses the expression
-# instead (see ``_preprocess_derived_expr``'s callers).
+# Names reserved in derived-parameter preparation (historical sympy local-dict
+# collision names, kept refused so primary/derived role errors stay explicit).
 _DERIVED_RESERVED_NAMES = frozenset(
     {"Piecewise", "And", "Or", "Not", "Eq", "Ne", "True", "False", "mratio"}
 )
-
-
-def _preprocess_derived_expr(expr: str) -> str:
-    """Rewrite a derived-parameter (ConstantExpression) string into a form
-    ``sympy.parse_expr`` can tokenize.
-
-    The same pipeline ``_jacobian._preprocess_exprtk`` runs for rate laws, minus
-    the ``time()`` placeholder (a ConstantExpression is evaluated once, off the
-    integration clock): ``if(c,t,f)`` → ``Piecewise``, ``^`` → ``**``,
-    ``not(x)`` → ``Not(x)``, logical AND / OR → sympy ``And``/``Or`` call form,
-    and ExprTk's boolean coercion ``(X) != 0`` → ``X`` (GH #467). Anything this
-    pass leaves untranslated makes ``parse_expr`` raise, and the caller then
-    drops the chain rule for that parameter (issue #56).
-    """
-    s = _translate_bngl_if_to_piecewise(_normalize_exprtk_operators(expr))
-    s = s.replace("^", "**")
-    s = re.sub(r"\bnot\s*\(", "Not(", s)
-    return _coerce_booleans_used_as_numbers(_rewrite_logicals(s))
 
 
 def _derived_rate_constant_decline(name: str, expr: str, reason: str) -> str:
@@ -3124,7 +2599,6 @@ def _derived_param_jacobian_checked(
     _load_derivation_modules()
     try:
         import sympy  # noqa: F401
-        from sympy.parsing.sympy_parser import parse_expr  # noqa: F401
     except ImportError:
         # No sympy at all is an environment fact, not a property of this
         # expression — every derived parameter is affected equally and the
@@ -3419,109 +2893,60 @@ def _prepare_derived_expr(
     """
     import sympy as sp
 
-    from bngsim._jacobian import (
-        builtin_shadow_bindings,
-        engine_sympy_bindings,
-        exprtk_closed_form_bindings,
-        sympy_parse,
+    from bngsim._expr_sympy import _UnionSymbols, parse_for_sympy, to_sympy
+
+    # Parse through the one expression tree (issue #2047): handles implicit
+    # products, operator spellings, `%` as fmod, nested `if()`, and boolean
+    # coercions without string preprocessors or `parse_expr`. Avoid copying
+    # ``primary_names`` on every call (issue #2099).
+    derived_set = (
+        derived_names if isinstance(derived_names, (set, frozenset)) else set(derived_names)
     )
+    diff_names = _UnionSymbols(primary_names, derived_set)
+    try:
+        tree = parse_for_sympy(expr, symbols=diff_names)
+    except ExpressionSyntaxError as exc:
+        if not allow_no_reference:
+            primary_set = (
+                primary_names
+                if isinstance(primary_names, (set, frozenset))
+                else frozenset(primary_names)
+            )
+            if not _names_referenced_in(expr, primary_set | derived_set):
+                return None, None
+        return None, f"{type(exc).__name__}: {exc}"
 
-    # Pass 1: ExprTk → sympy surface syntax (if→Piecewise, ^→**, logicals →
-    # And/Or call form). Applied to the raw string so whole-word matching of
-    # ``if`` sees the source as written.
-    # ExprTk's `%` is fmod, which sympy would parse as its floored Mod and fold
-    # or simplify at once ((p + 2) % 2 to Mod(p, 2)). Spelled as a call before
-    # the parse, it is read as fmod (issue #1800). The call is a private name,
-    # so a parameter named `mod` is not called, and only this parse sees it: the
-    # clock parser shares _preprocess_derived_expr and reads `%` as before.
-    diff_names = primary_names | set(derived_names)
-    # The products ExprTk reads between operands written side by side (`2j`,
-    # `(1+1)j`, `j(2)`), written out first, while the text is still the
-    # model's: the name scan below finds no `j` in `2j`, and the expression
-    # read as naming no parameter, a zero partial with nothing said.
-    if not ("time" in diff_names and _NUMBER_GLUED_TO_TIME.search(expr)):
-        try:
-            expr = _insert_implicit_products(expr, _ScalarNames(diff_names))
-        except CodegenDeclined as exc:
-            return None, str(exc)
-    s_pre = _spell_mod(_preprocess_derived_expr(expr), call=_ENGINE_ROUNDING_NAMES[1])
-
-    referenced = _names_referenced_in(s_pre, diff_names)
+    referenced = sorted(
+        {
+            n.name
+            for n in walk(tree)
+            if (isinstance(n, Sym) or (isinstance(n, Call) and not n.args))
+            and n.name in diff_names
+        }
+    )
     if not referenced and not allow_no_reference:
         return None, None  # names no parameter — a genuine zero, not a failure
 
-    # A parameter named like one of the sympy classes we bind below would be
-    # shadowed by the class and differentiate to a silent zero. Refuse instead.
+    # A parameter named like one of the reserved sympy names is refused so
+    # primary/derived role errors stay explicit.
     if not _DERIVED_RESERVED_NAMES.isdisjoint(referenced):
         kind = (
             "a derived"
-            if not _DERIVED_RESERVED_NAMES.isdisjoint(set(referenced) - primary_names)
+            if any(
+                name not in primary_names for name in referenced if name in _DERIVED_RESERVED_NAMES
+            )
             else "a primary"
         )
         return None, f"{kind} parameter shadows a sympy name"
 
-    # Pass 2. Sort by length descending so e.g. an ``if_thresh`` param is not
-    # partially matched by the alias of ``if``.
     sym_name_of = _sympy_symbol_alias_map(referenced)
     if sym_name_of is None:
         return None, "two parameters collide on the same sympy alias"
-    s_aliased = s_pre
-    for p_name in sorted(referenced, key=len, reverse=True):
-        if sym_name_of[p_name] != p_name:
-            s_aliased = re.sub(
-                rf"\b{re.escape(p_name)}\b",
-                sym_name_of[p_name],
-                s_aliased,
-            )
 
-    # Bind every parameter's sympy symbol so sympy never reaches for built-in
-    # constants or functions of the same name (e.g., ``E``, ``S``). Also bind
-    # ``Piecewise`` so the if-translation in pass 1 resolves to sympy's class.
     sym_map: dict[str, sp.Symbol] = {sym_name_of[p]: sp.Symbol(sym_name_of[p]) for p in referenced}
-    # Built-in constants first, so a parameter would win the name if one could
-    # ever hold it. None can — the engine reserves all seven — but the ordering
-    # says which way the tie goes without anyone having to go and check.
-    local_dict: dict = builtin_constant_bindings(sp)
-    # Before sym_map, so a parameter named `round` stays a parameter (#684).
-    local_dict.update(builtin_shadow_bindings(sp))
-    # ExprTk's calls sympy has under another name or not at all, written out
-    # so sympy can differentiate them (issue #1214). Before sym_map too.
-    local_dict.update(exprtk_closed_form_bindings(sp))
-    # rint, mod and frac as the engine reads them, so sympy does not fold them
-    # its own way (#1800). Before sym_map too: a parameter named `frac` or
-    # `mod` (neither is reserved by the engine) stays a parameter.
-    local_dict.update(engine_rounding_bindings())
-    local_dict.update(sym_map)
-    local_dict.update(Piecewise=sp.Piecewise, And=sp.And, Or=sp.Or, Not=sp.Not, Eq=sp.Eq, Ne=sp.Ne)
-    # The engine's own functions, which sympy has no counterpart for (issue
-    # #457). A derived parameter may call one — the model behind issue #453
-    # builds three of its parameters out of ``mratio`` — so this path needs the
-    # same binding the rate-law path gets.
-    local_dict.update(engine_sympy_bindings(sp))
-    # Every other bare name is a model symbol that is not a parameter — a
-    # species or observable reached through a threshold — and must stay a
-    # free symbol so the check below refuses it. Left unbound, parse_expr
-    # resolved it through sympy's own namespace: an observable named `E` became
-    # Euler's number and `pi` became π, both constants, so `time() > k*E` passed
-    # as a parameter-only clock threshold at t = e*k (issue #756). A name
-    # followed by `(` is a call and keeps its sympy meaning.
-    for m in _DERIVED_BARE_NAME.finditer(s_aliased):
-        name = m.group(1)
-        if (
-            m.group(2) is None
-            and name not in ("True", "False")
-            and (
-                name not in local_dict or (name in ("rint", "mod", "frac") and name not in sym_map)
-            )
-        ):
-            # A name bound to a call (rint, mod, frac) but read bare is a model
-            # symbol of that name, an observable, not the function (#1800).
-            local_dict[name] = sp.Symbol(name)
-
     try:
-        sym_expr = sympy_parse(s_aliased, local_dict)
+        sym_expr = to_sympy(tree, derived=True, symbol_alias=sym_name_of)
     except Exception as exc:
-        # Anything still unparseable (malformed BNGL, unsupported call, etc.).
         return None, f"{type(exc).__name__}: {exc}"
 
     # Reject if the expression introduced any free symbol that is neither a
@@ -4100,7 +3525,6 @@ def _derived_expr_partials_numeric(
         return {}
     try:
         import sympy  # noqa: F401
-        from sympy.parsing.sympy_parser import parse_expr  # noqa: F401
     except ImportError:
         return {}
 
@@ -9510,36 +8934,18 @@ def generate_jacobian_from_model(model) -> str | None:
 def _exprtk_call_heads() -> frozenset[str]:
     import sympy as sp
 
+    from bngsim._expr_sympy import EXPRTK_TO_SYMPY_FUNC
     from bngsim._jacobian import (
         _ENGINE_SYMPY_FUNCS,
-        _EXPRTK_TO_SYMPY_FUNC,
         exprtk_closed_form_bindings,
     )
 
     closed = frozenset(exprtk_closed_form_bindings(sp)) - {"clamp"}
-    return frozenset(_EXPRTK_TO_SYMPY_FUNC) | _ENGINE_SYMPY_FUNCS | closed
+    return frozenset(EXPRTK_TO_SYMPY_FUNC) | _ENGINE_SYMPY_FUNCS | closed
 
 
-# The heads that ``_preprocess_exprtk`` rewrites into a sympy *construct* before
-# ``parse_expr`` performs any function lookup, so none of them ever reaches one:
-# ``if(c,t,f)`` → ``Piecewise`` (:func:`_translate_bngl_if_to_piecewise`),
-# ``not(x)`` → ``Not(x)``, and the word-spelled connectives → ``And``/``Or``
-# (:func:`_rewrite_logicals`). Every one is nonetheless *shaped* like a call to
-# the lexical scan in :func:`_functional_rate_law_partials` — ``and`` in
-# ``(X<hi) and (X>lo)`` is an infix operator whose right operand merely happens
-# to be parenthesized — so without this set the scan reports a boolean
-# connective in a *condition* as an unknown function and declines the whole
-# model's analytic sensitivity RHS (issue #232). A connective in a condition is
-# never differentiated: it selects a branch.
-#
-# The connectives are read out of ``_LOGICAL_LEVELS`` rather than re-listed, so
-# a word spelling added to the rewrite cannot go missing here (the #56 lesson,
-# same as :func:`_exprtk_call_heads` above). ``xor``/``nand``/``nor``/``xnor``
-# are deliberately absent from BOTH: no rewrite translates them, so admitting
-# them would hand ``parse_expr`` a call it cannot bind.
 def _condition_call_heads() -> frozenset[str]:
-    words = {tok for _fn, tokens in _LOGICAL_LEVELS for tok, is_word in tokens if is_word}
-    return frozenset({"if", "not"} | words)
+    return frozenset({"if", "not", "and", "or"})
 
 
 # ``_pi`` / ``_e`` are ExprTk's math constants, not model parameters (they appear
@@ -10215,17 +9621,16 @@ def _functional_rate_law_partials(
     ``_rateLaw{N}``. Each derived parameter then contributes
     ``(∂func/∂p_d)·(∂p_d/∂primary)`` to its primaries' columns (#15/#41).
     """
+    from bngsim._expr_sympy import _AliasedSymbols, emit_sympy_c, parse_to_sympy
     from bngsim._jacobian import (
         _EMPTY_CALL_RE,
         _IDENT_CALL_RE,
         _TIME_SYM,
-        _exprtk_to_sympy,
         _finish_kinks,
         _finish_zero_bases,
         _inline_functions,
         _prepare_kinks,
         _prepare_zero_bases,
-        sympy_to_c,
         unemitted_derivative_reason,
         unsupported_expr_construct,
     )
@@ -10296,7 +9701,12 @@ def _functional_rate_law_partials(
     if stray:
         return None, "calls unsupported function(s): " + ", ".join(stray)
 
-    sym_expr = _exprtk_to_sympy(inlined, bends=scope.bends_analytic, closed_forms=True)
+    sym_expr = parse_to_sympy(
+        inlined,
+        symbols=_AliasedSymbols(scope.c_ref),
+        bends=scope.bends_analytic,
+        closed_forms=True,
+    )
     if sym_expr is None:
         return None, "could not be parsed for differentiation"
 
@@ -10354,7 +9764,7 @@ def _functional_rate_law_partials(
         deriv = _finish_zero_bases(_finish_kinks(sp.diff(sym_expr, sp.Symbol(a))))
         if deriv == 0:
             continue
-        c_expr = sympy_to_c(deriv, resolve_symbol)
+        c_expr = emit_sympy_c(deriv, resolve_symbol)
         if c_expr is None:
             return None, (
                 f"the derivative w.r.t. {pname} {unemitted_derivative_reason(deriv, sym_expr)}"
@@ -10408,7 +9818,7 @@ def _functional_rate_law_partials(
         deriv = _finish_zero_bases(_finish_kinks(sp.diff(sym_expr, sp.Symbol(a))))
         if deriv == 0:
             continue
-        c_expr = sympy_to_c(deriv, resolve_symbol)
+        c_expr = emit_sympy_c(deriv, resolve_symbol)
         if c_expr is None:
             return None, (
                 f"the derivative w.r.t. the observable {a} — needed for the "
@@ -10876,7 +10286,7 @@ def _comoving_derived_axes(names: set[str], upstream, inline_map, derived_aliase
     ]
 
 
-def _exponent_over_parameters(exponent, resolve_symbol, sympy_to_c) -> str | None:
+def _exponent_over_parameters(exponent, resolve_symbol, emit_c) -> str | None:
     """The exponent as C over ``p[]``, to be asked at the run's parameter
     values, or ``None`` where it cannot be asked and is taken to be under 1. A
     number is under 1 already, or the power would not be here. One that reads
@@ -10889,15 +10299,15 @@ def _exponent_over_parameters(exponent, resolve_symbol, sympy_to_c) -> str | Non
         ref = resolve_symbol(symbol.name)
         if symbol.name not in _MATH_CONSTANT_C and not (ref or "").startswith("p["):
             return None
-    return sympy_to_c(exponent, resolve_symbol)
+    return emit_c(exponent, resolve_symbol)
 
 
-def _over_parameters(expr, resolve_symbol, sympy_to_c) -> str | None:
+def _over_parameters(expr, resolve_symbol, emit_c) -> str | None:
     """*expr* as C over ``p[]``, a number included, or ``None`` where it reads
     anything that has no value there."""
     if expr.is_number:
-        return sympy_to_c(expr, resolve_symbol)
-    return _exponent_over_parameters(expr, resolve_symbol, sympy_to_c)
+        return emit_c(expr, resolve_symbol)
+    return _exponent_over_parameters(expr, resolve_symbol, emit_c)
 
 
 def _exponent_branches(exponent, sp) -> list | None:
@@ -11021,11 +10431,10 @@ def _counter_powers(
     ``gated_at_its_zero``)."""
     import sympy as sp
 
+    from bngsim._expr_sympy import _AliasedSymbols, emit_sympy_c, parse_to_sympy
     from bngsim._jacobian import (
-        _exprtk_to_sympy,
         _inline_functions,
         _value_symbol_names,
-        sympy_to_c,
     )
 
     sw = scope.switch_scope
@@ -11086,8 +10495,8 @@ def _counter_powers(
             if not _base_can_vanish(value, sp):
                 continue
             terms = sp.Add.make_args(sp.expand(value))
-            written = [_over_parameters(term, resolve_symbol, sympy_to_c) for term in terms]
-            whole = _over_parameters(value, resolve_symbol, sympy_to_c)
+            written = [_over_parameters(term, resolve_symbol, emit_sympy_c) for term in terms]
+            whole = _over_parameters(value, resolve_symbol, emit_sympy_c)
             if whole is None or None in written:
                 return "1"
             scale = " + ".join(f"fabs({term})" for term in written)
@@ -11123,7 +10532,7 @@ def _counter_powers(
             read = frozenset().union(*(counter_species[n] for n in _reads(node.base, sp) & names))
             # The whole exponent first: one written in parameters alone is
             # evaluated where the run is, conditions and all.
-            whole = _exponent_over_parameters(node.exp, resolve_symbol, sympy_to_c)
+            whole = _exponent_over_parameters(node.exp, resolve_symbol, emit_sympy_c)
             each = (
                 [node.exp]
                 if whole is not None or node.exp.is_number
@@ -11139,7 +10548,7 @@ def _counter_powers(
                     elif bool(exponent < 0) and under_zero(node.base) is not None:
                         tests.append(f"({under_zero(node.base)})")
                     continue
-                e_c = _exponent_over_parameters(exponent, resolve_symbol, sympy_to_c)
+                e_c = _exponent_over_parameters(exponent, resolve_symbol, emit_sympy_c)
                 if e_c is None:
                     tests.append("1")
                 elif under_zero(node.base) is None:
@@ -11156,6 +10565,7 @@ def _counter_powers(
                 found.append((read, "1" if always else " || ".join(dict.fromkeys(tests))))
         return found
 
+    scope_symbols = _AliasedSymbols(scope.c_ref)
     tests: dict[int, list[str]] = {}
     seen: set[str] = set()
     for rxn_idx, rxn in enumerate(reactions):
@@ -11165,7 +10575,11 @@ def _counter_powers(
         seen.add(frxn["rate_expr"])
         try:
             inlined = _inline_functions(frxn["rate_expr"], scope.func_map)
-            parsed = _exprtk_to_sympy(inlined, closed_forms=True) if inlined is not None else None
+            parsed = (
+                parse_to_sympy(inlined, symbols=scope_symbols, closed_forms=True)
+                if inlined is not None
+                else None
+            )
         except Exception:  # noqa: BLE001 - a law that is not read
             parsed = None
         if parsed is None:
@@ -11212,13 +10626,12 @@ def _functional_comoving_plan(
     model with a rate law that reads one gets no case."""
     import sympy as sp
 
+    from bngsim._expr_sympy import _AliasedSymbols, emit_sympy_c, parse_to_sympy
     from bngsim._jacobian import (
         _TIME_SYM,
         _DerivationBudgetExceeded,
-        _exprtk_to_sympy,
         _inline_functions,
         _value_symbol_names,
-        sympy_to_c,
     )
 
     sw = scope.switch_scope
@@ -11253,10 +10666,14 @@ def _functional_comoving_plan(
     derived_reads: dict[str, frozenset[str]] = {}
     derived_above: dict[str, frozenset[str]] = {}
 
+    scope_symbols = _AliasedSymbols(scope.c_ref)
+
     def parse_derived(name: str):
         if name not in derived_parsed:
             text = scope.derived_exprs.get(name, "")
-            derived_parsed[name] = _exprtk_to_sympy(text, closed_forms=True) if text else None
+            derived_parsed[name] = (
+                parse_to_sympy(text, symbols=scope_symbols, closed_forms=True) if text else None
+            )
         return derived_parsed[name]
 
     def reads(name: str) -> frozenset[str]:
@@ -11347,7 +10764,11 @@ def _functional_comoving_plan(
         if text not in parsed_laws:
             _check_derivation_deadline(scope.deadline)
             inlined = _inline_functions(text, scope.func_map)
-            parsed = _exprtk_to_sympy(inlined, closed_forms=True) if inlined is not None else None
+            parsed = (
+                parse_to_sympy(inlined, symbols=scope_symbols, closed_forms=True)
+                if inlined is not None
+                else None
+            )
             if parsed is None:
                 return None
             names = {s.name for s in parsed.free_symbols}
@@ -11372,7 +10793,7 @@ def _functional_comoving_plan(
         return None
 
     def over_parameters(exponent) -> str | None:
-        return _exponent_over_parameters(exponent, resolve_symbol, sympy_to_c)
+        return _exponent_over_parameters(exponent, resolve_symbol, emit_sympy_c)
 
     def time_and_parameters(expr) -> str | None:
         """*expr* as C over the literal time ``t`` and ``p[]``, or ``None``."""
@@ -11382,7 +10803,7 @@ def _functional_comoving_plan(
                 continue
             if not (ref or "").startswith("p["):
                 return None
-        return sympy_to_c(expr, resolve_symbol)
+        return emit_sympy_c(expr, resolve_symbol)
 
     laws: dict[str, list[tuple]] = {
         text: [
@@ -11441,7 +10862,7 @@ def _functional_comoving_plan(
                 whole = pieces[0][0]
             else:
                 whole = sp.Piecewise(*pieces[:-1], (pieces[-1][0], True))
-            law_c[text] = None if whole == 0 else sympy_to_c(whole, resolve_symbol)
+            law_c[text] = None if whole == 0 else emit_sympy_c(whole, resolve_symbol)
             if whole != 0 and law_c[text] is None:
                 return False, law_c
         return eligible, law_c
@@ -11475,7 +10896,7 @@ def _functional_comoving_plan(
         for first in sorted(shifts, key=lambda shift: _term_order.srepr(spelled(shift)[0])):
             best = None
             for spelling in spelled(first):
-                spelled_c = sympy_to_c(spelling, resolve_symbol)
+                spelled_c = emit_sympy_c(spelling, resolve_symbol)
                 if spelled_c is None:
                     continue
                 try:
@@ -11664,12 +11085,11 @@ def _edge_parameters_by_name(
     reads a state is): what the solver refuses by this is a wrong number."""
     import sympy as sp
 
+    from bngsim._expr_sympy import _AliasedSymbols, emit_sympy_c, parse_to_sympy
     from bngsim._jacobian import (
         _TIME_SYM,
-        _exprtk_to_sympy,
         _inline_functions,
         _value_symbol_names,
-        sympy_to_c,
     )
 
     clocks = set(clock_names) | {_TIME_SYM}
@@ -11680,6 +11100,7 @@ def _edge_parameters_by_name(
         mapped = scope.c_ref.get(name)
         return mapped if mapped is not None else _MATH_CONSTANT_C.get(name)
 
+    scope_symbols = _AliasedSymbols(scope.c_ref)
     derived_names = set(scope.derived_exprs)
     behind: dict[str, set[str]] = {}
 
@@ -11688,7 +11109,9 @@ def _edge_parameters_by_name(
         if name not in behind:
             behind[name] = found = {name}
             text = scope.derived_exprs.get(name, "") if name in derived_names else ""
-            parsed = _exprtk_to_sympy(text, closed_forms=True) if text else None
+            parsed = (
+                parse_to_sympy(text, symbols=scope_symbols, closed_forms=True) if text else None
+            )
             for sym in () if parsed is None else parsed.free_symbols:
                 read = scope.param_of_alias.get(sym.name, sym.name)
                 if read in scope.param_idx_by_name and read not in found:
@@ -11704,7 +11127,11 @@ def _edge_parameters_by_name(
         seen.add(frxn["rate_expr"])
         try:
             inlined = _inline_functions(frxn["rate_expr"], scope.func_map)
-            parsed = _exprtk_to_sympy(inlined, closed_forms=True) if inlined is not None else None
+            parsed = (
+                parse_to_sympy(inlined, symbols=scope_symbols, closed_forms=True)
+                if inlined is not None
+                else None
+            )
             if parsed is None:
                 raise ValueError("a rate law that is not read")
             if not {symbol.name for symbol in parsed.free_symbols} & clocks:
@@ -11715,7 +11142,7 @@ def _edge_parameters_by_name(
                     continue
                 under_one = _exponent_under_one(
                     node.exp,
-                    lambda e: _exponent_over_parameters(e, resolve_symbol, sympy_to_c),
+                    lambda e: _exponent_over_parameters(e, resolve_symbol, emit_sympy_c),
                     sp,
                 )
                 if not under_one:

@@ -84,7 +84,7 @@ class TestTheRewrite:
         guarded = guard_rate_law_text("vmax*Atot^n*ln(Atot)")
         assert guarded is not None
         assert "if(" in guarded
-        assert "Atot == 0" in guarded
+        assert "Atot==0" in guarded
 
     def test_a_rate_law_without_a_logarithm_is_left_alone(self):
         """The substring gate, which is what keeps this off the derivation

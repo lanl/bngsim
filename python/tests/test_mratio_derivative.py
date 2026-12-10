@@ -211,20 +211,21 @@ def test_the_exprtk_emitter_has_no_spelling_for_the_derivative():
     is what it did before this change.
     """
     sympy = pytest.importorskip("sympy")
-    from bngsim._jacobian import _exprtk_to_sympy, sympy_to_c, sympy_to_exprtk
+    from bngsim._expr_sympy import emit_sympy_c, emit_sympy_exprtk, parse_to_sympy
 
-    deriv = sympy.diff(_exprtk_to_sympy("mratio(-3,5,x)"), sympy.Symbol("x"))
-    assert sympy_to_exprtk(deriv) is None
-    assert sympy_to_c(deriv, lambda name: name) == "bngsim_mratio_dz(-3.0, 5.0, x)"
+    deriv = sympy.diff(parse_to_sympy("mratio(-3,5,x)"), sympy.Symbol("x"))
+    assert emit_sympy_exprtk(deriv) is None
+    assert emit_sympy_c(deriv, lambda name: name) == "bngsim_mratio_dz(-3.0, 5.0, x)"
 
 
 def test_a_second_derivative_is_declined():
     """Nothing here knows d2R/dz2, so sympy leaves it unevaluated and both
     emitters refuse it."""
     sympy = pytest.importorskip("sympy")
-    from bngsim._jacobian import _exprtk_to_sympy, _is_emittable
+    from bngsim._expr_sympy import parse_to_sympy
+    from bngsim._jacobian import _is_emittable
 
-    second = sympy.diff(_exprtk_to_sympy("mratio(-3,5,x)"), sympy.Symbol("x"), 2)
+    second = sympy.diff(parse_to_sympy("mratio(-3,5,x)"), sympy.Symbol("x"), 2)
     assert second.has(sympy.Derivative)
     assert not _is_emittable(second)
 

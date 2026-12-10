@@ -1222,16 +1222,16 @@ def _diamond_size(t, n, nonlinear=False, jump=False):
 
 
 def _parses(monkeypatch) -> list:
-    from bngsim import _jacobian
+    from bngsim import _expr_sympy
 
-    real = _jacobian._exprtk_to_sympy
+    real = _expr_sympy.parse_to_sympy
     parsed: list = []
 
     def counted(text, *args, **kwargs):
         parsed.append(text)
         return real(text, *args, **kwargs)
 
-    monkeypatch.setattr(_jacobian, "_exprtk_to_sympy", counted)
+    monkeypatch.setattr(_expr_sympy, "parse_to_sympy", counted)
     return parsed
 
 

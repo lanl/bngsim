@@ -48,11 +48,13 @@ pytest.importorskip("sympy")
 import sympy as sp  # noqa: E402
 from bngsim import _saturable_jacobian as _sat  # noqa: E402
 from bngsim._expr_c import ipow  # noqa: E402
-from bngsim._jacobian import (  # noqa: E402
-    _rewrite_saturating_ratio,
-    sympy_to_c,
-    sympy_to_exprtk,
+from bngsim._expr_sympy import (  # noqa: E402
+    emit_sympy_c as sympy_to_c,
 )
+from bngsim._expr_sympy import (
+    emit_sympy_exprtk as sympy_to_exprtk,
+)
+from bngsim._jacobian import _rewrite_saturating_ratio  # noqa: E402
 
 M, n, K, z, x, y, S = sp.symbols("M n K z x y S")
 
@@ -385,8 +387,12 @@ class TestTheNativeMirror:
         node = derivs["S"]
 
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            from bngsim._expr_tree import to_exprtk as _tree_to_exprtk
+
             raw = eval(  # noqa: S307 - this module's own emitted text
-                _sat._emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, dict(self.POINT)
+                _tree_to_exprtk(_sat.to_expr_tree(node)).replace("^", "**"),
+                {"exp": np.exp},
+                dict(self.POINT),
             )
             fixed = eval(  # noqa: S307
                 _sat.emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, dict(self.POINT)
@@ -395,12 +401,14 @@ class TestTheNativeMirror:
         assert np.isfinite(fixed)
 
     def test_the_native_rewrite_is_the_same_function_away_from_the_overflow(self):
+        from bngsim._expr_tree import to_exprtk as _tree_to_exprtk
+
         node = self._dS()["S"]
         near = dict(self.POINT, S=np.float64(2.2))  # just past half-saturation
 
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             raw = eval(  # noqa: S307
-                _sat._emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, near
+                _tree_to_exprtk(_sat.to_expr_tree(node)).replace("^", "**"), {"exp": np.exp}, near
             )
             fixed = eval(  # noqa: S307
                 _sat.emit_exprtk(node).replace("^", "**"), {"exp": np.exp}, near
@@ -411,11 +419,13 @@ class TestTheNativeMirror:
     def test_a_law_with_no_power_over_a_sum_emits_the_same_text_as_before(self):
         """The gate: nothing in the family that cannot overflow this way moves.
         ``S`` alone is not a factor this rewrite will divide through by."""
+        from bngsim._expr_tree import to_exprtk as _tree_to_exprtk
+
         derivs = _sat.differentiate_rate_law_native(
             "vmax*S/(KM + S)", {}, {"S"}, frozenset({"vmax", "KM"})
         )
         node = derivs["S"]
-        assert _sat.emit_exprtk(node) == _sat._emit_exprtk(node)
+        assert _sat.emit_exprtk(node) == _tree_to_exprtk(_sat.to_expr_tree(node))
 
 
 class TestThroughTheEmitters:

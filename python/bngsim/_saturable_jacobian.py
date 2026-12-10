@@ -43,14 +43,34 @@ SymPy invocations — even with SymPy uninstalled.
 
 from __future__ import annotations
 
-import re
+import math
+from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 
 # Reuse the function-inliner and keyword set from the SymPy path. These are
 # pure-Python (no SymPy at import); the time placeholder must match so the
 # codegen C resolver maps it to the time variable identically for both paths.
 from bngsim._codegen import _PY_KEYWORD_PARAM_NAMES
-from bngsim._expr_c import folded_text_value, int_power, int_power_c
+from bngsim._expr_c import NoCForm, to_c
+from bngsim._expr_tree import (
+    Arith,
+    Compare,
+    ExpressionSyntaxError,
+    Func,
+    If,
+    Logic,
+    Neg,
+    Node,
+    Num,
+    Sym,
+    Time,
+)
+from bngsim._expr_tree import (
+    parse as _parse_expr_tree,
+)
+from bngsim._expr_tree import (
+    to_exprtk as _tree_to_exprtk,
+)
 from bngsim._jacobian import _TIME_SYM, _inline_functions
 
 # Unary functions whose derivative is known and emittable. ``ln`` canonicalizes
@@ -58,16 +78,6 @@ from bngsim._jacobian import _TIME_SYM, _inline_functions
 # → SymPy fallback.
 _UNARY_FUNCS = {"exp", "log", "ln", "sqrt"}
 _CANONICAL_FUNC = {"exp": "exp", "log": "log", "ln": "log", "sqrt": "sqrt"}
-
-# The clock. `time` is the only spelling the evaluator binds — `t` is
-# deliberately left free as an ordinary model identifier (src/expression.cpp),
-# so `t()` is a reference to a scalar named `t`, not the clock, and must not
-# land here (issue #659). A zero-arg call that is not `time()` falls through to
-# the "unsupported call" path below and the SymPy route differentiates it,
-# which is where `Atot()` already goes.
-_TIME_NAMES = {"time"}
-
-_NAN_INF_RE = re.compile(r"(?<![A-Za-z0-9_])(nan|inf|-inf)(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
 class _NativeError(Exception):
@@ -192,211 +202,139 @@ def _mk_call(name: str, arg):
     return ("call", name, (arg,))
 
 
-# ─── Tokenizer ────────────────────────────────────────────────────────────────
-
-_NUM_RE = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
-_IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+# ─── Parse from the one expression tree (#2047) ───────────────────────────────
 
 
-def _tokenize(s: str):
-    """Split an ExprTk arithmetic string into tokens. Raises ``_NativeError`` on
-    any character outside the recognized subset (so comparison / logical
-    operators, ``%``, ``&``, ``!`` etc. all defer to the SymPy path).
-    ``>``, ``<=``, ``>=`` and ``||`` are tokens only so the parser can read the
-    loader's Hill guard (:meth:`_Parser._guard`), as the loader spells it with
-    ``or`` and as ``write_net`` spells it with ``||`` (run_network's parser has
-    no ``or``); anywhere else the parser refuses them."""
-    toks: list[tuple[str, object]] = []
-    i, n = 0, len(s)
-    while i < n:
-        c = s[i]
-        if c.isspace():
-            i += 1
+def _is_num_val(node: Node, value: float) -> bool:
+    return isinstance(node, Num) and node.value == value
+
+
+def _match_hill_guard_parts(node: If) -> tuple[str, Node, Node]:
+    """Match ``if((s > 0) or (h <= 0) or (h >= 1), a, 0)``, the guard the
+    ``.net`` loader writes around its Hill body (#1497; also with ``||`` for
+    ``or`` as ``write_net`` writes it), and no other ``if``.
+
+    Returns ``(state_name, exponent_node, body_node)`` so :func:`_from_expr_tree`
+    can convert the subtrees iteratively."""
+    if not _is_num_val(node.otherwise, 0.0):
+        raise _NativeError("unsupported if() else branch")
+    cond = node.cond
+    if not (
+        isinstance(cond, Logic)
+        and cond.op == "or"
+        and isinstance(cond.left, Logic)
+        and cond.left.op == "or"
+    ):
+        raise _NativeError("unsupported if() condition")
+    c1, c2, c3 = cond.left.left, cond.left.right, cond.right
+    if not (
+        isinstance(c1, Compare)
+        and c1.op == ">"
+        and isinstance(c1.left, Sym)
+        and _is_num_val(c1.right, 0.0)
+    ):
+        raise _NativeError("unsupported if() state guard")
+    if not (
+        isinstance(c2, Compare)
+        and c2.op == "<="
+        and _is_num_val(c2.right, 0.0)
+        and isinstance(c3, Compare)
+        and c3.op == ">="
+        and _is_num_val(c3.right, 1.0)
+        and c2.left == c3.left
+    ):
+        raise _NativeError("unsupported if() exponent bounds")
+    return c1.left.name, c2.left, node.then
+
+
+def _from_expr_tree(root: Node):
+    """Iteratively convert a :class:`bngsim._expr_tree.Node` into this module's
+    arithmetic AST, raising :class:`_NativeError` for any construct outside the
+    saturable family."""
+    results: list = []
+    stack: list[tuple[Node, bool, object]] = [(root, False, None)]
+    while stack:
+        node, expanded, meta = stack.pop()
+        if not expanded:
+            if isinstance(node, Num):
+                results.append(_num(node.value))
+            elif isinstance(node, Sym):
+                results.append(("var", node.name))
+            elif isinstance(node, Time):
+                results.append(("time",))
+            elif isinstance(node, Neg):
+                stack.append((node, True, "neg"))
+                stack.append((node.operand, False, None))
+            elif isinstance(node, Arith):
+                if node.op not in ("+", "-", "*", "/", "^"):
+                    raise _NativeError(f"unsupported operator {node.op!r}")
+                stack.append((node, True, node.op))
+                stack.append((node.right, False, None))
+                stack.append((node.left, False, None))
+            elif isinstance(node, Func):
+                if node.name in _UNARY_FUNCS and len(node.args) == 1:
+                    stack.append((node, True, ("call", _CANONICAL_FUNC[node.name])))
+                    stack.append((node.args[0], False, None))
+                elif node.name == "pow" and len(node.args) == 2:
+                    stack.append((node, True, "^"))
+                    stack.append((node.args[1], False, None))
+                    stack.append((node.args[0], False, None))
+                else:
+                    raise _NativeError(f"unsupported call {node.name}({len(node.args)} args)")
+            elif isinstance(node, If):
+                state_name, exp_node, then_node = _match_hill_guard_parts(node)
+                stack.append((node, True, ("guard", state_name)))
+                stack.append((then_node, False, None))
+                stack.append((exp_node, False, None))
+            else:
+                raise _NativeError(f"unsupported node {type(node).__name__}")
             continue
-        if s.startswith(("<=", ">=", "||"), i):
-            toks.append((s[i : i + 2], s[i : i + 2]))
-            i += 2
-            continue
-        if c == ">":
-            toks.append((">", ">"))
-            i += 1
-            continue
-        if c in "+-*/^(),":
-            toks.append((c, c))
-            i += 1
-            continue
-        m = _NUM_RE.match(s, i)
-        if m and (c.isdigit() or c == "."):
-            toks.append(("num", float(m.group())))
-            i = m.end()
-            continue
-        m = _IDENT_RE.match(s, i)
-        if m:
-            toks.append(("ident", m.group()))
-            i = m.end()
-            continue
-        raise _NativeError(f"unexpected character {c!r} at {i}")
-    toks.append(("eof", None))
-    return toks
+
+        if meta == "neg":
+            results.append(_mk_neg(results.pop()))
+        elif meta == "+":
+            right = results.pop()
+            results.append(_mk_add(results.pop(), right))
+        elif meta == "-":
+            right = results.pop()
+            results.append(_mk_sub(results.pop(), right))
+        elif meta == "*":
+            right = results.pop()
+            results.append(_mk_mul(results.pop(), right))
+        elif meta == "/":
+            right = results.pop()
+            results.append(_mk_div(results.pop(), right))
+        elif meta == "^":
+            right = results.pop()
+            results.append(_mk_pow(results.pop(), right))
+        elif isinstance(meta, tuple) and meta[0] == "call":
+            results.append(_mk_call(meta[1], results.pop()))
+        elif isinstance(meta, tuple) and meta[0] == "guard":
+            then_ast = results.pop()
+            exp_ast = results.pop()
+            results.append(("guard", ("var", meta[1]), exp_ast, then_ast))
+        else:
+            raise _NativeError(f"unexpected tag {meta!r}")
+    return results[0]
 
 
-# ─── Recursive-descent parser ─────────────────────────────────────────────────
-#
-# Grammar (precedence low→high), matching ExprTk arithmetic:
-#   expr   := add
-#   add    := mul (('+'|'-') mul)*
-#   mul    := unary (('*'|'/') unary)*
-#   unary  := ('+'|'-') unary | power
-#   power  := atom ('^' unary)?            # right-associative, exponent may be unary
-#   atom   := num | ident | ident '(' args ')' | '(' expr ')'
+class _EitherSymbols:
+    __slots__ = ("_a", "_b")
+
+    def __init__(self, a, b) -> None:
+        self._a = a
+        self._b = b
+
+    def __contains__(self, item: object) -> bool:
+        return item in self._a or item in self._b
 
 
-class _Parser:
-    def __init__(self, toks):
-        self.toks = toks
-        self.pos = 0
-
-    def _peek(self):
-        return self.toks[self.pos]
-
-    def _advance(self):
-        tok = self.toks[self.pos]
-        self.pos += 1
-        return tok
-
-    def _expect(self, kind):
-        tok = self._advance()
-        if tok[0] != kind:
-            raise _NativeError(f"expected {kind!r}, got {tok[0]!r}")
-        return tok
-
-    def parse(self):
-        node = self._add()
-        if self._peek()[0] != "eof":
-            raise _NativeError("trailing tokens")
-        return node
-
-    def _add(self):
-        node = self._mul()
-        while self._peek()[0] in ("+", "-"):
-            op = self._advance()[0]
-            rhs = self._mul()
-            node = _mk_add(node, rhs) if op == "+" else _mk_sub(node, rhs)
-        return node
-
-    def _mul(self):
-        node = self._unary()
-        while self._peek()[0] in ("*", "/"):
-            op = self._advance()[0]
-            rhs = self._unary()
-            node = _mk_mul(node, rhs) if op == "*" else _mk_div(node, rhs)
-        return node
-
-    def _unary(self):
-        kind = self._peek()[0]
-        if kind == "+":
-            self._advance()
-            return self._unary()
-        if kind == "-":
-            self._advance()
-            return _mk_neg(self._unary())
-        return self._power()
-
-    def _power(self):
-        base = self._atom()
-        if self._peek()[0] == "^":
-            self._advance()
-            exp = self._unary()  # right-assoc; exponent may carry its own sign
-            return _mk_pow(base, exp)
-        return base
-
-    def _atom(self):
-        tok = self._advance()
-        kind = tok[0]
-        if kind == "num":
-            return _num(tok[1])
-        if kind == "(":
-            node = self._add()
-            self._expect(")")
-            return node
-        if kind == "ident":
-            name = tok[1]
-            if self._peek()[0] == "(":
-                if name == "if":
-                    return self._guard()
-                return self._call(name)
-            return ("var", name)
-        raise _NativeError(f"unexpected token {kind!r}")
-
-    def _zero(self):
-        tok = self._expect("num")
-        if tok[1] != 0.0:
-            raise _NativeError("expected 0")
-
-    def _guard(self):
-        """``if((s > 0) or (h <= 0) or (h >= 1), a, 0)``, the guard the ``.net``
-        loader writes around its Hill body, also with ``||`` for ``or`` as
-        ``write_net`` writes it, and no other ``if`` (issue #1497).
-
-        The body is ``Vmax*s^(h-1)/(Kh^h + s^h)``, and the reaction multiplies
-        it by ``s``. For ``0 < h < 1`` it is ``inf`` at ``s = 0``, where the law's
-        own value is 0, and NaN below, so the loader gives the function 0 for
-        ``s <= 0`` there. Where the guard is true the function is the body, so
-        its derivative is the body's derivative under the same guard (the rule
-        SymPy applies to a Piecewise). A guard of any other shape is outside the
-        family and defers to SymPy, as every ``if`` did."""
-        self._expect("(")
-        self._expect("(")
-        state = ("var", self._expect("ident")[1])
-        self._expect(">")
-        self._zero()
-        self._expect(")")
-        h = None
-        for op, bound in (("<=", 0.0), (">=", 1.0)):
-            # `or` as the loader writes it; `||` as write_net writes it back,
-            # which is what run_network reads (its parser has no `or`).
-            tok = self._advance()
-            if tok[0] != "||" and not (tok[0] == "ident" and tok[1] == "or"):
-                raise _NativeError("expected 'or'")
-            self._expect("(")
-            exponent = self._add()
-            self._expect(op)
-            if self._expect("num")[1] != bound:
-                raise _NativeError("expected the bounds of 0 < h < 1")
-            self._expect(")")
-            if h is not None and exponent != h:
-                raise _NativeError("the two bounds are on different exponents")
-            h = exponent
-        self._expect(",")
-        body = self._add()
-        self._expect(",")
-        self._zero()
-        self._expect(")")
-        return ("guard", state, h, body)
-
-    def _call(self, name: str):
-        self._expect("(")
-        args = []
-        if self._peek()[0] != ")":
-            args.append(self._add())
-            while self._peek()[0] == ",":
-                self._advance()
-                args.append(self._add())
-        self._expect(")")
-
-        if name in _TIME_NAMES and not args:
-            return ("time",)
-        if name in _UNARY_FUNCS and len(args) == 1:
-            return _mk_call(_CANONICAL_FUNC[name], args[0])
-        if name == "pow" and len(args) == 2:
-            return _mk_pow(args[0], args[1])
-        # Un-whitelisted function (e.g. if(), an un-inlined user call, a builtin
-        # with no known derivative) → outside the family.
-        raise _NativeError(f"unsupported call {name}({len(args)} args)")
-
-
-def _parse(expr: str):
-    return _Parser(_tokenize(expr)).parse()
+def _parse(expr: str, symbols=None):
+    try:
+        tree = _parse_expr_tree(expr, symbols=symbols)
+    except ExpressionSyntaxError as exc:
+        raise _NativeError(str(exc)) from exc
+    return _from_expr_tree(tree)
 
 
 # ─── Closed-form differentiation ────────────────────────────────────────────────
@@ -807,139 +745,149 @@ def rewrite_saturating_ratio(node):
     return (tag, left, right)
 
 
-# ─── Emitters ────────────────────────────────────────────────────────────────
+# ─── Emitters (through the expression tree, #2047) ───────────────────────────
 
 
-def _fmt_num(x: float) -> str:
-    """Shortest round-trippable literal. ``repr`` yields a decimal point for
-    every float (``2.0`` not ``2``), so the C emitter never risks integer
-    division and the ExprTk parser reads a real."""
-    return repr(float(x))
+def to_expr_tree(root) -> Node:
+    """Iteratively convert a saturable AST ``root`` into a
+    :class:`bngsim._expr_tree.Node`.
+
+    Once in the tree, ExprTk text is printed by :func:`bngsim._expr_tree.to_exprtk`
+    and C by :func:`bngsim._expr_c.to_c` (which handles integer-power
+    multiplication #1802 and the Hill guard's ternary directly on the tree).
+    Raises :class:`_NativeError` on a non-finite literal."""
+    results: list[Node] = []
+    stack: list[tuple[tuple, bool, object]] = [(root, False, None)]
+    while stack:
+        node, expanded, meta = stack.pop()
+        if not expanded:
+            tag = node[0]
+            if tag == "num":
+                x = float(node[1])
+                if not math.isfinite(x):
+                    raise _NativeError(f"non-finite literal {x!r}")
+                s = repr(x)
+                results.append(Neg(Num(s[1:])) if s.startswith("-") else Num(s))
+            elif tag == "var":
+                results.append(Sym(node[1]))
+            elif tag == "time":
+                results.append(Time())
+            elif tag == "neg":
+                stack.append((node, True, "neg"))
+                stack.append((node[1], False, None))
+            elif tag in ("+", "-", "*", "/"):
+                stack.append((node, True, tag))
+                stack.append((node[2], False, None))
+                stack.append((node[1], False, None))
+            elif tag == "^":
+                b, e = node[1], node[2]
+                if _is_num(e):
+                    if e[1] == -1.0:
+                        stack.append((node, True, "recip"))
+                        stack.append((b, False, None))
+                        continue
+                    if e[1] == 0.5:
+                        stack.append((node, True, "sqrt"))
+                        stack.append((b, False, None))
+                        continue
+                    if e[1] == -0.5:
+                        stack.append((node, True, "rsqrt"))
+                        stack.append((b, False, None))
+                        continue
+                stack.append((node, True, "^"))
+                stack.append((e, False, None))
+                stack.append((b, False, None))
+            elif tag == "call":
+                stack.append((node, True, ("call", node[1])))
+                stack.append((node[2][0], False, None))
+            elif tag == "guard":
+                stack.append((node, True, "guard"))
+                stack.append((node[3], False, None))
+                stack.append((node[2], False, None))
+                stack.append((node[1], False, None))
+            else:
+                raise _NativeError(f"cannot convert {tag!r}")
+            continue
+
+        if meta == "neg":
+            results.append(Neg(results.pop()))
+        elif isinstance(meta, str) and meta in ("+", "-", "*", "/", "^"):
+            right = results.pop()
+            results.append(Arith(meta, results.pop(), right))
+        elif meta == "recip":
+            results.append(Arith("/", Num("1.0"), results.pop()))
+        elif meta == "sqrt":
+            results.append(Func("sqrt", (results.pop(),)))
+        elif meta == "rsqrt":
+            results.append(Arith("/", Num("1.0"), Func("sqrt", (results.pop(),))))
+        elif isinstance(meta, tuple) and meta[0] == "call":
+            results.append(Func(meta[1], (results.pop(),)))
+        elif meta == "guard":
+            a_t = results.pop()
+            h_t = results.pop()
+            s_t = results.pop()
+            cond = Logic(
+                "or",
+                Logic("or", Compare(">", s_t, Num("0")), Compare("<=", h_t, Num("0"))),
+                Compare(">=", h_t, Num("1")),
+            )
+            results.append(If(cond, a_t, Num("0")))
+        else:
+            raise _NativeError(f"cannot convert {meta!r}")
+    return results[0]
 
 
-def _emit_exprtk(node) -> str:
-    tag = node[0]
-    if tag == "num":
-        return _fmt_num(node[1])
-    if tag == "var":
-        return node[1]
-    if tag == "time":
-        return "time()"
-    if tag == "neg":
-        return f"(-({_emit_exprtk(node[1])}))"
-    if tag in ("+", "-", "*", "/"):
-        return f"({_emit_exprtk(node[1])} {tag} {_emit_exprtk(node[2])})"
-    if tag == "^":
-        b, e = node[1], node[2]
-        if _is_num(e):
-            if e[1] == -1.0:
-                return f"(1.0/({_emit_exprtk(b)}))"
-            if e[1] == 0.5:
-                return f"sqrt({_emit_exprtk(b)})"
-            if e[1] == -0.5:
-                return f"(1.0/sqrt({_emit_exprtk(b)}))"
-        return f"(({_emit_exprtk(b)})^({_emit_exprtk(e)}))"
-    if tag == "call":
-        return f"{node[1]}({_emit_exprtk(node[2][0])})"
-    if tag == "guard":
-        s, h, a = (_emit_exprtk(part) for part in node[1:])
-        return f"if(({s} > 0) or ({h} <= 0) or ({h} >= 1), {a}, 0)"
-    raise _NativeError(f"cannot emit {tag!r}")
+class _CallableRefs(Mapping[str, str]):
+    __slots__ = ("_resolve",)
 
+    def __init__(self, resolve: Callable[[str], str | None]) -> None:
+        self._resolve = resolve
 
-def _emit_c(node, resolve_symbol) -> str:
-    tag = node[0]
-    if tag == "num":
-        return _fmt_num(node[1])
-    if tag == "var":
-        mapped = resolve_symbol(node[1])
-        if mapped is None:
-            raise _NativeError(f"unresolved symbol {node[1]}")
-        return mapped
-    if tag == "time":
-        mapped = resolve_symbol(_TIME_SYM)
-        if mapped is None:
-            raise _NativeError("unresolved time symbol")
-        return mapped
-    if tag == "neg":
-        return f"(-({_emit_c(node[1], resolve_symbol)}))"
-    if tag in ("+", "-", "*", "/"):
-        return f"({_emit_c(node[1], resolve_symbol)} {tag} {_emit_c(node[2], resolve_symbol)})"
-    if tag == "^":
-        return _emit_c_pow(node[1], node[2], resolve_symbol)
-    if tag == "call":
-        # exp/log/sqrt map 1:1 to C math.h.
-        return f"{node[1]}({_emit_c(node[2][0], resolve_symbol)})"
-    if tag == "guard":
-        s, h, a = (_emit_c(part, resolve_symbol) for part in node[1:])
-        return f"((({s} > 0.0) || ({h} <= 0.0) || ({h} >= 1.0)) ? ({a}) : 0.0)"
-    raise _NativeError(f"cannot emit {tag!r}")
+    def get(self, key: str, default=None):
+        val = self._resolve(key)
+        return default if val is None else val
 
+    def __getitem__(self, key: str) -> str:
+        val = self._resolve(key)
+        if val is None:
+            raise KeyError(key)
+        return val
 
-def _reads_a_name(node) -> bool:
-    """Whether ``node`` reads a variable or the clock: if not, ExprTk folds it
-    to a constant when it parses it."""
-    tag = node[0]
-    if tag in ("var", "time"):
-        return True
-    if tag == "num":
-        return False
-    if tag == "call":
-        return any(_reads_a_name(a) for a in node[2])
-    return any(_reads_a_name(part) for part in node[1:])
+    def __iter__(self):  # pragma: no cover
+        return iter(())
 
-
-def _emit_c_pow(b, e, resolve_symbol) -> str:
-    """Mirror ``bngsim._jacobian._CPrinter._print_Pow``: ``±0.5`` → ``sqrt``,
-    ``-1`` → a reciprocal, and a constant integer power of at most 60 either way
-    over a base that reads a name → ExprTk's repeated multiplication, in its
-    order (``_emit_exprtk`` writes ``(b)^(e)``, which ExprTk computes so, #1802);
-    else ``pow``, as ExprTk's std::pow. An exponent that reads no name but is
-    no number, ``sqrt(16.0)``, is the constant ExprTk folds the twin's text to
-    (#1802)."""
-    bs = _emit_c(b, resolve_symbol)
-    if _is_num(e):
-        ev = e[1]
-        if ev == 0.5:
-            return f"sqrt({bs})"
-        if ev == -0.5:
-            return f"(1.0/sqrt({bs}))"
-        if ev == -1.0:
-            return f"(1.0/({bs}))"
-    else:
-        ev = None if _reads_a_name(e) else folded_text_value(_emit_exprtk(e))
-    n = None if ev is None else int_power(ev)
-    if n is not None and _reads_a_name(b):
-        return int_power_c(bs, n)
-    return f"pow({bs}, {_emit_c(e, resolve_symbol)})"
+    def __len__(self) -> int:  # pragma: no cover
+        return 0
 
 
 def emit_exprtk(node) -> str | None:
-    """Emit ``node`` as an ExprTk string, or ``None`` if a non-finite literal
+    """Emit ``node`` as an ExprTk string through :func:`to_expr_tree` and
+    :func:`bngsim._expr_tree.to_exprtk`, or ``None`` if a non-finite literal
     slipped through (a degenerate derivative → defer to FD).
 
     The overflow rewrite is applied here rather than in ``_diff`` so that both
     emitters print the same arithmetic, mirroring where the SymPy path applies
     its own (GH #388, GH #393)."""
     try:
-        s = _emit_exprtk(rewrite_saturating_ratio(node))
-    except _NativeError:
+        return _tree_to_exprtk(to_expr_tree(rewrite_saturating_ratio(node)))
+    except (_NativeError, RecursionError):
         return None
-    if _NAN_INF_RE.search(s):
-        return None
-    return s
 
 
 def emit_c(node, resolve_symbol) -> str | None:
-    """Emit ``node`` as C (``math.h``) source via ``resolve_symbol``, or
-    ``None`` on an unresolvable symbol / non-finite literal."""
+    """Emit ``node`` as C (``math.h``) source through :func:`to_expr_tree` and
+    :func:`bngsim._expr_c.to_c`, or ``None`` on an unresolvable symbol /
+    non-finite literal."""
     try:
-        s = _emit_c(rewrite_saturating_ratio(node), resolve_symbol)
-    except _NativeError:
+        tree = to_expr_tree(rewrite_saturating_ratio(node))
+        return to_c(
+            tree,
+            _CallableRefs(resolve_symbol),
+            time_ref=resolve_symbol(_TIME_SYM),
+            bare_time_is_clock=False,
+        )
+    except (_NativeError, NoCForm, RecursionError):
         return None
-    if _NAN_INF_RE.search(s):
-        return None
-    return s
 
 
 # ─── Public differentiation API (mirrors bngsim._jacobian signatures) ──────────
@@ -962,11 +910,14 @@ def differentiate_rate_law_native(
     if inlined is None:
         return None
     try:
-        node = _parse(inlined)
-    except _NativeError:
+        node = _parse(inlined, symbols=_EitherSymbols(observable_names, constant_names))
+    except (_NativeError, RecursionError):
         return None
 
-    names: set[str] = _var_names(node, set())
+    try:
+        names: set[str] = _var_names(node, set())
+    except RecursionError:
+        return None
     # Keyword-named identifiers (``lambda`` etc.) are aliased only by the SymPy
     # parser; defer them so the C resolver's aliased keying still matches.
     if any(name in _PY_KEYWORD_PARAM_NAMES for name in names):
@@ -980,31 +931,32 @@ def differentiate_rate_law_native(
             return None
 
     state_names = names & observable_names
-    # GH #336: a logarithm of a state variable carries a removable singularity
-    # that only the SymPy emitters' guard takes out. See _takes_log_of_state.
-    if _takes_log_of_state(node, state_names):
-        return None
-    # GH #574: the same singularity, in a law that does not mention a logarithm
-    # — differentiating a state-in-both power synthesizes one. See
-    # _synthesizes_log_of_state.
-    if _synthesizes_log_of_state(node, state_names):
-        return None
-
-    # Differentiate only the observables that actually appear (scanning all of
-    # ``observable_names`` was O(n_obs) per reaction). Sorted so the emitted
-    # ExprTk/C derivative ordering is deterministic regardless of set hash-seed
-    # (codegen output is cached and byte-determinism-checked); ordering never
-    # affects the numerical result.
-    result: dict = {}
     try:
+        # GH #336: a logarithm of a state variable carries a removable singularity
+        # that only the SymPy emitters' guard takes out. See _takes_log_of_state.
+        if _takes_log_of_state(node, state_names):
+            return None
+        # GH #574: the same singularity, in a law that does not mention a logarithm
+        # — differentiating a state-in-both power synthesizes one. See
+        # _synthesizes_log_of_state.
+        if _synthesizes_log_of_state(node, state_names):
+            return None
+
+        # Differentiate only the observables that actually appear (scanning all of
+        # ``observable_names`` was O(n_obs) per reaction). Sorted so the emitted
+        # ExprTk/C derivative ordering is deterministic regardless of set hash-seed
+        # (codegen output is cached and byte-determinism-checked); ordering never
+        # affects the numerical result.
+        result: dict = {}
         for obs in sorted(state_names):
             deriv = _diff(node, obs)
             if _is_zero(deriv):
                 continue
             result[obs] = deriv
-    except _NativeError:
+    except (_NativeError, RecursionError):
         # A construct the closed-form differentiator declines (e.g. a general
-        # power with the state in both base and exponent) → defer to SymPy.
+        # power with the state in both base and exponent) or a deeply nested
+        # tree → defer to SymPy.
         return None
     return result
 
