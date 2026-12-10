@@ -15,9 +15,11 @@ plain error that starts "XML: "; bngsim raises those as a ModelError.
 
 NFsim never fires the rule on a bound A (AC 0.0 where the network gives 99.9),
 drops a rule whose product writes ``A(b!1!2)`` (0.0 where the network gives
-90.9), and ends the Python process when it reads such a seed species (exit code
-1) or observable (exit code 0, with no error). bngsim refuses each on NFsim
-before NFsim reads the XML.
+90.9), ends the Python process when it reads such a seed species (exit code
+1), and fails to load such an observable. It also makes no bond where a rule
+binds A(b) and deletes the B bound there (DeleteMolecules): AC 0.0 where the
+network gives 50.0. RuleMonkey 3.14.0 did the same; 3.14.1 runs it. bngsim
+refuses each on NFsim before NFsim reads the XML.
 
 The fixtures are in ``tests/data/nfsim/``.
 """
@@ -50,6 +52,7 @@ SEEDED = DATA / "two_bonds_in_a_seed_species"
 AT_RUN_TIME = DATA / "two_bonds_at_run_time"
 IN_A_PRODUCT = DATA / "two_bonds_in_a_product"
 IN_AN_OBSERVABLE = DATA / "two_bonds_in_an_observable"
+DELETED_PARTNER = DATA / "two_bonds_by_a_deleted_partner"
 
 
 def _simulator(stem: Path, method: str, xml: Path | None = None) -> bngsim.Simulator:
@@ -142,7 +145,7 @@ def test_nfsim_refuses_a_rule_that_bonds_a_component_that_may_be_bound():
     component, with the rewrite."""
     refusal = (
         r"^NFsim \(method='nf' / 'nf_reject'\) cannot run a component with two bonds "
-        r"\(A\(b!1!2\) in BNGL\): rule 'R1', which binds A\(b!\?\)\. NFsim reads none "
+        r"\(A\(b!1!2\) in BNGL\): rule 'R1', which binds A\(b!\?\)\. NFsim cannot run "
     )
     with pytest.raises(ModelError, match=refusal) as exc:
         _simulator(AT_RUN_TIME, "nf")
@@ -156,7 +159,7 @@ def test_nfsim_refuses_a_product_with_two_bonds_on_one_component():
     """NFsim drops R1, whose product writes A(b!1!2), with a message only its
     log holds: AC came out 0.0 at t = 100 where the network gives 90.9. It is
     refused, in the simulator and the session."""
-    refusal = r"\): rule 'R1', which writes two bonds on A\(b\)\. NFsim reads none "
+    refusal = r"\): rule 'R1', which writes two bonds on A\(b\)\. NFsim cannot run "
     with pytest.raises(ModelError, match=refusal):
         _simulator(IN_A_PRODUCT, "nf")
     with pytest.raises(ModelError, match=refusal):
@@ -165,14 +168,46 @@ def test_nfsim_refuses_a_product_with_two_bonds_on_one_component():
 
 @needs_nfsim
 def test_nfsim_refuses_an_observable_with_two_bonds_on_one_component():
-    """NFsim ended the Python process, with exit code 0 and no error, on a model
-    whose observable ABB writes A(b!1!2). It is refused, in the simulator and
-    the session."""
-    refusal = r"\(A\(b!1!2\) in BNGL\): observable 'ABB'\. NFsim reads none of these"
+    """NFsim fails to load a model whose observable ABB writes A(b!1!2), with a
+    SimulationError when the run starts. It is refused as a ModelError when the
+    simulator or session is made."""
+    refusal = r"\(A\(b!1!2\) in BNGL\): observable 'ABB'\. NFsim cannot run any of these"
     with pytest.raises(ModelError, match=refusal):
         _simulator(IN_AN_OBSERVABLE, "nf")
     with pytest.raises(ModelError, match=refusal):
         bngsim.NfsimSession(str(IN_AN_OBSERVABLE.with_suffix(".xml")))
+
+
+@needs_nfsim
+def test_nfsim_refuses_a_rule_that_binds_where_it_deletes_the_partner():
+    """A(b!1).B(a!1) + C(a) -> A(b!2).C(a!2) k DeleteMolecules: NFsim deletes
+    the B and makes no bond, with no error (AC 0.0, AB 37.7 at t = 10, where
+    the network gives 50.0 each). It is refused, in the simulator and the
+    session, naming the rule and the molecule it deletes."""
+    refusal = (
+        r"\(A\(b!1!2\) in BNGL\): rule 'R1', which binds A\(b\) where it deletes "
+        r"the B bound there\. NFsim cannot run any of these"
+    )
+    with pytest.raises(ModelError, match=refusal) as exc:
+        _simulator(DELETED_PARTNER, "nf")
+    assert "or deletes the molecule bound there first" in str(exc.value)
+    with pytest.raises(ModelError, match=refusal):
+        bngsim.NfsimSession(str(DELETED_PARTNER.with_suffix(".xml")))
+
+
+@needs_rulemonkey
+def test_rulemonkey_runs_a_rule_that_binds_where_it_deletes_the_partner():
+    """RuleMonkey 3.14.0 deleted the B and made no bond, like NFsim: AC 0.0 and
+    A's left free. 3.14.1 binds each A that loses its B to the C, so every A
+    ends bound to a B or a C, and AC is the network's 50.0 within noise (the
+    network's SSA gives 50.95 +/- 0.78 over 20 seeds)."""
+    ac = []
+    for seed in range(1, 11):
+        result = _simulator(DELETED_PARTNER, "rm").run(t_span=(0, 10), n_points=2, seed=seed)
+        end = {name: float(result.observables[name][-1]) for name in ("AC", "AB")}
+        assert end["AC"] + end["AB"] == 100.0
+        ac.append(end["AC"])
+    assert abs(sum(ac) / len(ac) - 50.0) < 5.0
 
 
 @needs_rulemonkey
@@ -209,3 +244,15 @@ def test_which_places_are_reported(tmp_path):
     # A rule that moves a bond, breaking it and making another at the same
     # component, runs.
     assert components_with_two_bonds(DATA / "split_rejoined_by_added_bond.xml") == []
+    assert components_with_two_bonds(DELETED_PARTNER.with_suffix(".xml")) == [
+        "rule 'R1', which binds A(b) where it deletes the B bound there"
+    ]
+    # Without DeleteMolecules NFsim fails to load the rule itself, with an error
+    # that says why, so it is not reported.
+    kept = tmp_path / "kept.xml"
+    kept.write_text(
+        DELETED_PARTNER.with_suffix(".xml")
+        .read_text()
+        .replace('DeleteMolecules="1"', 'DeleteMolecules="0"')
+    )
+    assert components_with_two_bonds(kept) == []

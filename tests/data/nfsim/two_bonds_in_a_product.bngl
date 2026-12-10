@@ -1,5 +1,6 @@
 # A rule whose product writes two bonds on one component, A(b!1!2). RuleMonkey
-# 3.14.0 ran it (AC 90.3 at t = 100 where the network gives 90.9); 3.14.1
+# 3.14.0 ran it (AC 91.0 over 20 seeds at t = 100, where the network gives
+# 90.9); 3.14.1
 # refuses the pattern when it reads the XML. NFsim drops the rule, with a
 # message only its log holds (AC 0.0).
 # Written with BioNetGen 2.9.5.

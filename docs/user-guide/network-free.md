@@ -109,7 +109,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 | `MatchOnce` on a reactant the rule acts on that may match twice in a complex | runs | refused (below) |
 | A local function tagged on a molecule the rule does not change, where a complex may hold two such molecules for one place the rule acts | refused (below) | refused (below) |
 | A rate law of two local-function arguments: `f(x,y)`, `fA(x)*fB(y)`, or a `FunctionProduct` | fails when the run starts, except the forms below | runs where it can split the law into a factor for each place a tag sits; refused otherwise (below) |
-| A component with two bonds (`A(b!1!2)`) in a species, observable or rule, or a rule that binds a component written `A(b!?)` or `A(b!+)` | refused (below) | refused when the XML is read; a rule that binds `A(b!?)` or `A(b!+)` stops the run where the component is bound already (below) |
+| A component with two bonds (`A(b!1!2)`) in a species, observable or rule; a rule that binds a component written `A(b!?)`, or one bound to a molecule the rule deletes | refused (below) | refused when the XML is read; a rule that binds `A(b!?)` stops the run where the component is bound already; the deletion runs (below) |
 
 NFsim also refuses any rate-law type it does not implement, such as `Hill` or
 `Sat`: it implements `Ele`, `MM` and function rate laws only. Energy patterns
@@ -285,7 +285,12 @@ engines at the network's rate.
 
 **Rate laws of two local-function arguments.** BNG2.pl writes a rate law such
 as `fA(x)*fB(y)`, like `f(x,y)`, as one function of two tags, and its network
-reads each tag at the molecule it sits on. RuleMonkey takes such a law apart
+reads each tag at the molecule it sits on, with one exception: a function the
+law calls whose own argument has the name of one of the law's tags reads that
+tag whatever is passed to it, so `k*f1(x)*f1(y)` with `f1(x)` declared runs as
+`k*f1(x)^2` (RuleWorld/bionetgen#376). RuleMonkey reads it the same way, so its
+run matches the network; to read each tag, give the called function an argument
+name the law does not use as a tag. RuleMonkey takes such a law apart
 into a factor for each place a tag sits, splitting at `*` and `/` and through
 the functions it calls, and runs it at the network's rate:
 `A%x(b) + B%y(a) -> A%x(b!1).B%y(a!1) fA(x)*fB(y)` binds 441.3 of 1,000 pairs
@@ -307,8 +312,9 @@ network's rate.
 `f(x) = k*(Aon + Aon(x))`, BioNetGen's network reads the bare `Aon` as the
 system-wide count. RuleMonkey reads both at the tagged molecule: on
 `A%x(s~0) -> A%x(s~1) f(x)` that is 0, so the rule never fired (500 A's on at
-t = 1, where the network gives 1037.2), with only a warning. bngsim refuses
-such a function on RuleMonkey.
+t = 1, where the network gives 1037.2), with only a warning. bngsim refuses the
+model on RuleMonkey wherever RuleMonkey reports such a read, even in a function
+no rule uses.
 
 **A component with two bonds.** BioNetGen allows a component more than one
 bond (`A(b!1!2)`), and a rule whose reactant does not write a component free,
@@ -316,11 +322,15 @@ such as `A(b!?) + C(a) -> A(b!1).C(a!1)`, gives it a second bond where it is
 bound already. Neither engine holds more than one bond per component.
 RuleMonkey refuses a species, observable or rule pattern that writes two bonds
 on one component when it reads the XML, and stops the run at the firing that
-would make one, naming the rule. NFsim reads none of them: on such a species or
-observable it ended the Python process, with exit code 1 or 0 and no error; it
-dropped such a rule with a message only its log held; and it never fired a rule
-that binds a component where it is bound already (0 bound where the network
-binds 99.9). bngsim refuses each of these on NFsim. Give the molecule one
+would make one, naming the rule. NFsim cannot run any of them: on such a
+species it ended the Python process, with exit code 1 and no error; it fails to
+load a model with such an observable; it dropped such a rule with a message only
+its log held; and it never made the bond of a rule that binds a component where
+it is bound already (0 bound where the network binds 99.9). NFsim also makes no
+bond where a rule binds a component and deletes the molecule bound there:
+`A(b!1).B(a!1) + C(a) -> A(b!2).C(a!2) k DeleteMolecules` deletes the B and
+binds no C, where the network binds 50.0 of 100 at t = 10 (RuleMonkey 3.14.1
+runs it right). bngsim refuses each of these on NFsim. Give the molecule one
 component for each bond (`A(b1,b2)` or `A(b,b)`), or write the component a rule
 binds free on its reactant (`A(b)`) to bind only a free one.
 

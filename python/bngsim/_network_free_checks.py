@@ -58,12 +58,14 @@ written there must fix every changed one.
 A component with two bonds (``A(b!1!2)``), which BioNetGen allows, is refused
 on NFsim (:func:`components_with_two_bonds`). NFsim 2.0.1 and its master cannot
 read one in a species, an observable or a rule pattern: depending on where it
-sits they end the host process (with exit code 1 or 0), drop the rule with a
-message only the log holds, or fail to load the model. They also never fire a
-rule that bonds a component written ``A(b!?)`` or ``A(b!+)`` where it is bound
-already, where the network gives the component a second bond. RuleMonkey 3.14.1
-refuses such a species or pattern when it reads the XML, and stops the run at
-such a firing.
+sits they end the host process (with exit code 1), drop the rule with a message
+only the log holds, or fail to load the model. They also make no bond where a
+rule binds a component that is bound when it fires: one written ``A(b!?)`` or
+``A(b!+)`` where it is bound already, where the network gives the component a
+second bond, and one bound to a molecule the rule deletes (``DeleteMolecules``),
+where the network deletes that molecule and makes the bond. RuleMonkey 3.14.1
+refuses such a species or pattern when it reads the XML, stops the run at a
+firing that makes a second bond, and runs the deletion.
 
 A rate law of two local-function tags (``f(x,y)``, and ``fA(x)*fB(y)``,
 which BNG2.pl writes the same way) is not checked here. RuleMonkey 3.14.1
@@ -1060,11 +1062,14 @@ def _two_bond_ends(el: ET.Element) -> list[str]:
 
 def components_with_two_bonds(xml_path: str | Path) -> list[str]:
     """Each place in *xml_path* that gives one component two or more bonds
-    (``A(b!1!2)``): a species, an observable pattern, a rule pattern, and a
-    rule that makes a bond at a reactant component written bound
-    (``A(b!+)``) or as either (``A(b!?)``), where BioNetGen's network gives the
-    component a second bond if it is bound already. Empty when the file cannot
-    be parsed."""
+    (``A(b!1!2)``), or makes a bond at a component that is bound when the rule
+    fires: a species, an observable pattern, a rule pattern, a rule that makes
+    a bond at a reactant component written bound (``A(b!+)``, which BNG2.pl
+    2.9.5 will not write but other XML may hold) or as either (``A(b!?)``),
+    where BioNetGen's network gives the component a second bond if it is bound
+    already, and a rule that makes a bond at a reactant
+    component bound to a molecule the rule deletes (``DeleteMolecules``).
+    Empty when the file cannot be parsed."""
     root = _parse(xml_path)
     if root is None:
         return []
@@ -1081,10 +1086,13 @@ def components_with_two_bonds(xml_path: str | Path) -> list[str]:
 
 
 def _two_bond_rule(rule: ET.Element) -> list[str]:
-    """How *rule* gives one component two bonds, for
-    :func:`components_with_two_bonds`."""
+    """How *rule* gives one component two bonds, or makes a bond where one is,
+    for :func:`components_with_two_bonds`."""
     out: list[str] = []
     written: dict[str, str] = {}
+    text_of: dict[str, str] = {}
+    molecule_of: dict[str, tuple[str, str]] = {}
+    partners: dict[str, list[str]] = {}
     for kind in ("Reactant", "Product"):
         for lst in _children(rule, f"ListOf{kind}Patterns"):
             for pattern in _children(lst, f"{kind}Pattern"):
@@ -1096,14 +1104,36 @@ def _two_bond_rule(rule: ET.Element) -> list[str]:
                                 text = f"{mol.get('name')}({comp.get('name')}"
                                 if comp.get("id") in doubled:
                                     out.append(f"writes two bonds on {text})")
+                                if kind != "Reactant":
+                                    continue
+                                cid = comp.get("id") or ""
+                                text_of[cid] = text
+                                molecule_of[cid] = (mol.get("id") or "", mol.get("name") or "")
                                 bonds = comp.get("numberOfBonds")
-                                if kind == "Reactant" and bonds in ("+", "?"):
-                                    written[comp.get("id") or ""] = f"{text}!{bonds})"
+                                if bonds in ("+", "?"):
+                                    written[cid] = f"{text}!{bonds})"
+                if kind == "Reactant":
+                    for bond in pattern.iter():
+                        if _local(bond.tag) == "Bond":
+                            one, two = bond.get("site1") or "", bond.get("site2") or ""
+                            partners.setdefault(one, []).append(two)
+                            partners.setdefault(two, []).append(one)
     for ops in _children(rule, "ListOfOperations"):
+        # NFsim fails to load a rule that deletes a molecule from a complex
+        # without DeleteMolecules, so only the keyword's deletions are listed.
+        deleted = {
+            op.get("id") for op in _children(ops, "Delete") if op.get("DeleteMolecules") == "1"
+        }
         for op in _children(ops, "AddBond"):
-            for site in (op.get("site1"), op.get("site2")):
+            for site in (op.get("site1") or "", op.get("site2") or ""):
                 if site in written:
                     out.append(f"binds {written[site]}")
+                for partner in partners.get(site, []):
+                    mol_id, mol_name = molecule_of.get(partner, ("", ""))
+                    if mol_id in deleted:
+                        out.append(
+                            f"binds {text_of[site]}) where it deletes the {mol_name} bound there"
+                        )
     return out
 
 
@@ -1117,11 +1147,12 @@ def refuse_nfsim_two_bonds(xml_path: str | Path) -> None:
     raise ModelError(
         f"{label} cannot run a component with two bonds (A(b!1!2) in BNGL): "
         + "; ".join(found)
-        + ". NFsim reads none of these: it ends the Python process, drops the rule "
-        "with a message only its log holds, or fails to load the model; and it never "
-        "fires a rule that binds a component where it is bound already, where "
-        "BioNetGen's network gives it a second bond. Give the molecule one component for each "
-        "bond (A(b1,b2) or A(b,b)), write a component a rule binds free on its "
+        + ". NFsim cannot run any of these. It ends the Python process, drops the "
+        "rule with a message only its log holds, or fails to load the model. Where a "
+        "rule makes a bond at a component that is bound when the rule fires, NFsim "
+        "makes no bond; BioNetGen's network gives the component a second bond, or "
+        "deletes the molecule bound there first. Give the molecule one component for "
+        "each bond (A(b1,b2) or A(b,b)), write a component a rule binds free on its "
         "reactant (A(b)) to bind only a free one, or simulate the network BNG2.pl "
         "generates with method='ode' or method='ssa'."
     )

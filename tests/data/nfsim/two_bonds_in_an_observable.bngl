@@ -1,7 +1,8 @@
 # An observable whose pattern gives one component two bonds, A(b!1!2), in a
-# model nothing else of which does. NFsim ended the Python process on it, with
-# exit code 0 and no error; RuleMonkey 3.14.1 refuses the pattern when it reads
-# the XML (3.14.0 ran it).
+# model nothing else of which does. NFsim fails to load the model, with
+# "I can only handle a site that has 0 or 1 bonds in pattern" in its log;
+# RuleMonkey 3.14.1 refuses the pattern when it reads the XML (3.14.0 ran it:
+# AB 91.0 over 20 seeds at t = 100, where the network gives 90.9).
 # Written with BioNetGen 2.9.5.
 begin model
 begin parameters
