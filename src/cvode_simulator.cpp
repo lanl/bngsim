@@ -242,26 +242,66 @@ static const char *const kPastTheDoubles =
 // |y|/|f| read B's, from 0, at its tolerance.) A model that does not read the
 // clock is usually moved onto its own (#1753) and starts at 0 here; where its
 // origin stays far from 0 it is refused as one that reads it.
+//
+// CVODE sizes its first step from the first output as well: no shorter than
+// 100·uround·max(|t0|, |tout|) (cvHin), so a run from 0 whose first output is
+// that far out takes the same first step (issue #1943). A -> B at k = 1 over
+// (0, T) at 5 points is exact while its first output, T/4, is 2.5e25 time
+// scales out, fails in CVODE from 2.5e27 to about 2.5e51, and from 2.5e55
+// returns B = 0 and A + B = 0 on every row after the first, with no error or
+// warning. The first output past the start is held to the same gate. An output
+// on the model's scale before it is the way round: CVODE's first step is sized
+// from that, and its steps grow from there. Not past a restart, though: an
+// event or a switch on the clock restarts CVODE, which sizes its first step
+// from the next output again, and a restart is not gated (as a model at rest
+// that one wakes is not).
 constexpr double kFarStartScales = 1e26;
-constexpr double kFarStartFloor = 1e6; // no run starting nearer 0 is looked at
+// A run whose start and first output both lie within this of 0 is not looked at.
+constexpr double kFarStartFloor = 1e6;
 
-static void refuse_a_start_too_far(NetworkModel &model, sunrealtype t0, N_Vector y, double rtol,
-                                   double atol, const std::vector<double> &atol_v) {
-    if (!(std::fabs(t0) > kFarStartFloor))
-        return;
-    const auto n = static_cast<std::size_t>(N_VGetLength(y));
-    const double *y0 = N_VGetArrayPointer(y);
+static double near_output(sunrealtype t, double out);
+
+// The first output time where CVODE's first call goes: past the start, and
+// past the distance from it both output loops take as reached (near_output),
+// or the start, for a run with none.
+static double first_output_past_start(const TimeSpec &times) {
+    const double t0 = times.t_start;
+    const auto past = [t0](double t) { return t > t0 && !(t - t0 < near_output(t0, t)); };
+    if (!times.sample_times.empty()) {
+        for (double t : times.sample_times)
+            if (past(t))
+                return t;
+        return t0;
+    }
+    const double dt = times.n_points > 1 ? (times.t_end - t0) / (times.n_points - 1) : 0.0;
+    for (int i = 1; i < times.n_points; ++i) {
+        const double t = i == times.n_points - 1 ? times.t_end : t0 + i * dt;
+        if (past(t))
+            return t;
+    }
+    return t0;
+}
+
+// How fast the model's rates change along its path at (t, y), as a time:
+// max|f| / max|J·f|, J·f read as a difference quotient of f along f, over the
+// species whose change on their own scale, f_i² / |J·f|_i, exceeds their
+// error weight, atol_i + rtol·|y_i|. 0 where there is none (a model at rest,
+// a rate that does not change along the path, or no species that qualifies),
+// NaN where a rate or a species is not finite.
+static double model_time_scale(NetworkModel &model, double t, const double *y0, std::size_t n,
+                               double rtol, double atol, const std::vector<double> &atol_v) {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
     std::vector<double> f(n, 0.0);
-    model.compute_derivs(static_cast<double>(t0), y0, f.data());
+    model.compute_derivs(t, y0, f.data());
     double ymax = 0.0, fmax = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         if (!std::isfinite(y0[i]) || !std::isfinite(f[i]))
-            return; // the run reports that itself
+            return nan;
         ymax = std::max(ymax, std::fabs(y0[i]));
         fmax = std::max(fmax, std::fabs(f[i]));
     }
     if (!(fmax > 0.0))
-        return;
+        return 0.0;
     // J·f by a difference quotient along f: a step that moves the state by
     // sqrt(uround) of its size (or of 1, from 0).
     const double delta =
@@ -269,11 +309,11 @@ static void refuse_a_start_too_far(NetworkModel &model, sunrealtype t0, N_Vector
     std::vector<double> y1(n), f1(n, 0.0);
     for (std::size_t i = 0; i < n; ++i)
         y1[i] = y0[i] + delta * f[i];
-    model.compute_derivs(static_cast<double>(t0), y1.data(), f1.data());
+    model.compute_derivs(t, y1.data(), f1.data());
     double fq = 0.0, jfq = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         if (!std::isfinite(f1[i]))
-            return;
+            return nan;
         const double jf = std::fabs(f1[i] - f[i]) / delta;
         const double fi = std::fabs(f[i]);
         const double a = i < atol_v.size() ? atol_v[i] : atol;
@@ -282,20 +322,45 @@ static void refuse_a_start_too_far(NetworkModel &model, sunrealtype t0, N_Vector
             jfq = std::max(jfq, jf);
         }
     }
-    if (!(jfq > 0.0))
+    return jfq > 0.0 ? fq / jfq : 0.0;
+}
+
+static void refuse_a_start_too_far(NetworkModel &model, const TimeSpec &times, N_Vector y,
+                                   double rtol, double atol, const std::vector<double> &atol_v) {
+    const double t0 = times.t_start;
+    const double t1 = first_output_past_start(times);
+    if (!(std::max(std::fabs(t0), std::fabs(t1)) > kFarStartFloor))
         return;
-    const double scale = fq / jfq;
-    if (!(std::fabs(t0) > kFarStartScales * scale))
+    // None, or a rate that is not finite, which the run reports itself: left
+    // to the run.
+    const double scale =
+        model_time_scale(model, t0, N_VGetArrayPointer(y),
+                         static_cast<std::size_t>(N_VGetLength(y)), rtol, atol, atol_v);
+    if (!(scale > 0.0))
         return;
     char text[640];
+    if (std::fabs(t0) > kFarStartScales * scale) {
+        std::snprintf(text, sizeof(text),
+                      "An ODE run starting at t = %.6g is too far from t = 0 for its model: the "
+                      "model changes on a time scale of about %.3g (how fast its rates change "
+                      "along its path at the start), and the doubles near t = %.6g are so far "
+                      "apart that CVODE's steps cannot follow it, so the run fails or loses a "
+                      "species' change. Measure time in a larger unit, or start the run nearer "
+                      "t = 0.",
+                      t0, scale, t0);
+        throw TimeSpanOutOfReach(text);
+    }
+    if (!(std::fabs(t1) > kFarStartScales * scale))
+        return;
     std::snprintf(text, sizeof(text),
-                  "An ODE run starting at t = %.6g is too far from t = 0 for its model: the "
-                  "model changes on a time scale of about %.3g (how fast its rates change "
-                  "along its path at the start), and the doubles near t = %.6g are so far "
-                  "apart that CVODE's steps cannot follow it, so the run fails or loses a "
-                  "species' change. Measure time in a larger unit, or start the run nearer "
-                  "t = 0.",
-                  static_cast<double>(t0), scale, static_cast<double>(t0));
+                  "An ODE run whose first output point is at t = %.6g, from a start at t = "
+                  "%.6g, asks CVODE for a first step too long for its model: the model changes "
+                  "on a time scale of about %.3g (how fast its rates change along its path at "
+                  "the start), and CVODE's first step is no shorter than about 2e-14 of the "
+                  "first output time, so the run fails or loses a species' change. Add an "
+                  "output point nearer the start, on the model's time scale, or end the run "
+                  "sooner.",
+                  t1, t0, scale);
     throw TimeSpanOutOfReach(text);
 }
 
@@ -5814,6 +5879,64 @@ static double near_output(sunrealtype t, double out) {
                     kSwitchInstantUlps * std::numeric_limits<double>::epsilon() *
                         kPlainInstantFloor);
 }
+// An output point after the time a run stands at, but inside CVODE's band
+// (near_output), is taken as reached and its row is the state where the run
+// stands (issue #1501). That is the row only where the model barely moves over
+// the distance: far from 0 the band is wide, 44 time units at t = 1e17, whose
+// doubles are 16 apart, and A -> B at k = 1 over (1e17, 1e17 + 64) came back
+// B = 0 at t0 + 16 and t0 + 32, where B is 1, with no error or warning. Refused
+// where a species would move past its error weight, atol_i + rtol·|y_i|, over
+// the distance at its rate there, and the distance is more than rtol of the
+// model's time scale (model_time_scale), or kInBandScales of it at a tighter
+// rtol. The second keeps a row the model is right at for its scale: a dose
+// that sets L = 1e6 on a sample time, with the next sample a double later,
+// moves a complex at 0 by 2e-8 of the 1e4 it reaches, past its weight of atol
+// alone, over 2e-12 of its time scale. A model with no time scale is held to
+// its weights alone.
+//
+// kInBandScales: at rtol 1e-12, that dose on np.linspace(0, 48, 481) at
+// t = 47.9, a double before its sample, is 2.6e-10 of a 2.75e-5 h time scale
+// (kon·L = 10 per second), and main's row there is right to that; held to rtol
+// alone it was refused. A slow model far out, A -> B at k = 1e-7 with an output
+// 16 after t = 1e17, is 1.6e-6 of its time scale, and its row is off by 160
+// times its tolerance. The floor sits between them.
+constexpr double kInBandScales = 1e-8;
+static void refuse_an_output_inside_the_roundoff(NetworkModel &model, sunrealtype t, N_Vector y,
+                                                 double out, double rtol, double atol,
+                                                 const std::vector<double> &atol_v) {
+    const double now = static_cast<double>(t);
+    const double gap = out - now;
+    if (!(gap > 0.0))
+        return;
+    const auto n = static_cast<std::size_t>(N_VGetLength(y));
+    const double *x = N_VGetArrayPointer(y);
+    std::vector<double> f(n, 0.0);
+    model.compute_derivs(now, x, f.data());
+    bool moves = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(f[i]) || !std::isfinite(x[i]))
+            return; // the run reports that itself, as it did
+        const double a = i < atol_v.size() ? atol_v[i] : atol;
+        moves = moves || std::fabs(f[i]) * gap > a + rtol * std::fabs(x[i]);
+    }
+    if (!moves)
+        return;
+    const double scale = model_time_scale(model, now, x, n, rtol, atol, atol_v);
+    if (std::isnan(scale) || (scale > 0.0 && !(gap > std::max(rtol, kInBandScales) * scale)))
+        return;
+    char text[640];
+    std::snprintf(text, sizeof(text),
+                  "An ODE output point at t = %.17g is %.3g after the time the run stands at, "
+                  "t = %.17g, which CVODE cannot integrate over there: the doubles near it are "
+                  "%.3g apart, and CVODE steps no shorter than about twice that. The model "
+                  "moves over that distance, so the row would be wrong. Start the run nearer "
+                  "t = 0, where the doubles are finer, or ask for output points farther apart.",
+                  out, gap, now,
+                  std::nextafter(std::fabs(now), std::numeric_limits<double>::infinity()) -
+                      std::fabs(now));
+    throw TimeSpanOutOfReach(text);
+}
+
 // How far short of the next crossing, as a part of the stretch from the last
 // restart to it, the run stops for its comoving columns (issue #760): a frame
 // entered at a crossing is left there, and a column that enters ahead of its
@@ -7736,8 +7859,9 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
             throw std::runtime_error("CVodeReInit failed: " + std::to_string(flag));
         }
     }
-    // A start too far from t = 0 for the model, refused before it steps.
-    refuse_a_start_too_far(model, times.t_start, w.y, rtol, atol, atol_v);
+    // A start, or a first output, too far from t = 0 for the model, refused
+    // before it steps.
+    refuse_a_start_too_far(model, times, w.y, rtol, atol, atol_v);
     // Every run, reused context or not (see select_spent_batch_handler).
     select_spent_batch_handler(w.ctx);
 
@@ -8009,6 +8133,8 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
         sunrealtype t_ret;
         if (t_out[i] <= times.t_start ||
             t_out[i] - times.t_start < near_output(times.t_start, t_out[i])) {
+            refuse_an_output_inside_the_roundoff(model, times.t_start, w.y, t_out[i], rtol, atol,
+                                                 atol_v);
             t_ret = static_cast<sunrealtype>(t_out[i]);
         } else {
             int flag = CVode(cvode_mem, t_out[i], w.y, &t_ret, CV_NORMAL);
@@ -8277,8 +8403,9 @@ void CvodeSimulator::Impl::create_cvode_core(const TimeSpec &times, const Solver
     if (flag != CV_SUCCESS) {
         throw std::runtime_error("CVodeInit failed: " + std::to_string(flag));
     }
-    // A start too far from t = 0 for the model, refused before it steps.
-    refuse_a_start_too_far(model, times.t_start, y, rtol, atol, atol_v);
+    // A start, or a first output, too far from t = 0 for the model, refused
+    // before it steps.
+    refuse_a_start_too_far(model, times, y, rtol, atol, atol_v);
     // Fresh CVODE memory, so its own counters start at 0; the carried half of
     // the run's totals is an Impl member and has to be cleared (issue #182).
     closed_segments = SegmentCounters{};
@@ -24144,6 +24271,9 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                     }
                 }
                 if (!stop_before_output) {
+                    if (sens.n_total == 0)
+                        refuse_an_output_inside_the_roundoff(model, t_now, y, t_out[i], rtol, atol,
+                                                             atol_v);
                     break;
                 }
             }
@@ -26424,6 +26554,9 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
             // neither cover nor, by the absolute 1e-12 this was, call covered,
             // and the run failed.
             if (reached_output(t_now, t_out[i], /*after_step=*/true)) {
+                if (sens.n_total == 0)
+                    refuse_an_output_inside_the_roundoff(model, t_now, y, t_out[i], rtol, atol,
+                                                         atol_v);
                 break;
             }
         } // end while (true) — inner integration loop
