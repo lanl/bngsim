@@ -1333,6 +1333,11 @@ class Simulator:
         # that continues that run goes straight to FD. Any other run, and every
         # run_batch row, places its own bet (issue #1722).
         "_ode_jacobian_fell_back",
+        # ...and where that run left the model: its Model._last_run_end and its
+        # parameter values. A step continues it only from exactly there, so a
+        # reset, set_time, restore, intervene or set_param in between, or
+        # another Simulator's run, starts a new trajectory (issue #1722).
+        "_ode_fell_back_end",
         # Issue #1722: whether this Simulator has logged a retry on the FD
         # Jacobian, of a run's or of a steady-state march's (issue #127). Each
         # retry is said once; a later one is on its own result.
@@ -1752,6 +1757,7 @@ class Simulator:
         self._max_steps = 10000
         self._jacobian = jacobian
         self._ode_jacobian_fell_back = False
+        self._ode_fell_back_end: tuple[tuple[float, np.ndarray, object], np.ndarray] | None = None
         self._ode_jacobian_retry_said = False
         self._ss_jacobian_retry_said = False
         # GH #29: the two pins contradict each other, and a benchmark that got
@@ -4814,8 +4820,8 @@ class Simulator:
         where it was asked for (``"auto"`` or ``"analytical"``) and the model
         has it complete, else a difference quotient. Read off the attempt that
         returned, whose ``opts.jacobian`` a GH #176 retry set to ``"fd"``; not
-        off :attr:`jacobian_strategy`, which another row's retry on another
-        thread can change meanwhile (issue #1703)."""
+        off :attr:`jacobian_strategy`, which speaks of the Simulator's own last
+        run, not a row's (issues #1703, #1722)."""
         if opts.jacobian == "jax":
             return "jax"
         if opts.jacobian in ("auto", "analytical") and bool(
@@ -6400,8 +6406,9 @@ class Simulator:
         failed is evidence about that run only: a batch row, a scan point, or a
         run at other values or from another state can integrate on the
         analytical Jacobian where it could not. Only a :meth:`run_until` step
-        that continues the run that fell back goes straight to FD, as the one
-        run over both spans would have integrated on FD from the retry on.
+        that continues the run that fell back, from exactly where it left the
+        model, goes straight to FD, as the one run over both spans would have
+        integrated on FD from the retry on.
         A batch row neither reads nor sets that memo, so a threaded batch
         repeats.
         """
@@ -6410,10 +6417,13 @@ class Simulator:
         own = core is None or core is self._model._core
         sim = self._sim if sim is None else sim
         core = self._model._core if core is None else core
-        if own and not opts.continues_trajectory:
-            # A new trajectory starts here, as _run_atol's does: an earlier one's
-            # failure is not this run's (issue #1722).
+        if own and not (
+            opts.continues_trajectory and self._continues_the_fell_back_run(times, core)
+        ):
+            # A new trajectory starts here: an earlier one's failure is not this
+            # run's (issue #1722).
             self._ode_jacobian_fell_back = False
+            self._ode_fell_back_end = None
         eligible = self._jacobian == "auto" and bool(
             getattr(core, "analytical_jacobian_complete", False)
         )
@@ -6478,6 +6488,21 @@ class Simulator:
             if own:
                 self._ode_jacobian_fell_back = True
             return result
+
+    def _continues_the_fell_back_run(self, times, core) -> bool:
+        """Whether a run over *times* starts exactly where the run that fell back
+        left the model (issue #1722): no run since, by this Simulator or another,
+        at its end time, from its end state, at its parameter values."""
+        anchor = self._ode_fell_back_end
+        if anchor is None:
+            return False
+        end, params = anchor
+        return (
+            self._model._last_run_end is end
+            and float(times.t_start) == end[0]
+            and _same_values(np.asarray(core.get_state(), dtype=np.float64), end[1])
+            and _same_values(np.asarray(core.get_param_values(), dtype=np.float64), params)
+        )
 
     @_notices.collected
     def run(
@@ -7299,6 +7324,13 @@ class Simulator:
                 end_state = np.ascontiguousarray(self._model._core.get_state(), dtype="<f8")
                 end_state.setflags(write=False)  # shared by clones, never written
                 self._model._last_run_end = (self._current_time, end_state, self._clock_token)
+                if self._ode_jacobian_fell_back:
+                    # This run fell back, or continued one that did: a run_until
+                    # step from exactly here keeps FD (issue #1722).
+                    self._ode_fell_back_end = (
+                        self._model._last_run_end,
+                        np.asarray(self._model._core.get_param_values(), dtype=np.float64),
+                    )
 
         # GH #198 — attach the expression output-sensitivity support map so a
         # selector for an unsupported global function raises the specific reason

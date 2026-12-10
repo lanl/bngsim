@@ -334,8 +334,10 @@ Under `"auto"` every run places the bet itself: a run, a batch row, a scan
 point or a steady-state solve tries the analytical Jacobian and retries only
 where its own attempt fails, so what it returns does not depend on what ran
 before it on the Simulator. Only a `run_until` step that continues a run that
-fell back goes straight to finite differences. The retry is logged once per
-Simulator. On a model where the attempt always fails, pass `"fd"` to skip it.
+fell back, from where it ended and at the same parameter values, goes straight
+to finite differences; a `run()` from the live state places its own bet, so
+step with `run_until`. The retry is logged once per Simulator. On a model where
+the attempt always fails, pass `"fd"` to skip it.
 
 The retry under `"auto"` exists because a rate law that jumps in a state
 variable (an `if()` on a threshold the state sits at) has an exact derivative

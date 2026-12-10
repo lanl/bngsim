@@ -194,6 +194,41 @@ def test_a_run_until_step_that_continues_a_retried_run_stays_on_fd() -> None:
     assert _jacobian(again) == ("difference_quotient", True)
 
 
+@pytest.mark.parametrize("between", ["reset", "set_param", "intervene", "set_time"])
+def test_a_run_until_step_from_elsewhere_places_its_own_bet(between: str) -> None:
+    """A step continues the run that fell back only from where it ended, at its
+    values: an episode loop that resets between episodes, or a step after an
+    intervention, does not inherit an earlier episode's retry. Each step here
+    is the one a fresh Simulator takes from the same place."""
+    sim = _root()
+    sim.model.set_param("S0", 0.0)
+    sim.model.reset()
+    assert _jacobian(sim.run_until(1.0, n_points=11)) == ("difference_quotient", True)
+    if between == "reset":
+        sim.model.set_param("S0", 1.0)
+        sim.model.reset()
+        sim.set_time(0.0)
+    elif between == "set_param":
+        sim.model.set_param("k", 0.25)
+    elif between == "intervene":
+        sim.intervene({"k": 0.25})
+    else:
+        sim.set_time(0.5)
+    t0 = sim.current_time
+    start = sim.model.get_state().copy()
+    params = {name: sim.model.get_param(name) for name in ("S0", "k")}
+    step = sim.run_until(t0 + 1.0, n_points=11)
+    assert "jacobian.difference_quotient_kept" not in _codes(step)
+    fresh = _root()
+    for name, value in params.items():
+        fresh.model.set_param(name, value)
+    fresh.model.set_state(start)
+    fresh.set_time(t0)
+    alone = fresh.run_until(t0 + 1.0, n_points=11)
+    assert _jacobian(step) == _jacobian(alone)
+    assert np.array_equal(_species(step), _species(alone))
+
+
 # ── A batch row, a scan point and the runs after them (issue #1722) ──────────
 #
 # The retry used to set a memo on the Simulator that every later row, scan
@@ -230,12 +265,19 @@ def test_a_batch_row_does_not_depend_on_the_rows_before_it() -> None:
     assert np.array_equal(_species(after), _species(_root().run(**ROOT_SPAN)))
 
 
-def test_a_threaded_batch_repeats() -> None:
+def test_a_threaded_batch_repeats(caplog: pytest.LogCaptureFixture) -> None:
     alone = _species(_root().run_batch(params=[ROW], **ROOT_SPAN)[0])
     for _ in range(5):
-        rows = _root().run_batch(params=[FALLS_BACK] + [ROW] * 7, num_processors=4, **ROOT_SPAN)
-        assert [_jacobian(r) for r in rows[1:]] == [("analytical", False)] * 7
-        assert all(np.array_equal(_species(r), alone) for r in rows[1:])
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="bngsim"):
+            rows = _root().run_batch(params=[FALLS_BACK, ROW] * 4, num_processors=4, **ROOT_SPAN)
+        assert [_jacobian(r) for r in rows[::2]] == [("difference_quotient", True)] * 4
+        assert [_jacobian(r) for r in rows[1::2]] == [("analytical", False)] * 4
+        assert all(np.array_equal(_species(r), alone) for r in rows[1::2])
+        # Every retried row records its retry; the Simulator logs it once.
+        assert all(_codes(r) == ["jacobian.difference_quotient_retry"] for r in rows[::2])
+        fallbacks = [r for r in caplog.records if FALLBACK.search(r.getMessage())]
+        assert len(fallbacks) == 1
 
 
 def test_a_scan_point_does_not_depend_on_the_points_before_it() -> None:
