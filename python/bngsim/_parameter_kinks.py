@@ -81,24 +81,18 @@ def _rate_law_texts(
     inline BNGL rate law such as ``0 -> X() 10*min(q,1)+s`` as a derived
     ``_rateLaw1`` on an elementary reaction (issue #1530). The arguments are
     :func:`_shape`'s."""
-    from bngsim._jacobian import _inline_functions
-    from bngsim._switch_sensitivity import _scan_function_map, _spell_mod
+    from bngsim._switch_sensitivity import _scan_function_map, functional_rate_laws
 
     func_map = _scan_function_map({"function_map": dict(functions)})
-    laws: list[tuple[str, str]] = []
+    laws = functional_rate_laws(
+        ((i, *rxn) for i, (kind, *rxn) in enumerate(reactions) if kind == "f"), func_map
+    )
     roots: list[tuple[str, str]] = []
     for i, (kind, *rxn) in enumerate(reactions):
         if kind != "f":
             for k in rxn[0]:
                 if 0 <= k < len(names):
                     roots.append((f"reaction {i + 1} (rate constant {names[k]})", names[k]))
-            continue
-        fname, expr = rxn
-        body = func_map.get(fname) if fname else _spell_mod(expr)
-        if not body:
-            continue
-        where = f"reaction {i + 1}" + (f" ({fname})" if fname else "")
-        laws.append((where, _inline_functions(body, func_map) or body))
     for s_idx, k in ic_refs:
         if 0 <= k < len(names) and 0 <= s_idx < len(species):
             roots.append((f"the initial amount of {species[s_idx]} ({names[k]})", names[k]))
@@ -259,21 +253,15 @@ def _values(exprs, subs, sp) -> list[float]:
     """*exprs* at the parameter values *subs*, in double precision. Each Float is
     printed as the double it holds: sympy's own printer writes 15 digits, and
     ``q/3.0 - 1`` at q = 3, which the engine reads 0, read -1e-15."""
-    from bngsim._switch_sensitivity import _double_printer
+    from bngsim._switch_sensitivity import LAMBDIFY_DOUBLE_FUNCTIONS, lambdify_double_printer
 
-    # The settings lambdify gives a printer it makes itself, which one handed to
-    # it does not get: `exp`, not `math.exp`, which its namespace has no `math`
-    # for, and an unknown call by name, for the namespace to find `clampval`.
-    printer = _double_printer()(
-        {"fully_qualified_modules": False, "inline": True, "allow_unknown_functions": True}
-    )
     # `mod` is the engine's fmod: a law's `%` and `mod()` reach here as that
     # call wherever an operand is not a number (issue #1815).
     f = sp.lambdify(
         list(subs),
         list(exprs),
-        modules=[{"clampval": _clamp, "mod": math.fmod}, "math"],
-        printer=printer,
+        modules=[{"clampval": _clamp, "mod": math.fmod, **LAMBDIFY_DOUBLE_FUNCTIONS}, "math"],
+        printer=lambdify_double_printer(),
     )
     return [float(v) for v in f(*subs.values())]
 
