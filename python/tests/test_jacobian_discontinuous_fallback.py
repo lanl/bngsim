@@ -741,3 +741,26 @@ def test_a_retried_steady_state_prints_what_fd_prints(
     assert auto.solver_jacobian_retried
     assert fd_lines >= 1
     assert auto_lines == fd_lines
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("kind", ["time_course", "steady_state"])
+def test_log_spent_batches_keeps_the_replaced_attempts_line(
+    kind: str, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BNGSIM_LOG_SPENT_BATCHES=1 asks for everything SUNDIALS says, so it keeps
+    the [ERROR] line of the attempt the retry replaced: more lines than an
+    explicit ``jacobian="fd"`` run prints."""
+    monkeypatch.setenv("BNGSIM_LOG_SPENT_BATCHES", "1")
+
+    def lines(jacobian: str) -> int:
+        sim = bngsim.Simulator(
+            bngsim.Model.from_antimony_string(SINK), method="ode", jacobian=jacobian
+        )
+        if kind == "time_course":
+            sim.run(**SINK_WINDOW)
+        else:
+            sim.steady_state(method="integration")
+        return capfd.readouterr().err.count("[ERROR]")
+
+    assert lines("auto") > lines("fd")

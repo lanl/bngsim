@@ -162,8 +162,7 @@ static void log_all_but_an_order_probe(int line, const char *func, const char *f
 }
 
 static void select_spent_batch_handler(SUNContext ctx) {
-    const char *keep = std::getenv("BNGSIM_LOG_SPENT_BATCHES");
-    const bool log_them = keep != nullptr && *keep != '\0' && std::strcmp(keep, "0") != 0;
+    const bool log_them = caller_keeps_all_sundials_errors();
     if (ctx != nullptr && SUNContext_ClearErrHandlers(ctx) == SUN_SUCCESS) {
         SUNContext_PushErrHandler(
             ctx, log_them ? log_all_but_an_order_probe : log_all_but_a_batch_spent, nullptr);

@@ -20,6 +20,7 @@
 #include <sunmatrix/sunmatrix_dense.h>
 
 #include <cstdlib> // std::getenv
+#include <cstring> // std::strcmp
 #include <string>
 #include <utility> // std::exchange
 
@@ -35,6 +36,15 @@ namespace bngsim {
 inline bool caller_routes_sundials_warnings() {
     const char *own = std::getenv("SUNLOGGER_WARNING_FILENAME");
     return own != nullptr && *own != '\0';
+}
+
+// Whether the caller asked for everything SUNDIALS says: BNGSIM_LOG_SPENT_BATCHES
+// set to anything but "" or "0". bngsim then drops neither CVODE's "mxstep
+// steps taken" line, which it resumes from (issue #1124, item 13), nor the
+// [ERROR] line of an attempt that jacobian="auto" may retry (issue #2276).
+inline bool caller_keeps_all_sundials_errors() {
+    const char *keep = std::getenv("BNGSIM_LOG_SPENT_BATCHES");
+    return keep != nullptr && *keep != '\0' && std::strcmp(keep, "0") != 0;
 }
 
 struct SunContextGuard {

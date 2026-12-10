@@ -62,7 +62,6 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
-#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -476,20 +475,22 @@ static const char *ss_solver_jacobian_source(const SteadyStateRhs &rhs,
     return ss_install_solver_jacobian(rhs, opts) ? rhs.jacobian_source() : "finite-difference";
 }
 
+namespace {
+
 // Set for the length of a solve the retry below may replace (issue #2276): each
 // march made meanwhile sends CVODE's error log to the null sink. A failure the
 // retry takes is the retry's to report, and the result records it; SUNDIALS'
 // [ERROR] line for it, on standard error, reached no filter a caller holds, once
-// per solve of a batch. BNGSIM_LOG_SPENT_BATCHES=1, which keeps all SUNDIALS
-// says on the time-course path, keeps this too.
+// per solve of a batch. An unconverged attempt whose march failed is always
+// retried; one that converged all the same (a restart, or KINSOL's root) keeps
+// its result and loses only the line, as KINSOL's own errors are dropped.
+// BNGSIM_LOG_SPENT_BATCHES=1, which keeps all SUNDIALS says, keeps this too.
 thread_local bool g_ss_quiet_attempt = false;
 
 class QuietSteadyStateAttempt {
   public:
     explicit QuietSteadyStateAttempt(bool on) : before_(g_ss_quiet_attempt) {
-        const char *keep = std::getenv("BNGSIM_LOG_SPENT_BATCHES");
-        const bool keep_all = keep != nullptr && *keep != '\0' && std::strcmp(keep, "0") != 0;
-        g_ss_quiet_attempt = on && !keep_all;
+        g_ss_quiet_attempt = on && !caller_keeps_all_sundials_errors();
     }
     ~QuietSteadyStateAttempt() { g_ss_quiet_attempt = before_; }
     QuietSteadyStateAttempt(const QuietSteadyStateAttempt &) = delete;
@@ -498,6 +499,8 @@ class QuietSteadyStateAttempt {
   private:
     bool before_;
 };
+
+} // namespace
 
 // The subspace f(y) = 0 is solved on (issue #74).
 //
