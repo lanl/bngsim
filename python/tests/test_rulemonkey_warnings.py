@@ -105,3 +105,22 @@ def test_a_model_rulemonkey_reads_in_full_does_not_warn():
         bngsim.RuleMonkeySession(str(NF / "first_order_switch.xml")).destroy()
         m = bngsim.Model.from_net(str(NF.parent / "simple_decay.net"))
         bngsim.Simulator(m, method="rm", xml_path=str(NF / "first_order_switch.xml"))
+
+
+MIXED = NF / "mixed_scope_observable"
+
+
+def test_a_function_that_reads_an_observable_through_its_tag_and_bare_is_refused():
+    """f(x) = k*(Aon + Aon(x)): RuleMonkey reads the bare Aon at the tagged
+    molecule, where it is 0, so the rule never fired (Aon 500.0 at t = 1, where
+    the network gives 1037.2), and it only warned. It is refused, in the
+    simulator and the session, naming the observable and the function."""
+    refusal = (
+        r"^RuleMonkey \(method='rm' / 'nf_exact'\) cannot run a function that reads one "
+        r"observable both through its tag and bare: Observable 'Aon' in function 'f' "
+    )
+    m = bngsim.Model.from_net(f"{MIXED}.net")
+    with pytest.raises(bngsim.ModelError, match=refusal):
+        bngsim.Simulator(m, method="rm", xml_path=f"{MIXED}.xml")
+    with pytest.raises(bngsim.ModelError, match=refusal):
+        bngsim.RuleMonkeySession(f"{MIXED}.xml")

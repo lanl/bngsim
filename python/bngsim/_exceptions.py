@@ -816,10 +816,11 @@ class RuleMonkeyWarning(UserWarning):
     reports a warning-level diagnostic: a rule whose products can never be what
     it writes (BioNetGen generates no reaction for it, and RuleMonkey never
     fires it), a Michaelis-Menten law over a pattern that matches several
-    species (BNG2 expands it per species pair, RuleMonkey sums the counts), an
-    observable read at local and global scope in one function, a rule priority,
-    ``TotalRate``, and the like. Each message names the rule or construct and
-    says what RuleMonkey does with it. Errors are refused instead. Filter or
+    species (BNG2 expands it per species pair, RuleMonkey sums the counts), a
+    rule priority, ``TotalRate``, and the like. Each message names the rule or
+    construct and says what RuleMonkey does with it. Errors are refused
+    instead, and so is an observable read both through a function's tag and
+    bare, which RuleMonkey runs wrong. Filter or
     escalate it like any ``UserWarning``::
 
         import warnings, bngsim

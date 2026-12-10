@@ -7,6 +7,149 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.14.1] — 2026-12-09
+
+### Added
+
+- **An event trace, for measuring how many events could run concurrently
+  (issue #177).** A dev-profiles build (`-DRULEMONKEY_ENABLE_DEV_PROFILES=ON`)
+  run with `RM_EVENT_TRACE=<path>` writes, for each accepted event, the
+  complexes its reactants sat in, the complexes its affected molecules
+  sit in after it, and the molecules `fire_rule` marked affected, with rule
+  totals every 100 events. It only reads the engine, so the run's output is
+  byte-identical (checked on `e1`, `tcr`, `tlbr` and `AN`); no standard build
+  compiles it. `harness/event_trace_width.py` turns a trace into
+  critical-path widths and the rejection cost a null-event sampler would
+  pay, `harness/event_trace_scale.py` scales a model's XML to a larger
+  system at the same concentrations, and `harness/event_trace_v21.py`
+  writes NFsim's v21 TASEP model at any number of codons. These are tools
+  for judging GPU acceleration; nothing in the simulator changes.
+
+- **`harness/perf_baseline.py` measures engine time per event on a fixed
+  list of 17 models (issue #126).** It is the speed table every PR in
+  #124 reports. Each model runs three times at seed 1 with
+  `RM_PRINT_TIMING=1`, and the median engine time divided by the number
+  of events is reported with each phase's share. `--ref-driver` adds a
+  second driver and the ratio, `--nfsim` adds NFsim as a yardstick, and
+  `--profile-driver` adds per-event visits, recounts, multi-molecule
+  matches and changed counts from a dev-profiles build. Run parameters
+  come from the suites' `sim_params.tsv` and are checked against the
+  list. `docs/internals.md` gives the commands.
+
+- **`harness/refactor_equivalence.py` checks a branch against RuleMonkey
+  built at its merge-base with `main` (issue #125).** It is the oracle for
+  the efficiency work in #124, which must not change what RuleMonkey
+  computes. `--build-ref` builds the reference `rm_driver` into
+  `build/reference-<sha>/`. `--mode exact` requires byte-identical `.gdat`
+  output and sorted species files at seeds 1 and 2, through both the
+  one-shot and the session path. `--mode stat`, for a change to the random
+  stream, compares the two drivers' ensembles of each observable's time
+  integral and fails at `|z| >= 5`. It runs five suites: the corpus,
+  basicmodels, feature_coverage, bng_oracle, and `no_bscb`, the first and
+  third again under `-no-bscb`, which no other suite runs.
+  `docs/internals.md` gives the commands. `benchmark_feature_coverage.py`
+  now builds a model's `rm_driver` flags in `rm_flags_for()`, which both
+  harnesses call.
+
+  Test infrastructure only: no engine, API or build-system behaviour
+  changes for a consumer of the library.
+
+### Fixed
+
+- **A component with more than one bond (`A(b!1!2)`) loaded from XML and
+  ran wrong (issue #171).** BNGL lets a component hold more than one bond,
+  and BNG2.pl 2.9.5 writes it as two `<Bond>` elements that name the same
+  site. RuleMonkey gives a component one bond, and the loader took the
+  second `<Bond>` without a word, so it replaced the first: with the seed
+  species `A(b!1!2).B(a!1).B(a!2)` at 3, the observable for that species
+  read 0. NFsim 2.0.1 exits on such XML. The loader now refuses it as
+  unsupported in a seed species or in any pattern, naming the element, the
+  bond and the component: `XML: species 'S1' (A(b!1!2).B(a!1).B(a!2)):
+  <Bond id="S1_B2" site1="S1_M1_C1"> bonds A(b), which an earlier <Bond> of
+  the species already bonds: …`. One case shows in no pattern: a rule
+  whose reactant does not write the component free, as
+  `A(b!?) + C(a) -> A(b!1).C(a!1)`, which BNG2 runs by giving a bound `b` a
+  second bond. RuleMonkey replaced the old bond on `A` while its old
+  partner still named `A`. The run now stops at the first such firing with
+  a message naming the rule and the component. Of 21,836 BNG XML files on
+  the development machine (1.37 million bonds), none has a component with
+  two bonds, and no AddBond lands on a component its reactant writes `!?`.
+
+- **A rule that moved a bond by deleting the old partner made no bond
+  (found with issue #171).** For
+  `A(b!1).B(a!1) + C(a) -> A(b!2).C(a!2) DeleteMolecules`, BNG2 writes no
+  DeleteBond: its AddBond comes while `A(b)` is still bound to `B`, and
+  its Delete of `B` after. RuleMonkey overwrote the bond on `A`, and
+  deleting `B` then broke the new one, so `A` ended free and `C` held a
+  bond to nothing. On NFsim's basic model `v34` (an enzyme turns bound `A`
+  and `B` into bound `P` and `Q`, `DeleteMolecules`), the observable
+  `E1(a!1).P(e1!1)` was always 0, against 0.44 at t = 20 from BNG2.pl
+  2.9.3's SSA. The AddBond now breaks a bond whose partner the rule
+  deletes, as the Delete would. `v34` agrees with BNG2's SSA (2,000 BNG2
+  and 4,000 RM runs; every |z| < 1.6 for `P` and `E1.P` at t = 5 to 20).
+  New test `multi_bond_test`, on two models BNG2 wrote, covers both
+  entries and fails on `main`. All 212 model XMLs in the test tree run
+  byte-identical to `main` at seed 1.
+
+- **A pattern or seed bond whose site its pattern does not hold was dropped,
+  or indexed component -1 (issue #169).** BNG2 names each `<Bond>`'s two
+  sites by the ids of two distinct components of the bond's own pattern or
+  species. The loader dropped a pattern bond whose site it could not find,
+  with a warning, so the pattern matched without it: on a model with 10
+  `A.C.B` and 3 `A.B`, the observable `A(b!1).B(a!1)` counted 13, not 3, and
+  the rule `A(b!1,s~0).B(a!1) -> A(b!1,s~1).B(a!1)` flipped all 13 A. It
+  dropped such a seed bond with no warning at all, so the species was made
+  without it. A site that named a molecule, not a component, resolved as
+  component -1 (a heap-buffer-overflow under ASan, for a pattern), and a
+  component bonded to itself was taken as written. NFsim 2.0.1 refuses the
+  pattern forms, or crashes on a self-bond. BNG2 never writes any of these.
+  The loader now refuses each as malformed XML, with a message naming the
+  observable, rule, energy pattern or species, and the bond: `XML:
+  observable 'O1' (AB): <Bond id="O1_P1_B1" site2="O1_P1_M2_C9"> names no
+  component of its pattern`. New test `malformed_bonds_test` edits the bond
+  of a model BNG2 wrote in each place BNG2 writes one; it fails on `main`.
+  All 290 XMLs already in the test tree load and run byte-identical to
+  `main` at seeds 1 and 2. None of the 147 XMLs BNG2.pl 2.9.5 writes for
+  BioNetGen's `Models2` and a local model collection is refused for a
+  bond.
+
+- **A local rate law that read two tags ran at the wrong rate, silently, or
+  never fired (issue #183).** BNG2 reads each tag of a rate law at the
+  molecule or complex it sits on. RM kept one tag per rate law, the last
+  Argument BNG2 listed for a `Function` (an order BNG2 takes from a Perl
+  hash) and the first of each `FunctionProduct` factor, and read every
+  tagged observable there; and it put a `FunctionProduct`'s factors on its
+  two sides by reactant pattern, leaving a side empty when both factors read
+  one reactant. On `A%x(b) + B%y(a)` at 1000 each, `fA(x)*fB(y)`,
+  `fAB(x,y)` and `FunctionProduct("fA(x)","gA(x)")` ran at half BNG2's
+  rate, `FunctionProduct("hAB(x,y)","fB(y)")` at a quarter or a half by the
+  order BNG2 wrote `hAB`'s arguments in, `FunctionProduct("c(y)","fB(y)")`
+  with a `c` that reads no tag at half, and a unimolecular
+  `FunctionProduct` never fired. The loader now takes such a rate law apart
+  into one factor for each place it reads, splitting at `*` and `/` and
+  through the functions it calls, and runs it as a `FunctionProduct` of a
+  factor on each reactant, or one local `Function` where it reads one
+  place. It binds a called
+  function's arguments as BNG2 does: by position, except one whose name a
+  call on the way bound already, which keeps that binding, so in a rate law
+  of the tags `x` and `y`, `fx(y)` for `fx(x)` reads `x` (which looks like a
+  BNG2 bug, filed as RuleWorld/bionetgen#376). A unary minus written on
+  an operand is taken off it, so `-fA(x)*(-fB(y))` runs as `fA(x)*fB(y)`;
+  a factor negative by its value still stops the run, as any negative rate
+  does, even where the other is negative too and BNG2 runs the positive
+  product. A rate law that cannot be taken apart so (a sum or a built-in
+  of both tags, or two tags on one reactant pattern) is refused, with a
+  message naming the rule and both tags by the rule's names for them;
+  `--ignore-unsupported` runs it as before. A rate law reading one place
+  loads as it did. An observable a rate law reads both at a tag and bare
+  (#38) is warned only where RM still reads the two in one function: where
+  the bare one is a part of its own, RM now reads it system-wide, as BNG2
+  does. New oracle models `local_two_tags` and `local_two_tags_bare` pin
+  eighteen shapes against BNG2's ODE, and `local_two_tags_test` the
+  refusals, the warnings, the message for a factor that goes negative at
+  run time, and, against closed forms, the `FunctionProduct`s with a factor
+  that reads no tag, which no BNG2 tool simulates; all fail on `main`.
+
 ## [3.14.0] — 2026-12-09
 
 ### Added
@@ -4265,7 +4408,8 @@ The legacy implementation, RuleMonkey 2.0.25, was introduced in:
 > RG. *RuleMonkey: software for stochastic simulation of rule-based
 > models.* BMC Bioinformatics 11:404 (2010). PMID: 20673321.
 
-[Unreleased]: https://github.com/richardposner/RuleMonkey/compare/v3.14.0...HEAD
+[Unreleased]: https://github.com/richardposner/RuleMonkey/compare/v3.14.1...HEAD
+[3.14.1]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.14.1
 [3.14.0]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.14.0
 [3.13.0]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.13.0
 [3.12.0]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.12.0

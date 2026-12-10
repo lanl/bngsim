@@ -1,0 +1,30 @@
+# A local function that reads one observable both through its tag and bare,
+# f(x) = k*(Aon + Aon(x)). The network reads the bare Aon as the system-wide
+# count and changes 537 A's by t = 1 (Aon 1037.2). RuleMonkey reads both at the
+# tagged molecule, where Aon is 0, so the rule never fired (Aon 500.0), with
+# only a RuleMonkeyWarning. bngsim refuses it on method='rm'. NFsim refuses a
+# function with an argument that reads an observable outside it.
+# Written with BioNetGen 2.9.5.
+begin model
+begin parameters
+  k 1e-3
+end parameters
+begin molecule types
+  A(s~0~1)
+end molecule types
+begin seed species
+  A(s~0) 1000
+  A(s~1) 500
+end seed species
+begin observables
+  Molecules Aon A(s~1)
+end observables
+begin functions
+  f(x) = k*(Aon + Aon(x))
+end functions
+begin reaction rules
+  R1: A%x(s~0) -> A%x(s~1) f(x)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

@@ -152,7 +152,7 @@ resolve.  Most common causes:
   `min` / `max`, `pow`, …) are provided by ExprTk; user-defined global
   functions need a matching `<Function>` block in the XML.
 
-### "XML: rule '…': <StateChange site="…"> names no component of the rule's reactant patterns"
+### `XML: rule '…': <StateChange site="…"> names no component of the rule's reactant patterns`
 
 An operation in a rule's `<ListOfOperations>` names an id that no pattern
 of that rule holds, or a state its component does not declare, or is not
@@ -191,6 +191,59 @@ Two forms do come from BNG2.pl 2.9.5, and their messages say so:
   `P%1(b) + B(a) -> P%1(b,b!1).B(a!1)` gets the same message. NFsim exits
   on such XML too. List the component on the reactant as well:
   `A%1(x,y) + B(a) -> A%1(x,y!1).B(a!1)`.
+
+### `XML: …: <Bond id="…" site2="…"> names no component of its pattern` (or `of its species`, or `bonds a component to itself`)
+
+A `<Bond>` of a pattern (of an observable, a rule's reactant, product or
+constraint pattern, or an energy pattern) or of a seed species names a
+site that is not one of that pattern's or species' own components, or
+bonds a component to itself:
+
+```
+XML: observable 'O1' (AB): <Bond id="O1_P1_B1" site2="O1_P1_M2_C9"> names no component of its pattern
+XML: species 'S2' (A(b!1,s~0).B(a!1)): <Bond id="S2_B1" site2="S2_M2"> names no component of its species
+XML: rule 'RR1' (flip): <Bond id="RR1_RP1_B1" site1="RR1_RP1_M1_C1" site2="RR1_RP1_M1_C1"> bonds a component to itself
+```
+
+BNG2 names a bond's two sites by the ids of two distinct components of the
+bond's own pattern or species. The message names the observable, rule,
+energy pattern or species, and quotes the bond, so you can find it in the
+XML. It comes from XML written or edited by something other than BNG2;
+regenerate the XML with `writeXML()`. RM refuses it rather than drop the
+bond and match the pattern, or make the species, without it, which it used
+to do.
+
+### `XML: …: <Bond id="…" site1="…"> bonds A(b), which an earlier <Bond> of the pattern already bonds` (or `of the species`)
+
+A seed species or a pattern (of an observable, a rule, a constraint or an
+energy pattern) has a component with more than one bond, as `A(b!1!2)`.
+BNGL allows it, and BNG2 writes it as two `<Bond>` elements that name the
+same site:
+
+```
+XML: species 'S1' (A(b!1!2).B(a!1).B(a!2)): <Bond id="S1_B2" site1="S1_M1_C1"> bonds A(b), which an earlier <Bond> of the species already bonds: a component with more than one bond (A(b!1!2) in BNGL) is not supported
+```
+
+RuleMonkey gives a component at most one bond, so it cannot run such a
+model. It used to load it without a word, and the second bond replaced the
+first: a seed `A(b!1!2).B(a!1).B(a!2)` made no such complex. NFsim 2.0.1
+exits on this XML too. To run the model here, give the molecule one
+component per bond, `A(b1,b2)` or `A(b,b)`, so that each bond has its own
+site.
+
+### `rule '…': makes a bond on A(b), which is bound already, at t=…`
+
+The same limit, met during a run. A rule's reactant does not write the
+component free, as `A(b!?) + C(a) -> A(b!1).C(a!1)` does, so it can match
+an `A` whose `b` is already bound, and BNG2 then gives `b` a second bond
+(its network holds `A(b!1!2).B(a!1).C(a!2)`). No pattern of the XML shows
+it, so RuleMonkey refuses at the first firing that would do it, and the
+run, ensemble or session stops there. If the rule should bind only a free
+`b`, write it free on the reactant: `A(b) + C(a) -> A(b!1).C(a!1)`. A rule
+that moves a bond is not affected: one that breaks the old bond, as
+`A(b!1).B(a!1) + C(a) -> A(b!2).C(a!2) + B(a)` does, or one that deletes
+the old partner, as `A(b!1).B(a!1) + C(a) -> A(b!2).C(a!2) DeleteMolecules`
+does.
 
 ### "ExprTk compilation failed for expression: '...'"
 

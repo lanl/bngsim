@@ -1,0 +1,28 @@
+# A rule that makes a bond at A(b), where B is bound, and deletes that B
+# (DeleteMolecules). BioNetGen's network deletes B and binds C: AC 50.0 at
+# t = 10. NFsim deletes B and makes no bond, with no error (AC 0.0, AB 37.7);
+# RuleMonkey 3.14.0 gave AC 0.0 too, and 3.14.1 runs it.
+# Written with BioNetGen 2.9.5.
+begin model
+begin parameters
+  k 1e-3
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+  C(a)
+end molecule types
+begin seed species
+  A(b!1).B(a!1) 100
+  C(a) 100
+end seed species
+begin observables
+  Molecules AC A(b!1).C(a!1)
+  Molecules AB A(b!1).B(a!1)
+end observables
+begin reaction rules
+  R1: A(b!1).B(a!1) + C(a) -> A(b!2).C(a!2) k DeleteMolecules
+end reaction rules
+end model
+writeXML()
+generate_network({overwrite=>1})

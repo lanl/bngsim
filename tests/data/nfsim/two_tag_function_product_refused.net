@@ -4,38 +4,31 @@ begin parameters
     2 k2            1  # Constant
     3 _P1_local1    (k*(1+1))*(1+1)  # ConstantExpression
     4 _P2_local1    (k2*1)*1  # ConstantExpression
-    5 _P3_local1    ((k*(1+1))*(1+1))*1  # ConstantExpression
-    6 _P4_local1    (k*(1+1))*(1+1)  # ConstantExpression
+    5 _P5_local1    (2*k)*(1+1)  # ConstantExpression
 end parameters
 begin species
     1 A1(b,c!1).C1(a!1) 1000
     2 B1(a) 1000
     3 A2(c!1,s~0).C2(a!1) 1000
-    4 A3(b) 1000
-    5 B3(a) 1000
-    6 A4(b) 1000
-    7 B4(a) 1000
-    8 A1(b!1,c!2).B1(a!1).C1(a!2) 0
-    9 A2(c!1,s~1).C2(a!1) 0
-   10 A3(b!1).B3(a!1) 0
-   11 A4(b!1).B4(a!1) 0
+    4 A5(b) 1000
+    5 B5(a) 1000
+    6 A1(b!1,c!2).B1(a!1).C1(a!2) 0
+    7 A2(c!1,s~1).C2(a!1) 0
+    8 A5(b!1).B5(a!1) 0
 end species
 begin reactions
-    1 1,2 8 _P1_local1 #P1
-    2 3 9 _P2_local1 #P2
-    3 4,5 10 _P3_local1 #P3
-    4 6,7 11 _P4_local1 #P4
+    1 1,2 6 _P1_local1 #P1
+    2 3 7 _P2_local1 #P2
+    3 4,5 8 _P5_local1 #P5
 end reactions
 begin groups
-    1 AB1                  8
-    2 SA1                  1,8
-    3 SC1                  1,8
-    4 A2on                 9
-    5 A2m                  3,9
-    6 C2m                  3,9
-    7 AB3                  10
-    8 SA3                  4,10
-    9 SB3                  5,10
-   10 AB4                  11
-   11 SA4                  6,11
+    1 AB1                  6
+    2 SA1                  1,6
+    3 SC1                  1,6
+    4 A2on                 7
+    5 A2m                  3,7
+    6 C2m                  3,7
+    7 AB5                  8
+    8 SA5                  4,8
+    9 SB5                  5,8
 end groups

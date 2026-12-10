@@ -1,0 +1,16 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 k   1e-3  # Constant
+end parameters
+begin species
+    1 A(b!1).B(a!1) 100
+    2 C(a) 100
+    3 A(b!1).C(a!1) 0
+end species
+begin reactions
+    1 1,2 3 k #R1
+end reactions
+begin groups
+    1 AC                   3
+    2 AB                   1
+end groups

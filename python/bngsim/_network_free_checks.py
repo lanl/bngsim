@@ -55,12 +55,23 @@ so there that molecule must be fixed too; and it enumerates a pattern from its
 first molecule that carries a tag or a change, so an unchanged tagged molecule
 written there must fix every changed one.
 
-A rate law of two or more local-function tags (``f(x,y)``, and
-``fA(x)*fB(y)``, which BNG2.pl writes the same way) is refused on RuleMonkey
-(:func:`two_tag_functions`): it ran at about half the network's rate. A
-``FunctionProduct("fA(x)","fB(y)")`` with one tag in each of two reactants
-runs on both engines; RuleMonkey runs other FunctionProducts of two arguments
-wrong, and they are refused too.
+A component with two bonds (``A(b!1!2)``), which BioNetGen allows, is refused
+on NFsim (:func:`components_with_two_bonds`). NFsim 2.0.1 and its master cannot
+read one in a species, an observable or a rule pattern: depending on where it
+sits they end the host process (with exit code 1), drop the rule with a message
+only the log holds, or fail to load the model. They also make no bond where a
+rule binds a component that is bound when it fires: one written ``A(b!?)`` or
+``A(b!+)`` where it is bound already, where the network gives the component a
+second bond, and one bound to a molecule the rule deletes (``DeleteMolecules``),
+where the network deletes that molecule and makes the bond. RuleMonkey 3.14.1
+refuses such a species or pattern when it reads the XML, stops the run at a
+firing that makes a second bond, and runs the deletion.
+
+A rate law of two local-function tags (``f(x,y)``, and ``fA(x)*fB(y)``,
+which BNG2.pl writes the same way) is not checked here. RuleMonkey 3.14.1
+splits one into a factor for each place a tag sits and runs it at the
+network's rate, and refuses at load one it cannot split; 3.14.0 ran these at
+about half the network's rate, and bngsim refused them then.
 """
 
 from __future__ import annotations
@@ -1039,72 +1050,109 @@ def refuse_context_tags(xml_path: str | Path, backend: str) -> None:
     )
 
 
-def two_tag_functions(xml_path: str | Path) -> list[tuple[str, list[str]]]:
-    """``(rule name, arguments)`` for each rule whose rate law takes two or more
-    local-function arguments in a form RuleMonkey runs at the wrong rate: a
-    ``Function`` of two or more tags, and a ``FunctionProduct`` other than one
-    whose two factors each take one argument, in different reactants. Empty
-    when the file cannot be parsed.
+def _two_bond_ends(el: ET.Element) -> list[str]:
+    """The ids of the components that two or more bonds in *el* end on."""
+    ends: dict[str, int] = {}
+    for bond in el.iter():
+        if _local(bond.tag) == "Bond":
+            for site in (bond.get("site1") or "", bond.get("site2") or ""):
+                ends[site] = ends.get(site, 0) + 1
+    return [site for site, n in ends.items() if n > 1]
 
-    BNG2.pl writes ``fA(x)*fB(y)``, like ``f(x,y)``, as one function of two
-    tags (``type="Function"``). RuleMonkey ran
-    ``A%x(b) + B%y(a) -> A%x(b!1).B%y(a!1) fA(x)*fB(y)`` at 282.5 of 1000 pairs
-    bound by t = 2 where BioNetGen's network gives 444.4, with no error. The
-    same law written as ``FunctionProduct("fA(x)","fB(y)")`` runs right
-    (441.3). A ``FunctionProduct`` with both arguments in one reactant (even the
-    same tag twice), or with a factor of two tags, runs wrong too: 89.5 against
-    166.7, and a state change that never fired. A ``FunctionProduct`` with one
-    argument runs right."""
+
+def components_with_two_bonds(xml_path: str | Path) -> list[str]:
+    """Each place in *xml_path* that gives one component two or more bonds
+    (``A(b!1!2)``), or makes a bond at a component that is bound when the rule
+    fires: a species, an observable pattern, a rule pattern, a rule that makes
+    a bond at a reactant component written bound (``A(b!+)``, which BNG2.pl
+    2.9.5 will not write but other XML may hold) or as either (``A(b!?)``),
+    where BioNetGen's network gives the component a second bond if it is bound
+    already, and a rule that makes a bond at a reactant
+    component bound to a molecule the rule deletes (``DeleteMolecules``).
+    Empty when the file cannot be parsed."""
     root = _parse(xml_path)
     if root is None:
         return []
-    out: list[tuple[str, list[str]]] = []
-    for rule in root.iter():
-        if _local(rule.tag) != "ReactionRule":
-            continue
-        pids = [
-            p.get("id") or ""
-            for lst in _children(rule, "ListOfReactantPatterns")
-            for p in _children(lst, "ReactantPattern")
-        ]
-        for law in _children(rule, "RateLaw"):
-            lists = [
-                [arg.get("value") or "" for arg in _children(args, "Argument")]
-                for args in law
-                if _local(args.tag).startswith("ListOfArguments")
-            ]
-            tags = [
-                arg.get("id") or "?"
-                for args in law
-                if _local(args.tag).startswith("ListOfArguments")
-                for arg in _children(args, "Argument")
-            ]
-            if law.get("type") == "FunctionProduct":
-                if len(tags) < 2:
-                    continue
-                if [len(v) for v in lists] == [1, 1]:
-                    where = [{pid for pid in pids if _names({v[0]}, pid)} for v in lists]
-                    if all(where) and where[0].isdisjoint(where[1]):
-                        continue  # one argument in each of two reactants
-            elif len(set(tags)) < 2:
-                continue
-            out.append((_rule_name(rule), tags))
+    found: list[str] = []
+    for el in root.iter():
+        tag = _local(el.tag)
+        if tag == "Species" and _two_bond_ends(el):
+            found.append(f"species {el.get('name') or el.get('id') or '?'}")
+        elif tag == "Observable" and _two_bond_ends(el):
+            found.append(f"observable '{el.get('name') or el.get('id') or '?'}'")
+        elif tag == "ReactionRule":
+            found += [f"rule '{_rule_name(el)}', which {what}" for what in _two_bond_rule(el)]
+    return _unique(found)
+
+
+def _two_bond_rule(rule: ET.Element) -> list[str]:
+    """How *rule* gives one component two bonds, or makes a bond where one is,
+    for :func:`components_with_two_bonds`."""
+    out: list[str] = []
+    written: dict[str, str] = {}
+    text_of: dict[str, str] = {}
+    molecule_of: dict[str, tuple[str, str]] = {}
+    partners: dict[str, list[str]] = {}
+    for kind in ("Reactant", "Product"):
+        for lst in _children(rule, f"ListOf{kind}Patterns"):
+            for pattern in _children(lst, f"{kind}Pattern"):
+                doubled = set(_two_bond_ends(pattern))
+                for ml in _children(pattern, "ListOfMolecules"):
+                    for mol in _children(ml, "Molecule"):
+                        for cl in _children(mol, "ListOfComponents"):
+                            for comp in _children(cl, "Component"):
+                                text = f"{mol.get('name')}({comp.get('name')}"
+                                if comp.get("id") in doubled:
+                                    out.append(f"writes two bonds on {text})")
+                                if kind != "Reactant":
+                                    continue
+                                cid = comp.get("id") or ""
+                                text_of[cid] = text
+                                molecule_of[cid] = (mol.get("id") or "", mol.get("name") or "")
+                                bonds = comp.get("numberOfBonds")
+                                if bonds in ("+", "?"):
+                                    written[cid] = f"{text}!{bonds})"
+                if kind == "Reactant":
+                    for bond in pattern.iter():
+                        if _local(bond.tag) == "Bond":
+                            one, two = bond.get("site1") or "", bond.get("site2") or ""
+                            partners.setdefault(one, []).append(two)
+                            partners.setdefault(two, []).append(one)
+    for ops in _children(rule, "ListOfOperations"):
+        # NFsim fails to load a rule that deletes a molecule from a complex
+        # without DeleteMolecules, so only the keyword's deletions are listed.
+        deleted = {
+            op.get("id") for op in _children(ops, "Delete") if op.get("DeleteMolecules") == "1"
+        }
+        for op in _children(ops, "AddBond"):
+            for site in (op.get("site1") or "", op.get("site2") or ""):
+                if site in written:
+                    out.append(f"binds {written[site]}")
+                for partner in partners.get(site, []):
+                    mol_id, mol_name = molecule_of.get(partner, ("", ""))
+                    if mol_id in deleted:
+                        out.append(
+                            f"binds {text_of[site]}) where it deletes the {mol_name} bound there"
+                        )
     return out
 
 
-def refuse_rulemonkey_two_tag_functions(xml_path: str | Path) -> None:
-    """Raise :class:`ModelError` if *xml_path* has a rule
-    :func:`two_tag_functions` reports."""
-    found = two_tag_functions(xml_path)
+def refuse_nfsim_two_bonds(xml_path: str | Path) -> None:
+    """Raise :class:`ModelError` if *xml_path* has a species or rule
+    :func:`components_with_two_bonds` reports. NFsim only."""
+    found = components_with_two_bonds(xml_path)
     if not found:
         return
+    label, _ = _BACKENDS["nfsim"]
     raise ModelError(
-        "RuleMonkey (method='rm' / 'nf_exact') cannot run a rule whose rate law takes two "
-        "or more local-function arguments, other than a FunctionProduct with one argument "
-        "in each of two reactants: "
-        + ", ".join(f"rule '{r}' ({', '.join(t)})" for r, t in found)
-        + ". It runs such a rule at the wrong rate. Write a law whose two tags are in "
-        'different reactants as FunctionProduct("fA(x)","fB(y)"), one tag in each factor, '
-        "or simulate the model with method='ode' or method='ssa' on the network BNG2.pl "
-        "generates."
+        f"{label} cannot run a component with two bonds (A(b!1!2) in BNGL): "
+        + "; ".join(found)
+        + ". NFsim cannot run any of these. It ends the Python process, drops the "
+        "rule with a message only its log holds, or fails to load the model. Where a "
+        "rule makes a bond at a component that is bound when the rule fires, NFsim "
+        "makes no bond; BioNetGen's network gives the component a second bond, or "
+        "deletes the molecule bound there first. Give the molecule one component for "
+        "each bond (A(b1,b2) or A(b,b)), write a component a rule binds free on its "
+        "reactant (A(b)) to bind only a free one, or simulate the network BNG2.pl "
+        "generates with method='ode' or method='ssa'."
     )

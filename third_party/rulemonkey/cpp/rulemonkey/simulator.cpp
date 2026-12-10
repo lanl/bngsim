@@ -7,6 +7,7 @@
 #include "expr_eval.hpp"
 #include "model.hpp"
 #include "pattern_parser.hpp"
+#include "rate_law_tags.hpp"
 #include "table_function.hpp"
 
 #include "bngsim/expression.hpp"
@@ -20,6 +21,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -451,12 +453,109 @@ void refuse_nan_parameters(const Model& model,
   }
 }
 
-// Parse a pattern (reactant, product, observable, or constraint) from XML.
-// The pattern's bonds name their sites by XML id, so they resolve only
-// through id_to_flat; there is no default, because a pattern parsed without
-// one silently loses every bond.
+// How a load message names an element of the XML: "rule 'RR1'", with the
+// element's name after it when it has one other than its id.
+std::string xml_owner(const char* kind, const std::string& id, const std::string& name) {
+  std::string out = kind;
+  out += " '";
+  out += id;
+  out += '\'';
+  if (!name.empty() && name != id) {
+    out += " (";
+    out += name;
+    out += ')';
+  }
+  return out;
+}
+
+// The two ends of a <Bond> of a pattern or species, each as (molecule,
+// component), from `ids`: the XML ids of that pattern's or species' own
+// molecules (as (molecule, -1)) and components.  BNG2 names a bond's sites
+// by the ids of two distinct components of its own pattern or species, so a
+// site that names anything else, a molecule included, or a component bonded
+// to itself, is malformed XML (issue #169), refused like a missing
+// attribute.  The loader used to drop a bond whose site it could not find,
+// so the pattern matched without it or the species was made without it,
+// and to take a molecule's id as component -1.  `owner` names the pattern's
+// or species' element for the message, and `holder` is what holds the ids:
+// "pattern" or "species".
+//
+// `bonded` holds the ends of the pattern's or species' earlier bonds, and
+// receives this one's.  A component one of them already bonds is refused
+// as unsupported (issue #171): BNGL lets a component hold more than one
+// bond (A(b!1!2)), and BNG2 writes it as two <Bond> on one site, but RM
+// gives a component one bond, so the second used to overwrite the first
+// without a word.  `component_text` names an end as BNGL, A(b), for that
+// message.
+std::array<std::pair<int, int>, 2>
+bond_ends(const XmlNode& bn, const std::unordered_map<std::string, std::pair<int, int>>& ids,
+          const std::string& owner, const char* holder, std::set<std::pair<int, int>>& bonded,
+          const std::function<std::string(std::pair<int, int>)>& component_text) {
+  std::string const s1 = need_attr(bn, "site1");
+  std::string const s2 = need_attr(bn, "site2");
+  auto refuse = [&](const std::string& attrs, const std::string& why) {
+    std::string msg = "XML: ";
+    msg += owner;
+    msg += ": <Bond";
+    if (auto id = opt_attr(bn, "id"); !id.empty()) {
+      msg += " id=\"";
+      msg += id;
+      msg += '"';
+    }
+    msg += ' ';
+    msg += attrs;
+    msg += "> ";
+    msg += why;
+    return std::runtime_error(msg);
+  };
+  auto end = [&](const char* attr, const std::string& site) {
+    auto const it = ids.find(site);
+    if (it == ids.end() || it->second.second < 0) {
+      std::string attrs = attr;
+      attrs += "=\"";
+      attrs += site;
+      attrs += '"';
+      std::string why = "names no component of its ";
+      why += holder;
+      throw refuse(attrs, why);
+    }
+    return it->second;
+  };
+  std::array<std::pair<int, int>, 2> const ends = {end("site1", s1), end("site2", s2)};
+  if (ends[0] == ends[1]) {
+    std::string attrs = "site1=\"";
+    attrs += s1;
+    attrs += "\" site2=\"";
+    attrs += s2;
+    attrs += '"';
+    throw refuse(attrs, "bonds a component to itself");
+  }
+  for (int i = 0; i < 2; ++i) {
+    if (bonded.count(ends[i]) == 0)
+      continue;
+    std::string attrs = i == 0 ? "site1=\"" : "site2=\"";
+    attrs += i == 0 ? s1 : s2;
+    attrs += '"';
+    std::string why = "bonds ";
+    why += component_text(ends[i]);
+    why += ", which an earlier <Bond> of the ";
+    why += holder;
+    why += " already bonds: a component with more than one bond (A(b!1!2) in BNGL) is not "
+           "supported";
+    throw refuse(attrs, why);
+  }
+  bonded.insert(ends[0]);
+  bonded.insert(ends[1]);
+  return ends;
+}
+
+// Parse a pattern (reactant, product, observable, constraint or energy)
+// from XML.  `id_to_flat` receives the ids of the pattern's molecules and
+// components; its bonds resolve through them (see bond_ends).  `owner`
+// names the element the pattern belongs to, for a message.
 Pattern parse_pattern(const XmlNode& pat_node, const Model& model,
-                      std::unordered_map<std::string, std::pair<int, int>>* id_to_flat) {
+                      std::unordered_map<std::string, std::pair<int, int>>& id_to_flat,
+                      const std::string& owner) {
   Pattern pat;
 
   // Molecules
@@ -511,10 +610,10 @@ Pattern parse_pattern(const XmlNode& pat_node, const Model& model,
 
           // Register xml_id -> flat index
           auto comp_id = opt_attr(cn, "id");
-          if (id_to_flat && !comp_id.empty()) {
+          if (!comp_id.empty()) {
             int const mol_idx = static_cast<int>(pat.molecules.size());
             int const comp_idx = static_cast<int>(pm.components.size());
-            (*id_to_flat)[comp_id] = {mol_idx, comp_idx};
+            id_to_flat[comp_id] = {mol_idx, comp_idx};
           }
 
           pm.components.push_back(std::move(pc));
@@ -522,10 +621,7 @@ Pattern parse_pattern(const XmlNode& pat_node, const Model& model,
       }
 
       // Register molecule xml_id
-      if (id_to_flat) {
-        int const mol_idx = static_cast<int>(pat.molecules.size());
-        (*id_to_flat)[pm.xml_id] = {mol_idx, -1};
-      }
+      id_to_flat[pm.xml_id] = {static_cast<int>(pat.molecules.size()), -1};
 
       pat.molecules.push_back(std::move(pm));
     }
@@ -534,48 +630,28 @@ Pattern parse_pattern(const XmlNode& pat_node, const Model& model,
   // Bonds
   auto* bond_list = find_child(pat_node, "ListOfBonds");
   if (bond_list) {
+    std::set<std::pair<int, int>> bonded;
+    auto const component_text = [&](std::pair<int, int> end) {
+      const auto& pm = pat.molecules[end.first];
+      return pm.type_name + "(" + pm.components[end.second].name + ")";
+    };
     for (auto& bn : bond_list->children) {
       if (bn.name != "Bond")
         continue;
-      auto s1 = need_attr(bn, "site1");
-      auto s2 = need_attr(bn, "site2");
-      if (id_to_flat) {
-        auto it1 = id_to_flat->find(s1);
-        auto it2 = id_to_flat->find(s2);
-        if (it1 != id_to_flat->end() && it2 != id_to_flat->end()) {
-          PatternBond pb;
-          pb.comp_flat_a = pat.flat_index(it1->second.first, it1->second.second);
-          pb.comp_flat_b = pat.flat_index(it2->second.first, it2->second.second);
-          pat.bonds.push_back(pb);
+      auto const [e1, e2] = bond_ends(bn, id_to_flat, owner, "pattern", bonded, component_text);
+      PatternBond pb;
+      pb.comp_flat_a = pat.flat_index(e1.first, e1.second);
+      pb.comp_flat_b = pat.flat_index(e2.first, e2.second);
+      pat.bonds.push_back(pb);
 
-          // Mark components as BoundTo
-          auto& c1 = pat.molecules[it1->second.first].components[it1->second.second];
-          auto& c2 = pat.molecules[it2->second.first].components[it2->second.second];
-          int const label = static_cast<int>(pat.bonds.size()) - 1;
-          c1.bond_constraint = BondConstraint::BoundTo;
-          c1.bond_label = label;
-          c2.bond_constraint = BondConstraint::BoundTo;
-          c2.bond_label = label;
-        } else {
-          // One or both bond endpoints reference a site ID that isn't in
-          // the current pattern's id_to_flat map.  Previously silent —
-          // a typo or a dangling cross-pattern reference would drop the
-          // bond and the pattern would match too freely.  Warn loudly so
-          // model authors can see what was lost; we still don't throw,
-          // since BNG2 is the authoritative XML emitter and may emit
-          // shapes we haven't catalogued (the warning surfaces both
-          // genuine bugs and false positives for the same eyeball pass).
-          auto bond_id = opt_attr(bn, "id");
-          std::fprintf(stderr,
-                       "Warning: parse_pattern dropped bond '%s' (site1='%s', site2='%s'): "
-                       "%s%s%s did not resolve in the current pattern's component map. "
-                       "Pattern will match without this bond constraint.\n",
-                       bond_id.c_str(), s1.c_str(), s2.c_str(),
-                       it1 == id_to_flat->end() ? "site1" : "",
-                       (it1 == id_to_flat->end() && it2 == id_to_flat->end()) ? " and " : "",
-                       it2 == id_to_flat->end() ? "site2" : "");
-        }
-      }
+      // Mark components as BoundTo
+      auto& c1 = pat.molecules[e1.first].components[e1.second];
+      auto& c2 = pat.molecules[e2.first].components[e2.second];
+      int const label = static_cast<int>(pat.bonds.size()) - 1;
+      c1.bond_constraint = BondConstraint::BoundTo;
+      c1.bond_label = label;
+      c2.bond_constraint = BondConstraint::BoundTo;
+      c2.bond_label = label;
     }
   }
 
@@ -729,6 +805,249 @@ void record_match_once_slots(const Rule& rule, const std::vector<char>& match_on
       slot.centers.push_back(std::move(*center));
     }
     model.match_once_slots.push_back(std::move(slot));
+  }
+}
+
+// Split the observables `gf` references by scope (issue #38).  An
+// observable is local iff the expression applies it to one of THIS
+// function's own arguments; a bare reference is the global, system-wide
+// count and must keep reading its global value.  BNG2 states the same split
+// in the network it generates for the model, folding the bare observable
+// into the rate expression and resolving only the tagged one per instance:
+//
+//     1 _R_local1() ((kc*Obs_Src)*1)
+//
+// Before this split RM localized every referenced observable, so a bare one
+// evaluated at the tagged molecule, read 0 whenever its pattern was absent
+// from that molecule's complex — which for a system-wide quantity is
+// essentially always — and zeroed the propensity.  The rule then never
+// fired, silently.
+//
+// Written BOTH ways in one function (`O + O(x)`) the observable wants two
+// values out of one eval-layout slot, which RM cannot express.  The tagged
+// reading wins — it is the one that needs the local machinery — and, where
+// `mixed` is given, the model is flagged rather than quietly mis-evaluated:
+// the observable is recorded with the function, which a message calls
+// `where`, or "function 'NAME'" where that is empty.
+struct MixedScope {
+  std::string observable;
+  std::string function;
+  std::string where;
+};
+
+void split_observable_scope(GlobalFunction& gf, const std::vector<std::string>& referenced,
+                            std::vector<MixedScope>* mixed, const std::string& where = "") {
+  if (!gf.is_local())
+    return;
+  auto const scoped = expr::classify_by_tag_application(gf.expression_text, gf.argument_names);
+  auto const& tagged = scoped.tag_applied;
+  for (const auto& obs_name : referenced) {
+    if (std::find(tagged.begin(), tagged.end(), obs_name) == tagged.end()) {
+      gf.global_observable_names.push_back(obs_name);
+      continue;
+    }
+    gf.local_observable_names.push_back(obs_name);
+    if (mixed != nullptr &&
+        std::find(scoped.bare.begin(), scoped.bare.end(), obs_name) != scoped.bare.end())
+      mixed->push_back({obs_name, gf.name, where.empty() ? "function '" + gf.name + "'" : where});
+  }
+}
+
+// `base`, or `base` with underscores after it, whichever no parameter,
+// observable or function of the model is called.
+std::string unused_symbol(const Model& model, std::string base) {
+  while (model.parameters.count(base) != 0U || model.observable_index.count(base) != 0U ||
+         model.function_index.count(base) != 0U)
+    base += '_';
+  return base;
+}
+
+// Add a local function of the one argument `tag` to the model, recording in
+// `mixed` an observable it reads both at the tag and bare, as `where`.
+void add_local_function(Model& model, const std::string& name, const std::string& tag,
+                        const std::string& expression, std::vector<MixedScope>& mixed,
+                        const std::string& where) {
+  GlobalFunction gf;
+  gf.name = name;
+  gf.expression_text = expression;
+  gf.argument_names = {tag};
+  std::vector<std::string> referenced;
+  for (const auto& tok : expr::collect_variables(expression))
+    if (model.observable_index.count(tok) != 0U)
+      referenced.push_back(tok);
+  split_observable_scope(gf, referenced, &mixed, where);
+  model.function_index[name] = static_cast<int>(model.functions.size());
+  model.functions.push_back(std::move(gf));
+}
+
+// Where a rate law's tag sits, for a message: "the tag x on A in reactant
+// pattern 1", or "the tag x on reactant pattern 2" for a pattern tag.
+std::string describe_tag(const Rule& rule, const Model& model, const TagTarget& t,
+                         const std::string& tag) {
+  std::string out = "the tag " + tag + " on ";
+  if (t.molecule >= 0 && t.molecule < static_cast<int>(rule.reactant_pattern.molecules.size())) {
+    int const type = rule.reactant_pattern.molecules[t.molecule].type_index;
+    out += (type >= 0 && type < static_cast<int>(model.molecule_types.size()))
+               ? model.molecule_types[type].name
+               : rule.reactant_pattern.molecules[t.molecule].type_name;
+    out += " in ";
+  }
+  return out + "reactant pattern " + std::to_string(t.pattern + 1);
+}
+
+// What taking rate laws apart leaves for the rest of the load to report: the
+// rate laws refused, the observables a function made for a factor reads both
+// at its tag and bare, and the functions a rate law taken apart called,
+// which the engine evaluates only if something else still calls them.
+struct RateLawRewrites {
+  std::vector<UnsupportedFeature> refused;
+  std::vector<MixedScope> mixed;
+  std::set<std::string> replaced;
+};
+
+// Read each tag of a local rate law where it sits, as BNG2 does (issue
+// #183).  `calls` is the rate law as the XML makes it, one call for a
+// Function and two for a FunctionProduct, and the loader has already read it
+// the way RM always has: the whole rate law evaluated at one molecule, for a
+// Function the one its last-listed Argument names, and for a FunctionProduct
+// each factor at the one its first Argument names, the factors placed on the
+// A and B sides by reactant pattern.  That is exact where each call reads one
+// place, and for a FunctionProduct each factor reads one and the two places
+// lie in different reactant patterns; the branch that read the call has then
+// bound it to the place its function reads.
+//
+// Anywhere else the rate law is taken apart into one factor per place
+// (factor_rate_law) and each factor becomes a local function of its own,
+// added to the model: two places in two reactant patterns make the rule a
+// FunctionProduct of the two, and one place, a FunctionProduct whose factors
+// both read the same molecule among them, or one of whose factors reads no
+// tag, a Function of one.  A rate law that cannot be taken apart so is
+// refused, and keeps the reading it had.
+void take_rate_law_apart(Rule& rule, const std::vector<TaggedCall>& calls,
+                         const std::string& rl_type, Model& model, int& local_arg_rp_idx,
+                         RateLawRewrites& rewrites) {
+  int const n_rp = static_cast<int>(rule.reactant_pattern_starts.size());
+  // A local rate law on three or more reactant patterns is refused by the
+  // engine (nary_shape_supported).
+  if (calls.empty() || n_rp > 2)
+    return;
+  bool const product = calls.size() == 2;
+  bool split = false;
+  std::vector<std::set<TagTarget>> read;
+  for (const auto& c : calls) {
+    read.push_back(tags_read(model, c));
+    split = split || read.back().size() > 1;
+  }
+  // A FunctionProduct on one reactant pattern has no B side to put its
+  // second factor on, and one whose factors read the same pattern would put
+  // both on one side.  One with a factor that reads no tag would put the
+  // other by the pattern the first Argument of the one that reads none
+  // names, which may be the other pattern.  Each way the factors are one
+  // factor, read where the one that reads does.
+  bool const one_reads_none = product && read[0].empty() != read[1].empty();
+  if (product && (n_rp < 2 || one_reads_none ||
+                  (!read[0].empty() && !read[1].empty() &&
+                   read[0].begin()->pattern == read[1].begin()->pattern)))
+    split = true;
+  if (!split)
+    return;
+
+  RateLawFactors const parts = factor_rate_law(model, calls);
+  if (!parts.separable) {
+    std::string msg = "Rule '" + rule.id + "' (" + rule.name + ") has a rate law that reads " +
+                      describe_tag(rule, model, parts.first, parts.first_tag) + " and " +
+                      describe_tag(rule, model, parts.second, parts.second_tag);
+    if (!parts.unseparable_part.empty()) {
+      msg += ", both in " + parts.unseparable_part;
+      // A function the model wrote, not one BNG2 wrote for the rate law.
+      const std::string& fn = parts.unseparable_function;
+      if (!fn.empty() && fn.rfind("_rateLaw", 0) != 0 && fn.rfind("_localFunc", 0) != 0)
+        msg += " in function '" + fn + "'";
+    }
+    msg += ". BNG2 reads each tag at the molecule or complex it sits on. RM prices a local "
+           "rate law as one factor for each reactant pattern, read at one molecule or over one "
+           "complex, so it runs a rate law that reads tags in two places only where the law "
+           "is a product, written with * and /, of a factor for each place, and the two "
+           "places are in different reactant patterns. Pass --ignore-unsupported to run "
+           "anyway, with the rate law read at one molecule, at a rate BNG2 does not give "
+           "the rule.";
+    rewrites.refused.push_back({Severity::Error, "RateLaw@type=" + rl_type, msg});
+    return;
+  }
+  for (const auto& c : calls)
+    rewrites.replaced.insert(c.function);
+  std::string const where =
+      "the rate law of rule '" + rule.id + "' (" + rule.name + "), as RM takes it apart,";
+
+  // Each factor becomes a function of its place's tag.  A part that is a
+  // call of an observable or of a function goes into it as written, and so
+  // does one that reads no observable; any other part becomes a function of
+  // its own, so that an observable it reads bare keeps that scope beside a
+  // part that applies the same observable to the tag.
+  std::string id;
+  for (char const c : rule.id)
+    id += std::isalnum(static_cast<unsigned char>(c)) != 0 ? c : '_';
+  int n_parts = 0;
+  std::vector<std::string> names;
+  for (const auto& f : parts.factors) {
+    std::string num;
+    std::string den;
+    for (const auto& part : f.parts) {
+      auto const call = expr::whole_call(part.text);
+      auto const names_used = expr::collect_variables(part.text);
+      bool const as_written =
+          (call && (model.observable_index.count(call->name) != 0U ||
+                    model.function_index.count(call->name) != 0U)) ||
+          std::none_of(names_used.begin(), names_used.end(), [&](const std::string& tok) {
+            return model.observable_index.count(tok) != 0U;
+          });
+      std::string term = "(" + part.text + ")";
+      if (!as_written) {
+        std::string const name =
+            unused_symbol(model, "__rm_" + id + "_part" + std::to_string(++n_parts));
+        add_local_function(model, name, f.tag, part.text, rewrites.mixed, where);
+        term = name + "(" + f.tag + ")";
+      }
+      std::string& side = part.divides ? den : num;
+      side += (side.empty() ? "" : "*") + term;
+    }
+    std::string expression = num.empty() ? "1" : num;
+    if (!den.empty())
+      expression.insert(0, "(").append(")/(").append(den).append(")");
+    std::string const name = unused_symbol(
+        model, "__rm_" + id + "_rp" + std::to_string(std::max(f.target.pattern, 0) + 1));
+    add_local_function(model, name, f.tag, expression, rewrites.mixed, where);
+    names.push_back(name);
+  }
+
+  RateLaw& rl = rule.rate_law;
+  auto const bind = [](const TagTarget& t, bool& per_mol, int& tag_mol) {
+    per_mol = t.molecule >= 0;
+    tag_mol = t.molecule;
+  };
+  rl.is_local = true;
+  rl.function_name = names[0];
+  if (parts.factors.size() == 1) {
+    // One place: a Function, which the DOR1 normalization below puts on the
+    // side of the pattern it reads when the rule has two.  A rate law that
+    // reads no tag at all keeps the binding it was read with.
+    rl.type = RateLawType::Function;
+    TagTarget const& t = parts.factors[0].target;
+    if (t.pattern >= 0) {
+      bind(t, rl.local_arg_is_molecule, rl.local_tag_mol);
+      local_arg_rp_idx = t.pattern;
+    }
+    rl.function_name_b.clear();
+    rl.is_local_b = false;
+    rl.local_arg_is_molecule_b = false;
+    rl.local_tag_mol_b = -1;
+  } else {
+    // Two places, sorted by pattern, so pattern 0 and pattern 1.
+    rl.type = RateLawType::FunctionProduct;
+    bind(parts.factors[0].target, rl.local_arg_is_molecule, rl.local_tag_mol);
+    rl.function_name_b = names[1];
+    rl.is_local_b = true;
+    bind(parts.factors[1].target, rl.local_arg_is_molecule_b, rl.local_tag_mol_b);
   }
 }
 
@@ -2253,21 +2572,22 @@ Model load_model(const std::string& xml_path,
       if (!bl && mol_list)
         bl = find_child(*mol_list, "ListOfBonds");
       if (bl) {
+        std::string const owner = xml_owner("species", si.id, si.name);
+        std::set<std::pair<int, int>> bonded;
+        auto const component_text = [&](std::pair<int, int> end) {
+          const auto& mol = si.molecules[end.first];
+          return mol.type_name + "(" + mol.comp_states[end.second].first + ")";
+        };
         for (auto& bn : bl->children) {
           if (bn.name != "Bond")
             continue;
-          auto s1 = need_attr(bn, "site1");
-          auto s2 = need_attr(bn, "site2");
-          auto it1 = id_map.find(s1);
-          auto it2 = id_map.find(s2);
-          if (it1 != id_map.end() && it2 != id_map.end()) {
-            SpeciesInitBond bond;
-            bond.mol_a = it1->second.first;
-            bond.comp_a = it1->second.second;
-            bond.mol_b = it2->second.first;
-            bond.comp_b = it2->second.second;
-            si.bonds.push_back(bond);
-          }
+          auto const [e1, e2] = bond_ends(bn, id_map, owner, "species", bonded, component_text);
+          SpeciesInitBond bond;
+          bond.mol_a = e1.first;
+          bond.comp_a = e1.second;
+          bond.mol_b = e2.first;
+          bond.comp_b = e2.second;
+          si.bonds.push_back(bond);
         }
       }
 
@@ -2347,11 +2667,12 @@ Model load_model(const std::string& xml_path,
 
       auto* pat_list = find_child(on, "ListOfPatterns");
       if (pat_list) {
+        std::string const owner = xml_owner("observable", obs.id, obs.name);
         for (auto& pn : pat_list->children) {
           if (pn.name != "Pattern")
             continue;
           std::unordered_map<std::string, std::pair<int, int>> id_flat;
-          auto pat = parse_pattern(pn, model, &id_flat);
+          auto pat = parse_pattern(pn, model, id_flat, owner);
 
           // Species observable quantifier
           auto rel = opt_attr(pn, "relation");
@@ -2378,7 +2699,7 @@ Model load_model(const std::string& xml_path,
   // ---- 5. Functions ----
   // Observables a local function references both tagged and bare — RM
   // resolves them as tagged and warns (see the split below).
-  std::vector<std::string> mixed_scope_observables;
+  std::vector<MixedScope> mixed_scope_observables;
   auto* func_list = find_child(*model_node, "ListOfFunctions");
   if (func_list) {
     for (auto& fn : func_list->children) {
@@ -2503,40 +2824,7 @@ Model load_model(const std::string& xml_path,
           gf.name[9] <= '9')
         gf.reactant_count_index = gf.name[9] - '0';
 
-      // Split the referenced observables by scope (issue #38).  An
-      // observable is local iff the expression applies it to one of THIS
-      // function's own arguments; a bare reference is the global,
-      // system-wide count and must keep reading its global value.  BNG2
-      // states the same split in the network it generates for the model,
-      // folding the bare observable into the rate expression and
-      // resolving only the tagged one per instance:
-      //
-      //     1 _R_local1() ((kc*Obs_Src)*1)
-      //
-      // Before this split RM localized every referenced observable, so a
-      // bare one evaluated at the tagged molecule, read 0 whenever its
-      // pattern was absent from that molecule's complex — which for a
-      // system-wide quantity is essentially always — and zeroed the
-      // propensity.  The rule then never fired, silently.
-      if (gf.is_local()) {
-        auto const scoped =
-            expr::classify_by_tag_application(gf.expression_text, gf.argument_names);
-        auto const& tagged = scoped.tag_applied;
-        for (auto& obs_name : referenced_observables) {
-          if (std::find(tagged.begin(), tagged.end(), obs_name) == tagged.end()) {
-            gf.global_observable_names.push_back(obs_name);
-            continue;
-          }
-          gf.local_observable_names.push_back(obs_name);
-          // Written BOTH ways in one function (`O + O(x)`) the observable
-          // wants two values out of one eval-layout slot, which RM cannot
-          // express.  The tagged reading wins — it is the one that needs
-          // the local machinery — and the model is flagged rather than
-          // quietly mis-evaluated.
-          if (std::find(scoped.bare.begin(), scoped.bare.end(), obs_name) != scoped.bare.end())
-            mixed_scope_observables.push_back("'" + obs_name + "' in function '" + gf.name + "'");
-        }
-      }
+      split_observable_scope(gf, referenced_observables, &mixed_scope_observables);
 
       model.function_index[gf.name] = static_cast<int>(model.functions.size());
       model.functions.push_back(std::move(gf));
@@ -2564,6 +2852,8 @@ Model load_model(const std::string& xml_path,
   // try_expand_arrhenius); surfaced as Tier-0 errors below.  And rules on
   // the exact path whose rate stays bounded, surfaced as warnings.
   std::vector<ArrheniusRefusal> refused_arrhenius;
+  // Local rate laws RM cannot read each tag of where it sits (issue #183).
+  RateLawRewrites rate_law_rewrites;
   std::vector<ArrheniusRefusal> slow_arrhenius;
   // The exact Arrhenius path reads molecules through these names whether or
   // not the model has energy patterns (an Arrhenius rule may carry only
@@ -2581,8 +2871,9 @@ Model load_model(const std::string& xml_path,
       // older emit conventions, directly as <ListOfMolecules>/<ListOfBonds>.
       auto* pat_node = find_child(epn, "Pattern");
       std::unordered_map<std::string, std::pair<int, int>> ep_id_map;
-      const Pattern pat = parse_pattern(pat_node != nullptr ? *pat_node : epn, model, &ep_id_map);
       std::string const text = opt_attr(epn, "pattern");
+      const Pattern pat = parse_pattern(pat_node != nullptr ? *pat_node : epn, model, ep_id_map,
+                                        xml_owner("energy pattern", ep_id, text));
       energy_fn.add_pattern(pattern_to_energy_info(ep_id, text, energy, ep_expr, pat));
       model.arrhenius.patterns.push_back(compile_energy_pattern(pat, text.empty() ? ep_id : text,
                                                                 energy, ep_expr, model, name_ids));
@@ -2605,6 +2896,7 @@ Model load_model(const std::string& xml_path,
       rule.name = opt_attr(rrn, "name");
       if (rule.name.empty())
         rule.name = rule.id;
+      std::string const rule_owner = xml_owner("rule", rule.id, rule.name);
 
       auto sym = trim(opt_attr(rrn, "symmetry_factor"));
       if (!sym.empty())
@@ -2646,7 +2938,7 @@ Model load_model(const std::string& xml_path,
 
           // Parse sub-pattern; its mol indices start from 0
           std::unordered_map<std::string, std::pair<int, int>> sub_id_map;
-          auto sub = parse_pattern(rpn, model, &sub_id_map);
+          auto sub = parse_pattern(rpn, model, sub_id_map, rule_owner);
 
           // Merge sub_id_map into reactant_id_map with offset
           for (auto& [id, pos] : sub_id_map)
@@ -2683,7 +2975,7 @@ Model load_model(const std::string& xml_path,
           int const mol_offset = static_cast<int>(rule.product_pattern.molecules.size());
           rule.product_pattern_starts.push_back(mol_offset);
           std::unordered_map<std::string, std::pair<int, int>> sub_id_map;
-          auto sub = parse_pattern(ppn, model, &sub_id_map);
+          auto sub = parse_pattern(ppn, model, sub_id_map, rule_owner);
           for (auto& [id, pos] : sub_id_map)
             product_id_map[id] = {pos.first + mol_offset, pos.second};
           int const comp_offset = rule.product_pattern.flat_comp_count();
@@ -3037,10 +3329,8 @@ Model load_model(const std::string& xml_path,
               continue;
             }
             // One constraint per list: its patterns are alternatives, OR'd
-            // (Rule::Constraint).  Each pattern gets its own id map, or
-            // parse_pattern cannot resolve the pattern's bonds and drops
-            // them: B(e!1).E(b!1) would match a B and an E that are merely
-            // in the same complex.
+            // (Rule::Constraint).  Each pattern gets its own id map, which
+            // parse_pattern resolves the pattern's bonds through.
             Rule::Constraint c;
             c.pattern_idx = pat_idx;
             c.is_exclude = cd.is_exclude;
@@ -3049,7 +3339,7 @@ Model load_model(const std::string& xml_path,
               if (pn.name != "Pattern")
                 continue;
               std::unordered_map<std::string, std::pair<int, int>> cpat_ids;
-              c.patterns.push_back(parse_pattern(pn, model, &cpat_ids));
+              c.patterns.push_back(parse_pattern(pn, model, cpat_ids, rule_owner));
             }
             if (!c.patterns.empty())
               rule.constraints.push_back(std::move(c));
@@ -3084,6 +3374,38 @@ Model load_model(const std::string& xml_path,
         // Reactant pattern the single local-function argument is tagged on,
         // -1 until resolved.  Only consulted for the DOR1 normalization below.
         int local_arg_rp_idx = -1;
+
+        // The local rate law as the XML makes it: one call for a Function,
+        // two for a FunctionProduct, each Argument bound to what its value
+        // names (issue #183).
+        std::vector<TaggedCall> calls;
+        auto const tag_target = [&](const std::string& argval) -> std::optional<TagTarget> {
+          auto const it = reactant_id_map.find(argval);
+          if (it == reactant_id_map.end())
+            return std::nullopt;
+          TagTarget t;
+          int const mol_off = it->second.first;
+          for (int k = 0; k < static_cast<int>(rule.reactant_pattern_starts.size()); ++k) {
+            if (rule.reactant_pattern_starts[k] <= mol_off)
+              t.pattern = k;
+          }
+          if (reactant_pattern_ids.count(argval) == 0U)
+            t.molecule = mol_off;
+          return t;
+        };
+        auto const tagged_call = [&](const std::string& fn, const XmlNode* list) {
+          TaggedCall c;
+          c.function = fn;
+          if (list != nullptr) {
+            for (const auto& an : list->children) {
+              if (an.name != "Argument")
+                continue;
+              if (auto const t = tag_target(opt_attr(an, "value")))
+                c.args[opt_attr(an, "id")] = *t;
+            }
+          }
+          return c;
+        };
 
         if (rl_type == "Ele") {
           rule.rate_law.type = RateLawType::Ele;
@@ -3139,6 +3461,18 @@ Model load_model(const std::string& xml_path,
                   }
                 }
               }
+            }
+            // The loop leaves the last Argument's binding, which is the
+            // right one only when that is the tag the function reads.  A
+            // function of several arguments that reads one of them is
+            // bound to that one (issue #183); one that reads several is
+            // taken apart below.
+            calls.push_back(tagged_call(rule.rate_law.function_name, arg_list));
+            if (auto const read = tags_read(model, calls[0]); read.size() == 1) {
+              TagTarget const t = *read.begin();
+              rule.rate_law.local_arg_is_molecule = t.molecule >= 0;
+              rule.rate_law.local_tag_mol = t.molecule;
+              local_arg_rp_idx = t.pattern;
             }
           }
         } else if (rl_type == "FunctionProduct") {
@@ -3209,6 +3543,19 @@ Model load_model(const std::string& xml_path,
                          factors[0].tag_mol);
           resolve_factor(first_arg_value("ListOfArguments2"), factors[1].rp_idx, factors[1].per_mol,
                          factors[1].tag_mol);
+          // A factor that reads one tag is bound to that one, whichever
+          // Argument BNG2 listed first, which it does in no fixed order
+          // (issue #183).  One that reads several is taken apart below.
+          calls.push_back(tagged_call(factors[0].fn, find_child(*rl_node, "ListOfArguments1")));
+          calls.push_back(tagged_call(factors[1].fn, find_child(*rl_node, "ListOfArguments2")));
+          for (int i = 0; i < 2; ++i) {
+            if (auto const read = tags_read(model, calls[i]); read.size() == 1) {
+              TagTarget const t = *read.begin();
+              factors[i].rp_idx = t.pattern;
+              factors[i].per_mol = t.molecule >= 0;
+              factors[i].tag_mol = t.molecule;
+            }
+          }
 
           // Assign the pattern-0 factor to the A-side and pattern-1 to the
           // B-side.  Default to declaration order if a reference can't be
@@ -3246,6 +3593,10 @@ Model load_model(const std::string& xml_path,
             }
           }
         }
+
+        // A rate law that reads tags in more than one place, taken apart
+        // into one factor per place, or refused (issue #183).
+        take_rate_law_apart(rule, calls, rl_type, model, local_arg_rp_idx, rate_law_rewrites);
 
         // NFsim DOR1 — a bimolecular rule with ONE tagged reactant, e.g.
         //   R: S(s~0) + E()%x -> S(s~1) + E()%x   lf(x)
@@ -3716,6 +4067,9 @@ Model load_model(const std::string& xml_path,
                "firing, which needs every energy pattern to be connected. The rule would "
                "be silently dropped. Pass --ignore-unsupported to run anyway without that "
                "rule."});
+    // A local rate law whose tags RM cannot read where they sit (#183).
+    unsupported_out->insert(unsupported_out->end(), rate_law_rewrites.refused.begin(),
+                            rate_law_rewrites.refused.end());
     // MatchOnce on a transformed reactant a complex can hold twice (#153).
     BondGraph const bond_graph = model_bond_graph(model);
     for (const auto& slot : model.match_once_slots) {
@@ -3737,14 +4091,44 @@ Model load_model(const std::string& xml_path,
                "any molecule of the pattern the rule changes or its rate law tags. Pass "
                "--ignore-unsupported to run anyway, counting each placement."});
     }
-    for (const auto& what : mixed_scope_observables)
+    // A function that only rate laws RM took apart called is no longer
+    // evaluated, and its observables are read in the functions made for the
+    // factors, flagged on their own (issue #183).
+    // The functions `roots` call, themselves included, through every call.
+    auto const called_from = [&model](std::vector<std::string> todo) {
+      std::set<std::string> out;
+      while (!todo.empty()) {
+        std::string const name = todo.back();
+        todo.pop_back();
+        auto const it = model.function_index.find(name);
+        if (it == model.function_index.end() || !out.insert(name).second)
+          continue;
+        for (const auto& c : expr::calls_in(model.functions[it->second].expression_text))
+          todo.push_back(c.name);
+      }
+      return out;
+    };
+    std::vector<std::string> rate_law_functions;
+    for (const auto& r : model.rules)
+      for (const auto* fn : {&r.rate_law.function_name, &r.rate_law.function_name_b})
+        if (!fn->empty())
+          rate_law_functions.push_back(*fn);
+    std::set<std::string> const evaluated = called_from(rate_law_functions);
+    std::set<std::string> const replaced =
+        called_from({rate_law_rewrites.replaced.begin(), rate_law_rewrites.replaced.end()});
+    mixed_scope_observables.insert(mixed_scope_observables.end(), rate_law_rewrites.mixed.begin(),
+                                   rate_law_rewrites.mixed.end());
+    for (const auto& mixed : mixed_scope_observables) {
+      if (replaced.count(mixed.function) != 0U && evaluated.count(mixed.function) == 0U)
+        continue;
       unsupported_out->push_back(
           {Severity::Warn, "Function/Expression",
-           "Observable " + what +
+           "Observable '" + mixed.observable + "' in " + mixed.where +
                " is referenced both applied to the function's tag and bare, i.e. "
                "at local and at global scope in one expression. RM evaluates it "
                "at local scope throughout; the bare reference reads the local "
                "value rather than the system-wide count."});
+    }
     // ERROR-level: a negative Michaelis constant (issue #46).  The law's
     // sFree is the positive root of a quadratic whose discriminant is
     // (S-Km-E)^2 + 4*Km*S; with Km < 0 that can go negative, and where it
