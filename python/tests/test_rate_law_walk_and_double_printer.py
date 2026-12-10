@@ -7,19 +7,28 @@ skipped would be a bend it never judged. Both now read them through
 
 ``_lambdify_doubles`` handed lambdify a printer without the settings lambdify
 gives a printer it builds itself, so ``exp`` printed as ``math.exp`` and failed
-with a NameError on ``math``.
+with a NameError on ``math``. The step-edge reader reaches it with the argument
+of a step that holds another step, so ``floor(sqrt(floor(time()))) >= 2`` was
+declined and the run got no stop at its edge. ``exp`` of a step also wrote
+``re()`` of it, until the steps' symbols were declared real.
+
+A printer that prints an unknown call by name also printed the engine's
+``round`` into a namespace where it is Python's builtin, which rounds a half to
+even. The kink check's printer always had that setting, so ``abs(q - round(p))``
+at p = 0.5 and q = 1, on its kink as the engine computes it, was left alone,
+and q = 0 was refused instead.
 """
 
 from __future__ import annotations
 
 import math
+from decimal import ROUND_HALF_UP, Decimal
 
 import bngsim
 import bngsim._parameter_kinks as pk
 import bngsim._switch_sensitivity as sw
 import pytest
-
-sp = pytest.importorskip("sympy")
+import sympy as sp
 
 NET = """begin parameters
     1 q 0.5
@@ -108,3 +117,71 @@ x = sp.Symbol("x")
 )
 def test_lambdify_doubles_evaluates_exp_and_keeps_each_double(expr, at, want):
     assert sw._lambdify_doubles([x], expr)(at) == want
+
+
+def _scope():
+    return sw.SwitchConditionScope(
+        core=None,
+        clocks={},
+        clock_symbols=frozenset({"time", "time()"}),
+        param_names=(),
+        param_pats={},
+        primary_names=frozenset(),
+        param_idx={},
+        values=(),
+        derived_exprs={},
+        run_constants=frozenset(),
+        function_names=frozenset(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("atom", "edge"),
+    [
+        # sqrt(n) >= 2 first at n = 4.
+        ("floor(sqrt(floor(time()))) >= 2", 4.0),
+        # exp(n/4) >= 3 first at n = 5, as 4*ln(3) = 4.39.
+        ("floor(exp(floor(time())/4)) >= 3", 5.0),
+        # log(n + 1) >= 1 first at n = 2, as e - 1 = 1.72.
+        ("floor(log(floor(time())+1)) >= 1", 2.0),
+        # floor(sqrt(floor(t/2))) + floor(t) is 6 on [5, 6) and 7 at 6.
+        ("floor(sqrt(floor(time()/2))) + floor(time()) >= 7", 6.0),
+        # C's round(0.5) is 1; Python's builtin, a half to even, is 0 and
+        # put the edge at 2.
+        ("round(floor(time())/2) >= 1", 1.0),
+    ],
+)
+def test_a_step_of_a_function_of_a_step_has_its_edge_found(atom, edge):
+    assert sw._resolve_step_edge_stop_times(atom, _scope(), 0.0, 10.0) == [edge]
+
+
+@pytest.mark.parametrize(
+    "x",
+    [0.5, 1.5, 2.5, -0.5, -2.5, 0.49999999999999994, -0.49999999999999994, 2.0, -3.7, 0.0],
+)
+def test_the_printer_writes_round_as_cs(x):
+    from bngsim._jacobian import builtin_shadow_bindings
+
+    c_round = builtin_shadow_bindings(sp)["round"]
+    y = sp.Symbol("y", real=True)
+    want = float(Decimal(x).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    assert sw._lambdify_doubles([y], c_round(y))(x) == want
+
+
+def _kink_model(tmp_path, p, q):
+    path = tmp_path / f"round_{p}_{q}.net"
+    path.write_text(
+        NET.replace("    4 t0 2.0\n", f"    4 t0 2.0\n    5 p {p}\n")
+        .replace(
+            "    1 g() 10*abs(q)+s\n    2 f() if(time()>=t0, g(), 0)\n",
+            "    1 f() 10*abs(q-round(p))+s\n",
+        )
+        .replace("    1 q 0.5\n", f"    1 q {q}\n")
+    )
+    return bngsim.Model.from_net(str(path))
+
+
+@pytest.mark.parametrize(("p", "q", "on"), [(0.5, 1, True), (0.5, 0, False), (2.5, 3, True)])
+def test_the_kink_check_reads_round_as_cs(tmp_path, p, q, on):
+    found = pk.parameters_on_a_kink(_kink_model(tmp_path, p, q)._core, ["q"])
+    assert bool(found) is on, found

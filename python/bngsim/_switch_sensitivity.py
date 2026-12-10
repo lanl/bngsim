@@ -3224,7 +3224,10 @@ def _resolve_step_edge_stop_times(
         by_count.setdefault(n_inner(e), []).append(e)
     steps = [e for n in sorted(by_count) for e in _term_order.in_order(by_count[n])]
     n_leaves = sum(1 for e in steps if n_inner(e) == 0)
-    marks = [sp.Symbol(f"_bng_step_{i}") for i in range(len(steps))]
+    # Real, as a step's value is: sympy writes `Abs(exp(m))` of a complex `m`
+    # as `exp(re(m))`, which no math function evaluates, and the atom was
+    # declined (issue #1458).
+    marks = [sp.Symbol(f"_bng_step_{i}", real=True) for i in range(len(steps))]
     to_mark = dict(zip(steps, marks, strict=True))
 
     # Every coefficient below is read off an expanded sympy form, which is not
