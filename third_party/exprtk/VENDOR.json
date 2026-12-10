@@ -11,16 +11,16 @@
     "local_origin_remote": "https://github.com/ArashPartow/exprtk.git",
     "local_upstream_remote": null,
     "fork_remote": null,
-    "branch_or_ref": "origin/master",
-    "commit": "66883f0ddb034371ef38f2799f772c05bc904571",
+    "branch_or_ref": "1e4a80b5ec9b4832ed59c6faa65f625a01b18ef0",
+    "commit": "1e4a80b5ec9b4832ed59c6faa65f625a01b18ef0",
     "tags": []
   },
-  "imported_at_utc": "2026-05-18T19:02:27+00:00",
+  "imported_at_utc": "2026-12-10T22:10:12+00:00",
   "files": {
     "header": {
       "path": "bngsim/third_party/exprtk/exprtk.hpp",
-      "sha256": "a9e3f431a2d0855bb1c264caf5c1fe124213fcfcb179c58f680f65bac654ab56",
-      "bytes": 1657173
+      "sha256": "a056126bb009b5676a0aade83f86035d384ea8fd4392037380e4774353871218",
+      "bytes": 1661427
     }
   },
   "guardrails": {
