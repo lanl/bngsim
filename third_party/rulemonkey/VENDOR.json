@@ -9,10 +9,10 @@
     "local_origin_remote": "https://github.com/richardposner/RuleMonkey.git",
     "local_upstream_remote": null,
     "fork_remote": null,
-    "branch_or_ref": "v3.14.0",
-    "commit": "bcd931bd41b9419a21256a1fbe7f02ee4eb82c5c"
+    "branch_or_ref": "f103ddf",
+    "commit": "f103ddf898e61618e55609c44a0a35f6dfed732a"
   },
-  "imported_at_utc": "2026-12-09T16:56:57+00:00",
+  "imported_at_utc": "2026-12-10T16:45:10+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -30,7 +30,7 @@
   },
   "exprtk_sync": {
     "rulemonkey_vendor_note": "third_party/bngsim_expr/VENDOR",
-    "pinned_bngsim_commit": "b0f0c4e7141098deb20a03cd081484b02cc649c0",
+    "pinned_bngsim_commit": "c420b55c9971feb1f464ba503cb47418c38f29fb",
     "verified_against_bngsim_paths": [
       "bngsim/third_party/exprtk/exprtk.hpp",
       "bngsim/include/bngsim/expression.hpp",

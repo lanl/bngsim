@@ -237,4 +237,251 @@ bool reads_clock(const std::string& compiled, bool bare_t_is_clock, bool bare_ti
   return false;
 }
 
+namespace {
+
+bool is_space(char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; }
+bool is_digit(char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; }
+bool is_name_start(char c) { return std::isalpha(static_cast<unsigned char>(c)) != 0 || c == '_'; }
+bool is_name_char(char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; }
+
+bool starts_number(const std::string& s, size_t i) {
+  return is_digit(s[i]) || (s[i] == '.' && i + 1 < s.size() && is_digit(s[i + 1]));
+}
+
+// Past the numeric literal at `i`, read as collect_variables reads one.
+size_t skip_number(const std::string& s, size_t i) {
+  size_t const n = s.size();
+  while (i < n && (is_digit(s[i]) || s[i] == '.'))
+    ++i;
+  if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+    size_t j = i + 1;
+    if (j < n && (s[j] == '+' || s[j] == '-'))
+      ++j;
+    if (j < n && is_digit(s[j])) {
+      i = j;
+      while (i < n && is_digit(s[i]))
+        ++i;
+    }
+  }
+  return i;
+}
+
+size_t skip_name(const std::string& s, size_t i) {
+  while (i < s.size() && is_name_char(s[i]))
+    ++i;
+  return i;
+}
+
+// The `(` at or after `i` past white space, or npos when something else comes first.
+size_t open_paren_at(const std::string& s, size_t i) {
+  while (i < s.size() && is_space(s[i]))
+    ++i;
+  return i < s.size() && s[i] == '(' ? i : std::string::npos;
+}
+
+// The `)` that closes the `(` at `open`, or npos.
+size_t matching_paren(const std::string& s, size_t open) {
+  int depth = 0;
+  for (size_t i = open; i < s.size(); ++i) {
+    if (s[i] == '(') {
+      ++depth;
+    } else if (s[i] == ')' && --depth == 0) {
+      return i;
+    }
+  }
+  return std::string::npos;
+}
+
+std::string trimmed(const std::string& s) {
+  auto const first = s.find_first_not_of(" \t\n\r");
+  if (first == std::string::npos)
+    return "";
+  auto const last = s.find_last_not_of(" \t\n\r");
+  return s.substr(first, last - first + 1);
+}
+
+// `s` trimmed, without the parentheses that enclose all of it.
+std::string unwrapped(const std::string& s) {
+  std::string t = trimmed(s);
+  while (t.size() >= 2 && t.front() == '(' && matching_paren(t, 0) == t.size() - 1)
+    t = trimmed(t.substr(1, t.size() - 2));
+  return t;
+}
+
+// The arguments between the `(` at `open` and the `)` at `close`, split at
+// the commas between them and trimmed.  None for `()`.
+std::vector<std::string> call_args(const std::string& s, size_t open, size_t close) {
+  std::vector<std::string> out;
+  int depth = 0;
+  size_t start = open + 1;
+  for (size_t i = open + 1; i < close; ++i) {
+    if (s[i] == '(') {
+      ++depth;
+    } else if (s[i] == ')') {
+      --depth;
+    } else if (s[i] == ',' && depth == 0) {
+      out.push_back(trimmed(s.substr(start, i - start)));
+      start = i + 1;
+    }
+  }
+  std::string last = trimmed(s.substr(start, close - start));
+  if (!out.empty() || !last.empty())
+    out.push_back(std::move(last));
+  return out;
+}
+
+} // namespace
+
+std::vector<ProductFactor> split_product(const std::string& expr) {
+  std::string const s = unwrapped(expr);
+  // A copy for each return: the one-operand answer.
+  auto const whole = [&s] { return std::vector<ProductFactor>{{s, false}}; };
+  std::vector<ProductFactor> out;
+  size_t const n = s.size();
+  size_t start = 0;
+  bool divides = false;
+  bool has_operand = false;
+  size_t i = 0;
+  while (i < n) {
+    char const c = s[i];
+    bool const starts_operand = starts_number(s, i) || is_name_start(c) || c == '(';
+    // An operand right after an operand is a word operator, `a and b`.
+    if (starts_operand && has_operand)
+      return whole();
+    // White space, or a sign, part of the operand it starts.
+    if (is_space(c) || ((c == '+' || c == '-') && !has_operand)) {
+      ++i;
+      continue;
+    }
+    if (starts_number(s, i)) {
+      i = skip_number(s, i);
+    } else if (is_name_start(c) || c == '(') {
+      size_t const open = c == '(' ? i : open_paren_at(s, skip_name(s, i));
+      i = c == '(' ? i : skip_name(s, i);
+      if (open != std::string::npos) {
+        size_t const close = matching_paren(s, open);
+        if (close == std::string::npos)
+          return whole();
+        i = close + 1;
+      }
+    } else if ((c == '*' || c == '/') && has_operand) {
+      if (c == '*' && i + 1 < n && s[i + 1] == '*')
+        return whole(); // `**`, a power
+      out.push_back({trimmed(s.substr(start, i - start)), divides});
+      divides = c == '/';
+      start = ++i;
+      has_operand = false;
+      continue;
+    } else {
+      return whole(); // any other operator, or a `)` that closes nothing
+    }
+    has_operand = true;
+  }
+  if (out.empty() || !has_operand)
+    return whole();
+  out.push_back({trimmed(s.substr(start)), divides});
+  return out;
+}
+
+std::optional<Call> whole_call(const std::string& expr) {
+  std::string const s = unwrapped(expr);
+  if (s.empty() || !is_name_start(s[0]))
+    return std::nullopt;
+  size_t const name_end = skip_name(s, 0);
+  size_t const open = open_paren_at(s, name_end);
+  if (open == std::string::npos || matching_paren(s, open) != s.size() - 1)
+    return std::nullopt;
+  return Call{s.substr(0, name_end), call_args(s, open, s.size() - 1)};
+}
+
+std::optional<std::string> negated(const std::string& expr) {
+  std::string const s = unwrapped(expr);
+  if (s.empty() || s[0] != '-')
+    return std::nullopt;
+  std::string rest = trimmed(s.substr(1));
+  if (rest.empty())
+    return std::nullopt;
+  size_t end = 0;
+  if (starts_number(rest, 0)) {
+    end = skip_number(rest, 0);
+  } else if (is_name_start(rest[0])) {
+    end = skip_name(rest, 0);
+    if (size_t const open = open_paren_at(rest, end); open != std::string::npos) {
+      size_t const close = matching_paren(rest, open);
+      end = close == std::string::npos ? 0 : close + 1;
+    }
+  } else if (rest[0] == '(') {
+    size_t const close = matching_paren(rest, 0);
+    end = close == std::string::npos ? 0 : close + 1;
+  }
+  if (end == 0 || end != rest.size())
+    return std::nullopt;
+  return rest;
+}
+
+std::vector<Call> calls_in(const std::string& expr) {
+  std::vector<Call> out;
+  size_t i = 0;
+  while (i < expr.size()) {
+    if (starts_number(expr, i)) {
+      i = skip_number(expr, i);
+      continue;
+    }
+    if (!is_name_start(expr[i])) {
+      ++i;
+      continue;
+    }
+    size_t const name_end = skip_name(expr, i);
+    size_t const open = open_paren_at(expr, name_end);
+    if (open != std::string::npos) {
+      size_t const close = matching_paren(expr, open);
+      if (close != std::string::npos)
+        out.push_back({expr.substr(i, name_end - i), call_args(expr, open, close)});
+    }
+    i = name_end; // calls inside the arguments are found on the way through
+  }
+  return out;
+}
+
+std::string rename_call_args(const std::string& expr,
+                             const std::function<bool(const std::string&)>& renames_args,
+                             const std::unordered_map<std::string, std::string>& rename) {
+  std::string out;
+  out.reserve(expr.size());
+  size_t i = 0;
+  while (i < expr.size()) {
+    if (starts_number(expr, i)) {
+      size_t const end = skip_number(expr, i);
+      out.append(expr, i, end - i);
+      i = end;
+      continue;
+    }
+    if (!is_name_start(expr[i])) {
+      out += expr[i++];
+      continue;
+    }
+    size_t const name_end = skip_name(expr, i);
+    std::string const name = expr.substr(i, name_end - i);
+    out += name;
+    i = name_end;
+    size_t const open = open_paren_at(expr, name_end);
+    if (open == std::string::npos || !renames_args(name))
+      continue;
+    size_t const close = matching_paren(expr, open);
+    if (close == std::string::npos)
+      continue;
+    out += '(';
+    auto const args = call_args(expr, open, close);
+    for (size_t k = 0; k < args.size(); ++k) {
+      if (k > 0)
+        out += ',';
+      auto const it = rename.find(args[k]);
+      out += it != rename.end() ? it->second : args[k];
+    }
+    out += ')';
+    i = close + 1;
+  }
+  return out;
+}
+
 } // namespace rulemonkey::expr

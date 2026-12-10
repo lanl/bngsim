@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(RuleMonkey VERSION 3.14.0 LANGUAGES CXX)
+project(RuleMonkey VERSION 3.14.1 LANGUAGES CXX)
 
 if(CMAKE_VERSION VERSION_LESS 3.21)
     if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -65,6 +65,7 @@ add_library(rulemonkey STATIC
     cpp/rulemonkey/engine.cpp
     cpp/rulemonkey/simulator.cpp
     cpp/rulemonkey/expr_eval.cpp
+    cpp/rulemonkey/rate_law_tags.cpp
     cpp/rulemonkey/table_function.cpp
     cpp/rulemonkey/canonical.cpp
     cpp/rulemonkey/pattern_parser.cpp

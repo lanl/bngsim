@@ -1,7 +1,9 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // BNGL math-expression support for RuleMonkey.
@@ -115,5 +117,60 @@ std::string strip_slot_call_args(const std::string& expr,
 // such rule on the clock-driven path, with a full rescan at every
 // integration node.
 bool reads_clock(const std::string& compiled, bool bare_t_is_clock, bool bare_time_is_clock);
+
+// What a rate law is made of, for the loader to see which tag each part reads
+// (issue #183).  RM prices a local rate law as one factor per reactant
+// pattern, each read at one molecule or complex, and a rate law that reads
+// tags in two places has to be taken apart into such factors at load.  These
+// scanners take it apart as text, the form in which BNG2 writes it.
+
+// One operand of a product, and whether it divides rather than multiplies.
+struct ProductFactor {
+  std::string text;
+  bool divides = false;
+};
+
+// `expr` split at its top-level `*` and `/`, once the parentheses that
+// enclose all of it are removed: `(a*b/c)` gives a, b, and c dividing, and
+// `(a*b)/c` gives (a*b), and c dividing, for the caller to split again.  Each
+// operand keeps a unary sign written before it, `a*-b` giving a and -b.  An
+// expression whose top level holds any other operator -- `+`, a binary `-`,
+// `^`, `**`, a comparison, `?:`, a word operator such as `and` -- is a single
+// operand, as is one that is not a product at all, and so is one whose
+// parentheses do not balance.  So the product of what comes back, each
+// operand dividing where marked, is `expr`.
+std::vector<ProductFactor> split_product(const std::string& expr);
+
+// A call `name(arg, ...)`, its arguments trimmed of white space.
+struct Call {
+  std::string name;
+  std::vector<std::string> args;
+};
+
+// `expr` as one call, once the parentheses that enclose all of it are
+// removed: `(f(x, y))` is f applied to x and y.  Nothing for anything else,
+// `f(x)*g(y)` included.  `f()` has no arguments.
+std::optional<Call> whole_call(const std::string& expr);
+
+// The operand of `expr` when `expr`, once the parentheses that enclose all
+// of it are removed, is a unary minus applied to one primary: a number, a
+// name, a call, or an expression in parentheses.  `-k` gives k and
+// `(-(a+b))` gives (a+b).  Nothing for anything else: `-a*b`, `-a+b`, and
+// `-a^2`, which ExprTk reads as -(a^2), though the primary is a^2's base.
+std::optional<std::string> negated(const std::string& expr);
+
+// Every call in `expr`, a call inside another's arguments included, in the
+// order they open: `exp(SA(x))*f(y)` gives exp, SA and f.  Numeric literals
+// are read whole, so the exponent of `2e3(` is no call of `e3`.
+std::vector<Call> calls_in(const std::string& expr);
+
+// `expr` with each argument of a call of a name `renames_args` accepts
+// written as `rename` maps it, where the argument is a name `rename` holds.
+// Arguments of other calls are left alone, though calls inside them are
+// rewritten: `exp(SA(z))` becomes `exp(SA(x))` for {z: x} with SA accepted.
+// Simultaneous, so {x: y, y: x} swaps.
+std::string rename_call_args(const std::string& expr,
+                             const std::function<bool(const std::string&)>& renames_args,
+                             const std::unordered_map<std::string, std::string>& rename);
 
 } // namespace rulemonkey::expr

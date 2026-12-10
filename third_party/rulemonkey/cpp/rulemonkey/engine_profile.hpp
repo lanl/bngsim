@@ -128,6 +128,13 @@ inline constexpr int kObsIncrProfileSampleEvery = 16;
 inline constexpr bool kExprEvalProfile = kDevProfilesEnabled;
 inline constexpr int kExprEvalProfileSampleEvery = 16;
 
+// Event trace (issue #177): which complexes and molecules each accepted event
+// read and wrote, for harness/event_trace_width.py.  Compiled in with the
+// other dev profiles, and active only when RM_EVENT_TRACE names a file; see
+// event_trace.hpp.  It only reads engine state, so it leaves a run's output
+// unchanged.
+inline constexpr bool kEventTrace = kDevProfilesEnabled;
+
 // ---------------------------------------------------------------------------
 // Invariant gates.  Slow correctness checks that run a reference path
 // alongside a fast path and abort on divergence.  OFF by default even

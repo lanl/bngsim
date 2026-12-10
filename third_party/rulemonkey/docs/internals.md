@@ -403,6 +403,33 @@ CMakeLists.txt) checks that after every event those builds run: each
 molecule the event deleted, unless its slot was reused, holds no count,
 no local propensity and no observable contribution in any rule.
 
+## Event trace
+
+A dev-profiles build (`-DRULEMONKEY_ENABLE_DEV_PROFILES=ON`) can record,
+for each accepted event, which complexes its reactants sat in, which
+complexes its affected molecules sit in afterwards, and its `affected` set
+as `fire_rule` returned it (issue #177). It is for measuring how many events
+of a trajectory are independent of one another, which bounds what any
+parallel algorithm could gain. `kEventTrace` in `engine_profile.hpp` gates
+it; `RM_EVENT_TRACE=<path>` turns it on, and the other `RM_EVENT_TRACE_*`
+variables in `event_trace.hpp` choose the slice. It only reads the engine,
+so stdout is unchanged, unless `RM_EVENT_TRACE_EXIT=1` ends the process
+once the trace is full.
+
+```bash
+RM_EVENT_TRACE=/tmp/tcr.trc RM_EVENT_TRACE_MAX=1000000 \
+  build/devprof/rm_driver tests/reference/nfsim/xml/tcr.xml 60 12 1 > /dev/null
+python3 harness/event_trace_width.py /tmp/tcr.trc --json tcr.json --tsv tcr.tsv
+```
+
+`harness/event_trace_width.py` holds the definitions of what it reports
+(rounds, serial steps, event-level and neighbourhood-level depth, double
+touch, and candidates per accepted event under two bounding schemes) and
+checks itself on a hand-made trace with `--self-test`.
+`harness/event_trace_scale.py` makes an s-times-larger copy of a model's
+XML at the same concentrations, and checks a scaled run against the
+unscaled model's mean.
+
 ## Schema fingerprint
 
 `compute_schema_fingerprint` (lines 61+) is FNV-1a over molecule type
@@ -433,3 +460,86 @@ on `Simulator::save_state` in `include/rulemonkey/simulator.hpp`.
   which of `fire_rule` / `incr_update` / `record_at` it lives in.
   Sampling the process (`sample`, `perf`) then names the function
   directly — this is how the pool side tables above were found.
+
+## Verifying a refactor
+
+A change meant to leave results alone is checked against RuleMonkey
+itself, built at the branch's merge-base with `main`, by
+`harness/refactor_equivalence.py` (#124, #125). Rebase onto current
+`main` first, so that the reference is `main` as it stands. The script
+runs five suites: the corpus, basicmodels, feature_coverage, bng_oracle,
+and `no_bscb`, which is the corpus and feature_coverage again under
+`-no-bscb`. Both drivers get identical arguments, taken from the code
+the other harnesses already use.
+
+```bash
+cmake --build --preset release --target rm_driver
+python3 harness/refactor_equivalence.py --build-ref
+```
+
+`--build-ref` checks the merge-base out into a temporary worktree,
+builds its `rm_driver` in Release with tests off, and keeps the binary
+at `build/reference-<sha>/rm_driver`. `--ref-commit` picks another
+commit. A built reference is reused, since a commit never changes.
+
+**Class A (byte-identical).** Code moves, and speedups that keep the
+random stream.
+
+```bash
+python3 harness/refactor_equivalence.py --mode exact --jobs 12
+```
+
+Every model runs at seeds 1 and 2, once through the one-shot path and
+once with `--species` (session mode). The `.gdat` on stdout must match
+byte for byte, and the final species files after sorting their lines.
+The PR passes when the report, `build/refactor_equivalence_report.md`,
+lists every model IDENTICAL. The script refuses a `build/release`
+driver older than the sources, which would otherwise compare the
+reference with itself.
+
+**Class B (stream-changing).** List the models exact mode finds
+different, explain why each can differ, and show the ensembles agree.
+
+```bash
+python3 harness/refactor_equivalence.py --mode exact --allow-diff --jobs 12
+python3 harness/refactor_equivalence.py --mode stat --from-exact-report --reps 200 --jobs 12
+```
+
+Stat mode runs N single-seed replicates per driver (seeds 1..N),
+reduces each observable to its trapezoidal time integral, and fails a
+model at `max |z| >= 5` on the difference of the two ensemble means, or
+when an observable is constant in both ensembles at different values.
+The per-time-point `|z|` it also prints is a screen and does not gate.
+The default of 20 replicates sees a shift of about 1.6 replicate
+standard deviations; a class B PR runs 200. Reference replicates are
+cached under the reference directory.
+
+`--quick` skips models whose reference run takes over 5 s, timed once
+per reference and cached. `--suite` and `--models` narrow the set.
+
+## Measuring speed
+
+Every speed PR in #124 reports the table `harness/perf_baseline.py`
+(#126) prints, before and after, measured on an otherwise idle
+machine. It times a fixed list of 17 models (the corpus and
+basicmodels models of #126; their `t_end` and `n_steps` come from the
+suites' `sim_params.tsv` files and are checked against the list). Each
+model runs three times at seed 1 with the driver's default flags and
+`RM_PRINT_TIMING=1`; the median of the engine time (`[RM timing]
+total`), divided by the number of events, is the figure reported, with
+each phase's share.
+
+```bash
+python3 harness/perf_baseline.py --ref-driver build/reference-<sha>/rm_driver
+NFSIM_BIN=... python3 harness/perf_baseline.py --nfsim \
+    --profile-driver build/profile/rm_driver
+```
+
+`--ref-driver` adds a second driver, such as the merge-base reference
+that `refactor_equivalence.py --build-ref` keeps, and the ratio.
+`--nfsim` adds NFsim with `-bscb` as a yardstick. `--profile-driver`
+takes a driver built with `-DRULEMONKEY_ENABLE_DEV_PROFILES=ON` and
+reports, per event, the (rule, molecule) visits, recounts,
+multi-molecule matches and changed counts from its `[incr_update
+profile]` block. `--models` narrows the list. The report goes to stdout
+and `build/perf_baseline.md`. The script never fails a build.
