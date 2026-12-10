@@ -251,12 +251,12 @@ static const char *const kPastTheDoubles =
 // returns B = 0 and A + B = 0 on every row after the first, with no error or
 // warning. The first output past the start is held to the same gate. An output
 // on the model's scale before it is the way round: CVODE's first step is sized
-// from that, and its steps grow from there. Not past a restart, though: an
-// event or a switch on the clock restarts CVODE, which sizes its first step
-// from the next output again, and a restart is not gated (as a model at rest
-// that one wakes is not).
+// from that, and its steps grow from there. An event or a switch on the clock
+// restarts CVODE, which sizes its first step from the next output again: the
+// same gate is applied there (refuse_a_restart_too_far).
 constexpr double kFarStartScales = 1e26;
-// A run whose start and first output both lie within this of 0 is not looked at.
+// A run whose start and first output both lie within this of 0 is not looked
+// at, nor a restart whose time and next target both do.
 constexpr double kFarStartFloor = 1e6;
 
 static double near_output(sunrealtype t, double out);
@@ -361,6 +361,53 @@ static void refuse_a_start_too_far(NetworkModel &model, const TimeSpec &times, N
                   "output point nearer the start, on the model's time scale, or end the run "
                   "sooner.",
                   t1, t0, scale);
+    throw TimeSpanOutOfReach(text);
+}
+
+// The same gate where CVODE starts afresh past the run's start: an event or a
+// switch on the clock restarts it (CVodeReInit), and cvHin sizes the first step
+// after it from the target it is handed next, no shorter than about 2e-14 of
+// the farther of the restart time and that target, as at the start. The start
+// is held to it above; a restart was not. A -> B at k = 1 with
+// `E1: at time > 2: A = 1`, over sample_times [0, 1, far/4, far/2, far], came
+// back A + B = 0 from t = far/4 at far = 1e60 and 1e200 with no error, where
+// the total is 1.865, and a model at rest that an event or a switch wakes at
+// t = 10 came back 0 over (0, 1e100), where the start has no time scale to
+// read. Asked before each CVode call that will take CVODE's first step since
+// its (re)init, with the time scale read at the state the run restarts from;
+// a run whose times all lie within kFarStartFloor of 0 is not looked at, so
+// it pays one comparison a call. On main, every silently wrong case of these
+// lay past 1e46 time scales; CVODE fails loudly from about 1e18 of them after
+// a restart, and those inside the gate are left to it.
+static void refuse_a_restart_too_far(void *cvode_mem, NetworkModel &model, N_Vector y, double tout,
+                                     double rtol, double atol, const std::vector<double> &atol_v) {
+    sunrealtype tn = 0.0;
+    if (CVodeGetCurrentTime(cvode_mem, &tn) != CV_SUCCESS)
+        return;
+    const double t = static_cast<double>(tn);
+    const double reach = std::max(std::fabs(t), std::fabs(tout));
+    if (!(reach > kFarStartFloor))
+        return;
+    long steps = 0;
+    if (CVodeGetNumSteps(cvode_mem, &steps) != CV_SUCCESS || steps != 0)
+        return;
+    // None, or a rate that is not finite, which the run reports itself: left
+    // to the run.
+    const double scale =
+        model_time_scale(model, t, N_VGetArrayPointer(y), static_cast<std::size_t>(N_VGetLength(y)),
+                         rtol, atol, atol_v);
+    if (!(scale > 0.0) || !(reach > kFarStartScales * scale))
+        return;
+    char text[640];
+    std::snprintf(text, sizeof(text),
+                  "An ODE run that restarts CVODE at t = %.6g (at an event or a switch on the "
+                  "clock) and next asks it for t = %.6g asks for a first step too long for its "
+                  "model: the model changes on a time scale of about %.3g (how fast its rates "
+                  "change along its path at the restart), and CVODE's first step is no shorter "
+                  "than about 2e-14 of the farther of those times, so the run fails or loses a "
+                  "species' change. Add an output point nearer the restart, on the model's time "
+                  "scale, or end the run sooner.",
+                  t, tout, scale);
     throw TimeSpanOutOfReach(text);
 }
 
@@ -24778,6 +24825,7 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                 if (one_normal_step) {
                     CVodeSetMaxNumSteps(cvode_mem, 1);
                 }
+                refuse_a_restart_too_far(cvode_mem, model, y, look_tout, rtol, atol, atol_v);
                 flag = CVode(cvode_mem, look_tout, y, &t_ret,
                              (one_step || first_alone) ? CV_ONE_STEP : CV_NORMAL);
                 if (flag >= 0)

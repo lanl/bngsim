@@ -275,7 +275,8 @@ _CODES = (
         "spans more than the largest double, or CVODE's step, or its clock (t + h), "
         "passed it before the run ended, or the run starts so far from t = 0 that the "
         "doubles there are too far apart for CVODE to follow its model, or its first "
-        "output point is so far out that CVODE's first step, sized from it, is too long "
+        "output point, or the next one after an event or a switch on the clock restarts "
+        "CVODE, is so far out that CVODE's first step, sized from it, is too long "
         "for its model, or an output point lies nearer the time the run stands at than "
         "CVODE integrates over, where the model moves. Whether a run gets there can turn "
         "on the model and its values.",
