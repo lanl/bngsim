@@ -1,5 +1,5 @@
 ---
-summary: "How to install BNGsim: the wheels, a source build, SuiteSparse/KLU for large models, and the optional extras (BNGL, Antimony, pandas, HDF5, libRoadRunner)."
+summary: "How to install BNGsim: the wheels, Binder notebooks and Docker images that need no install, a source build, SuiteSparse/KLU for large models, and the optional extras (BNGL, Antimony, pandas, HDF5, libRoadRunner)."
 ---
 
 # Installation
@@ -27,6 +27,25 @@ publishes no wheel for it (see the Antimony version note below).
 
 See [`SUPPORT_MATRIX.md`](https://github.com/lanl/bngsim/blob/HEAD/SUPPORT_MATRIX.md) for the full platform × Python ×
 backend matrix, what each optional extra activates, and the release checklist.
+
+## In a browser or a container, with nothing to install
+
+To try BNGsim in a web browser with nothing installed, use the Binder notebooks
+that Michael Mendy ([@Montana](https://github.com/Montana)) maintains in
+[Montana/bngsim-docker](https://github.com/Montana/bngsim-docker#for-teachers).
+The launch badge in that section opens JupyterLab on
+[mybinder.org](https://mybinder.org), a free public service, with BNGsim and
+BioNetGen installed and a short tour and four lessons ready to run. A Binder
+session is temporary: nothing is kept when it ends, and the first launch can
+take a few minutes.
+
+The same repository has Docker images that run BNGsim on a machine with Docker.
+To build an image of your own instead, see
+[Minimal container images](#minimal-container-images) for the two system
+packages a slim base image leaves out.
+
+Both are maintained outside this project, so they may run an earlier release of
+BNGsim than the latest one.
 
 ## From source
 
