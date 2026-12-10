@@ -299,34 +299,58 @@ class ExprTkEvaluator : public ExpressionEvaluator {
 //
 // Nothing is shared with any other evaluator, as for ExprTkEvaluator, and one
 // thread uses it at a time.
-class ExprTkDualEvaluator {
+//
+// A template over the dual it evaluates on, D, for the two there are: a Dual
+// (ExprTkDualEvaluator), and a LeadDual, which holds a leading term as well
+// (ExprTkLeadDualEvaluator, issue #2279).
+template <class D> class BasicExprTkDualEvaluator {
   public:
-    ExprTkDualEvaluator();
-    ~ExprTkDualEvaluator();
-    ExprTkDualEvaluator(const ExprTkDualEvaluator &) = delete;
-    ExprTkDualEvaluator &operator=(const ExprTkDualEvaluator &) = delete;
+    BasicExprTkDualEvaluator();
+    ~BasicExprTkDualEvaluator();
+    BasicExprTkDualEvaluator(const BasicExprTkDualEvaluator &) = delete;
+    BasicExprTkDualEvaluator &operator=(const BasicExprTkDualEvaluator &) = delete;
 
     // Bind `name` to `addr`, under the key ExprTkEvaluator::try_define_variable
     // registers it with. False where that key is taken or no symbol, as there.
-    bool try_define_variable(const std::string &name, Dual *addr);
+    bool try_define_variable(const std::string &name, D *addr);
 
     // A zero-argument function, as ExprTkEvaluator::define_function registers
     // a table's `tfun_<name>`. False where the name is taken.
-    bool define_function(const std::string &name, std::function<Dual()> fn);
+    bool define_function(const std::string &name, std::function<D()> fn);
 
     // Compile text an ExprTkEvaluator preprocessed. Throws std::runtime_error
     // where it does not compile here (a name this evaluator was not given).
     int compile_preprocessed(const std::string &preprocessed_expr);
 
-    Dual evaluate(int expr_id);
+    D evaluate(int expr_id);
 
     // time() reads this, with the derivative it holds.
-    void set_time_ptr(Dual *time_addr);
+    void set_time_ptr(D *time_addr);
 
   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+// The members, for each of the two: specializations, defined in expression.cpp
+// as ordinary functions (see there for why they are not instantiated).
+#define BNGSIM_DUAL_EVALUATOR(D)                                                                   \
+    template <> BasicExprTkDualEvaluator<D>::BasicExprTkDualEvaluator();                           \
+    template <> BasicExprTkDualEvaluator<D>::~BasicExprTkDualEvaluator();                          \
+    template <>                                                                                    \
+    bool BasicExprTkDualEvaluator<D>::try_define_variable(const std::string &name, D *addr);       \
+    template <>                                                                                    \
+    bool BasicExprTkDualEvaluator<D>::define_function(const std::string &name,                     \
+                                                      std::function<D()> fn);                      \
+    template <>                                                                                    \
+    int BasicExprTkDualEvaluator<D>::compile_preprocessed(const std::string &preprocessed_expr);   \
+    template <> D BasicExprTkDualEvaluator<D>::evaluate(int expr_id);                              \
+    template <> void BasicExprTkDualEvaluator<D>::set_time_ptr(D *time_addr);
+BNGSIM_DUAL_EVALUATOR(Dual)
+BNGSIM_DUAL_EVALUATOR(LeadDual)
+#undef BNGSIM_DUAL_EVALUATOR
+using ExprTkDualEvaluator = BasicExprTkDualEvaluator<Dual>;
+using ExprTkLeadDualEvaluator = BasicExprTkDualEvaluator<LeadDual>;
 
 // ─── Reserved names introspection ────────────────────────────────────────────
 struct ReservedNames {

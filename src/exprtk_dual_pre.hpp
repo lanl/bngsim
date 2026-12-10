@@ -14,7 +14,11 @@ namespace exprtk {
 namespace details {
 // The truth of a condition, as ExprTk reads a double's: not equal to 0, which
 // meets a tie at a condition of exactly 0 that moves.
-inline bool is_true(const bngsim::Dual &v) { return bngsim::Dual(0.0) != v; }
-inline bool is_false(const bngsim::Dual &v) { return bngsim::Dual(0.0) == v; }
+template <bool L> inline bool is_true(const bngsim::BasicDual<L> &v) {
+    return bngsim::BasicDual<L>(0.0) != v;
+}
+template <bool L> inline bool is_false(const bngsim::BasicDual<L> &v) {
+    return bngsim::BasicDual<L>(0.0) == v;
+}
 } // namespace details
 } // namespace exprtk

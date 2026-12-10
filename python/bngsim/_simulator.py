@@ -15390,8 +15390,12 @@ class SteadyStateResult:
         Whether the system can rest on the returned root (issue #78), from the
         eigenvalues of the Jacobian restricted to the species the Newton polish
         solved for: ``"stable"`` (every eigenvalue in the closed left half-plane),
-        ``"undetermined"`` (the certificate declined — more than 512 unknowns, or
-        a Jacobian whose spectrum it could not compute), or ``"unstable"``.
+        ``"undetermined"`` (the certificate declined — more than 512 unknowns, a
+        root where a rate law changes branch and the Jacobians from its two
+        sides give different verdicts, as at ``abs(S)`` or ``sqrt(S*S)`` with
+        S = 0 at an unstable root (issue #2279), or a Jacobian whose spectrum it
+        could not compute), or
+        ``"unstable"``.
         ``""`` when the result came from integration, which needs no certificate:
         a trajectory cannot come to rest on an unstable equilibrium. (A polish
         can put the state on one, which a run from it then does not leave, so
@@ -15421,6 +15425,7 @@ class SteadyStateResult:
         whenever the certificate computed a spectrum, whatever it concluded;
         empty (shape ``(0,)``) when it did not: an integration result, or a
         root it declined on before the eigensolver — more than 512 unknowns, a
+        change of branch whose two sides give different verdicts, a
         solver failure — which is every ``"undetermined"`` except an all-zero
         spectrum, reported as-is. Compare against
         ``numpy.linalg.eigvals(model.jacobian(ss.concentrations))`` to see the
