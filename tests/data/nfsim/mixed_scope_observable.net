@@ -1,0 +1,17 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 k           1e-3  # Constant
+end parameters
+begin functions
+    1 _R1_local1() (k*(Aon+0))
+end functions
+begin species
+    1 A(s~0) 1000
+    2 A(s~1) 500
+end species
+begin reactions
+    1 1 2 _R1_local1 #R1
+end reactions
+begin groups
+    1 Aon                  2
+end groups

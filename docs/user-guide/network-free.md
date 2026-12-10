@@ -104,7 +104,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 | A function that reads `time()` | refused | runs |
 | A table function indexed by time | runs, except inside a function with an argument | runs |
 | `Arrhenius` (energy) rate law | refused | runs, with limits (below) |
-| A function with an argument that reads an observable outside it | refused (below) | runs |
+| A function with an argument that reads an observable outside it | refused (below) | runs, except one that reads the same observable through its tag too (below) |
 | A Michaelis-Menten law, or a local function read on one molecule (`A%x()`), on a whole-complex deletion that may match twice in a complex | refused (below) | runs |
 | `MatchOnce` on a reactant the rule acts on that may match twice in a complex | runs | refused (below) |
 | A local function tagged on a molecule the rule does not change, where a complex may hold two such molecules for one place the rule acts | refused (below) | refused (below) |
@@ -302,6 +302,13 @@ product of tags in two reactants not written as a `FunctionProduct`, and on a
 `FunctionProduct` with both tags in one reactant, a factor of two tags, or a
 factor of none. It runs `fA(x)*fB(y)` with both tags in one reactant at the
 network's rate.
+
+**An observable read through a tag and bare in one function.** In
+`f(x) = k*(Aon + Aon(x))`, BioNetGen's network reads the bare `Aon` as the
+system-wide count. RuleMonkey reads both at the tagged molecule: on
+`A%x(s~0) -> A%x(s~1) f(x)` that is 0, so the rule never fired (500 A's on at
+t = 1, where the network gives 1037.2), with only a warning. bngsim refuses
+such a function on RuleMonkey.
 
 **A component with two bonds.** BioNetGen allows a component more than one
 bond (`A(b!1!2)`), and a rule whose reactant does not write a component free,

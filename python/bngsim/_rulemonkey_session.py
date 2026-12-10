@@ -50,6 +50,34 @@ def warn_rulemonkey_diagnostics(core: Any, stacklevel: int = 1) -> None:
         )
 
 
+#: The warning RuleMonkey gives for a function that reads one observable both
+#: through its tag and bare, as in ``k*(Aon + Aon(x))``
+#: (third_party/rulemonkey/cpp/rulemonkey/simulator.cpp). RuleMonkey reads both
+#: at the tagged molecule, so the bare read is not the system-wide count the
+#: network reads: the rule of tests/data/nfsim/mixed_scope_observable never
+#: fired (Aon 500.0 at t = 1, where the network gives 1037.2).
+_RULEMONKEY_MIXED_SCOPE = "is referenced both applied to the function's tag and bare"
+
+
+def refuse_rulemonkey_mixed_scope(core: Any) -> None:
+    """Raise :class:`ModelError` if RuleMonkey, loading *core*'s XML, reported a
+    function that reads one observable both through its tag and bare. It runs
+    such a function wrong, with only a warning."""
+    found = [
+        m.removeprefix("Function/Expression: ")
+        for m in core.unsupported_warnings()
+        if _RULEMONKEY_MIXED_SCOPE in m
+    ]
+    if not found:
+        return
+    raise ModelError(
+        "RuleMonkey (method='rm' / 'nf_exact') cannot run a function that reads one "
+        "observable both through its tag and bare: "
+        + " ".join(found)
+        + " Simulate the network BNG2.pl generates with method='ode' or method='ssa'."
+    )
+
+
 #: The start of the message the core raises when RuleMonkey refuses a model at
 #: load (src/rulemonkey_simulator.cpp, reject_unsupported_errors).
 _RULEMONKEY_REFUSAL = "RuleMonkey cannot honor this BNG XML"
@@ -193,6 +221,7 @@ class RuleMonkeySession:
                 self._core = load_rulemonkey(RuleMonkeySimulator, rm_xml)
         else:
             self._core = load_rulemonkey(RuleMonkeySimulator, self._xml_path)
+        refuse_rulemonkey_mixed_scope(self._core)
         warn_rulemonkey_diagnostics(self._core, stacklevel=2)
         if molecule_limit is not None:
             self._core.set_molecule_limit(int(molecule_limit))

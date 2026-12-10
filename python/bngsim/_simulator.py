@@ -1711,7 +1711,11 @@ class Simulator:
                 rulemonkey_clock,
             )
             from bngsim._network_free_params import xml_parameter_names, xml_seed_species
-            from bngsim._rulemonkey_session import load_rulemonkey, warn_rulemonkey_diagnostics
+            from bngsim._rulemonkey_session import (
+                load_rulemonkey,
+                refuse_rulemonkey_mixed_scope,
+                warn_rulemonkey_diagnostics,
+            )
 
             refuse_rulemonkey_compartments(xml_path)
             refuse_context_tags(xml_path, "rulemonkey")
@@ -1734,6 +1738,7 @@ class Simulator:
                     self._sim = load_rulemonkey(RuleMonkeySimulator, rm_xml)
             else:
                 self._sim = load_rulemonkey(RuleMonkeySimulator, xml_path)
+            refuse_rulemonkey_mixed_scope(self._sim)
             self._xml_param_names = xml_parameter_names(xml_path)
             self._xml_seed_species = xml_seed_species(xml_path)
             self._xml_stop_names = _xml_stop_names(xml_path)
