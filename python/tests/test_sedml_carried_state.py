@@ -293,6 +293,15 @@ CASES = {
     # amounts and the clock it had before the scan, not its last point's.
     "a-parallel-scan-then-a-run": f"{PARALLEL_SCAN.format(reset=1)}\n{RUN}",
     "a-parallel-scan-then-a-continued-run": f"{PARALLEL_SCAN.format(reset=0)}\n{CONTINUED}",
+    "a-parallel-scan-over-two-processes-then-a-run": (
+        f"{PARALLEL_SCAN.format(reset=1).replace('num_cores=>1', 'num_cores=>2')}\n"
+        'setParameter("kr",2)\n'
+        f"{CONTINUED}"
+    ),
+    # A scan saves the state before it as "SCAN" (BNGAction.pm).
+    "a-reset-to-the-state-a-scan-saved": (
+        f'{RUN}\n{SCAN.format(reset=0)}\nresetConcentrations("SCAN")\n{RUN}'
+    ),
     # From the initial state, as a derived model: computeChange for each.
     "an-add-and-an-expression-before-the-first-run": (
         f'addConcentration("A()",25)\nsetConcentration("B()","A0/4")\n{RUN}\n{RUN}'
@@ -359,6 +368,12 @@ def test_parallel_batches_that_continue_are_said(tmp_path):
         tmp_path, BIFURCATE.replace("t_end=>1", "parallel=>1,num_cores=>1,t_end=>1")
     )
     assert any("parallel=>1" in m and "batches" in m for m in said), said
+
+
+def test_a_reset_to_the_state_a_bifurcate_saved_is_said(tmp_path):
+    # Its sweep down saves "SCAN" where the sweep up ended, inside the experiment.
+    *_, said = _export(tmp_path, f'{RUN}\n{BIFURCATE}\nresetConcentrations("SCAN")\n{RUN}')
+    assert any('"SCAN"' in m and "bifurcate" in m for m in said), said
 
 
 def test_the_standard_elements_alone_read_back_as_the_experiments(tmp_path):

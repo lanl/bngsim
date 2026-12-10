@@ -504,7 +504,10 @@ def _parallel_problems(exp: Experiment) -> list[str]:
     if "parallel" not in exp.extra:
         return []
     raw = exp.extra["parallel"]
-    if _num_or(raw, None) not in (0, 1):
+    value = _num_or(raw, None)
+    if value is None:
+        return []  # Perl's == reads text that is not a number as 0: a serial scan
+    if value not in (0, 1):
         # BNG2.pl runs the points serially for 0 and forked for 1, and for any
         # other value runs none, then fails to read their output.
         return [f"parallel=>{raw}: BNG2.pl runs a scan's points only for 0 or 1"]
@@ -514,9 +517,8 @@ def _parallel_problems(exp: Experiment) -> list[str]:
     if cores is None:
         # BNGAction.pm divides the points by num_cores: "Illegal division by zero".
         return ["parallel=>1 needs num_cores; BNG2.pl aborts without it"]
+    # BNG2.pl does not evaluate it: text that is not a number divides as 0.
     n = _num_or(cores, None)
-    if isinstance(cores, str) and n is None:
-        return []  # an expression: the replay evaluates it in the model
     if n is None or n < 1 or not float(n).is_integer():
         return [f"num_cores=>{cores}: BNG2.pl needs a whole number of processes, 1 or more"]
     return []
@@ -1167,12 +1169,10 @@ class _Runner:
         self.saved_conc["SCAN"] = (self._state(), dict(self.symbolic))
         if not _parallel_of(exp):
             return self._scan_points(exp, parameter, values, reset=reset)
-        cores = self._number(exp, "num_cores")
-        if cores is None or cores < 1 or not float(cores).is_integer():
-            raise ConversionError(
-                f"{_describe(exp)}: num_cores=>{exp.extra.get('num_cores')}: BNG2.pl needs "
-                "a whole number of processes, 1 or more"
-            )
+        from bngsim.convert._protocol import _num_or
+
+        # _check_runnable refused any other: a whole number, 1 or more.
+        cores = _num_or(exp.extra.get("num_cores"), 1.0)
         batch = max(1, math.ceil(len(values) / int(cores)))
         before = (
             self._state(),

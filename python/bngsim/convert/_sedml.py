@@ -2451,7 +2451,7 @@ def write_sedml_protocol(
             "experiments were parsed from the .bngl)"
         )
     targets = _SbmlTargets(sbml if sbml is not None else model_source, model)
-    writer = _ProtocolWriter(_parallel_scans_put_back(protocol), targets, model_source)
+    writer = _ProtocolWriter(_scan_states_written(protocol), targets, model_source)
     # The annotation holds the protocol as given, which a replay runs exactly.
     writer.annotate(protocol)
     text = writer.write()
@@ -2460,14 +2460,34 @@ def write_sedml_protocol(
     return text
 
 
+def _resets_to(steps, label: str) -> bool:
+    """Whether *steps* reset the concentrations to *label* before saving it again."""
+    from bngsim.convert._protocol import Experiment, StateChange
+
+    for step in steps:
+        if isinstance(step, Experiment) and step.is_scan and label == "SCAN":
+            return False  # the next scan saves it again
+        if isinstance(step, StateChange) and (step.label or "DEFAULT") == label:
+            if step.kind == "reset_concentrations":
+                return True
+            if step.kind == "save_concentrations":
+                return False
+    return False
+
+
 #: The label of the state a ``parallel=>1`` scan puts back, which no BNGL
 #: action can name (a label is a word there).
 _PARALLEL_LABEL = "__parallel_scan_{}"
 
 
-def _parallel_scans_put_back(protocol):
-    """*protocol* with each ``parallel=>1`` scan that a run follows between a
-    save of the state before it and a reset to that state after it.
+def _scan_states_written(protocol):
+    """*protocol* with the states BNG2.pl's scans save and put back as steps
+    SED-ML's elements can be written from.
+
+    A ``parameter_scan`` saves the state before it as ``"SCAN"``, which a later
+    ``resetConcentrations("SCAN")`` goes back to: that save is written as a
+    step before the scan. Each ``parallel=>1`` scan that a run follows goes
+    between a save of the state before it and a reset to that state after it.
 
     BNG2.pl runs such a scan's points in forked processes, and its own model
     keeps the parameter, the amounts and the clock it had before the scan
@@ -2490,6 +2510,20 @@ def _parallel_scans_put_back(protocol):
             out.append(step)
             continue
         i += 1
+        if step.is_scan and _resets_to(steps[k + 1 :], "SCAN"):
+            # BNG2.pl's parameter_scan saves the state before it as "SCAN"
+            # (BNGAction.pm), which a later resetConcentrations("SCAN") reads.
+            if step.is_bifurcation:
+                # Its sweep down saves again, where the sweep up ended.
+                warnings.warn(
+                    f'experiment {i} is a bifurcate, whose sweep down saves the state as "SCAN" '
+                    'where its sweep up ended, and a later resetConcentrations("SCAN") goes '
+                    "back to it, which SED-ML cannot say; the bngsim annotation holds it",
+                    ConversionWarning,
+                    stacklevel=3,
+                )
+            else:
+                out.append(StateChange(kind="save_concentrations", label="SCAN"))
         if not _parallel_of(step):
             out.append(step)
             continue

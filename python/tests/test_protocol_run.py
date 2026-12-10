@@ -327,6 +327,32 @@ def test_a_parallel_scan_bng2_cannot_run_is_refused(tmp_path, extra, why):
         _run(tmp_path, _PSCAN.format(extra), allow_lossy=True)
 
 
+def test_a_parallel_value_perl_reads_as_0_is_a_serial_scan(tmp_path):
+    # BNG2.pl compares parallel with ==, which reads text as 0.
+    out = _run(tmp_path, _SCAN.format(',parallel=>"yes"'), _sim(1))
+    assert _a(out[1].result)[-1] == pytest.approx(100 * math.exp(-2), rel=RTOL)
+
+
+def test_a_num_cores_that_is_not_a_number_is_refused_before_anything_runs(tmp_path):
+    # BNG2.pl divides by it as written, and text divides as 0.
+    with pytest.raises(ConversionError, match="whole number of processes"):
+        _run(tmp_path, _sim(1), _PSCAN.format(',num_cores=>"kp"'))
+
+
+def test_a_continued_parallel_scan_parses_where_each_batch_starts(tmp_path):
+    # One point per process: each starts at the model time, as the parse
+    # carries it, so a strict parse has nothing to refuse.
+    scan = _PSCAN.format(',num_cores=>3,"continue"=>1').replace('"continue"', "continue")
+    spec = _spec(_sim(0.5), scan)
+    assert spec.experiments[1].t_span[0] == pytest.approx(0.5)
+    out = bngsim.run_protocol(_model(tmp_path), _spec("generate_network()", _sim(0.5), scan))
+    assert [r.time[0] for r in out[1].scan_results] == pytest.approx([0.5, 0.5, 0.5])
+    # Two processes: the batch [1, 3] has a point that starts where 1 left off.
+    two = scan.replace("num_cores=>3", "num_cores=>2")
+    with pytest.raises(ConversionError, match="each batch's first point starts"):
+        _spec(_sim(0.5), two)
+
+
 def test_a_parallel_value_bng2_runs_no_points_for_is_refused(tmp_path):
     # BNG2.pl runs points for parallel=>0 or 1 only, then cannot read their output.
     with pytest.raises(ConversionError, match=r"parallel=>2: BNG2.pl runs .* only for 0 or 1"):

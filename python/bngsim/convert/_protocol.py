@@ -2131,14 +2131,21 @@ def _build_experiment(
                 scan_min, scan_max, scan_points = run[0], run[-1], len(run)
         # Each point is a run from the model time, which the first point moves.
         later = 0.0 if nf else after
+        first = "its first point starts"
+        points = scan_points or 0
         if _num_or(args.get("parallel"), 0.0) == 1:
-            # BNG2.pl runs the points in forked processes, and its own clock
-            # stays where it was before the scan (issue #2261).
+            # BNG2.pl runs the points in forked processes, in batches of
+            # consecutive points, and its own clock stays where it was before
+            # the scan (issue #2261): each batch's first point starts there.
             after = model_time
-        if from_model_time and (scan_points or 0) > 1 and later != t_start:
+            cores = _num_or(args.get("num_cores"), None)
+            if cores is not None and cores >= 1 and points:
+                points = math.ceil(points / int(cores))
+            first = "each batch's first point starts"
+        if from_model_time and points > 1 and later != t_start:
             moved = "an unknown time" if later is None else f"{later:g}"
             time_reasons.append(
-                f"its first point starts at the model time, {t_start:g}, and the others "
+                f"{first} at the model time, {t_start:g}, and the others "
                 f"at {moved}, where that point leaves it; carried as starting at {t_start:g}"
             )
         return (
