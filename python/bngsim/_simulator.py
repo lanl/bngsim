@@ -12513,11 +12513,13 @@ class Simulator:
             an unstable one: what :meth:`steady_states` enumerates roots with.
             A ``$``-fixed species is then left out of the unknowns, whose
             Newton system it would make singular. Such a solve is accepted
-            under ``tol`` where KINSOL ends, and where that is more than one
-            tolerance short of the root (a ``newton_distance`` above 1, up to
-            512 unknowns) it is solved once more from there and the nearer
-            answer kept (issue #1730). Default ``True``, the two-tier solver
-            of :meth:`steady_state`.
+            under ``tol`` where KINSOL ends. Under ``criterion="scaled"``,
+            where that is more than one tolerance short of the root (a
+            ``newton_distance`` above 1, up to 512 unknowns), it is solved
+            once more from there, and the second answer is kept if it is
+            within tolerance of its root or nearer than the first (issue
+            #1730). Default ``True``, the two-tier solver of
+            :meth:`steady_state`.
         certify : bool or "start"
             With ``newton_burst=False``, ``False`` skips the stability
             certificate, a dense eigendecomposition of the reduced Jacobian,

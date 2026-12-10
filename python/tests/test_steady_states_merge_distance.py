@@ -284,7 +284,7 @@ def test_no_draw_of_the_switch_is_accepted_short_of_its_root(tmp_path, monkeypat
     roots = _steady_states(sim, seed=0)
     ((starts, draws),) = [b for b in batches if len(b[1]) == 200]
     # The witness: the start that stopped short is one of the draws.
-    assert np.any(np.all(starts == np.asarray(_SHORT_START), axis=1))
+    assert np.any(np.all(np.isclose(starts, _SHORT_START, rtol=1e-9, atol=0.0), axis=1))
     assert not [r.newton_distance for r in draws if r.converged and r.newton_distance > 1.0]
     assert len(roots) == 3, roots
     assert np.sort(roots.states[:, 1]) / 1e-9 == pytest.approx([x for x, _ in ROOTS], rel=1e-6)
