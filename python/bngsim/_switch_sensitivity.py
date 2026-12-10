@@ -8386,6 +8386,8 @@ def _syntax_tree(expr: str) -> ast.Expression | None:
     }
     cmps = {"<": ast.Lt, "<=": ast.LtE, ">": ast.Gt, ">=": ast.GtE}
 
+    _LITERALS = {"True": True, "False": False, "None": None}
+
     def sym_name(name: str) -> str:
         return _alias_keyword_param(name) if name in kw_alias else name
 
@@ -8408,6 +8410,8 @@ def _syntax_tree(expr: str) -> ast.Expression | None:
         if isinstance(n, Const):
             return ast.Name(id=n.name, ctx=ast.Load()), False
         if isinstance(n, Sym):
+            if n.name in _LITERALS:
+                return ast.Constant(_LITERALS[n.name]), False
             return ast.Name(id=sym_name(n.name), ctx=ast.Load()), False
         if isinstance(n, Time):
             return ast.Name(id=_TIME_SYM, ctx=ast.Load()), False
@@ -8478,7 +8482,17 @@ def _syntax_tree(expr: str) -> ast.Expression | None:
 
     try:
         body = as_value(fold(parse_for_sympy(expr, symbols=_BOOL_CONST_SYMBOLS), combine))  # type: ignore[arg-type]
-        return ast.fix_missing_locations(ast.Expression(body=body))
+        root = ast.Expression(body=body)
+        # Set source locations iteratively (ast.fix_missing_locations is
+        # recursive and overflows on 3,000-term sums).
+        stack: list[ast.AST] = [root]
+        while stack:
+            cur = stack.pop()
+            if "lineno" in cur._attributes:
+                cur.lineno = 1  # type: ignore[attr-defined]
+                cur.col_offset = 0  # type: ignore[attr-defined]
+            stack.extend(ast.iter_child_nodes(cur))
+        return root
     except Exception:  # noqa: BLE001 - not an expression this reads
         return None
 
@@ -9227,7 +9241,7 @@ _CONTINUOUS_CALLS = frozenset(
 
 
 def _only_bends(
-    tree: ast.Expression,
+    tree: ast.Expression | None,
     values: Mapping[str, float],
     clocks: AbstractSet[str],
     asked: AbstractSet[str],
@@ -9258,6 +9272,8 @@ def _only_bends(
     not a comparison, a condition of more than two branches, a comparison
     outside a condition, and anything this does not read, is not proved.
     """
+    if tree is None:
+        return False
     order, facts = _facts_of_tree(tree, values, clocks, asked)
 
     def whole(power: _Facts) -> bool:

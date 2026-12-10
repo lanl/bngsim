@@ -210,7 +210,7 @@ class TestTheEmittedDerivative:
         assert entries, "no log-bearing Jacobian entry emitted"
         for entry in entries:
             assert "1.0/" not in entry
-            assert "?" in entry and "== 0.0" in entry
+            assert "?" in entry and "==0.0" in entry
 
     def test_the_sensitivity_rhs_is_finite_at_the_singularity(
         self, log_sens_net, tmp_path, monkeypatch

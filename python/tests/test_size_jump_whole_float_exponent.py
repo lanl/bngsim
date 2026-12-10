@@ -107,7 +107,7 @@ def test_the_triggers_keep_the_power_as_written():
     as the model spells it."""
     xml = _sbml(*_power_and_expansion(_ci("S"), 2, 25))
     triggers = bngsim.Model.from_sbml_string(xml)._core.event_trigger_sources()
-    assert all("^(2.0)" in t for t in triggers), triggers
+    assert all("^2.0" in t for t in triggers), triggers
 
 
 def test_a_power_beside_its_expansion_at_one_run_constant():

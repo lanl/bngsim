@@ -307,8 +307,8 @@ def test_the_native_jacobian_still_takes_the_rewrite(tmp_path):
         jac._native_per_observable_terms, jac.differentiate_rate_law = native, symbolic
     assert calls == {"native": 1, "sympy": 0}
     ((obs, text),) = out[0]
-    assert text.startswith(f"if(({obs} > 0) or (h <= 0) or (h >= 1), ")
-    assert text.endswith(", 0)")
+    assert text.startswith(f"if(({obs}>0)||(h<=0)||(h>=1),")
+    assert text.endswith(",0)")
 
 
 def _hill_function(model) -> str:
@@ -447,11 +447,9 @@ def test_the_guard_differentiates_to_the_guarded_derivative(spelling):
         {"k", "K", "h"},
     )
     inner = sat.emit_exprtk(plain["S"])
-    assert sat.emit_exprtk(guarded["S"]) == f"if((S > 0) or (h <= 0) or (h >= 1), {inner}, 0)"
+    assert sat.emit_exprtk(guarded["S"]) == f"if((S>0)||(h<=0)||(h>=1),{inner},0)"
     c = sat.emit_c(guarded["S"], {"S": "y[0]", "k": "p[0]", "K": "p[1]", "h": "p[2]"}.get)
-    assert c.startswith("(((y[0] > 0.0) || (p[2] <= 0.0) || (p[2] >= 1.0)) ? (") and c.endswith(
-        ") : 0.0)"
-    )
+    assert c.startswith("(((y[0]>0.0)||(p[2]<=0.0)||(p[2]>=1.0)) ? (") and c.endswith(") : (0.0))")
 
 
 def test_the_writers_carry_it(tmp_path):
@@ -475,7 +473,7 @@ def test_the_writers_carry_it(tmp_path):
     )
     assert native is not None
     assert sat.emit_exprtk(native["__bngsim_net_rewrite_obs_r1_1"]).startswith(
-        "if((__bngsim_net_rewrite_obs_r1_1 > 0) or (h <= 0) or (h >= 1), "
+        "if((__bngsim_net_rewrite_obs_r1_1>0)||(h<=0)||(h>=1),"
     )
 
 
