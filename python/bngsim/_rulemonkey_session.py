@@ -54,19 +54,32 @@ def warn_rulemonkey_diagnostics(core: Any, stacklevel: int = 1) -> None:
 #: load (src/rulemonkey_simulator.cpp, reject_unsupported_errors).
 _RULEMONKEY_REFUSAL = "RuleMonkey cannot honor this BNG XML"
 
+#: The starts of the messages RuleMonkey's XML reader raises for a file it
+#: will not read (third_party/rulemonkey/cpp/rulemonkey/simulator.cpp): a
+#: construct it does not run, such as a component with two bonds
+#: (``A(b!1!2)``), or XML that is malformed.
+_RULEMONKEY_XML_ERRORS = ("XML: ", "XML parse error: ")
+
 
 def load_rulemonkey(core_cls: Any, xml_path: str) -> Any:
     """``core_cls(xml_path)``, with RuleMonkey's refusal of a model it cannot
-    run, such as a ``MatchOnce`` reactant a complex may hold twice, raised as
-    the :class:`ModelError` bngsim's own refusals are: a traceback-free error
-    with code ``model.error`` from the command line. Any other failure is
-    raised as it was."""
+    run, such as a ``MatchOnce`` reactant a complex may hold twice or a
+    component with two bonds, raised as the :class:`ModelError` bngsim's own
+    refusals are: a traceback-free error with code ``model.error`` from the
+    command line. Any other failure is raised as it was."""
     try:
         return core_cls(xml_path)
     except RuntimeError as e:
-        if isinstance(e, BngsimError) or not str(e).startswith(_RULEMONKEY_REFUSAL):
+        if isinstance(e, BngsimError):
             raise
-        raise ModelError(str(e)) from e
+        message = str(e)
+        if message.startswith(_RULEMONKEY_REFUSAL):
+            raise ModelError(message) from e
+        if message.startswith(_RULEMONKEY_XML_ERRORS):
+            raise ModelError(
+                f"RuleMonkey cannot read this BNG XML: {message.removeprefix('XML: ')}"
+            ) from e
+        raise
 
 
 def _require_whole_state(path: str | Path) -> None:
@@ -160,13 +173,11 @@ class RuleMonkeySession:
         from bngsim._network_free_checks import (
             refuse_context_tags,
             refuse_rulemonkey_compartments,
-            refuse_rulemonkey_two_tag_functions,
             rulemonkey_clock,
         )
 
         refuse_rulemonkey_compartments(self._xml_path)
         refuse_context_tags(self._xml_path, "rulemonkey")
-        refuse_rulemonkey_two_tag_functions(self._xml_path)
         # The functions that read the clock, for which a segment's labels must
         # be the session clock (see simulate). Where the model reads it through
         # its functions alone, the core reads it as time() + __bngsim_t0, set

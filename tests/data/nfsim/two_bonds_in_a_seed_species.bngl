@@ -1,0 +1,31 @@
+# A seed species with two bonds on one component, A(b!1!2). RuleMonkey holds
+# one bond per component, and 3.14.1 refuses such a species when it reads the
+# XML. 3.14.0 loaded it (here nothing acts on it, and the counts came out
+# right). D is there so that the network has a reaction.
+# Written with BioNetGen 2.9.5.
+begin model
+begin parameters
+  k 0.1
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+  C(a)
+  D()
+end molecule types
+begin seed species
+  A(b!1!2).B(a!1).C(a!2) 100
+  D() 100
+end seed species
+begin observables
+  Molecules Bb B(a!+)
+  Molecules Cb C(a!+)
+  Species BC B().C()
+  Molecules Dm D()
+end observables
+begin reaction rules
+  R1: D() -> 0 k
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

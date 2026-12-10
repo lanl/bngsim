@@ -1,0 +1,27 @@
+# An observable whose pattern gives one component two bonds, A(b!1!2), in a
+# model nothing else of which does. NFsim ended the Python process on it, with
+# exit code 0 and no error; RuleMonkey 3.14.1 refuses the pattern when it reads
+# the XML (3.14.0 ran it).
+# Written with BioNetGen 2.9.5.
+begin model
+begin parameters
+  k 1e-3
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+end molecule types
+begin seed species
+  A(b) 100
+  B(a) 100
+end seed species
+begin observables
+  Molecules AB  A(b!1).B(a!1)
+  Species   ABB A(b!1!2).B(a!1).B(a!2)
+end observables
+begin reaction rules
+  R1: A(b) + B(a) -> A(b!1).B(a!1) k
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

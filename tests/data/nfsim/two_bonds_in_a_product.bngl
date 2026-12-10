@@ -1,0 +1,28 @@
+# A rule whose product writes two bonds on one component, A(b!1!2). RuleMonkey
+# 3.14.0 ran it (AC 90.3 at t = 100 where the network gives 90.9); 3.14.1
+# refuses the pattern when it reads the XML. NFsim drops the rule, with a
+# message only its log holds (AC 0.0).
+# Written with BioNetGen 2.9.5.
+begin model
+begin parameters
+  k 1e-3
+end parameters
+begin molecule types
+  A(b)
+  B(a)
+  C(a)
+end molecule types
+begin seed species
+  A(b!1).B(a!1) 100
+  C(a) 100
+end seed species
+begin observables
+  Molecules AC A(b!+).C(a!+)
+  Species BC B().C()
+end observables
+begin reaction rules
+  R1: A(b!1).B(a!1) + C(a) -> A(b!1!2).B(a!1).C(a!2) k
+end reaction rules
+end model
+writeXML()
+generate_network({overwrite=>1})

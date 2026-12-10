@@ -2,12 +2,13 @@
 #
 # BNG2.pl writes the law fA(x)*fB(y) as one function of two tags. Its network
 # binds each A-B pair at fA*fB = 4k, so 1000 A's and 1000 B's leave
-# 1000 - 1000/(1 + 1000*4k*2) = 444.4 bound at t = 2. On bngsim main RuleMonkey
-# bound 282.5 (20 seeds), with no error. NFsim fails at run time: the two tags
-# are in different reactants. bngsim refuses R1 on method='rm';
-# two_tag_function_product, which writes the same law as
-# FunctionProduct("fA(x)","fB(y)"), runs on both engines.
-# Written with BioNetGen master f88f322 (2.9.5).
+# 1000 - 1000/(1 + 1000*4k*2) = 444.4 bound at t = 2. RuleMonkey 3.14.0 bound
+# 282.5 (20 seeds), with no error, and bngsim refused R1 on method='rm'.
+# RuleMonkey 3.14.1 splits the law into a factor for each reactant and binds
+# 441.3. NFsim fails at run time: the two tags are in different reactants.
+# two_tag_function_product writes the same law as
+# FunctionProduct("fA(x)","fB(y)"), which runs on both engines.
+# Written with BioNetGen 2.9.5.
 begin model
 begin parameters
   k  1e-4
