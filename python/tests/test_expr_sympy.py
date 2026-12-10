@@ -340,3 +340,202 @@ def test_clock_mode_preserves_mod_function_distinct_from_percent():
     assert pct == sp.Mod(t, p)
     assert fn == sp.Function("mod")(t, p)
     assert fn.func is sp.Function("mod")
+
+
+def test_float_zero_and_one_truth_coercions(tmp_path):
+    """SymPy's ``Float('0.0') != 0`` is True; ``as_truth`` and ``compare`` must
+    use exact numeric zero/one checks so ``if(0.0, ...)`` takes the false
+    branch and ``(x < 0) == 1.0`` folds like ``(x < 0) == 1``."""
+    x, k, a = sp.symbols("x k A")
+    assert es.parse_to_sympy("if(0.0, 1, 2)") == 2
+    assert es.parse_to_sympy("if(0.0, k*A, 0)") == 0
+    assert es.parse_to_sympy("if(0.0 and A > 0, k*A, 0)") == 0
+    assert es.parse_to_sympy("if(0.0 or A > 0, k*A, 0)") == sp.Piecewise((a * k, a > 0), (0, True))
+    assert es.parse_to_sympy("(x < 0) == 1.0") == (x < 0)
+    assert es.parse_to_sympy("(x < 0) == 0.0") == (x >= 0)
+    assert es.parse_to_sympy("(x < 0) != 0.0") == (x < 0)
+    assert es.parse_to_sympy("(x < 0) != 1.0") == (x >= 0)
+
+    # End-to-end sensitivity against central FD for float-zero condition.
+    net = """begin parameters
+    1 k 1.0
+end parameters
+begin species
+    1 A() 1.0
+end species
+begin functions
+    1 r1() if(0.0 or time() > 0.5, k, 0)
+end functions
+begin reactions
+    1 0 1 r1
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+    path = tmp_path / "float_zero_cond.net"
+    path.write_text(net, encoding="utf-8")
+    res = bngsim.Simulator(
+        bngsim.Model.from_net(path), method="ode", sensitivity_params=["k"]
+    ).run(sample_times=[0.0, 0.25, 1.0], rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(res.sensitivities.ravel(), [0.0, 0.0, 0.5], rtol=1e-6, atol=1e-9)
+
+
+def test_bare_comparison_outside_if_is_wrapped_in_syntax_tree_and_refused(tmp_path):
+    """``_syntax_tree`` wraps truth-valued expressions in value positions as
+    ``Piecewise((1, cond), (0, True))`` so ``_comparison_a_column_moves`` sees
+    and refuses a bare parameter comparison under FD fallback."""
+    from bngsim._switch_sensitivity import _comparison_a_column_moves, _syntax_tree
+
+    tree = _syntax_tree("1.0 + 1e-4 * (k > 1.0)")
+    assert tree is not None
+    assert (
+        _comparison_a_column_moves(
+            tree,
+            {"k": 1.000001},
+            frozenset({es.TIME_SYM}),
+            frozenset({"k"}),
+        )
+        is not None
+    )
+
+    net = """begin parameters
+    1 k 1.000001
+    2 kd 1.0 + 1e-4 * (k > 1.0)
+end parameters
+begin species
+    1 A() 1.0
+end species
+begin functions
+    1 r1() kd + 0.01*tgamma(2.0)
+end functions
+begin reactions
+    1 0 1 r1
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+    path = tmp_path / "bare_cmp.net"
+    path.write_text(net, encoding="utf-8")
+    with pytest.raises(bngsim.SensitivityUnsupportedError):
+        bngsim.Simulator(bngsim.Model.from_net(path), method="ode", sensitivity_params=["k"]).run(
+            sample_times=[0.0, 1.0]
+        )
+
+
+def test_exprtk_keyword_named_parameter_in_clock_pulse_and_kink(tmp_path):
+    """Parameters named like ExprTk statement keywords (e.g. ``const``) must
+    parse in callers without a full model symbol table (clock scan, smooth
+    pulses, parameter kinks), while real ExprTk statements stay refused."""
+    for bad in (
+        "var x := 1",
+        "a shl 2",
+        "x ilike y",
+        "switch { case 1: 2; }",
+        "assert(x)",
+        "return 1",
+    ):
+        assert es.parse_to_sympy(bad) is None, bad
+
+    # Affine clock switch with parameter named `const`
+    net_clock = """begin parameters
+    1 const 1.5
+    2 k1 2.0
+    3 k2 0.5
+end parameters
+begin species
+    1 A() 1.0
+end species
+begin functions
+    1 r1() if(time() - const > 0, k1, k2)
+end functions
+begin reactions
+    1 0 1 r1
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+    p_clock = tmp_path / "const_clock.net"
+    p_clock.write_text(net_clock, encoding="utf-8")
+    res = bngsim.Simulator(
+        bngsim.Model.from_net(p_clock), method="ode", sensitivity_params=["const"]
+    ).run(sample_times=[0.0, 1.0, 2.0, 3.0], rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(res.sensitivities.ravel(), [0.0, 0.0, -1.5, -1.5], atol=1e-6)
+
+    # Smooth pulse centered at `const`
+    net_pulse = """begin parameters
+    1 const 1.5
+    2 k1 1000.0
+end parameters
+begin species
+    1 A() 1.0
+end species
+begin functions
+    1 r1() k1 * exp(-((time() - const)/1e-4)^2)
+end functions
+begin reactions
+    1 0 1 r1
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+    p_pulse = tmp_path / "const_pulse.net"
+    p_pulse.write_text(net_pulse, encoding="utf-8")
+    res_p = bngsim.Simulator(bngsim.Model.from_net(p_pulse), method="ode").run(
+        sample_times=[0.0, 3.0], rtol=1e-10, atol=1e-12
+    )
+    expected = 1.0 + 1000.0 * 1e-4 * math.sqrt(math.pi)
+    assert res_p.species[-1, 0] == pytest.approx(expected, rel=1e-6)
+
+    # Parameter kink at `const == k1` must refuse sensitivity
+    net_kink = """begin parameters
+    1 const 1.0
+    2 k1 1.0
+end parameters
+begin species
+    1 A() 1.0
+end species
+begin functions
+    1 r1() abs(k1 - const) * Atot
+end functions
+begin reactions
+    1 0 1 r1
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+    p_kink = tmp_path / "const_kink.net"
+    p_kink.write_text(net_kink, encoding="utf-8")
+    with pytest.raises(bngsim.SensitivityUnsupportedError):
+        bngsim.Simulator(
+            bngsim.Model.from_net(p_kink), method="ode", sensitivity_params=["const"]
+        ).run(sample_times=[0.0, 1.0])
+
+
+def test_huge_rational_in_mul_unresolved_time_and_deep_saturable():
+    """Regression checks for huge rationals inside ``Mul``, unresolved
+    ``Symbol('time')`` in ``emit_sympy_c``, deep saturable sums, and mapping
+    ``primary_names`` in ``_prepare_derived_expr``."""
+    from bngsim._codegen import _prepare_derived_expr
+
+    x = sp.Symbol("x")
+    huge = sp.Rational(10**400, 3 * 10**400 + 1) * x
+    assert es.emit_sympy_exprtk(huge) == "0.3333333333333333*x"
+    assert es.emit_sympy_c(huge, {"x": "y[0]"}) == "0.3333333333333333*y[0]"
+
+    assert es.emit_sympy_c(sp.Symbol("time"), {"x": "p[0]"}) is None
+    assert es.emit_sympy_c(sp.Symbol("time"), {"time": "p[0]"}) == "p[0]"
+    assert es.emit_sympy_c(sp.Symbol(es.TIME_SYM), {"x": "p[0]"}) == "t"
+
+    deep_sum = " + ".join(f"k*S{i}" for i in range(1500))
+    obs = {f"S{i}" for i in range(1500)}
+    assert sj._parse(deep_sum, symbols=obs | {"k"}) is not None
+    assert sj.differentiate_rate_law_native(deep_sum, {}, obs, {"k"}) is None
+
+    # Mapping passed as primary_names must not crash on syntax error path.
+    prep, reason = _prepare_derived_expr("1 + )", {"k": 0}, set())
+    assert prep is None and reason is None

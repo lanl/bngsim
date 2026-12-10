@@ -840,6 +840,7 @@ def to_c(
     *,
     calls: Mapping[str, str] | None = None,
     time_ref: str | None = "t",
+    bare_time_is_clock: bool = True,
 ) -> str:
     """C for ``node``, a double-valued expression.
 
@@ -859,7 +860,7 @@ def to_c(
         ref = refs.get(name)
         if ref is not None:
             return ref
-        if name == "time" and time_ref is not None:
+        if bare_time_is_clock and name == "time" and time_ref is not None:
             return time_ref
         raise NoCForm(repr(name), _NOT_A_NAME)
 

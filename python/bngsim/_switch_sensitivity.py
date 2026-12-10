@@ -8349,8 +8349,16 @@ _CHOICE_CALL = re.compile(r"(?<![A-Za-z0-9_.])(?:abs|max|min)\s*\(")
 
 def _syntax_tree(expr: str) -> ast.Expression | None:
     """The Python syntax tree of an ExprTk expression, built from the one
-    expression tree (``bngsim._expr_tree``), or ``None`` if it cannot be read."""
+    expression tree (``bngsim._expr_tree``), or ``None`` if it cannot be read.
+
+    Truth-valued nodes (comparisons, ``and``/``or``, ``not``) used in a value
+    position — outside an ``if()`` condition or a logical connective — are
+    wrapped in ``Piecewise((1, cond), (0, True))`` so downstream tree scanners
+    (:func:`_comparison_a_column_moves`, :func:`_only_bends`) see every
+    comparison as a ``Piecewise`` condition, matching ExprTk's numeric 1/0
+    coercion."""
     from bngsim._codegen import _PY_KEYWORD_PARAM_NAMES, _alias_keyword_param
+    from bngsim._expr_sympy import parse_for_sympy
     from bngsim._expr_tree import (
         Arith,
         Call,
@@ -8364,7 +8372,6 @@ def _syntax_tree(expr: str) -> ast.Expression | None:
         Sym,
         Time,
         fold,
-        parse,
     )
     from bngsim._jacobian import _LITERAL_KEYWORDS, _TIME_SYM
 
@@ -8382,24 +8389,43 @@ def _syntax_tree(expr: str) -> ast.Expression | None:
     def sym_name(name: str) -> str:
         return _alias_keyword_param(name) if name in kw_alias else name
 
-    def combine(n, kids):
+    def as_value(item: tuple[ast.expr, bool]) -> ast.expr:
+        node_ast, is_truth = item
+        if not is_truth:
+            return node_ast
+        return ast.Call(
+            func=ast.Name(id="Piecewise", ctx=ast.Load()),
+            args=[
+                ast.Tuple(elts=[ast.Constant(1), node_ast], ctx=ast.Load()),
+                ast.Tuple(elts=[ast.Constant(0), ast.Constant(True)], ctx=ast.Load()),
+            ],
+            keywords=[],
+        )
+
+    def combine(n, kids: list[tuple[ast.expr, bool]]) -> tuple[ast.expr, bool]:
         if isinstance(n, Num):
-            return ast.Constant(int(n.text) if n.text.isdigit() else n.value)
+            return ast.Constant(int(n.text) if n.text.isdigit() else n.value), False
         if isinstance(n, Const):
-            return ast.Name(id=n.name, ctx=ast.Load())
+            return ast.Name(id=n.name, ctx=ast.Load()), False
         if isinstance(n, Sym):
-            return ast.Name(id=sym_name(n.name), ctx=ast.Load())
+            return ast.Name(id=sym_name(n.name), ctx=ast.Load()), False
         if isinstance(n, Time):
-            return ast.Name(id=_TIME_SYM, ctx=ast.Load())
+            return ast.Name(id=_TIME_SYM, ctx=ast.Load()), False
         if isinstance(n, Neg):
-            return ast.UnaryOp(op=ast.USub(), operand=kids[0])
+            return ast.UnaryOp(op=ast.USub(), operand=as_value(kids[0])), False
         if isinstance(n, Arith):
-            return ast.BinOp(left=kids[0], op=binops[n.op](), right=kids[1])
+            return (
+                ast.BinOp(left=as_value(kids[0]), op=binops[n.op](), right=as_value(kids[1])),
+                False,
+            )
         if isinstance(n, Compare):
+            left, right = as_value(kids[0]), as_value(kids[1])
             if n.op in ("==", "!="):
                 fn = "Eq" if n.op == "==" else "Ne"
-                return ast.Call(func=ast.Name(id=fn, ctx=ast.Load()), args=kids, keywords=[])
-            return ast.Compare(left=kids[0], ops=[cmps[n.op]()], comparators=[kids[1]])
+                return ast.Call(
+                    func=ast.Name(id=fn, ctx=ast.Load()), args=[left, right], keywords=[]
+                ), True
+            return ast.Compare(left=left, ops=[cmps[n.op]()], comparators=[right]), True
         if isinstance(n, Logic):
             if n.op in ("and", "&"):
                 fn = "And"
@@ -8407,28 +8433,52 @@ def _syntax_tree(expr: str) -> ast.Expression | None:
                 fn = "Or"
             else:
                 raise ValueError(n.op)
-            return ast.Call(func=ast.Name(id=fn, ctx=ast.Load()), args=kids, keywords=[])
-        if isinstance(n, If):
             return ast.Call(
-                func=ast.Name(id="Piecewise", ctx=ast.Load()),
-                args=[
-                    ast.Tuple(elts=[kids[1], kids[0]], ctx=ast.Load()),
-                    ast.Tuple(elts=[kids[2], ast.Constant(True)], ctx=ast.Load()),
-                ],
+                func=ast.Name(id=fn, ctx=ast.Load()),
+                args=[kids[0][0], kids[1][0]],
                 keywords=[],
+            ), True
+        if isinstance(n, If):
+            return (
+                ast.Call(
+                    func=ast.Name(id="Piecewise", ctx=ast.Load()),
+                    args=[
+                        ast.Tuple(elts=[as_value(kids[1]), kids[0][0]], ctx=ast.Load()),
+                        ast.Tuple(elts=[as_value(kids[2]), ast.Constant(True)], ctx=ast.Load()),
+                    ],
+                    keywords=[],
+                ),
+                False,
             )
         if isinstance(n, Func):
-            fn = "Not" if n.name == "not" else n.name
-            return ast.Call(func=ast.Name(id=fn, ctx=ast.Load()), args=kids, keywords=[])
+            if n.name == "not":
+                return ast.Call(
+                    func=ast.Name(id="Not", ctx=ast.Load()), args=[kids[0][0]], keywords=[]
+                ), True
+            return (
+                ast.Call(
+                    func=ast.Name(id=n.name, ctx=ast.Load()),
+                    args=[as_value(k) for k in kids],
+                    keywords=[],
+                ),
+                False,
+            )
         if isinstance(n, Call):
             if not n.args:
-                return ast.Name(id=sym_name(n.name), ctx=ast.Load())
-            return ast.Call(func=ast.Name(id=n.name, ctx=ast.Load()), args=kids, keywords=[])
+                return ast.Name(id=sym_name(n.name), ctx=ast.Load()), False
+            return (
+                ast.Call(
+                    func=ast.Name(id=n.name, ctx=ast.Load()),
+                    args=[as_value(k) for k in kids],
+                    keywords=[],
+                ),
+                False,
+            )
         raise ValueError(type(n).__name__)
 
     try:
-        body = fold(parse(expr), combine)
-        return ast.fix_missing_locations(ast.Expression(body=body))  # type: ignore[arg-type]
+        body = as_value(fold(parse_for_sympy(expr), combine))  # type: ignore[arg-type]
+        return ast.fix_missing_locations(ast.Expression(body=body))
     except Exception:  # noqa: BLE001 - not an expression this reads
         return None
 

@@ -31,6 +31,7 @@ from typing import Any
 
 from ._expr_c import NoCForm, to_c
 from ._expr_tree import (
+    _REFUSED_WORDS,
     BUILTIN_FUNCTIONS,
     CONSTANTS,
     AlgebraicEquation,
@@ -338,7 +339,9 @@ def to_sympy(
         if isinstance(x, sp.Piecewise):
             return x  # _piecewise_of_if converts Piecewise conditions (#540)
         if getattr(x, "is_Number", False) and getattr(x, "is_finite", False):
-            return sp.true if x != 0 else sp.false
+            # Use ``is_zero`` rather than ``!= 0`` because SymPy's
+            # ``Float("0.0") != 0`` is True (structural inequality).
+            return sp.false if x.is_zero else sp.true
         raise NoSymPyForm(f"non-boolean expression used as condition: {x!r}")
 
     def compare(op: str, left, right):
@@ -350,9 +353,9 @@ def to_sympy(
             if lt != rt:
                 truth_side, num_side = (left, right) if lt else (right, left)
                 if getattr(num_side, "is_Number", False) and getattr(num_side, "is_finite", False):
-                    if num_side == 1:
+                    if (num_side - 1).is_zero:
                         return truth_side if op == "==" else sp.Not(truth_side)
-                    if num_side == 0:
+                    if num_side.is_zero:
                         return sp.Not(truth_side) if op == "==" else truth_side
                 left, right = as_number(left), as_number(right)
             return sp.Eq(left, right) if op == "==" else sp.Ne(left, right)
@@ -540,19 +543,51 @@ def _bare_builtin_names(text: str) -> frozenset[str]:
     return frozenset(bare - called)
 
 
+def _bare_scalar_refused_words(text: str) -> frozenset[str]:
+    """ExprTk statement/operator keywords (``const``, ``var``, ``switch``,
+    ``case``, ``default``, ``null``, …) that appear in ``text`` solely in
+    scalar-identifier positions — never adjacent to an operand without an
+    operator and never followed by ``(``, ``{``, or ``:`` — so callers without
+    the model symbol table (``_smooth_pulses``, ``_parameter_kinks``,
+    ``_parse_clock_expr``, ``_syntax_tree``) still accept model parameters with
+    those names while rejecting real ExprTk statements (``var x := 1``,
+    ``a shl 2``, ``switch { ... }``)."""
+    scalar: set[str] = set()
+    syntax: set[str] = set()
+    n = len(text)
+    for m in _BARE_IDENT_RE.finditer(text):
+        name = m.group(1)
+        if name not in _REFUSED_WORDS:
+            continue
+        left = m.start() - 1
+        while left >= 0 and text[left] in " \t\r\n":
+            left -= 1
+        right = m.end()
+        while right < n and text[right] in " \t\r\n":
+            right += 1
+        prev_is_operand = left >= 0 and (text[left].isalnum() or text[left] in "_)]}")
+        next_is_syntax = right < n and (text[right].isalnum() or text[right] in "_({:")
+        if prev_is_operand or next_is_syntax:
+            syntax.add(name)
+        else:
+            scalar.add(name)
+    return frozenset(scalar - syntax)
+
+
 def parse_for_sympy(text: str, symbols: Container[str] | None = None) -> Node:
-    """Parse ExprTk ``text`` to a tree, falling back only when an ExprTk
-    built-in name appears bare (never called) so callers without the full
-    model symbol table see it as a symbol."""
+    """Parse ExprTk ``text`` to a tree, falling back when an ExprTk built-in
+    name or statement keyword appears solely as a bare scalar identifier so
+    callers without the full model symbol table see it as a symbol."""
     try:
         return parse(text, symbols=symbols)
     except ExpressionSyntaxError as exc:
-        if "without its arguments" not in str(exc):
+        msg = str(exc)
+        if "without its arguments" not in msg and "is not part of a rate law" not in msg:
             raise
-        bare = _bare_builtin_names(text)
-        if not bare:
+        rescued = _bare_builtin_names(text) | _bare_scalar_refused_words(text)
+        if not rescued:
             raise
-        combined: Container[str] = bare if symbols is None else _UnionSymbols(symbols, bare)
+        combined: Container[str] = rescued if symbols is None else _UnionSymbols(symbols, rescued)
         return parse(text, symbols=combined)
 
 
@@ -601,6 +636,13 @@ def _float_node(v: float) -> Node:
     if s.startswith("-"):
         return Neg(Num(s[1:]))
     return Num(s)
+
+
+def _int_fits_double(n: int) -> bool:
+    try:
+        return math.isfinite(float(n))
+    except OverflowError:
+        return False
 
 
 def _int_node(n: int) -> Node:
@@ -792,7 +834,13 @@ def from_sympy(
                 numer: list[Any] = []
                 denom: list[Any] = []
                 for f in factors:
-                    if not unevaluated and isinstance(f, sp.Rational) and f.q != 1:
+                    if (
+                        not unevaluated
+                        and isinstance(f, sp.Rational)
+                        and f.q != 1
+                        and _int_fits_double(int(f.p))
+                        and _int_fits_double(int(f.q))
+                    ):
                         if f.p != 1:
                             numer.append(sp.Integer(f.p))
                         denom.append(sp.Integer(f.q))
@@ -1067,6 +1115,12 @@ def emit_sympy_c(
         else:
             time_ref = refs.get(TIME_SYM, "t")
             mapping = refs
-        return to_c(tree, mapping, calls=DERIVATIVE_C_CALLS, time_ref=time_ref)
+        return to_c(
+            tree,
+            mapping,
+            calls=DERIVATIVE_C_CALLS,
+            time_ref=time_ref,
+            bare_time_is_clock=False,
+        )
     except (NoTreeForm, NoCForm, ExpressionSyntaxError, Exception):  # noqa: BLE001
         return None

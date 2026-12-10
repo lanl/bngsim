@@ -209,15 +209,13 @@ def _is_num_val(node: Node, value: float) -> bool:
     return isinstance(node, Num) and node.value == value
 
 
-def _match_hill_guard(node: If):
+def _match_hill_guard_parts(node: If) -> tuple[str, Node, Node]:
     """Match ``if((s > 0) or (h <= 0) or (h >= 1), a, 0)``, the guard the
     ``.net`` loader writes around its Hill body (#1497; also with ``||`` for
     ``or`` as ``write_net`` writes it), and no other ``if``.
 
-    Where the guard is true the function is the body, so its derivative is the
-    body's derivative under the same guard (the rule SymPy applies to a
-    Piecewise). A guard of any other shape is outside the family and defers to
-    SymPy, as every ``if`` did."""
+    Returns ``(state_name, exponent_node, body_node)`` so :func:`_from_expr_tree`
+    can convert the subtrees iteratively."""
     if not _is_num_val(node.otherwise, 0.0):
         raise _NativeError("unsupported if() else branch")
     cond = node.cond
@@ -246,44 +244,78 @@ def _match_hill_guard(node: If):
         and c2.left == c3.left
     ):
         raise _NativeError("unsupported if() exponent bounds")
-    return ("guard", ("var", c1.left.name), _from_expr_tree(c2.left), _from_expr_tree(node.then))
+    return c1.left.name, c2.left, node.then
 
 
-def _from_expr_tree(node: Node):
-    """Convert a :class:`bngsim._expr_tree.Node` into this module's arithmetic
-    AST, raising :class:`_NativeError` for any construct outside the saturable
-    family."""
-    if isinstance(node, Num):
-        return _num(node.value)
-    if isinstance(node, Sym):
-        return ("var", node.name)
-    if isinstance(node, Time):
-        return ("time",)
-    if isinstance(node, Neg):
-        return _mk_neg(_from_expr_tree(node.operand))
-    if isinstance(node, Arith):
-        left = _from_expr_tree(node.left)
-        right = _from_expr_tree(node.right)
-        if node.op == "+":
-            return _mk_add(left, right)
-        if node.op == "-":
-            return _mk_sub(left, right)
-        if node.op == "*":
-            return _mk_mul(left, right)
-        if node.op == "/":
-            return _mk_div(left, right)
-        if node.op == "^":
-            return _mk_pow(left, right)
-        raise _NativeError(f"unsupported operator {node.op!r}")
-    if isinstance(node, Func):
-        if node.name in _UNARY_FUNCS and len(node.args) == 1:
-            return _mk_call(_CANONICAL_FUNC[node.name], _from_expr_tree(node.args[0]))
-        if node.name == "pow" and len(node.args) == 2:
-            return _mk_pow(_from_expr_tree(node.args[0]), _from_expr_tree(node.args[1]))
-        raise _NativeError(f"unsupported call {node.name}({len(node.args)} args)")
-    if isinstance(node, If):
-        return _match_hill_guard(node)
-    raise _NativeError(f"unsupported node {type(node).__name__}")
+def _from_expr_tree(root: Node):
+    """Iteratively convert a :class:`bngsim._expr_tree.Node` into this module's
+    arithmetic AST, raising :class:`_NativeError` for any construct outside the
+    saturable family."""
+    results: list = []
+    stack: list[tuple[Node, bool, object]] = [(root, False, None)]
+    while stack:
+        node, expanded, meta = stack.pop()
+        if not expanded:
+            if isinstance(node, Num):
+                results.append(_num(node.value))
+            elif isinstance(node, Sym):
+                results.append(("var", node.name))
+            elif isinstance(node, Time):
+                results.append(("time",))
+            elif isinstance(node, Neg):
+                stack.append((node, True, "neg"))
+                stack.append((node.operand, False, None))
+            elif isinstance(node, Arith):
+                if node.op not in ("+", "-", "*", "/", "^"):
+                    raise _NativeError(f"unsupported operator {node.op!r}")
+                stack.append((node, True, node.op))
+                stack.append((node.right, False, None))
+                stack.append((node.left, False, None))
+            elif isinstance(node, Func):
+                if node.name in _UNARY_FUNCS and len(node.args) == 1:
+                    stack.append((node, True, ("call", _CANONICAL_FUNC[node.name])))
+                    stack.append((node.args[0], False, None))
+                elif node.name == "pow" and len(node.args) == 2:
+                    stack.append((node, True, "^"))
+                    stack.append((node.args[1], False, None))
+                    stack.append((node.args[0], False, None))
+                else:
+                    raise _NativeError(f"unsupported call {node.name}({len(node.args)} args)")
+            elif isinstance(node, If):
+                state_name, exp_node, then_node = _match_hill_guard_parts(node)
+                stack.append((node, True, ("guard", state_name)))
+                stack.append((then_node, False, None))
+                stack.append((exp_node, False, None))
+            else:
+                raise _NativeError(f"unsupported node {type(node).__name__}")
+            continue
+
+        if meta == "neg":
+            results.append(_mk_neg(results.pop()))
+        elif meta == "+":
+            right = results.pop()
+            results.append(_mk_add(results.pop(), right))
+        elif meta == "-":
+            right = results.pop()
+            results.append(_mk_sub(results.pop(), right))
+        elif meta == "*":
+            right = results.pop()
+            results.append(_mk_mul(results.pop(), right))
+        elif meta == "/":
+            right = results.pop()
+            results.append(_mk_div(results.pop(), right))
+        elif meta == "^":
+            right = results.pop()
+            results.append(_mk_pow(results.pop(), right))
+        elif isinstance(meta, tuple) and meta[0] == "call":
+            results.append(_mk_call(meta[1], results.pop()))
+        elif isinstance(meta, tuple) and meta[0] == "guard":
+            then_ast = results.pop()
+            exp_ast = results.pop()
+            results.append(("guard", ("var", meta[1]), exp_ast, then_ast))
+        else:
+            raise _NativeError(f"unexpected tag {meta!r}")
+    return results[0]
 
 
 class _EitherSymbols:
@@ -716,51 +748,93 @@ def rewrite_saturating_ratio(node):
 # ─── Emitters (through the expression tree, #2047) ───────────────────────────
 
 
-def to_expr_tree(node) -> Node:
-    """Convert a saturable AST ``node`` into a :class:`bngsim._expr_tree.Node`.
+def to_expr_tree(root) -> Node:
+    """Iteratively convert a saturable AST ``root`` into a
+    :class:`bngsim._expr_tree.Node`.
 
     Once in the tree, ExprTk text is printed by :func:`bngsim._expr_tree.to_exprtk`
     and C by :func:`bngsim._expr_c.to_c` (which handles integer-power
     multiplication #1802 and the Hill guard's ternary directly on the tree).
     Raises :class:`_NativeError` on a non-finite literal."""
-    tag = node[0]
-    if tag == "num":
-        x = float(node[1])
-        if not math.isfinite(x):
-            raise _NativeError(f"non-finite literal {x!r}")
-        s = repr(x)
-        return Neg(Num(s[1:])) if s.startswith("-") else Num(s)
-    if tag == "var":
-        return Sym(node[1])
-    if tag == "time":
-        return Time()
-    if tag == "neg":
-        return Neg(to_expr_tree(node[1]))
-    if tag in ("+", "-", "*", "/"):
-        return Arith(tag, to_expr_tree(node[1]), to_expr_tree(node[2]))
-    if tag == "^":
-        b, e = node[1], node[2]
-        if _is_num(e):
-            if e[1] == -1.0:
-                return Arith("/", Num("1.0"), to_expr_tree(b))
-            if e[1] == 0.5:
-                return Func("sqrt", (to_expr_tree(b),))
-            if e[1] == -0.5:
-                return Arith("/", Num("1.0"), Func("sqrt", (to_expr_tree(b),)))
-        return Arith("^", to_expr_tree(b), to_expr_tree(e))
-    if tag == "call":
-        return Func(node[1], (to_expr_tree(node[2][0]),))
-    if tag == "guard":
-        s_t = to_expr_tree(node[1])
-        h_t = to_expr_tree(node[2])
-        a_t = to_expr_tree(node[3])
-        cond = Logic(
-            "or",
-            Logic("or", Compare(">", s_t, Num("0")), Compare("<=", h_t, Num("0"))),
-            Compare(">=", h_t, Num("1")),
-        )
-        return If(cond, a_t, Num("0"))
-    raise _NativeError(f"cannot convert {tag!r}")
+    results: list[Node] = []
+    stack: list[tuple[tuple, bool, object]] = [(root, False, None)]
+    while stack:
+        node, expanded, meta = stack.pop()
+        if not expanded:
+            tag = node[0]
+            if tag == "num":
+                x = float(node[1])
+                if not math.isfinite(x):
+                    raise _NativeError(f"non-finite literal {x!r}")
+                s = repr(x)
+                results.append(Neg(Num(s[1:])) if s.startswith("-") else Num(s))
+            elif tag == "var":
+                results.append(Sym(node[1]))
+            elif tag == "time":
+                results.append(Time())
+            elif tag == "neg":
+                stack.append((node, True, "neg"))
+                stack.append((node[1], False, None))
+            elif tag in ("+", "-", "*", "/"):
+                stack.append((node, True, tag))
+                stack.append((node[2], False, None))
+                stack.append((node[1], False, None))
+            elif tag == "^":
+                b, e = node[1], node[2]
+                if _is_num(e):
+                    if e[1] == -1.0:
+                        stack.append((node, True, "recip"))
+                        stack.append((b, False, None))
+                        continue
+                    if e[1] == 0.5:
+                        stack.append((node, True, "sqrt"))
+                        stack.append((b, False, None))
+                        continue
+                    if e[1] == -0.5:
+                        stack.append((node, True, "rsqrt"))
+                        stack.append((b, False, None))
+                        continue
+                stack.append((node, True, "^"))
+                stack.append((e, False, None))
+                stack.append((b, False, None))
+            elif tag == "call":
+                stack.append((node, True, ("call", node[1])))
+                stack.append((node[2][0], False, None))
+            elif tag == "guard":
+                stack.append((node, True, "guard"))
+                stack.append((node[3], False, None))
+                stack.append((node[2], False, None))
+                stack.append((node[1], False, None))
+            else:
+                raise _NativeError(f"cannot convert {tag!r}")
+            continue
+
+        if meta == "neg":
+            results.append(Neg(results.pop()))
+        elif isinstance(meta, str) and meta in ("+", "-", "*", "/", "^"):
+            right = results.pop()
+            results.append(Arith(meta, results.pop(), right))
+        elif meta == "recip":
+            results.append(Arith("/", Num("1.0"), results.pop()))
+        elif meta == "sqrt":
+            results.append(Func("sqrt", (results.pop(),)))
+        elif meta == "rsqrt":
+            results.append(Arith("/", Num("1.0"), Func("sqrt", (results.pop(),))))
+        elif isinstance(meta, tuple) and meta[0] == "call":
+            results.append(Func(meta[1], (results.pop(),)))
+        elif meta == "guard":
+            a_t = results.pop()
+            h_t = results.pop()
+            s_t = results.pop()
+            cond = Logic(
+                "or",
+                Logic("or", Compare(">", s_t, Num("0")), Compare("<=", h_t, Num("0"))),
+                Compare(">=", h_t, Num("1")),
+            )
+            results.append(If(cond, a_t, Num("0")))
+        else:
+            raise _NativeError(f"cannot convert {meta!r}")
+    return results[0]
 
 
 class _CallableRefs(Mapping[str, str]):
@@ -832,10 +906,13 @@ def differentiate_rate_law_native(
         return None
     try:
         node = _parse(inlined, symbols=_EitherSymbols(observable_names, constant_names))
-    except _NativeError:
+    except (_NativeError, RecursionError):
         return None
 
-    names: set[str] = _var_names(node, set())
+    try:
+        names: set[str] = _var_names(node, set())
+    except RecursionError:
+        return None
     # Keyword-named identifiers (``lambda`` etc.) are aliased only by the SymPy
     # parser; defer them so the C resolver's aliased keying still matches.
     if any(name in _PY_KEYWORD_PARAM_NAMES for name in names):
@@ -849,31 +926,32 @@ def differentiate_rate_law_native(
             return None
 
     state_names = names & observable_names
-    # GH #336: a logarithm of a state variable carries a removable singularity
-    # that only the SymPy emitters' guard takes out. See _takes_log_of_state.
-    if _takes_log_of_state(node, state_names):
-        return None
-    # GH #574: the same singularity, in a law that does not mention a logarithm
-    # — differentiating a state-in-both power synthesizes one. See
-    # _synthesizes_log_of_state.
-    if _synthesizes_log_of_state(node, state_names):
-        return None
-
-    # Differentiate only the observables that actually appear (scanning all of
-    # ``observable_names`` was O(n_obs) per reaction). Sorted so the emitted
-    # ExprTk/C derivative ordering is deterministic regardless of set hash-seed
-    # (codegen output is cached and byte-determinism-checked); ordering never
-    # affects the numerical result.
-    result: dict = {}
     try:
+        # GH #336: a logarithm of a state variable carries a removable singularity
+        # that only the SymPy emitters' guard takes out. See _takes_log_of_state.
+        if _takes_log_of_state(node, state_names):
+            return None
+        # GH #574: the same singularity, in a law that does not mention a logarithm
+        # — differentiating a state-in-both power synthesizes one. See
+        # _synthesizes_log_of_state.
+        if _synthesizes_log_of_state(node, state_names):
+            return None
+
+        # Differentiate only the observables that actually appear (scanning all of
+        # ``observable_names`` was O(n_obs) per reaction). Sorted so the emitted
+        # ExprTk/C derivative ordering is deterministic regardless of set hash-seed
+        # (codegen output is cached and byte-determinism-checked); ordering never
+        # affects the numerical result.
+        result: dict = {}
         for obs in sorted(state_names):
             deriv = _diff(node, obs)
             if _is_zero(deriv):
                 continue
             result[obs] = deriv
-    except _NativeError:
+    except (_NativeError, RecursionError):
         # A construct the closed-form differentiator declines (e.g. a general
-        # power with the state in both base and exponent) → defer to SymPy.
+        # power with the state in both base and exponent) or a deeply nested
+        # tree → defer to SymPy.
         return None
     return result
 

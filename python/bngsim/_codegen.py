@@ -2906,8 +2906,14 @@ def _prepare_derived_expr(
     try:
         tree = parse_for_sympy(expr, symbols=diff_names)
     except ExpressionSyntaxError as exc:
-        if not allow_no_reference and not _names_referenced_in(expr, primary_names | derived_set):
-            return None, None
+        if not allow_no_reference:
+            primary_set = (
+                primary_names
+                if isinstance(primary_names, (set, frozenset))
+                else frozenset(primary_names)
+            )
+            if not _names_referenced_in(expr, primary_set | derived_set):
+                return None, None
         return None, f"{type(exc).__name__}: {exc}"
 
     referenced = sorted(
@@ -2926,7 +2932,9 @@ def _prepare_derived_expr(
     if not _DERIVED_RESERVED_NAMES.isdisjoint(referenced):
         kind = (
             "a derived"
-            if not _DERIVED_RESERVED_NAMES.isdisjoint(set(referenced) - primary_names)
+            if any(
+                name not in primary_names for name in referenced if name in _DERIVED_RESERVED_NAMES
+            )
             else "a primary"
         )
         return None, f"{kind} parameter shadows a sympy name"
