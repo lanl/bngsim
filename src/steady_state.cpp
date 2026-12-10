@@ -3368,6 +3368,40 @@ static SteadyStateResult solve_by_newton_from_state(NetworkModel &model, SteadyS
             p.n_rhs_evals += r.n_rhs_evals;
             r = std::move(p);
         }
+        // Issue #1730: under "scaled" this solve is accepted by the residual
+        // test wherever KINSOL ends, and it can end well short of its root. On
+        // a nanomolar switch on a conservation law one start ran its 200
+        // iterations out 0.5% off the root, a Newton step of 3.8e4 tolerances
+        // from it, under tol all the same. Solved once more from there, it
+        // reached the root in four steps.
+        // The second answer is kept where its Newton step is the shorter; a
+        // start whose state goes to its root as 1/t stays where the first
+        // solve left it, converged by the residual as before. Above
+        // kNewtonDistanceMost unknowns the step is not taken (NaN) and nothing
+        // is solved again.
+        if (opts.criterion_by_residual) {
+            const double short_by =
+                ss_newton_distance(model, rhs, opts, sub, r.concentrations.data());
+            if (short_by > 1.0) {
+                SteadyStateResult again = ss_newton_from(model, rhs, opts, sub, r.concentrations);
+                const double then =
+                    again.converged
+                        ? ss_newton_distance(model, rhs, opts, sub, again.concentrations.data())
+                        : short_by;
+                if (then < short_by) {
+                    again.n_steps += r.n_steps;
+                    again.n_rhs_evals += r.n_rhs_evals;
+                    r = std::move(again);
+                    r.newton_distance = then;
+                } else {
+                    r.newton_distance = short_by;
+                }
+            } else {
+                // Reported as measured here (find_steady_state), not measured
+                // again: a Jacobian and a factorization a solve.
+                r.newton_distance = short_by;
+            }
+        }
         certify(r);
     }
     return r;
@@ -7708,6 +7742,11 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
 
     result = solve(opts);
     const SteadyStateOptions *effective = &opts;
+    // Issue #1730: a burst-free Newton solve measured the Newton step of the
+    // state it returns, and the report below takes that where the state is
+    // still the one measured.
+    const std::vector<double> distance_measured_at =
+        std::isnan(result.newton_distance) ? std::vector<double>{} : result.concentrations;
 
     // ── The analytical Jacobian is a bet; this is how it is called off ────────
     //
@@ -8213,7 +8252,9 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     result.criterion = (opts.criterion == "scaled" && method == "newton" && !opts.newton_burst)
                            ? "residual"
                            : opts.criterion;
-    if (opts.criterion_by_distance && static_cast<int>(result.concentrations.size()) == ns) {
+    if (opts.criterion_by_distance && static_cast<int>(result.concentrations.size()) == ns &&
+        !(effective == &opts && !distance_measured_at.empty() &&
+          distance_measured_at == result.concentrations)) {
         result.newton_distance =
             ss_newton_distance(model, rhs, *effective, sub, result.concentrations.data());
     }

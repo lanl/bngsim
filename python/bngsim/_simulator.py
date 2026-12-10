@@ -12512,8 +12512,12 @@ class Simulator:
             stability (``root_stability``, ``eigenvalues``) instead of rejecting
             an unstable one: what :meth:`steady_states` enumerates roots with.
             A ``$``-fixed species is then left out of the unknowns, whose
-            Newton system it would make singular. Default ``True``, the
-            two-tier solver of :meth:`steady_state`.
+            Newton system it would make singular. Such a solve is accepted
+            under ``tol`` where KINSOL ends, and where that is more than one
+            tolerance short of the root (a ``newton_distance`` above 1, up to
+            512 unknowns) it is solved once more from there and the nearer
+            answer kept (issue #1730). Default ``True``, the two-tier solver
+            of :meth:`steady_state`.
         certify : bool or "start"
             With ``newton_burst=False``, ``False`` skips the stability
             certificate, a dense eigendecomposition of the reduced Jacobian,
@@ -12754,10 +12758,7 @@ class Simulator:
         (``steady_state_batch(states=..., method="newton",
         newton_burst=False)``), and the roots it reaches are clustered. Each
         distinct root comes with the stability certificate's verdict, so the
-        saddles a run of the dynamics never rests on are reported too. A start
-        that KINSOL stops short of its root, under ``tol`` but at a Newton
-        distance above 1, is solved once more from where it stopped before the
-        roots are grouped (issue #1518).
+        saddles a run of the dynamics never rests on are reported too.
 
         The root one ordinary :meth:`steady_state` solve reaches (with the same
         ``mask``) is solved as one more start, with each held species set as the
@@ -12967,38 +12968,6 @@ class Simulator:
             if from_ordinary is not None and from_ordinary.converged:
                 results = [*results, from_ordinary]
                 seeded = True
-        # A burst-free solve is accepted under `tol` wherever KINSOL ends, and
-        # it can end far short of its root: on a nanomolar switch on a
-        # conservation law, one start of 200 ran its iterations out 0.5% off
-        # its root, at a Newton distance of 3.8e4 where 1 is within tolerance,
-        # and came back as a root of its own beside it once `tol` was no
-        # longer the clustering's floor (issue #1518). Solved again from
-        # there, it reached the root in five steps. So a result whose Newton
-        # distance is above 1, however KINSOL stopped, is solved once more,
-        # and the second answer is kept where it is nearer a root. A model
-        # none stops short on pays nothing. Above 512 unknowns the distance
-        # is NaN and a draw that stopped short is not detected. The second
-        # solve can land on another root than the one the first fell short
-        # of, which moves that start's basin; the root is still a root. Where
-        # it raises, the first answers stand, as the seed's solve does.
-        short = [j for j, r in enumerate(results) if r.converged and r.newton_distance > 1.0]
-        if short:
-            try:
-                again = self.steady_state_batch(
-                    states=[results[j].concentrations for j in short],
-                    method="newton",
-                    newton_burst=False,
-                    certify=False,
-                    tol=tol,
-                    n_workers=n_workers,
-                    mask=solve_mask,
-                )
-            except SimulationError:
-                pass
-            else:
-                for j, r in zip(short, again, strict=True):
-                    if r.converged and r.newton_distance < results[j].newton_distance:
-                        results[j] = r
         # The absolute floor is a distance in concentration, derived from the
         # roots' own scale, not the residual `tol`: in molar units at nanomolar
         # scale, `tol` = 1e-9 as a floor grouped roots 0.3 nM apart as one, and

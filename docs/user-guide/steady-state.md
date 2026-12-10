@@ -264,7 +264,10 @@ state is refused.
   tolerance is refused.
 - **A Newton solve with no integration first** (`steady_states()`, or
   `steady_state_batch(..., newton_burst=False)`) takes no run. It accepts a
-  root by the residual test, and `ss.criterion` says `"residual"`.
+  root by the residual test, and `ss.criterion` says `"residual"`. Where
+  the solver ends more than one tolerance short of the root
+  (`ss.newton_distance` above 1), it solves once more from there and keeps
+  the nearer answer; `ss.newton_distance` says how near that is.
 
 ## The Jacobian and the linear solver
 
