@@ -154,19 +154,96 @@ def test_explicit_analytical_is_not_second_guessed(data_dir: Path) -> None:
         sink.run(**SINK_WINDOW)
 
 
-def test_repeated_runs_skip_the_doomed_attempt(caplog: pytest.LogCaptureFixture) -> None:
-    """Once the analytical attempt has failed on a Simulator, subsequent runs go
-    straight to FD (memoized): only the first run pays for (and logs) a failed
-    analytical attempt."""
+def _codes(result) -> list[str]:
+    return [n["code"] for n in result.notices]
+
+
+def _jacobian(result) -> tuple[str, bool]:
+    backend = result.record["backend"]
+    return backend["jacobian"], backend["jacobian_retried"]
+
+
+def test_each_run_places_its_own_bet(caplog: pytest.LogCaptureFixture) -> None:
+    """Issue #1722: a failed attempt is evidence about its own run only, so a
+    later run on the Simulator tries the analytical Jacobian again, and is the
+    run it would be first. The retry is logged once; each run's record keeps
+    its own."""
     sim = bngsim.Simulator(bngsim.Model.from_antimony_string(SINK), method="ode")
     with caplog.at_level("WARNING", logger="bngsim"):
         first = sim.run(**SINK_WINDOW)
         assert sim._ode_jacobian_fell_back is True
-        second = sim.run(**SINK_WINDOW)
-    assert second.n_times == first.n_times == SINK_WINDOW["n_points"]
-    # The fallback warning is logged exactly once — the second run did not retry.
+        second = sim.run(**SINK_WINDOW, start="initial")
+    assert _jacobian(first) == _jacobian(second) == ("difference_quotient", True)
+    assert _codes(second) == ["jacobian.difference_quotient_retry"]
+    assert np.array_equal(np.asarray(first.species), np.asarray(second.species))
     fallbacks = [r for r in caplog.records if FALLBACK.search(r.getMessage())]
     assert len(fallbacks) == 1
+
+
+def test_a_run_until_step_that_continues_a_retried_run_stays_on_fd() -> None:
+    """The one place the retry carries over: a step that continues the run that
+    fell back, as the one run over both spans would have gone on, on FD. Then a
+    run that starts over places its bet again."""
+    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(SINK), method="ode")
+    assert _jacobian(sim.run(**SINK_WINDOW)) == ("difference_quotient", True)
+    step = sim.run_until(80.0, n_points=5)
+    assert _jacobian(step) == ("difference_quotient", False)
+    assert _codes(step) == ["jacobian.difference_quotient_kept"]
+    assert sim.jacobian_strategy == "fd"
+    again = sim.run(**SINK_WINDOW, start="initial")
+    assert _jacobian(again) == ("difference_quotient", True)
+
+
+# ── A batch row, a scan point and the runs after them (issue #1722) ──────────
+#
+# The retry used to set a memo on the Simulator that every later row, scan
+# point and run read, so a row's numbers depended on the rows before it, and a
+# threaded batch on which rows started before the memo was set. S -> P at
+# k*sqrt(S): from S0 = 0 the analytical Jacobian is infinite (#867) and the row
+# retries; from S0 = 1 it integrates on the analytical Jacobian alone.
+
+ROOT = "model m\n S0 = 1; k = 0.5; species S, P; S = S0; P = 0;\n J: S -> P; k*sqrt(S);\nend"
+ROOT_SPAN = dict(t_span=(0.0, 3.0), n_points=31)
+ROW, FALLS_BACK = {"S0": 1.0}, {"S0": 0.0}
+
+
+def _root(**kwargs) -> bngsim.Simulator:
+    return bngsim.Simulator(bngsim.Model.from_antimony_string(ROOT), method="ode", **kwargs)
+
+
+def _species(result) -> np.ndarray:
+    return np.asarray(result.species)
+
+
+def test_a_batch_row_does_not_depend_on_the_rows_before_it() -> None:
+    alone = _root().run_batch(params=[ROW], **ROOT_SPAN)[0]
+    assert _jacobian(alone) == ("analytical", False)
+    sim = _root()
+    falls_back, row = sim.run_batch(params=[FALLS_BACK, ROW], **ROOT_SPAN)
+    assert _jacobian(falls_back) == ("difference_quotient", True)
+    assert _jacobian(row) == ("analytical", False)
+    assert np.array_equal(_species(row), _species(alone))
+    # And the batch leaves the Simulator's own runs as it found them.
+    assert sim.jacobian_strategy == "analytical"
+    after = sim.run(**ROOT_SPAN)
+    assert _jacobian(after) == ("analytical", False)
+    assert np.array_equal(_species(after), _species(_root().run(**ROOT_SPAN)))
+
+
+def test_a_threaded_batch_repeats() -> None:
+    alone = _species(_root().run_batch(params=[ROW], **ROOT_SPAN)[0])
+    for _ in range(5):
+        rows = _root().run_batch(params=[FALLS_BACK] + [ROW] * 7, num_processors=4, **ROOT_SPAN)
+        assert [_jacobian(r) for r in rows[1:]] == [("analytical", False)] * 7
+        assert all(np.array_equal(_species(r), alone) for r in rows[1:])
+
+
+def test_a_scan_point_does_not_depend_on_the_points_before_it() -> None:
+    (alone,) = _root().parameter_scan("S0", [1.0], **ROOT_SPAN)
+    falls_back, point = _root().parameter_scan("S0", [0.0, 1.0], **ROOT_SPAN)
+    assert _jacobian(falls_back) == ("difference_quotient", True)
+    assert _jacobian(point) == ("analytical", False)
+    assert np.array_equal(_species(point), _species(alone))
 
 
 # ── The compiled RHS (issue #874) ────────────────────────────────────────────
@@ -491,21 +568,55 @@ def test_steady_state_explicit_analytical_is_not_second_guessed(data_dir: Path) 
     assert ss.solver_jacobian_source == "analytical"
 
 
-def test_steady_state_repeated_solves_skip_the_doomed_attempt(
+_SS = dict(method="integration", rtol=TOL, atol=TOL, criterion="residual")
+# k_v_stim at 30 puts V's asymptote 20 below the step, which the march then
+# never reaches: the closed form converges there with no retry.
+_UNPARKED = {"k_v_stim": 30.0}
+
+
+def test_steady_state_each_solve_places_its_own_bet(
     data_dir: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The memo, which is what keeps a dose-response scan from re-paying the
-    failed march at every point: only the first solve retries, and only the
-    first one warns."""
+    """Issue #1722: a solve's failed march is evidence about that solve only.
+    A second solve of the same problem retries too, to the same answer, and
+    only the first retry is logged; a dose-response point after it, at values
+    where the closed form converges, is solved on it, as a fresh Simulator
+    solves that point."""
     m = bngsim.Model.from_net(_net(data_dir))
     sim = bngsim.Simulator(m, method="ode")
     with caplog.at_level("WARNING", logger="bngsim"):
-        first = sim.steady_state(method="integration", rtol=TOL, atol=TOL, criterion="residual")
-        assert sim._ss_jacobian_fell_back is True
-        second = sim.steady_state(method="integration", rtol=TOL, atol=TOL, criterion="residual")
-    assert first.converged and second.converged
-    assert first.solver_jacobian_retried
-    assert not second.solver_jacobian_retried, "the second solve went straight to fd"
+        first = sim.steady_state(**_SS)
+        second = sim.steady_state(**_SS)
+        m.set_param("k_v_stim", _UNPARKED["k_v_stim"])
+        point = sim.steady_state(**_SS)
+    assert first.converged and second.converged and point.converged
+    assert first.solver_jacobian_retried and second.solver_jacobian_retried
     assert np.array_equal(np.asarray(first.concentrations), np.asarray(second.concentrations))
+    assert not point.solver_jacobian_retried
+    assert point.solver_jacobian_source != "finite-difference"
+    fresh = bngsim.Model.from_net(_net(data_dir))
+    fresh.set_param("k_v_stim", _UNPARKED["k_v_stim"])
+    alone = bngsim.Simulator(fresh, method="ode").steady_state(**_SS)
+    assert np.array_equal(np.asarray(point.concentrations), np.asarray(alone.concentrations))
     fallbacks = [r for r in caplog.records if FALLBACK.search(r.getMessage())]
     assert len(fallbacks) == 1
+
+
+@pytest.mark.parametrize("n_workers", [None, 4], ids=["serial", "threaded"])
+def test_a_steady_state_batch_entry_does_not_depend_on_the_entries_before_it(
+    data_dir: Path, n_workers: int | None
+) -> None:
+    """The batch read and set the memo too, so an entry after one that retried
+    was solved on difference quotients, and on worker threads only if it started
+    after that retry finished."""
+    sim = bngsim.Simulator(bngsim.Model.from_net(_net(data_dir)), method="ode")
+    (alone,) = sim.steady_state_batch([_UNPARKED], **_SS)
+    assert not alone.solver_jacobian_retried
+    parked = {"k_v_stim": 49.99999999999}
+    sim = bngsim.Simulator(bngsim.Model.from_net(_net(data_dir)), method="ode")
+    first, *rest = sim.steady_state_batch([parked] + [_UNPARKED] * 5, n_workers=n_workers, **_SS)
+    assert first.solver_jacobian_retried
+    for entry in rest:
+        assert not entry.solver_jacobian_retried
+        assert entry.solver_jacobian_source == alone.solver_jacobian_source
+        assert np.array_equal(np.asarray(entry.concentrations), np.asarray(alone.concentrations))

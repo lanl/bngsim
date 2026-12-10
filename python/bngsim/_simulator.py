@@ -331,6 +331,20 @@ _SKIP_WARN_NAME_LIMIT = 8
 # the FD Jacobian most often rescues. The jacobian="auto" retry is for these only.
 _CVODE_FAILURES = ("CVODE integration failed at t=", "CVODE made no progress ")
 
+# Guards a Simulator's "said once" flags for the GH #176 retry (issue #1722),
+# which run_batch and steady_state_batch rows on worker threads test and set.
+_RETRY_SAID_LOCK = threading.Lock()
+
+
+def _first_to_say(sim: Any, flag: str) -> bool:
+    """Whether this is the first retry *sim* has met of the kind *flag* names,
+    which it then marks said: each retry is recorded on its own result, and
+    logged once per Simulator, so a batch whose every row retries says so once."""
+    with _RETRY_SAID_LOCK:
+        first = not getattr(sim, flag)
+        setattr(sim, flag, True)
+    return first
+
 
 def _undefined_piecewise_named(message: str, core: Any) -> str:
     """The loader's undefined-piecewise parameter (issue #2114) where a CVODE
@@ -1314,12 +1328,16 @@ class Simulator:
         "_poplevel",
         # ODE Jacobian strategy
         "_jacobian",
-        # GH #176: once the auto analytical Jacobian fails to integrate and the FD
-        # retry succeeds, skip the doomed analytical attempt on subsequent runs.
+        # GH #176: the auto analytical Jacobian failed to integrate this
+        # Simulator's last run and the FD retry succeeded, so a run_until step
+        # that continues that run goes straight to FD. Any other run, and every
+        # run_batch row, places its own bet (issue #1722).
         "_ode_jacobian_fell_back",
-        # Issue #127: the same memo for the steady-state march, whose retry is
-        # decided in C++ (a failed march is a flag, not an exception).
-        "_ss_jacobian_fell_back",
+        # Issue #1722: whether this Simulator has logged a retry on the FD
+        # Jacobian, of a run's or of a steady-state march's (issue #127). Each
+        # retry is said once; a later one is on its own result.
+        "_ode_jacobian_retry_said",
+        "_ss_jacobian_retry_said",
         # Force dense linear solver over auto-selected sparse KLU (benchmarking)
         "_force_dense_linear_solver",
         # ...and the mirror flag, forcing KLU past the size/density gates (GH #29)
@@ -1734,7 +1752,8 @@ class Simulator:
         self._max_steps = 10000
         self._jacobian = jacobian
         self._ode_jacobian_fell_back = False
-        self._ss_jacobian_fell_back = False
+        self._ode_jacobian_retry_said = False
+        self._ss_jacobian_retry_said = False
         # GH #29: the two pins contradict each other, and a benchmark that got
         # auto-selected numbers back under a "forced" label would be worse than
         # one that failed. Refuse at construction rather than letting either win.
@@ -6375,25 +6394,42 @@ class Simulator:
         ``sim`` and ``core`` default to this Simulator's own; a :meth:`run_batch`
         row passes its clone's, so a row places the same bet a loop of
         :meth:`run` would (GH #203).
+
+        Each run places the bet afresh, so what it returns does not depend on
+        what ran before it on this Simulator (issue #1722). A run whose attempt
+        failed is evidence about that run only: a batch row, a scan point, or a
+        run at other values or from another state can integrate on the
+        analytical Jacobian where it could not. Only a :meth:`run_until` step
+        that continues the run that fell back goes straight to FD, as the one
+        run over both spans would have integrated on FD from the retry on.
+        A batch row neither reads nor sets that memo, so a threaded batch
+        repeats.
         """
+        # A run of this Simulator's own model, not a batch row's clone. Asked of
+        # the core: _ode_run fills in sim before it gets here.
+        own = core is None or core is self._model._core
         sim = self._sim if sim is None else sim
         core = self._model._core if core is None else core
+        if own and not opts.continues_trajectory:
+            # A new trajectory starts here, as _run_atol's does: an earlier one's
+            # failure is not this run's (issue #1722).
+            self._ode_jacobian_fell_back = False
         eligible = self._jacobian == "auto" and bool(
             getattr(core, "analytical_jacobian_complete", False)
         )
         if not eligible:
             return sim.run(times, opts)
-        if self._ode_jacobian_fell_back:
-            # A prior run on this Simulator already proved the analytical attempt
-            # is doomed for this model — go straight to FD, no wasted attempt.
+        if own and self._ode_jacobian_fell_back:
+            # This step continues the run that fell back: go straight to FD, as
+            # that run would have gone on, with no wasted attempt.
             opts.jacobian = "fd"
-            # Said on the run's record only: the retry was logged once already.
+            # Said on the run's record only: the retry was logged already.
             _notices.note(
                 "notice",
                 "jacobian.difference_quotient_kept",
-                "An earlier run on this Simulator failed with the analytical Jacobian "
-                "and was retried with the finite-difference one; this run used "
-                "the finite-difference Jacobian from the start.",
+                "The run this run_until step continues failed with the analytical "
+                "Jacobian and was retried with the finite-difference one; this step "
+                "used the finite-difference Jacobian from the start.",
             )
             return sim.run(times, opts)
         try:
@@ -6423,16 +6459,24 @@ class Simulator:
                 "condition crosses a threshold), or its derivative is infinite "
                 "where the state sits (e.g. sqrt(S) at S = 0), which "
                 "the exact Jacobian cannot represent. Pass jacobian='fd' to skip "
-                "this attempt, or jacobian='analytical' to surface the failure.%s",
+                "this attempt, or jacobian='analytical' to surface the failure. "
+                "This Simulator logs only its first retry; each Result's notices "
+                "record its own.%s",
                 e,
                 _undefined_piecewise_clause(str(e), core),
+                # Once per Simulator (issue #1722): a batch whose every row
+                # retries, which each row now does on its own, said so per row.
+                emit=_first_to_say(self, "_ode_jacobian_retry_said"),
             )
             restore()
             opts.jacobian = "fd"
             result = sim.run(times, opts)
-            # Only memoize once FD has actually succeeded — a model that fails on
-            # both (genuinely unintegrable) keeps surfacing its error every run.
-            self._ode_jacobian_fell_back = True
+            # Only once FD has actually succeeded: a model that fails on both
+            # (genuinely unintegrable) keeps surfacing its error every run. And
+            # only of this Simulator's own run, which a run_until step continues;
+            # a batch row's retry is its own (issue #1722).
+            if own:
+                self._ode_jacobian_fell_back = True
             return result
 
     @_notices.collected
@@ -11031,11 +11075,13 @@ class Simulator:
             where="steady_state(atol=...)",
         ).apply_to(opts)
         opts.max_steps = max_steps if max_steps is not None else self._max_steps
-        # A previous solve on this Simulator already proved the closed-form
-        # Jacobian makes CVODE give up on this model, and paid a doomed march to
-        # find out (issue #127, the GH #176 memo for `run`). Go straight to the
-        # difference quotient rather than re-paying it at every point of a scan.
-        opts.jacobian = "fd" if self._ss_jacobian_fell_back else self._jacobian
+        # Each solve places its own bet on the closed-form Jacobian, and the
+        # march retries on the difference quotient where CVODE gives up (issue
+        # #127). An earlier solve's failure is not evidence about this one, at
+        # other values or from another start, so it is not carried over: a
+        # solve's answer does not depend on what was solved before it (issue
+        # #1722). Pass jacobian="fd" to skip the attempt.
+        opts.jacobian = self._jacobian
         # Issue #128 — the Simulator's dense/sparse override reaches the march,
         # which routes by the same rule run() does. Before this, a Simulator
         # built with force_sparse_linear_solver=True still factored densely here.
@@ -12252,21 +12298,23 @@ class Simulator:
         model's analytical Jacobian, CVODE gave up on the march, and it retried
         on difference quotients. Worth a line — the usual cause is a rate law
         that is discontinuous in a state variable, which is a fact about the
-        model — and worth remembering, so a scan does not re-pay the doomed
-        attempt at every point.
+        model — once per Simulator: every solve places its own bet (issue
+        #1722), so a scan whose every point retries would say it per point.
+        Each result's ``solver_jacobian_retried`` says it of that solve.
         """
         if not getattr(result, "solver_jacobian_retried", False):
             return
-        if not self._ss_jacobian_fell_back:
+        if _first_to_say(self, "_ss_jacobian_retry_said"):
             logger.warning(
                 "analytical Jacobian: the steady-state march failed with the "
                 "closed-form Jacobian installed; retried with the finite-difference "
                 "one. The rate law is likely discontinuous in a state variable (e.g. "
                 "an if() whose condition crosses a threshold), which the exact "
                 "Jacobian cannot represent. Pass jacobian='fd' to skip this attempt, "
-                "or jacobian='analytical' to surface the failure."
+                "or jacobian='analytical' to surface the failure. This Simulator "
+                "logs only its first retry; each result's solver_jacobian_retried "
+                "says whether its solve retried."
             )
-        self._ss_jacobian_fell_back = True
 
     @staticmethod
     def _warn_about_pure_sinks(
@@ -12603,10 +12651,10 @@ class Simulator:
             else:
                 eff_atol_spec.apply_to(opts)
             opts.max_steps = eff_max_steps
-            # Read (and, below, set) the same memo `steady_state()` keeps, so a
-            # sweep over a model whose closed-form Jacobian CVODE cannot use pays
-            # the doomed march once rather than once per entry (issue #127).
-            opts.jacobian = "fd" if self._ss_jacobian_fell_back else self._jacobian
+            # Each entry places its own bet, as steady_state() does: an entry's
+            # answer does not depend on the entries before it, nor, on worker
+            # threads, on which of them finished first (issue #1722).
+            opts.jacobian = self._jacobian
             # Issue #128 — same dense/sparse routing as steady_state().
             opts.force_dense_linear_solver = self._force_dense_linear_solver
             opts.force_sparse_linear_solver = self._force_sparse_linear_solver
@@ -13996,8 +14044,12 @@ class Simulator:
         - ``BNGSIM_ANALYTICAL_FUNCTIONAL_JAC=0`` (a Functional model loaded with
           this set never attaches its analytical terms) → ``"fd"``.
         - a derivation that blew the budget and fell back → ``"fd"``.
-        - ``jacobian="auto"`` whose analytical attempt failed to integrate and
-          fell back to FD at run time (GH #176) → ``"fd"``.
+        - ``jacobian="auto"`` where this Simulator's last run failed with the
+          analytical Jacobian and fell back to FD (GH #176) → ``"fd"``, which a
+          :meth:`run_until` step that continues that run uses from the start.
+          Any other run tries the analytical Jacobian again, and a
+          :meth:`run_batch` row's retry is the row's own: its Result's
+          ``record["backend"]["jacobian"]`` says what it used (issue #1722).
         - ``jacobian="jax"`` → ``"jax"``.
 
         Mirrors the engine's callback selection exactly (cvode_simulator.cpp):

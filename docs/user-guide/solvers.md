@@ -326,7 +326,16 @@ sim = bngsim.Simulator(model, method="ode", jacobian="fd")          # finite dif
 
 After a run, `sim.jacobian_strategy` reports what was used: `"analytical"`,
 `"fd"` or `"jax"`. It reports `"fd"` whenever finite differences were used,
-including an `"auto"` run that fell back.
+including an `"auto"` run that fell back. It speaks of the Simulator's own
+last run; each result's `record["backend"]["jacobian"]` says what that run
+used, a `run_batch` row's included.
+
+Under `"auto"` every run places the bet itself: a run, a batch row, a scan
+point or a steady-state solve tries the analytical Jacobian and retries only
+where its own attempt fails, so what it returns does not depend on what ran
+before it on the Simulator. Only a `run_until` step that continues a run that
+fell back goes straight to finite differences. The retry is logged once per
+Simulator. On a model where the attempt always fails, pass `"fd"` to skip it.
 
 The retry under `"auto"` exists because a rate law that jumps in a state
 variable (an `if()` on a threshold the state sits at) has an exact derivative

@@ -974,8 +974,10 @@ class Result:
           ``"analytical"``, ``"difference_quotient"`` or ``"jax"``, as used;
           ``jacobian_requested``; ``jacobian_retried``: True where this run's
           analytical attempt failed and it was made again from its start with
-          a difference quotient (GH #176; a later run on the Simulator uses
-          the difference quotient from the start, and its notices say why);
+          a difference quotient (GH #176; a :meth:`Simulator.run_until` step
+          that continues it uses the difference quotient from the start, and
+          its notices say why, where any other run tries the analytical
+          Jacobian again, issue #1722);
           ``linear_solver``: ``"dense"``, ``"klu"`` or ``"lapack_dense"``, and
           ``linear_solver_requested`` (``"auto"``, ``"dense"``,
           ``"sparse"``); ``rhs_requested``, the Simulator's ``codegen=``
