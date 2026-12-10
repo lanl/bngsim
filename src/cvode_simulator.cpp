@@ -121,8 +121,9 @@ thread_local bool g_rhs_ended_call = false;
 // Cleared where a run starts, with g_rhs_ended_call.
 thread_local bool g_pole_ended_call = false;
 // Set for the length of a run the caller will retry if it fails (issue #2276;
-// SolverOptions::quiet_solver_errors): both handlers drop what SUNDIALS says,
-// as the caller raises the failure or says it retried.
+// SolverOptions::quiet_solver_errors): the default handler drops what SUNDIALS
+// says, as the caller raises the failure or says it retried. Not the handler
+// BNGSIM_LOG_SPENT_BATCHES=1 picks: whoever sets it asked for all of it.
 thread_local bool g_quiet_run = false;
 
 // Holds g_quiet_run at a run's setting until the run returns or throws.
@@ -154,8 +155,7 @@ static void log_all_but_a_batch_spent(int line, const char *func, const char *fi
 static void log_all_but_an_order_probe(int line, const char *func, const char *file,
                                        const char *msg, SUNErrCode err_code, void *err_user_data,
                                        SUNContext sunctx) {
-    if (g_rhs_ended_call || g_pole_ended_call || g_quiet_run ||
-        (g_probing_step_order && err_code == CV_BAD_K)) {
+    if (g_rhs_ended_call || g_pole_ended_call || (g_probing_step_order && err_code == CV_BAD_K)) {
         return;
     }
     SUNLogErrHandlerFn(line, func, file, msg, err_code, err_user_data, sunctx);

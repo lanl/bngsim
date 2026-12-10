@@ -62,6 +62,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -474,6 +475,29 @@ static const char *ss_solver_jacobian_source(const SteadyStateRhs &rhs,
                                              const SteadyStateOptions &opts) {
     return ss_install_solver_jacobian(rhs, opts) ? rhs.jacobian_source() : "finite-difference";
 }
+
+// Set for the length of a solve the retry below may replace (issue #2276): each
+// march made meanwhile sends CVODE's error log to the null sink. A failure the
+// retry takes is the retry's to report, and the result records it; SUNDIALS'
+// [ERROR] line for it, on standard error, reached no filter a caller holds, once
+// per solve of a batch. BNGSIM_LOG_SPENT_BATCHES=1, which keeps all SUNDIALS
+// says on the time-course path, keeps this too.
+thread_local bool g_ss_quiet_attempt = false;
+
+class QuietSteadyStateAttempt {
+  public:
+    explicit QuietSteadyStateAttempt(bool on) : before_(g_ss_quiet_attempt) {
+        const char *keep = std::getenv("BNGSIM_LOG_SPENT_BATCHES");
+        const bool keep_all = keep != nullptr && *keep != '\0' && std::strcmp(keep, "0") != 0;
+        g_ss_quiet_attempt = on && !keep_all;
+    }
+    ~QuietSteadyStateAttempt() { g_ss_quiet_attempt = before_; }
+    QuietSteadyStateAttempt(const QuietSteadyStateAttempt &) = delete;
+    QuietSteadyStateAttempt &operator=(const QuietSteadyStateAttempt &) = delete;
+
+  private:
+    bool before_;
+};
 
 // The subspace f(y) = 0 is solved on (issue #74).
 //
@@ -1554,6 +1578,12 @@ class SteadyStateMarcher {
 
         if (!ctx_) {
             throw std::runtime_error(sun_context_failure(ctx_, " (steady_state)"));
+        }
+        if (g_ss_quiet_attempt) {
+            SUNLogger logger = nullptr;
+            if (SUNContext_GetLogger(ctx_, &logger) == SUN_SUCCESS && logger != nullptr) {
+                SUNLogger_SetErrorFilename(logger, bngsim::null_device);
+            }
         }
 
         y_ = NVectorGuard(N_VNew_Serial(ns_, ctx_));
@@ -7706,7 +7736,12 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
         return solve_by_newton_two_tier(model, rhs, o, sub, &integrator_failed, &march_departed);
     };
 
-    result = solve(opts);
+    {
+        // The retry below may replace this solve, so it is quiet (issue #2276).
+        const QuietSteadyStateAttempt quiet(opts.jacobian == "auto" &&
+                                            ss_install_solver_jacobian(rhs, opts));
+        result = solve(opts);
+    }
     const SteadyStateOptions *effective = &opts;
 
     // ── The analytical Jacobian is a bet; this is how it is called off ────────
