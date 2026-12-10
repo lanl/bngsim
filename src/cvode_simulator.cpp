@@ -63,6 +63,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <iomanip>
 #include <iterator>
@@ -241,26 +242,66 @@ static const char *const kPastTheDoubles =
 // |y|/|f| read B's, from 0, at its tolerance.) A model that does not read the
 // clock is usually moved onto its own (#1753) and starts at 0 here; where its
 // origin stays far from 0 it is refused as one that reads it.
+//
+// CVODE sizes its first step from the first output as well: no shorter than
+// 100·uround·max(|t0|, |tout|) (cvHin), so a run from 0 whose first output is
+// that far out takes the same first step (issue #1943). A -> B at k = 1 over
+// (0, T) at 5 points is exact while its first output, T/4, is 2.5e25 time
+// scales out, fails in CVODE from 2.5e27 to about 2.5e51, and from 2.5e55
+// returns B = 0 and A + B = 0 on every row after the first, with no error or
+// warning. The first output past the start is held to the same gate. An output
+// on the model's scale before it is the way round: CVODE's first step is sized
+// from that, and its steps grow from there. Not past a restart, though: an
+// event or a switch on the clock restarts CVODE, which sizes its first step
+// from the next output again, and a restart is not gated (as a model at rest
+// that one wakes is not).
 constexpr double kFarStartScales = 1e26;
-constexpr double kFarStartFloor = 1e6; // no run starting nearer 0 is looked at
+// A run whose start and first output both lie within this of 0 is not looked at.
+constexpr double kFarStartFloor = 1e6;
 
-static void refuse_a_start_too_far(NetworkModel &model, sunrealtype t0, N_Vector y, double rtol,
-                                   double atol, const std::vector<double> &atol_v) {
-    if (!(std::fabs(t0) > kFarStartFloor))
-        return;
-    const auto n = static_cast<std::size_t>(N_VGetLength(y));
-    const double *y0 = N_VGetArrayPointer(y);
+static double near_output(sunrealtype t, double out);
+
+// The first output time where CVODE's first call goes: past the start, and
+// past the distance from it both output loops take as reached (near_output),
+// or the start, for a run with none.
+static double first_output_past_start(const TimeSpec &times) {
+    const double t0 = times.t_start;
+    const auto past = [t0](double t) { return t > t0 && !(t - t0 < near_output(t0, t)); };
+    if (!times.sample_times.empty()) {
+        for (double t : times.sample_times)
+            if (past(t))
+                return t;
+        return t0;
+    }
+    const double dt = times.n_points > 1 ? (times.t_end - t0) / (times.n_points - 1) : 0.0;
+    for (int i = 1; i < times.n_points; ++i) {
+        const double t = i == times.n_points - 1 ? times.t_end : t0 + i * dt;
+        if (past(t))
+            return t;
+    }
+    return t0;
+}
+
+// How fast the model's rates change along its path at (t, y), as a time:
+// max|f| / max|J·f|, J·f read as a difference quotient of f along f, over the
+// species whose change on their own scale, f_i² / |J·f|_i, exceeds their
+// error weight, atol_i + rtol·|y_i|. 0 where there is none (a model at rest,
+// a rate that does not change along the path, or no species that qualifies),
+// NaN where a rate or a species is not finite.
+static double model_time_scale(NetworkModel &model, double t, const double *y0, std::size_t n,
+                               double rtol, double atol, const std::vector<double> &atol_v) {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
     std::vector<double> f(n, 0.0);
-    model.compute_derivs(static_cast<double>(t0), y0, f.data());
+    model.compute_derivs(t, y0, f.data());
     double ymax = 0.0, fmax = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         if (!std::isfinite(y0[i]) || !std::isfinite(f[i]))
-            return; // the run reports that itself
+            return nan;
         ymax = std::max(ymax, std::fabs(y0[i]));
         fmax = std::max(fmax, std::fabs(f[i]));
     }
     if (!(fmax > 0.0))
-        return;
+        return 0.0;
     // J·f by a difference quotient along f: a step that moves the state by
     // sqrt(uround) of its size (or of 1, from 0).
     const double delta =
@@ -268,11 +309,11 @@ static void refuse_a_start_too_far(NetworkModel &model, sunrealtype t0, N_Vector
     std::vector<double> y1(n), f1(n, 0.0);
     for (std::size_t i = 0; i < n; ++i)
         y1[i] = y0[i] + delta * f[i];
-    model.compute_derivs(static_cast<double>(t0), y1.data(), f1.data());
+    model.compute_derivs(t, y1.data(), f1.data());
     double fq = 0.0, jfq = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         if (!std::isfinite(f1[i]))
-            return;
+            return nan;
         const double jf = std::fabs(f1[i] - f[i]) / delta;
         const double fi = std::fabs(f[i]);
         const double a = i < atol_v.size() ? atol_v[i] : atol;
@@ -281,20 +322,45 @@ static void refuse_a_start_too_far(NetworkModel &model, sunrealtype t0, N_Vector
             jfq = std::max(jfq, jf);
         }
     }
-    if (!(jfq > 0.0))
+    return jfq > 0.0 ? fq / jfq : 0.0;
+}
+
+static void refuse_a_start_too_far(NetworkModel &model, const TimeSpec &times, N_Vector y,
+                                   double rtol, double atol, const std::vector<double> &atol_v) {
+    const double t0 = times.t_start;
+    const double t1 = first_output_past_start(times);
+    if (!(std::max(std::fabs(t0), std::fabs(t1)) > kFarStartFloor))
         return;
-    const double scale = fq / jfq;
-    if (!(std::fabs(t0) > kFarStartScales * scale))
+    // None, or a rate that is not finite, which the run reports itself: left
+    // to the run.
+    const double scale =
+        model_time_scale(model, t0, N_VGetArrayPointer(y),
+                         static_cast<std::size_t>(N_VGetLength(y)), rtol, atol, atol_v);
+    if (!(scale > 0.0))
         return;
     char text[640];
+    if (std::fabs(t0) > kFarStartScales * scale) {
+        std::snprintf(text, sizeof(text),
+                      "An ODE run starting at t = %.6g is too far from t = 0 for its model: the "
+                      "model changes on a time scale of about %.3g (how fast its rates change "
+                      "along its path at the start), and the doubles near t = %.6g are so far "
+                      "apart that CVODE's steps cannot follow it, so the run fails or loses a "
+                      "species' change. Measure time in a larger unit, or start the run nearer "
+                      "t = 0.",
+                      t0, scale, t0);
+        throw TimeSpanOutOfReach(text);
+    }
+    if (!(std::fabs(t1) > kFarStartScales * scale))
+        return;
     std::snprintf(text, sizeof(text),
-                  "An ODE run starting at t = %.6g is too far from t = 0 for its model: the "
-                  "model changes on a time scale of about %.3g (how fast its rates change "
-                  "along its path at the start), and the doubles near t = %.6g are so far "
-                  "apart that CVODE's steps cannot follow it, so the run fails or loses a "
-                  "species' change. Measure time in a larger unit, or start the run nearer "
-                  "t = 0.",
-                  static_cast<double>(t0), scale, static_cast<double>(t0));
+                  "An ODE run whose first output point is at t = %.6g, from a start at t = "
+                  "%.6g, asks CVODE for a first step too long for its model: the model changes "
+                  "on a time scale of about %.3g (how fast its rates change along its path at "
+                  "the start), and CVODE's first step is no shorter than about 2e-14 of the "
+                  "first output time, so the run fails or loses a species' change. Add an "
+                  "output point nearer the start, on the model's time scale, or end the run "
+                  "sooner.",
+                  t1, t0, scale);
     throw TimeSpanOutOfReach(text);
 }
 
@@ -2281,6 +2347,12 @@ struct CvodeUserData {
     // set: a run with the compiled sensitivity RHS, unless
     // BNGSIM_SENS_AT_VALUE_STATE=0.
     bool note_off_y = false;
+    // Issue #1466: whether the closed-form Jacobian's retry keeps J's slope in
+    // the slots it read at 0 (a forward-sensitivity run on the compiled
+    // sensitivity RHS, which reads its columns there with the slope kept) or
+    // zeroes those columns, as the flow the run integrates has none there
+    // (zero_columns_read_at_zero).
+    bool jac_keeps_clamped_slopes = false;
     bool off_y_valid = false;
     double off_y_t = 0.0;
     std::vector<double> off_y_from;
@@ -2799,9 +2871,27 @@ static bool csc_row_infinite(const double *jac, const JacobianSparsity &sp, std:
 // atol below 0 too, but W is the undershoot the clamp is for, and kept there it
 // had the run refused at its first step.
 //
+// Species that carry each other out are left alone together (issue #1827):
+// X' = -(1 + Y^2), Y' = -(1 + X^2) from 1, 1 is X = Y = tan(pi/4 - t), which
+// has no value from t = 3pi/4 on. Each law overflows through the other
+// species, never through its own, so no far slot read on its own has an
+// infinite row of its own, none was left alone, and the clamp read both at 0,
+// where each law is -1: the run returned X(3) = -3.5e+286 with no error. Where
+// no slot is left alone on its own reading and two or more started the step far
+// below 0, they are read once more all at their values. Where the own row of
+// one of them is infinite there and its own law drives it on down, the run has
+// carried them out, and every one whose own law drives it on down there is
+// carried to an overflow with it, where the reading is finite with each of them
+// an atol below 0 (the test one slot gets, above). Every one, not only those
+// whose own rows are infinite: where the laws grow at different rates, as in
+// X' = -(1 + Y^2), Y' = -(1 + X^4), only Y's row overflows, through X, and with
+// X read at 0 the reading was finite again and the run returned X(3) = -5.2e+256.
+// An undershoot the clamp is for is read at 0 as before: its own law pushes it
+// back up (W*exp(-W/1e-7)), or the overflow reaches up to 0 (exp(-1/S)).
+//
 // Each spared candidate costs one evaluation, and each one infinite on its own
-// two or three more; none of this runs unless an infinity was read at a step
-// started far below 0.
+// two or three more, and the joint reading one or two; none of this runs unless
+// an infinity was read at a step started far below 0.
 template <class ReadAt, class OwnRowInfinite, class OwnFalls>
 static const char *spare_at_pole(CvodeUserData *data, N_Vector y, const double *values,
                                  std::size_t count, ReadAt &&read_at,
@@ -2818,9 +2908,13 @@ static const char *spare_at_pole(CvodeUserData *data, N_Vector y, const double *
         return nullptr;
     const double *y_ptr = N_VGetArrayPointer(y);
     bool any = false;
+    // The slots the step started far below 0 (not `far`, which <windows.h>
+    // defines away).
+    std::vector<std::size_t> far_slots;
     for (std::size_t i = 0; i < data->clamp_far.size(); ++i) {
         if (!data->clamp_far[i])
             continue;
+        far_slots.push_back(i);
         double *x = clamp_state_nonneg(data, y);
         x[i] = y_ptr[i];
         const bool infinite_here = read_at(x) == ClampReading::infinite;
@@ -2862,13 +2956,40 @@ static const char *spare_at_pole(CvodeUserData *data, N_Vector y, const double *
         }
         any = any || pole || carried;
     }
+    if (!any && far_slots.size() >= 2) { // carried out together (issue #1827)
+        double *x = clamp_state_nonneg(data, y);
+        for (const std::size_t i : far_slots)
+            x[i] = y_ptr[i];
+        if (read_at(x) == ClampReading::infinite) {
+            bool carried_out = false;
+            std::vector<std::size_t> together;
+            for (const std::size_t i : far_slots) {
+                if (!own_falls(i, x))
+                    continue;
+                together.push_back(i);
+                carried_out = carried_out || own_row_infinite(i);
+            }
+            if (carried_out) {
+                x = clamp_state_nonneg(data, y);
+                for (const std::size_t i : together)
+                    x[i] = -data->clamp_atol[i];
+                if (read_at(x) == ClampReading::finite) {
+                    for (const std::size_t i : together)
+                        data->clamp_far[i] = kCarriedToOverflow;
+                    any = true;
+                }
+            }
+        }
+    }
     data->clamp_far_any = any;
     return any ? data->clamp_far.data() : nullptr;
 }
 
 // spare_at_pole's own_falls for a Jacobian's callers, which hold no derivative:
 // whether slot `i`'s own derivative is below 0 at `x`, read once from the model.
-// Only a slot already far below 0 with an infinite row of its own asks.
+// Only a slot already far below 0 asks: one with an infinite row of its own,
+// or one read with the others at the joint reading of species carried out
+// together.
 static bool own_derivative_falls(CvodeUserData *data, sunrealtype t, const double *x,
                                  std::size_t i) {
     std::vector<double> f(static_cast<std::size_t>(data->model->n_species()));
@@ -3156,6 +3277,57 @@ static inline bool jac_has_nonfinite(const double *jac_data, std::size_t count) 
             return true;
     return false;
 }
+
+// The columns of the slots the Jacobian's retry read at 0, zeroed, for a plain
+// run (issue #1466). Where the retry read slot j at 0, so that the state it
+// read (rhs_nonneg_scratch, where every reading leaves it) is not y there, the
+// flow the run integrates, f at that state, reads the slot at 0 under any small
+// change of y: it has no slope in it. J at that state keeps one, and CVODE's
+// corrector matrix disagreed with the system it solves in that column. Where
+// the slope is small the corrector only failed often: MODEL2001200002's L sits
+// a hair below 0 from t = 25 with its own column at -lamda_reg*Treg, about
+// -155, and the run took ten times the difference quotient's steps. Where it is
+// stiff the corrector accepted iterates that had not converged, with no error:
+// S drained at a constant 1e-7 beside S -> P at k4 = 1e6 kept -k4 in S's column
+// and came back at S(3) = -9.5e-9 for -3.0e-7, and a Michaelis-Menten sink at
+// Km = 1e-12 kept Vmax/Km = 1e12 and was stepped across its pole at S = -Km. The
+// difference quotient steps each slot and reads the flat clamp, so its matrix
+// has the zero column too. A slot the retry read at its value (put back, spared,
+// or never below 0) keeps its column.
+//
+// Not in a forward-sensitivity run on the compiled sensitivity RHS
+// (CvodeUserData::jac_keeps_clamped_slopes): that reads its columns at the
+// clamped state with J's slope kept
+// (issues #1298, #1300), which is right for a species parked a hair below 0,
+// and the corrector's matrix has to stay the one that system reads.
+static void zero_columns_read_at_zero(const CvodeUserData *data, const double *y, double *jac,
+                                      std::size_t n) {
+    if (data->jac_keeps_clamped_slopes || data->rhs_nonneg_scratch.size() != n)
+        return;
+    const double *at = data->rhs_nonneg_scratch.data();
+    for (std::size_t j = 0; j < n; ++j) {
+        if (at[j] != y[j])
+            std::fill(jac + j * n, jac + (j + 1) * n, 0.0);
+    }
+}
+
+#ifdef BNGSIM_HAS_KLU
+// The same for a CSC Jacobian with sparsity `sp`.
+static void zero_columns_read_at_zero(const CvodeUserData *data, const double *y, double *vals,
+                                      const JacobianSparsity &sp) {
+    const auto n = static_cast<std::size_t>(sp.n);
+    if (data->jac_keeps_clamped_slopes || data->rhs_nonneg_scratch.size() != n ||
+        sp.col_ptrs.size() != n + 1)
+        return;
+    const double *at = data->rhs_nonneg_scratch.data();
+    for (std::size_t j = 0; j < n; ++j) {
+        if (at[j] == y[j])
+            continue;
+        for (int64_t k = sp.col_ptrs[j]; k < sp.col_ptrs[j + 1]; ++k)
+            vals[k] = 0.0;
+    }
+}
+#endif // BNGSIM_HAS_KLU
 
 // Format a double the way a diagnostic wants it: enough digits to see that a
 // concentration is -1.2e-09 rather than "0", without printf's 6-digit padding.
@@ -4376,8 +4548,10 @@ static int cvode_analytical_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /
             data, y, jac, n * n, read_at,
             [&](std::size_t i) { return dense_row_infinite(jac, n, i); },
             [&](std::size_t i, const double *x) { return own_derivative_falls(data, t, x, i); });
-        if (read_narrowed(data, y, spare, read_at))
-            return 0; // issue #1661
+        if (read_narrowed(data, y, spare, read_at)) { // issue #1661
+            zero_columns_read_at_zero(data, y_ptr, jac, n);
+            return 0;
+        }
         model->fill_dense_analytical_jacobian(static_cast<double>(t),
                                               clamp_state_nonneg(data, y, spare), jac);
         // Still non-finite: once more, with the slots the mask leaves alone that
@@ -4395,6 +4569,7 @@ static int cvode_analytical_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /
                 return -1;
             return 1; // still non-finite: recoverable, not a silent success (issue #867)
         }
+        zero_columns_read_at_zero(data, y_ptr, jac, n); // issue #1466
     }
     return 0;
 }
@@ -4447,8 +4622,10 @@ static int cvode_codegen_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy
             data, y, jac, n * n, read_at,
             [&](std::size_t i) { return dense_row_infinite(jac, n, i); },
             [&](std::size_t i, const double *x) { return own_derivative_falls(data, t, x, i); });
-        if (read_narrowed(data, y, spare, read_at))
-            return 0; // issue #1661
+        if (read_narrowed(data, y, spare, read_at)) { // issue #1661
+            zero_columns_read_at_zero(data, y_ptr, jac, n);
+            return 0;
+        }
         rc = data->codegen_jac_fn(static_cast<double>(t), clamp_state_nonneg(data, y, spare), jac,
                                   &data->codegen_so_data);
         // Still non-finite: once more, with the slots the mask leaves alone that
@@ -4467,6 +4644,8 @@ static int cvode_codegen_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy
                 return -1;
             return 1; // still non-finite: recoverable, not a silent success (issue #867)
         }
+        if (rc == 0)
+            zero_columns_read_at_zero(data, y_ptr, jac, n); // issue #1466
     }
     return rc;
 }
@@ -4653,8 +4832,10 @@ static int cvode_analytical_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy*/,
             data, y, jac_data, static_cast<std::size_t>(sp.nnz), read_at,
             [&](std::size_t i) { return csc_row_infinite(jac_data, sp, i); },
             [&](std::size_t i, const double *x) { return own_derivative_falls(data, t, x, i); });
-        if (read_narrowed(data, y, spare, read_at))
-            return 0; // issue #1661
+        if (read_narrowed(data, y, spare, read_at)) { // issue #1661
+            zero_columns_read_at_zero(data, conc, jac_data, sp);
+            return 0;
+        }
         model->fill_sparse_analytical_jacobian(static_cast<double>(t),
                                                clamp_state_nonneg(data, y, spare), jac_data);
         // Still non-finite: once more, with the slots the mask leaves alone that
@@ -4672,6 +4853,7 @@ static int cvode_analytical_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy*/,
                 return -1;
             return 1; // still non-finite: recoverable, not a silent success (issue #867)
         }
+        zero_columns_read_at_zero(data, conc, jac_data, sp); // issue #1466
     }
 
     return 0; // success
@@ -4730,8 +4912,10 @@ static int cvode_codegen_sparse_jac_body(sunrealtype t, N_Vector y, N_Vector /*f
             data, y, jac_data, static_cast<std::size_t>(sp.nnz), read_at,
             [&](std::size_t i) { return csc_row_infinite(jac_data, sp, i); },
             [&](std::size_t i, const double *x) { return own_derivative_falls(data, t, x, i); });
-        if (read_narrowed(data, y, spare, read_at))
-            return 0; // issue #1661
+        if (read_narrowed(data, y, spare, read_at)) { // issue #1661
+            zero_columns_read_at_zero(data, y_ptr, jac_data, sp);
+            return 0;
+        }
         rc = data->codegen_jac_sparse_fn(static_cast<double>(t), clamp_state_nonneg(data, y, spare),
                                          jac_data, &data->codegen_so_data);
         // Still non-finite: once more, with the slots the mask leaves alone that
@@ -4751,6 +4935,8 @@ static int cvode_codegen_sparse_jac_body(sunrealtype t, N_Vector y, N_Vector /*f
                 return -1;
             return 1; // still non-finite: recoverable, not a silent success (issue #867)
         }
+        if (rc == 0)
+            zero_columns_read_at_zero(data, y_ptr, jac_data, sp); // issue #1466
     }
     return rc;
 }
@@ -5693,6 +5879,64 @@ static double near_output(sunrealtype t, double out) {
                     kSwitchInstantUlps * std::numeric_limits<double>::epsilon() *
                         kPlainInstantFloor);
 }
+// An output point after the time a run stands at, but inside CVODE's band
+// (near_output), is taken as reached and its row is the state where the run
+// stands (issue #1501). That is the row only where the model barely moves over
+// the distance: far from 0 the band is wide, 44 time units at t = 1e17, whose
+// doubles are 16 apart, and A -> B at k = 1 over (1e17, 1e17 + 64) came back
+// B = 0 at t0 + 16 and t0 + 32, where B is 1, with no error or warning. Refused
+// where a species would move past its error weight, atol_i + rtol·|y_i|, over
+// the distance at its rate there, and the distance is more than rtol of the
+// model's time scale (model_time_scale), or kInBandScales of it at a tighter
+// rtol. The second keeps a row the model is right at for its scale: a dose
+// that sets L = 1e6 on a sample time, with the next sample a double later,
+// moves a complex at 0 by 2e-8 of the 1e4 it reaches, past its weight of atol
+// alone, over 2e-12 of its time scale. A model with no time scale is held to
+// its weights alone.
+//
+// kInBandScales: at rtol 1e-12, that dose on np.linspace(0, 48, 481) at
+// t = 47.9, a double before its sample, is 2.6e-10 of a 2.75e-5 h time scale
+// (kon·L = 10 per second), and main's row there is right to that; held to rtol
+// alone it was refused. A slow model far out, A -> B at k = 1e-7 with an output
+// 16 after t = 1e17, is 1.6e-6 of its time scale, and its row is off by 160
+// times its tolerance. The floor sits between them.
+constexpr double kInBandScales = 1e-8;
+static void refuse_an_output_inside_the_roundoff(NetworkModel &model, sunrealtype t, N_Vector y,
+                                                 double out, double rtol, double atol,
+                                                 const std::vector<double> &atol_v) {
+    const double now = static_cast<double>(t);
+    const double gap = out - now;
+    if (!(gap > 0.0))
+        return;
+    const auto n = static_cast<std::size_t>(N_VGetLength(y));
+    const double *x = N_VGetArrayPointer(y);
+    std::vector<double> f(n, 0.0);
+    model.compute_derivs(now, x, f.data());
+    bool moves = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(f[i]) || !std::isfinite(x[i]))
+            return; // the run reports that itself, as it did
+        const double a = i < atol_v.size() ? atol_v[i] : atol;
+        moves = moves || std::fabs(f[i]) * gap > a + rtol * std::fabs(x[i]);
+    }
+    if (!moves)
+        return;
+    const double scale = model_time_scale(model, now, x, n, rtol, atol, atol_v);
+    if (std::isnan(scale) || (scale > 0.0 && !(gap > std::max(rtol, kInBandScales) * scale)))
+        return;
+    char text[640];
+    std::snprintf(text, sizeof(text),
+                  "An ODE output point at t = %.17g is %.3g after the time the run stands at, "
+                  "t = %.17g, which CVODE cannot integrate over there: the doubles near it are "
+                  "%.3g apart, and CVODE steps no shorter than about twice that. The model "
+                  "moves over that distance, so the row would be wrong. Start the run nearer "
+                  "t = 0, where the doubles are finer, or ask for output points farther apart.",
+                  out, gap, now,
+                  std::nextafter(std::fabs(now), std::numeric_limits<double>::infinity()) -
+                      std::fabs(now));
+    throw TimeSpanOutOfReach(text);
+}
+
 // How far short of the next crossing, as a part of the stretch from the last
 // restart to it, the run stops for its comoving columns (issue #760): a frame
 // entered at a crossing is left there, and a column that enters ahead of its
@@ -6121,6 +6365,47 @@ struct CvodeSimulator::Impl {
     // warm run keeps the solver's count (SolverOptions::continues_trajectory).
     // 0 on every path that starts from a fresh or reset count.
     long blas_factor_base = 0;
+
+    // What the narrowed retry put back (CvodeUserData::clamp_kept, issue
+    // #1661) on the trajectory the last run that returned left, for a run that
+    // continues it (SolverOptions::continues_trajectory), on either path (issue
+    // #1826). The cold path builds its user data per call, and
+    // record_clamp_tolerances clears the marks there, so each run_until leg of a
+    // model with an event, roots or sensitivities read every slot at 0 again
+    // until it passed the threshold once more, and the legs drifted from the one
+    // run: V(40) = -93.56 for -69.95 at ExactAtol(1e-4). Not kept by a run that
+    // raises: the attempt that retries it (GH #176) starts from the run before.
+    std::vector<char> trajectory_clamp_kept;
+
+    // A run's marks to start from: the trajectory's where it continues one,
+    // none otherwise.
+    void start_clamp_kept(const SolverOptions &opts, CvodeUserData &data) const {
+        if (opts.continues_trajectory &&
+            trajectory_clamp_kept.size() == static_cast<std::size_t>(data.model->n_species()))
+            data.clamp_kept = trajectory_clamp_kept;
+        else
+            data.clamp_kept.clear();
+    }
+
+    // Keeps a run's marks as the trajectory's where the run returns, by
+    // whichever of its returns (issue #1826).
+    struct KeepClampKept {
+        Impl &impl;
+        const CvodeUserData &data;
+        const int uncaught = std::uncaught_exceptions();
+        KeepClampKept(Impl &i, const CvodeUserData &d) : impl(i), data(d) {}
+        KeepClampKept(const KeepClampKept &) = delete;
+        KeepClampKept &operator=(const KeepClampKept &) = delete;
+        ~KeepClampKept() {
+            if (std::uncaught_exceptions() != uncaught)
+                return;
+            try {
+                impl.trajectory_clamp_kept = data.clamp_kept;
+            } catch (...) {
+                impl.trajectory_clamp_kept.clear();
+            }
+        }
+    };
 
     // Publish the final state (and the forward-sensitivity carry-over seed)
     // back onto the model for the next action in a multi-action sequence.
@@ -7574,8 +7859,9 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
             throw std::runtime_error("CVodeReInit failed: " + std::to_string(flag));
         }
     }
-    // A start too far from t = 0 for the model, refused before it steps.
-    refuse_a_start_too_far(model, times.t_start, w.y, rtol, atol, atol_v);
+    // A start, or a first output, too far from t = 0 for the model, refused
+    // before it steps.
+    refuse_a_start_too_far(model, times, w.y, rtol, atol, atol_v);
     // Every run, reused context or not (see select_spent_batch_handler).
     select_spent_batch_handler(w.ctx);
 
@@ -7629,9 +7915,11 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
     // so a second run from the same state put a slot back from its first retry
     // where the first run read it at 0, and the two differed (by 3.7 in V at
     // ExactAtol(1e-4)). A run that continues the previous one is the same
-    // integration and keeps it, as it keeps the factor count above.
-    if (!opts.continues_trajectory)
-        w.user_data.clamp_kept.clear();
+    // integration and keeps it, as it keeps the factor count above: from the
+    // last run that returned, on whichever path (issue #1826), and not from an
+    // attempt that raised.
+    start_clamp_kept(opts, w.user_data);
+    KeepClampKept keep_clamp_kept_on_exit{*this, w.user_data};
 
     // ─── Integration loop (no events, no sensitivities) ──────────────────────
     void *cvode_mem = w.cvode_mem;
@@ -7845,6 +8133,8 @@ Result CvodeSimulator::Impl::run_warm(const TimeSpec &times, const SolverOptions
         sunrealtype t_ret;
         if (t_out[i] <= times.t_start ||
             t_out[i] - times.t_start < near_output(times.t_start, t_out[i])) {
+            refuse_an_output_inside_the_roundoff(model, times.t_start, w.y, t_out[i], rtol, atol,
+                                                 atol_v);
             t_ret = static_cast<sunrealtype>(t_out[i]);
         } else {
             int flag = CVode(cvode_mem, t_out[i], w.y, &t_ret, CV_NORMAL);
@@ -8113,8 +8403,9 @@ void CvodeSimulator::Impl::create_cvode_core(const TimeSpec &times, const Solver
     if (flag != CV_SUCCESS) {
         throw std::runtime_error("CVodeInit failed: " + std::to_string(flag));
     }
-    // A start too far from t = 0 for the model, refused before it steps.
-    refuse_a_start_too_far(model, times.t_start, y, rtol, atol, atol_v);
+    // A start, or a first output, too far from t = 0 for the model, refused
+    // before it steps.
+    refuse_a_start_too_far(model, times, y, rtol, atol, atol_v);
     // Fresh CVODE memory, so its own counters start at 0; the carried half of
     // the run's totals is an Impl member and has to be cleared (issue #182).
     closed_segments = SegmentCounters{};
@@ -8653,6 +8944,12 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
         // The marks that retry reads are kept with it off too: GH #392's snap
         // reads them as well (issue #1470).
         user_data.keep_put_below = sens_rhs_fn != nullptr;
+        // The corrector's matrix stays the one the compiled sensitivity RHS
+        // reads, slope kept (issue #1466). CVODES' own difference quotient,
+        // where there is no compiled one, differences the flow the run
+        // integrates, flat in a slot read at 0, so its columns are zeroed as
+        // in a plain run: kept, the stiff drain's state was S(3) = -1.0e-6.
+        user_data.jac_keeps_clamped_slopes = sens_rhs_fn != nullptr;
     }
 
     // GH #392: the width of the band below zero the sensitivity RHS is allowed
@@ -19454,6 +19751,14 @@ void CvodeSimulator::set_tolerances(double rtol, const std::vector<double> &atol
 
 void CvodeSimulator::set_max_steps(int max_steps) { impl_->max_steps = max_steps; }
 
+std::vector<char> CvodeSimulator::trajectory_clamp_kept() const {
+    return impl_->trajectory_clamp_kept;
+}
+
+void CvodeSimulator::set_trajectory_clamp_kept(std::vector<char> kept) {
+    impl_->trajectory_clamp_kept = std::move(kept);
+}
+
 std::tuple<long, int, double> CvodeSimulator::last_run_roundoff_steps() const {
     return {impl_->last_run_roundoff_steps, impl_->last_run_roundoff_first_row,
             impl_->last_run_roundoff_spacing};
@@ -19884,6 +20189,11 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     impl_->create_cvode_core(times, opts, ns, rtol, atol, atol_v, max_steps, ctx, y, cvode_mem,
                              user_data, codegen_param_buf);
     user_data.budget = budget; // read inside each CVode call too (issue #1838)
+    // What the narrowed retry put back on the trajectory this run continues,
+    // which record_clamp_tolerances cleared (issue #1826), kept again as the
+    // run returns.
+    impl_->start_clamp_kept(opts, user_data);
+    Impl::KeepClampKept keep_clamp_kept_on_exit{*impl_, user_data};
     double *y_data = y.data();
     // The state the run starts from, which a tighter run confirming an order
     // starts from too (issue #1025).
@@ -23961,6 +24271,9 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                     }
                 }
                 if (!stop_before_output) {
+                    if (sens.n_total == 0)
+                        refuse_an_output_inside_the_roundoff(model, t_now, y, t_out[i], rtol, atol,
+                                                             atol_v);
                     break;
                 }
             }
@@ -26241,6 +26554,9 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
             // neither cover nor, by the absolute 1e-12 this was, call covered,
             // and the run failed.
             if (reached_output(t_now, t_out[i], /*after_step=*/true)) {
+                if (sens.n_total == 0)
+                    refuse_an_output_inside_the_roundoff(model, t_now, y, t_out[i], rtol, atol,
+                                                         atol_v);
                 break;
             }
         } // end while (true) — inner integration loop

@@ -1629,6 +1629,7 @@ class Simulator:
                 )
             from bngsim._bngsim_core import NfsimSimulator
             from bngsim._network_free_checks import (
+                refuse_context_tags,
                 refuse_nfsim_compartments,
                 refuse_nfsim_rate_laws,
                 refuse_nfsim_stale_local_functions,
@@ -1638,6 +1639,7 @@ class Simulator:
 
             refuse_time_dependent_rate_laws(xml_path, "nfsim")
             refuse_nfsim_rate_laws(xml_path)
+            refuse_context_tags(xml_path, "nfsim")
             refuse_nfsim_stale_local_functions(xml_path)
             refuse_nfsim_compartments(xml_path)
             self._sim = NfsimSimulator(xml_path)
@@ -1679,13 +1681,17 @@ class Simulator:
                 )
             from bngsim._bngsim_core import RuleMonkeySimulator
             from bngsim._network_free_checks import (
+                refuse_context_tags,
                 refuse_rulemonkey_compartments,
+                refuse_rulemonkey_two_tag_functions,
                 rulemonkey_clock,
             )
             from bngsim._network_free_params import xml_parameter_names, xml_seed_species
             from bngsim._rulemonkey_session import load_rulemonkey, warn_rulemonkey_diagnostics
 
             refuse_rulemonkey_compartments(xml_path)
+            refuse_context_tags(xml_path, "rulemonkey")
+            refuse_rulemonkey_two_tag_functions(xml_path)
             # Elapsed time, which keeps event times small at a large t_start. A
             # model that reads the clock reads model time (issue #1022): through
             # time(), from a copy of its XML whose clock is time() + __bngsim_t0,
@@ -5731,7 +5737,14 @@ class Simulator:
         if self._method == "ode":
             from bngsim._bngsim_core import CvodeSimulator
 
+            old = getattr(self, "_sim", None)
             self._sim = CvodeSimulator(self._model._core)
+            # What the non-finite retry put back goes on with the trajectory,
+            # which the next run_until step continues (issue #1826): without
+            # it, legs between intervene() calls read V(40) = -93.56 where one
+            # run reads -69.95. restore() then puts the snapshot's own in.
+            if isinstance(old, CvodeSimulator):
+                self._sim.set_trajectory_clamp_kept(old.trajectory_clamp_kept())
         elif self._method in ("ssa", "psa"):
             self._sim = self._new_ssa_engine(self._model._core)
 
@@ -13629,6 +13642,11 @@ class Simulator:
                 self._model.species_names[i] for i in self._model._core.ic_superseded_species
             ],
         }
+        # ...and what the non-finite retry had put back on the trajectory, which
+        # a run_until step from the restored state continues (issue #1826).
+        kept = getattr(self._sim, "trajectory_clamp_kept", None)
+        if kept is not None:
+            snap["clamp_kept"] = kept()
         self._snapshot_stack.append(copy.deepcopy(snap))
         logger.debug(
             "Snapshot captured at t=%.6g",
@@ -13715,6 +13733,10 @@ class Simulator:
 
         # Recreate simulator with restored state
         self._recreate_interactive_sim()
+        # ...with what the retry had put back at the snapshot, not since: a
+        # snapshot from before that was kept has none (issue #1826).
+        if hasattr(self._sim, "set_trajectory_clamp_kept"):
+            self._sim.set_trajectory_clamp_kept(snapshot.get("clamp_kept", b""))
 
         logger.info(
             "Restored to t=%.6g",

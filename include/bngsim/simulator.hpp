@@ -58,6 +58,13 @@ class CvodeSimulator {
     // whose Result is never returned.
     std::tuple<long, int, double> last_run_roundoff_steps() const;
 
+    // What the non-finite retry put back on the trajectory the last run that
+    // returned left, one mark per species, for a run that continues it (issue
+    // #1826), and its setter: a Simulator that rebuilds this object on the
+    // same trajectory (intervene, restore) hands the marks on.
+    std::vector<char> trajectory_clamp_kept() const;
+    void set_trajectory_clamp_kept(std::vector<char> kept);
+
   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

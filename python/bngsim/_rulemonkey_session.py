@@ -158,11 +158,15 @@ class RuleMonkeySession:
         self._destroyed = False
 
         from bngsim._network_free_checks import (
+            refuse_context_tags,
             refuse_rulemonkey_compartments,
+            refuse_rulemonkey_two_tag_functions,
             rulemonkey_clock,
         )
 
         refuse_rulemonkey_compartments(self._xml_path)
+        refuse_context_tags(self._xml_path, "rulemonkey")
+        refuse_rulemonkey_two_tag_functions(self._xml_path)
         # The functions that read the clock, for which a segment's labels must
         # be the session clock (see simulate). Where the model reads it through
         # its functions alone, the core reads it as time() + __bngsim_t0, set

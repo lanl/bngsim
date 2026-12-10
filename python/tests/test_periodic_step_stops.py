@@ -221,8 +221,9 @@ def test_a_pulse_through_a_remainder_of_a_remainder_is_integrated(tmp_path):
 @pytest.mark.parametrize(
     "dose",
     [
-        # A step this cannot read the jumps of, around one it can.
-        "round(floor(time())/3)",
+        # A step this cannot read the jumps of, around one it can: a round of
+        # the clock itself. (A round of steps alone is read: see below.)
+        "round(floor(time())/3 + time()/7)",
         # A step of state around a step of time. (+2: see test_a_step_of_state...)
         "floor(floor(time()) + Xtot/100) + 2",
     ],
@@ -233,6 +234,31 @@ def test_an_outer_step_that_cannot_be_read_keeps_the_inner_ones_stops(tmp_path, 
     m = _model(tmp_path, dose, 24, 1, 5)
     stops = fixed_time_crossings(m._core, 0.0, 6.0, m.time_discontinuity_conditions())
     assert stops == pytest.approx([1.0, 2.0, 3.0, 4.0, 5.0])
+
+
+@pytest.mark.parametrize(
+    ("dose", "edges"),
+    [
+        # Constant between floor's jumps, so it can only jump at one of them, and
+        # does where its value changes: n/3 rounds up first at n = 2, then 5.
+        ("round(floor(time())/3)", [2.0, 5.0]),
+        # C's round takes a half away from zero, so n/2 jumps at n = 1, 3, 5.
+        # Python's builtin rounds a half to even and put them at 2, 3, 6
+        # (issue #1458).
+        ("round(floor(time())/2)", [1.0, 3.0, 5.0]),
+        # ExprTk's frac is x - trunc(x): n/3 - 2 has -2/3 at n = 1 and 4, under
+        # -0.4. sympy's x - floor(x) listed none of these (issue #1458).
+        ("if(frac(floor(time())/3 - 2) < -0.4, 1, 0)", [1.0, 2.0, 4.0, 5.0]),
+        # Never above 0.4; sympy's frac listed 2, 3 and 5.
+        ("if(frac(floor(time())/3 - 2) > 0.4, 1, 0)", []),
+        # frac(-1.5) is -0.5, so floor(t) >= 2.5 at 3; sympy's 0.5 put it at 2.
+        ("if(floor(time()) + frac(-1.5) >= 2, 1, 0)", [3.0]),
+    ],
+)
+def test_a_round_or_frac_of_steps_jumps_where_the_engines_does(tmp_path, dose, edges):
+    m = _model(tmp_path, dose, 24, 1, 5)
+    stops = fixed_time_crossings(m._core, 0.0, 6.0, m.time_discontinuity_conditions())
+    assert stops == pytest.approx(edges)
 
 
 # A value read off sympy's expanded coefficients is an ulp or two off the model's

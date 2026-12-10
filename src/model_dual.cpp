@@ -362,7 +362,34 @@ bool NetworkModel::dual_evaluate_(DualShadow &s, double t, const double *conc, c
                         factor *= v.v;
                     }
                 }
-                rate_d = dual_product_derivative(rate, rate_d, factor, factor_d);
+                // Issue #2242: where the species factor is 0, rate'·factor is 0,
+                // the rule the closed form took in #2238 (issue #1825,
+                // functional_jac_scatter.hpp). The function's derivative need
+                // not be finite there: a Hill law is Vmax·S^(h−1)/(Kh^h + S^h)
+                // times S, and at S = 0 its function's slope holds
+                // (h−1)·S^(h−2), infinite for 1 < h < 2, so rate'·factor read
+                // inf·0 = NaN where the law's slope is 0. The rate is the
+                // function times a factor that is 0 at the state, so its
+                // derivative along the direction is the function's limit from
+                // that side times factor', and 0 where the factor does not
+                // move (a parameter's direction: the function along h at h = 1
+                // holds S^(h−1)·ln(S), and the rate is 0 at every h). The term
+                // kept, rate·factor', takes the function's value for that
+                // limit, so where the factor moves the rule needs the two to
+                // be one. They are where rate' is infinite, a vertical tangent,
+                // or finite. Where it is NaN the function may jump, and the
+                // product rule's NaN stays: k·z^S with z = 0 is k at S = 0 and
+                // 0 above it (pow, dual.hpp), so on S -> P the rate is 0 all
+                // along S and its slope is 0, where the rule would read k (as
+                // the compiled sensitivity right-hand side does, #2238). A
+                // function that is not finite there is left to the product
+                // rule too, as before.
+                if (factor == 0.0 && std::isfinite(rate) &&
+                    (factor_d == 0.0 || !std::isnan(rate_d))) {
+                    rate_d = factor_d != 0.0 ? rate * factor_d : 0.0;
+                } else {
+                    rate_d = dual_product_derivative(rate, rate_d, factor, factor_d);
+                }
                 rate *= factor;
             }
             break;

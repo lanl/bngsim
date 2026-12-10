@@ -1,0 +1,34 @@
+# Created by BioNetGen 2.9.5
+begin parameters
+    1 k           1  # Constant
+    2 X0          1000  # Constant
+    3 X0h         500  # Constant
+    4 _W1_local1  k*1  # ConstantExpression
+    5 _W2_local1  k*1  # ConstantExpression
+    6 _W3_local1  k*1  # ConstantExpression
+end parameters
+begin species
+    1 A(b!1,b!2,s~0).B(a!1).B(a!2) X0
+    2 A2(c!1).B2(a!2,s~0).B2(a!3,s~0).D2(a!1,b!2,b!3) X0h
+    3 A3(c!1).B3(a!2,s~0).B3(a!3,s~0).D3(a!1,b!2,b!3) X0h
+    4 A(b!1,b!2,s~1).B(a!1).B(a!2) 0
+    5 A2(c!1).B2(a!2,s~0).B2(a!3,s~1).D2(a!1,b!3,b!2) 0
+    6 A3(c!1).B3(a!2,s~0).B3(a!3,s~1).D3(a!1,b!3,b!2) 0
+    7 A2(c!1).B2(a!2,s~1).B2(a!3,s~1).D2(a!1,b!3,b!2) 0
+    8 A3(c!1).B3(a!2,s~1).B3(a!3,s~1).D3(a!1,b!3,b!2) 0
+end species
+begin reactions
+    1 1 4 _W1_local1 #W1
+    2 2 5 2*_W2_local1 #W2
+    3 3 6 2*_W3_local1 #W3
+    4 5 7 _W2_local1 #W2
+    5 6 8 _W3_local1 #W3
+end reactions
+begin groups
+    1 Aon                  4
+    2 Am                   1,4
+    3 B2on                 5,2*7
+    4 B3on                 6,2*8
+    5 A2m                  2,5,7
+    6 A3m                  3,6,8
+end groups

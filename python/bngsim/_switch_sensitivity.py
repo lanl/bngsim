@@ -568,8 +568,6 @@ def _condition_only_params(
     """
     if not candidates:
         return set()
-    from bngsim._jacobian import _inline_functions
-
     data = core.codegen_data()
     params = data["parameters"]
     func_map = _scan_function_map(core.functional_jacobian_context())
@@ -602,14 +600,17 @@ def _condition_only_params(
     # only where it is referenced, so inlining it into the rate law that uses it
     # puts each of its parameters in the branch or the condition it actually
     # occupies there — which scanning the helper on its own cannot know.
-    bodies: list[str] = []
-    for rxn in data["reactions"]:
-        if rxn.get("type") != "functional":
-            continue
-        fname = rxn.get("function_name")
-        body = func_map.get(fname) if fname else _spell_mod(rxn.get("rate_expression") or "")
-        if body:
-            bodies.append(_inline_functions(body, func_map) or body)
+    bodies = [
+        text
+        for _where, text in functional_rate_laws(
+            (
+                (i, rxn.get("function_name"), rxn.get("rate_expression"))
+                for i, rxn in enumerate(data["reactions"])
+                if rxn.get("type") == "functional"
+            ),
+            func_map,
+        )
+    ]
 
     # An elementary reaction's rate constant is read directly, never through a
     # condition. (A *functional* reaction's rate_param_indices entry is the
@@ -957,6 +958,10 @@ def _parse_clock_expr(text: str):
     if len(set(alias.values())) != len(alias):
         raise ValueError("two names share a sympy alias")
     renamed = {n: a for n, a in alias.items() if n != a}
+    # Note: clock_mode=True preserves frac() as unapplied Function("frac")
+    # (issue #1458: ExprTk's x - trunc(x) differs from SymPy's x - floor(x)),
+    # binds round() via builtin_shadow_bindings (#684), and expands sum/avg/mul
+    # via exprtk_closed_form_bindings (#1803).
     expr = to_sympy(tree, clock_mode=True, symbol_alias=alias)
 
     back = {a: n for n, a in renamed.items()}
@@ -3141,6 +3146,32 @@ def _resolve_step_edge_stop_times(
         else:
             return None  # reads something that moves during the run
 
+    # ExprTk's frac(x) is x - trunc(x), fmod(x, 1): the engine's mod(x, 1),
+    # which this reads, where x reaches the clock only through other steps, so
+    # that it is a step too. A frac of a line in time is a sawtooth, which is
+    # left to the sawtooth readers, as before (issue #1458).
+    stepping = (sp.floor, sp.ceiling)
+
+    def through_steps_only(x) -> bool:
+        held = x.replace(
+            lambda e: (
+                isinstance(e, stepping)
+                or (isinstance(e, AppliedUndef) and e.func.__name__ in ("rint", "mod", "frac"))
+            ),
+            lambda e: sp.Dummy(),
+        )
+        return t not in held.free_symbols
+
+    expr = expr.replace(
+        lambda e: (
+            isinstance(e, AppliedUndef)
+            and e.func.__name__ == "frac"
+            and len(e.args) == 1
+            and through_steps_only(e.args[0])
+        ),
+        lambda e: sp.Function("mod")(e.args[0], sp.Integer(1)),
+    )
+
     # A mod of constants is a number, and C's fmod is what the evaluator
     # computes it with. Left as `_bng_trunc(24/7)` below it never became one,
     # and the atom was declined (issue #899). Folded before the values go in,
@@ -3211,7 +3242,10 @@ def _resolve_step_edge_stop_times(
         by_count.setdefault(n_inner(e), []).append(e)
     steps = [e for n in sorted(by_count) for e in _term_order.in_order(by_count[n])]
     n_leaves = sum(1 for e in steps if n_inner(e) == 0)
-    marks = [sp.Symbol(f"_bng_step_{i}") for i in range(len(steps))]
+    # Real, as a step's value is: sympy writes `Abs(exp(m))` of a complex `m`
+    # as `exp(re(m))`, which no math function evaluates, and the atom was
+    # declined (issue #1458).
+    marks = [sp.Symbol(f"_bng_step_{i}", real=True) for i in range(len(steps))]
     to_mark = dict(zip(steps, marks, strict=True))
 
     # Every coefficient below is read off an expanded sympy form, which is not
@@ -7881,6 +7915,31 @@ def _scan_function_map(ctx) -> dict:
     }
 
 
+def functional_rate_laws(laws, func_map) -> list[tuple[str, str]]:
+    """``(where, text)`` of each functional rate law, with function references
+    inlined, as the scanners read it.
+
+    *laws* holds ``(i, function_name, rate_expression)`` for each functional
+    reaction, *i* its index from 0, and *func_map* is
+    :func:`_scan_function_map`'s. A law is the body of the function it names, or
+    else its own expression through :func:`_spell_mod`. The switch scan
+    (:func:`_condition_only_params`) and the kink check
+    (:func:`bngsim._parameter_kinks._rate_law_texts`) both read the laws through
+    this, so a kind of rate law that one learns the other reads too: a law the
+    kink check missed would be a bend it never judged (issue #1458).
+    """
+    from bngsim._jacobian import _inline_functions
+
+    out: list[tuple[str, str]] = []
+    for i, fname, expr in laws:
+        body = func_map.get(fname) if fname else _spell_mod(expr or "")
+        if not body:
+            continue
+        where = f"reaction {i + 1}" + (f" ({fname})" if fname else "")
+        out.append((where, _inline_functions(body, func_map) or body))
+    return out
+
+
 def _scan_rate_law(rxn) -> str:
     """A functional reaction's rate law as the scanners read it (:func:`_spell_mod`)."""
     return _spell_mod(str(rxn.get("rate_expr", "")))
@@ -10573,7 +10632,40 @@ def _lambdify_doubles(args, expr):
     back ``0.0416666666666667`` and moved every value read through it."""
     import sympy as sp
 
-    return sp.lambdify(args, expr, modules="math", printer=_double_printer()())
+    return sp.lambdify(
+        args, expr, modules=[LAMBDIFY_DOUBLE_FUNCTIONS, "math"], printer=lambdify_double_printer()
+    )
+
+
+def _c_round(x: float) -> float:
+    """C's ``round``, the engine's: a half away from zero, exact at every double,
+    with C's sign of zero and C's inf and nan."""
+    if not math.isfinite(x):
+        return x
+    whole = float(math.trunc(x))
+    if abs(x - whole) >= 0.5:
+        whole += math.copysign(1.0, x)
+    return math.copysign(whole, x)
+
+
+# The calls :func:`lambdify_double_printer` writes that no module has, for the
+# namespace of each lambdify that uses it. Named so no model parameter, which
+# lambdify binds by its name, can stand in front of one.
+LAMBDIFY_DOUBLE_FUNCTIONS = {"_bngsim_c_round": _c_round}
+
+
+def lambdify_double_printer():
+    """A printer for ``sp.lambdify`` that writes each Float as the double it holds.
+
+    It has the settings lambdify gives a printer it makes itself, which a
+    printer handed to it does not get: ``exp``, not ``math.exp``, which the
+    namespace has no ``math`` for (issue #1458), and an unknown call by name,
+    for a namespace to supply (``clampval``). A new one for each call, as
+    lambdify makes its own. Its namespace needs :data:`LAMBDIFY_DOUBLE_FUNCTIONS`.
+    """
+    return _double_printer()(
+        {"fully_qualified_modules": False, "inline": True, "allow_unknown_functions": True}
+    )
 
 
 @functools.cache
@@ -10583,6 +10675,13 @@ def _double_printer():
     class _DoublePrinter(PythonCodePrinter):
         def _print_Float(self, expr):
             return repr(float(expr))
+
+        def _print_round(self, expr):
+            # The engine's round, bound by builtin_shadow_bindings. Printed by
+            # name it was Python's builtin, a half to even: a step-edge stop at
+            # round(floor(time())/2) >= 1 landed at 2, not 1, and the kink
+            # check missed abs(q - round(p)) at p = 0.5, q = 1 (issue #1458).
+            return f"_bngsim_c_round({self._print(expr.args[0])})"
 
     return _DoublePrinter
 

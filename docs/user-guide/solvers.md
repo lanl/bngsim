@@ -653,6 +653,43 @@ usually moved onto its own and starts at 0; one whose origin stays far from 0
 is refused as one that reads it. Start the run nearer 0, or measure time in a
 larger unit.
 
+**A first output point too far out** for the model is refused the same way.
+CVODE sizes its first step from the first output time, no shorter than about
+`2.2e-14` of it, so a run from 0 whose first output is far past the model's
+time scale takes the same first step as a far start: `A -> B` at `k = 1` over
+`(0, T)` at 5 points is exact while its first output, `T/4`, is `2.5e25` out,
+fails in CVODE from `2.5e27`, and over `(0, 1e100)` returned `B = 0` and
+`A + B = 0` with no error. A run whose first output past its start lies more
+than 1e26 of its model's time scales out is refused before it steps. An output
+point on the model's own scale first is the way round for a model with no
+event and no switch on the clock: with `sample_times=[0, 1, 2.5e99, 5e99,
+1e100]` CVODE's first step is sized from `t = 1`, and every row is right. An
+event or a switch on the clock restarts CVODE, which sizes its first step from
+the next output again, and a restart is not checked: `A -> B` with an event at
+`t = 2`, over such samples ending at `1e100`, fails in CVODE, and ending at
+`1e60` or `1e200` returns `A = B = 0` with no error. So does a model at rest at the start, which has no
+time scale to read and is left to the run, when a switch or an event wakes it
+later. Nor is a network that keeps a flux cycling at equilibrium caught, which
+can lose its total to rounding over a span that long whatever its first output.
+
+**An output point too close to where the run stands.** CVODE does not
+integrate over less than about twice the spacing of the doubles at the time it
+stands at, and an output point inside that distance is taken as reached, its
+row the state where the run stands: repeated samples at `t = 0`, such as
+`[0, 0, 0, 5]`, read so. Far from 0 that distance is wide: the doubles near
+`t = 1e17` are 16 apart, and an output 16 or 32 after a run's start there was
+given the start state. Such an output is refused, with the same
+`usage.span_out_of_reach`, where a species would move past its tolerance over
+the distance and the distance is more than `rtol` of the model's time scale
+(or `1e-8` of it, at a tighter `rtol`);
+otherwise the row is kept. The second test keeps a row that is right for the
+model's scale: a dose on a sample time with the next sample a double later,
+as `np.union1d` of a grid and measured times gives (`0.3` and
+`0.30000000000000004`), moves a species dosed from 0 by a few parts in 1e10
+of the scale it reaches. A grid finer than the doubles, such as 11 points over
+`(1e17, 1e17 + 10)`, rounds its times onto `t0` and `t0 + 16`: its rows at
+`t0` are right, and the first at `t0 + 16` is refused.
+
 ### Steps too small to move the clock
 
 Before each step CVODE checks whether `t + h == t` in double precision. Where
@@ -704,7 +741,10 @@ interpreted evaluator, so a model's own warnings (`bngsim: warning:
 
 A species whose own law drives it to minus infinity in finite time also fails
 this way. `X' = -(1 + X^2)` from `X = 1` fails at `t = 3*pi/4`, naming the law.
-Some such failures can name only the state.
+So do species that drive each other there: `X' = -(1 + Y^2)`,
+`Y' = -(1 + X^2)` from `X = Y = 1` fails at the same time, and with
+`Y' = -(1 + X^4)` it fails at `t = 2.03`. Some such failures
+can name only the state.
 
 Fix it in the model: constrain the species, or write the law so it is defined
 where the solver looks. `ln(abs(S))` equals `ln(S)` for every `S > 0` and is
@@ -719,10 +759,17 @@ concentrations: a species declared with a negative initial value, a fixed
 species and a rate-rule target keep their values. A species further below 0
 than any rounding of 0 (10^6 of its atol) keeps its value where the law stays
 finite without the change, and once it has gone that far, it keeps its value at
-any depth for the rest of the run. So a voltage at -61 keeps its value beside a
-`sqrt` of another species. At a loose atol this threshold can reach a species'
-own range: at `ExactAtol(1e-4)` it is 100, so a voltage that crosses 0 on its
-own is read as 0 until it first passes -100.
+any depth for the rest of the run, and for the `run_until` steps that continue
+it, across `intervene()` and back to a `snapshot()` with `restore()`. So a voltage at -61 keeps its value beside a `sqrt` of another species. At a
+loose atol this threshold can reach a species' own range: at `ExactAtol(1e-4)`
+it is 100, so a voltage that crosses 0 on its own is read as 0 until it first
+passes -100.
+
+A species read as 0 this way has no slope in the right-hand side the run then
+integrates, so in a plain run the closed-form Jacobian has none in it either, as
+the finite-difference Jacobian has none. A run with forward sensitivities on
+the compiled sensitivity right-hand side keeps the Jacobian's slope there, as
+its sensitivity equations do.
 
 ## Logging
 

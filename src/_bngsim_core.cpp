@@ -3952,7 +3952,24 @@ PYBIND11_MODULE(_bngsim_core, m) {
         // Issue #1837: for a run that raised, whose Result is never returned.
         .def("last_run_roundoff_steps", &bngsim::CvodeSimulator::last_run_roundoff_steps,
              "The steps the last run() took where t + h == t, the first row it recorded "
-             "after one (-1 for none), and the spacing of the doubles there.");
+             "after one (-1 for none), and the spacing of the doubles there.")
+        // Issue #1826: carried by Simulator across intervene() and restore().
+        .def(
+            "trajectory_clamp_kept",
+            [](const bngsim::CvodeSimulator &self) {
+                const std::vector<char> kept = self.trajectory_clamp_kept();
+                return py::bytes(kept.data(), kept.size());
+            },
+            "What the non-finite retry put back on the trajectory the last run that "
+            "returned left, one byte per species, for a run that continues it.")
+        .def(
+            "set_trajectory_clamp_kept",
+            [](bngsim::CvodeSimulator &self, const py::bytes &kept) {
+                const std::string s = kept;
+                self.set_trajectory_clamp_kept(std::vector<char>(s.begin(), s.end()));
+            },
+            py::arg("kept"),
+            "Hand a rebuilt simulator the marks trajectory_clamp_kept() returned.");
 
     // ─── SsaSimulator ────────────────────────────────────────────────────────
     py::class_<bngsim::SsaSimulator>(m, "SsaSimulator")

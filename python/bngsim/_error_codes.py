@@ -274,8 +274,11 @@ _CODES = (
         "An ODE run CVODE cannot step through: a grid of three or more output points "
         "spans more than the largest double, or CVODE's step, or its clock (t + h), "
         "passed it before the run ended, or the run starts so far from t = 0 that the "
-        "doubles there are too far apart for CVODE to follow its model. Whether a run "
-        "gets there can turn on the model and its values.",
+        "doubles there are too far apart for CVODE to follow its model, or its first "
+        "output point is so far out that CVODE's first step, sized from it, is too long "
+        "for its model, or an output point lies nearer the time the run stands at than "
+        "CVODE integrates over, where the model moves. Whether a run gets there can turn "
+        "on the model and its values.",
         "Measure time in a larger unit, so that the run's times are smaller.",
     ),
     ErrorCode(
