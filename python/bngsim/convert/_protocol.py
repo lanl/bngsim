@@ -2131,6 +2131,10 @@ def _build_experiment(
                 scan_min, scan_max, scan_points = run[0], run[-1], len(run)
         # Each point is a run from the model time, which the first point moves.
         later = 0.0 if nf else after
+        if _num_or(args.get("parallel"), 0.0) == 1:
+            # BNG2.pl runs the points in forked processes, and its own clock
+            # stays where it was before the scan (issue #2261).
+            after = model_time
         if from_model_time and (scan_points or 0) > 1 and later != t_start:
             moved = "an unknown time" if later is None else f"{later:g}"
             time_reasons.append(

@@ -24,6 +24,9 @@ The semantics are BNG2.pl's (``Perl2/BNGModel.pm`` and ``BNGAction.pm``, 2.9.3):
   default), and again at the end. The parameter keeps its last value.
 * ``bifurcate`` scans up and then back down, never resetting, so each point
   starts where the one before ended.
+* ``parallel=>1`` runs a scan's points in ``num_cores`` forked processes, each
+  a batch of consecutive points from the state before the scan, and leaves that
+  state as it was: the parameter, the amounts and the clock (issue #2261).
 * Tolerances default to ``run_network``'s, 1e-8 absolute and relative, held
   exactly (:class:`~bngsim.ExactAtol`).
 
@@ -114,11 +117,10 @@ _REFUSED_KEYS = {
     "netfile": "netfile runs a different network file",
     "argfile": "argfile reads the run's arguments from a file",
     "check_product_scale": "check_product_scale changes how PSA scales products",
-    "parallel": (
-        "parallel runs a scan's points in forked processes, which leave the parameter "
-        "and the clock as they were before the scan"
-    ),
 }
+# Hash keys a scan reads here: ``parallel=>1`` runs its points in ``num_cores``
+# forked processes (issue #2261), which :meth:`_Runner._scan` replays.
+_SCAN_KEYS = frozenset({"parallel", "num_cores"})
 # The verbs a ProtocolSpec carries as an Experiment, and the build/IO verbs it
 # drops cleanly: anything else in ``dropped`` was an unrecognized action.
 _EXPERIMENT_VERBS = frozenset(
@@ -456,6 +458,8 @@ def _check_runnable(protocol: ProtocolSpec, *, allow_lossy: bool) -> None:
             low = str(key).lower()
             if low in _REFUSED_KEYS:
                 problems.append(f"{where}: {_REFUSED_KEYS[low]}, which a replay does not do")
+        if step.is_scan:
+            problems.extend(f"{where}: {why}" for why in _parallel_problems(step))
         if step.is_scan and not step.scan_parameter:
             problems.append(f"{where}: a scan needs a parameter; BNG2.pl refuses one without")
         if step.sample_times is None and step.n_points < 2:
@@ -483,6 +487,39 @@ def _check_runnable(protocol: ProtocolSpec, *, allow_lossy: bool) -> None:
             ConversionWarning,
             stacklevel=3,
         )
+
+
+def _parallel_of(exp: Experiment) -> bool:
+    """Whether a scan runs its points as BNG2.pl's ``parallel=>1`` does, in
+    forked processes (``BNGAction.pm``, ``parameter_scan``)."""
+    from bngsim.convert._protocol import _num_or
+
+    return exp.is_scan and _num_or(exp.extra.get("parallel"), 0.0) == 1
+
+
+def _parallel_problems(exp: Experiment) -> list[str]:
+    """Why BNG2.pl cannot run a scan's ``parallel``/``num_cores`` as written."""
+    from bngsim.convert._protocol import _num_or
+
+    if "parallel" not in exp.extra:
+        return []
+    raw = exp.extra["parallel"]
+    if _num_or(raw, None) not in (0, 1):
+        # BNG2.pl runs the points serially for 0 and forked for 1, and for any
+        # other value runs none, then fails to read their output.
+        return [f"parallel=>{raw}: BNG2.pl runs a scan's points only for 0 or 1"]
+    if not _parallel_of(exp):
+        return []
+    cores = exp.extra.get("num_cores")
+    if cores is None:
+        # BNGAction.pm divides the points by num_cores: "Illegal division by zero".
+        return ["parallel=>1 needs num_cores; BNG2.pl aborts without it"]
+    n = _num_or(cores, None)
+    if isinstance(cores, str) and n is None:
+        return []  # an expression: the replay evaluates it in the model
+    if n is None or n < 1 or not float(n).is_integer():
+        return [f"num_cores=>{cores}: BNG2.pl needs a whole number of processes, 1 or more"]
+    return []
 
 
 def _method_of(exp: Experiment) -> str:
@@ -1119,9 +1156,51 @@ class _Runner:
     def _scan(self, exp: Experiment, values: list[float], *, reset: bool) -> tuple[Result, ...]:
         """BNG2.pl's ``parameter_scan``: save as "SCAN", then per value set the
         parameter, reset to "SCAN" if resetting, and run; reset once more at the
-        end if resetting. The parameter keeps its last value."""
+        end if resetting. The parameter keeps its last value.
+
+        With ``parallel=>1`` BNG2.pl forks ``num_cores`` processes, each running
+        a batch of ``ceil(n/num_cores)`` consecutive points from the state
+        before the scan, and the scan leaves that state as it was: the
+        parameter, the clock and the amounts (issue #2261). Each batch here
+        starts from that state, and the scan ends back at it."""
         parameter = exp.scan_parameter or ""
         self.saved_conc["SCAN"] = (self._state(), dict(self.symbolic))
+        if not _parallel_of(exp):
+            return self._scan_points(exp, parameter, values, reset=reset)
+        cores = self._number(exp, "num_cores")
+        if cores is None or cores < 1 or not float(cores).is_integer():
+            raise ConversionError(
+                f"{_describe(exp)}: num_cores=>{exp.extra.get('num_cores')}: BNG2.pl needs "
+                "a whole number of processes, 1 or more"
+            )
+        batch = max(1, math.ceil(len(values) / int(cores)))
+        before = (
+            self._state(),
+            dict(self.symbolic),
+            self._param_state(),
+            self.now,
+        )
+        results: list[Result] = []
+        for start in range(0, len(values), batch):
+            self._back_to(before)
+            results.extend(
+                self._scan_points(exp, parameter, values[start : start + batch], reset=reset)
+            )
+        self._back_to(before)
+        return tuple(results)
+
+    def _back_to(self, before: tuple) -> None:
+        """Put back the state a parallel scan's forked processes start from."""
+        state, symbolic, params, now = before
+        self._restore_params(*params)
+        self.model.set_state(state.copy())
+        self.symbolic = dict(symbolic)
+        self.now = now
+
+    def _scan_points(
+        self, exp: Experiment, parameter: str, values: list[float], *, reset: bool
+    ) -> tuple[Result, ...]:
+        """Run *values* one after another, as one BNG2.pl process does."""
         results: list[Result] = []
         for value in values:
             # BNG2.pl sets each point with setParameter: a number, which ends an
@@ -1193,7 +1272,12 @@ class _Runner:
 
         for key in exp.extra:
             low = str(key).lower()
-            if low not in _RUN_KEYS and low not in _OUTPUT_KEYS and low not in _REFUSED_KEYS:
+            if (
+                low not in _RUN_KEYS
+                and low not in _OUTPUT_KEYS
+                and low not in _REFUSED_KEYS
+                and low not in _SCAN_KEYS
+            ):
                 warnings.warn(
                     f"{_describe(exp)}: {key} is not an argument this replay reads; it is ignored",
                     ConversionWarning,
