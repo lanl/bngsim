@@ -288,7 +288,7 @@ as `fA(x)*fB(y)`, like `f(x,y)`, as one function of two tags, and its network
 reads each tag at the molecule it sits on, with one exception: a function the
 law calls whose own argument has the name of one of the law's tags reads that
 tag whatever is passed to it, so `k*f1(x)*f1(y)` with `f1(x)` declared runs as
-`k*f1(x)^2` (RuleWorld/bionetgen#376). RuleMonkey reads it the same way, so its
+`k*f1(x)^2`. RuleMonkey reads it the same way, so its
 run matches the network; to read each tag, give the called function an argument
 name the law does not use as a tag. RuleMonkey takes such a law apart
 into a factor for each place a tag sits, splitting at `*` and `/` and through
