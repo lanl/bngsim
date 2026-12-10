@@ -74,8 +74,8 @@ CODES: dict[str, str] = {
         "difference quotient."
     ),
     "jacobian.difference_quotient_kept": (
-        "An earlier run on this Simulator failed with the analytical Jacobian and was "
-        "retried; this run used the difference quotient from the start."
+        "The run this run_until step continues failed with the analytical Jacobian and "
+        "was retried; this step used the difference quotient from the start."
     ),
     "jacobian.difference_quotient_retry": (
         "The run failed with the analytical Jacobian and was run again from its start "
@@ -209,7 +209,8 @@ ACTIONS: dict[str, str] = {
         "says why the analytical Jacobian was not made."
     ),
     "jacobian.difference_quotient_kept": (
-        "Nothing to fix: the numbers stand. A new Simulator tries the analytical Jacobian again."
+        "Nothing to fix: the numbers stand. A run that does not continue that one tries "
+        "the analytical Jacobian again."
     ),
     "jacobian.difference_quotient_retry": (
         "Nothing to fix: the result is the retry's and stands. Pass `jacobian='fd'` to "

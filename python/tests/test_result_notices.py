@@ -437,13 +437,17 @@ def test_warnings_name_the_lines_they_named_before(tmp_path: Path) -> None:
     assert [Path(w.filename).name for w in rounding] == ["_simulator.py"]
 
 
-def test_a_run_after_a_retry_says_why_it_used_a_difference_quotient() -> None:
+def test_a_step_after_a_retry_says_why_it_used_a_difference_quotient() -> None:
+    # A run_until step that continues the run that retried keeps the difference
+    # quotient; a run that starts over retries on its own (issue #1722).
     sim = Simulator(Model.from_sbml_string(SINK))
     first = sim.run(t_span=(0, 40), n_points=5)
-    second = sim.run(t_span=(0, 40), n_points=5, start="initial")
+    step = sim.run_until(80.0, n_points=5)
+    again = sim.run(t_span=(0, 40), n_points=5, start="initial")
     assert _codes(first) == ["jacobian.difference_quotient_retry"]
-    assert _codes(second) == ["jacobian.difference_quotient_kept"]
-    assert second.notices[0]["category"] == "notice"
+    assert _codes(step) == ["jacobian.difference_quotient_kept"]
+    assert step.notices[0]["category"] == "notice"
+    assert _codes(again) == ["jacobian.difference_quotient_retry"]
 
 
 def test_a_protocol_run_that_reached_no_steady_state_says_so(tmp_path: Path) -> None:

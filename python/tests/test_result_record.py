@@ -451,10 +451,14 @@ def test_a_jacobian_retry_is_on_the_result() -> None:
     assert backend["jacobian_requested"] == "auto"
     assert backend["jacobian"] == "difference_quotient"
     assert backend["jacobian_retried"] is True
-    # The next run goes straight to the difference quotient: no retry of its own.
+    # A step that continues the run goes straight to the difference quotient:
+    # no retry of its own. A run that starts over makes its own (issue #1722).
+    step = sim.run_until(80.0, n_points=5)
+    assert step.record["backend"]["jacobian"] == "difference_quotient"
+    assert step.record["backend"]["jacobian_retried"] is False
     again = sim.run(t_span=(0, 40), n_points=5, start="initial")
     assert again.record["backend"]["jacobian"] == "difference_quotient"
-    assert again.record["backend"]["jacobian_retried"] is False
+    assert again.record["backend"]["jacobian_retried"] is True
 
 
 def test_the_backend_names_the_jacobian_and_linear_solver_asked_for(net_path: Path) -> None:
