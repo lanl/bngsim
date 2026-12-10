@@ -274,7 +274,8 @@ def header_diff_summary(vendored_header: Path, candidate_bytes: bytes) -> str:
     try:
         Path(temp_path).write_bytes(candidate_bytes)
         diff = subprocess.run(
-            ["git", "diff", "--no-index", "--shortstat", "--", temp_path, str(vendored_header)],
+            # From the vendored header to the candidate: the change a refresh makes.
+            ["git", "diff", "--no-index", "--shortstat", "--", str(vendored_header), temp_path],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
