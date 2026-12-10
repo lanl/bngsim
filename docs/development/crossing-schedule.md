@@ -175,7 +175,7 @@ recursion on expression depth.
 
 ## Verification
 
-See [`parity_checks/crossing_schedule/README.md`](../../parity_checks/crossing_schedule/README.md)
+See [`parity_checks/crossing_schedule/README.md`](https://github.com/lanl/bngsim/blob/main/parity_checks/crossing_schedule/README.md)
 for the oracle against today's `find_discontinuities`, `compute_switch_time_sens`,
 and the discontinuity suite, and `python/tests/test_crossing_schedule.py` for
 the unit, finite-difference, zero-SymPy, and emitter-equivalence tests.
