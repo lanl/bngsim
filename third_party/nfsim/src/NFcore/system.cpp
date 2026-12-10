@@ -1659,7 +1659,30 @@ void System::equilibrate(double duration, int statusReports)
 
 }
 
+void System::addComplexToSpeciesObservables(Complex *c) {
+	if (!useComplex || c == NULL) return;
+	for (unsigned int i = 0; i < speciesObservables.size(); i++) {
+		int matches = speciesObservables[i]->isObservable(c);
+		if (matches > 0) speciesObservables[i]->add(matches);
+	}
+}
+
+void System::removeComplexFromSpeciesObservables(Complex *c) {
+	if (!useComplex || c == NULL) return;
+	for (unsigned int i = 0; i < speciesObservables.size(); i++) {
+		int matches = speciesObservables[i]->isObservable(c);
+		if (matches > 0) speciesObservables[i]->subtract(matches);
+	}
+}
+
 void System::replenishFixedSpecies() {
+	if (!fixedSpeciesReplenishedInFiring) return;
+	fixedSpeciesReplenishedInFiring = false;
+	invalidateStepToCache();
+	recompute_A_tot();
+}
+
+bool System::replenishFixedSpeciesInFiring() {
 	bool updated = false;
 	for (unsigned int i = 0; i < allMoleculeTypes.size(); i++) {
 		MoleculeType *mt = allMoleculeTypes[i];
@@ -1684,6 +1707,8 @@ void System::replenishFixedSpecies() {
 				: mt->genDefaultMolecule();
 
 			mt->addMoleculeToRunningSystem(fresh);
+			// a free molecule is a complex of its own
+			if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
 			updated = true;
 			current++;
 		}
@@ -1696,6 +1721,7 @@ void System::replenishFixedSpecies() {
 				Molecule *excess = mt->getMolecule(j);
 				if (excess->isAlive() && excess->getDegree() == 0 &&
 					(mt->getFixedCompartment() == nullptr || excess->getCompartment() == mt->getFixedCompartment())) {
+					if (useComplex) removeComplexFromSpeciesObservables(excess->getComplex());
 					mt->removeMoleculeFromRunningSystem(excess);
 					removed = true;
 					updated = true;
@@ -1708,10 +1734,8 @@ void System::replenishFixedSpecies() {
 		}
 	}
 
-	if (updated) {
-		invalidateStepToCache();
-		recompute_A_tot();
-	}
+	if (updated) fixedSpeciesReplenishedInFiring = true;
+	return updated;
 }
 
 
