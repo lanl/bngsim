@@ -674,16 +674,18 @@ time scale takes the same first step as a far start: `A -> B` at `k = 1` over
 fails in CVODE from `2.5e27`, and over `(0, 1e100)` returned `B = 0` and
 `A + B = 0` with no error. A run whose first output past its start lies more
 than 1e26 of its model's time scales out is refused before it steps. An output
-point on the model's own scale first is the way round for a model with no
-event and no switch on the clock: with `sample_times=[0, 1, 2.5e99, 5e99,
-1e100]` CVODE's first step is sized from `t = 1`, and every row is right. An
-event or a switch on the clock restarts CVODE, which sizes its first step from
-the next output again, and a restart is not checked: `A -> B` with an event at
-`t = 2`, over such samples ending at `1e100`, fails in CVODE, and ending at
-`1e60` or `1e200` returns `A = B = 0` with no error. So does a model at rest at the start, which has no
-time scale to read and is left to the run, when a switch or an event wakes it
-later. Nor is a network that keeps a flux cycling at equilibrium caught, which
-can lose its total to rounding over a span that long whatever its first output.
+point on the model's own scale first is the way round: with `sample_times=[0,
+1, 2.5e99, 5e99, 1e100]` CVODE's first step is sized from `t = 1`, and every row
+is right. An event or a switch on the clock restarts CVODE, which sizes its
+first step from the next output again, so the same gate is applied where it
+restarts, with the time scale read at the state it restarts from: `A -> B` with
+`E1: at time > 2: A = 1` over `[0, 1, far/4, far/2, far]` returned `A + B = 0`
+from `far/4` at `far = 1e60` and `1e200`, with no error, and is now refused.
+An output point on the model's scale after the restart, such as `t = 3`, is the
+way round there. A model at rest at the start, which has no time scale to read,
+is checked where an event or a switch wakes it. A network that keeps a flux
+cycling at equilibrium is not caught: it can lose its total to rounding over a
+span that long whatever its first output.
 
 **An output point too close to where the run stands.** CVODE does not
 integrate over less than about twice the spacing of the doubles at the time it
