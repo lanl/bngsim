@@ -469,21 +469,25 @@ def _renamed_ids() -> str:
 
 
 def test_an_id_the_model_renamed_still_wins_over_a_display_name():
+    """``In`` is the id of the species the model holds as ``_ant_In`` and the
+    display name of ``s2``. It reads the species it is the id of (issue
+    #2157), never the one it is the display name of."""
     m = bngsim.Model.from_sbml_string(_renamed_ids())
     assert {"_ant_In", "_ant_min"} <= set(m.species_names)
-    for name in ("In", "min"):
-        with pytest.raises(ModelError):
-            m.get_concentration(name)
-    with pytest.raises(ParameterError):
-        m.set_param("max", 9.0)
+    assert m.get_concentration("In") == m.get_concentration("_ant_In") == 1.0
+    assert m.get_concentration("min") == m.get_concentration("_ant_min") == 2.0
+    assert (m.get_concentration("s2"), m.get_concentration("s4")) == (0.0, 5.0)
+    m.set_param("max", 9.0)
+    assert m.get_param("_ant_max") == m.get_param("max") == 9.0
     assert m.get_param("k1") == 0.5
+    m.set_param("max", 7.0)
     # Their own display names still read them.
     assert m.get_concentration("Insulin") == m.get_concentration("_ant_In") == 1.0
     assert m.get_param("kcat") == 7.0
     r = _run(m)
-    for name in ("In", "min"):
-        with pytest.raises(NotFoundError):
-            r.species[name]
+    for name, other in (("In", "s2"), ("min", "s4")):
+        np.testing.assert_array_equal(r.species[name], r.species[f"_ant_{name}"])
+        assert not np.array_equal(r.species[name], r.species[other])
 
 
 def test_a_numpy_array_of_display_names_is_read_as_a_list():

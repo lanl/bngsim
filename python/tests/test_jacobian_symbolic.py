@@ -727,10 +727,33 @@ class TestNonDifferentiableConstructs:
         # re/im — 62 s for a single dAbs on BIOMD0000000385. The steps' twins
         # differentiate as constants, so several over several observables cost
         # nothing.
+        #
+        # The clock starts after one derivation of another law of the same
+        # shape. The first in a process makes sympy load what it loads on first
+        # use (its parser, its printers, the modules a derivative pulls in),
+        # and here that load was most of what the limit measured, 22 ms of a
+        # 26 ms call. On a macOS runner the whole call once took 1.13 s. The
+        # law is another one so that nothing sympy or bngsim keeps of it
+        # answers the timed call, and it has a sign and a quotient as the timed
+        # one has: after it alone the timed call imports no module. It warms
+        # sympy only while the native path declines it, which is asked first.
+        #
+        # And the clock counts this process's own seconds, in every thread.
+        # With every core asked for four times over, the 4 ms that are left
+        # took up to 0.27 s by the wall, waiting for a core, and under 0.01 s
+        # by this clock. The cost guarded against is sympy's own work, which
+        # this clock counts.
+        names = ({"A", "B"}, {"k"})
+        other = "k*sign(B/A - 2*A)*B + sign(A*A + B)"
+        assert J._native_per_observable_terms(other, {}, *names) is None
+        J._load_derivation_modules()
+        warm = J.build_per_observable_terms(other, {}, *names)
+        assert warm is not None and [name for name, _ in warm] == ["B"], warm
         expr = "k*sign(A*B + A/B) + sign(B*B - A) + sign(A + B)"
-        t0 = time.perf_counter()
-        assert J.build_per_observable_terms(expr, {}, {"A", "B"}, {"k"}) == []
-        assert time.perf_counter() - t0 < 1.0
+        wall, own = time.perf_counter(), time.process_time()
+        assert J.build_per_observable_terms(expr, {}, *names) == []
+        own, wall = time.process_time() - own, time.perf_counter() - wall
+        assert own < 1.0, f"{own:.3f} s of the process's own time, {wall:.3f} s by the wall"
 
 
 class TestUnevaluatedDerivativeIsNotEmittable:

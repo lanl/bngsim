@@ -556,6 +556,13 @@ def test_the_counts_job_runs_the_guard_and_uploads_mains_baseline(workflow):
     assert '--pr "${PR_NUMBER:-0}"' in job
     # Uploaded only from a passing run: the guard writes the file only then.
     assert "if: ${{ success() && github.ref == 'refs/heads/main' }}" in job
+    # A cancellation or failure on one leg (e.g. macos-15 runner timeout) must
+    # not skip the counts guard on other legs; each leg checks its own shards'
+    # recorded outcomes before counting them.
+    assert "if: ${{ !cancelled() && !github.event.inputs.pytest_args }}" in job
+    assert "check_outcome" in job
+    assert "python-tests-$L-$shard.outcome" in job
+    assert "parity-tests-$L-1.outcome" in job
 
 
 def test_the_guard_reads_both_suites_reports(workflow):

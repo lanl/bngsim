@@ -13373,6 +13373,31 @@ def _build_model_from_sbml_doc_in_context(doc, sbml_test_suite=False):
             *core.function_names,
         },
     )
+    # An id the evaluator keeps for itself is held under a name the load made
+    # (_safe_name), and that name is what the model and a run report. Say so
+    # once, at load, with both spellings: nothing else tells a caller who
+    # matches species by the file's ids that one is listed under another.
+    _respelled = []
+    if model._sbml_record["renamed"]:
+        _held = {*core.species_names, *core.param_names}
+        _respelled = sorted(
+            (sid, made) for sid, made in model._sbml_record["renamed"].items() if made in _held
+        )
+    if _respelled:
+        _more = f" and {len(_respelled) - 3} more" if len(_respelled) > 3 else ""
+        logger.warning(
+            "%s of the model's file %s the expression evaluator keeps for itself, so the "
+            "model holds %s as %s%s: that is the name in Model.species_names, "
+            "Model.param_names and a Result's columns. The calls that read an SBML "
+            "display name (get_concentration, get_param, set_param, result.species) "
+            "read the file's id too, and Model.describe(limit=None) gives each "
+            "renamed name its id in the file.",
+            "An id" if len(_respelled) == 1 else "Ids",
+            "is a word" if len(_respelled) == 1 else "are words",
+            "it" if len(_respelled) == 1 else "them",
+            ", ".join(f"{made!r} (the file's {sid!r})" for sid, made in _respelled[:3]),
+            _more,
+        )
     # Only what the built model has as a parameter a caller could write.
     _built_params = set(core.param_names)
     model._frozen_params = {n: w for n, w in _folded_into.items() if n in _built_params}

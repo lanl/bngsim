@@ -162,6 +162,7 @@ class NfsimSession:
 
         from bngsim._network_free_checks import (
             constant_read_types,
+            refuse_context_tags,
             refuse_nfsim_compartments,
             refuse_nfsim_rate_laws,
             refuse_nfsim_stale_local_functions,
@@ -170,6 +171,7 @@ class NfsimSession:
 
         refuse_time_dependent_rate_laws(self._xml_path, "nfsim")
         refuse_nfsim_rate_laws(self._xml_path)
+        refuse_context_tags(self._xml_path, "nfsim")
         refuse_nfsim_stale_local_functions(self._xml_path)
         refuse_nfsim_compartments(self._xml_path)
         # Reads let through only because no rule can change their observable
@@ -254,7 +256,10 @@ class NfsimSession:
         ------
         ParameterError
             If the parameter name is not recognized or if expression
-            propagation fails for some dependent parameter.
+            propagation fails for some dependent parameter. Or, after
+            :meth:`initialize`, if NFsim refuses the new value at a rate law
+            it makes negative (issue #2236); the session then refuses to
+            advance until :meth:`initialize`, and the override stays set.
         """
         self._require_alive()
         try:
@@ -268,9 +273,20 @@ class NfsimSession:
         When called on a live session, parameters revert to their
         XML-time values and dependent expressions are re-evaluated so
         the System matches the original BNG XML namespace.
+
+        Raises
+        ------
+        ParameterError
+            After :meth:`initialize`, if NFsim refuses the XML-time values
+            at a rate law they make negative (issue #2236); the session then
+            refuses to advance until :meth:`initialize`, and the overrides
+            stay cleared.
         """
         self._require_alive()
-        self._core.clear_param_overrides()
+        try:
+            self._core.clear_param_overrides()
+        except (RuntimeError, ValueError) as e:
+            raise ParameterError(f"Failed to clear NFsim parameter overrides: {e}") from e
 
     def evaluate(self, expr: str, overrides: dict[str, float] | None = None) -> float:
         """Evaluate a BNG expression in the current parameter namespace.
@@ -329,7 +345,9 @@ class NfsimSession:
             If ``seed`` is negative or past 2**32 - 1. A live session is
             left as it was.
         SimulationError
-            If initialization fails.
+            If initialization fails. The session it replaced is gone, and
+            calls that need a session are refused until an ``initialize()``
+            succeeds.
         """
         from bngsim._seed import _resolve_seed
 
@@ -338,6 +356,8 @@ class NfsimSession:
         try:
             self._core.initialize(used_seed)
         except RuntimeError as e:
+            self._initialized = False
+            self._seed = None
             raise SimulationError(f"NFsim initialization failed: {e}") from e
         self._initialized = True
         self._seed = used_seed
@@ -583,6 +603,11 @@ class NfsimSession:
         ------
         ValueError
             If *count* is not positive.
+        SimulationError
+            If NFsim refuses the edit: past the molecule limit, or at a rate
+            law negative at the state the edit leaves (issue #2236).
+            NFsim's state is then not that of its molecules, so the session
+            refuses to advance until :meth:`initialize`.
         """
         self._require_initialized()
         self._refuse_edit_of_constant_reads("add_molecules", mol_type)
@@ -592,7 +617,10 @@ class NfsimSession:
                 f"count must be positive, got {count}. "
                 "Use remove_species() for exact species removal."
             )
-        self._core.add_molecules(mol_type, count)
+        try:
+            self._core.add_molecules(mol_type, count)
+        except RuntimeError as e:
+            raise SimulationError(f"NFsim add_molecules failed: {e}") from e
 
     def get_species_count(self, pattern: str) -> int:
         """Get the current count of an exact BNGL species pattern.
@@ -634,6 +662,14 @@ class NfsimSession:
         count : int
             Number of instances to add. Must be > 0. A fractional value is
             rounded to the nearest integer (round-half-up, GH #51).
+
+        Raises
+        ------
+        SimulationError
+            If NFsim refuses the edit: past the molecule limit, or at a rate
+            law negative at the state the edit leaves (issue #2236).
+            NFsim's state is then not that of its molecules, so the session
+            refuses to advance until :meth:`initialize`.
         """
         self._require_initialized()
         self._refuse_edit_of_constant_reads("add_species", pattern)
@@ -655,6 +691,14 @@ class NfsimSession:
         count : int
             Number of instances to remove. Must be > 0. A fractional value is
             rounded to the nearest integer (round-half-up, GH #51).
+
+        Raises
+        ------
+        SimulationError
+            If NFsim refuses the edit at a rate law negative at the state it
+            leaves (issue #2236).
+            NFsim's state is then not that of its molecules, so the session
+            refuses to advance until :meth:`initialize`.
         """
         self._require_initialized()
         self._refuse_edit_of_constant_reads("remove_species", pattern)
@@ -671,7 +715,9 @@ class NfsimSession:
 
         This is implemented as a diff against ``get_species_count(pattern)``
         and may add or remove exact species instances. A fractional *count* is
-        rounded to the nearest integer (round-half-up, GH #51).
+        rounded to the nearest integer (round-half-up, GH #51). An edit NFsim
+        refuses raises :class:`SimulationError` and stops the session, as
+        :meth:`add_species` and :meth:`remove_species` do.
         """
         self._require_initialized()
         self._refuse_edit_of_constant_reads("set_species_count", pattern)
@@ -816,7 +862,9 @@ class NfsimSession:
         SimulationError
             If the session is not initialized, or no snapshot has been saved
             under the requested ``label`` (or the default slot when ``label`` is
-            omitted).
+            omitted). Or if NFsim refuses the restore, at a rate law negative
+            at the state restored (issue #2236); the session then refuses to
+            advance until :meth:`initialize`.
         """
         self._require_initialized()
         key = "" if label is None else str(label)
@@ -868,13 +916,15 @@ class NfsimSession:
 
     @property
     def initialized(self) -> bool:
-        """Whether ``initialize()`` has been called."""
+        """Whether a session is live, that is, whether the last
+        ``initialize()`` succeeded."""
         return self._initialized
 
     @property
     def seed(self) -> int | None:
         """The integer RNG seed used by ``initialize()``, or ``None``
-        if the session has not been initialized yet."""
+        if the session has not been initialized yet or the last
+        ``initialize()`` failed."""
         return self._seed
 
     @property

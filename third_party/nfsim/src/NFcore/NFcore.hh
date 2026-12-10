@@ -440,6 +440,16 @@ namespace NFcore
 						&& noteHeldFiringPropensityUpdate(r);
 			}
 			void endDeferredFiringPropensityUpdates();
+			/* Setup counts the seed molecules into the observables one at a
+			 * time (MoleculeType::prepareForSimulation), and a restore takes
+			 * every molecule out of them one at a time before setup counts the
+			 * saved ones back (SystemSnapshot::restore). Those counts are of no
+			 * state the system is in either: kb*(A - thr) is negative at A = 1,
+			 * and a model that starts at A = 100 and thr = 50 was refused there
+			 * (RuleWorld/nfsim#162). Both hold the same updates. Setup computes
+			 * every rate from the counted state (recompute_A_tot()), so its
+			 * hold ends here, without computing what it held. */
+			void dropDeferredFiringPropensityUpdates();
 
 
 
@@ -483,8 +493,24 @@ namespace NFcore
 			void equilibrate(double duration);
 			void equilibrate(double duration, int statusReports);
 
-			/* replenishes the system counts of fixed species molecules */
+			/* Puts each fixed species back at its count. ReactionClass::fire
+			 * calls replenishFixedSpeciesInFiring() before it computes the
+			 * rates it held, so that none is computed with a fixed species off
+			 * its count; it returns true when it added or took out a molecule.
+			 * replenishFixedSpecies(), called after each firing, then only
+			 * sums the propensities afresh, as it always did after a change,
+			 * and does not scan the molecules a second time. */
+			bool replenishFixedSpeciesInFiring();
 			void replenishFixedSpecies();
+
+			/* Count a complex into, or out of, every Species observable, and
+			 * update (or hold, in a span) the rates that read one. For a
+			 * molecule added to or taken out of a running system outside a
+			 * firing: MoleculeType::addMoleculeToRunningSystem and
+			 * removeMoleculeFromRunningSystem update Molecules observables
+			 * only. Count a complex out before it is changed. */
+			void addComplexToSpeciesObservables(Complex *c);
+			void removeComplexFromSpeciesObservables(Complex *c);
 
 
 			//For moleculeTypes to do a quick lookup and see where a particular reaction
@@ -688,6 +714,7 @@ namespace NFcore
 			double a_tot;        /*< the sum of all a's (propensities) of all reactions */
 			/* RuleWorld/nfsim#115: see holdFiringPropensityUpdate(). */
 			bool deferringFiringPropensityUpdates = false;
+			bool fixedSpeciesReplenishedInFiring = false;
 			bool hasObservableDependentReactions = false;
 			vector<ReactionClass *> heldFiringReactions;
 			bool noteHeldFiringPropensityUpdate(ReactionClass *r);

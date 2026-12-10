@@ -1,0 +1,34 @@
+# GH #2256: A is fixed at 50 ($), so g() = kb*(1 - 2*(A - 50)^2) is kb for the
+# whole run and the mean of B(0.5) is 1000*exp(-0.5) = 606.5. g() is -kb one
+# molecule off the fixed count, on either side: at A = 49, after A() -> 0 takes
+# one, and at A = 51, after 0 -> A() makes one. NFsim put A back at 50 after it
+# computed the rates a firing changes, so it computed g() at 49 or 51 and
+# stopped the run at the first firing of either rule.
+begin model
+begin parameters
+  kb   1
+  kdeg 1
+  ksyn 50
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  $A() 50
+  B() 1000
+end seed species
+begin observables
+  Molecules A A()
+  Molecules B B()
+end observables
+begin functions
+  g() kb*(1 - 2*(A - 50)^2)
+end functions
+begin reaction rules
+  A() -> 0 kdeg
+  0 -> A() ksyn
+  B() -> 0 g()
+end reaction rules
+end model
+writeXML()

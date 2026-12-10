@@ -95,6 +95,10 @@ class ModelInfo(NamedTuple):
     #: reads a column.
     display_shared: dict[str, list[str]] = {}
     display_shadowed: frozenset[str] = frozenset()
+    #: Each id of the SBML file that the load renamed, an evaluator's word
+    #: such as ``null``, with the model's name for it (``_ant_null``), where
+    #: that names a state or an observable: a column a lookup by the id reads.
+    file_ids: dict[str, str] = {}
 
 
 class RunCapture(NamedTuple):
@@ -300,6 +304,12 @@ def model_info(model: Model) -> ModelInfo:
             display_shared=dict(index.get("shared") or {}),
             display_shadowed=frozenset(index.get("shadowed") or ()),
         )
+    renamed = None if record is None else record.get("renamed")
+    if renamed:
+        columns = {*core.species_names, *core.observable_names}
+        info = info._replace(
+            file_ids={sid: made for sid, made in renamed.items() if made in columns}
+        )
     model._record_info = info
     return info
 
@@ -455,19 +465,21 @@ def columns(result: Result, method: str | None) -> dict[str, Any] | None:
     params = run_parameters(result) or {}
     species: list[dict[str, Any]] = []
     sizes: dict[str, float | None] = {}
+    # The file's id of a column the load renamed, beside its name.
+    ids = {made: sid for sid, made in info.file_ids.items()}
     for i, name in enumerate(result._species_names):
         meta = info.species.get(name)
         if meta is None:
             # A parameter or compartment a rule or an event moves keeps its
             # display name as a state.
-            held: dict[str, Any] = {"name": name}
+            held: dict[str, Any] = {"name": name} | _id_key(name, ids)
             _display_keys(held, info.display_names.get(name), info)
             species.append(
                 held | {"quantity": plain, "compartment": None, "substance_units": None}
             )
             continue
         comp, _amount, units = meta
-        entry: dict[str, Any] = {"name": name}
+        entry: dict[str, Any] = {"name": name} | _id_key(name, ids)
         _display_keys(entry, info.display_names.get(name), info)
         entry |= {"quantity": "concentration", "compartment": comp, "substance_units": units}
         species.append(entry)
@@ -476,7 +488,7 @@ def columns(result: Result, method: str | None) -> dict[str, Any] | None:
     observables: list[dict[str, Any]] = []
     for name in result._observable_names:
         read = info.observables.get(name)
-        shown: dict[str, Any] = {"name": name}
+        shown: dict[str, Any] = {"name": name} | _id_key(name, ids)
         # The display name of the species, or state, it is named after.
         _display_keys(shown, info.display_observables.get(name), info)
         if read is None:
@@ -496,6 +508,12 @@ def columns(result: Result, method: str | None) -> dict[str, Any] | None:
         for name, (units, varies) in info.compartments.items()
     }
     return {"species": species, "observables": observables, "compartments": compartments}
+
+
+def _id_key(name: str, ids: dict[str, str]) -> dict[str, str]:
+    """A column's ``id``: its id in the SBML file, where the load renamed it
+    (``_ant_null`` is the file's ``null``). Empty for every other column."""
+    return {"id": ids[name]} if name in ids else {}
 
 
 def _display_keys(entry: dict[str, Any], display: str | None, info: ModelInfo) -> None:

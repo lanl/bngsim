@@ -650,6 +650,64 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-setup-held-rates",
+        "kind": "local",
+        "status": (
+            "Hold the update of a rate that reads an observable while setup counts the "
+            "seed molecules into the observables one at a time, and while a restore "
+            "takes every molecule out of them one at a time before setup counts the "
+            "saved ones back, as bngsim/carry-hold-observable-rates holds it while a "
+            "firing is applied. Setup computes every rate from the counted state "
+            "(recompute_A_tot), so its hold ends without computing what it held. "
+            "Before, B() -> 0 at kb*(A - thr) with A = 100 and thr = 50, +5 for the "
+            "whole run, was refused at setup, where it was checked at A = 1 (-4.9), "
+            "and a restore was refused wherever the rate is negative at a smaller "
+            "count than the state restored (GH #2236; RuleWorld/nfsim#162, filed with "
+            "a standalone reproduction). Drop it when the base takes upstream's fix."
+        ),
+        "commits": [
+            {
+                "commit": "14ef4c6eaa21487296e92d0a13d5408307287956",
+                "summary": (
+                    "bngsim: hold a rate that reads an observable while setup counts molecules"
+                ),
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-fixed-species-in-firing",
+        "kind": "local",
+        "status": (
+            "Put a fixed species back at its count inside a firing, before the firing "
+            "computes the rates it held (bngsim/carry-hold-observable-rates), and count "
+            "Species observables into the rates that read them. "
+            "System::replenishFixedSpecies() ran after ReactionClass::fire() returned, "
+            "so a rate that reads a fixed species was computed one short of its count: "
+            "B() -> 0 at kb*(A - 50) with $A() 50, 0 for the whole run, was refused at "
+            "the first A() -> 0 (GH #2256). fire() replenishes now, and the four call "
+            "sites only sum the propensities afresh when it changed something, with no "
+            "second scan of the molecules. A firing counted a Species observable with "
+            "straightAdd()/straightSubtract(), which update no rate, so B() -> 0 at "
+            "kb*(100 - A) with Species A A() and A() -> 0 never fired; it uses "
+            "add()/subtract() now, as upstream does since afad408 (in v2.0.0). "
+            "Replenishing counted Molecules observables only; "
+            "System::addComplexToSpeciesObservables() and "
+            "removeComplexFromSpeciesObservables() count a complex in and out, and the "
+            "host's session edits use them too. On a refresh past v2.0.0 drop the "
+            "add()/subtract() hunks and keep the rest: v2.0.1 and master (d45b7d9) still "
+            "replenish after fire() returns."
+        ),
+        "commits": [
+            {
+                "commit": "7bba4e5cc387f423032f7bcb74bdde148d165d5e",
+                "summary": (
+                    "bngsim: put a fixed species back inside a firing; "
+                    "Species observables update rates"
+                ),
+            },
+        ],
+    },
 )
 
 SUMMARY_PREVIEW_LIMIT = 12

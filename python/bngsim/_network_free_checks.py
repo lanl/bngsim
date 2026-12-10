@@ -43,6 +43,24 @@ change, directly or through a function it calls, is refused on NFsim too
 (issue #1062): NFsim re-evaluates such a function only on the complexes a
 reaction produces, so that term goes stale on every other molecule
 (RuleWorld/nfsim#104).
+
+A local function tagged on a molecule the rule does not change is refused on
+both engines where the molecules the rule changes do not fix which molecule the
+tag lands on (:func:`context_tags_on_two_molecules`). BioNetGen's network makes
+one reaction there, and NFsim and RuleMonkey count one per tagged molecule, so
+``A(b!1,s~0).B%x(a!1)`` on an A that carries two B's ran at twice the rate.
+RuleMonkey documents that counting as its reading (docs/model_semantics.md).
+NFsim reads a tag on a whole pattern (``%x:``) on the pattern's first molecule,
+so there that molecule must be fixed too; and it enumerates a pattern from its
+first molecule that carries a tag or a change, so an unchanged tagged molecule
+written there must fix every changed one.
+
+A rate law of two or more local-function tags (``f(x,y)``, and
+``fA(x)*fB(y)``, which BNG2.pl writes the same way) is refused on RuleMonkey
+(:func:`two_tag_functions`): it ran at about half the network's rate. A
+``FunctionProduct("fA(x)","fB(y)")`` with one tag in each of two reactants
+runs on both engines; RuleMonkey runs other FunctionProducts of two arguments
+wrong, and they are refused too.
 """
 
 from __future__ import annotations
@@ -259,18 +277,6 @@ def _a_complex_of_its_own(
     return all(free.get(name, 0) >= most.get(name, 1) for name in bondable.get(mtype, set()))
 
 
-def _transformed(rule: ET.Element, pattern: ET.Element) -> bool:
-    """Whether an operation of *rule* acts on *pattern*: names it, or one of its
-    molecules or components."""
-    pid = pattern.get("id") or ""
-    for ops in _children(rule, "ListOfOperations"):
-        for op in ops.iter():
-            for value in op.attrib.values():
-                if value == pid or value.startswith(pid + "_"):
-                    return True
-    return False
-
-
 def _per_complex_reactants(root: ET.Element) -> list[tuple[ET.Element, ET.Element, str]]:
     """``(rule, reactant pattern, kind)`` for each reactant BioNetGen counts once
     per complex, ``kind`` ``"deleted"`` (the rule deletes its whole complex, no
@@ -366,40 +372,6 @@ def local_functions_on_one_match(xml_path: str | Path) -> list[str]:
     return _unique(out)
 
 
-def rulemonkey_match_once_rules(xml_path: str | Path) -> list[str]:
-    """The names of the rules in *xml_path* with a MatchOnce reactant the rule
-    transforms whose complex may hold two matches. RuleMonkey reads no MatchOnce
-    on a rule and counts such a reactant once per match (issue #1525); one the
-    rule never touches it counts once per complex anyway. Empty when the file
-    cannot be parsed."""
-    root = _parse(xml_path)
-    if root is None:
-        return []
-    return _unique(
-        [
-            _rule_name(rule)
-            for rule, pattern, kind in _per_complex_reactants(root)
-            if kind == "MatchOnce" and _transformed(rule, pattern)
-        ]
-    )
-
-
-def refuse_rulemonkey_match_once(xml_path: str | Path) -> None:
-    """Raise :class:`ModelError` if *xml_path* has a rule
-    :func:`rulemonkey_match_once_rules` names."""
-    found = rulemonkey_match_once_rules(xml_path)
-    if not found:
-        return
-    raise ModelError(
-        "RuleMonkey (method='rm' / 'nf_exact') cannot run a model with MatchOnce on a "
-        "reactant whose complex may hold two matches of it: rules "
-        + ", ".join(f"'{n}'" for n in found)
-        + ". RuleMonkey reads no MatchOnce on a rule and counts such a reactant once per "
-        "match, where BioNetGen counts it once per complex. Simulate it "
-        "with method='nf', or with method='ode' or method='ssa' on the generated network."
-    )
-
-
 def refuse_nfsim_rate_laws(xml_path: str | Path) -> None:
     """Raise :class:`ModelError` if *xml_path* has a rule NFsim would run wrong or
     not at all: an Arrhenius rate law (RuleWorld/nfsim#102), a type NFsim does
@@ -485,9 +457,11 @@ def refuse_rulemonkey_compartments(xml_path: str | Path) -> None:
     """Raise :class:`ModelError` if *xml_path* declares compartments.
 
     RuleMonkey does not scale rates by compartment volume or keep molecules in
-    their compartments, and means to refuse such a model at load, but its check
-    looks for ``<Compartment>`` where BNG2 writes ``<compartment>``, so it ran
-    one with the wrong rates and no error (issue #1022).
+    their compartments. Up to 3.13.0 its own load-time check looked for
+    ``<Compartment>`` where BNG2 writes ``<compartment>``, so it ran such a
+    model with the wrong rates and no error (issue #1022). 3.14.0 refuses it at
+    load too; this check stays so that the refusal is a ModelError that names
+    the compartments.
     """
     found = compartments(xml_path)
     if not found:
@@ -834,3 +808,303 @@ def _nfsim_clock(ctr: str) -> bool:
     lowercases the name and checks it before any model symbol of that name
     (tfun_is_time_name in third_party/nfsim/src/NFinput/parseFuncXML.cpp)."""
     return ctr.strip().lower() in _RULEMONKEY_CLOCK_COUNTERS
+
+
+_TAG_ENGINES = {
+    "nfsim": ("NFsim (method='nf' / 'nf_reject')", "NFsim"),
+    "rulemonkey": ("RuleMonkey (method='rm' / 'nf_exact')", "RuleMonkey"),
+}
+
+
+def _declared_components(root: ET.Element) -> dict[str, dict[str, int]]:
+    """For each molecule type, how many components of each name it declares."""
+    out: dict[str, dict[str, int]] = {}
+    for mt in root.iter():
+        if _local(mt.tag) != "MoleculeType" or not mt.get("id"):
+            continue
+        seen = out.setdefault(mt.get("id") or "", {})
+        for lst in _children(mt, "ListOfComponentTypes"):
+            for ct in _children(lst, "ComponentType"):
+                name = ct.get("id") or ""
+                seen[name] = seen.get(name, 0) + 1
+    return out
+
+
+def _operated_ids(rule: ET.Element) -> set[str]:
+    """Every id an operation of *rule* names: patterns, molecules, components."""
+    return {
+        value
+        for ops in _children(rule, "ListOfOperations")
+        for op in ops.iter()
+        for value in op.attrib.values()
+    }
+
+
+def _names(ids: set[str], eid: str) -> bool:
+    """Whether *ids* holds *eid* or an id inside it (``<eid>_...``)."""
+    return any(v == eid or v.startswith(eid + "_") for v in ids)
+
+
+def _fixed_molecules(
+    pattern: ET.Element,
+    molecules: dict[str, ET.Element],
+    seeds: set[str],
+    declared: dict[str, dict[str, int]],
+    known: set[str],
+) -> set[str]:
+    """The molecules of *pattern* whose match is fixed once the *seeds*' matches
+    and the matches of the components in *known* are.
+
+    A component's match is fixed when it is in *known*, when its bond partner's
+    is, or when its molecule's is and the pattern lists every copy of its name
+    on that molecule, all but this one free (``numberOfBonds="0"``) or fixed; a
+    component its molecule type does not declare is never fixed that way. A
+    molecule's match is fixed when it is a seed or one of its components' is."""
+    owner: dict[str, str] = {}
+    copies: dict[str, dict[str, list[str]]] = {}  # molecule -> name -> its listed copies
+    free: set[str] = set()
+    for mid, mol in molecules.items():
+        copies[mid] = {}
+        for cl in _children(mol, "ListOfComponents"):
+            for comp in _children(cl, "Component"):
+                cid = comp.get("id") or ""
+                owner[cid] = mid
+                copies[mid].setdefault(comp.get("name") or "", []).append(cid)
+                if comp.get("numberOfBonds") == "0":
+                    free.add(cid)
+    partner: dict[str, str] = {}
+    for bl in _children(pattern, "ListOfBonds"):
+        for bond in _children(bl, "Bond"):
+            one, two = (bond.get(s) or "" for s in ("site1", "site2"))
+            if one in owner and two in owner:
+                partner[one], partner[two] = two, one
+    fixed, comps = set(seeds), {c for c in owner if c in known}
+    grew = True
+    while grew:
+        size = (len(fixed), len(comps))
+        comps |= {partner[c] for c in comps if c in partner}
+        fixed |= {owner[c] for c in comps}
+        for mid in fixed:
+            types = declared.get(molecules[mid].get("name") or "", {})
+            for name, ids in copies[mid].items():
+                open_ = [c for c in ids if c not in free and c not in comps]
+                declared_n = types.get(name)  # unknown: never fixed this way
+                if len(open_) == 1 and declared_n is not None and len(ids) >= declared_n:
+                    comps.add(open_[0])
+        grew = (len(fixed), len(comps)) != size
+    return fixed
+
+
+def _rate_law_tags(rule: ET.Element) -> list[tuple[str, str]]:
+    """``(tag, id it is on)`` for each local-function argument of *rule*'s rate
+    law. A FunctionProduct writes its two lists as ``ListOfArguments1`` and
+    ``ListOfArguments2``."""
+    return [
+        (arg.get("id") or "?", arg.get("value") or "")
+        for law in _children(rule, "RateLaw")
+        for args in law
+        if _local(args.tag).startswith("ListOfArguments")
+        for arg in _children(args, "Argument")
+    ]
+
+
+def context_tags_on_two_molecules(
+    xml_path: str | Path, backend: str
+) -> list[tuple[str, str, str, bool, bool]]:
+    """``(rule name, tag, molecule type, whole pattern, written ahead)`` for each
+    local-function tag that *backend* (``"nfsim"`` or ``"rulemonkey"``) counts
+    or prices otherwise than BioNetGen's network. Empty when the file cannot be
+    parsed.
+
+    BioNetGen's network makes one reaction for each place a rule acts (the
+    molecules and components it changes), however many ways the rest of the
+    pattern matches there, and prices it at the tag of the first match. NFsim
+    and RuleMonkey count each molecule the tag can land on, so
+    ``A(b!1,s~0).B%x(a!1)`` acts twice on ``A(b!1,b!2,s~0).B(a!1).B(a!2)``: 630
+    against the network's 393.5 in 1,000 such complexes at k = 1 and t = 0.5.
+    So a tag on a molecule the rule does not change, in a reactant pattern it
+    does change, is reported unless the changed molecules fix it
+    (:func:`_fixed_molecules`, from the changed molecules and the components
+    the rule operates on). That passes a single component (``A(c!1,s~0).B%x(a!1)``),
+    the other copies listed free (``A(b!1,b,s~0).B%x(a!1)``), and the other
+    copy in a bond the rule breaks (``R%x(s!1).L(s!1,s!2).T(s!2)``), and reports
+    a bond from a component declared twice, a molecule joined only by ``.``, a
+    wildcard bond. A tag in a reactant the rule does not change is counted once
+    per complex by both engines and is not reported.
+
+    A tag on a whole pattern (``%x:``) reads one value per complex, and
+    RuleMonkey counts it once per place. NFsim keeps only a pattern's first
+    molecule as its template (NFinput.cpp, "only the first reactant molecule is
+    sent back as a template") and reads the tag there, so for ``"nfsim"`` that
+    first molecule must be fixed too (*whole pattern* true):
+    ``%x:B(a!1).A(b!1,s~0)`` ran at 633 where the network gives 393.5.
+
+    NFsim also enumerates a pattern from its first molecule that carries a tag
+    or a change. Where that molecule is one the rule does not change, it finds
+    one place where the changed molecules sit behind a doubled component further
+    on: ``A%x(c!1).D(a!1,b!2).B(a!2,s~0)`` on an A whose D holds two B's changed
+    246 B's where the network changes 393.5. So for ``"nfsim"`` such a molecule
+    must fix every changed one, counting its own components as fixed, since
+    NFsim tries each of them (*written ahead* true):
+    ``H%x(b!1).Q(a!1,s~0)`` on an H that holds two Q's on its doubled b runs as
+    the network does."""
+    root = _parse(xml_path)
+    if root is None:
+        return []
+    declared = _declared_components(root)
+    out: list[tuple[str, str, str, bool, bool]] = []
+    for rule in root.iter():
+        if _local(rule.tag) != "ReactionRule":
+            continue
+        operated = _operated_ids(rule)
+        tags = _rate_law_tags(rule)
+        for lst in _children(rule, "ListOfReactantPatterns"):
+            for pattern in _children(lst, "ReactantPattern"):
+                pid = pattern.get("id") or ""
+                molecules = {
+                    m.get("id") or "": m
+                    for ml in _children(pattern, "ListOfMolecules")
+                    for m in _children(ml, "Molecule")
+                }
+                tagged = [(tag, mid, False) for tag, mid in tags if mid in molecules]
+                if backend == "nfsim" and molecules:  # NFsim's template: the first molecule
+                    first = next(iter(molecules))
+                    tagged += [(tag, first, True) for tag, value in tags if value == pid]
+                if not tagged or not _names(operated, pid):
+                    continue
+                if pid in operated:  # the rule acts on the whole complex
+                    changed = set(molecules)
+                else:
+                    changed = {mid for mid in molecules if _names(operated, mid)}
+                fixed = _fixed_molecules(pattern, molecules, changed, declared, operated)
+                head = next(
+                    (m for m in molecules if m in changed or any(m == t for _, t, _ in tagged)),
+                    None,
+                )
+                for tag, mid, whole in tagged:
+                    name = molecules[mid].get("name") or "?"
+                    if mid not in fixed:
+                        out.append((_rule_name(rule), tag, name, whole, False))
+                    elif backend == "nfsim" and mid == head and mid not in changed:
+                        own = {
+                            c.get("id") or ""
+                            for cl in _children(molecules[mid], "ListOfComponents")
+                            for c in _children(cl, "Component")
+                        }
+                        if not changed <= _fixed_molecules(
+                            pattern, molecules, {mid}, declared, own
+                        ):
+                            out.append((_rule_name(rule), tag, name, whole, True))
+    return list(dict.fromkeys(out))
+
+
+def refuse_context_tags(xml_path: str | Path, backend: str) -> None:
+    """Raise :class:`ModelError` if *xml_path* has a rule
+    :func:`context_tags_on_two_molecules` reports for *backend*, ``"nfsim"`` or
+    ``"rulemonkey"``."""
+    found = context_tags_on_two_molecules(xml_path, backend)
+    if not found:
+        return
+    label, engine = _TAG_ENGINES[backend]
+
+    def item(r: str, t: str, m: str, whole: bool, ahead: bool) -> str:
+        what = f"%{t}: on a pattern whose first molecule is {m}" if whole else f"{m}%{t}"
+        return f"rule '{r}' ({what}" + (
+            ", written ahead of the molecules it changes)" if ahead else ")"
+        )
+
+    nfsim = (
+        " NFsim reads a tag on a whole pattern (%x:) on the pattern's first molecule, and "
+        "enumerates a pattern from its first molecule that carries a tag or a change; "
+        "where that molecule is one the rule does not change, it must fix every changed "
+        "one in the same way. Writing a changed molecule first does both."
+        if any(whole or ahead for *_, whole, ahead in found)
+        else ""
+    )
+    whole_pattern = " or on a whole pattern" if any(w for *_, w, _ in found) else ""
+    raise ModelError(
+        f"{label} cannot run a rule whose rate law is a local function tagged on a "
+        f"molecule the rule does not change{whole_pattern}, where it counts or prices the "
+        "places the rule acts otherwise than BioNetGen's network: "
+        + ", ".join(item(*f) for f in found)
+        + f". The network makes one reaction for each place such a rule acts and prices "
+        f"it at one match of the tag; {engine} counts and prices each match, so the rule "
+        "runs at the wrong rate where the molecules the rule changes do not fix the tagged "
+        "one. The tag is fixed when a chain of the pattern's bonds reaches the tagged "
+        "molecule from a changed one, each bond leaving a component its molecule type "
+        "declares once, a component the rule changes, or one whose other copies the "
+        f"pattern lists free or fixes in the same way.{nfsim} Rewrite the pattern that "
+        "way, or simulate the model with method='ode' or method='ssa' on the network "
+        "BNG2.pl generates."
+    )
+
+
+def two_tag_functions(xml_path: str | Path) -> list[tuple[str, list[str]]]:
+    """``(rule name, arguments)`` for each rule whose rate law takes two or more
+    local-function arguments in a form RuleMonkey runs at the wrong rate: a
+    ``Function`` of two or more tags, and a ``FunctionProduct`` other than one
+    whose two factors each take one argument, in different reactants. Empty
+    when the file cannot be parsed.
+
+    BNG2.pl writes ``fA(x)*fB(y)``, like ``f(x,y)``, as one function of two
+    tags (``type="Function"``). RuleMonkey ran
+    ``A%x(b) + B%y(a) -> A%x(b!1).B%y(a!1) fA(x)*fB(y)`` at 282.5 of 1000 pairs
+    bound by t = 2 where BioNetGen's network gives 444.4, with no error. The
+    same law written as ``FunctionProduct("fA(x)","fB(y)")`` runs right
+    (441.3). A ``FunctionProduct`` with both arguments in one reactant (even the
+    same tag twice), or with a factor of two tags, runs wrong too: 89.5 against
+    166.7, and a state change that never fired. A ``FunctionProduct`` with one
+    argument runs right."""
+    root = _parse(xml_path)
+    if root is None:
+        return []
+    out: list[tuple[str, list[str]]] = []
+    for rule in root.iter():
+        if _local(rule.tag) != "ReactionRule":
+            continue
+        pids = [
+            p.get("id") or ""
+            for lst in _children(rule, "ListOfReactantPatterns")
+            for p in _children(lst, "ReactantPattern")
+        ]
+        for law in _children(rule, "RateLaw"):
+            lists = [
+                [arg.get("value") or "" for arg in _children(args, "Argument")]
+                for args in law
+                if _local(args.tag).startswith("ListOfArguments")
+            ]
+            tags = [
+                arg.get("id") or "?"
+                for args in law
+                if _local(args.tag).startswith("ListOfArguments")
+                for arg in _children(args, "Argument")
+            ]
+            if law.get("type") == "FunctionProduct":
+                if len(tags) < 2:
+                    continue
+                if [len(v) for v in lists] == [1, 1]:
+                    where = [{pid for pid in pids if _names({v[0]}, pid)} for v in lists]
+                    if all(where) and where[0].isdisjoint(where[1]):
+                        continue  # one argument in each of two reactants
+            elif len(set(tags)) < 2:
+                continue
+            out.append((_rule_name(rule), tags))
+    return out
+
+
+def refuse_rulemonkey_two_tag_functions(xml_path: str | Path) -> None:
+    """Raise :class:`ModelError` if *xml_path* has a rule
+    :func:`two_tag_functions` reports."""
+    found = two_tag_functions(xml_path)
+    if not found:
+        return
+    raise ModelError(
+        "RuleMonkey (method='rm' / 'nf_exact') cannot run a rule whose rate law takes two "
+        "or more local-function arguments, other than a FunctionProduct with one argument "
+        "in each of two reactants: "
+        + ", ".join(f"rule '{r}' ({', '.join(t)})" for r, t in found)
+        + ". It runs such a rule at the wrong rate. Write a law whose two tags are in "
+        'different reactants as FunctionProduct("fA(x)","fB(y)"), one tag in each factor, '
+        "or simulate the model with method='ode' or method='ssa' on the network BNG2.pl "
+        "generates."
+    )

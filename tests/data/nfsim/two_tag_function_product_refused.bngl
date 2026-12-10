@@ -1,0 +1,70 @@
+# FunctionProduct laws that RuleMonkey runs at the wrong rate, with no error:
+# both factors' tags in one reactant (P1, a binding rule; P2, a state change),
+# a factor that reads two tags (P3), and both factors reading the same tag
+# (P4). Every law is 4k per pair (P2: k2 per A2), so at t = 0.5 the network
+# binds 1000 - 1000/(1 + 1000*4k*0.5) = 166.7 of 1000 pairs (AB1, AB3, AB4)
+# and changes 1000*(1 - exp(-0.5)) = 393.5 A2's. On bngsim main, mean of 10
+# seeds, RuleMonkey gives AB1 91.2, A2on 0.0 (P2 never fires), AB3 88.2 and
+# AB4 89.7; NFsim fails at run time. bngsim refuses all four on method='rm'.
+# Written with BioNetGen master f88f322 (2.9.5).
+begin model
+begin parameters
+  k   1e-4
+  k2  1
+end parameters
+begin molecule types
+  A1(b,c)
+  C1(a)
+  B1(a)
+  A2(c,s~0~1)
+  C2(a)
+  A3(b)
+  B3(a)
+  A4(b)
+  B4(a)
+end molecule types
+begin seed species
+  A1(b,c!1).C1(a!1)  1000
+  B1(a)              1000
+  A2(c!1,s~0).C2(a!1)  1000
+  A3(b)  1000
+  B3(a)  1000
+  A4(b)  1000
+  B4(a)  1000
+end seed species
+begin observables
+  Molecules AB1  A1(b!+)
+  Molecules SA1  A1()
+  Molecules SC1  C1()
+  Molecules A2on A2(s~1)
+  Molecules A2m  A2()
+  Molecules C2m  C2()
+  Molecules AB3  A3(b!1).B3(a!1)
+  Molecules SA3  A3()
+  Molecules SB3  B3()
+  Molecules AB4  A4(b!+)
+  Molecules SA4  A4()
+end observables
+begin functions
+  fA1(x) = k*(1+SA1(x))
+  fC1(y) = 1+SC1(y)
+  gA2(x) = k2*A2m(x)
+  gC2(y) = C2m(y)
+  fAB3(x,y) = k*(1+SA3(x))*(1+SB3(y))
+  one3(y) = SB3(y)
+  fA4(x) = k*(1+SA4(x))
+  gA4(x) = 1+SA4(x)
+end functions
+begin reaction rules
+  # both factors' tags in the first reactant of a binding rule
+  P1: A1%x(b,c!1).C1%y(a!1) + B1(a) -> A1%x(b!2,c!1).C1%y(a!1).B1(a!2) FunctionProduct("fA1(x)","fC1(y)")
+  # both tags in the one reactant of a state change
+  P2: A2%x(c!1,s~0).C2%y(a!1) -> A2%x(c!1,s~1).C2%y(a!1) FunctionProduct("gA2(x)","gC2(y)")
+  # a factor that reads two tags
+  P3: A3%x(b) + B3%y(a) -> A3%x(b!1).B3%y(a!1) FunctionProduct("fAB3(x,y)","one3(y)")
+  # both factors read the same tag
+  P4: A4%x(b) + B4(a) -> A4%x(b!1).B4(a!1) FunctionProduct("fA4(x)","gA4(x)")
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

@@ -987,7 +987,9 @@ class Result:
           declares one.
         * ``columns``: for each ``species`` and ``observables`` column, its
           ``name``, ``quantity`` and ``compartment`` (and a species'
-          ``substance_units``), and for SBML and Antimony its
+          ``substance_units``), for SBML and Antimony its ``id`` in the file
+          where the load renamed it (the column ``_ant_null`` is the file's
+          ``null``, a word the expression evaluator keeps), and its
           ``display_name`` where the file gives it one (a species' or another
           state's, and an observable's, the state's it is named after: issue
           #1970), with what keeps a lookup by it from reading the column:
@@ -5240,6 +5242,24 @@ def _params(display: tuple[Any, Any] | None) -> tuple[str, ...] | list[str]:
     return list(run.get("parameters") or ())
 
 
+def _by_file_id(
+    name: str, display: tuple[Any, Any] | None, kind: str, columns: dict[str, int]
+) -> str | None:
+    """The column of *kind* (``species`` or ``observables``) that holds the
+    element whose id in the model's SBML file is *name*, where the load
+    renamed it: from the run's model, or the record's columns of a loaded
+    result. ``None`` where *name* is no such id."""
+    if display is None:
+        return None
+    info, frozen = display
+    if info is not None:
+        made = info.file_ids.get(name)
+    else:
+        listed = ((frozen or {}).get("columns") or {}).get(kind) or ()
+        made = next((c["name"] for c in listed if c.get("id") == name), None)
+    return made if made is not None and made in columns else None
+
+
 def _by_display_name(
     name: str,
     display: tuple[Any, Any] | None,
@@ -5251,7 +5271,13 @@ def _by_display_name(
     model's file gives it one element alone and it is no id (issue #1970): an
     id always wins over a display name, and reads as one, so ``None`` there,
     as where no column has it. A display name the file gives several
-    elements raises, naming each, and is never resolved to one of them."""
+    elements raises, naming each, and is never resolved to one of them.
+
+    An id of the file the load renamed (``null``, the model's ``_ant_null``)
+    reads its column before any display name."""
+    made = _by_file_id(name, display, kind, columns)
+    if made is not None:
+        return made
     of = [n for n in _display_index(display, kind).get(name, ()) if n in columns]
     if not of or any(name in names for names in names_by_kind) or name in _params(display):
         return None

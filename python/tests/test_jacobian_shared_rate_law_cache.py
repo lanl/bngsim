@@ -13,10 +13,11 @@ The five Smallbone 2013 linlog BioModels (BIOMD0000000469–473) have a biomass
 reaction with 65 reactants and 3 products. Its 5,413-character law was derived
 once for each of the 68 per-species reactions it becomes: 92% of a 29 s
 derivation that ran into the 20 s budget, so whether the model kept its analytical
-Jacobian depended on machine load. ``attach_functional_jacobian`` and the compiled
-Jacobian's reconstruction (``_codegen._functional_jacobian_groups``) now derive
-each distinct rate law once per path and hand the terms to every reaction that
-carries it.
+Jacobian depended on machine load (and on a busy enough machine it still does: the
+budget is seconds by the wall, so the last test here judges it in a serial run only).
+``attach_functional_jacobian`` and the compiled Jacobian's reconstruction
+(``_codegen._functional_jacobian_groups``) now derive each distinct rate law once
+per path and hand the terms to every reaction that carries it.
 
 The caches live for one derivation of one model, so nothing in them can outlive
 its inputs. What would make them wrong is a builder that starts reading something
@@ -26,6 +27,7 @@ reaction-specific; the signature test below fails first.
 from __future__ import annotations
 
 import inspect
+import os
 import re
 import time
 from pathlib import Path
@@ -407,11 +409,17 @@ def test_only_the_rate_law_reaches_a_builder_from_the_reaction(builder, paramete
 _B469 = Path("parity_checks/rr_parity/models/BIOMD0000000469/BIOMD0000000469_url.xml")
 
 
-@pytest.mark.skipif(
+_needs_b469 = pytest.mark.skipif(
     not _B469.exists(), reason="rr_parity corpus model BIOMD0000000469 not present"
 )
-def test_biomd469_derives_its_biomass_law_once_and_keeps_its_jacobian(monkeypatch):
+
+
+@_needs_b469
+def test_biomd469_derives_its_biomass_law_once(monkeypatch):
+    """What the cache does, which no load on the machine changes: the budget is
+    off, so the derivation runs to its end however long the machine takes."""
     _clear_env(monkeypatch)
+    monkeypatch.setenv("BNGSIM_JAC_DERIV_BUDGET_S", "inf")
     m = bngsim.Model.from_sbml(str(_B469))
     rxns = m._core.functional_jacobian_context()["functional_reactions"]
     per_species = _recording(monkeypatch, "build_per_species_terms")
@@ -421,4 +429,34 @@ def test_biomd469_derives_its_biomass_law_once_and_keeps_its_jacobian(monkeypatc
     assert sum(r["rate_expr"] == "r_2584/cell" for r in rxns) == 68
     assert len(per_species["r_2584/cell"]) == 1
     assert len(per_species) == len({r["rate_expr"] for r in rxns})
+    assert m.analytical_jacobian_status == "complete"
+
+
+@_needs_b469
+def test_biomd469_keeps_its_jacobian_under_the_default_budget(monkeypatch):
+    """The derivation fits the 20 s it is given: the whole call takes 4.7 s on an
+    Apple M-series machine, about 13 s on a 6-core Intel one.
+
+    Judged in a serial run only. The budget is seconds by the wall, and a suite
+    run on one worker per core stretches those whatever the derivation costs:
+    with every core asked for four times over the call took 29 s here and kept
+    its Jacobian, and six times over the budget ran out after 327 of 472
+    reactions with 2.7 s of the process's own time spent. No reading of the
+    machine tells the two apart in time (the load average is a minute behind,
+    and two threads on one core count their seconds in full), so a worker of
+    such a run does not ask."""
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        pytest.skip(
+            "a derivation budget is not judged on an xdist worker: "
+            "run this file alone, or the suite with no -n"
+        )
+    _clear_env(monkeypatch)
+    m = bngsim.Model.from_sbml(str(_B469))
+    wall, own = time.perf_counter(), time.process_time()
+    kept = m.prepare_analytical_jacobian()
+    own, wall = time.process_time() - own, time.perf_counter() - wall
+    assert kept is True, (
+        f"{m.analytical_jacobian_status} ({own:.1f} s of the process's own time, "
+        f"{wall:.1f} s by the wall)"
+    )
     assert m.analytical_jacobian_status == "complete"

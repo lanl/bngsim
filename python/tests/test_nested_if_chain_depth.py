@@ -595,9 +595,8 @@ _JAX_OBS = ("a", "b")
 
 
 def _jax_text(expr: str) -> str:
-    return jr._translate_expr_jax(
-        expr, {"k": 0}, {n: i for i, n in enumerate(_JAX_OBS)}, set(), []
-    )
+    refs, scalars = jr._jax_names({"k": 0}, {n: i for i, n in enumerate(_JAX_OBS)}, set())
+    return jr._expr_to_jax(expr, refs, scalars)
 
 
 def _jax_value(text: str, jnp, t: float, a: float = 0.0, b: float = 0.0) -> float:
@@ -625,9 +624,18 @@ def test_the_jax_translation_of_a_340_link_chain_compiles_and_takes_every_link(j
     ],
 )
 def test_a_jax_chain_is_the_nested_where_calls_it_was(expr, jnp, monkeypatch):
+    from bngsim import _expr_jax
+
     flat = _jax_text(expr)
     assert "__bngsim_where_chain__" in flat
-    monkeypatch.setattr(jr, "_flatten_if_chains", lambda c: c)
+    monkeypatch.setattr(
+        _expr_jax,
+        "_if_chain",
+        lambda n, kids: (
+            f"jnp.where({kids[0]}, {_expr_jax._number(n.then, kids[1])}, "
+            f"{_expr_jax._number(n.otherwise, kids[2])})"
+        ),
+    )
     nested = _jax_text(expr)
     for a in (-1.0, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0):
         for b in (-1.0, 0.0, 0.5, 1.0, 2.5):
@@ -637,10 +645,10 @@ def test_a_jax_chain_is_the_nested_where_calls_it_was(expr, jnp, monkeypatch):
 def test_a_jax_chains_conditions_are_truth_values_and_its_values_numbers():
     # A comparison read as a number is a double (issue #1495), a condition not.
     assert _jax_text("if(a>1 && b<2,k,(if(b>1,a>2,0)))") == (
-        "__bngsim_where_chain__(jnp.logical_and(obs[0] > 1.0, obs[1] < 2.0), params[0], "
-        "obs[1] > 1.0, jnp.where(obs[0] > 2.0, 1.0, 0.0), 0.0)"
+        "__bngsim_where_chain__(jnp.logical_and(obs[0]>1.0, obs[1]<2.0), params[0], "
+        "obs[1]>1.0, jnp.where(obs[0]>2.0, 1.0, 0.0), 0.0)"
     )
-    assert _jax_text("if(a>1,k,0)") == "jnp.where(obs[0]>1.0,params[0],0.0)"
+    assert _jax_text("if(a>1,k,0)") == "jnp.where(obs[0]>1.0, params[0], 0.0)"
 
 
 @pytest.mark.skipif(not JAX_AVAILABLE, reason="JAX not installed")

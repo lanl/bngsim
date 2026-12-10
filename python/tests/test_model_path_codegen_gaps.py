@@ -210,8 +210,9 @@ def test_exprtk_spellings_compile_to_what_the_interpreter_computes(
 def test_jax_translator_reads_exprtk_spellings_as_the_interpreter_does(text, value):
     """The third translator (``jacobian="jax"``, diffrax) applies the same
     normaliser. numpy stands in for ``jnp``, so no JAX install is needed."""
-    from bngsim._jax_rhs import _translate_expr_jax
+    from bngsim._jax_rhs import _expr_to_jax, _jax_names
 
-    py = _translate_expr_jax(text, {"k": 0, "a": 1, "b": 2}, {}, set(), [])
+    refs, scalars = _jax_names({"k": 0, "a": 1, "b": 2}, {}, set())
+    py = _expr_to_jax(text, refs, scalars)
     params = np.array([3.0, 0.5, 2.0])
     assert float(eval(py, {"jnp": np, "params": params})) == value

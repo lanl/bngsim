@@ -42,7 +42,7 @@ import numpy as np
 import pytest
 from bngsim._bngsim_core import ModelBuilder
 from bngsim._codegen import _CODEGEN_PRELUDE_LINES, _expr_to_c
-from bngsim._jax_rhs import _translate_expr_jax, jax_available
+from bngsim._jax_rhs import _expr_to_jax, _jax_names, jax_available
 
 _CC = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
 needs_cc = pytest.mark.skipif(_CC is None, reason="no C compiler on PATH for the codegen leg")
@@ -308,13 +308,12 @@ def _jax(expr: str, obs: dict[str, float], t: float) -> float:
     import jax.numpy as jnp
     from bngsim._jax_rhs import _JAX_HELPERS
 
-    code = _translate_expr_jax(
-        expr,
+    refs, scalars = _jax_names(
         {name: i for i, name in enumerate(PARAMS)},
         {name: i for i, name in enumerate(obs)},
         set(),
-        [],
     )
+    code = _expr_to_jax(expr, refs, scalars)
 
     @jax.jit
     def evaluate(obs_arr, t_arr):
@@ -421,27 +420,6 @@ def test_a_comparison_run_is_read_left_to_right():
     # (A < B) is 0, and 0 < k, so 1 — where Python's chain would say 0.
     assert _interpreter("if(A<B<k, 1, 0)", obs, 0.0) == 1.0
     assert _jax("if(A<B<k, 1, 0)", obs, 0.0) == 1.0
-
-
-def _is_plain(expr: str) -> bool:
-    """No conjunction and at most one comparison — the shape the regrouping
-    below promises not to touch."""
-    from bngsim._jax_rhs import _LOGICAL_OPS
-
-    return not any(op in expr for op in _LOGICAL_OPS) and (
-        sum(expr.count(op) for op in ("<", ">", "==", "!=")) <= 1
-    )
-
-
-@pytest.mark.parametrize("expr", [e for e in CORPUS if _is_plain(e)])
-def test_regrouping_leaves_an_expression_without_conjunctions_alone(expr: str):
-    """The regrouping is a no-op on anything with no conjunction and at most
-    one comparison, which is nearly every rate law ever written — 186,991 of
-    the 186,993 expressions in the tracked and benchmark ``.net`` corpora come
-    through byte-for-byte."""
-    from bngsim._jax_rhs import _regroup_for_python
-
-    assert _regroup_for_python(expr) == expr
 
 
 @needs_jax

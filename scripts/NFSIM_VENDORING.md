@@ -97,6 +97,8 @@ carry they replace.
 | 0025 rates held until a firing is done | #115 → #117 (in v2.0.0) | Drop. |
 | 0026 total propensity summed afresh | #123, #130 → #128, #131 (in v2.0.0) | Reduce; don't drop yet. #131 adds the update count that #130 asked for. But the carry never sums afresh a total that is not finite, and the host relies on that: its check of a total that is not finite needs the NaN to still be there (the comment above that check in `nfsim_simulator.cpp`, GH #1818, #1788). Upstream's `getCheckedAtot` has no such guard and sums afresh every 4096 updates, so a passing `inf` can be cleared before the host looks (read from the code, not run). Keep that guard. The carry also keeps the peak at every update and tests the fall before a pick as well as before a draw; on an empty pick upstream's plain `stepTo` goes to the stopping time, and only its time-table branch draws again. |
 | 0027 picks from the System's generator | #124, #125 → 9a2b938 (in v2.0.0) | Drop. Upstream draws every pick from the System's `NfsimRNG`, the thinning of a whole-complex deletion included (#149). bngsim's default selector matches the v2.0.1 CLI draw for draw on the carry's fixtures (`tests/data/nfsim/pick_*.xml`, `tlbr_shared_rng.xml`), so the pinned rows in `python/tests/test_nfsim_pick_rng.py` should hold across the refresh unless another carry's change reaches them. |
+| 0028 rates held while setup counts | #162 → none yet | Keep. v2.0.1 and `master` (`d45b7d9`) refuse the same model at setup (GH #2236). Rewrite it on upstream's `prepareForSimulation` until upstream takes a fix. |
+| 0029 fixed species put back inside a firing; Species observables update rates | none filed | Reduce. Drop the `add()`/`subtract()` hunks in `ReactionClass::fire`: upstream has them since `afad408` (in v2.0.0). Keep the rest: v2.0.1 and `master` (`d45b7d9`) still call `replenishFixedSpecies()` after `fire()` returns, and it counts Molecules observables only (GH #2256). |
 
 The exit→throw carries (0002, 0005, 0019) have to be audited over the whole
 range a refresh takes, `1a54f387..v2.0.1`, not just v2.0.1's own changes.
@@ -287,6 +289,41 @@ Current carry topics:
   a draw now and took none in 1.14.3). This is upstream 9a2b938, in v2.0.0,
   written against the pinned base; drop it when the base moves past v2.0.0
   (GH #519)
+- a rate that reads an observable held while setup counts the seed molecules
+  into the observables one at a time, and while a restore takes every molecule
+  out of them one at a time before setup counts the saved ones back. Those
+  counts are of no state the system is in, as the counts in the middle of a
+  firing are not: `B() -> 0` at `kb*(A - thr)`, with A = 100 and thr = 50, is
+  +5 for the whole run, and was refused at setup, where it was checked at
+  A = 1 (-4.9). With thr = 1 it started but could not be restored (-0.1 at
+  A = 0). Both use the firing carry's hold above. Setup computes every rate from
+  the counted state (`recompute_A_tot()`), so its hold ends with
+  `dropDeferredFiringPropensityUpdates()`, which computes nothing it held; a
+  rate negative at the state the model starts in is still refused there
+  (GH #2236; RuleWorld/nfsim#162, open, with the same defect on `master` at
+  `d45b7d9`). Upstream's `master` has the firing hold under the same names but
+  a different `prepareForSimulation`, so the carry does not cherry-pick onto it
+  as it stands. Drop it when the base takes upstream's fix for #162
+- a fixed species put back at its count inside a firing, and Species
+  observables counted into the rates that read them (GH #2256).
+  `System::replenishFixedSpecies()` ran after `ReactionClass::fire()` returned,
+  and the firing carry's hold ends inside `fire()`, so a rate that reads a
+  fixed species was computed one short of its count: `B() -> 0` at
+  `kb*(A - 50)` with `$A() 50`, 0 for the whole run, was refused at the first
+  `A() -> 0`, at -0.1. `fire()` calls `replenishFixedSpeciesInFiring()` before
+  it ends the hold; the four call sites (`sim()`, both branches of `stepTo()`,
+  `singleStep()`) only sum the propensities afresh when it changed something,
+  and no longer scan the molecules of every fixed type a second time. A firing
+  counted a Species observable with `straightAdd()` / `straightSubtract()`,
+  which update no rate, so `B() -> 0` at `kb*(100 - A)` with `Species A A()`
+  and `A() -> 0` never fired (B(5) = 1000 for 18.2); it uses `add()` /
+  `subtract()`, as upstream does since `afad408`. Replenishing counted
+  Molecules observables only, so a Species observable of a fixed species fell
+  by one at each firing that took one: `System::addComplexToSpeciesObservables()`
+  and `removeComplexFromSpeciesObservables()` count a complex in and out, and
+  the session's `add_species`, `remove_species`, `set_species_count` and
+  `add_molecules` call them too (`nfsim_simulator.cpp`). On a refresh past
+  v2.0.0 keep everything but the `add()` / `subtract()` hunks
 
 Not a carry, but tied to the vendored NFsim: bngsim refuses, by name, the rate
 laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`
@@ -429,6 +466,11 @@ Expected carry order:
     RuleWorld/nfsim#130 asks for)
 27. every reactant pick drawn from the System's generator, not NFutil's
     process-wide one (GH #1438; upstream 9a2b938, in v2.0.0)
+28. a rate that reads an observable held while setup counts the molecules,
+    and while a restore takes them out (GH #2236; RuleWorld/nfsim#162)
+29. a fixed species put back at its count inside a firing, before the rates
+    the firing held are computed, and Species observables counted into the
+    rates that read them (GH #2256)
 
 When you intentionally change the carry stack, regenerate the patch bundle
 afterward.

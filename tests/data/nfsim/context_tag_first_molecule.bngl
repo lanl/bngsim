@@ -1,0 +1,59 @@
+# Local functions that NFsim counts otherwise than BioNetGen's network, and
+# RuleMonkey counts as the network does.
+#
+# NFsim keeps only a pattern's first molecule as its template and reads a
+# tag on the whole pattern (%x:) there. W1's first molecule, B, is one the rule
+# does not change and the changed A does not fix, so NFsim counts W1 once for
+# each B. NFsim also enumerates a pattern from its first molecule that carries
+# a tag or a change; for W2 and W3 that is the unchanged A2 / A3, and it finds
+# one of the two B's behind D's doubled b. Each subsystem's changed count at
+# t = 0.5 is 1000*(1 - exp(-0.5)) = 393.5 (W2, W3: 500 complexes with two B's
+# each). On bngsim main, mean of 10 seeds (rm / nf): Aon 393.3 / 633.3, B2on
+# 394.9 / 246.5, B3on 391.6 / 244.9. bngsim refuses W1-W3 on method='nf' and
+# runs them on method='rm'.
+# Written with BioNetGen master f88f322 (2.9.5).
+begin model
+begin parameters
+  k   1
+  X0  1000
+  X0h 500
+end parameters
+begin molecule types
+  A(b,b,s~0~1)
+  B(a)
+  A2(c)
+  D2(a,b,b)
+  B2(a,s~0~1)
+  A3(c)
+  D3(a,b,b)
+  B3(a,s~0~1)
+end molecule types
+begin seed species
+  A(b!1,b!2,s~0).B(a!1).B(a!2)  X0
+  A2(c!1).D2(a!1,b!2,b!3).B2(a!2,s~0).B2(a!3,s~0)  X0h
+  A3(c!1).D3(a!1,b!2,b!3).B3(a!2,s~0).B3(a!3,s~0)  X0h
+end seed species
+begin observables
+  Molecules Aon A(s~1)
+  Molecules Am  A()
+  Molecules B2on B2(s~1)
+  Molecules B3on B3(s~1)
+  Molecules A2m A2()
+  Molecules A3m A3()
+end observables
+begin functions
+  w(x) = k*Am(x)
+  w2(x) = k*A2m(x)
+  w3(x) = k*A3m(x)
+end functions
+begin reaction rules
+  W1: %x:B(a!1).A(b!1,s~0) -> B(a!1).A(b!1,s~1) w(x)
+  # the tagged A2 is written ahead of the B2 the rule changes, which sits
+  # behind D2's doubled b: one place for each B2, two on each A2
+  W2: A2%x(c!1).D2(a!1,b!2).B2(a!2,s~0) -> A2%x(c!1).D2(a!1,b!2).B2(a!2,s~1) w2(x)
+  # the same with a tag on the whole pattern
+  W3: %x:A3(c!1).D3(a!1,b!2).B3(a!2,s~0) -> A3(c!1).D3(a!1,b!2).B3(a!2,s~1) w3(x)
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

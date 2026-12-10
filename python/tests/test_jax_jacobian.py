@@ -257,37 +257,38 @@ class TestExpressionTranslation:
     """Test .net expression -> JAX translation."""
 
     def test_translate_simple(self):
-        from bngsim._jax_rhs import _translate_expr_jax
+        from bngsim._jax_rhs import _expr_to_jax, _jax_names
 
         expr = "k3/(K4+G)"
         param_names = {"k3": 0, "K4": 1}
         obs_names = {"G": 0}
+        refs, scalars = _jax_names(param_names, obs_names, set())
 
-        result = _translate_expr_jax(expr, param_names, obs_names, set(), [])
+        result = _expr_to_jax(expr, refs, scalars)
         assert "params[0]" in result
         assert "params[1]" in result
         assert "obs[0]" in result
 
     def test_translate_time(self):
-        from bngsim._jax_rhs import _translate_expr_jax
+        from bngsim._jax_rhs import _expr_to_jax
 
         expr = "time()+1"
-        result = _translate_expr_jax(expr, {}, {}, set(), [])
+        result = _expr_to_jax(expr, {}, frozenset())
         assert "t+1" in result or "t +1" in result
 
     def test_translate_exponentiation(self):
-        from bngsim._jax_rhs import _translate_expr_jax
+        from bngsim._jax_rhs import _expr_to_jax, _jax_names
 
         expr = "k*(x^2)"
-        result = _translate_expr_jax(expr, {"k": 0, "x": 1}, {}, set(), [])
+        refs, scalars = _jax_names({"k": 0, "x": 1}, {}, set())
+        result = _expr_to_jax(expr, refs, scalars)
         assert "**" in result
 
     def test_translates_saturating_hill_denominator_stably(self):
-        from bngsim._jax_rhs import _translate_expr_jax
+        from bngsim._jax_rhs import _expr_to_jax, _jax_names
 
-        result = _translate_expr_jax(
-            "k/(1+(Atot/K)^n)", {"k": 0, "K": 1, "n": 2}, {"Atot": 0}, set(), []
-        )
+        refs, scalars = _jax_names({"k": 0, "K": 1, "n": 2}, {"Atot": 0}, set())
+        result = _expr_to_jax("k/(1+(Atot/K)^n)", refs, scalars)
         assert "__bngsim_inv_hill_power__" in result
 
     @pytest.mark.parametrize(

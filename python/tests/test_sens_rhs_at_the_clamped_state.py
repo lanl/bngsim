@@ -142,12 +142,14 @@ def test_the_simultaneous_run_needs_no_second_attempt():
     assert np.abs(sens - plain).max() <= 1e-6 * np.abs(plain).max()
 
 
-def test_the_simultaneous_run_takes_about_the_plain_runs_steps():
+def test_the_simultaneous_run_takes_about_the_staggered_runs_steps():
     """It took 4.9 times the plain run's steps, on the GH #176 retry's
-    difference quotient; 1.06 times now. The sensitivity columns' own error
-    test adds steps of its own, so the bound is 1.5, well short of 4.9."""
+    difference quotient; 0.86 times the staggered run's now (8,006 and 9,317),
+    against 4.4 times on the quotient. The staggered run reads the same
+    corrector matrix, J with its slope kept in a slot read at 0, which the plain
+    run no longer does (issue #1466): it takes 1,191 steps, for 9,258 before."""
     steps = _sens("simultaneous").solver_stats["n_steps"]
-    assert steps <= 1.5 * _plain_steps()
+    assert steps <= 1.5 * _sens("staggered").solver_stats["n_steps"]
 
 
 def test_a_restart_that_leaves_l_where_it_is_keeps_the_reading():

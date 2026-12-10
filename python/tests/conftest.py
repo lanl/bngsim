@@ -431,7 +431,9 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "(a fake compiler, a real one with -Wall) the codegen warning-flag tests "
         "run (#2191), and the MIR build cache's "
         "fork() of a child, its empty PATH and the address space it reads from "
-        "Linux's /proc (#2190)",
+        "Linux's /proc (#2190), and a Simulator keeping its compiled library "
+        "loaded between steady-state solves, which it does not do on Windows, "
+        "where a loaded DLL cannot be deleted (#2225)",
     ),
     (
         "RLIMIT_AS",
@@ -605,6 +607,12 @@ _DECLARED_SKIPS: tuple[tuple[str, str, str], ...] = (
         "to move. The probes ask with SUNLOGGER_WARNING_FILENAME=stderr. The "
         "vendored SUNDIALS every CI leg builds draws both, so a leg that skips has "
         "broken: local-only",
+    ),
+    (
+        "a derivation budget is not judged on an xdist worker",
+        _ANYWHERE,
+        "issue #2252: the budget is seconds by the wall, and a run on one worker per "
+        "core stretches those whatever the derivation costs; a serial run judges it",
     ),
     # Missing .net / .xml fixtures. Deliberately last and deliberately narrow:
     # this is the category that rots silently, so it matches the exact phrasings

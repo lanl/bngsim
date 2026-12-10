@@ -3,6 +3,7 @@
 #include "model.hpp"
 #include "rulemonkey/types.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <iosfwd>
@@ -130,6 +131,11 @@ public:
   // enumerate_species() row count, but is computed without
   // canonicalization.  Empty pool / un-initialized engine: 0.
   long total_complex_count() const;
+
+  // Every kind of bond the live molecules hold between two molecules, as
+  // {type index, component index in that type} of one end, then of the
+  // other; each kind once.  A bond within one molecule is left out.
+  std::vector<std::array<int, 4>> intermolecular_bonds() const;
 
 private:
   struct Impl;

@@ -201,6 +201,15 @@ _CODES = (
         "The model has no species by that name.",
         "Use a name from ``Model.species_names``. ``details['close_matches']`` lists near ones.",
     ),
+    ErrorCode(
+        "species.search_limit",
+        "ModelError",
+        "A species name that is not one of the model's as written, and that could not be "
+        "told from another spelling of one within the work a lookup is given: many of its "
+        "molecules, sites and bonds look alike, in a large complex closed in rings or "
+        "against many species of the same parts.",
+        "Give the species as ``Model.species_names`` writes it, which is found without a search.",
+    ),
     # ─── Choosing and setting up a run ───────────────────────────────────────
     ErrorCode(
         "output.not_found",
@@ -265,8 +274,11 @@ _CODES = (
         "An ODE run CVODE cannot step through: a grid of three or more output points "
         "spans more than the largest double, or CVODE's step, or its clock (t + h), "
         "passed it before the run ended, or the run starts so far from t = 0 that the "
-        "doubles there are too far apart for CVODE to follow its model. Whether a run "
-        "gets there can turn on the model and its values.",
+        "doubles there are too far apart for CVODE to follow its model, or its first "
+        "output point is so far out that CVODE's first step, sized from it, is too long "
+        "for its model, or an output point lies nearer the time the run stands at than "
+        "CVODE integrates over, where the model moves. Whether a run gets there can turn "
+        "on the model and its values.",
         "Measure time in a larger unit, so that the run's times are smaller.",
     ),
     ErrorCode(

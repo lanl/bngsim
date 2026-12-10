@@ -744,9 +744,21 @@ void System::prepareForSimulation()
 
 
   	//prep each molecule type for the simulation
-  	for( molTypeIter = allMoleculeTypes.begin(); molTypeIter != allMoleculeTypes.end(); molTypeIter++ ) {
-  		(*molTypeIter)->prepareForSimulation();
+  	//
+  	// Each molecule type counts its molecules into the observables one at a
+  	// time, so every count but the last is of no state the system is in: no
+  	// rate that reads an observable is computed from one. recompute_A_tot()
+  	// below computes every rate from the counted state (RuleWorld/nfsim#162).
+  	beginDeferredFiringPropensityUpdates();
+  	try {
+  		for( molTypeIter = allMoleculeTypes.begin(); molTypeIter != allMoleculeTypes.end(); molTypeIter++ ) {
+  			(*molTypeIter)->prepareForSimulation();
+  		}
+  	} catch (...) {
+  		dropDeferredFiringPropensityUpdates();
+  		throw;
   	}
+  	dropDeferredFiringPropensityUpdates();
 	
 
   	//cout<<"here 7..."<<endl;
@@ -929,6 +941,12 @@ void System::endDeferredFiringPropensityUpdates()
 		double new_a = (*it)->update_a();
 		a_tot = selector->update(*it, old_a, new_a);
 	}
+	heldFiringReactions.clear();
+}
+
+void System::dropDeferredFiringPropensityUpdates()
+{
+	deferringFiringPropensityUpdates = false;
 	heldFiringReactions.clear();
 }
 
@@ -1641,7 +1659,30 @@ void System::equilibrate(double duration, int statusReports)
 
 }
 
+void System::addComplexToSpeciesObservables(Complex *c) {
+	if (!useComplex || c == NULL) return;
+	for (unsigned int i = 0; i < speciesObservables.size(); i++) {
+		int matches = speciesObservables[i]->isObservable(c);
+		if (matches > 0) speciesObservables[i]->add(matches);
+	}
+}
+
+void System::removeComplexFromSpeciesObservables(Complex *c) {
+	if (!useComplex || c == NULL) return;
+	for (unsigned int i = 0; i < speciesObservables.size(); i++) {
+		int matches = speciesObservables[i]->isObservable(c);
+		if (matches > 0) speciesObservables[i]->subtract(matches);
+	}
+}
+
 void System::replenishFixedSpecies() {
+	if (!fixedSpeciesReplenishedInFiring) return;
+	fixedSpeciesReplenishedInFiring = false;
+	invalidateStepToCache();
+	recompute_A_tot();
+}
+
+bool System::replenishFixedSpeciesInFiring() {
 	bool updated = false;
 	for (unsigned int i = 0; i < allMoleculeTypes.size(); i++) {
 		MoleculeType *mt = allMoleculeTypes[i];
@@ -1666,6 +1707,8 @@ void System::replenishFixedSpecies() {
 				: mt->genDefaultMolecule();
 
 			mt->addMoleculeToRunningSystem(fresh);
+			// a free molecule is a complex of its own
+			if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
 			updated = true;
 			current++;
 		}
@@ -1678,6 +1721,7 @@ void System::replenishFixedSpecies() {
 				Molecule *excess = mt->getMolecule(j);
 				if (excess->isAlive() && excess->getDegree() == 0 &&
 					(mt->getFixedCompartment() == nullptr || excess->getCompartment() == mt->getFixedCompartment())) {
+					if (useComplex) removeComplexFromSpeciesObservables(excess->getComplex());
 					mt->removeMoleculeFromRunningSystem(excess);
 					removed = true;
 					updated = true;
@@ -1690,10 +1734,8 @@ void System::replenishFixedSpecies() {
 		}
 	}
 
-	if (updated) {
-		invalidateStepToCache();
-		recompute_A_tot();
-	}
+	if (updated) fixedSpeciesReplenishedInFiring = true;
+	return updated;
 }
 
 

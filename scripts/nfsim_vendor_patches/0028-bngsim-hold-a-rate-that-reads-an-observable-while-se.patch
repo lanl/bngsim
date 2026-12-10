@@ -1,0 +1,121 @@
+From 14ef4c6eaa21487296e92d0a13d5408307287956 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <bill.hlavacek@gmail.com>
+Date: Wed, 9 Dec 2026 00:27:04 -0700
+Subject: [PATCH] bngsim: hold a rate that reads an observable while setup
+ counts molecules
+
+Setup counts the seed molecules into the observables one at a time
+(MoleculeType::prepareForSimulation), and every count recomputed each
+rate that reads that observable. FunctionalRxnClass::update_a stops the
+run at a negative rate, so B() -> 0 at kb*(A - thr) was refused at
+setup with A = 100 and thr = 50, where the rate is +5 for the whole
+run: it was checked at A = 1, where it is -4.9 (RuleWorld/nfsim#162).
+
+A restore went the other way first: SystemSnapshot::restore takes every
+molecule out of its observables and its reactions one at a time before
+setup counts the saved ones back, so the same model with thr = 1 could
+start but not be restored (-0.1 at A = 0).
+
+Both now hold those updates, as a firing holds them since
+RuleWorld/nfsim#117: each place that updates a propensity in the span
+asks holdFiringPropensityUpdate() first. Setup computes every rate from
+the counted state (recompute_A_tot()), so the hold ends there with
+dropDeferredFiringPropensityUpdates(), which computes nothing it held.
+A rate that is negative at the state the model starts in is still
+refused, by that computation.
+---
+ src/NFcore/NFcore.hh          | 10 ++++++++++
+ src/NFcore/system.cpp         | 22 ++++++++++++++++++++--
+ src/NFcore/systemSnapshot.cpp | 14 +++++++++++++-
+ 3 files changed, 43 insertions(+), 3 deletions(-)
+
+diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
+index 5f70fdc..952a503 100644
+--- a/src/NFcore/NFcore.hh
++++ b/src/NFcore/NFcore.hh
+@@ -440,6 +440,16 @@ namespace NFcore
+ 						&& noteHeldFiringPropensityUpdate(r);
+ 			}
+ 			void endDeferredFiringPropensityUpdates();
++			/* Setup counts the seed molecules into the observables one at a
++			 * time (MoleculeType::prepareForSimulation), and a restore takes
++			 * every molecule out of them one at a time before setup counts the
++			 * saved ones back (SystemSnapshot::restore). Those counts are of no
++			 * state the system is in either: kb*(A - thr) is negative at A = 1,
++			 * and a model that starts at A = 100 and thr = 50 was refused there
++			 * (RuleWorld/nfsim#162). Both hold the same updates. Setup computes
++			 * every rate from the counted state (recompute_A_tot()), so its
++			 * hold ends here, without computing what it held. */
++			void dropDeferredFiringPropensityUpdates();
+ 
+ 
+ 
+diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
+index 8c2e5c4..4dac2ca 100644
+--- a/src/NFcore/system.cpp
++++ b/src/NFcore/system.cpp
+@@ -744,9 +744,21 @@ void System::prepareForSimulation()
+ 
+ 
+   	//prep each molecule type for the simulation
+-  	for( molTypeIter = allMoleculeTypes.begin(); molTypeIter != allMoleculeTypes.end(); molTypeIter++ ) {
+-  		(*molTypeIter)->prepareForSimulation();
++  	//
++  	// Each molecule type counts its molecules into the observables one at a
++  	// time, so every count but the last is of no state the system is in: no
++  	// rate that reads an observable is computed from one. recompute_A_tot()
++  	// below computes every rate from the counted state (RuleWorld/nfsim#162).
++  	beginDeferredFiringPropensityUpdates();
++  	try {
++  		for( molTypeIter = allMoleculeTypes.begin(); molTypeIter != allMoleculeTypes.end(); molTypeIter++ ) {
++  			(*molTypeIter)->prepareForSimulation();
++  		}
++  	} catch (...) {
++  		dropDeferredFiringPropensityUpdates();
++  		throw;
+   	}
++  	dropDeferredFiringPropensityUpdates();
+ 	
+ 
+   	//cout<<"here 7..."<<endl;
+@@ -932,6 +944,12 @@ void System::endDeferredFiringPropensityUpdates()
+ 	heldFiringReactions.clear();
+ }
+ 
++void System::dropDeferredFiringPropensityUpdates()
++{
++	deferringFiringPropensityUpdates = false;
++	heldFiringReactions.clear();
++}
++
+ 
+ double System::recompute_A_tot()
+ {
+diff --git a/src/NFcore/systemSnapshot.cpp b/src/NFcore/systemSnapshot.cpp
+index 7245418..0bd6e85 100644
+--- a/src/NFcore/systemSnapshot.cpp
++++ b/src/NFcore/systemSnapshot.cpp
+@@ -84,7 +84,19 @@ void SystemSnapshot::restore(System *s) {
+     }
+ 
+     // 1. Destroy all existing molecules and their bookkeeping
+-    s->destroyAllMolecules();
++    //
++    // Every molecule leaves its observables and its reactions one at a time
++    // here, so no rate that reads an observable is computed on the way down:
++    // setup, below, computes every rate once it has counted the saved
++    // molecules back (RuleWorld/nfsim#162).
++    s->beginDeferredFiringPropensityUpdates();
++    try {
++        s->destroyAllMolecules();
++    } catch (...) {
++        s->dropDeferredFiringPropensityUpdates();
++        throw;
++    }
++    s->dropDeferredFiringPropensityUpdates();
+ 
+     // 2. Recreate from snapshot
+     for (const auto &cs : complexes) {
+-- 
+2.53.0
+

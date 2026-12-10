@@ -15,6 +15,7 @@
 #include <bngsim/bngsim.hpp>
 #include <bngsim/c_locale_numbers.hpp>
 #include <bngsim/cc_jit.hpp>
+#include <bngsim/dynamic_library.hpp>
 #include <bngsim/expr_compat.hpp>
 #include <bngsim/expression.hpp>
 #include <bngsim/function_columns.hpp>
@@ -3951,7 +3952,24 @@ PYBIND11_MODULE(_bngsim_core, m) {
         // Issue #1837: for a run that raised, whose Result is never returned.
         .def("last_run_roundoff_steps", &bngsim::CvodeSimulator::last_run_roundoff_steps,
              "The steps the last run() took where t + h == t, the first row it recorded "
-             "after one (-1 for none), and the spacing of the doubles there.");
+             "after one (-1 for none), and the spacing of the doubles there.")
+        // Issue #1826: carried by Simulator across intervene() and restore().
+        .def(
+            "trajectory_clamp_kept",
+            [](const bngsim::CvodeSimulator &self) {
+                const std::vector<char> kept = self.trajectory_clamp_kept();
+                return py::bytes(kept.data(), kept.size());
+            },
+            "What the non-finite retry put back on the trajectory the last run that "
+            "returned left, one byte per species, for a run that continues it.")
+        .def(
+            "set_trajectory_clamp_kept",
+            [](bngsim::CvodeSimulator &self, const py::bytes &kept) {
+                const std::string s = kept;
+                self.set_trajectory_clamp_kept(std::vector<char>(s.begin(), s.end()));
+            },
+            py::arg("kept"),
+            "Hand a rebuilt simulator the marks trajectory_clamp_kept() returned.");
 
     // ─── SsaSimulator ────────────────────────────────────────────────────────
     py::class_<bngsim::SsaSimulator>(m, "SsaSimulator")
@@ -4506,6 +4524,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
         },
         "Free the MIR builds in the process-wide cache that no simulator holds, and return how "
         "many (issue #2190). Internal.");
+    py::class_<bngsim::LoadedLibrary, std::shared_ptr<bngsim::LoadedLibrary>>(
+        m, "_LoadedLibrary",
+        "A compiled model library loaded from a path and kept loaded while this object lives, "
+        "for SteadyStateOptions.codegen_library (issue #2225). Internal.")
+        .def(py::init<const std::string &>(), py::arg("path"),
+             py::call_guard<py::gil_scoped_release>(),
+             "Load the library at path. Raises RuntimeError when it does not load.")
+        .def_readonly("path", &bngsim::LoadedLibrary::path)
+        .def_static(
+            "loads", []() { return bngsim::LoadedLibrary::loads.load(); },
+            "How many libraries this process has loaded this way, for the tests.")
+        .def_static(
+            "releases", []() { return bngsim::LoadedLibrary::releases.load(); },
+            "How many of those it has let go of, for the tests.");
 
     // ─── ModelBuilder (programmatic model construction) ──────────────────────
     py::class_<bngsim::ModelBuilder>(m, "ModelBuilder")
@@ -5035,6 +5067,20 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("force_sparse_linear_solver",
                        &bngsim::SteadyStateOptions::force_sparse_linear_solver)
         .def_readwrite("codegen_so_path", &bngsim::SteadyStateOptions::codegen_so_path)
+        // Issue #2225 — the library at codegen_so_path, kept loaded by the caller.
+        // std::optional, so the generated stub says it may be None, as it may.
+        .def_property(
+            "codegen_library",
+            [](const bngsim::SteadyStateOptions &self)
+                -> std::optional<std::shared_ptr<bngsim::LoadedLibrary>> {
+                if (!self.codegen_library)
+                    return std::nullopt;
+                return std::const_pointer_cast<bngsim::LoadedLibrary>(self.codegen_library);
+            },
+            [](bngsim::SteadyStateOptions &self,
+               std::optional<std::shared_ptr<bngsim::LoadedLibrary>> lib) {
+                self.codegen_library = lib ? std::move(*lib) : nullptr;
+            })
         .def_readwrite("codegen_c_source", &bngsim::SteadyStateOptions::codegen_c_source)
         .def_readwrite("sensitivity_params", &bngsim::SteadyStateOptions::sensitivity_params)
         .def(
