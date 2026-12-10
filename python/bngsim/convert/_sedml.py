@@ -1244,11 +1244,8 @@ class _ProtocolWriter:
         # The prefix every target is written under (issue: it was never declared).
         self.sed.set("xmlns:sbml", targets.ns)
         annot = ET.SubElement(self.sed, _q(_SEDML_NS, "annotation"))
-        payload = ET.SubElement(annot, _q(_BNGSIM_ANNOT_NS, "protocol"))
-        # The source's file name, not the path it was read from: the document
-        # is written to be shared, and a path holds the writer's directory
-        # names (issue #1678).
-        payload.text = _shareable(protocol).to_json()
+        self._payload = ET.SubElement(annot, _q(_BNGSIM_ANNOT_NS, "protocol"))
+        self.annotate(protocol)
         # The L1V3 schema's order for <sedML>'s lists: simulations, models,
         # tasks, data generators, outputs (issue #1677).
         self.sims = ET.SubElement(self.sed, _q(_SEDML_NS, "listOfSimulations"))
@@ -1934,6 +1931,13 @@ class _ProtocolWriter:
         self._subtasks(rt, [body])
         return rt.get("id") or ""
 
+    def annotate(self, protocol) -> None:
+        """Carry *protocol* in the bngsim annotation."""
+        # The source's file name, not the path it was read from: the document
+        # is written to be shared, and a path holds the writer's directory
+        # names (issue #1678).
+        self._payload.text = _shareable(protocol).to_json()
+
     def chain(self, i: int, exp, lead: str, step: str) -> str:
         """Experiment *i* run from where *lead* left the model: a one-iteration
         repeatedTask that resets the model once, then runs *lead* and the
@@ -2412,8 +2416,11 @@ def write_sedml_protocol(
     What SED-ML cannot say is named in a :class:`~bngsim.ConversionWarning`: a
     ``parameter_scan`` with ``reset_conc=>1`` that BNG2.pl starts from a
     carried state (a ``repeatedTask`` resets to the initial state), a method
-    with no KiSAO term, and an action whose target or value the SBML cannot
-    name.
+    with no KiSAO term, an action whose target or value the SBML cannot
+    name, and a ``parallel=>1`` scan whose points continue from one another
+    within each of BNG2.pl's batches. A ``parallel=>1`` scan leaves BNG2.pl's
+    model as it was before the scan, so a run after one is written from that
+    state (issue #2261).
 
     Parameters
     ----------
@@ -2444,10 +2451,112 @@ def write_sedml_protocol(
             "experiments were parsed from the .bngl)"
         )
     targets = _SbmlTargets(sbml if sbml is not None else model_source, model)
-    text = _ProtocolWriter(protocol, targets, model_source).write()
+    writer = _ProtocolWriter(_scan_states_written(protocol), targets, model_source)
+    # The annotation holds the protocol as given, which a replay runs exactly.
+    writer.annotate(protocol)
+    text = writer.write()
     if out_path is not None:
         Path(out_path).write_text(text, encoding="utf-8")
     return text
+
+
+def _resets_to(steps, label: str) -> bool:
+    """Whether *steps* reset the concentrations to *label* before saving it again."""
+    from bngsim.convert._protocol import Experiment, StateChange
+
+    for step in steps:
+        if isinstance(step, Experiment) and step.is_scan and label == "SCAN":
+            return False  # the next scan saves it again
+        if isinstance(step, StateChange) and (step.label or "DEFAULT") == label:
+            if step.kind == "reset_concentrations":
+                return True
+            if step.kind == "save_concentrations":
+                return False
+    return False
+
+
+#: The label of the state a ``parallel=>1`` scan puts back, which no BNGL
+#: action can name (a label is a word there).
+_PARALLEL_LABEL = "__parallel_scan_{}"
+
+
+def _scan_states_written(protocol):
+    """*protocol* with the states BNG2.pl's scans save and put back as steps
+    SED-ML's elements can be written from.
+
+    A ``parameter_scan`` saves the state before it as ``"SCAN"``, which a later
+    ``resetConcentrations("SCAN")`` goes back to: that save is written as a
+    step before the scan. Each ``parallel=>1`` scan that a run follows goes
+    between a save of the state before it and a reset to that state after it.
+
+    BNG2.pl runs such a scan's points in forked processes, and its own model
+    keeps the parameter, the amounts and the clock it had before the scan
+    (issue #2261), where SED-ML's sweep leaves its last point's. The clock is
+    already the parse's: the run after the scan starts where it says. A scan
+    whose points continue from one another (``reset_conc=>0``, or a bifurcate)
+    does so within each process's batch, each from the state before the scan,
+    and a bifurcate's sweep down starts from that state too, which a sweep
+    cannot say: that is warned of, and left to the annotation."""
+    import dataclasses
+
+    from bngsim._protocol_run import _parallel_of
+    from bngsim.convert._protocol import Experiment, StateChange, _num_or
+
+    steps = list(protocol.steps)
+    out: list[object] = []
+    i = -1
+    for k, step in enumerate(steps):
+        if not isinstance(step, Experiment):
+            out.append(step)
+            continue
+        i += 1
+        if step.is_scan and _resets_to(steps[k + 1 :], "SCAN"):
+            # BNG2.pl's parameter_scan saves the state before it as "SCAN"
+            # (BNGAction.pm), which a later resetConcentrations("SCAN") reads.
+            if step.is_bifurcation:
+                # Its sweep down saves again, where the sweep up ended.
+                warnings.warn(
+                    f'experiment {i} is a bifurcate, whose sweep down saves the state as "SCAN" '
+                    'where its sweep up ended, and a later resetConcentrations("SCAN") goes '
+                    "back to it, which SED-ML cannot say; the bngsim annotation holds it",
+                    ConversionWarning,
+                    stacklevel=3,
+                )
+            else:
+                out.append(StateChange(kind="save_concentrations", label="SCAN"))
+        if not _parallel_of(step):
+            out.append(step)
+            continue
+        n = len(step.scan_values) if step.scan_values is not None else (step.scan_points or 0)
+        cores = _num_or(step.extra.get("num_cores"), None)
+        # A bifurcate's sweep back down starts from the state before it, too,
+        # where a sweep continues from the sweep up.
+        batches = n > 1 and (cores is None or cores > 1)
+        if step.is_bifurcation or (not step.reset_between and batches):
+            warnings.warn(
+                f"experiment {i} is a parallel=>1 scan whose points continue from one "
+                "another: BNG2.pl runs them in batches, one per process, each from the "
+                "state before the scan (a bifurcate's sweep down too), which a SED-ML "
+                "sweep cannot say; the bngsim annotation holds it",
+                ConversionWarning,
+                stacklevel=3,
+            )
+        if not any(isinstance(later, Experiment) for later in steps[k + 1 :]):
+            out.append(step)
+            continue
+        label = _PARALLEL_LABEL.format(i)
+        out.extend(
+            (
+                StateChange(kind="save_concentrations", label=label),
+                StateChange(kind="save_parameters", label=label),
+                step,
+                StateChange(kind="reset_concentrations", label=label),
+                StateChange(kind="reset_parameters", label=label),
+            )
+        )
+    if len(out) == len(steps):
+        return protocol
+    return dataclasses.replace(protocol, steps=tuple(out))
 
 
 def _xsd_bool(b: bool) -> str:

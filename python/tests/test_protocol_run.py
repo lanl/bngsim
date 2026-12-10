@@ -244,6 +244,121 @@ def test_a_bifurcation_scans_up_then_back_down_from_where_it_got(tmp_path):
     assert _a(run.backward_results[-1])[-1] == pytest.approx(a * math.exp(-3), rel=RTOL)
 
 
+# parallel=>1 (issue #2261): BNG2.pl forks num_cores processes, each running a
+# batch of ceil(n/num_cores) consecutive points from the state before the scan,
+# and its own model keeps that state: the parameter, the amounts, the clock.
+_PSCAN = (
+    'parameter_scan({{method=>"ode",parameter=>"k",par_scan_vals=>[1,3,2],t_end=>1,'
+    "n_steps=>5,parallel=>1{}}})"
+)
+
+
+def test_a_parallel_scan_runs_the_points_a_serial_one_does(tmp_path):
+    out = _run(tmp_path, _sim(0.5), _PSCAN.format(",num_cores=>8"))
+    ends = [_a(r)[-1] for r in out[1].scan_results]
+    a = 100 * math.exp(-0.5)
+    assert ends == pytest.approx([a * math.exp(-k) for k in (1, 3, 2)], rel=RTOL)
+
+
+def test_a_parallel_scan_leaves_the_parameter_and_the_clock_as_they_were(tmp_path):
+    out = _run(
+        tmp_path,
+        _sim(0.5),
+        _PSCAN.format(",num_cores=>2"),
+        _sim(1, **{"continue": 1, "suffix": '"after"'}),
+    )
+    after = out["after"].result
+    # From t=0.5, where the run before the scan left the clock, at k=1, not at
+    # the scan's last value, 2, from t=1 (BNGAction.pm: only the forks set k).
+    assert after.time[0] == pytest.approx(0.5)
+    assert _a(after)[0] == pytest.approx(100 * math.exp(-0.5), rel=RTOL)
+    assert _a(after)[-1] == pytest.approx(100 * math.exp(-1), rel=RTOL)
+    assert out.model.get_param("k") == 1.0
+    # The parse puts the continuation where BNG2.pl's clock is, too.
+    spec = _spec(_sim(0.5), _PSCAN.format(",num_cores=>2"), _sim(1, **{"continue": 1}))
+    assert spec.experiments[-1].t_span == (0.5, 1.0)
+
+
+def test_a_parallel_scan_without_reset_continues_within_each_batch(tmp_path):
+    # Three points over two processes: [1, 3] in one, [2] in the other, each
+    # from the state before the scan; then that state is back, k=1, A=100.
+    out = _run(tmp_path, _PSCAN.format(",num_cores=>2,reset_conc=>0"), _sim(1))
+    ends = [_a(r)[-1] for r in out[0].scan_results]
+    assert ends == pytest.approx(
+        [100 * math.exp(-1), 100 * math.exp(-4), 100 * math.exp(-2)], rel=RTOL
+    )
+    assert _a(out[1].result)[0] == 100.0
+    assert _a(out[1].result)[-1] == pytest.approx(100 * math.exp(-1), rel=RTOL)
+
+
+def test_a_parallel_bifurcation_starts_each_batch_from_before_it(tmp_path):
+    out = _run(
+        tmp_path,
+        'bifurcate({method=>"ode",parameter=>"k",par_min=>1,par_max=>2,n_scan_pts=>2,'
+        "t_end=>1,parallel=>1,num_cores=>2})",
+    )
+    run = out[0]
+    assert [_a(r)[-1] for r in run.scan_results] == pytest.approx(
+        [100 * math.exp(-1), 100 * math.exp(-2)], rel=RTOL
+    )
+    assert [_a(r)[-1] for r in run.backward_results] == pytest.approx(
+        [100 * math.exp(-2), 100 * math.exp(-1)], rel=RTOL
+    )
+
+
+def test_parallel_off_is_a_serial_scan(tmp_path):
+    out = _run(tmp_path, _SCAN.format(",parallel=>0"), _sim(1))
+    # k keeps the last value, 2, as a serial scan leaves it.
+    assert _a(out[1].result)[-1] == pytest.approx(100 * math.exp(-2), rel=RTOL)
+
+
+@pytest.mark.parametrize(
+    ("extra", "why"),
+    [
+        ("", "needs num_cores"),
+        (",num_cores=>0", "whole number of processes"),
+        (",num_cores=>1.5", "whole number of processes"),
+    ],
+    ids=["no num_cores", "no processes", "part of a process"],
+)
+def test_a_parallel_scan_bng2_cannot_run_is_refused(tmp_path, extra, why):
+    # BNG2.pl divides the points by num_cores: without one it aborts.
+    with pytest.raises(ConversionError, match=why):
+        _run(tmp_path, _PSCAN.format(extra), allow_lossy=True)
+
+
+def test_a_parallel_value_perl_reads_as_0_is_a_serial_scan(tmp_path):
+    # BNG2.pl compares parallel with ==, which reads text as 0.
+    out = _run(tmp_path, _SCAN.format(',parallel=>"yes"'), _sim(1))
+    assert _a(out[1].result)[-1] == pytest.approx(100 * math.exp(-2), rel=RTOL)
+
+
+def test_a_num_cores_that_is_not_a_number_is_refused_before_anything_runs(tmp_path):
+    # BNG2.pl divides by it as written, and text divides as 0.
+    with pytest.raises(ConversionError, match="whole number of processes"):
+        _run(tmp_path, _sim(1), _PSCAN.format(',num_cores=>"kp"'))
+
+
+def test_a_continued_parallel_scan_parses_where_each_batch_starts(tmp_path):
+    # One point per process: each starts at the model time, as the parse
+    # carries it, so a strict parse has nothing to refuse.
+    scan = _PSCAN.format(',num_cores=>3,"continue"=>1').replace('"continue"', "continue")
+    spec = _spec(_sim(0.5), scan)
+    assert spec.experiments[1].t_span[0] == pytest.approx(0.5)
+    out = bngsim.run_protocol(_model(tmp_path), _spec("generate_network()", _sim(0.5), scan))
+    assert [r.time[0] for r in out[1].scan_results] == pytest.approx([0.5, 0.5, 0.5])
+    # Two processes: the batch [1, 3] has a point that starts where 1 left off.
+    two = scan.replace("num_cores=>3", "num_cores=>2")
+    with pytest.raises(ConversionError, match="each batch's first point starts"):
+        _spec(_sim(0.5), two)
+
+
+def test_a_parallel_value_bng2_runs_no_points_for_is_refused(tmp_path):
+    # BNG2.pl runs points for parallel=>0 or 1 only, then cannot read their output.
+    with pytest.raises(ConversionError, match=r"parallel=>2: BNG2.pl runs .* only for 0 or 1"):
+        _run(tmp_path, _SCAN.format(",parallel=>2"))
+
+
 # --------------------------------------------------------------------------- #
 # run arguments
 # --------------------------------------------------------------------------- #
