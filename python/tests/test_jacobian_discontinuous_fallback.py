@@ -186,21 +186,23 @@ def test_a_run_until_step_that_continues_a_retried_run_stays_on_fd() -> None:
     run that starts over places its bet again."""
     sim = bngsim.Simulator(bngsim.Model.from_antimony_string(SINK), method="ode")
     assert _jacobian(sim.run(**SINK_WINDOW)) == ("difference_quotient", True)
-    step = sim.run_until(80.0, n_points=5)
-    assert _jacobian(step) == ("difference_quotient", False)
-    assert _codes(step) == ["jacobian.difference_quotient_kept"]
+    for t in (80.0, 120.0):  # the second continues the first: the memo moves on
+        step = sim.run_until(t, n_points=5)
+        assert _jacobian(step) == ("difference_quotient", False)
+        assert _codes(step) == ["jacobian.difference_quotient_kept"]
     assert sim.jacobian_strategy == "fd"
     again = sim.run(**SINK_WINDOW, start="initial")
     assert _jacobian(again) == ("difference_quotient", True)
 
 
-@pytest.mark.parametrize("between", ["reset", "set_param", "intervene", "set_time"])
+@pytest.mark.parametrize("between", ["reset", "set_param", "intervene", "set_time", "restore"])
 def test_a_run_until_step_from_elsewhere_places_its_own_bet(between: str) -> None:
     """A step continues the run that fell back only from where it ended, at its
     values: an episode loop that resets between episodes, or a step after an
     intervention, does not inherit an earlier episode's retry. Each step here
     is the one a fresh Simulator takes from the same place."""
     sim = _root()
+    snap = sim.snapshot()  # S0 = 1 at t = 0, which integrates analytically
     sim.model.set_param("S0", 0.0)
     sim.model.reset()
     assert _jacobian(sim.run_until(1.0, n_points=11)) == ("difference_quotient", True)
@@ -212,6 +214,8 @@ def test_a_run_until_step_from_elsewhere_places_its_own_bet(between: str) -> Non
         sim.model.set_param("k", 0.25)
     elif between == "intervene":
         sim.intervene({"k": 0.25})
+    elif between == "restore":
+        sim.restore(snap)
     else:
         sim.set_time(0.5)
     t0 = sim.current_time
