@@ -562,8 +562,6 @@ def _condition_only_params(
     """
     if not candidates:
         return set()
-    from bngsim._jacobian import _inline_functions
-
     data = core.codegen_data()
     params = data["parameters"]
     func_map = _scan_function_map(core.functional_jacobian_context())
@@ -596,14 +594,17 @@ def _condition_only_params(
     # only where it is referenced, so inlining it into the rate law that uses it
     # puts each of its parameters in the branch or the condition it actually
     # occupies there — which scanning the helper on its own cannot know.
-    bodies: list[str] = []
-    for rxn in data["reactions"]:
-        if rxn.get("type") != "functional":
-            continue
-        fname = rxn.get("function_name")
-        body = func_map.get(fname) if fname else _spell_mod(rxn.get("rate_expression") or "")
-        if body:
-            bodies.append(_inline_functions(body, func_map) or body)
+    bodies = [
+        text
+        for _where, text in functional_rate_laws(
+            (
+                (i, rxn.get("function_name"), rxn.get("rate_expression"))
+                for i, rxn in enumerate(data["reactions"])
+                if rxn.get("type") == "functional"
+            ),
+            func_map,
+        )
+    ]
 
     # An elementary reaction's rate constant is read directly, never through a
     # condition. (A *functional* reaction's rate_param_indices entry is the
@@ -7893,6 +7894,31 @@ def _scan_function_map(ctx) -> dict:
     }
 
 
+def functional_rate_laws(laws, func_map) -> list[tuple[str, str]]:
+    """``(where, text)`` of each functional rate law, with function references
+    inlined, as the scanners read it.
+
+    *laws* holds ``(i, function_name, rate_expression)`` for each functional
+    reaction, *i* its index from 0, and *func_map* is
+    :func:`_scan_function_map`'s. A law is the body of the function it names, or
+    else its own expression through :func:`_spell_mod`. The switch scan
+    (:func:`_condition_only_params`) and the kink check
+    (:func:`bngsim._parameter_kinks._rate_law_texts`) both read the laws through
+    this, so a kind of rate law that one learns the other reads too: a law the
+    kink check missed would be a bend it never judged (issue #1458).
+    """
+    from bngsim._jacobian import _inline_functions
+
+    out: list[tuple[str, str]] = []
+    for i, fname, expr in laws:
+        body = func_map.get(fname) if fname else _spell_mod(expr or "")
+        if not body:
+            continue
+        where = f"reaction {i + 1}" + (f" ({fname})" if fname else "")
+        out.append((where, _inline_functions(body, func_map) or body))
+    return out
+
+
 def _scan_rate_law(rxn) -> str:
     """A functional reaction's rate law as the scanners read it (:func:`_spell_mod`)."""
     return _spell_mod(str(rxn.get("rate_expr", "")))
@@ -10452,7 +10478,21 @@ def _lambdify_doubles(args, expr):
     back ``0.0416666666666667`` and moved every value read through it."""
     import sympy as sp
 
-    return sp.lambdify(args, expr, modules="math", printer=_double_printer()())
+    return sp.lambdify(args, expr, modules="math", printer=lambdify_double_printer())
+
+
+def lambdify_double_printer():
+    """A printer for ``sp.lambdify`` that writes each Float as the double it holds.
+
+    It has the settings lambdify gives a printer it makes itself, which a
+    printer handed to it does not get: ``exp``, not ``math.exp``, which the
+    namespace has no ``math`` for (issue #1458), and an unknown call by name,
+    for a namespace to supply (``clampval``). A new one for each call, as
+    lambdify makes its own.
+    """
+    return _double_printer()(
+        {"fully_qualified_modules": False, "inline": True, "allow_unknown_functions": True}
+    )
 
 
 @functools.cache
