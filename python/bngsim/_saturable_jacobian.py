@@ -870,7 +870,7 @@ def emit_exprtk(node) -> str | None:
     its own (GH #388, GH #393)."""
     try:
         return _tree_to_exprtk(to_expr_tree(rewrite_saturating_ratio(node)))
-    except _NativeError:
+    except (_NativeError, RecursionError):
         return None
 
 
@@ -880,8 +880,13 @@ def emit_c(node, resolve_symbol) -> str | None:
     non-finite literal."""
     try:
         tree = to_expr_tree(rewrite_saturating_ratio(node))
-        return to_c(tree, _CallableRefs(resolve_symbol), time_ref=resolve_symbol(_TIME_SYM))
-    except (_NativeError, NoCForm):
+        return to_c(
+            tree,
+            _CallableRefs(resolve_symbol),
+            time_ref=resolve_symbol(_TIME_SYM),
+            bare_time_is_clock=False,
+        )
+    except (_NativeError, NoCForm, RecursionError):
         return None
 
 

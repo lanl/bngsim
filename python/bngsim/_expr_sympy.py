@@ -506,6 +506,7 @@ def to_sympy(
 
 
 _BARE_IDENT_RE = re.compile(r"\b([A-Za-z_]\w*)\b")
+_BOOL_CONST_SYMBOLS = frozenset({"true", "false"})
 
 
 class _UnionSymbols:
@@ -521,17 +522,37 @@ class _UnionSymbols:
         return item in self._a or item in self._b
 
 
+class _AliasedSymbols:
+    """Zero-copy ``symbols`` view over a keyword-aliased mapping (such as
+    ``scope.c_ref``, which keys Python keywords under ``_BNG_KW_<kw>``)."""
+
+    __slots__ = ("_mapping",)
+
+    def __init__(self, mapping: Container[str]) -> None:
+        self._mapping = mapping
+
+    def __contains__(self, item: object) -> bool:
+        if item in self._mapping:
+            return True
+        if isinstance(item, str):
+            aliased = _default_keyword_alias(item)
+            if aliased != item and aliased in self._mapping:
+                return True
+        return False
+
+
 def _bare_builtin_names(text: str) -> frozenset[str]:
-    """ExprTk built-in function names that appear in ``text`` only as bare
-    identifiers (never followed by ``(``), so callers without the full model
-    symbol table can still parse a scalar/observable named ``round``, ``mod``,
-    ``frac``, or ``rint`` as a symbol rather than a syntax error."""
+    """ExprTk built-in function names (and ``if``) that appear in ``text`` only
+    as bare identifiers (never followed by ``(``), so callers without the full
+    model symbol table can still parse a scalar/observable named ``round``,
+    ``mod``, ``frac``, ``rint``, or ``if`` as a symbol rather than a syntax
+    error."""
     bare: set[str] = set()
     called: set[str] = set()
     n = len(text)
     for m in _BARE_IDENT_RE.finditer(text):
         name = m.group(1)
-        if name not in BUILTIN_FUNCTIONS:
+        if name not in BUILTIN_FUNCTIONS and name != "if":
             continue
         i = m.end()
         while i < n and text[i] in " \t\r\n":
@@ -1114,7 +1135,7 @@ def emit_sympy_c(
             mapping: Mapping[str, str] = _ResolverRefs(refs)
         else:
             time_ref = refs.get(TIME_SYM, "t")
-            mapping = refs
+            mapping = _ResolverRefs(refs.get)
         return to_c(
             tree,
             mapping,

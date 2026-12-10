@@ -539,3 +539,151 @@ def test_huge_rational_in_mul_unresolved_time_and_deep_saturable():
     # Mapping passed as primary_names must not crash on syntax error path.
     prep, reason = _prepare_derived_expr("1 + )", {"k": 0}, set())
     assert prep is None and reason is None
+
+
+@pytest.mark.parametrize("pname", ["true", "false", "if"])
+def test_true_false_if_named_parameters_in_kink_and_pulse_scanners(tmp_path, pname):
+    """Models declaring a parameter named ``true``, ``false``, or ``if`` must
+    be handled identically by ``_parameter_kinks`` and ``_smooth_pulses``."""
+    net_kink = f"""begin parameters
+    1 {pname} 1.0
+    2 k 1.0
+end parameters
+begin species
+    1 A() 1.0
+end species
+begin functions
+    1 r1() abs(k - {pname}) * Atot
+end functions
+begin reactions
+    1 0 1 r1
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+    p_kink = tmp_path / f"kink_{pname}.net"
+    p_kink.write_text(net_kink, encoding="utf-8")
+    with pytest.raises(bngsim.SensitivityUnsupportedError):
+        bngsim.Simulator(
+            bngsim.Model.from_net(p_kink), method="ode", sensitivity_params=[pname]
+        ).run(sample_times=[0.0, 1.0])
+
+    net_pulse = f"""begin parameters
+    1 {pname} 1.5
+    2 k1 1000.0
+end parameters
+begin species
+    1 A() 1.0
+end species
+begin functions
+    1 r1() k1 * exp(-((time() - {pname})/1e-4)^2)
+end functions
+begin reactions
+    1 0 1 r1
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+    p_pulse = tmp_path / f"pulse_{pname}.net"
+    p_pulse.write_text(net_pulse, encoding="utf-8")
+    res_p = bngsim.Simulator(bngsim.Model.from_net(p_pulse), method="ode").run(
+        sample_times=[0.0, 3.0], rtol=1e-10, atol=1e-12
+    )
+    expected = 1.0 + 1000.0 * 1e-4 * math.sqrt(math.pi)
+    assert res_p.species[-1, 0] == pytest.approx(expected, rel=1e-6)
+
+
+@pytest.mark.parametrize("pname", ["true", "false"])
+def test_true_false_named_parameters_in_affine_clock_switch(tmp_path, pname):
+    """Affine clock switches with a parameter named ``true`` or ``false`` must
+    keep exact jump sensitivities."""
+    net = f"""begin parameters
+    1 {pname} 1.5
+    2 k1 2.0
+    3 k2 0.5
+end parameters
+begin species
+    1 A() 1.0
+end species
+begin functions
+    1 r1() if(time() - {pname} > 0, k1, k2)
+end functions
+begin reactions
+    1 0 1 r1
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+    path = tmp_path / f"clock_{pname}.net"
+    path.write_text(net, encoding="utf-8")
+    res = bngsim.Simulator(
+        bngsim.Model.from_net(path), method="ode", sensitivity_params=[pname]
+    ).run(sample_times=[0.0, 1.0, 2.0, 3.0], rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(res.sensitivities.ravel(), [0.0, 0.0, -1.5, -1.5], atol=1e-6)
+
+
+def test_python_keyword_parameters_in_comoving_plan_and_analytic_sens(tmp_path):
+    """``scope.c_ref`` keys Python keywords under ``_BNG_KW_<kw>``; wrapping it
+    with ``_AliasedSymbols`` lets ``_expr_tree.parse`` recognize ``lambda(2)``
+    as an implicit product and bare ``if`` as a model parameter."""
+    net_lam = """begin parameters
+    1 lambda 0.5
+    2 d lambda(2)
+    3 k 1.0
+end parameters
+begin species
+    1 A() 1.0
+end species
+begin functions
+    1 r1() if(time() > d, k*(time() - d)^0.5, 0)
+end functions
+begin reactions
+    1 0 1 r1
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+    p_lam = tmp_path / "comoving_lambda.net"
+    p_lam.write_text(net_lam, encoding="utf-8")
+    res_lam = bngsim.Simulator(
+        bngsim.Model.from_net(p_lam), method="ode", sensitivity_params=["lambda"]
+    ).run(sample_times=[0.0, 2.0], rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(res_lam.species.ravel(), [1.0, 1.0 + 2.0 / 3.0], rtol=1e-6)
+    np.testing.assert_allclose(res_lam.sensitivities.ravel(), [0.0, -2.0], rtol=1e-5)
+
+    for idx, rate in enumerate(("if * Atot", "abs(k1 - if) * Atot")):
+        net_if = f"""begin parameters
+    1 if 1.0
+    2 k1 2.0
+end parameters
+begin species
+    1 A() 1.0
+end species
+begin functions
+    1 r1() {rate}
+end functions
+begin reactions
+    1 0 1 r1
+end reactions
+begin groups
+    1 Atot 1
+end groups
+"""
+        p_if = tmp_path / f"param_if_{idx}.net"
+        p_if.write_text(net_if, encoding="utf-8")
+        sim = bngsim.Simulator(
+            bngsim.Model.from_net(p_if), method="ode", sensitivity_params=["if"]
+        )
+        res_if = sim.run(sample_times=[0.0, 1.0], rtol=1e-10, atol=1e-12)
+        assert sim.has_analytic_sens_rhs, sim.sens_rhs_decline_reason
+        expected = math.e if idx == 0 else -math.e
+        np.testing.assert_allclose(res_if.sensitivities.ravel(), [0.0, expected], rtol=1e-5)
+
+    # Note hardenings: saturable emit_c refuses unresolved Symbol('time'), and
+    # emit_sympy_c resolves keyword-aliased Mapping refs.
+    assert sj.emit_c(("var", "time"), lambda n: "p[0]" if n == "x" else None) is None
+    assert es.emit_sympy_c(sp.Symbol("_BNG_KW_lambda"), {"_BNG_KW_lambda": "p[0]"}) == "p[0]"

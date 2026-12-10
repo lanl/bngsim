@@ -942,10 +942,10 @@ def _parse_clock_expr(text: str):
         _alias_keyword_param,
         _substitute_symbols_once,
     )
-    from bngsim._expr_sympy import parse_for_sympy, to_sympy
+    from bngsim._expr_sympy import _BOOL_CONST_SYMBOLS, parse_for_sympy, to_sympy
     from bngsim._expr_tree import Call, Func, Sym, walk
 
-    tree = parse_for_sympy(text)
+    tree = parse_for_sympy(text, symbols=_BOOL_CONST_SYMBOLS)
     calls = {n.name for n in walk(tree) if isinstance(n, Func) or (isinstance(n, Call) and n.args)}
     names = {
         n.name for n in walk(tree) if isinstance(n, Sym) or (isinstance(n, Call) and not n.args)
@@ -1412,10 +1412,10 @@ def _guarded_cells_of(
     try:
         import sympy as sp
 
-        from bngsim._expr_sympy import parse_to_sympy
+        from bngsim._expr_sympy import _BOOL_CONST_SYMBOLS, parse_to_sympy
         from bngsim._jacobian import _TIME_SYM, _value_symbol_names
 
-        expr = parse_to_sympy(other)
+        expr = parse_to_sympy(other, symbols=_BOOL_CONST_SYMBOLS)
         if expr is None:
             return None
         clock_name = _TIME_SYM if clock_sym in _TIME_SYMBOLS else clock_sym
@@ -8358,7 +8358,7 @@ def _syntax_tree(expr: str) -> ast.Expression | None:
     comparison as a ``Piecewise`` condition, matching ExprTk's numeric 1/0
     coercion."""
     from bngsim._codegen import _PY_KEYWORD_PARAM_NAMES, _alias_keyword_param
-    from bngsim._expr_sympy import parse_for_sympy
+    from bngsim._expr_sympy import _BOOL_CONST_SYMBOLS, parse_for_sympy
     from bngsim._expr_tree import (
         Arith,
         Call,
@@ -8477,7 +8477,7 @@ def _syntax_tree(expr: str) -> ast.Expression | None:
         raise ValueError(type(n).__name__)
 
     try:
-        body = as_value(fold(parse_for_sympy(expr), combine))  # type: ignore[arg-type]
+        body = as_value(fold(parse_for_sympy(expr, symbols=_BOOL_CONST_SYMBOLS), combine))  # type: ignore[arg-type]
         return ast.fix_missing_locations(ast.Expression(body=body))
     except Exception:  # noqa: BLE001 - not an expression this reads
         return None

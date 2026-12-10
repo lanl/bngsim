@@ -73,9 +73,9 @@ def _parsed(text: str):
     forms. Without them, a train of bumps written ``sum(exp(...), exp(...))``
     ran Python's ``sum``, which raised, so none of its bumps had a stop, and Y
     came back 0 for 8.3 where ``exp(...) + exp(...)`` is right (issue #1803)."""
-    from bngsim._expr_sympy import parse_to_sympy
+    from bngsim._expr_sympy import _BOOL_CONST_SYMBOLS, parse_to_sympy
 
-    return parse_to_sympy(text, closed_forms=True)
+    return parse_to_sympy(text, symbols=_BOOL_CONST_SYMBOLS, closed_forms=True)
 
 
 def _counter_clocks(core, t_start: float, spelled) -> dict[str, tuple[float, float, bool]]:

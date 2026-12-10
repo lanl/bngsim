@@ -9621,7 +9621,7 @@ def _functional_rate_law_partials(
     ``_rateLaw{N}``. Each derived parameter then contributes
     ``(∂func/∂p_d)·(∂p_d/∂primary)`` to its primaries' columns (#15/#41).
     """
-    from bngsim._expr_sympy import emit_sympy_c, parse_to_sympy
+    from bngsim._expr_sympy import _AliasedSymbols, emit_sympy_c, parse_to_sympy
     from bngsim._jacobian import (
         _EMPTY_CALL_RE,
         _IDENT_CALL_RE,
@@ -9703,7 +9703,7 @@ def _functional_rate_law_partials(
 
     sym_expr = parse_to_sympy(
         inlined,
-        symbols=scope.c_ref,
+        symbols=_AliasedSymbols(scope.c_ref),
         bends=scope.bends_analytic,
         closed_forms=True,
     )
@@ -10431,7 +10431,7 @@ def _counter_powers(
     ``gated_at_its_zero``)."""
     import sympy as sp
 
-    from bngsim._expr_sympy import emit_sympy_c, parse_to_sympy
+    from bngsim._expr_sympy import _AliasedSymbols, emit_sympy_c, parse_to_sympy
     from bngsim._jacobian import (
         _inline_functions,
         _value_symbol_names,
@@ -10565,6 +10565,7 @@ def _counter_powers(
                 found.append((read, "1" if always else " || ".join(dict.fromkeys(tests))))
         return found
 
+    scope_symbols = _AliasedSymbols(scope.c_ref)
     tests: dict[int, list[str]] = {}
     seen: set[str] = set()
     for rxn_idx, rxn in enumerate(reactions):
@@ -10575,7 +10576,7 @@ def _counter_powers(
         try:
             inlined = _inline_functions(frxn["rate_expr"], scope.func_map)
             parsed = (
-                parse_to_sympy(inlined, symbols=scope.c_ref, closed_forms=True)
+                parse_to_sympy(inlined, symbols=scope_symbols, closed_forms=True)
                 if inlined is not None
                 else None
             )
@@ -10625,7 +10626,7 @@ def _functional_comoving_plan(
     model with a rate law that reads one gets no case."""
     import sympy as sp
 
-    from bngsim._expr_sympy import emit_sympy_c, parse_to_sympy
+    from bngsim._expr_sympy import _AliasedSymbols, emit_sympy_c, parse_to_sympy
     from bngsim._jacobian import (
         _TIME_SYM,
         _DerivationBudgetExceeded,
@@ -10665,11 +10666,13 @@ def _functional_comoving_plan(
     derived_reads: dict[str, frozenset[str]] = {}
     derived_above: dict[str, frozenset[str]] = {}
 
+    scope_symbols = _AliasedSymbols(scope.c_ref)
+
     def parse_derived(name: str):
         if name not in derived_parsed:
             text = scope.derived_exprs.get(name, "")
             derived_parsed[name] = (
-                parse_to_sympy(text, symbols=scope.c_ref, closed_forms=True) if text else None
+                parse_to_sympy(text, symbols=scope_symbols, closed_forms=True) if text else None
             )
         return derived_parsed[name]
 
@@ -10762,7 +10765,7 @@ def _functional_comoving_plan(
             _check_derivation_deadline(scope.deadline)
             inlined = _inline_functions(text, scope.func_map)
             parsed = (
-                parse_to_sympy(inlined, symbols=scope.c_ref, closed_forms=True)
+                parse_to_sympy(inlined, symbols=scope_symbols, closed_forms=True)
                 if inlined is not None
                 else None
             )
@@ -11082,7 +11085,7 @@ def _edge_parameters_by_name(
     reads a state is): what the solver refuses by this is a wrong number."""
     import sympy as sp
 
-    from bngsim._expr_sympy import emit_sympy_c, parse_to_sympy
+    from bngsim._expr_sympy import _AliasedSymbols, emit_sympy_c, parse_to_sympy
     from bngsim._jacobian import (
         _TIME_SYM,
         _inline_functions,
@@ -11097,6 +11100,7 @@ def _edge_parameters_by_name(
         mapped = scope.c_ref.get(name)
         return mapped if mapped is not None else _MATH_CONSTANT_C.get(name)
 
+    scope_symbols = _AliasedSymbols(scope.c_ref)
     derived_names = set(scope.derived_exprs)
     behind: dict[str, set[str]] = {}
 
@@ -11105,7 +11109,9 @@ def _edge_parameters_by_name(
         if name not in behind:
             behind[name] = found = {name}
             text = scope.derived_exprs.get(name, "") if name in derived_names else ""
-            parsed = parse_to_sympy(text, symbols=scope.c_ref, closed_forms=True) if text else None
+            parsed = (
+                parse_to_sympy(text, symbols=scope_symbols, closed_forms=True) if text else None
+            )
             for sym in () if parsed is None else parsed.free_symbols:
                 read = scope.param_of_alias.get(sym.name, sym.name)
                 if read in scope.param_idx_by_name and read not in found:
@@ -11122,7 +11128,7 @@ def _edge_parameters_by_name(
         try:
             inlined = _inline_functions(frxn["rate_expr"], scope.func_map)
             parsed = (
-                parse_to_sympy(inlined, symbols=scope.c_ref, closed_forms=True)
+                parse_to_sympy(inlined, symbols=scope_symbols, closed_forms=True)
                 if inlined is not None
                 else None
             )
