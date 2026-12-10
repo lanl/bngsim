@@ -253,14 +253,14 @@ def _values(exprs, subs, sp) -> list[float]:
     """*exprs* at the parameter values *subs*, in double precision. Each Float is
     printed as the double it holds: sympy's own printer writes 15 digits, and
     ``q/3.0 - 1`` at q = 3, which the engine reads 0, read -1e-15."""
-    from bngsim._switch_sensitivity import lambdify_double_printer
+    from bngsim._switch_sensitivity import LAMBDIFY_DOUBLE_FUNCTIONS, lambdify_double_printer
 
     # `mod` is the engine's fmod: a law's `%` and `mod()` reach here as that
     # call wherever an operand is not a number (issue #1815).
     f = sp.lambdify(
         list(subs),
         list(exprs),
-        modules=[{"clampval": _clamp, "mod": math.fmod}, "math"],
+        modules=[{"clampval": _clamp, "mod": math.fmod, **LAMBDIFY_DOUBLE_FUNCTIONS}, "math"],
         printer=lambdify_double_printer(),
     )
     return [float(v) for v in f(*subs.values())]

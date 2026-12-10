@@ -246,9 +246,16 @@ def test_an_outer_step_that_cannot_be_read_keeps_the_inner_ones_stops(tmp_path, 
         # Python's builtin rounds a half to even and put them at 2, 3, 6
         # (issue #1458).
         ("round(floor(time())/2)", [1.0, 3.0, 5.0]),
+        # ExprTk's frac is x - trunc(x): n/3 - 2 has -2/3 at n = 1 and 4, under
+        # -0.4. sympy's x - floor(x) listed none of these (issue #1458).
+        ("if(frac(floor(time())/3 - 2) < -0.4, 1, 0)", [1.0, 2.0, 4.0, 5.0]),
+        # Never above 0.4; sympy's frac listed 2, 3 and 5.
+        ("if(frac(floor(time())/3 - 2) > 0.4, 1, 0)", []),
+        # frac(-1.5) is -0.5, so floor(t) >= 2.5 at 3; sympy's 0.5 put it at 2.
+        ("if(floor(time()) + frac(-1.5) >= 2, 1, 0)", [3.0]),
     ],
 )
-def test_a_round_of_steps_jumps_where_cs_round_does(tmp_path, dose, edges):
+def test_a_round_or_frac_of_steps_jumps_where_the_engines_does(tmp_path, dose, edges):
     m = _model(tmp_path, dose, 24, 1, 5)
     stops = fixed_time_crossings(m._core, 0.0, 6.0, m.time_discontinuity_conditions())
     assert stops == pytest.approx(edges)

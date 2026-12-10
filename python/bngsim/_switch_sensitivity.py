@@ -962,6 +962,12 @@ def _parse_clock_expr(text: str):
         s = _substitute_symbols_once(s, renamed)
 
     local_dict: dict = {c: getattr(sp, c) for c in _CLOCK_PARSE_CALLS}
+    # ExprTk's frac is x - trunc(x), and sympy's x - floor(x): frac(-1.5) is
+    # -0.5, not 0.5. Left to sympy's, the step-edge reader listed no stop on
+    # frac(floor(time())/3 - 2) < -0.4, which switches at 1, 2, 4 and 5, and
+    # three on its > 0.4, which never does (issue #1458). A call sympy does not
+    # know, so a reader that cannot read it declines.
+    local_dict["frac"] = sp.Function("frac")
     # `round` would otherwise be Python's, which folds round(2.5) to 2 (#684).
     local_dict.update(builtin_shadow_bindings(sp))
     # ExprTk's sums and products as the sensitivity RHS reads them: `sum` would
@@ -3153,6 +3159,32 @@ def _resolve_step_edge_stop_times(
             values[sym] = float(_BUILTIN_CONSTANT_VALUES[name])
         else:
             return None  # reads something that moves during the run
+
+    # ExprTk's frac(x) is x - trunc(x), fmod(x, 1): the engine's mod(x, 1),
+    # which this reads, where x reaches the clock only through other steps, so
+    # that it is a step too. A frac of a line in time is a sawtooth, which is
+    # left to the sawtooth readers, as before (issue #1458).
+    stepping = (sp.floor, sp.ceiling)
+
+    def through_steps_only(x) -> bool:
+        held = x.replace(
+            lambda e: (
+                isinstance(e, stepping)
+                or (isinstance(e, AppliedUndef) and e.func.__name__ in ("rint", "mod", "frac"))
+            ),
+            lambda e: sp.Dummy(),
+        )
+        return t not in held.free_symbols
+
+    expr = expr.replace(
+        lambda e: (
+            isinstance(e, AppliedUndef)
+            and e.func.__name__ == "frac"
+            and len(e.args) == 1
+            and through_steps_only(e.args[0])
+        ),
+        lambda e: sp.Function("mod")(e.args[0], sp.Integer(1)),
+    )
 
     # A mod of constants is a number, and C's fmod is what the evaluator
     # computes it with. Left as `_bng_trunc(24/7)` below it never became one,
@@ -10481,7 +10513,26 @@ def _lambdify_doubles(args, expr):
     back ``0.0416666666666667`` and moved every value read through it."""
     import sympy as sp
 
-    return sp.lambdify(args, expr, modules="math", printer=lambdify_double_printer())
+    return sp.lambdify(
+        args, expr, modules=[LAMBDIFY_DOUBLE_FUNCTIONS, "math"], printer=lambdify_double_printer()
+    )
+
+
+def _c_round(x: float) -> float:
+    """C's ``round``, the engine's: a half away from zero, exact at every double,
+    with C's sign of zero and C's inf and nan."""
+    if not math.isfinite(x):
+        return x
+    whole = float(math.trunc(x))
+    if abs(x - whole) >= 0.5:
+        whole += math.copysign(1.0, x)
+    return math.copysign(whole, x)
+
+
+# The calls :func:`lambdify_double_printer` writes that no module has, for the
+# namespace of each lambdify that uses it. Named so no model parameter, which
+# lambdify binds by its name, can stand in front of one.
+LAMBDIFY_DOUBLE_FUNCTIONS = {"_bngsim_c_round": _c_round}
 
 
 def lambdify_double_printer():
@@ -10491,7 +10542,7 @@ def lambdify_double_printer():
     printer handed to it does not get: ``exp``, not ``math.exp``, which the
     namespace has no ``math`` for (issue #1458), and an unknown call by name,
     for a namespace to supply (``clampval``). A new one for each call, as
-    lambdify makes its own.
+    lambdify makes its own. Its namespace needs :data:`LAMBDIFY_DOUBLE_FUNCTIONS`.
     """
     return _double_printer()(
         {"fully_qualified_modules": False, "inline": True, "allow_unknown_functions": True}
@@ -10505,6 +10556,13 @@ def _double_printer():
     class _DoublePrinter(PythonCodePrinter):
         def _print_Float(self, expr):
             return repr(float(expr))
+
+        def _print_round(self, expr):
+            # The engine's round, bound by builtin_shadow_bindings. Printed by
+            # name it was Python's builtin, a half to even: a step-edge stop at
+            # round(floor(time())/2) >= 1 landed at 2, not 1, and the kink
+            # check missed abs(q - round(p)) at p = 0.5, q = 1 (issue #1458).
+            return f"_bngsim_c_round({self._print(expr.args[0])})"
 
     return _DoublePrinter
 

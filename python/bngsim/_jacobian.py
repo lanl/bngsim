@@ -259,23 +259,11 @@ def builtin_shadow_bindings(sp) -> dict:
             fabs = printer._module_format("numpy.abs")
             return f"({trunc} + {away}*({fabs}({x} - {trunc}) >= 0.5))"
 
-        def _pythoncode(self, printer):
-            # A Python printer that prints an unknown call by name, as
-            # lambdify's own does, would print round(x) into a namespace where
-            # it is the builtin round, a half to EVEN: a step-edge stop at
-            # round(floor(time())/2) >= 1 landed at 2, not 1 (issue #1458).
-            x = "(" + printer._print(self.args[0]) + ")"
-            trunc = printer._module_format("math.trunc") + "(" + x + ")"
-            away = printer._module_format("math.copysign") + "(1.0, " + x + ")"
-            fabs = printer._module_format("math.fabs")
-            return f"({trunc} + {away}*({fabs}({x} - {trunc}) >= 0.5))"
-
         attrs = {
             "nargs": 1,
             "eval": classmethod(_eval),
             "_ccode": _ccode,
             "_numpycode": _numpycode,
-            "_pythoncode": _pythoncode,
         }
         bindings = {"round": type("round", (sp.Function,), attrs)}
         _builtin_shadow_cache["bindings"] = bindings

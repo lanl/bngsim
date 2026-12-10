@@ -17,6 +17,9 @@ A printer that prints an unknown call by name also printed the engine's
 even. The kink check's printer always had that setting, so ``abs(q - round(p))``
 at p = 0.5 and q = 1, on its kink as the engine computes it, was left alone,
 and q = 0 was refused instead.
+
+The step-edge reader read ``frac`` as sympy's x - floor(x), where the engine's
+is x - trunc(x), so a frac of steps that goes negative got wrong stops or none.
 """
 
 from __future__ import annotations
@@ -149,6 +152,9 @@ def _scope():
         # C's round(0.5) is 1; Python's builtin, a half to even, is 0 and
         # put the edge at 2.
         ("round(floor(time())/2) >= 1", 1.0),
+        # ExprTk's frac(-1.5) is -0.5, so floor(t) >= 2.5; sympy's frac read
+        # 0.5 and put the edge at 2.
+        ("floor(time()) + frac(-1.5) >= 2", 3.0),
     ],
 )
 def test_a_step_of_a_function_of_a_step_has_its_edge_found(atom, edge):
@@ -156,25 +162,67 @@ def test_a_step_of_a_function_of_a_step_has_its_edge_found(atom, edge):
 
 
 @pytest.mark.parametrize(
+    ("atom", "edges"),
+    [
+        # n/3 - 2 for n = 0..6 has x - trunc(x) of 0, -2/3, -1/3, 0, -2/3, -1/3,
+        # 0: below -0.4 at n = 1 and 4 only. sympy's x - floor(x) listed none.
+        ("frac(floor(time())/3 - 2) < -0.4", [1.0, 2.0, 4.0, 5.0]),
+        # Never above 0.4. sympy's frac listed 2, 3 and 5.
+        ("frac(floor(time())/3 - 2) > 0.4", []),
+    ],
+)
+def test_frac_of_a_step_is_the_engines(atom, edges):
+    assert sw._resolve_step_edge_stop_times(atom, _scope(), 0.0, 6.0) == edges
+
+
+@pytest.mark.parametrize(
     "x",
-    [0.5, 1.5, 2.5, -0.5, -2.5, 0.49999999999999994, -0.49999999999999994, 2.0, -3.7, 0.0],
+    [
+        0.5,
+        1.5,
+        2.5,
+        -0.5,
+        -2.5,
+        0.49999999999999994,
+        -0.49999999999999994,
+        2.0,
+        -3.7,
+        0.0,
+        -0.0,
+        -0.3,
+        2.0**52 + 0.5,
+        1e300,
+        -1e300,
+        5e-324,
+    ],
 )
 def test_the_printer_writes_round_as_cs(x):
+    got = _lambdified_round()(x)
+    want = float(Decimal(x).to_integral_value(rounding=ROUND_HALF_UP))
+    # C's sign of zero too: round(-0.3) is -0.0.
+    assert got == want and math.copysign(1.0, got) == math.copysign(1.0, x)
+
+
+@pytest.mark.parametrize("x", [math.inf, -math.inf, math.nan])
+def test_the_printer_writes_round_as_cs_past_the_finite_doubles(x):
+    got = _lambdified_round()(x)
+    assert got == x or (math.isnan(x) and math.isnan(got))
+
+
+def _lambdified_round():
     from bngsim._jacobian import builtin_shadow_bindings
 
-    c_round = builtin_shadow_bindings(sp)["round"]
     y = sp.Symbol("y", real=True)
-    want = float(Decimal(x).quantize(Decimal(1), rounding=ROUND_HALF_UP))
-    assert sw._lambdify_doubles([y], c_round(y))(x) == want
+    return sw._lambdify_doubles([y], builtin_shadow_bindings(sp)["round"](y))
 
 
-def _kink_model(tmp_path, p, q):
-    path = tmp_path / f"round_{p}_{q}.net"
+def _kink_model(tmp_path, p, q, name="p"):
+    path = tmp_path / f"round_{name}_{p}_{q}.net"
     path.write_text(
-        NET.replace("    4 t0 2.0\n", f"    4 t0 2.0\n    5 p {p}\n")
+        NET.replace("    4 t0 2.0\n", f"    4 t0 2.0\n    5 {name} {p}\n")
         .replace(
             "    1 g() 10*abs(q)+s\n    2 f() if(time()>=t0, g(), 0)\n",
-            "    1 f() 10*abs(q-round(p))+s\n",
+            f"    1 f() 10*abs(q-round({name}))+s\n",
         )
         .replace("    1 q 0.5\n", f"    1 q {q}\n")
     )
@@ -182,6 +230,8 @@ def _kink_model(tmp_path, p, q):
 
 
 @pytest.mark.parametrize(("p", "q", "on"), [(0.5, 1, True), (0.5, 0, False), (2.5, 3, True)])
-def test_the_kink_check_reads_round_as_cs(tmp_path, p, q, on):
-    found = pk.parameters_on_a_kink(_kink_model(tmp_path, p, q)._core, ["q"])
+# Parameters named as math functions a round could be written with.
+@pytest.mark.parametrize("name", ["p", "trunc", "copysign"])
+def test_the_kink_check_reads_round_as_cs(tmp_path, p, q, on, name):
+    found = pk.parameters_on_a_kink(_kink_model(tmp_path, p, q, name)._core, ["q"])
     assert bool(found) is on, found
