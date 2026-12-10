@@ -9,10 +9,10 @@
     "local_origin_remote": "https://github.com/richardposner/RuleMonkey.git",
     "local_upstream_remote": null,
     "fork_remote": null,
-    "branch_or_ref": "f103ddf",
-    "commit": "f103ddf898e61618e55609c44a0a35f6dfed732a"
+    "branch_or_ref": "6f50c5da5541c010212116415434973e22872430",
+    "commit": "6f50c5da5541c010212116415434973e22872430"
   },
-  "imported_at_utc": "2026-12-10T16:45:10+00:00",
+  "imported_at_utc": "2026-12-10T18:16:38+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
