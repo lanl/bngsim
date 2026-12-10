@@ -1059,6 +1059,7 @@ class SolverOptions:
     force_dense_linear_solver: bool
     force_sparse_linear_solver: bool
     jacobian: str
+    quiet_solver_errors: bool
     record_functions: bool
     record_observables: bool
     steady_state: bool

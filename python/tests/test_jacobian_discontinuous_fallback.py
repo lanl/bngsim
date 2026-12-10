@@ -284,6 +284,25 @@ def test_a_threaded_batch_repeats(caplog: pytest.LogCaptureFixture) -> None:
         assert len(fallbacks) == 1
 
 
+@pytest.mark.filterwarnings("ignore")
+def test_a_retried_attempt_prints_nothing_on_stderr(capfd: pytest.CaptureFixture[str]) -> None:
+    """Issue #2276: SUNDIALS printed an [ERROR] line for each analytical attempt
+    the retry replaced, so a batch whose every row retried printed one per row,
+    of failures no caller saw. A run nobody retries still prints its own, on a
+    thread whose earlier runs were quiet."""
+    rows = _root().run_batch(params=[FALLS_BACK] * 4, num_processors=2, **ROOT_SPAN)
+    assert [_jacobian(r) for r in rows] == [("difference_quotient", True)] * 4
+    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(SINK), method="ode")
+    assert _jacobian(sim.run(**SINK_WINDOW)) == ("difference_quotient", True)
+    assert "[ERROR]" not in capfd.readouterr().err
+    analytical = bngsim.Simulator(
+        bngsim.Model.from_antimony_string(SINK), method="ode", jacobian="analytical"
+    )
+    with pytest.raises(SimulationError, match="CVODE integration failed"):
+        analytical.run(**SINK_WINDOW)
+    assert "[ERROR]" in capfd.readouterr().err
+
+
 def test_a_scan_point_does_not_depend_on_the_points_before_it() -> None:
     (alone,) = _root().parameter_scan("S0", [1.0], **ROOT_SPAN)
     falls_back, point = _root().parameter_scan("S0", [0.0, 1.0], **ROOT_SPAN)
