@@ -247,6 +247,8 @@ jobs:
       # Linux build leg here and in four other workflows (#1488).
       - name: Set up ccache
         continue-on-error: true
+        # A hang fails it too: on 2026-12-10 it hung for hours on macos-15-intel.
+        timeout-minutes: 10
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: python-tests-${{ matrix.leg.label }}-build
