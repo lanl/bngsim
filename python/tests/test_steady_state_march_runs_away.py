@@ -68,6 +68,13 @@ def _march_states(model):
 @requires_cc
 def test_the_compiled_rhs_and_jacobian_are_the_interpreters_along_the_march(data_dir, tmp_path):
     model = _model(data_dir)
+    # The emitter writes the CSC Jacobian only where the plan routes the model
+    # to the sparse solver, which a core without KLU (the plan's has_klu)
+    # never does; a KLU-off build emits the dense one. A build with KLU never
+    # skips.
+    if not model._core.codegen_jacobian_plan()["has_klu"]:
+        assert not bngsim.HAS_KLU, "the plan reads no KLU on a build with KLU"
+        pytest.skip("KLU not compiled: the emitter has no CSC Jacobian branch")
     model.prepare_analytical_jacobian()
     source, _ = cg.generate_combined_from_model(model, emit_sens_rhs=False)
     assert "bngsim_codegen_jac_sparse" in source
