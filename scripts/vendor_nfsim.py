@@ -1194,7 +1194,10 @@ def blank_comments_and_literals(text: str) -> str:
     Every newline is kept, so a match's line number is its line in the file.
     A string or character literal still open at the end of a line ends there,
     so a stray quote (an apostrophe in a ``#warning``) cannot blank the rest of
-    the file. Raw string literals are not recognized; NFsim has none.
+    the file. Not recognized, since neither the vendored tree nor upstream has
+    any: raw string literals, digit separators (``1'000`` opens a character
+    literal that blanks the rest of its line), and a ``//`` comment continued
+    onto the next line by a trailing backslash.
     """
     out: list[str] = []
     state = "code"  # or "line", "block", or the quote that opened a literal

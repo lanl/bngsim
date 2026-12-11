@@ -554,11 +554,19 @@ uv run --no-sync python scripts/nfsim_seed_fingerprints.py record /tmp/before.js
 uv run --no-sync python scripts/nfsim_seed_fingerprints.py record /tmp/after.json \
   tests/data/nfsim /tmp/nf-corpus-xml
 uv run --no-sync python scripts/nfsim_seed_fingerprints.py compare \
-  /tmp/before.json /tmp/after.json --expect <model> ...
+  /tmp/before.json /tmp/after.json --expect e1 --expect energy_arrhenius
 ```
 
+Each model runs in a process of its own, so an `exit()` NFsim reaches, or a
+crash, is recorded as `crashed` with its exit status instead of ending the
+recording. `xml` takes out the models' actions, so an action that changes a
+model before its simulate (`setParameter`, `setConcentration`) is not part of
+the fingerprint.
+
 Name in `--expect` only the models a change is meant to move, decided before
-the run. Settle every other line `compare` prints before merging. A change that
+the run, one flag per model, by its BNGL or XML file name (a part of a name
+matches nothing). `compare` lists a name that matched no change with `?`.
+Settle every other line it prints before merging. A change that
 is meant to move trajectories (a new random-number draw, a fix to what a rule
 matches) is judged by its distribution against an engine that shares no code
 with NFsim: RuleMonkey (`differential_nf`) or the network SSA (`bng_ssa`).
