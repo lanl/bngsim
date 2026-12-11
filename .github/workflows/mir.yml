@@ -159,6 +159,9 @@ on:
       # Issue #1257 — cc against MIR on each shape, and codegen=False still the
       # interpreter on a MIR build (#1213's check); the only leg where both run.
       - "python/tests/test_differential_shapes.py"
+      # Issue #1939 — the infinite-slope guard, which this leg compiles with MIR.
+      # On the pytest list below too.
+      - "python/tests/test_sensitivity_infinite_slope_at_zero.py"
       - "parity_checks/differential/_differential.py"
       - "CMakeLists.txt"
       - ".github/workflows/mir.yml"
@@ -365,6 +368,7 @@ jobs:
             python/tests/test_comma_decimal_locale.py \
             python/tests/test_differential_shapes.py \
             python/tests/test_codegen_mir_fallback.py \
+            python/tests/test_sensitivity_infinite_slope_at_zero.py \
             -rA --tb=short ${MIR_LEG_DESELECT:-} ${{ github.event.inputs.pytest_args }} \
             2>&1 | tee mir-${{ matrix.os }}.log
 

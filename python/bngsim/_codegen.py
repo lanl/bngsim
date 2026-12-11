@@ -4955,7 +4955,8 @@ def _emit_sens_rhs_body(
         # Into ySdot, not Jv: with Jv handed to the call, MODEL1112050000's
         # sensitivity runs took 13-18% longer though the call never ran (Jv
         # escapes, so the inlined bngsim_jac_vec keeps it in memory). Nor a third
-        # array, which would grow the frame the build caps.
+        # array, which would grow the frame the build caps. As written, the
+        # guarded models' runs take 0.999-1.022 of the unguarded time.
         _emit(f"{indent}    bngsim_jac_vec_at_infinite_slopes(t, y, p, yS{_jacv_ctx}, ySdot);")
         _emit(f"{indent}    for (int i = 0; i < N_SPECIES; ++i) {{")
         _emit(f"{indent}        ySdot[i] += dfdp[i];")
@@ -11745,9 +11746,13 @@ _IS_INF_C = (
     "#endif",
 )
 
-# Issue #1939: the J·v body is written once and inlined into the plain J·v and
-# into the copy that reads an infinite term at a 0 entry as 0. The plain one
-# passes the flag as a constant 0, which the compiler folds away.
+# Issue #1939: the J·v body is written once in the source and inlined into the
+# plain J·v and into the copy that reads an infinite term at a 0 entry as 0, so
+# it is compiled twice, as two copies were (cold builds of MODEL1505110000 and
+# MODEL2202020001 took the time they took without the guard). The plain one
+# passes the flag as a constant 0, which an optimising compiler folds away; at
+# -O0, or on a JIT that does not inline, the flag is tested at each guarded
+# scatter. c2mir reads ``inline`` (the #else branch) and ignores the attribute.
 _ALWAYS_INLINE_C = (
     "#ifndef BNGSIM_ALWAYS_INLINE",
     "#if defined(__GNUC__) || defined(__clang__)",
@@ -11755,7 +11760,7 @@ _ALWAYS_INLINE_C = (
     "#elif defined(_MSC_VER)",
     "#define BNGSIM_ALWAYS_INLINE __forceinline",
     "#else",
-    "#define BNGSIM_ALWAYS_INLINE",
+    "#define BNGSIM_ALWAYS_INLINE inline",
     "#endif",
     "#endif",
 )
@@ -12082,9 +12087,9 @@ def generate_sens_from_model(
         ]
     # Issue #1939: where a derivative can be infinite, a second J·v that reads an
     # infinite term at a 0 sensitivity as 0, run only when the first returns a
-    # value that is not finite. bngsim_jac_vec keeps its text, and its speed: a
-    # guard inside it cost MODEL1112050000's sensitivity runs 12-25% though no
-    # call met an infinite slope.
+    # value that is not finite. Both run one body, the flag a constant at each
+    # call: a guard tested inside the plain J·v cost MODEL1112050000's
+    # sensitivity runs 12-25% though no call met an infinite slope.
     guarded_jacv_groups: list[list[str]] | None = [
         _guard_unbounded_slopes(group) for group in functional_jacv_groups
     ]

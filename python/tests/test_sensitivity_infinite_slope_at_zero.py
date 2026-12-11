@@ -330,7 +330,18 @@ def test_a_model_with_no_guarded_group_keeps_its_source(tmp_path, monkeypatch, c
     finally:
         _codegen._slope_can_be_infinite = keep
     assert src == plain
-    assert "at_infinite_slopes" not in src and "bngsim_finite_law_term" not in src
+    # The law calls no root, pow or log, so both sides take the plain path, and
+    # the comparison above only shows the generation is stable. What would leak
+    # is the guard's own text, emitted where nothing reads it.
+    for name in (
+        "at_infinite_slopes",
+        "bngsim_finite_law_term",
+        "bngsim_is_inf",
+        "BNGSIM_IS_INF_DEFINED",
+        "BNGSIM_ALWAYS_INLINE",
+        "_body(",
+    ):
+        assert name not in src, name
 
 
 @needs_cc
