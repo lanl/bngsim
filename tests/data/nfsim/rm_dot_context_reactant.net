@@ -1,0 +1,49 @@
+# Created by BioNetGen 2.9.3
+begin parameters
+    1 k          2.5e-5  # Constant
+    2 X0         4000  # Constant
+    3 E0         10  # Constant
+end parameters
+begin functions
+    1 fg() k
+end functions
+begin species
+    1 A1(s~0) X0
+    2 F1(d!1,e!2).F1(d!3,e!2).G1(d!1).G1(d!3) E0
+    3 A2(s~0) X0
+    4 F2(d!1,e!2).F2(d!3,e!2).G2(d!1).G2(d!3) E0
+    5 A3(s~0) X0
+    6 F3(d!1,e!2).F3(d!3,e!2).G3(d!1).G3(d!3) E0
+    7 A4(s~0) X0
+    8 F4(d!1,e!2).F4(d!3,e!2).G4(d!1).G4(d!3) E0
+    9 A5(s~0) X0
+   10 F5(d!1,e!2).F5(d!3,e!2).G5(d!1).G5(d!3) E0
+   11 A6(s~0) X0
+   12 F6(d!1,e!2).F6(d!3,e!2).G6(d!1).G6(d!3) E0
+   13 A7(s~0) X0
+   14 F7(d!1,e!2).F7(d!3,e!2).G7(d!1).G7(d!3) E0
+   15 A1(s~1) 0
+   16 A2(s~1) 0
+   17 A3(s~1) 0
+   18 A4(s~1) 0
+   19 A5(s~1) 0
+   20 A7(s~1) 0
+end species
+begin reactions
+    1 1,2 2,15 k #R_dot
+    2 3,4 4,16 k #R_dot_first
+    3 5,6 6,17 k #R_dot_same
+    4 7,8 8,18 k #R_dot_bound
+    5 9,10 10,19 k #R_dot_parts
+    6 11,12 12 k #R_dot_delete
+    7 13,14 20,14 fg #R_dot_fn
+end reactions
+begin groups
+    1 Dot                  1
+    2 DotFirst             3
+    3 DotSame              5
+    4 DotBound             7
+    5 DotParts             9
+    6 DotDelete            11
+    7 DotFn                13
+end groups

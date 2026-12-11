@@ -107,6 +107,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 | A function with an argument that reads an observable outside it | refused (below) | runs, except one that reads the same observable through its tag too (below) |
 | A Michaelis-Menten law, or a local function read on one molecule (`A%x()`), on a whole-complex deletion that may match twice in a complex | refused (below) | runs |
 | `MatchOnce` on a reactant the rule acts on that may match twice in a complex | runs | refused (below) |
+| A rule of two reactants, one of them unmodified with its molecules joined only by a dot (`F().G()`) | runs | refused (below) |
 | A local function tagged on a molecule the rule does not change, where a complex may hold two such molecules for one place the rule acts | refused (below) | refused (below) |
 | A rate law of two local-function arguments: `f(x,y)`, `fA(x)*fB(y)`, or a `FunctionProduct` | fails when the run starts, except the forms below | runs where it can split the law into a factor for each place a tag sits; refused otherwise (below) |
 | A component with two bonds (`A(b!1!2)`) in a species, observable or rule; a rule that binds a component written `A(b!?)`, or one bound to a molecule the rule deletes | refused (below) | refused when the XML is read; a rule that binds `A(b!?)` stops the run where the component is bound already; the deletion runs (below) |
@@ -350,6 +351,20 @@ binds no C, where the network binds 50.0 of 100 at t = 10 (RuleMonkey 3.14.1
 runs it right). bngsim refuses each of these on NFsim. Give the molecule one
 component for each bond (`A(b1,b2)` or `A(b,b)`), or write the component a rule
 binds free on its reactant (`A(b)`) to bind only a free one.
+
+**An unchanged reactant joined only by a dot.** In `F().G()` the dot says the
+two molecules are in one complex and names no bond between them. BioNetGen's
+network and `nf` run `A(s~0) + F().G() -> A(s~1) + F().G() k` once per complex
+that holds the pattern. RuleMonkey 3.14.1 never fires it, with no error: 4000 of
+4000 substrates were left at t = 2000 where the network leaves 2426. `rm`
+refuses a rule of two reactants where one is a pattern the rule does not modify
+and no bond of the pattern joins its molecules; `F(d!+).G()` and two bonded
+pairs with a dot between them are such patterns too. Run the model on `nf`. A
+bond written between the molecules (`F(d!1).G(d!1)`) runs on `rm`, and is the
+same rule only where that bond is the one way the two are joined. `rm` runs a
+dot pattern that a two-reactant rule modifies or deletes whole, and one that is
+a rule's only reactant. With three or more reactants RuleMonkey itself refuses
+a pattern in pieces, modified or not.
 
 **`TotalRate`.** The rate law gives the rule's whole rate, so no symmetry factor
 is applied. Two cautions: BioNetGen does not implement `TotalRate` for networks,
