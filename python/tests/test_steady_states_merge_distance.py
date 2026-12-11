@@ -241,27 +241,51 @@ def test_a_switch_on_a_conservation_law_keeps_its_three_roots(tmp_path, s, seed)
     assert int(roots.multiplicity.sum()) + roots.n_failed == 200
 
 
-def test_a_start_that_stops_short_is_solved_again(tmp_path, monkeypatch):
-    """The switch on a law at s = 1e-9, seed 0: one start runs KINSOL's
-    iterations out 0.5% short of the 0.2 s root, at a residual under tol, and
-    is accepted there, at a Newton distance of about 4e4 where 1 is within its
-    tolerance. tol as the floor had merged it into the root; at the species'
-    own scale it was a fourth root. It is solved again from where it stopped,
-    and joins the root it fell short of."""
+#: steady_states(seed=0)'s draw 132 at s = 1e-9: the start of issue #1730.
+_SHORT_START = [1.390073000822977e-09, 2.309926999177066e-09]
+
+
+def test_a_start_that_stops_short_is_solved_again(tmp_path):
+    """Issue #1730. The switch on a law at s = 1e-9, from one start: KINSOL
+    ran its 200 iterations out at Pa = 0.199042 s, 0.5% short of the 0.2 s
+    root, at a residual of 5.7e-12 under tol, and the result came back
+    converged there with a Newton distance of 3.8e4, where 1 is within its
+    tolerance. It is solved once more from where it stopped, in the solve
+    itself, and comes back on the root."""
+    s = 1e-9
+    sim = _law_switch(tmp_path, s)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        (r,) = sim.steady_state_batch(states=[_SHORT_START], method="newton", newton_burst=False)
+    assert r.converged and r.criterion == "residual"
+    assert r.concentrations[1] / s == pytest.approx(0.2, rel=1e-6)
+    assert r.newton_distance <= 1.0
+    assert r.root_stability == "stable"
+    assert sum(r.concentrations) / s == pytest.approx(3.7, rel=1e-12)  # the start's total
+    # The first solve's iterations are counted with the second's.
+    assert r.n_steps > 200
+
+
+def test_no_draw_of_the_switch_is_accepted_short_of_its_root(tmp_path, monkeypatch):
+    """The same switch through steady_states(seed=0), whose 200 draws include
+    that start: tol as the clustering's floor had merged it into the root, and
+    at the species' own scale it was a fourth root (issue #1518). No draw comes
+    back converged at a Newton distance above 1, and the roots are three."""
     sim = _law_switch(tmp_path, 1e-9)
     batches = []
     batch = bngsim.Simulator.steady_state_batch
 
     def spy(self, *args, **kw):
         out = batch(self, *args, **kw)
-        batches.append(out)
+        batches.append((np.asarray(kw["states"]), out))
         return out
 
     monkeypatch.setattr(bngsim.Simulator, "steady_state_batch", spy)
     roots = _steady_states(sim, seed=0)
-    (draws,) = [b for b in batches if len(b) == 200]
-    # The witness: a start stopped short. Without one this tests nothing.
-    assert any(r.converged and r.newton_distance > 1.0 for r in draws)
+    ((starts, draws),) = [b for b in batches if len(b[1]) == 200]
+    # The witness: the start that stopped short is one of the draws.
+    assert np.any(np.all(np.isclose(starts, _SHORT_START, rtol=1e-9, atol=0.0), axis=1))
+    assert not [r.newton_distance for r in draws if r.converged and r.newton_distance > 1.0]
     assert len(roots) == 3, roots
     assert np.sort(roots.states[:, 1]) / 1e-9 == pytest.approx([x for x, _ in ROOTS], rel=1e-6)
 
@@ -323,69 +347,6 @@ def test_a_switch_beside_a_far_larger_species_keeps_its_roots(tmp_path):
     assert roots_of(sim, s, seed=0, decades=13, n_starts=400) == [
         (pytest.approx(x, rel=1e-6), stab) for x, stab in ROOTS
     ]
-
-
-def test_a_farther_second_answer_is_not_kept(tmp_path, monkeypatch):
-    """The re-solve keeps its second answer only where it is nearer a root.
-    Here the second solve of the stalled start is made to answer a state that
-    is no root (Pa = s) at a larger Newton distance; the first answer stands,
-    and no root appears at that state."""
-    s = 1e-9
-    sim = _law_switch(tmp_path, s)
-    total = (0.2 + 0.5 + 3.0) * s
-    draws: list = []
-    batch = bngsim.Simulator.steady_state_batch
-
-    class _Farther:
-        converged = True
-        residual = 0.0
-        newton_distance = 1e12
-        root_stability = None
-        eigenvalues = np.array([])
-        concentrations = np.array([total - s, s])
-
-    def spy(self, *args, **kw):
-        out = batch(self, *args, **kw)
-        if len(out) == 200:
-            draws.extend(out)
-            return out
-        short = [r.concentrations for r in draws if r.converged and r.newton_distance > 1.0]
-        states = kw.get("states")
-        resolving = (
-            short
-            and states is not None
-            and len(states) == len(short)
-            and all(np.array_equal(a, b) for a, b in zip(states, short, strict=True))
-        )
-        return [_Farther() for _ in out] if resolving else out
-
-    monkeypatch.setattr(bngsim.Simulator, "steady_state_batch", spy)
-    roots = _steady_states(sim, seed=0)
-    assert any(r.converged and r.newton_distance > 1.0 for r in draws)  # the witness
-    pa = roots.states[:, 1] / s
-    assert not np.any(np.isclose(pa, 1.0, rtol=1e-6, atol=0.0)), pa
-    # The first answer stands: the start it fell short with is still its own root.
-    assert len(roots) == 4, pa
-
-
-def test_a_second_solve_that_raises_leaves_the_first_answers(tmp_path, monkeypatch):
-    """Where the re-solve raises, the first answers stand and the call returns,
-    as where the seed's solve raises: the stalled start is its own root."""
-    sim = _law_switch(tmp_path, 1e-9)
-    calls: list[int] = []
-    batch = bngsim.Simulator.steady_state_batch
-
-    def spy(self, *args, **kw):
-        out = batch(self, *args, **kw)
-        calls.append(len(out))
-        if len(calls) == 3:  # draws, the seed, then the re-solve
-            raise bngsim.SimulationError("refused")
-        return out
-
-    monkeypatch.setattr(bngsim.Simulator, "steady_state_batch", spy)
-    roots = _steady_states(sim, seed=0)
-    assert calls[:2] == [200, 1]
-    assert len(roots) == 4, roots
 
 
 def origin_only_net(s: float) -> str:

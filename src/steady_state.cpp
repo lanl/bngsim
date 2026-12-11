@@ -3328,45 +3328,95 @@ static SteadyStateResult solve_by_newton_from_state(NetworkModel &model, SteadyS
             certify(at);
         return at;
     }
-    // solve_by_newton already demotes a non-finite, unphysical or over-tol root.
-    SteadyStateResult r = ss_newton_from(model, rhs, opts, sub, start);
-    // Issue #1190: each law is pivoted on its largest member at the state the
-    // solve starts from, and Newton can end where another member is the
-    // largest: a start with R1 drawn above the pool ended on the toggle's
-    // roots, 4e-11 and 2e-7 of them off, at a residual of 2.7e-9 and 4.4e-8
-    // over tol = 1e-9, with the round-off in a member grown small. A few steps
-    // from where it ended, pivoted there, settle a root round-off alone failed;
-    // a start that is not near a root stays failed.
-    if (!r.converged && !r.concentrations.empty() &&
-        ss_state_is_physical(r.concentrations, ss_negative_slack(opts))) { // and finite
-        SteadyStateResult again =
-            ss_newton_from(model, rhs, opts, sub, r.concentrations, nullptr, 5);
-        if (again.converged) {
-            again.n_steps += r.n_steps;
-            again.n_rhs_evals += r.n_rhs_evals;
-            r = std::move(again);
+    // One solve from a state: KINSOL, the few steps of #1190 where round-off
+    // alone failed it, and the polish.
+    const auto solve_from = [&](const std::vector<double> &from) {
+        // solve_by_newton already demotes a non-finite, unphysical or over-tol root.
+        SteadyStateResult r = ss_newton_from(model, rhs, opts, sub, from);
+        // Issue #1190: each law is pivoted on its largest member at the state the
+        // solve starts from, and Newton can end where another member is the
+        // largest: a start with R1 drawn above the pool ended on the toggle's
+        // roots, 4e-11 and 2e-7 of them off, at a residual of 2.7e-9 and 4.4e-8
+        // over tol = 1e-9, with the round-off in a member grown small. A few steps
+        // from where it ended, pivoted there, settle a root round-off alone failed;
+        // a start that is not near a root stays failed.
+        if (!r.converged && !r.concentrations.empty() &&
+            ss_state_is_physical(r.concentrations, ss_negative_slack(opts))) { // and finite
+            SteadyStateResult again =
+                ss_newton_from(model, rhs, opts, sub, r.concentrations, nullptr, 5);
+            if (again.converged) {
+                again.n_steps += r.n_steps;
+                again.n_rhs_evals += r.n_rhs_evals;
+                r = std::move(again);
+            }
         }
-    }
+        if (r.converged) {
+            // KINSOL stops at the first iterate under tol, and along a slow mode
+            // that can be well off the root: from 40 starts each, Haugh2b, nfkb and
+            // four more nets with one steady state clustered as 2 to 5, the copies
+            // 1e-5 to 0.26 off it in some species. Newton converges quadratically
+            // from there, so a few more steps place the root; they are kept when
+            // they leave the residual no larger, which round-off can prevent.
+            SteadyStateOptions polish = opts;
+            polish.tol = opts.tol * 1e-3;
+            SteadyStateResult p =
+                ss_newton_from(model, rhs, polish, sub, r.concentrations, nullptr, 3);
+            // Under "scaled" (issue #1001) the polished state is kept only if it
+            // passes that test too: a residual no larger is not a step no larger.
+            if (p.residual <= r.residual &&
+                ss_state_is_physical(p.concentrations, ss_negative_slack(opts)) &&
+                (!opts.criterion_by_distance ||
+                 ss_accepts(model, rhs, opts, sub, p.concentrations.data(), p.residual))) {
+                p.converged = true;
+                p.n_steps += r.n_steps;
+                p.n_rhs_evals += r.n_rhs_evals;
+                r = std::move(p);
+            }
+        }
+        return r;
+    };
+    SteadyStateResult r = solve_from(start);
     if (r.converged) {
-        // KINSOL stops at the first iterate under tol, and along a slow mode
-        // that can be well off the root: from 40 starts each, Haugh2b, nfkb and
-        // four more nets with one steady state clustered as 2 to 5, the copies
-        // 1e-5 to 0.26 off it in some species. Newton converges quadratically
-        // from there, so a few more steps place the root; they are kept when
-        // they leave the residual no larger, which round-off can prevent.
-        SteadyStateOptions polish = opts;
-        polish.tol = opts.tol * 1e-3;
-        SteadyStateResult p = ss_newton_from(model, rhs, polish, sub, r.concentrations, nullptr, 3);
-        // Under "scaled" (issue #1001) the polished state is kept only if it
-        // passes that test too: a residual no larger is not a step no larger.
-        if (p.residual <= r.residual &&
-            ss_state_is_physical(p.concentrations, ss_negative_slack(opts)) &&
-            (!opts.criterion_by_distance ||
-             ss_accepts(model, rhs, opts, sub, p.concentrations.data(), p.residual))) {
-            p.converged = true;
-            p.n_steps += r.n_steps;
-            p.n_rhs_evals += r.n_rhs_evals;
-            r = std::move(p);
+        // Issue #1730: under "scaled" this solve is accepted by the residual
+        // test wherever KINSOL ends, and it can end well short of its root. On
+        // a nanomolar switch on a conservation law one start ran its 200
+        // iterations out 0.5% off the root, a Newton step of 3.8e4 tolerances
+        // from it, under tol all the same. Solved once more from there, it
+        // reached the root in four steps. The second answer is kept where it
+        // is within tolerance of its root, or nearer than a first whose step
+        // could be taken; a first with no step to take (a singular matrix,
+        // +inf) is not given up for a state merely some finite way off. A
+        // start whose state goes to its root as 1/t stays where the first
+        // solve left it, converged by the residual as before, and so does one
+        // whose second solve throws: the first answer was a result before
+        // there was a second solve. Above kNewtonDistanceMost unknowns the
+        // step is not taken (NaN) and nothing is solved again.
+        if (opts.criterion_by_residual) {
+            const double short_by =
+                ss_newton_distance(model, rhs, opts, sub, r.concentrations.data());
+            // Reported as measured here (find_steady_state), not measured
+            // again: a Jacobian and a factorization a solve.
+            r.newton_distance = short_by;
+            if (short_by > 1.0) {
+                try {
+                    SteadyStateResult again = solve_from(r.concentrations);
+                    const double then =
+                        again.converged
+                            ? ss_newton_distance(model, rhs, opts, sub, again.concentrations.data())
+                            : short_by;
+                    const int steps = r.n_steps + again.n_steps;
+                    const int evals = r.n_rhs_evals + again.n_rhs_evals;
+                    if (again.converged &&
+                        (then <= 1.0 || (std::isfinite(short_by) && then < short_by))) {
+                        r = std::move(again);
+                        r.newton_distance = then;
+                    }
+                    r.n_steps = steps; // the second solve's work, kept or not
+                    r.n_rhs_evals = evals;
+                } catch (const std::exception &) {
+                    model.set_state_from(r.concentrations.data());
+                }
+            }
         }
         certify(r);
     }
@@ -7708,6 +7758,11 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
 
     result = solve(opts);
     const SteadyStateOptions *effective = &opts;
+    // Issue #1730: a burst-free Newton solve measured the Newton step of the
+    // state it returns, and the report below takes that where the state is
+    // still the one measured.
+    const std::vector<double> distance_measured_at =
+        std::isnan(result.newton_distance) ? std::vector<double>{} : result.concentrations;
 
     // ── The analytical Jacobian is a bet; this is how it is called off ────────
     //
@@ -8213,7 +8268,9 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     result.criterion = (opts.criterion == "scaled" && method == "newton" && !opts.newton_burst)
                            ? "residual"
                            : opts.criterion;
-    if (opts.criterion_by_distance && static_cast<int>(result.concentrations.size()) == ns) {
+    if (opts.criterion_by_distance && static_cast<int>(result.concentrations.size()) == ns &&
+        !(effective == &opts && !distance_measured_at.empty() &&
+          distance_measured_at == result.concentrations)) {
         result.newton_distance =
             ss_newton_distance(model, rhs, *effective, sub, result.concentrations.data());
     }
