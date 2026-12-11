@@ -10724,7 +10724,9 @@ def _functional_comoving_plan(
                         break
                     sub[sym] = inner
             if parsed is not None and sub:
-                parsed = parsed.xreplace(sub)
+                from bngsim._jacobian import xreplace_within_the_fold_cap
+
+                parsed = xreplace_within_the_fold_cap(parsed, sub)
         derived_expr[key] = parsed
         return parsed
 
