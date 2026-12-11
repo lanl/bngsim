@@ -10487,7 +10487,12 @@ def _counter_powers(
                 # polynomial (a selection on it included), or one of another
                 # degree.
                 slope, level = sp.Poly(rel.lhs - rel.rhs, clock).all_coeffs()
-                value = sp.simplify(base.subs(clock, -level / slope))
+                onset = base.subs(clock, -level / slope)
+                from bngsim._switch_sensitivity import _too_many_branches_to_simplify
+
+                if _too_many_branches_to_simplify(onset):
+                    return "1"  # simplify folds every combination of its if()s
+                value = sp.simplify(onset)
             except Exception:  # noqa: BLE001 - not worked out
                 return "1"
             if value == 0:

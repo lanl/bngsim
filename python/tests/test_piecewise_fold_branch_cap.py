@@ -7,15 +7,17 @@ and reads the count in a condition, so the fold has 2^52 branches, and
 ``Simulator(model)`` never returned: the analytical Jacobian's parse folds the
 condition (``_piecewise_of_if``), and the clock-threshold solve
 (``_clock_affine_threshold``) and the periodic shape (``_periodic_shape``) fold
-what they read. Each now counts the branches first, with
-:func:`bngsim._jacobian.piecewise_fold_branches`, and declines its sympy form
-past ``PIECEWISE_FOLD_MAX_BRANCHES``.
+what they read; the other clock solves simplify too. Each now counts the
+branches first, with :func:`bngsim._jacobian.piecewise_fold_branches`, and
+declines its sympy form past a cap sized to the site's cost per branch.
 
 These tests cover:
 
-- the count is what the fold builds, and it stops past its limit at once;
-- each of the three sites declines past the cap and still folds under it, and
-  the clock solve declines a step in the clock before it simplifies;
+- the count is never below what the fold builds, drops combinations that
+  cannot hold together as the fold does, and stops past its limit;
+- each site declines past its cap and still folds under it, and the affine
+  clock solve declines a step in the clock before it simplifies, not the clock
+  in a branch's value;
 - a model with a 40-term count in a condition builds and runs to the analytic
   answer, in a child process with a time limit so a regression fails, not hangs.
 """
@@ -25,7 +27,6 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
-import time
 
 import pytest
 import sympy as sp
@@ -57,28 +58,36 @@ def _count_sum(n):
     ],
     ids=["sum1", "sum3", "sum6", "product", "nested", "call", "branches-of-sums"],
 )
-def test_the_count_bounds_the_fold(expr, request):
-    """Never fewer than the fold builds; the same where no two branches of the
-    fold merge (sympy merges equal conditions on the way)."""
-    built = piecewise_fold(expr, evaluate=False)
+def test_the_count_bounds_the_fold(expr):
+    """Never fewer than the fold builds, and not far above it."""
+    built = piecewise_fold(expr)
     size = len(built.args) if isinstance(built, sp.Piecewise) else 1
-    count = J.piecewise_fold_branches(expr)
-    assert count >= size
-    if request.node.callspec.id.startswith(("sum", "product", "nested")):
-        assert count == size
+    count = J.piecewise_fold_branches(expr, limit=10**6)
+    assert size <= count <= 2 * size
+
+
+def test_terms_on_one_condition_count_as_one():
+    # Seven rates switched on at one time fold to 2 branches, not 2^7: sympy
+    # drops the combinations whose conditions contradict each other.
+    T = sp.Symbol("T")
+    expr = sp.Add(*[sp.Piecewise((sp.Symbol(f"k{i}"), t > T), (0, True)) for i in range(7)])
+    assert len(piecewise_fold(expr).args) == 2
+    assert J.piecewise_fold_branches(expr) == 2
 
 
 def test_the_count_stops_past_its_limit():
-    expr = _count_sum(52)
-    start = time.perf_counter()
+    # Westerhoff's shape: steps at k*d, which nothing can order, so none drop.
+    d = sp.Symbol("d")
+    expr = sp.Add(*[sp.Piecewise((1, t > k * d), (0, True)) for k in range(52)])
     assert J.piecewise_fold_branches(expr) == J.PIECEWISE_FOLD_MAX_BRANCHES + 1
     assert J.piecewise_fold_branches(expr, limit=10) == 11
-    assert time.perf_counter() - start < 5.0
-    # A subterm read twice is counted once per read: sympy writes shared*shared
-    # as shared**2, whose fold is the base's 16, times the second shared's 16.
-    shared = _count_sum(4)
-    assert J.piecewise_fold_branches(shared * shared + shared, limit=10**6) == 16 * 16
-    assert J.piecewise_fold_branches(sp.Function("f")(shared, shared), limit=10**6) == 16 * 16
+
+
+def test_the_default_limit_is_read_at_the_call(monkeypatch):
+    monkeypatch.setattr(J, "PIECEWISE_FOLD_MAX_BRANCHES", 8)
+    assert J.piecewise_fold_branches(_count_sum(4)) == 9
+    monkeypatch.setattr(J, "PIECEWISE_FOLD_MAX_BRANCHES", 1000)
+    assert J.piecewise_fold_branches(_count_sum(4)) == 16
 
 
 def test_the_cap_is_a_branch_count_not_a_term_count():
@@ -99,14 +108,15 @@ def test_the_cap_is_a_branch_count_not_a_term_count():
 
 
 def test_a_chain_deeper_than_the_recursion_limit_is_counted():
+    n = 2 * sys.getrecursionlimit()
     expr = sp.Integer(0)
-    for k in range(3 * sys.getrecursionlimit()):
+    for k in range(n):
         expr = sp.Piecewise((k + 1, t < k), (expr, True), evaluate=False)
         hash(expr)  # as sympy's own construction does; a cold hash recurses
-    assert J.piecewise_fold_branches(expr, limit=10**9) == 3 * sys.getrecursionlimit() + 1
+    assert J.piecewise_fold_branches(expr) == J.PIECEWISE_FOLD_MAX_BRANCHES + 1
 
 
-# ─── the three sites ───────────────────────────────────────────────────────
+# ─── the sites ─────────────────────────────────────────────────────────────
 #
 # A past-the-cap case is small enough that main gives its answer within seconds,
 # so a lost guard fails these tests, and does not hang them.
@@ -152,25 +162,36 @@ def test_the_clock_solve_declines_a_step_in_the_clock_before_simplifying(monkeyp
     assert simplified == []
 
 
-def test_the_clock_solve_declines_a_fold_past_the_cap(monkeypatch):
-    def atom(n):
-        count = " + ".join(f"if(p > {k}, 1, 0)" for k in range(n))
-        return f"time() > ({count})"
+def test_the_clock_solve_keeps_the_clock_in_a_branch_value():
+    # Not a step: the condition does not read the clock, and main solved it.
+    got = S._clock_affine_threshold("if(u > 0, time() - tau, time()) > T0", {"time()"})
+    assert got == ("time()", "Piecewise((T0 + tau, u > 0), (T0, True))")
 
-    # A simplify of 128 branches takes minutes, so the cap is lowered to 4 here
-    # (the site reads it at each call) and the past-the-cap case is 3 terms.
+
+def _param_count(n):
+    return "(" + " + ".join(f"if(p > {k}, 1, 0)" for k in range(n)) + ")"
+
+
+def test_the_clock_solves_decline_a_simplify_past_their_cap(monkeypatch):
+    assert J.PIECEWISE_SIMPLIFY_MAX_BRANCHES == 16
     simplified = _spy(monkeypatch, "simplify")
-    solved = S._clock_affine_threshold(atom(2), {"time()"})
-    assert solved is not None and solved[0] == "time()"
-    assert len(simplified) == 1  # under the cap: solved, as before
-    monkeypatch.setattr(J, "PIECEWISE_FOLD_MAX_BRANCHES", 4)
-    assert S._clock_affine_threshold(atom(2), {"time()"}) is not None  # 4 branches
-    assert len(simplified) == 2
-    assert S._clock_affine_threshold(atom(3), {"time()"}) is None  # 8 branches
-    assert len(simplified) == 2
+    # 4 if()s are 16 branches, solved as before; 5 are 32, declined unsimplified.
+    for solve, atom in [
+        (S._clock_affine_threshold, "time() > {}"),
+        (S._clock_monomial_threshold, "time()*time() > {}"),
+        (S._clock_quadratic_thresholds, "time()*time() + time() > {}"),
+        (S._clock_periodic_schedule, "time()-P*floor(time()/P) >= {}"),
+    ]:
+        before = len(simplified)
+        assert solve(atom.format(_param_count(4)), {"time()"}) is not None, solve.__name__
+        assert len(simplified) > before
+        before = len(simplified)
+        assert solve(atom.format(_param_count(5)), {"time()"}) is None, solve.__name__
+        assert len(simplified) == before, solve.__name__
 
 
-def test_the_periodic_shape_declines_a_fold_past_the_cap(monkeypatch):
+def test_the_periodic_shape_declines_a_fold_past_its_cap(monkeypatch):
+    assert J.PIECEWISE_SHAPE_MAX_BRANCHES == 256
     scope = type("Scope", (), {"values": [], "param_idx": {}})()
 
     def residual(n):
@@ -179,7 +200,7 @@ def test_the_periodic_shape_declines_a_fold_past_the_cap(monkeypatch):
     folds = _spy(monkeypatch, "piecewise_fold")
     assert S._periodic_shape(residual(3), {}, {}, scope) is not None
     assert len(folds) == 1  # under the cap the fold still runs
-    assert S._periodic_shape(residual(7), {}, {}, scope) is None
+    assert S._periodic_shape(residual(9), {}, {}, scope) is None  # 512 branches
     assert len(folds) == 1
 
 
