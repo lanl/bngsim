@@ -137,19 +137,40 @@ def test_a_passed_state_the_criterion_takes_is_converged(data_dir):
     assert ss.residual < 1e-9
 
 
-def test_the_newton_route_takes_that_state_too(data_dir):
-    """The same solve under "newton" (issue #2132). Its Newton tier fails on
-    Mahasa2016 and it marches, as "integration" does, but it came back
-    unconverged at a residual of 8.3e-8 where "integration" converged at
-    6.6e-10. Since the changes to the polish for issue #2198 it converges, at
-    5.8e-10, and the two routes agree on the verdict and on the species kept.
-    The masked species are held to nothing and differ."""
-    by_march = _masked(data_dir / "MODEL2003040001.xml", "integration", 1000.0, keep=-1)
-    by_newton = _masked(data_dir / "MODEL2003040001.xml", "newton", 1000.0, keep=-1)
-    assert by_newton.method_used == "integration"
-    assert by_march.converged and by_newton.converged
-    assert by_newton.residual < 1e-9
-    assert by_newton.concentrations[-1] == pytest.approx(by_march.concentrations[-1], rel=1e-9)
+def test_the_newton_route_gives_the_march_its_verdict(data_dir):
+    """The same solve under "newton" ends on the same march, and came back
+    unconverged where "integration" converged (issue #2132): at max_time =
+    1000 at a residual of 8.3e-8 for 6.6e-10, and at each of the other three
+    settings here. Since the changes to the polish for issue #2198 the two
+    routes give one verdict at all four.
+
+    The march on this model is a knife edge (at max_time = 999 or 2000 both
+    routes stop unconverged), so what is held is that the verdicts are the
+    same, and that the settings have not all moved off the converged side,
+    where the test would hold nothing. The kept species agreed before, to
+    1e-14 of it, and still must. The masked species are held to nothing and
+    differ; so does the residual, which moves 5.5e-9 for one double of the
+    kept species."""
+    path = data_dir / "MODEL2003040001.xml"
+    model = bngsim.Model.from_sbml(str(path))
+    mask = [i == model.n_species - 1 for i in range(model.n_species)]
+    converged = []
+    for kwargs in (
+        {"max_time": 1000.0},
+        {"max_time": 1000.0000001},
+        {"max_time": 1100.0},
+        {"max_time": 1000.0, "rtol": 1.001e-8},
+    ):
+        by = {}
+        for method in ("integration", "newton"):
+            sim = bngsim.Simulator(bngsim.Model.from_sbml(str(path)), method="ode")
+            by[method] = sim.steady_state(method=method, mask=mask, **kwargs)
+        assert by["newton"].converged == by["integration"].converged, kwargs
+        assert by["newton"].concentrations[-1] == pytest.approx(
+            by["integration"].concentrations[-1], rel=1e-12, abs=0.0
+        ), kwargs
+        converged.append(by["integration"].converged)
+    assert any(converged)
 
 
 def test_a_passed_state_whose_inputs_rest_is_returned_as_before(data_dir):
