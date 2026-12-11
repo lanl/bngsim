@@ -510,11 +510,11 @@ _compile_counter = itertools.count()
 # are unchanged. The source digest already moves; the bump is for an install
 # whose digest is empty. Invalidate v49.
 # v51: lanl/bngsim #1939 — a Functional reaction's J·yS term is skipped where
-# its yS factor is 0, in a group whose derivative can be infinite at a finite
-# state (a division, sqrt, a fractional power): there the product was inf·0 =
-# NaN, which ended a sensitivity run at its first call (k*sqrt(A) at A = 0).
-# Values that were finite are unchanged to the bit; a group whose derivatives
-# are polynomials is the text it was. The source digest already moves; the bump
+# its yS factor is 0, in a group whose derivative calls a root, pow or log: there
+# the product was inf·0 = NaN, which ended a sensitivity run at its first call
+# (k*sqrt(A) at A = 0). The expression output sensitivities read such a partial
+# the same way. Values that were finite are unchanged; a group with no such call
+# is the text it was. The source digest already moves; the bump
 # is for an install whose digest is empty. Invalidate v50.
 _CODEGEN_VERSION = "51"
 
@@ -11531,20 +11531,21 @@ _JACV_SCATTER_LINE = re.compile(r"^(\s*)Jv_out\[(\d+)\] \+= \((.*)\) \* v\[(\d+)
 # observable) or ``double dj = ...;`` (per species).
 _JACV_DERIVATIVE_LINE = re.compile(r"^\s*double d(?:j|\d+) = (.*);$")
 _CALL_NAME = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
-# Calls that are finite wherever their arguments are. A negative integer power
-# is printed ``1.0 / bngsim_ipow(...)``, so its division marks it.
-_BOUNDED_CALLS = frozenset({"bngsim_ipow", "fabs", "bngsim_abs", "bngsim_min", "bngsim_max"})
+# The calls through which a derivative is infinite, or NaN, at a state where the
+# law it comes from is finite: a root or a power under 1 at 0 (sqrt(A) and A^0.7
+# are 0 there, their slopes infinite; a non-integer or symbolic exponent prints
+# as pow, an integer one up to 60 as bngsim_ipow), and the log a power with a
+# state in its exponent brings in (d/dB A^B = A^B*log(A), 0*-inf at A = 0).
+_UNBOUNDED_SLOPE_CALLS = frozenset({"sqrt", "cbrt", "pow", "bngsim_root", "log", "log10", "log1p"})
 
 
 def _slope_can_be_infinite(derivative_c: str) -> bool:
-    """Whether a derivative printed as C can be infinite, or NaN, at a finite
-    state: it divides, or calls anything but a power of a non-negative integer
-    exponent, an absolute value, a min or a max. Read off the text, so it errs
-    toward True (``exp`` can overflow; ``1/(K + S)`` cannot be infinite where
-    K > 0, but is counted)."""
-    if "/" in derivative_c:
-        return True
-    return any(name not in _BOUNDED_CALLS for name in _CALL_NAME.findall(derivative_c))
+    """Whether a derivative printed as C can be infinite, or NaN, at a state
+    where its law is finite: it calls a root, a ``pow`` or a ``log``. A law
+    that divides by a state that reaches 0 is itself infinite or 0/0 there, so
+    the plain run fails with it and a division alone does not count:
+    Michaelis-Menten laws written as functions keep their text."""
+    return any(name in _UNBOUNDED_SLOPE_CALLS for name in _CALL_NAME.findall(derivative_c))
 
 
 def _guard_unbounded_slopes(group: list[str]) -> list[str]:
@@ -11573,6 +11574,17 @@ def _guard_unbounded_slopes(group: list[str]) -> list[str]:
             line = f"{indent}if (v[{col}] != 0.0) Jv_out[{row}] += ({value_c}) * v[{col}];"
         out.append(line)
     return out
+
+
+def _output_sens_term(partial_c: str, sens_c: str) -> str:
+    """One chain-rule term of an expression's output sensitivity, ``partial *
+    sensitivity``. Issue #1939: where the partial can be infinite
+    (:func:`_slope_can_be_infinite`) a sensitivity of exactly 0 gives 0, not
+    ``inf * 0`` = NaN; ``f = k*sqrt(Aobs)`` read NaN at A = 0 in every column.
+    Any other term is the text it was."""
+    if _slope_can_be_infinite(partial_c):
+        return f"({sens_c} != 0.0 ? ({partial_c}) * {sens_c} : 0.0)"
+    return f"({partial_c}) * {sens_c}"
 
 
 def _guard_clock_columns(group: list[str], clock_cols: set[int]) -> list[str]:
@@ -13122,12 +13134,12 @@ def generate_output_sens_from_model(model) -> str | None:
         partials = info["partials"]
         terms: list[str] = []
         for sname, c_expr in partials["species"].items():
-            terms.append(f"({c_expr}) * ss[{species_idx[sname]}]")
+            terms.append(_output_sens_term(c_expr, f"ss[{species_idx[sname]}]"))
         for oname, c_expr in partials["observable"].items():
-            terms.append(f"({c_expr}) * obs_sens_c[{obs_idx[oname]}]")
+            terms.append(_output_sens_term(c_expr, f"obs_sens_c[{obs_idx[oname]}]"))
         terms.append(f"dfdp[{m}]")
         for fname, c_expr in partials["function"].items():
-            terms.append(f"({c_expr}) * fs[{func_idx[fname]}]")
+            terms.append(_output_sens_term(c_expr, f"fs[{func_idx[fname]}]"))
         _emit(f"        fs[{m}] = {' + '.join(terms)};  /* {info['name']} */")
     _emit("    }")
     _emit("    return 0;")

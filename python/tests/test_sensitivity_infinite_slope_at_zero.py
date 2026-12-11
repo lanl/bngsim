@@ -157,24 +157,47 @@ import bngsim
 from bngsim import _codegen
 warnings.simplefilter("ignore")
 if sys.argv[2] == "off":
-    _codegen._guard_unbounded_slopes = lambda group: group
-sim = bngsim.Simulator(bngsim.Model.from_net(sys.argv[1]), method="ode",
-                       sensitivity_params=["k", "q", "A0"])
+    _codegen._slope_can_be_infinite = lambda text: False
+path = sys.argv[1]
+load = (lambda: bngsim.Model.from_net(path)) if path.endswith(".net") else (
+    lambda: bngsim.Model.from_antimony_string(open(path).read()))
+sim = bngsim.Simulator(load(), method="ode", sensitivity_params=["k", "q", "A0"])
 r = sim.run(t_span=(0, 2), n_points=5, rtol=1e-8, atol=1e-10)
-src, _ = _codegen.generate_combined_from_model(bngsim.Model.from_net(sys.argv[1]))
+src, _ = _codegen.generate_combined_from_model(load())
 print(json.dumps({"sens": np.asarray(r.sensitivities).ravel().tolist(),
+                  "expr": np.asarray(r._expression_sensitivities).ravel().tolist(),
                   "guards": src.count("if (v[")}))
+"""
+
+ANTIMONY_A0 = """
+model m
+  species S = 1, A = 0.5, X = 10, Y = 0
+  k = 1; q = 0.3; A0 = 0.5
+  A = A0
+  J0: S -> S + A; q*S
+  J1: X -> Y; k*sqrt(A)*X
+end
 """
 
 
 @needs_cc
-def test_finite_values_are_unchanged_to_the_bit(tmp_path):
-    """Away from the zero state the guard skips nothing that was not 0 already:
-    a run from A0 = 0.5, every column non-zero, gives the same numbers to the
-    bit with the guard and without it. Each side builds in a subprocess with a
-    cache of its own, since the cache key does not see a patched emitter."""
-    path = tmp_path / "m.net"
-    path.write_text(NET.format(law="k*sqrt(Aobs)", a0=0.5))
+@pytest.mark.parametrize("route", ["net", "sbml"])
+def test_finite_values_are_unchanged_to_the_bit(tmp_path, route):
+    """From A0 = 0.5 the slope is finite everywhere, so the guard may only skip
+    products that were 0: the k and q columns start at 0, and their terms are
+    skipped at t = 0 instead of multiplied. The species sensitivities are the
+    same to the bit with the guard and without it, on the .net route (per
+    observable) and the SBML one (per species); the expression sensitivities
+    the same as numbers, a zero's sign aside. Each side builds in a subprocess
+    with a cache of its own, since the cache key does not see a patched
+    emitter."""
+    if route == "sbml":
+        pytest.importorskip("antimony")
+        path = tmp_path / "m.ant"
+        path.write_text(ANTIMONY_A0)
+    else:
+        path = tmp_path / "m.net"
+        path.write_text(NET.format(law="k*sqrt(Aobs)", a0=0.5))
     script = tmp_path / "one_run.py"
     script.write_text(_ONE_RUN)
     out = {}
@@ -190,7 +213,22 @@ def test_finite_values_are_unchanged_to_the_bit(tmp_path):
         )
         out[side] = json.loads(done.stdout.strip().splitlines()[-1])
     assert out["on"]["guards"] > 0 and out["off"]["guards"] == 0
-    assert out["on"]["sens"] == out["off"]["sens"]
+    on = np.array(out["on"]["sens"])
+    off = np.array(out["off"]["sens"])
+    assert on.tobytes() == off.tobytes()
+    assert out["on"]["expr"] == out["off"]["expr"]
+
+
+@needs_cc
+def test_the_rate_law_sensitivity_is_0_where_it_starts(tmp_path):
+    """The expression output sensitivities multiply the same infinite partial by
+    the same 0: f = k*sqrt(Aobs) read NaN in every column at t = 0. With
+    A = q*t, df/dk = sqrt(q*t) and df/dq = k*t/(2*sqrt(q*t))."""
+    r = _run(tmp_path, "k*sqrt(Aobs)", ["k", "q"])
+    got = np.asarray(r.sensitivities_expressions)[:, 0, :]
+    t = np.asarray(r.time)
+    want = np.array([[math.sqrt(Q * x), K * x / (2 * math.sqrt(Q * x)) if x else 0.0] for x in t])
+    np.testing.assert_allclose(got, want, rtol=1e-8, atol=0)
 
 
 @pytest.mark.parametrize(
@@ -198,9 +236,12 @@ def test_finite_values_are_unchanged_to_the_bit(tmp_path):
     [
         ("p[0]*(1.0/(2.0*sqrt(obs[0])))", True),
         ("p[0]*0.7*pow(obs[0], -0.3)", True),
-        ("p[0]*1.0 / bngsim_ipow(obs[0], 2)", True),
-        ("exp(obs[0])", True),
-        ("log(obs[0])", True),
+        ("p[0]*bngsim_root(obs[0], 3)", True),
+        ("cbrt(obs[0])", True),
+        ("pow(obs[0], obs[1])*log(obs[0])", True),
+        ("p[0]*p[1]/bngsim_ipow(p[1] + obs[0], 2)", False),
+        ("p[0]*1.0 / bngsim_ipow(obs[0], 2)", False),
+        ("exp(obs[0])", False),
         ("p[0]*2.0*bngsim_ipow(obs[0], 3)", False),
         ("p[0]*obs[1] + p[1]", False),
         ("bngsim_max(obs[0], p[0])*fabs(obs[1])", False),
@@ -208,8 +249,9 @@ def test_finite_values_are_unchanged_to_the_bit(tmp_path):
     ],
 )
 def test_which_slopes_can_be_infinite(text, unbounded):
-    """Read off the printed derivative: a division or any call but a
-    non-negative integer power, an absolute value, a min or a max."""
+    """Read off the printed derivative: a call to a root, pow or log. A
+    division does not count, Michaelis-Menten's included: where its
+    denominator reaches 0 the law is infinite or 0/0 itself."""
     assert _codegen._slope_can_be_infinite(text) is unbounded
 
 
