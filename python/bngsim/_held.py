@@ -26,8 +26,9 @@ What a slot holds, by construct:
 - ``frac(u)``: ``trunc(u)``, and the copy reads ``u - b``;
 - ``a % m``: the quotient the remainder is taken by, which for ExprTk's
   ``%`` (C's ``fmod``) is ``trunc(a/m)``, and the copy reads ``a - b*m``;
-- a table read: the number of knots at or below the index (the first knot
-  counted only below it), 0 to n, and the copy reads the table's piece there.
+- a table read: the number of knots at or below the index, the first only
+  where the index is past it, 0 to n, and the copy reads the table's piece
+  there.
 
 With ``b`` filled from the state, the copy's right-hand side is today's to the
 bit, but for ``a % m``, where ``a - b*m`` rounds where ``fmod`` does not.

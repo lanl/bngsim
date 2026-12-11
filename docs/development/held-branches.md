@@ -71,7 +71,7 @@ switches are its trigger's, which the engine locates as it does today.
 | `floor`, `ceil`, `trunc`, `round`, `rint`, `roundn`, `sgn`, `sign` | the call's value | the slot |
 | `frac(u)` | `trunc(u)` | `u - b` |
 | `a % m` | `trunc(a/m)`, the quotient ExprTk's `%` (C's `fmod`) leaves | `a - b*m` |
-| a table read | the number of knots at or below the index (the first counted only below it), 0 to n | the table's piece there |
+| a table read | the number of knots at or below the index, the first only where the index is past it, 0 to n | the table's piece there |
 
 `HeldModel.fill(t, y)` sets `b` from today's comparisons at a state, through
 probes read on a clone of the loaded model. With `b` so filled, the copy's
