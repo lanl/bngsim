@@ -1478,6 +1478,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("force_sparse_linear_solver",
                        &bngsim::SolverOptions::force_sparse_linear_solver)
         .def_readwrite("continues_trajectory", &bngsim::SolverOptions::continues_trajectory)
+        .def_readwrite("quiet_solver_errors", &bngsim::SolverOptions::quiet_solver_errors)
         .def_readwrite("record_observables", &bngsim::SolverOptions::record_observables)
         .def_readwrite("record_functions", &bngsim::SolverOptions::record_functions)
         .def_readwrite("codegen_so_path", &bngsim::SolverOptions::codegen_so_path)

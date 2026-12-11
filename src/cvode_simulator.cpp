@@ -120,10 +120,27 @@ thread_local bool g_rhs_ended_call = false;
 // is that refusal, which the run raises itself, so both handlers drop it.
 // Cleared where a run starts, with g_rhs_ended_call.
 thread_local bool g_pole_ended_call = false;
+// Set for the length of a run the caller will retry if it fails (issue #2276;
+// SolverOptions::quiet_solver_errors): the default handler drops what SUNDIALS
+// says, as the caller raises the failure or says it retried. Not the handler
+// BNGSIM_LOG_SPENT_BATCHES=1 picks: whoever sets it asked for all of it.
+thread_local bool g_quiet_run = false;
+
+// Holds g_quiet_run at a run's setting until the run returns or throws.
+class QuietSolverErrors {
+  public:
+    explicit QuietSolverErrors(bool on) : before_(g_quiet_run) { g_quiet_run = on; }
+    ~QuietSolverErrors() { g_quiet_run = before_; }
+    QuietSolverErrors(const QuietSolverErrors &) = delete;
+    QuietSolverErrors &operator=(const QuietSolverErrors &) = delete;
+
+  private:
+    bool before_;
+};
 
 static void log_all_but_a_batch_spent(int line, const char *func, const char *file, const char *msg,
                                       SUNErrCode err_code, void *err_user_data, SUNContext sunctx) {
-    if (g_rhs_ended_call || g_pole_ended_call) {
+    if (g_rhs_ended_call || g_pole_ended_call || g_quiet_run) {
         return;
     }
     if (err_code == CV_TOO_MUCH_WORK && func != nullptr && std::strcmp(func, "CVode") == 0) {
@@ -145,8 +162,7 @@ static void log_all_but_an_order_probe(int line, const char *func, const char *f
 }
 
 static void select_spent_batch_handler(SUNContext ctx) {
-    const char *keep = std::getenv("BNGSIM_LOG_SPENT_BATCHES");
-    const bool log_them = keep != nullptr && *keep != '\0' && std::strcmp(keep, "0") != 0;
+    const bool log_them = caller_keeps_all_sundials_errors();
     if (ctx != nullptr && SUNContext_ClearErrHandlers(ctx) == SUN_SUCCESS) {
         SUNContext_PushErrHandler(
             ctx, log_them ? log_all_but_an_order_probe : log_all_but_a_batch_spent, nullptr);
@@ -19929,6 +19945,8 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     require_steppable_ode_span(times);
     g_rhs_ended_call = false;
     g_pole_ended_call = false;
+    // Issue #2276: a run its caller retries on failure says nothing on stderr.
+    const QuietSolverErrors quiet(opts.quiet_solver_errors);
 
     // A run far from t = 0 of a model that reads no clock is integrated on its
     // own clock, the time elapsed since ode_elapsed_clock_origin (issue #1681).

@@ -2128,6 +2128,13 @@ struct SolverOptions {
     // short run is not pushed onto the BLAS factor by a long one before it.
     bool continues_trajectory = false;
 
+    // The caller retries this run if it fails (issue #2276): Simulator.run's
+    // jacobian="auto" attempt on the analytical Jacobian, which GH #176 makes
+    // again on a difference quotient. SUNDIALS' own error lines for it are then
+    // dropped, as the caller raises the failure or says it retried; without
+    // this, a batch whose every row retries printed an [ERROR] line per row.
+    bool quiet_solver_errors = false;
+
     // Whether each output row evaluates and records the observables, and the
     // functions (issue #2164). Simulator.run(record="species") clears each where
     // nothing after the run reads it. The warm path then evaluates only what is

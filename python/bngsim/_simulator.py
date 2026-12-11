@@ -6447,6 +6447,10 @@ class Simulator:
                 "used the finite-difference Jacobian from the start.",
             )
             return sim.run(times, opts)
+        # The retry below may replace this attempt, so SUNDIALS' own [ERROR]
+        # line for it is not printed (issue #2276): a failure the retry does not
+        # take is raised with CVODE's report, and one it takes is logged by it.
+        opts.quiet_solver_errors = True
         try:
             return sim.run(times, opts)
         except RuntimeError as e:
@@ -6485,6 +6489,7 @@ class Simulator:
             )
             restore()
             opts.jacobian = "fd"
+            opts.quiet_solver_errors = False  # the retry's failure is the run's
             result = sim.run(times, opts)
             # Only once FD has actually succeeded: a model that fails on both
             # (genuinely unintegrable) keeps surfacing its error every run. And
@@ -6493,6 +6498,9 @@ class Simulator:
             if own:
                 self._ode_jacobian_fell_back = True
             return result
+        finally:
+            # Of this attempt only: the caller's opts may run again.
+            opts.quiet_solver_errors = False
 
     def _continues_the_fell_back_run(self, times, core) -> bool:
         """Whether a run over *times* starts exactly where the run that fell back

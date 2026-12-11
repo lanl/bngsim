@@ -320,7 +320,7 @@ sim = bngsim.Simulator(model, method="ode", jacobian="fd")          # finite dif
 | Strategy | What it does |
 |---|---|
 | `"auto"` (default) | Analytical where available, else finite differences. If the analytical run fails to integrate, it retries once with finite differences. |
-| `"analytical"` | Exact derivatives. A failure is raised, not retried. A model with no complete analytical Jacobian (its derivation ran out of budget, or `BNGSIM_ANALYTICAL_FUNCTIONAL_JAC=0` is set) runs on finite differences. |
+| `"analytical"` | Exact derivatives. A failure is raised, not retried. A model with no complete analytical Jacobian (its derivation ran out of budget, a derivative is infinite where the model starts, or `BNGSIM_ANALYTICAL_FUNCTIONAL_JAC=0` is set) is refused, with an error that says so; `"auto"` runs it on finite differences. |
 | `"fd"` | Finite differences: SUNDIALS' difference quotient for dense models, graph-colored differences for sparse (KLU) ones. |
 | `"jax"` | The Jacobian by JAX autodiff, for research: much slower than `"auto"`, and it warns so. Needs `jax` and `jaxlib`; ODE only. |
 

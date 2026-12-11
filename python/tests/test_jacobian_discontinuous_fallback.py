@@ -284,6 +284,29 @@ def test_a_threaded_batch_repeats(caplog: pytest.LogCaptureFixture) -> None:
         assert len(fallbacks) == 1
 
 
+@pytest.mark.filterwarnings("ignore")
+def test_a_retried_attempt_prints_nothing_on_stderr(
+    capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #2276: SUNDIALS printed an [ERROR] line for each analytical attempt
+    the retry replaced, so a batch whose every row retried printed one per row,
+    of failures no caller saw. A run nobody retries still prints its own, on a
+    thread whose earlier runs were quiet. BNGSIM_LOG_SPENT_BATCHES=1 would keep
+    every line."""
+    monkeypatch.delenv("BNGSIM_LOG_SPENT_BATCHES", raising=False)
+    rows = _root().run_batch(params=[FALLS_BACK] * 4, num_processors=2, **ROOT_SPAN)
+    assert [_jacobian(r) for r in rows] == [("difference_quotient", True)] * 4
+    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(SINK), method="ode")
+    assert _jacobian(sim.run(**SINK_WINDOW)) == ("difference_quotient", True)
+    assert "[ERROR]" not in capfd.readouterr().err
+    analytical = bngsim.Simulator(
+        bngsim.Model.from_antimony_string(SINK), method="ode", jacobian="analytical"
+    )
+    with pytest.raises(SimulationError, match="CVODE integration failed"):
+        analytical.run(**SINK_WINDOW)
+    assert "[ERROR]" in capfd.readouterr().err
+
+
 def test_a_scan_point_does_not_depend_on_the_points_before_it() -> None:
     (alone,) = _root().parameter_scan("S0", [1.0], **ROOT_SPAN)
     falls_back, point = _root().parameter_scan("S0", [0.0, 1.0], **ROOT_SPAN)
@@ -539,6 +562,34 @@ def test_a_failed_run_leaves_the_model_where_it_found_it(jacobian, sensitivity_p
     assert np.array_equal(np.asarray(rerun.species)[0], start)
 
 
+@pytest.mark.filterwarnings("ignore")
+def test_a_retry_that_fails_too_prints_what_fd_prints(
+    capfd: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #2276: where the FD retry fails as well, its failure is the run's.
+    Standard error carries SUNDIALS' line for it, as an explicit
+    ``jacobian="fd"`` run prints, and none for the attempt it replaced."""
+    pytest.importorskip("antimony")
+    monkeypatch.delenv("BNGSIM_LOG_SPENT_BATCHES", raising=False)
+
+    def stderr_of(jacobian: str) -> str:
+        sim = bngsim.Simulator(
+            bngsim.Model.from_antimony_string(_BLOWS_UP), method="ode", jacobian=jacobian
+        )
+        with pytest.raises(SimulationError, match="CVODE integration failed"):
+            sim.run(t_span=(0.0, 5.0), n_points=11)
+        return capfd.readouterr().err
+
+    fd = stderr_of("fd").count("[ERROR]")
+    assert fd >= 1
+    with caplog.at_level("WARNING", logger="bngsim"):
+        auto = stderr_of("auto").count("[ERROR]")
+    assert [r for r in caplog.records if FALLBACK.search(r.getMessage())]
+    assert auto == fd
+
+
 def test_the_retry_matches_the_messages_the_core_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -666,3 +717,50 @@ def test_a_steady_state_batch_entry_does_not_depend_on_the_entries_before_it(
         assert not entry.solver_jacobian_retried
         assert entry.solver_jacobian_source == alone.solver_jacobian_source
         assert np.array_equal(np.asarray(entry.concentrations), np.asarray(alone.concentrations))
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("method", ["integration", "newton"])
+def test_a_retried_steady_state_prints_what_fd_prints(
+    method: str, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #2276, in the solver's own retry: on #867's model the march fails
+    on the closed form, and again on FD. Standard error carries SUNDIALS' line
+    for the FD march, as ``jacobian="fd"`` prints, and none for the attempt
+    the retry replaced."""
+    monkeypatch.delenv("BNGSIM_LOG_SPENT_BATCHES", raising=False)
+
+    def solve(jacobian: str):
+        sim = bngsim.Simulator(
+            bngsim.Model.from_antimony_string(SINK), method="ode", jacobian=jacobian
+        )
+        return sim.steady_state(method=method), capfd.readouterr().err.count("[ERROR]")
+
+    auto, auto_lines = solve("auto")
+    _, fd_lines = solve("fd")
+    assert auto.solver_jacobian_retried
+    assert fd_lines >= 1
+    assert auto_lines == fd_lines
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("kind", ["time_course", "steady_state"])
+def test_log_spent_batches_keeps_the_replaced_attempts_line(
+    kind: str, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BNGSIM_LOG_SPENT_BATCHES=1 asks for everything SUNDIALS says, so it keeps
+    the [ERROR] line of the attempt the retry replaced: more lines than an
+    explicit ``jacobian="fd"`` run prints."""
+    monkeypatch.setenv("BNGSIM_LOG_SPENT_BATCHES", "1")
+
+    def lines(jacobian: str) -> int:
+        sim = bngsim.Simulator(
+            bngsim.Model.from_antimony_string(SINK), method="ode", jacobian=jacobian
+        )
+        if kind == "time_course":
+            sim.run(**SINK_WINDOW)
+        else:
+            sim.steady_state(method="integration")
+        return capfd.readouterr().err.count("[ERROR]")
+
+    assert lines("auto") > lines("fd")

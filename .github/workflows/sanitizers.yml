@@ -96,6 +96,8 @@ jobs:
       # (python-tests.yml says why).
       - name: Set up ccache
         continue-on-error: true
+        # A hang fails it too: on 2026-12-10 it hung for hours on macos-15-intel.
+        timeout-minutes: 10
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: sanitizers-cpp-build
@@ -168,13 +170,17 @@ jobs:
           echo "All LAPACK dense cases ran under the sanitizers (0 skipped)."
 
   python:
-    name: Python suite · ubuntu-latest · ASan + UBSan · ${{ matrix.shard }}/2
+    name: Python suite · ubuntu-latest · ASan + UBSan · ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    # Three shards, not python-tests.yml's two (#2213). This build is two to
+    # three times slower, and with two the suite took 47 + 80-plus minutes on
+    # #2278, one shard stopped at its 80. Three give each about 45, and leave
+    # room for a slow runner and for the suite to grow.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/sundials-archive
@@ -189,6 +195,8 @@ jobs:
       # A speed-up only, as in the job above.
       - name: Set up ccache
         continue-on-error: true
+        # A hang fails it too: on 2026-12-10 it hung for hours on macos-15-intel.
+        timeout-minutes: 10
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: sanitizers-python-build
@@ -329,6 +337,13 @@ jobs:
       #     and the shard's 80 minutes, and took the worker down. The file's
       #     row tests draw through the same picks under the sanitizers, and the
       #     plain Python suite runs the distributions in full.
+      #   * The two longest tests of the suite under the sanitizers (#2213):
+      #     test_discontinuity_slice's many_switches_3000 point at rtol 1e-8
+      #     (22 to 38 minutes) and test_nfsim_non_finite_propensity's
+      #     rate_divides_and_firing_deletes-RT-False (15 to 26), each a large
+      #     share of a shard's 80 minutes. The same slice's other points, and the
+      #     file's other cases, run the same paths here; python-tests.yml runs
+      #     both in full.
       #
       # The suite is stopped with SIGINT at 80 minutes rather than by the job
       # limit, so pytest still prints which tests failed, and any single test
@@ -338,7 +353,7 @@ jobs:
         env:
           BNGSIM_TEST_DATA: ${{ github.workspace }}/tests/data
           BNGSIM_TEST_CACHE_DIR: ${{ runner.temp }}/bngsim-test-cache
-          BNGSIM_TEST_SHARD: ${{ matrix.shard }}/2
+          BNGSIM_TEST_SHARD: ${{ matrix.shard }}/3
           BNGSIM_TEST_TIMEOUT_SCALE: "4"
           DESELECT: |
             test_codegen_gen_scaling.py::test_large_model_generation_is_not_quadratic
@@ -370,6 +385,8 @@ jobs:
             test_nfsim_pick_rng.py::test_a_decay_picked_out_of_a_population_is_binomial
             test_nfsim_pick_rng.py::test_a_thinned_homodimer_deletion_is_binomial
             test_nfsim_pick_rng.py::test_a_bimolecular_pick_treats_alike_molecules_alike
+            test_discontinuity_slice.py::test_a_slice_point_matches_its_reference[many_switches_3000[s=0.0]|rtol=1e-08,grid=u4,sens=none]
+            test_nfsim_non_finite_propensity.py::test_a_rate_that_reads_an_observable_agrees_with_ssa_on_the_network[rate_divides_and_firing_deletes-RT-False]
         run: |
           set -euxo pipefail
           deselect=()
