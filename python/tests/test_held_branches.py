@@ -40,7 +40,9 @@ from _source_root import bngsim_source_root  # noqa: E402
 _ROOT = bngsim_source_root() or Path(__file__).resolve().parents[2]
 
 
-def _net(function: str, *, params: str = "", extra_functions: str = "") -> str:
+def _net(
+    function: str, *, params: str = "", extra_functions: str = "", extra_groups: str = ""
+) -> str:
     return f"""begin parameters
     1 c 1.5
     2 k1 2
@@ -61,7 +63,7 @@ end reactions
 begin groups
     1 Xobs 1
     2 Yobs 2
-end groups
+{extra_groups}end groups
 """
 
 
@@ -246,8 +248,22 @@ def test_a_drain_is_read_at_its_surface(tmp_path):
     assert not math.isnan(held.rhs(0.0, [-1e-300, 1.0, 0.0])[2])
 
 
-def test_a_surface_two_species_read_is_projected(tmp_path):
-    model = _load(tmp_path, _net("k1*if(Xobs - p*Yobs > 0, sqrt(Xobs - p*Yobs), 0)"))
+def test_a_clamp_moves_every_observable_of_its_species(tmp_path):
+    """X2obs counts X twice, so clamping Xobs from 0.5 to c = 1.5 moves it
+    from 1 to 3."""
+    function = "if(Xobs > c, k1*(sqrt(Xobs - c) + X2obs), 0)"
+    model = _load(tmp_path, _net(function, extra_groups="    3 X2obs 2*1\n"))
+    held = _held(model)
+    held.fill(0.0, [2.0, 1.0, 0.0])
+    assert held.rhs(0.0, [0.5, 1.0, 0.0])[2] == 6.0
+
+
+@pytest.mark.parametrize("root", ["sqrt(Xobs - p*Yobs)", "(Xobs - p*Yobs)^0.5"])
+def test_a_surface_two_species_read_is_projected(tmp_path, root):
+    """Past X = p*Y, the branch is read where the state's projection on that
+    surface is: X - g/(1 + p^2) with g = X - p*Y. The root reads a residue of
+    a few ulps there, either side of 0, and is read as 0 where it is below."""
+    model = _load(tmp_path, _net(f"k1*if(Xobs - p*Yobs > 0, {root} + Xobs, 0)"))
     held = _held(model)
     held.set_branches([1.0])
     rng = random.Random(1781)
@@ -256,11 +272,12 @@ def test_a_surface_two_species_read_is_projected(tmp_path):
         q = rng.uniform(0.1, 7.0)
         held.set_param("p", q)
         x, y = rng.uniform(0, 5), rng.uniform(0, 5)
-        if x - q * y > 0:
+        g = x - q * y
+        if g > 0:
             continue
         f = held.rhs(0.0, [x, y, 0.0])[2]
-        # On the surface, to rounding: a residue of a few ulps under the root.
-        assert 0.0 <= f < 1e-6, (q, x, y, f)
+        on = x - g / (1 + q * q)
+        assert abs(f - 2.0 * on) < 1e-6, (q, x, y, f, 2.0 * on)
         read += 1
     assert read > 500
 
@@ -302,12 +319,25 @@ def test_a_power_is_refused_only_where_it_is_not_finite_on_the_surface(tmp_path)
     held.fill(0.0, [2.0, 1.0, 0.0])
     assert held.rhs(0.0, [1.0, 1.0, 0.0])[2] == 0.0
     held.set_param("p", -0.5)
-    with pytest.raises(SimulationError) as e:
-        held.rhs(0.0, [1.0, 1.0, 0.0])
-    assert e.value.code == "solver.branch_not_finite"
-    assert e.value.details["on_surface"] is False
+    for x in (1.0, 1.5):  # past the surface, and on it
+        with pytest.raises(SimulationError) as e:
+            held.rhs(0.0, [x, 1.0, 0.0])
+        assert e.value.code == "solver.branch_not_finite"
+        assert e.value.details["on_surface"] is False
     # On its own side it is today's, whatever p is.
     assert _same(held.rhs(0.0, [2.5, 1.0, 0.0]), held._live._eval_rhs(0.0, [2.5, 1.0, 0.0]))
+
+
+def test_a_derived_parameter_reads_its_branch(tmp_path):
+    """A switch on parameters alone, in a derived parameter: the parameter
+    follows its slot."""
+    model = _load(tmp_path, _net("kd", params="    5 kd if(p > 1, 2, 0.5)\n"))
+    held = _held(model)
+    assert [s.construct for s in held.slots] == ["compare"]
+    held.fill(0.0, [1.0, 1.0, 0.0])  # p = 0.5: the second branch
+    assert held.rhs(0.0, [1.0, 1.0, 0.0])[2] == 0.5
+    held.set_branches([1.0])
+    assert held.rhs(0.0, [1.0, 1.0, 0.0])[2] == 2.0
 
 
 # ─── The copy itself ─────────────────────────────────────────────────────────
