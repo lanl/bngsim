@@ -334,6 +334,17 @@ runs it right). bngsim refuses each of these on NFsim. Give the molecule one
 component for each bond (`A(b1,b2)` or `A(b,b)`), or write the component a rule
 binds free on its reactant (`A(b)`) to bind only a free one.
 
+**An unchanged reactant joined only by a dot.** In `F().G()` the dot says the
+two molecules are in one complex and names no bond between them. BioNetGen's
+network and `nf` run `A(s~0) + F().G() -> A(s~1) + F().G() k` once per complex
+that holds the pattern. RuleMonkey 3.14.1 never fires it, with no error: 4000 of
+4000 substrates were left at t = 2000 where the network leaves 2426. `rm`
+refuses a rule of two or more reactants where one is a pattern the rule does not
+modify and no bond of the pattern joins its molecules; `F(d!+).G()` and two
+bonded pairs with a dot between them are such patterns too. Write a bond between
+the molecules (`F(d!1).G(d!1)`), or run the model on `nf`. `rm` runs a dot
+pattern that the rule modifies, and one that is a rule's only reactant.
+
 **`TotalRate`.** The rate law gives the rule's whole rate, so no symmetry factor
 is applied. Two cautions: BioNetGen does not implement `TotalRate` for networks,
 so `generate_network` writes the law into the `.net` as an ordinary rate

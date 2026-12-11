@@ -164,6 +164,18 @@ Editable-build reminder:
 - Prefer the wheel smoke above as the packaging truth because it exercises the
   packaged `RuleMonkeySession` flow.
 
+Refusals that wait on an upstream fix. bngsim refuses, by name, rules the
+vendored RuleMonkey runs wrong, in `python/bngsim/_network_free_checks.py`. Each
+has a test that fails once RuleMonkey runs the rule right, which is when to drop
+the refusal:
+
+- A rule of two or more reactants, one of them a pattern the rule does not
+  change whose molecules no bond of the pattern joins (`F().G()`): 3.14.1 never
+  fires it (GH #2290). `refuse_rulemonkey_unbonded_context`;
+  `test_what_the_refusal_keeps_out` in
+  `test_rulemonkey_unbonded_context_reactant.py`. When it fails, drop the
+  refusal and move the fixture's pools into the test of what runs.
+
 ## Duplication Guardrails
 
 - `third_party/` is intentionally excluded from the vendored export.

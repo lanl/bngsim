@@ -67,6 +67,15 @@ where the network deletes that molecule and makes the bond. RuleMonkey 3.14.1
 refuses such a species or pattern when it reads the XML, stops the run at a
 firing that makes a second bond, and runs the deletion.
 
+A rule of two or more reactants is refused on RuleMonkey where one of them is a
+pattern the rule does not change whose molecules no bond of the pattern joins
+(``A(s~0) + F().G() -> A(s~1) + F().G()``, :func:`unbonded_context_reactants`).
+RuleMonkey 3.14.1 never fires such a rule and says nothing, where BioNetGen's
+network and NFsim run it once per complex that holds the pattern. The same
+pattern runs where the rule changes it, where a bond of the pattern joins its
+molecules, and as the only reactant. Drop this refusal when the vendored
+RuleMonkey fires the rule.
+
 A rate law of two local-function tags (``f(x,y)``, and ``fA(x)*fB(y)``,
 which BNG2.pl writes the same way) is not checked here. RuleMonkey 3.14.1
 splits one into a factor for each place a tag sits and runs it at the
@@ -483,6 +492,78 @@ def refuse_rulemonkey_compartments(xml_path: str | Path) -> None:
         + ". It does not scale rates by compartment volume or keep molecules in their "
         "compartments, so the rates would be wrong. Simulate it with method='ode' or "
         "method='ssa' on the generated network."
+    )
+
+
+def _joined_by_its_bonds(pattern: ET.Element) -> bool:
+    """Whether the bonds *pattern* names join its molecules into one piece. A
+    site bound to anything (``!+``) is no bond of the pattern."""
+    owner = {}
+    for index, mol in enumerate(
+        m for ml in _children(pattern, "ListOfMolecules") for m in _children(ml, "Molecule")
+    ):
+        owner[mol.get("id") or ""] = index
+        for el in mol.iter():
+            owner[el.get("id") or ""] = index
+    count = len(set(owner.values()))
+    piece = list(range(count))
+
+    def find(i: int) -> int:
+        while piece[i] != i:
+            i = piece[i]
+        return i
+
+    for bl in _children(pattern, "ListOfBonds"):
+        for bond in _children(bl, "Bond"):
+            ends = [owner.get(bond.get(end) or "") for end in ("site1", "site2")]
+            if ends[0] is not None and ends[1] is not None:
+                piece[find(ends[0])] = find(ends[1])
+    return len({find(i) for i in range(count)}) <= 1
+
+
+def unbonded_context_reactants(xml_path: str | Path) -> list[str]:
+    """The names of the rules in *xml_path* with two or more reactants, one of
+    them a pattern the rule does not change whose molecules no bond of the
+    pattern joins: ``F().G()``, ``F(d!+).G()``, or two bonded pairs with a dot
+    between them. RuleMonkey 3.14.1 never fires such a rule. Empty when the file
+    cannot be parsed."""
+    root = _parse(xml_path)
+    if root is None:
+        return []
+    out = []
+    for rule in root.iter():
+        if _local(rule.tag) != "ReactionRule":
+            continue
+        patterns = [
+            pattern
+            for lst in _children(rule, "ListOfReactantPatterns")
+            for pattern in _children(lst, "ReactantPattern")
+        ]
+        if len(patterns) < 2:
+            continue
+        operated = _operated_ids(rule)
+        if any(
+            not _names(operated, pattern.get("id") or "") and not _joined_by_its_bonds(pattern)
+            for pattern in patterns
+        ):
+            out.append(_rule_name(rule))
+    return _unique(out)
+
+
+def refuse_rulemonkey_unbonded_context(xml_path: str | Path) -> None:
+    """Raise :class:`ModelError` if *xml_path* has a rule RuleMonkey would never
+    fire (:func:`unbonded_context_reactants`)."""
+    found = unbonded_context_reactants(xml_path)
+    if not found:
+        return
+    raise ModelError(
+        "RuleMonkey (method='rm' / 'nf_exact') cannot run a rule of two or more reactants "
+        "where one is a pattern the rule does not change whose molecules no bond of the "
+        "pattern joins, such as F().G(): rules "
+        + ", ".join(f"'{n}'" for n in found)
+        + ". RuleMonkey never fires such a rule, where BioNetGen runs it once per complex "
+        "that holds the pattern. The rule runs with the pattern's molecules joined by a "
+        "bond (F(d!1).G(d!1)), and on method='nf', 'ode' or 'ssa'."
     )
 
 

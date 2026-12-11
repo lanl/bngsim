@@ -1,0 +1,84 @@
+# Rules method="rm" is refused (bngsim issue #2290): two reactants, one of
+# them a pattern the rule does not change whose molecules no bond of the
+# pattern joins (F().G()). RuleMonkey 3.14.1 never fires such a rule.
+#
+# Each pool: X0 substrates and E0 catalyst complexes F.G.F.G, each rule at k per
+# substrate and catalyst complex, since BioNetGen counts a reactant a rule does
+# not change once per complex. The network leaves X0*exp(-k*E0*t) = 2426.1 of
+# each substrate at t = 2000.
+begin model
+begin parameters
+  k   2.5e-5
+  X0  4000
+  E0  10
+end parameters
+begin molecule types
+  A1(s~0~1)
+  F1(d,e)
+  G1(d)
+  A2(s~0~1)
+  F2(d,e)
+  G2(d)
+  A3(s~0~1)
+  F3(d,e)
+  G3(d)
+  A4(s~0~1)
+  F4(d,e)
+  G4(d)
+  A5(s~0~1)
+  F5(d,e)
+  G5(d)
+  A6(s~0~1)
+  F6(d,e)
+  G6(d)
+  A7(s~0~1)
+  F7(d,e)
+  G7(d)
+end molecule types
+begin seed species
+  A1(s~0)  X0
+  F1(d!1,e!2).G1(d!1).F1(d!3,e!2).G1(d!3)  E0
+  A2(s~0)  X0
+  F2(d!1,e!2).G2(d!1).F2(d!3,e!2).G2(d!3)  E0
+  A3(s~0)  X0
+  F3(d!1,e!2).G3(d!1).F3(d!3,e!2).G3(d!3)  E0
+  A4(s~0)  X0
+  F4(d!1,e!2).G4(d!1).F4(d!3,e!2).G4(d!3)  E0
+  A5(s~0)  X0
+  F5(d!1,e!2).G5(d!1).F5(d!3,e!2).G5(d!3)  E0
+  A6(s~0)  X0
+  F6(d!1,e!2).G6(d!1).F6(d!3,e!2).G6(d!3)  E0
+  A7(s~0)  X0
+  F7(d!1,e!2).G7(d!1).F7(d!3,e!2).G7(d!3)  E0
+end seed species
+begin observables
+  Molecules Dot        A1(s~0)
+  Molecules DotFirst   A2(s~0)
+  Molecules DotSame    A3(s~0)
+  Molecules DotBound   A4(s~0)
+  Molecules DotParts   A5(s~0)
+  Molecules DotDelete  A6(s~0)
+  Molecules DotFn      A7(s~0)
+end observables
+begin functions
+  fg() = k
+end functions
+begin reaction rules
+  # The pattern of the issue: two molecules of one complex, no bond named.
+  R_dot:        A1(s~0) + F1().G1() -> A1(s~1) + F1().G1() k
+  # The same pattern written first.
+  R_dot_first:  F2().G2() + A2(s~0) -> F2().G2() + A2(s~1) k
+  # Two molecules of one type.
+  R_dot_same:   A3(s~0) + F3().F3() -> A3(s~1) + F3().F3() k
+  # A bound site on one of them, to anything: still no bond between the two.
+  R_dot_bound:  A4(s~0) + F4(d!+).G4() -> A4(s~1) + F4(d!+).G4() k
+  # Two bonded pairs with a dot between the pairs.
+  R_dot_parts:  A5(s~0) + F5(d!1).G5(d!1).F5(d!2).G5(d!2) -> A5(s~1) + F5(d!1).G5(d!1).F5(d!2).G5(d!2) k
+  # The other reactant deleted, not changed in place.
+  R_dot_delete: A6(s~0) + F6().G6() -> F6().G6() k
+  # A function rate of no argument.
+  R_dot_fn:     A7(s~0) + F7().G7() -> A7(s~1) + F7().G7() fg()
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()
