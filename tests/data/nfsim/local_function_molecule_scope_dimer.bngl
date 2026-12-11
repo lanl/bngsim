@@ -7,11 +7,13 @@
 #
 # NFsim evaluates every local function once per complex when setup ends and
 # when a parameter changes (System::evaluateAllLocalFunctions), on the first
-# molecule it finds. A function read only with molecule scope was evaluated
-# on that one A, so the other A kept the rates it had. f also reads Obs_Src,
+# molecule it finds. A function read only with molecule scope is evaluated on
+# that one A, so the other A keeps the rates it had. On main NFsim marked f as
+# read with species scope by mistake (RuleWorld/nfsim#173), which reached both
+# A's. With that marking fixed and the refresh not: f also reads Obs_Src,
 # which no rule changes, and the rates computed before setup counted it were
-# 0: the rule ran at half its rate from the start. After set_param('k') the
-# other A kept the old k.
+# 0, so the rule ran at half its rate from the start; after set_param('k')
+# the other A kept the old k.
 begin model
 begin parameters
  k 0.1

@@ -7,11 +7,11 @@
     "local_origin_remote": "https://github.com/RuleWorld/nfsim.git",
     "fork_remote": null,
     "branch_or_ref": "bngsim/vendor",
-    "commit": "8ca8b64efe6daf4b212638583d1a6b347f46bd7e",
+    "commit": "76cedc28782ba029d128ad94bd5f17f4002ad855",
     "base_ref": "origin/master",
     "base_commit": "1a54f38701ab2213de831f9ba272cbb14f7c371f"
   },
-  "imported_at_utc": "2026-12-11T14:46:42+00:00",
+  "imported_at_utc": "2026-12-11T16:00:20+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -342,10 +342,10 @@
     {
       "topic": "bngsim/carry-evaluate-molecule-scope-on-every-molecule",
       "kind": "local",
-      "status": "Evaluate a local function no rule reads with species scope on every molecule of a complex in System::evaluateAllLocalFunctions(), which setup and updateSystemWithNewParameters() rely on. It evaluated each function once per complex, on the first molecule it found, so for a function read with molecule scope only that one molecule's rates were updated: for A(d!1)%x.A(d!1) -> 0 at f(x) = k*(1+3*Am1(x)), set_param('k') mid-run left D00 11 standard errors high, and a factor reading an observable no rule changes halved the rule from the start (GH #519). The marking of species-scope functions hid it for a function read at a rate law's argument 0 until bngsim/carry-species-scope-marking. Upstream master (1c45c85) evaluates the same way; keep it on a refresh until upstream changes that.",
+      "status": "Evaluate a local function no rule reads with species scope on every molecule of a complex where NFsim refreshes local functions by evaluating one molecule: System::evaluateAllLocalFunctions(), at the end of setup and after a parameter changes, and ReactionClass::fire() without complex bookkeeping. For a function read with molecule scope only, that updated the one molecule's rates and no other. The marking that bngsim/carry-species-scope-marking fixes marked nearly every function as read with species scope, which hid this on main; with that carry alone, set_param('k') on a molecule-scope homodimer left D00 11 standard errors high, a factor reading an observable no rule changes halved the rule, and a B flip without complex bookkeeping left the A that reads it stale (373 A's left where the network leaves 228; GH #519). Upstream master (1c45c85) refreshes the same way; keep it on a refresh until upstream changes that.",
       "commits": [
         {
-          "commit": "c99689631169a69be741dfecae25e9a97d1fd093",
+          "commit": "750ba6137259097ae2b04592135d57bae66743b6",
           "summary": "bngsim: evaluate a molecule-scope function on every molecule of a complex"
         }
       ]
@@ -356,7 +356,7 @@
       "status": "Mark each local function a rate law reads with species scope, so NFsim keeps its value current on its species. CompositeFunction::addTypeIMoleculeDependency marked the function read at argument 0, since it took refLfScopes[r], the index of the argument reference r reads, for a scope. A rate law that read one function with species scope and one with molecule scope, the molecule-scope argument first, as in %x::R(a!1).C(r!1,p~u)%y -> ... f(x)*g(y), went stale and fired at a fraction of its rate with no error (GH #519; RuleWorld/nfsim#173). Ported from upstream e4afcfe (RuleWorld/nfsim#174), which does not apply to this base as it stands. Drop it when the base reaches e4afcfe.",
       "commits": [
         {
-          "commit": "8ca8b64efe6daf4b212638583d1a6b347f46bd7e",
+          "commit": "76cedc28782ba029d128ad94bd5f17f4002ad855",
           "summary": "bngsim: mark the local function a rate law reads with species scope"
         }
       ]

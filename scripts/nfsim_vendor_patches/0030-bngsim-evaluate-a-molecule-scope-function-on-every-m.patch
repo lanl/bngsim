@@ -1,34 +1,69 @@
-From c99689631169a69be741dfecae25e9a97d1fd093 Mon Sep 17 00:00:00 2001
+From 750ba6137259097ae2b04592135d57bae66743b6 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 07:46:29 -0700
 Subject: [PATCH] bngsim: evaluate a molecule-scope function on every molecule
  of a complex
 
-System::evaluateAllLocalFunctions() evaluates each local function once
-per complex, on the first molecule it finds, with species scope. For a
+NFsim refreshes local functions in two places by evaluating each one on
+a single molecule of a complex, with species scope:
+System::evaluateAllLocalFunctions(), at the end of setup and after a
+parameter changes, and ReactionClass::fire() without complex
+bookkeeping, on one molecule of each connected set of products. For a
 function read with species scope that sets its value on every molecule
 of the complex that keeps it, and updates the rates those molecules
 feed. For a function read with molecule scope only, the evaluation
 falls back to the one molecule it is made on, so every other molecule
 of the complex kept the rates it had.
 
-Setup and updateSystemWithNewParameters() both rely on this pass. A
-rate computed before setup had counted the observables, or before a
-parameter changed, stayed as it was on every molecule but one per
-complex. For A(d!1)%x.A(d!1) -> 0 at f(x) = k*(1+3*Am1(x)) on dimers,
-changing k from 0.1 to 0.2 at t = 1 left D00 at 775 at t = 2 (20
-seeds), where exp(-0.3)*1000 = 740.8; a factor that reads an
-observable no rule changes, Obs_Src = Src(), halved the rule from the
-start. The marking of species-scope functions hid this for any
-function read at a rate law's argument 0, since it marked those
-whatever their scope (RuleWorld/nfsim#173).
+The marking that RuleWorld/nfsim#173 fixes marked any function read at a
+rate law's argument 0 as read with species scope, whatever its scope,
+and that hid this in nearly every model. With the marking fixed alone:
+- For A(d!1)%x.A(d!1) -> 0 at f(x) = k*(1+3*Am1(x)) on dimers, changing
+  k from 0.1 to 0.2 at t = 1 left D00 at 775 at t = 2 (20 seeds), where
+  exp(-0.3)*1000 = 740.8; a factor that reads an observable no rule
+  changes, Obs_Src = Src(), halved the rule from the start.
+- For A(b!1,c~0)%x.B(a!1) -> A(b!1,c~1)%x.B(a!1) at f(x) = 1+BP(x),
+  with BP = A(b!1).B(a!1,s~P) and B(s~U) <-> B(s~P), run without
+  complex bookkeeping, 373 of 1000 A's were left at t = 1 where the
+  network leaves 228: a B that flips refreshes its own molecule, not
+  the A that reads it.
 
 Evaluate a function no rule reads with species scope on each molecule
-of the complex. Upstream master (1c45c85) evaluates the same way.
+of the complex, in both places. LocalFunction::evaluateOn(Complex *),
+which fire() uses with complex bookkeeping, already does.
+Molecule::updateTypeIIFunctions() has the same one-molecule form but
+nothing calls it. Upstream master (1c45c85) refreshes the same way.
 ---
- src/NFcore/system.cpp | 17 ++++++++++++++---
- 1 file changed, 14 insertions(+), 3 deletions(-)
+ src/NFcore/reactionClass.cpp | 15 +++++++++++++--
+ src/NFcore/system.cpp        | 17 ++++++++++++++---
+ 2 files changed, 27 insertions(+), 5 deletions(-)
 
+diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
+index 709a9bd..0de3edd 100755
+--- a/src/NFcore/reactionClass.cpp
++++ b/src/NFcore/reactionClass.cpp
+@@ -728,8 +728,19 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 				// evaluate typeII local functions on this connected set
+ 				for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
+ 					MoleculeType * mt = *typeII_iter;
+-					for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++)
+-						mt->getTypeIILocalFunction(i)->evaluateOn( mol, LocalFunction::SPECIES );
++					for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++) {
++						LocalFunction * lf = mt->getTypeIILocalFunction(i);
++						if ( lf->getEvaluateComplexScope() ) {
++							lf->evaluateOn( mol, LocalFunction::SPECIES );
++						} else {
++							// Read with molecule scope only: evaluated on mol
++							// alone, the other molecules of the set kept their
++							// rates. The branch above gets the same from
++							// LocalFunction::evaluateOn(Complex *).
++							for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
++								lf->evaluateOn( *cm, LocalFunction::MOLECULE );
++						}
++					}
+ 				}
+ 			}
+ 		}
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
 index 16cce16..9199204 100644
 --- a/src/NFcore/system.cpp

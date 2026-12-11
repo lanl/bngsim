@@ -713,21 +713,22 @@ CARRY_QUEUE = (
         "kind": "local",
         "status": (
             "Evaluate a local function no rule reads with species scope on every "
-            "molecule of a complex in System::evaluateAllLocalFunctions(), which setup "
-            "and updateSystemWithNewParameters() rely on. It evaluated each function "
-            "once per complex, on the first molecule it found, so for a function read "
-            "with molecule scope only that one molecule's rates were updated: for "
-            "A(d!1)%x.A(d!1) -> 0 at f(x) = k*(1+3*Am1(x)), set_param('k') mid-run left "
-            "D00 11 standard errors high, and a factor reading an observable no rule "
-            "changes halved the rule from the start (GH #519). The marking of "
-            "species-scope functions hid it for a function read at a rate law's "
-            "argument 0 until bngsim/carry-species-scope-marking. Upstream master "
-            "(1c45c85) evaluates the same way; keep it on a refresh until upstream "
-            "changes that."
+            "molecule of a complex where NFsim refreshes local functions by evaluating "
+            "one molecule: System::evaluateAllLocalFunctions(), at the end of setup and "
+            "after a parameter changes, and ReactionClass::fire() without complex "
+            "bookkeeping. For a function read with molecule scope only, that updated "
+            "the one molecule's rates and no other. The marking that "
+            "bngsim/carry-species-scope-marking fixes marked nearly every function as "
+            "read with species scope, which hid this on main; with that carry alone, "
+            "set_param('k') on a molecule-scope homodimer left D00 11 standard errors "
+            "high, a factor reading an observable no rule changes halved the rule, and a "
+            "B flip without complex bookkeeping left the A that reads it stale (373 A's "
+            "left where the network leaves 228; GH #519). Upstream master (1c45c85) "
+            "refreshes the same way; keep it on a refresh until upstream changes that."
         ),
         "commits": [
             {
-                "commit": "c99689631169a69be741dfecae25e9a97d1fd093",
+                "commit": "750ba6137259097ae2b04592135d57bae66743b6",
                 "summary": (
                     "bngsim: evaluate a molecule-scope function on every molecule of a complex"
                 ),
@@ -752,7 +753,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "8ca8b64efe6daf4b212638583d1a6b347f46bd7e",
+                "commit": "76cedc28782ba029d128ad94bd5f17f4002ad855",
                 "summary": "bngsim: mark the local function a rate law reads with species scope",
             },
         ],
