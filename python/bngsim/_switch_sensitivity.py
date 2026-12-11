@@ -1085,10 +1085,20 @@ def _clock_affine_threshold(atom: str, clock_symbols: AbstractSet[str]) -> tuple
         t = sp.Symbol(_CLOCK_SOLVE_SYMBOL)
         if t not in expr.free_symbols:
             return None
+        if any(t in pw.free_symbols for pw in expr.atoms(sp.Piecewise)):
+            # A step in the clock is not affine in it: its derivative is 0 on each
+            # side, so -b/a still reads the clock, declined below after a simplify
+            # that folds every if() in it (seconds at 4 if()s, issue #2281).
+            return None
         a = sp.diff(expr, t)
         if t in a.free_symbols or a == 0:
             return None  # not linear in the clock, or no crossing
-        threshold = sp.simplify(-(expr - a * t) / a)
+        solved = -(expr - a * t) / a
+        from bngsim._jacobian import PIECEWISE_FOLD_MAX_BRANCHES, piecewise_fold_branches
+
+        if piecewise_fold_branches(solved) > PIECEWISE_FOLD_MAX_BRANCHES:
+            return None  # simplify folds every if() in it, combination by combination
+        threshold = sp.simplify(solved)
         if t in threshold.free_symbols:  # pragma: no cover - implied by linearity
             return None
         text = dealias(str(threshold).replace("**", "^"))
@@ -7313,6 +7323,10 @@ def _periodic_shape(flat, params, constants, scope) -> tuple | None:
         return _shape_of(expr, t, values)
     # Each branch a shape of its own, kept where its guard selects it: the
     # crossings at a guard's own edges are the guard's, a condition of its own.
+    from bngsim._jacobian import PIECEWISE_FOLD_MAX_BRANCHES, piecewise_fold_branches
+
+    if piecewise_fold_branches(expr) > PIECEWISE_FOLD_MAX_BRANCHES:
+        return None  # the fold takes every combination of the if()s' branches
     folded = sp.piecewise_fold(expr)
     if not isinstance(folded, sp.Piecewise):
         return None

@@ -54,6 +54,7 @@ from bngsim._expr_sympy import (
     SYMPY_FUNC_TO_C,
     SYMPY_FUNC_TO_EXPRTK,
     TIME_SYM,
+    NoSymPyForm,
     emit_sympy_c,
     emit_sympy_exprtk,
     parse_to_sympy,
@@ -501,6 +502,48 @@ _EMPTY_CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(\s*\)")
 # ─── SymPy helper constructors used by bngsim._expr_sympy ──────────────────
 
 
+#: The most branches :func:`piecewise_fold_branches` lets ``piecewise_fold`` build.
+#: The fold of a sum or product takes every combination of its terms' branches,
+#: so ``if(t > a, 1, 0) + if(t > b, 1, 0) + ...`` over 52 terms is 2^52 branches
+#: and never returns (BIOMD0000000988). A site past this declines its sympy form.
+PIECEWISE_FOLD_MAX_BRANCHES = 64
+
+
+def piecewise_fold_branches(expr, limit: int = PIECEWISE_FOLD_MAX_BRANCHES) -> int:
+    """How many branches ``piecewise_fold(expr)`` would build before it prunes
+    any, as sympy folds: a ``Piecewise``'s are the sum of its values' (a condition
+    holds no ``Piecewise`` there), any other node's the product of its
+    arguments'. Counts above ``limit`` are held at ``limit + 1``, which is what
+    it returns past the limit. Walked without a Python frame per level: an
+    ``if()`` chain can be 1000 links deep (issue #1814)."""
+    import sympy as sp
+
+    if not isinstance(expr, sp.Basic):
+        return 1
+    over = limit + 1
+    memo: dict = {}
+    stack: list = [(expr, False)]
+    while stack:
+        e, ready = stack.pop()
+        if e in memo:
+            continue
+        if not ready:
+            stack.append((e, True))
+            stack.extend((a, False) for a in e.args if a not in memo)
+            continue
+        if isinstance(e, sp.Piecewise):
+            # each pair is an ExprCondPair: its count is its value's times its condition's
+            n = sum(memo[pair] for pair in e.args)
+        else:
+            n = 1
+            for a in e.args:
+                n *= memo[a]
+                if n > limit:
+                    break
+        memo[e] = min(n, over)
+    return memo[expr]
+
+
 _piecewise_of_if_cache: dict = {}
 
 
@@ -552,6 +595,12 @@ def _piecewise_of_if(sp):
         return cond.xreplace({r: r.canonical for r in cond.atoms(Relational)})
 
     def _without_piecewise(cond):
+        # sympy folds the condition itself if this hands it back, so a fold too
+        # large to build declines the whole form instead.
+        if piecewise_fold_branches(cond) > PIECEWISE_FOLD_MAX_BRANCHES:
+            raise NoSymPyForm(
+                f"a condition whose if() fold has more than {PIECEWISE_FOLD_MAX_BRANCHES} branches"
+            )
         folded = piecewise_fold(cond)
         if not isinstance(folded, sp.Piecewise):
             return folded
