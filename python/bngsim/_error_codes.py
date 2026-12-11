@@ -403,6 +403,16 @@ _CODES = (
         "trust the tighter run.",
     ),
     ErrorCode(
+        "solver.branch_not_finite",
+        "SimulationError",
+        "A rate law's branch was held past the surface where its switch flips, and that "
+        "branch is not finite on the surface (a log or a negative power of what reaches "
+        "0 there), so it was refused by name.",
+        "Read the message: it names the switch, the side held and the operation that is "
+        "not finite. Write the rate law so the branch is finite on its surface, or keep "
+        "the state off that surface.",
+    ),
+    ErrorCode(
         "solver.error_test_failure",
         "SimulationError",
         "The ODE solver failed its error test repeatedly at one time, often at a jump "

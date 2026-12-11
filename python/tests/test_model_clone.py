@@ -25,6 +25,8 @@ class of regression this file is meant to catch.
     `pending_sens_seed`     — `test_clone_carries_pending_sensitivity_seed`
   * `baseline_sens_seed`    — `test_clone_carries_baseline_sensitivity_seed`
   * `ic_baseline_saved`     — `test_clone_carries_ic_baseline_saved`
+  * `branch_params` +
+    `probe_ids`             — `test_clone_carries_branch_slots_and_probes`
 
 `SharedModelData` (model_impl.hpp:32-64) is shared via `shared_ptr<const>`
 post-build; clones share the pointer, so the only correctness assertion
@@ -557,3 +559,36 @@ def test_clone_carries_ic_baseline_saved():
     assert saved.get_concentration("S") == 42.0
     # ...and the fresh clone taken before the save is unaffected either way.
     assert fresh.ic_baseline_saved is False
+
+
+# ─── Branch slots and probes (issue #2051) ──────────────────────────────────
+
+
+def test_clone_carries_branch_slots_and_probes():
+    """A clone of a held copy keeps its branch slots, their values and the
+    texts they replace, and its probes, compiled in its own evaluator.
+    Covers: branch_params, probe_ids."""
+    b = ModelBuilder()
+    b.add_parameter("c", 1.5)
+    s_idx = b.add_species("S", 1.0)
+    b.add_observable("Sobs", [(s_idx, 1.0)])
+    b.add_function("rate_fn", "if(Sobs > c, 2, 0.25)")
+    b.add_parameter("rate_fn", 0.0)
+    b.add_reaction([], [s_idx], "functional", "rate_fn")
+    core = b.build()
+
+    held = core._held_copy(["slot0"], [("rate_fn", "if(slot0, 2, 0.25)")], [])
+    held._set_branch_values([1.0])
+    held._set_probes(["if(Sobs > c, 1, 0)", "Sobs - c"])
+    clone = held.clone()
+    assert clone._branch_values == [1.0]
+    # The slot is read: S = 1 < c, but the held branch is the first.
+    assert clone._eval_rhs(0.0, [1.0]) == [2.0]
+    assert clone._evaluate_probes(0.0, [3.0]) == [1.0, 1.5]
+    # Independent of the copy it came from.
+    clone._set_branch_values([0.0])
+    assert held._branch_values == [1.0]
+    assert held._eval_rhs(0.0, [1.0]) == [2.0]
+    assert clone._eval_rhs(0.0, [1.0]) == [0.25]
+    # A plain model has neither.
+    assert core.clone()._branch_values == []

@@ -383,6 +383,13 @@ Raised as `SimulationError`. The ODE run stepped across a pole of a rate law, wh
 
 Read the message: it names the rate law, its denominator and the time. Keep the species it reads nonnegative, or write the law so it is defined where its denominator is 0. A long step can also jump a pole that the solution never reaches. Where a run is refused at one tolerance and runs at a tighter one, trust the tighter run.
 
+(code-solver-branch-not-finite)=
+### `solver.branch_not_finite`
+
+Raised as `SimulationError`. A rate law's branch was held past the surface where its switch flips, and that branch is not finite on the surface (a log or a negative power of what reaches 0 there), so it was refused by name.
+
+Read the message: it names the switch, the side held and the operation that is not finite. Write the rate law so the branch is finite on its surface, or keep the state off that surface.
+
 (code-solver-error-test-failure)=
 ### `solver.error_test_failure`
 

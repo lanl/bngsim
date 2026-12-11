@@ -91,15 +91,28 @@ def _y(sim):
     return np.asarray(r.species)
 
 
-@pytest.mark.parametrize("n", [12, 18, 30])
+@pytest.mark.parametrize("n", [12, 18, 30, 40])
 def test_the_issues_model_builds_in_milliseconds_and_runs_as_fd(n):
     """Main took 3.1 s at 12 rules and 57 s at 18 (30 was not measured; 22 took
-    110 s)."""
+    110 s).
+
+    The default backend compiles the right-hand side (#2167), and the first
+    build of a text compiles it and loads the library, 0.2–0.3 s here: the
+    clock read 4.3 s at 30 rules on a CI Mac. The finite-difference twin is
+    built first, so the clock times the derivation and not the compile. The
+    twin derives nothing: a twin that did would warm the derivation's caches,
+    and a model that no longer declines would build inside the limit (1.2 s at
+    12 rules, 4.1 s cold).
+
+    The decision itself is linear in the depth, 15 ms at 30 rules and 18 ms at
+    40. The fold cap's first check of an inlined function (#2281) walked each
+    path to a shared node, 1.6x the time a rule: 0.13 s at 30 rules, which no
+    clock here would catch, and about 5 s at 40."""
+    _fd_model, fd, _ = _built(n, jacobian="fd")
     model, sim, built = _built(n)
     assert built < 2.0, built
     assert model.analytical_jacobian_decline["kind"] == "written_out"
     assert "written out" in model.analytical_jacobian_status
-    _fd_model, fd, _ = _built(n, jacobian="fd")
     np.testing.assert_array_equal(_y(sim), _y(fd))
 
 

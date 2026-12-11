@@ -632,6 +632,60 @@ def warm(case: Case, row: tuple = (), options: Options | None = None) -> None:
 # ── The spec against the text ───────────────────────────────────────────────
 
 
+def spec_states(
+    case: Case, values: dict[str, float], model: bngsim.Model, where: str, problems: list[str]
+) -> list[tuple[float, np.ndarray]] | None:
+    """The states a plain run of ``model`` at ``values`` passes through, as
+    ``(t, species)``: a state either side of every crossing the reference
+    gives, and one between each pair. ``None``, with the problem added, where
+    the run fails. :func:`check_spec` reads its flows there, and the held
+    copy's check (``parity_checks/branch_vector``) reads its own. ``where``
+    names the row in a problem."""
+    window = case.window(values)
+    try:
+        crossings = case.reference.crossings(values, window)
+    except Exception as e:  # noqa: BLE001 - a reference that cannot say is a problem too
+        problems.append(f"{where}: the reference gives no crossings: {_first_line(e)}")
+        crossings = ()
+    request = Offset(SPEC_POINTS, shift=SPEC_SHIFT).request(window, crossings)
+    # A state between each pair of crossings too, so a pulse narrower than
+    # the offsets (#1779's sawtooth, 1e-3 wide) is seen inside.
+    inner = sorted(float(c) for c in crossings)
+    mids = {(a + b) / 2 for a, b in zip(inner, inner[1:], strict=False) if b > a}
+    request["sample_times"] = sorted(set(request["sample_times"]) | mids)
+    # Only the states are read, so what the run warns of (a late switch's
+    # round-off steps, #1836) is not the check's to report.
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = bngsim.Simulator(model, method="ode").run(
+                t_span=window,
+                rtol=SPEC_RTOL,
+                atol=SPEC_RTOL * 1e-2,
+                timeout=case.timeout,
+                **request,
+            )
+    except bngsim.BngsimError as e:
+        problems.append(f"{where}: the plain run the check reads failed: {_first_line(e)}")
+        return None
+    return list(zip(np.asarray(res.time, float), np.asarray(res.species, float), strict=True))
+
+
+def spec_settings(spec, values: dict[str, float]) -> list[dict[str, float]]:
+    """A row's values, then the values ``SPEC_FACTORS`` moves each of the
+    spec's parameters to, as :func:`check_spec` reads the flows at."""
+    return [values] + [
+        {
+            **values,
+            **{
+                q: values[q] * SPEC_FACTORS[(i + j) % len(SPEC_FACTORS)]
+                for j, q in enumerate(spec.params)
+            },
+        }
+        for i in range(len(SPEC_FACTORS))
+    ]
+
+
 def check_spec(case: Case) -> list[str]:
     """Where the case's spec and its model text disagree; [] when they agree.
 
@@ -662,46 +716,10 @@ def check_spec(case: Case) -> list[str]:
             problems.append(
                 f"{where}: the model starts at {start.tolist()}, the spec at {want.tolist()}"
             )
-        window = case.window(values)
-        try:
-            crossings = case.reference.crossings(values, window)
-        except Exception as e:  # noqa: BLE001 - a reference that cannot say is a problem too
-            problems.append(f"{where}: the reference gives no crossings: {_first_line(e)}")
-            crossings = ()
-        request = Offset(SPEC_POINTS, shift=SPEC_SHIFT).request(window, crossings)
-        # A state between each pair of crossings too, so a pulse narrower than
-        # the offsets (#1779's sawtooth, 1e-3 wide) is seen inside.
-        inner = sorted(float(c) for c in crossings)
-        mids = {(a + b) / 2 for a, b in zip(inner, inner[1:], strict=False) if b > a}
-        request["sample_times"] = sorted(set(request["sample_times"]) | mids)
-        # Only the states are read, so what the run warns of (a late switch's
-        # round-off steps, #1836) is not the check's to report.
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                res = bngsim.Simulator(model, method="ode").run(
-                    t_span=window,
-                    rtol=SPEC_RTOL,
-                    atol=SPEC_RTOL * 1e-2,
-                    timeout=case.timeout,
-                    **request,
-                )
-        except bngsim.BngsimError as e:
-            problems.append(f"{where}: the plain run the check reads failed: {_first_line(e)}")
+        states = spec_states(case, values, model, where, problems)
+        if states is None:
             continue
-        states = list(
-            zip(np.asarray(res.time, float), np.asarray(res.species, float), strict=True)
-        )
-        settings = [values] + [
-            {
-                **values,
-                **{
-                    q: values[q] * SPEC_FACTORS[(i + j) % len(SPEC_FACTORS)]
-                    for j, q in enumerate(spec.params)
-                },
-            }
-            for i in range(len(SPEC_FACTORS))
-        ]
+        settings = spec_settings(spec, values)
         for k, at in enumerate(settings):
             for q, v in at.items():
                 model.set_param(q, v)
