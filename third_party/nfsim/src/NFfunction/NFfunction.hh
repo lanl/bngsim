@@ -19,6 +19,12 @@ double tfun_interpolate_value(
 	const std::string &method,
 	double x);
 
+// Normalize BioNetGen's zero-argument time aliases to the parser variable
+// bound to System::current_time.  Generic functions do not carry an explicit
+// XML Time reference, so this keeps time() usable in their expressions.
+std::string normalizeTimeExpression(const std::string &expression);
+bool containsTimeExpression(const std::string &expression);
+
 namespace NFcore {
 
 	class System;
@@ -320,6 +326,9 @@ namespace NFcore {
 
 			double getValue(Molecule *m, int scope);
 			double evaluateOn(Molecule *m, int scope);
+			// evaluates a species-scoped local function on a connected component
+			// that was already traversed by the caller
+			double evaluateOn(Molecule *m, const list <Molecule *> &members);
 			// this version evaluates local fcn on a complex with SPECIES scope
 			double evaluateOn(Complex *c);
 

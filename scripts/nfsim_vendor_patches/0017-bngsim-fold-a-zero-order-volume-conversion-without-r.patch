@@ -1,7 +1,7 @@
-From 36092b2eaa676794bce8b2beb163c284e56694b4 Mon Sep 17 00:00:00 2001
+From 9a70fb7e277922126ba6de88f3b2588a0f8e344f Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <bill.hlavacek@gmail.com>
 Date: Thu, 15 Oct 2026 12:54:19 -0600
-Subject: [PATCH 17/18] bngsim: fold a zero-order volume conversion without
+Subject: [PATCH] bngsim: fold a zero-order volume conversion without
  reapplying the symmetry factor
 
 NFinput folded a zero-order rule's volume conversion into its base rate
@@ -23,10 +23,10 @@ written another way. (bngsim issue #854)
  3 files changed, 17 insertions(+), 7 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index ce4c5db..95de483 100644
+index 1351eba..8456e9e 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -1308,11 +1308,11 @@ namespace NFcore
+@@ -1850,11 +1850,11 @@ namespace NFcore
  			string getName() const { return name; };
  			int getFireCounter() const { return fireCounter; };
  			double getBaseRate() const { return baseRate; };
@@ -40,10 +40,10 @@ index ce4c5db..95de483 100644
  
  			void setTraversalLimit(int limit) { this->traversalLimit = limit; };
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index 7114b7a..f90e705 100755
+index 524f7c5..d9b81e8 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
-@@ -349,6 +349,16 @@ void ReactionClass::setBaseRate(double newBaseRate,string newBaseRateName) {
+@@ -353,6 +353,16 @@ void ReactionClass::setBaseRate(double newBaseRate,string newBaseRateName) {
  };
  
  
@@ -61,10 +61,10 @@ index 7114b7a..f90e705 100755
  
  	if(!this->baseRateParameterName.empty()) {
 diff --git a/src/NFinput/NFinput.cpp b/src/NFinput/NFinput.cpp
-index bc0aff4..95b78ed 100644
+index 77a66d6..b16d76a 100644
 --- a/src/NFinput/NFinput.cpp
 +++ b/src/NFinput/NFinput.cpp
-@@ -2769,12 +2769,12 @@ bool NFinput::initReactionRulePermutation(
+@@ -2757,12 +2757,12 @@ bool NFinput::initReactionRulePermutation(
  						if (ts->getNreactants() == 0) {
  							r->volumeConversionFactor = volumeConversion;
  							if (r->getRxnType() != ReactionClass::OBS_DEPENDENT_RXN) {
@@ -84,5 +84,5 @@ index bc0aff4..95b78ed 100644
  						}
  
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

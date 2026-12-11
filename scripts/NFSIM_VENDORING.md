@@ -39,14 +39,18 @@ that checkout, so run the copy in the checkout you mean to change (GH #864).
   carries (selector/exception/build-safety); do not treat them as a new
   upstream retarget.
 - The current vendored source is based on upstream `origin/master` commit
-  `1a54f38701ab2213de831f9ba272cbb14f7c371f`, the merge of RuleWorld/nfsim `#92`.
-  That is deliberately not the `master` tip: the 160 commits that follow it are
-  upstream's Aug 29 – Sep 1 performance campaign, which is a separate refresh with
-  its own parity run (GH #519 tracks it), not a carry drop.
+  `9b00d42f734dcc3e695205600f12cae5b44d1daa`, the merge of RuleWorld/nfsim `#100`
+  on 2026-09-01, the last of upstream's Aug 29 – Sep 1 performance campaign
+  (`#93`–`#100`, 160 commits past the previous base, `1a54f387`, the merge of
+  `#92`). That refresh kept every carry, porting them onto the campaign's
+  selector and firing code, and was checked seed for seed against the build
+  before it on every corpus model that finishes on both, with complex
+  bookkeeping on and off (GH #519). The `master` past it, v2.0.0 and v2.0.1 included, is the next refresh,
+  the one that drops carries.
 - Vendoring metadata should record canonical upstream remote
   `https://github.com/RuleWorld/nfsim.git`.
 - Every carry in the queue is still live, because the base is still
-  `1a54f387`. Upstream v2.0.1 (`bc0a025a`, released 2026-11-25) holds its own
+  `9b00d42`, before v2.0.0. Upstream v2.0.1 (`bc0a025a`, released 2026-11-25) holds its own
   versions of most of them. "Upstream Status (v2.0.1)" below says which carries a
   refresh to it drops, which ones it changes, and which it keeps (GH #519). The
   earlier carries behind RuleWorld/nfsim PRs `#69`, `#70`, `#72`, `#73`, `#74`,
@@ -87,31 +91,36 @@ carry they replace.
 | 0003 TFUN comment lines | #150 → #153 | Drop. Upstream reads one point per line, skips `#` comments and blank lines, and refuses a line without exactly two numbers. |
 | 0008 composite reactant-count guard | #151 → #154 | Drop. #154 makes `CompositeFunction::evaluateOn` throw when a composite that reads `reactant_N()` is given no counts, the guard this carry adds. Only the message differs, and bngsim's output-column probe catches any exception. #154 also refuses at load a rate law that reads past its rule's reactants. |
 | 0013 zero-rate rules kept | #137 → #140 | Drop, and change the caller. Upstream has no `keepZeroRateReactions` flag. `NFinput::initializeFromXML` takes `changeableParameters` and keeps a zero-rate rule only when its own rate parameter is named there. `push_overrides_to_system` re-evaluates the whole XML parameter table and writes dependents such as `_rateLawN`, so the session has to pass every parameter name in the XML, not only the ones a user sets. A name left out is a silent no-op again. |
-| 0014, 0015, 0021 mu::Parser shim: `rint`, literals, bracket after a call | #152 → #155 | Rebase; don't drop. Upstream fixed the shim with code of its own. These carries (GH #771, #1013, #1415) forward the same behaviour to the single source `bngsim::expr_compat` (GH #49), so they should replace upstream's copies. #155 refuses a second statement by compiling the expression in brackets, which is broader than 0021's scan, so compare the two before choosing. |
+| 0014, 0015, 0021 mu::Parser shim: `rint`, literals, bracket after a call | #152 → #155 | Rebase; don't drop. Upstream fixed the shim with code of its own. These carries (GH #771, #1013, #1415) forward the same behavior to the single source `bngsim::expr_compat` (GH #49), so they should replace upstream's copies. #155 refuses a second statement by compiling the expression in brackets, which is broader than 0021's scan, so compare the two before choosing. |
 | 0016, 0017 zero-order rate through its volume conversion | #105 → #111 (in v2.0.0) | Drop. #111 makes a `set` reach a zero-order rule's rate, and `applyZeroOrderVolumeScaling` scales `baseRate` in place and keeps its parameter name, so the symmetry factor is applied once (0017). #105 stays open for a compartment's size, which still can't change after load. |
 | 0018 MM kcat and Km refreshed | #136 → #141 | Drop. |
 | 0020 time-indexed tables | #142 → #143 | Drop. Upstream covers `sim()`, `stepTo()` and `singleStep()`, and refuses a local-function rate law that reads a table of time. Its integration stops with `exit(1)` on a singular rate (two sites in `system.cpp`); see the exit→throw note below the table. |
-| 0022 whole-species deletion and MatchOnce counted once per complex | #148 → #149 | Drop, and close one gap first. Upstream also counts MatchOnce across the permutations of a symmetric reaction centre and over a disjoint pattern's clones. An MM rule that picks a complex holding two or more matches stops with `exit(1)` in `ReactionClass::fire` (`reactionClass.cpp`). `refuse_nfsim_rate_laws` does not catch every such rule: it lets through a one-molecule pattern with no bond sites, and symmetric components give that two matches. `{MatchOnce}S(p~u) + E() -> S(p~p) + E() MM(kcat,Km)` on `S(p~u~p,p~u~p)` passes the refusal, and v2.0.1 stops with "holds 2 matches". That site needs a throw hunk, which no exit→throw carry has, or a wider host check. |
+| 0022 whole-species deletion and MatchOnce counted once per complex | #148 → #149 | Drop, and close one gap first. Upstream also counts MatchOnce across the permutations of a symmetric reaction center and over a disjoint pattern's clones. An MM rule that picks a complex holding two or more matches stops with `exit(1)` in `ReactionClass::fire` (`reactionClass.cpp`). `refuse_nfsim_rate_laws` does not catch every such rule: it lets through a one-molecule pattern with no bond sites, and symmetric components give that two matches. `{MatchOnce}S(p~u) + E() -> S(p~p) + E() MM(kcat,Km)` on `S(p~u~p,p~u~p)` passes the refusal, and v2.0.1 stops with "holds 2 matches". That site needs a throw hunk, which no exit→throw carry has, or a wider host check. |
 | 0023 bond partner type checked before indexing | → #113 (in v2.0.0) | Drop. |
 | 0024 product molecularity | #132, #133 → #139, #138 (on top of #103) | Drop only part of it. Upstream runs the product-side test only under complex bookkeeping (`transformationSet.cpp`, #103's `-no-bscb`), where the carry runs it however bookkeeping is set. An `NfsimSession(..., block_same_complex_binding=False)` turns that off, and in that mode upstream would open rings again: keep that half or refuse the mode. Upstream also still fires a rule whose product pattern holds a molecule joined to its reactant pattern by `.` alone (`A(b!1).B(a!1).C(c) -> A(b).C(c) + B(a)` on A-B-C with C bonded to B: 100 → 39 where BioNetGen gives no reaction), so check 0024's fixtures for that shape too. |
 | 0025 rates held until a firing is done | #115 → #117 (in v2.0.0) | Drop. |
 | 0026 total propensity summed afresh | #123, #130 → #128, #131 (in v2.0.0) | Reduce; don't drop yet. #131 adds the update count that #130 asked for. But the carry never sums afresh a total that is not finite, and the host relies on that: its check of a total that is not finite needs the NaN to still be there (the comment above that check in `nfsim_simulator.cpp`, GH #1818, #1788). Upstream's `getCheckedAtot` has no such guard and sums afresh every 4096 updates, so a passing `inf` can be cleared before the host looks (read from the code, not run). Keep that guard. The carry also keeps the peak at every update and tests the fall before a pick as well as before a draw; on an empty pick upstream's plain `stepTo` goes to the stopping time, and only its time-table branch draws again. |
 | 0027 picks from the System's generator | #124, #125 → 9a2b938 (in v2.0.0) | Drop. Upstream draws every pick from the System's `NfsimRNG`, the thinning of a whole-complex deletion included (#149). bngsim's default selector matches the v2.0.1 CLI draw for draw on the carry's fixtures (`tests/data/nfsim/pick_*.xml`, `tlbr_shared_rng.xml`), so the pinned rows in `python/tests/test_nfsim_pick_rng.py` should hold across the refresh unless another carry's change reaches them. |
 | 0028 rates held while setup counts | #162 → none yet | Keep. v2.0.1 and `master` (`d45b7d9`) refuse the same model at setup (GH #2236). Rewrite it on upstream's `prepareForSimulation` until upstream takes a fix. |
-| 0029 fixed species put back inside a firing; Species observables update rates | none filed | Reduce. Drop the `add()`/`subtract()` hunks in `ReactionClass::fire`: upstream has them since `afad408` (in v2.0.0). Keep the rest: v2.0.1 and `master` (`d45b7d9`) still call `replenishFixedSpecies()` after `fire()` returns, and it counts Molecules observables only (GH #2256). |
+| 0029 fixed species put back inside a firing; Species observables update rates | none filed | Keep. Its `add()`/`subtract()` hunks in `ReactionClass::fire` went in the refresh to `9b00d42`, which has upstream's (`afad408`). v2.0.1 and `master` (`d45b7d9`) still call `replenishFixedSpecies()` after `fire()` returns, and it counts Molecules observables only (GH #2256). |
+| 0030 molecule-scope function evaluated on every molecule | none filed | Keep. `master` (`1c45c85`) still refreshes a local function by evaluating it on one molecule of a complex, in `System::evaluateAllLocalFunctions()` and in `fire()` without complex bookkeeping (GH #519). |
+| 0031 species-scope marking | #173 → #174 (`e4afcfe`, after v2.0.1) | Keep on a refresh to v2.0.1; drop on one to `master`. |
+| 0032 ExprTk shim `DefineFun` | → `1a40608` (in v2.0.1) | Drop. |
+| 0033 System name checked where it names a file | none filed | Keep. v2.0.1 and `master` (`1c45c85`) still refuse, when a System is built, a name holding `..`, `/`, `\` or `:`, and the name is the model's id. |
 
 The exit→throw carries (0002, 0005, 0019) have to be audited over the whole
-range a refresh takes, `1a54f387..v2.0.1`, not just v2.0.1's own changes.
+range a refresh takes, `9b00d42..v2.0.1`, not just v2.0.1's own changes.
 v2.0.0→v2.0.1 adds seven `exit(1)` calls in `src/`: `reactionClass.cpp` (the MM
 stop in 0022's row), `system.cpp` (two, the time-table integration),
 `funcParser.cpp` (three, the ExprTk self-test, which bngsim does not run) and
 `transformationSet.cpp` (a guard against adding to a finalized set).
-`1a54f387..v2.0.0` adds more: five in `DORreaction.cpp`'s energy-pattern
-constructors, which become reachable once the Arrhenius refusal is dropped (GH
-#1057), one in `localFunction.cpp`'s rewritten connected-component evaluation,
-and one in `transformationSet.cpp` (plus one in the self-test and one in the
-CLI's `NFsim.cpp`, which bngsim neither runs nor builds). 0019 says it covers every live site in
-`DORreaction.cpp`, so it has to be extended.
+`9b00d42..v2.0.0` adds one more in `transformationSet.cpp` (and one in the
+CLI's `NFsim.cpp`, which bngsim neither runs nor builds). The refresh to
+`9b00d42` brought six: five in `DORreaction.cpp`'s energy-pattern
+constructors, which 0019 turns into throws (they become reachable once the
+Arrhenius refusal is dropped, GH #1057), and one in the self-test. It also moved
+`localFunction.cpp`'s species-scope check into the new connected-set
+`evaluateOn`, the same check, so that file's count stayed at six.
 
 Not tied to a carry, but fixed in v2.0.1 from the same work:
 
@@ -199,10 +208,10 @@ Current carry topics:
   symmetric branches of `checkBonds` and of `checkSymmetricComponents`, the
   symmetric ones through `tryToMap()`. The type check exists in `compare()` but
   is reached after the reads. Results are unaffected either way; the read is
-  undefined behaviour and faults when the array ends at an unmapped page. All
+  undefined behavior and faults when the array ends at an unmapped page. All
   four sites are reachable and all four fault under AddressSanitizer, with a
   fixture each under `tests/data/nfsim/`. The three beyond `checkBonds`' normal
-  branch each need a symmetric component off the reaction centre, on a side that
+  branch each need a symmetric component off the reaction center, on a side that
   differs by site: the partner's for `checkBonds`' `tryToMap()` branch; the
   matched molecule's own, with a concrete partner index, for
   `checkSymmetricComponents`' normal branch; and both for
@@ -227,17 +236,21 @@ Current carry topics:
   by a deleted molecule, or tied to its pattern only by `.` (neither has a
   molecule the rule acts on), and `ensureConnected`. Same carry: `getListOfProducts`
   lists each molecule once (without `-cb`, two reactants in one complex listed
-  shared neighbours twice and inflated the Molecules observables)
+  shared neighbors twice and inflated the Molecules observables)
 - a rate that reads an observable held until a firing is done: a firing takes
   its products out of their observables, transforms them, puts them back, and
   then puts them back in their reactions one at a time, and a rate law read in
   between is read at a state the system is never in. With one X,
   `kgap*(1+9*Xp/Xtot)` was 0/0 there; the NaN stayed in NFsim's running total
   and the run froze at the first X firing with no error (GH #1818). This is
-  RuleWorld/nfsim#117, merged upstream as `a0bf9134`, written against the
-  pinned base, which has no `selector->updateBatch` and no shared
-  `Observable::updateDependentReactions`. Drop it when the base moves past
-  `a0bf9134` (GH #519)
+  RuleWorld/nfsim#117, merged upstream as `a0bf9134`, after the base. Since the
+  refresh to `9b00d42` the carry is upstream's own source diff, less one line
+  from a later upstream change (`markGlobalLocalFunctionsDirty`) the base does
+  not have, and with one change: `endDeferredFiringPropensityUpdates()` gives
+  the held reactions to `selector->update` one at a time, as the carry on
+  `1a54f387` did, not to `selector->updateBatch`, so the total sums in the same
+  order and a seeded run did not move with the base. Drop it when the base
+  moves past `a0bf9134` (GH #519)
 - the selector's running total propensity kept from drifting off the sum of the
   propensities, and a reaction fired at any total above 0. The total is a
   running sum, `Atot - oldA + newA`, and a propensity added to a large total is
@@ -254,7 +267,13 @@ Current carry topics:
   are made where the total is read, before a waiting time is drawn
   (`ReactionSelector::getAtotForDraw()`) and before a pick, not in `update()`,
   so a total that dips and comes back within a firing costs no pass over the
-  reactions. Each sum is a pass over all N reactions, so a model whose total
+  reactions. Since the refresh to `9b00d42` the selector also keeps a sum per
+  block of 16 reactions, which a pick walks when every reaction supports sparse
+  selection (compact EnergyPattern rules), and a copy of each propensity: a sum
+  afresh rebuilds the block sums too, from what a pick reads (that copy on the
+  sparse path, `get_a()` otherwise), and `update()`, `updateBatch()`,
+  `updateCompactPartnerPoolBatch()` and `applyCompactPoolGroupSize()` each count
+  an update and keep the peak. Each sum is a pass over all N reactions, so a model whose total
   keeps falling 1024-fold slows at least in proportion to N, and more once the
   reactions no longer fit in cache: one A flipping at 1e6 and back at 1e-3
   beside 10,000 births at 1e-9 ran 17 to 28 times as long, on two machines. A
@@ -263,7 +282,7 @@ Current carry topics:
   (`ATOT_TOLERANCE`), a rate in the model's own time unit (GH #1672); they test
   `a_tot > 0` now, and the selector picks nothing from a total that is not
   above 0. This is RuleWorld/nfsim#123, fixed upstream by RuleWorld/nfsim#128,
-  merged as `7501f675`, written against the pinned base. Upstream makes the
+  merged as `7501f675`, after the base. Upstream makes the
   same test of the fall before a waiting time is drawn and has the rest, but no
   count, which RuleWorld/nfsim#130 asks it for: at `7501f675`
   `drifting_flip.xml` still loses 2.2e-16 a cycle and its last reaction is
@@ -287,8 +306,7 @@ Current carry topics:
   selector draws in 1.14.3's order again; it matches 1.14.3's trajectories
   exactly where nothing else has changed since 1.14.3 (a population pick takes
   a draw now and took none in 1.14.3). This is upstream 9a2b938, in v2.0.0,
-  written against the pinned base; drop it when the base moves past v2.0.0
-  (GH #519)
+  after the base; drop it when the base moves past v2.0.0 (GH #519)
 - a rate that reads an observable held while setup counts the seed molecules
   into the observables one at a time, and while a restore takes every molecule
   out of them one at a time before setup counts the saved ones back. Those
@@ -317,13 +335,54 @@ Current carry topics:
   counted a Species observable with `straightAdd()` / `straightSubtract()`,
   which update no rate, so `B() -> 0` at `kb*(100 - A)` with `Species A A()`
   and `A() -> 0` never fired (B(5) = 1000 for 18.2); it uses `add()` /
-  `subtract()`, as upstream does since `afad408`. Replenishing counted
+  `subtract()`, as upstream does since `afad408`; those lines are upstream's
+  own since the refresh to `9b00d42`, so the carry no longer changes them.
+  Replenishing counted
   Molecules observables only, so a Species observable of a fixed species fell
   by one at each firing that took one: `System::addComplexToSpeciesObservables()`
   and `removeComplexFromSpeciesObservables()` count a complex in and out, and
   the session's `add_species`, `remove_species`, `set_species_count` and
-  `add_molecules` call them too (`nfsim_simulator.cpp`). On a refresh past
-  v2.0.0 keep everything but the `add()` / `subtract()` hunks
+  `add_molecules` call them too (`nfsim_simulator.cpp`). Keep it on a refresh:
+  v2.0.1 and `master` (`d45b7d9`) still replenish after `fire()` returns
+- a local function read with molecule scope only, evaluated on every molecule
+  of a complex where NFsim refreshes local functions by evaluating one:
+  `System::evaluateAllLocalFunctions()`, at the end of setup and after a
+  parameter changes, and `ReactionClass::fire()` without complex bookkeeping,
+  on both of the campaign's paths there (the one that reuses the product sets
+  and the one that traverses them). Evaluated on one molecule, a function read
+  with molecule scope updates that molecule's rates and no other's. The
+  marking the next carry fixes marked nearly every function as read with
+  species scope, which hid this before it: with that carry alone,
+  `set_param('k')` on a molecule-scope homodimer left D00 11 standard errors
+  high, and a B flip without complex bookkeeping left the A that reads it
+  stale (373 A's left where the network leaves 228; GH #519). Upstream
+  `master` (`1c45c85`) refreshes the same way; keep it until upstream changes
+  that
+- each local function a rate law reads with species scope marked so, so NFsim
+  keeps its value current on its species. `CompositeFunction::
+  addTypeIMoleculeDependency` marked the function read at argument 0: it took
+  `refLfScopes[r]`, the index of the argument reference r reads, for a scope.
+  A rate law reading one function with species scope and one with molecule
+  scope, the molecule-scope argument first (`f(x)*g(y)` on
+  `%x::R(a!1).C(r!1,p~u)%y`), went stale and fired at a fraction of its rate
+  with no error (GH #519; RuleWorld/nfsim#173). Ported from upstream
+  `e4afcfe` (RuleWorld/nfsim#174, after v2.0.1), which does not apply to the
+  base as it stands. Drop it when the base reaches `e4afcfe`
+- a `DefineFun()` for a function of no arguments in the ExprTk backend's
+  `mu::Parser`, which `FuncFactory::test()`'s seventh case (RuleWorld/nfsim#447)
+  calls: without it `funcParser.cpp` does not compile with `NFSIM_USE_EXPRTK`
+  on, which bngsim sets. The shim half of upstream `1a40608` (in v2.0.1), with
+  the symbol-table key from the shim's `registerName()`, as `DefineVar()` and
+  `DefineConst()` take theirs. Only the command-line program runs the test.
+  Drop it when the base reaches `1a40608`
+- the System name checked where NFsim builds a file name from it (the
+  command-line program's default output file and the propensity dump), not
+  when a System is built. Upstream `3527edb` throws "Path traversal detected in
+  System name." from every System constructor for a name holding `..`, `/`,
+  `\` or `:`, and NFinput names the System for the model's id, which
+  BioNetGen writes from the model's file name: `egfr.v1..2.bngl` did not load
+  (GH #519). bngsim writes no file named for the System. v2.0.1 and `master`
+  (`1c45c85`) still check in the constructors
 
 Not a carry, but tied to the vendored NFsim: bngsim refuses, by name, the rate
 laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`
@@ -586,7 +645,8 @@ times, a run in segments, and `initialize()` after a run all have to repeat a
 plain run bit for bit. Run it with the rest of the NFsim surface.
 
 The build pins `NFSIM_ENABLE_LTO` off (top-level `CMakeLists.txt`). Upstream
-turns release LTO on by default after `1a54f387`, and the comparison above
+turns release LTO on by default since its performance campaign (in the
+vendored copy since the refresh to `9b00d42`), and the comparison above
 assumes NFsim is compiled the same way before and after.
 
 Editable-build reminder:
@@ -657,8 +717,9 @@ direct edits to `bngsim/third_party/nfsim/`. It performs three checks:
    and compares the counts with `EXIT_CALL_COUNTS` in `vendor_nfsim.py`. An
    `exit()` NFsim reaches ends the Python process bngsim runs in. The
    exit-to-exception carries turn the reachable ones into throws, and the
-   count pins the rest (93). Upstream keeps adding calls (168 at
-   `1a54f387`, 183 at `4041fbd`), and a refresh copies its files as they
+   count pins the rest (94). Upstream keeps adding calls (168 at
+   `1a54f387`, 174 at `9b00d42`, 183 at `4041fbd`, over the files vendored
+   here), and a refresh copies its files as they
    are, so the byte-match cannot see a new one. A count that changes either
    way fails the check: turn a new call into a throw in a carry, or record the
    new count with the reason it cannot be reached (GH #519).

@@ -12,6 +12,7 @@ namespace NFcore
 	class TransformationSet;
 	class MappingSet;
 	class ReactantContainer;
+	class System;
 
 
 	//!  Maintains a tree of MappingSets needed by Distribution of Rates Reactions
@@ -38,7 +39,8 @@ namespace NFcore
 				at the given reactant index.  The tree will be initialized such that it can immediately
 				hold the number of objects specified by the init_capacity.
 			*/
-			ReactantTree(unsigned int reactantIndex, TransformationSet *ts, unsigned int init_capacity);
+			ReactantTree(unsigned int reactantIndex, TransformationSet *ts,
+					unsigned int init_capacity, System *system = 0);
 
 
 			/*!
@@ -95,7 +97,7 @@ namespace NFcore
 				When a local function value changes, it must update the value in the reactant tree.  This
 				method allows you to update values without changing the mappingSet membership of this tree.
 			 */
-			void updateValue(unsigned int mappingSetId, double newRateFactor);
+			bool updateValue(unsigned int mappingSetId, double newRateFactor);
 
 			/*!
 				Returns a MappingSet so that a DOR can evaluate a local function on it.
@@ -136,7 +138,10 @@ namespace NFcore
 				Returns the combined rate factor sum of this tree, which is needed by
 				the DOR reactionclass in order to properly update its propensity
 			*/
-			double getRateFactorSum() const { return leftRateFactorSum[0]; };
+			double getRateFactorSum() const {
+				return singleMappingFastPath
+					? singleMappingRateFactor : leftRateFactorSum[0];
+			};
 
 			double getRateFactor(int mappingSetArrayIndex) const;
 
@@ -172,6 +177,7 @@ namespace NFcore
 
 			bool anyMultiMoleculeComplex;
 			TransformationSet *ts;       //Keeps track of the set of transformations
+			System *system;              //System used for opt-in profiling
 			unsigned int reactantIndex;  //the index of the tree
 
 			//Basic tree parameters and constants
@@ -214,6 +220,17 @@ namespace NFcore
 
 			//The index of the first molecule in the tree
 			unsigned int firstMappingTreeIndex;
+
+			/* A compact EnergyPattern tree normally contains one weighted molecule.
+			 * Keep its rate in a scalar so updates and selection do not walk the
+			 * otherwise-required binary tree.  The arrays remain authoritative after
+			 * a second mapping is added. */
+			bool singleMappingFastPath;
+			unsigned int singleMappingId;
+			double singleMappingRateFactor;
+
+			void materializeSingleMappingTree();
+			void refreshSingleMappingFastPath();
 	};
 }
 

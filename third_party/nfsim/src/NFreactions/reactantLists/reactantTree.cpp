@@ -15,17 +15,25 @@ using namespace NFcore;
 ReactantTree::ReactantTree(
 		unsigned int reactantIndex,
 		TransformationSet *ts,
-		unsigned int init_capacity)
+		unsigned int init_capacity,
+		System *system)
 {
 	this->anyMultiMoleculeComplex = false;
 
 	//First set basic properties of the tree
 	this->reactantIndex=reactantIndex;
 	this->ts=ts;
+	this->system=system;
 
-	//set the initial size of the tree
-	if(init_capacity<4) maxElementCount=4;
-	else maxElementCount = init_capacity;
+	//set the initial size of the tree.  Compact EnergyPattern reactions have a
+	//single weighted mapping in the common case; let them start with one leaf
+	//and expand on demand.  Preserve the historical minimum for other callers.
+	if (init_capacity == 1)
+		maxElementCount = 1;
+	else if(init_capacity<4)
+		maxElementCount = 4;
+	else
+		maxElementCount = init_capacity;
 
 	//Get the depth of the tree, (can cast here because depth will always be a small integer)
 	this->treeDepth = (unsigned int)ceil((double)log((double)maxElementCount)/(double)log((double)2)) ;
@@ -75,6 +83,9 @@ ReactantTree::ReactantTree(
 
 
 	this->n_mappingSets = 0;
+	this->singleMappingFastPath = false;
+	this->singleMappingId = 0;
+	this->singleMappingRateFactor = 0.0;
 
 }
 
@@ -100,6 +111,10 @@ ReactantTree::~ReactantTree()
 
 void ReactantTree::expandTree(int newCapacity)
 {
+	bool profile = system != 0 && system->isProfileReactionActive();
+	int oldCapacity = maxElementCount;
+	ProfileTime profileStart = profile ? profileNow() : ProfileTime();
+
 	//////////////////////////////////////////////////////////////////////////////////////////
 	//Step 1: reallocate new arrays to store the tree, which is the exact same procedure
 	//as creating the tree to begin with.  I name everything with the xx_ prefix to make
@@ -202,6 +217,11 @@ void ReactantTree::expandTree(int newCapacity)
 	this->n_mappingSets=xx_n_mappingSets;
 	this->firstMappingTreeIndex = xx_firstMappingTreeIndex;
 
+	if (profile)
+		system->recordProfileReactantTreeExpansion(
+				static_cast<unsigned long long>(this->maxElementCount - oldCapacity),
+				profileElapsedSeconds(profileStart));
+
 }
 
 
@@ -210,6 +230,13 @@ void ReactantTree::expandTree(int newCapacity)
 
 MappingSet * ReactantTree::pushNextAvailableMappingSet()
 {
+	bool profile = system != 0 && system->isProfileReactionActive();
+	if (profile) system->recordProfileMappingPush();
+	if (singleMappingFastPath) {
+		materializeSingleMappingTree();
+		singleMappingFastPath = false;
+	}
+
 	//Check that we didn't go over the max - if we did we have to expand our tree...
 	if(n_mappingSets >= maxElementCount) {
 		expandTree(maxElementCount*2);
@@ -222,6 +249,12 @@ MappingSet * ReactantTree::pushNextAvailableMappingSet()
 
 void ReactantTree::confirmPush(int mappingSetId, double rateFactor)
 {
+	if (system != 0 && system->isProfileReactionActive())
+		system->recordProfileMappingConfirm();
+	if (singleMappingFastPath) {
+		materializeSingleMappingTree();
+		singleMappingFastPath = false;
+	}
 
 	//Here we have to check that we didn't already put this guy into the tree
 	//somewhere.  A mappingset can get into a tree, if something is pushed, then
@@ -254,6 +287,7 @@ void ReactantTree::confirmPush(int mappingSetId, double rateFactor)
 	if(mappingSets[msPositionMap[mappingSetId]]->getClonedMapping()!=MappingSet::NO_CLONE) {
 		confirmPush(mappingSets[msPositionMap[mappingSetId]]->getClonedMapping(),rateFactor);
 	}
+	refreshSingleMappingFastPath();
 }
 
 
@@ -262,6 +296,12 @@ void ReactantTree::popLastMappingSet() {
 		cerr<<"Trying to pop an empty ReactantTree!!"<<endl;
 		exit(1);
 	}
+	if (singleMappingFastPath) {
+		materializeSingleMappingTree();
+		singleMappingFastPath = false;
+	}
+	if (system != 0 && system->isProfileReactionActive())
+		system->recordProfileMappingPop();
 
 	//We check here if the mappingSet that we tried to push was in fact confirmed (by seeing
 	//if it had a place in the tree).  If it did have a place in the tree, the MappingSet can
@@ -280,6 +320,7 @@ void ReactantTree::popLastMappingSet() {
 	if(clone!=MappingSet::NO_CLONE) {
 		this->removeMappingSet(clone);
 	}
+	refreshSingleMappingFastPath();
 }
 
 
@@ -328,6 +369,12 @@ void ReactantTree::removeMappingSet(unsigned int mappingSetId)
 		cerr<<"Trying to remove from an empty ReactantTree!!"<<endl;
 		exit(1);
 	}
+	if (singleMappingFastPath) {
+		materializeSingleMappingTree();
+		singleMappingFastPath = false;
+	}
+	if (system != 0 && system->isProfileReactionActive())
+		system->recordProfileMappingRemove();
 
 	//first get the position of this mappingSet in the tree
 	int msTreeArrayPosition = msTreePositionMap[mappingSetId];
@@ -386,6 +433,7 @@ void ReactantTree::removeMappingSet(unsigned int mappingSetId)
 	if(clone!=MappingSet::NO_CLONE) {
 		this->removeMappingSet(clone);
 	}
+	refreshSingleMappingFastPath();
 }
 
 
@@ -400,6 +448,11 @@ void ReactantTree::pickReactantFromValue(MappingSet *&ms, double value, double b
 		cerr<<" with a value greater than the size the total sum"<<endl;
 		cerr<<" value: " << value;
 		cerr<<" rateFactorSum: " << leftRateFactorSum[0] << " and total " << (leftRateFactorSum[0]*baseRate) << endl;
+	}
+
+	if (singleMappingFastPath) {
+		ms = mappingSets[msPositionMap[singleMappingId]];
+		return;
 	}
 
 	//Start from the top of the tree, and based on the given value, determine
@@ -450,8 +503,21 @@ void ReactantTree::pickReactantFromValue(MappingSet *&ms, double value, double b
 
 
 
-void ReactantTree::updateValue(unsigned int mappingSetId, double newRateFactor)
+bool ReactantTree::updateValue(unsigned int mappingSetId, double newRateFactor)
 {
+	if (singleMappingFastPath && mappingSetId == singleMappingId) {
+		if (singleMappingRateFactor == newRateFactor) return false;
+		singleMappingRateFactor = newRateFactor;
+
+		// Keep the leaf and total current so a later insertion can materialize
+		// the full tree without losing this update.
+		unsigned int treeIndex = msTreePositionMap[mappingSetId];
+		unsigned int cn = treeIndex + this->maxElementCount;
+		leftRateFactorSum[cn] = newRateFactor;
+		leftRateFactorSum[0] = newRateFactor;
+		return true;
+	}
+
 	//Here we start from the bottom, removing the old value and adding the new value
 	//Go to that position in the tree, and work up and out
 
@@ -470,7 +536,7 @@ void ReactantTree::updateValue(unsigned int mappingSetId, double newRateFactor)
 	double oldRateFactor = leftRateFactorSum[cn];
 
 	//Make sure there is something to change!  If not, just get out of here!
-	if(oldRateFactor==newRateFactor) return;
+	if(oldRateFactor==newRateFactor) return false;
 
 	leftRateFactorSum[cn] = newRateFactor;
 	leftRateFactorSum[0] -= oldRateFactor;
@@ -498,12 +564,53 @@ void ReactantTree::updateValue(unsigned int mappingSetId, double newRateFactor)
 
 
 	//Ok, we are up to date.  Nothing else changes here...
+	return true;
 }
 
 
 MappingSet * ReactantTree::getMappingSet(unsigned int mappingSetId) const
 {
 	return mappingSets[msPositionMap[mappingSetId]];
+}
+
+
+void ReactantTree::materializeSingleMappingTree()
+{
+	if (!singleMappingFastPath) return;
+
+	int treeIndex = msTreePositionMap[singleMappingId];
+	if (treeIndex < 0) return;
+
+	unsigned int cn = static_cast<unsigned int>(treeIndex) +
+			this->maxElementCount;
+	leftRateFactorSum[cn] = singleMappingRateFactor;
+	while(cn > 1)
+	{
+		unsigned int parent = cn / 2;
+		leftRateFactorSum[parent] = (cn % 2 == 0)
+				? singleMappingRateFactor : 0.0;
+		cn = parent;
+	}
+	leftRateFactorSum[0] = singleMappingRateFactor;
+}
+
+
+void ReactantTree::refreshSingleMappingFastPath()
+{
+	singleMappingFastPath = false;
+	if (n_mappingSets != 1) return;
+
+	MappingSet *only = mappingSets[0];
+	if (only == 0 || only->getClonedMapping() != MappingSet::NO_CLONE)
+		return;
+
+	int treeIndex = msTreePositionMap[only->getId()];
+	if (treeIndex < 0) return;
+
+	singleMappingId = only->getId();
+	singleMappingRateFactor = leftRateFactorSum[
+			static_cast<unsigned int>(treeIndex) + this->maxElementCount];
+	singleMappingFastPath = true;
 }
 
 
@@ -557,6 +664,9 @@ void ReactantTree::printDetails() const {
 
 
 double ReactantTree::getRateFactor(int mappingSetArrayIndex) const {
+	if (singleMappingFastPath && mappingSetArrayIndex == 0)
+		return singleMappingRateFactor;
+
 	unsigned int mappingSetId = mappingSets[mappingSetArrayIndex]->getId();
 	unsigned int treeIndex = msTreePositionMap[mappingSetId];
 	unsigned int cn = treeIndex + this->maxElementCount;

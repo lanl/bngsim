@@ -1,4 +1,4 @@
-From 6ded35013dd5952330f126bdd76a200bc653406a Mon Sep 17 00:00:00 2001
+From 0b02bd749af3b7ecbf6c80e81263f192e85a04fc Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <bill.hlavacek@gmail.com>
 Date: Mon, 9 Nov 2026 10:03:49 -0700
 Subject: [PATCH] bngsim: test product molecularity as BioNetGen does, and list
@@ -42,8 +42,8 @@ side, and it reuses its buffers: a refused match in a gel had spent half
 its time allocating.
 
 Without -cb a bimolecular rule may also match two molecules of one complex.
-getListOfProducts appended each reactant's bonded neighbourhood to the
-product list, and two such neighbourhoods overlap when the second reactant
+getListOfProducts appended each reactant's bonded neighborhood to the
+product list, and two such neighborhoods overlap when the second reactant
 lies beyond the first's traversal limit. A molecule listed twice was added
 to the Molecules observables twice (removal is idempotent, addition is
 not), so a conserved count of 30 read 84-98. Each molecule is now listed
@@ -52,17 +52,26 @@ once.
 Not tested yet: a product held apart only by a molecule the rule deletes,
 or tied to the rest of its pattern only by "." (neither has a molecule the
 rule acts on), and the "." half (ensureConnected), which NFsim ignores.
+
+On the 9b00d42 base, getListOfProducts() also reports the size of each
+connected set it appends and whether a traversal stopped at the
+traversal limit, which ReactionClass::fire() uses to reuse the sets for
+local functions. Each size counts the molecules a traversal appends. A
+traversal reaches a molecule already listed only when an earlier one
+stopped short of it, and that marks the sets truncated, so fire() does
+not reuse them. The reactant-side check keeps upstream's bimolecular
+shortcut, one comparison of complex IDs.
 ---
  src/NFinput/NFinput.cpp                       |  13 +
- .../transformations/transformationSet.cpp     | 434 +++++++++++-------
+ .../transformations/transformationSet.cpp     | 459 +++++++++++-------
  .../transformations/transformationSet.hh      |  59 ++-
- 3 files changed, 336 insertions(+), 170 deletions(-)
+ 3 files changed, 352 insertions(+), 179 deletions(-)
 
 diff --git a/src/NFinput/NFinput.cpp b/src/NFinput/NFinput.cpp
-index a9146cf..0338634 100644
+index d8e9b26..342720e 100644
 --- a/src/NFinput/NFinput.cpp
 +++ b/src/NFinput/NFinput.cpp
-@@ -1596,6 +1596,8 @@ bool NFinput::initReactionRulePermutation(
+@@ -1579,6 +1579,8 @@ bool NFinput::initReactionRulePermutation(
  
  				TiXmlElement *pProduct;
  				unsigned int numProductPatterns = 0;
@@ -71,7 +80,7 @@ index a9146cf..0338634 100644
  				for ( pProduct = pListOfProductPatterns->FirstChildElement("ProductPattern"); pProduct != 0; pProduct = pProduct->NextSiblingElement("ProductPattern"))
  				{
  					numProductPatterns++;
-@@ -1610,6 +1612,8 @@ bool NFinput::initReactionRulePermutation(
+@@ -1593,6 +1595,8 @@ bool NFinput::initReactionRulePermutation(
  					if(pListOfMols) {
  						/* At this point, only the first reactant molecule is sent back as a template - rasi */
  						readTemplatePattern(pListOfMols, s, allowedStates, productName, products, comps, symMap, verbose);
@@ -80,7 +89,7 @@ index a9146cf..0338634 100644
  					}
  					else {
  						cerr<<"Product pattern "<<productName <<" in reaction "<<rxnName<<" without a valid 'ListOfMolecules'!  Quiting."<<endl;
-@@ -1627,6 +1631,9 @@ bool NFinput::initReactionRulePermutation(
+@@ -1610,6 +1614,9 @@ bool NFinput::initReactionRulePermutation(
  				}
  				TiXmlElement *pMap;
  				string reactantId, productId;
@@ -90,7 +99,7 @@ index a9146cf..0338634 100644
  				for ( pMap = pListOfMaps->FirstChildElement("MapItem"); pMap != 0; pMap = pMap->NextSiblingElement("MapItem"))
  				{
  					// sourceID and targetID might be absent for molecules being created or degraded
-@@ -1648,6 +1655,9 @@ bool NFinput::initReactionRulePermutation(
+@@ -1631,6 +1638,9 @@ bool NFinput::initReactionRulePermutation(
  						reactantIt->second->setMappedPartner(productIt->second);
  						productIt->second->setMappedPartner(reactantIt->second);
  					}
@@ -100,7 +109,7 @@ index a9146cf..0338634 100644
  				}
  
  
-@@ -1683,6 +1693,9 @@ bool NFinput::initReactionRulePermutation(
+@@ -1666,6 +1676,9 @@ bool NFinput::initReactionRulePermutation(
  				// Should we use complex bookkeeping?
  				ts->setComplexBookkeeping( blockSameComplexBinding );
  				ts->setNumProductPatterns(numProductPatterns);
@@ -111,10 +120,10 @@ index a9146cf..0338634 100644
  				// Are we using a symmetry factor?
  				if (useSymmetryFactor)
 diff --git a/src/NFreactions/transformations/transformationSet.cpp b/src/NFreactions/transformations/transformationSet.cpp
-index bdd720a..5fee512 100644
+index 86295d5..fa7a286 100644
 --- a/src/NFreactions/transformations/transformationSet.cpp
 +++ b/src/NFreactions/transformations/transformationSet.cpp
-@@ -346,6 +346,18 @@ bool TransformationSet::addUnbindingTransform(TemplateMolecule *t, string bSiteN
+@@ -348,6 +348,18 @@ bool TransformationSet::addUnbindingTransform(TemplateMolecule *t, string bSiteN
  	// 3) Add the transformation object to the TransformationSet
  	transformations[reactantIndex].push_back(transformation);
  
@@ -133,13 +142,13 @@ index bdd720a..5fee512 100644
  	// 4) Create a MapGenerator object and add it to the templateMolecule
  	MapGenerator *mg = new MapGenerator(transformations[reactantIndex].size()-1);
  	tToTransform->addMapGenerator(mg);
-@@ -474,81 +486,98 @@ bool TransformationSet::addAddMolecule( MoleculeCreator *mc )
+@@ -480,81 +492,98 @@ bool TransformationSet::addAddMolecule( MoleculeCreator *mc )
  
  
  
 -bool TransformationSet::canReachExcludingBonds(Molecule *mol1, Molecule *mol2,
 -		const std::vector< std::pair<Molecule *, int> > &excludedBonds)
-+// The neighbours of `current` in the graph a firing leaves behind: its bonds,
++// The neighbors of `current` in the graph a firing leaves behind: its bonds,
 +// less the half-edges in excludedBonds and the bonds to deletedMolecules.
 +static void productGraphNeighbors(Molecule *current,
 +		const std::vector< std::pair<Molecule *, int> > &excludedBonds,
@@ -298,7 +307,7 @@ index bdd720a..5fee512 100644
  }
  
  
-@@ -693,114 +722,145 @@ string TransformationSet::transform(MappingSet **mappingSets, bool tracking)
+@@ -709,123 +738,157 @@ string TransformationSet::transform(MappingSet **mappingSets, bool tracking)
  
  bool TransformationSet::checkMolecularity( MappingSet ** mappingSets )
  {
@@ -330,8 +339,16 @@ index bdd720a..5fee512 100644
 +	{
 +		if ( complex_bookkeeping )
 +		{	// verify that each reactant pattern points to a unique complex
-+			complex_ids.clear();
-+			for ( unsigned int ir = 0;  ir < n_reactants;  ++ir )
++			if (n_reactants == 2 &&
++					!reactants[0]->getMoleculeType()->isPopulationType() &&
++					!reactants[1]->getMoleculeType()->isPopulationType()) {
++				/* The general path below uses a hash set for arbitrary molecularity.
++				 * For the overwhelmingly common bimolecular case, uniqueness is
++				 * exactly one complex-ID comparison and does not need a container. */
++				if (mappingSets[0]->getComplexID() == mappingSets[1]->getComplexID())
++					return false;
++			}
++			else
  			{
 -				Transformation * transform = getTransformation(0, t);
 -				if ( transform->getType() != TransformationFactory::UNBINDING )
@@ -354,22 +371,25 @@ index bdd720a..5fee512 100644
 -
 -				// Get the molecule bonded at this site
 -				if ( !mol->isBindingSiteBonded(componentIndex) )
--				{
++				complex_ids.clear();
++				for ( unsigned int ir = 0;  ir < n_reactants;  ++ir )
+ 				{
 -					// Site is not bonded, so this won't actually unbind anything
 -					continue;
 -				}
-+				// skip populations
-+				if ( reactants[ir]->getMoleculeType()->isPopulationType() ) continue;
++					// skip populations
++					if ( reactants[ir]->getMoleculeType()->isPopulationType() ) continue;
  
 -				Molecule * bondedMol = mol->getBondedMolecule(componentIndex);
 -				if ( bondedMol == NULL )
 -				{
 -					// This shouldn't happen, but skip if it does
 -					continue;
-+				complex_id = mappingSets[ir]->getComplexID();
-+				if ( !complex_ids.insert( complex_id ).second )
-+				{   // two reactant patterns matched the same complex!
-+					return false;
++					complex_id = mappingSets[ir]->getComplexID();
++					if ( !complex_ids.insert( complex_id ).second )
++					{   // two reactant patterns matched the same complex!
++						return false;
++					}
  				}
 -
 -				int partnerIndex = mol->getBondedMoleculeBindingSiteIndex(componentIndex);
@@ -402,6 +422,15 @@ index bdd720a..5fee512 100644
  	}
 -	else if ( complex_bookkeeping )
 -	{	// verify that each reactant pattern points to a unique complex
+-		if (n_reactants == 2 &&
+-				!reactants[0]->getMoleculeType()->isPopulationType() &&
+-				!reactants[1]->getMoleculeType()->isPopulationType()) {
+-			/* The general path below uses a hash set for arbitrary molecularity.
+-			 * For the overwhelmingly common bimolecular case, uniqueness is
+-			 * exactly one complex-ID comparison and does not need a container. */
+-			return mappingSets[0]->getComplexID() !=
+-				mappingSets[1]->getComplexID();
+-		}
 -		complex_ids.clear();
 -		for ( unsigned int ir = 0;  ir < n_reactants;  ++ir )
 -		{
@@ -486,7 +515,11 @@ index bdd720a..5fee512 100644
 +		excludedBonds.push_back( std::make_pair(bondedMol, partnerIndex) );
 +		if ( deleted.pattern1 < 0 || deleted.pattern2 < 0 )
 +			testPairs.push_back( std::make_pair(mol, bondedMol) );
-+	}
+ 	}
+-	else if ( check_collisions )
+-	{	// we won't do a proper check for molecularity, but we should ensure that mappingSets
+-		//  point to non-overlapping reaction centers.
+-		for ( collision_pair_iter = collision_pairs.begin(); collision_pair_iter != collision_pairs.end(); ++collision_pair_iter )
 +
 +	// The molecules the rule deletes. BioNetGen writes no DeleteBond for their
 +	// bonds, which go with them, so a search must not pass through them.
@@ -495,11 +528,7 @@ index bdd720a..5fee512 100644
 +		Mapping * mapping = mappingSets[ deletedMolecules[d].first ]->get( deletedMolecules[d].second );
 +		if ( mapping != NULL && mapping->getMolecule() != NULL )
 +			deletedMols.push_back( mapping->getMolecule() );
- 	}
--	else if ( check_collisions )
--	{	// we won't do a proper check for molecularity, but we should ensure that mappingSets
--		//  point to non-overlapping reaction centers.
--		for ( collision_pair_iter = collision_pairs.begin(); collision_pair_iter != collision_pairs.end(); ++collision_pair_iter )
++	}
 +
 +	// Every pair of acted-on molecules mapped to different product patterns.
 +	for ( unsigned int p = 0; p < productReps.size(); ++p )
@@ -536,18 +565,12 @@ index bdd720a..5fee512 100644
  }
  
  
-@@ -835,14 +895,19 @@ bool TransformationSet::getListOfProducts(MappingSet **mappingSets, list <Molecu
+@@ -872,22 +935,31 @@ bool TransformationSet::getListOfProducts(
  
  			// is this molecule already on the product list?
  			if ( product_set.find( molecule ) == product_set.end() )
 -			{	// Traverse neighbor and add molecules to list
 -				bool was_empty = products.empty();
--				auto last = was_empty ? products.end() : std::prev(products.end());
--				molecule->traverseBondedNeighborhood(products, traversalLimit);
--				// Sync only newly appended molecules into the set
--				auto it = was_empty ? products.begin() : std::next(last);
--				for (; it != products.end(); ++it) {
--					product_set.insert(*it);
 +			{	// Traverse the neighborhood and append only the molecules not
 +				// listed yet. With same-complex binding allowed
 +				// (block_same_complex_binding off), two reactants of a
@@ -555,16 +578,35 @@ index bdd720a..5fee512 100644
 +				// traversal limit but with overlapping neighborhoods. A molecule
 +				// listed twice was added to the Molecules observables twice
 +				// (removal is idempotent, addition is not), so a conserved count
-+				// such as A() drifted upward.
++				// such as A() drifted upward. componentSizes counts the molecules
++				// appended. A traversal reaches a listed molecule only when an
++				// earlier one stopped at the traversal limit short of it, and that
++				// sets componentsTruncated, which keeps fire() from reusing the
++				// sizes as complexes.
+ 				unsigned int productsBeforeTraversal = products.size();
+-				auto last = was_empty ? products.end() : std::prev(products.end());
 +				list <Molecule *> reached;
-+				molecule->traverseBondedNeighborhood(reached, traversalLimit);
+ 				bool traversalTruncated = molecule->traverseBondedNeighborhood(
+-						products, traversalLimit);
++						reached, traversalLimit);
+ 				if (traversalTruncated && componentsTruncated != 0)
+ 					*componentsTruncated = true;
 +				for ( molIter = reached.begin(); molIter != reached.end(); ++molIter ) {
 +					if ( product_set.insert(*molIter).second )
 +						products.push_back(*molIter);
- 				}
++				}
+ 				if (componentSizes != 0)
+ 					componentSizes->push_back(
+ 						static_cast<unsigned int>(products.size() - productsBeforeTraversal));
+-				// Sync only newly appended molecules into the set
+-				auto it = was_empty ? products.begin() : std::next(last);
+-				for (; it != products.end(); ++it) {
+-					product_set.insert(*it);
+-				}
  				//molecule->traverseBondedNeighborhoodForUpdate(products,traversalLimit);
  			}
-@@ -945,6 +1010,15 @@ bool TransformationSet::deletesWholeSpecies(unsigned int reactantIndex) const
+ 		}
+@@ -1012,6 +1084,15 @@ bool TransformationSet::deletesWholeSpecies(unsigned int reactantIndex) const
  
  void TransformationSet::finalize()
  {
@@ -580,7 +622,7 @@ index bdd720a..5fee512 100644
  	//Be sure to add at least a blank transformation to every reactant if there is no transformation
  	//specified so that we count the reactants even if we don't do anything to it.
  	for(unsigned int r=0; r<getNmappingSets(); r++)  {
-@@ -971,6 +1045,34 @@ void TransformationSet::finalize()
+@@ -1038,6 +1119,34 @@ void TransformationSet::finalize()
  		}
  	}
  
@@ -616,10 +658,10 @@ index bdd720a..5fee512 100644
  	// Currently we check a necessary (but not sufficient) condition for the
  	//   possibility of reactant center overlap: are there a common molecule types in
 diff --git a/src/NFreactions/transformations/transformationSet.hh b/src/NFreactions/transformations/transformationSet.hh
-index 764a0b0..04dec17 100644
+index b6aeb73..b788ea0 100644
 --- a/src/NFreactions/transformations/transformationSet.hh
 +++ b/src/NFreactions/transformations/transformationSet.hh
-@@ -229,6 +229,16 @@ namespace NFcore
+@@ -230,6 +230,16 @@ namespace NFcore
  			unsigned int getNumProductPatterns() const { return n_product_patterns; };
  			void setNumProductPatterns( unsigned int val ) { n_product_patterns = val; };
  
@@ -636,7 +678,7 @@ index 764a0b0..04dec17 100644
  
  			/*!
  				This function sets up the actual array of Transformation objects for this TransformationSet
-@@ -359,19 +369,60 @@ namespace NFcore
+@@ -364,19 +374,60 @@ namespace NFcore
  
  			/*!
  				Helper method to check if two molecules remain connected through alternative paths
@@ -702,5 +744,5 @@ index 764a0b0..04dec17 100644
  			/*!	Remembers if the finalize function has been called	*/
  			bool finalized;
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

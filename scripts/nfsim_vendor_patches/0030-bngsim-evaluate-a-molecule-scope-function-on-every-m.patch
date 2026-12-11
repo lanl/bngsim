@@ -1,4 +1,4 @@
-From 750ba6137259097ae2b04592135d57bae66743b6 Mon Sep 17 00:00:00 2001
+From 6d0a18a004c34ddeba2080ba9f0dc6f2212e203d Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 07:46:29 -0700
 Subject: [PATCH] bngsim: evaluate a molecule-scope function on every molecule
@@ -33,46 +33,78 @@ of the complex, in both places. LocalFunction::evaluateOn(Complex *),
 which fire() uses with complex bookkeeping, already does.
 Molecule::updateTypeIIFunctions() has the same one-molecule form but
 nothing calls it. Upstream master (1c45c85) refreshes the same way.
+
+On the 9b00d42 base, fire() refreshes local functions without complex
+bookkeeping on two paths, one that reuses the product sets and one that
+traverses them, both through LocalFunction::evaluateOn(Molecule *, const
+list<Molecule *> &), which for an unflagged function falls back to the
+one molecule as evaluateOn(mol, SPECIES) did. Both paths evaluate an
+unflagged function on every molecule of the set.
 ---
- src/NFcore/reactionClass.cpp | 15 +++++++++++++--
- src/NFcore/system.cpp        | 17 ++++++++++++++---
- 2 files changed, 27 insertions(+), 5 deletions(-)
+ src/NFcore/reactionClass.cpp | 30 ++++++++++++++++++++++++++----
+ src/NFcore/system.cpp        | 20 +++++++++++++++-----
+ 2 files changed, 41 insertions(+), 9 deletions(-)
 
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index 709a9bd..0de3edd 100755
+index 7648a80..2da9553 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
-@@ -728,8 +728,19 @@ string ReactionClass::fire(double random_A_number, bool track) {
- 				// evaluate typeII local functions on this connected set
- 				for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
- 					MoleculeType * mt = *typeII_iter;
--					for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++)
--						mt->getTypeIILocalFunction(i)->evaluateOn( mol, LocalFunction::SPECIES );
-+					for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++) {
-+						LocalFunction * lf = mt->getTypeIILocalFunction(i);
-+						if ( lf->getEvaluateComplexScope() ) {
-+							lf->evaluateOn( mol, LocalFunction::SPECIES );
-+						} else {
-+							// Read with molecule scope only: evaluated on mol
-+							// alone, the other molecules of the set kept their
-+							// rates. The branch above gets the same from
-+							// LocalFunction::evaluateOn(Complex *).
-+							for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
-+								lf->evaluateOn( *cm, LocalFunction::MOLECULE );
+@@ -903,8 +903,19 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 
+ 					for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
+ 						MoleculeType * mt = *typeII_iter;
+-						for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++)
+-							mt->getTypeIILocalFunction(i)->evaluateOn( mol, connectedMols );
++						for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++) {
++							LocalFunction * lf = mt->getTypeIILocalFunction(i);
++							if ( lf->getEvaluateComplexScope() ) {
++								lf->evaluateOn( mol, connectedMols );
++							} else {
++								// Read with molecule scope only: evaluated on mol
++								// alone, the other molecules of the set kept their
++								// rates. The branch above gets the same from
++								// LocalFunction::evaluateOn(Complex *).
++								for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
++									lf->evaluateOn( *cm, LocalFunction::MOLECULE );
++							}
 +						}
-+					}
+ 					}
  				}
  			}
- 		}
+@@ -931,8 +942,19 @@ string ReactionClass::fire(double random_A_number, bool track) {
+ 						// evaluate typeII local functions on this connected set
+ 						for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
+ 							MoleculeType * mt = *typeII_iter;
+-							for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++)
+-								mt->getTypeIILocalFunction(i)->evaluateOn( mol, connectedMols );
++							for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++) {
++								LocalFunction * lf = mt->getTypeIILocalFunction(i);
++								if ( lf->getEvaluateComplexScope() ) {
++									lf->evaluateOn( mol, connectedMols );
++								} else {
++									// Read with molecule scope only: evaluated on mol
++									// alone, the other molecules of the set kept their
++									// rates. The branch above gets the same from
++									// LocalFunction::evaluateOn(Complex *).
++									for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
++										lf->evaluateOn( *cm, LocalFunction::MOLECULE );
++								}
++							}
+ 						}
+ 					}
+ 				}
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index 16cce16..9199204 100644
+index abb2d3e..a781a1f 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -2413,10 +2413,21 @@ void System::evaluateAllLocalFunctions() {
+@@ -2517,12 +2517,22 @@ void System::evaluateAllLocalFunctions() {
+ 				mol->traverseBondedNeighborhood(molList,ReactionClass::NO_LIMIT);
  
  				//Evaluate all local functions on this complex
- 				for(unsigned int l=0; l<localFunctions.size(); l++) {
+-				unsigned int n_lfuncs = localFunctions.size();
+-				for(unsigned int l=0; l<n_lfuncs; l++) {
 -						//cout<<"--------------Evaluating local function on species..."<<endl;
++				for(unsigned int l=0; l<localFunctions.size(); l++) {
 +					if(localFunctions.at(l)->getEvaluateComplexScope()) {
 +						// Read with species scope: one evaluation sets the value
 +						// on every molecule of the complex that keeps it.

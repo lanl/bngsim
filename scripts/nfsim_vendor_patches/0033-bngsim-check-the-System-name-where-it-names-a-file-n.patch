@@ -1,0 +1,105 @@
+From ac85f027f230021e7d1176b0a148b0448f0737d3 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 11 Dec 2026 10:57:15 -0700
+Subject: [PATCH] bngsim: check the System name where it names a file, not when
+ the System is built
+
+Upstream 3527edb ("security: validate all System output names") makes
+each System constructor throw "Path traversal detected in System name."
+when the name holds "..", "/", "\" or ":". NFinput names the System
+for the model's id, which BioNetGen writes from the model's file name,
+so egfr.v1..2.bngl gave a model NFsim refused to load. bngsim never
+writes a file named for the System.
+
+The check is the same, as System::validateOutputName(), and runs where
+NFsim builds a file name from the System's: the command-line program's
+default output file, and the propensity dump.
+---
+ src/NFcore/NFcore.hh  |  2 ++
+ src/NFcore/system.cpp | 13 +++++--------
+ src/NFsim.cpp         |  1 +
+ 3 files changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
+index c4704ae..09189b3 100644
+--- a/src/NFcore/NFcore.hh
++++ b/src/NFcore/NFcore.hh
+@@ -447,6 +447,8 @@ namespace NFcore
+ 
+ 			// Basic functions to get the properties and objects of the system
+ 			string getName() const { return name; };
++			//! Throws unless name is safe in a file name NFsim builds from it.
++			static void validateOutputName(const string &name);
+ 			bool isUsingComplex() { return useComplex; };   // NETGEN -- is this needed?
+ 			void setUsingComplex(bool val);  // Added to enable auto-enabling complex bookkeeping for Species observables
+ 			bool isOutputtingBinary() { return useBinaryOutput; };
+diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
+index a781a1f..0bb806c 100644
+--- a/src/NFcore/system.cpp
++++ b/src/NFcore/system.cpp
+@@ -23,9 +23,10 @@ using namespace NFcore;
+ 
+ int System::NULL_EVENT_COUNTER = 0;
+ 
+-namespace {
+-
+-void validateSystemName(const string &name)
++// Checked where the name becomes a file name, not when a System is built:
++// a model's name comes from its file name and may hold "..", and a host that
++// embeds NFsim never writes a file named for it.
++void System::validateOutputName(const string &name)
+ {
+ 	if (name.find("..") != string::npos || name.find("/") != string::npos ||
+ 	    name.find("\\") != string::npos || name.find(":") != string::npos) {
+@@ -33,12 +34,9 @@ void validateSystemName(const string &name)
+ 	}
+ }
+ 
+-}
+-
+ 
+ System::System(string name)
+ {
+-	validateSystemName(name);
+ 	this->name = name;
+ 	this->a_tot = 0;
+ 	current_time = 0;
+@@ -75,7 +73,6 @@ System::System(string name)
+ 
+ System::System(string name, bool useComplex)
+ {
+-	validateSystemName(name);
+ 	this->name = name;
+ 	this->a_tot = 0;
+ 	current_time = 0;
+@@ -113,7 +110,6 @@ System::System(string name, bool useComplex)
+ 
+ System::System(string name, bool useComplex, int globalMoleculeLimit)
+ {
+-	validateSystemName(name);
+ 	this->name = name;
+ 	this->a_tot = 0;
+ 	current_time = 0;
+@@ -2720,6 +2716,7 @@ void System::outputAllPropensities(double time, int rxnFired)
+ {
+ 	if(!propensityDumpStream.is_open()) {
+ 
++		validateOutputName(this->name);
+ 		string filename = this->name+"_propensity.txt";
+ 		propensityDumpStream.open(filename.c_str());
+ 
+diff --git a/src/NFsim.cpp b/src/NFsim.cpp
+index db12747..11c10fd 100644
+--- a/src/NFsim.cpp
++++ b/src/NFsim.cpp
+@@ -650,6 +650,7 @@ System *initSystemFromFlags(const map<string,string>& argMap, bool verbose)
+ 					s->registerOutputFileLocation(outputFileName);
+ 					s->outputAllObservableNames();
+ 				} else {
++					System::validateOutputName(s->getName());
+ 					if(s->isOutputtingBinary()) {
+ 						outputFileName = s->getName()+"_nf.dat";
+ 						s->registerOutputFileLocation(outputFileName);
+-- 
+2.53.0
+

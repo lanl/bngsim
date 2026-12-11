@@ -220,8 +220,9 @@ namespace NFcore
 			unsigned int getNmappingSets() const { return n_reactants + n_addmol; };
 
 			/*!
-			 * Get/set complex bookkeeping.
-			 * If complex bookkeeping is true, we should check molecularity when firing rules.
+				 * Get/set the per-reaction molecularity check.
+				 * This is distinct from System complex bookkeeping: when true, reject
+				 * matches whose separate reactant patterns come from the same complex.
 			 * @author JustinHogg
 			 */
 			bool getComplexBookkeeping() const { return complex_bookkeeping; };
@@ -274,7 +275,9 @@ namespace NFcore
 				will explore down one level of bonds, and so on.
 				@author Michael Sneddon
 			*/
-			bool getListOfProducts(MappingSet **mappingSets, list <Molecule *> &products, int traversalLimit);
+			bool getListOfProducts(MappingSet **mappingSets, list <Molecule *> &products,
+					int traversalLimit, vector <unsigned int> *componentSizes = 0,
+					bool *componentsTruncated = 0);
 
 			/*!
 				This is a companion to getListOfProducts. This is called after applying transformations and
@@ -290,6 +293,7 @@ namespace NFcore
 				@author Michael Sneddon
 			*/
 			bool hasSymUnbindingTransform() const { return hasSymUnbinding; };
+			bool hasTopologyChangingTransform() const { return topologyChanging; };
 
 			/*!
 				Called by reaction class to determine if the rate of a rule must be adjusted to
@@ -353,6 +357,7 @@ namespace NFcore
 
 			void addExcludeProduct(int productIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
 			void addIncludeProduct(int productIndex, TemplateMolecule *pattern, const map<string, TemplateMolecule*>& parsedTemplates);
+			bool hasProductFilters() const { return !productFilters.empty(); }
 			bool checkProductFilters(const list<Molecule *> &products) const;
 
 		protected:
@@ -475,6 +480,9 @@ namespace NFcore
 
 			/*!	keeps track if this set has a symmetric binding reaction	*/
 			bool hasSymBinding;
+
+			/*! Whether this rule can change molecular connectivity. */
+			bool topologyChanging;
 
 			/*! are we using the new general method for symmetry handling	*/
 			bool   useSymmetryFactor;

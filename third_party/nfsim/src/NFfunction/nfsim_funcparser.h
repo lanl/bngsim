@@ -128,6 +128,14 @@ struct MratioFunction : public exprtk::ifunction<T> {
     }
 };
 
+// 0-arg: a function the caller defines with DefineFun(name, f).
+template <typename T>
+struct NullaryFunction : public exprtk::ifunction<T> {
+    explicit NullaryFunction(T (*f)()) : exprtk::ifunction<T>(0), f_(f) {}
+    T operator()() override { return f_(); }
+    T (*f_)();
+};
+
 }  // namespace detail
 
 // ─── mu::Parser — ExprTk-based drop-in replacement ──────────────────────────
@@ -191,6 +199,12 @@ public:
             const_storage_[mapped] = std::move(ptr);
             symbol_table_.add_variable(mapped, *raw);
         }
+    }
+
+    // ─── DefineFun: a function of no arguments, as muParser defines one ──
+    void DefineFun(const std::string& name, double (*f)()) {
+        nullary_funcs_.push_back(std::make_unique<detail::NullaryFunction<double>>(f));
+        symbol_table_.add_function(registerName(name), *nullary_funcs_.back());
     }
 
     // ─── SetExpr: compile the expression ────────────────────────────────
@@ -356,6 +370,7 @@ private:
     detail::RintFunction<double> rint_func_;
     detail::SignFunction<double> sign_func_;
     detail::MratioFunction<double> mratio_func_;
+    std::vector<std::unique_ptr<detail::NullaryFunction<double>>> nullary_funcs_;
 };
 
 }  // namespace mu

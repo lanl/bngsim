@@ -2,8 +2,9 @@
 
 NFsim reports most errors by printing a message and calling ``exit(1)``, which
 ends the Python process bngsim runs in. The exit-to-exception carries turn the
-calls a model can reach into throws. Upstream keeps adding calls: 168 at our
-base ``1a54f387`` and 183 at ``4041fbd``. A refresh copies upstream's files
+calls a model can reach into throws. Upstream keeps adding calls: 168 at
+``1a54f387``, 174 at our base ``9b00d42`` and 183 at ``4041fbd``, over the
+files vendored here. A refresh copies upstream's files
 byte for byte, so a new call arrives silently, and the byte-match tripwire,
 which compares the tree with what the carries produce, cannot see it.
 ``EXIT_CALL_COUNTS`` pins the count in each file, and ``--verify-clean`` fails
@@ -60,7 +61,7 @@ def _tree(root: Path, files: dict[str, str]) -> Path:
 def test_the_vendored_tree_holds_the_calls_the_table_counts(vendor) -> None:
     assert vendor.verify_exit_call_counts() == []
     # The pin is not empty, so the check above compared something.
-    assert sum(vendor.EXIT_CALL_COUNTS.values()) == 93
+    assert sum(vendor.EXIT_CALL_COUNTS.values()) == 94
 
 
 @pytest.mark.parametrize(

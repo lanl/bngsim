@@ -15,8 +15,10 @@
 #include <queue>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include <algorithm>
 #include <set>
+#include <cstdint>
 // Include various NFsim classes from other files
 #include "../NFscheduler/NFstream.h"
 #include "../NFutil/NFutil.hh"
@@ -31,6 +33,7 @@
 #include "templateMolecule.hh"
 #include "observable.hh"
 #include "energyPattern.hh"
+#include "profile.hh"
 
 #define DEBUG 0   			// Set to 1 to display all debug messages
 #define BASIC_MESSAGE 0		// Set to 1 to display basic messages (eg runtime)
@@ -95,6 +98,28 @@ namespace NFcore
 
 	class ReactionClass; /* defines a reaction class, (in other words, a rxn rule) */
 
+	/* Simple compact EnergyPattern forward rules with the same partner
+	 * molecule/component have identical partner-side eligibility.  Keep that
+	 * eligibility once per molecule type instead of allocating one MappingSet
+	 * and one pointer list per reaction.  MappingSets used by the reaction
+	 * transformation itself remain per-reaction scratch objects. */
+	class CompactPartnerPool;
+
+	/* Endpoint state changes exposed by compact EnergyPattern reactions.  The
+	 * descriptor is built once per fired reaction and reused while its direct
+	 * product molecules refresh membership. */
+	struct IncrementalMembershipChange {
+		IncrementalMembershipChange() :
+			moleculeType1(0), componentIndex1(-1), isBoundAfter1(false),
+			moleculeType2(0), componentIndex2(-1), isBoundAfter2(false) {}
+		MoleculeType *moleculeType1;
+		int componentIndex1;
+		bool isBoundAfter1;
+		MoleculeType *moleculeType2;
+		int componentIndex2;
+		bool isBoundAfter2;
+	};
+
 	class Observable;  /* object that moniters counts of things we want to keep track of */
 
 	class Complex;  /* collection of molecules that are bonded to each
@@ -107,6 +132,178 @@ namespace NFcore
 	class ReactionSelector;
 
 	class SystemSnapshot;
+
+	/* Compact sorted membership IDs. Reaction membership is usually empty or
+	 * contains one mapping per molecule, while std::set stores tree metadata for
+	 * every reaction slot and mapping. Keep the first ID inline and allocate an
+	 * overflow array only when a reaction has multiple mappings. */
+	class MappingIdSet {
+		public:
+			class iterator {
+				friend class MappingIdSet;
+				MappingIdSet *owner;
+				unsigned int index;
+				iterator(MappingIdSet *owner, unsigned int index)
+					: owner(owner), index(index) {}
+				public:
+					iterator() : owner(0), index(0) {}
+					int& operator*() const { return owner->valueAt(index); }
+					iterator& operator++() { ++index; return *this; }
+					bool operator==(const iterator &other) const {
+						return owner == other.owner && index == other.index;
+					}
+					bool operator!=(const iterator &other) const {
+						return !(*this == other);
+					}
+			};
+
+			class const_iterator {
+				friend class MappingIdSet;
+				const MappingIdSet *owner;
+				unsigned int index;
+				const_iterator(const MappingIdSet *owner, unsigned int index)
+					: owner(owner), index(index) {}
+				public:
+					const_iterator() : owner(0), index(0) {}
+					const int& operator*() const { return owner->valueAt(index); }
+					const_iterator& operator++() { ++index; return *this; }
+					bool operator==(const const_iterator &other) const {
+						return owner == other.owner && index == other.index;
+					}
+					bool operator!=(const const_iterator &other) const {
+						return !(*this == other);
+					}
+			};
+
+			MappingIdSet()
+				: firstId(-1), extraIds(0), extraSize(0), extraCapacity(0) {}
+			MappingIdSet(const MappingIdSet &other)
+				: firstId(other.firstId), extraIds(0),
+				  extraSize(other.extraSize), extraCapacity(0) {
+				if (extraSize > 0) {
+					extraCapacity = extraSize;
+					extraIds = new int[extraCapacity];
+					for (unsigned int i = 0; i < extraSize; ++i)
+						extraIds[i] = other.extraIds[i];
+				}
+			}
+			~MappingIdSet() { delete [] extraIds; }
+
+			MappingIdSet& operator=(const MappingIdSet &other) {
+				if (this == &other) return *this;
+				clear();
+				firstId = other.firstId;
+				if (other.extraSize > 0) {
+					extraCapacity = other.extraSize;
+					extraSize = other.extraSize;
+					extraIds = new int[extraCapacity];
+					for (unsigned int i = 0; i < extraSize; ++i)
+						extraIds[i] = other.extraIds[i];
+				}
+				return *this;
+			}
+
+			bool empty() const { return firstId < 0; }
+			size_t size() const {
+				return empty() ? 0 : static_cast<size_t>(extraSize + 1);
+			}
+			iterator begin() { return iterator(this, 0); }
+			iterator end() { return iterator(this, static_cast<unsigned int>(size())); }
+			const_iterator begin() const { return const_iterator(this, 0); }
+			const_iterator end() const {
+				return const_iterator(this, static_cast<unsigned int>(size()));
+			}
+			void clear() {
+				firstId = -1;
+				extraSize = 0;
+				delete [] extraIds;
+				extraIds = 0;
+				extraCapacity = 0;
+			}
+
+			pair<iterator, bool> insert(int id) {
+				if (empty()) {
+					firstId = id;
+					return make_pair(iterator(this, 0), true);
+				}
+				if (id == firstId)
+					return make_pair(iterator(this, 0), false);
+				if (id < firstId) {
+					int oldFirstId = firstId;
+					firstId = id;
+					insertExtra(oldFirstId);
+					return make_pair(iterator(this, 0), true);
+				}
+				unsigned int position = lowerBoundExtra(id);
+				if (position < extraSize && extraIds[position] == id)
+					return make_pair(iterator(this, position + 1), false);
+				insertExtraAt(position, id);
+				return make_pair(iterator(this, position + 1), true);
+			}
+
+			size_t erase(int id) {
+				if (empty()) return 0;
+				if (id == firstId) {
+					if (extraSize == 0) {
+						firstId = -1;
+						return 1;
+					}
+					firstId = extraIds[0];
+					for (unsigned int i = 1; i < extraSize; ++i)
+						extraIds[i - 1] = extraIds[i];
+					--extraSize;
+					return 1;
+				}
+				if (id < firstId) return 0;
+				unsigned int position = lowerBoundExtra(id);
+				if (position == extraSize || extraIds[position] != id)
+					return 0;
+				for (unsigned int i = position + 1; i < extraSize; ++i)
+					extraIds[i - 1] = extraIds[i];
+				--extraSize;
+				return 1;
+			}
+
+		private:
+			int& valueAt(unsigned int index) {
+				return index == 0 ? firstId : extraIds[index - 1];
+			}
+			const int& valueAt(unsigned int index) const {
+				return index == 0 ? firstId : extraIds[index - 1];
+			}
+			unsigned int lowerBoundExtra(int id) const {
+				unsigned int position = 0;
+				while (position < extraSize && extraIds[position] < id)
+					++position;
+				return position;
+			}
+			void ensureExtraCapacity(unsigned int required) {
+				if (required <= extraCapacity) return;
+				unsigned int newCapacity = extraCapacity == 0 ? 2 : extraCapacity * 2;
+				while (newCapacity < required) newCapacity *= 2;
+				int *newIds = new int[newCapacity];
+				for (unsigned int i = 0; i < extraSize; ++i)
+					newIds[i] = extraIds[i];
+				delete [] extraIds;
+				extraIds = newIds;
+				extraCapacity = newCapacity;
+			}
+			void insertExtraAt(unsigned int position, int id) {
+				ensureExtraCapacity(extraSize + 1);
+				for (unsigned int i = extraSize; i > position; --i)
+					extraIds[i] = extraIds[i - 1];
+				extraIds[position] = id;
+				++extraSize;
+			}
+			void insertExtra(int id) {
+				insertExtraAt(lowerBoundExtra(id), id);
+			}
+
+			int firstId;
+			int *extraIds;
+			unsigned int extraSize;
+			unsigned int extraCapacity;
+	};
 
 
 	//exception for the handling of local functions and mapping sets
@@ -250,10 +447,15 @@ namespace NFcore
 
 			// Basic functions to get the properties and objects of the system
 			string getName() const { return name; };
+			//! Throws unless name is safe in a file name NFsim builds from it.
+			static void validateOutputName(const string &name);
 			bool isUsingComplex() { return useComplex; };   // NETGEN -- is this needed?
 			void setUsingComplex(bool val);  // Added to enable auto-enabling complex bookkeeping for Species observables
 			bool isOutputtingBinary() { return useBinaryOutput; };
 			double getCurrentTime() const { return current_time; };
+			double *getCurrentTimePointer() { return &current_time; };
+			/* Set the absolute simulation time before prepareForSimulation(). */
+			void setCurrentTime(double time);
 			int getGlobalMoleculeLimit() const { return globalMoleculeLimit; };
 
 			void setHasTimeDependentFunctions(bool val) { hasTimeDependentFunctions = val; }
@@ -278,6 +480,7 @@ namespace NFcore
 			 * vector and do not change simulation behavior. */
 			int getNumOfObsForOutput() const { return static_cast<int>(obsToOutput.size()); }
 			Observable * getObsForOutput(int index) const { return obsToOutput.at(index); }
+			bool getOnTheFlyObservables() const { return onTheFlyObservables; }
 			double getAverageGroupValue(string groupName, int valIndex);
 			
 			/* Compartment management for cBNGL */
@@ -325,7 +528,7 @@ namespace NFcore
 			void printAllFunctions();
 
 			bool saveSpecies() { return saveSpecies(string(name+"_nf.species")); };
-			bool saveSpecies(string filename);
+			bool saveSpecies(const string& filename);
 
 			// AS2023 - this gets set up by rxnlog argument and enables the logging
 			// of each firing in the system 
@@ -347,17 +550,17 @@ namespace NFcore
 
 			/* tell the system where to ouptut results*/
 			void setOutputToBinary();
-			void registerOutputFileLocation(string filename);
+			void registerOutputFileLocation(const string& filename);
 			/* reaction firings are output to this file
 			 * if any reaction has tag flag set to 1 */
-			void registerReactionFileLocation(string filename);
+			void registerReactionFileLocation(const string& filename);
 			/* Connected reactions upon each reaction firing are written to this location */
-			void registerConnectedRxnFileLocation(string filename);
+			void registerConnectedRxnFileLocation(const string& filename);
 			/* Connected reactions for each reaction as calculated are written to this location */
-			void registerListOfConnectedRxnFileLocation(string filename);
+			void registerListOfConnectedRxnFileLocation(const string& filename);
 			/* list of molecule types and reaction firing counts are stored in these files */
-			void registerMoleculeTypeFileLocation(string filename);
-			void registerRxnListFileLocation(string filename);
+			void registerMoleculeTypeFileLocation(const string& filename);
+			void registerRxnListFileLocation(const string& filename);
 
 
 			void setDumpOutputter(DumpSystem *ds);
@@ -411,28 +614,42 @@ namespace NFcore
 			//double calculateMeanCount(MoleculeType *m);
 
 			void update_A_tot(ReactionClass *r, double old_a, double new_a);
+			void beginDeferredMembershipPropensityUpdates();
+			void deferMembershipPropensityUpdate(ReactionClass *r);
+			void deferCompactPartnerPoolUpdate(
+					CompactPartnerPool *pool, int oldPoolSize, int newPoolSize);
+			void endDeferredMembershipPropensityUpdates();
+			bool isDeferringMembershipPropensityUpdates() const {
+				return deferringMembershipPropensityUpdates;
+			}
 
 			/* A firing takes its product molecules out of their observables,
-			 * transforms them, puts them back, and then puts the products back
-			 * in their reactions, one molecule at a time. Until that is done the
-			 * system is in no state it ever occupies: an observable a single
-			 * molecule keeps nonzero reads 0, and a rate law that divides by it
-			 * is NaN, which a_tot - old + new then keeps for good
-			 * (RuleWorld/nfsim#115).
+			 * transforms them, and puts them back. Between the two, the observable
+			 * counts are of a state the system is never in: an observable a single
+			 * molecule keeps nonzero reads 0, and a rate law that divides by it is
+			 * NaN, which a_tot - old + new then keeps for good (issue #115).
 			 *
-			 * In that span the update of a reaction whose rate reads an
-			 * observable is held: the reaction is noted, once, and its rate is
-			 * not computed, so the propensity it holds stays the one the
-			 * selector has for it. At the end each noted reaction's propensity
-			 * is computed from the state the firing leaves and given to the
-			 * selector. Each place that updates a propensity in that span asks
+			 * A rate law can be negative there too, where it is not in any state
+			 * the system reaches, which ends the run.
+			 *
+			 * So is the state while the products are put back in their reactions,
+			 * one molecule at a time: kd/Xp with TotalRate is infinite once Xp is
+			 * 0 and before X has left the rule's reactants.
+			 *
+			 * From the products leaving the observables until they are back in
+			 * their reactions, the update of a reaction whose rate reads an
+			 * observable is held: the reaction is noted, once, and its rate is not
+			 * computed, so the propensity it holds stays the one the selector has
+			 * for it. At the end each noted reaction's propensity is computed from
+			 * the state the firing leaves and given to the selector. Each place
+			 * that updates a propensity in that span asks
 			 * holdFiringPropensityUpdate() first: an observable whose count
 			 * changes, a molecule the transformation deletes, and a product
 			 * molecule's reactions (MoleculeType::updateRxnMembership, and
 			 * updateConnectedRxnMembership under -connect).
 			 *
-			 * A reaction whose rate reads no observable is updated as before,
-			 * and a system with no reaction that reads one has no such span. */
+			 * A reaction whose rate reads no observable is updated as before, and
+			 * a system with no reaction that reads one has no such span. */
 			void noteObservableDependentReaction() { hasObservableDependentReactions = true; }
 			void beginDeferredFiringPropensityUpdates();
 			bool holdFiringPropensityUpdate(ReactionClass *r) {
@@ -488,8 +705,8 @@ namespace NFcore
 
 			void singleStep();
 
-			/* runs the simulation without output for the given time.  After, the clock is reset to
-			 * to the start time, so it is as if no time has elapsed */
+			/* runs the simulation without output for the given duration.  After, the clock is reset to
+			 * the absolute start time, so it is as if no time has elapsed */
 			void equilibrate(double duration);
 			void equilibrate(double duration, int statusReports);
 
@@ -532,6 +749,133 @@ namespace NFcore
 			// RNG management for thread-safe, deterministic simulations
 			void seedRNG(unsigned long seed) { rng_.seed(seed); }
 			NfsimRNG& getRNG() { return rng_; }
+
+			// Opt-in instrumentation for profiling irregular reaction work.
+			void enableProfiling(const string &outputPath) { profiler.enable(outputPath); }
+			bool isProfilingEnabled() const { return profiler.isEnabled(); }
+			void resetProfiling() { profiler.reset(); }
+			void recordProfilePhase(const string &phase, clock_t elapsed) {
+				profiler.recordPhase(phase, elapsed);
+			}
+			void beginProfileReactionFire(int rxnId, const string &rxnName) {
+				profiler.beginReactionFire(rxnId, rxnName);
+			}
+			void recordProfileReactionFire(int rxnId, const string &rxnName,
+					clock_t elapsed, bool nullEvent) {
+				profiler.recordReactionFire(rxnId, rxnName, elapsed, nullEvent);
+			}
+			void recordProfileMatchCandidate() {
+				profiler.recordMatchCandidate();
+			}
+			void recordProfileMembershipUpdate() {
+				profiler.recordMembershipUpdate();
+			}
+			void recordProfileMembershipPhase(double elapsed) {
+				profiler.recordMembershipPhase(elapsed);
+			}
+			bool isProfileReactionActive() const {
+				return profiler.isReactionActive();
+			}
+			void beginProfileTemplateCompare() {
+				profiler.beginTemplateCompare();
+			}
+			void endProfileTemplateCompare() {
+				profiler.endTemplateCompare();
+			}
+			void recordProfileConnectivity(double elapsed,
+					unsigned long long moleculesVisited,
+					unsigned long long edgeVisits) {
+				profiler.recordConnectivity(elapsed, moleculesVisited, edgeVisits,
+						profiler.getConnectivityContext());
+			}
+			void recordProfileConnectivity(double elapsed,
+					unsigned long long moleculesVisited,
+					unsigned long long edgeVisits,
+					unsigned long long minimumMoleculeId,
+					unsigned long long maximumMoleculeId,
+					unsigned long long componentSignature) {
+				profiler.recordConnectivity(elapsed, moleculesVisited, edgeVisits,
+						profiler.getConnectivityContext(), minimumMoleculeId,
+						maximumMoleculeId, componentSignature);
+			}
+			ProfileConnectivityContext beginProfileConnectivityContext(
+					ProfileConnectivityContext context) {
+				return profiler.beginConnectivityContext(context);
+			}
+			void endProfileConnectivityContext(
+					ProfileConnectivityContext previous) {
+				profiler.endConnectivityContext(previous);
+			}
+			ProfileConnectivityContext getProfileConnectivityContext() const {
+				return profiler.getConnectivityContext();
+			}
+			void recordProfileTopologyMutation() {
+				profiler.recordTopologyMutation();
+			}
+			void recordProfileLocalFunctionComponentCandidate(
+					bool alreadyCovered) {
+				profiler.recordLocalFunctionComponentCandidate(alreadyCovered);
+			}
+			void recordProfileBind(double elapsed) {
+				profiler.recordBind(elapsed);
+			}
+			void recordProfileUnbind(double elapsed) {
+				profiler.recordUnbind(elapsed);
+			}
+			void recordProfileComplexMaintenance(double elapsed,
+					unsigned long long moleculesTouched) {
+				profiler.recordComplexMaintenance(elapsed, moleculesTouched);
+			}
+			void recordProfileAffectedComplexes(unsigned long long complexes,
+					unsigned long long molecules) {
+				profiler.recordAffectedComplexes(complexes, molecules);
+			}
+			void recordProfileCanonicalLabel(double elapsed,
+					unsigned long long nodes,
+					unsigned long long edges,
+					bool nautyCalled) {
+				profiler.recordCanonicalLabel(elapsed, nodes, edges, nautyCalled);
+			}
+			void recordProfileMappingPush() {
+				profiler.recordMappingPush();
+			}
+			void recordProfileMappingPop() {
+				profiler.recordMappingPop();
+			}
+			void recordProfileMappingRemove() {
+				profiler.recordMappingRemove();
+			}
+			void recordProfileMappingConfirm() {
+				profiler.recordMappingConfirm();
+			}
+			void recordProfileReactantListExpansion(unsigned long long expandedSlots,
+					double elapsed) {
+				profiler.recordReactantListExpansion(expandedSlots, elapsed);
+			}
+			void recordProfileReactantTreeExpansion(unsigned long long expandedSlots,
+					double elapsed) {
+				profiler.recordReactantTreeExpansion(expandedSlots, elapsed);
+			}
+			void recordProfileTransformation(double elapsed) {
+				profiler.recordTransformation(elapsed);
+			}
+			void recordProfileProductPreparation(double elapsed,
+					unsigned long long moleculesPrepared) {
+				profiler.recordProductPreparation(elapsed, moleculesPrepared);
+			}
+			void recordProfileProductCollection(double elapsed,
+					unsigned long long moleculesAdded) {
+				profiler.recordProductCollection(elapsed, moleculesAdded);
+			}
+			void recordProfileObservableRemoval(double elapsed,
+					unsigned long long molecules) {
+				profiler.recordObservableRemoval(elapsed, molecules);
+			}
+			void recordProfileObservableAddition(double elapsed,
+					unsigned long long molecules) {
+				profiler.recordObservableAddition(elapsed, molecules);
+			}
+			bool writeProfile() const { return profiler.write(); }
 
 	        NFstream& getOutputFileStream();
 	        NFstream& getReactionFileStream();
@@ -712,13 +1056,8 @@ namespace NFcore
 			///////////////////////////////////////////////////////////////////////////
 			// Properties of the system that update in time
 			double a_tot;        /*< the sum of all a's (propensities) of all reactions */
-			/* RuleWorld/nfsim#115: see holdFiringPropensityUpdate(). */
-			bool deferringFiringPropensityUpdates = false;
+			/* A firing put a fixed species back at its count (replenishFixedSpeciesInFiring()). */
 			bool fixedSpeciesReplenishedInFiring = false;
-			bool hasObservableDependentReactions = false;
-			vector<ReactionClass *> heldFiringReactions;
-			bool noteHeldFiringPropensityUpdate(ReactionClass *r);
-			unsigned long long deferredFiringUpdateGeneration = 0;
 			double current_time; /*< keeps track of the simulation time */
 			ReactionClass * nextReaction;  /*< keeps track of the next reaction to fire */
 			bool pendingStepEventValid = false; /*< cached waiting-time draw for stepTo() */
@@ -765,12 +1104,31 @@ namespace NFcore
 
 			//Data structure that performs the selection of the next reaction class
 			ReactionSelector * selector;
+			struct DeferredCompactPartnerPoolUpdate {
+				DeferredCompactPartnerPoolUpdate() :
+						pool(0), oldPoolSize(0), newPoolSize(0) {}
+				CompactPartnerPool *pool;
+				int oldPoolSize;
+				int newPoolSize;
+			};
+			bool deferringMembershipPropensityUpdates = false;
+			bool deferringFiringPropensityUpdates = false;
+			bool hasObservableDependentReactions = false;
+			vector<ReactionClass *> heldFiringReactions;
+			bool noteHeldFiringPropensityUpdate(ReactionClass *r);
+			unsigned long long deferredFiringUpdateGeneration = 0;
+			vector<ReactionClass *> deferredMembershipReactions;
+			vector<DeferredCompactPartnerPoolUpdate>
+					deferredCompactPartnerPoolUpdates;
+			unsigned long long deferredMembershipUpdateGeneration = 0;
 
 			// To look up connected reactions quickly
 			vector <vector <bool> > connectedReactions;
 
 			// Per-instance random number generator for thread safety
 			NfsimRNG rng_;
+
+			NFsimProfile profiler;
 
 			// AS2023 - sets the default log buffer size to 10000 firings.
 			int log_buffer_size = 10000;
@@ -792,7 +1150,24 @@ namespace NFcore
 			vector <GlobalFunction *>::iterator functionIter; /* to iterate over Global Functions */
 	};
 
+	class ProfileConnectivityScope
+	{
+		System *system;
+		ProfileConnectivityContext previous;
+		bool enabled;
 
+	public:
+		ProfileConnectivityScope(System *s, ProfileConnectivityContext context)
+			: system(s), previous(PROFILE_CONNECTIVITY_OTHER), enabled(false) {
+			enabled = system != 0 && system->isProfileReactionActive();
+			if (enabled)
+				previous = system->beginProfileConnectivityContext(context);
+		}
+		~ProfileConnectivityScope() {
+			if (enabled)
+				system->endProfileConnectivityContext(previous);
+		}
+	};
 
 	//!  Keeps track of the types of molecules that can exist.
 	/*!
@@ -921,7 +1296,18 @@ namespace NFcore
 			int getMoleculeCount() const;
 
 			int getReactionCount() const { return reactions.size(); };
+			/* Mapping storage is dense only over reaction registrations that can
+			 * actually attach a MappingSet to a molecule.  Compact EnergyPattern
+			 * partner-side registrations use a shared pool instead. */
+			int getReactionMappingIndex(int reactionIndex) const {
+				return reactionMappingIndices[reactionIndex];
+			};
+			int getReactionMappingCount() const {
+				return reactionMappingCount;
+			};
+			bool canSkipIndirectMembership(ReactionClass *firedReaction) const;
 			int getRxnIndex(ReactionClass * rxn, int rxnPosition);
+			CompactPartnerPool *getOrCreateCompactPartnerPool(int componentIndex);
 
 
 
@@ -954,12 +1340,15 @@ namespace NFcore
 
 
 			/* updates a molecules membership (assumes molecule is of type this) */
-			void updateRxnMembership(Molecule * m);
+			void updateRxnMembership(Molecule * m,
+					ReactionClass * firedReaction = 0,
+					bool directProduct = false);
 			/* Updates only molecule membership in connected reactions.
 			 * The connected reactions are inferred at the simulation start.
 			 * Arvind Rasi Subramaniam
 			 */
-			void updateConnectedRxnMembership(Molecule * m, ReactionClass * r);
+			void updateConnectedRxnMembership(Molecule * m, ReactionClass * r,
+					bool directProduct = false);
 
 			/* auto populate with default molecules */
 			void populateWithDefaultMolecules(int moleculeCount);
@@ -1065,6 +1454,9 @@ namespace NFcore
 
 			vector <ReactionClass *> reactions; /* List of reactions that this type can be involved with */
 			vector <int> reactionPositions;   /* the position in the reaction for this type of molecule */
+			vector <int> reactionMappingIndices;
+			int reactionMappingCount;
+			vector <CompactPartnerPool *> compactPartnerPools;
 
 			vector <int> indexOfDORrxns;
 
@@ -1075,6 +1467,32 @@ namespace NFcore
 															so that they are easy to delete from memory at the end */
 
 			ReactionClass *rxn; /*used so we don't need to redeclare this at every call to updateRxnMembership */
+
+			/* Cached direct-product membership decisions for compact EnergyPattern
+			 * updates.  Dense decisions use one byte per reaction; sparse decisions
+			 * use an ordered index list so the refresh loop skips unaffected rules. */
+			struct DirectMembershipDecisionCacheEntry {
+				DirectMembershipDecisionCacheEntry() : useReactionIndices(false) {}
+				std::vector<unsigned char> decisions;
+				std::vector<unsigned int> reactionIndices;
+				bool useReactionIndices;
+			};
+			std::unordered_map<ReactionClass *, DirectMembershipDecisionCacheEntry>
+				directMembershipDecisionCache;
+			/* Cache the conservative type-invariance check as well.  A false entry
+			 * keeps generic reaction lists on the existing per-molecule path. */
+			std::unordered_map<ReactionClass *, bool>
+				directMembershipDecisionCacheSafe;
+			/* Static candidate index for weighted simple EnergyPattern reactions.
+			 * Each bitset is ordered by reaction index, so iterating set bits keeps
+			 * the native reaction order without scanning every registered reaction. */
+			vector<vector<std::uint64_t> > compactEnergyCenterCandidateBits;
+			vector<vector<std::uint64_t> > compactEnergyContextCandidateBits;
+			vector<vector<std::uint64_t> > compactPartnerCandidateBits;
+			vector<vector<unsigned int> > compactPartnerReactionIndices;
+			vector<unsigned int> compactEnergyContextMinimumRequiredBits;
+			vector<std::uint64_t> nonCompactMembershipCandidateBits;
+			bool hasCompactEnergyMembershipIndex;
 
 
 
@@ -1148,6 +1566,7 @@ namespace NFcore
 			///////////////////////////////////////////////////////////////////////
 			int getComponentState(int cIndex) const { return component[cIndex]; };
 			int getComponentIndexOfBond(int cIndex) const { return indexOfBond[cIndex]; };
+			std::uint64_t getBoundComponentMask() const { return boundComponentMask; };
 			void setComponentState(int cIndex, int newValue);
 			void setComponentState(string cName, int newValue);
 
@@ -1168,12 +1587,22 @@ namespace NFcore
 
 			int getRxnListMappingId(int rxnIndex) { 
 				//return rxnListMappingId[rxnIndex];
-				return (rxnListMappingId2[rxnIndex].size() > 0) ? *rxnListMappingId2[rxnIndex].begin() : -1;  //JJT: changing to handle multiple mappings per reaction
+				int mappingIndex = parentMoleculeType->getReactionMappingIndex(
+						rxnIndex);
+				if (mappingIndex < 0) return -1;
+				MappingIdSet &mappingIds = rxnListMappingId2[mappingIndex];
+				return (mappingIds.size() > 0) ?
+					*mappingIds.begin() : -1;  //JJT: changing to handle multiple mappings per reaction
 			};
 
-			set<int> getRxnListMappingSet(int rxnIndex){
-
-				return rxnListMappingId2[rxnIndex];
+			const MappingIdSet& getRxnListMappingSet(int rxnIndex) const {
+				int mappingIndex = parentMoleculeType->getReactionMappingIndex(
+						rxnIndex);
+				if (mappingIndex < 0) {
+					static const MappingIdSet emptyMappingSet;
+					return emptyMappingSet;
+				}
+				return rxnListMappingId2[mappingIndex];
 			}
 
 			/* How many mapping sets in reaction list rxnIndex are rooted at this
@@ -1183,13 +1612,17 @@ namespace NFcore
 			}
 
 			bool setRxnListMappingId(int rxnIndex, int rxnListMappingId) {
-					if(rxnListMappingId == -1){
-						this->rxnListMappingId2[rxnIndex].clear();
+				int mappingIndex = parentMoleculeType->getReactionMappingIndex(
+						rxnIndex);
+				if (mappingIndex < 0) return rxnListMappingId == -1;
+				if(rxnListMappingId == -1){
+						this->rxnListMappingId2[mappingIndex].clear();
 						//this->rxnListMappingId3[rxnIndex].clear();
 						return true;
 					}
 					else{
-						pair<std::set<int>::iterator,bool> it = this->rxnListMappingId2[rxnIndex].insert(rxnListMappingId); //JJT: using a set* instead of int* to deal with multiple mappings per reaction
+						pair<MappingIdSet::iterator,bool> it =
+							this->rxnListMappingId2[mappingIndex].insert(rxnListMappingId); //JJT: using a set* instead of int* to deal with multiple mappings per reaction
 						return it.second; //JJT:  return whether it is a new insert or not
 					}
 			};
@@ -1197,7 +1630,10 @@ namespace NFcore
 
 
 			void deleteRxnListMappingId(int rxnIndex, int rxnListMappingId){
-				rxnListMappingId2[rxnIndex].erase(rxnListMappingId);
+				int mappingIndex = parentMoleculeType->getReactionMappingIndex(
+						rxnIndex);
+				if (mappingIndex >= 0)
+					rxnListMappingId2[mappingIndex].erase(rxnListMappingId);
 			}
 
 			/* set functions for states, bonds, and complexes */
@@ -1218,10 +1654,11 @@ namespace NFcore
 
 			/* functions needed to traverse a complex and get all components
 			 * which is important when we want to update reactions and complexes */
-			void traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit);
+			/* returns true when a finite traversal limit excluded a bonded neighbor */
+			bool traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit);
 			// AS2023 - additional call sig to use with reaction firing logging
 			void traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit, string &logstr);
-			static void breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth);
+			static bool breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth);
 			// AS2023 - additional call sig to use with reaction firing logging
 			static void breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth, string &logstr);
 			void depthFirstSearch(list <Molecule *> &members);
@@ -1232,7 +1669,8 @@ namespace NFcore
 
 			/* function that tells this molecule that it changed states or bonds
 			 * and it should update its reaction membership */
-			void updateRxnMembership(ReactionClass * r, bool useConnectivity);
+			void updateRxnMembership(ReactionClass * r, bool useConnectivity,
+					bool directProduct = false);
 			void removeFromObservables();
 			void addToObservables();
 
@@ -1313,6 +1751,7 @@ namespace NFcore
 			int numOfComponents;
 			Molecule **bond;
 			int *indexOfBond; /* gives the index of the component that is bonded to this molecule */
+			std::uint64_t boundComponentMask;
 
 
 			//////////// keep track of local function values
@@ -1324,11 +1763,15 @@ namespace NFcore
 
 
 			//Used to keep track of which reactions this molecule is in...
-			set<int>* rxnListMappingId2;
+			MappingIdSet* rxnListMappingId2;
 			map<vector<Molecule *>, int>* rxnListMappingId3;
 			int nReactions;
 
 		private:
+			template <bool PROFILE, bool TRACKING, bool TRACK_TRUNCATION>
+			static bool breadthFirstSearchImpl(
+					list <Molecule *> &members, Molecule *m, int depth,
+					string *logstr, System *profileSystem);
 
 			static queue <Molecule *> q;
 			static queue <int> d;
@@ -1343,6 +1786,113 @@ namespace NFcore
 
 
 
+
+
+	/* Simple compact EnergyPattern forward rules with the same partner
+	 * molecule/component have identical partner-side eligibility.  Keep that
+	 * eligibility once per molecule type instead of allocating one MappingSet
+	 * and one pointer list per reaction.  MappingSets used by the reaction
+	 * transformation itself remain per-reaction scratch objects. */
+	class CompactPartnerPool {
+		public:
+			CompactPartnerPool() : molecules(), positions(),
+					lastRefreshedMolecule(0), lastRefreshMatches(false),
+					hasLastRefresh(false), registeredReactions(),
+					compactPartnerPoolBatchable(true) {}
+
+			int size() const { return static_cast<int>(molecules.size()); }
+			void registerReaction(ReactionClass *reaction, bool batchable) {
+				if (reaction == 0) return;
+				registeredReactions.push_back(reaction);
+				compactPartnerPoolBatchable =
+						compactPartnerPoolBatchable && batchable;
+			}
+			const std::vector<ReactionClass *> &getRegisteredReactions() const {
+				return registeredReactions;
+			}
+			bool supportsBatchUpdate() const {
+				return !registeredReactions.empty() &&
+						compactPartnerPoolBatchable;
+			}
+			Molecule *getByIndex(unsigned int index) const {
+				return index < molecules.size() ? molecules[index] : 0;
+			}
+			bool contains(Molecule *molecule, unsigned int moleculeSlot) const {
+				if (moleculeSlot >= positions.size()) return false;
+				int position = positions[moleculeSlot];
+				return position >= 0 &&
+						static_cast<unsigned int>(position) < molecules.size() &&
+						molecules[position] == molecule;
+			}
+			bool add(Molecule *molecule, unsigned int moleculeSlot) {
+				invalidateRefreshCache();
+				return addRaw(molecule, moleculeSlot);
+			}
+			bool remove(Molecule *molecule, unsigned int moleculeSlot) {
+				invalidateRefreshCache();
+				return removeRaw(molecule, moleculeSlot);
+			}
+			bool refresh(Molecule *molecule, unsigned int moleculeSlot,
+					bool matches) {
+				if (molecule == 0) return false;
+				if (hasLastRefresh && lastRefreshedMolecule == molecule &&
+						lastRefreshMatches == matches)
+					return false;
+				lastRefreshedMolecule = molecule;
+				lastRefreshMatches = matches;
+				hasLastRefresh = true;
+				return matches ? addRaw(molecule, moleculeSlot)
+						: removeRaw(molecule, moleculeSlot);
+			}
+
+		private:
+			void invalidateRefreshCache() {
+				hasLastRefresh = false;
+				lastRefreshedMolecule = 0;
+			}
+			void ensurePositionCapacity(unsigned int moleculeSlot) {
+				if (moleculeSlot >= positions.size())
+					positions.resize(static_cast<size_t>(moleculeSlot) + 1, -1);
+			}
+			bool addRaw(Molecule *molecule, unsigned int moleculeSlot) {
+				if (molecule == 0) return false;
+				ensurePositionCapacity(moleculeSlot);
+				int position = positions[moleculeSlot];
+				if (position >= 0) return false;
+				positions[moleculeSlot] = static_cast<int>(molecules.size());
+				molecules.push_back(molecule);
+				return true;
+			}
+			bool removeRaw(Molecule *molecule, unsigned int moleculeSlot) {
+				if (moleculeSlot >= positions.size()) return false;
+				int storedPosition = positions[moleculeSlot];
+				if (storedPosition < 0 ||
+						static_cast<unsigned int>(storedPosition) >= molecules.size() ||
+						molecules[storedPosition] != molecule)
+					return false;
+				unsigned int position = static_cast<unsigned int>(storedPosition);
+				unsigned int last = static_cast<unsigned int>(molecules.size() - 1);
+				if (position != last) {
+					Molecule *replacement = molecules[last];
+					molecules[position] = replacement;
+					positions[static_cast<unsigned int>(replacement->getMolListId())] =
+							static_cast<int>(position);
+				}
+				molecules.pop_back();
+				positions[moleculeSlot] = -1;
+				return true;
+			}
+			std::vector<Molecule *> molecules;
+			/* MoleculeList assigns a stable slot ID to every molecule object.  A
+			 * dense reverse index avoids one unordered_map node and allocation per
+			 * eligible partner while retaining O(1) membership updates. */
+			std::vector<int> positions;
+			Molecule *lastRefreshedMolecule;
+			bool lastRefreshMatches;
+			bool hasLastRefresh;
+			std::vector<ReactionClass *> registeredReactions;
+			bool compactPartnerPoolBatchable;
+		};
 
 
 	//!  Abstract Base Class that defines the interface for all reaction rules.
@@ -1403,20 +1953,7 @@ namespace NFcore
 
 			void setTraversalLimit(int limit) { this->traversalLimit = limit; };
 
-			double get_a() const { return a; };
-			/* Whether this reaction's rate reads an observable (RuleWorld/nfsim#115). */
-			void markReadsObservable() {
-				readsObservable = true;
-				if (system != 0) system->noteObservableDependentReaction();
-			}
-			bool getReadsObservable() const { return readsObservable; }
-			/* Mark this reaction once per firing whose updates are held. */
-			bool markDeferredFiringUpdate(unsigned long long generation) {
-				if (deferredFiringUpdateGeneration == generation)
-					return false;
-				deferredFiringUpdateGeneration = generation;
-				return true;
-			}
+			virtual double get_a() const { return a; };
 			virtual void printDetails() const;
 			void fire(double random_A_number);
 			// AS2023 - additional call sig to use with reaction firing tracking. The call
@@ -1440,9 +1977,140 @@ namespace NFcore
 			virtual void init() = 0; //called when the reaction is added to the system
 			virtual void prepareForSimulation() = 0; //called once everything is added to the system
 			virtual bool tryToAdd(Molecule *m, unsigned int reactantPos) = 0;
+			/* Membership refresh callers already walk a MoleculeType's reaction
+			 * vector, so the local reaction-list index is available without the
+			 * system-wide rxnId/position lookup.  The default preserves the
+			 * existing behavior for reaction classes that do not use it. */
+			virtual bool tryToAddWithIndex(Molecule *m, unsigned int reactantPos,
+					int rxnIndex) {
+				(void)rxnIndex;
+				return tryToAdd(m, reactantPos);
+			}
+			/* Same membership update as tryToAdd(), with a conservative indication
+			 * of whether the reaction's propensity may have changed.  The default
+			 * keeps the legacy behavior for reaction classes whose membership
+			 * updates are not instrumented. */
+			virtual bool tryToAddAndReportChange(
+					Molecule *m, unsigned int reactantPos) {
+				tryToAdd(m, reactantPos);
+				return true;
+			}
+			virtual bool tryToAddAndReportChangeWithIndex(
+					Molecule *m, unsigned int reactantPos, int rxnIndex) {
+				(void)rxnIndex;
+				return tryToAddAndReportChange(m, reactantPos);
+			}
 			virtual void remove(Molecule *m, unsigned int reactantPos) = 0;
 
 			virtual double update_a() = 0;
+			/* Whether this reaction can use a conservative, endpoint-local
+			 * membership refresh after it fires. */
+			virtual bool usesIncrementalMembership() const { return false; }
+			/* Whether propensity-zero entries can be omitted from an
+			 * order-preserving direct-selector scan.  Reaction classes with
+			 * unusual update paths keep the legacy selector behavior. */
+			virtual bool supportsSparseSelection() const { return false; }
+			/* Whether the product list can be limited to explicitly mapped
+			 * molecules for this firing. */
+			virtual bool canUseDirectProductList() const { return false; }
+			/* Whether every membership entry on a molecule type can be omitted
+			 * when that molecule is only an indirect product of this firing. */
+			virtual bool canSkipIndirectMembership(
+					ReactionClass *firedReaction) const { return false; }
+			/* Whether shouldUpdateMembership() depends only on the molecule type.
+			 * This permits one decision vector to be reused for all molecules of a
+			 * type during a compact EnergyPattern firing. */
+			virtual bool membershipDecisionIsTypeInvariant() const { return false; }
+			/* Describe the endpoint changes made by a compact EnergyPattern fire. */
+			virtual bool getIncrementalMembershipChange(
+					IncrementalMembershipChange &change) const { return false; }
+			/* Supply static information for the compact EnergyPattern membership
+			 * index maintained by MoleculeType.  The index is only an optional
+			 * candidate filter; the normal virtual predicates still decide each
+			 * selected reaction. */
+			virtual bool getCompactMembershipIndexInfo(
+					unsigned int reactantPos,
+					int &reactionCenterComponent,
+					std::uint64_t &contextComponentMask,
+					unsigned int &minimumContextComponents) const {
+				(void)reactantPos;
+				(void)reactionCenterComponent;
+				(void)contextComponentMask;
+				(void)minimumContextComponents;
+				return false;
+			}
+			/* Describe a simple EnergyPattern partner-side pool dependency. */
+			virtual bool getCompactPartnerPoolInfo(
+					unsigned int reactantPos,
+					int &partnerComponent) const {
+				(void)reactantPos;
+				(void)partnerComponent;
+				return false;
+			}
+			/* Refresh a shared compact partner pool without rebuilding a
+			 * per-reaction membership entry. */
+			virtual bool refreshCompactPartnerPool(
+					Molecule *m, unsigned int reactantPos) {
+				(void)m;
+				(void)reactantPos;
+				return false;
+			}
+			/* Whether this reaction's propensity is exactly factored into a
+			 * weighted-side factor and the shared compact partner-pool size. */
+			virtual bool supportsCompactPartnerPoolUpdate() const { return false; }
+			/* Whether the shared pool dependency can be represented as a selector
+			 * scale without reevaluating this reaction on every pool mutation. */
+			virtual bool supportsCompactPartnerPoolScale() const { return false; }
+			virtual CompactPartnerPool *getCompactPartnerPool() const { return 0; }
+			virtual double getCompactPartnerPoolCoefficient() const { return 0.0; }
+			virtual double update_a_for_compact_partner_pool(int poolSize) {
+				(void)poolSize;
+				return update_a();
+			}
+			/* Refine an endpoint-local membership decision using the current
+			 * post-event molecule state.  Called only after shouldUpdateMembership()
+			 * has accepted the candidate; the default preserves legacy behavior. */
+			virtual bool shouldUpdateMembershipForChange(
+					Molecule *m,
+					const IncrementalMembershipChange &change) const { return true; }
+			/* Whether membership mutations can defer update_a() until all direct
+			 * products from the current compact EnergyPattern event are processed. */
+			virtual bool supportsDeferredMembershipUpdate() const { return false; }
+			/* Give specialized reactions a chance to reject a stale mapping before
+			 * product preparation and membership work.  The default preserves the
+			 * legacy transformation-time checks. */
+			virtual bool checkPreFireConditions(MappingSet **mappingSets) const {
+				(void)mappingSets;
+				return true;
+			}
+			/* Mark this reaction once per deferred membership batch. */
+			bool markDeferredMembershipUpdate(unsigned long long generation) {
+				if (deferredMembershipUpdateGeneration == generation)
+					return false;
+				deferredMembershipUpdateGeneration = generation;
+				return true;
+			}
+			bool hasDeferredMembershipUpdate(unsigned long long generation) const {
+				return deferredMembershipUpdateGeneration == generation;
+			}
+			/* Whether this reaction's rate reads an observable (issue #115). */
+			void markReadsObservable() {
+				readsObservable = true;
+				if (system != 0) system->noteObservableDependentReaction();
+			}
+			bool getReadsObservable() const { return readsObservable; }
+			/* Mark this reaction once per firing whose updates are held (issue #115). */
+			bool markDeferredFiringUpdate(unsigned long long generation) {
+				if (deferredFiringUpdateGeneration == generation)
+					return false;
+				deferredFiringUpdateGeneration = generation;
+				return true;
+			}
+			/* Return false when the supplied product cannot affect this reaction's
+			 * membership or mapping-local rate factors. */
+			virtual bool shouldUpdateMembership(Molecule *m,
+					ReactionClass *firedReaction,
+					bool directProduct) const { return true; }
 
 
 
@@ -1510,6 +2178,8 @@ namespace NFcore
 			// Called from within Transformation Set to check connectivity
 			bool areMoleculeTypeAndComponentPresent(MoleculeType * mt, int cIndex);
 			bool isTemplateCompatible(TemplateMolecule * t);
+			bool isDirectProductMolecule(Molecule *molecule,
+					bool compactDirectProducts) const;
 
 		protected:
 			virtual void pickMappingSets(double randNumber) const=0;
@@ -1530,9 +2200,10 @@ namespace NFcore
 			double baseRate;
 			string baseRateParameterName;
 			double a;
-			bool readsObservable = false;
-			unsigned long long deferredFiringUpdateGeneration = 0;
 			unsigned int fireCounter;
+			unsigned long long deferredMembershipUpdateGeneration = 0;
+			unsigned long long deferredFiringUpdateGeneration = 0;
+			bool readsObservable = false;
 
 			unsigned int traversalLimit;
 
@@ -1556,6 +2227,8 @@ namespace NFcore
 
 			list <Molecule *> products;
 			list <Molecule *>::iterator molIter;
+			vector <unsigned int> productComponentSizes;
+			bool productComponentsTruncated;
 
 			// remember the molecule type of each product molecule a with typeII dependencies
 			list <MoleculeType *> typeII_products;
@@ -1610,6 +2283,16 @@ namespace NFcore
 			*/
 			vector<MappingSet*> symmetricMappingSet;
 			bool comparisonResult;
+			/* Compact EnergyPattern reactions have a tiny endpoint set; keep that
+			 * set contiguous and retain the hash set for large connected products. */
+			vector<Molecule *> directProductMoleculeList;
+			/* Reused only when connectivity-aware membership updates are enabled.
+			 * Allocate it lazily so compact EnergyPattern reactions do not carry a
+			 * hash table that they never use. */
+			unordered_set<Molecule *> *directProductMolecules;
+			/* Cached per-molecule-type decisions for indirect products of a compact
+			 * energy firing. */
+			unordered_map<MoleculeType *, bool> indirectMembershipDecisions;
 			/* whether to use reaction connectivity for updating molecule
 			 * membership
 			 * Arvind Rasi Subramaniam

@@ -8,18 +8,20 @@
  *   PhD Dissertation, University of Pittsburgh, Chapter 3.
  *
  * The key insight (Corollary 3.3-43): only energy pattern embeddings
- * that overlap with the reaction center contribute to ΔG. This allows
- * each energy rule to be expanded into a finite set of conventional
- * rules with pre-computed rate constants, eliminating any runtime
- * energy computation or rejection sampling.
+ * that overlap with the reaction center contribute to ΔG. NFsim keeps
+ * the materialized expansion for general contexts and also supports a
+ * compact mapping-local representation for factorized contexts, avoiding
+ * runtime reconstruction of the occupied complex or rejection sampling.
  *
  * Architecture:
  *   1. EnergyPatternInfo  — lightweight descriptor parsed from XML,
  *                           used for expansion analysis
  *   2. EnergyFunction     — holds all energy patterns + parameters,
  *                           drives the expansion
- *   3. ExpandedRule       — output of expansion: a conventional rule
- *                           with a pre-computed rate constant
+ *   3. ExpandedRule       — output of the legacy expansion: a conventional
+ *                           rule with a pre-computed rate constant
+ *   4. EnergyBindingContext — compact context terms for incremental binding
+ *                             and unbinding evaluation
  *
  * Authors: Achyudhan Kutuva, James R. Faeder
  */
@@ -31,6 +33,7 @@
 #include <vector>
 #include <map>
 #include <set>
+#include <cstdint>
 #include <cmath>
 
 namespace NFcore {
@@ -116,6 +119,24 @@ namespace NFcore {
     };
 
     /*
+     * Compact representation of the context-dependent part of a binding
+     * energy rule.  The legacy path materializes one ExpandedRuleInfo for
+     * every boolean context combination.  A factorized rule can instead keep
+     * these terms and evaluate the matching rate factor for the selected
+     * mapping only.
+     */
+    struct EnergyPatternTerm {
+        double energyValue;
+        std::uint64_t conditionMask;
+    };
+
+    struct EnergyBindingContext {
+        double baseEnergy;
+        std::vector<ContextCondition> conditions;
+        std::vector<EnergyPatternTerm> conditionalTerms;
+    };
+
+    /*
      * EnergyFunction: holds all parsed energy patterns and parameters,
      * and implements the Sekar expansion algorithm.
      */
@@ -130,6 +151,17 @@ namespace NFcore {
         void addEnergyPattern(const EnergyPatternInfo &ep);
         int  getNumPatterns() const { return (int)patterns.size(); }
         const EnergyPatternInfo& getPattern(int i) const { return patterns[i]; }
+
+        /*
+         * Build the compact context descriptor used by the incremental
+         * binding path.  A false return leaves the caller free to use the
+         * materialized expansion for unsupported context topologies.
+         */
+        bool getBindingContext(
+            const std::string &molType1, const std::string &bindSite1,
+            const std::string &molType2, const std::string &bindSite2,
+            EnergyBindingContext &context
+        ) const;
 
         /*
          * Core expansion algorithm (Sekar §3.4).
@@ -179,16 +211,18 @@ namespace NFcore {
          * Find energy patterns that overlap with a binding reaction center.
          * Returns indices into the patterns vector.
          */
-        std::vector<int> findRelevantPatternsForBinding(
+        void findRelevantPatternsForBinding(
             const std::string &molType1, const std::string &bindSite1,
-            const std::string &molType2, const std::string &bindSite2
+            const std::string &molType2, const std::string &bindSite2,
+            std::vector<int> &relevant
         ) const;
 
         /*
          * Find energy patterns that overlap with a state-change reaction center.
          */
-        std::vector<int> findRelevantPatternsForStateChange(
-            const std::string &molType, const std::string &comp
+        void findRelevantPatternsForStateChange(
+            const std::string &molType, const std::string &comp,
+            std::vector<int> &relevant
         ) const;
 
         /*

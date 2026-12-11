@@ -1,7 +1,7 @@
-From 822585380c714bbf545373dd023c5f35c30796f6 Mon Sep 17 00:00:00 2001
+From 3f4677dbcc87c32e7d0fcc12b5fc75a082e53d66 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <bill.hlavacek@gmail.com>
 Date: Wed, 10 Jun 2026 07:07:03 -0600
-Subject: [PATCH 07/13] bngsim: forward mu::Parser mratio() built-in to host
+Subject: [PATCH] bngsim: forward mu::Parser mratio() built-in to host
  expr_compat
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -73,5 +73,5 @@ index 34ac707..a192ad5 100644
  
  }  // namespace mu
 -- 
-2.50.1 (Apple Git-155)
+2.53.0
 

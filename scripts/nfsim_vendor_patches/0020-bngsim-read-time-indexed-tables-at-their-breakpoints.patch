@@ -1,8 +1,8 @@
-From 7533c060fd0340d2768803bc324c8aabe5260495 Mon Sep 17 00:00:00 2001
+From dfe9802269e09d985bd9d9f6c1baf1b41a266b4e Mon Sep 17 00:00:00 2001
 From: Montana <montana@linux.com>
 Date: Sun, 18 Oct 2026 04:23:05 -0700
-Subject: [PATCH 20/21] bngsim: read time-indexed tables at their breakpoints
- in stepTo
+Subject: [PATCH] bngsim: read time-indexed tables at their breakpoints in
+ stepTo
 
 stepTo() drew each waiting time from the total propensity and read the
 propensities again only after a reaction fired. A table function indexed
@@ -28,7 +28,6 @@ same helper.
 
 A linear table moves between its breakpoints too, and a propensity held
 at its last reading lagged the ramp wherever little fired (bngsim GH
-#1179): 100 X(p~1) leaving at a rate that ramps from 0 at t = 0 stayed
 at 100 through t = 1, where the exact mean is 1.75. Where a linear table
 ramps, stepTo() now places the next firing where the propensity
 integrated from the current time reaches an Exp(1) draw, the
@@ -44,16 +43,16 @@ linear table's ramp the propensities are constant between firings and
 stepTo() runs as before.
 ---
  src/NFcore/NFcore.hh         |  18 ++
- src/NFcore/system.cpp        | 325 ++++++++++++++++++++++++++++++++++-
+ src/NFcore/system.cpp        | 326 ++++++++++++++++++++++++++++++++++-
  src/NFfunction/NFfunction.hh |   4 +
  src/NFinput/parseFuncXML.cpp |   1 +
- 4 files changed, 344 insertions(+), 4 deletions(-)
+ 4 files changed, 344 insertions(+), 5 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 487de97..bb18100 100644
+index 96cec64..dcbd854 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -259,6 +259,16 @@ namespace NFcore
+@@ -459,6 +459,16 @@ namespace NFcore
  			void setHasTimeDependentFunctions(bool val) { hasTimeDependentFunctions = val; }
  			bool getHasTimeDependentFunctions() const { return hasTimeDependentFunctions; }
  
@@ -70,7 +69,7 @@ index 487de97..bb18100 100644
  			int getMolObsCount(int moleculeTypeIndex, int observableIndex) const;
  			Observable * getObservableByName(const string& obsName);
  			/* Index-based access to the ordered output observable list. Allows
-@@ -434,6 +444,7 @@ namespace NFcore
+@@ -643,6 +653,7 @@ namespace NFcore
  			void invalidateStepToCache() {
  				pendingStepEventValid = false;
  				pendingStepEventTime = 0.0;
@@ -78,7 +77,7 @@ index 487de97..bb18100 100644
  			}
  
  			void singleStep();
-@@ -583,6 +594,11 @@ namespace NFcore
+@@ -919,6 +930,11 @@ namespace NFcore
  		    bool outputEventCounter; /*< set to true to output the cumulative number of events at each output step */
  
  			bool hasTimeDependentFunctions;
@@ -90,7 +89,7 @@ index 487de97..bb18100 100644
  		    bool anyRxnTagged; /*< sets whether any reaction is tagged for output when it fires */
  		    bool connectivityFlag; /* Whether to infer and use reaction connectivity  for updating molecule rxn membership*/
  		    bool nfsimV1143Compatibility = false; /* Preserve NFsim v1.14.3 selector double-draw behavior */
-@@ -645,6 +661,8 @@ namespace NFcore
+@@ -981,6 +997,8 @@ namespace NFcore
  			ReactionClass * nextReaction;  /*< keeps track of the next reaction to fire */
  			bool pendingStepEventValid = false; /*< cached waiting-time draw for stepTo() */
  			double pendingStepEventTime = 0.0; /*< absolute event time for cached stepTo() draw */
@@ -100,7 +99,7 @@ index 487de97..bb18100 100644
  			double max_cpu_time;
  
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index 36a2552..e33ed6f 100644
+index aa45d9b..4c11a33 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
 @@ -10,6 +10,11 @@
@@ -115,7 +114,7 @@ index 36a2552..e33ed6f 100644
  #include "../NFscheduler/NFstream.h"
  #include "../NFscheduler/Scheduler.h"
  
-@@ -1154,10 +1159,314 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
+@@ -1247,10 +1252,314 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
  	return current_time;
  }
  
@@ -430,7 +429,7 @@ index 36a2552..e33ed6f 100644
  		if(!pendingStepEventValid) {
  			// Preserve the pending waiting-time draw across output boundaries so
  			// repeated stepTo() calls consume the same RNG stream as sim().
-@@ -1165,6 +1474,10 @@ double System::stepTo(double stoppingTime)
+@@ -1258,6 +1567,10 @@ double System::stepTo(double stoppingTime)
  				pendingStepEventTime =
  					current_time + (-log(rng_.random_open()) / a_tot);
  				pendingStepEventValid = true;
@@ -441,7 +440,7 @@ index 36a2552..e33ed6f 100644
  			} else {
  				current_time = stoppingTime;
  				cout << "Total propensity is zero, no further rxns can fire in this step." << endl;
-@@ -1172,6 +1485,13 @@ double System::stepTo(double stoppingTime)
+@@ -1265,6 +1578,13 @@ double System::stepTo(double stoppingTime)
  			}
  		}
  
@@ -455,11 +454,12 @@ index 36a2552..e33ed6f 100644
  		// Check if we've reached stopping time
  		if(pendingStepEventTime >= stoppingTime) {
  			break;
-@@ -1195,10 +1515,7 @@ double System::stepTo(double stoppingTime)
+@@ -1288,11 +1608,7 @@ double System::stepTo(double stoppingTime)
  
  		// Recompute all propensities at each step to ensure time-dependent functions are updated correctly
  		if (hasTimeDependentFunctions) {
--			for(unsigned int r=0; r<allReactions.size(); r++) {
+-			unsigned int n_rxns = allReactions.size();
+-			for(unsigned int r=0; r<n_rxns; r++) {
 -				allReactions.at(r)->update_a();
 -			}
 -			recompute_A_tot();
@@ -468,10 +468,10 @@ index 36a2552..e33ed6f 100644
  	}
  
 diff --git a/src/NFfunction/NFfunction.hh b/src/NFfunction/NFfunction.hh
-index 2cf9607..b50ac88 100644
+index 8ef6bd8..58f66f9 100644
 --- a/src/NFfunction/NFfunction.hh
 +++ b/src/NFfunction/NFfunction.hh
-@@ -203,6 +203,8 @@ namespace NFcore {
+@@ -209,6 +209,8 @@ namespace NFcore {
  			void setCounterFromParameter(System *s, string paramName);
  			void addSystemPointer(System *s);
  			string getCtrType() const { return ctrType; }
@@ -480,7 +480,7 @@ index 2cf9607..b50ac88 100644
  			bool fileFunc;
  			// AS-2021
  
-@@ -423,6 +425,8 @@ namespace NFcore {
+@@ -432,6 +434,8 @@ namespace NFcore {
  				void setCounterFromTime(System *s);
  				void setCounterFromParameter(System *s, string paramName);
  				void addSystemPointer(System *s);
@@ -490,10 +490,10 @@ index 2cf9607..b50ac88 100644
  				// AS-2021
  
 diff --git a/src/NFinput/parseFuncXML.cpp b/src/NFinput/parseFuncXML.cpp
-index a52d495..46bf6ab 100644
+index 4c63f9e..1d60744 100644
 --- a/src/NFinput/parseFuncXML.cpp
 +++ b/src/NFinput/parseFuncXML.cpp
-@@ -620,6 +620,7 @@ static bool processTfunFunction(
+@@ -627,6 +627,7 @@ static bool processTfunFunction(
  		if (gf) gf->setCounterFromTime(system);
  		if (cf) cf->setCounterFromTime(system);
  		system->setHasTimeDependentFunctions(true);

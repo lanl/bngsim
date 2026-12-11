@@ -1,4 +1,4 @@
-From 7bba4e5cc387f423032f7bcb74bdde148d165d5e Mon Sep 17 00:00:00 2001
+From 6360615bc357ec0f52e774d277961cc5d3dd4b60 Mon Sep 17 00:00:00 2001
 From: Montana <montana@linux.com>
 Date: Wed, 9 Dec 2026 12:22:22 -0800
 Subject: [PATCH] bngsim: put a fixed species back inside a firing; Species
@@ -32,17 +32,22 @@ firing that took one. System::addComplexToSpeciesObservables() and
 removeComplexFromSpeciesObservables() count a complex in and out;
 replenishing uses them, and so can a host that adds or takes out
 molecules between firings.
+
+On the 9b00d42 base, fire() already counts Species observables with
+add() and subtract() (afad408), and replenishFixedSpeciesInFiring()
+runs after the deferred membership updates the base adds and before
+the held rates are computed.
 ---
- src/NFcore/NFcore.hh         | 19 ++++++++++++++++++-
- src/NFcore/reactionClass.cpp | 15 ++++++++++++---
+ src/NFcore/NFcore.hh         | 20 +++++++++++++++++++-
+ src/NFcore/reactionClass.cpp |  6 ++++++
  src/NFcore/system.cpp        | 32 ++++++++++++++++++++++++++++----
- 3 files changed, 58 insertions(+), 8 deletions(-)
+ 3 files changed, 53 insertions(+), 5 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 952a503..9276016 100644
+index f19d168..c4704ae 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -493,9 +493,25 @@ namespace NFcore
+@@ -708,9 +708,25 @@ namespace NFcore
  			void equilibrate(double duration);
  			void equilibrate(double duration, int statusReports);
  
@@ -69,66 +74,37 @@ index 952a503..9276016 100644
  
  			//For moleculeTypes to do a quick lookup and see where a particular reaction
  			//is mapped to.  This is an optimization....
-@@ -698,6 +714,7 @@ namespace NFcore
+@@ -1038,6 +1054,8 @@ namespace NFcore
+ 			///////////////////////////////////////////////////////////////////////////
+ 			// Properties of the system that update in time
  			double a_tot;        /*< the sum of all a's (propensities) of all reactions */
- 			/* RuleWorld/nfsim#115: see holdFiringPropensityUpdate(). */
- 			bool deferringFiringPropensityUpdates = false;
++			/* A firing put a fixed species back at its count (replenishFixedSpeciesInFiring()). */
 +			bool fixedSpeciesReplenishedInFiring = false;
- 			bool hasObservableDependentReactions = false;
- 			vector<ReactionClass *> heldFiringReactions;
- 			bool noteHeldFiringPropensityUpdate(ReactionClass *r);
+ 			double current_time; /*< keeps track of the simulation time */
+ 			ReactionClass * nextReaction;  /*< keeps track of the next reaction to fire */
+ 			bool pendingStepEventValid = false; /*< cached waiting-time draw for stepTo() */
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index 53cfc08..709a9bd 100755
+index 5099e3a..7648a80 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
-@@ -543,7 +543,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
- 					c = mappingSet[k]->get(0)->getMolecule()->getComplex();
- 					for(int i=0; i<system->getNumOfSpeciesObs(); i++) {
- 						matches = system->getSpeciesObs(i)->isObservable(c);
--						system->getSpeciesObs(i)->straightSubtract(matches);
-+						if (matches > 0)
-+							system->getSpeciesObs(i)->subtract(matches);
- 					}
- 				}
- 			}
-@@ -561,7 +562,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
- 					c = addmol->getComplex();
- 					for (int i=0; i < system->getNumOfSpeciesObs(); i++) {
- 						matches = system->getSpeciesObs(i)->isObservable(c);
--						system->getSpeciesObs(i)->straightSubtract(matches);
-+						if (matches > 0)
-+							system->getSpeciesObs(i)->subtract(matches);
- 					}
- 				}
- 			}
-@@ -646,7 +648,8 @@ string ReactionClass::fire(double random_A_number, bool track) {
- 				matches = 0;
- 				for ( int i=0; i < system->getNumOfSpeciesObs(); i++ ) {
- 					matches = system->getSpeciesObs(i)->isObservable(c);
--					system->getSpeciesObs(i)->straightAdd(matches);
-+					if (matches > 0)
-+						system->getSpeciesObs(i)->add(matches);
- 				}
- 			}
- 
-@@ -682,6 +685,12 @@ string ReactionClass::fire(double random_A_number, bool track) {
- 			mol->updateRxnMembership(this, useConnectedUpdate);
- 		}
+@@ -840,6 +840,12 @@ string ReactionClass::fire(double random_A_number, bool track) {
  	}
+ 	if (deferMembershipPropensityUpdates)
+ 		this->system->endDeferredMembershipPropensityUpdates();
++
 +	// A fixed species the firing took from, or added to, is put back at its
 +	// count here, inside the span: a rate that reads it is then computed at
 +	// the fixed count, not one off it (which k*(A - 50) with $A() 50 is
 +	// negative at, and the run stopped there).
 +	this->system->replenishFixedSpeciesInFiring();
-+
  	// The products are counted again and are in their reactions: compute what
  	// was held, from this state.
  	if (this->onTheFlyObservables)
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index 4dac2ca..16cce16 100644
+index cc7ccf3..abb2d3e 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -1659,7 +1659,30 @@ void System::equilibrate(double duration, int statusReports)
+@@ -1754,7 +1754,30 @@ void System::equilibrate(double duration, int statusReports)
  
  }
  
@@ -159,7 +135,7 @@ index 4dac2ca..16cce16 100644
  	bool updated = false;
  	for (unsigned int i = 0; i < allMoleculeTypes.size(); i++) {
  		MoleculeType *mt = allMoleculeTypes[i];
-@@ -1684,6 +1707,8 @@ void System::replenishFixedSpecies() {
+@@ -1779,6 +1802,8 @@ void System::replenishFixedSpecies() {
  				: mt->genDefaultMolecule();
  
  			mt->addMoleculeToRunningSystem(fresh);
@@ -168,7 +144,7 @@ index 4dac2ca..16cce16 100644
  			updated = true;
  			current++;
  		}
-@@ -1696,6 +1721,7 @@ void System::replenishFixedSpecies() {
+@@ -1791,6 +1816,7 @@ void System::replenishFixedSpecies() {
  				Molecule *excess = mt->getMolecule(j);
  				if (excess->isAlive() && excess->getDegree() == 0 &&
  					(mt->getFixedCompartment() == nullptr || excess->getCompartment() == mt->getFixedCompartment())) {
@@ -176,7 +152,7 @@ index 4dac2ca..16cce16 100644
  					mt->removeMoleculeFromRunningSystem(excess);
  					removed = true;
  					updated = true;
-@@ -1708,10 +1734,8 @@ void System::replenishFixedSpecies() {
+@@ -1803,10 +1829,8 @@ void System::replenishFixedSpecies() {
  		}
  	}
  
@@ -190,5 +166,5 @@ index 4dac2ca..16cce16 100644
  
  
 -- 
-2.48.1
+2.53.0
 

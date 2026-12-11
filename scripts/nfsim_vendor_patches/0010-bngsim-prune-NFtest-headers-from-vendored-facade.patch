@@ -1,17 +1,19 @@
-From 9fd577f280ede5981791b704cab73774696a5d8c Mon Sep 17 00:00:00 2001
+From 4c88e90a508885b089ba6edbae6feefd82b85a2f Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 9 Jun 2026 12:31:23 -0600
-Subject: [PATCH 10/13] bngsim: prune NFtest headers from vendored facade
+Subject: [PATCH] bngsim: prune NFtest headers from vendored facade
 
+On the 9b00d42 base this also drops the NFtest headers upstream added
+since (rng, commandLineParser, energyPattern).
 ---
- src/NFsim.hh | 61 ++++++----------------------------------------------
- 1 file changed, 6 insertions(+), 55 deletions(-)
+ src/NFsim.hh | 64 +++++-----------------------------------------------
+ 1 file changed, 6 insertions(+), 58 deletions(-)
 
 diff --git a/src/NFsim.hh b/src/NFsim.hh
-index 5693bb0..08ef31a 100644
+index 28eb99d..08ef31a 100644
 --- a/src/NFsim.hh
 +++ b/src/NFsim.hh
-@@ -4,76 +4,27 @@
+@@ -4,79 +4,27 @@
  //    A software platform for efficient simulation of biochemical reaction
  //    systems with a large or infinite state space.
  //
@@ -50,18 +52,21 @@ index 5693bb0..08ef31a 100644
 -//#include  "NFtest/transformations/transformations.hh"
 -#include  "NFtest/simple_system/simple_system.hh"
 -#include  "NFtest/transcription/transcription.hh"
+-#include "NFtest/rng/test_rng.hh"
 -#include  "NFtest/tlbr/tlbr.hh"
 -#include  "NFtest/agentcell/agentcell.hh"
 -#include  "NFtest/scheduler/scheduler.hh"
 -#include  "NFtest/transformations/test_transformations.hh"
 -#include  "NFtest/util/test_util.hh"
 -#include "NFtest/input/test_input.hh"
+-#include "NFtest/commandLineParser/test_commandLineParser.hh"
 -#include  "NFtest/tinyxml/test_tinyxml.hh"
 -#include  "NFtest/nauty24/test_nauty24.hh"
 -#include "NFtest/system/test_system.hh"
 -#include "NFtest/compartment/test_compartment.hh"
 -#include "NFtest/reactionClass/test_reactionClass.hh"
 -#include "NFtest/observable/test_observable.hh"
+-#include "NFtest/energyPattern/test_energyPattern.hh"
 -
 -
 -
@@ -95,5 +100,5 @@ index 5693bb0..08ef31a 100644
  
  #endif /*NFSIM_HH_*/
 -- 
-2.50.1 (Apple Git-155)
+2.53.0
 

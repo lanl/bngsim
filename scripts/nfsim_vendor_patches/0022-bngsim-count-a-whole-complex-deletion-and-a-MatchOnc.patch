@@ -1,4 +1,4 @@
-From 70c24c9098daf536af2faa769312f8be76c987a7 Mon Sep 17 00:00:00 2001
+From 773172c548cb65c9ead1e1ca6892a3ca4d7589ba Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <bill.hlavacek@gmail.com>
 Date: Wed, 4 Nov 2026 15:09:30 -0700
 Subject: [PATCH] bngsim: count a whole-complex deletion and a MatchOnce
@@ -33,11 +33,11 @@ bngsim issue #1525.
  7 files changed, 113 insertions(+), 24 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index bb18100..b70b3a0 100644
+index dcbd854..d9ec37c 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -1114,6 +1114,12 @@ namespace NFcore
- 				return rxnListMappingId2[rxnIndex];
+@@ -1535,6 +1535,12 @@ namespace NFcore
+ 				return rxnListMappingId2[mappingIndex];
  			}
  
 +			/* How many mapping sets in reaction list rxnIndex are rooted at this
@@ -47,9 +47,9 @@ index bb18100..b70b3a0 100644
 +			}
 +
  			bool setRxnListMappingId(int rxnIndex, int rxnListMappingId) {
- 					if(rxnListMappingId == -1){
- 						this->rxnListMappingId2[rxnIndex].clear();
-@@ -1386,6 +1392,10 @@ namespace NFcore
+ 				int mappingIndex = parentMoleculeType->getReactionMappingIndex(
+ 						rxnIndex);
+@@ -2046,6 +2052,10 @@ namespace NFcore
  				return (reactantIndex < n_reactants) ? contextCountsPerComplex[reactantIndex] : false;
  			}
  
@@ -60,7 +60,7 @@ index bb18100..b70b3a0 100644
  
  			void setRxnId(int rxnId) { this->rxnId = rxnId; };
  			int getRxnId() const { return rxnId; };
-@@ -1503,6 +1513,16 @@ namespace NFcore
+@@ -2168,6 +2178,16 @@ namespace NFcore
  			 * complex id -1 and there is no way to tell the cases apart. */
  			bool *contextCountsPerComplex;
  
@@ -78,10 +78,10 @@ index bb18100..b70b3a0 100644
  			 * count correction for calculating the ratelaw
  			 */
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index f90e705..f2c130a 100755
+index d9b81e8..94813cc 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
-@@ -227,11 +227,13 @@ ReactionClass::ReactionClass(string name, double baseRate, string baseRateParame
+@@ -230,11 +230,13 @@ ReactionClass::ReactionClass(string name, double baseRate, string baseRateParame
  	isPopulationType = new bool[n_reactants];
  	matchOncePerReactant = new bool[n_reactants];
  	contextCountsPerComplex = new bool[n_reactants];
@@ -95,15 +95,15 @@ index f90e705..f2c130a 100755
  	}
  
  	// Count a reactant the rule never transforms once per complex, as BNG does.
-@@ -317,6 +319,7 @@ ReactionClass::~ReactionClass()
+@@ -320,6 +322,7 @@ ReactionClass::~ReactionClass()
  	delete [] isPopulationType;
  	delete [] matchOncePerReactant;
  	delete [] contextCountsPerComplex;
 +	delete [] deletesWholeComplex;
  	delete [] identicalPopCountCorrection;
+ 	delete directProductMolecules;
  	connectedReactions.clear();
- }
-@@ -419,6 +422,29 @@ void ReactionClass::fire(double random_A_number) {
+@@ -425,6 +428,29 @@ void ReactionClass::fire(double random_A_number) {
  	this->fire(random_A_number, false);
  }
  
@@ -133,7 +133,7 @@ index f90e705..f2c130a 100755
  // AS2023 - Alternative call signature to tell fire call when we are tracking 
  // each firing for the rxnlog argument
  string ReactionClass::fire(double random_A_number, bool track) {
-@@ -454,6 +480,28 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -497,6 +523,28 @@ string ReactionClass::fire(double random_A_number, bool track) {
  		}
  	}
  
@@ -161,12 +161,12 @@ index f90e705..f2c130a 100755
 +
  
  	// Generate the set of possible products that we need to update
- 	// (excluding new molecules, we'll get those later --Justin)
+ 	// (excluding new molecules, we'll get those later --Justin).  A compact
 diff --git a/src/NFinput/NFinput.cpp b/src/NFinput/NFinput.cpp
-index 9d7255a..a9146cf 100644
+index 9340383..d8e9b26 100644
 --- a/src/NFinput/NFinput.cpp
 +++ b/src/NFinput/NFinput.cpp
-@@ -2757,16 +2757,14 @@ bool NFinput::initReactionRulePermutation(
+@@ -2745,16 +2745,14 @@ bool NFinput::initReactionRulePermutation(
                  if (matchOnceList[i]) hasMatchOnce = true;
              }
  
@@ -191,10 +191,10 @@ index 9d7255a..a9146cf 100644
                  }
              }
 diff --git a/src/NFreactions/reactions/DORreaction.cpp b/src/NFreactions/reactions/DORreaction.cpp
-index c115ab5..fc53cf8 100644
+index 417397a..cfcb2d5 100644
 --- a/src/NFreactions/reactions/DORreaction.cpp
 +++ b/src/NFreactions/reactions/DORreaction.cpp
-@@ -425,11 +425,12 @@ int DORRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
+@@ -504,11 +504,12 @@ int DORRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
  		         : reactantTree->size();
  	}
  
@@ -212,7 +212,7 @@ index c115ab5..fc53cf8 100644
  		return countDistinctComplexes(reactantLists[reactantIndex]);
  	}
  
-@@ -1207,11 +1208,12 @@ int DOR2RxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
+@@ -2168,11 +2169,12 @@ int DOR2RxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
  		         ? countDistinctComplexes(reactantTree2) : reactantTree2->size();
  	}
  
@@ -231,10 +231,10 @@ index c115ab5..fc53cf8 100644
  	}
  
 diff --git a/src/NFreactions/reactions/reaction.cpp b/src/NFreactions/reactions/reaction.cpp
-index c1af293..65d9a7d 100644
+index 639dad5..3f30324 100644
 --- a/src/NFreactions/reactions/reaction.cpp
 +++ b/src/NFreactions/reactions/reaction.cpp
-@@ -703,11 +703,12 @@ int BasicRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
+@@ -706,11 +706,12 @@ int BasicRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
  	}
  	*/
  
@@ -253,10 +253,10 @@ index c1af293..65d9a7d 100644
  	}
  
 diff --git a/src/NFreactions/transformations/transformationSet.cpp b/src/NFreactions/transformations/transformationSet.cpp
-index 22113e8..bdd720a 100644
+index 08e5d62..86295d5 100644
 --- a/src/NFreactions/transformations/transformationSet.cpp
 +++ b/src/NFreactions/transformations/transformationSet.cpp
-@@ -930,6 +930,19 @@ bool TransformationSet::isPureContextReactant(unsigned int reactantIndex) const
+@@ -997,6 +997,19 @@ bool TransformationSet::isPureContextReactant(unsigned int reactantIndex) const
  }
  
  
@@ -277,10 +277,10 @@ index 22113e8..bdd720a 100644
  {
  	//Be sure to add at least a blank transformation to every reactant if there is no transformation
 diff --git a/src/NFreactions/transformations/transformationSet.hh b/src/NFreactions/transformations/transformationSet.hh
-index 154ad0d..764a0b0 100644
+index 30c4697..b6aeb73 100644
 --- a/src/NFreactions/transformations/transformationSet.hh
 +++ b/src/NFreactions/transformations/transformationSet.hh
-@@ -327,6 +327,13 @@ namespace NFcore
+@@ -331,6 +331,13 @@ namespace NFcore
  			*/
  			bool isPureContextReactant(unsigned int reactantIndex) const;
  
@@ -295,5 +295,5 @@ index 154ad0d..764a0b0 100644
  			bool checkConnection(ReactionClass * rxn);
  
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

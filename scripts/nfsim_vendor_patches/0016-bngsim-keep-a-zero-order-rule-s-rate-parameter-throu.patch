@@ -1,4 +1,4 @@
-From 07d5fff2da2cd9a89431794f408bd8e10923f8df Mon Sep 17 00:00:00 2001
+From b18ee550ab1aa488fd0d170763973d0af2f1584e Mon Sep 17 00:00:00 2001
 From: Montana <montana@linux.com>
 Date: Tue, 13 Oct 2026 16:49:52 -0700
 Subject: [PATCH] bngsim: keep a zero-order rule's rate parameter through its
@@ -20,10 +20,10 @@ OBS_DEPENDENT_RXN, which applies it in update_a()). (bngsim issue #854)
  3 files changed, 13 insertions(+), 1 deletion(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 08ab145..ce4c5db 100644
+index 8d47eca..1351eba 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -1308,6 +1308,7 @@ namespace NFcore
+@@ -1850,6 +1850,7 @@ namespace NFcore
  			string getName() const { return name; };
  			int getFireCounter() const { return fireCounter; };
  			double getBaseRate() const { return baseRate; };
@@ -32,10 +32,10 @@ index 08ab145..ce4c5db 100644
  
  			MoleculeType *getMoleculeTypeOfReactantTemplate(int pos) const;
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index 0b091f3..7114b7a 100755
+index deb8db1..524f7c5 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
-@@ -361,6 +361,12 @@ void ReactionClass::resetBaseRateFromSystemParamter() {
+@@ -365,6 +365,12 @@ void ReactionClass::resetBaseRateFromSystemParamter() {
  		else {
  			this->baseRate=system->getParameter(this->baseRateParameterName);
  		}
@@ -49,10 +49,10 @@ index 0b091f3..7114b7a 100755
  	}
  
 diff --git a/src/NFinput/NFinput.cpp b/src/NFinput/NFinput.cpp
-index cc55c40..bc0aff4 100644
+index 08dad30..77a66d6 100644
 --- a/src/NFinput/NFinput.cpp
 +++ b/src/NFinput/NFinput.cpp
-@@ -2769,7 +2769,12 @@ bool NFinput::initReactionRulePermutation(
+@@ -2757,7 +2757,12 @@ bool NFinput::initReactionRulePermutation(
  						if (ts->getNreactants() == 0) {
  							r->volumeConversionFactor = volumeConversion;
  							if (r->getRxnType() != ReactionClass::OBS_DEPENDENT_RXN) {
@@ -67,5 +67,5 @@ index cc55c40..bc0aff4 100644
  						}
  
 -- 
-2.48.1
+2.53.0
 
