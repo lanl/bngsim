@@ -710,6 +710,59 @@ CARRY_QUEUE = (
     },
 )
 
+# The exit() calls left in the vendored tree, counted per file (GH #519).
+# NFsim reports most errors by printing a message and calling exit(1), and that
+# ends the Python process bngsim runs in. The exit-to-exception carries turn the
+# calls a model can reach into throws. The calls counted here are the ones left.
+# Upstream adds calls of its own (168 at 1a54f387, 183 at 4041fbd, counted the
+# way this check counts them), so a refresh can bring one back where no carry
+# covers it, and the byte-match check would not notice. `--verify-clean` fails
+# when a file's count changes either way. A new call is turned into a throw in
+# a carry, or, if bngsim cannot reach it, recorded here with the reason in the
+# pull request. A call that went away is recorded here too, so the count stays
+# exact.
+EXIT_CALL_COUNTS: dict[str, int] = {
+    "src/NFcore/NFcore.hh": 3,
+    "src/NFcore/molecule.cpp": 5,
+    "src/NFcore/moleculeLists/moleculeList.cpp": 1,
+    "src/NFcore/reactionClass.cpp": 1,
+    "src/NFcore/reactionSelector/logClassSelector.cpp": 1,
+    "src/NFcore/system.cpp": 1,
+    "src/NFcore/templateMolecule.cpp": 4,
+    "src/NFfunction/compositeFunction.cpp": 7,
+    "src/NFfunction/funcParser.cpp": 4,
+    "src/NFfunction/function.cpp": 6,
+    "src/NFfunction/localFunction.cpp": 6,
+    "src/NFinput/parseSymRxns.cpp": 1,
+    "src/NFreactions/mappings/mapping.cpp": 1,
+    "src/NFreactions/mappings/mappingSet.cpp": 1,
+    "src/NFreactions/reactantLists/reactantList.cpp": 3,
+    "src/NFreactions/reactantLists/reactantTree.cpp": 5,
+    "src/NFreactions/transformations/moleculeCreator.cpp": 2,
+    "src/NFreactions/transformations/speciesCreator.cpp": 2,
+    "src/NFreactions/transformations/transformation.hh": 1,
+    "src/NFreactions/transformations/transformationSet.cpp": 17,
+    "src/NFscheduler/Scheduler.cpp": 1,
+    "src/NFutil/conversion.cpp": 2,
+    "src/nauty24/nausparse.c": 7,
+    "src/nauty24/nautil.c": 5,
+    "src/nauty24/nauty.c": 6,
+}
+
+EXIT_CALL_SOURCE_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"})
+
+# `exit(` and `std::exit(`, not `_exit(` or `on_exit(`: no word character before it.
+EXIT_CALL_PATTERN = re.compile(r"(?<!\w)exit\s*\(")
+
+EXIT_CALL_REMEDIATION = (
+    "Each exit() call ends the Python process that runs NFsim. For a new call, "
+    "either turn it into a throw in a carry (as bngsim/carry-exit-to-exception "
+    "does), or, if bngsim cannot reach it, update EXIT_CALL_COUNTS in "
+    "bngsim/scripts/vendor_nfsim.py and give the reason in the pull request. "
+    "When a call went away, update the count. "
+    "See bngsim/scripts/NFSIM_VENDORING.md, Tripwire."
+)
+
 SUMMARY_PREVIEW_LIMIT = 12
 
 
@@ -1135,6 +1188,88 @@ def verify_carry_queue_matches_patches() -> list[str]:
     return problems
 
 
+def blank_comments_and_literals(text: str) -> str:
+    """C or C++ source with the insides of comments and literals made blank.
+
+    Every newline is kept, so a match's line number is its line in the file.
+    A string or character literal still open at the end of a line ends there,
+    so a stray quote (an apostrophe in a ``#warning``) cannot blank the rest of
+    the file. Raw string literals are not recognized; NFsim has none.
+    """
+    out: list[str] = []
+    state = "code"  # or "line", "block", or the quote that opened a literal
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if state == "code":
+            if c == "/" and nxt in ("/", "*"):
+                state = "line" if nxt == "/" else "block"
+                out.append("  ")
+                i += 2
+                continue
+            if c in "\"'":
+                state = c
+            out.append(c)
+        elif state == "line":
+            if c == "\n":
+                state = "code"
+            out.append(c if c == "\n" else " ")
+        elif state == "block":
+            if c == "*" and nxt == "/":
+                state = "code"
+                out.append("  ")
+                i += 2
+                continue
+            out.append(c if c == "\n" else " ")
+        else:
+            if c == "\\" and nxt:
+                out.append(" " + ("\n" if nxt == "\n" else " "))
+                i += 2
+                continue
+            if c in (state, "\n"):
+                state = "code"
+                out.append(c)
+            else:
+                out.append(" ")
+        i += 1
+    return "".join(out)
+
+
+def exit_call_lines(root: Path) -> dict[str, list[int]]:
+    """The line of every exit() call under ``root/src``, keyed by path from ``root``."""
+    calls: dict[str, list[int]] = {}
+    src = root / "src"
+    if not src.is_dir():
+        return calls
+    for path in sorted(src.rglob("*")):
+        if not path.is_file() or path.suffix not in EXIT_CALL_SOURCE_SUFFIXES:
+            continue
+        code = blank_comments_and_literals(path.read_text(encoding="utf-8", errors="replace"))
+        lines = [code.count("\n", 0, m.start()) + 1 for m in EXIT_CALL_PATTERN.finditer(code)]
+        if lines:
+            calls[path.relative_to(root).as_posix()] = lines
+    return calls
+
+
+def verify_exit_call_counts(root: Path | None = None) -> list[str]:
+    """Each file whose exit() calls no longer number what EXIT_CALL_COUNTS says.
+
+    ``root`` defaults to the vendored tree.
+    """
+    found = exit_call_lines(VENDOR_DIR if root is None else root)
+    problems: list[str] = []
+    for rel in sorted(set(found) | set(EXIT_CALL_COUNTS)):
+        lines = found.get(rel, [])
+        expected = EXIT_CALL_COUNTS.get(rel, 0)
+        if len(lines) != expected:
+            where = f" (line {', '.join(map(str, lines))})" if lines else ""
+            problems.append(
+                f"{rel}: {len(lines)} exit() calls{where}; EXIT_CALL_COUNTS says {expected}"
+            )
+    return problems
+
+
 def rebuild_candidate_from_patches(nfsim_repo: Path) -> tuple[Path, str]:
     """Replay the patch series on top of origin/master in a temp checkout.
 
@@ -1271,6 +1406,15 @@ def run_verify_clean(args: argparse.Namespace) -> int:
             lines.append(f"  - {problem}")
         failures.append("\n".join(lines))
 
+    exit_problems = verify_exit_call_counts()
+    if exit_problems:
+        lines = [f"exit() CALLS CHANGED in {rel_vendor}:"]
+        for problem in exit_problems:
+            lines.append(f"  - {problem}")
+        lines.append("")
+        lines.append(EXIT_CALL_REMEDIATION)
+        failures.append("\n".join(lines))
+
     if args.strict:
         try:
             tmp_repo, rebuilt_tip = rebuild_candidate_from_patches(nfsim_repo)
@@ -1304,7 +1448,8 @@ def run_verify_clean(args: argparse.Namespace) -> int:
     n_patches = len(patch_series_files())
     msg = (
         f"{rel_vendor} matches {resolved_ref} @ {commit}; "
-        f"CARRY_QUEUE consistent with {n_patches} *.patch files"
+        f"CARRY_QUEUE consistent with {n_patches} *.patch files; "
+        f"{sum(EXIT_CALL_COUNTS.values())} exit() calls where EXIT_CALL_COUNTS puts them"
     )
     if args.strict:
         msg += "; patch series reproduces from origin/master"

@@ -1,0 +1,115 @@
+"""An NFsim run replays bit for bit, however bngsim stops and restarts it (GH #519).
+
+bngsim drives NFsim along paths its command-line tool never takes. It stops at
+every sample time with ``stepTo()``, runs a protocol in segments, and starts a
+session over with ``initialize()``. Upstream's 2026 performance work caches
+propensities, selector positions and energy-pattern masks. A cache that is
+stale after a stop, or that survives a restart, changes the trajectory from
+that point on, and a test of the final numbers can miss it. Before the refresh,
+each of these holds bit for bit on every fixture the session runs:
+
+- a second session at the same seed repeats the run;
+- extra sample times between the grid's leave the values at the grid as they were;
+- the run made in two segments equals the run made in one;
+- ``initialize(seed)`` after a run repeats the run.
+
+A fixture that bngsim refuses, or that stops with an error, has to stop the
+same way twice. ``test_the_fixtures_that_run_are_not_fewer`` keeps a refresh
+from passing by refusing what it used to run.
+
+``set_param`` to a parameter's own value is not among the checks. A write
+drops NFsim's stepTo cache (``NfsimSimulator::set_param``), so the next segment
+draws its firing times afresh and the trajectory moves on, as it may.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import bngsim
+import numpy as np
+import pytest
+from bngsim import BngsimError, NfsimSession
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _source_root import bngsim_source_root  # noqa: E402
+
+if not bngsim._bngsim_core.HAS_NFSIM:
+    pytest.skip("NFsim not compiled in", allow_module_level=True)
+
+_DATA = (bngsim_source_root() or Path(__file__).resolve().parents[2]) / "tests" / "data" / "nfsim"
+FIXTURES = sorted(_DATA.glob("*.xml"))
+
+T_END = 10.0
+N_POINTS = 51
+GRID = np.linspace(0.0, T_END, N_POINTS)
+SEED = 1
+
+# Fixtures that ran to T_END when this file was written (GH #519): 81 of 130.
+# 33 are refused when the session is made, and 16 stop with an error.
+FIXTURES_THAT_RUN = 81
+
+
+def _observables(result) -> np.ndarray:
+    return np.asarray(result.observables, dtype=float)
+
+
+def _plain_run(xml: Path) -> np.ndarray:
+    session = NfsimSession(xml)
+    session.initialize(seed=SEED)
+    return _observables(session.simulate(0.0, T_END, N_POINTS))
+
+
+def _outcome(xml: Path) -> np.ndarray | str:
+    """The run's observables, or the error that stopped it, as text."""
+    try:
+        return _plain_run(xml)
+    except BngsimError as exc:
+        return f"{type(exc).__name__}: {exc}"
+
+
+def _same(a: np.ndarray, b: np.ndarray) -> bool:
+    return a.shape == b.shape and bool(np.array_equal(a, b, equal_nan=True))
+
+
+@pytest.mark.parametrize("xml", FIXTURES, ids=lambda p: p.stem)
+def test_a_run_replays_bit_for_bit(xml: Path) -> None:
+    first = _outcome(xml)
+    again = _outcome(xml)
+    if isinstance(first, str):
+        assert again == first, "a second attempt did not stop the way the first did"
+        return
+    assert isinstance(again, np.ndarray) and _same(again, first), (
+        "a second session at the same seed did not repeat the run"
+    )
+
+    session = NfsimSession(xml)
+    session.initialize(seed=SEED)
+    midpoints = (GRID[:-1] + GRID[1:]) / 2
+    times = np.sort(np.concatenate([GRID, midpoints]))
+    dense = _observables(session.simulate(0.0, T_END, sample_times=times.tolist()))
+    assert _same(dense[::2], first), "extra sample times moved the values at the grid"
+
+    session = NfsimSession(xml)
+    session.initialize(seed=SEED)
+    half = (N_POINTS + 1) // 2
+    head = _observables(session.simulate(0.0, T_END / 2, half))
+    tail = _observables(session.simulate(T_END / 2, T_END, half))
+    assert _same(np.vstack([head, tail[1:]]), first), "two segments differ from one run"
+
+    session = NfsimSession(xml)
+    session.initialize(seed=SEED)
+    session.simulate(0.0, T_END, N_POINTS)
+    session.initialize(seed=SEED)
+    rerun = _observables(session.simulate(0.0, T_END, N_POINTS))
+    assert _same(rerun, first), "initialize() after a run did not repeat it"
+
+
+def test_the_fixtures_that_run_are_not_fewer() -> None:
+    stopped = {xml.name: o for xml in FIXTURES if isinstance(o := _outcome(xml), str)}
+    ran = len(FIXTURES) - len(stopped)
+    assert ran >= FIXTURES_THAT_RUN, (
+        f"{ran} of {len(FIXTURES)} fixtures ran to t = {T_END}, not {FIXTURES_THAT_RUN}. "
+        "The ones that did not:\n" + "\n".join(f"  {k}: {v[:160]}" for k, v in stopped.items())
+    )
