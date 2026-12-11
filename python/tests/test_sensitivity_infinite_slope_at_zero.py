@@ -94,27 +94,29 @@ def test_the_run_from_the_zero_state_gives_the_closed_form(tmp_path, law, power,
 
 
 @needs_cc
-def test_a_norm_of_two_zero_states_runs(tmp_path):
-    """``k*sqrt(Aobs^2 + Bobs^2)`` from the origin, which the issue names too:
-    the slope is 0/0 there. A and B are both made at q, so A = B = q*t and the
-    law is k*sqrt(2)*q*t."""
+@pytest.mark.parametrize(
+    ("law", "a0"),
+    [("k*sqrt(Aobs - 1)", 0.0), ("k*sqrt(Aobs^2 + Bobs^2)", 0.0)],
+    ids=["outside-the-domain", "norm-at-the-origin"],
+)
+def test_a_slope_that_is_not_a_number_is_still_refused(tmp_path, law, a0):
+    """Only an infinite slope times a 0 sensitivity is read as 0. A slope that
+    is NaN is kept, and the run refused: sqrt(A - 1) at A = 0 is outside the
+    law's domain. So is the norm at the origin, A/sqrt(A^2 + B^2) = 0/0, though
+    its true term along a direction with no component in A or B is 0: the
+    code cannot tell that 0/0 from the first."""
     net = (
         NET.replace("    4 Y() 0\n", "    4 Y() 0\n    5 B() 0\n")
         .replace("    2 3 4 f\n", "    2 3 4 f\n    3 1 1,5 q\n")
         .replace("    1 Aobs 2\n", "    1 Aobs 2\n    2 Bobs 5\n")
     )
     path = tmp_path / "m.net"
-    path.write_text(net.format(law="k*sqrt(Aobs^2 + Bobs^2)", a0=0.0))
+    path.write_text(net.format(law=law, a0=a0))
     sim = bngsim.Simulator(
         bngsim.Model.from_net(str(path)), method="ode", sensitivity_params=["k", "q"]
     )
-    r = sim.run(t_span=(0, T), n_points=3, rtol=1e-10, atol=1e-12)
-    # I = k*sqrt(2)*q*T^2/2: linear in k and in q.
-    i = K * math.sqrt(2) * Q * T**2 / 2
-    e = X0 * math.exp(-i)
-    np.testing.assert_allclose(
-        np.asarray(r.sensitivities)[-1, 3, :], [e * i / K, e * i / Q], rtol=1e-6, atol=0
-    )
+    with pytest.raises(bngsim.SimulationError):
+        sim.run(t_span=(0, T), n_points=3, rtol=1e-10, atol=1e-12)
 
 
 @needs_cc
@@ -210,6 +212,7 @@ def test_finite_values_are_unchanged_to_the_bit(tmp_path, route):
             text=True,
             env=env,
             check=True,
+            timeout=600,
         )
         out[side] = json.loads(done.stdout.strip().splitlines()[-1])
     assert out["on"]["guards"] > 0 and out["off"]["guards"] == 0
@@ -270,7 +273,9 @@ def test_a_group_of_bounded_slopes_keeps_its_text():
     assert _codegen._guard_unbounded_slopes(group) == group
     unbounded = [line.replace("p[0]*2.0*obs[0]", "p[0]/sqrt(obs[0])") for line in group]
     guarded = _codegen._guard_unbounded_slopes(unbounded)
-    assert guarded[6] == "            if (v[1] != 0.0) Jv_out[2] += (-1.0 * val) * v[1];"
+    assert guarded[6] == (
+        "            if (v[1] != 0.0 || !isinf(-1.0 * val)) Jv_out[2] += (-1.0 * val) * v[1];"
+    )
     assert [g for i, g in enumerate(guarded) if i != 6] == [
         u for i, u in enumerate(unbounded) if i != 6
     ]

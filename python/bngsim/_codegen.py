@@ -512,9 +512,11 @@ _compile_counter = itertools.count()
 # v51: lanl/bngsim #1939 — a Functional reaction's J·yS term is skipped where
 # its yS factor is 0, in a group whose derivative calls a root, pow or log: there
 # the product was inf·0 = NaN, which ended a sensitivity run at its first call
-# (k*sqrt(A) at A = 0). The expression output sensitivities read such a partial
-# the same way. Values that were finite are unchanged; a group with no such call
-# is the text it was. The source digest already moves; the bump
+# (k*sqrt(A) at A = 0). Only an infinite term is skipped; a NaN one (a state
+# outside the law's domain) is kept. The expression output sensitivities read
+# such a partial the same way where the function's value is finite. Values that
+# were finite are unchanged to the bit; a group with no such call is the text it
+# was. The source digest already moves; the bump
 # is for an install whose digest is empty. Invalidate v50.
 _CODEGEN_VERSION = "51"
 
@@ -11555,12 +11557,14 @@ def _guard_unbounded_slopes(group: list[str]) -> list[str]:
     ``k*sqrt(Aobs)`` has slope ``k/(2*sqrt(A))``, infinite at A = 0, where a
     sensitivity run starts with every column 0: the product was ``inf * 0`` =
     NaN and the run ended at its first call. A term of J·v along a direction with
-    no component in that species is 0, which is what the skip gives. Where the
-    product is finite, skipping it adds ``+0`` or ``-0`` less to a sum that
-    starts at ``+0``, so the result is the same to the bit. A ``v`` entry that is
-    not 0 at an infinite slope still gives a non-finite value, and the run's
-    non-finite handling takes it as before. A group whose derivatives are all
-    bounded keeps its text."""
+    no component in that species is 0, which is what the skip gives.
+
+    Only an infinite term is skipped. A finite one is multiplied as before, so
+    every value that was finite is the same to the bit. A NaN term is kept: it
+    is a state outside the law's domain (``S^1.5`` at S < 0, where the slope
+    ``1.5*S^0.5`` is NaN), which the run refuses. So is an infinite term whose
+    ``v`` entry is not 0, the case of a parameter that sets the state to 0. A
+    group whose derivatives call no root, ``pow`` or ``log`` keeps its text."""
     if not any(
         (m := _JACV_DERIVATIVE_LINE.match(line)) is not None and _slope_can_be_infinite(m.group(1))
         for line in group
@@ -11571,19 +11575,37 @@ def _guard_unbounded_slopes(group: list[str]) -> list[str]:
         m = _JACV_SCATTER_LINE.match(line)
         if m is not None:
             indent, row, value_c, col = m.groups()
-            line = f"{indent}if (v[{col}] != 0.0) Jv_out[{row}] += ({value_c}) * v[{col}];"
+            line = (
+                f"{indent}if (v[{col}] != 0.0 || !isinf({value_c})) "
+                f"Jv_out[{row}] += ({value_c}) * v[{col}];"
+            )
         out.append(line)
     return out
 
 
-def _output_sens_term(partial_c: str, sens_c: str) -> str:
+# Issue #1939: the output sensitivities' term at a partial that can be infinite.
+# Emitted once ahead of bngsim_codegen_output_sens, which reads it.
+_FINITE_LAW_TERM_C = """\
+/* partial * sens, but 0 where the partial is infinite, the sensitivity exactly
+   0 and the function's own value finite: f = k*sqrt(A) at A = 0 (issue #1939).
+   A NaN partial, or a function that is not finite, keeps the product. */
+static inline double bngsim_finite_law_term(double partial, double sens, double value) {
+    if (sens == 0.0 && isinf(partial) && isfinite(value)) return 0.0;
+    return partial * sens;
+}
+"""
+
+
+def _output_sens_term(partial_c: str, sens_c: str, value_c: str) -> str:
     """One chain-rule term of an expression's output sensitivity, ``partial *
     sensitivity``. Issue #1939: where the partial can be infinite
-    (:func:`_slope_can_be_infinite`) a sensitivity of exactly 0 gives 0, not
-    ``inf * 0`` = NaN; ``f = k*sqrt(Aobs)`` read NaN at A = 0 in every column.
-    Any other term is the text it was."""
+    (:func:`_slope_can_be_infinite`) it goes through ``bngsim_finite_law_term``,
+    which gives 0 for an infinite partial times a sensitivity of exactly 0 where
+    the function's value, *value_c*, is finite: ``f = k*sqrt(Aobs)`` read NaN at
+    A = 0 in every column. ``log10(L)`` at L = 0 is -inf itself, and keeps its
+    NaN, which the steady-state refusal reads. Any other term is the text it was."""
     if _slope_can_be_infinite(partial_c):
-        return f"({sens_c} != 0.0 ? ({partial_c}) * {sens_c} : 0.0)"
+        return f"bngsim_finite_law_term({partial_c}, {sens_c}, {value_c})"
     return f"({partial_c}) * {sens_c}"
 
 
@@ -13076,6 +13098,9 @@ def generate_output_sens_from_model(model) -> str | None:
     _emit("}")
     _emit("")
 
+    for ln in _FINITE_LAW_TERM_C.splitlines():
+        _emit(ln)
+    _emit("")
     _emit(
         "BNGSIM_EXPORT int bngsim_codegen_output_sens(double t, const double* y, const double* p,"
     )
@@ -13134,12 +13159,12 @@ def generate_output_sens_from_model(model) -> str | None:
         partials = info["partials"]
         terms: list[str] = []
         for sname, c_expr in partials["species"].items():
-            terms.append(_output_sens_term(c_expr, f"ss[{species_idx[sname]}]"))
+            terms.append(_output_sens_term(c_expr, f"ss[{species_idx[sname]}]", f"func[{m}]"))
         for oname, c_expr in partials["observable"].items():
-            terms.append(_output_sens_term(c_expr, f"obs_sens_c[{obs_idx[oname]}]"))
+            terms.append(_output_sens_term(c_expr, f"obs_sens_c[{obs_idx[oname]}]", f"func[{m}]"))
         terms.append(f"dfdp[{m}]")
         for fname, c_expr in partials["function"].items():
-            terms.append(_output_sens_term(c_expr, f"fs[{func_idx[fname]}]"))
+            terms.append(_output_sens_term(c_expr, f"fs[{func_idx[fname]}]", f"func[{m}]"))
         _emit(f"        fs[{m}] = {' + '.join(terms)};  /* {info['name']} */")
     _emit("    }")
     _emit("    return 0;")

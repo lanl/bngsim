@@ -260,10 +260,20 @@ def test_a_row_nan_of_its_own_in_the_compiled_code_is_exact():
     np.testing.assert_allclose(ss.output_sensitivities(["V"])[0], [1 / 0.3, -1 / 0.09], rtol=1e-9)
 
 
-def test_a_row_nan_of_its_own_beside_a_mask_is_not_said_to_read_it(nodual):
-    """The same with no dual evaluation: it is refused, and the refusal does
-    not say that V reads Z: it gives both reasons a row can have here."""
+def test_the_compiled_row_is_exact_with_no_dual_evaluation_too(nodual):
+    """The same with no dual evaluation. The compiled row reads inf·0 as 0 where
+    the function's value is finite and W's row is 0 (issue #1939), so it is the
+    exact (10/3, -100/9) without dual numbers."""
     ss = _masked_steady(_MASKED + "species W in D; W = 0;\nV := sqrt(W) + P;\n")
+    np.testing.assert_allclose(ss.output_sensitivities(["V"])[0], [1 / 0.3, -1 / 0.09], rtol=1e-9)
+
+
+def test_a_row_nan_of_its_own_beside_a_mask_is_not_said_to_read_it(nodual):
+    """A row that is NaN of its own, with no dual evaluation: ``exp(-1/W)`` at W
+    = 0 is 0, and its partial, ``exp(-1/W)/W^2``, is 0·inf = NaN, which is kept.
+    It is refused, and the refusal does not say that V reads Z: it gives both
+    reasons a row can have here."""
+    ss = _masked_steady(_MASKED + "species W in D; W = 0;\nV := exp(-1/W) + P;\n")
     with pytest.raises(ValueError, match=r"'expression:V'.*not found to read") as err:
         ss.output_sensitivities(["V"])
     assert "or its derivative is not a number at this state" in str(err.value)
