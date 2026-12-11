@@ -1,4 +1,4 @@
-From 8e5a16c5f01eb544231a8ee54ad65aaf0ff6015c Mon Sep 17 00:00:00 2001
+From 8ca8b64efe6daf4b212638583d1a6b347f46bd7e Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 07:14:36 -0700
 Subject: [PATCH] bngsim: mark the local function a rate law reads with species

@@ -709,6 +709,32 @@ CARRY_QUEUE = (
         ],
     },
     {
+        "topic": "bngsim/carry-evaluate-molecule-scope-on-every-molecule",
+        "kind": "local",
+        "status": (
+            "Evaluate a local function no rule reads with species scope on every "
+            "molecule of a complex in System::evaluateAllLocalFunctions(), which setup "
+            "and updateSystemWithNewParameters() rely on. It evaluated each function "
+            "once per complex, on the first molecule it found, so for a function read "
+            "with molecule scope only that one molecule's rates were updated: for "
+            "A(d!1)%x.A(d!1) -> 0 at f(x) = k*(1+3*Am1(x)), set_param('k') mid-run left "
+            "D00 11 standard errors high, and a factor reading an observable no rule "
+            "changes halved the rule from the start (GH #519). The marking of "
+            "species-scope functions hid it for a function read at a rate law's "
+            "argument 0 until bngsim/carry-species-scope-marking. Upstream master "
+            "(1c45c85) evaluates the same way; keep it on a refresh until upstream "
+            "changes that."
+        ),
+        "commits": [
+            {
+                "commit": "c99689631169a69be741dfecae25e9a97d1fd093",
+                "summary": (
+                    "bngsim: evaluate a molecule-scope function on every molecule of a complex"
+                ),
+            },
+        ],
+    },
+    {
         "topic": "bngsim/carry-species-scope-marking",
         "kind": "local",
         "status": (
@@ -726,7 +752,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "8e5a16c5f01eb544231a8ee54ad65aaf0ff6015c",
+                "commit": "8ca8b64efe6daf4b212638583d1a6b347f46bd7e",
                 "summary": "bngsim: mark the local function a rate law reads with species scope",
             },
         ],
