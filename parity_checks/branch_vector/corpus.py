@@ -7,7 +7,8 @@ at 0) fills the branch vector from today's comparisons and compares the held
 copy's right-hand side with today's, bit for bit. One row per model, written as
 it finishes; ``--summary FILE`` reads a saved report again. Each model runs in a
 process of its own, so one that fails to load or crashes is a row, not the end.
-The README says what was found.
+``--suite`` adds the discontinuity suite's cases, spec or not, each read along a
+plain run at its first parameter rows. The README says what was found.
 """
 
 from __future__ import annotations
@@ -85,10 +86,18 @@ def check_one(path: str) -> dict:
     row["refusals"] = len(held.refusals)
     if not held.slots:
         return row
+    y0 = [float(v) for v in model._core.get_state()]
+    _compare(row, model, held, _states(y0, zlib.crc32(Path(path).name.encode())))
+    return row
+
+
+def _compare(row: dict, model, held, states) -> None:
+    """At each state, the branch vector filled from today's comparisons, the
+    held copy's right-hand side against today's, bit for bit; counts added to
+    ``row``."""
     core = model._core
-    y0 = [float(v) for v in core.get_state()]
     compared, branches, mismatch = 0, set(), []
-    for t, y in _states(y0, zlib.crc32(Path(path).name.encode())):
+    for t, y in states:
         try:
             live = core._eval_rhs(t, y)
         except Exception:  # noqa: BLE001 - a state today's model refuses
@@ -106,10 +115,72 @@ def check_one(path: str) -> dict:
             mismatch.append(
                 {"t": t, "n": len(bad), "i": i, "today": repr(live[i]), "held": repr(got[i])}
             )
-    row["compared"] = compared
-    row["distinct_b"] = len(branches)
-    row["n_mismatch"] = len(mismatch)
-    row["mismatch"] = mismatch[:3]
+    row["compared"] = row.get("compared", 0) + compared
+    row["distinct_b"] = row.get("distinct_b", 0) + len(branches)
+    row["n_mismatch"] = row.get("n_mismatch", 0) + len(mismatch)
+    row["mismatch"] = (row.get("mismatch", []) + mismatch)[:3]
+
+
+#: The discontinuity suite, for ``--suite``.
+_SUITE = Path(__file__).resolve().parents[1] / "discontinuity"
+#: Of each suite case, the parameter rows read, and the run that gives the
+#: states: its points, tolerance and wall-clock limit in seconds.
+SUITE_ROWS, SUITE_POINTS, SUITE_RTOL, SUITE_TIMEOUT = 6, 401, 1e-8, 20.0
+
+
+def check_case(name: str) -> dict:
+    """One discontinuity suite case's row: at each of its first parameter
+    rows, the states a plain run passes through, or its start alone where
+    the run fails (a slide that stalls, a Zeno case)."""
+    import bngsim
+    import numpy as np
+    from bngsim._held import HeldCopyError, held_model
+
+    if str(_SUITE) not in sys.path:
+        sys.path.insert(0, str(_SUITE))
+    import _sweep
+    from _cases import CASES
+
+    case = next(c for c in CASES if c.name == name)
+    row: dict = {"file": f"case:{name}", "build_s": 0.0, "slots": 0, "constructs": {}}
+    row["refusals"] = row["run_failed"] = 0
+    for params in case.rows()[:SUITE_ROWS]:
+        values = case.values(params)
+        model = _sweep.prepare(case, values)
+        t0 = time.monotonic()
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                held = held_model(model)
+        except HeldCopyError as e:
+            row["held_error"] = str(e)[:400]
+            return row
+        row["build_s"] = max(row["build_s"], round(time.monotonic() - t0, 3))
+        if not held.slots:
+            return row
+        row["slots"] = len(held.slots)
+        row["constructs"] = dict(Counter(s.construct for s in held.slots))
+        row["refusals"] = len(held.refusals)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                res = bngsim.Simulator(model, method="ode").run(
+                    t_span=case.window(values),
+                    n_points=SUITE_POINTS,
+                    rtol=SUITE_RTOL,
+                    atol=SUITE_RTOL * 1e-2,
+                    timeout=SUITE_TIMEOUT,
+                )
+            states = [
+                (float(t), [float(v) for v in y])
+                for t, y in zip(np.asarray(res.time), np.asarray(res.species), strict=True)
+            ]
+        except bngsim.BngsimError:
+            row["run_failed"] += 1
+            model.reset()
+            states = [(float(case.window(values)[0]), [float(v) for v in model._core.get_state()])]
+        _compare(row, model, held, states)
+        _sweep.prepare(case, values)
     return row
 
 
@@ -149,6 +220,9 @@ def summarize(rows: list[dict]) -> tuple[str, int]:
         f"{sum(1 for r in held if r['refusals'])} models hold a branch D8 refuses or clamps",
         "models by construct: " + ", ".join(f"{k} {v}" for k, v in constructs.most_common()),
     ]
+    stalled = sum(r.get("run_failed", 0) for r in held)
+    if stalled:
+        lines.append(f"{stalled} suite rows' runs failed; their start alone was read")
     if held:
         slow = max(held, key=lambda r: r["build_s"])
         lines.append(f"slowest build: {slow['build_s']} s ({Path(slow['file']).name})")
@@ -164,6 +238,9 @@ def main(argv=None) -> int:
     ap.add_argument("--net", action="append", default=[], help="a directory of .net files")
     ap.add_argument("--sbml", action="append", default=[], help="a directory of SBML .xml files")
     ap.add_argument("files", nargs="*", help="model files")
+    ap.add_argument(
+        "--suite", action="store_true", help="the discontinuity suite's cases, each along a run"
+    )
     ap.add_argument("--out", help="write one JSON row per model here")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--timeout", type=float, default=300.0, help="seconds per model")
@@ -171,7 +248,8 @@ def main(argv=None) -> int:
     ap.add_argument("--one", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.one:
-        print(json.dumps(check_one(args.one)))
+        one = args.one
+        print(json.dumps(check_case(one[5:]) if one.startswith("case:") else check_one(one)))
         return 0
     if args.summary:
         rows = [json.loads(line) for line in Path(args.summary).read_text().splitlines() if line]
@@ -183,6 +261,11 @@ def main(argv=None) -> int:
         files += sorted(str(p) for p in Path(d).rglob("*.net"))
     for d in args.sbml:
         files += sorted(str(p) for p in Path(d).rglob("*.xml"))
+    if args.suite:
+        sys.path.insert(0, str(_SUITE))
+        from _cases import CASES
+
+        files += [f"case:{c.name}" for c in CASES]
     rows = []
     out = open(args.out, "w") if args.out else contextlib.nullcontext()  # noqa: SIM115
     with out as fh, concurrent.futures.ThreadPoolExecutor(args.workers) as pool:

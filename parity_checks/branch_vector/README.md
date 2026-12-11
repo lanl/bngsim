@@ -24,6 +24,7 @@ uv run --no-sync python parity_checks/branch_vector/corpus.py --net ~/.cache/bng
 
 `--summary FILE` reads a saved report again. Each model runs in a process of its
 own, so one that fails to load or crashes is a row, not the end of the run.
+`--suite` adds the discontinuity suite's cases, spec or not.
 
 ## `oracle.py`: the held copy against the suite's specs
 
@@ -65,7 +66,10 @@ entry is measured, not assumed: the right-hand side is read at perturbations of
 16 to 65,536 ulps, and what is left after the derivative's share is that entry's
 noise. An entry agrees where its error is within 1e-6 of the derivative plus
 eight times its noise over the step. With every derivative scaled by 1 + 1e-4,
-195 checks fail across the five cases the tests run, so the measure has teeth.
+all 71 cases fail: the sensitivity check passes at 1,156 of the 83,604 states it
+passes unscaled, and the Jacobian check at 47,062, of which 46,840 are states
+whose Jacobian is 0 (flows constant between surfaces, as in `joint_pair`), which
+no scaling moves.
 
 **Past a surface.** For each pair of states either side of a crossing (each pair
 of consecutive states, and each state and its reflection), the branches of each
@@ -84,8 +88,9 @@ What it does not read: a spec surface on more than one species past it (none of
 the suite's marked surfaces is; `test_held_branches.py` checks the projection);
 cases with no spec (`floor_state`, `mod_state`, `graze_exact`, `zeno_time`,
 `state_event_tie`, `surface_event`, `joint_corner`, `many_switches_*`,
-`steady_slide`, `steady_slide_newton`, `zeno_state`); and nothing that moves `b`,
-which no engine does yet (#2052).
+`steady_slide`, `steady_slide_newton`, `zeno_state`), which `corpus.py --suite`
+reads against today's right-hand side; and nothing that moves `b`, which no
+engine does yet (#2052).
 
 ## `corpus.py`: the held copy against today's right-hand side
 
@@ -95,6 +100,10 @@ about it (a species at 0, at a small value, or at its start times a lognormal
 factor; time at 0, near or far), seeded by the file's name. At each it fills `b`
 from today's comparisons and compares the held copy's right-hand side with
 today's, bit for bit, NaN matching NaN and the sign of 0 counted.
+
+With `--suite`, each of the discontinuity suite's cases is read the same way at
+its first six parameter rows, at the 401 states a plain run passes through
+(rtol 1e-8, 20 s), or at its start alone where that run fails.
 
 ## Results
 
@@ -129,3 +138,9 @@ branch D8 reads at the surface or refuses. By construct: comparisons in 724
 models, `max` in 113, tables in 109, `min` 61, `abs` 42, `floor` 38, `rint` 32,
 `ceil` 13, a value read as a truth value 5, `clamp` 4. The slowest copy took
 2.0 s to build (MODEL1006230090).
+
+Suite (`--suite`), 2026-12-11: 102 cases, 92 of which hold switches (3,472 slots),
+and every held copy was built. At 129,954 states no case's held right-hand side
+differs from today's, `floor_state` and `mod_state` among them. 30 rows' runs
+failed (slides that stall, the Zeno cases, `many_switches_3000` past 20 s) and
+were read at their start alone.
