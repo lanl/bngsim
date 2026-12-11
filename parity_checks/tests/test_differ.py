@@ -676,10 +676,11 @@ def test_the_bng_ode_comment_does_not_claim_species_it_did_not_judge(monkeypatch
     comment = bor._ode_comment(differ.deterministic_verdict(a, b, atol=1e-9), 2, multiseg=False)
     assert comment == (
         "Matches run_network within tolerance on the 1 of 2 species large enough to "
-        "judge, full trajectory; the rest (1) are under 0.001 of the largest species' "
-        "peak and move by under 0.0001 of their own peak or under 0.001 of the largest "
-        "movement, and were checked only for a non-finite value; worst error 0.0e+00 of "
-        "a species' movement."
+        "judge, full trajectory; the rest (1) were checked only for a non-finite value: "
+        "each is under 0.001 of the largest species' peak and moves by under 0.0001 of "
+        "its own peak or under 0.001 of the largest movement, or stays under the larger "
+        "of 1e-12 and 1e-12 of the largest species' peak throughout; worst error 0.0e+00 "
+        "of a species' movement."
     )
     a, b = _issue_1907_pair(small_scale=1e4)
     comment = bor._ode_comment(differ.deterministic_verdict(a, b, atol=1e-9), 2, multiseg=False)
@@ -769,6 +770,60 @@ def test_a_column_that_barely_moves_beside_its_own_peak_is_not_judged(monkeypatc
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.parent / "bng_parity"))
     import bng_ode_run as bor
 
-    assert "move by under 0.0001 of their own peak or under 0.001 of the largest" in (
+    assert "moves by under 0.0001 of its own peak or under 0.001 of the largest" in (
         bor._ode_comment(v, 4, multiseg=False)
     )
+
+
+def test_a_column_under_the_zero_floor_throughout_is_not_judged():
+    """Every cell under the near-zero floor on both sides is forgiven as underflow
+    and left out of the movement gate, so such a column cannot fail short of a
+    one-side non-finite cell, however large it is beside the file. Three species
+    at 3e-13 to 5e-13 (sub-pM in molar units): the floor is max(1e-12, 1e-12 x
+    5e-13) = 1e-12, over every cell. The engine frozen on one, at 0 on another and
+    50% off on the third passes, judged 0 of 3; before, 3 of 3. A NaN on one side
+    still fails, and that column, which can fail, is counted: 1 of 3."""
+    t = np.linspace(0.0, 10.0, 21)[:, None]
+    ref = np.hstack([3e-13 * np.exp(-t), 3e-13 * (1.0 - np.exp(-t)), np.full_like(t, 5e-13)])
+    eng = ref.copy()
+    eng[:, 0] = ref[0, 0]
+    eng[:, 1] = 0.0
+    eng[:, 2] *= 1.5
+    ok, v = _passed(eng, ref)
+    assert ok
+    assert (v["n_cols_judged"], v["n_cols"]) == (0, 3)
+    assert differ.ode_row_comment(v, 3).endswith("; judged 0/3 sp")
+    eng[5, 1] = np.nan
+    ok, v = _passed(eng, ref)
+    assert not ok
+    assert v["n_cols_judged"] == 1
+
+
+@pytest.mark.parametrize(
+    "peak, judged, passes",
+    [
+        # Beside a pool at 1e9 the floor is max(1e-12, 1e9 x 1e-12) = 1e-3.
+        (9e-4, 1, True),  # every cell under 1e-3: underflow, so the engine at 0 passes
+        (1.1e-3, 2, False),  # the late cells pass 1e-3: judged by movement, and 0 fails
+    ],
+)
+def test_the_zero_floor_brackets_the_count(monkeypatch, peak, judged, passes):
+    """A pool at 1e9 that never moves beside a species rising to `peak` (it is the
+    only mover, so it is significant by movement); the engine has it at 0. The
+    count goes up exactly where the error starts to fail."""
+    from pathlib import Path
+
+    t = np.linspace(0.0, 10.0, 21)[:, None]
+    ref = np.hstack([np.full_like(t, 1e9), peak * (1.0 - np.exp(-t))])
+    eng = ref.copy()
+    eng[:, 1] = 0.0
+    ok, v = _passed(eng, ref)
+    assert ok is passes
+    assert (v["n_cols_judged"], v["n_cols"]) == (judged, 2)
+    if passes:
+        monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.parent / "bng_parity"))
+        import bng_ode_run as bor
+
+        assert "or stays under the larger of 1e-12 and 1e-12 of the largest species' peak" in (
+            bor._ode_comment(v, 2, multiseg=False)
+        )

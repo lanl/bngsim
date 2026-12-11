@@ -505,15 +505,17 @@ def _ode_comment(v: dict, n_sp: int, *, multiseg: bool) -> str:
         if n_judged < n_sp:
             # Issue #1907: a species under the significance floor in size, and either
             # still beside its own peak or moving by under the floor of the largest
-            # movement, is not held to its own size, so the match says nothing
-            # about it.
+            # movement, is not held to its own size, and one under the near-zero
+            # floor throughout is read as underflow, so the match says nothing
+            # about either.
             return (
                 f"Matches run_network within tolerance on the {n_judged} of {n_sp} species "
-                f"large enough to judge, {scope}{extra}; the rest ({n_sp - n_judged}) are "
-                f"under {differ.SIGNIF_FLOOR:g} of the largest species' peak and move by "
-                f"under {differ.REL_TOL:g} of their own peak or under "
-                f"{differ.SIGNIF_FLOOR:g} of the largest movement, and were checked only "
-                f"for a non-finite value; {worst}"
+                f"large enough to judge, {scope}{extra}; the rest ({n_sp - n_judged}) were "
+                f"checked only for a non-finite value: each is under "
+                f"{differ.SIGNIF_FLOOR:g} of the largest species' peak and moves by under "
+                f"{differ.REL_TOL:g} of its own peak or under {differ.SIGNIF_FLOOR:g} of "
+                f"the largest movement, or stays under the larger of 1e-12 and "
+                f"{differ.NEAR_ZERO_FLOOR_REL:g} of the largest species' peak throughout; {worst}"
             )
         return (
             f"Matches run_network within tolerance across all {n_sp} species, {scope}{extra}; "

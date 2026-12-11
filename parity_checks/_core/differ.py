@@ -143,9 +143,12 @@ def deterministic_verdict(
     ``n_cols_judged`` of ``n_cols`` (issue #1907) counts the columns held to their
     own size: significant by magnitude (peak past ``SIGNIF_FLOOR`` of the
     file-wide peak) or by movement (range past ``REL_TOL`` of its own peak, so it
-    moves, and past ``SIGNIF_FLOOR`` of the largest range of a column that moves).
-    Any other column can fail only on a one-side non-finite cell, so a PASS that
-    judged 1 of 59 columns says nothing about the other 58.
+    moves, and past ``SIGNIF_FLOOR`` of the largest range of a column that moves),
+    and not under the near-zero floor (the larger of 1e-12 and
+    ``NEAR_ZERO_FLOOR_REL`` of the file-wide peak) on both sides in every cell,
+    since each such cell is forgiven as underflow. Any other column can fail only
+    on a one-side non-finite cell, so a PASS that judged 1 of 59 columns says
+    nothing about the other 58.
 
     When ``forgive_mask`` is given, two more keys audit what it did (issue #316).
     A caller cannot compute either from outside: the mask alone says which cells
@@ -265,8 +268,10 @@ def deterministic_verdict(
     # magnitude or by movement. Any other column fails only on a one-side
     # non-finite cell or past HARD_ABS_CEILING_FILE of the file-wide peak, which a
     # column under SIGNIF_FLOOR of that peak cannot reach, so a PASS says nothing
-    # about it.
-    col_judged = col_significant | col_moves_significant
+    # about it. Nor does it about a column under the near-zero floor on both sides
+    # in every cell, whatever its size beside the file: each cell is underflow to
+    # the per-cell test and exempt from the movement gate.
+    col_judged = (col_significant | col_moves_significant) & ~near_zero_cell.all(axis=0)
     with np.errstate(divide="ignore", invalid="ignore"):
         err_over_move = np.where(
             col_moves_significant[np.newaxis, :],
