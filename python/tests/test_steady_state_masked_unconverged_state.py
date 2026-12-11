@@ -137,6 +137,21 @@ def test_a_passed_state_the_criterion_takes_is_converged(data_dir):
     assert ss.residual < 1e-9
 
 
+def test_the_newton_route_takes_that_state_too(data_dir):
+    """The same solve under "newton" (issue #2132). Its Newton tier fails on
+    Mahasa2016 and it marches, as "integration" does, but it came back
+    unconverged at a residual of 8.3e-8 where "integration" converged at
+    6.6e-10. Since the changes to the polish for issue #2198 it converges, at
+    5.8e-10, and the two routes agree on the verdict and on the species kept.
+    The masked species are held to nothing and differ."""
+    by_march = _masked(data_dir / "MODEL2003040001.xml", "integration", 1000.0, keep=-1)
+    by_newton = _masked(data_dir / "MODEL2003040001.xml", "newton", 1000.0, keep=-1)
+    assert by_newton.method_used == "integration"
+    assert by_march.converged and by_newton.converged
+    assert by_newton.residual < 1e-9
+    assert by_newton.concentrations[-1] == pytest.approx(by_march.concentrations[-1], rel=1e-9)
+
+
 def test_a_passed_state_whose_inputs_rest_is_returned_as_before(data_dir):
     """Where the masked species the kept ones read are at rest too at the
     state passed, by the Newton step, a march that stops unconverged returns
