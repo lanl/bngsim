@@ -74,8 +74,12 @@ def _node_ids(path: Path) -> set[str]:
     return found
 
 
-def _why_not_a_test(entry: str, tests_dir: Path) -> str | None:
-    """Why ``entry`` deselects nothing, or None when it names a test."""
+def _why_not_a_test(
+    entry: str, tests_dir: Path, listed: frozenset[str] = frozenset()
+) -> str | None:
+    """Why ``entry`` deselects nothing, or more than it names, or None when it
+    names a test. ``listed`` is the whole list: a second test the entry takes
+    with it by its prefix is no fault where that test is listed too."""
     filename, sep, rest = entry.partition("::")
     if not sep or not rest:
         return "names a file, not a test (the list holds node ids)"
@@ -94,7 +98,9 @@ def _why_not_a_test(entry: str, tests_dir: Path) -> str | None:
             return None
     if name in ids:
         # pytest deselects every id that starts with the entry.
-        also = sorted(i for i in ids if i != name and i.startswith(name))
+        also = sorted(
+            i for i in ids if i != name and i.startswith(name) and f"{filename}::{i}" not in listed
+        )
         if also:
             return f"also deselects {filename}::{also[0]}, whose id starts with it"
         return None
@@ -107,7 +113,8 @@ def _why_not_a_test(entry: str, tests_dir: Path) -> str | None:
 def test_every_deselected_id_names_a_test():
     entries = _deselected(_WORKFLOW.read_text(encoding="utf-8"))
     assert len(entries) >= 20, entries  # the block was read, not an empty one
-    wrong = {e: why for e in entries if (why := _why_not_a_test(e, TESTS_DIR))}
+    listed = frozenset(entries)
+    wrong = {e: why for e in entries if (why := _why_not_a_test(e, TESTS_DIR, listed))}
     assert not wrong, "sanitizers.yml deselects ids that name no test:\n" + "\n".join(
         f"  {e}: {why}" for e, why in wrong.items()
     )
@@ -117,25 +124,36 @@ def _parameter_sets(entries: list[str]) -> list[str]:
     return [e for e in entries if "[" in e.partition("::")[2]]
 
 
-def _collected(tests: list[str], tests_dir: Path) -> tuple[set[str], str]:
+def _collected(tests: list[str], tests_dir: Path, *more: str) -> tuple[set[str], str]:
     """The node ids pytest collects for ``tests`` (ids relative to
-    ``tests_dir``), relative to it as the entries are, and what pytest said."""
-    env = {k: v for k, v in os.environ.items() if k != "BNGSIM_TEST_SHARD"}  # every shard's
+    ``tests_dir``), relative to it as the entries are, and what pytest said.
+
+    Every shard's, in one process, and printed one id a line whatever the
+    caller's options: ``-o addopts=`` drops pyproject's ``-v`` and keeps its
+    import mode, which is what lets an installed bngsim be the one imported."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("BNGSIM_TEST_SHARD", "PYTEST_ADDOPTS") and not k.startswith("PYTEST_XDIST")
+    }
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
-        + ["-p", "no:xdist", "-o", "addopts=", *tests],
+        + ["-p", "no:xdist", "-o", "addopts=--import-mode=importlib", *more, *tests],
         cwd=tests_dir,
         env=env,
         capture_output=True,
         text=True,
         timeout=300,
     )
+    said = done.stdout + done.stderr
+    # 0: collected; 5: nothing collected, which the caller's assertion reports.
+    assert done.returncode in (0, 5), said[-3000:]
     ids = set()
     for line in done.stdout.splitlines():
         path, sep, rest = line.strip().partition("::")
         if sep:  # the path is from pytest's rootdir, wherever that is
             ids.add(path.rsplit("/", 1)[-1] + sep + rest)
-    return ids, done.stdout + done.stderr
+    return ids, said
 
 
 def test_every_deselected_parameter_set_is_collected():
@@ -166,6 +184,37 @@ def test_a_parameter_set_that_does_not_exist_is_not_collected(tmp_path):
     assert "test_mod.py::test_cases[a[s=0.0]|b]" in collected, said
     assert "test_mod.py::test_cases[c]" in collected, said
     assert "test_mod.py::test_cases[d]" not in collected
+
+
+def test_the_k_expression_still_leaves_tests_out():
+    """The run step leaves a second set out by a ``-k`` expression, which
+    matches nothing as quietly as a wrong id once its tests are renamed. It is
+    read off the workflow and given to a collection of the file it names: it
+    must take tests out, and leave some in."""
+    text = strip_comments(_WORKFLOW.read_text(encoding="utf-8"))
+    (expression,) = re.findall(r'^\s+-k "([^"]+)" \\$', text, flags=re.M)
+    files = sorted(
+        set(re.findall(r"\btest_\w+", expression)) & {p.stem for p in TESTS_DIR.glob("test_*.py")}
+    )
+    assert files, expression  # the expression names a file of python/tests
+    tests = [f"{name}.py" for name in files]
+    every, said = _collected(tests, TESTS_DIR)
+    kept, _ = _collected(tests, TESTS_DIR, "-k", expression)
+    assert every, said
+    assert kept < every, (expression, len(kept), len(every))
+    assert kept, expression
+
+
+def test_an_entry_may_take_a_listed_test_with_it(tmp_path):
+    """pytest deselects every id an entry is the start of. That is refused
+    where the second test is not meant to go, and no fault where it is listed."""
+    (tmp_path / "test_mod.py").write_text(
+        "def test_short():\n    pass\n\ndef test_short_and_more():\n    pass\n", encoding="utf-8"
+    )
+    both = frozenset({"test_mod.py::test_short", "test_mod.py::test_short_and_more"})
+    assert _why_not_a_test("test_mod.py::test_short", tmp_path, both) is None
+    alone = frozenset({"test_mod.py::test_short"})
+    assert _why_not_a_test("test_mod.py::test_short", tmp_path, alone) is not None
 
 
 def test_no_id_is_deselected_twice():

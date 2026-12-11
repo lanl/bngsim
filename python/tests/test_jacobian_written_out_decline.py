@@ -111,6 +111,17 @@ def test_the_codegen_run_builds_fast_too():
     np.testing.assert_allclose(_y(sim), _y(fd), rtol=1e-12, atol=0)
 
 
+@pytest.mark.parametrize("n", [12, 30])
+def test_a_declined_model_runs_as_fd(n):
+    """The run of the two tests above with no clock read: sanitizers.yml
+    leaves those out for their caps, and this is the declined model's solve
+    under ASan and UBSan."""
+    model, sim, _ = _built(n)
+    assert model.analytical_jacobian_decline["kind"] == "written_out"
+    _fd_model, fd, _ = _built(n, jacobian="fd")
+    np.testing.assert_array_equal(_y(sim), _y(fd))
+
+
 def test_a_law_under_the_limit_keeps_its_analytical_jacobian():
     """Control: at 10 rules the law writes out to 18 thousand characters, under
     the limit, and is derived as before."""

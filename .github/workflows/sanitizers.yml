@@ -311,10 +311,16 @@ jobs:
       #     10 s or more by 4, leaving the short budgets test_timeout.py means to
       #     see fire; see python/tests/conftest.py. The tests still run.
       #   * A test that times itself and asserts the elapsed time is under a cap.
-      #     There is nothing to stretch, so those are deselected: every test
-      #     that reads time.* and asserts a bound, found by walking the suite's
+      #     There is nothing to stretch, so those are deselected: the tests
+      #     that read time.* and assert a cap on it, found by walking the suite's
       #     syntax tree, not just the ones seen failing (on the first runs a 30 s
-      #     cap took 47 s, a 5 s cap 5.7 s, and a 1 s cap 3.1 s).
+      #     cap took 47 s, a 5 s cap 5.7 s, and a 1 s cap 3.1 s). Three kinds
+      #     of timed test stay in: the CLI's deadline and limit tests
+      #     (test_cli_deadline, test_cli_run, test_cli_run_calls), whose bound is
+      #     the deadline under test plus an allowance; a test that compares two
+      #     timings with each other, both slowed alike; and a bound that is a
+      #     hang guard beside the run's own checks
+      #     (test_stop_condition_during_the_run).
       #
       # Also deselected here, and only here (python-tests.yml runs them all):
       #
