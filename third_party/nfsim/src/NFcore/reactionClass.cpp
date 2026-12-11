@@ -728,8 +728,19 @@ string ReactionClass::fire(double random_A_number, bool track) {
 				// evaluate typeII local functions on this connected set
 				for ( typeII_iter = typeII_products.begin(); typeII_iter != typeII_products.end(); ++typeII_iter ) {
 					MoleculeType * mt = *typeII_iter;
-					for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++)
-						mt->getTypeIILocalFunction(i)->evaluateOn( mol, LocalFunction::SPECIES );
+					for (int i=0; i<mt->getNumOfTypeIIFunctions(); i++) {
+						LocalFunction * lf = mt->getTypeIILocalFunction(i);
+						if ( lf->getEvaluateComplexScope() ) {
+							lf->evaluateOn( mol, LocalFunction::SPECIES );
+						} else {
+							// Read with molecule scope only: evaluated on mol
+							// alone, the other molecules of the set kept their
+							// rates. The branch above gets the same from
+							// LocalFunction::evaluateOn(Complex *).
+							for ( list<Molecule*>::iterator cm = connectedMols.begin(); cm != connectedMols.end(); ++cm )
+								lf->evaluateOn( *cm, LocalFunction::MOLECULE );
+						}
+					}
 				}
 			}
 		}

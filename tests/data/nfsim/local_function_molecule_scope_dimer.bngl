@@ -1,0 +1,45 @@
+# A local function read with molecule scope on a homodimer (bngsim GH #519).
+#
+# A(d!1)%x.A(d!1) -> 0 at f(x) tags one A of a dimer; BNG2.pl's network runs
+# each dimer at half the sum of f over its two A's. f(x) = k*(1+3*Am1(x)) is k
+# on an A at m~0 and 4k at m~1, so D00 decays at k, D01 at 2.5k and D11 at 4k,
+# and with k = 0.1 they leave 818.7, 1213.1 and 449.3 at t = 2.
+#
+# NFsim evaluates every local function once per complex when setup ends and
+# when a parameter changes (System::evaluateAllLocalFunctions), on the first
+# molecule it finds. A function read only with molecule scope is evaluated on
+# that one A, so the other A keeps the rates it had. On main NFsim marked f as
+# read with species scope by mistake (RuleWorld/nfsim#173), which reached both
+# A's. With that marking fixed and the refresh not: f also reads Obs_Src,
+# which no rule changes, and the rates computed before setup counted it were
+# 0, so the rule ran at half its rate from the start; after set_param('k')
+# the other A kept the old k.
+begin model
+begin parameters
+ k 0.1
+end parameters
+begin molecule types
+ A(d,m~0~1)
+ Src()
+end molecule types
+begin seed species
+ A(d!1,m~0).A(d!1,m~0) 1000
+ A(d!1,m~0).A(d!1,m~1) 2000
+ A(d!1,m~1).A(d!1,m~1) 1000
+ Src() 1
+end seed species
+begin observables
+ Species D00 A(d!1,m~0).A(d!1,m~0)
+ Species D01 A(d!1,m~0).A(d!1,m~1)
+ Species D11 A(d!1,m~1).A(d!1,m~1)
+ Molecules Am1 A(m~1)
+ Molecules Obs_Src Src()
+end observables
+begin functions
+ f(x) k*Obs_Src*(1+3*Am1(x))
+end functions
+begin reaction rules
+ A(d!1)%x.A(d!1) -> 0 f(x) DeleteMolecules
+end reaction rules
+end model
+writeXML()
