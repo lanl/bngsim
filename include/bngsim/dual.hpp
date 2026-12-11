@@ -402,13 +402,16 @@ template <bool Lead> struct BasicDual : DualLeadTerm<Lead> {
             // So is a zero that is constant over a divisor that is not 0, and
             // its derivative is 0 where the rule reads 0·∞ = NaN: T/(1 +
             // Vmax/(1 + (K/S)^a)) at S = T = 0. A zero that holds a leading
-            // term over a value that is infinite and holds none is 0 all along
-            // too (an overflow, or a constant pole, T^(−1) at T = 0), where
-            // a'/b reads ∞/∞: S^a/T^(−1) at S = T = 0.
+            // term over a value that is infinite, holds none and is constant
+            // is 0 all along too (a constant pole, T^(−1) at T = 0), where
+            // a'/b reads ∞/∞: S^a/T^(−1) at S = T = 0. Over one that may move,
+            // a zero of order below 1 has a slope that turns on how fast the
+            // divisor grows, 0 over exp(1/S) and infinite over ln(S) or
+            // ln(S·S), whose derivative reads 0, and it is left no number.
             const bool held = r.v == 0.0 && dual_constant_zero(a);
             r.constant = (a.constant && b.constant) || held;
-            if (std::isnan(r.d) &&
-                (held || (r.v == 0.0 && a.order > 0.0 && std::isinf(b.v) && b.order == 0.0))) {
+            if (std::isnan(r.d) && (held || (r.v == 0.0 && a.order > 0.0 && std::isinf(b.v) &&
+                                             b.order == 0.0 && b.constant))) {
                 r.d = 0.0;
             }
             if (a.order != 0.0 || b.order != 0.0 || (b.v == 0.0 && b.d != 0.0)) {

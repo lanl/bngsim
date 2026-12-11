@@ -4025,17 +4025,20 @@ static RootCertificate certify_root_stability(NetworkModel &model, SteadyStateRh
     // species at 0 cannot step below 0, so the matrix from below takes the
     // column from above for such a species. Where that leaves the two sides
     // one (every column that differs is of a species at 0: |S| or
-    // if(S < 0, 0, f) at S = 0), the matrix from above is the root's. Where it
-    // does not, the root is unstable where either side is, with that side's
-    // spectrum; stable where both are; and undetermined otherwise. Of two
-    // sides that give one verdict, the spectrum is that of the side whose
-    // largest real part is the larger (a saddle beside a guard on a species
-    // at 0, if(I > 0, k, 0), is unstable from both sides). So a root that
-    // S > 0 runs away from is not certified for the stable matrix below it,
-    // nor read "stable" off the matrix of slope 0, and one that S > 0 returns
-    // to is not discarded for a side no state is on (−k·|S| at S = 0). Where
-    // the sides agree the law's branch does not change the matrix, and it is
-    // read as before. A closed form takes abs'(0) = 0 too and says nothing of
+    // if(S < 0, 0, f) at S = 0), the matrix from above is the root's. Where
+    // one species' column is left differing, the two are the Jacobians of the
+    // two sides of its kink, and the root is unstable where either side is,
+    // with that side's spectrum. Where more than one is (min(A, B) at A = B),
+    // each matrix takes every column from one side, and neither need be the
+    // Jacobian of a side a state is on: the root has a verdict only where the
+    // two give the same one. Otherwise the root is stable where both sides
+    // are, and undetermined. Of two sides that give one verdict, the spectrum
+    // is that of the side whose largest real part is the larger. So a root
+    // that S > 0 runs away from is not certified for the stable matrix below
+    // it, nor read "stable" off the matrix of slope 0, and one that S > 0
+    // returns to is not discarded for a side no state is on (−k·|S| at
+    // S = 0). Where the sides agree the law's branch does not change the
+    // matrix, and it is read as before. A closed form takes abs'(0) = 0 too and says nothing of
     // a branch (issue #507): its matrix is read as before.
     if (tied) {
         std::vector<double> above(J.size(), 0.0), below(J.size(), 0.0);
@@ -4052,11 +4055,16 @@ static RootCertificate certify_root_stability(NetworkModel &model, SteadyStateRh
         scratch = below;
         // A NaN entry compares unequal, and its side's spectrum is not read.
         if (m_above != restrict_to_unknowns(scratch)) {
-            // Column j is ∂f/∂y_j (ss_reduce_jacobian reads it so).
+            // Column j is ∂f/∂y_j (ss_reduce_jacobian reads it so). A NaN
+            // entry compares unequal.
+            int columns_apart = 0;
             for (int j = 0; j < ns; ++j) {
+                const auto col = static_cast<std::ptrdiff_t>(j) * ns;
                 if (y[static_cast<size_t>(j)] <= 0.0) {
-                    const auto col = static_cast<std::ptrdiff_t>(j) * ns;
                     std::copy(above.begin() + col, above.begin() + col + ns, below.begin() + col);
+                } else if (!std::equal(above.begin() + col, above.begin() + col + ns,
+                                       below.begin() + col)) {
+                    ++columns_apart;
                 }
             }
             std::vector<double> m_below = restrict_to_unknowns(below);
@@ -4069,12 +4077,11 @@ static RootCertificate certify_root_stability(NetworkModel &model, SteadyStateRh
             RootCertificate from_below = read_spectrum(m_below);
             const bool up = from_above.verdict == RootStability::Unstable;
             const bool down = from_below.verdict == RootStability::Unstable;
-            const bool both_stable = from_above.verdict == RootStability::Stable &&
-                                     from_below.verdict == RootStability::Stable;
-            if (up != down) {
+            if (columns_apart == 1 && up != down) {
                 return up ? from_above : from_below;
             }
-            if (!up && !both_stable) {
+            if (from_above.verdict == RootStability::Undetermined ||
+                from_above.verdict != from_below.verdict) {
                 return cert;
             }
             return from_above.eigenvalues[0].real() >= from_below.eigenvalues[0].real()

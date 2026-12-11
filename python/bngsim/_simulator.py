@@ -15395,9 +15395,10 @@ class SteadyStateResult:
         At a root where a rate law changes branch, as ``abs(S)`` or
         ``sqrt(S*S)`` does at S = 0, the Jacobian differs between the two sides
         of the change, and each side a state can step to is read (a species at
-        0 cannot step below it): the root is ``"unstable"`` where either side
-        is, ``"stable"`` where both are, and ``"undetermined"`` otherwise
-        (issue #2279).
+        0 cannot step below it). Where one species crosses the change, the root
+        is ``"unstable"`` where either side is; where more than one does
+        (``min(A, B)`` at A = B), only where both are. It is ``"stable"`` where
+        both sides are, and ``"undetermined"`` otherwise (issue #2279).
         ``""`` when the result came from integration, which needs no certificate:
         a trajectory cannot come to rest on an unstable equilibrium. (A polish
         can put the state on one, which a run from it then does not leave, so

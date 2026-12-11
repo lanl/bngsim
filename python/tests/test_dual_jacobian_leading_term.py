@@ -1273,3 +1273,118 @@ def test_a_column_evaluated_again_is_the_one_on_leading_terms(
             continue
         assert np.array_equal(_bits(got[0]), _bits(expected[0])), (side, got[0], expected[0])
         assert got[1:] == expected[1:], side
+
+
+# A kink that two species cross: A' = a0 + p*min(A, B) - A, and B' the same
+# with A and B swapped.
+TWO_CROSS = """begin parameters
+    1 a0 0.2
+    2 p 0.8
+    3 kd 1
+end parameters
+begin species
+    1 A() {a}
+    2 B() {b}
+end species
+begin functions
+    1 fA() a0 + p*{kink}
+    2 fB() a0 + p*{kink}
+end functions
+begin reactions
+    1 0 1 fA
+    2 1 0 kd
+    3 0 2 fB
+    4 2 0 kd
+end reactions
+begin groups
+    1 Aobs 1
+    2 Bobs 2
+end groups
+"""
+
+
+@pytest.mark.parametrize("start", [(1.0, 1.0), (0.9, 1.2)], ids=["on", "beside"])
+@pytest.mark.parametrize(
+    ("kink", "jacobian"),
+    [
+        ("min(Aobs, Bobs)", "fd"),
+        ("if(Aobs < Bobs, Aobs, Bobs)", "fd"),
+        ("(Aobs + Bobs - abs(Aobs - Bobs))/2", "fd"),
+        # rint(1.2) = 1: a law the closed form declines, on the default path.
+        ("min(Aobs, Bobs)*rint(1.2)", "auto"),
+    ],
+)
+def test_newton_keeps_a_stable_root_on_a_kink_two_species_cross(tmp_path, kink, jacobian, start):
+    """The root A = B = 1 on min(A, B) is stable, and newton does not discard it.
+
+    Oracle, by hand: with a0 = 0.2 and p = 0.8 the root is A = B = 1 (0.2 +
+    0.8 is 1.0 in doubles, so ``Model.rhs`` is [0, 0] there). On A < B the
+    Jacobian is [[p - 1, 0], [p, -1]], on B < A [[-1, p], [0, p - 1]]: both
+    have eigenvalues -0.2 and -1, and every state near the root returns to it.
+    ``method="integration"`` from (0.9, 1.2) is the second oracle (1e-6, its
+    tolerance). The matrices from above and from below take both columns from
+    one side each, slopes of min 0 and 0, or 1 and 1, and are no side's: the
+    one from below has the eigenvalue 0.6. Read as a side's, it had newton
+    discard the root and fall back to integration. Each side's own matrix is
+    not filled, so the root may be "undetermined"; it may not be "unstable".
+    """
+    text = TWO_CROSS.format(kink=kink, a=start[0], b=start[1])
+    model = _load(tmp_path, text)
+    assert np.asarray(model.rhs(np.array([1.0, 1.0]))).tolist() == [0.0, 0.0]
+    integrated = bngsim.Simulator(model, method="ode").steady_state(method="integration")
+    np.testing.assert_allclose(integrated.concentrations, [1.0, 1.0], atol=1e-6)
+    ss = bngsim.Simulator(_load(tmp_path, text), method="ode", jacobian=jacobian).steady_state(
+        method="newton"
+    )
+    np.testing.assert_allclose(ss.concentrations, [1.0, 1.0], atol=1e-6)
+    assert ss.n_unstable_roots_rejected == 0
+    assert ss.method_used == "newton"
+    assert ss.root_stability in ("stable", "undetermined")
+    if ss.root_stability == "stable":
+        np.testing.assert_allclose(np.real(ss.eigenvalues), [-0.2, -1.0], atol=1e-9)
+
+
+@pytest.mark.parametrize(
+    "law",
+    [
+        "-sqrt(Sobs)/ln(Sobs)",
+        "-Sobs^a/ln(Sobs)",
+        "Sobs^a/(-ln(Sobs))",
+        "-Sobs^a/log10(Sobs)",
+        # ln of a zero of order 2: its derivative reads 0, and it moves.
+        "-Sobs^a/ln(Sobs*Sobs)",
+        "-sqrt(Sobs)/ln(Sobs^2)",
+    ],
+)
+def test_a_root_over_a_logarithm_is_not_read_with_slope_zero(tmp_path, monkeypatch, law):
+    """f = -sqrt(S)/ln(S) at S = 0 is 0, with the slope +inf from above.
+
+    Oracle: f'(S) = -1/(2*sqrt(S)*ln(S)) + 1/(sqrt(S)*ln(S)^2) grows without
+    bound as S -> 0+, and so do the quotients of ``Model.rhs`` from above as
+    the step shrinks: about 144 at 1e-6, 3051 at 1e-9 and 72380 at 1e-12
+    over ln(S), and half that over ln(S*S) = 2*ln(S). The bounds below are
+    below both: more than 50 at 1e-6, and ten times as much at each step a
+    thousand times shorter, where the growth is about 21 times. S' > 0 for
+    small S > 0, so the root is no attractor. A zero of order below 1 over a
+    divisor that moves and is infinite has a slope that turns on how fast the
+    divisor grows (0 over exp(1/S), infinite over ln(S)), and the entry may be
+    +inf or NaN; it may not be the -1 that a slope of 0 gives, and newton may
+    not certify the root "stable". ln(S) moves, and so does ln(S*S), whose derivative reads
+    0 at S = 0, so neither is the divisor held infinite (S^a/T^(-1) at
+    T = 0) under which the slope is 0.
+    """
+    text = REPRO.format(law=law)
+    model = _load(tmp_path, text)
+    state = np.array([0.0, Y0])
+    assert np.asarray(model.rhs(state)).tolist() == [0.0, 0.0]
+    quotients = [_rhs_quotient(model, state, h)[0] for h in (1e-6, 1e-9, 1e-12)]
+    assert quotients[0] > 50 and quotients[1] > 10 * quotients[0], quotients
+    assert quotients[2] > 10 * quotients[1], quotients
+    with monkeypatch.context() as mp:
+        mp.setenv("BNGSIM_ANALYTICAL_FUNCTIONAL_JAC", "0")
+        for side in (0, 1):
+            got = model._core.fill_dense_dual_jacobian(0.0, state, side)
+            slope = np.asarray(got[0], float).ravel()[0]
+            assert not np.isfinite(slope), (side, slope)
+    ss = bngsim.Simulator(_load(tmp_path, text), method="ode").steady_state(method="newton")
+    assert ss.root_stability != "stable"
