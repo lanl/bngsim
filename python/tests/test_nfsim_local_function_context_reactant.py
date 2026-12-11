@@ -10,7 +10,8 @@ bngsim refuses such a rule until NFsim counts it right.
 
 ``tests/data/nfsim/local_function_context_reactant.bngl`` holds the rules that
 are refused and ``..._runs.bngl`` the ones beside them that NFsim runs as the
-network does. Every pool starts at X0 = 4000 substrates with E0 = 10 catalyst
+network does. ``test_rulemonkey_context_reactant.py`` runs the refused rules on
+RuleMonkey. Every pool starts at X0 = 4000 substrates with E0 = 10 catalyst
 complexes and k E0 = 2.5e-4 per substrate, so the network leaves
 X0 exp(-0.5) = 2426.1 at t = 2000. Each test averages three seeds; the bands
 are 5 standard errors (89 substrates), and a rule at 2k leaves 1471.5, 53
@@ -37,6 +38,8 @@ pytestmark = pytest.mark.skipif(
 DATA = Path(__file__).resolve().parents[2] / "tests" / "data" / "nfsim"
 REFUSED = DATA / "local_function_context_reactant"
 RUNS = DATA / "local_function_context_reactant_runs"
+# No network: BNG2.pl generates none for a FunctionProduct law.
+PRODUCT_XML = DATA / "local_function_product_context_reactant.xml"
 
 X0, RATE, T_END = 4000.0, 2.5e-4, 2000.0
 SEEDS = (1, 2, 3)
@@ -114,7 +117,6 @@ def test_a_simulator_refuses_them():
     assert "local functions read on one reactant beside another" in message
     for rule in REFUSED_RULES:
         assert f"'{rule}'" in message
-    assert "method='rm'" in message
 
 
 def test_a_session_refuses_them():
@@ -126,15 +128,6 @@ def test_nfsim_runs_the_rules_beside_them_as_the_network_does():
     expected = _network(RUNS)
     means = _means(RUNS, "nf")
     for pool in RUNNING_POOLS:
-        assert means[pool] == pytest.approx(expected[pool], abs=BAND), pool
-
-
-def test_rulemonkey_runs_the_refused_rules_as_the_network_does():
-    """Where the refusal sends the model: method="rm" counts the reactant once
-    per complex on every one of them."""
-    expected = _network(REFUSED)
-    means = _means(REFUSED, "rm")
-    for pool, _ in REFUSED_RULES.values():
         assert means[pool] == pytest.approx(expected[pool], abs=BAND), pool
 
 
@@ -150,6 +143,35 @@ def test_what_the_refusal_keeps_out(monkeypatch):
         q = left / X0
         band = 5 * math.sqrt(X0 * q * (1 - q) / len(SEEDS))
         assert means[pool] == pytest.approx(left, abs=band), (pool, matches)
+
+
+def test_a_product_of_two_local_functions_is_named_and_refused():
+    """``FunctionProduct("fa(x)","fb(y)")`` beside a third reactant, a
+    homodimer the rule does not change. BNG2.pl writes its tags in
+    ListOfArguments1 and ListOfArguments2."""
+    assert local_functions_beside_a_context_reactant(PRODUCT_XML) == ["R_prod"]
+    with pytest.raises(ModelError, match="'R_prod'"):
+        NfsimSession(str(PRODUCT_XML))
+
+
+def test_what_the_refusal_keeps_out_under_a_product(monkeypatch):
+    """With the check lifted, the product rule runs at 2k on its homodimer:
+    X0 exp(-1) = 1471.5 left, where once per complex leaves 2426.1."""
+    monkeypatch.setattr(checks, "local_functions_beside_a_context_reactant", lambda _: [])
+    left = []
+    for seed in SEEDS:
+        session = NfsimSession(str(PRODUCT_XML))
+        session.initialize(seed)
+        session.step_to(T_END)
+        counts = dict(
+            zip(session.get_observable_names(), session.get_observable_values(), strict=True)
+        )
+        left.append(float(counts["Prod"]))
+        session.destroy()
+    twice = X0 * math.exp(-2 * RATE * T_END)
+    q = twice / X0
+    band = 5 * math.sqrt(X0 * q * (1 - q) / len(SEEDS))
+    assert statistics.fmean(left) == pytest.approx(twice, abs=band)
 
 
 def _pattern(text: str, pid: str) -> str:

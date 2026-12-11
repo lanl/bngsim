@@ -253,9 +253,12 @@ whole complex, with every component some bond in the model touches listed free
 or on a bond inside the pattern, its molecules are of different types, and no
 type has two components of one name (`F(d!1).G(d!1)`, or one free molecule
 `E(d)`). The check reads the pattern and the molecule types, so it also refuses
-a pattern such as `F(d!+)` in a model where `F` only ever binds one `G`. The
-same rule runs on `nf` with an elementary rate or with the function read on the
-second reactant, and as written on `rm`.
+a pattern such as `F(d!+)` in a model where `F` only ever binds one `G`. A
+product of two local functions beside a third, unmodified reactant is refused
+the same way. The rule runs on `nf` with an elementary rate or with the function
+read on the second reactant. `rm` counted the second reactant once per complex
+on the two-reactant rules measured (homodimers, a ring of three, `E(d!+)`); it
+refuses a function rate on three reactants.
 
 **A local function tagged on a molecule the rule does not change.** BioNetGen's
 network makes one reaction for each place a rule acts, meaning each set of

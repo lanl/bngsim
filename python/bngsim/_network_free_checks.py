@@ -55,6 +55,14 @@ so there that molecule must be fixed too; and it enumerates a pattern from its
 first molecule that carries a tag or a change, so an unchanged tagged molecule
 written there must fix every changed one.
 
+A local function, or a product of two, read on one reactant beside another the
+rule does not change is refused on NFsim where that reactant's pattern may match
+one complex twice (:func:`local_functions_beside_a_context_reactant`, issue
+#1955). BioNetGen counts a reactant a rule does not change once per complex, and
+NFsim counts this one once per match (RuleWorld/nfsim#156), so a homodimer
+catalyst ran the rule at 2k. Drop this refusal when the vendored NFsim counts it
+per complex.
+
 A component with two bonds (``A(b!1!2)``), which BioNetGen allows, is refused
 on NFsim (:func:`components_with_two_bonds`). NFsim 2.0.1 and its master cannot
 read one in a species, an observable or a rule pattern: depending on where it
@@ -424,14 +432,17 @@ def _matches_a_complex_once(
 
 
 def _local_function_reads(rule: ET.Element) -> set[str]:
-    """The ids a ``Function`` rate law of *rule* is read on: a reactant pattern
-    (``%x:A()``) or a molecule of one (``A%x()``). Empty for a function of no
+    """The ids a ``Function`` or ``FunctionProduct`` rate law of *rule* is read
+    on: a reactant pattern (``%x:A()``) or a molecule of one (``A%x()``). BNG2.pl
+    writes a function's tags in ``ListOfArguments`` and a product's in
+    ``ListOfArguments1`` and ``ListOfArguments2``. Empty for a function of no
     argument, which is one value for the whole system."""
     return {
         arg.get("value") or ""
         for law in _children(rule, "RateLaw")
         if (law.get("type") or "").startswith("Function")
-        for args in _children(law, "ListOfArguments")
+        for args in law
+        if _local(args.tag).startswith("ListOfArguments")
         for arg in _children(args, "Argument")
         if arg.get("value")
     }
@@ -447,7 +458,8 @@ def local_functions_beside_a_context_reactant(xml_path: str | Path) -> list[str]
     the function is read on. The reactant beside it is counted once per match
     (RuleWorld/nfsim#156), so ``%x:A(s~0) + E(d!1).E(d!1) -> A(s~1) +
     E(d!1).E(d!1) f(x)`` runs at 2k on homodimers and at 3k on a ring of three.
-    Empty when the file cannot be parsed."""
+    So does a product of two local functions beside a third reactant. Empty when
+    the file cannot be parsed."""
     root = _parse(xml_path)
     if root is None:
         return []
@@ -536,7 +548,7 @@ def refuse_nfsim_rate_laws(xml_path: str | Path) -> None:
             "local function read on another reactant, once per match, so the rule runs "
             "that many times too fast. A reactant written as its whole complex, with "
             "molecules of different types and every bond site listed, runs; so does the "
-            "function read on that reactant, an elementary rate, and method='rm'"
+            "function read on that reactant, and an elementary rate"
         )
     raise ModelError(
         f"{label} cannot run a model with {'; and with '.join(parts)}. Simulate it with "
