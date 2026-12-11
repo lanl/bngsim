@@ -650,8 +650,7 @@ if(BNGSIM_BUILD_NFSIM)
         # links these objects is not built with LTO, and a compiler that fuses
         # multiply-adds after inlining could change NFsim's floating-point
         # results, which a refresh is checked against seed for seed (GH #519).
-        # The vendored copy predates the option, so this takes effect when a
-        # refresh brings it in.
+        # The vendored copy has had the option since the refresh to 9b00d42.
         set(NFSIM_ENABLE_LTO OFF CACHE BOOL "" FORCE)
         add_subdirectory(third_party/nfsim)
 

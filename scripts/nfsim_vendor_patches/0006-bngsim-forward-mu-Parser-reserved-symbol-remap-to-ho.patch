@@ -1,8 +1,8 @@
-From 6a7c164874b830c51781ca7d0d3a1adcfc35960b Mon Sep 17 00:00:00 2001
+From 011c9636c29effe26104759934719e009ec319b2 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <bill.hlavacek@gmail.com>
 Date: Wed, 10 Jun 2026 07:07:03 -0600
-Subject: [PATCH 06/13] bngsim: forward mu::Parser reserved-symbol remap to
- host expr_compat
+Subject: [PATCH] bngsim: forward mu::Parser reserved-symbol remap to host
+ expr_compat
 
 The mu::Parser ExprTk shim used to carry a hand-ported copy of the BNG
 identifier -> ExprTk symbol mapping (the unconditional leading-underscore
@@ -322,5 +322,5 @@ index 5774964..34ac707 100644
      // Custom function objects (must outlive symbol_table_)
      detail::LnFunction<double> ln_func_;
 -- 
-2.50.1 (Apple Git-155)
+2.53.0
 

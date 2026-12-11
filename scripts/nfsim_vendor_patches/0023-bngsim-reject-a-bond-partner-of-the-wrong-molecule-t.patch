@@ -1,4 +1,4 @@
-From 8ed168fe8366c7c9c01f21b45da5f56e055fedcf Mon Sep 17 00:00:00 2001
+From a6861e0239670fc2641d50734bac76498cc14169 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <bill.hlavacek@gmail.com>
 Date: Thu, 5 Nov 2026 13:28:46 -0700
 Subject: [PATCH] bngsim: reject a bond partner of the wrong molecule type
@@ -31,7 +31,7 @@ All four sites are reachable, and all four fault under AddressSanitizer:
     read at index 3 of LAT's two-element array. The same mismatch
     also lands inside the array (index 1 on that LAT), reading an unrelated
     component's bond.
-  * The other three each need a symmetric component off the reaction centre, and
+  * The other three each need a symmetric component off the reaction center, and
     which side differs by site:
       - checkBonds' tryToMap branch: the PARTNER's side, which is what makes
         bondPartnerCompIndex negative and selects that branch.
@@ -41,13 +41,13 @@ All four sites are reachable, and all four fault under AddressSanitizer:
         reach that function at all, since its loop runs over the matched
         template's own symmetric components, and partner-side to take the
         symmetric branch within it.
-    On the reaction centre NFinput resolves a symmetric component to a concrete
+    On the reaction center NFinput resolves a symmetric component to a concrete
     symPermutationName, so the symmetry has to sit elsewhere in the rule. That
     is why a sweep of 54 models reaches only the first site -- zero hits there
     is a property of the corpus, not evidence the others cannot happen.
 
 Results are unaffected at every site -- the match is rejected a few lines later
-either way -- but the read is undefined behaviour that faults when the array
+either way -- but the read is undefined behavior that faults when the array
 ends at an unmapped page, which makes it an intermittent crash. It killed a
 210-model network-free parity run with SIGSEGV after 185 minutes on tcr.bngl.
 
@@ -70,10 +70,10 @@ Upstream: RuleWorld/nfsim#113. BNGsim: GH #1543.
  1 file changed, 31 insertions(+)
 
 diff --git a/src/NFcore/templateMolecule.cpp b/src/NFcore/templateMolecule.cpp
-index bf6a69f..933a7c7 100644
+index cd9eadd..cf8aa44 100644
 --- a/src/NFcore/templateMolecule.cpp
 +++ b/src/NFcore/templateMolecule.cpp
-@@ -1097,6 +1097,25 @@ bool TemplateMolecule::checkBonds(Molecule *m, ReactantContainer *rc, MappingSet
+@@ -1099,6 +1099,25 @@ bool TemplateMolecule::checkBonds(Molecule *m, ReactantContainer *rc, MappingSet
  
  		//Now we have to make sure that the correct bond is present on the other side
  		//of the interaction. This can be tricky because of symmetric sites!
@@ -99,7 +99,7 @@ index bf6a69f..933a7c7 100644
  		if(bondPartnerCompIndex[b]<0) { //Argh!  this means we are symmetric!!
  
  
-@@ -1204,6 +1223,18 @@ bool TemplateMolecule::checkSymmetricComponents(Molecule *m, ReactantContainer *
+@@ -1206,6 +1225,18 @@ bool TemplateMolecule::checkSymmetricComponents(Molecule *m, ReactantContainer *
  				}
  
  
@@ -119,5 +119,5 @@ index bf6a69f..933a7c7 100644
  					//See if we can map this bond to one of the symmetric components on m2
  					bool canMap = t2->tryToMap(m2,symBondPartnerCompName[c],m,this->symCompName[c]);
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

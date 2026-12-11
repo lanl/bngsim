@@ -1,4 +1,4 @@
-From 8876d77dd27ef9afea41193fae85857c5c83f590 Mon Sep 17 00:00:00 2001
+From e2125b4140e6fffdf2134202fa62bc0ec66a17db Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Mon, 12 Oct 2026 11:16:01 -0600
 Subject: [PATCH] bngsim: read mu::Parser literals as strtod does via host
@@ -34,5 +34,5 @@ index 85831f9..be019fb 100644
          expression_ = exprtk::expression<double>();  // reset
          expression_.register_symbol_table(symbol_table_);
 -- 
-2.50.1 (Apple Git-155)
+2.53.0
 

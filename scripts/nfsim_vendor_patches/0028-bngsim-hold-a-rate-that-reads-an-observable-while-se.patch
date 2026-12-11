@@ -1,4 +1,4 @@
-From 14ef4c6eaa21487296e92d0a13d5408307287956 Mon Sep 17 00:00:00 2001
+From 777cd3758fc932930e949259fe02765226317beb Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <bill.hlavacek@gmail.com>
 Date: Wed, 9 Dec 2026 00:27:04 -0700
 Subject: [PATCH] bngsim: hold a rate that reads an observable while setup
@@ -30,10 +30,10 @@ refused, by that computation.
  3 files changed, 43 insertions(+), 3 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 5f70fdc..952a503 100644
+index a5fa5b4..f19d168 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -440,6 +440,16 @@ namespace NFcore
+@@ -655,6 +655,16 @@ namespace NFcore
  						&& noteHeldFiringPropensityUpdate(r);
  			}
  			void endDeferredFiringPropensityUpdates();
@@ -51,10 +51,10 @@ index 5f70fdc..952a503 100644
  
  
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index 8c2e5c4..4dac2ca 100644
+index ea7ade4..cc7ccf3 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -744,9 +744,21 @@ void System::prepareForSimulation()
+@@ -770,9 +770,21 @@ void System::prepareForSimulation()
  
  
    	//prep each molecule type for the simulation
@@ -78,8 +78,8 @@ index 8c2e5c4..4dac2ca 100644
  	
  
    	//cout<<"here 7..."<<endl;
-@@ -932,6 +944,12 @@ void System::endDeferredFiringPropensityUpdates()
- 	heldFiringReactions.clear();
+@@ -1015,6 +1027,12 @@ void System::endDeferredMembershipPropensityUpdates()
+ 	deferredCompactPartnerPoolUpdates.clear();
  }
  
 +void System::dropDeferredFiringPropensityUpdates()

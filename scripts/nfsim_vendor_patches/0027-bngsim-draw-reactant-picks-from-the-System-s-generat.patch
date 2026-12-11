@@ -1,4 +1,4 @@
-From fae25bbaf4fbb56ba6dcc2a68cde4617af14fe4f Mon Sep 17 00:00:00 2001
+From 837bacc50ab2c10087c1d070aa48460e87c926d9 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 4 Dec 2026 13:21:25 -0700
 Subject: [PATCH] bngsim: draw reactant picks from the System's generator
@@ -43,10 +43,10 @@ System's generator too. Drop this carry when the base moves past v2.0.0
  5 files changed, 38 insertions(+), 29 deletions(-)
 
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index bcc7c2f..53cfc08 100755
+index 6a78b83..5099e3a 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
-@@ -489,13 +489,14 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -532,13 +532,14 @@ string ReactionClass::fire(double random_A_number, bool track) {
  	// counted per complex already (contextCountsPerComplex), nor under a total
  	// rate, which is the rule's whole rate by definition.  Draws only where a
  	// complex holds two or more matches, so every other run keeps its random
@@ -64,10 +64,10 @@ index bcc7c2f..53cfc08 100755
  				return string("");
  			}
 diff --git a/src/NFreactions/reactantLists/reactantList.cpp b/src/NFreactions/reactantLists/reactantList.cpp
-index 6e6c9f7..b2de5a7 100644
+index b6fa0ba..f55449e 100644
 --- a/src/NFreactions/reactantLists/reactantList.cpp
 +++ b/src/NFreactions/reactantLists/reactantList.cpp
-@@ -34,16 +34,22 @@ ReactantList::~ReactantList()
+@@ -36,16 +36,22 @@ ReactantList::~ReactantList()
  }
  
  
@@ -95,10 +95,10 @@ index 6e6c9f7..b2de5a7 100644
  	int cum = 0;
  	int ii = 0;
 diff --git a/src/NFreactions/reactantLists/reactantList.hh b/src/NFreactions/reactantLists/reactantList.hh
-index c367918..d7fc85d 100644
+index d200b71..795106f 100644
 --- a/src/NFreactions/reactantLists/reactantList.hh
 +++ b/src/NFreactions/reactantLists/reactantList.hh
-@@ -91,14 +91,16 @@ namespace NFcore
+@@ -93,14 +93,16 @@ namespace NFcore
  			virtual void removeMappingSet(unsigned int mappingSetId);
  
  			/*!
@@ -120,10 +120,10 @@ index c367918..d7fc85d 100644
  
  			/**
 diff --git a/src/NFreactions/reactions/DORreaction.cpp b/src/NFreactions/reactions/DORreaction.cpp
-index fc53cf8..b1cbcfd 100644
+index cfcb2d5..3e16b56 100644
 --- a/src/NFreactions/reactions/DORreaction.cpp
 +++ b/src/NFreactions/reactions/DORreaction.cpp
-@@ -624,9 +624,9 @@ void DORRxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
+@@ -703,9 +703,9 @@ void DORRxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
  		for(unsigned int i=0; i<n_reactants; i++) {
  			if(i!=(unsigned)DORreactantIndex) {
  				if ( isPopulationType[i] ) {
@@ -135,7 +135,7 @@ index fc53cf8..b1cbcfd 100644
  				}
  				rateFactorMultiplier*=getReactantCount(i);
  			}
-@@ -671,9 +671,9 @@ void DORRxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
+@@ -750,9 +750,9 @@ void DORRxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
  		for(unsigned int i=0; i<n_reactants; i++) {
  			if(i!=(unsigned)DORreactantIndex) {
  				if ( isPopulationType[i] ) {
@@ -147,7 +147,7 @@ index fc53cf8..b1cbcfd 100644
  				}
  				rateFactorMultiplier*=getReactantCount(i);
  			}
-@@ -716,9 +716,9 @@ void DORRxnClass::pickMappingSets(double randNumber) const
+@@ -795,9 +795,9 @@ void DORRxnClass::pickMappingSets(double randNumber) const
  	for(unsigned int i=0; i<n_reactants; i++) {
  		if(i!=(unsigned)DORreactantIndex) {
  			if ( isPopulationType[i] ) {
@@ -159,7 +159,7 @@ index fc53cf8..b1cbcfd 100644
  			}
  			rateFactorMultiplier*=getReactantCount(i);
  		}
-@@ -1411,9 +1411,9 @@ void DOR2RxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
+@@ -2372,9 +2372,9 @@ void DOR2RxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
  		for(unsigned int i=0; i<n_reactants; i++) {
  			if( i!=(unsigned)DORreactantIndex1 && i!=(unsigned)DORreactantIndex2) {
  				if ( isPopulationType[i] ) {
@@ -171,7 +171,7 @@ index fc53cf8..b1cbcfd 100644
  				}
  			}
  		}
-@@ -1458,9 +1458,9 @@ void DOR2RxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
+@@ -2419,9 +2419,9 @@ void DOR2RxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
  		for(unsigned int i=0; i<n_reactants; i++) {
  			if( i!=(unsigned)DORreactantIndex1 && i!=(unsigned)DORreactantIndex2) {
  				if ( isPopulationType[i] ) {
@@ -183,7 +183,7 @@ index fc53cf8..b1cbcfd 100644
  				}
  			}
  		}
-@@ -1503,9 +1503,9 @@ void DOR2RxnClass::pickMappingSets(double randNumber) const
+@@ -2464,9 +2464,9 @@ void DOR2RxnClass::pickMappingSets(double randNumber) const
  	for(unsigned int i=0; i<n_reactants; i++) {
  		if( i!=(unsigned)DORreactantIndex1 && i!=(unsigned)DORreactantIndex2) {
  			if ( isPopulationType[i] ) {
@@ -196,10 +196,10 @@ index fc53cf8..b1cbcfd 100644
  			//rateFactorMultiplier*=getReactantCount(i);
  		}
 diff --git a/src/NFreactions/reactions/reaction.cpp b/src/NFreactions/reactions/reaction.cpp
-index 65d9a7d..32acde0 100644
+index 3f30324..bdba504 100644
 --- a/src/NFreactions/reactions/reaction.cpp
 +++ b/src/NFreactions/reactions/reaction.cpp
-@@ -731,9 +731,9 @@ void BasicRxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
+@@ -734,9 +734,9 @@ void BasicRxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
  	if (n_reactants != 2 || totalRateFlag) {
  		for(unsigned int i=0; i<n_reactants; i++) {
  			if ( isPopulationType[i] ) {
@@ -211,7 +211,7 @@ index 65d9a7d..32acde0 100644
  			}
  		}
  		return;
-@@ -760,16 +760,16 @@ void BasicRxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
+@@ -763,16 +763,16 @@ void BasicRxnClass::pickRuleMonkeyMappingSets(double random_A_number) const
  		// If reached, preserve legacy behavior by allowing the standard chooser path.
  		for(unsigned int i=0; i<n_reactants; i++) {
  			if ( isPopulationType[i] ) {
@@ -231,7 +231,7 @@ index 65d9a7d..32acde0 100644
  	int i = validPairsBuffer[selectedIndex].first;
  	int j = validPairsBuffer[selectedIndex].second;
  	
-@@ -791,9 +791,9 @@ void BasicRxnClass::pickMappingSets(double random_A_number) const
+@@ -794,9 +794,9 @@ void BasicRxnClass::pickMappingSets(double random_A_number) const
  	for(unsigned int i=0; i<n_reactants; i++)
  	{
  		if ( isPopulationType[i] ) {
@@ -244,5 +244,5 @@ index 65d9a7d..32acde0 100644
  	}
  }
 -- 
-2.50.1 (Apple Git-155)
+2.53.0
 

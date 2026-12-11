@@ -1,4 +1,4 @@
-From 23ea03390fd2c490f49a0b9982cd793fcf5c013e Mon Sep 17 00:00:00 2001
+From 6fcdf3929555dc440c54f47066dd9cecbc2d0230 Mon Sep 17 00:00:00 2001
 From: Montana Mendy <montana@linux.com>
 Date: Thu, 24 Sep 2026 08:13:32 -0700
 Subject: [PATCH] bngsim: forward mu::Parser rint() built-in to host
@@ -57,5 +57,5 @@ index a192ad5..85831f9 100644
  
  // 1-arg: sign(x) — signum function
 -- 
-2.43.0
+2.53.0
 

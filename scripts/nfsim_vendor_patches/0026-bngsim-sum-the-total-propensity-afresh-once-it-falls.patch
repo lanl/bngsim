@@ -1,4 +1,4 @@
-From 58c980d94d3710745953c17fe236fc559f466fb1 Mon Sep 17 00:00:00 2001
+From 7204bf79db417eeb7dea18034af868b0b04734fd Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Tue, 24 Nov 2026 19:14:33 -0700
 Subject: [PATCH] bngsim: sum the total propensity afresh once it falls far,
@@ -73,24 +73,36 @@ reduce this carry to the count, moving stepTo's redraw on an empty pick
 into bngsim/carry-step-to-time-table-breakpoints, whose breakpoints need
 it; upstream's stepTo goes to the stopping time there. Drop the carry
 only once RuleWorld/nfsim#130 is fixed upstream (bngsim GH #519).
+
+On the 9b00d42 base, DirectSelector also keeps a running sum per block
+of 16 reactions, which a pick walks when every reaction supports sparse
+selection (compact EnergyPattern rules), and a copy of each propensity.
+A sum afresh rebuilds the block sums too, from the values a pick reads:
+the selector's copy on the sparse path, get_a() on the dense one, as
+before. Each path that changes Atot counts an update and keeps the
+peak: update(), updateBatch(), updateCompactPartnerPoolBatch() and
+applyCompactPoolGroupSize().
 ---
- .../reactionSelector/directSelector.cpp       | 97 +++++++++++++++++++
- .../reactionSelector/reactionSelector.hh      | 18 ++++
- src/NFcore/system.cpp                         | 36 +++++--
- 3 files changed, 143 insertions(+), 8 deletions(-)
+ .../reactionSelector/directSelector.cpp       | 120 ++++++++++++++++++
+ .../reactionSelector/reactionSelector.hh      |  19 +++
+ src/NFcore/system.cpp                         |  36 ++++--
+ 3 files changed, 167 insertions(+), 8 deletions(-)
 
 diff --git a/src/NFcore/reactionSelector/directSelector.cpp b/src/NFcore/reactionSelector/directSelector.cpp
-index 5f75b1f..4b775da 100644
+index ac574d6..054eacc 100644
 --- a/src/NFcore/reactionSelector/directSelector.cpp
 +++ b/src/NFcore/reactionSelector/directSelector.cpp
-@@ -9,10 +9,60 @@
- 
- #include "reactionSelector.hh"
+@@ -13,6 +13,8 @@
+ #include <intrin.h>
+ #endif
  
 +#include <cmath>
 +
  using namespace std;
  using namespace NFcore;
+ 
+@@ -79,6 +81,55 @@ double ReactionSelector::updateCompactPartnerPoolBatch(
+ }
  
  
 +/* update() keeps Atot as a running sum, Atot - oldA + newA. Each update rounds
@@ -133,9 +145,10 @@ index 5f75b1f..4b775da 100644
 + * RuleWorld/nfsim#128, merged upstream as 7501f675, makes the same test of the
 + * fall, before a waiting time is drawn, and has no count.
 + *
-+ * The sum reads each reaction's get_a(), the propensities the running sum is
-+ * made of, rather than computing every rate again as refactorPropensities()
-+ * does.
++ * The sum reads the propensities the running sum is made of, the ones a pick
++ * reads (each reaction's get_a(), or the selector's own copy of it on the
++ * sparse path), rather than computing every rate again as
++ * refactorPropensities() does.
 + *
 + * A total that is not finite is never summed afresh here: it is the model's
 + * own, and the host reports it. */
@@ -144,17 +157,25 @@ index 5f75b1f..4b775da 100644
  
  
  DirectSelector::DirectSelector(vector <ReactionClass *> &rxns, System *sys) :
-@@ -25,6 +75,7 @@ DirectSelector::DirectSelector(vector <ReactionClass *> &rxns, System *sys) :
- 		reactionClassList[r] = rxns.at(r);
- 		Atot += reactionClassList[r]->get_a();
+@@ -148,6 +199,7 @@ DirectSelector::DirectSelector(vector <ReactionClass *> &rxns, System *sys) :
+ 			compactPoolSelectionGroups[groupIndex].reactionIndices.push_back(r);
+ 		}
  	}
 +	markSummed();
  }
  
  
-@@ -42,6 +93,39 @@ double DirectSelector::refactorPropensities()
- 	for(int r=0; r<n_reactions; r++) {
- 		Atot += reactionClassList[r]->update_a();
+@@ -202,6 +254,7 @@ void DirectSelector::applyCompactPoolGroupSize(
+ 	if (group.poolSize == newPoolSize) return;
+ 	double delta = static_cast<double>(newPoolSize - group.poolSize);
+ 	Atot += group.totalCoefficient * delta;
++	noteUpdate();
+ 	for (std::size_t block = 0; block < group.blockCoefficients.size(); ++block)
+ 		selectionBlockPropensities[block] +=
+ 				group.blockCoefficients[block] * delta;
+@@ -270,6 +323,60 @@ double DirectSelector::refactorPropensities()
+ 			activeReactionBits[static_cast<std::size_t>(r) >> 6] |=
+ 				(std::uint64_t(1) << (r & 63));
  	}
 +	markSummed();
 +	return Atot;
@@ -163,11 +184,32 @@ index 5f75b1f..4b775da 100644
 +
 +void DirectSelector::resumPropensities()
 +{
++	/* The sums a pick reads: Atot, and each block's, which the block scan
++	 * walks and which drift the same way. A pick reads the selector's own
++	 * copy of each propensity on the sparse path and get_a() on the dense
++	 * one, so the sum reads the same. */
 +	Atot = 0;
++	std::fill(selectionBlockPropensities.begin(),
++			selectionBlockPropensities.end(), 0.0);
 +	for(int r=0; r<n_reactions; r++) {
-+		Atot += reactionClassList[r]->get_a();
++		double propensity = sparseSelectionSafe
++				? getSelectionPropensity(static_cast<std::size_t>(r))
++				: reactionClassList[r]->get_a();
++		Atot += propensity;
++		selectionBlockPropensities[static_cast<std::size_t>(r) /
++				selectionBlockSize] += propensity;
 +	}
 +	markSummed();
++}
++
++
++void DirectSelector::noteUpdate()
++{
++	++updatesSinceSum;
++	if(Atot > AtotPeak) {
++		AtotPeak = Atot;
++		AtotResumBelow = AtotPeak * ATOT_RESUM_FRACTION;
++	}
 +}
 +
 +
@@ -192,19 +234,45 @@ index 5f75b1f..4b775da 100644
  	return Atot;
  }
  
-@@ -50,6 +134,11 @@ double DirectSelector::update(ReactionClass *r,double oldA, double newA)
- {
+@@ -322,11 +429,13 @@ double DirectSelector::update(ReactionClass *r,double oldA, double newA)
+ 				directSelectorUpdateActiveBit(word, bit,
+ 						oldEffective != 0.0, newA != 0.0);
+ 			}
++			noteUpdate();
+ 			return Atot;
+ 		}
+ 	}
  	Atot-=oldA;
  	Atot+=newA;
-+	++updatesSinceSum;
-+	if(Atot > AtotPeak) {
-+		AtotPeak = Atot;
-+		AtotResumBelow = AtotPeak * ATOT_RESUM_FRACTION;
-+	}
- 	return Atot;
- }
- 
-@@ -57,6 +146,14 @@ double DirectSelector::update(ReactionClass *r,double oldA, double newA)
++	noteUpdate();
+ 	if (reaction >= 0 && reaction < n_reactions) {
+ 		std::size_t block = static_cast<std::size_t>(reaction) /
+ 				selectionBlockSize;
+@@ -401,6 +510,7 @@ double DirectSelector::updateBatch(vector<ReactionClass *> &rxns)
+ 			std::uint64_t bit = std::uint64_t(1) << (reaction & 63);
+ 			directSelectorUpdateActiveBit(word, bit,
+ 					oldA != 0.0, newA != 0.0);
++			noteUpdate();
+ 			continue;
+ 		}
+ 		double oldA = indexedReaction
+@@ -409,6 +519,7 @@ double DirectSelector::updateBatch(vector<ReactionClass *> &rxns)
+ 		double newA = r->update_a();
+ 		Atot -= oldA;
+ 		Atot += newA;
++		noteUpdate();
+ 		if (reaction < 0 || reaction >= n_reactions) continue;
+ 		std::size_t block = static_cast<std::size_t>(reaction) /
+ 				selectionBlockSize;
+@@ -479,6 +590,7 @@ double DirectSelector::updateCompactPartnerPoolBatch(
+ 		double newA = r->update_a_for_compact_partner_pool(newPoolSize);
+ 		Atot -= oldA;
+ 		Atot += newA;
++		noteUpdate();
+ 		std::size_t block = reactionIndex / selectionBlockSize;
+ 		/* Keep the same per-rule floating-point update order as updateBatch().
+ 		 * The grouped path removes selector dispatch and generic propensity
+@@ -500,6 +612,14 @@ double DirectSelector::updateCompactPartnerPoolBatch(
  
  double DirectSelector::getNextReactionClass(ReactionClass *&rc)
  {
@@ -220,11 +288,11 @@ index 5f75b1f..4b775da 100644
  
  	double a_sum=0, last_a_sum=0;
 diff --git a/src/NFcore/reactionSelector/reactionSelector.hh b/src/NFcore/reactionSelector/reactionSelector.hh
-index 9913aed..d8b011b 100644
+index f1c1a38..b5728db 100644
 --- a/src/NFcore/reactionSelector/reactionSelector.hh
 +++ b/src/NFcore/reactionSelector/reactionSelector.hh
-@@ -39,6 +39,9 @@ namespace NFcore
- 			virtual double update(ReactionClass *r,double oldA, double newA) = 0;
+@@ -45,6 +45,9 @@ namespace NFcore
+ 					unsigned long long deferredGeneration);
  			virtual double getNextReactionClass(ReactionClass *&rc) = 0;
  			virtual double getAtot() = 0;
 +			/* The total to draw a waiting time from. A selector that keeps a
@@ -233,14 +301,18 @@ index 9913aed..d8b011b 100644
  
  		protected:
  			System *sys_;  // Pointer to System for accessing per-instance RNG
-@@ -58,10 +61,25 @@ namespace NFcore
- 			virtual double update(ReactionClass *r,double oldA, double newA);
+@@ -69,6 +72,7 @@ namespace NFcore
+ 					unsigned long long deferredGeneration);
  			virtual double getNextReactionClass(ReactionClass *&rc);
  			virtual double getAtot();
 +			virtual double getAtotForDraw();
  
  
  		protected:
+@@ -89,8 +93,23 @@ namespace NFcore
+ 					const CompactPoolSelectionGroup &group,
+ 					bool active);
+ 			double getSelectionPropensity(std::size_t reaction) const;
 +			/* Sums Atot afresh from the propensity each reaction holds. */
 +			void resumPropensities();
 +			/* Starts the watch on Atot that has it summed again. */
@@ -248,7 +320,9 @@ index 9913aed..d8b011b 100644
 +			/* Sums Atot afresh if it has fallen far, or taken many updates,
 +			 * since it was last summed. */
 +			void resumIfStale();
-+
++			/* Counts an update to Atot and keeps its peak. */
++			void noteUpdate();
+ 
  			double Atot;
 +			/* The largest value Atot has held since it was last summed, and
 +			 * the value below which it is summed again. */
@@ -258,9 +332,9 @@ index 9913aed..d8b011b 100644
 +			unsigned int updatesSinceSum;
  			int n_reactions;
  			ReactionClass ** reactionClassList;
- 
+ 			bool sparseSelectionSafe;
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index 9b1c910..8c2e5c4 100644
+index b2a03eb..ea7ade4 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
 @@ -18,8 +18,6 @@
@@ -272,7 +346,7 @@ index 9b1c910..8c2e5c4 100644
  using namespace std;
  using namespace NFcore;
  
-@@ -960,8 +958,14 @@ double System::getNextRxn()
+@@ -1051,8 +1049,14 @@ double System::getNextRxn()
  		// Upstream NFsim v1.14.3 consumes and discards the first selector draw
  		// here, then uses the second draw/residual. Keep this only as an
  		// explicit compatibility mode for same-seed parity with that CLI.
@@ -289,7 +363,7 @@ index 9b1c910..8c2e5c4 100644
  	return x;
  
  
-@@ -1023,7 +1027,10 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
+@@ -1115,7 +1119,10 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
  		//   dt = -ln(rand) / a_tot;
  		//Choose a random number on the OPEN interval (0,1) so that we never
  		//have a dt=0 or a dt=infinity
@@ -301,7 +375,7 @@ index 9b1c910..8c2e5c4 100644
  		else { delta_t=0; current_time=end_time; }
  		if(DEBUG) cout<<"   Determine dt : " << delta_t << endl;
  
-@@ -1078,6 +1085,9 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
+@@ -1171,6 +1178,9 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
  		//4: Select next reaction class based on smallest j,
  		//   such that sum of a_j over all j >= r2*a_tot
  		double randElement = getNextRxn();
@@ -311,7 +385,7 @@ index 9b1c910..8c2e5c4 100644
  		
  		if(DEBUG && verbose && iteration < 5) {
  			cout << "Selected: " << (nextReaction ? nextReaction->getName() : "NULL") << endl;
-@@ -1505,7 +1515,14 @@ double System::stepTo(double stoppingTime)
+@@ -1600,7 +1610,14 @@ double System::stepTo(double stoppingTime)
  		if(!pendingStepEventValid) {
  			// Preserve the pending waiting-time draw across output boundaries so
  			// repeated stepTo() calls consume the same RNG stream as sim().
@@ -327,7 +401,7 @@ index 9b1c910..8c2e5c4 100644
  				pendingStepEventTime =
  					current_time + (-log(rng_.random_open()) / a_tot);
  				pendingStepEventValid = true;
-@@ -1535,8 +1552,11 @@ double System::stepTo(double stoppingTime)
+@@ -1630,8 +1647,11 @@ double System::stepTo(double stoppingTime)
  		// Select and fire the next reaction
  		double randElement = getNextRxn();
  		if(nextReaction == NULL) {
@@ -340,7 +414,7 @@ index 9b1c910..8c2e5c4 100644
  		}
  
  		current_time = pendingStepEventTime;
-@@ -1566,7 +1586,7 @@ void System::singleStep()
+@@ -1661,7 +1681,7 @@ void System::singleStep()
  
  	recompute_A_tot();
  	cout<<"  -total propensity (a_total) calculated as: "<<a_tot<<endl;
@@ -350,5 +424,5 @@ index 9b1c910..8c2e5c4 100644
  	{
  		//Otherwise, we can't react for the rest of this step
 -- 
-2.43.7
+2.53.0
 

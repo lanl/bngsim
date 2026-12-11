@@ -34,44 +34,16 @@ Observable::~Observable()
 
 void Observable::add()
 {
-	//First, we add to our observable count
 	count++;
-
-	//Next, we update our dependent reactions, if there are any
-	for(int r=0; r<n_dependentRxns; r++) {
-		/* During a firing this count is of no state the system is in: the
-		 * rate is computed when the firing is done (RuleWorld/nfsim#115). */
-		System *s = templateMolecules[0]->getMoleculeType()->getSystem();
-		if (s->holdFiringPropensityUpdate(dependentRxns[r]))
-			continue;
-		double old_a = dependentRxns[r]->get_a();
-		double new_a = dependentRxns[r]->update_a();
-		s->update_A_tot(dependentRxns[r], old_a, new_a);
-	}
+	updateDependentReactions();
 }
 
 /* add multiple new matches to an observable (rather than call 'add' a bunch of times --justin */
 /* useful for counters! */
 void Observable::add( int n_matches )
 {
-	//debug
-	//cout << "Observable::add( " << n_matches << " )" << endl;
-
-	// First, we add to our observable count
 	count += n_matches;
-
-	// Next, we update our dependent reactions, if there are any
-	for (int r=0; r<n_dependentRxns; r++)
-	{
-		/* During a firing this count is of no state the system is in: the
-		 * rate is computed when the firing is done (RuleWorld/nfsim#115). */
-		System *s = templateMolecules[0]->getMoleculeType()->getSystem();
-		if (s->holdFiringPropensityUpdate(dependentRxns[r]))
-			continue;
-		double old_a = dependentRxns[r]->get_a();
-		double new_a = dependentRxns[r]->update_a();
-		s->update_A_tot(dependentRxns[r], old_a, new_a);
-	}
+	updateDependentReactions();
 }
 
 
@@ -89,54 +61,27 @@ void Observable::subtract()
 {
 	if(count==0){
 		cerr << "Error in observable count!! Removing from an empty observable!"
-		     << "Observable named: " << obsName << endl;
+		     << "Observable named: " << obsName << "\n";
 		throw std::runtime_error("Observable " + obsName + ": removing from an empty observable");
 	}
 
 	count--;
-
-	//Next, we update our dependent reactions, if there are any
-	for(int r=0; r<n_dependentRxns; r++) {
-		/* During a firing this count is of no state the system is in: the
-		 * rate is computed when the firing is done (RuleWorld/nfsim#115). */
-		System *s = templateMolecules[0]->getMoleculeType()->getSystem();
-		if (s->holdFiringPropensityUpdate(dependentRxns[r]))
-			continue;
-		double old_a = dependentRxns[r]->get_a();
-		double new_a = dependentRxns[r]->update_a();
-		s->update_A_tot(dependentRxns[r], old_a, new_a);
-	}
+	updateDependentReactions();
 }
 
 /* Remove multiple matches fron an observable (rather than call 'subtract' a bunch of times --justin */
 /* Necessary to make counters fast! */
 void Observable::subtract( int n_matches )
 {
-	//debug
-	//cout << "Observable::subtract( " << n_matches << " )" << endl;
-
 	if (count - n_matches < 0)
 	{
 		cerr << "Error in observable count!! Removing " << n_matches << " matches will result in a negative match count!"
-		     << "Observable named: " << obsName << endl;
+		     << "Observable named: " << obsName << "\n";
 		throw std::runtime_error("Observable " + obsName + ": removing matches would make the count negative");
 	}
 
-	// First, we subtract from our observable count
 	count -= n_matches;
-
-	// Next, we update our dependent reactions, if there are any
-	for (int r=0; r<n_dependentRxns; r++)
-	{
-		/* During a firing this count is of no state the system is in: the
-		 * rate is computed when the firing is done (RuleWorld/nfsim#115). */
-		System *s = templateMolecules[0]->getMoleculeType()->getSystem();
-		if (s->holdFiringPropensityUpdate(dependentRxns[r]))
-			continue;
-		double old_a = dependentRxns[r]->get_a();
-		double new_a = dependentRxns[r]->update_a();
-		s->update_A_tot(dependentRxns[r], old_a, new_a);
-	}
+	updateDependentReactions();
 }
 
 void Observable::straightSubtract()
@@ -147,6 +92,24 @@ void Observable::straightSubtract()
 void Observable::straightSubtract(int n_matches)
 {
 	count -= n_matches;
+}
+
+void Observable::updateDependentReactions()
+{
+	System *s = n_dependentRxns > 0
+			? templateMolecules[0]->getMoleculeType()->getSystem() : 0;
+	for (int r=0; r<n_dependentRxns; r++)
+	{
+		/* During a firing this count is of no state the system is in: the
+		 * rate is computed when the firing's products are counted again
+		 * (issue #115). */
+		if (s->holdFiringPropensityUpdate(dependentRxns[r]))
+			continue;
+		double old_a = dependentRxns[r]->get_a();
+		double new_a = dependentRxns[r]->update_a();
+		s->update_A_tot(
+				dependentRxns[r], old_a, new_a);
+	}
 }
 
 
@@ -174,8 +137,8 @@ void Observable::addReferenceToMyself(string referenceName, mu::Parser *p)
 }
 void Observable::addDependentRxn(ReactionClass *r)
 {
-	//cout<<"Observable: "<<this->obsName<<" adding dependent rxn: "<<r->getName()<<endl;
-	//cout<<"n dependent rxns: "<<n_dependentRxns<<endl;
+	//cout<<"Observable: "<<this->obsName<<" adding dependent rxn: "<<r->getName()<< "\n";
+	//cout<<"n dependent rxns: "<<n_dependentRxns<< "\n";
 	ReactionClass ** newDepRxns = new ReactionClass * [n_dependentRxns+1];
 	for(int i=0; i<n_dependentRxns; i++) {
 		newDepRxns[i] = dependentRxns[i];
@@ -222,7 +185,7 @@ MoleculesObservable::MoleculesObservable(string name, vector <TemplateMolecule *
 
 	this->type=Observable::MOLECULES;
 
-//	cout<<" creating observable "<< name <<endl;
+//	cout<<" creating observable "<< name << "\n";
 //	if(this->getName()=="CbpTot")
 //	{
 //		vector <TemplateMolecule *> tms;
@@ -236,7 +199,7 @@ MoleculesObservable::MoleculesObservable(string name, vector <TemplateMolecule *
 
 	//tmList.at(0)->printDetails(cout);
 	//tmList.at(0)->printPattern(cout);
-	//cout<<"-------------\n"<<endl;
+	//cout<<"-------------\n"<< "\n";
 
 }
 
@@ -342,28 +305,28 @@ Observable * MoleculesObservable::clone() {
 int MoleculesObservable::isObservable(Molecule *m) const
 {
 	// DEBUG code
-	//cout << "MoleculesObservable::isObservable( " << m->getUniqueID() << " )" << endl;
+	//cout << "MoleculesObservable::isObservable( " << m->getUniqueID() << " )" << "\n";
 	//m->printDetails();
-	//cout << "observable name: " << obsName << endl;
-	//cout << "number of templates: " << n_templates << endl;
+	//cout << "observable name: " << obsName << "\n";
+	//cout << "number of templates: " << n_templates << "\n";
 
 	int matches = 0;
 	for(int t=0; t<n_templates; t++) {
-		//cout << "moleculeType: " << (templateMolecules[t]->getMoleculeTypeName()) << endl;
-		//cout << "connected to: " << (templateMolecules[t]->getN_connectedTo()) << endl;
+		//cout << "moleculeType: " << (templateMolecules[t]->getMoleculeTypeName()) << "\n";
+		//cout << "connected to: " << (templateMolecules[t]->getN_connectedTo()) << "\n";
 		//templateMolecules[t]->printDetails();
 		// try to get match counts, rather than just a boolean
-		//cout<<endl<<endl<<endl;
-		//cout<<"starting!"<<endl;
+		//cout<< "\n"<< "\n"<< "\n";
+		//cout<<"starting!"<< "\n";
 
 		if ( templateMolecules[t]->compare(m) ) {
-			//cout<<"  adding one"<<endl;
+			//cout<<"  adding one"<< "\n";
 			matches += m->getPopulation();
 			//return 1;
 		}
-		//else { cout<<"  nothing."<<endl; }
+		//else { cout<<"  nothing."<< "\n"; }
 	}
-	//cout << "total_matches: " << matches << endl;
+	//cout << "total_matches: " << matches << "\n";
 	return matches;
 }
 
@@ -484,7 +447,7 @@ SpeciesObservable::~SpeciesObservable()
 //observables are generally only cloned in this way for local functions
 Observable * SpeciesObservable::clone() {
 	vector <TemplateMolecule *> tmList;
-	cout<<"in clone species observable, this is not yet updated to handle stoch observables.  fix me."<<endl;
+	cout<<"in clone species observable, this is not yet updated to handle stoch observables.  fix me."<< "\n";
 	throw std::runtime_error("SpeciesObservable " + obsName + ": a local function cannot read a Species observable (NFsim cannot clone one)");
 	for(int t=0; t<n_templates; t++)
 		tmList.push_back(templateMolecules[t]);
@@ -493,8 +456,8 @@ Observable * SpeciesObservable::clone() {
 
 int SpeciesObservable::isObservable(Molecule *m) const
 {
-	cerr<<"Comparing a Species observable '"<<obsName<<"' to a molecule!"<<endl;
-	cerr<<"You can only compare Species observable to a complexes!  Quitting."<<endl;
+	cerr<<"Comparing a Species observable '"<<obsName<<"' to a molecule!"<< "\n";
+	cerr<<"You can only compare Species observable to a complexes!  Quitting."<< "\n";
 	throw std::runtime_error("SpeciesObservable " + obsName + ": compared to a molecule; a Species observable matches complexes only");
 
 }
@@ -551,7 +514,3 @@ int SpeciesObservable::isObservable(Complex *c) const
 	}
 	return matches;
 }
-
-
-
-

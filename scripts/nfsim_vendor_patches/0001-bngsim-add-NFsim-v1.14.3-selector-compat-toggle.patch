@@ -1,18 +1,20 @@
-From c37399227af4b5bcb96e6729627ff2536e88c784 Mon Sep 17 00:00:00 2001
+From 2bb642dffb5685443b204a41bfa2addbff7dda60 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 15 May 2026 15:01:46 -0600
-Subject: [PATCH 01/13] bngsim: add NFsim v1.14.3 selector compat toggle
+Subject: [PATCH] bngsim: add NFsim v1.14.3 selector compat toggle
 
+On the 9b00d42 base, getNextRxn() records the selection profile before
+the compatibility branch takes its second draw.
 ---
  src/NFcore/NFcore.hh  | 3 +++
  src/NFcore/system.cpp | 6 ++++++
  2 files changed, 9 insertions(+)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 16a156b..1126701 100644
+index a23ce60..1fe91bf 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -516,6 +516,8 @@ namespace NFcore
+@@ -852,6 +852,8 @@ namespace NFcore
  			 */
  			void useConnectivityFlag(bool connectivityFlag) {this->connectivityFlag = connectivityFlag;};
  			bool getConnectivityFlag() {return connectivityFlag;};
@@ -21,7 +23,7 @@ index 16a156b..1126701 100644
  
  			void setMaxCpuTime(double time) { max_cpu_time = time; };
  
-@@ -568,6 +570,7 @@ namespace NFcore
+@@ -904,6 +906,7 @@ namespace NFcore
  			bool hasTimeDependentFunctions;
  		    bool anyRxnTagged; /*< sets whether any reaction is tagged for output when it fires */
  		    bool connectivityFlag; /* Whether to infer and use reaction connectivity  for updating molecule rxn membership*/
@@ -30,13 +32,13 @@ index 16a156b..1126701 100644
  		    bool printConnected; /* Whether to print connected reactions at the beginning of the simulation. Useful for debugging */
  			bool outputMoleculeTypesFile; /* Output molecule types (default: false) */
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index ad9e86e..a5e3b6a 100644
+index 065e353..b0adf88 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -916,6 +916,12 @@ double System::getNextRxn()
- 		this->printAllReactions();
- 		exit(1);
+@@ -1005,6 +1005,12 @@ double System::getNextRxn()
  	}
+ 	if (isProfilingEnabled())
+ 		recordProfilePhase("reaction_selection", clock() - profileStart);
 +	if (getNFsimV1143Compatibility()) {
 +		// Upstream NFsim v1.14.3 consumes and discards the first selector draw
 +		// here, then uses the second draw/residual. Keep this only as an
@@ -47,5 +49,5 @@ index ad9e86e..a5e3b6a 100644
  
  
 -- 
-2.50.1 (Apple Git-155)
+2.53.0
 

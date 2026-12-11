@@ -62,7 +62,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "8d6900200e299f2e75227f3835528b4bf41e1419",
+                "commit": "2bb642dffb5685443b204a41bfa2addbff7dda60",
                 "summary": "bngsim: add NFsim v1.14.3 selector compat toggle",
             },
         ],
@@ -75,7 +75,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "5ab913963446f3b191a6e8544bef1147c2522b0c",
+                "commit": "8c7bd13f52070d4898b505faed91b6ff214d9c27",
                 "summary": "bngsim: throw when molecule limit is exceeded",
             },
         ],
@@ -86,7 +86,7 @@ CARRY_QUEUE = (
         "status": "Ignore comment lines in TFUN data files used by BNG fixtures.",
         "commits": [
             {
-                "commit": "9c4a11835dfb22a280afd84cdcdae67f6c93aa30",
+                "commit": "dfc58c1fe2a28a304ba94d14c980263f15e74cc3",
                 "summary": "bngsim: ignore comments in TFUN data files",
             },
         ],
@@ -100,7 +100,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "e0ff8d3894ccd4c8850e522c4fa388a1df103bb3",
+                "commit": "bf2b8a9c9f9cffaa8225e002c85958cad0200d3d",
                 "summary": "bngsim: don't force universal macOS arch in subprojects",
             },
         ],
@@ -119,7 +119,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "e279193196a7516fd61b58ff0664e382b0c08e62",
+                "commit": "2db4bc5032fe56e4a6d9ac262014a5a7e8a0d8ac",
                 "summary": "bngsim: convert exit(1) calls to throw std::runtime_error",
             },
         ],
@@ -147,7 +147,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "575790268280a0050d5a954358ceb7c9dbe82c7c",
+                "commit": "011c9636c29effe26104759934719e009ec319b2",
                 "summary": "bngsim: forward mu::Parser reserved-symbol remap to host expr_compat",
             },
         ],
@@ -169,7 +169,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "97a28d6c7440b5e48651109e99322ca32915713f",
+                "commit": "3f4677dbcc87c32e7d0fcc12b5fc75a082e53d66",
                 "summary": "bngsim: forward mu::Parser mratio() built-in to host expr_compat",
             },
         ],
@@ -187,7 +187,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "4a2bfb1877aae432e37f5c67da29d4f872fe3a7b",
+                "commit": "be573b60c41366de69c15823ecb592e39e84c9c7",
                 "summary": "bngsim: guard reactant-count composite scope-free eval",
             },
         ],
@@ -205,7 +205,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "6f19aad5db25ab0ed16acfd9add116748f0a88ca",
+                "commit": "4e0864a935b8976e125a2e78225428e763f03f43",
                 "summary": "bngsim: restore hard stop for include_products/exclude_products",
             },
         ],
@@ -222,7 +222,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "154f9e9dcd21c95b4cf06ccc1cc11982e158d7b6",
+                "commit": "4c88e90a508885b089ba6edbae6feefd82b85a2f",
                 "summary": "bngsim: prune NFtest headers from vendored facade",
             },
         ],
@@ -239,7 +239,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "9ff506c7c0bec9383df5c1a2b7e431a6c50d7843",
+                "commit": "6bc16a235c8276ff34adf0f42a4395fd06c06db9",
                 "summary": "bngsim: trim CLI sources from library-only NFsim build",
             },
         ],
@@ -257,7 +257,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "6a1728f561e00cfbf05139b8eba015ff4941688e",
+                "commit": "1496ad7e029f1c4dd368c179caeb5c0e0892e2da",
                 "summary": "bngsim: restore stepTo cache compatibility hook",
             },
         ],
@@ -277,7 +277,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "5c547470600d00b1bbd64c087705b905b2e007f4",
+                "commit": "9773f47e75b4d4af611bfa23fa3eedf929e87a13",
                 "summary": (
                     "bngsim: keep zero-base-rate reactions so post-init "
                     "set_param can activate them"
@@ -298,7 +298,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "23ea03390fd2c490f49a0b9982cd793fcf5c013e",
+                "commit": "6fcdf3929555dc440c54f47066dd9cecbc2d0230",
                 "summary": "bngsim: forward mu::Parser rint() built-in to host expr_compat",
             },
         ],
@@ -316,7 +316,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "8876d77dd27ef9afea41193fae85857c5c83f590",
+                "commit": "e2125b4140e6fffdf2134202fa62bc0ec66a17db",
                 "summary": "bngsim: read mu::Parser literals as strtod does via host expr_compat",
             },
         ],
@@ -335,11 +335,11 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "e4d1a99b96d9a1eb105ec8eb818ca45e155c5e55",
+                "commit": "b18ee550ab1aa488fd0d170763973d0af2f1584e",
                 "summary": "bngsim: keep a zero-order rule's rate parameter through its volume conversion",
             },
             {
-                "commit": "36092b2eaa676794bce8b2beb163c284e56694b4",
+                "commit": "9a70fb7e277922126ba6de88f3b2588a0f8e344f",
                 "summary": (
                     "bngsim: fold a zero-order volume conversion without reapplying the "
                     "symmetry factor"
@@ -358,7 +358,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "9cbe556f9e72c398383424cca480a7d8303f1ece",
+                "commit": "e722d500ffc598ccfc4182c5dfff6d819a337d14",
                 "summary": "bngsim: refresh a Michaelis-Menten rule's kcat and Km on setParameter",
             },
         ],
@@ -379,7 +379,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "7a8a2da7a51c2beed0fa431f03a40d317508e830",
+                "commit": "54fe9bb0d937265cff365390a6222edbc66050e6",
                 "summary": (
                     "bngsim: throw instead of exit(1) where a BNG-written function cannot be built"
                 ),
@@ -403,7 +403,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "7533c060fd0340d2768803bc324c8aabe5260495",
+                "commit": "dfe9802269e09d985bd9d9f6c1baf1b41a266b4e",
                 "summary": "bngsim: read time-indexed tables at their breakpoints in stepTo",
             },
         ],
@@ -423,7 +423,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "58d50ccf3dcce58fdcac560079bc99d4e5e641a7",
+                "commit": "40798ca77f930e85efe2d9f4ac8c8a14cfebc26e",
                 "summary": "bngsim: refuse a bracket after a call in mu::Parser as the host does",
             },
         ],
@@ -446,7 +446,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "70c24c9098daf536af2faa769312f8be76c987a7",
+                "commit": "773172c548cb65c9ead1e1ca6892a3ca4d7589ba",
                 "summary": (
                     "bngsim: count a whole-complex deletion and a MatchOnce reactant "
                     "once per complex"
@@ -467,12 +467,12 @@ CARRY_QUEUE = (
             "type sits in compare, reached after those reads. A shorter partner is "
             "read out of bounds (tcr.bngl: a ZAP70 bound to a LAT, 2 components, read "
             "at LCP2's index 3). Results are unaffected -- the match is rejected a "
-            "few lines later either way -- but the read is undefined behaviour and "
+            "few lines later either way -- but the read is undefined behavior and "
             "faults when the array ends at an unmapped page, which SIGSEGV'd a "
             "210-model network-free run. A guard sits above each branch dispatch, "
             "covering all four sites. All four are reachable and fault under "
             "AddressSanitizer. The three beyond checkBonds' normal branch each need a "
-            "symmetric component off the reaction centre, on a side that differs by "
+            "symmetric component off the reaction center, on a side that differs by "
             "site: the partner's for checkBonds' tryToMap branch, the matched "
             "molecule's own for checkSymmetricComponents' normal branch, and both "
             "for checkSymmetricComponents' tryToMap branch (own-side symmetry is "
@@ -486,7 +486,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "8ed168fe8366c7c9c01f21b45da5f56e055fedcf",
+                "commit": "a6861e0239670fc2641d50734bac76498cc14169",
                 "summary": (
                     "bngsim: reject a bond partner of the wrong molecule type before indexing it"
                 ),
@@ -513,7 +513,7 @@ CARRY_QUEUE = (
             "with deleted bonds and molecules gone (added bonds join one pattern), "
             "for any reactant count, searching from both ends without allocating. "
             "Without -cb, getListOfProducts also listed molecules two reactants' "
-            "neighbourhoods share twice, adding them to the Molecules observables "
+            "neighborhoods share twice, adding them to the Molecules observables "
             "twice (a conserved 30 read 84-98); each is listed once now. Not "
             "tested yet: a product held apart only by a deleted molecule or tied "
             "to its pattern only by '.', and "
@@ -526,7 +526,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "6ded35013dd5952330f126bdd76a200bc653406a",
+                "commit": "0b02bd749af3b7ecbf6c80e81263f192e85a04fc",
                 "summary": (
                     "bngsim: test product molecularity as BioNetGen does, and list each "
                     "product molecule once"
@@ -545,19 +545,21 @@ CARRY_QUEUE = (
             "is never in. With one X, kgap*(1+9*Xp/Xtot) was 0/0 there, the NaN "
             "stayed in the running total, and the run froze at the first X firing "
             "with no error (GH #1818). This is RuleWorld/nfsim#117, merged "
-            "upstream as a0bf9134, written against the pinned base, which has no "
-            "selector->updateBatch and no shared Observable::"
-            "updateDependentReactions: the four add/subtract loops, "
-            "removeFromRxns, updateRxnMembership and updateConnectedRxnMembership "
-            "ask System::holdFiringPropensityUpdate() first. Drop it when the "
-            "base moves past a0bf9134 (GH #519). Fixtures under tests/data/nfsim/ "
+            "upstream as a0bf9134: upstream's own source diff, less one line from a "
+            "later upstream change (markGlobalLocalFunctionsDirty), which 9b00d42 "
+            "does not have. One change from upstream: "
+            "System::endDeferredFiringPropensityUpdates() gives the held reactions "
+            "to selector->update one at a time, as the carry on the older base "
+            "(1a54f387) did, not to selector->updateBatch, so the total sums in the "
+            "same order and a seeded run did not move with the base. Drop it when "
+            "the base moves past a0bf9134 (GH #519). Fixtures under tests/data/nfsim/ "
             "(rate_divides_by_emptied_observable, rate_divides_and_firing_deletes, "
             "rate_negative_mid_firing, total_rate_divides_by_emptied_observable, "
             "total_rate_divides_two_reactants, rate_only_the_held_update_refreshes)."
         ),
         "commits": [
             {
-                "commit": "ad873702af9952edead60a4a9908b5531baa8677",
+                "commit": "55f3f8048fcdf978d7944afc3cc91bfc18d8cb6f",
                 "summary": ("bngsim: hold a rate that reads an observable until a firing is done"),
             },
         ],
@@ -582,7 +584,14 @@ CARRY_QUEUE = (
             "tests are made where the total is read, before a waiting time is drawn "
             "(ReactionSelector::getAtotForDraw(), getAtot() by default) and before a "
             "pick, so a total that dips and comes back within a firing costs no pass "
-            "over the reactions. Each sum is a pass over all N reactions, so a model "
+            "over the reactions. On the 9b00d42 base DirectSelector also keeps a sum "
+            "per block of 16 reactions, which a pick walks when every reaction "
+            "supports sparse selection (compact EnergyPattern rules), and a copy of "
+            "each propensity; a sum afresh rebuilds the block sums too, from what a "
+            "pick reads (that copy on the sparse path, get_a() otherwise), and "
+            "update(), updateBatch(), updateCompactPartnerPoolBatch() and "
+            "applyCompactPoolGroupSize() each count an update and keep the peak. "
+            "Each sum is a pass over all N reactions, so a model "
             "whose total keeps falling 1024-fold slows at least in proportion to N, and "
             "more once the reactions no longer fit in cache: one A flipping at 1e6 and "
             "back at 1e-3 beside 10,000 births at 1e-9 ran 17 to 28 times as long, on "
@@ -594,7 +603,7 @@ CARRY_QUEUE = (
             "they test a_tot > 0 now, and the selector picks nothing from a total that "
             "is not above 0, where random(0) picked the first reaction whatever its "
             "propensity. This is RuleWorld/nfsim#123, fixed upstream by "
-            "RuleWorld/nfsim#128, merged as 7501f675, written against the pinned base. "
+            "RuleWorld/nfsim#128, merged as 7501f675, after the base. "
             "Upstream makes the same test of the fall (2^-10 of the peak, or below 0) "
             "before a waiting time is drawn, sums from the cached propensities, removes "
             "ATOT_TOLERANCE, picks nothing from a total not above 0 and reads a_tot "
@@ -614,7 +623,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "58c980d94d3710745953c17fe236fc559f466fb1",
+                "commit": "7204bf79db417eeb7dea18034af868b0b04734fd",
                 "summary": (
                     "bngsim: sum the total propensity afresh once it falls far, and fire above 0"
                 ),
@@ -639,13 +648,13 @@ CARRY_QUEUE = (
             "1.14.3's trajectories exactly where nothing else has changed since "
             "1.14.3 (a population pick takes a draw now and took none in 1.14.3). "
             "This is "
-            "upstream 9a2b938, in v2.0.0, written against the pinned base; upstream's "
+            "upstream 9a2b938, in v2.0.0, after the base; upstream's "
             "whole-complex fix (#149) draws the thinning from the System's stream too. "
             "Drop it when the base moves past v2.0.0 (GH #519)."
         ),
         "commits": [
             {
-                "commit": "fae25bbaf4fbb56ba6dcc2a68cde4617af14fe4f",
+                "commit": "837bacc50ab2c10087c1d070aa48460e87c926d9",
                 "summary": "bngsim: draw reactant picks from the System's generator",
             },
         ],
@@ -668,7 +677,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "14ef4c6eaa21487296e92d0a13d5408307287956",
+                "commit": "777cd3758fc932930e949259fe02765226317beb",
                 "summary": (
                     "bngsim: hold a rate that reads an observable while setup counts molecules"
                 ),
@@ -690,17 +699,17 @@ CARRY_QUEUE = (
             "second scan of the molecules. A firing counted a Species observable with "
             "straightAdd()/straightSubtract(), which update no rate, so B() -> 0 at "
             "kb*(100 - A) with Species A A() and A() -> 0 never fired; it uses "
-            "add()/subtract() now, as upstream does since afad408 (in v2.0.0). "
+            "add()/subtract() now, as upstream does since afad408, which the 9b00d42 "
+            "base has, so the carry no longer changes those lines. "
             "Replenishing counted Molecules observables only; "
             "System::addComplexToSpeciesObservables() and "
             "removeComplexFromSpeciesObservables() count a complex in and out, and the "
-            "host's session edits use them too. On a refresh past v2.0.0 drop the "
-            "add()/subtract() hunks and keep the rest: v2.0.1 and master (d45b7d9) still "
-            "replenish after fire() returns."
+            "host's session edits use them too. Keep it on a refresh: v2.0.1 and "
+            "master (d45b7d9) still replenish after fire() returns."
         ),
         "commits": [
             {
-                "commit": "7bba4e5cc387f423032f7bcb74bdde148d165d5e",
+                "commit": "6360615bc357ec0f52e774d277961cc5d3dd4b60",
                 "summary": (
                     "bngsim: put a fixed species back inside a firing; "
                     "Species observables update rates"
@@ -728,7 +737,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "750ba6137259097ae2b04592135d57bae66743b6",
+                "commit": "6d0a18a004c34ddeba2080ba9f0dc6f2212e203d",
                 "summary": (
                     "bngsim: evaluate a molecule-scope function on every molecule of a complex"
                 ),
@@ -753,8 +762,51 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "76cedc28782ba029d128ad94bd5f17f4002ad855",
+                "commit": "da226c08ae78b274244c87584fc9b3fa7bba4ae6",
                 "summary": "bngsim: mark the local function a rate law reads with species scope",
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-exprtk-definefun",
+        "kind": "local",
+        "status": (
+            "Give the ExprTk backend's mu::Parser a DefineFun() for a function of no "
+            "arguments, which FuncFactory::test()'s seventh case calls since "
+            "RuleWorld/nfsim#447; without it funcParser.cpp does not compile with "
+            "NFSIM_USE_EXPRTK on, which bngsim sets. The shim half of upstream 1a40608 "
+            "(in v2.0.1), keyed through registerName() as DefineVar() and DefineConst() "
+            "are here. Only the command-line program runs the test. Drop it when the "
+            "base reaches 1a40608."
+        ),
+        "commits": [
+            {
+                "commit": "be71b778a0b53d1177dfadc040f696b4e5d46c0a",
+                "summary": "bngsim: give the ExprTk shim DefineFun for the FuncFactory self-test",
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-system-name-at-file",
+        "kind": "local",
+        "status": (
+            "Check the System name where NFsim builds a file name from it (the "
+            "command-line program's default output file and the propensity dump), "
+            "not in the System constructors. Upstream 3527edb throws 'Path traversal "
+            "detected in System name.' when a System is built with a name holding "
+            "'..', '/', '\\' or ':', and NFinput names it for the model's id, which "
+            "BioNetGen writes from the model's file name: egfr.v1..2.bngl did not "
+            "load (GH #519). bngsim never writes a file named for the System. "
+            "v2.0.1 and master (1c45c85) still check in the constructors; keep it "
+            "until upstream moves the check."
+        ),
+        "commits": [
+            {
+                "commit": "ac85f027f230021e7d1176b0a148b0448f0737d3",
+                "summary": (
+                    "bngsim: check the System name where it names a file, "
+                    "not when the System is built"
+                ),
             },
         ],
     },
@@ -764,8 +816,9 @@ CARRY_QUEUE = (
 # NFsim reports most errors by printing a message and calling exit(1), and that
 # ends the Python process bngsim runs in. The exit-to-exception carries turn the
 # calls a model can reach into throws. The calls counted here are the ones left.
-# Upstream adds calls of its own (168 at 1a54f387, 183 at 4041fbd, counted the
-# way this check counts them), so a refresh can bring one back where no carry
+# Upstream adds calls of its own (168 at 1a54f387, 174 at 9b00d42, 183 at
+# 4041fbd, counted the way this check counts them over the files vendored here),
+# so a refresh can bring one back where no carry
 # covers it, and the byte-match check would not notice. `--verify-clean` fails
 # when a file's count changes either way. A new call is turned into a throw in
 # a carry, or, if bngsim cannot reach it, recorded here with the reason in the
@@ -780,7 +833,7 @@ EXIT_CALL_COUNTS: dict[str, int] = {
     "src/NFcore/system.cpp": 1,
     "src/NFcore/templateMolecule.cpp": 4,
     "src/NFfunction/compositeFunction.cpp": 7,
-    "src/NFfunction/funcParser.cpp": 4,
+    "src/NFfunction/funcParser.cpp": 5,
     "src/NFfunction/function.cpp": 6,
     "src/NFfunction/localFunction.cpp": 6,
     "src/NFinput/parseSymRxns.cpp": 1,

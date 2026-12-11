@@ -1,11 +1,25 @@
 #include <iostream>
 #include "NFcore.hh"
 #include "compartment.hh"
+#include <limits>
 #include <queue>
 
 
 using namespace std;
 using namespace NFcore;
+
+namespace {
+
+unsigned long long profileMoleculeSignature(int id)
+{
+	unsigned long long value = static_cast<unsigned long long>(id);
+	value += 0x9e3779b97f4a7c15ULL;
+	value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
+	return value ^ (value >> 31);
+}
+
+}
 
 int Molecule::uniqueIdCount = 0;
 
@@ -39,6 +53,7 @@ Molecule::Molecule(MoleculeType * parentMoleculeType, int listId, Compartment * 
 		bond[b]=0; indexOfBond[b]=NOBOND;
 		hasVisitedBond[b] = false;
 	}
+	boundComponentMask = 0;
 
 
 	hasVisitedMolecule = false;
@@ -86,7 +101,9 @@ void Molecule::prepareForSimulation()
 {
 	if(isPrepared) return;
 	nReactions = parentMoleculeType->getReactionCount();
-	this->rxnListMappingId2 = new set<int>[nReactions];
+	int mappingCount = parentMoleculeType->getReactionMappingCount();
+	this->rxnListMappingId2 = mappingCount > 0
+			? new MappingIdSet[mappingCount] : 0;
 
 	isPrepared = true;
 
@@ -151,13 +168,18 @@ LocalFunction * Molecule::getLocalFunction(int localFunctionIndex) {
 
 
 
-void Molecule::updateRxnMembership(ReactionClass * r, bool useConnectivity)
+void Molecule::updateRxnMembership(ReactionClass * r, bool useConnectivity,
+		bool directProduct)
 {
+	System *profileSystem = parentMoleculeType->getSystem();
+	if (r != 0 && profileSystem != 0 && profileSystem->isProfileReactionActive())
+		profileSystem->recordProfileMembershipUpdate();
+
 	if (useConnectivity) {
-		parentMoleculeType->updateConnectedRxnMembership(this, r);
+		parentMoleculeType->updateConnectedRxnMembership(this, r, directProduct);
 	}
 	else {
-		parentMoleculeType->updateRxnMembership(this);
+		parentMoleculeType->updateRxnMembership(this, r, directProduct);
 	}
 }
 
@@ -192,9 +214,9 @@ void Molecule::updateDORRxnValues()
 			//If we are in this reaction, then we have to update our value...
 			if(getRxnListMappingId(rxnIndex)>=0) {
 				//iterate over all mappings
-				set<int> tempSet = getRxnListMappingSet(rxnIndex);
+				const MappingIdSet& tempSet = getRxnListMappingSet(rxnIndex);
 				//iterate over all agent-mappings  for the same reaction
-				for(set<int>::iterator it= tempSet.begin();it!= tempSet.end(); ++it){
+				for(MappingIdSet::const_iterator it= tempSet.begin();it!= tempSet.end(); ++it){
 
 				//Careful here!  remember to update the propensity of this
 				//reaction in the system after we notify of the rate factor change!
@@ -445,6 +467,11 @@ int Molecule::getBondedMoleculeBindingSiteIndex(int cIndex) const
 
 void Molecule::bind(Molecule *m1, int cIndex1, Molecule *m2, int cIndex2)
 {
+	System *profileSystem = m1 != 0 && m1->getMoleculeType() != 0
+		? m1->getMoleculeType()->getSystem() : 0;
+	bool profile = profileSystem != 0 && profileSystem->isProfileReactionActive();
+	ProfileTime profileStart = profile ? profileNow() : ProfileTime();
+
 	if(m1->bond[cIndex1]!=nullptr || m2->bond[cIndex2]!=nullptr) {
 		cerr<<endl<<endl<<"!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"<<endl;
 		cerr<<"Your universal traversal limit was probably set too low, so some updates were not correct!\n\n";
@@ -465,6 +492,12 @@ void Molecule::bind(Molecule *m1, int cIndex1, Molecule *m2, int cIndex2)
 
 	m1->indexOfBond[cIndex1] = cIndex2;
 	m2->indexOfBond[cIndex2] = cIndex1;
+	if (cIndex1 < 64)
+		m1->boundComponentMask |= (std::uint64_t(1) << cIndex1);
+	if (cIndex2 < 64)
+		m2->boundComponentMask |= (std::uint64_t(1) << cIndex2);
+	if (profile)
+		profileSystem->recordProfileTopologyMutation();
 
 	//Handle Complexes
 	if(m1->useComplex)
@@ -481,6 +514,9 @@ void Molecule::bind(Molecule *m1, int cIndex1, Molecule *m2, int cIndex2)
 			m1->getComplex()->setSpeciesObsDirty();
 		}
 	}
+
+	if (profile)
+		profileSystem->recordProfileBind(profileElapsedSeconds(profileStart));
 }
 
 void Molecule::bind(Molecule *m1, string compName1, Molecule *m2, string compName2)
@@ -494,6 +530,11 @@ void Molecule::bind(Molecule *m1, string compName1, Molecule *m2, string compNam
 // selected for the unbinding for tracking purposes
 vector<int> Molecule::unbind(Molecule *m1, int cIndex)
 {
+	System *profileSystem = m1 != 0 && m1->getMoleculeType() != 0
+		? m1->getMoleculeType()->getSystem() : 0;
+	bool profile = profileSystem != 0 && profileSystem->isProfileReactionActive();
+	ProfileTime profileStart = profile ? profileNow() : ProfileTime();
+
 	//get the other molecule bound to this site
 	//cout<<"I am here. "<<bSiteIndex<<endl;
 	Molecule *m2 = m1->bond[cIndex];
@@ -518,6 +559,14 @@ vector<int> Molecule::unbind(Molecule *m1, int cIndex)
 
 	m1->indexOfBond[cIndex] = NOINDEX;
 	m2->indexOfBond[cIndex2] = NOINDEX;
+	if (cIndex < 64)
+		m1->boundComponentMask &=
+				~(std::uint64_t(1) << cIndex);
+	if (cIndex2 < 64)
+		m2->boundComponentMask &=
+				~(std::uint64_t(1) << cIndex2);
+	if (profile)
+		profileSystem->recordProfileTopologyMutation();
 
 	//Handle Complexes
 	if(m1->useComplex)
@@ -533,6 +582,8 @@ vector<int> Molecule::unbind(Molecule *m1, int cIndex)
 	vector<int> tpl;
 	tpl.push_back(m2->getUniqueID());
 	tpl.push_back(cIndex2);
+	if (profile)
+		profileSystem->recordProfileUnbind(profileElapsedSeconds(profileStart));
 	return tpl;
 }
 
@@ -552,11 +603,23 @@ vector<int> Molecule::unbind(Molecule *m1, char * compName)
 // queue <Molecule *> Molecule::q;
 // queue <int> Molecule::d;
 // list <Molecule *>::iterator Molecule::molIter;
-void Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth)
+template <bool PROFILE, bool TRACKING, bool TRACK_TRUNCATION>
+bool Molecule::breadthFirstSearchImpl(
+		list <Molecule *> &members, Molecule *m, int depth,
+		string *logstr, System *profileSystem)
 {
 	static queue <Molecule *> q;
 	static queue <int> d;
 	static list <Molecule *>::iterator molIter;
+	ProfileTime profileStart = ProfileTime();
+	unsigned long long moleculesVisited = 0;
+	unsigned long long edgeVisits = 0;
+	unsigned long long componentMinimumMoleculeId =
+		std::numeric_limits<unsigned long long>::max();
+	unsigned long long componentMaximumMoleculeId = 0;
+	unsigned long long componentSignature = 0;
+	bool traversalTruncated = false;
+	if (PROFILE) profileStart = profileNow();
 
 	// Reset queues to be safe (though they should be empty)
 	while(!q.empty()) q.pop();
@@ -566,7 +629,7 @@ void Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int d
 		// Defensive check: mapping may be missing for some transformations (e.g., internal bond reconnection).
 		// Avoid crashing the entire simulation; just skip traversal.
 		cerr<<"Warning: Molecule::breadthFirstSearch called with m==null; skipping traversal.\n";
-		return;
+		return false;
 	}
 
 	//Create the queues (for effeciency, now queues are a static attribute of Molecule...)
@@ -591,9 +654,34 @@ void Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int d
 		currentDepth = d.front();
 		q.pop();
 		d.pop();
+		if (PROFILE) {
+			++moleculesVisited;
+			unsigned long long moleculeId =
+				static_cast<unsigned long long>(cM->getUniqueID());
+			if (moleculeId < componentMinimumMoleculeId)
+				componentMinimumMoleculeId = moleculeId;
+			if (moleculeId > componentMaximumMoleculeId)
+				componentMaximumMoleculeId = moleculeId;
+			componentSignature ^= profileMoleculeSignature(cM->getUniqueID());
+		}
+		if (TRACKING && !logstr->empty()) {
+			*logstr += "          [\"Delete\"," +
+					to_string(cM->getUniqueID()) + "],\n";
+		}
 
 		//Make sure the depth does not exceed the limit we want to search
-		if((depth!=ReactionClass::NO_LIMIT) && (currentDepth>=depth)) continue;
+		if((depth!=ReactionClass::NO_LIMIT) && (currentDepth>=depth)) {
+			if (TRACK_TRUNCATION) {
+				for (int c=0; c<cM->numOfComponents; c++) {
+					if (cM->isBindingSiteBonded(c) &&
+							!cM->getBondedMolecule(c)->hasVisitedMolecule) {
+						traversalTruncated = true;
+						break;
+					}
+				}
+			}
+			continue;
+		}
 
 		//Loop through the bonds
 		int cMax = cM->numOfComponents;
@@ -602,6 +690,7 @@ void Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int d
 			//cM->getComp
 			if(cM->isBindingSiteBonded(c))
 			{
+				if (PROFILE) ++edgeVisits;
 				Molecule *neighbor = cM->getBondedMolecule(c);
 				//cout<<"looking at neighbor: "<<endl;
 				//neighbor->printDetails();
@@ -617,97 +706,50 @@ void Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int d
 		}
 	}
 
-
 	//clear the has visitedMolecule values
 	for( molIter = members.begin(); molIter != members.end(); molIter++ )
   		(*molIter)->hasVisitedMolecule=false;
+	if (PROFILE)
+		profileSystem->recordProfileConnectivity(profileElapsedSeconds(profileStart),
+				moleculesVisited, edgeVisits, componentMinimumMoleculeId,
+				componentMaximumMoleculeId, componentSignature);
+	return traversalTruncated;
+}
+
+bool Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth)
+{
+	System *profileSystem = m != 0 && m->getMoleculeType() != 0
+		? m->getMoleculeType()->getSystem() : 0;
+	if (profileSystem != 0 && profileSystem->isProfileReactionActive())
+		return breadthFirstSearchImpl<true, false, true>(
+				members, m, depth, 0, profileSystem);
+	return breadthFirstSearchImpl<false, false, true>(
+				members, m, depth, 0, 0);
 }
 
 // AS2023 - alternative call sig for logging that includes a log string
 void Molecule::breadthFirstSearch(list <Molecule *> &members, Molecule *m, int depth, string &logstr)
 {
-	static queue <Molecule *> q;
-	static queue <int> d;
-	static list <Molecule *>::iterator molIter;
-
-	// Reset queues to be safe
-	while(!q.empty()) q.pop();
-	while(!d.empty()) d.pop();
-
-	if(m==0) {
-		// Defensive check: mapping may be missing for some transformations (e.g., internal bond reconnection).
-		// Avoid crashing the entire simulation; just skip traversal.
-		cerr<<"Warning: Molecule::breadthFirstSearch called with m==null; skipping traversal.\n";
+	System *profileSystem = m != 0 && m->getMoleculeType() != 0
+		? m->getMoleculeType()->getSystem() : 0;
+	if (profileSystem != 0 && profileSystem->isProfileReactionActive()) {
+		breadthFirstSearchImpl<true, true, false>(
+				members, m, depth, &logstr, profileSystem);
 		return;
 	}
-
-	//Create the queues (for effeciency, now queues are a static attribute of Molecule...)
-	//queue <Molecule *> q;
-	//queue <int> d;
-	int currentDepth = 0;
-
-	//cout<<"traversing on:"<<endl;
-	//m->printDetails();
-
-	//First add this molecule
-	q.push(m);
-	members.push_back(m);
-	d.push(currentDepth+1);
-	m->hasVisitedMolecule=true;
-
-	//Look at children until the queue is empty
-	while(!q.empty())
-	{
-		//Get the next parent to look at (currentMolecule)
-		Molecule *cM = q.front();
-		currentDepth = d.front();
-		q.pop();
-		d.pop();
-
-		if (!logstr.empty()) {
-			logstr += "          [\"Delete\"," + to_string(cM->getUniqueID()) + "],\n";
-		}
-			
-		//Make sure the depth does not exceed the limit we want to search
-		if((depth!=ReactionClass::NO_LIMIT) && (currentDepth>=depth)) continue;
-
-		//Loop through the bonds
-		int cMax = cM->numOfComponents;
-		for(int c=0; c<cMax; c++)
-		{
-			//cM->getComp
-			if(cM->isBindingSiteBonded(c))
-			{
-				Molecule *neighbor = cM->getBondedMolecule(c);
-				//cout<<"looking at neighbor: "<<endl;
-				//neighbor->printDetails();
-				if(!neighbor->hasVisitedMolecule)
-				{
-					neighbor->hasVisitedMolecule=true;
-					members.push_back(neighbor);
-					q.push(neighbor);
-					d.push(currentDepth+1);
-					//cout<<"adding... to traversal list."<<endl;
-				}
-			}
-		}
-	}
-
-
-	//clear the has visitedMolecule values
-	for( molIter = members.begin(); molIter != members.end(); molIter++ )
-  		(*molIter)->hasVisitedMolecule=false;
+	breadthFirstSearchImpl<false, true, false>(
+			members, m, depth, &logstr, 0);
 }
 
 
 
 
 
-void Molecule::traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit)
+bool Molecule::traverseBondedNeighborhood(list <Molecule *> &members, int traversalLimit)
 {
 	//always call breadth first search, it is a bit faster
 	//if(traversalLimit>=0)
-		Molecule::breadthFirstSearch(members, this, traversalLimit);
+		return Molecule::breadthFirstSearch(members, this, traversalLimit);
 	//else
 	//	this->depthFirstSearch(members);
 }
@@ -762,9 +804,3 @@ void Molecule::printMoleculeList(list <Molecule *> &members)
 		cout<<"_u"<<(*molIter)->getUniqueID()<<endl;
 	}
 }
-
-
-
-
-
-

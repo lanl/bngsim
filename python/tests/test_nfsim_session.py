@@ -57,6 +57,24 @@ class TestNfsimSessionLifecycle:
         with bngsim.NfsimSession(str(nfsim_xml)) as nf:
             assert nf.xml_path == str(nfsim_xml)
 
+    @pytest.mark.parametrize("model_id", ["egfr.v1..2", "a:b", "a/b", "a\\b"])
+    def test_a_model_id_that_is_no_safe_file_name_loads(self, nfsim_xml, tmp_path, model_id):
+        # BioNetGen writes a model's id from its file name, and NFsim names its
+        # System for the id. Upstream 3527edb refused, at load, a System whose
+        # name holds "..", "/", "\" or ":"; bngsim writes no file named for
+        # it, so the model runs as it does under its own name (GH #519).
+        text = nfsim_xml.read_text()
+        assert text.count('<model id="simple_system"') == 1
+        renamed = tmp_path / "renamed.xml"
+        renamed.write_text(text.replace('<model id="simple_system"', f'<model id="{model_id}"'))
+
+        def run(path):
+            with bngsim.NfsimSession(str(path)) as nf:
+                nf.initialize(seed=42)
+                return nf.simulate(0, 1, n_points=11).observables
+
+        np.testing.assert_array_equal(run(renamed), run(nfsim_xml))
+
 
 # ─── Simulation ──────────────────────────────────────────────────────────
 

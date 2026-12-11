@@ -384,7 +384,7 @@ BasicRxnClass::BasicRxnClass(string name, double baseRate, string baseRateName, 
 	reactantLists = new ReactantList *[n_reactants];
 	//Set up the reactantLists
 	for(unsigned int r=0; r<n_reactants; r++)
-		reactantLists[r]=(new ReactantList(r,transformationSet,25));
+		reactantLists[r]=(new ReactantList(r,transformationSet,25,this->system));
 	
 	this->connectivityFlag = s->getConnectivityFlag();
 	
@@ -441,8 +441,8 @@ int BasicRxnClass::checkForEquality(Molecule *m, MappingSet* ms, int rxnIndex, R
 	/*
 	Check if mapping set clashes with any of the mapping sets already in reactantList
 	*/
-	set<int> tempSet = m->getRxnListMappingSet(rxnIndex);
-	for(set<int>::iterator it= tempSet.begin();it!= tempSet.end(); ++it){
+	const MappingIdSet& tempSet = m->getRxnListMappingSet(rxnIndex);
+	for(MappingIdSet::const_iterator it= tempSet.begin();it!= tempSet.end(); ++it){
 		MappingSet* ms2 = reactantList->getMappingSet(*it);
 		if(MappingSet::checkForEquality(ms,ms2)){
 			return *it;
@@ -474,6 +474,9 @@ int BasicRxnClass::checkForEquality(Molecule *m, MappingSet* ms, int rxnIndex, R
  */
 bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
 {
+	if (system != 0 && system->isProfilingEnabled())
+		system->recordProfileMatchCandidate();
+
 	//First a bit of error checking, that you should skip unless we are debugging...
 	//	if(reactantPos<0 || reactantPos>=n_reactants || m==NULL)
 	//	{
@@ -504,7 +507,7 @@ bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
 	}
 
 	//Here we get the standard update...
-	set<int> deleteMs = m->getRxnListMappingSet(rxnIndex);
+	MappingIdSet deleteMs = m->getRxnListMappingSet(rxnIndex);
 
 	// Cheap note for countDistinctComplexes(): while every matched molecule is a
 	// singleton complex, no complex can hold two matches and the distinct-complex
@@ -556,7 +559,7 @@ bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
 		
 	}
 
-	for (set<int>::iterator it = deleteMs.begin(); it != deleteMs.end(); ++it) {
+	for (MappingIdSet::iterator it = deleteMs.begin(); it != deleteMs.end(); ++it) {
 		rl->removeMappingSet(*it);
 		m->deleteRxnListMappingId(rxnIndex, *it);
 	}
@@ -797,5 +800,3 @@ void BasicRxnClass::pickMappingSets(double random_A_number) const
 		}
 	}
 }
-
-

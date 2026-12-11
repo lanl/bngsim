@@ -28,6 +28,94 @@ void EnergyFunction::addEnergyPattern(const EnergyPatternInfo &ep) {
     patterns.push_back(ep);
 }
 
+bool EnergyFunction::getBindingContext(
+    const string &molType1, const string &bindSite1,
+    const string &molType2, const string &bindSite2,
+    EnergyBindingContext &context
+) const {
+    context.baseEnergy = 0.0;
+    context.conditions.clear();
+    context.conditionalTerms.clear();
+
+    vector<int> relevant;
+    findRelevantPatternsForBinding(
+        molType1, bindSite1, molType2, bindSite2, relevant);
+    if (relevant.empty()) return false;
+
+    vector<int> alwaysPatterns;
+    vector<int> conditionalPatterns;
+
+    for (int ri = 0; ri < (int)relevant.size(); ri++) {
+        int pi = relevant[ri];
+        const EnergyPatternInfo &ep = patterns[pi];
+        bool hasExtraContext = false;
+        int weightedMoleculeCount = 0;
+
+        for (const auto &mol : ep.molecules) {
+            if (mol.typeName == molType1) weightedMoleculeCount++;
+        }
+        for (const auto &mol : ep.molecules) {
+            bool isReactantType = (mol.typeName == molType1 || mol.typeName == molType2);
+            if (!isReactantType) {
+                hasExtraContext = true;
+                break;
+            }
+            for (const auto &comp : mol.components) {
+                if (mol.typeName == molType1 && comp.name == bindSite1) continue;
+                if (mol.typeName == molType2 && comp.name == bindSite2) continue;
+                if (comp.isBound || !comp.stateConstraint.empty()) {
+                    hasExtraContext = true;
+                    break;
+                }
+            }
+            if (hasExtraContext) break;
+        }
+
+        /* The compact evaluator receives one selected reaction-center
+         * molecule.  A second molecule of that same type could contribute a
+         * context match that is not a property of the selected molecule, so
+         * retain the materialized expansion for that topology.  Additional
+         * molecules of the partner type are allowed here because their
+         * relevant contribution is represented by the bound predicate on the
+         * weighted molecule, matching the existing NFsim expansion. */
+        if (weightedMoleculeCount != 1) return false;
+
+        if (hasExtraContext) conditionalPatterns.push_back(pi);
+        else alwaysPatterns.push_back(pi);
+    }
+
+    for (int pi : alwaysPatterns) context.baseEnergy += patterns[pi].energyValue;
+
+    context.conditions = extractContextConditions(
+        conditionalPatterns, molType1, bindSite1, molType2, bindSite2);
+
+    /* Keep the descriptor within the 64-bit mask used by the compact
+     * evaluator.  A 64-bit mask covers the 40-site promoter benchmark while
+     * avoiding the exponential materialization used by the legacy path. */
+    if (context.conditions.empty() || context.conditions.size() >= 64) return false;
+
+    for (int pi : conditionalPatterns) {
+        std::uint64_t conditionMask = 0;
+        for (unsigned int ci = 0; ci < context.conditions.size(); ci++) {
+            const vector<int> &gated = context.conditions[ci].gatedPatternIndices;
+            if (find(gated.begin(), gated.end(), pi) != gated.end()) {
+                conditionMask |= (std::uint64_t(1) << ci);
+            }
+        }
+
+        /* A conditional pattern with no representable reactant-side
+         * condition is not safe to execute incrementally. */
+        if (conditionMask == 0) return false;
+
+        EnergyPatternTerm term;
+        term.energyValue = patterns[pi].energyValue;
+        term.conditionMask = conditionMask;
+        context.conditionalTerms.push_back(term);
+    }
+
+    return !context.conditionalTerms.empty();
+}
+
 /*
  * Find energy patterns relevant to a binding rule.
  *
@@ -36,13 +124,15 @@ void EnergyFunction::addEnergyPattern(const EnergyPatternInfo &ep) {
  * Only such patterns have different match counts in reactant vs product,
  * so only they contribute to ΔG (Sekar Corollary 3.3-43).
  */
-vector<int> EnergyFunction::findRelevantPatternsForBinding(
+void EnergyFunction::findRelevantPatternsForBinding(
     const string &molType1, const string &site1,
-    const string &molType2, const string &site2
+    const string &molType2, const string &site2,
+    vector<int> &relevant
 ) const {
-    vector<int> relevant;
+    relevant.clear();
 
-    for (int i = 0; i < (int)patterns.size(); i++) {
+    int nPatterns = (int)patterns.size();
+    for (int i = 0; i < nPatterns; i++) {
         const EnergyPatternInfo &ep = patterns[i];
 
         // Check if this pattern contains a bond between molType1.site1 and molType2.site2
@@ -63,8 +153,6 @@ vector<int> EnergyFunction::findRelevantPatternsForBinding(
             }
         }
     }
-
-    return relevant;
 }
 
 /*
@@ -73,12 +161,14 @@ vector<int> EnergyFunction::findRelevantPatternsForBinding(
  * A pattern is relevant if it constrains the state of molType.comp,
  * because a state change on that component changes the match count.
  */
-vector<int> EnergyFunction::findRelevantPatternsForStateChange(
-    const string &molType, const string &comp
+void EnergyFunction::findRelevantPatternsForStateChange(
+    const string &molType, const string &comp,
+    vector<int> &relevant
 ) const {
-    vector<int> relevant;
+    relevant.clear();
 
-    for (int i = 0; i < (int)patterns.size(); i++) {
+    int nPatterns = (int)patterns.size();
+    for (int i = 0; i < nPatterns; i++) {
         const EnergyPatternInfo &ep = patterns[i];
         for (const auto &mol : ep.molecules) {
             if (mol.typeName == molType) {
@@ -92,8 +182,6 @@ vector<int> EnergyFunction::findRelevantPatternsForStateChange(
         }
         next_pattern:;
     }
-
-    return relevant;
 }
 
 /*
@@ -120,7 +208,8 @@ vector<ContextCondition> EnergyFunction::extractContextConditions(
 
         // For each molecule in the pattern that matches a reactant type,
         // check for components beyond the reaction center
-        for (int mi = 0; mi < (int)ep.molecules.size(); mi++) {
+        int nMolecules = (int)ep.molecules.size();
+        for (int mi = 0; mi < nMolecules; mi++) {
             const EpMolecule &mol = ep.molecules[mi];
 
             int reactantIdx = -1;
@@ -196,8 +285,9 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
     vector<ExpandedRuleInfo> expanded;
 
     // Step 1: Find relevant patterns
-    vector<int> relevant = findRelevantPatternsForBinding(
-        molType1, bindSite1, molType2, bindSite2);
+    vector<int> relevant;
+    findRelevantPatternsForBinding(
+        molType1, bindSite1, molType2, bindSite2, relevant);
 
     if (relevant.empty()) {
         // No energy patterns overlap with the reaction center.
@@ -229,7 +319,8 @@ vector<ExpandedRuleInfo> EnergyFunction::expandBindingRule(
     vector<int> alwaysPatterns;    // indices into 'relevant'
     vector<int> conditionalPatterns;
 
-    for (int ri = 0; ri < (int)relevant.size(); ri++) {
+    int nRelevant = (int)relevant.size();
+    for (int ri = 0; ri < nRelevant; ri++) {
         int pi = relevant[ri];
         const EnergyPatternInfo &ep = patterns[pi];
 
@@ -384,7 +475,8 @@ vector<ExpandedRuleInfo> EnergyFunction::expandStateChangeRule(
 ) const {
     vector<ExpandedRuleInfo> expanded;
 
-    vector<int> relevant = findRelevantPatternsForStateChange(molType, comp);
+    vector<int> relevant;
+    findRelevantPatternsForStateChange(molType, comp, relevant);
 
     // For state change, a pattern is relevant if it constrains the state
     // of the changing component. We need to determine for each relevant
@@ -398,7 +490,8 @@ vector<ExpandedRuleInfo> EnergyFunction::expandStateChangeRule(
     vector<int> alwaysPatterns;
     vector<int> conditionalPatterns;
 
-    for (int ri = 0; ri < (int)relevant.size(); ri++) {
+    int nRelevant = (int)relevant.size();
+    for (int ri = 0; ri < nRelevant; ri++) {
         int pi = relevant[ri];
         const EnergyPatternInfo &ep = patterns[pi];
 

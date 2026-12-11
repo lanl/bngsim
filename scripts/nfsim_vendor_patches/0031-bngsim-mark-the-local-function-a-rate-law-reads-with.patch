@@ -1,4 +1,4 @@
-From 76cedc28782ba029d128ad94bd5f17f4002ad855 Mon Sep 17 00:00:00 2001
+From da226c08ae78b274244c87584fc9b3fa7bba4ae6 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 07:14:36 -0700
 Subject: [PATCH] bngsim: mark the local function a rate law reads with species
@@ -35,10 +35,10 @@ reaches e4afcfe.
  3 files changed, 14 insertions(+), 8 deletions(-)
 
 diff --git a/src/NFfunction/NFfunction.hh b/src/NFfunction/NFfunction.hh
-index b50ac88..3c802a0 100644
+index 58f66f9..1d96e4c 100644
 --- a/src/NFfunction/NFfunction.hh
 +++ b/src/NFfunction/NFfunction.hh
-@@ -410,7 +410,9 @@ namespace NFcore {
+@@ -419,7 +419,9 @@ namespace NFcore {
  				int getNumOfArgs() const;
  				string getArgName(int aIndex) const;
  
@@ -50,10 +50,10 @@ index b50ac88..3c802a0 100644
  				// AS-2021
  				void fileUpdate();
 diff --git a/src/NFfunction/compositeFunction.cpp b/src/NFfunction/compositeFunction.cpp
-index 52a088b..0452bdb 100644
+index 1e6dda6..c981228 100644
 --- a/src/NFfunction/compositeFunction.cpp
 +++ b/src/NFfunction/compositeFunction.cpp
-@@ -429,15 +429,19 @@ void CompositeFunction::printDetails(System *s) {
+@@ -414,15 +414,19 @@ void CompositeFunction::printDetails(System *s) {
  
  
  
@@ -78,10 +78,10 @@ index 52a088b..0452bdb 100644
  	}
  }
 diff --git a/src/NFreactions/reactions/DORreaction.cpp b/src/NFreactions/reactions/DORreaction.cpp
-index b1cbcfd..4d7f9fd 100644
+index 3e16b56..25f5656 100644
 --- a/src/NFreactions/reactions/DORreaction.cpp
 +++ b/src/NFreactions/reactions/DORreaction.cpp
-@@ -156,7 +156,7 @@ DORRxnClass::DORRxnClass(
+@@ -177,7 +177,7 @@ DORRxnClass::DORRxnClass(
  	//Add type I molecule dependencies, so that when this function
  	//is reevaluated on a molecule, the molecule knows to update this reaction.
  	//This is only necessary for the DOR reactant.
@@ -89,8 +89,8 @@ index b1cbcfd..4d7f9fd 100644
 +	cf->addTypeIMoleculeDependency( reactantTemplates[DORreactantIndex]->getMoleculeType(), argScope );
  
  }
- DORRxnClass::~DORRxnClass() {
-@@ -1004,8 +1004,8 @@ DOR2RxnClass::DOR2RxnClass(
+ 
+@@ -1963,8 +1963,8 @@ DOR2RxnClass::DOR2RxnClass(
  	//Add type I molecule dependencies, so that when this function
  	//is reevaluated on a molecule, the molecule knows to update this reaction.
  	//This is only necessary for the DOR reactants.
