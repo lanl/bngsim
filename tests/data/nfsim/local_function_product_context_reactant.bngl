@@ -1,0 +1,38 @@
+# A product of two local functions, each read on its own reactant, beside a
+# reactant the rule does not change (bngsim issue #1955, RuleWorld/nfsim#156).
+#
+# NFsim counts the third reactant once per match here as well, so the rule ran
+# at 2k on a homodimer. BNG2.pl writes the rule to XML and refuses to generate
+# a network for a FunctionProduct law, so there is no .net beside this file:
+# the rate once per complex leaves X0*exp(-k*E0*t) substrates, as for the rules
+# of local_function_context_reactant.bngl. bngsim refuses the rule on
+# method="nf".
+begin model
+begin parameters
+  k   2.5e-5
+  X0  4000
+  E0  10
+end parameters
+begin molecule types
+  A1(s~0~1)
+  B1(t~0)
+  E1(d)
+end molecule types
+begin seed species
+  A1(s~0)  X0
+  B1(t~0)  1
+  E1(d!1).E1(d!1)  E0
+end seed species
+begin observables
+  Molecules Prod   A1(s~0)
+  Molecules Bt     B1(t~0)
+end observables
+begin functions
+  fa1(x) = if(Prod(x) >= 0, k, 0)
+  fb1(y) = if(Bt(y) >= 0, 1, 0)
+end functions
+begin reaction rules
+  R_prod: %x:A1(s~0) + %y:B1(t~0) + E1(d!1).E1(d!1) -> A1(s~1) + B1(t~0) + E1(d!1).E1(d!1) FunctionProduct("fa1(x)","fb1(y)")
+end reaction rules
+end model
+writeXML()

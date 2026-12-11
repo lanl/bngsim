@@ -1,0 +1,74 @@
+# The rules beside those of local_function_context_reactant.bngl that NFsim runs
+# as BNG2.pl's network does (bngsim issue #1955): the same pools, X0 substrates
+# and E0 catalyst complexes, every rule at k*E0 per substrate.
+#
+#   Basic    elementary rate, homodimer catalyst
+#   PlusEle  elementary rate, E(d!+) on a homodimer
+#   DorCat   the local function read on the homodimer catalyst
+#   DorAsym  heterodimer catalyst written whole, F(d!1).G(d!1)
+#   Mono     a catalyst of one free molecule
+#   Trans    the second reactant is changed: a homodimer the rule splits, which
+#            binds again at once
+begin model
+begin parameters
+  k   2.5e-5
+  X0  4000
+  E0  10
+  kb  1000
+end parameters
+begin molecule types
+  A1(s~0~1)
+  A2(s~0~1)
+  A3(s~0~1)
+  A4(s~0~1)
+  A5(s~0~1)
+  A6(s~0~1)
+  E1(d)
+  E2(d)
+  E3(d)
+  F4(d)
+  G4(d)
+  E5(d)
+  E6(d)
+end molecule types
+begin seed species
+  A1(s~0)  X0
+  A2(s~0)  X0
+  A3(s~0)  X0
+  A4(s~0)  X0
+  A5(s~0)  X0
+  A6(s~0)  X0
+  E1(d!1).E1(d!1)  E0
+  E2(d!1).E2(d!1)  E0
+  E3(d!1).E3(d!1)  E0
+  F4(d!1).G4(d!1)  E0
+  E5(d)  E0
+  E6(d!1).E6(d!1)  E0
+end seed species
+begin observables
+  Molecules Basic    A1(s~0)
+  Molecules PlusEle  A2(s~0)
+  Molecules DorCat   A3(s~0)
+  Molecules DorAsym  A4(s~0)
+  Molecules Mono     A5(s~0)
+  Molecules Trans    A6(s~0)
+  Molecules E3t      E3()
+end observables
+begin functions
+  f3(x) = k*E3t(x)/2
+  f4(x) = if(DorAsym(x) >= 0, k, 0)
+  f5(x) = if(Mono(x) >= 0, k, 0)
+  f6(x) = if(Trans(x) >= 0, k, 0)
+end functions
+begin reaction rules
+  R_basic:    A1(s~0) + E1(d!1).E1(d!1) -> A1(s~1) + E1(d!1).E1(d!1) k
+  R_plus_ele: A2(s~0) + E2(d!+) -> A2(s~1) + E2(d!+) k
+  R_dor_cat:  A3(s~0) + %x:E3(d!1).E3(d!1) -> A3(s~1) + E3(d!1).E3(d!1) f3(x)
+  R_dor_asym: %x:A4(s~0) + F4(d!1).G4(d!1) -> A4(s~1) + F4(d!1).G4(d!1) f4(x)
+  R_mono:     %x:A5(s~0) + E5(d) -> A5(s~1) + E5(d) f5(x)
+  R_trans:    %x:A6(s~0) + E6(d!1).E6(d!1) -> A6(s~1) + E6(d) + E6(d) f6(x)
+  R_rebind:   E6(d) + E6(d) -> E6(d!1).E6(d!1) kb
+end reaction rules
+end model
+writeXML()
+generate_network({overwrite=>1})

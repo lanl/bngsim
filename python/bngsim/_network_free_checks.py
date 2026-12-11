@@ -55,6 +55,14 @@ so there that molecule must be fixed too; and it enumerates a pattern from its
 first molecule that carries a tag or a change, so an unchanged tagged molecule
 written there must fix every changed one.
 
+A local function, or a product of two, read on one reactant beside another the
+rule does not change is refused on NFsim where that reactant's pattern may match
+one complex twice (:func:`local_functions_beside_a_context_reactant`, issue
+#1955). BioNetGen counts a reactant a rule does not change once per complex, and
+NFsim counts this one once per match (RuleWorld/nfsim#156), so a homodimer
+catalyst ran the rule at 2k. Drop this refusal when the vendored NFsim counts it
+per complex.
+
 A component with two bonds (``A(b!1!2)``), which BioNetGen allows, is refused
 on NFsim (:func:`components_with_two_bonds`). NFsim 2.0.1 and its master cannot
 read one in a species, an observable or a rule pattern: depending on where it
@@ -383,17 +391,114 @@ def local_functions_on_one_match(xml_path: str | Path) -> list[str]:
     return _unique(out)
 
 
+def _matches_a_complex_once(
+    pattern: ET.Element, bondable: dict[str, set[str]], counts: dict[str, dict[str, int]]
+) -> bool:
+    """Whether *pattern* matches no complex twice, read off the pattern and the
+    molecule types alone: it is the whole of the complex it matches, and no two
+    of its parts can change places.
+
+    The whole: every molecule lists each component of its type that some bond
+    touches, free (``numberOfBonds="0"``) or on a bond to another molecule of
+    the pattern. A site left out, or bound to anything (``!+``, ``!?``), lets
+    the complex hold more than the pattern, and a second match with it.
+
+    No two parts change places: the molecules are of different types, and no
+    type has two components of one name. Two molecules of one type match the
+    two ways round, and so do two components of one name."""
+    molecules = [
+        m for ml in _children(pattern, "ListOfMolecules") for m in _children(ml, "Molecule")
+    ]
+    types = [m.get("name") or "" for m in molecules]
+    if not molecules or len(set(types)) != len(types):
+        return False
+    bonded = {
+        bond.get(end) or ""
+        for bl in _children(pattern, "ListOfBonds")
+        for bond in _children(bl, "Bond")
+        for end in ("site1", "site2")
+    }
+    for mol, mtype in zip(molecules, types, strict=True):
+        if any(n > 1 for n in counts.get(mtype, {}).values()):
+            return False
+        placed = set()
+        for lst in _children(mol, "ListOfComponents"):
+            for comp in _children(lst, "Component"):
+                if comp.get("numberOfBonds") == "0" or (comp.get("id") or "") in bonded:
+                    placed.add(comp.get("name") or "")
+        if not bondable.get(mtype, set()) <= placed:
+            return False
+    return True
+
+
+def _local_function_reads(rule: ET.Element) -> set[str]:
+    """The ids a ``Function`` or ``FunctionProduct`` rate law of *rule* is read
+    on: a reactant pattern (``%x:A()``) or a molecule of one (``A%x()``). BNG2.pl
+    writes a function's tags in ``ListOfArguments`` and a product's in
+    ``ListOfArguments1`` and ``ListOfArguments2``. Empty for a function of no
+    argument, which is one value for the whole system."""
+    return {
+        arg.get("value") or ""
+        for law in _children(rule, "RateLaw")
+        if (law.get("type") or "").startswith("Function")
+        for args in law
+        if _local(args.tag).startswith("ListOfArguments")
+        for arg in _children(args, "Argument")
+        if arg.get("value")
+    }
+
+
+def local_functions_beside_a_context_reactant(xml_path: str | Path) -> list[str]:
+    """The names of the rules in *xml_path* whose rate is a local function read
+    on one reactant, beside another reactant the rule does not change whose
+    pattern may match one complex twice (not :func:`_matches_a_complex_once`).
+
+    BioNetGen counts a reactant a rule does not change once per complex. NFsim
+    does too on an elementary rule, and on a local-function rule for the reactant
+    the function is read on. The reactant beside it is counted once per match
+    (RuleWorld/nfsim#156), so ``%x:A(s~0) + E(d!1).E(d!1) -> A(s~1) +
+    E(d!1).E(d!1) f(x)`` runs at 2k on homodimers and at 3k on a ring of three.
+    So does a product of two local functions beside a third reactant. Empty when
+    the file cannot be parsed."""
+    root = _parse(xml_path)
+    if root is None:
+        return []
+    bondable, counts = _bondable_sites(root)
+    out = []
+    for rule in root.iter():
+        if _local(rule.tag) != "ReactionRule":
+            continue
+        patterns = [
+            pattern
+            for lst in _children(rule, "ListOfReactantPatterns")
+            for pattern in _children(lst, "ReactantPattern")
+        ]
+        reads = _local_function_reads(rule)
+        read_on = [p for p in patterns if _names(reads, p.get("id") or "")]
+        if not read_on:
+            continue
+        operated = _operated_ids(rule)
+        for pattern in patterns:
+            if any(pattern is r for r in read_on) or _names(operated, pattern.get("id") or ""):
+                continue
+            if not _matches_a_complex_once(pattern, bondable, counts):
+                out.append(_rule_name(rule))
+    return _unique(out)
+
+
 def refuse_nfsim_rate_laws(xml_path: str | Path) -> None:
     """Raise :class:`ModelError` if *xml_path* has a rule NFsim would run wrong or
     not at all: an Arrhenius rate law (RuleWorld/nfsim#102), a type NFsim does
-    not implement, or a reactant counted once per complex whose complex may hold
+    not implement, a reactant counted once per complex whose complex may hold
     two matches of its pattern, under a Michaelis-Menten law or a local function
-    read on one molecule (issue #1525)."""
+    read on one molecule (issue #1525), or a local function read on one reactant
+    beside an unchanged one that may match a complex twice (issue #1955)."""
     arrhenius = arrhenius_rules(xml_path)
     other = nfsim_unimplemented_rate_laws(xml_path)
     mm_per_complex = mm_rules_counted_per_complex(xml_path)
     one_match = local_functions_on_one_match(xml_path)
-    if not arrhenius and not other and not mm_per_complex and not one_match:
+    beside = local_functions_beside_a_context_reactant(xml_path)
+    if not arrhenius and not other and not mm_per_complex and not one_match and not beside:
         return
     label, _ = _BACKENDS["nfsim"]
     parts = []
@@ -433,6 +538,17 @@ def refuse_nfsim_rate_laws(xml_path: str | Path) -> None:
             + ". The value can differ between the matches in a complex, and BioNetGen "
             "takes it at its first embedding where NFsim would take their mean. A function "
             "read on the whole species (%x: before the pattern) runs"
+        )
+    if beside:
+        parts.append(
+            "local functions read on one reactant beside another the rule does not "
+            "change, whose pattern may match one complex twice: rules "
+            + ", ".join(f"'{n}'" for n in beside)
+            + ". BioNetGen counts that reactant once per complex, and NFsim, under a "
+            "local function read on another reactant, once per match, so the rule runs "
+            "that many times too fast. A reactant written as its whole complex, with "
+            "molecules of different types and every bond site listed, runs; so does the "
+            "function read on that reactant, and an elementary rate"
         )
     raise ModelError(
         f"{label} cannot run a model with {'; and with '.join(parts)}. Simulate it with "
