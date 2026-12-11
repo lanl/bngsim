@@ -644,6 +644,15 @@ if(BNGSIM_BUILD_NFSIM)
         set(NFSIM_BUILD_LIBRARY ON CACHE BOOL "" FORCE)
         set(NFSIM_BUILD_EXECUTABLE OFF CACHE BOOL "" FORCE)
         set(NFSIM_USE_EXPRTK ON CACHE BOOL "" FORCE)
+        # Upstream NFsim builds its targets with release LTO where the
+        # toolchain supports it (NFSIM_ENABLE_LTO, default ON since upstream's
+        # Aug 2026 performance work). Keep it off: the extension module that
+        # links these objects is not built with LTO, and a compiler that fuses
+        # multiply-adds after inlining could change NFsim's floating-point
+        # results, which a refresh is checked against seed for seed (GH #519).
+        # The vendored copy predates the option, so this takes effect when a
+        # refresh brings it in.
+        set(NFSIM_ENABLE_LTO OFF CACHE BOOL "" FORCE)
         add_subdirectory(third_party/nfsim)
 
         # The vendored NFsim mu::Parser ExprTk shim (third_party/nfsim/src/

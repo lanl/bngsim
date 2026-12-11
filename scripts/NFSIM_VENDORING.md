@@ -540,6 +540,55 @@ uv run python bngsim/scripts/local_ci.py wheel --python 3.12
 Prefer `ninja`-backed builds when the local generator supports it, but treat
 the test commands above as the real evidence that vendoring still works.
 
+#### Seed for seed, before and after (GH #519)
+
+A refresh, or a stage of one, that should change no behavior is held to exact
+equality: every model gives the same output at seed 1 with the new NFsim as
+with the old. This finds a carry resolved wrong while rebasing, and a
+performance change that is not the pure refactor it claims to be, on every
+model at once. Statistics cannot match that. `scripts/nfsim_seed_fingerprints.py`
+records and compares the fingerprints. Record both builds on the same machine:
+across platforms the floating-point results differ, and so do the trajectories.
+
+```sh
+# once: each corpus model's XML and horizon, so both recordings read the same input
+python scripts/nfsim_seed_fingerprints.py xml /tmp/nf-corpus-xml \
+  --nf-jobs parity_checks/bng_parity/jobs.json       # needs $BNGPATH
+# on main, after scripts/rebuild_editable.py
+uv run --no-sync python scripts/nfsim_seed_fingerprints.py record /tmp/before.json \
+  tests/data/nfsim /tmp/nf-corpus-xml
+# on the refresh branch, after scripts/rebuild_editable.py
+uv run --no-sync python scripts/nfsim_seed_fingerprints.py record /tmp/after.json \
+  tests/data/nfsim /tmp/nf-corpus-xml
+uv run --no-sync python scripts/nfsim_seed_fingerprints.py compare \
+  /tmp/before.json /tmp/after.json --expect e1 --expect energy_arrhenius
+```
+
+Each model runs in a process of its own, so an `exit()` NFsim reaches, or a
+crash, is recorded as `crashed` with its exit status instead of ending the
+recording. `xml` takes out the models' actions, so an action that changes a
+model before its simulate (`setParameter`, `setConcentration`) is not part of
+the fingerprint.
+
+Name in `--expect` only the models a change is meant to move, decided before
+the run, one flag per model, by its BNGL or XML file name (a part of a name
+matches nothing). `compare` lists a name that matched no change with `?`.
+Settle every other line it prints before merging. A change that
+is meant to move trajectories (a new random-number draw, a fix to what a rule
+matches) is judged by its distribution against an engine that shares no code
+with NFsim: RuleMonkey (`differential_nf`) or the network SSA (`bng_ssa`).
+`bng_nf`'s reference is NFsim itself, so once bngsim embeds the same upstream
+code, a bug they share passes it.
+
+`python/tests/test_nfsim_replay_invariance.py` checks, on every fixture, the
+paths bngsim takes that NFsim's command-line tool does not: extra sample
+times, a run in segments, and `initialize()` after a run all have to repeat a
+plain run bit for bit. Run it with the rest of the NFsim surface.
+
+The build pins `NFSIM_ENABLE_LTO` off (top-level `CMakeLists.txt`). Upstream
+turns release LTO on by default after `1a54f387`, and the comparison above
+assumes NFsim is compiled the same way before and after.
+
 Editable-build reminder:
 
 - `uv run --directory bngsim python -m pytest ...` uses the installed editable
@@ -591,7 +640,7 @@ python3 bngsim/scripts/vendor_nfsim.py \
 ## Tripwire (`--verify-clean`)
 
 `vendor_nfsim.py --verify-clean` is the CI-side tripwire that catches
-direct edits to `bngsim/third_party/nfsim/`. It performs two checks:
+direct edits to `bngsim/third_party/nfsim/`. It performs three checks:
 
 1. **Byte-match.** Exports the tree the candidate's `bngsim/vendor` tip
    would produce and compares it against `bngsim/third_party/nfsim/`.
@@ -603,6 +652,16 @@ direct edits to `bngsim/third_party/nfsim/`. It performs two checks:
    and that every commit summary listed in `CARRY_QUEUE` matches some
    patch's `Subject:` line. Catches "added a topic to `CARRY_QUEUE`
    without re-exporting the patch series" and similar drift.
+3. **`exit()` calls.** Counts the `exit()` calls in each file of
+   `bngsim/third_party/nfsim/src` (comments and string literals left out)
+   and compares the counts with `EXIT_CALL_COUNTS` in `vendor_nfsim.py`. An
+   `exit()` NFsim reaches ends the Python process bngsim runs in. The
+   exit-to-exception carries turn the reachable ones into throws, and the
+   count pins the rest (93). Upstream keeps adding calls (168 at
+   `1a54f387`, 183 at `4041fbd`), and a refresh copies its files as they
+   are, so the byte-match cannot see a new one. A count that changes either
+   way fails the check: turn a new call into a throw in a carry, or record the
+   new count with the reason it cannot be reached (GH #519).
 
 ```sh
 python3 bngsim/scripts/vendor_nfsim.py \
