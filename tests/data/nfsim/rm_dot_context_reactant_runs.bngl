@@ -3,13 +3,15 @@
 #
 # Bonded and One: X0 substrates and E0 catalyst complexes F.G.F.G at k per
 # substrate and complex, 2426.1 substrates left at t = 2000. Changed and Uni
-# change the dot pattern itself, on E1 complexes; the network gives their
-# values.
+# change the dot pattern itself, on E1 complexes. Only is a dot pattern the
+# rule does not change as its only reactant, and Deleted one whose whole
+# species the rule deletes. The network gives their values.
 begin model
 begin parameters
   k   2.5e-5
   k1  2.5e-7
   ku  2.5e-4
+  kp  0.1
   X0  4000
   E0  10
   E1  1000
@@ -26,6 +28,12 @@ begin molecule types
   G3(d)
   F4(d,e,x~0~1)
   G4(d)
+  F5(d,e)
+  G5(d)
+  P5()
+  A6(s~0~1)
+  F6(d,e)
+  G6(d)
 end molecule types
 begin seed species
   A1(s~0)  X0
@@ -35,12 +43,18 @@ begin seed species
   A3(s~0)  X0
   F3(d!1,e!2,x~0).G3(d!1).F3(d!3,e!2,x~0).G3(d!3)  E1
   F4(d!1,e!2,x~0).G4(d!1).F4(d!3,e!2,x~0).G4(d!3)  E1
+  F5(d!1,e!2).G5(d!1).F5(d!3,e!2).G5(d!3)  E0
+  P5()  0
+  A6(s~0)  X0
+  F6(d!1,e!2).G6(d!1).F6(d!3,e!2).G6(d!3)  E1
 end seed species
 begin observables
   Molecules Bonded   A1(s~0)
   Molecules One      A2(s~0)
   Molecules Changed  A3(s~0)
   Molecules Uni      F4(x~0)
+  Molecules Only     P5()
+  Molecules Deleted  A6(s~0)
 end observables
 begin reaction rules
   # The unchanged reactant's molecules joined by a bond of the pattern.
@@ -51,6 +65,10 @@ begin reaction rules
   R_changed:  A3(s~0) + F3(x~0).G3() -> A3(s~1) + F3(x~1).G3() k1
   # A dot pattern as the only reactant.
   R_uni:      F4(x~0).G4() -> F4(x~1).G4() ku
+  # A dot pattern the rule does not change, as the only reactant.
+  R_only:     F5().G5() -> F5().G5() + P5() kp
+  # A dot pattern whose whole species the rule deletes.
+  R_deleted:  A6(s~0) + F6().G6() -> A6(s~1) k1
 end reaction rules
 end model
 generate_network({overwrite=>1})

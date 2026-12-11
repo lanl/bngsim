@@ -3,9 +3,10 @@ begin parameters
     1 k        2.5e-5  # Constant
     2 k1       2.5e-7  # Constant
     3 ku       2.5e-4  # Constant
-    4 X0       4000  # Constant
-    5 E0       10  # Constant
-    6 E1       1000  # Constant
+    4 kp       0.1  # Constant
+    5 X0       4000  # Constant
+    6 E0       10  # Constant
+    7 E1       1000  # Constant
 end parameters
 begin species
     1 A1(s~0) X0
@@ -15,25 +16,34 @@ begin species
     5 A3(s~0) X0
     6 F3(d!1,e!2,x~0).F3(d!3,e!2,x~0).G3(d!1).G3(d!3) E1
     7 F4(d!1,e!2,x~0).F4(d!3,e!2,x~0).G4(d!1).G4(d!3) E1
-    8 A1(s~1) 0
-    9 A2(s~1) 0
-   10 A3(s~1) 0
-   11 F3(d!1,e!2,x~0).F3(d!3,e!2,x~1).G3(d!3).G3(d!1) 0
-   12 F4(d!1,e!2,x~0).F4(d!3,e!2,x~1).G4(d!3).G4(d!1) 0
-   13 F3(d!1,e!2,x~1).F3(d!3,e!2,x~1).G3(d!3).G3(d!1) 0
-   14 F4(d!1,e!2,x~1).F4(d!3,e!2,x~1).G4(d!3).G4(d!1) 0
+    8 F5(d!1,e!2).F5(d!3,e!2).G5(d!1).G5(d!3) E0
+    9 P5() 0
+   10 A6(s~0) X0
+   11 F6(d!1,e!2).F6(d!3,e!2).G6(d!1).G6(d!3) E1
+   12 A1(s~1) 0
+   13 A2(s~1) 0
+   14 A3(s~1) 0
+   15 F3(d!1,e!2,x~0).F3(d!3,e!2,x~1).G3(d!3).G3(d!1) 0
+   16 F4(d!1,e!2,x~0).F4(d!3,e!2,x~1).G4(d!3).G4(d!1) 0
+   17 A6(s~1) 0
+   18 F3(d!1,e!2,x~1).F3(d!3,e!2,x~1).G3(d!3).G3(d!1) 0
+   19 F4(d!1,e!2,x~1).F4(d!3,e!2,x~1).G4(d!3).G4(d!1) 0
 end species
 begin reactions
-    1 1,2 2,8 k #R_bonded
-    2 3,4 4,9 k #R_one
-    3 5,6 10,11 2*k1 #R_changed
-    4 7 12 2*ku #R_uni
-    5 5,11 10,13 k1 #R_changed
-    6 12 14 ku #R_uni
+    1 1,2 2,12 k #R_bonded
+    2 3,4 4,13 k #R_one
+    3 5,6 14,15 2*k1 #R_changed
+    4 7 16 2*ku #R_uni
+    5 8 8,9 kp #R_only
+    6 10,11 17 k1 #R_deleted
+    7 5,15 14,18 k1 #R_changed
+    8 16 19 ku #R_uni
 end reactions
 begin groups
     1 Bonded               1
     2 One                  3
     3 Changed              5
-    4 Uni                  2*7,12
+    4 Uni                  2*7,16
+    5 Only                 9
+    6 Deleted              10
 end groups

@@ -47,13 +47,23 @@ REFUSED_RULES = {
     "R_dot_delete": "DotDelete",
     "R_dot_fn": "DotFn",
 }
-# pool -> how many of it the model starts with
-RUNNING_POOLS = {"Bonded": 4000.0, "One": 4000.0, "Changed": 4000.0, "Uni": 2000.0}
+# pool -> how many of it the model starts with; None for a count the rule makes
+RUNNING_POOLS = {
+    "Bonded": 4000.0,
+    "One": 4000.0,
+    "Changed": 4000.0,
+    "Uni": 2000.0,
+    "Only": None,
+    "Deleted": 4000.0,
+}
 
 
-def _band(start: float, left: float) -> float:
+def _band(start: float | None, left: float) -> float:
     """Five standard errors of the mean of a count of *start* that each survive
-    with probability left/start."""
+    with probability left/start, or of a Poisson count of mean *left* where the
+    rule makes the molecules."""
+    if start is None:
+        return 5 * math.sqrt(left / len(SEEDS))
     q = left / start
     return 5 * math.sqrt(start * q * (1 - q) / len(SEEDS))
 
@@ -129,11 +139,15 @@ def test_nfsim_runs_them_as_the_network_does():
 
 def test_rulemonkey_runs_the_rules_beside_them():
     """A bond of the pattern between the molecules, one molecule, a dot pattern
-    the rule changes, and a dot pattern as the only reactant."""
+    the rule changes, one as the only reactant (changed, and not), and one
+    whose whole species the rule deletes."""
     expected = _network(RUNS)
     means = _means(RUNS, "rm")
+    assert set(RUNNING_POOLS) == set(expected)
     for pool, start in RUNNING_POOLS.items():
-        assert 0.05 * start < expected[pool] < 0.95 * start, pool
+        if start is not None:
+            assert 0.05 * start < expected[pool] < 0.95 * start, pool
+        assert expected[pool] > 1000, pool
         assert means[pool] == pytest.approx(expected[pool], abs=_band(start, expected[pool])), pool
 
 
@@ -147,8 +161,68 @@ def test_what_the_refusal_keeps_out(monkeypatch):
     session.step_to(T_END)
     left = dict(zip(session.get_observable_names(), session.get_observable_values(), strict=True))
     session.destroy()
-    for pool in REFUSED_RULES.values():
-        assert left[pool] == X0, pool
+    moved = sorted(pool for pool in REFUSED_RULES.values() if left[pool] != X0)
+    assert moved == []
+
+
+RULE_XML = """<sbml><model><ListOfReactionRules><ReactionRule id="RR1" name="R">
+<ListOfReactantPatterns>{patterns}</ListOfReactantPatterns>
+<ListOfOperations><StateChange site="RR1_RP1_M1_C1" finalState="1"/></ListOfOperations>
+</ReactionRule></ListOfReactionRules></model></sbml>"""
+ONE = (
+    '<ReactantPattern id="RR1_RP{n}"><ListOfMolecules><Molecule id="RR1_RP{n}_M1" name="A">'
+    '<ListOfComponents><Component id="RR1_RP{n}_M1_C1" name="s" numberOfBonds="0"/>'
+    "</ListOfComponents></Molecule></ListOfMolecules></ReactantPattern>"
+)
+DOT = (
+    '<ReactantPattern id="RR1_RP{n}"><ListOfMolecules><Molecule id="RR1_RP{n}_M1" name="F"/>'
+    '<Molecule id="RR1_RP{n}_M2" name="G"/></ListOfMolecules></ReactantPattern>'
+)
+
+
+@pytest.mark.parametrize(
+    ("patterns", "named"),
+    [
+        # A(s~0) + F().G(): the refused shape.
+        (ONE.format(n=1) + DOT.format(n=2), ["R"]),
+        # A dot pattern the rule changes (the operation names RP1's site).
+        (
+            DOT.format(n=1).replace(
+                'name="F"/>',
+                'name="F"><ListOfComponents>'
+                '<Component id="RR1_RP1_M1_C1" name="x"/></ListOfComponents></Molecule>',
+            )
+            + ONE.format(n=2),
+            [],
+        ),
+        # Three reactants: RuleMonkey refuses a pattern in pieces itself.
+        (ONE.format(n=1) + ONE.format(n=3) + DOT.format(n=2), []),
+    ],
+)
+def test_the_check_reads_two_reactant_rules(tmp_path, patterns, named):
+    path = tmp_path / "m.xml"
+    path.write_text(RULE_XML.format(patterns=patterns))
+    assert unbonded_context_reactants(path) == named
+
+
+def test_rulemonkey_refuses_three_reactants_with_a_pattern_in_pieces_itself():
+    """Why the check stops at two reactants: with three, RuleMonkey's own load
+    refuses the rule, whether it changes the pattern or not."""
+    three = DATA / "rm_dot_three_reactants.xml"
+    assert unbonded_context_reactants(three) == []
+    with pytest.raises(ModelError, match="3 reactant patterns"):
+        RuleMonkeySession(str(three))
+
+
+def test_molecules_without_ids_are_counted():
+    """Hand-written XML: two molecules with no id and no bond are two pieces,
+    and a bond between ids the pattern does not hold raises nothing."""
+    pattern = ET.fromstring(
+        '<ReactantPattern id="P"><ListOfMolecules><Molecule name="F"/><Molecule name="G"/>'
+        '</ListOfMolecules><ListOfBonds><Bond site1="c1" site2="c2"/></ListOfBonds>'
+        "</ReactantPattern>"
+    )
+    assert _joined_by_its_bonds(pattern) is False
 
 
 def _pattern(bonds: list[tuple[str, str]], molecules: dict[str, list[str]]) -> ET.Element:
@@ -182,6 +256,8 @@ THREE = {"P_M1": ["P_M1_C1"], "P_M2": ["P_M2_C1", "P_M2_C2"], "P_M3": ["P_M3_C1"
         ([("P_M2_C2", "P_M3_C1"), ("P_M1_C1", "P_M2_C1")], THREE, True),
         # Two of three bonded, the third beside them.
         ([("P_M1_C1", "P_M2_C1")], THREE, False),
+        # A bond end the pattern does not hold joins nothing.
+        ([("P_M1_C1", "elsewhere")], {"P_M1": ["P_M1_C1"], "P_M2": ["P_M2_C1"]}, False),
         # A bond from a molecule to itself joins nothing.
         ([("P_M2_C1", "P_M2_C2")], {"P_M1": ["P_M1_C1"], "P_M2": ["P_M2_C1", "P_M2_C2"]}, False),
     ],

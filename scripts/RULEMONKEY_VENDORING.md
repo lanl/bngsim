@@ -169,12 +169,15 @@ vendored RuleMonkey runs wrong, in `python/bngsim/_network_free_checks.py`. Each
 has a test that fails once RuleMonkey runs the rule right, which is when to drop
 the refusal:
 
-- A rule of two or more reactants, one of them a pattern the rule does not
-  change whose molecules no bond of the pattern joins (`F().G()`): 3.14.1 never
-  fires it (GH #2290). `refuse_rulemonkey_unbonded_context`;
+- A rule of two reactants, one of them a pattern the rule does not change whose
+  molecules no bond of the pattern joins (`F().G()`): 3.14.1 never fires it
+  (GH #2290). `refuse_rulemonkey_unbonded_context`;
   `test_what_the_refusal_keeps_out` in
-  `test_rulemonkey_unbonded_context_reactant.py`. When it fails, drop the
-  refusal and move the fixture's pools into the test of what runs.
+  `test_rulemonkey_unbonded_context_reactant.py` fails as soon as one of the
+  fixture's seven rules fires. Drop the refusal only when all seven pools match
+  the network (the test's failure names the pools that moved); until then,
+  narrow the check to the shapes still unfired. Then move the fixture's pools
+  into the test of what runs.
 
 ## Duplication Guardrails
 
