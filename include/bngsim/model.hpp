@@ -672,6 +672,12 @@ class NetworkModel {
                                    int param_idx0, double *out, DualTie tie = DualTie::Value,
                                    bool *tied = nullptr);
 
+    // How many evaluations the fills above have run on LeadDuals since the
+    // model's dual evaluation was last built: one for each column or parameter
+    // at which a leading term begins (bngsim/dual.hpp, "Two speeds"), and none
+    // for any other (issue #2279). For tests of that.
+    long long dual_lead_evaluations();
+
     // (species_idx0, param_idx0) pairs for species whose initial
     // concentration is set directly by a parameter (.net "begin species"
     // entries with a parameter name in the IC column). Used by forward
@@ -1207,10 +1213,26 @@ class NetworkModel {
 
     // The dual evaluation (model_dual.cpp): built on first use, and again when
     // the model's expressions change; `seed_param` is a parameter index or -1.
+    // An evaluation runs on a lane of the shadow, on Duals or on LeadDuals
+    // (issue #2279): dual_evaluate_ on the lane given, dual_evaluate_seeded_,
+    // for one along a direction, on Duals and where a leading term begins
+    // there, again on LeadDuals.
     struct DualShadow;
     DualShadow *dual_shadow_();
-    bool dual_evaluate_(DualShadow &shadow, double t, const double *conc, const double *dconc,
+    template <class Lane>
+    bool dual_evaluate_(Lane &lane, double t, const double *conc, const double *dconc,
                         int seed_param, bool functions_only, bool with_deferred);
+    bool dual_evaluate_seeded_(DualShadow &shadow, DualContext &ctx, double t, const double *conc,
+                               const double *dconc, int seed_param, bool functions_only,
+                               bool with_deferred);
+    // A Jacobian's column at the two speeds, with only the functions that move
+    // along it evaluated; the reactions' part of an evaluation; the lane of
+    // LeadDuals, built on first use; and the functions each column moves.
+    bool dual_evaluate_column_(DualShadow &shadow, DualContext &ctx, double t, const double *conc,
+                               const double *dconc, int column, bool &lead_ready);
+    template <class Lane> bool dual_reactions_(Lane &lane, const double *conc, const double *dconc);
+    bool dual_lead_lane_(DualShadow &shadow);
+    bool dual_moving_(DualShadow &shadow);
     bool dual_matches_rhs_(DualShadow &shadow, double t, const double *conc);
 
     // What a rate or a trigger reads through the model's definitions (#719).

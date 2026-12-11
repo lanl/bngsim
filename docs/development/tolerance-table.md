@@ -585,7 +585,9 @@ This table covers one file. On the ODE path, others read more:
   #2176. `test_klu_ordering.py` sets it. A user picks an ordering with it, so by
   the rule above it becomes a typed option, public.
 - `src/model.cpp` and `src/model_dual.cpp` read `BNGSIM_JAC_DEBUG`,
-  `BNGSIM_JAC_NO_SELFCHECK` and `BNGSIM_NO_DUAL_NUMBERS`, and `python/bngsim/`
+  `BNGSIM_JAC_NO_SELFCHECK`, `BNGSIM_NO_DUAL_NUMBERS` and the test-only
+  `BNGSIM_DUAL_LEADING_TERMS` (issue #2279, set by
+  `test_dual_jacobian_leading_term.py`), and `python/bngsim/`
   reads about twenty more, the code generator's among them. Step 4's typed
   configuration will need those counted too.
 - `SUNLOGGER_ERROR_FILENAME` is SUNDIALS's own. The file reads it only to put

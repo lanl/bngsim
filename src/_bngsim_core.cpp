@@ -3266,6 +3266,11 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def("dual_unsupported_reason", &bngsim::NetworkModel::dual_unsupported_reason,
              "Empty where the model's right-hand side and functions can be evaluated on "
              "dual numbers (issue #1330); else what it lacks.")
+        .def("dual_lead_evaluations", &bngsim::NetworkModel::dual_lead_evaluations,
+             "How many evaluations the dual-number fills have run on duals that hold a "
+             "leading term since the model's dual evaluation was last built: one for each "
+             "column or parameter at which a leading term begins (a pole or a fold at a "
+             "species at 0), and none for any other (issue #2279). For tests.")
         .def(
             "fill_dense_fd_jacobian_own_step",
             [](bngsim::NetworkModel &self, double t,

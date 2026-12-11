@@ -4049,49 +4049,133 @@ static RootCertificate certify_root_stability(NetworkModel &model, SteadyStateRh
     model.get_state_into(saved.data());
     model.set_state_from(y.data());
     std::vector<double> J(static_cast<size_t>(ns) * ns, 0.0);
+    bool tied = false;
     ss_fill_state_jacobian(rhs, y.data(), ns, sub, ss_want_analytical_jacobian(opts.jacobian),
-                           J.data());
+                           J.data(), &tied);
+    const auto restrict_to_unknowns = [&](std::vector<double> &full) {
+        std::vector<double> out;
+        if (use_reduced) {
+            ss_reduce_jacobian(full.data(), ns, cl, idx, out);
+        } else {
+            out = std::move(full);
+        }
+        return out;
+    };
+    // The verdict and spectrum of one matrix on the unknowns.
+    const auto read_spectrum = [n](std::vector<double> &M) {
+        RootCertificate out;
+        std::vector<double> wr(static_cast<size_t>(n)), wi(static_cast<size_t>(n));
+        if (!dense_eigenvalues(M.data(), n, wr.data(), wi.data()))
+            return out;
+
+        // Surface the spectrum (issue #523) in a fixed order — descending real
+        // part, so eigenvalues[0] is the one the verdict turns on, and a
+        // conjugate pair sits adjacent with its +imaginary member first. The
+        // eigensolver's own order follows its deflation and is not one a caller
+        // can rely on.
+        out.eigenvalues.reserve(static_cast<size_t>(n));
+        for (int i = 0; i < n; ++i)
+            out.eigenvalues.emplace_back(wr[i], wi[i]);
+        std::stable_sort(out.eigenvalues.begin(), out.eigenvalues.end(),
+                         [](const std::complex<double> &a, const std::complex<double> &b) {
+                             if (a.real() != b.real())
+                                 return a.real() > b.real();
+                             return a.imag() > b.imag();
+                         });
+
+        double max_re = -std::numeric_limits<double>::infinity();
+        double radius = 0.0;
+        for (int i = 0; i < n; ++i) {
+            max_re = std::max(max_re, wr[i]);
+            radius = std::max(radius, std::hypot(wr[i], wi[i]));
+        }
+        if (!(radius > 0.0)) {
+            // Every eigenvalue is zero: the linearization says nothing at all
+            // about this root (a fully degenerate system, or one the mask
+            // emptied).
+            return out;
+        }
+        out.verdict =
+            (max_re > kStabilityRelTol * radius) ? RootStability::Unstable : RootStability::Stable;
+        return out;
+    };
+    // A root where a law changes branch (dual.hpp: abs(S), or sqrt(S·S) = |S|,
+    // at S = 0) has a Jacobian from each side, and the one at the state is
+    // neither: abs'(0) reads 0, where from above the slope is 1 and from below
+    // −1 (issue #2279). Where the two sides differ on the unknowns, each side's
+    // matrix is read, as the linearization for a step from the root onto that
+    // side; the root is an attractor only if no step it can take runs away. A
+    // species at 0 cannot step below 0, so the matrix from below takes the
+    // column from above for such a species. Where that leaves the two sides
+    // one (every column that differs is of a species at 0: |S| or
+    // if(S < 0, 0, f) at S = 0), the matrix from above is the root's. Where
+    // one species' column is left differing, the two are the Jacobians of the
+    // two sides of its kink, and the root is unstable where either side is,
+    // with that side's spectrum. Where more than one is (min(A, B) at A = B),
+    // each matrix takes every column from one side, and neither need be the
+    // Jacobian of a side a state is on: the root has a verdict only where the
+    // two give the same one. Otherwise the root is stable where both sides
+    // are, and undetermined. Of two sides that give one verdict, the spectrum
+    // is that of the side whose largest real part is the larger. So a root
+    // that S > 0 runs away from is not certified for the stable matrix below
+    // it, nor read "stable" off the matrix of slope 0, and one that S > 0
+    // returns to is not discarded for a side no state is on (−k·|S| at
+    // S = 0). Where the sides agree the law's branch does not change the
+    // matrix, and it is read as before. A closed form takes abs'(0) = 0 too and says nothing of
+    // a branch (issue #507): its matrix is read as before.
+    if (tied) {
+        std::vector<double> above(J.size(), 0.0), below(J.size(), 0.0);
+        const bool sides = rhs.fill_dual_jacobian(0.0, y.data(), above.data(), DualTie::Above) &&
+                           rhs.fill_dual_jacobian(0.0, y.data(), below.data(), DualTie::Below);
+        model.set_state_from(saved.data());
+        if (!sides) {
+            return cert;
+        }
+        // restrict_to_unknowns may take its argument's storage: each side is
+        // read through a copy, and `below` is changed before it is read again.
+        std::vector<double> scratch = above;
+        std::vector<double> m_above = restrict_to_unknowns(scratch);
+        scratch = below;
+        // A NaN entry compares unequal, and its side's spectrum is not read.
+        if (m_above != restrict_to_unknowns(scratch)) {
+            // Column j is ∂f/∂y_j (ss_reduce_jacobian reads it so). A NaN
+            // entry compares unequal.
+            int columns_apart = 0;
+            for (int j = 0; j < ns; ++j) {
+                const auto col = static_cast<std::ptrdiff_t>(j) * ns;
+                if (y[static_cast<size_t>(j)] <= 0.0) {
+                    std::copy(above.begin() + col, above.begin() + col + ns, below.begin() + col);
+                } else if (!std::equal(above.begin() + col, above.begin() + col + ns,
+                                       below.begin() + col)) {
+                    ++columns_apart;
+                }
+            }
+            std::vector<double> m_below = restrict_to_unknowns(below);
+            // Compared before either is read: the eigensolver works in place.
+            const bool one_side = m_below == m_above;
+            RootCertificate from_above = read_spectrum(m_above);
+            if (one_side) {
+                return from_above;
+            }
+            RootCertificate from_below = read_spectrum(m_below);
+            const bool up = from_above.verdict == RootStability::Unstable;
+            const bool down = from_below.verdict == RootStability::Unstable;
+            if (columns_apart == 1 && up != down) {
+                return up ? from_above : from_below;
+            }
+            if (from_above.verdict == RootStability::Undetermined ||
+                from_above.verdict != from_below.verdict) {
+                return cert;
+            }
+            return from_above.eigenvalues[0].real() >= from_below.eigenvalues[0].real()
+                       ? from_above
+                       : from_below;
+        }
+    }
     model.set_state_from(saved.data());
 
-    std::vector<double> M;
-    if (use_reduced) {
-        ss_reduce_jacobian(J.data(), ns, cl, idx, M);
-    } else {
-        M = std::move(J);
-    }
-
-    std::vector<double> wr(static_cast<size_t>(n)), wi(static_cast<size_t>(n));
-    if (!dense_eigenvalues(M.data(), n, wr.data(), wi.data()))
-        return cert;
-
-    // Surface the spectrum (issue #523) in a fixed order — descending real part,
-    // so eigenvalues[0] is the one the verdict turns on, and a conjugate pair
-    // sits adjacent with its +imaginary member first. The eigensolver's own
-    // order follows its deflation and is not one a caller can rely on.
-    cert.eigenvalues.reserve(static_cast<size_t>(n));
-    for (int i = 0; i < n; ++i)
-        cert.eigenvalues.emplace_back(wr[i], wi[i]);
-    std::stable_sort(cert.eigenvalues.begin(), cert.eigenvalues.end(),
-                     [](const std::complex<double> &a, const std::complex<double> &b) {
-                         if (a.real() != b.real())
-                             return a.real() > b.real();
-                         return a.imag() > b.imag();
-                     });
-
-    double max_re = -std::numeric_limits<double>::infinity();
-    double radius = 0.0;
-    for (int i = 0; i < n; ++i) {
-        max_re = std::max(max_re, wr[i]);
-        radius = std::max(radius, std::hypot(wr[i], wi[i]));
-    }
-    if (!(radius > 0.0)) {
-        // Every eigenvalue is zero: the linearization says nothing at all about
-        // this root (a fully degenerate system, or one the mask emptied).
-        return cert;
-    }
-    cert.verdict =
-        (max_re > kStabilityRelTol * radius) ? RootStability::Unstable : RootStability::Stable;
-    return cert;
+    std::vector<double> M = restrict_to_unknowns(J);
+    return read_spectrum(M);
 }
 
 // dY_ss/dp = -J⁻¹·(∂f/∂p) by the implicit function theorem.
