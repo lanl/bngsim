@@ -509,7 +509,14 @@ _compile_counter = itertools.count()
 # there (the .net Hill law at S = 0 with 1 <= h < 2). Values that were finite
 # are unchanged. The source digest already moves; the bump is for an install
 # whose digest is empty. Invalidate v49.
-_CODEGEN_VERSION = "50"
+# v51: lanl/bngsim #1939 — a Functional reaction's J·yS term is skipped where
+# its yS factor is 0, in a group whose derivative can be infinite at a finite
+# state (a division, sqrt, a fractional power): there the product was inf·0 =
+# NaN, which ended a sensitivity run at its first call (k*sqrt(A) at A = 0).
+# Values that were finite are unchanged to the bit; a group whose derivatives
+# are polynomials is the text it was. The source digest already moves; the bump
+# is for an install whose digest is empty. Invalidate v50.
+_CODEGEN_VERSION = "51"
 
 
 # Modules whose *source* determines the emitted C. ``_codegen`` holds the
@@ -11520,6 +11527,54 @@ def _jacv_add(col: int, row: int, value_c: str, prefix: str) -> str:
 _JACV_SCATTER_LINE = re.compile(r"^(\s*)Jv_out\[(\d+)\] \+= \((.*)\) \* v\[(\d+)\];$")
 
 
+# A derivative line of a Functional J·v group: ``double d0 = ...;`` (per
+# observable) or ``double dj = ...;`` (per species).
+_JACV_DERIVATIVE_LINE = re.compile(r"^\s*double d(?:j|\d+) = (.*);$")
+_CALL_NAME = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+# Calls that are finite wherever their arguments are. A negative integer power
+# is printed ``1.0 / bngsim_ipow(...)``, so its division marks it.
+_BOUNDED_CALLS = frozenset({"bngsim_ipow", "fabs", "bngsim_abs", "bngsim_min", "bngsim_max"})
+
+
+def _slope_can_be_infinite(derivative_c: str) -> bool:
+    """Whether a derivative printed as C can be infinite, or NaN, at a finite
+    state: it divides, or calls anything but a power of a non-negative integer
+    exponent, an absolute value, a min or a max. Read off the text, so it errs
+    toward True (``exp`` can overflow; ``1/(K + S)`` cannot be infinite where
+    K > 0, but is counted)."""
+    if "/" in derivative_c:
+        return True
+    return any(name not in _BOUNDED_CALLS for name in _CALL_NAME.findall(derivative_c))
+
+
+def _guard_unbounded_slopes(group: list[str]) -> list[str]:
+    """Issue #1939: in a Functional J·v group whose derivative can be infinite,
+    a term whose ``v`` entry is exactly 0 is skipped, not multiplied.
+
+    ``k*sqrt(Aobs)`` has slope ``k/(2*sqrt(A))``, infinite at A = 0, where a
+    sensitivity run starts with every column 0: the product was ``inf * 0`` =
+    NaN and the run ended at its first call. A term of J·v along a direction with
+    no component in that species is 0, which is what the skip gives. Where the
+    product is finite, skipping it adds ``+0`` or ``-0`` less to a sum that
+    starts at ``+0``, so the result is the same to the bit. A ``v`` entry that is
+    not 0 at an infinite slope still gives a non-finite value, and the run's
+    non-finite handling takes it as before. A group whose derivatives are all
+    bounded keeps its text."""
+    if not any(
+        (m := _JACV_DERIVATIVE_LINE.match(line)) is not None and _slope_can_be_infinite(m.group(1))
+        for line in group
+    ):
+        return group
+    out = []
+    for line in group:
+        m = _JACV_SCATTER_LINE.match(line)
+        if m is not None:
+            indent, row, value_c, col = m.groups()
+            line = f"{indent}if (v[{col}] != 0.0) Jv_out[{row}] += ({value_c}) * v[{col}];"
+        out.append(line)
+    return out
+
+
 def _guard_clock_columns(group: list[str], clock_cols: set[int]) -> list[str]:
     """Issue #545: the J·v product skips a clock's column when its entry is zero.
 
@@ -11695,7 +11750,9 @@ def generate_sens_from_model(
                     "reads could not be emitted as C, so J*yS would be incomplete"
                 )
                 return None
-            functional_jacv_groups = [g for gs in groups for g in gs]
+            # Issue #1939: a term whose yS factor is 0 is skipped where the
+            # slope it multiplies can be infinite.
+            functional_jacv_groups = [_guard_unbounded_slopes(g) for gs in groups for g in gs]
 
     fixed_sp = {i for i, s in enumerate(species) if s["fixed"]}
     mm_terms_by_rxn: dict[int, list[tuple[int, list[str]]]] = {}

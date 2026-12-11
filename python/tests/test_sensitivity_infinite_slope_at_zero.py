@@ -1,0 +1,234 @@
+"""A rate law whose slope is infinite at a zero state, from that state (issue #1939).
+
+``k*sqrt(Aobs)`` has slope ``k/(2*sqrt(A))`` in A, infinite at A = 0. A
+sensitivity run starts with every sensitivity at 0, so the J*yS half of the
+compiled sensitivity right-hand side multiplied that infinite slope by A's
+sensitivity, 0, and inf*0 is NaN: every such run ended at its first call with
+``CV_FIRST_SRHSFUNC_ERR``, while the plain run of the same model ran. A term of
+J*yS along a direction with no component in A is 0, and that is how the
+generated code now reads it, in a group whose derivative can be infinite.
+
+Oracles, named at each test: the closed form of each model below, and the same
+run with the guard taken out of the generated code, which must give the same
+numbers to the bit wherever it gave numbers.
+
+The model: S makes A at q, so A = q*t from A(0) = 0, and X turns into Y at
+``law(A) * X``. With I(t) the integral of law(A) over [0, t],
+Y(t) = X0*(1 - exp(-I)), so dY/dk = X0*exp(-I)*dI/dk and dY/dq = X0*exp(-I)*dI/dq.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
+
+import bngsim
+import numpy as np
+import pytest
+from bngsim import _codegen
+
+_CC = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+# The sensitivity right-hand side is compiled C, the code that failed.
+needs_cc = pytest.mark.skipif(_CC is None, reason="no C compiler on PATH for the codegen leg")
+
+K, Q, X0, T = 1.0, 0.3, 10.0, 2.0
+
+NET = """begin parameters
+    1 k 1.0
+    2 q 0.3
+    3 A0 {a0}
+end parameters
+begin functions
+    1 f() {law}
+end functions
+begin species
+    1 S() 1
+    2 A() A0
+    3 X() 10
+    4 Y() 0
+end species
+begin reactions
+    1 1 1,2 q
+    2 3 4 f
+end reactions
+begin groups
+    1 Aobs 2
+end groups
+"""
+
+
+def _closed_form(power: float) -> tuple[float, float]:
+    """(dY/dk, dY/dq) at T for law k*A^power with A = q*t: I = k*q^a*T^(a+1)/(a+1)."""
+    i = K * Q**power * T ** (power + 1) / (power + 1)
+    e = X0 * math.exp(-i)
+    return e * i / K, e * power * i / Q
+
+
+def _run(tmp_path, law: str, params: list[str], a0: float = 0.0, **kwargs):
+    path = tmp_path / "m.net"
+    path.write_text(NET.format(law=law, a0=a0))
+    sim = bngsim.Simulator(
+        bngsim.Model.from_net(str(path)), method="ode", sensitivity_params=params, **kwargs
+    )
+    return sim.run(t_span=(0, T), n_points=3, rtol=1e-10, atol=1e-12)
+
+
+@needs_cc
+@pytest.mark.parametrize(
+    ("law", "power"), [("k*sqrt(Aobs)", 0.5), ("k*Aobs^0.7", 0.7), ("k*Aobs^0.25", 0.25)]
+)
+@pytest.mark.parametrize("jacobian", [None, "fd"])
+def test_the_run_from_the_zero_state_gives_the_closed_form(tmp_path, law, power, jacobian):
+    """The issue's two laws and a steeper one, on the default Jacobian and on
+    the difference quotient, which left the sensitivity right-hand side analytic
+    and failed the same way."""
+    kwargs = {} if jacobian is None else {"jacobian": jacobian}
+    r = _run(tmp_path, law, ["k", "q"], **kwargs)
+    got = np.asarray(r.sensitivities)[-1, 3, :]
+    np.testing.assert_allclose(got, _closed_form(power), rtol=1e-6, atol=0)
+
+
+@needs_cc
+def test_a_norm_of_two_zero_states_runs(tmp_path):
+    """``k*sqrt(Aobs^2 + Bobs^2)`` from the origin, which the issue names too:
+    the slope is 0/0 there. A and B are both made at q, so A = B = q*t and the
+    law is k*sqrt(2)*q*t."""
+    net = (
+        NET.replace("    4 Y() 0\n", "    4 Y() 0\n    5 B() 0\n")
+        .replace("    2 3 4 f\n", "    2 3 4 f\n    3 1 1,5 q\n")
+        .replace("    1 Aobs 2\n", "    1 Aobs 2\n    2 Bobs 5\n")
+    )
+    path = tmp_path / "m.net"
+    path.write_text(net.format(law="k*sqrt(Aobs^2 + Bobs^2)", a0=0.0))
+    sim = bngsim.Simulator(
+        bngsim.Model.from_net(str(path)), method="ode", sensitivity_params=["k", "q"]
+    )
+    r = sim.run(t_span=(0, T), n_points=3, rtol=1e-10, atol=1e-12)
+    # I = k*sqrt(2)*q*T^2/2: linear in k and in q.
+    i = K * math.sqrt(2) * Q * T**2 / 2
+    e = X0 * math.exp(-i)
+    np.testing.assert_allclose(
+        np.asarray(r.sensitivities)[-1, 3, :], [e * i / K, e * i / Q], rtol=1e-6, atol=0
+    )
+
+
+@needs_cc
+def test_the_sbml_route_runs_too(tmp_path):
+    """An SBML model takes the per-species derivative, ``double dj``, where the
+    .net model takes the per-observable one: the same law, the same closed form."""
+    pytest.importorskip("antimony")
+    model = bngsim.Model.from_antimony_string(
+        textwrap.dedent(
+            """
+            model m
+              species S = 1, A = 0, X = 10, Y = 0
+              k = 1; q = 0.3
+              J0: S -> S + A; q*S
+              J1: X -> Y; k*sqrt(A)*X
+            end
+            """
+        )
+    )
+    sim = bngsim.Simulator(model, method="ode", sensitivity_params=["k", "q"])
+    r = sim.run(t_span=(0, T), n_points=3, rtol=1e-10, atol=1e-12)
+    iy = list(r.species_names).index("Y")
+    got = np.asarray(r.sensitivities)[-1, iy, :]
+    np.testing.assert_allclose(got, _closed_form(0.5), rtol=1e-6, atol=0)
+
+
+@needs_cc
+def test_a_nonzero_sensitivity_at_the_infinite_slope_is_still_refused(tmp_path):
+    """The guard reads only a 0 sensitivity as 0. A(0) = A0 = 0 with A0 among
+    the parameters gives A's column a 1 at t = 0, where the slope is infinite:
+    J*yS is infinite, and the run is refused as it was, not run with a 0."""
+    with pytest.raises(bngsim.SimulationError, match="SRHSFUNC"):
+        _run(tmp_path, "k*sqrt(Aobs)", ["k", "A0"])
+
+
+_ONE_RUN = """
+import json, sys, warnings
+import numpy as np
+import bngsim
+from bngsim import _codegen
+warnings.simplefilter("ignore")
+if sys.argv[2] == "off":
+    _codegen._guard_unbounded_slopes = lambda group: group
+sim = bngsim.Simulator(bngsim.Model.from_net(sys.argv[1]), method="ode",
+                       sensitivity_params=["k", "q", "A0"])
+r = sim.run(t_span=(0, 2), n_points=5, rtol=1e-8, atol=1e-10)
+src, _ = _codegen.generate_combined_from_model(bngsim.Model.from_net(sys.argv[1]))
+print(json.dumps({"sens": np.asarray(r.sensitivities).ravel().tolist(),
+                  "guards": src.count("if (v[")}))
+"""
+
+
+@needs_cc
+def test_finite_values_are_unchanged_to_the_bit(tmp_path):
+    """Away from the zero state the guard skips nothing that was not 0 already:
+    a run from A0 = 0.5, every column non-zero, gives the same numbers to the
+    bit with the guard and without it. Each side builds in a subprocess with a
+    cache of its own, since the cache key does not see a patched emitter."""
+    path = tmp_path / "m.net"
+    path.write_text(NET.format(law="k*sqrt(Aobs)", a0=0.5))
+    script = tmp_path / "one_run.py"
+    script.write_text(_ONE_RUN)
+    out = {}
+    for side in ("on", "off"):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+        env["BNGSIM_CODEGEN_CACHE_DIR"] = str(tmp_path / f"cache_{side}")
+        done = subprocess.run(
+            [sys.executable, str(script), str(path), side],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        out[side] = json.loads(done.stdout.strip().splitlines()[-1])
+    assert out["on"]["guards"] > 0 and out["off"]["guards"] == 0
+    assert out["on"]["sens"] == out["off"]["sens"]
+
+
+@pytest.mark.parametrize(
+    ("text", "unbounded"),
+    [
+        ("p[0]*(1.0/(2.0*sqrt(obs[0])))", True),
+        ("p[0]*0.7*pow(obs[0], -0.3)", True),
+        ("p[0]*1.0 / bngsim_ipow(obs[0], 2)", True),
+        ("exp(obs[0])", True),
+        ("log(obs[0])", True),
+        ("p[0]*2.0*bngsim_ipow(obs[0], 3)", False),
+        ("p[0]*obs[1] + p[1]", False),
+        ("bngsim_max(obs[0], p[0])*fabs(obs[1])", False),
+        ("(obs[0] > p[0] ? p[1] : 0.0)", False),
+    ],
+)
+def test_which_slopes_can_be_infinite(text, unbounded):
+    """Read off the printed derivative: a division or any call but a
+    non-negative integer power, an absolute value, a min or a max."""
+    assert _codegen._slope_can_be_infinite(text) is unbounded
+
+
+def test_a_group_of_bounded_slopes_keeps_its_text():
+    group = [
+        "    { /* per-observable rxn 1 func f */",
+        "        double f = func[0];",
+        "        double P = y[2];",
+        "        double d0 = p[0]*2.0*obs[0];",
+        "        {",
+        "            double val = P != 0.0 ? (1.0*d0) * P : 0.0;",
+        "            Jv_out[2] += (-1.0 * val) * v[1];",
+        "        }",
+        "    }",
+    ]
+    assert _codegen._guard_unbounded_slopes(group) == group
+    unbounded = [line.replace("p[0]*2.0*obs[0]", "p[0]/sqrt(obs[0])") for line in group]
+    guarded = _codegen._guard_unbounded_slopes(unbounded)
+    assert guarded[6] == "            if (v[1] != 0.0) Jv_out[2] += (-1.0 * val) * v[1];"
+    assert [g for i, g in enumerate(guarded) if i != 6] == [
+        u for i, u in enumerate(unbounded) if i != 6
+    ]
