@@ -1,0 +1,75 @@
+# A local function read on one reactant, beside a reactant the rule does not
+# change (bngsim issue #1955, RuleWorld/nfsim#156).
+#
+# BNG2.pl's network counts a reactant a rule does not change once per complex.
+# NFsim does on an elementary rule, and on a local-function rule for the
+# reactant the function is read on. The reactant beside it is counted once per
+# match, so each rule below ran too fast on NFsim by the matches its catalyst
+# complex holds, with no error. bngsim refuses these rules on method="nf".
+#
+# Every pool has X0 substrates and E0 catalyst complexes, and every rule the
+# same rate per substrate, k*E0: the network leaves X0*exp(-k*E0*t) of each.
+#
+#   DorSub    homodimer catalyst E.E                    2 matches per complex
+#   DorRing   ring of three                              3
+#   PlusDor   E(d!+) on a homodimer                      2
+#   HetTwice  F.G written without F's second site, on a
+#             complex of two F.G pairs                   2
+#   HetPart   F(d!+) on a heterodimer F.G                1: refused all the same,
+#             since the pattern does not say what else the complex holds
+begin model
+begin parameters
+  k   2.5e-5
+  X0  4000
+  E0  10
+end parameters
+begin molecule types
+  A1(s~0~1)
+  A2(s~0~1)
+  A3(s~0~1)
+  A4(s~0~1)
+  A5(s~0~1)
+  E1(d)
+  R2(a,b)
+  E3(d)
+  F4(d,e)
+  G4(d)
+  F5(d)
+  G5(d)
+end molecule types
+begin seed species
+  A1(s~0)  X0
+  A2(s~0)  X0
+  A3(s~0)  X0
+  A4(s~0)  X0
+  A5(s~0)  X0
+  E1(d!1).E1(d!1)  E0
+  R2(a!1,b!3).R2(a!2,b!1).R2(a!3,b!2)  E0
+  E3(d!1).E3(d!1)  E0
+  F4(d!1,e!2).G4(d!1).F4(d!3,e!2).G4(d!3)  E0
+  F5(d!1).G5(d!1)  E0
+end seed species
+begin observables
+  Molecules DorSub    A1(s~0)
+  Molecules DorRing   A2(s~0)
+  Molecules PlusDor   A3(s~0)
+  Molecules HetTwice  A4(s~0)
+  Molecules HetPart   A5(s~0)
+end observables
+begin functions
+  f1(x) = if(DorSub(x) >= 0, k, 0)
+  f2(x) = if(DorRing(x) >= 0, k, 0)
+  f3(x) = if(PlusDor(x) >= 0, k, 0)
+  f4(x) = if(HetTwice(x) >= 0, k, 0)
+  f5(x) = if(HetPart(x) >= 0, k, 0)
+end functions
+begin reaction rules
+  R_dor_sub:   %x:A1(s~0) + E1(d!1).E1(d!1) -> A1(s~1) + E1(d!1).E1(d!1) f1(x)
+  R_dor_ring:  %x:A2(s~0) + R2(a!1,b!3).R2(a!2,b!1).R2(a!3,b!2) -> A2(s~1) + R2(a!1,b!3).R2(a!2,b!1).R2(a!3,b!2) f2(x)
+  R_plus_dor:  %x:A3(s~0) + E3(d!+) -> A3(s~1) + E3(d!+) f3(x)
+  R_het_twice: %x:A4(s~0) + F4(d!1).G4(d!1) -> A4(s~1) + F4(d!1).G4(d!1) f4(x)
+  R_het_part:  %x:A5(s~0) + F5(d!+) -> A5(s~1) + F5(d!+) f5(x)
+end reaction rules
+end model
+writeXML()
+generate_network({overwrite=>1})

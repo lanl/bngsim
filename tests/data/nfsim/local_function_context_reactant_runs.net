@@ -1,0 +1,50 @@
+# Created by BioNetGen 2.9.3
+begin parameters
+    1 k                   2.5e-5  # Constant
+    2 X0                  4000  # Constant
+    3 E0                  10  # Constant
+    4 kb                  1000  # Constant
+    5 _R_dor_cat_local1   (k*2)/2  # ConstantExpression
+    6 _R_dor_asym_local1  if((1>=0),k,0)  # ConstantExpression
+    7 _R_mono_local1      if((1>=0),k,0)  # ConstantExpression
+    8 _R_trans_local1     if((1>=0),k,0)  # ConstantExpression
+end parameters
+begin species
+    1 A1(s~0) X0
+    2 A2(s~0) X0
+    3 A3(s~0) X0
+    4 A4(s~0) X0
+    5 A5(s~0) X0
+    6 A6(s~0) X0
+    7 E1(d!1).E1(d!1) E0
+    8 E2(d!1).E2(d!1) E0
+    9 E3(d!1).E3(d!1) E0
+   10 F4(d!1).G4(d!1) E0
+   11 E5(d) E0
+   12 E6(d!1).E6(d!1) E0
+   13 A1(s~1) 0
+   14 A2(s~1) 0
+   15 A3(s~1) 0
+   16 A4(s~1) 0
+   17 A5(s~1) 0
+   18 A6(s~1) 0
+   19 E6(d) 0
+end species
+begin reactions
+    1 1,7 7,13 k #R_basic
+    2 2,8 8,14 k #R_plus_ele
+    3 3,9 9,15 _R_dor_cat_local1 #R_dor_cat
+    4 4,10 10,16 _R_dor_asym_local1 #R_dor_asym
+    5 5,11 11,17 _R_mono_local1 #R_mono
+    6 6,12 18,19,19 _R_trans_local1 #R_trans
+    7 19,19 12 0.5*kb #R_rebind
+end reactions
+begin groups
+    1 Basic                1
+    2 PlusEle              2
+    3 DorCat               3
+    4 DorAsym              4
+    5 Mono                 5
+    6 Trans                6
+    7 E3t                  2*9
+end groups

@@ -1,0 +1,42 @@
+# Created by BioNetGen 2.9.3
+begin parameters
+    1 k                    2.5e-5  # Constant
+    2 X0                   4000  # Constant
+    3 E0                   10  # Constant
+    4 _R_dor_sub_local1    if((1>=0),k,0)  # ConstantExpression
+    5 _R_dor_ring_local1   if((1>=0),k,0)  # ConstantExpression
+    6 _R_plus_dor_local1   if((1>=0),k,0)  # ConstantExpression
+    7 _R_het_twice_local1  if((1>=0),k,0)  # ConstantExpression
+    8 _R_het_part_local1   if((1>=0),k,0)  # ConstantExpression
+end parameters
+begin species
+    1 A1(s~0) X0
+    2 A2(s~0) X0
+    3 A3(s~0) X0
+    4 A4(s~0) X0
+    5 A5(s~0) X0
+    6 E1(d!1).E1(d!1) E0
+    7 R2(a!1,b!2).R2(a!3,b!1).R2(a!2,b!3) E0
+    8 E3(d!1).E3(d!1) E0
+    9 F4(d!1,e!2).F4(d!3,e!2).G4(d!1).G4(d!3) E0
+   10 F5(d!1).G5(d!1) E0
+   11 A1(s~1) 0
+   12 A2(s~1) 0
+   13 A3(s~1) 0
+   14 A4(s~1) 0
+   15 A5(s~1) 0
+end species
+begin reactions
+    1 1,6 6,11 _R_dor_sub_local1 #R_dor_sub
+    2 2,7 7,12 _R_dor_ring_local1 #R_dor_ring
+    3 3,8 8,13 _R_plus_dor_local1 #R_plus_dor
+    4 4,9 9,14 _R_het_twice_local1 #R_het_twice
+    5 5,10 10,15 _R_het_part_local1 #R_het_part
+end reactions
+begin groups
+    1 DorSub               1
+    2 DorRing              2
+    3 PlusDor              3
+    4 HetTwice             4
+    5 HetPart              5
+end groups
