@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -89,6 +90,9 @@ def test_the_run_from_the_zero_state_gives_the_closed_form(tmp_path, law, power,
     and failed the same way."""
     kwargs = {} if jacobian is None else {"jacobian": jacobian}
     r = _run(tmp_path, law, ["k", "q"], **kwargs)
+    # The compiled sensitivity RHS ran: CVODES' own difference quotient would
+    # meet the closed form too.
+    assert r.record["backend"]["sensitivity_rhs"] == "analytic"
     got = np.asarray(r.sensitivities)[-1, 3, :]
     np.testing.assert_allclose(got, _closed_form(power), rtol=1e-6, atol=0)
 
@@ -104,8 +108,10 @@ def test_the_split_build_gives_the_closed_form_too(tmp_path, monkeypatch, chunk)
     path = tmp_path / "m.net"
     path.write_text(NET.format(law="k*sqrt(Aobs)", a0=0.0))
     src, _ = _codegen.generate_combined_from_model(bngsim.Model.from_net(str(path)))
-    assert ("jacv_inf_blk_" in src) == (chunk == "on")
+    split = re.search(r"jacv_blk_\d+_at_infinite_slopes\(", src) is not None
+    assert split == (chunk == "on")
     r = _run(tmp_path, "k*sqrt(Aobs)", ["k", "q"])
+    assert r.record["backend"]["sensitivity_rhs"] == "analytic"
     got = np.asarray(r.sensitivities)[-1, 3, :]
     np.testing.assert_allclose(got, _closed_form(0.5), rtol=1e-6, atol=0)
 
@@ -276,9 +282,9 @@ def test_which_slopes_can_be_infinite(text, unbounded):
 
 
 def test_a_group_of_bounded_slopes_keeps_its_text():
-    """The guarded copy of a group whose derivative calls no root, pow or log is
-    the group itself; one whose derivative does gets the select on each scatter
-    and nothing else."""
+    """A group whose derivative calls no root, pow or log is returned as it is;
+    one whose derivative does gets the flagged select on each scatter and
+    nothing else."""
     group = [
         "    { /* per-observable rxn 1 func f */",
         "        double f = func[0];",
@@ -294,8 +300,8 @@ def test_a_group_of_bounded_slopes_keeps_its_text():
     unbounded = [line.replace("p[0]*2.0*obs[0]", "p[0]/sqrt(obs[0])") for line in group]
     guarded = _codegen._guard_unbounded_slopes(unbounded)
     assert guarded[6] == (
-        "            Jv_out[2] += "
-        "((v[1] == 0.0 && isinf(-1.0 * val)) ? 0.0 : (-1.0 * val)) * v[1];"
+        "            Jv_out[2] += ((at_infinite_slopes && v[1] == 0.0 && "
+        "bngsim_is_inf(-1.0 * val)) ? 0.0 : (-1.0 * val)) * v[1];"
     )
     assert [g for i, g in enumerate(guarded) if i != 6] == [
         u for i, u in enumerate(unbounded) if i != 6
@@ -303,24 +309,45 @@ def test_a_group_of_bounded_slopes_keeps_its_text():
 
 
 @needs_cc
-def test_the_fast_j_v_keeps_its_text(tmp_path):
-    """bngsim_jac_vec is the text it was, guard or no guard; the guarded J*v is a
-    second function, called only where the first returns a value that is not
-    finite."""
+@pytest.mark.parametrize("chunk", ["off", "on"])
+def test_a_model_with_no_guarded_group_keeps_its_source(tmp_path, monkeypatch, chunk):
+    """The guard is written only where a derivative can be infinite: a model
+    whose laws call no root, pow or log compiles the source it did, byte for
+    byte, J*v and output sensitivities alike."""
+    monkeypatch.setenv("BNGSIM_CODEGEN_CHUNK", chunk)
+    path = tmp_path / "m.net"
+    path.write_text(NET.format(law="k*Aobs^2/(1 + Aobs)", a0=0.0))
+
+    def generate():
+        model = bngsim.Model.from_net(str(path))
+        return _codegen.generate_combined_from_model(model, emit_output_sens=True)[0]
+
+    src = generate()
+    keep = _codegen._slope_can_be_infinite
+    try:
+        _codegen._slope_can_be_infinite = lambda text: False
+        plain = generate()
+    finally:
+        _codegen._slope_can_be_infinite = keep
+    assert src == plain
+    assert "at_infinite_slopes" not in src and "bngsim_finite_law_term" not in src
+
+
+@needs_cc
+@pytest.mark.parametrize("chunk", ["off", "on"])
+def test_the_body_is_written_once(tmp_path, monkeypatch, chunk):
+    """Both J*v run one body, so a guarded model's source does not carry its
+    J*v twice: the guarded source is the plain one plus the flag, the infinity
+    test and two short wrappers."""
+    monkeypatch.setenv("BNGSIM_CODEGEN_CHUNK", chunk)
     path = tmp_path / "m.net"
     path.write_text(NET.format(law="k*sqrt(Aobs)", a0=0.0))
     src, _ = _codegen.generate_combined_from_model(bngsim.Model.from_net(str(path)))
-
-    def jac_vec(text):
-        i = text.index("static void bngsim_jac_vec(")
-        return text[i : text.index("\n}\n", i)]
-
     keep = _codegen._slope_can_be_infinite
     try:
         _codegen._slope_can_be_infinite = lambda text: False
         plain, _ = _codegen.generate_combined_from_model(bngsim.Model.from_net(str(path)))
     finally:
         _codegen._slope_can_be_infinite = keep
-    assert jac_vec(src) == jac_vec(plain)
-    assert "bngsim_jac_vec_at_infinite_slopes" in src
-    assert "bngsim_jac_vec_at_infinite_slopes" not in plain
+    assert src.count("(1.0*d0) * P") == plain.count("(1.0*d0) * P") > 0
+    assert src.count("bngsim_jac_vec_at_infinite_slopes(") == 2  # definition, call

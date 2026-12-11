@@ -512,13 +512,16 @@ _compile_counter = itertools.count()
 # v51: lanl/bngsim #1939 — where a Functional reaction's derivative calls a root,
 # pow or log, the sensitivity RHS has a second J·v, bngsim_jac_vec_at_infinite_
 # slopes, that reads a J·yS term as 0 where it is infinite and its yS factor is
-# 0; it runs only when bngsim_jac_vec returns a value that is not finite. That
-# product was inf·0 = NaN, which ended a sensitivity run at its first call
-# (k*sqrt(A) at A = 0). A NaN term (a state outside the law's domain) is kept.
-# The expression output sensitivities read such a partial the same way where the
-# function's value is finite. bngsim_jac_vec is the text it was, and values that
-# were finite are unchanged to the bit. The source digest already moves; the
-# bump is for an install whose digest is empty. Invalidate v50.
+# 0; it runs only when bngsim_jac_vec returns a value that is not finite. Both
+# run one always-inline body, the flag a constant at each call, so the source
+# carries the J·v once. That product was inf·0 = NaN, which ended a sensitivity
+# run at its first call (k*sqrt(A) at A = 0). A NaN term (a state outside the
+# law's domain) is kept. The expression output sensitivities read such a partial
+# the same way where the function's value is finite. The tests are spelled
+# without isinf()/isfinite(), which the MIR JIT does not have. A model with no
+# such derivative keeps its source byte for byte, and values that were finite
+# are unchanged to the bit. The source digest already moves; the bump is for an
+# install whose digest is empty. Invalidate v50.
 _CODEGEN_VERSION = "51"
 
 
@@ -1537,6 +1540,65 @@ def _emit_chunked_blocks(
         block_defs.append(_SHARD_BLOCK_CLOSE)
         call_lines.append(f"    {name}({call_args});")
     return block_defs, call_lines, proto_lines
+
+
+def _emit_jacv_blocks_at_infinite_slopes(
+    plain_groups: list[list[str]],
+    body_groups: list[list[str]],
+    *,
+    signature_params: str,
+    call_args: str,
+    block_size: int,
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Issue #1939: :func:`_emit_chunked_blocks` for a J·v with guarded groups.
+
+    The blocks are the ones ``jacv_blk`` would be, by the same names. A block
+    holding no guarded group is that block, called by both J·v. One holding a
+    guarded group is written once, as an always-inline body taking
+    ``at_infinite_slopes``, with two NOINLINE wrappers: ``jacv_blk_N`` passes 0
+    and compiles to the block it was, ``jacv_blk_N_at_infinite_slopes`` passes 1.
+    Returns ``(block_defs, call_lines, inf_call_lines, proto_lines)``."""
+    block_defs: list[str] = []
+    call_lines: list[str] = []
+    inf_call_lines: list[str] = []
+    proto_lines: list[str] = []
+    n_blocks = (len(plain_groups) + block_size - 1) // block_size
+    width = max(3, len(str(max(n_blocks - 1, 0))))
+    for bi, start in enumerate(range(0, len(plain_groups), block_size)):
+        name = f"jacv_blk_{bi:0{width}d}"
+        plain = plain_groups[start : start + block_size]
+        body = body_groups[start : start + block_size]
+        proto_lines.append(f"void {name}({signature_params});")
+        call_lines.append(f"    {name}({call_args});")
+        block_defs.append(_SHARD_BLOCK_OPEN)
+        if body == plain:
+            block_defs.append(f"BNGSIM_NOINLINE void {name}({signature_params}) {{")
+            block_defs.append("    double dv_dxj, contrib;")
+            for grp in plain:
+                block_defs.extend(grp)
+            block_defs.append("}")
+            inf_call_lines.append(f"    {name}({call_args});")
+        else:
+            inf = f"{name}_at_infinite_slopes"
+            proto_lines.append(f"void {inf}({signature_params});")
+            block_defs.extend((*_ALWAYS_INLINE_C, *_IS_INF_C))
+            block_defs.append(
+                f"static BNGSIM_ALWAYS_INLINE void {name}_body({signature_params}, "
+                "const int at_infinite_slopes) {"
+            )
+            block_defs.append("    double dv_dxj, contrib;")
+            for grp in body:
+                block_defs.extend(grp)
+            block_defs.append("}")
+            block_defs.append(f"BNGSIM_NOINLINE void {name}({signature_params}) {{")
+            block_defs.append(f"    {name}_body({call_args}, 0);")
+            block_defs.append("}")
+            block_defs.append(f"BNGSIM_NOINLINE void {inf}({signature_params}) {{")
+            block_defs.append(f"    {name}_body({call_args}, 1);")
+            block_defs.append("}")
+            inf_call_lines.append(f"    {inf}({call_args});")
+        block_defs.append(_SHARD_BLOCK_CLOSE)
+    return block_defs, call_lines, inf_call_lines, proto_lines
 
 
 # Shard-block signatures for the obs[] / func[] computation lifted off the driver
@@ -4752,7 +4814,23 @@ def _emit_sens_rhs_body(
     jacv_block_defs: list[str] = []
     jacv_call_lines: list[str] = []
     jacv_block_protos: list[str] = []
-    if chunk:
+    jacv_inf_call_lines: list[str] = []
+    # Issue #1939: the groups as the shared J·v body runs them, a Functional
+    # group whose derivative can be infinite in its guarded form.
+    body_groups = jacv_groups
+    if guarded_jacv_groups is not None:
+        body_groups = [*jacv_groups[: len(jacv_groups) - len(fjacv_groups)], *guarded_jacv_groups]
+    if chunk and guarded_jacv_groups is not None:
+        jacv_block_defs, jacv_call_lines, jacv_inf_call_lines, jacv_block_protos = (
+            _emit_jacv_blocks_at_infinite_slopes(
+                jacv_groups,
+                body_groups,
+                signature_params=", ".join(_jacv_blk_sig),
+                call_args=", ".join(_jacv_blk_args),
+                block_size=block_size,
+            )
+        )
+    elif chunk:
         jacv_block_defs, jacv_call_lines, jacv_block_protos = _emit_chunked_blocks(
             jacv_groups,
             fn_prefix="jacv_blk",
@@ -4761,6 +4839,7 @@ def _emit_sens_rhs_body(
             block_size=block_size,
             preamble=("double dv_dxj, contrib;",),
         )
+    if chunk:
         # Prototypes (kept in the driver TU) precede the definitions so
         # bngsim_jac_vec can call the blocks after they are lifted into separate
         # units by compile_rhs (GH #160).
@@ -4787,76 +4866,18 @@ def _emit_sens_rhs_body(
     if jacv_need_func:
         _jacv_params.append("const double* func")
     _jacv_params.append("double* Jv_out")
-    for _i in range(0, len(_jacv_params), 2):
-        _pair = ", ".join(_jacv_params[_i : _i + 2])
-        _head = "static void bngsim_jac_vec(" if _i == 0 else " " * 27
-        _tail = ") {" if _i + 2 >= len(_jacv_params) else ","
-        _emit(f"{_head}{_pair}{_tail}")
-    _emit("    memset(Jv_out, 0, N_SPECIES * sizeof(double));")
-    _emit("")
-    if chunk:
-        _emit("    (void)t;")
-        lines.extend(jacv_call_lines)
-    else:
-        _emit("    double dv_dxj, contrib;")
-        for grp in jacv_groups:
-            lines.extend(grp)
 
-    # Zero fixed species
-    if fixed_sp:
-        _emit("")
-        _emit("    /* Zero fixed species */")
-        for si in sorted(fixed_sp):
-            _emit(f"    Jv_out[{si}] = 0.0;")
-
-    _emit("}")
-    _emit("")
-
-    if guarded_jacv_groups is not None:
-        # Issue #1939: the same J·v with an infinite term at a 0 sensitivity read
-        # as 0, for the calls where bngsim_jac_vec returned a value that is not
-        # finite. The Elementary groups are the first ones, unchanged.
-        inf_groups = [
-            *jacv_groups[: len(jacv_groups) - len(fjacv_groups)],
-            *(list(g) for g in guarded_jacv_groups),
-        ]
-        inf_calls: list[str] = []
-        if chunk:
-            inf_defs, inf_calls, inf_protos = _emit_chunked_blocks(
-                inf_groups,
-                fn_prefix="jacv_inf_blk",
-                signature_params=", ".join(_jacv_blk_sig),
-                call_args=", ".join(_jacv_blk_args),
-                block_size=block_size,
-                preamble=("double dv_dxj, contrib;",),
-            )
-            for ln in inf_protos:
-                _emit(ln)
-            _emit("")
-            for ln in inf_defs:
-                _emit(ln)
-            _emit("")
-        _emit("/* J * v as bngsim_jac_vec computes it, but an infinite term whose v entry is")
-        _emit("   0 is read as 0: k*sqrt(A) at A = 0 (issue #1939). */")
-        for _i in range(0, len(_jacv_params), 2):
-            _pair = ", ".join(_jacv_params[_i : _i + 2])
-            # A cold path: kept out of the sensitivity RHS it is called from.
-            _head = (
-                "static BNGSIM_NOINLINE void bngsim_jac_vec_at_infinite_slopes("
-                if _i == 0
-                else " " * 62
-            )
-            _tail = ") {" if _i + 2 >= len(_jacv_params) else ","
+    def _emit_jacv_head(name: str, extra: str = "") -> None:
+        params = [*_jacv_params[:-1], _jacv_params[-1] + extra]
+        pad = " " * (len(name) + 1)
+        for _i in range(0, len(params), 2):
+            _pair = ", ".join(params[_i : _i + 2])
+            _head = f"{name}(" if _i == 0 else pad
+            _tail = ") {" if _i + 2 >= len(params) else ","
             _emit(f"{_head}{_pair}{_tail}")
-        _emit("    memset(Jv_out, 0, N_SPECIES * sizeof(double));")
-        _emit("")
-        if chunk:
-            _emit("    (void)t;")
-            lines.extend(inf_calls)
-        else:
-            _emit("    double dv_dxj, contrib;")
-            for grp in inf_groups:
-                lines.extend(grp)
+
+    def _emit_jacv_tail() -> None:
+        # Zero fixed species
         if fixed_sp:
             _emit("")
             _emit("    /* Zero fixed species */")
@@ -4865,12 +4886,61 @@ def _emit_sens_rhs_body(
         _emit("}")
         _emit("")
 
+    _jacv_args = ", ".join(prm.rsplit(" ", 1)[1].lstrip("*") for prm in _jacv_params)
+    if guarded_jacv_groups is not None and not chunk:
+        # Issue #1939: one body for both J·v, the flag a constant at each call.
+        for ln in (*_ALWAYS_INLINE_C, *_IS_INF_C):
+            _emit(ln)
+        _emit_jacv_head(
+            "static BNGSIM_ALWAYS_INLINE void bngsim_jac_vec_body",
+            ", const int at_infinite_slopes",
+        )
+        _emit("    memset(Jv_out, 0, N_SPECIES * sizeof(double));")
+        _emit("")
+        _emit("    double dv_dxj, contrib;")
+        for grp in body_groups:
+            lines.extend(grp)
+        _emit_jacv_tail()
+        _emit_jacv_head("static void bngsim_jac_vec")
+        _emit(f"    bngsim_jac_vec_body({_jacv_args}, 0);")
+        _emit("}")
+        _emit("")
+    else:
+        _emit_jacv_head("static void bngsim_jac_vec")
+        _emit("    memset(Jv_out, 0, N_SPECIES * sizeof(double));")
+        _emit("")
+        if chunk:
+            _emit("    (void)t;")
+            lines.extend(jacv_call_lines)
+        else:
+            _emit("    double dv_dxj, contrib;")
+            for grp in jacv_groups:
+                lines.extend(grp)
+        _emit_jacv_tail()
+
+    if guarded_jacv_groups is not None:
+        # Issue #1939: J·v with an infinite term at a 0 entry read as 0, for the
+        # calls where bngsim_jac_vec returned a value that is not finite. A cold
+        # path, kept out of the sensitivity RHS that calls it.
+        _emit("/* J * v as bngsim_jac_vec computes it, but an infinite term whose v entry is")
+        _emit("   0 is read as 0: k*sqrt(A) at A = 0 (issue #1939). */")
+        _emit_jacv_head("static BNGSIM_NOINLINE void bngsim_jac_vec_at_infinite_slopes")
+        if chunk:
+            _emit("    memset(Jv_out, 0, N_SPECIES * sizeof(double));")
+            _emit("")
+            _emit("    (void)t;")
+            lines.extend(jacv_inf_call_lines)
+            _emit_jacv_tail()
+        else:
+            _emit(f"    bngsim_jac_vec_body({_jacv_args}, 1);")
+            _emit("}")
+            _emit("")
+
     def _emit_ysdot_loop(indent: str) -> None:
         """``ySdot = Jv + dfdp`` after bngsim_jac_vec. Issue #1939: with a
         guarded J·v, the same loop sums ``Jv[i] - Jv[i]``, 0 for a finite entry
         and NaN for any other (the build has no -ffast-math to fold it), and only
-        a NaN sum calls the guarded J·v, into an array of its own, and sums
-        again."""
+        a NaN sum calls the guarded J·v, into ySdot, and adds dfdp to it."""
         if guarded_jacv_groups is None:
             _emit(f"{indent}for (int i = 0; i < N_SPECIES; ++i) {{")
             _emit(f"{indent}    ySdot[i] = Jv[i] + dfdp[i];")
@@ -4882,14 +4952,13 @@ def _emit_sens_rhs_body(
         _emit(f"{indent}    nonfinite_jv += Jv[i] - Jv[i];")
         _emit(f"{indent}}}")
         _emit(f"{indent}if (nonfinite_jv != nonfinite_jv) {{")
-        # Its own array: with Jv handed to the call, MODEL1112050000's
+        # Into ySdot, not Jv: with Jv handed to the call, MODEL1112050000's
         # sensitivity runs took 13-18% longer though the call never ran (Jv
-        # escapes, so the inlined bngsim_jac_vec keeps it in memory); with
-        # Jv_inf, 2-4%, an off/off control's spread.
-        _emit(f"{indent}    double Jv_inf[N_SPECIES];")
-        _emit(f"{indent}    bngsim_jac_vec_at_infinite_slopes(t, y, p, yS{_jacv_ctx}, Jv_inf);")
+        # escapes, so the inlined bngsim_jac_vec keeps it in memory). Nor a third
+        # array, which would grow the frame the build caps.
+        _emit(f"{indent}    bngsim_jac_vec_at_infinite_slopes(t, y, p, yS{_jacv_ctx}, ySdot);")
         _emit(f"{indent}    for (int i = 0; i < N_SPECIES; ++i) {{")
-        _emit(f"{indent}        ySdot[i] = Jv_inf[i] + dfdp[i];")
+        _emit(f"{indent}        ySdot[i] += dfdp[i];")
         _emit(f"{indent}    }}")
         _emit(f"{indent}}}")
 
@@ -11630,9 +11699,11 @@ def _slope_can_be_infinite(derivative_c: str) -> bool:
 
 
 def _guard_unbounded_slopes(group: list[str]) -> list[str]:
-    """Issue #1939: the copy of a Functional J·v group, whose derivative can be
-    infinite, that ``bngsim_jac_vec_at_infinite_slopes`` runs. Each scatter puts
-    0 in place of a term that is infinite where its ``v`` entry is exactly 0.
+    """Issue #1939: a Functional J·v group, whose derivative can be infinite, as
+    the shared J·v body runs it. Each scatter puts 0 in place of a term that is
+    infinite where its ``v`` entry is exactly 0, when ``at_infinite_slopes`` is
+    set: in ``bngsim_jac_vec_at_infinite_slopes``, not in ``bngsim_jac_vec``,
+    which passes a constant 0 and compiles to the plain product.
 
     ``k*sqrt(Aobs)`` has slope ``k/(2*sqrt(A))``, infinite at A = 0, where a
     sensitivity run starts with every column 0: the product was ``inf * 0`` =
@@ -11654,24 +11725,54 @@ def _guard_unbounded_slopes(group: list[str]) -> list[str]:
         if m is not None:
             indent, row, value_c, col = m.groups()
             line = (
-                f"{indent}Jv_out[{row}] += "
-                f"((v[{col}] == 0.0 && isinf({value_c})) ? 0.0 : ({value_c})) * v[{col}];"
+                f"{indent}Jv_out[{row}] += ((at_infinite_slopes && v[{col}] == 0.0 && "
+                f"bngsim_is_inf({value_c})) ? 0.0 : ({value_c})) * v[{col}];"
             )
         out.append(line)
     return out
 
 
+# Issue #1939: an infinity test without <math.h>. isinf() is a macro there, and
+# the MIR JIT strips the system headers, so it is spelled with arithmetic: x - x
+# is NaN exactly where x is infinite or NaN (the build has no -ffast-math), and
+# x == x is false only for a NaN. Guarded, so every unit that reads it can carry
+# it: a sharded build compiles each block with only the source's preamble.
+_IS_INF_C = (
+    "#ifndef BNGSIM_IS_INF_DEFINED",
+    "#define BNGSIM_IS_INF_DEFINED",
+    "/* isinf(x) without <math.h>, which the MIR JIT strips (issue #1939). */",
+    "static int bngsim_is_inf(double x) { return x - x != x - x && x == x; }",
+    "#endif",
+)
+
+# Issue #1939: the J·v body is written once and inlined into the plain J·v and
+# into the copy that reads an infinite term at a 0 entry as 0. The plain one
+# passes the flag as a constant 0, which the compiler folds away.
+_ALWAYS_INLINE_C = (
+    "#ifndef BNGSIM_ALWAYS_INLINE",
+    "#if defined(__GNUC__) || defined(__clang__)",
+    "#define BNGSIM_ALWAYS_INLINE inline __attribute__((always_inline))",
+    "#elif defined(_MSC_VER)",
+    "#define BNGSIM_ALWAYS_INLINE __forceinline",
+    "#else",
+    "#define BNGSIM_ALWAYS_INLINE",
+    "#endif",
+    "#endif",
+)
+
 # Issue #1939: the output sensitivities' term at a partial that can be infinite.
-# Emitted once ahead of bngsim_codegen_output_sens, which reads it.
-_FINITE_LAW_TERM_C = """\
-/* partial * sens, but 0 where the partial is infinite, the sensitivity exactly
-   0 and the function's own value finite: f = k*sqrt(A) at A = 0 (issue #1939).
-   A NaN partial, or a function that is not finite, keeps the product. */
-static inline double bngsim_finite_law_term(double partial, double sens, double value) {
-    if (sens == 0.0 && isinf(partial) && isfinite(value)) return 0.0;
-    return partial * sens;
-}
-"""
+# Emitted ahead of bngsim_codegen_output_sens where a term reads it.
+_FINITE_LAW_TERM_C = (
+    *_IS_INF_C,
+    "/* partial * sens, but 0 where the partial is infinite, the sensitivity exactly",
+    "   0 and the function's own value finite: f = k*sqrt(A) at A = 0 (issue #1939).",
+    "   A NaN partial, or a function that is not finite, keeps the product. */",
+    "static double bngsim_finite_law_term(double partial, double sens, double value) {",
+    "    if (sens == 0.0 && bngsim_is_inf(partial) && value - value == value - value)",
+    "        return 0.0;",
+    "    return partial * sens;",
+    "}",
+)
 
 
 def _output_sens_term(partial_c: str, sens_c: str, value_c: str) -> str:
@@ -13185,9 +13286,7 @@ def generate_output_sens_from_model(model) -> str | None:
     _emit("}")
     _emit("")
 
-    for ln in _FINITE_LAW_TERM_C.splitlines():
-        _emit(ln)
-    _emit("")
+    _finite_law_term_at = len(lines)
     _emit(
         "BNGSIM_EXPORT int bngsim_codegen_output_sens(double t, const double* y, const double* p,"
     )
@@ -13256,6 +13355,10 @@ def generate_output_sens_from_model(model) -> str | None:
     _emit("    }")
     _emit("    return 0;")
     _emit("}")
+    # Issue #1939: the helper goes in only where a term reads it, so a model
+    # with no such term keeps the source it had.
+    if any("bngsim_finite_law_term(" in ln for ln in lines[_finite_law_term_at:]):
+        lines[_finite_law_term_at:_finite_law_term_at] = [*_FINITE_LAW_TERM_C, ""]
     return "\n".join(lines) + "\n"
 
 

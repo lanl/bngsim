@@ -186,6 +186,11 @@ HEADER_NAMES = (
     "DBL_MIN",
     "DBL_EPSILON",
     "SIZE_MAX",
+    # <math.h> classification macros, which the prelude does not supply: the
+    # generated code spells these tests with arithmetic (issue #1939).
+    "isinf",
+    "isfinite",
+    "isnan",
 )
 
 # Names c2mir can supply from a header it bundles in memory, which the prelude
