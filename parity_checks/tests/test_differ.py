@@ -591,3 +591,184 @@ def test_the_atol_floor_does_not_reopen_the_frozen_engine():
     ref = _molar_trajectory()  # 9.3e-11 of movement: 93 atol at 1e-12
     frozen = np.tile(ref[0], (ref.shape[0], 1))
     assert not _passed(frozen, ref, atol=1e-12)[0]
+
+
+# --------------------------------------------------------------------------- #
+# How many columns the verdict judged (issue #1907)
+# --------------------------------------------------------------------------- #
+def _issue_1907_pair(small_scale=1.0, small_factor=1.0):
+    """The issue's model: a species at 1e6 sets the file-wide scale, and one at 1e2
+    (times ``small_scale``) is copied by the engine times ``small_factor``."""
+    t = np.linspace(0.0, 100.0, 101)[:, None]
+    big = 1e6 * (1.0 - np.exp(-t / 10.0))
+    small = small_scale * 1e2 * (1.0 - np.exp(-t / 20.0))
+    return np.hstack([big, small_factor * small]), np.hstack([big, small])
+
+
+@pytest.mark.parametrize(
+    "label, small_scale, small_factor, passed, judged",
+    [
+        # The small species peaks at 1e2*(1 - e^-5) = 99.3 (105.3 at 6% off), under
+        # SIGNIF_FLOOR * 1e6*(1 - e^-10) = 1.0e3, and its range (the same 99.3 or
+        # 105.3, from 0) is under 1e-3 of the large species' range (1.0e6): neither
+        # gate holds it to its size, so 6% off and frozen both pass on 1 of 2.
+        ("6% off", 1.0, 1.06, True, 1),
+        ("never moves", 1.0, 0.0, True, 1),
+        # At 1e4 times the size it peaks at 9.9e5, past the floor: judged, and 6%
+        # off is past HARD_REL_CEILING (5%) of its peak, so it fails.
+        ("control", 1e4, 1.06, False, 2),
+    ],
+)
+def test_the_verdict_says_how_many_columns_it_judged(
+    label, small_scale, small_factor, passed, judged
+):
+    """Issue #1907's reproduction: a PASS that held only the large species to its
+    size says so, where before it read like one over both."""
+    a, b = _issue_1907_pair(small_scale, small_factor)
+    v = differ.deterministic_verdict(a, b, atol=1e-9)
+    assert v["passed"] is passed
+    assert v["n_cols"] == 2
+    assert v["n_cols_judged"] == judged
+
+
+def test_a_column_is_judged_by_its_size_or_by_its_movement():
+    """Each gate counts on its own. A reservoir held at 1e6 never moves (range 0)
+    but is the file-wide peak, so its size judges it; a species rising from 0 to
+    1e2*(1 - e^-5) = 99.3 is under 1e-3 of that peak but is the only column that
+    moves, so its range (99.3, past 1e-3 of the largest range, its own) judges it.
+    Two of two, and the count is a real one: 6% off on the moving species is
+    5.96 against a range of 105.3 (the engine's), 0.057 of it, past MOVE_CEILING
+    (1e-2), and fails."""
+    t = np.linspace(0.0, 100.0, 101)[:, None]
+    reservoir = np.full_like(t, 1e6)
+    rising = 1e2 * (1.0 - np.exp(-t / 20.0))
+    ref = np.hstack([reservoir, rising])
+    ok, v = _passed(ref.copy(), ref)
+    assert ok
+    assert (v["n_cols"], v["n_cols_judged"]) == (2, 2)
+    ok, v = _passed(np.hstack([reservoir, 1.06 * rising]), ref)
+    assert not ok
+    assert (v["n_cols"], v["n_cols_judged"]) == (2, 2)
+
+
+def test_the_row_comment_says_how_many_species_were_judged():
+    """``ode_row_comment`` (the rr, amici and copasi rows) gives the count after
+    the movement number. On the issue's 6% off: the small species fails 100 of its
+    101 points (all but t = 0, where both are 0), all forgiven as under the
+    floor, of 2 * 101 = 202 cells, and nothing is held to its movement."""
+    a, b = _issue_1907_pair(small_factor=1.06)
+    comment = differ.ode_row_comment(differ.deterministic_verdict(a, b, atol=1e-9), 2)
+    assert comment == (
+        "2 sp; fail 100/202 (hard 0, soft 0, forgiven 0); err/movement 0.0e+00; judged 1/2 sp"
+    )
+
+
+def test_the_bng_ode_comment_does_not_claim_species_it_did_not_judge(monkeypatch):
+    """bng_parity's PASS comment said "across all N species" whatever the verdict
+    held to its size. On the issue's 6% off it names the 1 of 2 it judged; on a
+    run that judges both, it keeps the old sentence."""
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.parent / "bng_parity"))
+    import bng_ode_run as bor
+
+    a, b = _issue_1907_pair(small_factor=1.06)
+    comment = bor._ode_comment(differ.deterministic_verdict(a, b, atol=1e-9), 2, multiseg=False)
+    assert comment == (
+        "Matches run_network within tolerance on the 1 of 2 species large enough to "
+        "judge, full trajectory; the rest (1) are under 0.001 of the largest species' "
+        "peak and move by under 0.0001 of their own peak or under 0.001 of the largest "
+        "movement, and were checked only for a non-finite value; worst error 0.0e+00 of "
+        "a species' movement."
+    )
+    a, b = _issue_1907_pair(small_scale=1e4)
+    comment = bor._ode_comment(differ.deterministic_verdict(a, b, atol=1e-9), 2, multiseg=False)
+    assert comment.startswith("Matches run_network within tolerance across all 2 species, ")
+
+
+def _five_columns():
+    """t on [0, 1], file peak 1e6, largest range 10:
+
+    reservoir  constant 1e6  peak 1e6, the file peak: judged by size. Range 0.
+    fast       10 t          peak 1e-5 of the file peak; range 10, the largest:
+                             judged by movement.
+    slow       t             peak 1e-6; range 1 = 0.1 of 10: judged by movement.
+    creep      0.005 t       peak 5e-9; range 5e-4 of 10: neither.
+    flat       constant 2    peak 2e-6; range 0: neither.
+
+    Judged: 3 of 5, one by size alone and two by movement alone."""
+    t = np.linspace(0.0, 1.0, 11)
+    return np.column_stack([np.full_like(t, 1e6), 10.0 * t, t, 0.005 * t, np.full_like(t, 2.0)])
+
+
+def test_the_judged_count_is_the_datas_whatever_is_forgiven():
+    """The count says which columns could fail, not what was forgiven. Frozen at
+    0, ``slow`` is off by its whole range (1, 0.1 of the largest) and fails; a
+    mask over every cell, or an atol of 1 (so 10 atol covers every difference of
+    ``slow``), forgives it. The count is 3 of 5 in all three."""
+    ref = _five_columns()
+    eng = ref.copy()
+    eng[:, 2] = 0.0
+    ok, v = _passed(eng, ref)
+    assert not ok
+    assert (v["n_cols_judged"], v["n_cols"]) == (3, 5)
+    for kw in ({"forgive_mask": np.ones(ref.shape, bool)}, {"atol": 1.0}):
+        ok, v = _passed(eng, ref, **kw)
+        assert ok, kw
+        assert (v["n_cols_judged"], v["n_cols"]) == (3, 5), kw
+
+
+@pytest.mark.parametrize("small, judged", [(0.5, 1), (2.0, 2)])
+def test_the_size_floor_brackets_the_count(small, judged):
+    """Two constant columns, so nothing moves and only size can judge: the one at
+    1000 (the file peak) always, the other only past SIGNIF_FLOOR of it, 1.0.
+    0.5 is under it and 2.0 over it."""
+    x = np.tile([1000.0, small], (5, 1))
+    ok, v = _passed(x, x.copy())
+    assert ok and v["no_signal"]
+    assert (v["n_cols_judged"], v["n_cols"]) == (judged, 2)
+
+
+@pytest.mark.parametrize("module", ["rr_run", "amici_run", "copasi_run"])
+def test_each_runners_row_says_how_many_species_were_judged(module, monkeypatch):
+    """The rr, AMICI and COPASI rows come from ``ode_row_comment``: on the issue's
+    6% off they pass and say 1 of 2 (see
+    ``test_the_verdict_says_how_many_columns_it_judged``)."""
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.parent / "copasi_parity"))
+    runner = pytest.importorskip(module)
+    a, b = _issue_1907_pair(small_factor=1.06)
+    t = np.linspace(0.0, 100.0, 101)
+    status, _value, comment = runner._compare_ode(
+        (t, a, ["big", "small"]), (t, b, ["big", "small"]), atol=1e-9
+    )[:3]
+    assert status == "pass"
+    assert "; judged 1/2 sp" in comment
+
+
+def test_a_column_that_barely_moves_beside_its_own_peak_is_not_judged(monkeypatch):
+    """Movement judges a column only if it moves, its range past REL_TOL (1e-4) of
+    its own peak, as well as past SIGNIF_FLOOR of the largest movement. A + B <->
+    C beside a pool at 1e9: C rises by 5(1 - e^-5) = 4.966, B falls by as much, and
+    A, at 1e5, falls by as much too, the largest movement of all, but that is
+    5.0e-5 of its own peak, so it does not move; at 1e-4 of the pool it is under
+    the size floor too. The pool (size), B and C (movement) are judged: 3 of 4.
+    6% off on A passes, and bng_parity's line says A moves by under 1e-4 of its
+    own peak, not that it moves by under 1e-3 of the largest movement."""
+    from pathlib import Path
+
+    t = np.linspace(0.0, 1.0, 11)[:, None]
+    c = 5.0 * (1.0 - np.exp(-5.0 * t))
+    ref = np.hstack([np.full_like(t, 1e9), 1e5 - c, 5.0 - c + 1e-3, c])
+    eng = ref.copy()
+    eng[:, 1] *= 1.06
+    ok, v = _passed(eng, ref)
+    assert ok
+    assert (v["n_cols_judged"], v["n_cols"]) == (3, 4)
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.parent / "bng_parity"))
+    import bng_ode_run as bor
+
+    assert "move by under 0.0001 of their own peak or under 0.001 of the largest" in (
+        bor._ode_comment(v, 4, multiseg=False)
+    )
