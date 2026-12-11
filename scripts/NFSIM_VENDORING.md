@@ -330,7 +330,14 @@ laws NFsim cannot run, in `python/bngsim/_network_free_checks.py`
 (`refuse_nfsim_rate_laws`). A Michaelis-Menten rule with a reactant counted once per
 complex (a whole-complex deletion or MatchOnce) whose complex may hold two
 matches is refused there too: the law is not linear in its counts, so the
-thinning above cannot correct it (GH #1525). Arrhenius (energy-based) rules are refused because
+thinning above cannot correct it (GH #1525). A rule whose rate is a local function
+(or a product of two) read on one reactant, beside a reactant the rule does not
+change whose pattern may match a complex twice, is refused as well: NFsim counts
+that reactant once per match (RuleWorld/nfsim#156, GH #1955). When a refresh
+brings in the upstream fix, `test_what_the_refusal_keeps_out` in
+`test_nfsim_local_function_context_reactant.py` fails; drop
+`local_functions_beside_a_context_reactant` from `refuse_nfsim_rate_laws` then,
+and move its fixture's pools into the test of what runs. Arrhenius (energy-based) rules are refused because
 NFsim's energy-rule expansion divides by an `RT` BioNetGen does not apply and
 gets one-way and state-change rules wrong (RuleWorld/nfsim#102); when a refresh
 brings in the upstream fix, drop that half and test NFsim against the generated

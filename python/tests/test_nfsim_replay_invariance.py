@@ -46,9 +46,11 @@ N_POINTS = 51
 GRID = np.linspace(0.0, T_END, N_POINTS)
 SEED = 1
 
-# Fixtures that ran to T_END when this file was written (GH #519): 81 of 130.
-# 33 are refused when the session is made, and 16 stop with an error.
-FIXTURES_THAT_RUN = 81
+# Fixtures that run to T_END (GH #519): 81 of 130 when this file was written,
+# 82 of 133 with #1955's fixtures.
+# Of the 51 that do not, 34 are refused when the session is made and 17 stop
+# with an error.
+FIXTURES_THAT_RUN = 82
 
 
 def _observables(result) -> np.ndarray:

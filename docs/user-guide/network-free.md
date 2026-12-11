@@ -243,6 +243,23 @@ An enzyme-side symmetry needs no factor: BNG2.pl writes 1 there.
 multi-subunit scaffold, is counted once per complex, not once per way it
 matches inside that complex.
 
+NFsim loses that count for one shape of rule: a rate that is a local function
+read on one reactant, beside a second reactant the rule does not modify. It
+counts the second reactant once per match, so
+`%x:A(s~0) + E(d!1).E(d!1) -> A(s~1) + E(d!1).E(d!1) f(x)` runs at 2k on
+homodimers and at 3k on a ring of three, with no error. `nf` refuses such a rule
+unless the second reactant's pattern can match a complex only once: it is the
+whole complex, with every component some bond in the model touches listed free
+or on a bond inside the pattern, its molecules are of different types, and no
+type has two components of one name (`F(d!1).G(d!1)`, or one free molecule
+`E(d)`). The check reads the pattern and the molecule types, so it also refuses
+a pattern such as `F(d!+)` in a model where `F` only ever binds one `G`. A
+product of two local functions beside a third, unmodified reactant is refused
+the same way. The rule runs on `nf` with an elementary rate or with the function
+read on the second reactant. `rm` counted the second reactant once per complex
+on the two-reactant rules measured (homodimers, a ring of three, `E(d!+)`); it
+refuses a function rate on three reactants.
+
 **A local function tagged on a molecule the rule does not change.** BioNetGen's
 network makes one reaction for each place a rule acts, meaning each set of
 molecules the rule changes, however many ways the rest of the pattern matches
