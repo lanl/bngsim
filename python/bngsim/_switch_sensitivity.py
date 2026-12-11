@@ -977,6 +977,16 @@ def _clock_free(text: str, clock_symbols: AbstractSet[str]) -> bool:
     return not any(_clock_symbol_sub(text, c, "\x00") != text for c in clock_symbols)
 
 
+def _too_many_branches_to_simplify(expr) -> bool:
+    """True when a ``sp.simplify`` of *expr* would fold more ``if()`` branches
+    than ``PIECEWISE_SIMPLIFY_MAX_BRANCHES`` (issue #2281): simplify folds every
+    combination of them, and a count of 52 ``if()``s never returns."""
+    from bngsim._jacobian import PIECEWISE_SIMPLIFY_MAX_BRANCHES, piecewise_fold_branches
+
+    limit = PIECEWISE_SIMPLIFY_MAX_BRANCHES
+    return piecewise_fold_branches(expr, limit) > limit
+
+
 def _clock_solve_residual(atom: str, clock_symbols: AbstractSet[str]) -> tuple[str, str] | None:
     """``(clock_symbol, residual)`` for a relational atom that compares exactly
     one clock against something reading no clock back — else ``None``.
@@ -1085,10 +1095,19 @@ def _clock_affine_threshold(atom: str, clock_symbols: AbstractSet[str]) -> tuple
         t = sp.Symbol(_CLOCK_SOLVE_SYMBOL)
         if t not in expr.free_symbols:
             return None
+        if any(t in c.free_symbols for pw in expr.atoms(sp.Piecewise) for _, c in pw.args):
+            # A step in the clock is not affine in it: its derivative is 0 on each
+            # side, so -b/a still reads the clock, declined below after a simplify
+            # that folds every if() in it (seconds at 4 if()s, issue #2281). The
+            # clock in a branch's value only, if(u > 0, t - tau, t), still solves.
+            return None
         a = sp.diff(expr, t)
         if t in a.free_symbols or a == 0:
             return None  # not linear in the clock, or no crossing
-        threshold = sp.simplify(-(expr - a * t) / a)
+        solved = -(expr - a * t) / a
+        if _too_many_branches_to_simplify(solved):
+            return None
+        threshold = sp.simplify(solved)
         if t in threshold.free_symbols:  # pragma: no cover - implied by linearity
             return None
         text = dealias(str(threshold).replace("**", "^"))
@@ -1164,6 +1183,8 @@ def _clock_monomial_threshold(
         if degree < 2 or t in coeff.free_symbols or coeff == 0:
             return None  # degree 1 is the affine solve's; 0 cannot reach here
         # c·t^n + const = 0  ⇒  t = (−const/c)^(1/n), the principal positive root.
+        if _too_many_branches_to_simplify(-const / coeff):
+            return None
         root = sp.simplify(sp.root(sp.simplify(-const / coeff), int(degree)))
         if t in root.free_symbols:  # pragma: no cover - implied by the single term
             return None
@@ -1249,6 +1270,8 @@ def _clock_quadratic_thresholds(
         if poly.degree() != 2:
             return None
         a, b, c = poly.all_coeffs()
+        if _too_many_branches_to_simplify(b * b - 4 * a * c):
+            return None
         # A coefficient reading the clock back cannot happen for a Poly in t;
         # a leading coefficient that is a literal zero would not be degree 2.
         disc = sp.simplify(b * b - 4 * a * c)
@@ -1764,6 +1787,8 @@ def _clock_periodic_schedule(
         # rest of the recognizer has one step function to reason about.
         expr = expr.replace(sp.ceiling, lambda x: -sp.floor(-x))
         if t not in expr.free_symbols:
+            return None
+        if _too_many_branches_to_simplify(expr):
             return None
         steps = {f for f in expr.atoms(sp.floor) if t in f.free_symbols}
         if len(steps) != 1:
@@ -7313,6 +7338,11 @@ def _periodic_shape(flat, params, constants, scope) -> tuple | None:
         return _shape_of(expr, t, values)
     # Each branch a shape of its own, kept where its guard selects it: the
     # crossings at a guard's own edges are the guard's, a condition of its own.
+    from bngsim._jacobian import PIECEWISE_SHAPE_MAX_BRANCHES, piecewise_fold_branches
+
+    limit = PIECEWISE_SHAPE_MAX_BRANCHES
+    if piecewise_fold_branches(expr, limit) > limit:
+        return None  # the fold takes every combination of the if()s' branches
     folded = sp.piecewise_fold(expr)
     if not isinstance(folded, sp.Piecewise):
         return None

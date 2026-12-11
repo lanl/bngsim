@@ -54,6 +54,7 @@ from bngsim._expr_sympy import (
     SYMPY_FUNC_TO_C,
     SYMPY_FUNC_TO_EXPRTK,
     TIME_SYM,
+    NoSymPyForm,
     emit_sympy_c,
     emit_sympy_exprtk,
     parse_to_sympy,
@@ -501,6 +502,152 @@ _EMPTY_CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(\s*\)")
 # ─── SymPy helper constructors used by bngsim._expr_sympy ──────────────────
 
 
+#: The most branches :func:`piecewise_fold_branches` lets ``piecewise_fold`` build
+#: in the parse of an ``if()`` condition. The fold of a sum or product takes every
+#: combination of its terms' branches, so ``if(t > a, 1, 0) + if(t > b, 1, 0) +
+#: ...`` over 52 terms is 2^52 branches and never returns (BIOMD0000000988), and
+#: each branch's condition is simplified as it is built: 0.3 s at 64 branches.
+PIECEWISE_FOLD_MAX_BRANCHES = 64
+
+#: The same for a ``sp.simplify`` of a solved clock threshold, which folds too
+#: and costs far more a branch: 0.27 s at 16 branches, 18 s at 64.
+PIECEWISE_SIMPLIFY_MAX_BRANCHES = 16
+
+#: The same for the periodic-shape fold of a residual over time guards, whose
+#: branches are cheap: 0.3 s at 256, as is counting them.
+PIECEWISE_SHAPE_MAX_BRANCHES = 256
+
+
+def piecewise_fold_branches(expr, limit: int | None = None) -> int:
+    """How many branches ``piecewise_fold(expr)`` keeps, or ``limit + 1`` past
+    ``limit`` (``PIECEWISE_FOLD_MAX_BRANCHES`` when not given, read at the call),
+    or past what it may build on the way.
+
+    Folds the conditions only, with a placeholder value per branch, as sympy
+    folds: a ``Piecewise``'s branches are its values' branches, each under its
+    own condition too; any other node's are every combination of its
+    arguments', where a sum or product first merges its ``Piecewise`` terms
+    that have the same conditions. After each combination the conditions are
+    built into a ``Piecewise``, which drops a branch whose conditions cannot
+    hold together (``T < 4`` and ``T >= 4``) as the fold's does, so a chain of
+    thresholds on one variable counts what it folds to, not the product of its
+    terms. sympy prunes once, at the end, so the count can differ from what it
+    keeps by a few in ten either way.
+
+    sympy builds every combination before it prunes, so a node whose arguments'
+    counts multiply past ``16 * limit`` is past the limit whatever it would
+    keep: ``k1*s + k2*s + ...`` over one switch ``s`` keeps 2 branches and
+    builds 2^n. That bounds this count's own cost too. Walked without a Python
+    frame per level: an ``if()`` chain can be 1000 links deep (issue #1814)."""
+    import sympy as sp
+
+    if limit is None:
+        limit = PIECEWISE_FOLD_MAX_BRANCHES
+    if not isinstance(expr, sp.Basic) or not expr.has(sp.Piecewise):
+        return 1
+    over = None  # past the limit
+    budget = 16 * limit  # the most branches a fold may build before it prunes
+    single = (sp.true,)
+
+    def prune(conds):
+        if len(conds) == 1:
+            return tuple(conds)
+        built = sp.Piecewise(*[(sp.Dummy(), c) for c in conds])
+        if not isinstance(built, sp.Piecewise):
+            return single
+        return tuple(pair.cond for pair in built.args)
+
+    def combine(left, right):
+        if left == single:
+            return right
+        if right == single:
+            return left
+        out = prune([sp.And(a, b) for a in left for b in right])
+        return out if len(out) <= limit else over
+
+    memo: dict = {}
+    stack: list = [(expr, False)]
+    while stack:
+        e, ready = stack.pop()
+        if e in memo:
+            continue
+        if isinstance(e, sp.Piecewise):
+            children = [x for pair in e.args for x in pair.args]
+        else:
+            children = list(e.args)
+        if not ready:
+            stack.append((e, True))
+            stack.extend((a, False) for a in children if a not in memo)
+            continue
+        result: tuple | None = single
+        if isinstance(e, sp.Piecewise):
+            conds: list = []
+            for value, cond in e.args:
+                value_sk, cond_sk = memo[value], memo[cond]
+                if value_sk is over or cond_sk is over:
+                    result = over
+                    break
+                both = combine(value_sk, cond_sk)
+                if both is over:
+                    result = over
+                    break
+                conds.extend(sp.And(c, cond) for c in both)
+                if len(conds) > budget:
+                    result = over
+                    break
+            else:
+                result = prune(conds) if conds else single
+                if len(result) > limit:
+                    result = over
+        else:
+            args = list(e.args)
+            if e.is_Add or (e.is_Mul and e.is_commutative):
+                # sympy merges Piecewise terms with the same conditions first
+                seen: set = set()
+                merged = []
+                for a in args:
+                    if isinstance(a, sp.Piecewise):
+                        key = tuple(pair.cond for pair in a.args)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                    merged.append(a)
+                args = merged
+            sketches = [memo[a] for a in args]
+            built = 1
+            for sk in sketches:
+                built = budget + 1 if sk is over else built * len(sk)
+                if built > budget:
+                    result = over
+                    break
+            else:
+                for sk in sketches:
+                    result = combine(result, sk)
+                    if result is over:
+                        break
+        memo[e] = result
+    got = memo[expr]
+    return limit + 1 if got is over else len(got)
+
+
+def xreplace_within_the_fold_cap(expr, subs: dict):
+    """``expr.xreplace(subs)``, or ``None`` where that would fold an ``if()``
+    past ``PIECEWISE_FOLD_MAX_BRANCHES``. An ``if()`` put into a condition is
+    folded there by sympy itself (``ExprCondPair``), past the parse's guard, so
+    each condition that would take one is counted first (issue #2281)."""
+    import sympy as sp
+
+    selections = {s for s, v in subs.items() if isinstance(v, sp.Basic) and v.has(sp.Piecewise)}
+    if selections:
+        for pw in expr.atoms(sp.Piecewise):
+            for _, cond in pw.args:
+                if cond.free_symbols & selections and (
+                    piecewise_fold_branches(cond.xreplace(subs)) > PIECEWISE_FOLD_MAX_BRANCHES
+                ):
+                    return None
+    return expr.xreplace(subs)
+
+
 _piecewise_of_if_cache: dict = {}
 
 
@@ -552,6 +699,12 @@ def _piecewise_of_if(sp):
         return cond.xreplace({r: r.canonical for r in cond.atoms(Relational)})
 
     def _without_piecewise(cond):
+        # sympy folds the condition itself if this hands it back, so a fold too
+        # large to build declines the whole form instead.
+        if piecewise_fold_branches(cond) > PIECEWISE_FOLD_MAX_BRANCHES:
+            raise NoSymPyForm(
+                f"a condition whose if() fold has more than {PIECEWISE_FOLD_MAX_BRANCHES} branches"
+            )
         folded = piecewise_fold(cond)
         if not isinstance(folded, sp.Piecewise):
             return folded
@@ -719,7 +872,7 @@ def _compact_inlined(expr: str, func_map: dict[str, str]) -> str | None:
             if built[name] is None:
                 return None
             subs[symbol_of(name)] = built[name]
-        return sym.xreplace(subs) if subs else sym
+        return xreplace_within_the_fold_cap(sym, subs) if subs else sym
 
     try:
         top = parsed(expr)
