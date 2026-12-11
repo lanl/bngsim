@@ -518,6 +518,30 @@ PIECEWISE_SIMPLIFY_MAX_BRANCHES = 16
 PIECEWISE_SHAPE_MAX_BRANCHES = 256
 
 
+def has_piecewise(expr) -> bool:
+    """``expr.has(sp.Piecewise)``, each shared node walked once. sympy's
+    ``has`` walks a node once per path to it, and a function written into
+    another by reference is shared: a diamond of rules (``r_i := sin(r_{i-1})
+    + cos(r_{i-2})``) has a number of paths exponential in its depth, and the
+    fold cap's check of each inlined value took 0.13 s at 30 rules and 0.74 s
+    at 36, growing 1.6x a rule (issue #1255's model; under 15 ms before)."""
+    import sympy as sp
+
+    if isinstance(expr, sp.Piecewise):
+        return True
+    seen: set = set()
+    stack = [expr]
+    while stack:
+        for a in stack.pop().args:
+            if a in seen:
+                continue
+            if isinstance(a, sp.Piecewise):
+                return True
+            seen.add(a)
+            stack.append(a)
+    return False
+
+
 def piecewise_fold_branches(expr, limit: int | None = None) -> int:
     """How many branches ``piecewise_fold(expr)`` keeps, or ``limit + 1`` past
     ``limit`` (``PIECEWISE_FOLD_MAX_BRANCHES`` when not given, read at the call),
@@ -543,7 +567,7 @@ def piecewise_fold_branches(expr, limit: int | None = None) -> int:
 
     if limit is None:
         limit = PIECEWISE_FOLD_MAX_BRANCHES
-    if not isinstance(expr, sp.Basic) or not expr.has(sp.Piecewise):
+    if not isinstance(expr, sp.Basic) or not has_piecewise(expr):
         return 1
     over = None  # past the limit
     budget = 16 * limit  # the most branches a fold may build before it prunes
@@ -637,7 +661,7 @@ def xreplace_within_the_fold_cap(expr, subs: dict):
     each condition that would take one is counted first (issue #2281)."""
     import sympy as sp
 
-    selections = {s for s, v in subs.items() if isinstance(v, sp.Basic) and v.has(sp.Piecewise)}
+    selections = {s for s, v in subs.items() if isinstance(v, sp.Basic) and has_piecewise(v)}
     if selections:
         for pw in expr.atoms(sp.Piecewise):
             for _, cond in pw.args:
