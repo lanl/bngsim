@@ -297,19 +297,19 @@ def test_newton_does_not_label_the_unstable_root_stable(tmp_path, law):
 
 @pytest.mark.parametrize("law", ["Vmax*sqrt(Sobs*Sobs)", "Vmax*abs(Sobs)"])
 def test_newton_does_not_certify_a_root_on_a_kink(tmp_path, monkeypatch, law):
-    """A root where a law changes branch is not called stable off the slope at the tie.
+    """A root where a law changes branch is read from the side S can step to.
 
     Oracle: both laws are Vmax*|S|, with slope +1 above 0 and -1 below, so at
     (S, Y) = (0, 2) the Jacobian is [[1, 0], [0, -1]] from above (an
     eigenvalue of 1: S grows from any S > 0) and [[-3, 0], [0, -1]] from
-    below. The matrix at the tie takes abs'(0) = 0 (issue #507) and is
-    [[-1, 0], [0, -1]], whose eigenvalues called the root ``"stable"`` before
-    the fix. No one matrix decides whether the system rests there, and the
-    certificate declines: ``"undetermined"``, with no spectrum. The closed
-    form, which reads ``abs`` with no side, is declined here so that both laws
-    go through the dual numbers. Tolerance: the model starts on the root,
-    which is exact in doubles, so 1e-12 leaves room only for the rounding of a
-    polishing step.
+    below. S cannot step below 0, so the matrix from above is the root's:
+    ``"unstable"``, eigenvalues 1 and -1. The matrix at the tie takes
+    abs'(0) = 0 (issue #507) and is [[-1, 0], [0, -1]], whose eigenvalues
+    called the root ``"stable"`` before the fix. The closed form, which reads
+    ``abs`` with no side, is declined here so that both laws go through the
+    dual numbers. Tolerance: the model starts on the root, which is exact in
+    doubles, so 1e-12 leaves room only for the rounding of a polishing step
+    and of the eigensolver on a triangular matrix of exact entries.
     """
     monkeypatch.setenv("BNGSIM_ANALYTICAL_FUNCTIONAL_JAC", "0")
     ss = bngsim.Simulator(_load(tmp_path, REPRO.format(law=law)), method="ode").steady_state(
@@ -317,22 +317,25 @@ def test_newton_does_not_certify_a_root_on_a_kink(tmp_path, monkeypatch, law):
     )
     assert ss.converged
     np.testing.assert_allclose(ss.concentrations, [0.0, Y0], rtol=0.0, atol=1e-12)
-    assert ss.root_stability == "undetermined"
-    assert ss.eigenvalues.shape == (0,)
+    assert ss.root_stability == "unstable"
+    np.testing.assert_allclose(
+        sorted(np.real(ss.eigenvalues)), [-KDY, Y0 * VMAX - KDEG], rtol=0.0, atol=1e-12
+    )
 
 
 @pytest.mark.parametrize("law", KINK_BESIDE_A_ZERO)
 def test_newton_does_not_certify_a_kink_beside_a_term_at_zero(tmp_path, monkeypatch, law):
-    """|S| beside a term that is 0 all along S leaves the root undetermined.
+    """|S| beside a term that is 0 all along S is read from above, as |S| is.
 
     Oracle: at T = 0 both laws are Vmax*|S|, so at (S, Y, T) = (0, 2, 0) the S
     entry is Y*1 - kdeg = 1 from above (S grows from any S > 0) and
     Y*(-1) - kdeg = -3 from below, the one-sided quotients of ``Model.rhs``
-    (test_kink_written_as_a_root_of_a_square_is_a_tie). The two sides give
-    different verdicts, so the certificate declines, as for
-    ``Vmax*sqrt(Sobs*Sobs)``. Before, the S entry read -1 from both sides and
-    newton called the root ``"stable"``. The closed form is declined so that
-    the law goes through the dual numbers. Tolerance: as in
+    (test_kink_written_as_a_root_of_a_square_is_a_tie). S and T are at 0 and
+    cannot step below it, so the matrix from above is the root's, as for
+    ``Vmax*sqrt(Sobs*Sobs)``: ``"unstable"``, with an eigenvalue of 1. Before,
+    the S entry read -1 from both sides and newton called the root
+    ``"stable"``. The closed form is declined so that the law goes through the
+    dual numbers. Tolerance: as in
     test_newton_does_not_certify_a_root_on_a_kink, the model starts on the
     root.
     """
@@ -340,8 +343,8 @@ def test_newton_does_not_certify_a_kink_beside_a_term_at_zero(tmp_path, monkeypa
     ss = bngsim.Simulator(_model(tmp_path, law), method="ode").steady_state(method="newton")
     assert ss.converged
     np.testing.assert_allclose(ss.concentrations, [0.0, Y0, 0.0], rtol=0.0, atol=1e-12)
-    assert ss.root_stability == "undetermined"
-    assert ss.eigenvalues.shape == (0,)
+    assert ss.root_stability == "unstable"
+    assert np.real(ss.eigenvalues[0]) == pytest.approx(Y0 * VMAX - KDEG, abs=1e-12)
 
 
 def test_newton_certifies_a_root_on_a_tie_whose_sides_agree(tmp_path, monkeypatch):
@@ -715,6 +718,15 @@ ZERO_AND_POLE_LAWS = sorted(FINITE_SLOPES) + [
     "Vmax*Sobs/Tobs",
     "Vmax*Sobs/(Sobs + Tobs)",
     "Vmax*hypot(Sobs, Tobs)",
+    # T held at 0 times or over a value whose slope in S is infinite or no
+    # number: 0 all along S (operator* and operator/ in dual.hpp). acosh at 1
+    # and asin at 1 begin no leading term; their product's derivative is
+    # noted for being no number.
+    "Tobs*(Vmax/(1 + (K/Sobs)^a))",
+    "Tobs/(1 + Vmax/(1 + (K/Sobs)^a))",
+    "(Sobs^(-a))^(-1)/(Tobs^(-1))",
+    "Tobs*asin(Sobs)",
+    "Tobs/(2 + acosh(Sobs + 1))",
 ]
 
 
@@ -870,3 +882,394 @@ def test_a_note_in_one_thread_runs_nothing_again_in_another(tmp_path):
         other.join()
     assert noting._core.dual_lead_evaluations() > 1  # it ran alongside
     assert quiet._core.dual_lead_evaluations() == 0
+
+
+# ─── Slopes formed from leading terms, and kinks met on a side ───────────────
+
+STATE = np.array([0.0, Y0, 0.0])  # (S, Y, T) of NET at s0 = 0
+
+
+def _side_slope(model, side):
+    """f'(0) from one side by dual numbers: (dS'/dS + kdeg)/Y."""
+    got = model._core.fill_dense_dual_jacobian(0.0, STATE, side)
+    assert got is not None
+    return (np.asarray(got[0], dtype=float)[0, 0] + KDEG) / Y0
+
+
+def _rhs_slope(model, sign, step=1e-7):
+    """f'(0) from one side by a quotient of ``Model.rhs``: no dual numbers."""
+    moved = STATE.copy()
+    moved[0] += sign * step
+    quotient = (np.asarray(model.rhs(moved)) - np.asarray(model.rhs(STATE)))[0] / (sign * step)
+    return (quotient + KDEG) / Y0
+
+
+# law -> f'(0), the same from both sides, by hand.
+FORMED_SLOPES = {
+    # Vmax*S/(K + S) - Vmax*S/K = -Vmax*S^2/(K*(K + S)): the two leading terms,
+    # each (Vmax/K)*S, cancel, and what is left is of order 2. f'(0) = 0.
+    "Vmax/(1 + K/Sobs) - Vmax*Sobs/K": 0.0,
+    # exp(S/(K + S)) - 1, a zero that holds a leading term read by exp as a
+    # plain derivative: f'(0) = 1/K = 2.
+    "Vmax*(exp(1/(1 + K/Sobs)) - 1)": 1.0 / K,
+    # Vmax*(1 - S)*S/(S^2 + K), a divisor that is a zero plus a pole:
+    # f'(0) = Vmax/K = 2.
+    "Vmax*(1 - Sobs)/(Sobs + K/Sobs)": VMAX / K,
+    # sin(1/K)*S/(1 + S^2): f'(0) = sin(1/K) = sin(2).
+    "Vmax*sin(1/K)/(1/Sobs + Sobs)": float(np.sin(1.0 / K)),
+    # The negative of the issue's first law: f'(0) = -Vmax/K = -2.
+    "-(Vmax/(1 + K/Sobs))": -VMAX / K,
+}
+
+# law -> (f'(0+), f'(0-)), by hand. At the state abs and if() give a zero that
+# does not move under the pole or the fold (abs'(0) = 0, if() takes its else).
+KINKS_MET_ON_A_SIDE = {
+    # Vmax*|S|/(K + |S|): +-Vmax/K.
+    "Vmax/(1 + K/abs(Sobs))": (VMAX / K, -VMAX / K),
+    # Vmax*S/(K + S) above 0, and 0 below.
+    "if(Sobs > 0, Vmax/(1 + K/Sobs), 0)": (VMAX / K, 0.0),
+    # The same through max: K/max(S, 0) is K/0 = inf below 0, and Vmax over it 0.
+    "Vmax/(1 + K/max(Sobs, 0))": (VMAX / K, 0.0),
+    # Vmax*((2^h*|S|)^h)^(1/h) = Vmax*2^h*|S|: +-2^1.5.
+    "Vmax*((2^h*abs(Sobs))^h)^(1/h)": (2.0**1.5, -(2.0**1.5)),
+}
+
+
+@pytest.mark.parametrize("law", sorted(FORMED_SLOPES))
+def test_slope_at_zero_of_a_law_formed_from_leading_terms(tmp_path, law):
+    """The dual-number slope at S = 0 is the law's, from both sides and at the state.
+
+    Oracle: f'(0) by hand (FORMED_SLOPES, from each law's closed form), and
+    the quotient of ``Model.rhs`` from above, which uses no dual number.
+
+    Tolerance: the hand value to 1e-12, a few roundings of entries of order 1.
+    The quotient's step is 1e-7 beside second derivatives of order 1 to 10, so
+    it is good to about 1e-6; it is compared at 1e-5.
+    """
+    model = _model(tmp_path, law)
+    want = FORMED_SLOPES[law]
+    assert _rhs_slope(model, 1.0) == pytest.approx(want, abs=1e-5)
+    for side in (0, 1, -1):
+        assert _side_slope(model, side) == pytest.approx(want, abs=1e-12), side
+    jac = model.jacobian(STATE)
+    assert (np.asarray(jac, dtype=float)[0, 0] + KDEG) / Y0 == pytest.approx(want, abs=1e-12)
+
+
+@pytest.mark.parametrize("law", sorted(KINKS_MET_ON_A_SIDE))
+def test_kink_whose_leading_term_begins_only_on_a_side(tmp_path, monkeypatch, law):
+    """Each side's slope is the law's on that side, though the state notes nothing.
+
+    Oracle: the one-sided slopes by hand (KINKS_MET_ON_A_SIDE), and the
+    one-sided quotients of ``Model.rhs``. At the state the zero under the pole
+    or the fold does not move for abs and if(), so the evaluation at the state
+    begins no leading term; from a side it moves, and that evaluation must be
+    run again on leading-term duals. Read off the count: the fill from above
+    runs the S column again, and that column alone. A fill that kept the plain
+    duals' answer on a side would read 0 there. ``Model.jacobian`` by dual
+    numbers (the closed form declined, which takes the branch at the state for
+    if()) refuses the state.
+
+    Tolerance: as in the test above.
+    """
+    monkeypatch.setenv("BNGSIM_ANALYTICAL_FUNCTIONAL_JAC", "0")
+    model = _model(tmp_path, law)
+    above, below = KINKS_MET_ON_A_SIDE[law]
+    assert _rhs_slope(model, 1.0) == pytest.approx(above, abs=1e-5)
+    assert _rhs_slope(model, -1.0) == pytest.approx(below, abs=1e-5)
+    core = model._core
+    value = core.fill_dense_dual_jacobian(0.0, STATE, 0)
+    assert value is not None and value[1]  # the tie is met at the state
+    assert _side_slope(model, 1) == pytest.approx(above, abs=1e-12)
+    assert _side_slope(model, -1) == pytest.approx(below, abs=1e-12)
+    before = core.dual_lead_evaluations()
+    if "max(" not in law:  # max(S, 0) at the tie is S, which moves
+        core.fill_dense_dual_jacobian(0.0, STATE, 0)
+        assert core.dual_lead_evaluations() == before  # nothing begins at the state
+    before = core.dual_lead_evaluations()
+    core.fill_dense_dual_jacobian(0.0, STATE, 1)
+    assert core.dual_lead_evaluations() - before == 1  # S's column, from above
+    with pytest.raises(SimulationError, match="from one side"):
+        model.jacobian(STATE)
+
+
+@pytest.mark.parametrize("law", ["Vmax/(1 + K/abs(Sobs))", "if(Sobs > 0, Vmax/(1 + K/Sobs), 0)"])
+def test_newton_calls_a_root_unstable_from_above_unstable(tmp_path, law):
+    """A root unstable from S > 0 beside a kink formed from a pole is "unstable".
+
+    Oracle: by hand, dS'/dS = Y*f'(0+) - kdeg = 2*2 - 1 = 3 from above, so S
+    grows from any S > 0, and S cannot step below 0: the matrix from above is
+    the root's, [[3, 0], [0, -1]] on (S, Y) (T is held by its own law). Before
+    the fix both laws read a slope of 0 at the state and from each side, and
+    newton labelled the root ``"stable"``.
+
+    Tolerance: the model starts on the root, exact in doubles; 1e-12 allows
+    the rounding of the eigensolver on exact entries.
+    """
+    ss = bngsim.Simulator(_model(tmp_path, law), method="ode", jacobian="fd").steady_state(
+        method="newton"
+    )
+    np.testing.assert_allclose(ss.concentrations, STATE, rtol=0.0, atol=1e-12)
+    assert ss.root_stability == "unstable"
+    assert np.real(ss.eigenvalues[0]) == pytest.approx(Y0 * VMAX / K - KDEG, abs=1e-12)
+
+
+# S grows at r*(1 - S/Kc)*S where the guard lets it (S >= 0) and is lost at
+# kdeg; S is also made at c*(Y - 2)^2, which is 0 at the root and not at the
+# start. Y is made at ky = 2 and lost at kdy = 1.
+GUARDED = """begin parameters
+    1 r 3
+    2 Kc 2
+    3 kdeg 1
+    4 ky 2
+    5 kdy 1
+    6 c 1e-9
+end parameters
+begin species
+    1 S() 0
+    2 Y() 2.5
+end species
+begin functions
+    1 f() {law}
+    2 g() c*(Yobs - 2)^2
+end functions
+begin reactions
+    1 {growth} f
+    2 1 0 kdeg
+    3 0 2 ky
+    4 2 0 kdy
+    5 0 1 g
+end reactions
+begin groups
+    1 Sobs 1
+    2 Yobs 2
+end groups
+"""
+
+
+@pytest.mark.parametrize(
+    ("law", "growth"),
+    [("if(Sobs < 0, 0, r*(1 - Sobs/Kc))", "1 1,1"), ("r*max(Sobs, 0)*(1 - Sobs/Kc)", "0 1")],
+    ids=["if", "max"],
+)
+def test_newton_discards_a_root_unstable_from_above_beside_a_guard(tmp_path, law, growth):
+    """Newton does not return the root at S = 0 that the run leaves.
+
+    Oracle: ``method="integration"`` from the same start ends on S = 4/3,
+    Y = 2 (by hand: 3*(1 - S/2) = 1). (0, 2) is a root too, and from S > 0 it
+    is unstable: dS'/dS = r - kdeg = 2 (the quotient of ``Model.rhs`` from
+    above), and -kdeg = -1 from below, where the guard holds growth at 0. S
+    cannot step below 0, so the root is read from above and discarded, and
+    newton goes on to the attractor. Read as two sides with different
+    verdicts, it was ``"undetermined"``, which newton does not discard, and
+    newton returned (0, 2).
+
+    Tolerance: the attractor to 1e-6, the solver's own.
+    """
+    path = tmp_path / "m.net"
+    path.write_text(GUARDED.format(law=law, growth=growth))
+    model = bngsim.Model.from_net(str(path))
+    root = np.array([0.0, 2.0])
+    np.testing.assert_array_equal(np.asarray(model.rhs(root)), [0.0, 0.0])
+    step = 1e-7
+    above = (np.asarray(model.rhs(root + [step, 0.0])) - np.asarray(model.rhs(root)))[0] / step
+    assert above == pytest.approx(2.0, abs=1e-5)
+    integrated = bngsim.Simulator(bngsim.Model.from_net(str(path)), method="ode").steady_state(
+        method="integration"
+    )
+    np.testing.assert_allclose(integrated.concentrations, [4.0 / 3.0, 2.0], rtol=1e-6)
+    ss = bngsim.Simulator(
+        bngsim.Model.from_net(str(path)), method="ode", jacobian="fd"
+    ).steady_state(method="newton")
+    np.testing.assert_allclose(ss.concentrations, [4.0 / 3.0, 2.0], rtol=1e-6)
+
+
+def test_newton_keeps_a_root_stable_from_the_side_a_state_is_on(tmp_path, monkeypatch):
+    """A root that S > 0 returns to is "stable", whatever the law does below 0.
+
+    Oracle: f = -Vmax*|S|, so S' = -Vmax*|S|*Y - kdeg*S. By hand, at (0, 2)
+    dS'/dS is -Y - kdeg = -3 from above and Y - kdeg = 1 from below, the
+    one-sided quotients of ``Model.rhs``. S cannot step below 0, and from any
+    S > 0 it returns: the matrix from above, [[-3, 0], [0, -1]], is the
+    root's, ``"stable"``. A rule that calls a root unstable from either side
+    would discard this one for a side no state is on.
+
+    Tolerance: as in test_newton_does_not_certify_a_root_on_a_kink.
+    """
+    monkeypatch.setenv("BNGSIM_ANALYTICAL_FUNCTIONAL_JAC", "0")
+    model = _load(tmp_path, REPRO.format(law="-Vmax*abs(Sobs)"))
+    root = np.array([0.0, Y0])
+    for sign, slope in ((1.0, -Y0 * VMAX - KDEG), (-1.0, Y0 * VMAX - KDEG)):
+        moved = root + [sign * 1e-7, 0.0]
+        quotient = (np.asarray(model.rhs(moved)) - np.asarray(model.rhs(root)))[0] / (sign * 1e-7)
+        assert quotient == pytest.approx(slope, abs=1e-6)
+    ss = bngsim.Simulator(model, method="ode").steady_state(method="newton")
+    assert ss.converged
+    np.testing.assert_allclose(ss.concentrations, root, rtol=0.0, atol=1e-12)
+    assert ss.root_stability == "stable"
+    np.testing.assert_allclose(
+        sorted(np.real(ss.eigenvalues)), [-Y0 * VMAX - KDEG, -KDY], rtol=0.0, atol=1e-12
+    )
+
+
+def test_newton_reads_both_sides_of_a_kink_away_from_zero(tmp_path, monkeypatch):
+    """A kink at S = 1 has two sides a state can be on, and one runs away.
+
+    Oracle: f = 0.5*S - 0.25*|S - 1|, so at Y = 2 S' = -0.5*|S - 1|, by hand,
+    with a root at S = 1: S above 1 returns (dS'/dS = -0.5) and S below 1 runs
+    away (+0.5), the one-sided quotients of ``Model.rhs``. The root is not an
+    attractor, so it is ``"unstable"``, with the spectrum from below: dS'/dY =
+    f(1) = 0.5 makes the matrix [[0.5, 0.5], [0, -1]] on (S, Y), with
+    eigenvalues 0.5 and -1. A rule that read a kink from above alone would
+    call it ``"stable"``.
+
+    Tolerance: as in test_newton_does_not_certify_a_root_on_a_kink.
+    """
+    monkeypatch.setenv("BNGSIM_ANALYTICAL_FUNCTIONAL_JAC", "0")
+    model = _model(tmp_path, "0.5*Sobs - 0.25*abs(Sobs - 1)", s0=1)
+    root = np.array([1.0, Y0, 0.0])
+    np.testing.assert_array_equal(np.asarray(model.rhs(root)), [0.0, 0.0, 0.0])
+    for sign, slope in ((1.0, -0.5), (-1.0, 0.5)):
+        moved = root + [sign * 1e-7, 0.0, 0.0]
+        quotient = (np.asarray(model.rhs(moved)) - np.asarray(model.rhs(root)))[0] / (sign * 1e-7)
+        assert quotient == pytest.approx(slope, abs=1e-6)
+    ss = bngsim.Simulator(model, method="ode").steady_state(method="newton")
+    assert ss.converged
+    np.testing.assert_allclose(ss.concentrations, root, rtol=0.0, atol=1e-12)
+    assert ss.root_stability == "unstable"
+    assert np.real(ss.eigenvalues[0]) == pytest.approx(0.5, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    "law",
+    [
+        "Vmax/(1 + (K/Sobs)^a)*Tobs",
+        "Tobs*(Vmax/(1 + (K/Sobs)^a))",
+        "Tobs*(Sobs^h)^(1/3)",
+        "Tobs*(1 + Vmax/(1 + (K/Sobs)^a))",
+        "Tobs/(1 + Vmax/(1 + (K/Sobs)^a))",
+        "(Sobs^(-a))^(-1)/(Tobs^(-1))",
+        "Tobs*sqrt(Sobs)",
+    ],
+)
+def test_a_factor_held_at_zero_times_a_vertical_tangent_has_slope_zero(tmp_path, law):
+    """With T held at 0 the law is 0 at every S, and its slope in S is 0.
+
+    Oracle: by hand, the law is T*g(S), T/g(S) or g(S)/T^(-1) with T = 0, which
+    is 0 at every S >= 0 where g is finite, so dS'/dS = -kdeg = -1 from every
+    side; the quotient of ``Model.rhs`` from above reads the same. g has an
+    infinite slope at S = 0 (a Hill law of coefficient 1/2 in pole form,
+    S^(h/3), sqrt(S)), which the product rule multiplied by T = 0 for NaN.
+    ``Model.jacobian`` by dual numbers gives the same entry.
+
+    Tolerance: 1e-12 on an exact entry; the quotient's step of 1e-7 is exact
+    here too (the law is 0 at both points), compared at 1e-6.
+    """
+    model = _model(tmp_path, law)
+    moved = STATE + [1e-7, 0.0, 0.0]
+    quotient = (np.asarray(model.rhs(moved)) - np.asarray(model.rhs(STATE)))[0] / 1e-7
+    assert quotient == pytest.approx(-KDEG, abs=1e-6)
+    for side in (0, 1, -1):
+        got = model._core.fill_dense_dual_jacobian(0.0, STATE, side)
+        assert got is not None
+        assert np.asarray(got[0], dtype=float)[0, 0] == pytest.approx(-KDEG, abs=1e-12), side
+
+
+# ─── A column evaluated again for the functions that move along it ──────────
+
+# Four functions over S1, S2 at 0, Y at 2 and T at 0: g begins a pole along
+# S1; u = T*T is a constant zero along every column but T's, where it begins
+# a leading term of order 2; w = sqrt(S1*S1 + u) reads u and is |S1| at T = 0,
+# which only a constant u leaves; v reads g and w and begins a pole along S2.
+MULTI = """begin parameters
+    1 Vmax 1
+    2 K 0.5
+    3 kdeg 1
+    4 ky 2
+    5 kdy 1
+end parameters
+begin species
+    1 S1() 0
+    2 S2() 0
+    3 Y() 2
+    4 T() 0
+end species
+begin functions
+    1 g() Vmax/(1 + K/S1obs)
+    2 u() Tobs*Tobs
+    3 w() sqrt(S1obs*S1obs + u())
+    4 v() g()*S2obs + w() + Vmax/(1 + K/S2obs)
+end functions
+begin reactions
+    1 3 1,3 g
+    2 3 2,3 v
+    3 3 3,4 w
+    4 1 0 kdeg
+    5 2 0 kdeg
+    6 4 0 kdeg
+    7 0 3 ky
+    8 3 0 kdy
+end reactions
+begin groups
+    1 S1obs 1
+    2 S2obs 2
+    3 Tobs 4
+end groups
+"""
+
+
+@pytest.mark.parametrize(
+    ("state", "again"),
+    [
+        # S1's column (g's pole, w's S1*S1), S2's (v's pole) and T's (u = T*T).
+        ([0.0, 0.0, 2.0, 0.0], 3),
+        # S1 off 0: S2's and T's.
+        ([0.3, 0.0, 2.0, 0.0], 2),
+        # S2 and T off 0: S1's.
+        ([0.0, 0.3, 2.0, 0.2], 1),
+    ],
+)
+@pytest.mark.parametrize("replaced", [False, True], ids=["reads", "replaced"])
+def test_a_column_evaluated_again_is_the_one_on_leading_terms(
+    tmp_path, monkeypatch, state, again, replaced
+):
+    """Evaluating only the moving functions again gives the leading-term column.
+
+    Oracle: the fill with ``BNGSIM_DUAL_LEADING_TERMS=always`` (see
+    test_two_speeds_give_the_columns_leading_terms_give), to the bit, with the
+    same ``tied`` and ``jumped``, at the state and from each side. A column
+    that begins a leading term evaluates again, on leading-term duals, only
+    the functions that read its species; the others hold what they hold with
+    no direction. In S1's column at T = 0 that is w reading u, a zero that is
+    constant only where u's leading-term dual says so: read without it, w's
+    sum holds no leading term and |S1| reads a slope of 0. The count is that of
+    the columns that begin one, by hand from the laws. With w's body replaced
+    through ``set_function_eval_expression`` by one that reads S2 where it read
+    S1, the reads found at load are not w's, and every function is evaluated
+    in every column: the same answers, where holding w in S2's column to its
+    value with no direction would read |S2|'s slope as 0. The counts are the
+    same by hand: S2's column begins a leading term in v and in w.
+    """
+    two_speed = _load(tmp_path, MULTI)
+    always = _always_lead_model(tmp_path, monkeypatch, MULTI)
+    x = np.asarray(state, dtype=float)
+    if replaced:
+        assert two_speed._core.set_function_eval_expression("w", "sqrt(S2obs*S2obs + u())")
+        # A new body builds the dual evaluation anew, and the lever is read then.
+        with monkeypatch.context() as mp:
+            mp.setenv("BNGSIM_DUAL_LEADING_TERMS", "always")
+            assert always._core.set_function_eval_expression("w", "sqrt(S2obs*S2obs + u())")
+            always._core.fill_dense_dual_jacobian(0.0, x, 0)
+    # The lever is on: every column of the fill is evaluated on leading terms.
+    before = always._core.dual_lead_evaluations()
+    always._core.fill_dense_dual_jacobian(0.0, x, 0)
+    assert always._core.dual_lead_evaluations() - before == len(state)
+    for side in (0, 1, -1):
+        expected = always._core.fill_dense_dual_jacobian(0.0, x, side)
+        before = two_speed._core.dual_lead_evaluations()
+        got = two_speed._core.fill_dense_dual_jacobian(0.0, x, side)
+        assert two_speed._core.dual_lead_evaluations() - before == again, side
+        assert (got is None) == (expected is None)
+        if got is None:
+            continue
+        assert np.array_equal(_bits(got[0]), _bits(expected[0])), (side, got[0], expected[0])
+        assert got[1:] == expected[1:], side

@@ -67,7 +67,9 @@
 // (cos(S) − 1), and an infinite value may be an overflow (1 + x^n past the
 // largest double), whose reciprocal and its derivative are 0. Every operation
 // on duals none of which holds or begins a leading term gives the value and
-// derivative it gave before there were any.
+// derivative it gave before there were any, but one: a zero that is `constant`
+// (below) times a finite value, or over a value that is not 0, is 0 all along
+// the direction, and its derivative 0 where the product rule reads 0·∞.
 //
 // One more thing is kept for the sums of leading terms: whether a dual is
 // `constant` along the direction, as a number, an input the direction does not
@@ -94,10 +96,13 @@
 //
 // every other operation holds one only where an operand of it does. A Dual
 // computes at such a point what it always did and notes it in the thread's
-// context (dual_note_lead_begins). An evaluation on Duals that noted none is, by
-// the last sentence of the section above, the evaluation on LeadDuals, value
-// for value and derivative for derivative. One that noted one is done again
-// on LeadDuals by its caller, and that one's answers are kept (model_dual.cpp).
+// context (dual_note_lead_begins). It notes one more point: a product or a
+// quotient whose value is 0 and whose derivative is no number, where a
+// LeadDual reads the derivative of a zero that is `constant` times or over a
+// finite value as 0 (operator*, operator/). An evaluation on Duals that noted
+// none is then, by the section above, the evaluation on LeadDuals, value for
+// value and derivative for derivative. One that noted one is done again on
+// LeadDuals by its caller, and that one's answers are kept (model_dual.cpp).
 // A zero that does not move is not noted: sqrt(T) at T = 0 read along another
 // species begins nothing.
 #pragma once
@@ -339,16 +344,25 @@ template <bool Lead> struct BasicDual : DualLeadTerm<Lead> {
         if constexpr (Lead) {
             // A zero that is constant times a finite factor is 0 all along the
             // direction: T·S at T = 0, beside which a term of S still leads in
-            // a sum (sqrt(S·S + T·S) is |S| there, issue #2279).
-            r.constant = (a.constant && b.constant) ||
-                         (r.v == 0.0 && (dual_constant_zero(a) || dual_constant_zero(b)));
+            // a sum (sqrt(S·S + T·S) is |S| there, issue #2279). So its
+            // derivative is 0, where the product rule reads 0·∞ = NaN: T times
+            // a vertical tangent, T·Vmax/(1 + (K/S)^a) at S = T = 0, whose
+            // slope along S is 0 since the slope of Vmax/(1 + (K/S)^a) is
+            // read off its leading term.
+            const bool held = r.v == 0.0 && (dual_constant_zero(a) || dual_constant_zero(b));
+            r.constant = (a.constant && b.constant) || held;
+            if (held && std::isnan(r.d)) {
+                r.d = 0.0;
+            }
             if (a.order != 0.0 || b.order != 0.0 || (a.v == 0.0 && b.v == 0.0)) {
                 return dual_lead_product(a, b, r);
             }
-        } else if (dual_zero_moves(a) && dual_zero_moves(b)) {
+        } else if (r.v == 0.0 && ((dual_zero_moves(a) && dual_zero_moves(b)) || std::isnan(r.d))) {
             // Whether the derivatives are numbers is not asked, as it is of
             // the others: a product is too short for the test, and a note
-            // that nothing begins at costs an evaluation and no more.
+            // that nothing begins at costs an evaluation and no more. A zero
+            // whose derivative is no number is noted too, for the rule above,
+            // which only a LeadDual knows enough to apply.
             dual_note_lead_begins();
         }
         return r;
@@ -374,16 +388,29 @@ template <bool Lead> struct BasicDual : DualLeadTerm<Lead> {
         } else {
             const double num = (a.d == 0.0 ? 0.0 : a.d) - q * b.d;
             r = BasicDual(q, num / b.v);
-            // A Dual's note, on the one branch a divisor that moves comes to.
+            // A Dual's note, on the one branch a divisor that moves comes to,
+            // and of a zero whose derivative is no number there (the first
+            // rule below).
             if constexpr (!Lead) {
-                if (b.v == 0.0 && std::isfinite(b.d) && a.v != 0.0 && std::isfinite(a.v)) {
+                if ((b.v == 0.0 && std::isfinite(b.d) && a.v != 0.0 && std::isfinite(a.v)) ||
+                    (q == 0.0 && std::isnan(r.d))) {
                     dual_note_lead_begins();
                 }
             }
         }
         if constexpr (Lead) {
-            // So is a zero that is constant over a divisor that is not 0.
-            r.constant = (a.constant && b.constant) || (r.v == 0.0 && dual_constant_zero(a));
+            // So is a zero that is constant over a divisor that is not 0, and
+            // its derivative is 0 where the rule reads 0·∞ = NaN: T/(1 +
+            // Vmax/(1 + (K/S)^a)) at S = T = 0. A zero that holds a leading
+            // term over a value that is infinite and holds none is 0 all along
+            // too (an overflow, or a constant pole, T^(−1) at T = 0), where
+            // a'/b reads ∞/∞: S^a/T^(−1) at S = T = 0.
+            const bool held = r.v == 0.0 && dual_constant_zero(a);
+            r.constant = (a.constant && b.constant) || held;
+            if (std::isnan(r.d) &&
+                (held || (r.v == 0.0 && a.order > 0.0 && std::isinf(b.v) && b.order == 0.0))) {
+                r.d = 0.0;
+            }
             if (a.order != 0.0 || b.order != 0.0 || (b.v == 0.0 && b.d != 0.0)) {
                 return dual_lead_quotient(a, b, r);
             }
@@ -876,6 +903,13 @@ inline BasicDual<Lead> pow(const BasicDual<Lead> &a, const BasicDual<Lead> &b) {
     if (a.d != 0.0 && b.v != 0.0) {
         // b·a^(b−1), with a^(b−1) from pow so that a = 0 at b = 1 gives 1.
         d += b.v * std::pow(a.v, b.v - 1.0) * a.d;
+        // A Dual's note, on the branch a base that moves comes to: a zero
+        // under a constant exponent (see below).
+        if constexpr (!Lead) {
+            if (a.v == 0.0 && std::isfinite(a.d) && b.d == 0.0 && std::isfinite(b.v)) {
+                dual_note_lead_begins();
+            }
+        }
     }
     if (b.d != 0.0 && value != 0.0) {
         if (a.v == 0.0 && a.d == 0.0 && b.v == 0.0) {
@@ -894,10 +928,6 @@ inline BasicDual<Lead> pow(const BasicDual<Lead> &a, const BasicDual<Lead> &b) {
             return dual_with_lead(out, g);
         }
         out.constant = a.constant && b.constant;
-    } else if (dual_zero_moves(a)) {
-        if (std::isfinite(a.d) && b.d == 0.0 && b.v != 0.0 && std::isfinite(b.v)) {
-            dual_note_lead_begins();
-        }
     }
     return out;
 }

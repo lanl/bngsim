@@ -1225,6 +1225,14 @@ class NetworkModel {
     bool dual_evaluate_seeded_(DualShadow &shadow, DualContext &ctx, double t, const double *conc,
                                const double *dconc, int seed_param, bool functions_only,
                                bool with_deferred);
+    // A Jacobian's column at the two speeds, with only the functions that move
+    // along it evaluated; the reactions' part of an evaluation; the lane of
+    // LeadDuals, built on first use; and the functions each column moves.
+    bool dual_evaluate_column_(DualShadow &shadow, DualContext &ctx, double t, const double *conc,
+                               const double *dconc, int column, bool &lead_ready);
+    template <class Lane> bool dual_reactions_(Lane &lane, const double *conc, const double *dconc);
+    bool dual_lead_lane_(DualShadow &shadow);
+    bool dual_moving_(DualShadow &shadow);
     bool dual_matches_rhs_(DualShadow &shadow, double t, const double *conc);
 
     // What a rate or a trigger reads through the model's definitions (#719).

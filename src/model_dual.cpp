@@ -24,10 +24,12 @@
 // evaluation runs on Duals, a value and a derivative each. One along a
 // direction that met a point where a leading term begins (a pole or a fold at
 // a species at 0) is run again on LeadDuals, which hold leading terms, and
-// that one's answers are kept: a column of a Jacobian, one parameter's
-// derivatives. So an evaluation that begins none costs what it did before
-// there were leading terms, and the lane of LeadDuals is not built for a model
-// that never begins one.
+// that one's answers are kept: one parameter's derivatives, or a column of a
+// Jacobian. A column evaluates, on either lane, only the functions that move
+// along it, and the reactions on Duals from them (dual_evaluate_column_). So
+// an evaluation that begins none costs no more than it did before there were
+// leading terms, and the lane of LeadDuals is not built for a model that never
+// begins one.
 
 #include "bngsim/dual.hpp"
 #include "bngsim/expression.hpp"
@@ -92,6 +94,24 @@ struct NetworkModel::DualShadow : DualLane<Dual> {
     // first. Its answers are the two lanes' to the bit, which is what the two
     // speeds rest on (python/tests/test_dual_jacobian_leading_term.py).
     bool always_lead = false;
+
+    // The functions that move along each species' column: their positions in
+    // var_param_bindings, in that order, from function_species_reads (the
+    // reads the Jacobian's pattern rests on), found once (`moving_tried`). A
+    // column evaluates these functions alone, on Duals and, where a leading
+    // term begins, again on LeadDuals (dual_evaluate_column_); every other
+    // function holds there what it holds at the fill's state with no
+    // direction: `dual_base` and `lead_base`, the function-bound parameters of
+    // each lane there by position, and `base_funcs`, the functions on Duals.
+    // `moving_known` is false where the reads may not be the functions' (a
+    // body replaced by set_function_eval_expression), and a column evaluates
+    // every function.
+    std::vector<std::vector<int>> moving;
+    bool moving_tried = false;
+    bool moving_known = false;
+    std::vector<Dual> dual_base;
+    std::vector<Dual> base_funcs;
+    std::vector<LeadDual> lead_base;
 
     // Scratch for compute_derivs at the same state.
     std::vector<double> rhs;
@@ -240,6 +260,36 @@ template <class D> std::string dual_build_lane(NetworkModel::Impl &impl, DualLan
     return std::string();
 }
 
+// The observables on a lane at (conc, dconc), dconc null where nothing moves:
+// update_observables, statement for statement, over the state as a rate law
+// reads it, the amount for an amount-valued species
+// (compute_species_factor_ode).
+template <class Lane>
+void dual_sum_observables(const NetworkModel::Impl &impl, Lane &s, const double *conc,
+                          const double *dconc) {
+    using D = std::decay_t<decltype(s.time)>;
+    const int ns = static_cast<int>(impl.species.size());
+    for (std::size_t j = 0; j < impl.observables.size(); ++j) {
+        double total = 0.0;
+        double total_d = 0.0;
+        for (const auto &entry : impl.observables[j].entries) {
+            const int idx0 = entry.species_index - 1;
+            if (idx0 >= 0 && idx0 < ns) {
+                const auto &sp = impl.species[static_cast<std::size_t>(idx0)];
+                double v = conc[idx0];
+                double d = dconc != nullptr ? dconc[idx0] : 0.0;
+                if (sp.amount_valued) {
+                    v *= sp.volume_factor;
+                    d *= sp.volume_factor;
+                }
+                total += entry.factor * v;
+                total_d += entry.factor * d;
+            }
+        }
+        s.observables[j] = D::input(total, total_d);
+    }
+}
+
 } // namespace
 
 NetworkModel::DualShadow *NetworkModel::dual_shadow_() {
@@ -290,6 +340,44 @@ NetworkModel::DualShadow *NetworkModel::dual_shadow_() {
 
 std::string NetworkModel::dual_unsupported_reason() { return dual_shadow_()->unsupported; }
 
+// The lane of LeadDuals of `s`, built the first time it is wanted. False where
+// it does not build.
+bool NetworkModel::dual_lead_lane_(DualShadow &s) {
+    if (!s.lead_tried) {
+        s.lead_tried = true;
+        auto lane = std::make_unique<DualLane<LeadDual>>();
+        if (dual_build_lane(*impl_, *lane).empty()) {
+            s.lead = std::move(lane);
+        }
+    }
+    return s.lead != nullptr;
+}
+
+// The functions each species' column moves (DualShadow::moving), found the
+// first time they are wanted. False where they are not known.
+bool NetworkModel::dual_moving_(DualShadow &s) {
+    if (!s.moving_tried) {
+        s.moving_tried = true;
+        const Impl &impl = *impl_;
+        const auto &reads = impl.shared->function_species_reads;
+        const auto &bindings = impl.shared->var_param_bindings;
+        const std::size_t ns = impl.species.size();
+        s.moving_known = reads.size() == impl.functions.size();
+        for (const auto &fn : impl.functions) {
+            s.moving_known = s.moving_known && fn.eval_expression.empty();
+        }
+        s.moving.assign(s.moving_known ? ns : 0, {});
+        for (std::size_t p = 0; s.moving_known && p < bindings.size(); ++p) {
+            for (const int j : reads[static_cast<std::size_t>(bindings[p].first)]) {
+                if (j >= 0 && static_cast<std::size_t>(j) < ns) {
+                    s.moving[static_cast<std::size_t>(j)].push_back(static_cast<int>(p));
+                }
+            }
+        }
+    }
+    return s.moving_known;
+}
+
 // One evaluation on duals at (t, conc), the species moving along `dconc` (null:
 // none do) and the parameter `seed_param` along itself (-1: none). Fills
 // shadow.f / df / gross and shadow.funcs; with `functions_only`, the functions
@@ -330,36 +418,10 @@ bool NetworkModel::dual_evaluate_(Lane &s, double t, const double *conc, const d
     }
     s.time = D(t);
 
-    const auto &species_list = impl.species;
-    // The state as a rate law reads it: amount for an amount-valued species
-    // (compute_species_factor_ode, update_observables).
-    const auto read_species = [&](int si) {
-        double v = conc[si];
-        double d = dconc != nullptr ? dconc[si] : 0.0;
-        if (species_list[static_cast<std::size_t>(si)].amount_valued) {
-            v *= species_list[static_cast<std::size_t>(si)].volume_factor;
-            d *= species_list[static_cast<std::size_t>(si)].volume_factor;
-        }
-        return D::input(v, d);
-    };
-
     const bool evaluate_functions_here = impl.has_functions || functions_only;
     std::fill(s.funcs.begin(), s.funcs.end(), D(std::numeric_limits<double>::quiet_NaN()));
     if (evaluate_functions_here) {
-        // update_observables, statement for statement.
-        for (std::size_t j = 0; j < impl.observables.size(); ++j) {
-            double total = 0.0;
-            double total_d = 0.0;
-            for (const auto &entry : impl.observables[j].entries) {
-                const int idx0 = entry.species_index - 1;
-                if (idx0 >= 0 && idx0 < ns) {
-                    const D v = read_species(idx0);
-                    total += entry.factor * v.v;
-                    total_d += entry.factor * v.d;
-                }
-            }
-            s.observables[j] = D::input(total, total_d);
-        }
+        dual_sum_observables(impl, s, conc, dconc);
         // evaluate_functions: one function a group, as dual_shadow_ checked.
         const auto &bindings = impl.shared->var_param_bindings;
         for (const auto &[func_idx, param_idx] : bindings) {
@@ -376,6 +438,30 @@ bool NetworkModel::dual_evaluate_(Lane &s, double t, const double *conc, const d
     if (functions_only) {
         return true;
     }
+    return dual_reactions_(s, conc, dconc);
+}
+
+// The reactions' part of an evaluation (compute_rxn_rate on the ODE path, and
+// the net stoichiometry), from the parameters `s` holds, the functions' among
+// them: shadow.f / df / gross. It reads each parameter's value and derivative
+// alone, so that its answers on the two lanes are one where the parameters'
+// are.
+template <class Lane>
+bool NetworkModel::dual_reactions_(Lane &s, const double *conc, const double *dconc) {
+    using D = std::decay_t<decltype(s.time)>;
+    auto &impl = *impl_;
+    const int ns = n_species();
+    const int np = static_cast<int>(impl.parameters.size());
+    const auto &species_list = impl.species;
+    const auto read_species = [&](int si) {
+        double v = conc[si];
+        double d = dconc != nullptr ? dconc[si] : 0.0;
+        if (species_list[static_cast<std::size_t>(si)].amount_valued) {
+            v *= species_list[static_cast<std::size_t>(si)].volume_factor;
+            d *= species_list[static_cast<std::size_t>(si)].volume_factor;
+        }
+        return D::input(v, d);
+    };
 
     std::fill(s.f.begin(), s.f.end(), 0.0);
     std::fill(s.df.begin(), s.df.end(), 0.0);
@@ -576,14 +662,7 @@ bool NetworkModel::dual_evaluate_seeded_(DualShadow &s, DualContext &ctx, double
             ctx.branches->resize(branches_before);
         }
     }
-    if (!s.lead_tried) {
-        s.lead_tried = true;
-        auto lane = std::make_unique<DualLane<LeadDual>>();
-        if (dual_build_lane(*impl_, *lane).empty()) {
-            s.lead = std::move(lane);
-        }
-    }
-    if (!s.lead) {
+    if (!dual_lead_lane_(s)) {
         return false;
     }
     DualLane<LeadDual> &lead = *s.lead;
@@ -608,6 +687,94 @@ bool NetworkModel::dual_evaluate_seeded_(DualShadow &s, DualContext &ctx, double
         s.funcs[m] = Dual(lead.funcs[m].v, lead.funcs[m].d);
     }
     return true;
+}
+
+// One column of a Jacobian, species `column` moving along `dconc`, at the two
+// speeds as dual_evaluate_seeded_ runs them, for the functions that move along
+// the column alone (DualShadow::moving): they are evaluated on Duals, in their
+// order, and where that met a point a leading term begins at, again on
+// LeadDuals, and the reactions on Duals from what they give. Every other
+// function holds what it holds at the state with no direction: `dual_base`,
+// from the fill's evaluation there, and `lead_base`, evaluated once a fill, at
+// the first column that wants it (`lead_ready`). That is the evaluation of every
+// function on Duals, and on LeadDuals, to the bit
+// (test_dual_jacobian_leading_term.py): every derivative a function that does
+// not read the species reads is 0, so it meets no tie, no leading term begins in
+// it, and its value and derivative are those with no direction; the reactions
+// read a value and a derivative alone (dual_reactions_). A fill of a model with
+// many species, each read by a function of its own, evaluated every function in
+// every column before: on Duals, and at a state with many species at 0 again on
+// LeadDuals, which cost it 3.6 times the fill on Duals alone.
+bool NetworkModel::dual_evaluate_column_(DualShadow &s, DualContext &ctx, double t,
+                                         const double *conc, const double *dconc, int column,
+                                         bool &lead_ready) {
+    if (!s.eval) {
+        return false;
+    }
+    auto &impl = *impl_;
+    const auto &bindings = impl.shared->var_param_bindings;
+    if (s.always_lead || ctx.branches != nullptr || !impl.has_functions || !dual_moving_(s) ||
+        s.dual_base.size() != bindings.size()) {
+        return dual_evaluate_seeded_(s, ctx, t, conc, dconc, -1, false, false);
+    }
+    const auto &moving = s.moving[static_cast<std::size_t>(column)];
+    const bool tied_before = ctx.tied;
+    const std::uint64_t notes_before = ctx.lead_notes;
+    dual_sum_observables(impl, s, conc, dconc);
+    for (std::size_t p = 0; p < bindings.size(); ++p) {
+        s.params[static_cast<std::size_t>(bindings[p].second)] = s.dual_base[p];
+    }
+    std::copy(s.base_funcs.begin(), s.base_funcs.end(), s.funcs.begin());
+    for (const int p : moving) {
+        const auto &[func_idx, param_idx] = bindings[static_cast<std::size_t>(p)];
+        const auto &fn = impl.functions[static_cast<std::size_t>(func_idx)];
+        const int id = s.function_ids[static_cast<std::size_t>(func_idx)];
+        if (fn.evaluator_id < 0 || id < 0 || fn.deferred) {
+            continue;
+        }
+        const Dual val = s.eval->evaluate(id);
+        s.params[static_cast<std::size_t>(param_idx)] = val;
+        s.funcs[static_cast<std::size_t>(func_idx)] = val;
+    }
+    if (ctx.lead_notes == notes_before) {
+        return dual_reactions_(s, conc, dconc);
+    }
+    if (!dual_lead_lane_(s)) {
+        return false;
+    }
+    DualLane<LeadDual> &lead = *s.lead;
+    if (!lead_ready) {
+        if (!dual_evaluate_(lead, t, conc, nullptr, -1, true, false)) {
+            return false;
+        }
+        s.lead_base.resize(bindings.size());
+        for (std::size_t p = 0; p < bindings.size(); ++p) {
+            s.lead_base[p] = lead.params[static_cast<std::size_t>(bindings[p].second)];
+        }
+        lead_ready = true;
+    }
+    // The ties kept are those met on LeadDuals, as dual_evaluate_seeded_ keeps
+    // them: of the functions that move, as no other one meets one.
+    ctx.tied = tied_before;
+    ++s.lead_evaluations;
+    dual_sum_observables(impl, lead, conc, dconc);
+    for (const int p : moving) {
+        const auto &[func_idx, param_idx] = bindings[static_cast<std::size_t>(p)];
+        const auto &fn = impl.functions[static_cast<std::size_t>(func_idx)];
+        const int id = lead.function_ids[static_cast<std::size_t>(func_idx)];
+        if (fn.evaluator_id < 0 || id < 0 || fn.deferred) {
+            continue;
+        }
+        const LeadDual val = lead.eval->evaluate(id);
+        lead.params[static_cast<std::size_t>(param_idx)] = val;
+        s.params[static_cast<std::size_t>(param_idx)] = Dual(val.v, val.d);
+        s.funcs[static_cast<std::size_t>(func_idx)] = Dual(val.v, val.d);
+    }
+    for (const int p : moving) {
+        lead.params[static_cast<std::size_t>(bindings[static_cast<std::size_t>(p)].second)] =
+            s.lead_base[static_cast<std::size_t>(p)];
+    }
+    return dual_reactions_(s, conc, dconc);
 }
 
 long long NetworkModel::dual_lead_evaluations() {
@@ -716,11 +883,19 @@ bool NetworkModel::fill_dense_dual_jacobian(double t, const double *conc, double
         }
         const std::vector<double> base = s->f;
         const std::vector<double> scale = s->gross;
+        // What a column holds the functions that do not move along it to
+        // (dual_evaluate_column_).
+        const auto &bindings = impl_->shared->var_param_bindings;
+        s->dual_base.resize(bindings.size());
+        for (std::size_t p = 0; p < bindings.size(); ++p) {
+            s->dual_base[p] = s->params[static_cast<std::size_t>(bindings[p].second)];
+        }
+        s->base_funcs = s->funcs;
         DualContext &ctx = dual_context();
+        bool lead_ready = false; // DualShadow::lead_base, at this state
         for (int j = 0; j < ns; ++j) {
             seed[static_cast<std::size_t>(j)] = 1.0;
-            const bool done =
-                dual_evaluate_seeded_(*s, ctx, t, conc, seed.data(), -1, false, false);
+            const bool done = dual_evaluate_column_(*s, ctx, t, conc, seed.data(), j, lead_ready);
             seed[static_cast<std::size_t>(j)] = 0.0;
             if (!done) {
                 return false;
