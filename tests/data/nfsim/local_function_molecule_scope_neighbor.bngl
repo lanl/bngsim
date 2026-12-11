@@ -1,0 +1,35 @@
+# A local function read with molecule scope that reads the molecule's bonded
+# neighbors, run without complex bookkeeping (bngsim GH #519).
+#
+# f(x) = 1+BP(x) counts the B's at s~P bound to the A it is read on. When a B
+# flips, the A's rate changes, but the A is not changed by the firing. Without
+# complex bookkeeping (NfsimSession(block_same_complex_binding=False) and no
+# Species observable), ReactionClass::fire() refreshes local functions on one
+# molecule of each connected set of products, with species scope. Once the
+# function was no longer marked as read with species scope by mistake
+# (RuleWorld/nfsim#173), that refreshed only the B that flipped, and the A kept
+# its old rate: 373 of 1000 A's were left at t = 1 where the network leaves
+# 228. Every complex changes on its own and every reaction of the network has
+# one reactant, so the network's ODE solution is the exact mean.
+#
+begin model
+begin molecule types
+ A(b,b,c~0~1)
+ B(a,s~U~P)
+end molecule types
+begin seed species
+ A(b!1,b!2,c~0).B(a!1,s~U).B(a!2,s~U) 1000
+end seed species
+begin observables
+ Molecules Ac0 A(c~0)
+ Molecules BP A(b!1).B(a!1,s~P)
+end observables
+begin functions
+ f(x) 1+BP(x)
+end functions
+begin reaction rules
+ A(b!1,c~0)%x.B(a!1) -> A(b!1,c~1)%x.B(a!1) f(x)
+ B(s~U) <-> B(s~P) 1,1
+end reaction rules
+end model
+writeXML()

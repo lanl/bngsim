@@ -410,7 +410,9 @@ namespace NFcore {
 				int getNumOfArgs() const;
 				string getArgName(int aIndex) const;
 
-				void addTypeIMoleculeDependency(MoleculeType *mt);
+				/* argScope[a] is the scope (LocalFunction::SPECIES or MOLECULE) the
+				 * rule reads argument a with. */
+				void addTypeIMoleculeDependency(MoleculeType *mt, const int *argScope);
 
 				// AS-2021
 				void fileUpdate();

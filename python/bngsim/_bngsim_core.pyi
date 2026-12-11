@@ -251,6 +251,10 @@ class NetworkModel:
         """
         For each conservation law, the 0-based indices of the species it holds: those whose coefficient, over the species' volume, is not rounding beside the law's largest. Issue #758.
         """
+    def dual_lead_evaluations(self) -> int:
+        """
+        How many evaluations the dual-number fills have run on duals that hold a leading term since the model's dual evaluation was last built: one for each column or parameter at which a leading term begins (a pole or a fold at a species at 0), and none for any other (issue #2279). For tests.
+        """
     def dual_unsupported_reason(self) -> str:
         """
         Empty where the model's right-hand side and functions can be evaluated on dual numbers (issue #1330); else what it lacks.

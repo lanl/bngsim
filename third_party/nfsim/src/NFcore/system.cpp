@@ -2413,10 +2413,21 @@ void System::evaluateAllLocalFunctions() {
 
 				//Evaluate all local functions on this complex
 				for(unsigned int l=0; l<localFunctions.size(); l++) {
-						//cout<<"--------------Evaluating local function on species..."<<endl;
+					if(localFunctions.at(l)->getEvaluateComplexScope()) {
+						// Read with species scope: one evaluation sets the value
+						// on every molecule of the complex that keeps it.
 						localFunctions.at(l)->evaluateOn(mol,LocalFunction::SPECIES);
-						//cout<<"     value of function: "<<val<<endl;
-
+					} else {
+						// Read with molecule scope only: an evaluation sets the
+						// value, and updates the rates it feeds, on the one
+						// molecule it is made on. Evaluated on mol alone, every
+						// other molecule of the complex kept the rates it had,
+						// computed before setup counted the observables or before
+						// a parameter changed.
+						for(molListIter=molList.begin(); molListIter!=molList.end(); molListIter++) {
+							localFunctions.at(l)->evaluateOn(*molListIter,LocalFunction::MOLECULE);
+						}
+					}
 				}
 
 				//Let those molecules know they've been visited

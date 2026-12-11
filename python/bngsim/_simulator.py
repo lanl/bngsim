@@ -15371,8 +15371,15 @@ class SteadyStateResult:
         Whether the system can rest on the returned root (issue #78), from the
         eigenvalues of the Jacobian restricted to the species the Newton polish
         solved for: ``"stable"`` (every eigenvalue in the closed left half-plane),
-        ``"undetermined"`` (the certificate declined — more than 512 unknowns, or
-        a Jacobian whose spectrum it could not compute), or ``"unstable"``.
+        ``"undetermined"`` (the certificate declined — more than 512 unknowns,
+        or a Jacobian whose spectrum it could not compute), or ``"unstable"``.
+        At a root where a rate law changes branch, as ``abs(S)`` or
+        ``sqrt(S*S)`` does at S = 0, the Jacobian differs between the two sides
+        of the change, and each side a state can step to is read (a species at
+        0 cannot step below it). Where one species crosses the change, the root
+        is ``"unstable"`` where either side is; where more than one does
+        (``min(A, B)`` at A = B), only where both are. It is ``"stable"`` where
+        both sides are, and ``"undetermined"`` otherwise (issue #2279).
         ``""`` when the result came from integration, which needs no certificate:
         a trajectory cannot come to rest on an unstable equilibrium. (A polish
         can put the state on one, which a run from it then does not leave, so
@@ -15403,7 +15410,11 @@ class SteadyStateResult:
         empty (shape ``(0,)``) when it did not: an integration result, or a
         root it declined on before the eigensolver — more than 512 unknowns, a
         solver failure — which is every ``"undetermined"`` except an all-zero
-        spectrum, reported as-is. Compare against
+        spectrum, reported as-is. At a change of branch whose two sides differ
+        (see :attr:`root_stability`) it is the spectrum of the side the verdict
+        was read from: the side that is unstable, or of two that agree, the
+        one whose largest real part is the larger; and empty where the verdict
+        is ``"undetermined"``. Compare against
         ``numpy.linalg.eigvals(model.jacobian(ss.concentrations))`` to see the
         zeros the restriction removes.
     sensitivity : ndarray or None

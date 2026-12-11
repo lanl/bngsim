@@ -708,6 +708,56 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-evaluate-molecule-scope-on-every-molecule",
+        "kind": "local",
+        "status": (
+            "Evaluate a local function no rule reads with species scope on every "
+            "molecule of a complex where NFsim refreshes local functions by evaluating "
+            "one molecule: System::evaluateAllLocalFunctions(), at the end of setup and "
+            "after a parameter changes, and ReactionClass::fire() without complex "
+            "bookkeeping. For a function read with molecule scope only, that updated "
+            "the one molecule's rates and no other. The marking that "
+            "bngsim/carry-species-scope-marking fixes marked nearly every function as "
+            "read with species scope, which hid this on main; with that carry alone, "
+            "set_param('k') on a molecule-scope homodimer left D00 11 standard errors "
+            "high, a factor reading an observable no rule changes halved the rule, and a "
+            "B flip without complex bookkeeping left the A that reads it stale (373 A's "
+            "left where the network leaves 228; GH #519). Upstream master (1c45c85) "
+            "refreshes the same way; keep it on a refresh until upstream changes that."
+        ),
+        "commits": [
+            {
+                "commit": "750ba6137259097ae2b04592135d57bae66743b6",
+                "summary": (
+                    "bngsim: evaluate a molecule-scope function on every molecule of a complex"
+                ),
+            },
+        ],
+    },
+    {
+        "topic": "bngsim/carry-species-scope-marking",
+        "kind": "local",
+        "status": (
+            "Mark each local function a rate law reads with species scope, so NFsim "
+            "keeps its value current on its species. "
+            "CompositeFunction::addTypeIMoleculeDependency marked the function read "
+            "at argument 0, since it took refLfScopes[r], the index of the argument "
+            "reference r reads, for a scope. A rate law that read one function with "
+            "species scope and one with molecule scope, the molecule-scope argument "
+            "first, as in %x::R(a!1).C(r!1,p~u)%y -> ... f(x)*g(y), went stale and "
+            "fired at a fraction of its rate with no error (GH #519; "
+            "RuleWorld/nfsim#173). Ported from upstream e4afcfe (RuleWorld/nfsim#174), "
+            "which does not apply to this base as it stands. Drop it when the base "
+            "reaches e4afcfe."
+        ),
+        "commits": [
+            {
+                "commit": "76cedc28782ba029d128ad94bd5f17f4002ad855",
+                "summary": "bngsim: mark the local function a rate law reads with species scope",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).
