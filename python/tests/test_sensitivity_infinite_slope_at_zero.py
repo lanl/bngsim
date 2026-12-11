@@ -19,6 +19,8 @@ Y(t) = X0*(1 - exp(-I)), so dY/dk = X0*exp(-I)*dI/dk and dY/dq = X0*exp(-I)*dI/d
 
 from __future__ import annotations
 
+import ctypes
+import hashlib
 import json
 import math
 import os
@@ -114,6 +116,55 @@ def test_the_split_build_gives_the_closed_form_too(tmp_path, monkeypatch, chunk)
     assert r.record["backend"]["sensitivity_rhs"] == "analytic"
     got = np.asarray(r.sensitivities)[-1, 3, :]
     np.testing.assert_allclose(got, _closed_form(0.5), rtol=1e-6, atol=0)
+
+
+class _SensUserData(ctypes.Structure):
+    _fields_ = [
+        ("param_values", ctypes.POINTER(ctypes.c_double)),
+        ("plist", ctypes.POINTER(ctypes.c_int)),
+        ("n_sens", ctypes.c_int),
+    ]
+
+
+@needs_cc
+@pytest.mark.parametrize("chunk", ["off", "on"])
+def test_the_compiled_rhs_at_the_start_is_df_dp(tmp_path, monkeypatch, chunk):
+    """The call that failed, made directly: at A = 0 with every sensitivity 0,
+    ySdot is df/dp alone. For q that is dA/dq = S = 1 in A's row and 0 elsewhere;
+    for k it is sqrt(A)*X = 0. Along S's direction, J*v adds dA/dS = q in A's
+    row, and the infinite slope in A, whose entry is 0, adds nothing. A run
+    cannot show a wrong first call: the solver's next steps absorb it."""
+    monkeypatch.setenv("BNGSIM_CODEGEN_CHUNK", chunk)
+    monkeypatch.setattr(_codegen, "CACHE_DIR", tmp_path)
+    path = tmp_path / "m.net"
+    path.write_text(NET.format(law="k*sqrt(Aobs)", a0=0.0))
+    model = bngsim.Model.from_net(str(path))
+    src, has_sens = _codegen.generate_combined_from_model(model)
+    assert has_sens and "bngsim_jac_vec_at_infinite_slopes" in src
+    so = _codegen.compile_rhs(src, hashlib.sha256(src.encode()).hexdigest()[:16])
+    lib = ctypes.CDLL(str(so))
+    dp = ctypes.POINTER(ctypes.c_double)
+    sens = lib.bngsim_codegen_sens_rhs
+    sens.restype = ctypes.c_int
+    sens.argtypes = [ctypes.c_int, ctypes.c_double, dp, dp, ctypes.c_int, dp, dp]
+    sens.argtypes += [ctypes.c_void_p, dp, dp]
+    params = [p["value"] for p in model._core.codegen_data()["parameters"]]
+    names = [p["name"] for p in model._core.codegen_data()["parameters"]]
+    pbuf = (ctypes.c_double * len(params))(*params)
+    y0 = [1.0, 0.0, X0, 0.0]
+
+    def sens_rhs(param, ys):
+        plist = (ctypes.c_int * 1)(names.index(param))
+        ud = _SensUserData(param_values=pbuf, plist=plist, n_sens=1)
+        out = (ctypes.c_double * 4)()
+        tmp = [(ctypes.c_double * 4)() for _ in range(3)]
+        args = (ctypes.c_double * 4)(*y0), tmp[0], 0, (ctypes.c_double * 4)(*ys), out
+        assert sens(1, 0.0, *args, ctypes.byref(ud), tmp[1], tmp[2]) == 0
+        return list(out)
+
+    assert sens_rhs("q", [0.0, 0.0, 0.0, 0.0]) == [0.0, 1.0, 0.0, 0.0]
+    assert sens_rhs("k", [0.0, 0.0, 0.0, 0.0]) == [0.0, 0.0, 0.0, 0.0]
+    assert sens_rhs("q", [1.0, 0.0, 0.0, 0.0]) == [0.0, 1.0 + Q, 0.0, 0.0]
 
 
 @needs_cc
