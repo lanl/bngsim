@@ -35,6 +35,9 @@ import numpy as np
 import pytest
 from bngsim import _codegen
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _codegen_backend import under_jit_no_cc_artifact  # noqa: E402
+
 
 def _has_cc() -> bool:
     """The compiler the codegen itself would use, MSVC included, and on PATH:
@@ -136,10 +139,7 @@ class _SensUserData(ctypes.Structure):
 
 
 @needs_cc
-@pytest.mark.skipif(
-    os.environ.get("BNGSIM_CODEGEN_JIT", "").lower() == "mir",
-    reason="builds its library with cc itself; on the MIR leg the closed-form runs cover MIR",
-)
+@under_jit_no_cc_artifact  # it opens the library it builds with cc
 @pytest.mark.parametrize("chunk", ["off", "on"])
 def test_the_compiled_rhs_at_the_start_is_df_dp(tmp_path, monkeypatch, chunk):
     """The call that failed, made directly: at A = 0 with every sensitivity 0,
