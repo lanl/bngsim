@@ -345,6 +345,12 @@ jobs:
       #     file's other cases, run the same paths here; python-tests.yml runs
       #     both in full.
       #
+      # A deselected id is the test's whole node id, class included: pytest
+      # passes over an id that names no test without a word, and four entries
+      # written without their class were run for that reason.
+      # test_ci_sanitizer_deselects.py holds every entry to a test that exists,
+      # and one that names a parameter set to a set pytest collects.
+      #
       # The suite is stopped with SIGINT at 80 minutes rather than by the job
       # limit, so pytest still prints which tests failed, and any single test
       # that runs past 5 minutes has every thread's stack dumped, so a hang
@@ -359,21 +365,30 @@ jobs:
             test_codegen_gen_scaling.py::test_large_model_generation_is_not_quadratic
             test_codegen_gen_scaling.py::test_function_heavy_generation_is_not_quadratic
             test_codegen_key_stream.py::test_the_key_of_a_large_model_is_cheap
-            test_codegen_power_denominator.py::test_the_rewrite_finishes_fast
-            test_codegen_power_denominator.py::test_a_real_derivative_prints_fast
-            test_codegen_power_denominator.py::test_a_large_non_symbol_denominator_is_rejected_fast
+            test_codegen_power_denominator.py::TestCostIsBounded::test_the_rewrite_finishes_fast
+            test_codegen_power_denominator.py::TestCostIsBounded::test_a_real_derivative_prints_fast
+            test_codegen_power_denominator.py::TestCostIsBounded::test_a_large_non_symbol_denominator_is_rejected_fast
+            test_condition_span_index.py::test_a_long_law_is_read_in_time
+            test_condition_span_index.py::test_the_scan_the_issue_named_is_read_in_time
+            test_condition_span_index.py::test_a_comparison_written_many_times_is_skipped_once_per_copy
             test_delayed_event_priority.py::test_many_idle_non_persistent_events_cost_one_pass_over_what_waits
             test_delayed_event_priority.py::test_many_waiting_executions_are_not_passed_over_at_every_stop
             test_discontinuity_stall_bound.py::test_stall_raises_quickly_instead_of_hanging
             test_discontinuity_stall_bound.py::test_raising_max_steps_does_not_reintroduce_the_hang
-            test_jacobian_symbolic.py::test_many_steps_derive_at_once
+            test_jacobian_symbolic.py::TestNonDifferentiableConstructs::test_many_steps_derive_at_once
+            test_jacobian_written_out_decline.py::test_the_issues_model_builds_in_milliseconds_and_runs_as_fd
+            test_jacobian_written_out_decline.py::test_the_codegen_run_builds_fast_too
             test_periodic_time_windows.py::test_a_degree_twelve_polynomial_is_solved_quickly
             test_periodic_time_windows.py::test_too_many_crossings_are_declined_loudly_and_cheaply
+            test_result_digest.py::test_a_large_result_stays_small_and_cheap
             test_sbml_event_chatter_biomd711.py::test_biomd711_event_chatter_does_not_stall
             test_sbml_jacobian_budget_biomd496.py::test_large_functional_build_solve_under_budget
+            test_sensitivity_derived_parameter_kink.py::test_a_bend_deep_in_a_derived_chain_is_judged_where_it_is_written
             test_size_jump_diamond_of_rules.py::test_two_relations_over_a_diamond_load_in_linear_time
             test_size_jump_diamond_of_rules.py::test_two_roots_a_run_constant_puts_on_one_instant_over_a_diamond
             test_ssa_audit_fixes.py::test_a_tiny_propensity_beside_a_clock_trigger_does_not_hang
+            test_state_switch_guarded_roots.py::test_a_branch_holding_many_calls_is_read_once
+            test_switch_table.py::test_a_chain_of_functions_each_read_twice_is_read_in_time
             test_timeout.py::test_ssa_timeout_raises_simulation_timeout
             test_timeout.py::test_rulemonkey_stateless_timeout_raises
             test_timeout.py::test_rulemonkey_session_simulate_timeout_raises
