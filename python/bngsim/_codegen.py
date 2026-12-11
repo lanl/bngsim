@@ -12090,10 +12090,9 @@ def generate_sens_from_model(
     # value that is not finite. Both run one body, the flag a constant at each
     # call: a guard tested inside the plain J·v cost MODEL1112050000's
     # sensitivity runs 12-25% though no call met an infinite slope.
-    guarded_jacv_groups: list[list[str]] | None = [
-        _guard_unbounded_slopes(group) for group in functional_jacv_groups
-    ]
-    if all(g is o for g, o in zip(guarded_jacv_groups, functional_jacv_groups, strict=True)):
+    guarded = [_guard_unbounded_slopes(group) for group in functional_jacv_groups]
+    guarded_jacv_groups: list[list[str]] | None = guarded
+    if all(g is o for g, o in zip(guarded, functional_jacv_groups, strict=True)):
         guarded_jacv_groups = None
 
     # Build the normalized rxn_data shape consumed by _emit_sens_rhs_body.

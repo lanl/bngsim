@@ -25,7 +25,6 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 import textwrap
@@ -35,9 +34,18 @@ import numpy as np
 import pytest
 from bngsim import _codegen
 
-_CC = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+
+def _has_cc() -> bool:
+    """The compiler the codegen itself would use, MSVC included."""
+    try:
+        _codegen._find_c_compiler()
+        return True
+    except Exception:
+        return False
+
+
 # The sensitivity right-hand side is compiled C, the code that failed.
-needs_cc = pytest.mark.skipif(_CC is None, reason="no C compiler on PATH for the codegen leg")
+needs_cc = pytest.mark.skipif(not _has_cc(), reason="no C compiler for the codegen")
 
 K, Q, X0, T = 1.0, 0.3, 10.0, 2.0
 
