@@ -509,15 +509,16 @@ _compile_counter = itertools.count()
 # there (the .net Hill law at S = 0 with 1 <= h < 2). Values that were finite
 # are unchanged. The source digest already moves; the bump is for an install
 # whose digest is empty. Invalidate v49.
-# v51: lanl/bngsim #1939 — a Functional reaction's J·yS term is skipped where
-# its yS factor is 0, in a group whose derivative calls a root, pow or log: there
-# the product was inf·0 = NaN, which ended a sensitivity run at its first call
-# (k*sqrt(A) at A = 0). Only an infinite term is skipped; a NaN one (a state
-# outside the law's domain) is kept. The expression output sensitivities read
-# such a partial the same way where the function's value is finite. Values that
-# were finite are unchanged to the bit; a group with no such call is the text it
-# was. The source digest already moves; the bump
-# is for an install whose digest is empty. Invalidate v50.
+# v51: lanl/bngsim #1939 — where a Functional reaction's derivative calls a root,
+# pow or log, the sensitivity RHS has a second J·v, bngsim_jac_vec_at_infinite_
+# slopes, that reads a J·yS term as 0 where it is infinite and its yS factor is
+# 0; it runs only when bngsim_jac_vec returns a value that is not finite. That
+# product was inf·0 = NaN, which ended a sensitivity run at its first call
+# (k*sqrt(A) at A = 0). A NaN term (a state outside the law's domain) is kept.
+# The expression output sensitivities read such a partial the same way where the
+# function's value is finite. bngsim_jac_vec is the text it was, and values that
+# were finite are unchanged to the bit. The source digest already moves; the
+# bump is for an install whose digest is empty. Invalidate v50.
 _CODEGEN_VERSION = "51"
 
 
@@ -4023,6 +4024,7 @@ def _emit_sens_rhs_body(
     value_lines_fn: Callable[[], tuple[list[str], list[str]] | None] | None = None,
     functional_dfdp: bool = False,
     functional_jacv_groups: list[list[str]] | None = None,
+    guarded_jacv_groups: list[list[str]] | None = None,
     emit_term_scale: bool = False,
     comoving_cases: list[tuple[int, int, str]] | None = None,
     comoving_clock_species: tuple[int, ...] = (),
@@ -4810,6 +4812,87 @@ def _emit_sens_rhs_body(
     _emit("}")
     _emit("")
 
+    if guarded_jacv_groups is not None:
+        # Issue #1939: the same J·v with an infinite term at a 0 sensitivity read
+        # as 0, for the calls where bngsim_jac_vec returned a value that is not
+        # finite. The Elementary groups are the first ones, unchanged.
+        inf_groups = [
+            *jacv_groups[: len(jacv_groups) - len(fjacv_groups)],
+            *(list(g) for g in guarded_jacv_groups),
+        ]
+        inf_calls: list[str] = []
+        if chunk:
+            inf_defs, inf_calls, inf_protos = _emit_chunked_blocks(
+                inf_groups,
+                fn_prefix="jacv_inf_blk",
+                signature_params=", ".join(_jacv_blk_sig),
+                call_args=", ".join(_jacv_blk_args),
+                block_size=block_size,
+                preamble=("double dv_dxj, contrib;",),
+            )
+            for ln in inf_protos:
+                _emit(ln)
+            _emit("")
+            for ln in inf_defs:
+                _emit(ln)
+            _emit("")
+        _emit("/* J * v as bngsim_jac_vec computes it, but an infinite term whose v entry is")
+        _emit("   0 is read as 0: k*sqrt(A) at A = 0 (issue #1939). */")
+        for _i in range(0, len(_jacv_params), 2):
+            _pair = ", ".join(_jacv_params[_i : _i + 2])
+            # A cold path: kept out of the sensitivity RHS it is called from.
+            _head = (
+                "static BNGSIM_NOINLINE void bngsim_jac_vec_at_infinite_slopes("
+                if _i == 0
+                else " " * 62
+            )
+            _tail = ") {" if _i + 2 >= len(_jacv_params) else ","
+            _emit(f"{_head}{_pair}{_tail}")
+        _emit("    memset(Jv_out, 0, N_SPECIES * sizeof(double));")
+        _emit("")
+        if chunk:
+            _emit("    (void)t;")
+            lines.extend(inf_calls)
+        else:
+            _emit("    double dv_dxj, contrib;")
+            for grp in inf_groups:
+                lines.extend(grp)
+        if fixed_sp:
+            _emit("")
+            _emit("    /* Zero fixed species */")
+            for si in sorted(fixed_sp):
+                _emit(f"    Jv_out[{si}] = 0.0;")
+        _emit("}")
+        _emit("")
+
+    def _emit_ysdot_loop(indent: str) -> None:
+        """``ySdot = Jv + dfdp`` after bngsim_jac_vec. Issue #1939: with a
+        guarded J·v, the same loop sums ``Jv[i] - Jv[i]``, 0 for a finite entry
+        and NaN for any other (the build has no -ffast-math to fold it), and only
+        a NaN sum calls the guarded J·v, into an array of its own, and sums
+        again."""
+        if guarded_jacv_groups is None:
+            _emit(f"{indent}for (int i = 0; i < N_SPECIES; ++i) {{")
+            _emit(f"{indent}    ySdot[i] = Jv[i] + dfdp[i];")
+            _emit(f"{indent}}}")
+            return
+        _emit(f"{indent}double nonfinite_jv = 0.0;")
+        _emit(f"{indent}for (int i = 0; i < N_SPECIES; ++i) {{")
+        _emit(f"{indent}    ySdot[i] = Jv[i] + dfdp[i];")
+        _emit(f"{indent}    nonfinite_jv += Jv[i] - Jv[i];")
+        _emit(f"{indent}}}")
+        _emit(f"{indent}if (nonfinite_jv != nonfinite_jv) {{")
+        # Its own array: with Jv handed to the call, MODEL1112050000's
+        # sensitivity runs took 13-18% longer though the call never ran (Jv
+        # escapes, so the inlined bngsim_jac_vec keeps it in memory); with
+        # Jv_inf, 2-4%, an off/off control's spread.
+        _emit(f"{indent}    double Jv_inf[N_SPECIES];")
+        _emit(f"{indent}    bngsim_jac_vec_at_infinite_slopes(t, y, p, yS{_jacv_ctx}, Jv_inf);")
+        _emit(f"{indent}    for (int i = 0; i < N_SPECIES; ++i) {{")
+        _emit(f"{indent}        ySdot[i] = Jv_inf[i] + dfdp[i];")
+        _emit(f"{indent}    }}")
+        _emit(f"{indent}}}")
+
     # ── Complete sensitivity RHS: ySdot = J * yS + df/dp_{iS} ──────
     # The obs[]/func[] fill blocks (GH #65, chunked models only) live at file
     # scope ahead of the driver, like the jacv blocks above; compile_rhs lifts
@@ -4865,9 +4948,7 @@ def _emit_sens_rhs_body(
     _emit(f"    bngsim_jac_vec(t, y, p, yS{_jacv_ctx}, Jv);")
     _emit("")
     _emit("    /* 3. ySdot = J * yS + df/dp */")
-    _emit("    for (int i = 0; i < N_SPECIES; ++i) {")
-    _emit("        ySdot[i] = Jv[i] + dfdp[i];")
-    _emit("    }")
+    _emit_ysdot_loop("    ")
     _emit("")
     _emit("    return 0;")
     _emit("}")
@@ -4901,9 +4982,7 @@ def _emit_sens_rhs_body(
         _emit(f"    bngsim_dfdp_comoving(iP, t, y, p{_dfdp_ctx}, dfdp);")
         _emit("    double Jv[N_SPECIES];")
         _emit(f"    bngsim_jac_vec(t, y, p, yS{_jacv_ctx}, Jv);")
-        _emit("    for (int i = 0; i < N_SPECIES; ++i) {")
-        _emit("        ySdot[i] = Jv[i] + dfdp[i];")
-        _emit("    }")
+        _emit_ysdot_loop("    ")
         _emit("")
         _emit("    return 0;")
         _emit("}")
@@ -11551,20 +11630,19 @@ def _slope_can_be_infinite(derivative_c: str) -> bool:
 
 
 def _guard_unbounded_slopes(group: list[str]) -> list[str]:
-    """Issue #1939: in a Functional J·v group whose derivative can be infinite,
-    a term whose ``v`` entry is exactly 0 is skipped, not multiplied.
+    """Issue #1939: the copy of a Functional J·v group, whose derivative can be
+    infinite, that ``bngsim_jac_vec_at_infinite_slopes`` runs. Each scatter puts
+    0 in place of a term that is infinite where its ``v`` entry is exactly 0.
 
     ``k*sqrt(Aobs)`` has slope ``k/(2*sqrt(A))``, infinite at A = 0, where a
     sensitivity run starts with every column 0: the product was ``inf * 0`` =
     NaN and the run ended at its first call. A term of J·v along a direction with
-    no component in that species is 0, which is what the skip gives.
-
-    Only an infinite term is skipped. A finite one is multiplied as before, so
-    every value that was finite is the same to the bit. A NaN term is kept: it
-    is a state outside the law's domain (``S^1.5`` at S < 0, where the slope
-    ``1.5*S^0.5`` is NaN), which the run refuses. So is an infinite term whose
-    ``v`` entry is not 0, the case of a parameter that sets the state to 0. A
-    group whose derivatives call no root, ``pow`` or ``log`` keeps its text."""
+    no component in that species is 0, which is what the copy gives. A finite
+    term is multiplied as it was. A NaN term is kept: it is a state outside the
+    law's domain (``S^1.5`` at S < 0, where the slope ``1.5*S^0.5`` is NaN), which
+    the run refuses. So is an infinite term whose ``v`` entry is not 0, the case
+    of a parameter that sets the state to 0. Returns *group* itself where no
+    derivative calls a root, ``pow`` or ``log``."""
     if not any(
         (m := _JACV_DERIVATIVE_LINE.match(line)) is not None and _slope_can_be_infinite(m.group(1))
         for line in group
@@ -11576,8 +11654,8 @@ def _guard_unbounded_slopes(group: list[str]) -> list[str]:
         if m is not None:
             indent, row, value_c, col = m.groups()
             line = (
-                f"{indent}if (v[{col}] != 0.0 || !isinf({value_c})) "
-                f"Jv_out[{row}] += ({value_c}) * v[{col}];"
+                f"{indent}Jv_out[{row}] += "
+                f"((v[{col}] == 0.0 && isinf({value_c})) ? 0.0 : ({value_c})) * v[{col}];"
             )
         out.append(line)
     return out
@@ -11784,9 +11862,7 @@ def generate_sens_from_model(
                     "reads could not be emitted as C, so J*yS would be incomplete"
                 )
                 return None
-            # Issue #1939: a term whose yS factor is 0 is skipped where the
-            # slope it multiplies can be infinite.
-            functional_jacv_groups = [_guard_unbounded_slopes(g) for gs in groups for g in gs]
+            functional_jacv_groups = [g for gs in groups for g in gs]
 
     fixed_sp = {i for i, s in enumerate(species) if s["fixed"]}
     mm_terms_by_rxn: dict[int, list[tuple[int, list[str]]]] = {}
@@ -11903,6 +11979,16 @@ def generate_sens_from_model(
         functional_jacv_groups = [
             _guard_clock_columns(group, clock_cols) for group in functional_jacv_groups
         ]
+    # Issue #1939: where a derivative can be infinite, a second J·v that reads an
+    # infinite term at a 0 sensitivity as 0, run only when the first returns a
+    # value that is not finite. bngsim_jac_vec keeps its text, and its speed: a
+    # guard inside it cost MODEL1112050000's sensitivity runs 12-25% though no
+    # call met an infinite slope.
+    guarded_jacv_groups: list[list[str]] | None = [
+        _guard_unbounded_slopes(group) for group in functional_jacv_groups
+    ]
+    if all(g is o for g, o in zip(guarded_jacv_groups, functional_jacv_groups, strict=True)):
+        guarded_jacv_groups = None
 
     # Build the normalized rxn_data shape consumed by _emit_sens_rhs_body.
     # Reactant/product indices from codegen_data() are already 0-based.
@@ -12141,6 +12227,7 @@ def generate_sens_from_model(
         functional_dfdp=bool(functional_terms) or bool(mm_terms_by_rxn),
         emit_term_scale=emit_term_scale,
         functional_jacv_groups=functional_jacv_groups,
+        guarded_jacv_groups=guarded_jacv_groups,
         comoving_cases=comoving_plan.cases if comoving_plan is not None else None,
         comoving_clock_species=comoving_plan.clock_species if comoving_plan is not None else (),
         comoving_clock_lines=comoving_clock_lines,
