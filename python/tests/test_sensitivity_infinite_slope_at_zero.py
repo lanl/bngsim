@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -36,10 +37,10 @@ from bngsim import _codegen
 
 
 def _has_cc() -> bool:
-    """The compiler the codegen itself would use, MSVC included."""
+    """The compiler the codegen itself would use, MSVC included, and on PATH:
+    off Windows ``_find_c_compiler`` names ``cc`` without looking for it."""
     try:
-        _codegen._find_c_compiler()
-        return True
+        return shutil.which(_codegen._find_c_compiler()[0]) is not None
     except Exception:
         return False
 
@@ -114,7 +115,7 @@ def test_the_split_build_gives_the_closed_form_too(tmp_path, monkeypatch, chunk)
     is split the same way. Forced on here for a small model, with a cache of
     its own so a library built unsplit cannot stand in for it."""
     monkeypatch.setenv("BNGSIM_CODEGEN_CHUNK", chunk)
-    monkeypatch.setenv("BNGSIM_CODEGEN_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(_codegen, "CACHE_DIR", tmp_path / "cache")
     path = tmp_path / "m.net"
     path.write_text(NET.format(law="k*sqrt(Aobs)", a0=0.0))
     src, _ = _codegen.generate_combined_from_model(bngsim.Model.from_net(str(path)))
@@ -135,6 +136,10 @@ class _SensUserData(ctypes.Structure):
 
 
 @needs_cc
+@pytest.mark.skipif(
+    os.environ.get("BNGSIM_CODEGEN_JIT", "").lower() == "mir",
+    reason="builds its library with cc itself; on the MIR leg the closed-form runs cover MIR",
+)
 @pytest.mark.parametrize("chunk", ["off", "on"])
 def test_the_compiled_rhs_at_the_start_is_df_dp(tmp_path, monkeypatch, chunk):
     """The call that failed, made directly: at A = 0 with every sensitivity 0,
