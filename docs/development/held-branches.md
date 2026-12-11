@@ -112,7 +112,9 @@ whose details name the switch, the side held, the expression and the
 operation:
 
 - a branch marked not finite on its surface (`log(X)` at X = 0, `x/abs(x)` at
-  x = 0), once the state is on or past the surface with that branch held;
+  x = 0), once the state is past the surface with that branch held, or on it
+  where the right-hand side is not finite (on the surface, an arm no other
+  switch reads there is not refused);
 - a branch read at its surface whose value is not finite there either: the
   table reads a power a parameter sets as one that may not be whole and marks
   it past its surface only, so `(X - c)^p` is clamped to 0 for `p > 0` and

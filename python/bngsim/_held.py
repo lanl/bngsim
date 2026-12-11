@@ -136,7 +136,9 @@ class Refusal:
     """A branch the table marks not finite on its surface, or past it.
 
     With ``on_surface``, switch ``switch``'s ``side`` is refused while the slot
-    holds that side and the residual is on or past the surface. Without, the
+    holds that side and the residual is past the surface, or on it where the
+    right-hand side comes out not finite (an arm another switch does not
+    read, or ``exp(log(X))``, is finite there). Without, the
     side is read at the surface while the state is past it, and refused there
     only where that reading is not finite either (``z^(a - 1)`` with ``a``
     below 1, which the table cannot tell from its text). ``probe`` is the
@@ -533,14 +535,19 @@ class _Build:
 
     def _leaves(self, g: Node) -> set[tuple]:
         """The quantities a residual reads that a run moves: names that are
-        not parameters (nor slots), and time."""
+        not parameters (nor slots, which hold between crossings), and time."""
+        slots = {sl.name for sl in self.slots.values()}
         out: set[tuple] = set()
         stack = [g]
         while stack:
             n = stack.pop()
             if isinstance(n, Time):
                 out.add(("time",))
-            elif _is_name(n) and (n.name not in self.parameters or n.name in self.function_text):
+            elif (
+                _is_name(n)
+                and n.name not in slots
+                and (n.name not in self.parameters or n.name in self.function_text)
+            ):
                 out.add(("name", n.name))
             stack.extend(n.children)
         return out
@@ -922,7 +929,8 @@ class HeldModel:
         """Refuse, by name, a branch held where the table marks it not finite
         (contract D8): ``SimulationError`` with code
         ``solver.branch_not_finite``. A branch not finite on its surface is
-        refused while the state is on or past it. A branch read at its surface
+        refused while the state is past it, and on it where ``flows``, the
+        right-hand side, are not all finite. A branch read at its surface
         past it is refused there only where ``flows``, the right-hand side,
         are not all finite."""
         if not self.refusals:
@@ -940,7 +948,8 @@ class HeldModel:
                 values = self._live._evaluate_probes(float(t), [float(v) for v in y])
             g = values[r.probe]
             if r.on_surface:
-                hit = (side == 0 and g <= 0) or (side == 1 and g >= 0)
+                past = (side == 0 and g < 0) or (side == 1 and g > 0)
+                hit = past or (g == 0 and late)
             elif side == 0:
                 hit = g <= 0 if r.holds == ">" else g < 0
             else:

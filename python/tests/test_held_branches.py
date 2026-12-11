@@ -340,6 +340,29 @@ def test_a_derived_parameter_reads_its_branch(tmp_path):
     assert held.rhs(0.0, [1.0, 1.0, 0.0])[2] == 2.0
 
 
+def test_a_residual_that_reads_another_switch_is_clamped(tmp_path):
+    """The threshold max(c, k1) is a slot of its own, which holds between
+    crossings: the residual is affine in Xobs, clamped to 2."""
+    model = _load(tmp_path, _net("if(Xobs > max(c, k1), k1*sqrt(Xobs - max(c, k1)) + Xobs, 0)"))
+    held = _held(model)
+    held.fill(0.0, [3.0, 1.0, 0.0])
+    assert held.rhs(0.0, [1.0, 1.0, 0.0])[2] == 2.0
+
+
+def test_an_arm_not_read_on_its_surface_is_not_refused(tmp_path):
+    """At X = 0, Xobs != 0 picks the other arm, so Yobs/Xobs is not read and
+    the value is today's 0; past the surface, held, it is refused."""
+    model = _load(tmp_path, _net("if(Xobs >= 0 && Xobs != 0, Yobs/Xobs, 0)"))
+    held = _held(model)
+    assert any(r.on_surface for r in held.refusals)
+    held.fill(0.0, [0.0, 1.0, 0.0])
+    assert held.rhs(0.0, [0.0, 1.0, 0.0])[2] == 0.0
+    held.fill(0.0, [1.0, 1.0, 0.0])
+    with pytest.raises(SimulationError) as e:
+        held.rhs(0.0, [-1.0, 1.0, 0.0])
+    assert e.value.code == "solver.branch_not_finite"
+
+
 # ─── The copy itself ─────────────────────────────────────────────────────────
 
 
