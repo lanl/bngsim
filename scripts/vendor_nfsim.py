@@ -708,6 +708,29 @@ CARRY_QUEUE = (
             },
         ],
     },
+    {
+        "topic": "bngsim/carry-species-scope-marking",
+        "kind": "local",
+        "status": (
+            "Mark each local function a rate law reads with species scope, so NFsim "
+            "keeps its value current on its species. "
+            "CompositeFunction::addTypeIMoleculeDependency marked the function read "
+            "at argument 0, since it took refLfScopes[r], the index of the argument "
+            "reference r reads, for a scope. A rate law that read one function with "
+            "species scope and one with molecule scope, the molecule-scope argument "
+            "first, as in %x::R(a!1).C(r!1,p~u)%y -> ... f(x)*g(y), went stale and "
+            "fired at a fraction of its rate with no error (GH #519; "
+            "RuleWorld/nfsim#173). Ported from upstream e4afcfe (RuleWorld/nfsim#174), "
+            "which does not apply to this base as it stands. Drop it when the base "
+            "reaches e4afcfe."
+        ),
+        "commits": [
+            {
+                "commit": "8e5a16c5f01eb544231a8ee54ad65aaf0ff6015c",
+                "summary": "bngsim: mark the local function a rate law reads with species scope",
+            },
+        ],
+    },
 )
 
 # The exit() calls left in the vendored tree, counted per file (GH #519).
